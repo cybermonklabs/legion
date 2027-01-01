@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A stopped agent has 12 seconds to end by itself, where it had 5. Oh My Pi waits up to 7 seconds at its end
+  for a session store that answers late, and ends within 10, so a stop no longer loses its last entries.
+  `worker_stop_timeout_seconds` is 20 by default, where it was 10, and with `runtime: kubernetes` a value
+  under 16 is refused, where the floor was 9: raise a smaller value before the upgrade.
+time: 2027-01-01T08:22:55Z
+custom:
+  Issue: INFRA-10512

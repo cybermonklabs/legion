@@ -1531,8 +1531,8 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 		},
 		{
 			name: "worker_stop_timeout_seconds under the stop the pod's lease release needs",
-			body: "worker_stop_timeout_seconds: 8\n" + kubernetesFile,
-			want: "worker_stop_timeout_seconds must be at least 9 when runtime is kubernetes: a role's stop gives its agent 5s to exit, drains its output for 1s and waits 3s for the CodeGraph warm-up to release its lease (5s + 1s + 3s = 9s)",
+			body: "worker_stop_timeout_seconds: 15\n" + kubernetesFile,
+			want: "worker_stop_timeout_seconds must be at least 16 when runtime is kubernetes: a role's stop gives its agent 12s to exit, drains its output for 1s and waits 3s for the CodeGraph warm-up to release its lease (12s + 1s + 3s = 16s)",
 		},
 		{
 			name: "the pod block is not a mapping",
@@ -1912,8 +1912,8 @@ func TestLoadForValidationAcceptsTheStopTimeoutFloorAndTmuxBelowIt(t *testing.T)
 		body string
 		want time.Duration
 	}{
-		{"kubernetes at the floor", "worker_stop_timeout_seconds: 9\n" + kubernetesFile, 9 * time.Second},
-		{"tmux under it", minimalFile + "worker_stop_timeout_seconds: 8\n", 8 * time.Second},
+		{"kubernetes at the floor", "worker_stop_timeout_seconds: 16\n" + kubernetesFile, 16 * time.Second},
+		{"tmux under it", minimalFile + "worker_stop_timeout_seconds: 15\n", 15 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := LoadForValidation(writeConfigFile(t, tc.body), noEnv)
