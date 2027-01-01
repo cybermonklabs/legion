@@ -4,7 +4,6 @@ package threads
 
 import (
 	"context"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -121,7 +120,7 @@ func DirectLogin(who model.Actor) string {
 
 const dismissOwnReplySQL = `
 	with dismissed as (
-		update user_threads set dismissed_at = $3, read_through = greatest(read_through, now())
+		update user_threads set dismissed_at = now(), read_through = greatest(read_through, now())
 		where login = $1 and thread_id = $2 and replied_at is not null
 		  and replied_at <= greatest(read_through, now())
 		returning thread_id
@@ -130,10 +129,10 @@ const dismissOwnReplySQL = `
 	join user_threads prior on prior.login = $1 and prior.thread_id = d.thread_id
 	where prior.dismissed_at is null`
 
-// DismissOwnReply takes the thread out of the writer's Reply list, since the writer's own act at
-// at answers what it held. dismissed receives how many threads left the list.
-func DismissOwnReply(b *store.WriteBatch, login, thread string, at time.Time, dismissed func(int)) {
-	b.Queue("dismiss the writer's Reply thread", dismissOwnReplySQL, login, thread, at).QueryRow(func(row pgx.Row) error {
+// DismissOwnReply takes the thread out of the writer's Reply list, since the writer's own act in this
+// transaction answers what it held. dismissed receives how many threads left the list.
+func DismissOwnReply(b *store.WriteBatch, login, thread string, dismissed func(int)) {
+	b.Queue("dismiss the writer's Reply thread", dismissOwnReplySQL, login, thread).QueryRow(func(row pgx.Row) error {
 		var count int
 		if err := row.Scan(&count); err != nil {
 			return err

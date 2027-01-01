@@ -224,17 +224,13 @@ func dismissOwnReply(ctx context.Context, ledger *docs.Ledger, settled asks.Ask,
 	if login == "" {
 		return nil
 	}
-	var endedAt time.Time
-	switch {
-	case settled.State == asks.StateAnswered && login == model.CanonicalLogin(settled.Answer.User):
-		endedAt = settled.Answer.At
-	case settled.Resolution != nil && settled.Resolution.Kind == model.AskResolutionDeclined:
-		endedAt = settled.Resolution.At
-	default:
+	answered := settled.State == asks.StateAnswered && login == model.CanonicalLogin(settled.Answer.User)
+	declined := settled.Resolution != nil && settled.Resolution.Kind == model.AskResolutionDeclined
+	if !answered && !declined {
 		return nil
 	}
 	return ledger.Queue(func(b *store.WriteBatch) error {
-		threads.DismissOwnReply(b, login, settled.ID, endedAt, func(count int) { accesslog.NoteInboxDismissed(ctx, count) })
+		threads.DismissOwnReply(b, login, settled.ID, func(count int) { accesslog.NoteInboxDismissed(ctx, count) })
 		return nil
 	})
 }
