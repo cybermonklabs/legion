@@ -1954,51 +1954,62 @@ const windowClaimRetryOwed = `
 // hide (storedIssueUnidentified).
 //
 // Where the read turns the check public or private ($2), it owes every open pull request of the
-// repository a read, credited or not, while some private project records the repository id an
-// open head of it is held by, or some open pull request has such a hidden credit: only a private
-// project's hold can give a credit the turn changes. Every pull request then reads as not read
-// alike, so the check does not show the words it shows for an issue of a private project, which
-// differ from those of a key that names no issue, beside the rank it shows for that key
-// (INFRA-6481). The read bumps the generation of a read already owed, so a read judged under the
-// former visibility does not answer it (answerLinkRead). That tells the check's readers one bit of
-// the repository, at a turn alone: that some private project records an id of it.
+// repository a read, credited or not, whatever any project records. Every pull request then reads
+// as not read alike, so the check does not show the words it shows for an issue of a private
+// project, which differ from those of a key that names no issue, beside the rank it shows for that
+// key, and whether a turn owes the reads tells nothing of any project (INFRA-6481).
 //
 // On every read it also owes a read of each open pull request whose stored issue the public check
-// would hide (attributionPublicCheckHides) and whose own repository does not hold it for the pull
-// request (attributionHeld): only the project hold gives such a credit, and that hold refuses it
-// where the check is public, so with no turn the credit was judged before the issue's project
-// became private, while the check showed the issue to anyone.
+// would hide and whose own repository does not hold it for the pull request (hiddenCredit): only
+// the project hold gives such a credit, and that hold refuses it where the check is public, so with
+// no turn the credit was judged before the issue's project became private, while the check showed
+// the issue to anyone. The check takes such an issue as not read from the moment the project turns
+// private (windowPullRequestsQuery), before this owes its read.
+//
+// Each read it owes gets a new generation, also one already owed, so a read judged before this
+// statement, under the former visibility or with the project still public, does not answer it
+// (answerLinkRead).
+//
+// It owes no read of a row that the parent pull requests move checks
+// (pull_request_heads_moves_to): a pull request of another repository, the fork's parent, stored
+// under the fork's key. The window's read of it asks GitHub for the fork's own pull request of that
+// number, which is another pull request or none, so such a read never answers the debt.
 // $3 and $4 wake the window's refresh of the repository and the check's evaluator.
 var hiddenCreditReadsOwed = `
 	with recursive open_heads as materialized (
-		select lower(h.repo) as repo, h.number, h.issue_key, coalesce(h.held_repository_id, h.pull_repository_id, 0) as held_id
+		select lower(h.repo) as repo, h.number, h.issue_key, ` + windowHeldID + ` as held_id
 		from pull_request_heads h
 		where lower(h.repo) = lower($1) and h.state = 'open'
+			and pull_request_heads_moves_to(h.repo, h.number, h.url, h.read_via) is null
 	), subjects as (
 		select distinct issue_key as key from open_heads where issue_key is not null
-	), ` + refs.IssueRepoTerms + `, hidden as (
+	), ` + refs.IssueRepoTerms + `, owed as (
+		select o.repo, o.number from open_heads o where $2::boolean
+		union
 		select o.repo, o.number
 		from open_heads o join issues i on i.key = o.issue_key ` + refs.IssueRepoJoin + `
-		where ` + attributionPublicCheckHides("o.repo") + ` and not ` + attributionHeld("", "o.held_id") + `
-	), turned as (
-		select $2::boolean and (exists (select from hidden) or exists (
-			select from open_heads x
-				join project_repository_ids b on b.repository_id = x.held_id
-				join projects p on p.key = b.project
-			where x.held_id > 0 and p.visibility = 'private')) as owes_all
-	), owed as (
-		select o.repo, o.number from open_heads o where (select owes_all from turned)
-		union
-		select repo, number from hidden
+		where ` + hiddenCredit("o.repo", "o.held_id") + `
 	), written as (
 		insert into pull_request_link_reads (repo, number, generation, due_at)
 		select repo, number, nextval('pull_request_link_read_generations'), clock_timestamp()
 		from owed order by repo, number
 		on conflict (repo, number) do update set generation = excluded.generation, due_at = excluded.due_at
-			where $2::boolean
 		returning repo
 	)
 	select pg_notify($3, notified.repo), pg_notify($4, '') from (select distinct repo from written) notified`
+
+// windowHeldID is the repository id an open head row h holds its pull request by, 0 where it
+// stores none (pullIdentity.heldID).
+const windowHeldID = `coalesce(h.held_repository_id, h.pull_repository_id, 0)`
+
+// hiddenCredit answers whether i, the issue a pull request of repo is credited to, is one a public
+// merge window check of repo would hide (attributionPublicCheckHides) and that heldID, the
+// repository id its head row holds it by, does not hold by the issue's own repository
+// (attributionHeld): a credit only the project hold gave, which that hold refuses where the check
+// is public. It reads the terms of refs.IssueRepoTerms for i.
+func hiddenCredit(repo, heldID string) string {
+	return `(` + attributionPublicCheckHides(repo) + ` and not ` + attributionHeld("", heldID) + `)`
+}
 
 func (r *WindowReconcile) answerState(ctx context.Context, repo windowRepo, number int) error {
 	_, err := duty.ExecFenced(ctx, r.pool, `

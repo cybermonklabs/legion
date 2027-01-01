@@ -759,6 +759,184 @@ func TestTheFirstPublicCheckShowsNoCreditJudgedBeforeTheWindowReadTheRepository(
 	want("the window's second pass, which turned nothing", "LINK-1", false)
 }
 
+// windowPullTitle is an acme/widgets pull request seedBodyKeyedWindowPulls stores, by its number
+// and title.
+type windowPullTitle struct {
+	number int
+	title  string
+}
+
+// seedBodyKeyedWindowPulls stores each of pulls as an open pull request of acme/widgets whose body
+// names LINK-1, serves it from r's GitHub, and reads it once, as a read before any merge window
+// read does.
+func seedBodyKeyedWindowPulls(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, pulls []windowPullTitle) {
+	t.Helper()
+	ctx := t.Context()
+	for _, p := range pulls {
+		seedReadyPull(t, ctx, r.pool, p.number, "")
+		pull := linkTestPull(p.number, p.title)
+		pull["body"] = "Keeps the LINK-1 scope."
+		fake.mu.Lock()
+		fake.rest[p.number] = pull
+		fake.pulls = append(fake.pulls, windowTestPull(p.number, "main"))
+		fake.mu.Unlock()
+		if err := NewAttributor().RefreshPullRequestHead(ctx, r.pool, r.github, nil, nil, "acme/widgets", p.number, time.Now()); err != nil {
+			t.Fatalf("read #%d: %v", p.number, err)
+		}
+	}
+}
+
+// wantWindowRank checks whether acme/widgets#number owes the window a read, and what the check
+// ranks it by (windowRankBy).
+func wantWindowRank(t *testing.T, ctx context.Context, pool *store.Pool, step string, number int, rank string, owed bool) {
+	t.Helper()
+	if got := linkReadOwed(t, ctx, pool, "acme/widgets", number); got != owed {
+		t.Errorf("after %s #%d owes a read: %v, want %v", step, number, got, owed)
+	}
+	if got := windowRankBy(t, ctx, pool, windowAttributor(), number); got != rank {
+		t.Errorf("after %s the check ranks #%d by %s, want %s", step, number, got, rank)
+	}
+}
+
+// A read that turns a repository's merge window check public or private owes every open pull
+// request of it a read, whatever any project records (hiddenCreditReadsOwed). #30 and #31 are
+// alike: neither title names a key, and the body of each names LINK-1, an issue of a public
+// project, so both are credited to it. Whether or not the private project PRIV records
+// acme/widgets' id, the window's first complete read records acme/widgets as public and owes both
+// a read, so the check takes both as not read, and once the reads judge them again it ranks both
+// by LINK-1. A turn that owed the reads only while a private project recorded an id of the
+// repository ranked both by LINK-1 where PRIV records none and took both as not read where it
+// does: anyone who reads the check could tell that a private project records the repository.
+func TestATurnOfTheCheckOwesEveryPullRequestAReadWhateverAProjectRecords(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		records bool
+	}{
+		{name: "a private project records the repository's id", records: true},
+		{name: "no private project records the repository's id"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			ctx, pool := t.Context(), r.pool
+			seedLinkIssues(t, ctx, pool, 1)
+			if tc.records {
+				seedProjectRepository(t, ctx, pool, "PRIV", "Private", "acme/tools")
+				seedProjectRepositoryID(t, ctx, pool, "PRIV", "acme/widgets", testRepositoryID("acme/widgets"))
+				if _, err := pool.Exec(ctx, `update projects set visibility = 'private' where key = 'PRIV'`); err != nil {
+					t.Fatalf("make PRIV private: %v", err)
+				}
+			}
+			pulls := []windowPullTitle{{30, "the work"}, {31, "the work"}}
+			seedBodyKeyedWindowPulls(t, r, fake, pulls)
+			for _, p := range pulls {
+				if got := headIssue(readHead(t, ctx, pool, "acme/widgets", p.number)); got != "LINK-1, read" {
+					t.Fatalf("setup: #%d before any merge window read = %s, want LINK-1, read: its body names LINK-1", p.number, got)
+				}
+			}
+			if err := r.Pass(ctx); err != nil {
+				t.Fatalf("the window's first complete pass: %v", err)
+			}
+			if !windowRepositoryRead(t, ctx, pool, "acme/widgets") {
+				t.Fatal("the window's first complete pass recorded no read of acme/widgets")
+			}
+			for _, p := range pulls {
+				wantWindowRank(t, ctx, pool, "the first pass, which recorded acme/widgets as public", p.number, "not read", true)
+			}
+			if err := r.Refresh(ctx); err != nil {
+				t.Fatalf("the refresh after the first pass: %v", err)
+			}
+			for _, p := range pulls {
+				wantWindowRank(t, ctx, pool, "the reads the window owed", p.number, "LINK-1", false)
+			}
+		})
+	}
+}
+
+// A credit only a project's hold gave, judged while the project was public, is one a public merge
+// window check would hide once the project turns private (hiddenCredit). From that moment the
+// check takes the issue as not read (windowPullRequestsQuery), not as an issue of a private
+// project, whose words differ from those it gives a key that names no issue. The repository's next
+// read owes the pull request a read (hiddenCreditReadsOwed), and each later read of the repository
+// gives that read a new generation, so a read that began before does not answer it. The owed read
+// judges it again: PRIV's hold refuses the title's key where the check is public, so the body's
+// LINK-1 decides it, as it decides #41, whose title's key names no issue. acme/widgets stays public
+// throughout, so only the first read turns its check.
+func TestAProjectTurnedPrivateShowsNoCreditItsHoldGaveBeforeAReadJudgesItAgain(t *testing.T) {
+	t.Parallel()
+	const named, none = 40, 41
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx, pool := t.Context(), r.pool
+	seedLinkIssues(t, ctx, pool, 1)
+	// PRIV names acme/widgets through PRIV-2 and records its id; PRIV-1 resolves to acme/tools.
+	seedProjectRepository(t, ctx, pool, "PRIV", "Private", "acme/tools")
+	seedProjectRepositoryID(t, ctx, pool, "PRIV", "acme/widgets", testRepositoryID("acme/widgets"))
+	for _, issue := range []struct {
+		key    string
+		number int
+		repo   *string
+	}{{"PRIV-1", 1, nil}, {"PRIV-2", 2, new("acme/widgets")}} {
+		if _, err := pool.Exec(ctx, `
+			insert into issues (key, project_key, number, title, status, created_by, rank, repo)
+			values ($1, 'PRIV', $2, $1, 'todo', '{"kind":"system","id":"test"}'::jsonb, $1, $3)`,
+			issue.key, issue.number, issue.repo); err != nil {
+			t.Fatalf("seed issue %s: %v", issue.key, err)
+		}
+	}
+	seedBodyKeyedWindowPulls(t, r, fake, []windowPullTitle{{named, "the work (PRIV-1)"}, {none, "the work (PRIV-9999)"}})
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("the window's first complete pass: %v", err)
+	}
+	if err := r.Refresh(ctx); err != nil {
+		t.Fatalf("the refresh after the first pass: %v", err)
+	}
+	wantWindowRank(t, ctx, pool, "the first pass and its reads, PRIV public", named, "PRIV-1", false)
+	wantWindowRank(t, ctx, pool, "the first pass and its reads, PRIV public", none, "LINK-1", false)
+
+	if _, err := pool.Exec(ctx, `update projects set visibility = 'private' where key = 'PRIV'`); err != nil {
+		t.Fatalf("make PRIV private: %v", err)
+	}
+	wantWindowRank(t, ctx, pool, "PRIV turned private, before a read of acme/widgets", named, "not read", false)
+	wantWindowRank(t, ctx, pool, "PRIV turned private, before a read of acme/widgets", none, "LINK-1", false)
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("the window's pass after PRIV turned private: %v", err)
+	}
+	wantWindowRank(t, ctx, pool, "the pass after PRIV turned private", named, "not read", true)
+	wantWindowRank(t, ctx, pool, "the pass after PRIV turned private", none, "LINK-1", false)
+
+	// A read of #40 that began before the next read of acme/widgets holds the generation the pass
+	// gave, and judges #40 under whatever that read does not see.
+	generation := func() int64 {
+		t.Helper()
+		var g int64
+		if err := pool.QueryRow(ctx, `select generation from pull_request_link_reads where repo = 'acme/widgets' and number = $1`, named).Scan(&g); err != nil {
+			t.Fatalf("read the generation of the read #%d owes: %v", named, err)
+		}
+		return g
+	}
+	began := generation()
+	if _, err := pool.Exec(ctx, hiddenCreditReadsOwed, "acme/widgets", false, MergeWindowRefreshChannel, "dispatch_test_window"); err != nil {
+		t.Fatalf("owe the reads the next read of acme/widgets owes: %v", err)
+	}
+	if now := generation(); now == began {
+		t.Fatalf("the next read of acme/widgets, which turned nothing, left the read #%d owes at generation %d: a read that began before it answers it", named, began)
+	}
+	if err := r.answerLinkRead(ctx, windowLinkRead{repo: "acme/widgets", number: named, generation: began}, true); err != nil {
+		t.Fatalf("answer the read that began before: %v", err)
+	}
+	wantWindowRank(t, ctx, pool, "the answer of a read that began before the next read of acme/widgets", named, "not read", true)
+
+	if err := r.Refresh(ctx); err != nil {
+		t.Fatalf("the refresh after PRIV turned private: %v", err)
+	}
+	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", named)); got != "LINK-1, read" {
+		t.Fatalf("after the read the window owed #%d = %s, want LINK-1, read: PRIV's hold refuses a title key where the check is public", named, got)
+	}
+	wantWindowRank(t, ctx, pool, "the read the window owed", named, "LINK-1", false)
+	wantWindowRank(t, ctx, pool, "the read the window owed", none, "LINK-1", false)
+}
+
 // A pull request credited to an issue of its own repository (attributionHeld) keeps it when a later
 // read names no GitHub id of the pull request's repository, as under rule 20, also for an issue of
 // a private project where a public merge window check shows the pull request: the own repository's
