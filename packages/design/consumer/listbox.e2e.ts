@@ -1,6 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import { tapListbox } from "./listbox-taps";
-import { windowOfThePage } from "./rows";
+import { forceColours, windowOfThePage } from "./rows";
 
 async function open(page: Page, width: number): Promise<void> {
   await page.setViewportSize({ width, height: 900 });
@@ -90,6 +90,49 @@ for (const colorScheme of ["light", "dark"] as const) {
   });
 }
 
+const chosenRow = (page: Page) =>
+  page.getByRole("listbox", { name: "Search results" }).getByRole("option", { selected: true });
+
+test("the line around the chosen row has 3:1 against the row in both themes", async ({ page }) => {
+  await open(page, 390);
+  const chosen = chosenRow(page);
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    const contrast = await chosen.evaluate((row) => {
+      const context = Object.assign(document.createElement("canvas"), {
+        height: 1,
+        width: 1,
+      }).getContext("2d");
+      if (context === null) throw new Error("UNKNOWN: no canvas to read the colours from");
+      const luminance = (colour: string) => {
+        context.fillStyle = colour;
+        context.fillRect(0, 0, 1, 1);
+        const [red = 0, green = 0, blue = 0] = [...context.getImageData(0, 0, 1, 1).data]
+          .slice(0, 3)
+          .map((channel) => channel / 255)
+          .map((value) => (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4));
+        return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+      };
+      const { backgroundColor, boxShadow } = getComputedStyle(row);
+      const line = boxShadow.split(/,(?![^(]*\))/).find((part) => part.includes("1px inset"));
+      if (line === undefined) throw new Error(`no line of 1 px in ${boxShadow}`);
+      const [dark = 0, light = 0] = [
+        luminance(line.trim().replace(/ 0px 0px .*$/, "")),
+        luminance(backgroundColor),
+      ].sort((a, b) => a - b);
+      return (light + 0.05) / (dark + 0.05);
+    });
+    expect(contrast, colorScheme).toBeGreaterThanOrEqual(3);
+  }
+});
+
+test("the chosen row keeps a line around it in forced colours", async ({ page }) => {
+  await open(page, 390);
+  await forceColours(page);
+  await expect(chosenRow(page)).toHaveCSS("outline-style", "solid");
+  await expect(chosenRow(page)).toHaveCSS("outline-width", "1px");
+});
+
 test.describe("with a finger", () => {
   test.use({ hasTouch: true });
 
@@ -98,6 +141,18 @@ test.describe("with a finger", () => {
   }) => {
     await open(page, 390);
     expect(await groupedRows(page)).toEqual(GROUPED.map((row) => ({ face: 36, reached: 3, row })));
+    const roomOverGroups = await page
+      .getByRole("listbox", { name: "Search results" })
+      .evaluate((list) => {
+        let foot = list.getBoundingClientRect().top;
+        return [...list.children].map((group) => {
+          const { bottom, top } = group.getBoundingClientRect();
+          const room = Math.round(top - foot);
+          foot = bottom;
+          return room;
+        });
+      });
+    expect(roomOverGroups).toEqual([0, 0]);
   });
 
   test("native caret, cancel and separate option and Clear taps at 390", async ({
