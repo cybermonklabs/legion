@@ -43,22 +43,41 @@ in_scope() {
       loaded[file] = 1
       while ((got = (getline line < (root "/" file))) > 0) {
         text[file, ++n] = line
+        where[file, line] = where[file, line] " " n
       }
+      size[file] = n
       close(root "/" file)
       if (got < 0) {
         refuse("names " file ", which this check cannot read")
       }
+    }
+    # The scope of line at: the nearest line above it that starts a top-level definition.
+    function scope_at(file, at,   i, scope) {
+      if (!(file in loaded)) {
+        load(file)
+      }
+      scope = ""
+      for (i = at - 1; i >= 1; i--) {
+        if (text[file, i] ~ /^[A-Za-z_$]/) {
+          scope = text[file, i]
+          break
+        }
+      }
+      sub(/[ \t\r]+$/, "", scope)
+      return scope
     }
     FNR == NR {
       if (old > 0 || new > 0) {
         c = substr($0, 1, 1)
         if (c == "-") {
           old--
+          pre[file, hunks, ++lines[file, hunks]] = substr($0, 2)
         } else if (c == "+") {
           new--
         } else if (c != "\\") {
           old--
           new--
+          pre[file, hunks, ++lines[file, hunks]] = substr($0, 2)
         }
         next
       }
@@ -92,21 +111,11 @@ in_scope() {
         next
       }
       at = start[file, hunk] + offset
-      if (!(file in loaded)) {
-        load(file)
-      }
-      scope = ""
-      for (i = at - 1; i >= 1; i--) {
-        if (text[file, i] ~ /^[A-Za-z_$]/) {
-          scope = text[file, i]
-          break
-        }
-      }
-      sub(/[ \t\r]+$/, "", scope)
+      placed[file, hunk] = 1
       if (header[file, hunk] == "") {
         refuse(sprintf("hunk #%d of %s lands at line %d, %d lines from its stated line, and has no header to name its scope", hunk, file, at, offset))
-      } else if (index(scope, header[file, hunk]) != 1) {
-        refuse(sprintf("hunk #%d of %s lands at line %d, %d lines from its stated line, in `%s`, outside `%s`, the scope its header names", hunk, file, at, offset, scope, header[file, hunk]))
+      } else if (index(scope_at(file, at), header[file, hunk]) != 1) {
+        refuse(sprintf("hunk #%d of %s lands at line %d, %d lines from its stated line, in `%s`, outside `%s`, the scope its header names", hunk, file, at, offset, scope_at(file, at), header[file, hunk]))
       }
       next
     }
@@ -114,6 +123,41 @@ in_scope() {
       refuse("has a git line this check cannot read: " $0)
     }
     END {
+      # git prints no line for a hunk it places at its stated line, so the header of such a hunk
+      # is checked here. Each hunk must also match one place only: git takes the stated line when
+      # the hunk matches there, so a hunk whose text repeats can land in the wrong module with no
+      # offset at all.
+      for (key in start) {
+        split(key, part, SUBSEP)
+        file = part[1]
+        hunk = part[2] + 0
+        if (!(file in loaded)) {
+          load(file)
+        }
+        if (!((file, hunk) in placed) && header[file, hunk] != "" && index(scope_at(file, start[file, hunk]), header[file, hunk]) != 1) {
+          refuse(sprintf("hunk #%d of %s lands at its stated line %d, in `%s`, outside `%s`, the scope its header names", hunk, file, start[file, hunk], scope_at(file, start[file, hunk]), header[file, hunk]))
+        }
+        n = lines[file, hunk]
+        if (n == 0) {
+          continue
+        }
+        matches = 0
+        m = split(where[file, pre[file, hunk, 1]], candidate, " ")
+        for (c = 1; c <= m; c++) {
+          i = candidate[c] + 0
+          if (i + n - 1 > size[file]) {
+            continue
+          }
+          for (j = 2; j <= n && text[file, i + j - 1] == pre[file, hunk, j]; j++) {
+          }
+          if (j > n) {
+            matches++
+          }
+        }
+        if (matches != 1) {
+          refuse(sprintf("hunk #%d of %s matches %d places in the file it patches, not exactly one", hunk, file, matches))
+        }
+      }
       exit bad
     }
   ' "$repo/$1" - <<<"$2"
@@ -136,5 +180,5 @@ for patch in "${patches[@]}"; do
     fi
     in_scope "$fault" "$log" || exit 1
   done
-  printf 'proof-controls: %s applies and preserves all %s registered fault patches, each in the scope its hunk headers name\n' "$name" "${#faults[@]}"
+  printf 'proof-controls: %s applies and preserves all %s registered fault patches, each at one place and in the scope its hunk headers name\n' "$name" "${#faults[@]}"
 done
