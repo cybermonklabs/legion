@@ -4,6 +4,7 @@ package catchup_test
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/calls"
+	"github.com/sjawhar/envoy/internal/catchup/search"
 	"github.com/sjawhar/envoy/internal/sessionmail"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -60,7 +62,7 @@ func TestARefusedBuildStopsTheMailAloneAndTheReplicaIsNotReady(t *testing.T) {
 			t.Parallel()
 			rule := refusesEachBuild
 			with := benchWith{
-				calls:    givesMail(),
+				calls:    readsPages(func(context.Context) (calls.StoredPage, search.Cleanup, error) { return benchStored, noCleanup, nil }),
 				prepare:  func(s *catchup.Service) { s.GateBy(rule) },
 				notReady: "LoadLastSeq",
 				twoSets:  servers.twoSets,
@@ -81,7 +83,7 @@ func TestARefusedBuildStopsTheMailAloneAndTheReplicaIsNotReady(t *testing.T) {
 			}
 			refusals := []*native.SessionCallRefusal{
 				b.list(t, endsItsList, stating(t, native.RoleRequestAuthority{Scope: &benchScope})).Refusal,
-				b.mail(t).Refusal, b.receipt(t).Refusal, b.refuse(t).Refusal,
+				b.mail(t).Refusal, b.receipt(t).Refusal, b.refuse(t).Refusal, b.read(t).Refusal,
 			}
 			for _, refusal := range refusals {
 				require.NotNil(t, refusal)

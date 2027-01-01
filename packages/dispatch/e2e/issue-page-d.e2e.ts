@@ -340,7 +340,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
         await outlineControl(page).click();
         await assertNoSidewaysScroll(outlineSheet(page), `the Outline sheet at ${width} px`);
         await assertNoSidewaysScroll(
-          outlineSheet(page).locator(":scope > div").last(),
+          outlineSheet(page).locator(":scope > div > div.overflow-y-auto"),
           `the Outline sheet's scrolling box at ${width} px`
         );
         await page.keyboard.press("Escape");

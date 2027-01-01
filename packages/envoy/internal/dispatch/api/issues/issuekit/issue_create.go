@@ -671,19 +671,7 @@ func (s *Server) openIssueCreate(
 		return opened, err
 	}
 	store.ClaimNewOwner(tx, store.IssueOwner(fmt.Sprintf("%s-%d", input.Project, opened.number)))
-	if err := lockFedProject(ctx, tx, input.Project); err != nil {
-		return opened, err
-	}
 	return opened, boardrank.LockLast(ctx, tx, input.Project)
-}
-
-func lockFedProject(ctx context.Context, tx pgx.Tx, project string) error {
-	_, err := store.LockRows(ctx, tx, `
-		select 1 from projects p
-		where p.key = $1
-			and exists (select 1 from project_controllers c where c.project_key = p.key and c.publication_revision is not null)
-		for no key update of p`, project)
-	return err
 }
 
 // readCreateParent reads, under a create's locks, the parent that the create names: the project

@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -974,15 +973,9 @@ func unboundedBecause(seen []apitest.BackendStatement, at int, apart, timeLeft b
 }
 
 func statementTimeoutWithin(setting, wanted string) bool {
-	const prefix = "set local statement_timeout = "
-	left, isTimeout := strings.CutPrefix(setting, prefix)
-	most, wantsTimeout := strings.CutPrefix(wanted, prefix)
-	if !isTimeout || !wantsTimeout {
-		return false
-	}
-	leftMS, leftErr := strconv.ParseInt(left, 10, 64)
-	mostMS, mostErr := strconv.ParseInt(most, 10, 64)
-	return leftErr == nil && mostErr == nil && leftMS >= 1 && leftMS <= mostMS
+	leftMS, isTimeout, leftErr := statementTimeoutOf(setting)
+	mostMS, wantsTimeout, mostErr := statementTimeoutOf(wanted)
+	return isTimeout && wantsTimeout && leftErr == nil && mostErr == nil && leftMS >= 1 && leftMS <= mostMS
 }
 
 const (
@@ -1284,7 +1277,6 @@ func everySearchStatementRunsInsideItsBoundedTransaction(t *testing.T, lists sea
 }
 
 func boundLeftBetween(seen []apitest.BackendStatement, fromAt, at int, from string) string {
-	const prefix = "set local statement_timeout = "
 	if fromAt < 0 {
 		return "the statement ran before " + from + ", whose answer it takes"
 	}
@@ -1298,8 +1290,8 @@ func boundLeftBetween(seen []apitest.BackendStatement, fromAt, at int, from stri
 			continue
 		}
 		for _, part := range strings.Split(seen[between].Sql, "; ") {
-			if part = strings.TrimSpace(part); strings.HasPrefix(part, prefix) {
-				settings = append(settings, part)
+			if _, sets, _ := statementTimeoutOf(part); sets {
+				settings = append(settings, strings.TrimSpace(part))
 			}
 		}
 	}
@@ -1308,7 +1300,7 @@ func boundLeftBetween(seen []apitest.BackendStatement, fromAt, at int, from stri
 	}
 	before := searchkit.SearchStatementBound.Milliseconds()
 	for _, setting := range settings {
-		left, err := strconv.ParseInt(strings.TrimPrefix(setting, prefix), 10, 64)
+		left, _, err := statementTimeoutOf(setting)
 		if err != nil || left < 1 || left >= before {
 			return fmt.Sprintf("the transaction ran %q between %s and the statement, want each statement_timeout 1 to %d ms, the bound less the time spent, and none longer than the one before it", settings, from, searchkit.SearchStatementBound.Milliseconds()-1)
 		}
@@ -1717,8 +1709,8 @@ func TestASearchFallsBackToItsKeywordsAfterItsBound(t *testing.T) {
 				w.Trace.BoundStart(meaning, bound)
 				apitest.HoldMeaningStatements(t, w.Database)
 			} else {
-				w.Served.MeaningArmsInline = true
-				w.Served.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
+				w.Served.Hooks.MeaningArmsInline = true
+				w.Served.Hooks.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
 					return []string{store.StatementTimeoutSetting(bound), "select pg_sleep(60)"}
 				}
 			}
