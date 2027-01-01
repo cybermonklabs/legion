@@ -119,9 +119,15 @@ func TestAnIssueWithNoMergedPullRequestReadsNoCheck(t *testing.T) {
 	apitest.CloseCheckStatus(t, database, issue, "done", true)
 }
 
-func TestACloseOfAMergedIssueWhoseStoredParentsLoopAnswers500(t *testing.T) {
+// TestACloseOfAMergedIssueWhoseStoredParentsLoopIsRefusedAndLogged holds the close of a merged issue whose
+// stored parents loop, rows written outside the API, to the depth limit's refusal (409 PARENT_INPUT on
+// v1), where it answered 500 INTERNAL. The issue's repository cannot be resolved, so its close checks
+// cannot run and the issue stays open. The loop is stored corruption, so the refusal also writes one
+// server log line that names the issue and the cause (INFRA-10393).
+func TestACloseOfAMergedIssueWhoseStoredParentsLoopIsRefusedAndLogged(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	logged, logger := apitest.ServerLog()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: logger})
 	issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "Merged below a loop of parents").Key
 	filed := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CLOSE", "title": "Its parent and its child"}, "alice")
 	apitest.RequireTaken(t, "file the other issue of the loop", filed, http.StatusCreated)
@@ -130,8 +136,17 @@ func TestACloseOfAMergedIssueWhoseStoredParentsLoopAnswers500(t *testing.T) {
 	apitest.SeedExec(t, database, "a loop of parents", `update issues set parent_key = case key when $1 then $2 else $1 end where key in ($1, $2)`,
 		issue, apitest.DecodeBody[model.Issue](t, filed).Key)
 
-	apitest.RequireRefused(t, closeCheckPatch(t, handler, issue, "done"), http.StatusInternalServerError, "INTERNAL")
+	apitest.RequireRefused(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, "PARENT_INPUT", issue, "deeper than", "loops")
 	apitest.CloseCheckStatus(t, database, issue, "triage", false)
+	lines := 0
+	for line := range strings.SplitSeq(logged.String(), "\n") {
+		if strings.Contains(line, " issue="+issue+" ") && strings.Contains(line, "cause=parent_chain_past_limit") {
+			lines++
+		}
+	}
+	if lines != 1 {
+		t.Errorf("the refused close of %s wrote %d server log lines naming it and the cause, want 1; log:\n%s", issue, lines, logged)
+	}
 }
 
 func TestACloseOfAMergedIssueWithNoVerificationDocumentIsTaken(t *testing.T) {
