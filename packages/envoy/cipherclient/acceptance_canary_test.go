@@ -95,7 +95,7 @@ func canaryCredentialRequest(t *testing.T, target string, logger *slog.Logger, b
 			return 0, err
 		}
 		credential, err := cipherclient.NewSessionCredential(cipherclient.SessionCredentialConfig{
-			Origin: u.Scheme + "://" + u.Host, Log: logger,
+			Getenv: os.Getenv, Origin: u.Scheme + "://" + u.Host, Log: logger,
 		})
 		if err != nil {
 			return 0, err

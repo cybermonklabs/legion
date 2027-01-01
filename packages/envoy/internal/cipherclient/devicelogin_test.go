@@ -68,12 +68,9 @@ func TestDeviceLoginBrokerURLAndSessionName(t *testing.T) {
 	}
 }
 
-// Not parallel: this test sets the process-wide trade attempt budget.
+// Not parallel: it times the trade against a 100 ms budget, which a parallel run's load can stretch.
 func TestDeviceLoginTradeStopsWhileAnotherProcessHoldsTheLock(t *testing.T) {
 	const budget = 100 * time.Millisecond
-	previous := deviceLoginAttempt
-	deviceLoginAttempt = budget
-	t.Cleanup(func() { deviceLoginAttempt = previous })
 
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
 		return http.StatusOK, map[string]any{"access_token": "fixture-exchanged", "token_type": "DPoP", "expires_in": 3600}
@@ -93,7 +90,7 @@ func TestDeviceLoginTradeStopsWhileAnotherProcessHoldsTheLock(t *testing.T) {
 	if err := os.Chtimes(lock, fresh, fresh); err != nil {
 		t.Fatal(err)
 	}
-	login, err := NewDeviceLoginIdentity(path, broker.Address(), ownHTTPClient(t))
+	login, err := deviceLoginSource(getenvOf(map[string]string{BrokerURLVar: broker.URL(), DeviceLoginFileVar: path, tradeAttemptVar: "100"}), ownHTTPClient(t))
 	if err != nil {
 		t.Fatal(err)
 	}

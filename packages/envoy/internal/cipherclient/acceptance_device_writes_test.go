@@ -14,8 +14,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/cipheraddr"
 )
 
 const (
@@ -214,7 +212,10 @@ func TestDeviceLoginWriterChild(t *testing.T) {
 		r.Header.Set("X-Test-Writer", writer)
 		return transport.RoundTrip(r)
 	})}
-	login, err := NewDeviceLoginIdentity(os.Getenv("TEST_DEVICE_LOGIN_WRITE_PATH"), cipheraddr.New(os.Getenv("TEST_DEVICE_LOGIN_WRITE_BROKER")), client)
+	login, err := deviceLoginSource(getenvOf(map[string]string{
+		BrokerURLVar: os.Getenv("TEST_DEVICE_LOGIN_WRITE_BROKER"), DeviceLoginFileVar: os.Getenv("TEST_DEVICE_LOGIN_WRITE_PATH"),
+		tradeAttemptVar: os.Getenv(tradeAttemptVar),
+	}), client)
 	if err != nil {
 		t.Fatal("could not construct the device login writer")
 	}

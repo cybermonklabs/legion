@@ -31,11 +31,13 @@ const (
 // set, is the public origin the proof names when the request goes to the Kubernetes Service.
 type TokenFiles struct{ TokenFile, KeyFile, URL, ProofOrigin string }
 
-// DispatchTokenFiles resolves the file-backed Dispatch credential from the environment.
-// The boolean is true when either file variable is set, including when the settings are refused.
+// DispatchTokenFiles resolves the file-backed Dispatch credential from the settings getenv
+// reads. getenv is required, since DispatchTokenFiles reads no setting from the process
+// environment itself. The boolean is true when either file variable is set, including when the
+// settings are refused.
 func DispatchTokenFiles(getenv func(string) string) (TokenFiles, bool, error) {
 	if getenv == nil {
-		getenv = os.Getenv
+		return TokenFiles{}, false, errors.New("DispatchTokenFiles getenv is required: pass the function that reads each setting, such as os.Getenv")
 	}
 	token, key := getenv(dispatchTokenFileVar), getenv(dispatchDPoPKeyFileVar)
 	if token == "" && key == "" {

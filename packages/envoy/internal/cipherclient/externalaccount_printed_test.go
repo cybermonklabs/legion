@@ -17,7 +17,6 @@ import (
 	"cloud.google.com/go/auth/credentials"
 
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
-	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -288,7 +287,7 @@ func TestARefusalAtIAMCredentialsImpersonationNamesIt(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), secret) || strings.ContainsAny(err.Error(), "\r\n") {
 		t.Fatalf("Token: %v; want a one-line refusal without the answer's message", err)
 	}
-	for _, want := range []string{"robot@example.iam.gserviceaccount.com", "external_account", credentialsFileVar, "IAM", redact.Answered(http.StatusForbidden, []byte(`{"error":{"status":"PERMISSION_DENIED"}}`))} {
+	for _, want := range []string{"robot@example.iam.gserviceaccount.com", "external_account", credentialsFileVar, "IAM", "the server answered HTTP 403 PERMISSION_DENIED"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("Token: %q, which does not name %q", err, want)
 		}
@@ -301,16 +300,14 @@ func TestOnlyTheLibrarysOwnQuoteIsReadAsAnAnswer(t *testing.T) {
 	google, named := "Google's token service", "the credential's token service"
 	prefixes := map[string]string{}
 	for _, row := range []struct {
-		name, tokenURL, text, service string
-		status                        int
-		code                          string
+		name, tokenURL, text, service, answer string
 	}{
-		{"the library's quote of a refusal", mtls, `credentials: status code 403: {"error":"access_denied","error_description":"echo"}`, google, 403, "access_denied"},
-		{"the library's quote of a body of many lines", mtls, "credentials: status code 400: {\n  \"error\": \"invalid_target\",\n  \"error_description\": \"echo\"\n}\n", google, 400, "invalid_target"},
-		{"a credential that names no token_url", "", `credentials: status code 403: {"error":"access_denied"}`, google, 403, "access_denied"},
-		{"control: a token_url of another service", "https://sts.example/v1/token", `credentials: status code 403: {"error":"access_denied"}`, named, 403, "access_denied"},
-		{"another wording", mtls, `credentials: HTTP 403: {"error":"access_denied"}`, "", 0, ""},
-		{"an error that quotes the library's words further in", mtls, `a certificate parse error containing credentials: status code 403: {"error":"access_denied"}`, "", 0, ""},
+		{"the library's quote of a refusal", mtls, `credentials: status code 403: {"error":"access_denied","error_description":"echo"}`, google, "the server answered HTTP 403 access_denied"},
+		{"the library's quote of a body of many lines", mtls, "credentials: status code 400: {\n  \"error\": \"invalid_target\",\n  \"error_description\": \"echo\"\n}\n", google, "the server answered HTTP 400 invalid_target"},
+		{"a credential that names no token_url", "", `credentials: status code 403: {"error":"access_denied"}`, google, "the server answered HTTP 403 access_denied"},
+		{"control: a token_url of another service", "https://sts.example/v1/token", `credentials: status code 403: {"error":"access_denied"}`, named, "the server answered HTTP 403 access_denied"},
+		{"another wording", mtls, `credentials: HTTP 403: {"error":"access_denied"}`, "", ""},
+		{"an error that quotes the library's words further in", mtls, `a certificate parse error containing credentials: status code 403: {"error":"access_denied"}`, "", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var fields credentialFields
@@ -318,12 +315,12 @@ func TestOnlyTheLibrarysOwnQuoteIsReadAsAnAnswer(t *testing.T) {
 			fields.Source = &credentialSource{Certificate: &certificateSource{}}
 			got := externalAccountFailure(fields, &oauthrefusal.Recorder{}, errors.New(row.text))
 			if row.service == "" {
-				if got != redact.ClassRequestFailed {
-					t.Fatalf("externalAccountFailure(%q) = %q; want %q, the class of a failure that is no answer", row.text, got, redact.ClassRequestFailed)
+				if want := "the request failed"; got != want {
+					t.Fatalf("externalAccountFailure(%q) = %q; want %q, the class of a failure that is no answer", row.text, got, want)
 				}
 				return
 			}
-			answer := ": " + redact.Answered(row.status, []byte(`{"error":"`+row.code+`"}`))
+			answer := ": " + row.answer
 			prefix, ok := strings.CutSuffix(got, answer)
 			if !ok || prefix == "" || strings.ContainsAny(got, "\r\n") || strings.Contains(got, "echo") {
 				t.Fatalf("externalAccountFailure(%q) = %q; want one line naming the service, then %q", row.text, got, answer)

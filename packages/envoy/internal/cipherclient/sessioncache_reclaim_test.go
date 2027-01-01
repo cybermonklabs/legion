@@ -5,6 +5,7 @@ package cipherclient
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/cipheraddr"
 )
 
 // Not parallel: captures the process's standard error.
@@ -332,12 +335,9 @@ type sessionCacheForeignInfo struct {
 
 func (f sessionCacheForeignInfo) Sys() any { return &f.stat }
 
-// Not parallel: sets the process-wide device trade attempt budget.
+// Not parallel: it times the request against a 100 ms budget, which a parallel run's load can stretch.
 func TestSessionCredentialDeviceLockAttempt(t *testing.T) {
 	const budget = 100 * time.Millisecond
-	previous := deviceLoginAttempt
-	deviceLoginAttempt = budget
-	t.Cleanup(func() { deviceLoginAttempt = previous })
 	broker, trades := cacheAuditBroker(t, nil)
 	path := filepath.Join(t.TempDir(), "device-login.json")
 	now := time.Now()
@@ -345,7 +345,7 @@ func TestSessionCredentialDeviceLockAttempt(t *testing.T) {
 		CredentialID: "fixture-login", RefreshToken: "fixture-refresh", Broker: broker,
 		ExpiresAt: now.Add(time.Hour), AccessToken: "fixture-access", AccessExpiresAt: now.Add(time.Hour),
 	})
-	cfg := cacheAuditConfig(t, map[string]string{IdentityVar: IdentityDeviceLogin, BrokerURLVar: broker, DeviceLoginFileVar: path})
+	cfg := cacheAuditConfig(t, map[string]string{IdentityVar: IdentityDeviceLogin, BrokerURLVar: broker, DeviceLoginFileVar: path, tradeAttemptVar: "100"})
 	c, err := NewSessionCredential(cfg)
 	if err != nil {
 		t.Fatal("construct session credential")
@@ -382,4 +382,90 @@ func TestSessionCredentialDeviceLockAttempt(t *testing.T) {
 		}
 	}
 	t.Error("the public request did not take a lock in an enabled session cache")
+}
+
+//nolint:paralleltest // t.Setenv of AGENT_SECRETS_TRADE_ATTEMPT_MS
+func TestTheTradeAttemptBudgetIsReadThroughGetenvAlone(t *testing.T) {
+	const setting = "AGENT_SECRETS_TRADE_ATTEMPT_MS"
+	const budget = 200 * time.Millisecond
+	const watchdog = 6 * budget
+	for _, subject := range []struct {
+		name  string
+		trade func(t *testing.T, ctx context.Context, env map[string]string, key *ecdsa.PrivateKey) error
+	}{
+		{"a session credential", func(t *testing.T, ctx context.Context, env map[string]string, _ *ecdsa.PrivateKey) error {
+			cfg := cacheAuditConfig(t, env)
+			c, err := NewSessionCredential(cfg)
+			if err != nil {
+				t.Fatal("construct session credential")
+			}
+			_, err = credentialCall(ctx, c.Transport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+				t.Error("the service saw a request while another process held the device-login lock")
+				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+			})), cfg.Origin+"/service")
+			return err
+		}},
+		{"a client of MachineIdentity's device login", func(t *testing.T, ctx context.Context, env map[string]string, key *ecdsa.PrivateKey) error {
+			login, err := MachineIdentity(getenvOf(env))
+			if err != nil {
+				t.Fatal("read the device-login identity")
+			}
+			client, err := New(Config{BrokerURL: cipheraddr.New(env[BrokerURLVar]), Key: key, Subject: login, HTTP: ownHTTPClient(t)})
+			if err != nil {
+				t.Fatal("construct the broker client")
+			}
+			_, err = client.Token(ctx)
+			return err
+		}},
+	} {
+		for _, row := range []struct {
+			name, inGetenv, inProcess string
+			heeded                    bool
+		}{
+			{"in getenv", "200", "", true},
+			{"in the process environment alone", "", "200", false},
+		} {
+			t.Run(subject.name+", the setting "+row.name, func(t *testing.T) {
+				t.Setenv(setting, row.inProcess)
+				broker, trades := cacheAuditBroker(t, nil)
+				path := filepath.Join(t.TempDir(), "device-login.json")
+				key := testKey(t)
+				now := time.Now()
+				writeDeviceLoginSpendFile(t, path, key, deviceLoginCorpusFields{
+					CredentialID: "fixture-login", RefreshToken: "fixture-refresh", Broker: broker,
+					ExpiresAt: now.Add(time.Hour), AccessToken: "fixture-access", AccessExpiresAt: now.Add(time.Hour),
+				})
+				lock := path + ".lock"
+				lockInfo := []byte("1 01234567-89ab-4cde-8fab-0123456789ab\n")
+				writeTradeFixture(t, lock, lockInfo)
+				fresh := now.Add(time.Minute)
+				if err := os.Chtimes(lock, fresh, fresh); err != nil {
+					t.Fatal("keep the other holder's device lock fresh through the watchdog")
+				}
+				env := map[string]string{IdentityVar: IdentityDeviceLogin, BrokerURLVar: broker, DeviceLoginFileVar: path}
+				if row.inGetenv != "" {
+					env[setting] = row.inGetenv
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				stop := time.AfterFunc(watchdog, cancel)
+				defer stop.Stop()
+				started := time.Now()
+				err := subject.trade(t, ctx, env, key)
+				elapsed := time.Since(started)
+				t.Logf("the trade returned after %s, deadline exceeded %t, cancelled by the %s watchdog %t", elapsed, errors.Is(err, context.DeadlineExceeded), watchdog, errors.Is(err, context.Canceled))
+				if row.heeded && (!errors.Is(err, context.DeadlineExceeded) || elapsed < budget || elapsed >= watchdog) {
+					t.Errorf("with %s=%s in getenv, the trade behind a held device-login lock returned after %s, deadline exceeded %t; want its %s budget to end it before the %s watchdog",
+						setting, row.inGetenv, elapsed, errors.Is(err, context.DeadlineExceeded), budget, watchdog)
+				}
+				if !row.heeded && (!errors.Is(err, context.Canceled) || elapsed < watchdog) {
+					t.Errorf("with %s=%s in the process environment alone, the trade behind a held device-login lock returned after %s, deadline exceeded %t; want it to wait until the %s watchdog cancelled it",
+						setting, row.inProcess, elapsed, errors.Is(err, context.DeadlineExceeded), watchdog)
+				}
+				if len(trades) != 0 || !bytes.Equal(readCredentialFixture(t, lock), lockInfo) {
+					t.Error("the trade reached the broker or changed the other holder's lock")
+				}
+			})
+		}
+	}
 }

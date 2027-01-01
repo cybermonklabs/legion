@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,8 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/googleidentity"
 )
 
-// SessionCredentialConfig names the HTTP origin and the session to trade for. Origin is
-// scheme://host[:port]. An empty Session follows the environment's rules. AsOf requires Read.
+// SessionCredentialConfig names the HTTP origin and the session to trade for. Getenv is
+// required: the credential reads each setting through it, and none from the process environment
+// itself. Origin is scheme://host[:port]. An empty Session follows the environment's rules. AsOf
+// requires Read.
 type SessionCredentialConfig struct {
 	Getenv    func(string) string
 	Origin    string
@@ -40,6 +41,9 @@ type SessionCredential struct {
 	cfg       SessionCredentialConfig
 	read      *ReadTrade
 	newClient func(context.Context, func(string) string, string, *ReadTrade, SessionClientOptions) (*SessionClient, error)
+
+	attemptRead sync.Once
+	attempt     time.Duration
 
 	mu        ctxlock.Mutex
 	client    *SessionClient
@@ -65,7 +69,7 @@ func NewSessionCredential(cfg SessionCredentialConfig) (*SessionCredential, erro
 		return nil, errors.New("session credential AsOf requires Read")
 	}
 	if cfg.Getenv == nil {
-		cfg.Getenv = os.Getenv
+		return nil, errors.New("session credential Getenv is required: pass the function that reads each setting, such as os.Getenv")
 	}
 	cfg.Origin = origin
 	cfg.Session = strings.TrimSpace(cfg.Session)
@@ -107,6 +111,13 @@ func sessionEnvironment(getenv func(string) string) func(string) string {
 		values[name] = value
 		return value
 	}
+}
+
+// attemptBudget is the trade attempt budget, read through cfg.Getenv at the first request: the
+// constructor reads no setting.
+func (c *SessionCredential) attemptBudget() time.Duration {
+	c.attemptRead.Do(func() { c.attempt = deviceLoginTradeAttempt(c.cfg.Getenv(tradeAttemptVar)) })
+	return c.attempt
 }
 
 func (c *SessionCredential) freshHeldToken() bool {
@@ -154,7 +165,7 @@ func retryableIdentityRead(err error) bool {
 }
 
 func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) {
-	ctx = withLockWaitDeadline(ctx, time.Now().Add(deviceLoginAttempt))
+	ctx = withLockWaitDeadline(ctx, c.attemptBudget())
 	waits, stop := lockWaitContext(ctx)
 	defer stop()
 	if err := c.mu.LockContext(waits); err != nil {
@@ -240,21 +251,28 @@ func attemptWaitError(ctx context.Context, err error, holder string) error {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	return fmt.Errorf("wait for %s: it ran past the %s trade attempt budget (AGENT_SECRETS_TRADE_ATTEMPT_MS): %w", holder, deviceLoginAttempt, err)
+	wait, _ := ctx.Value(lockWaitDeadline{}).(lockWait)
+	return fmt.Errorf("wait for %s: it ran past the %s trade attempt budget (%s): %w", holder, wait.budget, tradeAttemptVar, err)
 }
 
 type lockWaitDeadline struct{}
 
-func withLockWaitDeadline(ctx context.Context, deadline time.Time) context.Context {
-	if earlier, ok := ctx.Value(lockWaitDeadline{}).(time.Time); ok && earlier.Before(deadline) {
+type lockWait struct {
+	deadline time.Time
+	budget   time.Duration
+}
+
+func withLockWaitDeadline(ctx context.Context, budget time.Duration) context.Context {
+	wait := lockWait{deadline: time.Now().Add(budget), budget: budget}
+	if earlier, ok := ctx.Value(lockWaitDeadline{}).(lockWait); ok && earlier.deadline.Before(wait.deadline) {
 		return ctx
 	}
-	return context.WithValue(ctx, lockWaitDeadline{}, deadline)
+	return context.WithValue(ctx, lockWaitDeadline{}, wait)
 }
 
 func lockWaitContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	if deadline, ok := ctx.Value(lockWaitDeadline{}).(time.Time); ok {
-		return context.WithDeadline(ctx, deadline)
+	if wait, ok := ctx.Value(lockWaitDeadline{}).(lockWait); ok {
+		return context.WithDeadline(ctx, wait.deadline)
 	}
 	return context.WithCancel(ctx)
 }

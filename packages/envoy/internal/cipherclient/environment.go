@@ -200,7 +200,12 @@ func deviceLoginSource(getenv func(string) string, client *http.Client) (*Device
 	if err != nil {
 		return nil, err
 	}
-	return NewDeviceLoginIdentity(path, cipheraddr.New(broker), client)
+	login, err := NewDeviceLoginIdentity(path, cipheraddr.New(broker), client)
+	if err != nil {
+		return nil, err
+	}
+	login.attempt = deviceLoginTradeAttempt(getenv(tradeAttemptVar))
+	return login, nil
 }
 
 func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {

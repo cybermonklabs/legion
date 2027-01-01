@@ -7,8 +7,9 @@ import (
 )
 
 // SessionCredentialConfig names the one HTTP origin the credential can serve as
-// scheme://host[:port]. Set Session to "" to follow the environment's session rules.
-// AsOf requires Read.
+// scheme://host[:port]. Getenv is required: the credential reads each setting through it, and
+// none from the process environment itself. Set Session to "" to follow the environment's session
+// rules. AsOf requires Read.
 type SessionCredentialConfig = internal.SessionCredentialConfig
 
 // SessionCredential provides a Transport that signs requests to its configured origin.
@@ -31,8 +32,8 @@ var ErrDeviceLoginReplaced = internal.ErrDeviceLoginReplaced
 // IsFinalRefusal reports whether a trade failed in a way no retry cures.
 func IsFinalRefusal(err error) bool { return internal.IsFinalRefusal(err) }
 
-// NewSessionCredential validates the config. The first request reads the environment and
-// obtains a credential for that origin.
+// NewSessionCredential validates the config and refuses one with no Getenv. The first request
+// reads the settings through Getenv and obtains a credential for that origin.
 func NewSessionCredential(cfg SessionCredentialConfig) (*SessionCredential, error) {
 	return internal.NewSessionCredential(cfg)
 }
@@ -42,8 +43,9 @@ func NewSessionCredential(cfg SessionCredentialConfig) (*SessionCredential, erro
 // Kubernetes Service.
 type TokenFiles = internal.TokenFiles
 
-// DispatchTokenFiles reads the settings for the Dispatch file-backed credential. It returns
-// false when both file variables are unset. If either is set, the pair and DISPATCH_URL are required.
+// DispatchTokenFiles reads the settings for the Dispatch file-backed credential through getenv,
+// which is required. It returns false when both file variables are unset. If either is set, the
+// pair and DISPATCH_URL are required.
 func DispatchTokenFiles(getenv func(string) string) (TokenFiles, bool, error) {
 	return internal.DispatchTokenFiles(getenv)
 }

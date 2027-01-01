@@ -49,9 +49,10 @@ func (e *deviceLoginOver) Unwrap() error { return e.kind }
 
 // DeviceLoginIdentity is this machine's device login, kept in the file DeviceLoginFile names.
 type DeviceLoginIdentity struct {
-	path   string
-	broker cipheraddr.Address
-	http   *http.Client
+	path    string
+	broker  cipheraddr.Address
+	http    *http.Client
+	attempt time.Duration
 
 	mu      ctxlock.Mutex
 	binding deviceLoginBinding
@@ -65,7 +66,9 @@ type deviceLoginBinding struct {
 	scopes                           []string
 }
 
-// NewDeviceLoginIdentity checks brokerURL and reads nothing.
+// NewDeviceLoginIdentity checks brokerURL and reads nothing. Its trades take the default
+// attempt budget, 30 s; the device login of MachineIdentity(getenv) takes
+// AGENT_SECRETS_TRADE_ATTEMPT_MS from getenv.
 func NewDeviceLoginIdentity(path string, brokerURL cipheraddr.Address, client *http.Client) (*DeviceLoginIdentity, error) {
 	broker, err := deviceLoginBroker(brokerURL)
 	if err != nil {
@@ -74,7 +77,7 @@ func NewDeviceLoginIdentity(path string, brokerURL cipheraddr.Address, client *h
 	if client == nil {
 		client = HTTPClient()
 	}
-	return &DeviceLoginIdentity{path: path, broker: broker, http: client}, nil
+	return &DeviceLoginIdentity{path: path, broker: broker, http: client, attempt: deviceLoginAttemptLimit}, nil
 }
 
 type brokerAddressError string
@@ -167,8 +170,8 @@ func checkDeviceLoginBroker(fileBroker, broker string, scopes []string) error {
 		deviceLoginFileNamed, BrokerURLVar, deviceLoginCommandFor(scopes))
 }
 
-func leastAccessLifeMs(leastLife time.Duration, lifeSeconds float64) time.Duration {
-	margin := 2 * deviceLoginAttempt
+func leastAccessLifeMs(attempt, leastLife time.Duration, lifeSeconds float64) time.Duration {
+	margin := 2 * attempt
 	if leastLife == 0 || lifeSeconds == 0 {
 		return margin
 	}
@@ -207,7 +210,7 @@ func (d *DeviceLoginIdentity) Spend(ctx context.Context, leastLife time.Duration
 			return &deviceLoginOver{kind: ErrDeviceLoginReplaced, text: fmt.Sprintf("%s holds another login than the one this process started with, since %s ran again; start a new session to trade the new one: the secrets broker keeps a session's name for the principal that wrote under it, and each Dispatch sign-in is a principal of its own, as is each person's machine login, so this session started again is refused, except where a machine login replaced the same person's machine login, which this process cannot tell, since the login file names no person", deviceLoginFileNamed, deviceLoginCommand)}
 		}
 		original := login
-		least := leastAccessLifeMs(leastLife, login.accessLifeSeconds)
+		least := leastAccessLifeMs(d.attempt, leastLife, login.accessLifeSeconds)
 		refreshed := d.refreshBeforeTrade || login.accessToken == "" || login.accessExpiresAt.Sub(time.Now().Truncate(time.Millisecond)) < least
 		if refreshed {
 			login, err = d.refreshDeviceLogin(ctx, login, held)
@@ -295,7 +298,7 @@ func (d *DeviceLoginIdentity) refreshDeviceLogin(ctx context.Context, login devi
 		} else if !ok {
 			return deviceLoginRecord{}, deviceLoginLockLost(deviceLoginLockStale)
 		}
-		attempt, cancel := context.WithTimeout(ctx, deviceLoginAttempt/2)
+		attempt, cancel := context.WithTimeout(ctx, d.attempt/2)
 		request, err := http.NewRequestWithContext(attempt, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 		if err != nil {
 			cancel()
