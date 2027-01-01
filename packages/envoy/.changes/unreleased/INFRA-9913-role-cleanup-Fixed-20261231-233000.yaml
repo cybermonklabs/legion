@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+  Once a project turns private, a session whose token does not name it also loses its roles of that project where
+  the role service serves them, so the next session of the project gets the role. Such a holder gets no mail. An edge
+  listener gives back each role of a project that the session's token does not list. The registration that shows it
+  succeeds, or is refused for its topics as before, and the listener gives the role back a moment later, so its answer
+  carries no warning about the role. The log line `listener released a role claim of a private project the session's
+  token does not name`, or the edge listener's own, names the session and the role. While the role moves or the role
+  service does not answer, the role waits for the session's next registration, and the log says `listener did not
+  finish giving a role back that its session may no longer hold`. Where a newer registration of the session names the
+  project, the session has the role at the end: for thirty seconds after such a release the listener claims the role
+  back if nobody holds it. For a role that a listener serves nothing changes.
+
+  A message that a listener passes on to the role service names its sender's title and its roles of both sides, as
+  one that the listener delivers itself does. Before, it named the sender's session id alone. A listener that took the
+  hub for one without a role service serves no role any more once it reads the record of one of the two groups, until
+  it has read the other, which it then does at once. The answer to an unsubscribe, a claim or a registration does not
+  name the role of a private project's controller that the caller may not know of. And a claim that landed at the role
+  service is answered as held, also where the session's interest record was not written. Before, the answer said that
+  nothing was changed.
+time: 2026-12-31T23:30:00Z
+custom:
+  Issue: INFRA-9913

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -75,7 +76,7 @@ func TestTheServiceGetsTheCallersOwnRightsAndNotTheListeners(t *testing.T) {
 	t.Parallel()
 	rig := onlyService(t)
 	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
-	calls := rig.watchCalls(t)
+	calls := rig.watchActs(t)
 	rig.takes(t, token, sidesHolder, sidesRole)
 	requireStatus(t, rig.publish(t, token, sidesHolder, sidesRole, "rights"), http.StatusOK, "a send")
 	requireStatus(t, rig.call(t, http.MethodGet, token, "/v1/roles/"+sidesRole, ""), http.StatusOK, "a lookup")
@@ -115,16 +116,61 @@ func TestTheServiceGetsTheCallersOwnRightsAndNotTheListeners(t *testing.T) {
 
 func (r *sidesRig) watchCalls(t *testing.T) <-chan *natsgo.Msg {
 	t.Helper()
+	return r.watch(t, "*")
+}
+
+// watchActs is watchCalls without the list of the holders, which a stamp has read beside a send at a time of its own.
+func (r *sidesRig) watchActs(t *testing.T) <-chan *natsgo.Msg {
+	t.Helper()
+	return r.watch(t, native.RoleSendVerb, native.RoleCallVerbClaim, native.RoleCallVerbRelease, native.RoleCallVerbRead)
+}
+
+func (r *sidesRig) watch(t *testing.T, verbs ...string) <-chan *natsgo.Msg {
+	t.Helper()
 	conn := testnats.Connect(t, r.url)
 	t.Cleanup(conn.Close)
 	calls := make(chan *natsgo.Msg, 64)
-	if _, err := conn.ChanSubscribe(native.RoleServicePrefix+"*.listener.>", calls); err != nil {
-		t.Fatal(err)
+	for _, verb := range verbs {
+		if _, err := conn.ChanSubscribe(native.RoleServicePrefix+verb+".listener.>", calls); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := conn.Flush(); err != nil {
 		t.Fatal(err)
 	}
 	return calls
+}
+
+func TestAMessageThatIsPassedOnNamesItsSendersTitleAndRolesOfBothSides(t *testing.T) {
+	t.Parallel()
+	const own, title, folder = "INFRA.of-the-sender", "the sender's title", "/the/senders/folder"
+	rig := onlyService(t)
+	epoch := rig.takes(t, rig.register(t, sidesHolder, "epoch-1", "INFRA"), sidesHolder, sidesRole)
+	token := rig.signedIn(t, sidesOther, "INFRA", "PRIV")
+	requireStatus(t, rig.claimRole(t, token, subscribeRoute, map[string]any{
+		"session_id": sidesOther, "client_instance_id": "epoch-1", "self_subscribed": true, "topics": []string{},
+		"title": title, "dir": folder, "delivery": map[string]any{"consumer": true, "epoch": "epoch-1"},
+	}), http.StatusOK, "the sender's registration")
+	for _, role := range []string{sidesSmall, own, sidesSecret} {
+		rig.takes(t, token, sidesOther, role)
+	}
+	rig.makePrivate(t, "PRIV")
+	requireStatus(t, rig.publish(t, token, sidesOther, sidesRole, "stamped"), http.StatusOK, "the send")
+
+	page := asksAsSession(t, rig, sidesHolder, native.RoleCallVerbCatchup, native.RoleCatchupRequest{
+		HeldRole: native.HeldRole{Role: "reviewer", Project: "INFRA", HolderEpoch: epoch},
+	}, native.EncodeRoleCatchupRequest, native.DecodeRoleCatchupAnswer)
+	if len(page.Copies) != 1 {
+		t.Fatalf("UNKNOWN: the holder reads %+v at the service, want the one message\n%s", page, rig.serviceLogs)
+	}
+	var sent contracts.Envelope
+	if err := json.Unmarshal([]byte(page.Copies[0].Body), &sent); err != nil {
+		t.Fatal(err)
+	}
+	want := &contracts.EnvelopeSender{SessionID: sidesOther, Title: title, Machine: "test-machine", Cwd: folder, Roles: []string{own, sidesSmall}}
+	if !reflect.DeepEqual(sent.Sender, want) {
+		t.Errorf("the message at the service names its sender as %+v, want %+v, without the role of the private project", sent.Sender, want)
+	}
 }
 
 func TestACallerWhoseSignInNamesNoProjectWorksOnTheServiceAsToday(t *testing.T) {

@@ -511,7 +511,7 @@ func TestADaemonsSendThatIsNotKeptIsPassedOnAsTheDaemonsOwn(t *testing.T) {
 	rig := onlyService(t)
 	later := rig.serviceOnAClock(t)
 	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
-	calls := rig.watchCalls(t)
+	calls := rig.watchActs(t)
 	once := map[string]any{"keep": false}
 
 	if refused := roleRefusalOf(t, "a daemon's send to a role that nobody holds", rig.daemonSends(t, sidesRole, once)); refused.Reason != roles.Unclaimed || refused.Holder != "" {
@@ -747,7 +747,7 @@ func TestACallerWhoseRightsSayWhetherItIsAMemberIsServedWithoutThatWord(t *testi
 		t.Run(member, func(t *testing.T) {
 			role, session := "INFRA.of-"+member, "ses_rights_"+member
 			token := rig.registerAs(t, session, sidesPerson, member, "INFRA")
-			calls := rig.watchCalls(t)
+			calls := rig.watchActs(t)
 			rig.takes(t, token, session, role)
 			requireStatus(t, rig.publish(t, token, session, role, "rights-"+member), http.StatusOK, "a send")
 			requireStatus(t, rig.call(t, http.MethodGet, token, "/v1/roles/"+role, ""), http.StatusOK, "a lookup")

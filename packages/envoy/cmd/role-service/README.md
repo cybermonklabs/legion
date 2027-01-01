@@ -327,10 +327,11 @@ A record serves for 10 seconds from the moment its read was sent.
   It hears "try again" while this service does not answer or states no `number` for a group, so run no replica of an earlier release beside a group on `service`.
   It can hear it for 10 seconds after each change of a group's record too, since a replica of this service goes by the old record for that long.
 
-- The stamp of a message that the listener delivers itself names its sender's roles of both sides.
+- The stamp of a message that the listener delivers itself or passes on names its sender's title and its roles of both sides.
   Those of this service come from the last list that the listener has read, however old, and from each claim and release that it has passed on since.
   No send waits for a list.
-  A message to a role of this service goes out from here, and its stamp is the sender's session id alone.
+  This service keeps a stamp only where a listener states it for the session whose message it passes on.
+  A message that a session sends here itself names the session's id alone.
 
 The listener's `/metrics` say how it reads:
 

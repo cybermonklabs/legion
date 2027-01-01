@@ -173,7 +173,7 @@ func (r *sidesRig) followSides(t *testing.T) {
 
 func (r *sidesRig) followSidesOn(t *testing.T, clk clock.Clock) {
 	t.Helper()
-	sides, err := newRoleSides(r.harness.client, "test-machine", nil, r.met, r.harness.config.logger, func(err error) { t.Errorf("the router ends the listener: %v", err) })
+	sides, err := newRoleSides(r.harness.client, "test-machine", r.projects, r.met, r.harness.config.logger, func(err error) { t.Errorf("the router ends the listener: %v", err) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,10 +210,14 @@ func (r *sidesRig) followSidesOn(t *testing.T, clk clock.Clock) {
 
 func (r *sidesRig) signedIn(t *testing.T, session string, projects ...string) string {
 	t.Helper()
-	token := "sides-token-of-" + session
+	token := "sides-token-of-" + session + "-" + strings.Join(projects, "-")
 	answer := sessionAnswer(session, "outside@example.com", r.caller.JKT())
-	answer.ProjectScope, answer.Projects, answer.ProjectsCheckedAt = ciphertoken.ProjectScopeNamed, projects, time.Now().UnixMilli()
-	authority, err := native.EncodeTokenAnswer(native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: projects, OnBehalfOf: "person:outside@example.com"})
+	scope := ciphertoken.ProjectScopeNamed
+	if len(projects) > 1 {
+		scope = ciphertoken.ProjectScopePerson
+	}
+	answer.ProjectScope, answer.Projects, answer.ProjectsCheckedAt = scope, projects, time.Now().UnixMilli()
+	authority, err := native.EncodeTokenAnswer(native.CanonicalScope{Scope: scope, Projects: projects, OnBehalfOf: "person:outside@example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}

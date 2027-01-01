@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -503,6 +504,117 @@ func TestTheClientRepeatsAClaimThatTheServiceLeftOpenWithAConditionAndTakesTheRo
 				t.Errorf("the lease is %+v (holder %+v), want %s with epoch %d", lease, lease.Holder, holder, epoch)
 			}
 		})
+	}
+}
+
+// newLaneRig has the interest row of sidesHolder follow the notices of the controller of PRIV, which is private. So each
+// write of the row reads who holds the controller's role. After moves, the next call finds that the listener serves
+// that role, and hears that the role moves once it reads who holds it.
+func newLaneRig(t *testing.T) (rig *sidesRig, controller string, moves func()) {
+	t.Helper()
+	lane := contracts.LegionNoticeTopicPrefix + "priv" + contracts.ControllerNoticeSuffix
+	controller, _ = bus.ControllerNoticeRole(lane)
+	rig = newSidesRig(t, onListener(sidesSmall, controller), onService())
+	rig.register(t, sidesHolder, "epoch-1", "INFRA")
+	rig.makePrivate(t, "PRIV")
+	row, held := rig.deps.registry.Cached(sidesHolder)
+	if !held {
+		t.Fatal("UNKNOWN: the listener holds no interest row of the session that it has just registered")
+	}
+	row.Topics = append(slices.Clone(row.Topics), lane)
+	value, err := json.Marshal(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rows.Put(sidesHolder, value); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the listener to hold the row with the notice lane", func() bool {
+		row, _ := rig.deps.registry.Cached(sidesHolder)
+		return slices.Contains(row.Topics, lane)
+	})
+	return rig, controller, rig.refusesFrom(controller, 2, rig.deps.sides.away(controller, roleMoves))
+}
+
+// refusesFrom gives what has the registry hear err from this ask on, whenever it asks whether the listener serves role.
+func (r *sidesRig) refusesFrom(role string, ask int32, err error) func() {
+	var asked atomic.Int32
+	return func() {
+		asked.Store(0)
+		r.deps.registry.GuardRoles(func(of string) error {
+			if of == role && asked.Add(1) >= ask {
+				return err
+			}
+			return r.deps.sides.serves(of)
+		}, r.deps.sides.namesHolder)
+	}
+}
+
+func (r *sidesRig) namesOnlyToWhoMayKnow(t *testing.T, act, path string, fields map[string]any, controller string, moves func()) {
+	t.Helper()
+	for _, caller := range []struct {
+		projects []string
+		named    bool
+	}{{[]string{"INFRA", "PRIV"}, true}, {[]string{"INFRA"}, false}} {
+		moves()
+		answer := r.claimRole(t, r.signedIn(t, sidesHolder, caller.projects...), path, fields)
+		requireStatus(t, answer, http.StatusServiceUnavailable, fmt.Sprintf("%s with a sign-in for %v", act, caller.projects))
+		if got := strings.Contains(answer.Body.String(), controller); got != caller.named {
+			t.Errorf("%s with a sign-in for %v answered %s, want the role %s named: %t", act, caller.projects, answer.Body, controller, caller.named)
+		}
+	}
+}
+
+func TestAClaimThatStopsAtAnotherRoleNamesItOnlyToACallerWhoMayKnowOfIt(t *testing.T) {
+	t.Parallel()
+	rig, controller, moves := newLaneRig(t)
+	rig.namesOnlyToWhoMayKnow(t, "the claim", "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesSmall}, controller, moves)
+}
+
+func TestARegistrationThatStopsAtAnotherRoleNamesItOnlyToACallerWhoMayKnowOfIt(t *testing.T) {
+	t.Parallel()
+	rig, controller, moves := newLaneRig(t)
+	rig.namesOnlyToWhoMayKnow(t, "the registration", subscribeRoute, map[string]any{
+		"session_id": sidesHolder, "client_instance_id": "epoch-1", "self_subscribed": true, "topics": []string{},
+		"delivery": map[string]any{"consumer": true, "epoch": "epoch-1"},
+	}, controller, moves)
+}
+
+// The write of the row drops the notice lane unless the session holds the controller's role, so only the holder's filter
+// update reads who holds it.
+func TestAnUnsubscribeWhoseFilterUpdateLosesTheHubNamesNoPrivateRole(t *testing.T) {
+	t.Parallel()
+	lane := contracts.LegionNoticeTopicPrefix + "priv" + contracts.ControllerNoticeSuffix
+	controller, _ := bus.ControllerNoticeRole(lane)
+	rig := newSidesRig(t, onListener(sidesSmall, controller), onService())
+	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+	rig.takes(t, token, sidesHolder, controller)
+	rig.registersFor(t, token, sidesHolder, lane)
+	rig.makePrivate(t, "PRIV")
+	rig.deps.consumers.afterStoredRowRead = rig.refusesFrom(controller, 2, bus.ErrReconnecting)
+	answer := rig.claimRole(t, token, "/v1/interests/unsubscribe", map[string]any{
+		"session_id": sidesHolder, "client_instance_id": "epoch-1", "topics": []string{"notifications.team.left"},
+	})
+	requireStatus(t, answer, http.StatusServiceUnavailable, "the unsubscribe")
+	if said := answer.Body.String(); strings.Contains(said, controller) || !strings.Contains(said, store.ErrUnnamedRole.Error()) {
+		t.Errorf("the unsubscribe answered %s, want %q and not the role %s", said, store.ErrUnnamedRole, controller)
+	}
+}
+
+func TestAClaimThatLandedAtTheServiceIsAnsweredAsItStandsWhereTheSessionsRowIsNotWritten(t *testing.T) {
+	t.Parallel()
+	rig, _, moves := newLaneRig(t)
+	moves()
+	epoch := rig.takes(t, rig.signedIn(t, sidesHolder, "INFRA"), sidesHolder, sidesRole)
+	if lease := rig.lease(t, sidesRole); epoch == 0 || lease.Holder == nil || lease.Holder.Session != sidesHolder || lease.HolderEpoch != epoch {
+		t.Errorf("the claim is answered with epoch %d and the lease is %+v (holder %+v), want %s with that epoch", epoch, lease, lease.Holder, sidesHolder)
+	}
+	if row, _ := rig.deps.registry.Cached(sidesHolder); slices.Contains(row.Topics, contracts.RoleTopicPrefix+sidesRole) {
+		t.Errorf("UNKNOWN: the row follows %v, so its write did not fail", row.Topics)
 	}
 }
 

@@ -95,6 +95,7 @@ func (s *roleSend) pass(r *http.Request, request listenerwire.PublishRequest, si
 		s.notPassed(s.d.sides.away(s.role, side.away))
 		return
 	}
+	s.stamp()
 	caller, send, err := s.passedRequest(r)
 	unknown := ""
 	switch {
