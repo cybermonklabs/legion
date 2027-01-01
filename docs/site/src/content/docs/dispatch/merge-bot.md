@@ -156,6 +156,7 @@ and tells its issue, where it has one.
 GitHub's `APPROVED` decision passes the review condition. `REVIEW_REQUIRED` and `CHANGES_REQUESTED`
 do not. An explicit null passes only when the effective rule requires no general approvals.
 It does not prove code-owner approval. Dispatch does not count votes or resolve code owners.
+For an open pull request that matches a native task and still requires a review, the sweep reads the effective rules and head checks even if GitHub reports a conflict.
 
 Each required context must pass with the producer GitHub's rules identify. A check run passes
 with each conclusion GitHub accepts for a required check, `success`, `neutral` or `skipped`, and a

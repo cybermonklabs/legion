@@ -435,7 +435,7 @@ func TestReadinessRecordsWhyACheckRollupIsUnread(t *testing.T) {
 // GitHub's CONFLICTING decides nothing for the merge bot: just before the merge call git merges the
 // tested head into the default branch itself (dispatch://INFRA-7964/spec#b-r-land). So the read of a
 // conflicting pull request keeps the rules and the checks at its head, with which the bot judges it.
-// A pull request that still needs a review stays no candidate, with neither.
+// The review-required control is outside a native task and keeps neither.
 func TestReadinessKeepsTheRulesAndHeadChecksOfAConflictingPullRequest(t *testing.T) {
 	t.Parallel()
 	repo, err := settingRepo("acme/widgets")
