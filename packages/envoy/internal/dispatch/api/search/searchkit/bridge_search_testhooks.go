@@ -1163,6 +1163,8 @@ type SearchWindowForTest = searchWindow
 
 const SearchStepRerankForTest = searchStepRerank
 
+var SearchEngineAndKeysReadingSQLForTest = searchEngineAndKeysReadingSQL
+
 type SearchPageForTest = searchPage
 
 type SearchPageFieldsForTest struct {
@@ -1179,7 +1181,7 @@ func NewSearchPageForTest(f SearchPageFieldsForTest) *searchPage {
 func SearchPageInputsForTest(v *searchPage) *[]rerank.Input { return &v.inputs }
 
 func SearchRerankingFinishPageForTest(r core.SearchReranking, ctx context.Context, params SearchParameters, page *searchPage) error {
-	return searchReranking(r).finishPage(ctx, params, page)
+	return finishRerankPage(ctx, r, params, page)
 }
 
 var (
