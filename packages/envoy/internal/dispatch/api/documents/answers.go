@@ -1,6 +1,7 @@
 package documents
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -10,12 +11,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -90,15 +93,16 @@ var answerList = core.ListBoundsForAPI{Default: 50, Max: 200, Counts: true}
 
 type answersV2Query struct {
 	Limit    int     `query:"limit"`
+	Ask      *string `query:"ask"`
 	Artifact *string `query:"artifact"`
 }
 
-type artifactAnswersV2Query struct {
+type answersOfV2Query struct {
 	Limit int `query:"limit"`
 }
 
 func (s *Server) listArtifactAnswersV2(w http.ResponseWriter, r *http.Request) {
-	limit := core.V2Query[artifactAnswersV2Query](r).Limit
+	limit := core.V2Query[answersOfV2Query](r).Limit
 	s.writeAnswers(w, r, func(read answerRead) ([]answerAct, int, error) {
 		artifact, err := core.LoadArtifactRowByID(read.ctx, read.tx, r.PathValue("id"))
 		if err != nil {
@@ -117,6 +121,71 @@ func (s *Server) listArtifactAnswersV2(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) listAskAnswersV2(w http.ResponseWriter, r *http.Request) {
+	limit, id := core.V2Query[answersOfV2Query](r).Limit, r.PathValue("id")
+	s.writeAnswers(w, r, func(read answerRead) ([]answerAct, int, error) {
+		if _, err := uuid.Parse(id); err != nil {
+			return nil, 0, askroutes.NoAsk(id)
+		}
+		if err := read.loadAsks([]string{id}); err != nil {
+			return nil, 0, err
+		}
+		if read.asked[id] == nil {
+			return nil, 0, askroutes.NoAsk(id)
+		}
+		decided, err := read.asks.DecidedUnchecked(read.ctx, []string{id})
+		if err != nil {
+			return nil, 0, err
+		}
+		acts, err := read.withReviews(newest(groupActs(nil, decided), limit))
+		return acts, len(decided), err
+	})
+}
+
+func newest(acts []answerAct, limit int) []answerAct {
+	slices.SortFunc(acts, func(one, other answerAct) int {
+		return cmp.Or(other.at().Compare(one.at()), strings.Compare(other.id(), one.id()))
+	})
+	return acts[:min(limit, len(acts))]
+}
+
+func (read answerRead) withReviews(acts []answerAct) ([]answerAct, error) {
+	var decided []asks.Decided
+	var askIDs []string
+	var times []time.Time
+	for _, act := range acts {
+		if act.decided != nil {
+			decided, askIDs, times = append(decided, *act.decided), append(askIDs, act.decided.AskID), append(times, act.decided.At)
+		}
+	}
+	if err := read.loadAsks(askIDs); err != nil {
+		return nil, err
+	}
+	artifacts, issues := []string{}, []string{}
+	for _, ask := range read.asked {
+		if ask == nil {
+			continue
+		}
+		if ask.ArtifactID != "" {
+			artifacts = append(artifacts, ask.ArtifactID)
+		}
+		if ask.OnIssue != "" {
+			issues = append(issues, ask.OnIssue)
+		}
+	}
+	recorded, err := read.recordedAt(times, artifacts, issues)
+	if err != nil {
+		return nil, err
+	}
+	grouped := groupActs(recorded, decided)
+	for index, at := 0, 0; index < len(acts); index++ {
+		if acts[index].decided != nil {
+			acts[index], at = grouped[at], at+1
+		}
+	}
+	return acts, nil
+}
+
 func (s *Server) writeAnswers(w http.ResponseWriter, r *http.Request, list func(read answerRead) ([]answerAct, int, error)) {
 	var answers []GivenAnswer
 	var total int
@@ -125,7 +194,8 @@ func (s *Server) writeAnswers(w http.ResponseWriter, r *http.Request, list func(
 		if err != nil {
 			return err
 		}
-		read := answerRead{ctx: ctx, tx: tx, viewer: viewer, asks: s.AskReads().InRead(tx), artifacts: map[string]answeredDocument{}}
+		read := answerRead{ctx: ctx, tx: tx, viewer: viewer, asks: s.AskReads().InRead(tx), artifacts: map[string]answeredDocument{},
+			asked: map[string]*asks.Asked{}}
 		acts, all, err := list(read)
 		if err != nil {
 			return err
@@ -164,6 +234,7 @@ type answerRead struct {
 	viewer    model.Viewer
 	asks      *asks.Reads
 	artifacts map[string]answeredDocument
+	asked     map[string]*asks.Asked
 }
 
 type answeredDocument struct {
@@ -184,6 +255,7 @@ type answerAct struct {
 type placedReview struct {
 	model.ArtifactReview `dispatch:"private"`
 	place                string
+	deleted              bool
 }
 
 type decidedKey struct {
@@ -200,7 +272,8 @@ const recordedOrder = `event_seq nulls first, created_at, artifact_reviews.id`
 
 func (read answerRead) reviews(which string, args ...any) ([]placedReview, error) {
 	rows, err := read.tx.Query(read.ctx, `select `+docs.ReviewColumns+`,
-		(select coalesce(placed.issue_key, placed.id::text) from artifacts placed where placed.id = artifact_reviews.artifact_id)
+		(select coalesce(placed.issue_key, placed.id::text) from artifacts placed where placed.id = artifact_reviews.artifact_id),
+		exists (select 1 from artifact_deletions gone where gone.artifact_id = artifact_reviews.artifact_id and gone.deleted_at is not null)
 		from artifact_reviews `+which, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the reviews of answers: %w", err)
@@ -208,7 +281,7 @@ func (read answerRead) reviews(which string, args ...any) ([]placedReview, error
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (placedReview, error) {
 		var review placedReview
 		var err error
-		review.ArtifactReview, err = docs.ScanReview(row, &review.place)
+		review.ArtifactReview, err = docs.ScanReview(row, &review.place, &review.deleted)
 		return review, err
 	})
 }
@@ -292,6 +365,13 @@ func (act answerAct) askID() *string {
 	return act.reviews[0].AskID
 }
 
+func (act answerAct) at() time.Time {
+	if act.decided != nil {
+		return act.decided.At
+	}
+	return act.reviews[0].CreatedAt
+}
+
 func (act answerAct) id() string {
 	if act.decided != nil {
 		return strconv.FormatInt(act.decided.Event, 10)
@@ -353,12 +433,11 @@ func (document answeredDocument) standsBy(review placedReview) bool {
 func (read answerRead) answers(acts []answerAct) ([]GivenAnswer, error) {
 	var askIDs []string
 	for _, act := range acts {
-		if id := act.askID(); id != nil && !slices.Contains(askIDs, *id) {
+		if id := act.askID(); id != nil {
 			askIDs = append(askIDs, *id)
 		}
 	}
-	asked, err := read.asks.Asked(read.ctx, read.viewer, askIDs)
-	if err != nil {
+	if err := read.loadAsks(askIDs); err != nil {
 		return nil, err
 	}
 	if err := read.loadArtifacts(acts); err != nil {
@@ -366,12 +445,27 @@ func (read answerRead) answers(acts []answerAct) ([]GivenAnswer, error) {
 	}
 	answers := make([]GivenAnswer, len(acts))
 	for index, act := range acts {
-		answers[index] = read.answer(act, asked)
+		answers[index] = read.answer(act)
 	}
 	return answers, nil
 }
 
-func (read answerRead) answer(act answerAct, asked map[string]asks.Asked) GivenAnswer {
+func (read answerRead) loadAsks(ids []string) error {
+	wanted := []string{}
+	for _, id := range ids {
+		if _, held := read.asked[id]; !held {
+			read.asked[id] = nil
+			wanted = append(wanted, id)
+		}
+	}
+	found, err := read.asks.Asked(read.ctx, read.viewer, wanted)
+	for id, ask := range found {
+		read.asked[id] = &ask
+	}
+	return err
+}
+
+func (read answerRead) answer(act answerAct) GivenAnswer {
 	answer := GivenAnswer{ID: act.id(), AskID: act.askID(), Kind: docs.ReviewKindPerson, Selected: []string{}, Artifacts: []AnsweredArtifact{}}
 	if given := act.decided; given != nil {
 		answer.Actor, answer.CreatedAt = given.By, given.At
@@ -395,8 +489,8 @@ func (read answerRead) answer(act answerAct, asked map[string]asks.Asked) GivenA
 	}
 	answer.ByPerson = answer.Kind == docs.ReviewKindPerson && answer.Actor.Kind == "user" && answer.Actor.ID != ""
 	if answer.AskID != nil {
-		if ask, seen := asked[*answer.AskID]; seen {
-			answer.Ask = answeredAsk(ask, act.decided)
+		if ask := read.asked[*answer.AskID]; ask != nil {
+			answer.Ask, project = answeredAsk(*ask, act.decided), cmp.Or(project, ask.Project)
 		}
 	}
 	answer.Actor = core.VisibleActor(read.ctx, project, answer.Actor)

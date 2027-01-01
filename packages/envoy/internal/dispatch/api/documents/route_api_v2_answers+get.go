@@ -20,35 +20,42 @@ const answerRowText = "Each item is one act of one giver: {id, kind, outcome, ac
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/answers", Versions: core.OnlyV2ForAPI,
-		Description: "List what was decided. artifact=<id> lists each review of that artifact, newest first in the order their " +
-			"events committed, and the item names any other artifact of the same act that the caller may read and that is not " +
-			"deleted. " + answerRowText + "{items, total}: the first limit items, 0 to 200 (default 50), and the count of all. " +
-			"404 ARTIFACT_NOT_FOUND.",
+		Description: "List what was decided, by one of ask=<id> and artifact=<id>. " +
+			"ask lists the answer of the question, those that it replaced, and its decline. artifact lists each review of that " +
+			"artifact, newest first in the order their events committed, and the item names any other artifact of the same act " +
+			"that the caller may read and that is not deleted. " +
+			"The answers of a question go by created_at, newest first, then by id as text, in descending order. " + answerRowText +
+			"{items, total}: the first limit items, 0 to 200 (default 50), and the count of all. " +
+			"404 ASK_NOT_FOUND or ARTIFACT_NOT_FOUND.",
 		Resource: "answers", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:       answersV2Query{},
-		List:        answerList,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: GivenAnswers{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.LimitRefusal, core.DocumentMissingRefusal},
+		Query: answersV2Query{},
+		List:  answerList,
+		Shape: core.RouteShape{Status: http.StatusOK, Response: GivenAnswers{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.LimitRefusal,
+			core.AskMissingRefusal, core.DocumentMissingRefusal},
 		RefusalForm: core.RefusalProblem,
-		By:          core.CaseBySent("artifact"),
+		By:          core.CaseBySent("ask", "artifact"),
 		Cases: core.Cases{
-			"artifact": {Entry: artifactAnswersEntry(s), Path: map[string]string{"id": "artifact"}},
+			"ask":      {Entry: answersOfEntry("/asks/{id}/answers", (&Server{Server: s}).listAskAnswersV2, askIDs(), core.AskMissingRefusal), Path: map[string]string{"id": "ask"}},
+			"artifact": {Entry: answersOfEntry("/artifacts/{id}/answers", (&Server{Server: s}).listArtifactAnswersV2, documentkit.V2DocumentIDs(), core.DocumentMissingRefusal), Path: map[string]string{"id": "artifact"}},
 		},
 	}
 })
 
-func artifactAnswersEntry(s *core.Server) core.RouteRow {
+func askIDs() *core.IdRoute { return &core.IdRoute{Kind: "ask", NotFound: apicode.AskNotFound} }
+
+func answersOfEntry(pattern string, handler http.HandlerFunc, ids *core.IdRoute, missing apicode.Refusal) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/artifacts/{id}/answers", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Method: http.MethodGet, Pattern: pattern, Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
 		Sight:    core.SightPathForAPI,
 		Read:     core.ReadNoHistory,
-		Handler:  (&Server{Server: s}).listArtifactAnswersV2,
+		Handler:  handler,
 		Resource: "answers", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:       artifactAnswersV2Query{},
+		Query:       answersOfV2Query{},
 		List:        answerList,
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: GivenAnswers{}},
-		IDs:         documentkit.V2DocumentIDs(),
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.LimitRefusal, core.DocumentMissingRefusal},
+		IDs:         ids,
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.LimitRefusal, missing},
 		RefusalForm: core.RefusalProblem,
 	}
 }

@@ -78,7 +78,11 @@ func (r *Reads) DecidedUnchecked(ctx context.Context, askIDs []string) ([]Decide
 // Asked is an ask as a list of what was decided shows it.
 type Asked struct {
 	ID, Ref, Question, Kind, State string
-	EditedAt                       *time.Time
+	// Project is the project of the ask's issue or document, and OnIssue the issue of either, or "".
+	Project, OnIssue string
+	// ArtifactID is the document that the ask stands on, or "".
+	ArtifactID string
+	EditedAt   *time.Time
 	// Person is whom the ask waits on, or "".
 	Person   string
 	Issue    *SaidIssue
@@ -104,14 +108,16 @@ func (r *Reads) Asked(ctx context.Context, viewer model.Viewer, askIDs []string)
 		return asked, nil
 	}
 	columns := []rows.Column{rows.ID, rows.IssueKey, rows.Question, rows.Kind, rows.EditedAt, rows.RowState, rows.RowAnswer,
-		rows.RowResolution, rows.NodeAnswer, rows.Person, rows.ProjectKey, rows.IssueTitle, rows.DocumentProject, rows.DocumentSlug, rows.DocumentName}
+		rows.RowResolution, rows.NodeAnswer, rows.Person, rows.ProjectKey, rows.IssueTitle, rows.DocumentProject, rows.DocumentSlug, rows.DocumentName,
+		rows.DocumentIssue, rows.ArtifactID}
 	args, from := []any{askIDs}, rows.Unchecked(columns...)
 	if !access.SeesEveryRow(viewer) {
 		args, from = append(args, access.VisibilityArgument(viewer)), rows.Seen("$2", columns...)
 	}
 	found, err := r.db.Query(ctx, `
 		select a.id::text, `+rows.OwnRoute+`, a.question, a.kind, a.row_state, a.row_answer, a.row_resolution, a.node_answer, a.edited_at,
-		       a.person, a.issue_key, a.issue_title, a.project_key, a.document_project, a.document_slug, a.document_name
+		       a.person, a.issue_key, a.issue_title, a.project_key, a.document_project, a.document_slug, a.document_name,
+		       coalesce(a.issue_key, a.document_issue), a.artifact_id::text
 		from `+from+` a
 		where a.id = any($1::uuid[])`, args...)
 	if err != nil {
@@ -121,10 +127,10 @@ func (r *Reads) Asked(ctx context.Context, viewer model.Viewer, askIDs []string)
 	for found.Next() {
 		var ask Asked
 		var state string
-		var ref, person, issueKey, issueTitle, issueProject, project, slug, name *string
+		var ref, person, issueKey, issueTitle, issueProject, project, slug, name, onIssue, artifactID *string
 		var answer, resolution, nodeAnswer []byte
 		if err := found.Scan(&ask.ID, &ref, &ask.Question, &ask.Kind, &state, &answer, &resolution, &nodeAnswer, &ask.EditedAt,
-			&person, &issueKey, &issueTitle, &issueProject, &project, &slug, &name); err != nil {
+			&person, &issueKey, &issueTitle, &issueProject, &project, &slug, &name, &onIssue, &artifactID); err != nil {
 			return nil, fmt.Errorf("scan an ask of what was decided: %w", err)
 		}
 		if ask.holds, err = ReadAnswer(ask.ID, state, answer, nodeAnswer); err != nil {
@@ -136,6 +142,7 @@ func (r *Reads) Asked(ctx context.Context, viewer model.Viewer, askIDs []string)
 			}
 		}
 		ask.Ref, ask.Person, ask.State = nonNil(ref), nonNil(person), ask.holds.State
+		ask.Project, ask.OnIssue, ask.ArtifactID = nonNil(issueProject), nonNil(onIssue), nonNil(artifactID)
 		if issueKey != nil {
 			ask.Issue = &SaidIssue{Key: *issueKey, Title: nonNil(issueTitle), Project: nonNil(issueProject)}
 		} else {
