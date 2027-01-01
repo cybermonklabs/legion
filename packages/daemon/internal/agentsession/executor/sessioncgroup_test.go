@@ -32,11 +32,11 @@ func TestAnUnknownInstanceIsNotCovered(t *testing.T) {
 	r := newRig(t)
 	root := t.TempDir() // Not a cgroup at all: nothing here can carry a recorded instance.
 	r.e.cfg.CgroupRoot = root
-	if _, err := r.e.pinRecorded(4242); !errors.Is(err, ErrNotThisMachine) {
+	if _, _, err := r.e.pinRecorded(4242); !errors.Is(err, ErrNotThisMachine) {
 		t.Fatalf("an instance no cgroup carries answered %v; want ErrNotThisMachine", err)
 	}
 	out, err := r.e.coverLost(testwait.Context(t), command.EndProcesses{Session: r.sid, RequestSeq: 1},
-		sessionlog.EvidenceWait{Incarnation: lostIncarnation(r), Generation: 1, Lost: true})
+		sessionlog.EvidenceWait{Incarnation: lostIncarnation(r), Generation: 1, Lost: true, Evidence: EvidenceReaper})
 	if err != nil {
 		t.Fatalf("covering an unknown instance must not error, only leave it owing: %v", err)
 	}
@@ -55,7 +55,7 @@ func TestASharedCgroupIsNeverCovered(t *testing.T) {
 		t.Fatalf("this rig has a delegated root %q; the case needs the shared one", r.e.cfg.CgroupRoot)
 	}
 	out, err := r.e.coverLost(testwait.Context(t), command.EndProcesses{Session: r.sid, RequestSeq: 1},
-		sessionlog.EvidenceWait{Incarnation: lostIncarnation(r), Generation: 1, Lost: true})
+		sessionlog.EvidenceWait{Incarnation: lostIncarnation(r), Generation: 1, Lost: true, Evidence: EvidenceReaper})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestAStoppedChildIsNotCoveredAsEnded(t *testing.T) {
 	defer held()
 
 	out, err := r.e.coverLost(testwait.Context(t), command.EndProcesses{Session: r.sid, RequestSeq: 1},
-		sessionlog.EvidenceWait{Incarnation: lostIncarnation(r), Generation: 1, Lost: true})
+		sessionlog.EvidenceWait{Incarnation: lostIncarnation(r), Generation: 1, Lost: true, Evidence: EvidenceReaper})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestAProcessOutsideTheInstanceSurvivesTheFallback(t *testing.T) {
 	outside := startProcess(t, "/bin/sleep", "300")
 
 	if _, err := r.e.coverLost(testwait.Context(t), command.EndProcesses{Session: r.sid, RequestSeq: 1},
-		sessionlog.EvidenceWait{Incarnation: lostIncarnation(r), Generation: 1, Lost: true}); err != nil {
+		sessionlog.EvidenceWait{Incarnation: lostIncarnation(r), Generation: 1, Lost: true, Evidence: EvidenceReaper}); err != nil {
 		t.Fatal(err)
 	}
 	if gone(outside) {

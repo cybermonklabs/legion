@@ -967,7 +967,7 @@ func trustedPath(program string) error {
 	if err != nil {
 		return fmt.Errorf("resolve %s: %w", program, err)
 	}
-	me := uint32(os.Getuid())
+	me, ns := uint32(os.Getuid()), thisUserNamespace()
 	for path := resolved; ; path = filepath.Dir(path) {
 		info, err := os.Stat(path)
 		if err != nil {
@@ -977,18 +977,90 @@ func trustedPath(program string) error {
 		if !ok {
 			return fmt.Errorf("%s gives no ownership", path)
 		}
-		if stat.Uid != 0 && stat.Uid != me {
-			return fmt.Errorf("%s is owned by uid %d, neither root nor this process", path, stat.Uid)
-		}
-		// World-writable without the sticky bit is the case that lets a stranger replace the
-		// program. Group-writable is not: the directory is owned by root or by this process, so
-		// its group is one the owner chose, and a member of it could replace the binary by any
-		// route anyway. Refusing that would refuse every ordinary install and every test tree.
-		if info.Mode().Perm()&0o002 != 0 && info.Mode()&os.ModeSticky == 0 {
-			return fmt.Errorf("%s is world-writable (%04o), so the program can be replaced", path, info.Mode().Perm())
+		if err := trustedComponent(path, stat.Uid, info.Mode(), me, ns); err != nil {
+			return err
 		}
 		if path == "/" || filepath.Dir(path) == path {
 			return nil
 		}
 	}
+}
+
+// userNamespace is what trustedPath needs to know of the user namespace this process is in.
+type userNamespace struct {
+	// rootMapped says whether the parent namespace's root has an id here. Where it has none, the
+	// kernel shows every file root owns as overflowUID.
+	rootMapped  bool
+	overflowUID uint32
+}
+
+// thisUserNamespace reads this process's user namespace once: a process's uid_map cannot change
+// after it is written. A map it cannot read counts as mapping root, which only refuses more.
+var thisUserNamespace = sync.OnceValue(func() userNamespace {
+	ns := userNamespace{rootMapped: true, overflowUID: 65534}
+	if data, err := os.ReadFile("/proc/sys/kernel/overflowuid"); err == nil {
+		if id, err := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 32); err == nil {
+			ns.overflowUID = uint32(id)
+		}
+	}
+	if data, err := os.ReadFile("/proc/self/uid_map"); err == nil {
+		if mapped, err := mapsParentRoot(string(data)); err == nil {
+			ns.rootMapped = mapped
+		}
+	}
+	return ns
+})
+
+// mapsParentRoot says whether a uid_map gives the parent namespace's uid 0 an id in this one.
+// Each line is "inside outside count", and the outside ids are the parent's.
+func mapsParentRoot(uidMap string) (bool, error) {
+	for _, line := range strings.Split(strings.TrimSpace(uidMap), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 3 {
+			return false, fmt.Errorf("uid_map line %q is not three ids", line)
+		}
+		outside, err := strconv.ParseUint(fields[1], 10, 32)
+		if err != nil {
+			return false, fmt.Errorf("uid_map line %q: %w", line, err)
+		}
+		count, err := strconv.ParseUint(fields[2], 10, 32)
+		if err != nil {
+			return false, fmt.Errorf("uid_map line %q: %w", line, err)
+		}
+		if outside == 0 && count > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// trustedComponent is trustedPath's rule for one directory or the program itself.
+func trustedComponent(path string, uid uint32, mode os.FileMode, me uint32, ns userNamespace) error {
+	switch {
+	case uid == 0 || uid == me:
+	case !ns.rootMapped && uid == ns.overflowUID:
+		// In a user namespace that gives the parent's root no id, as Bazel's linux-sandbox does,
+		// every file root owns shows this uid, and so does every file of any other owner the
+		// namespace does not map. Which one owns this component cannot be read from inside.
+		// It is accepted only while nothing in this namespace can write it, so no process that
+		// could ask this reaper for a launch can replace the program. What stays is an owner
+		// outside the namespace, which could replace it exactly as root could anywhere; that is
+		// the risk accepted for a sandbox that hides root. The initial namespace maps root, so
+		// a real uid of this number is refused there as any stranger is.
+		if mode.Perm()&0o022 != 0 {
+			return fmt.Errorf("%s is owned by an id this namespace does not map (shown as %d) and is writable by its group or others (%04o)",
+				path, uid, mode.Perm())
+		}
+	default:
+		return fmt.Errorf("%s is owned by uid %d, neither root nor this process", path, uid)
+	}
+	// World-writable without the sticky bit is the case that lets a stranger replace the
+	// program. Group-writable is not, for an owner this process can name: the directory is owned
+	// by root or by this process, so its group is one the owner chose, and a member of it could
+	// replace the binary by any route anyway. Refusing that would refuse every ordinary install
+	// and every test tree.
+	if mode.Perm()&0o002 != 0 && mode&os.ModeSticky == 0 {
+		return fmt.Errorf("%s is world-writable (%04o), so the program can be replaced", path, mode.Perm())
+	}
+	return nil
 }

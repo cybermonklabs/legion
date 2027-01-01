@@ -34,10 +34,10 @@ type OwnCgroup struct {
 //
 // It reads the ID from the cgroup's own directory wherever a cgroup v2 mount shows it, which
 // need not be /sys/fs/cgroup: a remote build action sees its runner's tree at /dev/cgroup and
-// nothing at /sys/fs/cgroup. A directory counts only if its cgroup.procs lists this process, so
-// a path worked out from a misread or covered mount table can never lend its identity. When no
-// mount shows the directory, as under Bazel's linux-sandbox, which mounts a fresh sysfs over
-// /sys, the kernel is asked through a pidfd, which needs Linux 6.13 or later.
+// nothing at /sys/fs/cgroup. A directory counts only if its cgroup.threads lists this process's
+// leader, so a path worked out from a misread or covered mount table can never lend its
+// identity. When no mount shows the directory, as under Bazel's linux-sandbox, which mounts a
+// fresh sysfs over /sys, the kernel is asked through a pidfd, which needs Linux 6.13 or later.
 func ReadOwnCgroup() (OwnCgroup, error) {
 	var refusals []error
 	dirs, err := ownCgroupDirs()
@@ -66,7 +66,7 @@ func PidfdCgroupID(pid int) (uint64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("reaper: pidfd_open(%d): %w", pid, err)
 	}
-	defer unix.Close(fd)
+	defer func() { _ = unix.Close(fd) }()
 	info := unix.PidfdInfo{Mask: unix.PIDFD_INFO_CGROUPID}
 	if err := unix.IoctlPidfdInfo(fd, &info); err != nil {
 		return 0, fmt.Errorf("reaper: PIDFD_GET_INFO for pid %d, which needs Linux 6.13 or later: %w", pid, err)
@@ -77,26 +77,35 @@ func PidfdCgroupID(pid int) (uint64, error) {
 	return info.Cgroupid, nil
 }
 
-// memberCgroupID pins dir, reads its identity and keeps it only if the kernel lists this process
-// among the directory's members.
+// memberCgroupID pins dir, reads its identity and keeps it only if the kernel lists this
+// process's leader among the directory's own threads.
+//
+// cgroup.threads lists the threads of exactly this cgroup. cgroup.procs does not: a domain's
+// cgroup.procs also names the processes of the threaded subtree beneath it, so it could vouch
+// for the parent of the cgroup this process is in. The file is opened beneath the pinned
+// descriptor without crossing a mount, so a file bound over it cannot speak for the cgroup.
 func memberCgroupID(dir string) (uint64, error) {
 	instance, err := Pin(dir)
 	if err != nil {
 		return 0, err
 	}
-	defer instance.Close()
-	procs, err := instance.open("cgroup.procs")
+	defer func() { _ = instance.Close() }()
+	fd, err := unix.Openat2(instance.FD(), "cgroup.threads", &unix.OpenHow{
+		Flags:   unix.O_RDONLY | unix.O_CLOEXEC,
+		Resolve: unix.RESOLVE_NO_XDEV | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_BENEATH,
+	})
 	if err != nil {
-		return 0, fmt.Errorf("reaper: %s: %w", dir, err)
+		return 0, fmt.Errorf("reaper: open cgroup.threads of %s: %w", dir, err)
 	}
-	defer procs.Close()
-	body, err := io.ReadAll(procs)
+	threads := os.NewFile(uintptr(fd), "cgroup.threads")
+	defer func() { _ = threads.Close() }()
+	body, err := io.ReadAll(threads)
 	if err != nil {
-		return 0, fmt.Errorf("reaper: read cgroup.procs of %s: %w", dir, err)
+		return 0, fmt.Errorf("reaper: read cgroup.threads of %s: %w", dir, err)
 	}
-	self := strconv.Itoa(os.Getpid())
-	if !slices.Contains(strings.Split(string(body), "\n"), self) {
-		return 0, fmt.Errorf("reaper: %s is cgroup %d, whose cgroup.procs does not list this process, pid %s", dir, instance.KernelID, self)
+	leader := strconv.Itoa(os.Getpid())
+	if !slices.Contains(strings.Split(string(body), "\n"), leader) {
+		return 0, fmt.Errorf("reaper: %s is cgroup %d, whose cgroup.threads does not list this process's leader, thread %s", dir, instance.KernelID, leader)
 	}
 	return instance.KernelID, nil
 }
@@ -129,7 +138,10 @@ func cgroupDirsFor(membership, mountinfo string) ([]string, error) {
 		if !found {
 			continue
 		}
-		fields, source := strings.Fields(before), strings.Fields(after)
+		// The kernel escapes space, tab, newline and backslash in these fields, and separates
+		// them by one ASCII space. strings.Fields would also split on other Unicode spaces,
+		// which a path may hold unescaped.
+		fields, source := strings.Split(before, " "), strings.Split(after, " ")
 		if len(fields) < 5 || len(source) == 0 || source[0] != "cgroup2" {
 			continue
 		}

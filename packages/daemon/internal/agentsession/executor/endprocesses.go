@@ -137,6 +137,11 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 	if _, err := e.cfg.Log.AppendEvidence(ctx, r.Session, reporter, ended); err != nil {
 		return out, fmt.Errorf("executor: append the evidence that %s's processes ended: %w", wait.Incarnation.Incarnation, err)
 	}
+	if gen.adopted {
+		// The adopted generation belonged to an earlier incarnation, and its evidence is now in:
+		// nothing will ask for its leaf again, so the leaf goes rather than accumulate.
+		e.removeEndedLeaf(gen.cgroupID)
+	}
 	out.Status = command.OutcomeEnded
 	return out, nil
 }

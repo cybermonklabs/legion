@@ -164,13 +164,13 @@ func (e *Executor) openGeneration(ctx context.Context, s *sessionState, session 
 	if err != nil {
 		return nil, err
 	}
-	instance, cgroupID, scope, err := e.pinInstance(session)
-	if err != nil {
-		return nil, err
-	}
 	// Generation numbering is the log's rule, not ours: the first on an incarnation is 1 and each
 	// later one is the next consecutive. We never guess a higher number to get past a refusal.
 	const first = int64(1)
+	instance, cgroupID, scope, err := e.pinInstance(session, reporter.Incarnation, first)
+	if err != nil {
+		return nil, err
+	}
 	launch := launchScope{
 		session: session, incarnation: reporter.Incarnation, generation: first,
 		kind: "reaper", instance: cgroupID,

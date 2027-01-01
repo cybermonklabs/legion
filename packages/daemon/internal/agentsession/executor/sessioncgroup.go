@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reaper"
@@ -51,6 +53,14 @@ func (e *Executor) coverLost(ctx context.Context, r command.EndProcesses, wait s
 		// This executor has no delegated subtree, so every session it serves sits in the cgroup
 		// it is itself in. There is nothing here it may retire or kill.
 		e.cfg.Logf("executor: incarnation %s stays owing: this executor has no delegated subtree", out.Incarnation)
+		return out, nil
+	}
+	if wait.Evidence != EvidenceReaper {
+		// Only an incarnation that registered reaper evidence placed its sessions in leaves of a
+		// delegated subtree of their own. Any other instance it recorded is the cgroup that
+		// executor itself was in, shared with work no stop asked about, and that stays so even
+		// when the cgroup now sits under this executor's delegated root.
+		e.cfg.Logf("executor: incarnation %s stays owing: it registered %q evidence, so no instance it recorded is a session's own", out.Incarnation, wait.Evidence)
 		return out, nil
 	}
 	reporter, err := e.credential()
@@ -99,7 +109,7 @@ func recordedInstances(head sessionlog.Head, wait sessionlog.EvidenceWait) []uin
 }
 
 func (e *Executor) coverInstance(ctx context.Context, r command.EndProcesses, reporter sessionlog.ExecutorCredential, wait sessionlog.EvidenceWait, instance uint64) error {
-	pinned, err := e.pinRecorded(instance)
+	pinned, name, err := e.pinRecorded(instance)
 	if err != nil {
 		return err
 	}
@@ -174,6 +184,9 @@ func (e *Executor) coverInstance(ctx context.Context, r command.EndProcesses, re
 	if _, err := e.cfg.Log.AppendEvidence(ctx, r.Session, reporter, ended); err != nil {
 		return fmt.Errorf("submit the evidence for instance %d: %w", instance, err)
 	}
+	if err := removeLeaf(e.cfg.CgroupRoot, name, pinned); err != nil {
+		e.cfg.Logf("executor: leave the recovered instance %d in place: %v", instance, err)
+	}
 	return nil
 }
 
@@ -185,11 +198,11 @@ const scopeSessionCgroup = "session_cgroup"
 // pinRecorded finds the cgroup whose kernel identity is the recorded instance, under this
 // executor's delegated root, and pins it. The identity is the kernel's, never the path: a path
 // that looks like a session's may name a cgroup made since, and retiring or killing that would
-// end work no stop asked about.
-func (e *Executor) pinRecorded(instance uint64) (*reaper.Instance, error) {
+// end work no stop asked about. It answers the entry's name too, for removeLeaf.
+func (e *Executor) pinRecorded(instance uint64) (*reaper.Instance, string, error) {
 	entries, err := os.ReadDir(e.cfg.CgroupRoot)
 	if err != nil {
-		return nil, fmt.Errorf("read the delegated root: %w", err)
+		return nil, "", fmt.Errorf("read the delegated root: %w", err)
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() {
@@ -200,9 +213,67 @@ func (e *Executor) pinRecorded(instance uint64) (*reaper.Instance, error) {
 			continue
 		}
 		if pinned.KernelID == instance {
-			return pinned, nil
+			return pinned, entry.Name(), nil
 		}
 		_ = pinned.Close()
 	}
-	return nil, fmt.Errorf("%w: instance %d", ErrNotThisMachine, instance)
+	return nil, "", fmt.Errorf("%w: instance %d", ErrNotThisMachine, instance)
+}
+
+// removeEndedLeaf removes the leaf of an earlier incarnation's generation whose evidence is in.
+// Each generation has a leaf of its own (pinInstance), so without this every restart would leave
+// one behind for each session it served. After the evidence nothing asks for that leaf again:
+// the incarnation is replaced, its reaper is sealed, and its processes were read gone.
+func (e *Executor) removeEndedLeaf(instance uint64) {
+	if e.cfg.CgroupRoot == "" || instance == 0 {
+		return
+	}
+	pinned, name, err := e.pinRecorded(instance)
+	if err != nil {
+		e.cfg.Logf("executor: leave the ended instance %d: %v", instance, err)
+		return
+	}
+	defer func() { _ = pinned.Close() }()
+	if err := removeLeaf(e.cfg.CgroupRoot, name, pinned); err != nil {
+		e.cfg.Logf("executor: leave the ended instance %d in place: %v", instance, err)
+	}
+}
+
+// removeLeaf removes a pinned generation leaf, named name under root, and the call leaves left
+// beneath it. It can end nothing: the kernel removes a cgroup only while it holds no process and
+// no child cgroup, so a leaf still in use refuses and stays where a later recovery can find it.
+// The call leaves are reached through the pinned descriptor, and the leaf's own name is removed
+// only while it still names the pinned cgroup, so a cgroup made since at that name is not what
+// goes. A refusal is the caller's to log: what is left is an empty cgroup, not a process.
+func removeLeaf(root, name string, pinned *reaper.Instance) error {
+	calls, err := os.ReadDir(fmt.Sprintf("/proc/self/fd/%d", pinned.FD()))
+	if err != nil {
+		return fmt.Errorf("read the call leaves: %w", err)
+	}
+	for _, call := range calls {
+		if !call.IsDir() {
+			continue
+		}
+		if err := unix.Unlinkat(pinned.FD(), call.Name(), unix.AT_REMOVEDIR); err != nil {
+			return fmt.Errorf("remove the call leaf %s: %w", call.Name(), err)
+		}
+	}
+	parent, err := os.Open(root)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = parent.Close() }()
+	again, err := reaper.Pin(filepath.Join(root, name))
+	if err != nil {
+		return err
+	}
+	same := again.KernelID == pinned.KernelID
+	_ = again.Close()
+	if !same {
+		return fmt.Errorf("%s no longer names instance %d", name, pinned.KernelID)
+	}
+	if err := unix.Unlinkat(int(parent.Fd()), name, unix.AT_REMOVEDIR); err != nil {
+		return fmt.Errorf("remove %s: %w", name, err)
+	}
+	return nil
 }

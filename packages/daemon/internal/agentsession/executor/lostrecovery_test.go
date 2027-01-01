@@ -1,0 +1,275 @@
+//go:build linux
+
+package executor
+
+import (
+	"errors"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+// TestLostIncarnationRecovery drives a replacement executor's real Stop path against an earlier
+// incarnation of itself on the same delegated root, whose recorded cgroup holds a sentinel: a
+// harmless process no stop asked about. A second sentinel runs outside every cgroup this test
+// makes.
+//
+// What may be done to the recorded cgroup is decided by the evidence the earlier incarnation
+// registered, and by nothing else: each earlier incarnation here really ran in a delegated leaf
+// of its own, so only its registration tells the cases apart. One that registered fence_only
+// recorded, as far as the log knows, the cgroup it was itself in, shared with other work, so the
+// replacement neither retires nor kills it, whether its reaper answers or not; nor one whose
+// evidence is unknown. One that registered reaper evidence recorded a leaf of its own, and the
+// replacement recovers it: it retires it, kills it through the pinned descriptor, reads it empty,
+// and the stop completes. That case is the control for the refusals: the fixture does reach the
+// kill, so the refusals come from the evidence rather than from a path the fixture never took.
+//
+// After a stop the session goes on, and it must be able to launch again on this machine. The
+// recovered instance is retired, and the log refuses any launch that names it, so the
+// replacement's generation must be a new cgroup; and the recovered leaf, empty and settled, is
+// removed rather than left to accumulate. The recovered case proves both.
+//
+// Every cgroup here is one this test makes under its own subtree of the delegated root, and the
+// only processes in one are a sentinel and the executor's own reapers and tools. No live shared
+// cgroup is ever a target. It needs a delegated cgroup v2 subtree and a real log, which
+// //packages/daemon/internal/agentsession/executor:executor_lost_recovery_test gives it in a
+// privileged container with PostgreSQL.
+func TestLostIncarnationRecovery(t *testing.T) {
+	t.Parallel()
+	root := delegatedCgroupRoot(t)
+	t.Run("a_shared_prior_whose_reaper_is_gone_is_refused", func(t *testing.T) {
+		f := newLostFixture(t, root, EvidenceFenceOnly, true)
+		outcomes, err := f.r.e.EndProcesses(testwait.Context(t), command.EndProcesses{Session: f.r.sid, RequestSeq: f.request})
+		if err != nil {
+			t.Fatalf("EndProcesses: %v", err)
+		}
+		f.requireOwing(t, outcomes)
+		f.requireUntouched(t)
+	})
+	t.Run("a_shared_prior_whose_reaper_answers_is_refused", func(t *testing.T) {
+		f := newLostFixture(t, root, EvidenceFenceOnly, false)
+		_, err := f.r.e.EndProcesses(testwait.Context(t), command.EndProcesses{Session: f.r.sid, RequestSeq: f.request})
+		if !errors.Is(err, ErrSharedCgroup) {
+			t.Fatalf("EndProcesses answered %v for an adopted shared incarnation; want ErrSharedCgroup", err)
+		}
+		f.requireUntouched(t)
+	})
+	t.Run("a_prior_of_unknown_evidence_is_refused", func(t *testing.T) {
+		f := newLostFixture(t, root, EvidenceReaper, true)
+		status, err := f.r.log.StopStatus(testwait.Context(t), f.r.sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owed := owedHere(status, f.r.e.cfg.ID)
+		if len(owed) != 1 || owed[0].Incarnation.Incarnation != f.prior {
+			t.Fatalf("the stop owes %+v; want exactly the earlier incarnation %s", owed, f.prior)
+		}
+		wait := owed[0]
+		wait.Evidence = ""
+		out, err := f.r.e.coverLost(testwait.Context(t), command.EndProcesses{Session: f.r.sid, RequestSeq: f.request}, wait)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.Status != command.OutcomeLost {
+			t.Fatalf("an incarnation of unknown evidence was reported %q; want %q", out.Status, command.OutcomeLost)
+		}
+		f.requireUntouched(t)
+	})
+	t.Run("a_delegated_prior_is_recovered_and_the_session_launches_in_a_new_cgroup", func(t *testing.T) {
+		f := newLostFixture(t, root, EvidenceReaper, true)
+		ctx := testwait.Context(t)
+		outcomes, err := f.r.e.EndProcesses(ctx, command.EndProcesses{Session: f.r.sid, RequestSeq: f.request})
+		if err != nil {
+			t.Fatalf("EndProcesses: %v", err)
+		}
+		if len(outcomes) != 1 || outcomes[0].Incarnation != f.prior || outcomes[0].Status != command.OutcomeEnded {
+			t.Fatalf("EndProcesses answered %+v; want the earlier incarnation %s ended", outcomes, f.prior)
+		}
+		testwait.Eventually(t, "the sentinel in the recovered cgroup to be gone", func() bool { return gone(f.sentinel) })
+		if gone(f.outside) {
+			t.Fatalf("the process %d outside the recovered cgroup was ended", f.outside)
+		}
+		if retired := f.kinds(t)[event.KindCgroupRetired]; retired != 1 {
+			t.Fatalf("the log holds %d cgroup retirements; want the recovered cgroup's one", retired)
+		}
+		if _, err := os.Stat(f.cgroup); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the recovered leaf %s is still there after its evidence (%v); recovered leaves would accumulate", f.cgroup, err)
+		}
+		if err := f.r.completeStop(t, f.request); err != nil {
+			t.Fatalf("the stop did not complete on the recovery's evidence: %v", err)
+		}
+
+		// The retired instance can never be launched into again: a generation that names it is
+		// refused. This is the launch the replacement made before each generation had a leaf of
+		// its own, when it pinned the session's one leaf again and found the recorded cgroup.
+		reporter, err := f.r.e.credential()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.r.log.ReserveToolAttempt(ctx, f.r.sid, reporter, f.r.epoch, sessionlog.LaunchRequest{
+			AttemptID: uuid.New(), LaunchKind: "reaper", Generation: 1, CgroupID: f.instance, LauncherID: uuid.New(),
+		})
+		if !errors.Is(err, sessionlog.ErrCgroupRetired) {
+			t.Fatalf("a generation naming the retired instance %d answered %v; want ErrCgroupRetired", f.instance, err)
+		}
+
+		f.r.run("two", `true`)
+		if res := f.r.result("two"); res.Status != event.StatusOK {
+			t.Fatalf("the session could not launch after the recovery: %+v", res)
+		}
+		gen := f.r.e.openGenerationOf(f.r.sid)
+		started, ok := f.r.log.started(t, f.r.sid, "two")
+		switch {
+		case gen == nil || gen.scope != scopeDelegated:
+			t.Fatalf("the replacement's generation is %+v; want a delegated one", gen)
+		case gen.cgroupID == f.instance:
+			t.Fatalf("the replacement launched into the retired instance %d", f.instance)
+		case !ok || started.CgroupID != gen.cgroupID || started.ExecutorIncarnation != f.r.e.incarnation:
+			t.Fatalf("the log started call two as %+v; want it in the replacement's instance %d", started, gen.cgroupID)
+		}
+		if gone(f.outside) {
+			t.Fatalf("the process %d outside every cgroup of the session was ended", f.outside)
+		}
+	})
+}
+
+// lostFixture is one replacement executor, a stop it owes for an earlier incarnation of itself,
+// and the processes whose survival says what the replacement did.
+type lostFixture struct {
+	r        *rig
+	prior    uuid.UUID
+	request  int64
+	cgroup   string
+	instance uint64
+	sentinel int
+	outside  int
+}
+
+// newLostFixture runs one tool under an earlier incarnation that registered evidence, so the log
+// records that incarnation's cgroup, then places the sentinel in that cgroup, optionally kills
+// the incarnation's reaper, and opens the replacement on the same directory and delegated root.
+// Both register the same host, as an executor restarted on one machine does.
+func newLostFixture(t *testing.T, root, evidence string, reaperGone bool) *lostFixture {
+	t.Helper()
+	r := newRigWithCgroup(t, root)
+	subtree := r.e.cfg.CgroupRoot
+	_ = r.e.Close()
+
+	r.evidence, r.hostRef = evidence, "host:lost-recovery"
+	r.e = r.open()
+	r.e.cfg.CgroupRoot = subtree
+	prior, err := uuid.Parse(r.e.incarnation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.run("one", `true`)
+	if res := r.result("one"); res.Status != event.StatusOK {
+		t.Fatalf("the earlier incarnation's tool did not run: %+v", res)
+	}
+	gen := r.e.openGenerationOf(r.sid)
+	if gen == nil || gen.scope != scopeDelegated || gen.instance == nil || gen.reaper == nil {
+		t.Fatalf("the earlier incarnation's generation is %+v; this fixture needs its own leaf and reaper", gen)
+	}
+	reaperProcess := gen.reaper.Process
+	t.Cleanup(func() { _ = reaperProcess.Kill(); _, _ = reaperProcess.Wait() })
+	f := &lostFixture{r: r, prior: prior, instance: gen.cgroupID, cgroup: cgroupPath(t, r.e, gen.cgroupID)}
+	if reaperGone {
+		_ = reaperProcess.Kill()
+		_, _ = reaperProcess.Wait()
+	}
+	_ = r.e.Close()
+
+	f.sentinel = startInCgroup(t, f.cgroup)
+	f.outside = startProcess(t, "/bin/sleep", "300")
+
+	r.evidence = EvidenceReaper
+	r.e = r.open()
+	r.e.cfg.CgroupRoot = subtree
+	f.request = r.requestStop(t)
+	return f
+}
+
+// cgroupPath finds the child of the delegated root whose kernel identity is instance, the way
+// the executor finds a recorded instance: by identity, never by a name this test assumes.
+func cgroupPath(t *testing.T, e *Executor, instance uint64) string {
+	t.Helper()
+	pinned, name, err := e.pinRecorded(instance)
+	if err != nil {
+		t.Fatalf("find the earlier incarnation's cgroup under %s: %v", e.cfg.CgroupRoot, err)
+	}
+	_ = pinned.Close()
+	return filepath.Join(e.cfg.CgroupRoot, name)
+}
+
+// requireOwing says the earlier incarnation is still owed, in the answer and in the log.
+func (f *lostFixture) requireOwing(t *testing.T, outcomes []command.IncarnationOutcome) {
+	t.Helper()
+	if len(outcomes) != 1 || outcomes[0].Incarnation != f.prior || outcomes[0].Status != command.OutcomeLost {
+		t.Fatalf("EndProcesses answered %+v; want the earlier incarnation %s still owed", outcomes, f.prior)
+	}
+	if err := f.r.completeStop(t, f.request); err == nil || !strings.Contains(err.Error(), "evidence") {
+		t.Fatalf("the stop was completed or refused for another reason (%v); it still owes the earlier incarnation's evidence", err)
+	}
+}
+
+// requireUntouched says the recorded cgroup was neither retired nor killed: both sentinels live,
+// the cgroup still holds the first, and the log has no retirement.
+func (f *lostFixture) requireUntouched(t *testing.T) {
+	t.Helper()
+	for name, pid := range map[string]int{"sentinel": f.sentinel, "outside process": f.outside} {
+		if gone(pid) {
+			t.Fatalf("the %s %d was ended", name, pid)
+		}
+	}
+	procs, err := os.ReadFile(filepath.Join(f.cgroup, "cgroup.procs"))
+	if err != nil || !slices.Contains(strings.Fields(string(procs)), strconv.Itoa(f.sentinel)) {
+		t.Fatalf("the recorded cgroup lists %q, %v; want it still holding the sentinel %d", procs, err, f.sentinel)
+	}
+	if retired := f.kinds(t)[event.KindCgroupRetired]; retired != 0 {
+		t.Fatalf("the log holds %d cgroup retirements; the recorded cgroup was not the session's own", retired)
+	}
+}
+
+// kinds counts the session's events by kind, read from the log.
+func (f *lostFixture) kinds(t *testing.T) map[event.Kind]int {
+	t.Helper()
+	evs, err := f.r.log.Range(testwait.Context(t), f.r.sid, 1, math.MaxInt64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[event.Kind]int{}
+	for _, ev := range evs {
+		counts[ev.Kind]++
+	}
+	return counts
+}
+
+// startInCgroup clones a sentinel straight into dir, never migrating it, and reaps it at the end.
+func startInCgroup(t *testing.T, dir string) int {
+	t.Helper()
+	cgroup, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cgroup.Close() }()
+	cmd := exec.Command("/bin/sleep", "300")
+	cmd.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: int(cgroup.Fd())}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("clone the sentinel into %s: %v", dir, err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	return cmd.Process.Pid
+}
