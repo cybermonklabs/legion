@@ -19,6 +19,79 @@ grep -q '^replay-mix-shape ' "$fake/runner-starts" && grep -qE '^shape .* round-
 pass "a shape run with no Auth Proxy reads the round trip of one open connection on the instance's own address, before the load and on the idle instance after the run; a reading that fails is said with its file and its cause, ships no file and ends nothing"
 }
 
+fixed_calculation_of() {
+  jq -c '[.[] | [.when, .where, .node, .seconds, .error]]' "$fake/runner/work/steps/$1/fixed-calculation.json" 2>/dev/null
+}
+
+part_shape_fixed_calculation() {
+
+local step waited held database server published replay ended after every
+shape_setup
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-fixed-calculation
+run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --neighbour-profile "$nprofile" --headroom 1.2 --headroom-duration 1m
+((RC == 0)) || fail "shape exited $RC: $(cat "$tmp/out")"
+every='[["before","database",null,[3.25,3.5,3.75],null],["before","dispatch-5d9c","node-1",[1.125,1.25,1.375],null],["after","database",null,[3.25,3.5,3.75],null],["after","dispatch-5d9c","node-1",[1.125,1.25,1.375],null]]'
+after=0
+for step in shape headroom-1.2; do
+  [ "$(fixed_calculation_of "$step")" = "$every" ] ||
+    fail "the step $step does not hold every time of the database and of the server, before the load and after it: $(fixed_calculation_of "$step")"
+  waited=$(kline_after "$after" "/work/steps/$step/graphs-warm")
+  held=$(kline_after "$waited" '/loadgen/publishing?mode=hold')
+  database=$(kline_after "$held" '# fixed-calculation')
+  server=$(kline_after "$database" 'exec dispatch-5d9c -c envoy-dispatch -- /opt/loadgen/loadgen fixed-calculation -here')
+  published=$(kline_after "$server" '/loadgen/publishing?mode=window')
+  replay=$(kline "run -source mix -allow-foreign -name $step ")
+  ended=$(awk -v s="$step" '/kill -TERM/ && index($0, "scrape-" s) { print NR; exit }' "$fake/kubectl.log")
+  in_order "$step-graphs=$waited" "held=$held" "database=$database" "server=$server" "published=$published" "replay=$replay" "ended=$ended"
+  held=$(kline_after "$ended" '/loadgen/publishing?mode=hold')
+  database=$(kline_after "$held" '# fixed-calculation')
+  server=$(kline_after "$database" '/opt/loadgen/loadgen fixed-calculation -here')
+  after=$(kline_after "$server" 'scale deployment dispatch --replicas 0')
+  in_order "$step-ended=$ended" "held=$held" "database=$database" "server=$server" "stopped=$after"
+done
+in_order "database=$(kline '# fixed-calculation')" "neighbour=$(kline '/work/loadgen neighbour-drive ')" "statements=$(kline '/work/loadgen pg-statements ')"
+[ "$(grep -c '# fixed-calculation' "$fake/kubectl.log")" = 4 ] || fail "the two steps did not each time the database twice"
+grep -qE '^shape .* fixed-calculation.json( |$)' "$fake/job-files-runs" && grep -qE '^headroom-1.2 .* fixed-calculation-headroom-1.2.json( |$)' "$fake/job-files-runs" ||
+  fail "a step did not ship its fixed calculation: $(cat "$fake/job-files-runs")"
+pass "each replay of a shape run times the fixed calculation on the database and then on its server, once the graphs are walkable and before its neighbour load, and again after the load and before the servers stop, with the Legion stand-in held, and ships every time"
+}
+
+part_shape_fixed_calculation_lost() {
+
+shape_setup
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-fixed-calculation-lost
+FAKE_FIXED_DATABASE_FAIL=1 FAKE_FIXED_POD_LOST=1 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours
+((RC == 0)) || fail "a run whose fixed calculation failed exited $RC, not 0: $(cat "$tmp/out")"
+[ "$(jq -c '[.[] | [.when, .where, .seconds, .error]]' "$fake/runner/work/steps/shape/fixed-calculation.json")" = '[["before","database",[3.25],"loadgen fixed-calculation: run the calculation: connection reset"],["before","dispatch-5d9c",[],"ended with 0 and no reason"],["after","database",[3.25],"loadgen fixed-calculation: run the calculation: connection reset"],["after","dispatch-5d9c",[],"ended with 0 and no reason"]]' ] ||
+  fail "the failed readings do not keep their times and their reasons: $(cat "$fake/runner/work/steps/shape/fixed-calculation.json" 2>/dev/null)"
+grep -qF 'the fixed calculation before the load: database 3.25 s failed: loadgen fixed-calculation: run the calculation: connection reset; dispatch-5d9c failed: ended with 0 and no reason' "$tmp/out" ||
+  fail "the run's log does not name the failed readings: $(grep -i 'fixed calculation' "$tmp/out")"
+grep -q '^replay-mix-shape ' "$fake/runner-starts" && grep -qE '^shape .* fixed-calculation.json( |$)' "$fake/job-files-runs" ||
+  fail "the run whose fixed calculation failed did not replay, or did not ship the file: $(cat "$fake/job-files-runs")"
+pass "a fixed calculation that fails keeps the times it has with its reason, in the run's file and its log, and the run replays and ends with 0"
+}
+
+part_shape_fixed_calculation_unheld() {
+
+shape_setup
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-fixed-calculation-unheld
+FAKE_LEGION_PUBLISHING_FAIL=hold run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours
+((RC == 0)) || fail "a run whose Legion stand-in went on publishing exited $RC, not 0: $(cat "$tmp/out")"
+! grep -q 'fixed-calculation -' "$fake/kubectl.log" || fail "the fixed calculation was timed beside the Legion stand-in's publishing"
+jq -e '[.[] | [.when, .where, .seconds]] == [["before", "every machine", []], ["after", "every machine", []]] and all(.[]; .error | test("did not stop its publishing"))' \
+  "$fake/runner/work/steps/shape/fixed-calculation.json" >/dev/null ||
+  fail "the file does not say why nothing was timed: $(cat "$fake/runner/work/steps/shape/fixed-calculation.json" 2>/dev/null)"
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-fixed-calculation-silent FAKE_FAST_SLEEP="$FAKE_FAST_SLEEP 5"
+FAKE_LEGION_PUBLISHING_FAIL=window run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours
+{ ((RC != 0)) && grep -qF 'did not publish again in 3 tries' "$tmp/out" && ! grep -q '^replay-mix-shape ' "$fake/runner-starts"; } ||
+  fail "a run whose Legion stand-in stayed silent after the fixed calculation exited $RC or replayed: $(tail -n 20 "$tmp/out")"
+pass "where the Legion stand-in does not stop publishing, nothing is timed beside it, the file says why and the run goes on; where it does not start again in three tries, the run stops before its load"
+}
+
 part_shape_swap_log() {
 
 local dir=$tmp/root-swap-unit-log here_log there_log said kept left

@@ -99,6 +99,7 @@ type judgeInput struct {
 	StandIns                *stepStandIns
 	MixDay                  *reportWindow
 	DisturbedPods           *reportDisturbedPods
+	FixedCalculation        *reportFixedCalculation
 	Sizing                  *sizingReadings
 	FixturePreparation      *fixturePreparation
 	HubStore                *hubStoreRecord
@@ -2285,6 +2286,7 @@ func renderReportMarkdown(r report) string {
 	renderStandInsMarkdown(&b, r.StandIns, r.Measures)
 	renderFixturePreparationMarkdown(&b, r.FixturePreparation)
 	renderDisturbedPodsMarkdown(&b, r.DisturbedPods)
+	renderFixedCalculationMarkdown(&b, r.FixedCalculation)
 	renderSizingMarkdown(&b, r.Sizing)
 	renderReadingsMarkdown(&b, r.Readings)
 	return b.String()
@@ -2344,6 +2346,7 @@ type judgeInputJSON struct {
 	StandIns                *stepStandIns            `json:"stand_ins,omitempty"`
 	MixDay                  *reportWindow            `json:"mix_day,omitempty"`
 	DisturbedPods           *reportDisturbedPods     `json:"disturbed_pods,omitempty"`
+	FixedCalculation        *reportFixedCalculation  `json:"fixed_calculation,omitempty"`
 	Sizing                  *sizingReadings          `json:"sizing,omitempty"`
 	FixturePreparation      *fixturePreparation      `json:"fixture_preparation,omitempty"`
 	HubStore                *hubStoreRecord          `json:"hub_store,omitempty"`
@@ -2429,6 +2432,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		StandIns:                j.StandIns,
 		MixDay:                  j.MixDay,
 		DisturbedPods:           j.DisturbedPods,
+		FixedCalculation:        j.FixedCalculation,
 		Sizing:                  j.Sizing,
 		HubStore:                j.HubStore,
 		AttributionPasses:       j.AttributionPasses,

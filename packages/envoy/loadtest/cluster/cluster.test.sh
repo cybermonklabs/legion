@@ -1891,6 +1891,20 @@ case $verb in
       "sh -c # server-speed"*)
         echo '{"at":["2026-10-28T12:00:00Z"],"seconds":[1.0114,0.998,1.25]}' | tee "$FAKE_DIR/runner/work/steps/shape/server-speed.json"
         ;;
+      # loadgen fixed-calculation on the instance and on one server: FAKE_FIXED_DATABASE_FAIL ends the first after
+      # one time, and FAKE_FIXED_POD_LOST ends the second with 0 and no answer, as a dropped connection does.
+      "sh -c # fixed-calculation"*)
+        [ -z "${FAKE_FIXED_DATABASE_FAIL:-}" ] || {
+          echo '{"at":["2026-10-28T12:00:00Z"],"seconds":[3.25]}'
+          echo 'loadgen fixed-calculation: run the calculation: connection reset' >&2
+          exit 1
+        }
+        echo '{"at":["2026-10-28T12:00:00Z","2026-10-28T12:00:04Z","2026-10-28T12:00:08Z"],"seconds":[3.25,3.5,3.75]}'
+        ;;
+      "/opt/loadgen/loadgen fixed-calculation -here")
+        [ -n "${FAKE_FIXED_POD_LOST:-}" ] ||
+          echo '{"at":["2026-10-28T12:00:12Z","2026-10-28T12:00:14Z","2026-10-28T12:00:16Z"],"seconds":[1.125,1.25,1.375]}'
+        ;;
       # loadgen server-network on the instance's own database.
       "sh -c # server-network"*)
         [ -z "${FAKE_NETWORK_FAIL:-}" ] || { echo 'loadgen server-network: take the instance rows: connection refused' >&2; exit 1; }
@@ -12543,7 +12557,7 @@ shape_prewarm_run() {
 }
 
 shape_prewarm_own() {
-  local plain=' (judge-input|meta|summary|graphs-warm|fleet|images|layout|stand-ins|hub-store|background-start|background-end|meaning-graphs|bus-stream|attribution-passes|ci-lane)\.json( |$)| prewarm-(log\.txt|rate\.json)( |$)'
+  local plain=' (judge-input|meta|summary|graphs-warm|fleet|images|layout|stand-ins|hub-store|background-start|background-end|meaning-graphs|bus-stream|attribution-passes|ci-lane|fixed-calculation)\.json( |$)| prewarm-(log\.txt|rate\.json)( |$)'
   [ "$(scratch_verbs)" = "clone $prep $part $da
 set $inst --tier db-custom-N4-48-393216 --edition ENTERPRISE --storage-type HYPERDISK_BALANCED --iops 60000 --throughput 1200$1
 delete $inst" ] || fail "shape's tool calls are not the clone, the set, each prewarm step's and the delete: $(scratch_verbs)"
@@ -12576,7 +12590,7 @@ shape_prewarm_logs() {
 }
 
 shape_prewarm_later_files() {
-  local k=$1 sfx f own='route-answers fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane'
+  local k=$1 sfx f own='route-answers fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane fixed-calculation'
   sfx=${k#prewarm-} sfx=${sfx//./\\.}
   grep -qxE "$k [^ ]+ judge-input-$sfx\.json meta-$sfx\.json summary-$sfx\.json prewarm-log-$sfx\.txt prewarm-rate-$sfx\.json graphs-warm-$sfx\.json $(for f in $own; do printf '%s ' "$f-$sfx\\.json"; done | sed 's/ $//')" "$fake/job-files-runs" ||
     fail "the later step $k's job-files does not ship its judge, prewarm and graph wait files and its own files under its id: $(cat "$fake/job-files-runs")"
@@ -12604,7 +12618,7 @@ readonly prewarm_settings='DISPATCH_MEANING_VECTOR_ARMS=off,DISPATCH_MEANING_PRE
 
 part_shape_prewarm_headroom() {
 
-local run_dir at f r s k batch own='route-answers fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane'
+local run_dir at f r s k batch own='route-answers fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane fixed-calculation'
 printf '{"version":3,"sample":1}\n' >"$tmp/shape-search-profile.json"
 shape_prewarm_run "$tmp/root-shape" 1.2,1.5 "" --search-profile "$tmp/shape-search-profile.json" --search-replace-missing
 [ "$(grep -cF -- '/work/loadgen copy -check-visibility public -target cloudsql ' "$fake/kubectl.log")" = 4 ] ||

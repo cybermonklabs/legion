@@ -16,25 +16,26 @@ const (
 const reportSchema = 1
 
 type report struct {
-	Schema             int                  `json:"schema"`
-	Run                reportRun            `json:"run"`
-	Measures           []measure            `json:"measures"`
-	Fleet              *reportFleet         `json:"fleet,omitempty"`
-	CPU                *reportCPU           `json:"cpu,omitempty"`
-	Layout             *stepLayout          `json:"layout,omitempty"`
-	Background         reportBackground     `json:"background"`
-	Rollout            *stepRollout         `json:"rollout,omitempty"`
-	Minutes            []minuteFailures     `json:"minutes,omitempty"`
-	StandIns           *stepStandIns        `json:"stand_ins,omitempty"`
-	DisturbedPods      *reportDisturbedPods `json:"disturbed_pods,omitempty"`
-	Sizing             *reportSizing        `json:"sizing,omitempty"`
-	FixturePreparation *fixturePreparation  `json:"fixture_preparation,omitempty"`
-	LoadPlan           *reportLoadPlan      `json:"load_plan,omitempty"`
-	Closes             *reportCloses        `json:"closes,omitempty"`
-	RouteCalls         *reportRouteCalls    `json:"route_calls,omitempty"`
-	Refusals           *reportRefusals      `json:"refusals,omitempty"`
-	Readings           *reportReadings      `json:"readings,omitempty"`
-	SearchSlots        *searchSlotReadings  `json:"search_slots,omitempty"`
+	Schema             int                     `json:"schema"`
+	Run                reportRun               `json:"run"`
+	Measures           []measure               `json:"measures"`
+	Fleet              *reportFleet            `json:"fleet,omitempty"`
+	CPU                *reportCPU              `json:"cpu,omitempty"`
+	Layout             *stepLayout             `json:"layout,omitempty"`
+	Background         reportBackground        `json:"background"`
+	Rollout            *stepRollout            `json:"rollout,omitempty"`
+	Minutes            []minuteFailures        `json:"minutes,omitempty"`
+	StandIns           *stepStandIns           `json:"stand_ins,omitempty"`
+	DisturbedPods      *reportDisturbedPods    `json:"disturbed_pods,omitempty"`
+	FixedCalculation   *reportFixedCalculation `json:"fixed_calculation,omitempty"`
+	Sizing             *reportSizing           `json:"sizing,omitempty"`
+	FixturePreparation *fixturePreparation     `json:"fixture_preparation,omitempty"`
+	LoadPlan           *reportLoadPlan         `json:"load_plan,omitempty"`
+	Closes             *reportCloses           `json:"closes,omitempty"`
+	RouteCalls         *reportRouteCalls       `json:"route_calls,omitempty"`
+	Refusals           *reportRefusals         `json:"refusals,omitempty"`
+	Readings           *reportReadings         `json:"readings,omitempty"`
+	SearchSlots        *searchSlotReadings     `json:"search_slots,omitempty"`
 }
 
 type reportCPU struct {

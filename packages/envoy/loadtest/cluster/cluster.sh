@@ -1266,7 +1266,8 @@
 #       instance sends (loadgen server-network) as network-limit.json (none after a void or late
 #       step; a failure is said, not fatal). The same round trip is read before the measured step's
 #       load, once its graph wait has ended, and ships right after run-measured.json as
-#       round-trip-before.json; both go through the Auth Proxy where the run has one;
+#       round-trip-before.json; both go through the Auth Proxy where the run has one. Every replay
+#       of the run also times the fixed calculation (fixed-calculation.json, below);
 #       down; and the tool's delete of the clone unless --keep-instance. Any exit after the clone
 #       runs down and that delete (or, with --keep-instance, names the clone and its delete
 #       command). The measured replay's warm-up at the ten-times rate is --warmup, which shape
@@ -2142,6 +2143,13 @@
 # inside or after the window for the report: an event that names one is its time and source
 # ("event"), else the pod's status ("status"); events kubectl refused leave the statuses alone,
 # with its refusal in events_error, and a pod listing it refused leaves no file, noted;
+# fixed-calculation.json, [{when: before|after, where: database|POD, node, at, seconds, error}], each
+# time of one fixed calculation (loadgen fixed-calculation), three in a row, on the database with no
+# parallel worker and then on every Dispatch server at once, in its own container. It runs while no
+# load does, the Legion stand-in's publishing held: right before the warm-up (before the pre-window
+# phase in a run of --background-multiple) and after the drain, before the servers stop. A slow
+# machine shows in it, and a slow shape does not. It gates and voids nothing: a failed reading keeps
+# the times it has with its reason in error, and the run goes on;
 # pods.json, [{pod, address, start_time, ended, final_log, unstamped}], each Dispatch pod the step
 # followed, a pod gone before it was written ended at the address its follower recorded; and, for a
 # --rollout-at run, rollout.json: {migrate_job: {name, completed_at} or
@@ -2479,7 +2487,7 @@ ROUND_TRIP_AFTER_FILE=round-trip-after.json
 ROUND_TRIP_STEP="" SHAPE_READ_FILES=()
 AFTER_HOUR_STEP="" AFTER_HOUR_BOUND_S="" AFTER_HOUR_SEEN=" " AFTER_HOUR_STREAM_PIDS=() AFTER_HOUR_PODS='[]' AFTER_HOUR_LOST="" AFTER_HOUR_RC=""
 SHAPE_PAUSE_START_S=""
-REPLAY_STOPPING_AT="" REPLAY_STOPPED_AT="" REPLAY_KILLED_POD="" REPLAY_KILLED_AT=""
+REPLAY_DRAINED_AT="" REPLAY_STOPPING_AT="" REPLAY_STOPPED_AT="" REPLAY_KILLED_POD="" REPLAY_KILLED_AT=""
 REPLAY_MEAN_RATE="" REPLAY_LOADGEN=(/work/loadgen run) REPLAY_LOGIN=-C REPLAY_EXTRA_SECONDS=0 FAILOVER_INSTANCE=""
 SWAP_STEP=swap-index
 SWAP_FILE=swap-index.json
@@ -2550,6 +2558,8 @@ PG_DISK_WATCHER="" PG_DISK_WATCH_STEP=""
 REPLAY_METRICS_PORT=8766
 REPLAY_SCRAPE_INTERVAL=5
 REPLAY_DRAIN_SECONDS=60
+FIXED_CALCULATION_FILE=fixed-calculation.json
+FIXED_CALCULATION_SECONDS=150
 REPLAY_LOG_PIDS=()
 REPLAY_LOG_SEEN=" "
 REPLAY_LOG_SILENT_SECONDS=3 REPLAY_LOG_QUIET_SECONDS=10
@@ -9527,7 +9537,7 @@ replay_collect() {
     note "replay-mix $name: copying the step's files back from the runner failed; they stay at /work/steps/$name"
 }
 
-REPLAY_STEP_OWN_FILES=(route-answers.json fleet.json images.json layout.json stand-ins.json hub-store.json background-start.json background-end.json meaning-graphs.json bus-stream.json attribution-passes.json ci-lane.json)
+REPLAY_STEP_OWN_FILES=(route-answers.json fleet.json images.json layout.json stand-ins.json hub-store.json background-start.json background-end.json meaning-graphs.json bus-stream.json attribution-passes.json ci-lane.json "$FIXED_CALCULATION_FILE")
 replay_judge() {
   local name=$1 mix=$2 step=/work/steps/$1 args=() own=() f
   [ -z "${OPT[embed-query-delays]:-}" ] || args=(-embed-query-delays "/work/stub-embed/$name/query-delays")
@@ -9699,6 +9709,66 @@ replay_images_json() {
     note "replay-mix $name: loadgen fleet-peers failed; the report carries no fleet section"
 }
 
+replay_fixed_calculation() {
+  local name=$1 dir=$2 when=$3 publishing=${4:-} why="" try
+  if [ -n "$publishing" ]; then
+    isolated stub_legion_publishing "$name" hold
+    ((ISOLATED_RC == 0)) || why="the Legion daemons' stand-in did not stop its publishing, so nothing was timed"
+  fi
+  go_on "replay-mix $name: the fixed calculation $when the load" fixed_calculation_take "$name" "$dir" "$when" "$why"
+  [ "$publishing" = window ] || return 0
+  for try in 1 2 3; do
+    isolated stub_legion_publishing "$name" window
+    ((ISOLATED_RC != 0)) || return 0
+    sleep 5
+  done
+  die "replay-mix $name: the Legion daemons' stand-in did not publish again in $try tries, so the load would lack its messages"
+}
+
+fixed_calculation_take() {
+  local name=$1 dir=$2 when=$3 why=$4 work script pods="" pod node
+  work=$(mktemp -d "${TMPDIR:-/tmp}/fixed-calculation.XXXXXX")
+  note "replay-mix $name: timing the fixed calculation $when the load, on the database and then on each Dispatch server (loadgen fixed-calculation)"
+  if [ -n "$why" ]; then
+    fixed_calculation_record "$when" "every machine" "" 1 "" "$why" >"$work/0.json"
+  else
+    # shellcheck disable=SC2016 # expanded by the runner's sh
+    script=$(printf '# fixed-calculation\nDSN_DBNAME=postgres\n%s\n/work/loadgen fixed-calculation -dsn-file "$f"\n' "$COPY_DSN_ENV_PREFIX")
+    fixed_calculation_time "$work/0" "$when" database "" "$RUNNER_POD" -c runner -- sh -c "$script" sh
+    if pods=$(kube get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json 2>"$work/pods.err" |
+      jq -er '[.items[] | select(.metadata.deletionTimestamp == null)] | if . == [] then error("no Dispatch pod runs") else .[] | "\(.metadata.name) \(.spec.nodeName)" end' 2>>"$work/pods.err"); then
+      while read -r pod node; do
+        fixed_calculation_time "$work/1-$pod" "$when" "$pod" "$node" "$pod" -c envoy-dispatch -- /opt/loadgen/loadgen fixed-calculation -here &
+      done <<<"$pods"
+      wait
+    else
+      fixed_calculation_record "$when" "every Dispatch server" "" 1 "" "$(cat -- "$work/pods.err")" >"$work/1.json"
+    fi
+  fi
+  [ -s "$dir/$FIXED_CALCULATION_FILE" ] || echo '[]' >"$dir/$FIXED_CALCULATION_FILE"
+  jq -s '.[0] + .[1:]' "$dir/$FIXED_CALCULATION_FILE" "$work"/*.json >"$work/all" && mv -- "$work/all" "$dir/$FIXED_CALCULATION_FILE"
+  rm -rf -- "$work"
+  # shellcheck disable=SC2016 # jq's variables
+  note "replay-mix $name: the fixed calculation $when the load: $(jq -r --arg w "$when" '[.[] | select(.when == $w) | .where + (if .seconds == [] then "" else " " + (.seconds | map(. * 1000 | round / 1000 | tostring) | join(", ")) + " s" end)
+    + (if .error then " failed: " + .error else "" end)] | join("; ")' "$dir/$FIXED_CALCULATION_FILE")"
+  runner_put "$dir/$FIXED_CALCULATION_FILE" "/work/steps/$name/$FIXED_CALCULATION_FILE"
+}
+
+fixed_calculation_time() {
+  local out=$1 when=$2 where=$3 node=$4 rc=0
+  shift 4
+  kube_for "$FIXED_CALCULATION_SECONDS" exec "$@" >"$out.said" 2>"$out.err" </dev/null || rc=$?
+  fixed_calculation_record "$when" "$where" "$node" "$rc" "$(cat -- "$out.said")" "$(cat -- "$out.err")" >"$out.json"
+}
+
+fixed_calculation_record() {
+  # shellcheck disable=SC2016 # jq's variables
+  jq -cn --arg when "$1" --arg where "$2" --arg node "$3" --argjson rc "$4" --arg said "$5" --arg err "$6" '
+    ([$said | try fromjson catch null | objects] | .[0] // {}) as $s
+    | {when: $when, where: $where} + (if $node == "" then {} else {node: $node} end) + {at: ($s.at // []), seconds: ($s.seconds // [])}
+    | if $rc == 0 and .seconds != [] then . else .error = (if $err != "" then $err elif $rc == 124 then "gave no answer in time" else "ended with \($rc) and no reason" end) end'
+}
+
 replay_mix_run() {
   local name=$1 mix=$2 rate=$3 sess=$4 hour=$5 duration=$6 probe=$7
   local dir=$RUN_DIR/steps/$name base phase_mix phase_hour=$hour
@@ -9800,6 +9870,7 @@ replay_mix_run() {
   stub_embed_start "$name"
   [ -z "${OPT[fleet]:-}" ] || replay_mix_fleet_up "$name"
   file_store_rewrite "$name"
+  [ -z "${OPT[background-multiple]:-}" ] || replay_fixed_calculation "$name" "$dir" before
   stub_legion_start "$name" "$rate"
   [ -z "$fake_latency" ] || replay_pr_subscribers_start "$name"
   [ -z "${OPT[background-multiple]:-}" ] || replay_prewindow "$name" "$phase_mix" "$phase_hour"
@@ -9834,6 +9905,7 @@ replay_mix_run() {
     [ "$search_prepare_rc" = 0 ] || die "replay-mix $name: loadgen search-prepare ended with $search_prepare_rc, so no load was started"
     while IFS= read -r line; do note "replay-mix $name: search text before any load: ${line#*search text before any load: }"; done < <(grep -F 'search text before any load: ' "$dir/search-prepare-$name.log" || true)
   fi
+  [ -n "${OPT[background-multiple]:-}" ] || replay_fixed_calculation "$name" "$dir" before window
   REPLAY_WARMUP_FROM=""
   [ -z "$REPLAY_NEIGHBOUR_PROFILE" ] || replay_neighbour_start "$name" "$(duration_seconds "${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}")" "$duration"
   endpoints "pg-$name"
@@ -9946,6 +10018,8 @@ replay_mix_run() {
   replay_images_json "$name"
 
   [ "$name" != "$CONNECTION_MEMORY_SPLIT_STEP" ] || connection_memory_split "$name" "$dir" step_end shared_ended
+  REPLAY_DRAINED_AT=$(utc_ms)
+  replay_fixed_calculation "$name" "$dir" after hold
   replay_logs_follow "$name" "$dir"
   note "replay-mix $name: stopping each Dispatch process so it writes its final metrics lines"
   local stopd
