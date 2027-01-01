@@ -77,50 +77,43 @@ func TestNativeJoinedDeliveryUsesVerificationAtProtectedWrite(t *testing.T) {
 func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBot, verificationTiming bool) {
 	t.Helper()
 	cases := []struct {
-		name             string
-		joinRunner       bool
-		changeRunner     bool
-		advanceBase      bool
-		pendingTester    bool
-		relaunch         string
-		stalePlan        bool
-		promotedMerge    bool
-		group            joinedCases
-		headChange       string
-		editVerification string
-		editBeforeWrite  bool
-		legacyApproval   bool
-		ciVerification   bool
-		liveVerification bool
-		concurrentReview string
-		wantDelivered    bool
-		wantFailing      []string
-		wantCarries      int
-		intermediate     bool
-		reuse            bool
-		land             string
-		// mainMovesBeforeMerge moves main once more after the gate's last read at the head and
-		// before a person merges, and the merge holds the head's work on that main. mergeLacksWork
-		// gives the merge main's tree, so it holds none of the work. mergeKeepsHead makes the
-		// person's merge a merge commit whose second parent is the head; without it the merge is a
-		// squash, as the merge bot's. After a carry that the gate kept while a check waited, only a
-		// read of the merge commit proves a joined input, and that read finds no input commit in a
-		// squash. landHeld says why the merge must deliver nothing; it is empty where the merge
-		// delivers the joined work.
-		mainMovesBeforeMerge bool
-		mergeLacksWork       bool
-		mergeKeepsHead       bool
-		landHeld             string
-		// approveAtMovedBase reads the gate at the moved base before the carry is retracted, so the
-		// join holds a joined approval at both bases. reviewAddedBeforeMerge names a review of the
-		// join that a plan version adds once the gate kept the carry, before a person merges.
+		name                   string
+		joinRunner             bool
+		changeRunner           bool
+		advanceBase            bool
+		pendingTester          bool
+		relaunch               string
+		stalePlan              bool
+		promotedMerge          bool
+		group                  joinedCases
+		headChange             string
+		editVerification       string
+		editBeforeWrite        bool
+		legacyApproval         bool
+		ciVerification         bool
+		liveVerification       bool
+		concurrentReview       string
+		wantDelivered          bool
+		wantFailing            []string
+		wantCarries            int
+		intermediate           bool
+		reuse                  bool
+		land                   string
+		mainMovesBeforeMerge   bool
+		mergeLacksWork         bool
+		mergeKeepsHead         bool
+		landHeld               string
 		approveAtMovedBase     bool
 		reviewAddedBeforeMerge string
 		recordedLate           bool
+		mergedAfterRetraction  bool
+		mergeMovedBase         bool
 	}{
 		{name: "land_after_an_approval_at_the_first_base_alone_retracted_and_a_new_review", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after base moved and carry retracted", reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, landHeld: "a plan added a review of the join that never ran", wantCarries: 5},
 		{name: "land_recorded_late_after_carry_retracted", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after carry retracted", recordedLate: true, reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_recorded_late_after_approvals_at_two_bases_retracted", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after base moved and carry retracted", approveAtMovedBase: true, recordedLate: true, reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, wantCarries: 5},
+		{name: "land_recorded_late_after_approvals_at_two_bases_retracted_merging_the_moved_base", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after base moved and carry retracted", approveAtMovedBase: true, recordedLate: true, reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, mergeMovedBase: true, wantCarries: 5},
+		{name: "land_recorded_late_after_a_retraction_before_the_merge", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after carry retracted", mergedAfterRetraction: true, mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_after_reuse", joinRunner: true, group: mergesOfMain, headChange: "extra edit", reuse: true, land: "after reuse", wantCarries: 5},
 		{name: "land_waiting", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "waiting", mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_waiting_squashed", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "waiting", landHeld: "a squash merge holds no commit of the joined inputs, so no read of the merge commit proves them", wantCarries: 5},
@@ -1550,6 +1543,9 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						if tc.mergeLacksWork {
 							tree = git("rev-parse", currentBase+"^{tree}")
 						}
+						if tc.mergeMovedBase {
+							tree = git("merge-tree", "--write-tree", currentBase, next)
+						}
 						merge := git("commit-tree", tree, "-p", currentBase, "-m", "Squash the joined pull request")
 						if tc.mergeKeepsHead {
 							merge = git("commit-tree", tree, "-p", currentBase, "-p", next, "-m", "Merge the joined pull request by hand")
@@ -1799,6 +1795,11 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 								}
 							}
 							retract(carried)
+							if tc.mergedAfterRetraction {
+								if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&mergedAt); err != nil {
+									t.Fatal(err)
+								}
+							}
 						}
 						if tc.reviewAddedBeforeMerge != "" {
 							// The gate reads the head once more: the Verification check holds no result there
