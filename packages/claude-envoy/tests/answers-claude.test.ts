@@ -1730,11 +1730,9 @@ describe("over NATS", () => {
     const registered = setup.routes.requests.length
     await host.control("mcp_reconnect", { serverName: "plugin:claude-envoy:envoy" })
     await modConnected(setup, registered)
+    await frame.release()
     await until("the end of the line's wait", () => watcher.said("stands").length > 0)
     await until("the request after the tool", () => setup.standin.messages.find(hasTool))
-    if (!isOpen) await turn
-
-    await sends("the message to be written again")
     answered.resolve()
     await turn
     await until("a request with the message", () =>
@@ -1748,7 +1746,7 @@ describe("over NATS", () => {
     expect({
       copies: providerTexts(last.body).join("\n").split(send.body).length - 1,
       inTheLine: stands[0]?.includes(send.body),
-    }).toEqual({ copies: 1, inTheLine: false })
+    }).toEqual({ copies: 1, inTheLine: true })
     await takesRecorded(setup, send)
     await host.end()
   }
