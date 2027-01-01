@@ -22,7 +22,6 @@ go_library(
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/infra/topology",
-        "//packages/envoy/internal/intake/backlog",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/queue",
         "//packages/envoy/internal/redact",
@@ -53,7 +52,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "census_test.go",
-        "intake_backlog_test.go",
+        "intake_publish_test.go",
         "intake_test.go",
         "main_test.go",
         "reads_test.go",

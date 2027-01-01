@@ -221,7 +221,7 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 				f.RequireInboxThread(t, root.ID)
 				return apitest.OwnWrite{Person: "alice", RootID: root.ID, Agent: true}
 			}},
-		{Name: "broadcast message", Site: apitest.BroadcastSite, Route: "POST /api/v1/broadcasts and POST /api/v2/broadcasts",
+		{Name: "broadcast message", Site: apitest.BroadcastSite, Route: "POST /api/v2/broadcasts",
 			Drive: func(t *testing.T) apitest.OwnWrite {
 				response := apitest.PostBroadcast(t, f.Handler, map[string]any{"body": "Status?", "delivery": "btw", "session_ids": []string{"s1"}}, "alice")
 				apitest.RequireOwnWriteStatus(t, response, http.StatusCreated)
