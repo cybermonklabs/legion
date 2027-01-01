@@ -1850,6 +1850,31 @@ test("a broadened answer marks no form in use and says no item met them", async 
   }
 });
 
+test("an answer whose keyword half left words out says how many, and one that used every word says nothing", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    query: { broadened: false, operators: [], words_left_out: 50 },
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "brass astrolabe");
+    const line = await screen.findByTestId("search-words-left-out");
+    expect(line.textContent).toBe(
+      "This search has too many different words, so 50 words were left out of the keyword search. Items that match only what was left out can be missing from the results and the count."
+    );
+    expect(screen.queryByTestId("search-degraded")).toBeNull();
+    search.mockResolvedValue(searchAnswer(results));
+    await searchFor(user, "brass quillfeather");
+    await waitFor(() => expect(screen.queryByTestId("search-words-left-out")).toBeNull());
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
 test.each([
   [SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE, "is not running"],
   [SEARCH_DEGRADED_MEANING_TIMEOUT, "timed out"],

@@ -6,6 +6,7 @@ import (
 	"context"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"slices"
 	"strings"
@@ -17,7 +18,7 @@ func (s *Server) resolveIssue(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, issuekit.IssueRefResolved{Key: key})
+	routing.WriteJSON(w, http.StatusOK, issuekit.IssueRefResolved{Key: key})
 }
 
 // ResolveSeenIssueRef is ResolveIssueRef among the issues the context's viewer sees.

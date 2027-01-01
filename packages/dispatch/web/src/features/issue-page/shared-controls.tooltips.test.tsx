@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { MAX_ISSUE_ADVANCES } from "@legion/contracts";
 import { Button, IconButton } from "@legion/design/ui";
-import { type RenderResult, waitFor, within } from "@testing-library/react";
+import { type RenderResult, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -516,7 +516,7 @@ const MOUNTS: readonly Mount[] = [
     ),
   },
   {
-    name: "ApprovalChip, each state",
+    name: "ApprovalChip, each state, and the Request changes dialog",
     node: () => (
       <>
         <ApprovalChip
@@ -529,23 +529,15 @@ const MOUNTS: readonly Mount[] = [
           variant="header"
         />
         <ApprovalChip artifact={notesWith({ latest_version: 3, state: "approved", version: 3 })} />
-        <ApprovalChip
-          artifact={notesWith({ latest_version: 3, state: "changes_requested", version: 3 })}
-        />
       </>
     ),
-  },
-  {
-    name: "ApprovalChip, the Request changes dialog",
-    node: () => (
-      <ApprovalChip
-        artifact={notesWith({ latest_version: 3, state: "awaiting" })}
-        variant="header"
-      />
-    ),
     settle: async (view, user) => {
-      await user.click(within(view.container).getByRole("button", { name: "Request changes" }));
-      await within(view.container).findByRole("dialog", { name: "Request changes" });
+      const [requestChanges] = within(view.container).getAllByRole("button", {
+        name: "Request changes",
+      });
+      if (requestChanges === undefined) throw new Error("no Request changes");
+      await user.click(requestChanges);
+      await screen.findByRole("dialog", { name: "Request changes" });
     },
   },
   {
@@ -558,7 +550,7 @@ const MOUNTS: readonly Mount[] = [
     outside: markdownBodies,
     settle: async (view, user) => {
       await user.click(within(view.container).getByRole("button", { name: "Changes requested" }));
-      const dialog = await within(view.container).findByRole("dialog", { name: "Reviews" });
+      const dialog = await screen.findByRole("dialog", { name: "Reviews" });
       await within(dialog).findByText("Please tighten the intro.");
       await settleReads();
     },
@@ -1455,8 +1447,10 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
     mountNamed("the design package's Button and IconButton, refused"),
     ["Write a reason first.", "Only the owner assigns."],
   ],
-  [mountNamed("ApprovalChip, each state"), ["Approved at version 3; the latest version is 5"]],
-  [mountNamed("ApprovalChip, the Request changes dialog"), ["Say what needs to change."]],
+  [
+    mountNamed("ApprovalChip, each state, and the Request changes dialog"),
+    ["Approved at version 3; the latest version is 5", "Say what needs to change."],
+  ],
   [
     mountNamed("ApprovalChip, the Reviews dialog"),
     [localTime("2026-09-10T00:00:00Z"), localTime("2026-09-11T00:00:00Z")],
@@ -1727,7 +1721,7 @@ test("inside NoTooltips no shared control sets a title", async () => {
   const scope = (view: RenderResult) => within(view.baseElement);
   const named = new Map<Mount, (view: RenderResult) => readonly Element[]>([
     [
-      mountNamed("ApprovalChip, each state"),
+      mountNamed("ApprovalChip, each state, and the Request changes dialog"),
       (view) => [...view.container.querySelectorAll("button[aria-haspopup='dialog']")].slice(1, 2),
     ],
     [agentsAtHeartbeat, (view) => [scope(view).getByTestId("agent-unresponsive")]],
