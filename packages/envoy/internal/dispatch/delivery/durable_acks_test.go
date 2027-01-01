@@ -157,7 +157,7 @@ func TestAMergeWhoseWindowRecordAnEarlierDeliveryStoredWritesAnAckLineAtTheCap(t
 						t.Errorf("before the retention-failure hand-back: %d owed writes, %v; want one refused write", inserts, err)
 					}
 					if err := m.held.Rollback(m.ctx); err != nil {
-						t.Errorf("release the merged head's CI write for redelivery: %v", err)
+						t.Errorf("release the head write for redelivery: %v", err)
 					}
 					close(retentionHandedBack)
 				}

@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -33,7 +33,7 @@ var dispatchGitHubCallers = []string{
 	core.GitHubCaller,
 	githubapi.GitHubProxyCaller,
 	checkkit.ResultsCaller,
-	apiMoveDelivery.CheckStatesGitHubCaller,
+	apidelivery.CheckStatesGitHubCaller,
 	string(githubreads.ArchitectureImport),
 	string(githubreads.DeliveryReconcile),
 	string(githubreads.CIReconcile),
@@ -48,6 +48,7 @@ var dispatchGitHubCallers = []string{
 	mergecancel.GitHubCaller,
 	rateReadingCaller,
 	mergeStateCaller,
+	ciCompareCaller,
 	githubrate.Other,
 }
 

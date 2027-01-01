@@ -85,15 +85,22 @@ test.each([
   }
 );
 
-test("rule 10: the answer to the agent's own follow says its refusal, though the whole list was refused it too", () => {
+test("rule 10: the answer to the agent's own follow says its refusal, by the whole list that named it, or by a call of its own where the follow came later", () => {
   const refused = [{ topic: "T", reason: "private_project" }];
-  const isRefused = (state: Follows, seq: number): Follows =>
-    answer(state, { status: "stored", list: list(seq), added: [], refused });
-  let state = forgotten(change(remembered(hostList(["T"])), [follow("t", "T")]));
-  state = isRefused(isRefused(state, 11), 12);
-  expect(
-    state.news.filter(({ news }) => news.answered.includes("t")).map(({ news }) => news.refused)
-  ).toEqual([refused]);
+  const isRefused = (seq: number) =>
+    ({ status: "stored", list: list(seq), added: [], refused }) as const;
+  for (const isLater of [false, true]) {
+    const follows = [follow("t", "T")];
+    const lost = forgotten(change(remembered(hostList(["T"])), isLater ? [] : follows));
+    const sent = send(lost);
+    let state = isLater ? change(sent.state, follows) : sent.state;
+    state = takeAnswer(state, sent.call, isRefused(11), 0, () => 0);
+    expect(nextList(state, 0)?.add).toEqual(isLater ? ["T"] : undefined);
+    if (isLater) state = answer(state, isRefused(12));
+    expect(
+      state.news.filter(({ news }) => news.answered.includes("t")).map(({ news }) => news.refused)
+    ).toEqual([refused]);
+  }
 });
 
 test("rule 10: a whole list that is refused a topic again says so where a newer list had it, though the first refusal waits for its save", () => {

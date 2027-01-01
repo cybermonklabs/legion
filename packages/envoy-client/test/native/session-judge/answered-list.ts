@@ -31,7 +31,7 @@ export function takesListAnswer(
   request: Exclude<ListRequest, { readonly end: true }>,
   result: SessionListResult,
   {
-    asked: { moment: sent, wishes },
+    asked: { at: sentAt, moment: sent, wishes },
     needsStart,
     seen: { host, level, now },
   }: { readonly asked: Asked; readonly needsStart: boolean; readonly seen: Seen }
@@ -48,7 +48,7 @@ export function takesListAnswer(
         ? deferredAfter(facts.deferred, request, result.later, now)
         : facts.deferred,
     tooLarge: result.status === "no_list" ? [] : facts.tooLarge,
-    confirming: confirmingAfter(facts, request, result, sent, { isUnderOwn, now }),
+    confirming: confirmingAfter(facts, request, result, sent, { isUnderOwn, now, sentAt }),
     lacking: lacksHeard(
       facts.lacking,
       "lacks" in result ? result.lacks : undefined,
