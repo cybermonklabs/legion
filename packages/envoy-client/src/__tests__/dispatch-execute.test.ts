@@ -1187,12 +1187,16 @@ describe("executeDispatchTool", () => {
                 { artifact_id: null, issue_key: "DSP-41" },
               ] as const);
           return response(
-            routeAnswer(route, {
-              ...owner,
-              id: "ask-1",
-              question: body.question,
-              urgency: body.urgency ?? "med",
-            })
+            routeAnswer(
+              route,
+              {
+                ...owner,
+                id: "ask-1",
+                question: body.question,
+                urgency: body.urgency ?? "med",
+              },
+              201
+            )
           );
         }
         throw new Error(`unexpected request for ${field}: ${target.pathname}`);
