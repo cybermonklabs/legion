@@ -204,7 +204,11 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 	case strings.HasSuffix(pattern, "/reference-rows"), strings.HasSuffix(pattern, "/reference-row-count"):
 		return []string{apitest.ReferenceRowsQuery("dispatch://"+of.Issue, "header").Encode()}
 	case pattern == "/api/v1/references", pattern == "/api/v2/references":
-		return []string{url.Values{"to": {"dispatch://" + of.Issue}}.Encode(), url.Values{"from": {"dispatch://" + of.Issue}}.Encode()}
+		ends := []string{url.Values{"to": {"dispatch://" + of.Issue}}.Encode(), url.Values{"from": {"dispatch://" + of.Issue}}.Encode()}
+		if pattern == "/api/v2/references" {
+			ends = append(ends, url.Values{"to": {"dispatch://" + of.Issue}, "within": {"true"}, "kind": {"prevented_by,part_of"}}.Encode())
+		}
+		return ends
 	case pattern == "/api/v1/references/questions":
 		return []string{url.Values{"kind": {"artifact"}, "id": {of.Document}}.Encode(), url.Values{"kind": {"ask"}, "id": {of.Ask}}.Encode()}
 	case strings.HasSuffix(pattern, "/reference-targets"):
