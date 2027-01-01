@@ -1965,7 +1965,9 @@ module wayA {
 
   // ---------------- Steps ----------------
 
+  action reopenStep: bool = all { closed, tick(1) }
   action envStep: bool = any {
+    reopenStep,
     nondet d = Set(1, 4, MIN, STALL, LIFE).oneOf() tick(d),
     nondet t = TOPICS.oneOf() publish(t),
     nondet s = SESSIONS.oneOf() any {
