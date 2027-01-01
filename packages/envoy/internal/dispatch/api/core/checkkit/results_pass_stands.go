@@ -1,14 +1,106 @@
 package checkkit
 
 import (
+	"context"
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
+
+// SettleAuthoredChecks applies the assigned session's standing result to its accepted attempt.
+func SettleAuthoredChecks(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, serial int64) ([]string, error) {
+	var changed []string
+	for i := range workflow.Attempts {
+		attempt := &workflow.Attempts[i]
+		check, receipt, launch := attempt.Definition.Check, attempt.Report, attempt.LatestLaunch()
+		if check == nil || !attempt.Current || attempt.Decision != report.TaskWaiting || receipt == nil ||
+			launch == nil || launch.Retired || !receipt.ForLaunch(workflow.Issue, attempt.ID, uint64(launch.Number), launch.Session) ||
+			!workflow.InputsCurrent(attempt) || !workflow.AuthoredCheckAgentIndependent(attempt, launch.Session, launch.Agent) {
+			continue
+		}
+		delivery := report.CheckDelivery(attempt.Definition.DependencyInputs)
+		if delivery == nil || receipt.Commit != delivery.Revision || launch.Placement == nil ||
+			launch.Placement.RepositoryID != delivery.RepositoryID || launch.Placement.Repository != delivery.Repository ||
+			launch.Placement.Revision != delivery.Revision || launch.Placement.PullRequest != 0 {
+			continue
+		}
+		decision, _, err := AuthoredCheckDecision(ctx, tx, workflow.Issue, launch.Session, *check, *delivery)
+		if err != nil {
+			return nil, err
+		}
+		if decision == report.TaskWaiting {
+			continue
+		}
+		tested := workflowstore.TestingResult{Head: delivery.Revision}
+		if decision == report.TaskFail {
+			tested.NotPassed = []string{check.Block}
+		}
+		if err := workflow.RecordTaskDecision(ctx, tx, attempt, *receipt, decision, serial, nil, tested); err != nil {
+			return nil, err
+		}
+		changed = append(changed, attempt.Task)
+	}
+	return changed, nil
+}
+
+// AuthoredCheckDecision reads standing results for the pinned assignment on the delivered revision.
+func AuthoredCheckDecision(ctx context.Context, q core.Queryer, issue, session string, check report.PlanCheck, delivery report.TaskDependencyResult) (report.TaskDecision, string, error) {
+	results, err := LoadCheckResults(ctx, q, check.Artifact)
+	if err != nil {
+		return "", "", err
+	}
+	retractions, err := LoadCheckResultRetractions(ctx, q, check.Artifact)
+	if err != nil {
+		return "", "", err
+	}
+	ownRepo, err := refs.IssueRepository(ctx, q, check.Issue)
+	if err != nil {
+		return "", "", err
+	}
+	var exact []displaymodel.CheckResult
+	for _, result := range results[check.Block] {
+		if result.Session != session || result.CIAbsent || result.CommitSHA != delivery.Revision ||
+			result.IssueKey != issue || result.CheckIssueKey != check.Issue ||
+			result.CheckVersion != check.BlockVersion && result.CheckSHA256 != check.Words {
+			continue
+		}
+		if _, withdrawn := retractions[result.ID]; withdrawn {
+			continue
+		}
+		repo := result.CommitRepo
+		if repo == nil {
+			repo = ownRepo
+		}
+		if repo == nil || !strings.EqualFold(*repo, delivery.Repository) {
+			continue
+		}
+		result.CommitStands = &model.ResultCommitStands{Answer: model.CommitAtBasis}
+		result.CheckWordsMoved = new(false)
+		exact = append(exact, result)
+	}
+	stands := newestResultStands(displaymodel.CheckBlock{Results: exact}, comparison{})
+	var result string
+	if len(stands.Results) != 0 {
+		result = stands.Results[0]
+	}
+	switch {
+	case stands.Answer == model.PassStandsYes:
+		return report.TaskPass, result, nil
+	case stands.Answer == model.PassStandsNo && stands.Reason == model.PassStandsReasonFail:
+		return report.TaskFail, result, nil
+	default:
+		return report.TaskWaiting, "", nil
+	}
+}
 
 func StandingCommit(result displaymodel.CheckResult) string {
 	if result.Retracted != nil || result.NotCounted != "" || result.CheckWordsMoved == nil || *result.CheckWordsMoved || result.CommitStands == nil {

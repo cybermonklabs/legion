@@ -119,7 +119,7 @@ func nonmergingIssueBranches(snapshot dispatch.WorkflowSnapshot, recorded []task
 			continue
 		}
 		slot := snapshot.Tasks[index]
-		if !verificationTaskNonmerging(snapshot, task, slot.Key) {
+		if !verificationTaskNonmerging(snapshot, task, slot) {
 			continue
 		}
 		repository := task.Repository
@@ -151,7 +151,11 @@ func verificationBranchProducer(task dispatch.WorkflowTask) bool {
 	return task.ChildIssue == "" && taskbranch.ProducesWork(task)
 }
 
-func verificationTaskNonmerging(snapshot dispatch.WorkflowSnapshot, task dispatch.WorkflowTask, slotKey string) bool {
+func verificationTaskNonmerging(snapshot dispatch.WorkflowSnapshot, task dispatch.WorkflowTask, slot dispatch.WorkflowTaskSlot) bool {
+	if snapshot.Plan.MergeMode == dispatch.ExplicitMerges {
+		// Dispatch sets this field for the source of a named delivery, even before the pull exists.
+		return slot.DeliveryReady == nil
+	}
 	if task.Merges != nil {
 		return !*task.Merges
 	}
@@ -164,7 +168,7 @@ func verificationTaskNonmerging(snapshot dispatch.WorkflowSnapshot, task dispatc
 		}
 		return taskbranch.ProducesWork(other) && (slices.Contains(other.Needs, task.ID) ||
 			slices.ContainsFunc(other.QualifiedNeeds, func(need dispatch.WorkflowQualifiedNeed) bool {
-				return need.Issue == snapshot.Issue && need.TaskKey == slotKey
+				return need.Issue == snapshot.Issue && need.TaskKey == slot.Key
 			}))
 	})
 }

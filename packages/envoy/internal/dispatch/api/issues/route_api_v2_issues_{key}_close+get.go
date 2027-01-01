@@ -101,7 +101,7 @@ func (s *Server) verifiedCloseState(ctx context.Context, key, verification strin
 				if verification != "" {
 					answer.Verification = &issuekit.IssueCloseVerification{Selection: verification}
 				}
-				blocks, err := issuekit.Of(s.Server).VerifiedCloseBlockers(ctx, tx, issue, read, sees, nil, answer.Verification)
+				blocks, err := issuekit.Of(s.Server).VerifiedCloseBlockers(ctx, tx, issue, read, sees, nil, false, answer.Verification)
 				if err != nil {
 					return err
 				}

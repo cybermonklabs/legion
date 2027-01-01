@@ -69,6 +69,81 @@ func TestAReaddedTaskKeepsItsCancellationReason(t *testing.T) {
 	}
 }
 
+func TestExplicitPlanNamesDeliveryAndRejectsInvalidMergeEdges(t *testing.T) {
+	t.Parallel()
+	work := PlanTask{ID: "work", Role: "implementer"}
+	merge := PlanTask{ID: "deliver", Role: "merger", MergeOf: "work"}
+	for _, check := range []struct {
+		name  string
+		tasks []PlanTask
+		want  string
+	}{
+		{name: "zero merges", tasks: []PlanTask{work}},
+		{name: "one merge", tasks: []PlanTask{work, merge}},
+		{name: "merger has no target", tasks: []PlanTask{work, {ID: "deliver", Role: "merger"}}, want: "must name the task it merges"},
+		{name: "missing source", tasks: []PlanTask{merge}, want: "cannot merge"},
+		{name: "duplicate delivery", tasks: []PlanTask{work, merge, {ID: "again", Role: "merger", MergeOf: "work"}}, want: "both merge"},
+		{name: "cycle through delivery", tasks: []PlanTask{
+			{ID: "work", Role: "implementer", Needs: new([]string{"deliver"})}, merge,
+		}, want: "cycle of task dependencies through merge delivery"},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			err := validateTaskPlan("LEG-1", check.tasks, ExplicitMerges)
+			if check.want != "" {
+				if err == nil || !strings.Contains(err.Error(), check.want) {
+					t.Fatalf("validation returned %v, want %q", err, check.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			workflow := TaskWorkflow{Plan: &Plan{MergeMode: ExplicitMerges, Generation: 1, Tasks: check.tasks}}
+			if duties := workflow.generatedTasks(); len(check.tasks) == 1 && len(duties) != 0 ||
+				len(check.tasks) == 2 && (len(duties) != 1 || duties[0].role != generatedRetro) {
+				t.Fatalf("selected generated duties = %+v", duties)
+			}
+		})
+	}
+}
+
+func TestNamedMergerHoldsNextChangeUntilDeliveryStands(t *testing.T) {
+	t.Parallel()
+	const convertedKey = "generated/merger/1/default/work"
+	for _, tc := range []struct {
+		name, key                                  string
+		delivered, unchanged, standingReport, held bool
+	}{
+		{name: "converted merger is waiting", key: convertedKey, held: true},
+		{name: "converted merger has protected delivery", key: convertedKey, delivered: true},
+		{name: "converted merger confirmed no changes", key: convertedKey, delivered: true, unchanged: true},
+		{name: "merger with a standing report loses delivery", key: "default/deliver", standingReport: true, held: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := PlanTask{ID: "work", Role: "implementer"}
+			merger := PlanTask{ID: "deliver", SlotKey: tc.key, Role: "merger", MergeOf: "work"}
+			w := TaskWorkflow{
+				Plan: &Plan{Generation: 1, MergeMode: ExplicitMerges, Tasks: []PlanTask{work, merger}},
+				TaskWorkflow: report.TaskWorkflow{Tasks: []TaskSlot{
+					{ID: "work", Key: "default/work", Attempt: "reported-work", DeliveryReady: new(tc.delivered && !tc.unchanged)},
+					{ID: "deliver", Key: tc.key, DeliveryReady: &tc.delivered},
+				}},
+				bySlug:    map[string]int{"work": 0, "deliver": 1},
+				byAttempt: make(map[string]taskAttemptState),
+				byTaskKey: map[string]taskSlotState{"default/work": {index: 0}, tc.key: {index: 1}},
+			}
+			w.addAttempt(TaskAttempt{ID: "reported-work", TaskKey: "default/work", PassStands: true})
+			if tc.standingReport {
+				w.addAttempt(TaskAttempt{ID: "reported-delivery", TaskKey: tc.key, PassStands: true})
+				w.Tasks[1].Attempt = "reported-delivery"
+			}
+			if held, _ := w.currentChangeUnfinished(); held != tc.held {
+				t.Fatalf("the next change is held = %t, want %t for named merger %s", held, tc.held, tc.key)
+			}
+		})
+	}
+}
+
 func TestAPullEditUpdatesOnlyAnUnstartedCheckAttempt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -182,6 +257,45 @@ func TestANeedByAMovedFixsBlockBelongsToTheNextChange(t *testing.T) {
 	}
 }
 
+func TestAssignedCheckingDoesNotWaiveDesignApprovalForAnImplementationRole(t *testing.T) {
+	t.Parallel()
+	workflow := &TaskWorkflow{Plan: &Plan{}}
+	for _, row := range []struct {
+		name                  string
+		task                  PlanTask
+		approval, independent bool
+	}{
+		{
+			name: "named approved check with reviewer role",
+			task: PlanTask{Role: "reviewer", Check: &report.PlanCheck{Block: "protected"}},
+		},
+		{
+			name:     "named approved check with implementation role",
+			task:     PlanTask{Role: "implementer", Check: &report.PlanCheck{Block: "protected"}},
+			approval: true, independent: true,
+		},
+		{
+			name:     "attestation with implementation role",
+			task:     PlanTask{Role: "implementer", Attests: []string{"work"}},
+			approval: true, independent: true,
+		},
+		{
+			name:     "unassigned implementation",
+			task:     PlanTask{Role: "implementer"},
+			approval: true, independent: true,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := row.task.RequiresSourceApproval(); got != row.approval {
+				t.Errorf("source approval required = %t, want %t", got, row.approval)
+			}
+			if got := workflow.NeedsIndependentPass(row.task); got != row.independent {
+				t.Errorf("independent pass required for a merge contribution = %t, want %t", got, row.independent)
+			}
+		})
+	}
+}
+
 func TestArchitectPlanAttestsEachUnfinishedLocalProducer(t *testing.T) {
 	t.Parallel()
 	work := PlanTask{ID: "work", Role: "implementer", Merges: new(false)}
@@ -196,6 +310,7 @@ func TestArchitectPlanAttestsEachUnfinishedLocalProducer(t *testing.T) {
 	}{
 		{name: "lone implementer", producer: work, wantRefusal: true},
 		{name: "only a self check", producer: PlanTask{ID: "work", Role: "implementer", Attests: []string{"work"}}, wantRefusal: true},
+		{name: "producer that also checks another task", producer: PlanTask{ID: "work", Role: "implementer", Merges: new(true), Attests: []string{"check"}}, check: PlanTask{ID: "check", Role: "reviewer"}, wantRefusal: true},
 		{name: "lone joiner", producer: join, wantRefusal: true},
 		{name: "testing attests", producer: work, check: PlanTask{ID: "check", Role: "tester", Attests: []string{"work"}}},
 		{name: "review attests", producer: join, check: PlanTask{ID: "check", Role: "reviewer", Attests: []string{"work"}}},
@@ -221,9 +336,6 @@ func TestArchitectPlanAttestsEachUnfinishedLocalProducer(t *testing.T) {
 			selected := &Plan{Group: tc.group, Tasks: []PlanTask{tc.producer}}
 			if tc.check.ID != "" {
 				selected.Tasks = append(selected.Tasks, tc.check)
-				if tc.check.ProducesWork() {
-					selected.Tasks = append(selected.Tasks, PlanTask{ID: "check-the-checker", Role: "reviewer", Attests: []string{"check"}})
-				}
 			}
 			err := ValidateArchitectPlanAttestations(nil, selected, nil, nil)
 			if tc.name == "only a self check" {

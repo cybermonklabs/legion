@@ -618,6 +618,21 @@ func TestNativeReconciliationSharesTheVerificationApprovalWithTheReviewFact(t *t
 // its approval tells the architect nothing new. Neither approval queues any other outbox row.
 func TestAVerificationBranchEntryIsToldToTheArchitectOnce(t *testing.T) {
 	t.Parallel()
+	checkVerificationBranchEntryNotice(t, "", false, true)
+}
+
+func TestVerificationBranchEntryUsesThePlansNamedDelivery(t *testing.T) {
+	t.Parallel()
+	t.Run("only the consuming task has a merger", func(t *testing.T) {
+		checkVerificationBranchEntryNotice(t, dispatch.ExplicitMerges, false, true)
+	})
+	t.Run("both tasks have their own merger", func(t *testing.T) {
+		checkVerificationBranchEntryNotice(t, dispatch.ExplicitMerges, true, false)
+	})
+}
+
+func checkVerificationBranchEntryNotice(t *testing.T, mode string, mergeSource, wantNotice bool) {
+	t.Helper()
 	const key, artifact = "LEGION-216", "verification"
 	person := dispatch.Actor{Kind: "user", ID: "smoke"}
 	approved := func(seq int64) json.RawMessage {
@@ -638,6 +653,18 @@ func TestAVerificationBranchEntryIsToldToTheArchitectOnce(t *testing.T) {
 			{ID: "b", Role: "implementer", Needs: []string{"a"}, Attests: []string{"a"}, Merges: new(true)},
 		}},
 		Tasks: []dispatch.WorkflowTaskSlot{{ID: "a", Key: "default/a", Role: "implementer"}, {ID: "b", Key: "default/b", Role: "implementer"}}}
+	if mode == dispatch.ExplicitMerges {
+		snapshot.Plan.MergeMode = mode
+		snapshot.Plan.Tasks[1].Merges = nil
+		snapshot.Plan.Tasks = append(snapshot.Plan.Tasks, dispatch.WorkflowTask{ID: "deliver-b", Role: "merger", MergeOf: "b"})
+		snapshot.Tasks[1].DeliveryReady = new(false)
+		snapshot.Tasks = append(snapshot.Tasks, dispatch.WorkflowTaskSlot{ID: "deliver-b", Key: "default/deliver-b", Role: "merger"})
+		if mergeSource {
+			snapshot.Plan.Tasks = append(snapshot.Plan.Tasks, dispatch.WorkflowTask{ID: "deliver-a", Role: "merger", MergeOf: "a"})
+			snapshot.Tasks[0].DeliveryReady = new(false)
+			snapshot.Tasks = append(snapshot.Tasks, dispatch.WorkflowTaskSlot{ID: "deliver-a", Key: "default/deliver-a", Role: "merger"})
+		}
+	}
 	queue.client = oneIssueSnapshots{nativeRecoverySnapshots{snapshot: &snapshot}}
 	branch := taskbranch.Of(key, "a", snapshot.Plan.Generation)
 	for index, words := range []string{"The first words of d.", "Changed words of d."} {
@@ -663,6 +690,12 @@ func TestAVerificationBranchEntryIsToldToTheArchitectOnce(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !wantNotice {
+		if len(got) != 0 {
+			t.Fatalf("a task with its own named delivery caused a branch-entry notice: %+v", got)
+		}
+		return
 	}
 	want := queued{kind: string(record.OutboxKindNotice), notice: string(record.VerificationBranchEntryNotice), role: string(claim.RoleArchitect),
 		reason: `A person approved Verification version 1 for LEGION-216. Check "c" names branch "` + branch + `". Task "a" uses that branch and does not merge separately.`}

@@ -521,8 +521,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - A retained phase completion writes its handoff in Dispatch under the session registered by the claim.
   A retry after a lost answer advances nothing twice.
 
-- A finished report makes work available to a check or join.
-  An ordinary dependent of a separately merging task waits for delivery.
+- A new task plan names each delivery as a merger task with `merge_of` set to the work task's ID.
+  A dependency on the work task uses its accepted report revision.
+  A dependency on the merger uses the protected delivery revision or the recorded unchanged result.
+  Conversion keeps the original delivery occurrence and each retained dependency's evidence.
   A join takes the named input revisions into one checkout and its agent resolves conflicts and prepares the assigned pull request.
   Checks of the join read the same revision.
 
@@ -530,6 +532,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - The daemon persists the take request and readiness revision before asking Dispatch for custody.
   Dispatch confirms the task's current readiness and attempt before launch.
+  Dispatch gives a separate workspace its exact input revision and keeps the consuming task's pull request binding separately.
   The task, attempt and launch identify delivery to the worker and the report it sends.
   A lost answer can be retried with the same identity.
   Dispatch confirms a launch number only once each earlier number of the attempt is retired or sealed, so the daemon first retires each earlier launch that Dispatch holds and seals each number that Dispatch never got.

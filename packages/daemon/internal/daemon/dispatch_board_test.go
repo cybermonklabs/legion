@@ -171,7 +171,7 @@ func (b *liveDispatch) takeTaskPlan(key, id string, req *http.Request, w http.Re
 		b.taskPlans = map[string][]dispatch.TaskPlanWrite{}
 	}
 	b.taskPlans[key] = append(b.taskPlans[key], write)
-	selected := dispatch.WorkflowPlan{ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group, Tasks: write.Tasks}
+	selected := dispatch.WorkflowPlan{ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group, MergeMode: write.MergeMode, Tasks: write.Tasks}
 	if held, kept := b.selectedPlans[key]; !kept || held.Generation <= selected.Generation {
 		if b.selectedPlans == nil {
 			b.selectedPlans = map[string]dispatch.WorkflowPlan{}
@@ -2121,7 +2121,7 @@ func (b *liveDispatch) newestPlanLocked(key string) map[string]any {
 }
 
 // livePlanTaskFields are the fields of PlanTask (dispatchwire/report/workflow_records.go) a plan's task may carry.
-var livePlanTaskFields = []string{"block_id", "steps", "role", "type", "agent", "model", "attests", "workspace", "merges", "repository",
+var livePlanTaskFields = []string{"block_id", "steps", "role", "type", "agent", "model", "attests", "workspace", "merges", "merge_of", "repository",
 	"pull_request", "child_issue", "qualified_needs", "dependency_inputs", "fixes_defect", "text"}
 
 // workflowPlanLocked answers the issue's plan as planRecord shapes it, or the derived positional default plan.
@@ -2147,6 +2147,9 @@ func (b *liveDispatch) workflowPlanLocked(key string, issue liveDispatchIssue) m
 	source, _ := stored["source"].(string)
 	plan := map[string]any{"id": stored["id"], "issue": key, "generation": liveNumber(stored["generation"]),
 		"source": cmp.Or(source, "default"), "artifact_id": artifact, "version": version}
+	if mode, ok := stored["merge_mode"].(string); ok && mode != "" {
+		plan["merge_mode"] = mode
+	}
 	tasks := make([]any, 0)
 	for _, task := range liveTasksOf(stored) {
 		answered := map[string]any{"id": task["id"], "needs": task["needs"], "attesters": task["attesters"],

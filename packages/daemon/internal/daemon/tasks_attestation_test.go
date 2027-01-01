@@ -1043,7 +1043,12 @@ func newConfiguredAttestationRig(t *testing.T, configure func(*tasksRig), dispat
 	}
 	client := typedPlanDispatchClient(t, r.cfg)
 	r.boot()
-	r.registerArchitects()
+	if r.holdArchitectPrompt != nil {
+		r.awaitLaunch(r.token(claim.RoleArchitect))
+		r.attach()
+	} else {
+		r.registerArchitects()
+	}
 	return r, client
 }
 

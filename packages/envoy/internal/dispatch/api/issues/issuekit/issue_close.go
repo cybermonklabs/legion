@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
@@ -51,11 +52,12 @@ type IssueCloseVerification struct {
 }
 
 type IssueCloseVerificationDelivery struct {
-	Repository  string                  `json:"repository"`
-	PullRequest int                     `json:"pull_request,omitempty" minimum:"1"`
-	MergeCommit string                  `json:"merge_commit"`
-	HasResult   bool                    `json:"has_result" description:"A current recorded result of an applicable check tested a build containing this merge."`
-	Checks      []IssueOutstandingCheck `json:"checks" nullable:"false"`
+	Repository            string                  `json:"repository"`
+	PullRequest           int                     `json:"pull_request,omitempty" minimum:"1"`
+	MergeCommit           string                  `json:"merge_commit"`
+	HasResult             bool                    `json:"has_result" description:"A current recorded result of an applicable check tested a build containing this merge."`
+	AssignedChecksPending bool                    `json:"assigned_checks_pending" description:"At least one check assigned to this delivery has not settled."`
+	Checks                []IssueOutstandingCheck `json:"checks" nullable:"false"`
 }
 
 type IssueOutstandingCheck struct {
@@ -86,7 +88,7 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 	case c.Expected != record.Revision:
 		record.Refuse(apicode.CloseRevisionStale, core.CloseRevisionStaleReason(before, c.Expected))
 	default:
-		blockers, err := s.VerifiedCloseBlockers(ctx, tx, before, read, c.Sees, c.Inclusions, nil)
+		blockers, err := s.VerifiedCloseBlockers(ctx, tx, before, read, c.Sees, c.Inclusions, true, nil)
 		if err != nil {
 			return false, err
 		}
@@ -120,7 +122,7 @@ func (s *Server) judgeRefusalAgain(ctx context.Context, tx pgx.Tx, before model.
 	read *verifiedCloseCheckRead, held core.IssueCloseRecord,
 ) (bool, error) {
 	if before.Status != "done" && c.Expected == int64(before.LastSeq) {
-		blockers, err := s.VerifiedCloseBlockers(ctx, tx, before, read, c.Sees, c.Inclusions, nil)
+		blockers, err := s.VerifiedCloseBlockers(ctx, tx, before, read, c.Sees, c.Inclusions, true, nil)
 		if err != nil {
 			return false, err
 		}
@@ -152,8 +154,7 @@ func (block closeBlock) Blocker() IssueCloseBlocker {
 }
 
 func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *verifiedCloseCheckRead, sees func(string) bool,
-	inclusions map[workflowstore.MergeInclusion]bool,
-	verification *IssueCloseVerification,
+	inclusions map[workflowstore.MergeInclusion]bool, writing bool, verification *IssueCloseVerification,
 ) ([]closeBlock, error) {
 	checks := read.checks
 	var blocks []closeBlock
@@ -235,13 +236,17 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 		blocks = append(blocks, *deliveryBlock)
 	}
 	merges := selectedCloseCheckMerges(workflow, workflow.TaskCloseMerge)
+	assigned, err := readAuthoredCloseChecks(ctx, q, workflow, writing)
+	if err != nil {
+		return nil, err
+	}
 	if verification != nil {
-		verification.Deliveries, err = verificationDeliveries(read, workflow, merges, verification.Selection)
+		verification.Deliveries, err = verificationDeliveries(read, workflow, merges, assigned, verification.Selection)
 		if err != nil {
 			return nil, err
 		}
 	}
-	failed, pending, err := closeCheckVerdicts(read, merges)
+	failed, pending, err := closeCheckVerdicts(read, merges, assigned)
 	if err != nil {
 		return nil, err
 	}
@@ -290,6 +295,11 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 			continue
 		}
 		slot := workflow.Slot(task.TaskKey())
+		if merge := workflow.Plan.MergeTaskFor(task); merge != nil {
+			if occurrence := workflow.Slot(merge.TaskKey()); occurrence != nil && occurrence.DeliveryReady != nil && *occurrence.DeliveryReady {
+				continue
+			}
+		}
 		attempt := workflow.TaskResultAttempt(slot)
 		if slot != nil && slot.Cancelled || workflow.TaskCloseMerge(slot) != "" {
 			continue
@@ -681,8 +691,7 @@ func (s *Server) confirmVerifiedCloseInputs(ctx context.Context, q core.Queryer,
 }
 
 func (s *Server) VerifiedCloseBlockers(ctx context.Context, q pgx.Tx, issue model.Issue, read *verifiedCloseCheckRead,
-	sees func(string) bool, inclusions map[workflowstore.MergeInclusion]bool,
-	verification *IssueCloseVerification,
+	sees func(string) bool, inclusions map[workflowstore.MergeInclusion]bool, writing bool, verification *IssueCloseVerification,
 ) ([]closeBlock, error) {
 	if err := s.confirmVerifiedCloseInputs(ctx, q, issue.Key, read); err != nil {
 		return nil, err
@@ -690,7 +699,7 @@ func (s *Server) VerifiedCloseBlockers(ctx context.Context, q pgx.Tx, issue mode
 	if err := s.confirmCloseCheckComparisons(ctx, q, read.comparisons); err != nil {
 		return nil, err
 	}
-	return closeBlockers(ctx, q, issue, read, sees, inclusions, verification)
+	return closeBlockers(ctx, q, issue, read, sees, inclusions, writing, verification)
 }
 
 type closeCheckList struct {
@@ -699,6 +708,9 @@ type closeCheckList struct {
 }
 
 func (list *closeCheckList) add(check displaymodel.CheckBlock, stands displaymodel.CheckPassStands, delivery *IssueCloseCheckDelivery) {
+	if delivery != nil && slices.Contains(list.deliveries, *delivery) {
+		return
+	}
 	if !slices.Contains(list.keys, check.BlockID) {
 		list.keys = append(list.keys, check.BlockID)
 	}
@@ -796,7 +808,100 @@ func selectedCloseCheckMerges(workflow *workflowstore.TaskWorkflow, mergeOf func
 	return merges
 }
 
-func closeCheckVerdicts(read *verifiedCloseCheckRead, merges []closeCheckMerge) (failed, pending closeCheckList, err error) {
+type authoredCloseCheck struct {
+	check    report.PlanCheck
+	delivery report.TaskDependencyResult
+	decision report.TaskDecision
+	resultID string
+}
+
+func (assigned authoredCloseCheck) at(merge closeCheckMerge) bool {
+	return assigned.delivery.Revision == merge.commit && assigned.delivery.PullRequest == merge.pull &&
+		strings.EqualFold(assigned.delivery.Repository, merge.repository)
+}
+
+func hasAuthoredCloseCheck(assigned []authoredCloseCheck, check displaymodel.CheckBlock, merge closeCheckMerge) bool {
+	return slices.ContainsFunc(assigned, func(work authoredCloseCheck) bool {
+		return work.at(merge) && work.check.Artifact == check.ArtifactID && work.check.Issue == check.IssueKey &&
+			work.check.Block == check.BlockID && (work.check.BlockVersion == check.Version || work.check.Words == check.SHA256)
+	})
+}
+
+func readAuthoredCloseChecks(ctx context.Context, q core.Queryer, workflow *workflowstore.TaskWorkflow, writing bool) ([]authoredCloseCheck, error) {
+	if !workflow.Plan.TaskForm() {
+		return nil, nil
+	}
+	var result []authoredCloseCheck
+	for _, task := range workflow.Plan.Tasks {
+		slot := workflow.Slot(task.TaskKey())
+		if slot == nil || slot.Cancelled {
+			continue
+		}
+		attempt := workflow.TaskResultAttempt(slot)
+		assigned := task.Check
+		var bound *report.TaskDependencyResult
+		if attempt != nil {
+			assigned = attempt.Definition.Check
+			bound = report.CheckDelivery(attempt.Definition.DependencyInputs)
+		}
+		if assigned == nil {
+			continue
+		}
+		delivery, err := workflow.AuthoredCheckDelivery(ctx, q, *assigned, bound)
+		if err != nil {
+			return nil, err
+		}
+		if delivery == nil {
+			continue
+		}
+		decision, id, err := authoredCloseDecision(ctx, q, workflow, attempt, bound, *delivery, writing)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, authoredCloseCheck{check: *assigned, delivery: *delivery, decision: decision, resultID: id})
+	}
+	return result, nil
+}
+
+func authoredCloseDecision(ctx context.Context, q core.Queryer, workflow *workflowstore.TaskWorkflow,
+	attempt *workflowstore.TaskAttempt, bound *report.TaskDependencyResult, delivery report.TaskDependencyResult, writing bool,
+) (report.TaskDecision, string, error) {
+	if attempt == nil || attempt.Report == nil || attempt.Report.Commit != delivery.Revision || bound == nil || *bound != delivery {
+		return report.TaskWaiting, "", nil
+	}
+	switch attempt.Decision {
+	case report.TaskPass:
+		if !attempt.PassStands {
+			return report.TaskWaiting, "", nil
+		}
+	case report.TaskFail:
+	default:
+		return report.TaskWaiting, "", nil
+	}
+	recorder := workflow.AuthoredCheckRecorder(attempt)
+	if recorder == "" {
+		return report.TaskWaiting, "", nil
+	}
+	assigned := attempt.Definition.Check
+	if writing && assigned.Issue != workflow.Issue {
+		// An ancestor's result can be withdrawn under its owner lock alone. The closing
+		// issue is already locked, so do not wait on a writer that may need both issues.
+		held, err := store.TryLockOwners(ctx, q, store.IssueOwner(assigned.Issue))
+		if err != nil {
+			return "", "", err
+		}
+		if len(held) == 0 {
+			return "", "", core.ErrStaleCloseChecks
+		}
+	}
+	decision, result, err := checkkit.AuthoredCheckDecision(ctx, q, workflow.Issue, recorder, *assigned, delivery)
+	if decision != attempt.Decision {
+		return report.TaskWaiting, "", err
+	}
+	return decision, result, err
+}
+
+func closeCheckVerdicts(read *verifiedCloseCheckRead, merges []closeCheckMerge, assigned []authoredCloseCheck) (failed, pending closeCheckList, err error) {
 	add := func(check displaymodel.CheckBlock, stands displaymodel.CheckPassStands, delivery *IssueCloseCheckDelivery) {
 		switch {
 		case stands.Answer == model.PassStandsYes:
@@ -814,6 +919,9 @@ func closeCheckVerdicts(read *verifiedCloseCheckRead, merges []closeCheckMerge) 
 			if !read.covers(merge) {
 				return closeCheckList{}, closeCheckList{}, core.ErrStaleCloseChecks
 			}
+			if hasAuthoredCloseCheck(assigned, check, merge) {
+				continue
+			}
 			subject := &IssueCloseCheckDelivery{
 				Check: check.BlockID, Repository: merge.repository, PullRequest: merge.pull, MergeCommit: merge.commit,
 			}
@@ -823,6 +931,19 @@ func closeCheckVerdicts(read *verifiedCloseCheckRead, merges []closeCheckMerge) 
 		}
 		if len(judging) == 0 {
 			add(check, check.PassStands, nil)
+		}
+	}
+	for _, work := range assigned {
+		if work.decision == report.TaskPass {
+			continue
+		}
+		check := displaymodel.CheckBlock{BlockID: work.check.Block}
+		subject := &IssueCloseCheckDelivery{Check: work.check.Block, Repository: work.delivery.Repository,
+			PullRequest: work.delivery.PullRequest, MergeCommit: work.delivery.Revision, ResultID: work.resultID}
+		if work.decision == report.TaskFail {
+			add(check, displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonFail}, subject)
+		} else {
+			pending.add(check, displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: "the assigned task has no standing pass"}, subject)
 		}
 	}
 	return failed, pending, nil
@@ -862,7 +983,7 @@ func verificationCloseMerges(workflow *workflowstore.TaskWorkflow, merges []clos
 	return merges
 }
 
-func verificationDeliveries(read *verifiedCloseCheckRead, workflow *workflowstore.TaskWorkflow, merges []closeCheckMerge, selection string) ([]IssueCloseVerificationDelivery, error) {
+func verificationDeliveries(read *verifiedCloseCheckRead, workflow *workflowstore.TaskWorkflow, merges []closeCheckMerge, assigned []authoredCloseCheck, selection string) ([]IssueCloseVerificationDelivery, error) {
 	merges = verificationCloseMerges(workflow, merges, selection)
 	if len(merges) == 0 {
 		return nil, nil
@@ -910,9 +1031,22 @@ func verificationDeliveries(read *verifiedCloseCheckRead, workflow *workflowstor
 						checkkit.CloseResultDeliveryCoverage(check, result, merge.repository, merge.commit, read.coverage) == delivery.Holds
 				})
 			}
+			if hasAuthoredCloseCheck(assigned, check, merge) {
+				continue
+			}
 			stands := checkkit.ClosePassAtDelivery(check, merge.repository, merge.branch, merge.commit, read.coverage)
 			if stands.Answer != model.PassStandsYes {
 				answer.Checks = append(answer.Checks, IssueOutstandingCheck{Check: check.BlockID, ResultID: newestOutstandingResult(check, stands)})
+			}
+		}
+		for _, work := range assigned {
+			if !work.at(merge) || work.decision == report.TaskPass {
+				continue
+			}
+			answer.AssignedChecksPending = answer.AssignedChecksPending || work.decision == report.TaskWaiting
+			check := IssueOutstandingCheck{Check: work.check.Block, ResultID: work.resultID}
+			if !slices.Contains(answer.Checks, check) {
+				answer.Checks = append(answer.Checks, check)
 			}
 		}
 		deliveries = append(deliveries, answer)

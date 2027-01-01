@@ -87,6 +87,39 @@ func TestScriptedAgentsPushToTheBranchesOfTheirTaskIds(t *testing.T) {
 	})
 }
 
+func TestAssignedCheckingDoesNotCreateAProducerBranch(t *testing.T) {
+	t.Parallel()
+	run := newTaskBranchRun(t, "review", "verify", "attest")
+	for i, role := range []string{"reviewer", "implementer", "implementer"} {
+		attempt := run.snapshot.Attempts[i]
+		attempt.Definition.Role, attempt.Definition.Type = role, ""
+		if attempt.Task == "attest" {
+			attempt.Definition.Attests = []string{"work"}
+		} else {
+			attempt.Definition.Check = &report.PlanCheck{Block: "protected", Merger: "deliver"}
+		}
+		run.snapshot.Plan.Tasks[i] = attempt.Definition
+		ctx := t.Context()
+		worker, err := claim.AgentToken(run.r.project, run.snapshot.Issue, claim.Agent(attempt.Definition.Agent))
+		if err != nil {
+			t.Fatal(err)
+		}
+		launch, err := run.st.ReserveTaskLaunch(ctx, claim.TaskLaunch{
+			Issue: run.snapshot.Issue, Task: attempt.TaskKey, Attempt: attempt.ID, Launch: 1,
+		}, attempt.TeamRun, worker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		picked, err := run.w.taskLaunchBranch(ctx, run.snapshot, attempt, launch, run.placement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if picked != nil {
+			t.Errorf("%s with role %s named producer branch %q", attempt.Task, role, picked.Branch)
+		}
+	}
+}
+
 func TestTaskBranchUsesTheAttemptAttestationAssignment(t *testing.T) {
 	t.Parallel()
 	run := newTaskBranchRun(t, "check")

@@ -24,6 +24,7 @@ func TestRegisterTaskPlanRelaysTheRedeemedArchitectSession(t *testing.T) {
 	type write struct {
 		ArchitectSession string                  `json:"architect_session"`
 		PlanAttempt      string                  `json:"plan_attempt"`
+		MergeMode        string                  `json:"merge_mode"`
 		Actor            struct{ ID string }     `json:"actor"`
 		Tasks            []dispatch.WorkflowTask `json:"tasks"`
 	}
@@ -56,7 +57,7 @@ func TestRegisterTaskPlanRelaysTheRedeemedArchitectSession(t *testing.T) {
 			}
 			writes <- got
 			id, version := planDoc, 1
-			_ = json.NewEncoder(w).Encode(dispatch.WorkflowPlan{ID: "authored", Generation: 1, ArtifactID: &id, Version: &version})
+			_ = json.NewEncoder(w).Encode(dispatch.WorkflowPlan{ID: "authored", Generation: 1, MergeMode: got.MergeMode, ArtifactID: &id, Version: &version})
 		default:
 			http.NotFound(w, r)
 		}
@@ -543,7 +544,8 @@ func newPlanWireHarnessFailing(t *testing.T, snapshots map[string]dispatch.Workf
 				return
 			}
 			_ = json.NewEncoder(w).Encode(dispatch.WorkflowPlan{
-				ID: id, Generation: int64(got.Generation), Group: got.Group, ArtifactID: &got.ArtifactID, Version: &got.Version, Tasks: got.Tasks,
+				ID: id, Generation: int64(got.Generation), Source: got.Source, Group: got.Group, MergeMode: got.MergeMode,
+				ArtifactID: &got.ArtifactID, Version: &got.Version, Tasks: got.Tasks,
 			})
 		default:
 			t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
