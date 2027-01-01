@@ -704,9 +704,9 @@
 //packages/envoy/internal/dispatch/api/tests/projects:projects_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/projects:projects_test
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/rest:rest_test
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_25
-//packages/envoy/internal/dispatch/api/tests/rest:rest_test_shard_3	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/checks:no_database_test
-//packages/envoy/internal/dispatch/api/tests/rest:write_matrix_test	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/rest:capability_matrix_issues_test
-//packages/envoy/internal/dispatch/api/tests/rest:write_rows_test	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/rest:capability_checks_test
+//packages/envoy/internal/dispatch/api/tests/writes:writes_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/rest:rest_test_shard_3
+//packages/envoy/internal/dispatch/api/tests/writes:write_matrix_test	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/rest:write_matrix_test
+//packages/envoy/internal/dispatch/api/tests/writes:write_rows_test	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/rest:write_rows_test
 //packages/envoy/internal/dispatch/api/tests/roundtrips:round_trips_at_a_cut_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_47
 //packages/envoy/internal/dispatch/api/tests/roundtrips:round_trips_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_46
 //packages/envoy/internal/dispatch/api/tests/roundtrips:round_trips_threads_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_45

@@ -402,6 +402,7 @@ filegroup(
     srcs = [
         "embeddings_write_counts.go",
         "embeddings_write_counts_triggers.go",
+        "turn_statements.go",
     ],
     visibility = ["//packages/envoy/cmd/dispatch-write-counts-test:__pkg__"],
 )
