@@ -35,14 +35,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"(a service's pod, a person's pod the broker no longer maps, or a machine's own session) is ended " +
 			"through the broker, until Dispatch answers, only by its named approver and, where its approver is anyone " +
 			"or a group that lists them, by a person the broker kept as a full member within the hour. Needs the person and " +
-			"approve scopes; a credential scoped to one project is refused. " + core.BrokerRelayText + ".",
+			"approve scopes; a credential scoped to one project is refused. " + BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).revokeCredentialGrantV2,
 		Resource: "credential-grants", Kind: core.KindItemForAPI, Key: "{id}",
-		Shape:       core.RouteShape{Status: http.StatusNoContent, Refusals: core.BrokerRefusalAnswers(brokerRevokeGrantCall)},
+		Shape:       core.RouteShape{Status: http.StatusNoContent, Refusals: BrokerRefusalAnswers(brokerRevokeGrantCall)},
 		ApproveOnly: true,
 		Scope:       core.ScopeDeploymentForAPI,
 		IDs:         &core.IdRoute{Reason: "a credential grant id"},
-		Refusals:    core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeGrantCall),
+		Refusals:    BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeGrantCall),
 		RefusalForm: core.RefusalProblem,
 	}
 })

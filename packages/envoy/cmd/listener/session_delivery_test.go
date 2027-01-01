@@ -886,6 +886,12 @@ func (r *recordingRelay) registered(sessionID string, epochChanged bool, _ uint6
 	r.calls = append(r.calls, call)
 }
 
+func (r *recordingRelay) recordDirectSendOrigin(bus.DirectSendAttempt, bus.DirectSendPublication) <-chan struct{} {
+	ended := make(chan struct{})
+	close(ended)
+	return ended
+}
+
 func (r *recordingRelay) snapshot() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1283,9 +1289,9 @@ type heldCreates struct {
 
 func (h *heldCreates) let() { h.once.Do(func() { close(h.release) }) }
 
-func heldCreateRig(t *testing.T) (*sessionConsumerRig, *clocktest.Fake, *recordingRelay, time.Time) {
+func heldCreateRig(t *testing.T, sessionOptions ...session.SessionRegistryOption) (*sessionConsumerRig, *clocktest.Fake, *recordingRelay, time.Time) {
 	t.Helper()
-	rig := newSessionConsumerRig(t)
+	rig := newSessionConsumerRig(t, sessionOptions...)
 	clock := clocktest.New(time.Now())
 	rig.deps.clock, rig.deps.consumers.clock = clock, clock
 	relay := &recordingRelay{}
