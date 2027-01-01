@@ -102,6 +102,7 @@ export interface SessionTransportSetup extends NativePath {
     >
   >;
   readonly removals: NativeRemovalHost;
+  readonly turnAdmission?: SessionMailHostSetup["turnAdmission"];
   readonly replaces?: Replacement | undefined;
   readonly signIn: (tokens: NatsTokenFunctions | undefined, servers: NatsServers) => SignIn;
   readonly presence: (takes: readonly DeliveryCapability[]) => EnvoyPresence;
@@ -120,6 +121,7 @@ export interface NativeSession {
   takeRole(role: RoleName): Promise<void>;
   tellGrant(role: RoleName, text?: string): void;
   claimUnderWay(role: RoleName): string | undefined;
+  unsettled(): number;
   releaseRole(role: RoleName, mode: RoleReleaseMode): ReturnType<RoleMail["release"]>;
 }
 
@@ -268,6 +270,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     },
     tellGrant: (role, text) => mail.tellGrant(role, text),
     claimUnderWay: (role) => mail.claimUnderWay(role),
+    unsettled: () => mail.unsettled(),
     releaseRole(role, mode) {
       mail.releaseRole(role);
       return session.release(role, mode);
@@ -343,6 +346,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       mailTimes: () => session?.status(),
       takes: given.takes,
       opening: given.signal,
+      turnAdmission: setup.turnAdmission,
       handledBefore,
     });
     try {
