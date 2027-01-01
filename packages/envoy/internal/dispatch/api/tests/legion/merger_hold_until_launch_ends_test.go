@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -109,22 +110,25 @@ func (m boundMergerFixture) recordMergerEnd(t *testing.T, at time.Time) {
 // "CI / Startup" that fails after the pass starts no separate fix of the producer's work. The hold
 // ends when the worker stops: the daemon cancels launch 1, closes the merger's task and opens it
 // with the end proof of launch 1, or records the end of launch 1. A pass that comes after the
-// recorded end ends the hold too. Then the held failure starts its one fix, and a repeated record
-// of the same end starts no other.
+// recorded end ends the hold too, also after a plan kept the merger, stopped the producer's work
+// from merging by itself and added an implementer's task that needs the work and merges: the
+// merger still holds that work, though it no longer merges it (MergedWork). Then the held failure
+// starts its one fix, and a repeated record of the same end starts no other.
 func TestAConvertedMergersPassHoldsTheWorkUntilItsWorkerStops(t *testing.T) {
 	t.Parallel()
 	const passAfterEnd = "the pass comes after the recorded end"
-	for _, end := range []string{"the launch is cancelled", "the task is released", "the end of the launch is recorded", passAfterEnd} {
+	const passAfterPlan = "a plan gives the work to a dependent, and the pass comes after the recorded end"
+	for _, end := range []string{"the launch is cancelled", "the task is released", "the end of the launch is recorded", passAfterEnd, passAfterPlan} {
 		t.Run(end, func(t *testing.T) {
 			t.Parallel()
-			m, _ := heldConvertedMerger(t, nil)
+			m, task := heldConvertedMerger(t, nil)
 			at := time.Now().UTC().Truncate(time.Microsecond)
 			pass := func() {
 				t.Helper()
 				m.ReportFor(t, m.merger, m.binding, m.mergerWorker, report.Facts{Summary: "The converted merger finished its work.",
 					Commit: apitest.TaskWorkflowHead, PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}})
 			}
-			if end != passAfterEnd {
+			if end != passAfterEnd && end != passAfterPlan {
 				pass()
 			}
 			m.publish("no", "fail", "failure")
@@ -138,6 +142,21 @@ func TestAConvertedMergersPassHoldsTheWorkUntilItsWorkerStops(t *testing.T) {
 			case "the end of the launch is recorded":
 				m.recordMergerEnd(t, at)
 			case passAfterEnd:
+				m.recordMergerEnd(t, at)
+				m.requireHeldFailure(t)
+				pass()
+			case passAfterPlan:
+				m.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": false},
+					map[string]any{"id": "next", "role": "implementer", "needs": []string{"work"}, "merges": true},
+					map[string]any{"id": task, "role": "merger", "merges": false, "repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull})
+				w, err := workflowstore.ReadTaskWorkflow(t.Context(), m.Database.Pool, m.Issue.Key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if merger := w.Attempt(m.merger); merger == nil || !merger.Current || w.MergedWork(merger) != nil {
+					t.Fatalf("UNKNOWN: after the plan the converted merger is %+v, want a current merger that merges no work (MergedWork)", merger)
+				}
+				m.requireHeldFailure(t)
 				m.recordMergerEnd(t, at)
 				m.requireHeldFailure(t)
 				pass()
@@ -345,15 +364,20 @@ func TestAFailureAMergerHeldLeadsToItsFixAfterAStopReleasesEveryTask(t *testing.
 //   - the daemon released the producer's task before the close: its kept result's fix waits for the
 //     next take, and that take runs it;
 //   - the daemon closes the producer's task while the issue is closed and opens it after the reopen:
-//     the open starts the fix, which waits for the next take, and that take runs it.
+//     the open starts the fix, which waits for the next take, and that take runs it;
+//   - the issue has a child that a person closed before the cancel, and the person reopens that
+//     child where the parent-status rule holds: the write reopens the issue as the child's closed
+//     ancestor, and the fix starts in that write, as the team holds the task.
 //
 // The control fails the check while the issue is open: the fix starts at once.
 func TestAFailureWhileTheIssueIsClosedStartsTheProducersFixAtTheReopen(t *testing.T) {
 	t.Parallel()
+	const ancestor = "a reopen of the issue's child reopens the issue above it"
 	for _, row := range []string{
 		"the team holds the task",
 		"the task was released before the close",
 		"the task closes while the issue is closed and opens after the reopen",
+		ancestor,
 		"control: the issue is open",
 	} {
 		t.Run(row, func(t *testing.T) {
@@ -375,6 +399,10 @@ func TestAFailureWhileTheIssueIsClosedStartsTheProducersFixAtTheReopen(t *testin
 			if row == "the task was released before the close" {
 				m.openTask(t, m.closeTask(t, m.work))
 			}
+			var child string
+			if row == ancestor {
+				child = m.closedChild(t)
+			}
 			cancel()
 			var closed workflowstore.TaskRelease
 			if row == "the task closes while the issue is closed and opens after the reopen" {
@@ -384,9 +412,13 @@ func TestAFailureWhileTheIssueIsClosedStartsTheProducersFixAtTheReopen(t *testin
 			m.publish("no", "fail", "failure")
 			m.requireFailedCheck(t)
 			m.requireNoFix(t, "while the issue is closed")
-			reopen()
+			if row == ancestor {
+				m.reopenChildUnderTheRule(t, child)
+			} else {
+				reopen()
+			}
 			switch row {
-			case "the team holds the task":
+			case "the team holds the task", ancestor:
 				m.requireOneFixStarted(t)
 			case "the task was released before the close":
 				m.requireNextTakeRunsTheFix(t)
@@ -396,6 +428,31 @@ func TestAFailureWhileTheIssueIsClosedStartsTheProducersFixAtTheReopen(t *testin
 				m.requireNextTakeRunsTheFix(t)
 			}
 		})
+	}
+}
+
+// closedChild files a child of m's issue in the issue's project, and a person closes it.
+func (m boundMergerFixture) closedChild(t *testing.T) string {
+	t.Helper()
+	child := apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "file a child of the issue",
+		apitest.DispatchRequest(t, m.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": core.LegionProjectOfForTest(m.Issue.Key), "parent": m.Issue.Key, "title": "A child of the work", "force": true,
+		}, "alice"), http.StatusCreated))
+	apitest.WantStatus(t, "a person closes the child", apitest.DispatchRequest(t, m.Handler, http.MethodPatch, "/api/v2/issues/"+child.Key,
+		map[string]any{"status": "done"}, "alice"), http.StatusOK)
+	return child.Key
+}
+
+// reopenChildUnderTheRule has the parent-status rule hold in the project of m's issue, and a person
+// reopens child. The rule reopens the closed issues above the child in that write.
+func (m boundMergerFixture) reopenChildUnderTheRule(t *testing.T, child string) {
+	t.Helper()
+	api.ServerDepsForTest(m.Served).ParentStatusRule = *core.NewParentStatusRuleForTest(core.ParentStatusRuleFieldsForTest{
+		Projects: []string{core.LegionProjectOfForTest(m.Issue.Key)}})
+	apitest.WantStatus(t, "a person reopens the child", apitest.DispatchRequest(t, m.Handler, http.MethodPatch, "/api/v2/issues/"+child,
+		map[string]any{"status": "todo"}, "alice"), http.StatusOK)
+	if closed := m.Workflow(t); !closed.Open {
+		t.Fatalf("UNKNOWN: the child's reopen left the issue above it closed, so the row measures nothing")
 	}
 }
 
