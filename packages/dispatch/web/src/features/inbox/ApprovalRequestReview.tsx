@@ -341,7 +341,7 @@ export function ApprovalRequestReview({
   const reading = documents.some(({ state }) => state === "pending");
   const submitGuard = useAskSubmitGuard(
     ask.id,
-    held || reading,
+    held || reading || hold !== null,
     versionHeld ? undefined : ask.edited_at
   );
   const refusalSurface = useRefusalSurface();

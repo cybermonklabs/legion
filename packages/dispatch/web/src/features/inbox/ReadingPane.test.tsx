@@ -2239,7 +2239,12 @@ test("an approval whose request names a newer version than the pane draws sends 
     await screen.findByRole("region", { name: "Document version 5" });
     const approve = await approveOnceShown();
     expect(approve).not.toHaveAccessibleDescription();
-    await user.click(approve);
+    const clock = spyOn(performance, "now").mockReturnValue(performance.now() + 1_000);
+    try {
+      await user.click(approve);
+    } finally {
+      clock.mockRestore();
+    }
     expect(answerAsk).toHaveBeenCalledTimes(1);
   } finally {
     act(() => writesOf(client).clear());
@@ -3148,6 +3153,11 @@ async function pressAt(
   await tick(FRAME_WAIT_MS);
 }
 
+async function drawnOnTheClock(): Promise<void> {
+  await tick(DOCUMENT_SETTLE_MS);
+  await tick(FRAME_WAIT_MS);
+}
+
 async function approvalFootOnTheClock({
   opened = false,
   read,
@@ -3171,7 +3181,12 @@ async function approvalFootOnTheClock({
   setAnswerDraft(ask.id, QUESTION_BACK);
   const pane = renderPane({
     ask: opened ? away : ask,
-    seed: read === "seeded" ? (client) => seedPhoneSpec(client, "awaiting") : undefined,
+    createEditor: recordMarks("# Spec\n", []),
+    seed: (client) => {
+      if (read === "held") return;
+      if (text === undefined) seedPhoneSpec(client, "awaiting");
+      else client.setQueryData(["artifact", "artifact-1"], phoneSpec("awaiting"));
+    },
   });
   if (opened) {
     await tick(FRAME_WAIT_MS);
@@ -3190,23 +3205,25 @@ async function approvalFootOnTheClock({
       pane.rerender(away);
       await tick(FRAME_WAIT_MS);
       pane.rerender(ask);
-      await tick(FRAME_WAIT_MS);
+      await drawnOnTheClock();
     },
     lands: async () => {
       await act(async () => landing.resolve(phoneSpec("awaiting")));
-      await tick(FRAME_WAIT_MS);
+      await drawnOnTheClock();
     },
   };
 }
 
 test("a click on Approve like the click on Reply that asked back does not approve the request as its document lands within the second", async () => {
   const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
-  const posted = answerIssueComments().mockResolvedValue({} as Comment);
+  const questionBack = Promise.withResolvers<Comment>();
+  const posted = answerIssueComments().mockReturnValue(questionBack.promise);
   const { close, lands } = await approvalFootOnTheClock({ read: "held" });
   try {
     expect(footButton("Approve")).toHaveAttribute("aria-disabled", "true");
     await pressAt(footButton("Reply"), 300);
     expect(posted).toHaveBeenCalledTimes(1);
+    await act(async () => questionBack.resolve({} as Comment));
     await lands();
     expect(footButton("Approve")).not.toHaveAttribute("aria-disabled");
     await pressAt(footButton("Approve"), 312);
@@ -3338,7 +3355,7 @@ test("a click on Approve while an edited request's new document is read waits it
     await act(async () => verification.resolve(verificationDocument()));
     await tick(FRAME_WAIT_MS);
     rerender(edited);
-    await tick(FRAME_WAIT_MS);
+    await drawnOnTheClock();
     expect(footButton("Approve")).not.toHaveAttribute("aria-disabled");
     await pressAt(footButton("Approve"), 300);
     expect(answerAsk).toHaveBeenCalledTimes(1);
@@ -3386,6 +3403,35 @@ test.each(["Approve", "Send request for changes"] as const)(
   }
 );
 
+test.each([
+  ["at the spot of one it refused sends nothing for a second", 300, 0],
+  ["at another spot than one it refused sends at once", 360, 1],
+] as const)(
+  "a click on Approve, as the request's text is drawn long after its document, %s",
+  async (_, refusedAt, sentAtOnce) => {
+    const answerAsk = answerAskAnswers().mockReturnValue(new Promise<never>(() => {}));
+    const text = Promise.withResolvers<void>();
+    const { close } = await approvalFootOnTheClock({ read: "seeded", text: text.promise });
+    try {
+      await tick(3_000);
+      expect(footButton("Approve")).toHaveAttribute("aria-disabled", "true");
+      await pressAt(footButton("Approve"), refusedAt);
+      await act(async () => text.resolve());
+      await tick(FRAME_WAIT_MS);
+      expect(footButton("Approve")).not.toHaveAttribute("aria-disabled");
+      await pressAt(footButton("Approve"), 312);
+      expect(answerAsk).toHaveBeenCalledTimes(sentAtOnce);
+
+      await tick(1_000);
+      if (sentAtOnce === 0) await pressAt(footButton("Approve"), 312);
+      expect(answerAsk).toHaveBeenCalledTimes(1);
+    } finally {
+      close();
+      answerAsk.mockRestore();
+    }
+  }
+);
+
 function movedTo5(ask: InboxRow): InboxRow {
   const approval = ask.approval;
   if (approval === undefined || approval === null) throw new Error("the row is no approval");
@@ -3418,6 +3464,10 @@ for (const control of ["Approve", "Send request for changes"] as const) {
         if (refused) answerAsk.mockReturnValueOnce(refusal.promise);
         const { close, rerender } = await approvalFootOnTheClock({ read: "seeded" });
         const five = Promise.withResolvers<void>();
+        getArtifact.mockResolvedValue({
+          ...phoneSpec("awaiting"),
+          versions: [version(4), version(5)],
+        });
         defaultGetArtifactVersion.mockImplementation(async (_artifactId, number) => {
           if (number === 5 && !refused) await five.promise;
           return versionText(number, "# Spec\n");
