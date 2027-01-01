@@ -306,21 +306,19 @@ func TestARunWhosePlanIsWithheldOffersTheUndoOfEachChangeItsReaderMaySee(t *test
 	issue, private := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work"), w.VaultIssue(t)
 	path := w.CarryOutAll(t, "rename the ferry work and the vault work",
 		apitest.E4Rename(t, issue, "Renamed ferry work"), apitest.E4Rename(t, private, "Renamed vault work"))
+	if run := readCommandRun(t, w, path); run.Plan == nil || !run.Undoable {
+		t.Fatalf("control: while alice sees VAULT the run gives its plan %t and its Undo %t", run.Plan != nil, run.Undoable)
+	}
 	w.LeaveVault(t, private)
-	run := readCommandRun(t, w, path)
-	if run.Plan != nil {
-		t.Fatalf("control: after alice lost VAULT the run still gives its plan %+v", run.Plan)
+	requireRunGoneTo(t, w.Alice, path, true, "after alice lost VAULT, the run that renamed "+private, "Renamed vault work", private, "VAULT")
+	req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+	res := httptest.NewRecorder()
+	w.Alice.ServeHTTP(res, req)
+	if body := res.Body.String(); res.Code != http.StatusNotFound || !strings.Contains(body, `"GOING_RUN_NOT_FOUND"`) ||
+		strings.Contains(body, "Renamed vault work") || strings.Contains(body, private) {
+		t.Errorf("after alice lost VAULT, her Undo of the run that renamed %s answers %d %s; want 404 GOING_RUN_NOT_FOUND, as for a run that nobody made, and no Undo of %s either",
+			private, res.Code, body, issue)
 	}
-	if !run.Undoable {
-		t.Errorf("after alice lost VAULT the run offers no Undo, though she still reads %s, whose change is not reversed", issue)
-	}
-	undone := w.Undo(t, path, http.StatusOK)
-	if len(undone.Lines) != 1 {
-		t.Fatalf("the Undo answers %+v, want one line, for %s", undone, issue)
-	}
-	requireUndoField(t, undoLineOf(t, undone, 0), "title", true, "reversed")
-	apitest.E4IssueTitle(t, w.Alice, issue, "", "Original ferry work")
-	if run := readCommandRun(t, w, path); run.Undoable || !reflect.DeepEqual(run.Reversals, undone.Lines) {
-		t.Errorf("after the Undo the run reads undoable %t with the reversals %+v, want no Undo and the lines %+v of the Undo", run.Undoable, run.Reversals, undone.Lines)
-	}
+	apitest.E4IssueTitle(t, w.Alice, issue, "", "Renamed ferry work")
+	apitest.E4IssueTitle(t, w.Bob, private, "", "Renamed vault work")
 }

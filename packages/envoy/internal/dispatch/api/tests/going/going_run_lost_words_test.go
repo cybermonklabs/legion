@@ -21,7 +21,9 @@ import (
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestNoReadOfARunShowsAPlansWordsFromASourceItsReaderLost(t *testing.T) {
@@ -48,10 +50,8 @@ func TestNoReadOfARunShowsAPlansWordsFromASourceItsReaderLost(t *testing.T) {
 		}
 	}
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
-	for name, said := range reads() {
-		if strings.Contains(said, "Change the lock") {
-			t.Errorf("after bob lost VAULT, %s still holds the title made from it: %s", name, said)
-		}
+	for name, path := range map[string]string{"the events": "/events", "the run": "", "the plan": "/plan"} {
+		requireRunNotFoundWithout(t, "after bob lost VAULT, "+name, readRunAs(t, w.Bob, c.Last)(path), "Change the lock", apitest.HarbourCode, "VAULT")
 	}
 }
 
@@ -136,10 +136,7 @@ func TestTheReviewOfAPlanAnswersWithoutWordsFromASourceItsReaderLost(t *testing.
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
 	res := apitest.DispatchRequest(t, w.Bob, http.MethodPut, path+"/plan-review",
 		apiMoveGoing.GoingReviewInputForTest{Decision: "reject", Plan: plan.Number, Version: plan.Version}, "")
-	apitest.RequireCommandStatus(t, "reject the plan", res, http.StatusOK)
-	if said := res.Body.String(); strings.Contains(said, "Change the lock") || !strings.Contains(said, `"rejected"`) {
-		t.Errorf("after bob lost VAULT, the answer to his rejection is %s, want the rejected plan without its title", said)
-	}
+	requireRunNotFoundWithout(t, "after bob lost VAULT, the answer to his rejection", res, "Change the lock", apitest.HarbourCode, "VAULT")
 }
 
 func TestAStoredReviewIsGivenAgainOnlyWhileItsPersonSeesItsSources(t *testing.T) {
@@ -173,25 +170,38 @@ func TestAPlanIsApprovedOnlyWhileItsPersonSeesWhatItWasMadeFrom(t *testing.T) {
 	for _, tc := range []struct {
 		name, words string
 		decisions   *apitest.ScriptedDecisions
+		told        bool
 	}{
-		{"a plan that holds words from it", fileFromVault, filesOneIssue()},
-		{"a plan that holds none", "close FERRY-1", &apitest.ScriptedDecisions{Yes: []string{"op:status"}, Picks: map[string]string{"status:FERRY-1": "done"}}},
+		{"a plan that holds words from it", fileFromVault, filesOneIssue(), true},
+		{"a plan that holds none", "close FERRY-1", &apitest.ScriptedDecisions{Yes: []string{"op:status"}, Picks: map[string]string{"status:FERRY-1": "done"}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := testserver.NewCommandWitness(t)
 			path, plan := w.PlanFromVault(t, tc.words, tc.decisions)
+			requireWaiting := func(when string) {
+				t.Helper()
+				read := apitest.DispatchRequest(t, w.Bob, http.MethodGet, path, nil, "")
+				if run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, read); run.State != "waiting" || run.Plan == nil || run.Plan.State != "waiting" {
+					t.Fatalf("%s the run answers %d %s, want it and its plan waiting", when, read.Code, read.Body)
+				}
+			}
 			w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
 			refused := w.ApproveEveryRow(t, w.Bob, path, plan)
-			apitest.RequireRefused(t, refused, http.StatusForbidden, "GOING_PLAN_SOURCE_LOST")
-			if said := refused.Body.String(); strings.Contains(said, "VAULT") || strings.Contains(said, "lock") || !strings.Contains(said, "no longer see") {
-				t.Errorf("the refusal says %s, want the reason and nothing of what bob lost", said)
-			}
-			read := apitest.DispatchRequest(t, w.Bob, http.MethodGet, path, nil, "")
-			if run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, read); run.State != "waiting" || run.Plan.State != "waiting" {
-				t.Fatalf("after the refusal the run is %s and its plan %s, want both waiting", run.State, run.Plan.State)
+			if tc.told {
+				requireRunNotFoundWithout(t, "after bob lost VAULT, his approval of a run told of it", refused, "VAULT", "lock")
+				requireRunNotFoundWithout(t, "after bob lost VAULT, his read of a run told of it", apitest.DispatchRequest(t, w.Bob, http.MethodGet, path, nil, ""), "VAULT", "lock")
+			} else {
+				apitest.RequireRefused(t, refused, http.StatusForbidden, "GOING_PLAN_SOURCE_LOST")
+				if said := refused.Body.String(); strings.Contains(said, "VAULT") || strings.Contains(said, "lock") || !strings.Contains(said, "no longer see") {
+					t.Errorf("the refusal says %s, want the reason and nothing of what bob lost", said)
+				}
+				requireWaiting("after the refusal")
 			}
 			w.SetVisibility(t, "VAULT", model.ProjectPublic, apitest.CommandWitnessAlice)
+			if tc.told {
+				requireWaiting("once bob sees VAULT again")
+			}
 			apitest.RequireCommandStatus(t, "approve once bob sees VAULT again", w.ApproveEveryRow(t, w.Bob, path, plan), http.StatusOK)
 			if end := barRunEnds(t, w.Bob, strings.TrimPrefix(path, apitest.CommandBarRuns+"/")); end != "done" {
 				t.Errorf("the approved run ends %q, want done", end)
@@ -216,8 +226,15 @@ func TestAnApprovedRowIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *te
 				w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
 			}
 			hold.Release()
-			if end := barRunEnds(t, w.Bob, strings.TrimPrefix(path, apitest.CommandBarRuns+"/")); end != "done" {
-				t.Errorf("the run ends %q, want done", end)
+			if run := strings.TrimPrefix(path, apitest.CommandBarRuns+"/"); !loses {
+				if end := barRunEnds(t, w.Bob, run); end != "done" {
+					t.Errorf("the run ends %q, want done", end)
+				}
+			} else {
+				if end := runEndsInTheStore(t, w, run); end != "done" {
+					t.Errorf("the run ends %q in the store, want done", end)
+				}
+				requireRunNotFoundWithout(t, "after bob lost VAULT, his read of the run", apitest.DispatchRequest(t, w.Bob, http.MethodGet, path, nil, ""), "VAULT", "lock", apitest.HarbourCode)
 			}
 			closed := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/issues/FERRY-1", nil, "")
 			if status := apitest.DecodeBody[struct{ Status string }](t, closed).Status; status != "done" {
@@ -227,8 +244,15 @@ func TestAnApprovedRowIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *te
 			if made := filed.Code == http.StatusOK; made == loses {
 				t.Errorf("the new issue answers %d %s, want it filed: %t", filed.Code, filed.Body, !loses)
 			}
+			w.SetVisibility(t, "VAULT", model.ProjectPublic, apitest.CommandWitnessAlice)
 			read := apitest.DispatchRequest(t, w.Bob, http.MethodGet, path, nil, "")
-			for _, row := range apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, read).Plan.Rows {
+			apitest.RequireCommandStatus(t, "read the run once bob sees VAULT", read, http.StatusOK)
+			ran := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, read)
+			if ran.Plan == nil {
+				t.Fatalf("once bob sees VAULT the run holds no plan: %s", read.Body)
+			}
+			rows := ran.Plan.Rows
+			for _, row := range rows {
 				want := "done"
 				if call, err := goingapi.ParseCall(row.Arguments); err == nil && loses && call.Method == http.MethodPost && call.Path == "/api/v2/issues" {
 					want = "skipped"
@@ -237,15 +261,24 @@ func TestAnApprovedRowIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *te
 					t.Errorf("row %d (%s) is %s with the reason %q, want %s", row.Number, row.Item, row.State, row.Reason, want)
 				}
 			}
-			w.SetVisibility(t, "VAULT", model.ProjectPublic, apitest.CommandWitnessAlice)
-			read = apitest.DispatchRequest(t, w.Bob, http.MethodGet, path, nil, "")
-			for _, row := range apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, read).Plan.Rows {
+			for _, row := range rows {
 				if row.State == "skipped" && !strings.Contains(row.Reason, "you could no longer see") {
 					t.Errorf("once bob sees VAULT again, row %d gives the reason %q, want why it was not made", row.Number, row.Reason)
 				}
 			}
 		})
 	}
+}
+
+func runEndsInTheStore(t *testing.T, w testserver.CommandWitness, run string) string {
+	t.Helper()
+	return testwait.Until(t, "the run to end", func() (string, bool) {
+		var state string
+		if err := w.Db.Pool.QueryRow(t.Context(), `select state from going_runs where id = $1::uuid`, run).Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		return state, goingrun.Ended(state)
+	})
 }
 
 type ferryDocument struct{ key, artifact string }
@@ -456,14 +489,14 @@ func TestAPlanRefusedToItsReaderListsItsConversationWithoutItsCounts(t *testing.
 	if listed == nil || listed.Plan == nil || listed.Plan.Changes != 1 || listed.Plan.Issues != 1 || one == nil || one.Plan == nil || !inboxed {
 		t.Fatalf("control: while alice sees VAULT her conversation lists %+v, reads %+v and the Inbox holds its plan: %t; want the counts of one change on one issue", listed, one, inboxed)
 	}
+	id := listed.ID
 	w.LeaveVault(t, private)
-	listed, one, inboxed = read()
-	switch {
-	case listed == nil || one == nil:
-		t.Errorf("after alice lost VAULT her waiting conversation is listed %t and read %t, want both without the plan's counts", listed != nil, one != nil)
-	case listed.Plan != nil || one.Plan != nil:
-		t.Errorf("after alice lost VAULT her conversation still gives the counts of a plan refused to her: listed %+v, read %+v", listed.Plan, one.Plan)
+	listed, _, inboxed = read()
+	if listed != nil {
+		t.Errorf("after alice lost VAULT her waiting conversation is still listed as %+v, want it left out as a run that nobody made", listed)
 	}
+	requireRunNotFoundWithout(t, "after alice lost VAULT, her read of the conversation", apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/going-conversations/"+id, nil, ""),
+		private, "Rename the vault work")
 	if inboxed {
 		t.Error("after alice lost VAULT her Inbox still holds the plan refused to her, with its counts")
 	}

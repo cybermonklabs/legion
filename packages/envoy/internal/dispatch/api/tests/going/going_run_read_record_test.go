@@ -89,9 +89,7 @@ func TestAWorkersReadIsASourceOfItsRunWhetherOrNotAStepKeepsIt(t *testing.T) {
 			}
 			lost, _ := workerRead(t, w, "what is in the vault", row.words, row.saved, func() { w.LeaveVault(t, private) }, read)
 			for when, path := range map[string]string{"after its read": lost, "after an earlier run's read": kept} {
-				if _, said := runTells(t, w, path, true); strings.Contains(said, row.words) {
-					t.Errorf("alice lost VAULT %s of %s: the worker's run tells her %s; want %q withheld", when, read, said, row.words)
-				}
+				requireRunGoneTo(t, w.Alice, path, true, fmt.Sprintf("alice lost VAULT %s of %s, so the run she was told of goes to her as no run", when, read), title, name, "VAULT")
 			}
 		})
 	}
@@ -162,14 +160,25 @@ func TestAFollowUpRechecksWhatAnEarlierWorkersReadWasMadeFrom(t *testing.T) {
 			private := w.VaultIssue(t)
 			apitest.SeedExec(t, w.Db, "title the vault work", `update issues set title = $2 where key = $1`, private, title)
 			earlier, _ := workerRead(t, w, "what is the vault work", "It is the "+title, false, func() {}, "/api/v2/issues/"+private)
+			id := strings.TrimPrefix(earlier, apitest.CommandBarRuns+"/")
 			if lost {
 				w.LeaveVault(t, private)
+				before := apitest.CountRows(t, w.Db, `select count(*) from going_runs`)
+				res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns,
+					apiMoveGoing.GoingRunInputForTest{Words: "and who wrote it", Line: "ask", Continues: id}, "")
+				if body := res.Body.String(); res.Code != http.StatusNotFound || !strings.Contains(body, `"GOING_RUN_NOT_FOUND"`) || strings.Contains(body, title) || strings.Contains(body, private) {
+					t.Errorf("after alice lost VAULT, a follow-up of the worker's run that read %s answers %d %s; want 404 GOING_RUN_NOT_FOUND without %q or %s", private, res.Code, body, title, private)
+				}
+				if after := apitest.CountRows(t, w.Db, `select count(*) from going_runs`); after != before {
+					t.Errorf("%d runs began as follow-ups of a run whose project alice lost", after-before)
+				}
+				requireRunGoneTo(t, w.Alice, earlier, true, "after alice lost VAULT, the worker's run that read "+private, title, "VAULT")
+				return
 			}
 			c := w.Converse(t, w.Alice)
-			c.Last = strings.TrimPrefix(earlier, apitest.CommandBarRuns+"/")
-			if given := c.Ask(t, "and who wrote it", "Nothing more is written there.", &apitest.ScriptedDecisions{}); strings.Contains(given, title) == lost {
-				t.Errorf("with VAULT lost %t, the follow-up's model was given the answer of a worker that only read %s: %t; want %t. It read:\n%s",
-					lost, private, lost, !lost, given)
+			c.Last = id
+			if given := c.Ask(t, "and who wrote it", "Nothing more is written there.", &apitest.ScriptedDecisions{}); !strings.Contains(given, title) {
+				t.Errorf("while alice sees VAULT, the follow-up's model was not given the answer of a worker that read %s. It read:\n%s", private, given)
 			}
 		})
 	}
@@ -231,9 +240,7 @@ func TestASecondWorkerOfARunKeepsWhatTheFirstOneRead(t *testing.T) {
 		t.Fatalf("control: while alice sees VAULT the run tells her %s; want %q", said, title)
 	}
 	w.LeaveVault(t, private)
-	if _, said := runTells(t, w, path, true); strings.Contains(said, title) {
-		t.Errorf("after alice lost VAULT, the run whose first worker read %s tells her %s; want %q withheld", private, said, title)
-	}
+	requireRunGoneTo(t, w.Alice, path, true, "after alice lost VAULT, the run whose first worker read "+private, title, "VAULT")
 }
 
 func TestAWorkersReadIsNotAnsweredWhenItsRecordCannotBeKept(t *testing.T) {
@@ -274,7 +281,5 @@ func TestAPlanThatNamesAListedProjectByItsNameIsWithheldOnceItsReaderLosesIt(t *
 		t.Fatalf("control: while alice sees VAULT the plan answers HTTP %d and the run tells %s; want %q", code, said, name)
 	}
 	w.LeaveVault(t, private)
-	if code, said := runTells(t, w, path, false); code != http.StatusOK || strings.Contains(said, name) {
-		t.Errorf("after alice lost VAULT the plan that names it as %q answers HTTP %d and the run tells %s; want the plan without %q", name, code, said, name)
-	}
+	requireRunGoneTo(t, w.Alice, path, false, fmt.Sprintf("after alice lost VAULT, the waiting plan that names it as %q", name), name, "VAULT")
 }
