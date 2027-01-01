@@ -12,9 +12,9 @@ const lastBlockNumber = 999_999_999
 // place again and again, and half of the gap each time would fill it after a few edits.
 const gapShare = 32
 
-// endStep is the distance between new blocks behind the last one. Most documents grow there, and a share of what is left
-// would use that gap up after a few hundred edits.
-const endStep = 1_024
+// endStep is the largest distance between new blocks behind the last one. Most documents grow there, and a share of what
+// is left would use that gap up after a few hundred edits.
+const endStep = 16_384
 
 // storedNumber is what the index holds of a block: the number of its row, nil for none, and when the row was written.
 type storedNumber struct {
@@ -59,7 +59,7 @@ func numberBlocks(stored []storedNumber, all bool) []int32 {
 		}
 		step := max(room/gapShare/count, 1)
 		if run == len(rising) {
-			step = min(endStep, room/count)
+			step = min(step, endStep)
 		}
 		first := below + step
 		if run == 0 || run < len(rising) && !stored[rising[run-1]].joined.After(stored[rising[run]].joined) {

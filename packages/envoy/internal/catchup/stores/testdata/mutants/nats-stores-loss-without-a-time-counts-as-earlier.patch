@@ -9,6 +9,6 @@
  	}
 -	drawnByThen := !i.Drawn.IsZero() && !i.Drawn.After(at.Add(-clocksDifferBy))
 +	drawnByThen := !i.Drawn.After(at.Add(-clocksDifferBy))
- 	if i.Loss.Before == "" || drawnByThen {
+ 	if drawnByThen {
  		return id + "." + i.Loss.Value
  	}
