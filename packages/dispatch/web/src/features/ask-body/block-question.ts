@@ -326,7 +326,8 @@ export function useBlockQuestionPlacement({
     receipt !== undefined &&
     receipt.block_id === ask.block_id &&
     receipt.block_id === editor?.blockId &&
-    (ownReceipt || newRead)
+    // PLANTED for a control run only: the page ignores a receipt of a run it did not start.
+    ownReceipt
       ? receipt
       : undefined;
   const returning = !growing && original === undefined;
