@@ -538,7 +538,10 @@ class RequiredTest(RequiredFixture):
         for package, expected in (
             (api, True), (api + '/core', True), (api + '/issues', True), (api + '/legion', True), (routes, True),
             ('packages/envoy/internal/dispatch/routes', True), (api + 'refusal', False),
-            ('packages/envoy/internal/dispatch', False), ('packages/envoy/cmd/dispatch', False),
+            ('packages/envoy/internal/dispatch', False), ('packages/envoy/cmd/dispatch', True),
+            ('packages/envoy/internal/dispatch/app', True), ('packages/envoy/internal/dispatch/platform/routing', True),
+            ('packages/envoy/internal/dispatch/platform', False),
+            ('packages/envoy/cmd/dispatch-seed', False),
         ):
             with self.subTest(package=package):
                 self.assertEqual({f'//{routes}:no_database_test'} if expected else set(),
@@ -608,7 +611,8 @@ class ApiDocumentTest(RequiredFixture):
 
     def test_each_file_of_the_api_documents_selects_the_tests_that_read_them_whole(self):
         for path in ('schemas/dispatch-openapi/paths/new.json', 'schemas/dispatch-openapi-v2/components/new.json',
-                     'schemas/dispatch-openapi-test-hooks/paths/new.json', 'scripts/gen-api.ts',
+                     'schemas/dispatch-openapi-test-hooks/paths/new.json',
+                     'schemas/dispatch-openapi-internal/paths/new.json', 'scripts/gen-api.ts',
                      'scripts/openapi-files.ts'):
             with self.subTest(path=path):
                 self.assertEqual(sorted([*self.readers, self.schemas]),
