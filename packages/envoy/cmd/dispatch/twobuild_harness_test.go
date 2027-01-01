@@ -113,6 +113,16 @@ func laneDatabaseAfter(t *testing.T, build previousBuild, current twoBuildExecut
 	t.Helper()
 	earlier := build.executable()
 	key := "two builds after " + build.dir + ", migrated by " + current.path
+	if current.input.CheckoutCommit != "" && build.commit == current.input.CheckoutCommit {
+		t.Log("same-build lane: boot and seed from template1 before candidate migrate")
+		return storetest.OpenBuilt(t, storetest.Built{
+			Key: key, From: storetest.Template1,
+			Build: func(_ context.Context, url string) error {
+				migrateLaneDatabase(t, url, earlier, current)
+				return nil
+			},
+		})
+	}
 	return laneDatabaseFromSolo(t, key, earlier, current)
 }
 
