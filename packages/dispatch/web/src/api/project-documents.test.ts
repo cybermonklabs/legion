@@ -73,7 +73,7 @@ test("the project's documents are read 50 at a time, and the last page names no 
     { issue: "none", limit: "50", offset: "50" },
     { issue: "none", limit: "50", offset: "100" },
   ]);
-  expect(last.data?.pages.map(({ items }) => items.length)).toEqual([50, 50, 3]);
+  expect(last.data?.pages.map(({ items }) => items?.length)).toEqual([50, 50, 3]);
   expect(last.hasNextPage).toBe(false);
 });
 

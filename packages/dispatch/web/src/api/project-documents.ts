@@ -21,12 +21,12 @@ export function projectDocumentsQuery(project: string) {
 }
 
 interface DocumentPage {
-  readonly items: readonly ArtifactV2[];
+  readonly items: readonly ArtifactV2[] | null;
   readonly total: number;
 }
 
 export function documentsIn(pages: readonly DocumentPage[]): ArtifactV2[] {
-  const documents = pages.flatMap(({ items }) => items);
+  const documents = pages.flatMap(({ items }) => items ?? []);
   return [...new Map(documents.map((document) => [document.id, document])).values()];
 }
 
@@ -44,5 +44,5 @@ export async function projectDocumentHolding(
     limit: sameIdOrTitle,
     reference: title,
   });
-  return items.find(({ name, slug }) => slug === title || name === title);
+  return items?.find(({ name, slug }) => slug === title || name === title);
 }
