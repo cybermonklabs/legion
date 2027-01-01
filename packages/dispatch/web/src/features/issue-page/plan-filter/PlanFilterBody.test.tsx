@@ -60,8 +60,9 @@ import { blockNodeId } from "../statement-rules";
 import { treeContext } from "../target-naming";
 import { NO_FAILED_READS } from "../tree-read-state";
 import { treeEnterKey } from "../useTreeKeymap";
-import { axisTicksFor, GanttChart } from "./GanttChart";
+import { axisFor, axisTicksFor, GanttChart } from "./GanttChart";
 import { SHAPE_MIN_WIDTH, spanStyle } from "./GanttTimeMarks";
+import { type GanttTick, wallClock } from "./gantt-time";
 import { PlanFilterBody, type PlanRead, type PlanReads } from "./PlanFilterBody";
 import { type GanttRow, planChart, planOrder } from "./plan-order";
 
@@ -1936,25 +1937,71 @@ test("a need the tree has not named draws no empty need and no '· needs' with n
 // slot, what it draws while each of its reads is out, refused or moved by a refresh (check
 // v-reads).
 
-// R4: the chart allows one tick for each room a tick's words take of its axis column, 48 px in
-// English in a font of 16 px, and never more than 12: no tick on a column too narrow for one
-// label, one tick below 96 px and two from 96 px, four on the column a 1024 px window draws beside
-// the Contents pane, and 12 from 576 px up.
-test("`axisTicksFor` allows 0 ticks at 47 px, 1 at 95 px, 2 at 96 px, 4 at 228 px, 12 at 624 px and 12 at 700 px where a word takes 48 px, and half as many where it takes 96 px", () => {
+// R4: the chart allows one tick for each 3 rem of its axis column, 48 px in a font of 16 px, and
+// never more than 12: no tick on a column too narrow for one label, one tick below 96 px and two
+// from 96 px, and 12 from 576 px up.
+test("`axisTicksFor` allows 0 ticks at 47 px, 1 at 95 px, 2 at 96 px, 4 at 228 px, 12 at 624 px and 12 at 700 px, and one for each 96 px in a font of 32 px", () => {
   const widths = [47, 95, 96, 228, 624, 700];
-  const ticks = (room: number) => widths.map((width) => axisTicksFor(width, room).ticks);
-  expect(ticks(48)).toEqual([0, 1, 2, 4, 12, 12]);
-  expect(ticks(96)).toEqual([0, 0, 1, 2, 6, 7]);
+  expect(widths.map((width) => axisTicksFor(width, 16))).toEqual([0, 1, 2, 4, 12, 12]);
+  expect(widths.map((width) => axisTicksFor(width, 32))).toEqual([0, 0, 1, 2, 6, 7]);
 });
 
-test("`axisTicksFor` keeps two ticks at least a word's room apart, and at most a quarter of one more", () => {
-  for (const room of [48, 57, 96]) {
-    for (let width = room; width <= 900; width += 1) {
-      const words = 1 / axisTicksFor(width, room).apart;
-      expect(width / words, `${width} px of words of ${room} px`).toBeGreaterThan(room - 0.001);
-      expect(words, `${width} px of words of ${room} px`).toBeGreaterThan(width / room - 0.25);
-    }
-  }
+const DATE_WIDTHS = { "en-US": 42, "pt-BR": 61 } as const;
+
+function axisWords(
+  locale: keyof typeof DATE_WIDTHS,
+  [from, to]: readonly [string, string],
+  width: number
+): readonly string[] {
+  const date = new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", timeZone: "UTC" });
+  const wordsOf = ({ at, day }: GanttTick) =>
+    day ? date.format(at) : new Date(at).toISOString().slice(11, 16);
+  const widthOf = (words: string) => (words.includes(":") ? 31 : DATE_WIDTHS[locale]);
+  const axis = axisFor(
+    { from: Date.parse(from), step: 0, ticks: [], to: Date.parse(to) },
+    { family: "", rem: 16, width, widthOf },
+    wordsOf,
+    wallClock("UTC")
+  );
+  return axis.ticks.map(wordsOf);
+}
+
+test("where only hours are drawn, the length of a date takes none of them away", () => {
+  const plan = ["2026-11-25T00:05:00Z", "2026-11-25T02:55:00Z"] as const;
+  expect(axisWords("pt-BR", plan, 184), "65 px apart").toEqual(["01:00", "02:00"]);
+});
+
+test("a date that fits after an hour keeps the step of the hours", () => {
+  const plan = ["2026-11-25T00:10:00Z", "2026-11-26T00:20:00Z"] as const;
+  const kept = ["06:00", "12:00", "18:00", "Nov 26"];
+  expect(axisWords("en-US", plan, 194), "48.2 px apart").toEqual(kept);
+  expect(axisWords("pt-BR", plan, 270), "67 px apart").toEqual([
+    "06:00",
+    "12:00",
+    "18:00",
+    "26 de nov.",
+  ]);
+});
+
+test("a date that would stand on the hour before it takes the next step", () => {
+  const plan = ["2026-11-25T00:10:00Z", "2026-11-26T00:20:00Z"] as const;
+  expect(axisWords("pt-BR", plan, 194), "48.2 px apart").toEqual(["12:00", "26 de nov."]);
+});
+
+test("dates of months that would touch take the multiple of 28 days that gives them room", () => {
+  const years = ["2025-01-01T12:00:00Z", "2026-11-24T19:00:00Z"] as const;
+  expect(axisWords("en-US", years, 228), "196 days").toEqual([
+    "Jan 2",
+    "Jul 17",
+    "Jan 29",
+    "Aug 13",
+  ]);
+  expect(axisWords("pt-BR", years, 228), "224 days").toEqual([
+    "2 de jan.",
+    "14 de ago.",
+    "26 de mar.",
+    "5 de nov.",
+  ]);
 });
 
 /** Draws `GanttChart` alone over `rows`, laid out at `now` with `due` and 12 ticks in the reader's
@@ -1972,7 +2019,6 @@ function renderChart(
       holdsEscape={false}
       land={undefined}
       layout={layout}
-      onAxisTicks={() => {}}
       onEnterRow={() => {}}
       onFocusRow={() => {}}
       onLand={() => {}}

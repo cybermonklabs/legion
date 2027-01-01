@@ -1,6 +1,5 @@
-import { type CSSProperties, memo, type ReactNode, useMemo } from "react";
+import { type CSSProperties, memo, type ReactNode } from "react";
 
-import { remPixels } from "../../../lib/rem-pixels";
 import {
   pageGanttNow,
   pageGuideLineBg,
@@ -11,7 +10,7 @@ import {
 import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
 import { authorText, pageChrome } from "../page-structure";
 import { PLAN_WORDS } from "../page-words";
-import type { GanttAxis } from "./gantt-time";
+import type { GanttAxis, GanttTick } from "./gantt-time";
 import type { GanttSpan } from "./plan-order";
 
 /**
@@ -77,47 +76,27 @@ export const AxisGrid = memo(function AxisGrid({ axis }: { axis: GanttAxis }): R
   );
 });
 
-export function tickRoom(column: Element, dates: readonly string[]): number {
-  const rem = remPixels() || 16;
-  const context = document.createElement("canvas").getContext("2d");
-  if (context === null) return 3 * rem;
-  context.font = `${0.75 * rem}px ${getComputedStyle(column).fontFamily}`;
-  return Math.max(3 * rem, ...dates.map((date) => context.measureText(date).width + rem / 4));
-}
-
 /** The head row's axis (the prototype's `.grid-l`): its lines; the words of each tick, a tick at
  *  the start of a day by its date (`Nov 25`) and each other by its hour (`12:00`) in the reader's
  *  zone, along its foot; the due mark's words, "Due" and the date of the day it ends, along its
  *  top; and "Now" under them. Each of the three is a line of its own, and each word ends at its
- *  line, so no two words stand on one another: the ticks stand `tickRoom` apart. A date and an
- *  hour are values the browser writes in the reader's locale, not the page's own words, so they
- *  carry `authorText`, and "Due" and "Now" `pageChrome`. */
+ *  line, so no two words stand on one another: the caller lays the ticks as far apart as the words
+ *  (`wordsOf`) need. A date and an hour are values the browser writes in the reader's locale, not
+ *  the page's own words, so they carry `authorText`, and "Due" and "Now" `pageChrome`. */
 export const AxisHead = memo(function AxisHead({
   axis,
-  date,
   due,
   dueDate,
   now,
-  timeZone,
+  wordsOf,
 }: {
   axis: GanttAxis;
-  date: Intl.DateTimeFormat;
   due: number | undefined;
   /** The date of the day the due mark ends, which `GanttChart` writes once for every row too. */
   dueDate: string | undefined;
   now: number;
-  timeZone: string;
+  wordsOf: (tick: GanttTick) => string;
 }): ReactNode {
-  const hour = useMemo(
-    () =>
-      new Intl.DateTimeFormat(undefined, {
-        hour: "2-digit",
-        hourCycle: "h23",
-        minute: "2-digit",
-        timeZone,
-      }),
-    [timeZone]
-  );
   const words = `absolute pr-1 text-xs whitespace-nowrap ${pagePaperBg}`;
   return (
     <span className="absolute inset-0 block">
@@ -144,7 +123,7 @@ export const AxisHead = memo(function AxisHead({
             style={endsAt(axis, tick.at)}
             {...authorText}
           >
-            {(tick.day ? date : hour).format(tick.at)}
+            {wordsOf(tick)}
           </span>
         ))}
       </span>

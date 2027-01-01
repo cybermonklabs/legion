@@ -505,9 +505,9 @@ export async function screenshot(page: Page, name: string): Promise<void> {
 
 /**
  * Alice's page with the new issue page on, in a context that runs in `ZONE` and writes dates in
- * American English, at `viewport`, with the page's clock fixed at `now`: `Date` reads that one
- * instant for the whole row while the page's timers run, so the chart's now line and each open
- * row's end stand there.
+ * `locale`, at `viewport`, with the page's clock fixed at `now`: `Date` reads that one instant for
+ * the whole row while the page's timers run, so the chart's now line and each open row's end stand
+ * there.
  */
 export async function inTheReadersZone(
   browser: Browser,

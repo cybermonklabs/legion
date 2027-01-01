@@ -25,19 +25,13 @@ import {
 } from "../../../theme/shell-classes";
 import { useReleaseFocus } from "../IssueTree";
 import { useRowOnScreen } from "../NodeRow";
+import { type OneLineBox, useOneLineBox } from "../one-line";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS } from "../page-words";
-import { AxisGrid, AxisHead, iso, spanStyle, TimeMarks, tickRoom } from "./GanttTimeMarks";
+import { AxisGrid, AxisHead, iso, spanStyle, TimeMarks } from "./GanttTimeMarks";
 import { CHART_ROW, type DrawnPlace, useGanttKeys } from "./gantt-keys";
-import type { GanttAxis } from "./gantt-time";
-import type {
-  GanttArrow,
-  GanttBars,
-  GanttCycle,
-  GanttLayout,
-  GanttOptions,
-  GanttRow,
-} from "./plan-order";
+import { axisOf, type GanttAxis, type GanttTick, type WallClock, wallClock } from "./gantt-time";
+import type { GanttArrow, GanttBars, GanttCycle, GanttLayout, GanttRow } from "./plan-order";
 
 /**
  * The Gantt chart draws rows of its own type (`GanttRow`) on one time axis, as `planChart`
@@ -82,9 +76,9 @@ import type {
  * `data-plan-waits-on`) where it draws no planned bar. Each time is an instant as
  * `Date.prototype.toISOString` writes it.
  *
- * The chart measures its head row's axis column, and tells its caller how many ticks that column
- * allows and how far apart (`onAxisTicks`, `axisTicksFor`): one for each `tickRoom` of it and
- * never more than 12, and none to tell where no column is drawn, at 760 px and below.
+ * The chart measures its head row's axis column and lays the axis's ticks for it (`axisFor`): at
+ * most one for each 3 rem of it and never more than 12 (`axisTicksFor`), each with room for its
+ * words. Until it has measured one, the ticks are `layout`'s own.
  *
  * It is a tree, named as the outline is, and its rows are its items: the outline's own keys work
  * it, under the ids the outline registers them with (`useTreeKeymap.ts`), so `?` names each once.
@@ -111,14 +105,26 @@ import type {
  * must. Due words have their own band in the track so neither bar can cover them.
  */
 
-export type AxisTicks = Required<Pick<GanttOptions, "apart" | "ticks">>;
+/** The most ticks the axis allows on a column `width` px wide in a font of `rem` px: one for each
+ *  3 rem of it, as the ticks' words grow with the font, and never more than 12 (R4). */
+export function axisTicksFor(width: number, rem: number): number {
+  return Math.min(12, Math.floor(width / (3 * rem)));
+}
 
-/** The most ticks the axis allows on a column `width` px wide where a tick's words take `room` px:
- *  one for each `room` of it and never more than 12 (R4), and the share of the column that two of
- *  them stand apart, which changes with each quarter of `room` only. */
-export function axisTicksFor(width: number, room: number): AxisTicks {
-  const words = Math.floor((4 * width) / room) / 4;
-  return { apart: 1 / words, ticks: Math.min(12, Math.floor(words)) };
+export function axisFor(
+  axis: GanttAxis,
+  { rem, width, widthOf }: OneLineBox,
+  wordsOf: (tick: GanttTick) => string,
+  clock: WallClock
+): GanttAxis {
+  const { from, to } = axis;
+  return axisOf(
+    from,
+    to,
+    axisTicksFor(width, rem),
+    clock,
+    (tick) => ((widthOf(wordsOf(tick), 0.75) + rem / 4) / width) * (to - from)
+  );
 }
 
 export type GanttPart =
@@ -140,9 +146,6 @@ export interface GanttChartProps {
   readonly land: string | undefined;
   /** `planChart`'s answer. */
   readonly layout: GanttLayout;
-  /** Tells the caller which ticks the head row's axis column allows (`axisTicksFor`), and
-   *  `undefined` where no axis column is drawn. */
-  readonly onAxisTicks: (ticks: AxisTicks | undefined) => void;
   /** Enter on a row, by the key of the row it stands for. */
   readonly onEnterRow: (key: string) => void;
   /** A row taking the focus, by the key of the row it stands for. */
@@ -235,7 +238,6 @@ export function GanttChart({
   holdsEscape,
   land,
   layout,
-  onAxisTicks,
   onEnterRow,
   onFocusRow,
   onLand,
@@ -244,14 +246,6 @@ export function GanttChart({
   thirdHeading,
   timeZone,
 }: GanttChartProps): ReactNode {
-  const date = useMemo(
-    () => new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", timeZone }),
-    [timeZone]
-  );
-  const dates = useMemo(
-    () => Array.from({ length: 12 }, (_, month) => date.format(Date.UTC(2026, month, 20, 12))),
-    [date]
-  );
   const chart = useRef<HTMLDivElement | null>(null);
   const axisColumn = useRef<HTMLDivElement | null>(null);
   const columns = thirdHeading === undefined ? CHART_COLUMNS_TWO : CHART_COLUMNS;
@@ -310,26 +304,14 @@ export function GanttChart({
     onLand(row, land);
   }, [land, onLand, places]);
 
-  // The ticks the head row's axis column allows, and the arrows, from where the browser laid the
-  // rows out, each read again whenever the chart's box changes. An arrow whose row is not drawn,
-  // or no shape of which meets its end, is not drawn.
+  // The arrows, from where the browser laid the rows out, read again whenever the chart's box
+  // changes. An arrow whose row is not drawn, or no shape of which meets its end, is not drawn.
   const [links, setLinks] = useState<DrawnLinks>(NO_LINKS);
-  const tellTicks = useRef(onAxisTicks);
-  tellTicks.current = onAxisTicks;
-  const told = useRef<AxisTicks | undefined>(undefined);
   const arrows = layout.arrows;
   useLayoutEffect(() => {
     const element = chart.current;
     if (element === null) return;
     const measure = () => {
-      const column = axisColumn.current;
-      const width = column?.getBoundingClientRect().width ?? 0;
-      const allowed =
-        column !== null && width > 0 ? axisTicksFor(width, tickRoom(column, dates)) : undefined;
-      if (allowed?.apart !== told.current?.apart) {
-        told.current = allowed;
-        tellTicks.current(allowed);
-      }
       const frame = element.getBoundingClientRect();
       const drawn = [...element.querySelectorAll<HTMLElement>(CHART_ROW)];
       const rowsByKey = new Map<string, HTMLElement>();
@@ -368,12 +350,31 @@ export function GanttChart({
     const resized = new ResizeObserver(measure);
     resized.observe(element);
     return () => resized.disconnect();
-  }, [arrows, dates, places]);
+  }, [arrows, places]);
 
   useGanttKeys({ chart, holdsEscape, onEnterRow, places });
 
-  const { axis, due, now } = layout;
+  const { due, now } = layout;
+  const date = useMemo(
+    () => new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", timeZone }),
+    [timeZone]
+  );
   const dueDate = due === undefined ? undefined : date.format(due - 1);
+  const wordsOf = useMemo(() => {
+    const hour = new Intl.DateTimeFormat(undefined, {
+      hour: "2-digit",
+      hourCycle: "h23",
+      minute: "2-digit",
+      timeZone,
+    });
+    return (tick: GanttTick) => (tick.day ? date : hour).format(tick.at);
+  }, [date, timeZone]);
+  const box = useOneLineBox(axisColumn);
+  const axis = useMemo(
+    () =>
+      box === undefined ? layout.axis : axisFor(layout.axis, box, wordsOf, wallClock(timeZone)),
+    [box, layout.axis, timeZone, wordsOf]
+  );
   // The instants a row's times are written in: the date and the hour in the reader's zone.
   const when = useMemo(() => {
     const format = new Intl.DateTimeFormat(undefined, {
@@ -411,14 +412,7 @@ export function GanttChart({
           {heading}
         </span>
         <div className="relative min-w-0 self-stretch" ref={axisColumn}>
-          <AxisHead
-            axis={axis}
-            date={date}
-            due={due}
-            dueDate={dueDate}
-            now={now}
-            timeZone={timeZone}
-          />
+          <AxisHead axis={axis} due={due} dueDate={dueDate} now={now} wordsOf={wordsOf} />
         </div>
         {thirdHeading === undefined ? null : (
           <span className={`px-3 ${CAP}`} {...pageChrome}>

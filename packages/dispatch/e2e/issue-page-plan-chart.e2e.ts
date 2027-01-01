@@ -238,7 +238,7 @@ test("where the reader's language writes long dates, no date of the chart's head
           planChart(page).locator("[data-plan-head] [data-plan-tick]").getByText(date),
           `in ${locale} the head row writes other dates`
         ).toBeVisible();
-        for (let width = 780; width <= 940; width += 20) {
+        for (let width = 940; width >= 780; width -= 20) {
           await page.setViewportSize({ height: DESKTOP.height, width });
           const axis = await headAxis(page);
           const at = `in ${locale} at ${width} px, on a column of ${Math.round(axis.width)} px`;
