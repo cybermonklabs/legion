@@ -27,7 +27,7 @@ use incremental::message::{
     Answer, Asked, Asks, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Own, Question, Ran, Seen, Side,
     Two, Unit, Used,
 };
-use incremental::plugin::{Event, Plugin, ReadInRun};
+use incremental::plugin::{Coming, Event, Plugin, ReadInRun};
 use incremental::store::Record;
 use incremental::views;
 use incremental::{Error, On as _, Result};
@@ -977,14 +977,14 @@ impl Plugin for Lake {
         Some(format!("{file} of the toolchain was written while that build ran, so another Lean may have made it"))
     }
 
-    fn outputs_come_back(&mut self, units: &[&str]) -> Result<()> {
+    fn outputs_come_back(&mut self, coming: &[Coming<'_>]) -> Result<()> {
         {
             let mut heads = locked(&self.shared.heads);
-            units.iter().filter_map(|unit| self.shared.node(unit)).for_each(|node| heads.made_anew(node));
+            coming.iter().filter_map(|one| self.shared.node(one.unit)).for_each(|node| heads.made_anew(node));
         }
         // What somebody brought here of the result that goes ([`Compiler::bring`]) is no file of the one that comes.
-        for unit in units {
-            self.brought(unit).iter().for_each(|file| drop(std::fs::remove_file(file)));
+        for one in coming {
+            self.brought(one.unit).iter().for_each(|file| drop(std::fs::remove_file(file)));
         }
         Ok(())
     }

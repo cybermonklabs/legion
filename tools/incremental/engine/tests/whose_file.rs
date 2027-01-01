@@ -132,7 +132,7 @@ struct Says<'s> {
     /// What each unit found that ran and read something, in their order.
     found: RefCell<Vec<String>>,
     /// The units of which the last run or status told the plug-in that their outputs come back.
-    come_back: RefCell<Vec<String>>,
+    come_back: RefCell<Vec<(String, Vec<String>)>>,
     /// Where the host has the files to which it makes links when it checks out.
     cache: Option<&'static str>,
     /// How the project names itself in its results.
@@ -1100,8 +1100,23 @@ fn nothing_goes_where_the_plug_in_lets_nothing_come_back() {
         says.says = Some(("one", answer));
         assert_eq!(words(&says.drive(&[("one", "out/a")], &[])), format!("one {does}"));
         assert_eq!(there(&scratch), [left], "{does}");
-        assert_eq!(*says.come_back.borrow(), if does == "restored" { vec!["one"] } else { vec![] }, "{does}");
+        let heard = vec![("one".to_owned(), vec!["output 0".to_owned()])];
+        assert_eq!(*says.come_back.borrow(), if does == "restored" { heard } else { vec![] }, "{does}");
     }
+}
+
+/// The plug-in hears which outputs the result that comes back has, also those that are in their places already: what lies there of
+/// another result and is none of them can go before the first output comes.
+#[test]
+fn the_plug_in_hears_each_output_of_the_result_that_comes_back() {
+    let scratch = Scratch::new();
+    let says = Says::new(&scratch);
+    says.drive(&[("one", "out/a, out/c")], &[]);
+    fs::remove_file(scratch.path("out/a")).unwrap();
+    assert_eq!(words(&says.drive(&[("one", "out/a, out/c")], &[])), "one restored");
+    assert_eq!(there(&scratch), ["a", "c"]);
+    let heard = vec![("one".to_owned(), vec!["output 0".to_owned(), "output 1".to_owned()])];
+    assert_eq!(*says.come_back.borrow(), heard);
 }
 
 /// Somebody puts a directory where the file was that `one` left, right before that would go. It stays, and `one` is put back.

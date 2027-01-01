@@ -10,7 +10,7 @@ use incremental::message::{
     Answer, Asked, Asker, Claim, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Output, PutAnswer,
     Question, Ran, ToPut, Two, Unit, Use, Why,
 };
-use incremental::plugin::{Event, OutOfDate, OwnName, Plugin, StartsLater, WithoutRun};
+use incremental::plugin::{Coming, Event, OutOfDate, OwnName, Plugin, StartsLater, WithoutRun};
 use incremental::store::{Maker, Store};
 use incremental::world::World;
 use serde::Serialize;
@@ -251,8 +251,8 @@ pub struct Closures<'a> {
     pub before_put: Option<PutWith<'a>>,
     /// Each time that [`Plugin::before_put`] was asked: the unit, and the names of its outputs.
     pub puts_asked: RefCell<Vec<(String, Vec<String>)>>,
-    /// Each unit that [`Plugin::outputs_come_back`] named, in turn.
-    pub come_back: RefCell<Vec<String>>,
+    /// Each unit that [`Plugin::outputs_come_back`] named, in turn, with the names of the outputs of the result that comes.
+    pub come_back: RefCell<Vec<(String, Vec<String>)>>,
     /// What somebody does as [`Plugin::outputs_come_back`] names this unit, once: after the plug-in said that the outputs may be put
     /// back, and before the first of them is written.
     pub comes_back: Option<(String, Box<dyn FnOnce() + 'a>)>,
@@ -619,9 +619,10 @@ impl Plugin for Closures<'_> {
         Ok(self.before_put.as_mut().map(|answer| answer(unit, puts)))
     }
 
-    fn outputs_come_back(&mut self, units: &[&str]) -> Result<()> {
-        for unit in units {
-            self.come_back.borrow_mut().push((*unit).to_owned());
+    fn outputs_come_back(&mut self, coming: &[Coming<'_>]) -> Result<()> {
+        for Coming { unit, outputs } in coming {
+            let names = outputs.iter().map(|name| (*name).to_owned()).collect();
+            self.come_back.borrow_mut().push(((*unit).to_owned(), names));
             if let Some((_, does)) = self.comes_back.take_if(|(of, _)| of == unit) {
                 does();
             }

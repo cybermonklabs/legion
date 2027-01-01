@@ -183,8 +183,9 @@ pub trait Plugin {
     }
     /// Comes where the outputs of these units are about to be put back in their places, once for each unit, and only where one
     /// of its outputs is not there. What the plug-in writes beside an output, and that no store holds, belongs here: a run that
-    /// is killed after this leaves no outputs in their places without it.
-    fn outputs_come_back(&mut self, _units: &[&str]) -> Result<()> {
+    /// is killed after this leaves no outputs in their places without it. So does what it takes away there of another result:
+    /// each unit comes with the names of all outputs of the result that comes back ([`Coming`]).
+    fn outputs_come_back(&mut self, _coming: &[Coming<'_>]) -> Result<()> {
         Ok(())
     }
     /// What it says of each output of `unit` that the run would put back in its place, in their order, which is that of
@@ -243,6 +244,15 @@ pub struct OutOfDate {
     pub by: String,
     /// How many more such paths it read.
     pub more: usize,
+}
+
+/// A unit whose outputs are put back next ([`Plugin::outputs_come_back`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Coming<'a> {
+    /// The unit.
+    pub unit: &'a str,
+    /// The names of the outputs of the result that comes back, also of those that are in their places already.
+    pub outputs: Vec<&'a str>,
 }
 
 /// How a unit ended that nobody had to run.
