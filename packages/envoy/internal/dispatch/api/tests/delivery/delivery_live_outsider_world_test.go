@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -200,7 +201,7 @@ func (world *outsiderViewWorld) file(t *testing.T, project, title string, fields
 
 func (world *outsiderViewWorld) entitle(t *testing.T, project, session, title string) {
 	t.Helper()
-	testserver.AppendHubEvent(t, world.hub, core.OwnerEventForTest(core.ProjectOwnerForTest(project), "user_state.updated",
+	testserver.AppendHubEvent(t, world.hub, core.OwnerEventForTest(issuekit.ProjectOwnerForTest(project), "user_state.updated",
 		model.Actor{Kind: "session", ID: session, Origin: &model.ActorOrigin{SessionTitle: title}}, model.UserStateEventPayload{}))
 }
 

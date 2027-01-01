@@ -716,6 +716,10 @@ const SINGLE: readonly Step[] = [
   },
   {
     act: press("Escape"),
+    differs: {
+      threads: { inView: true },
+      why: "Escape from Next item goes back as the back arrow does, and the tab then shows the row it focuses whole in the list, where the Inbox leaves that row out of view",
+    },
     inbox: at("none", "row root 14", { copied: COPIED, inView: false }),
     name: "Escape from Next item onto the open thread's row",
   },
@@ -889,7 +893,7 @@ async function expectAt(page: Page, path: string): Promise<void> {
 }
 
 // SLOW(>=2s): it seeds 52 threads, loads the issue three times and steps Back and Forward.
-test("arriving on the Threads tab by a click with nothing open, j opens the first thread with the focus on its row, after a reload j moves on from the open thread without a step in the history, and r puts the caret in the reply box of a thread opened by its address that the list has not loaded", async ({
+test("arriving on the Threads tab by a click shows the first thread beside the list with the focus left on the tab, after a reload j moves on from the open thread without a step in the history, and r puts the caret in the reply box of a thread opened by its address that the list has not loaded", async ({
   page,
 }) => {
   const seeded = await seed({ more: true });
@@ -900,25 +904,21 @@ test("arriving on the Threads tab by a click with nothing open, j opens the firs
     .getByRole("tablist", { name: "Issue detail" })
     .getByRole("tab", { name: "Threads" })
     .click();
-  await expectAt(page, threadsAt(seeded.key));
+  await expectAt(page, threadsAt(seeded.key, seeded.ids.question));
   await expect(page.locator("[data-issue-threads]")).toHaveAttribute(
     "data-issue-threads",
     "columns"
   );
   await expect(threadsRow(page, seeded.rows.checkpoint)).toBeVisible();
   await expect(page.locator(THREADS.list).locator("[data-inbox-row]")).toHaveCount(20);
-  await expect(threadsPane(page)).toHaveCount(0);
-
-  await page.keyboard.press("j");
-  await expectAt(page, threadsAt(seeded.key, seeded.ids.question));
   await expect(threadsPane(page).getByText(WORDS.question).first()).toBeVisible();
   await expect(threadsRow(page, seeded.rows.question)).toHaveAttribute(
     "data-inbox-selected",
     "true"
   );
   await expect(
-    threadsRow(page, seeded.rows.question),
-    "j put the focus on the first thread's row"
+    page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab", { name: "Threads" }),
+    "the first thread shown on arrival took the focus off the tab"
   ).toBeFocused();
 
   await page.reload();
@@ -1133,7 +1133,7 @@ test("in the single layout of the Threads tab j moves the focus only, Enter open
 });
 
 // SLOW(>=2s): it seeds four threads, loads the Threads tab twice and presses the issue page's keys on two of its tabs.
-test("on the Threads tab y on the question's row with nothing open copies the question's address and opens it, e, s and l away from the list and the open thread keep the issue page's meaning, 1 on a control of the tab's head sets the priority, and on the Conversation tab after the Threads tab j and f leave the address and the hidden tab alone", async ({
+test("on the Threads tab y on the question's row, the thread the tab shows first, copies the question's address and keeps it open, e, s and l away from the list and the open thread keep the issue page's meaning, 1 on a control of the tab's head sets the priority, and on the Conversation tab after the Threads tab j and f leave the address and the hidden tab alone", async ({
   context,
   page,
 }) => {
@@ -1145,7 +1145,8 @@ test("on the Threads tab y on the question's row with nothing open copies the qu
   await page.keyboard.press("f");
   await page.keyboard.press("Escape");
   await expect(threadsRow(page, seeded.rows.question)).toBeFocused();
-  await expect(threadsPane(page)).toHaveCount(0);
+  await expectAt(page, threadsAt(seeded.key, seeded.ids.question));
+  await expect(threadsPane(page).getByText(WORDS.question).first()).toBeVisible();
   await page.keyboard.press("y");
   await expectAt(page, threadsAt(seeded.key, seeded.ids.question));
   await expect(threadsPane(page).getByText(WORDS.question).first()).toBeVisible();

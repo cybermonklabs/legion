@@ -267,10 +267,14 @@ print("probe: done", flush=True)
 	controllerLiveLateGo      = "late-go"
 )
 
-//nolint:paralleltest // the gated live test runs the guard on the whole machine's memory as the container's first process.
+// TestControllerPodMemoryGuardLiveSandbox runs on demand alone, by launcher_live (BUILD.bazel): it runs
+// the controller pod's guard on this machine's own memory, as the container's first process.
+// The test skips unless LEGION_MEMORY_GUARD_LIVE=1.
+//
+//nolint:paralleltest // the live test runs the guard on the whole machine's memory as the container's first process.
 func TestControllerPodMemoryGuardLiveSandbox(t *testing.T) {
 	if os.Getenv(memoryGuardLiveEnv) != "1" {
-		t.Skip("the live test runs only where " + memoryGuardLiveEnv + "=1: it runs the controller pod's guard on this machine's own memory, as the container's first process")
+		t.Skip("set " + memoryGuardLiveEnv + "=1 to run the controller pod's live guard test as the container's first process")
 	}
 	out := &controllerLiveLog{}
 	judged := false
@@ -2175,10 +2179,14 @@ const (
 	issueLiveSandbox             = "legion-legion-legion-208"
 )
 
-//nolint:paralleltest // the gated live test runs the guard on the whole machine's memory as the container's first process.
+// TestIssuePodMemoryGuardLiveSandbox runs on demand alone, by launcher_live (BUILD.bazel): it runs an
+// issue pod's guard on this machine's own memory, as the container's first process.
+// The test skips unless LEGION_MEMORY_GUARD_LIVE=1.
+//
+//nolint:paralleltest // the live test runs the guard on the whole machine's memory as the container's first process.
 func TestIssuePodMemoryGuardLiveSandbox(t *testing.T) {
 	if os.Getenv(memoryGuardLiveEnv) != "1" {
-		t.Skip("the live test runs only where " + memoryGuardLiveEnv + "=1: it runs an issue pod's guard on this machine's own memory, as the container's first process")
+		t.Skip("set " + memoryGuardLiveEnv + "=1 to run the issue pod's live guard test as the container's first process")
 	}
 	out := &controllerLiveLog{}
 	judged := false

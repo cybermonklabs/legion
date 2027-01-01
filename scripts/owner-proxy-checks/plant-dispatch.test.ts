@@ -78,7 +78,11 @@ async function verifyFixtureHold(
   }
 }
 
-function mapFixtureHold(filesystem: typeof fs, canonicalPath: string, fixturePath: string) {
+function mapFixtureHold(
+  filesystem: { lstatSync: typeof fs.lstatSync; readFileSync: typeof fs.readFileSync },
+  canonicalPath: string,
+  fixturePath: string
+) {
   const { lstatSync, readFileSync } = filesystem;
   function redirect<T extends typeof lstatSync | typeof readFileSync>(method: T): T {
     return new Proxy(method, {

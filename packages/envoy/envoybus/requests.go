@@ -33,7 +33,7 @@ type RoleServiceAnswer struct {
 // RoleService owns a connection that asks one endpoint of the role service, and knows whether the
 // answers can arrive on it. Its methods may be called at once from many goroutines.
 type RoleService struct {
-	requester *bus.RoleServiceRequester
+	requester *bus.EndpointRequester
 	subject   string
 }
 
@@ -82,6 +82,9 @@ const (
 // under Dispatch's own prefix alone, so a request under the NATS library's would look unanswered. It
 // blocks for up to 5 seconds where the server takes the first connection and holds its handshake.
 func ConnectRoleService(name string, urls []string, environment func(string) (string, bool), inboxPrefix, subject string, options ...RoleServiceOption) (*RoleService, error) {
+	if err := bus.ValidateRoleServiceEndpoint(subject); err != nil {
+		return nil, err
+	}
 	var opts roleServiceOptions
 	for _, option := range options {
 		option(&opts)
@@ -94,7 +97,7 @@ func ConnectRoleService(name string, urls []string, environment func(string) (st
 		}
 		dial = append(dial, credential)
 	}
-	requester, err := bus.ConnectRoleServiceRequester(name, urls, environment, inboxPrefix, subject, dial...)
+	requester, err := bus.ConnectEndpointRequester(name, urls, environment, inboxPrefix, dial...)
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +131,7 @@ func ConnectRoleService(name string, urls []string, environment func(string) (st
 // A body whose write had stalled when ctx ended can still reach the role service after Request has
 // returned, so the caller never changes body.
 func (s *RoleService) Request(ctx context.Context, body []byte, limitPassed func() bool) (RoleServiceAnswer, error) {
-	reply, answer, err := s.requester.Request(ctx, body, limitPassed)
+	reply, answer, err := s.requester.Request(ctx, s.subject, body, limitPassed)
 	if err != nil {
 		return RoleServiceAnswer{}, fmt.Errorf("request to %s with reply_subject %s: %w", s.subject, reply, err)
 	}

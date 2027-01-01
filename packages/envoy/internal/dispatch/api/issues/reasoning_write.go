@@ -8,7 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -26,7 +27,7 @@ var errNodeNotHeld = errors.New("the store holds no row of the node")
 
 // ARTIFACT_DELETED (refuseDeletedStandingDocument), read under the issue's owner lock once the
 func writeNodeState(ctx context.Context, tx pgx.Tx, write nodeStateWrite) (graphstore.Node, string, error) {
-	if _, err := core.LockIssueOwner(ctx, tx, write.issue); err != nil {
+	if _, err := issuekit.LockIssueOwner(ctx, tx, write.issue); err != nil {
 		return graphstore.Node{}, "", err
 	}
 	node, held, err := graphstore.ReadAnyNode(ctx, tx, write.target.end.Kind, write.target.end.Id)
@@ -36,12 +37,12 @@ func writeNodeState(ctx context.Context, tx pgx.Tx, write nodeStateWrite) (graph
 	case !held:
 		return graphstore.Node{}, "", errNodeNotHeld
 	}
-	if gone, err := core.StoredGone(ctx, tx, write.target.end); err != nil {
+	if gone, err := issuekit.StoredGone(ctx, tx, write.target.end); err != nil {
 		return graphstore.Node{}, "", err
 	} else if gone {
-		return graphstore.Node{}, "", core.NodeGone(write.target.kind, write.target.address)
+		return graphstore.Node{}, "", graphkit.NodeGone(write.target.kind, write.target.address)
 	}
-	if err := core.RefuseDeletedStandingDocument(ctx, tx, write.target.end); err != nil {
+	if err := issuekit.RefuseDeletedStandingDocument(ctx, tx, write.target.end); err != nil {
 		return graphstore.Node{}, "", err
 	}
 	if err := write.allowed(node); err != nil {

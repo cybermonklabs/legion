@@ -165,7 +165,7 @@ const dispatchCredentialIdRoutes = [
   /^(\/api\/v2\/credential-requests)\/[^/]+(\/state)$/,
   /^(\/api\/v2\/(?:credential-grants|machine-logins|me\/signins))\/[^/]+$/,
   /^(\/api\/v[12]\/me\/agent-tokens)\/[^/]+$/,
-  /^(\/api\/v2\/agent-tokens)\/[^/]+$/,
+  /^(\/api\/v2\/(?:agent-tokens|tokens))\/[^/]+$/,
 ];
 
 const brokerCredentialPaths = new Set([

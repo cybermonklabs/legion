@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -50,7 +51,7 @@ func TestAClockThatFailsAfterTheFirstTryWriteUndoesTheTry(t *testing.T) {
 						listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
 							"s-takes": {title: "takes", capabilities: []string{"steer"}},
 						}, nil)
-						queued := api.NewAgentPublishRecorder()
+						queued := conversations.NewAgentPublishRecorder()
 						options := testserver.TestServerOptions{Tracer: gate}
 						options.AgentPublisher = queued
 						rig := newIntentRig(t, "CLK", listener, nil, options)

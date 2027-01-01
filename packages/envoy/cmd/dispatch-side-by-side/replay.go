@@ -103,14 +103,26 @@ func (s *sideServers) replayRow(ctx context.Context, tx pgx.Tx, row sidebyside.C
 	if len(where) == 0 {
 		where = append(where, rowWithoutKey(name, sideMade(columns, shape)))
 	}
-	switch row.Op {
+	op, changed := row.Op, membersIn(written, columns.names, before)
+	if op == "INSERT" && len(shape.Key) > 0 {
+		// A trigger of a row replayed before this one can have made this one already, where the recorded
+		// statement wrote both. The recorded row takes its place.
+		var made bool
+		if err := tx.QueryRow(ctx, "select exists (select from "+name+", jsonb_populate_record(null::"+name+", $1::jsonb) prior where "+
+			strings.Join(where, " and ")+" and "+name+".xmin = pg_current_xact_id()::xid)", written).Scan(&made); err != nil {
+			return false, err
+		}
+		if made {
+			op, before = "UPDATE", written
+		}
+	}
+	switch op {
 	case "INSERT":
-		list := strings.Join(membersIn(written, columns.names, nil), ", ")
+		list := strings.Join(changed, ", ")
 		_, err := tx.Exec(ctx, "insert into "+name+" ("+list+") overriding system value select "+list+
 			" from jsonb_populate_record(null::"+name+", $1::jsonb)", written)
 		return true, err
 	case "UPDATE":
-		changed := membersIn(written, columns.names, before)
 		if len(changed) == 0 {
 			return true, nil
 		}

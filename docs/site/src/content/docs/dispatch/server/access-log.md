@@ -37,13 +37,57 @@ Each maximum covers the calls that ended since that horizon's previous line, the
 A line comes before the write that its own observation starts, and other lines can come while that write runs: the first line after the write ends carries it.
 The maxima cover every caller of the process, so they do not prove which observation one request waited for.
 
+A request of the web app also has these fields:
+
+- `web_build`: the build of the page, as the path of its entry chunk.
+
+- `web_browser`: an identifier that the browser keeps for Dispatch, so all its tabs have the same one.
+  A browser that refuses the page its storage gives each load of the page a new one.
+
+- `web_tab`: an identifier of one loaded page.
+  A reload gives a new one.
+
+- `web_read`: what the request was for, which is one of four words.
+  `initial` is a first read of something while the page loads.
+  `background` is a read that the page starts on its own: after an event, when the window gets the focus or the network comes back, or on a timer.
+  `write` is a request that is not a `GET`, and the page's questions about how much of its own upload arrived.
+  `interactive` is every other read.
+
+- `started_at`: when Dispatch started to handle the request, in UTC with milliseconds.
+  `time` is when the request ended.
+
+The live socket and the sockets of documents give these values, without `web_read`, in their query, because a browser sets no header on a websocket.
+A `web_browser` or `web_tab` that is longer than 64 characters, or that has a character other than an ASCII letter, a digit or a hyphen, and a `web_read` that is none of the four words, are not in the line.
+Every caller can send any of these values, so they give no access and prove nothing about who sent the request.
+Pictures and files that the browser itself loads, the requests of the service worker, and the posts that the browser monitoring SDK sends to `/api/v2/rum/forward` carry none of these fields.
+`web_browser` stands in the same line as the name of the signed-in person, so it is a pseudonym and does not make the line anonymous.
+
+To count what one browser read on its own in a minute, count the lines of one `web_browser` with `web_read="background"` by `started_at`.
+
 The line must never hold a token, a cookie, the raw query string, a request body or a response body: most tokens and the session cookie let their holder act as the caller, and a query or a body can quote private text.
 An issue list's line names only the query parameters that the lists take (`query_keys`): any other name in a query can be text that its caller wrote, as after an `&` that a search did not encode.
 
+`path` keeps the words of the route, issue and project keys, session ids, UUIDs and numbers.
+In the place of every other value it holds the route's placeholder, as in `/api/v1/issues/ACME-1/artifacts/{slug}`: that value can be a name that a person or an agent gave, and a document's slug is made from its title.
+Where no route served the request, only the words of the routes, keys, UUIDs and numbers stand, and `{name}` is in the place of each other part, a session id that is no UUID among them.
+To find one document's requests, search for its id, which the `/api/v2/artifacts/{id}` routes hold.
+
+The same holds for Dispatch's other lines: a page in a CSP report, the path in the previous-shared-token warning, and each topic, document address and error hold `{name}` or `{slug}` in the place of a document's name.
+The handler of each of Dispatch's loggers but the access line's, which forms its path itself, puts the slug's placeholder there (`internal/dispatch/text/logform`), so a new line needs no call of its own.
+It knows a slug only by the address or the topic around it: name a document by its id, and log no title, file name or bare slug.
+
+The line of `GET /api/v1/reference-reads` and of `GET /api/v2/reference-reads`, which each take other reads in one request, names the routes of those reads in `member_routes`.
+It counts only the reads of the page that `limit` and `offset` choose, since the request does not run the others.
+It names each route once, in the form of `route`, with the number of its reads: `/api/v1/comments/{id}=2,/api/v2/comments/{id}=1,unmatched=1`.
+`unmatched` counts the reads that the request took no route for, and the line never holds their text.
+A read inside such a request has a line of its own, with `member_of`, only when it answers `500` or more.
+Each of these reads is a `GET`, so to count the `GET` calls of a route, add its lines with the method `GET` and without `member_of` to its counts in `member_routes`.
+
 Dashboard pages, the dashboard files of the process's own build, health checks and metrics scrapes write no access line, so that they do not bury the callers; a page or file request refused for its `X-Forwarded-For` does write one.
 A request under `/assets/` for a file that the process's own build does not have writes one, under the route `/assets/`, when Dispatch looks for the file among those of other builds, which the database keeps.
+Its `path` keeps the file's name, which a build gave it, and holds `{path}` in the place of anything else.
 A missing line does not prove that a request never arrived: the `403` for a cookie write from another origin or at a former address, the `421` for a wrong host in local sign-in mode, the `503 NOT_READY` of a process that is starting or stopping, and the `307` that Go's request router gives an unclean path or one without its trailing slash come before any route and write none.
-The `410 API_V1_ENDED` for a request under `/api/v1` that no route serves writes one under the route `unmatched`, so that its `address` and `user_agent` show what still sends it.
+The `410 API_V1_ENDED` for a request under `/api/v1` that no route serves, and the `410 API_ROUTE_ENDED` for a route that `/api/v2` has no longer, write one under the route `unmatched`, so that its `address` and `user_agent` show what still sends it.
 On a line whose `caller_kind` is `session`, the session id is the caller's own text unless `credential` starts with `broker-token:`.
 For callers that share one credential, `address` and `user_agent` can tell them apart.
 A `499` on a write does not say whether it committed: the client can leave while the commit runs.
@@ -86,7 +130,9 @@ The line of a `POST` to a document's `edits` route also has these fields:
 - `edit_operations`: the number of operations in its batch.
 
 - `edit_document_bytes`: the size of the document as Markdown, with the edit in it.
-  An edit that was refused, or that changed nothing, has none.
+  An edit that changed nothing or was refused has none.
+  An edit that fails after it changed the document, at its version or at its commit, keeps the size.
+  If a block schema is installed after the size is taken and before the version is stored, the version can differ in size by a default of that schema.
 
 A missing field is a step that the edit did not need or did not reach, so a `0` is a measured 0.
 An edit that ends before its transaction is open, such as one refused because its issue is closed, has no `edit_lock_held_ms`.
@@ -115,6 +161,16 @@ Once drained, each retains at most 8 MiB plus 2 KiB of line-buffer capacity; buf
 A full queue drops new lines, so an access line is no guarantee, and `envoy_dispatch_access_lines_total` counts each access line under `written`, `dropped`, `failed` or `abandoned`.
 Diagnostics and stop reports count separately in `envoy_dispatch_diagnostic_lines_total`, under the same four outcomes.
 Their queued writes can also be lost at a full queue, a failed write or the exit deadline.
+
+After a full queue dropped writes, the next line that its writer starts is the WARN `dispatch: a full queue dropped log writes`.
+Its `dropped` is the number of writes that the full queue dropped since the last such WARN, at every level.
+Its `queue` is `access`, `diagnostic` or `stop-report`.
+The WARN is one JSON object, as each line of the log is.
+Each queue writes one queued line between two such WARNs.
+If standard error refuses a WARN, the next one includes its number.
+The two counters do not count the WARN itself.
+They count a write that comes after its queue closed as `dropped`, and no WARN includes it.
+
 A job that holds a lease writes its diagnostics to the diagnostic queue too, so a held pipe does not delay its pass or the release of its lease.
 
 Shutdown gives application requests and documents their drain budgets before closing the access writer.

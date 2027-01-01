@@ -12,6 +12,7 @@ const openAPIPaths = [
   "packages/contracts/schemas/dispatch-openapi-v2/paths",
 ];
 const brokerTable = "packages/envoy/internal/cipher/api/routes_table.go";
+const brokerRouteDefinitions = "packages/envoy/internal/cipher/api/handlers_ordinary_grade.go";
 const httpMethods: Readonly<Record<string, true>> = {
   CONNECT: true,
   DELETE: true,
@@ -133,13 +134,28 @@ function goString(tokens: string[], file: string): string {
   throw new Error(`Expected a Go string literal in ${file}`);
 }
 
-function goOperation(methodTokens: string[], routeTokens: string[], file: string): Operation {
+function goPath(tokens: string[], file: string, constants: ReadonlyMap<string, string>): string {
+  if (tokens.length % 2 !== 1 || tokens.some((token, i) => i % 2 === 1 && token !== "+")) {
+    throw new Error(`Expected a Go route string or concatenation in ${file}`);
+  }
+  return tokens
+    .filter((_, i) => i % 2 === 0)
+    .map((token) => constants.get(token) ?? goString([token], file))
+    .join("");
+}
+
+function goOperation(
+  methodTokens: string[],
+  routeTokens: string[],
+  file: string,
+  constants: ReadonlyMap<string, string>
+): Operation {
   const constant = /^http\.Method([A-Z][a-z]+)$/.exec(methodTokens.join(""));
   const method = constant ? constant[1].toUpperCase() : goString(methodTokens, file);
   if (method && !Object.hasOwn(httpMethods, method)) {
     throw new Error(`Invalid HTTP method ${JSON.stringify(method)} in ${file}`);
   }
-  return operation(method || "ANY", goString(routeTokens, file), file);
+  return operation(method || "ANY", goPath(routeTokens, file, constants), file);
 }
 
 function readDispatchMounts(): Operation[] {
@@ -170,6 +186,14 @@ function readDispatchMounts(): Operation[] {
 }
 
 function readBrokerRoutes(): Operation[] {
+  const definitions = join(checkout, brokerRouteDefinitions);
+  const constants = new Map<string, string>();
+  const declarations = readFileSync(definitions, "utf8").matchAll(
+    /^const (ordinary(?:Install|Observation)Route)[ \t]*=[ \t]*(.+)$/gm
+  );
+  for (const [, name, value] of declarations) {
+    constants.set(name, goPath(value.match(goToken) ?? [], definitions, constants));
+  }
   const file = join(checkout, brokerTable);
   const tokens = readGoTokens(file);
   const tableStart = "func routes ( ) [ ] apiRoute { return [ ] apiRoute {".split(" ");
@@ -186,7 +210,7 @@ function readBrokerRoutes(): Operation[] {
     if (row[0] !== "{" || row.at(-1) !== "}" || fields.length !== 3) {
       throw new Error(`Unexpected broker route initializer in ${location}`);
     }
-    return goOperation(fields[0], fields[1], location);
+    return goOperation(fields[0], fields[1], location, constants);
   });
 }
 

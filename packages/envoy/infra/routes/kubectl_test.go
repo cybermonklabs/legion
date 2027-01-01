@@ -141,7 +141,11 @@ func fakeKubeHub(t *testing.T, h *fakeHub, env ...string) (routes.Source, string
 	}
 	write("kubectl", []byte(fakeKubectl))
 	require.NoError(t, os.Chmod(filepath.Join(dir, "kubectl"), 0o700))
-	sts, err := json.Marshal(map[string]any{"kind": "StatefulSet", "spec": map[string]any{"replicas": len(h.pods)},
+	volumes := make([]map[string]string, 0, len(h.volumes))
+	for _, name := range h.volumes {
+		volumes = append(volumes, map[string]string{"name": name})
+	}
+	sts, err := json.Marshal(map[string]any{"kind": "StatefulSet", "spec": map[string]any{"replicas": len(h.pods), "template": map[string]any{"spec": map[string]any{"volumes": volumes}}},
 		"status": map[string]any{"replicas": len(h.pods), "updatedReplicas": len(h.pods), "currentRevision": "envoy-nats-new", "updateRevision": "envoy-nats-new"}})
 	require.NoError(t, err)
 	write("statefulset.json", sts)

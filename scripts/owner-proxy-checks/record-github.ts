@@ -139,22 +139,22 @@ export function deploymentRunCoverage(
   return "ok";
 }
 
-interface DeploymentCompletion {
+type DeploymentCompletion = {
   type: "deployment_completion";
   item: string;
   revision: string;
   event_id: string;
   conclusion: string | null;
-}
+};
 
-interface OtherDeploymentRequest {
+type OtherDeploymentRequest = {
   type: "deployment_other_request";
   item: string;
   revision: string;
   partition: string;
   event_id: string;
   source_at: string;
-}
+};
 
 interface DeploymentRun {
   repo: string;

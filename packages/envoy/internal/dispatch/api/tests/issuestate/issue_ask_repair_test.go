@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -292,7 +293,7 @@ func TestTwoRepairsAtOnceWithdrawEachAskOnce(t *testing.T) {
 
 	start := make(chan struct{})
 	var wait sync.WaitGroup
-	repairs := make([]core.IssueAskRepair, 2)
+	repairs := make([]issuekit.IssueAskRepair, 2)
 	failures := make([]error, 2)
 	for index := range repairs {
 		wait.Add(1)
@@ -318,6 +319,59 @@ func TestTwoRepairsAtOnceWithdrawEachAskOnce(t *testing.T) {
 			t.Fatalf("ask %s has %d ask.resolved events, want 1", ask, count)
 		}
 	}
+}
+
+func TestARepairOfAnIssuesAsksWaitsForItsTurnWithoutAConnection(t *testing.T) {
+	t.Parallel()
+	f := newRepairFixture(t)
+	issue := apitest.CreateInteractionIssue(t, f.Handler, "TEST", "Repaired while it is busy", "A spec.\n")
+	ask := apitest.CreateSessionAsk(t, f.Handler, issue.Key, "Which region?")
+	testserver.AwaitSettled(t, f.Database, issue.PrimaryArtifactID)
+	closer := apitest.RepairActor("session-closer")
+	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
+	published, unsubscribe := f.Deps.Events.Subscribe()
+	defer unsubscribe()
+	storetest.RequireWaitWithoutConnection(t, f.Database, store.IssueOwner(issue.Key), "the repair", func(ctx context.Context) error {
+		repair, err := testserver.RepairIssueAsks(ctx, f.Deps, nil)
+		if err == nil && repair.Withdrawn != 1 {
+			err = fmt.Errorf("the repair answered %+v, want one ask withdrawn", repair)
+		}
+		return err
+	})
+	testserver.RequireWithdrawn(t, f.Handler, issue.Key, ask, closer)
+	if count := apitest.AskEventCount(t, f.Database, ask, "ask.resolved"); count != 1 {
+		t.Errorf("the ask has %d ask.resolved events, want 1", count)
+	}
+	resolved := 0
+	for len(published) > 0 {
+		if event := <-published; event.Type == "ask.resolved" {
+			resolved++
+		}
+	}
+	if resolved != 1 {
+		t.Errorf("the broker's subscriber got %d ask.resolved events, want 1", resolved)
+	}
+}
+
+func TestAPassOfTheRepairLetsTheWritesGoFirstForOneTime(t *testing.T) {
+	t.Parallel()
+	f := newRepairFixture(t)
+	closer := apitest.RepairActor("session-closer")
+	issues := make([]string, 3)
+	for index, project := range []string{"BUSYA", "BUSYB", "FREE"} {
+		issue := apitest.CreateInteractionIssue(t, f.Handler, project, "Repaired after two busy ones", "A spec.\n")
+		apitest.CreateSessionAsk(t, f.Handler, issue.Key, "Which region?")
+		testserver.AwaitSettled(t, f.Database, issue.PrimaryArtifactID)
+		closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
+		issues[index] = issue.Key
+	}
+	storetest.RequireOneTimeToGiveWay(t, f.Database, store.IssueOwner(issues[0]), store.IssueOwner(issues[1]), func(ctx context.Context) error {
+		repair, err := testserver.RepairIssueAsks(ctx, f.Deps, nil)
+		if err == nil && repair.Withdrawn != len(issues) {
+			err = fmt.Errorf("the repair answered %+v, want %d asks withdrawn", repair, len(issues))
+		}
+		return err
+	})
 }
 
 func TestRepairSkipsAClosedIssueWithNoClosingEvent(t *testing.T) {
@@ -369,7 +423,7 @@ func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T
 	closeWithoutWithdrawing(t, f, older.Key, &closer, time.Now().Add(-time.Hour))
 	peer.AwaitLetGo(t)
 
-	if first := testserver.RepairNow(t, f); first != (core.IssueAskRepair{Withdrawn: 1}) {
+	if first := testserver.RepairNow(t, f); first != (issuekit.IssueAskRepair{Withdrawn: 1}) {
 		t.Fatalf("first repair = %+v, want the plain ask withdrawn", first)
 	}
 	testserver.RequireWithdrawn(t, f.Handler, older.Key, plainAsk, closer)
@@ -393,7 +447,7 @@ func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T
 		if err != nil {
 			t.Fatalf("%s: %v", pass.name, err)
 		}
-		if repair != (core.IssueAskRepair{}) {
+		if repair != (issuekit.IssueAskRepair{}) {
 			t.Fatalf("%s = %+v, want nothing changed", pass.name, repair)
 		}
 		if got := documentWrites(t, f.Database, documents...); !reflect.DeepEqual(got, writes) {

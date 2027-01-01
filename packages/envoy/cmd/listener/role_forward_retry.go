@@ -30,7 +30,7 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 	cancelRead()
 	if err != nil {
 		s.maybeStored(s.shownForwardError("edge listener could not read back a role forward acknowledged past its fence; its answer names no holder",
-			fmt.Errorf("%w: role %s: event %s was acknowledged for its holder %s past its fence, and the forward could not be read back to tell when the stream stored it: %v",
+			fmt.Errorf("%w: role %s: event %s was acknowledged for its holder %s past its fence, and the forward could not be read back to tell when the stream stored it: %w",
 				bus.ErrUnacknowledged, s.role, s.item.EventID, cmp.Or(s.shown.Holder, "(none)"), err)))
 		return true, nil
 	}
@@ -134,7 +134,7 @@ func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Env
 }
 
 func dispatchWrote(frame contracts.Envelope, stored bus.StoredMessage) bool {
-	return stored.Keep.Since.IsZero() && frame.Source == "dispatch" && namesDispatchEvent(frame)
+	return stored.Keep.Since.IsZero() && frame.Source == "dispatch" && bus.NamesDispatchEvent(frame.SourceEventID)
 }
 
 const withdrawnFrameMark = ":past-withdrawn:"

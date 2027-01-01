@@ -120,6 +120,13 @@ const nonCredentialOperations = {
     "GET /.well-known/oauth-authorization-server",
     "GET /approve/assets/approve.css",
     "GET /healthz",
+    "GET /v1/linux/ordinary/installs",
+    "POST /v1/linux/ordinary/installs",
+    "POST /v1/linux/ordinary/installs/retire-request",
+    "POST /v1/linux/ordinary/installs/{admission}/retire",
+    "GET /v1/linux/ordinary/installs/{admission}/observations/{observation}/runs",
+    "POST /v1/linux/ordinary/installs/{admission}/observations/{observation}/import",
+    "GET /v1/linux/ordinary/installs/{admission}/observations/{observation}/github/{path...}",
     "GET /v1/project-repositories",
     "GET /v1/nats-hold",
     "PUT /v1/nats-hold",
@@ -189,7 +196,8 @@ test.each(credentialBatches)(
     const query = `?code=${queryToken}&after=${numericCode}`;
     const responseBody = JSON.stringify({ state: "pending", private: responsePayload });
     const pending = new Set(cases.map(({ method, path }) => `${method} ${path}${query}`));
-    const ordinaryPath = "/unrelated-fixture-path";
+    const ordinaryPath =
+      service === "broker" ? "/v1/linux/ordinary/installs" : "/unrelated-fixture-path";
     pending.add(`GET ${ordinaryPath}${query}`);
     const upstream = Bun.serve({
       ...loopback,

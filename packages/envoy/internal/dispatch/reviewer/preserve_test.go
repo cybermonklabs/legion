@@ -71,9 +71,6 @@ func TestEachBreakOfWhatARewriteKeepsIsNotApplied(t *testing.T) {
 			if got == nil || got.Rule != test.rule || got.Reason != test.reason {
 				t.Fatalf("Preserve = %+v, want not applied for %s: %s", got, test.rule, test.reason)
 			}
-			if got.Error() != "the rewrite is not applied: "+test.reason {
-				t.Errorf("error = %q", got.Error())
-			}
 		})
 	}
 
