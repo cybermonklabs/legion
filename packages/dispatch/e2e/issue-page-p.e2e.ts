@@ -553,8 +553,11 @@ test("the approval entries in Details' Review read the document each step approv
     await openInApp(page, plain.key);
     await expectHeaderDrawn(page);
     await openReview(page);
-    await expect(review).toContainText(CONTROL_LABELS.not_requested);
-    await expect(steps).toHaveCount(0);
+    await expect(
+      steps.locator("[data-approval-step]"),
+      "Review on an issue with no gate draws other steps than the spec"
+    ).toHaveCount(1);
+    await expect(approvalEntry(page, "spec")).toContainText(CONTROL_LABELS.not_requested);
 
     const oneChip = async (
       key: string,
@@ -567,7 +570,11 @@ test("the approval entries in Details' Review read the document each step approv
         review.getByText(CONTROL_LABELS.not_requested, { exact: true }),
         `the child's Review draws no "${CONTROL_LABELS.not_requested}"`
       ).toHaveCount(1);
-      await expect(steps).toHaveCount(0);
+      await expect(
+        steps.locator("[data-approval-step]"),
+        "the child's Review draws other steps than the spec"
+      ).toHaveCount(1);
+      await expect(approvalEntry(page, "spec")).toContainText(CONTROL_LABELS.not_requested);
     };
     const gatedChild = await createIssue({
       force: true,
