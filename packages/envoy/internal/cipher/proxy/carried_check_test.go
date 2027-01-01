@@ -158,10 +158,11 @@ func TestAWatchChecksAGrantWhoseTokenIsSpentAndMintsNothing(t *testing.T) {
 // the words a new call of the grant is refused with: a revoked grant, and a grant whose requesters
 // tag no longer lists its session, each refused ten minutes after the first check passed, end at
 // the second. A check that fails with no refusal of the grant, a database that did not answer,
-// ends no call, and leaves the grant's entry as a values read that failed leaves it, holding no
-// value: so the watch's next read reads the grant's values, and its read after the database answers
-// again holds the token once more. A policy version that moves has the watch read the grant's values
-// again at its next read, as it does whatever the token's time.
+// ends no call and leaves the values held where they are: the watch's next read checks the grant
+// again rather than read its values, and once the database answers again a check passes and the
+// values held serve the watch's reads after it, with no values read, whose read would mint the
+// scope's next token for no request. A policy version that moves has the watch read the grant's
+// values again at its next read, as it does whatever the token's time.
 func TestAWatchsCheckEndsACarriedCallItsGrantNoLongerPasses(t *testing.T) {
 	for _, row := range []struct {
 		name string
@@ -194,18 +195,18 @@ func TestAWatchsCheckEndsACarriedCallItsGrantNoLongerPasses(t *testing.T) {
 		if checks, reads := c.grants.checkReads(testGrantID), c.grants.valueReads(testGrantID); checks != 1 || reads != 1 {
 			t.Fatalf("the watch checked the grant %d times and read its values %d times; want one failed check after the call's own read", checks, reads)
 		}
-		if names := cachedNames(c.r.proxy, testGrantID); len(names) != 0 {
-			t.Fatalf("the pod holds %v after the failed check; want none of the grant's values, as after a failed values read", names)
+		if names := cachedNames(c.r.proxy, testGrantID); len(names) != 1 {
+			t.Errorf("the pod holds %v after the failed check; want the grant's one name, still held for the next check", names)
 		}
 		c.carryUntil(t, c.firstCheck().Add(watchInterval))
-		c.grants.refuseValues(nil)
-		c.carryUntil(t, c.firstCheck().Add(2*watchInterval))
-		exchange(t, c.conn, websocket.TextMessage, "a message after the database answered again")
-		if checks, reads := c.grants.checkReads(testGrantID), c.grants.valueReads(testGrantID); checks != 1 || reads != 3 {
-			t.Fatalf("the watch checked the grant %d times and read its values %d times; want the one check and two reads after it, the failed one and the one that answered", checks, reads)
+		if checks, reads := c.grants.checkReads(testGrantID), c.grants.valueReads(testGrantID); checks != 2 || reads != 1 {
+			t.Errorf("the watch checked the grant %d times and read its values %d times; want its next read a second check, with no values read", checks, reads)
 		}
-		if names := cachedNames(c.r.proxy, testGrantID); len(names) != 1 {
-			t.Fatalf("the pod holds %v once the database answered; want the grant's one name", names)
+		c.grants.refuseValues(nil)
+		c.carryUntil(t, c.firstCheck().Add(3*watchInterval))
+		exchange(t, c.conn, websocket.TextMessage, "a message after the database answered again")
+		if checks, reads := c.grants.checkReads(testGrantID), c.grants.valueReads(testGrantID); checks != 3 || reads != 1 {
+			t.Fatalf("the watch checked the grant %d times and read its values %d times; want a third check that passed and served the read after it, and the call's own read alone: a values read would mint the scope's next token for no request", checks, reads)
 		}
 	})
 
