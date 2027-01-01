@@ -55,7 +55,43 @@ export function fixtured(
       async ({ page, world, baseURL }, use, test) => {
         const origin = new URL(baseURL ?? "").origin;
         await answerTheLiveSocket(page);
+<<<<<<< HEAD
         const unanswered = await serveEndpoints(page, endpoints, world, origin);
+=======
+        await page.route(REPLAYED_ROUTES, async (route) => {
+          const request = route.request();
+          const method = request.method();
+          const url = new URL(request.url());
+          const ask: Ask = {
+            body: request.postDataBuffer(),
+            method,
+            path: url.pathname,
+            query: url.searchParams,
+          };
+          const endpoint =
+            url.origin === origin
+              ? endpoints.find((candidate) => taken(candidate, ask))
+              : undefined;
+          if (endpoint === undefined) {
+            if (!recordable(method, request.url())) return route.continue();
+            unanswered.push(requestKey(method, url.href, ask.body));
+            return route.abort();
+          }
+          try {
+            modelled(endpoint, ask);
+            const answer = endpoint.answer(world, ask);
+            return route.fulfill({
+              headers: answer.headers,
+              json: answer.body,
+              status: answer.status,
+            });
+          } catch (error) {
+            if (!(error instanceof UnmodelledRequest)) throw error;
+            unanswered.push(`${requestKey(method, url.href, ask.body)} (${error.message})`);
+            return route.abort();
+          }
+        });
+>>>>>>> 66ad3a1b940 (refactor(dispatch): the web app's Inbox lists and marks go through /api/v2 (INFRA-10469))
         await answerTheBuildPoll(page, origin);
         await use(undefined);
         if (test.status !== "skipped" && unanswered.length > 0) {

@@ -204,13 +204,13 @@ for (const { after, before, crossTab, outcome, state } of cases) {
       if (inbox !== undefined) {
         const marked = inbox.waitForResponse(
           (response) =>
-            new URL(response.url()).pathname === `/api/v1/me/threads/${thread}/read` &&
-            response.request().method() === "PUT"
+            new URL(response.url()).pathname === `/api/v2/me/marks/thread/${thread}` &&
+            response.request().method() === "PATCH"
         );
         const refreshed = dashboard.waitForResponse((response) => {
           const url = new URL(response.url());
           return (
-            url.pathname === "/api/v1/me/replies" &&
+            url.pathname === "/api/v2/me/threads" &&
             url.searchParams.get("issue") === issue.key &&
             url.searchParams.get("state") === "unread" &&
             response.request().method() === "GET"
@@ -403,8 +403,8 @@ test("One press sends the reply below a Dashboard thread that Inbox marked read"
 
     const marked = inbox.waitForResponse(
       (response) =>
-        new URL(response.url()).pathname === `/api/v1/me/threads/${upper}/read` &&
-        response.request().method() === "PUT"
+        new URL(response.url()).pathname === `/api/v2/me/marks/thread/${upper}` &&
+        response.request().method() === "PATCH"
     );
     await inbox.bringToFront();
     await inbox.goto(`/?item=${encodeURIComponent(replyRowId(upper))}`);

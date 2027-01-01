@@ -30,7 +30,7 @@ const refusals: readonly Refusal[] = [
   },
   {
     call: (api) => api.markThreadRead("", timestamp, bounds),
-    message: "/api/v1/me/threads/{id}/read has no value for {id}",
+    message: "/api/v2/me/marks/{kind}/{id} has no value for {id}",
     method: "markThreadRead",
   },
   {

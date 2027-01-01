@@ -2,16 +2,17 @@
  *  Dispatch dismisses an ask's thread on the reader's own answer, keeps a thread in the Inbox on
  *  their own reply, and lists a dismissed thread again, unread, after someone else writes. The
  *  page re-reads those writes and moves focus after its held Send completes. */
+
 import { inboxThreadRow } from "@legion/contracts";
-import type { MyRepliesResponse } from "../web/src/api/types";
+import type { MyThreadsV2 } from "@legion/contracts/dispatch-api-v2";
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
   createComment,
   createIssue,
   createProject,
-  dismissInbox,
   listMyReplies,
+  patchMarks,
   replyToMessageDelivery,
   requestApproval,
   withOpenedAsk,
@@ -33,6 +34,7 @@ import {
 import {
   agentRowId,
   asSession,
+  MARKS_PATH,
   replyRowId,
   seedAgentThread,
   seedCommentThread,
@@ -47,12 +49,10 @@ import { type BrowserContext, expect, type Locator, type Page, type Request, tes
 import { isLiveSocket } from "./traffic";
 import { asUser } from "./users";
 
-const DISMISS_PATH = "/api/v1/me/inbox/dismiss";
-
 function watchDismisses(page: Page): Request[] {
   const posted: Request[] = [];
   page.on("request", (request) => {
-    if (request.method() === "POST" && new URL(request.url()).pathname === DISMISS_PATH) {
+    if (request.method() === "PATCH" && new URL(request.url()).pathname === MARKS_PATH) {
       posted.push(request);
     }
   });
@@ -87,7 +87,7 @@ async function expectNotDismissed(context: BrowserContext, ids: readonly string[
     await dismissed.goto("/?show=dismissed");
     const response = await read;
     expect(response.ok()).toBe(true);
-    const listed = pageIds((await response.json()) as MyRepliesResponse);
+    const listed = pageIds((await response.json()) as MyThreadsV2);
     await expect(inboxList(dismissed)).toBeVisible();
     await frameAndTask(dismissed);
     for (const id of ids) {
@@ -514,9 +514,8 @@ test("the focus after an own Answer goes to the column's own stop, and after an 
     if (otherRow === undefined || otherRow.kind === "agent") {
       throw new Error(`alice's Inbox does not list the comment thread ${other}`);
     }
-    await dismissInbox({
-      seen_replies: { [replyRowId(other)]: { version: otherRow.version } },
-      threads: [replyRowId(other)],
+    await patchMarks({
+      items: [{ dismissed: true, id: other, kind: "thread", version: otherRow.version }],
     });
     await expect(row(page, replyRowId(other))).toHaveCount(0);
     await frameAndTask(page);

@@ -1,5 +1,11 @@
 import { type Mock, mock, spyOn } from "bun:test";
-import type { CommentBodyInput, CommentBodyV2, MarkV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  CommentBodyInput,
+  CommentBodyV2,
+  MarksPatchV2Input,
+  MarkUpdatesV2,
+  MarkV2,
+} from "@legion/contracts/dispatch-api-v2";
 
 import {
   ApiError,
@@ -18,9 +24,7 @@ import type {
   Comment,
   CreateAgentMessageInput,
   CreateCommentInput,
-  InboxDismissRequest,
   InboxDismissResponse,
-  InboxReadRequest,
   InboxReadResponse,
   InboxTypedDismissRequest,
   InboxTypedReadRequest,
@@ -172,19 +176,17 @@ export const answerAgentStates = () =>
 export const answerThreadReads = () =>
   answerRoute<
     (id: string, body: { read_through: string }, bounds: WriteBounds) => Promise<unknown>
-  >("PUT", "/api/v1/me/threads/*/read");
+  >("PATCH", "/api/v2/me/marks/thread/*");
+
+type MarksRoute = (body: MarksPatchV2Input, bounds: WriteBounds) => Promise<MarkUpdatesV2>;
+
+const marksRead = (body: unknown) => (body as MarksPatchV2Input).set?.read_through !== undefined;
 
 export const answerInboxReads = () =>
-  answerRoute<(body: InboxReadRequest, bounds: WriteBounds) => Promise<InboxReadResponse>>(
-    "POST",
-    "/api/v1/me/inbox/read"
-  );
+  answerRoute<MarksRoute>("PATCH", "/api/v2/me/marks", marksRead);
 
 export const answerInboxDismisses = () =>
-  answerRoute<(body: InboxDismissRequest, bounds: WriteBounds) => Promise<InboxDismissResponse>>(
-    "POST",
-    "/api/v1/me/inbox/dismiss"
-  );
+  answerRoute<MarksRoute>("PATCH", "/api/v2/me/marks", (body) => !marksRead(body));
 
 export const answerInboxReadsByType = () =>
   answerRoute<(body: InboxTypedReadRequest, bounds: WriteBounds) => Promise<InboxReadResponse>>(

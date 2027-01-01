@@ -50,7 +50,13 @@ import type {
   CommentBodyInput,
   CommentBodyV2,
   DeclineAskStateInput,
+  MarkV2,
   MeInbox,
+<<<<<<< HEAD
+=======
+  MyThreadsV2,
+  PageOfAskV2,
+>>>>>>> 66ad3a1b940 (refactor(dispatch): the web app's Inbox lists and marks go through /api/v2 (INFRA-10469))
 } from "@legion/contracts/dispatch-api-v2";
 import { everyRow } from "@legion/contracts/whole-list";
 
@@ -107,6 +113,8 @@ import type {
   IssueReferencesAnswer,
   IssueSummaryPage,
   MessageRead,
+  MyAnswersResponse,
+  MyRepliesResponse,
   NewIssueSettings,
   ParentStatusConflictIssue,
   ProjectDefaultAssignee,
@@ -575,6 +583,13 @@ export type CreateArtifactReviewInput = Body<
   "post"
 > & { readonly version: number };
 
+export function isThreadGone(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    (error.code === "THREAD_NOT_FOUND" || error.code === "MESSAGE_NOT_FOUND")
+  );
+}
+
 export type DeclineAskInput = Omit<DeclineAskStateInput, "state">;
 
 type WriteVerb = Lowercase<WriteMethod>;
@@ -694,6 +709,12 @@ export function projectAccessPersonRequest(key: string, email: string, listed: b
 
 const marksPrefix = "/api/v2/me/marks/";
 
+const markPath = `${marksPrefix}{kind}/{id}` as const;
+
+function markRequest(kind: MarkV2["kind"], id: string, input: Body<typeof markPath, "patch">) {
+  return writeRequest("patch", markPath, { id, kind }, input);
+}
+
 function handsOnAsk({ body, method, path }: WriteRequest): boolean {
   return (
     method === "PATCH" &&
@@ -705,12 +726,7 @@ function handsOnAsk({ body, method, path }: WriteRequest): boolean {
 }
 
 export function askSnoozeRequest(id: string, snoozedUntil: string | null) {
-  return writeRequest(
-    "patch",
-    `${marksPrefix}{kind}/{id}`,
-    { id, kind: "ask" },
-    { snoozed_until: snoozedUntil }
-  );
+  return markRequest("ask", id, { snoozed_until: snoozedUntil });
 }
 
 export function agreementRequest(askId: string, input: Body<"/api/v1/asks/{id}/agreement", "put">) {
@@ -782,20 +798,11 @@ export function deleteCommentRequest(id: string) {
 }
 
 export function threadReadRequest(threadId: string, readThrough: string) {
-  return writeRequest(
-    "put",
-    "/api/v1/me/threads/{id}/read",
-    { id: threadId },
-    { read_through: readThrough }
-  );
+  return markRequest("thread", threadId, { read_through: readThrough });
 }
 
-export function markInboxReadRequest(body: Body<"/api/v1/me/inbox/read", "post">) {
-  return writeRequest("post", "/api/v1/me/inbox/read", {}, body);
-}
-
-export function inboxDismissRequest(body: Body<"/api/v1/me/inbox/dismiss", "post">) {
-  return writeRequest("post", "/api/v1/me/inbox/dismiss", {}, body);
+export function inboxMarksRequest(body: Body<"/api/v2/me/marks", "patch">) {
+  return writeRequest("patch", "/api/v2/me/marks", {}, body);
 }
 
 export function markInboxReadByTypeRequest(body: Body<"/api/v1/me/inbox/read-by-type", "post">) {
@@ -1919,8 +1926,9 @@ export class DispatchApiClient {
     return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.ask, { id }, undefined, press);
   }
 
-  listMyAnswers(page: Query<"/api/v1/me/answers", "get">) {
-    return this.read("/api/v1/me/answers", {}, page);
+  async listMyAnswers(query: Query<"/api/v2/me/answers", "get">): Promise<MyAnswersResponse> {
+    const { items, ...page } = await this.read("/api/v2/me/answers", {}, query);
+    return { ...page, rows: items };
   }
 
   listMyAgreements(query: Query<"/api/v1/me/agreements", "get">) {
@@ -1931,12 +1939,26 @@ export class DispatchApiClient {
     return this.read("/api/v2/nodes", {}, { person, ...page });
   }
 
-  listMyReplies(
-    page: Omit<Query<"/api/v1/me/replies", "get">, "kind"> & {
-      kind?: readonly InboxThreadKind[];
-    }
-  ) {
-    return this.read("/api/v1/me/replies", {}, { ...page, kind: page.kind?.join(",") });
+  async listMyReplies({
+    kind,
+    ...query
+  }: Omit<Query<"/api/v2/me/threads", "get">, "kind"> & {
+    kind?: readonly InboxThreadKind[];
+  }): Promise<MyRepliesResponse> {
+    const { items, total, ...page } = await this.json<MyThreadsV2>(
+      routeUrl("/api/v2/me/threads", {}, { ...query, kind: kind?.join(",") }),
+      {}
+    );
+    const rows = items ?? [];
+    const last = rows.length === page.limit ? rows.at(-1) : undefined;
+    return {
+      ...page,
+      ...(query.state === "dismissed" && last !== undefined
+        ? { next_cursor: `${last.dismissed_at},${last.thread_id}` }
+        : {}),
+      rows,
+      total: total ?? rows.length,
+    };
   }
 
   async markThreadRead(threadId: string, readThrough: string, bounds: WriteBounds): Promise<void> {

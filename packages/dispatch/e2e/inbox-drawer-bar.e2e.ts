@@ -6,7 +6,7 @@ import { createAsk } from "./api";
 import { control, controlRow, shutMore } from "./filters";
 import { nextFrames } from "./frames";
 import { drawer, seedAsk, session } from "./inbox-drawer";
-import { holdReadMarks, seedCommentThread, unreadThreadRows } from "./inbox-threads";
+import { holdReadMarks, MARKS_PATH, seedCommentThread, unreadThreadRows } from "./inbox-threads";
 import { answerTo } from "./keyed-writes";
 import { openInboxDrawer } from "./pick-writes";
 import { pickInboxField } from "./table-controls";
@@ -62,7 +62,7 @@ for (const hasTouch of [false, true]) {
         const page = await context.newPage();
         await holdReadMarks(page);
         const readMark = threadId
-          ? answerTo(page, "PUT", `/api/v1/me/threads/${threadId}/read`)
+          ? answerTo(page, "PATCH", `${MARKS_PATH}/thread/${threadId}`)
           : null;
         await page.setViewportSize({ height: 900, width: 640 + BESIDE_THE_BAR });
         await page.goto(`/issues/${issueKey}`);

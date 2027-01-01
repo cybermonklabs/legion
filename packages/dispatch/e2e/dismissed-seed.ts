@@ -1,8 +1,8 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
+import type { MyThreadsV2 } from "@legion/contracts/dispatch-api-v2";
 import type { Request, Response } from "@playwright/test";
 
-import type { MyRepliesResponse } from "../web/src/api/types";
-import { dismissInbox, listMyReplies } from "./api";
+import { listMyReplies, patchMarks } from "./api";
 import { agentRowId, replyRowId, seedBulkReplyThreads } from "./inbox-threads";
 
 export async function seedDismissedThreads({
@@ -19,44 +19,35 @@ export async function seedDismissedThreads({
   prefix: string;
 }): Promise<void> {
   await seedBulkReplyThreads({ count, issueKey, login, olderThan, prefix });
-  const { dismissed } = await dismissInbox(
-    { dismiss_through: new Date().toISOString(), issue: issueKey },
+  const { updated } = await patchMarks(
+    { filter: { issue: issueKey }, set: { dismissed_through: new Date().toISOString() } },
     { login }
   );
-  if (dismissed !== count) {
-    throw new Error(`the dismissal of ${issueKey}'s ${count} threads changed ${dismissed}`);
+  if (updated !== count) {
+    throw new Error(`the dismissal of ${issueKey}'s ${count} threads changed ${updated}`);
   }
 }
 
 export function dismissedPageQuery(request: Request): URLSearchParams | null {
   const url = new URL(request.url());
   return request.method() === "GET" &&
-    url.pathname === "/api/v1/me/replies" &&
+    url.pathname === "/api/v2/me/threads" &&
     url.searchParams.get("state") === "dismissed"
     ? url.searchParams
     : null;
 }
 
-export function isDismissedPage(response: Response, cursor?: string): boolean {
-  return dismissedPageQuery(response.request())?.get("cursor") === (cursor ?? null);
+export function isDismissedPage(response: Response, before?: string): boolean {
+  const query = dismissedPageQuery(response.request());
+  return query !== null && query.get("before") === (before ?? null);
 }
 
-export function pageIds(answer: MyRepliesResponse): string[] {
-  return (answer.rows ?? []).map((row) =>
+export function pageIds({ items }: MyThreadsV2): string[] {
+  return (items ?? []).map((row) =>
     row.kind === "agent" ? agentRowId(row.thread_id) : replyRowId(row.thread_id)
   );
 }
 
 export async function countDismissedThreads(login = "alice"): Promise<number> {
-  let counted = 0;
-  let cursor: string | undefined;
-  do {
-    const page = await listMyReplies(
-      { kind: INBOX_THREAD_KINDS, state: "dismissed", ...(cursor === undefined ? {} : { cursor }) },
-      { login }
-    );
-    counted += page.rows?.length ?? 0;
-    cursor = page.next_cursor ?? undefined;
-  } while (cursor !== undefined);
-  return counted;
+  return (await listMyReplies({ kind: INBOX_THREAD_KINDS, state: "dismissed" }, { login })).total;
 }

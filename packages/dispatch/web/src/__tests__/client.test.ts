@@ -1,4 +1,5 @@
 import { expect, jest, test } from "bun:test";
+import type { MarksPatchV2Input } from "@legion/contracts/dispatch-api-v2";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
 
@@ -11,6 +12,7 @@ import {
   commentBodyRequest,
   createApiClient,
   type FetchImplementation,
+  inboxMarksRequest,
   isArtifactDeleted,
   isCredentialFeatureOff,
   isDocumentNewerContent,
@@ -2253,9 +2255,9 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.listMyAnswers({
     project: ["CORE", "OPS"],
     root: "CORE-1",
-    through_token: "reviewer",
-    since: "2026-01-01T00:00:00Z",
-    until: "2026-02-01T00:00:00Z",
+    token_name: "reviewer",
+    from: "2026-01-01T00:00:00Z",
+    to: "2026-02-01T00:00:00Z",
     limit: 10,
     offset: 20,
   });
@@ -2335,18 +2337,25 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
     ["GET", "/api/v1/me/asks/by-session"],
     ["POST", "/api/v2/issues/CORE-1/asks"],
+<<<<<<< HEAD
     ["GET", "/api/v1/issues/CORE-1/asks?state=all"],
     ["GET", "/api/v1/issues/CORE-1/asks?state=all&thread=1"],
     ["GET", "/api/v1/asks/ask-1"],
     ["GET", "/api/v1/me/answers?limit=50&offset=100"],
+=======
+    ["GET", "/api/v2/issues/CORE-1/asks?limit=200&offset=0&state=all"],
+    ["GET", "/api/v2/issues/CORE-1/asks?limit=20&offset=0&include=thread&state=all"],
+    ["GET", "/api/v2/asks/ask-1?include=thread"],
+    ["GET", "/api/v2/me/answers?limit=50&offset=100"],
+>>>>>>> 66ad3a1b940 (refactor(dispatch): the web app's Inbox lists and marks go through /api/v2 (INFRA-10469))
     [
       "GET",
-      "/api/v1/me/answers?project=CORE&project=OPS&root=CORE-1&through_token=reviewer&since=2026-01-01T00%3A00%3A00Z&until=2026-02-01T00%3A00%3A00Z&limit=10&offset=20",
+      "/api/v2/me/answers?project=CORE&project=OPS&root=CORE-1&token_name=reviewer&from=2026-01-01T00%3A00%3A00Z&to=2026-02-01T00%3A00%3A00Z&limit=10&offset=20",
     ],
-    ["GET", "/api/v1/me/replies?limit=50"],
-    ["GET", "/api/v1/me/replies?issue=CORE-1&limit=200"],
-    ["GET", "/api/v1/me/replies?artifact=artifact-1&limit=200"],
-    ["PUT", "/api/v1/me/threads/comment-1/read"],
+    ["GET", "/api/v2/me/threads?limit=50"],
+    ["GET", "/api/v2/me/threads?issue=CORE-1&limit=200"],
+    ["GET", "/api/v2/me/threads?artifact=artifact-1&limit=200"],
+    ["PATCH", "/api/v2/me/marks/thread/comment-1"],
     ["POST", "/api/v1/issues/CORE-1/comments"],
     ["POST", "/api/v1/comments/comment-1/resolve"],
     ["POST", "/api/v1/comments/comment-1/accept"],
@@ -2730,7 +2739,46 @@ test("API client keeps only small idempotent /me/ writes alive during navigation
   expect(unsnooze?.init).toMatchObject({ keepalive: true, method: "PATCH" });
 });
 
+<<<<<<< HEAD
 test("API client sends each DELETE to v2 under its key, and one to v1 without one", async () => {
+=======
+test("API client writes the Inbox's marks to /api/v2 under their keys, and only one thread's read mark outlives its page", async () => {
+  const stub = stubFetch(() => Response.json({ updated: 1 }));
+  const api = createApiClient(stub.fetch);
+  const at = "2026-10-12T00:00:00.000Z";
+  const all: MarksPatchV2Input = {
+    filter: { kind: ["reply", "agent"] },
+    set: { read_through: at },
+  };
+  const named: MarksPatchV2Input = {
+    items: [{ dismissed: true, id: "comment-1", kind: "thread", version: 3 }],
+  };
+
+  await api.markThreadRead("comment/1", at, keyed("press-1"));
+  await api.send(inboxMarksRequest(all), keyed("press-2"));
+  await api.send(inboxMarksRequest(named), keyed("press-3"));
+
+  expect(
+    stub.requests.map(({ body, init, path }) => ({
+      body: JSON.parse(body as string),
+      keepalive: init?.keepalive,
+      key: new Headers(init?.headers).get("Idempotency-Key"),
+      to: `${init?.method} ${path}`,
+    }))
+  ).toEqual([
+    {
+      body: { read_through: at },
+      keepalive: true,
+      key: "press-1",
+      to: "PATCH /api/v2/me/marks/thread/comment%2F1",
+    },
+    { body: all, keepalive: undefined, key: "press-2", to: "PATCH /api/v2/me/marks" },
+    { body: named, keepalive: undefined, key: "press-3", to: "PATCH /api/v2/me/marks" },
+  ]);
+});
+
+test("API client sends an unsubscribe and a token's revoke to v2 under their key, and every other DELETE without one", async () => {
+>>>>>>> 66ad3a1b940 (refactor(dispatch): the web app's Inbox lists and marks go through /api/v2 (INFRA-10469))
   const stub = stubFetch(() => new Response(null, { status: 202 }));
   const api = createApiClient(stub.fetch);
 

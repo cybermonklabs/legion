@@ -922,7 +922,7 @@ test("a row's Reply and Answer set the page's writer, and a decision asked to ch
       writes.requests.filter(
         (request) =>
           ["PATCH", "POST", "PUT"].includes(request.method) &&
-          !request.path.includes("/me/threads/")
+          !request.path.includes("/me/marks/thread/")
       ),
       "a press on a row's act wrote something"
     ).toEqual([]);

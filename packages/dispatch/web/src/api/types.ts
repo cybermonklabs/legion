@@ -149,12 +149,9 @@ export type {
   HandoffBody,
   HandoffSummary,
   IDCandidate,
-  InboxDismissRequest,
   InboxDismissResponse,
-  InboxDismissSeen,
   InboxDocument,
   InboxListState,
-  InboxReadRequest,
   InboxReadResponse,
   InboxRow,
   InboxThreadType,
@@ -218,10 +215,6 @@ export type {
   MyAgreementChange,
   MyAgreementRow,
   MyAgreementsResponse,
-  MyAnswerRow,
-  MyAnswersResponse,
-  MyAnswerToken,
-  MyRepliesResponse,
   MyReplyAgentRow,
   MyReplyRow,
   MyReplyThreadRow,
@@ -289,7 +282,12 @@ export type {
   DeliverySettings,
   DeliverySettingsInput,
   Member,
+<<<<<<< HEAD
   PageOfArtifactV2,
+=======
+  MyAnswerRow,
+  MyAnswerToken,
+>>>>>>> 66ad3a1b940 (refactor(dispatch): the web app's Inbox lists and marks go through /api/v2 (INFRA-10469))
   PageOfPersonNode,
   PatchPriorityInput,
   PersonNode,
@@ -308,8 +306,37 @@ export type {
   WriteSuggestion,
 } from "@legion/contracts/dispatch-api-v2";
 
+<<<<<<< HEAD
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
 import type { AnswerAskStateInput, SignedInUserV2 } from "@legion/contracts/dispatch-api-v2";
+=======
+import type {
+  IssueCollaboratorAgent,
+  IssueCollaboratorLegion,
+  MyReplyRow,
+} from "@legion/contracts";
+import type {
+  AnswerAskStateInput,
+  AskThread,
+  AskV2,
+  MeInboxAsk,
+  MyAnswerRow,
+  MyThreadsV2,
+  PageOfMyAnswerRow,
+} from "@legion/contracts/dispatch-api-v2";
+
+export type { AskThread };
+>>>>>>> 66ad3a1b940 (refactor(dispatch): the web app's Inbox lists and marks go through /api/v2 (INFRA-10469))
+
+export interface MyAnswersResponse extends Omit<PageOfMyAnswerRow, "items"> {
+  rows: MyAnswerRow[] | null;
+}
+
+export interface MyRepliesResponse extends Omit<MyThreadsV2, "items" | "total"> {
+  next_cursor?: string;
+  rows: MyReplyRow[] | null;
+  total: number;
+}
 
 export type AnswerAskInput = Omit<AnswerAskStateInput, "state">;
 

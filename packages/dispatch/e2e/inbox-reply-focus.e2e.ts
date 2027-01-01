@@ -7,11 +7,11 @@ import {
   createComment,
   createIssue,
   createProject,
-  dismissInbox,
   getAsk,
   listComments,
   listMyReplies,
   patchIssue,
+  patchMarks,
 } from "./api";
 import { row } from "./dismissed-view";
 import { holdFirstRequest } from "./editor";
@@ -58,9 +58,8 @@ async function dismissElsewhere(thread: string): Promise<void> {
   if (listed === undefined || listed.kind === "agent") {
     throw new Error(`alice's Inbox does not list the comment thread ${thread}`);
   }
-  await dismissInbox({
-    seen_replies: { [replyRowId(thread)]: { version: listed.version } },
-    threads: [replyRowId(thread)],
+  await patchMarks({
+    items: [{ dismissed: true, id: thread, kind: "thread", version: listed.version }],
   });
 }
 
