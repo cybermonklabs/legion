@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -49,10 +49,10 @@ func TestTwoPartsOfOneAnswer(t *testing.T) {
 		QueryRow(context.Context, string, ...any) pgx.Row
 	}, run string, event going.Event) error {
 		if event.Terminal() {
-			_, err := apiMoveGoing.EndGoingRunForTest(ctx, pool, run, event)
+			_, err := apigoing.EndGoingRunForTest(ctx, pool, run, event)
 			return err
 		}
-		_, err := apiMoveGoing.AppendGoingEventForTest(ctx, pool, run, event)
+		_, err := apigoing.AppendGoingEventForTest(ctx, pool, run, event)
 		return err
 	}
 	for _, both := range []struct {
@@ -141,7 +141,7 @@ func TestTheNodeNamesWhoAsked(t *testing.T) {
 			if string(author) != string(made) || !reflect.DeepEqual(stored, run.Author) || project != placed {
 				t.Errorf("the row has the author %s and the project %q, want the node's %s and %q, and the author the server got", author, project, made, placed)
 			}
-			if _, err := apiMoveGoing.EndGoingRunForTest(t.Context(), asked.rig.Database.Pool, run.ID, going.End(0, 0)); err != nil {
+			if _, err := apigoing.EndGoingRunForTest(t.Context(), asked.rig.Database.Pool, run.ID, going.End(0, 0)); err != nil {
 				t.Fatalf("answer: %v", err)
 			}
 			if frames := asked.rig.Frames(t, run.ID); len(frames) != 1 {
@@ -211,7 +211,7 @@ func TestAHiddenProjectHidesASavedAnswer(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, event := range []going.Event{going.Text(marker), going.Item(hit), going.End(5, 1)} {
-			if _, err := apiMoveGoing.AppendGoingEventForTest(t.Context(), rig.Database.Pool, run.ID, event); err != nil {
+			if _, err := apigoing.AppendGoingEventForTest(t.Context(), rig.Database.Pool, run.ID, event); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -253,7 +253,7 @@ func TestAShortAnswerReadsNoOldColumn(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, part := range parts {
-			if _, err := apiMoveGoing.AppendGoingEventForTest(t.Context(), pool, run.ID, part); err != nil {
+			if _, err := apigoing.AppendGoingEventForTest(t.Context(), pool, run.ID, part); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -310,7 +310,7 @@ func TestAShortAnswerReadsNoOldColumn(t *testing.T) {
 	apitest.WantStatus(t, "write for the live answer", apitest.RequestForRun(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 		map[string]any{"body": "Written for a live answer."}, "alice", live), http.StatusCreated)
 
-	if err := apiMoveGoing.SweepGoingRequestsForTest(t.Context(), pool, nil); err != nil {
+	if err := apigoing.SweepGoingRequestsForTest(t.Context(), pool, nil); err != nil {
 		t.Fatalf("run the background pass: %v", err)
 	}
 	var kept bool
