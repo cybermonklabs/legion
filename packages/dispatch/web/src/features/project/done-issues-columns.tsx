@@ -42,12 +42,9 @@ function WholeOnPress({
 }): ReactNode {
   const [open, setOpen] = useState(false);
   return (
-    <span className="flex min-w-0">
+    <span className={`flex w-fit max-w-full touch-floor:-my-3.5 ${FACT} ${linkHoverText}`}>
       <PanelTrigger
-        appearance={{
-          className: `min-w-0 cursor-pointer text-left any-pointer-coarse:-my-3 any-pointer-coarse:min-h-11 ${FACT} ${linkHoverText}`,
-          kind: "class",
-        }}
+        appearance={{ kind: "text" }}
         label={
           <span className="block min-w-0 truncate underline decoration-dotted underline-offset-2">
             {strong === undefined ? null : (
