@@ -91,3 +91,7 @@ func afterUndeclaredRule(context.Context, string, ownerrule.Rule) {}
 func sessionStepRows(_ context.Context, rows int) int { return rows }
 
 func afterSessionStep(context.Context, SessionTuplesState) error { return nil }
+
+func keepEntryBeforeDirectPosts(string, RowSecurityTable) {}
+
+func keepEntryBeforeMessagesLeft(string, RowSecurityTable) {}

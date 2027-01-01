@@ -9,7 +9,21 @@ import (
 	"strings"
 )
 
-// contentBeforeMessagesLeft is what the files up to 20270101140200_comment_act_tables install.
+var entriesBeforeMessagesLeft = map[string]RowSecurityTable{}
+
+func init() {
+	for _, name := range relationshipRelations {
+		if table, found := entriesBeforeMessagesLeft[name]; found {
+			table.Surface = "relationships"
+			entriesBeforeMessagesLeft[name] = table
+		}
+	}
+}
+
+func keepEntryBeforeMessagesLeft(name string, table RowSecurityTable) {
+	entriesBeforeMessagesLeft[name] = table
+}
+
 func contentBeforeMessagesLeft() RowSecurityList {
 	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(withMessages(RowSecurityClasses))))
 }

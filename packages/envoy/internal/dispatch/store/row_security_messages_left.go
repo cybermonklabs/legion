@@ -21,8 +21,6 @@ func StepsOfMessages() []string {
 	}
 }
 
-var entriesBeforeMessagesLeft = map[string]RowSecurityTable{}
-
 func targetOfMessage(comment string) string {
 	return "coalesce((select min(own.target) from public.comment_mentions own where own.comment_id = " + comment + " and own.added_at is null), " +
 		"(select post.answer_target from public.comments post where post.id = " + comment + "))"
@@ -30,7 +28,7 @@ func targetOfMessage(comment string) string {
 
 func readCommentsOfMessages(classes RowSecurityList) {
 	for _, name := range messageTables {
-		entriesBeforeMessagesLeft[name] = classes[name]
+		keepEntryBeforeMessagesLeft(name, classes[name])
 		delete(classes, name)
 	}
 	for _, name := range slices.Sorted(maps.Keys(classes)) {
@@ -52,7 +50,7 @@ func readCommentsOfMessages(classes RowSecurityList) {
 		if fmt.Sprintf("%+v", table) == fmt.Sprintf("%+v", before) {
 			continue
 		}
-		entriesBeforeMessagesLeft[name] = before
+		keepEntryBeforeMessagesLeft(name, before)
 		classes[name] = table
 	}
 }

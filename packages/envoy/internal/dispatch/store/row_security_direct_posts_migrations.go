@@ -29,6 +29,12 @@ var directPostEventArms = map[string]string{
      and t.created_at >= since and t.created_at <= through`,
 }
 
+var entriesBeforeDirectPosts = map[string]RowSecurityTable{}
+
+func keepEntryBeforeDirectPosts(name string, table RowSecurityTable) {
+	entriesBeforeDirectPosts[name] = table
+}
+
 func beforeDirectPosts(classes RowSecurityList) RowSecurityList {
 	earlier := beforeCommentActs(classes)
 	for name, table := range entriesBeforeDirectPosts {
@@ -385,10 +391,12 @@ func RowSecurityDirectPostMigrations() ([]RowSecurityMigration, error) {
 	return migrations, nil
 }
 
-// stepsThatBeginAgain are the steps that a finished key fill runs once more for the direct posts that are stored already.
+// stepsThatBeginAgain are the steps that 20270101140100_direct_posts_fill begins again where they have begun. Their walks
+// can pass a direct post that is stored without keys, and end before one is made from a message without keys.
+//
 // The first keys of a comment pass on to the rows below it by themselves, but not to a row that copies them. The last step
-// of the direct posts finds the events, of which a walk would read every one. An attempt that was stored after the steps for
-// errors had ended has nobody's name and no mark yet, so those begin again too.
+// of the direct posts finds the events, of which a walk would read every one. An attempt that is stored after the steps for
+// errors have ended gets nobody's name and no mark, so those begin again too.
 func (l RowSecurityList) stepsThatBeginAgain() []string {
 	again := []string{"comments"}
 	for grown := true; grown; {

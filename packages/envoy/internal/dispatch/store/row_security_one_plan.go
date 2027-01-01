@@ -211,7 +211,7 @@ const olderThanPrimaryKeyRead = "check_result_supersessions"
 func markPrimaryKeyRead(classes RowSecurityList) {
 	for _, name := range stampTables(onePlanFunctions) {
 		if table, found := classes[name]; found {
-			table.primaryKeyRead = name != olderThanPrimaryKeyRead && !slices.Contains(commentActTables, name)
+			table.primaryKeyRead = name != olderThanPrimaryKeyRead
 			classes[name] = table
 		}
 	}
