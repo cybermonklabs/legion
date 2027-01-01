@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -2991,10 +2992,13 @@ func TestALockingPinsItsStatementTimeoutExactlyOrRefusesIt(t *testing.T) {
 			if _, err := tx.Exec(ctx, "set local statement_timeout = '7s'"); err != nil {
 				t.Fatal(err)
 			}
-			pinErr := Locking{StatementTimeout: row.timeout}.Pin(ctx, tx)
-			var statementTimeout string
-			if err := tx.QueryRow(ctx, statementTimeoutSetting).Scan(&statementTimeout); err != nil {
-				t.Fatalf("read the statement_timeout after Pin returned %v: %v", pinErr, err)
+			pin := &pinAnswer{Tx: tx}
+			pinErr := Locking{StatementTimeout: row.timeout}.Pin(ctx, pin)
+			statementTimeout := pin.set["statement_timeout"]
+			if pinErr != nil {
+				if err := tx.QueryRow(ctx, statementTimeoutSetting).Scan(&statementTimeout); err != nil {
+					t.Fatalf("read the statement_timeout after Pin returned %v: %v", pinErr, err)
+				}
 			}
 			refusal := "its StatementTimeout is " + row.timeout.String() + ": Postgres takes statement_timeout"
 			if row.refused != (pinErr != nil) || (pinErr != nil && (!errors.Is(pinErr, errUnpinnableTimeout) || !strings.Contains(pinErr.Error(), refusal))) {
@@ -3005,6 +3009,26 @@ func TestALockingPinsItsStatementTimeoutExactlyOrRefusesIt(t *testing.T) {
 			}
 		})
 	}
+}
+
+type pinAnswer struct {
+	pgx.Tx
+	set map[string]string
+}
+
+var pinnedSetting = regexp.MustCompile(`set_config\(E'([a-z_]+)'`)
+
+func (p *pinAnswer) Exec(ctx context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+	results, err := p.Conn().PgConn().Exec(ctx, sql).ReadAll()
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	last := results[len(results)-1]
+	p.set = map[string]string{}
+	for i, name := range pinnedSetting.FindAllStringSubmatch(sql, -1) {
+		p.set[name[1]] = string(last.Rows[0][i])
+	}
+	return last.CommandTag, nil
 }
 
 // TestAPinIsOneStatementThatPreparesNothing checks that Pin and PinSession each send the reset of
