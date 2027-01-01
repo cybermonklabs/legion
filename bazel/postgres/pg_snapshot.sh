@@ -67,7 +67,18 @@ if [[ ${PG_SNAPSHOT_CHECK_FILL:-} == 1 ]]; then
   fi
   LD_PRELOAD=$clock LOCPATH="$PWD/${locale%/C.utf8/LC_CTYPE}" TZ=UTC \
     "$bin/pg_ctl" -D "$data" -l "$log" -w restart || fail "start the candidate copy"
-  "$builder" fill-copy "$work" || fail "fill the candidate copy"
+  filled=$("$builder" fill-copy "$work") || fail "fill the candidate copy"
+  read -r pristine restricted <<<"$filled"
+  [[ $pristine =~ ^dispatch_snapshot_[0-9a-f]{16}$ && $restricted =~ ^dispatch_snapshot_[0-9a-f]{16}$ && $pristine != "$restricted" ]] || fail "identify the two filled templates"
+  "$bin/psql" -Xq -h "$work" -U postgres -d postgres -v ON_ERROR_STOP=1 \
+    -c "alter database \"$restricted\" with allow_connections true"
+  changed=$("$bin/psql" -XAtq -h "$work" -U postgres -d "$restricted" -v ON_ERROR_STOP=1 \
+    -c "with planted as (update public.projects set name = name || ' (archive fault)'
+      where key = (select min(key) from public.projects) returning 1) select count(*) from planted")
+  [[ $changed == 1 ]] || fail "expected to change one project in the restricted template, changed $changed"
+  "$bin/psql" -Xq -h "$work" -U postgres -d postgres -v ON_ERROR_STOP=1 \
+    -c "alter database \"$restricted\" with allow_connections false"
+  printf 'Planted one changed project name in the archived restricted template %s\n' "$restricted"
   "$bin/pg_ctl" -D "$data" -w -m fast stop
 fi
 # PostgreSQL leaves unset bytes between the records of its log. The stopped cluster needs no record.
