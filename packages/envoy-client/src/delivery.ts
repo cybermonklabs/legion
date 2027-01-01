@@ -1311,11 +1311,16 @@ export type DispatchNotice =
   | { readonly kind: "skip" }
   | { readonly kind: "notice"; readonly content: string };
 
+function checkInChanged(type: string): boolean {
+  return type === "check_in.changed";
+}
+
 export function dispatchNotice(
   event: DispatchEvent,
   sessionID: string,
   topic: string | undefined
 ): DispatchNotice | undefined {
+  if (checkInChanged(event.type)) return { kind: "skip" };
   if (event.type === "subscription.removed") {
     const removed = SubscriptionRemovedPayloadSchema.safeParse(event.payload);
     if (!removed.success || removed.data.session_id !== sessionID) return { kind: "skip" };
@@ -1646,6 +1651,7 @@ export function renderDispatchPayload(
   const frame = parseDispatchFrame(payload, wholeBody);
   if (!("event" in frame)) return { kind: "unrecognised", ...frame };
   const { sessionID, topic, skipNothing } = context;
+  if (checkInChanged(frame.event.type)) return { kind: "skip" };
   if (!skipNothing && dispatchFrameDropped(frame, sessionID, topic)) return { kind: "skip" };
   const notice = dispatchNotice(frame.event, sessionID, topic);
   if (notice?.kind === "notice" || (notice?.kind === "skip" && !skipNothing)) return notice;

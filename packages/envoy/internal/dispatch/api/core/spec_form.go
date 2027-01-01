@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -551,7 +552,7 @@ func (j *specFormJudge) baseContext(ctx context.Context, project string) (specfo
 		projects := viewer.Sees
 		if !restricted {
 			var err error
-			projects, err = SpecFormStrings(ctx, j.q, `select key from projects`)
+			projects, err = access.ProjectKeys(ctx, j.q)
 			if err != nil {
 				return specform.Context{}, fmt.Errorf("read the project keys: %w", err)
 			}

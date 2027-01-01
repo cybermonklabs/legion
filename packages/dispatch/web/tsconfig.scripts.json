@@ -16,6 +16,7 @@
     "scripts/**/*.ts",
     "scripts/**/*.tsx",
     "vite.config.ts",
+    "dev-proxy.ts",
     "src/**/*-in-build*",
     "../scripts/**/*.ts",
     "../scripts/**/*.tsx"

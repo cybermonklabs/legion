@@ -4,19 +4,16 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-
 	"mime"
 	"mime/multipart"
 	"net/http"
 	"path"
 	"slices"
-
 	"strings"
 	"time"
 
@@ -24,20 +21,17 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -292,7 +286,8 @@ func (s *Server) LockUploadDestination(ctx context.Context, tx pgx.Tx, target co
 		err = lockAgentArtifacts(ctx, tx, target.Session)
 	case target.IssueKey != nil:
 		if issueStatus, err = s.RequireOpenOwnerStatus(ctx, tx, core.IssueOwner(*target.IssueKey)); err == nil {
-			err = tx.QueryRow(ctx, `select project_key from issues where key = $1`, *target.IssueKey).Scan(&project)
+			project = new(string)
+			*project, err = issues.ProjectOf(ctx, tx, *target.IssueKey)
 		}
 	default:
 		var loaded model.Project

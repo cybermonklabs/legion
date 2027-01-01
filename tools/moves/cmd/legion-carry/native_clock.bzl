@@ -101,7 +101,7 @@ def _native_clock_inputs_impl(rctx):
     go_module_tree(rctx, _WHAT, cache.go_sdk, "sums")
     rctx.delete("sums")
 
-    _git(rctx, git, "-c", "pack.threads=1", "-c", "repack.writeBitmaps=false", "repack", "-a", "-d", "-f", "-q")
+    _git(rctx, git, "-c", "pack.threads=1", "-c", "repack.writeBitmaps=false", "repack", "-a", "-d", "-F", "-q")
     result = rctx.execute(["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "--numeric-owner", "-cf", "fixture.tar", "fixture.git"])
     if result.return_code != 0:
         fail("%s: tar: %s" % (_WHAT, result.stderr))

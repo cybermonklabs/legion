@@ -6,6 +6,7 @@ go_library(
     srcs = [
         "acceptance.go",
         "attestations.go",
+        "issue_plans.go",
         "listed_native_step_keys.go",
         "listed_native_steps.go",
         "people.go",
@@ -13,6 +14,7 @@ go_library(
         "people_notices.go",
         "people_waits.go",
         "plans.go",
+        "project_plans.go",
         "pull_request_acceptance.go",
         "qualified_need_edges.go",
         "read.go",
@@ -72,6 +74,7 @@ go_test(
         "commit_id_forms_test.go",
         "commits_test.go",
         "dependency_holder_test.go",
+        "dependent_plan_batch_test.go",
         "joined_delivery_test.go",
         "plans_join_test.go",
         "plans_oracle_test.go",
@@ -110,6 +113,7 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 

@@ -1,5 +1,6 @@
 import { beforeEach, expect, test } from "bun:test"
-import { appendFile, readFile, rm } from "node:fs/promises"
+import { appendFile, readFile, rm, writeFile } from "node:fs/promises"
+import { join } from "node:path"
 import {
   AGENT_STREAM_INTERRUPT_ANSWER_MS,
   AGENT_STREAM_PROTOCOL,
@@ -8,20 +9,27 @@ import {
   uncapturedTopicWarning,
 } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { readEnvoyConfig } from "@legion/envoy-client/envoy-config"
+import { envoySettings, type PathServers, pathServers } from "@legion/envoy-client/envoy-settings"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
+import { type PlacedWork, place } from "@legion/envoy-client/host/placed"
+import { wssServers } from "@legion/envoy-client/test/path-token"
 import { CaseService } from "@legion/envoy-client/test/role-service"
 import { Timeline } from "@legion/envoy-client/test/timeline"
 import { CLAUDE_STOP_NOT_KNOWN, STOP_NOT_SAVED, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { claudeHostRecordsFile } from "../src/claude-session"
 import { controlSubscription } from "../src/control-subscription"
+import { nativeDial } from "../src/native-dial"
 import { NO_CONNECTION } from "../src/native-stream"
-import { type PlacedWork, place } from "../src/placed"
 import { noInterest, recordingClient, settled } from "./channel-session-harness"
 import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
+import { FakeNatsServer } from "./fake-nats-server"
 import {
   agentMail,
   type NativeRun,
@@ -45,6 +53,8 @@ import {
 
 isolatePaneEnvironment()
 beforeEach(() => useRowGuard(30_000))
+
+const directories = temporaryDirectories("claude-native-mail-")
 
 const TEAM_TOPIC = "notifications.team.platform.all"
 const OTHER_INBOX = legacyAgentSubject("ses_other")
@@ -80,6 +90,43 @@ async function endsOf(machine: Machine): Promise<Readonly<Record<string, string>
   )
   return Object.fromEntries(ends)
 }
+
+interface CardPath {
+  readonly path: string
+  readonly start: (machine: Machine) => Promise<NativeRun>
+  readonly give: (run: NativeRun, raw: string, time?: number) => () => Promise<unknown>
+  readonly shown: string
+  readonly givenBack: string
+}
+
+const CARD_PATHS: readonly CardPath[] = [
+  {
+    path: "the relay",
+    async start(machine) {
+      const run = await startSession({ envoy: new StandInEnvoy("legacy"), machine })
+      await relayOpens(run.envoy)
+      return run
+    },
+    give({ envoy }, raw, time = 1) {
+      const reply = `_INBOX.time-${time}`
+      const subject = legacyAgentSubject(SESSION)
+      envoy.relay.emitRelay(SESSION, { subject, seq: 1, raw, reply, delivered: time })
+      return () => envoy.relay.settled(reply)
+    },
+    shown: "done",
+    givenBack: "nak",
+  },
+  {
+    path: "the native path",
+    start: (machine) => startNative({ machine }),
+    give({ envoy }, raw) {
+      const word = envoy.library.give("m-1", raw)
+      return () => word
+    },
+    shown: "handled",
+    givenBack: "not-now",
+  },
+]
 
 const answersOf = ({ dispatch }: Machine): readonly unknown[] =>
   dispatch.replies.map(({ body }) => body["body"])
@@ -165,6 +212,105 @@ async function cardsUntilTold(run: NativeRun, topic: string): Promise<number> {
   return seq
 }
 
+async function serversOf(native: string, relay = "nats://relay.example.com"): Promise<PathServers> {
+  const home = directories()
+  const tokenFile = join(home, "machine-token")
+  await writeFile(tokenFile, fixtureSecret("machine"))
+  const env = {
+    HOME: home,
+    ENVOY_NATS_URL: relay,
+    ENVOY_NATIVE_NATS_URL: native,
+    NATS_AUTH: "broker",
+    AGENT_SECRETS_URL: "https://secrets.example.com",
+    AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+    AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
+  }
+  const config = await readEnvoyConfig(join(home, "envoy.json"), env, { cwd: home })
+  const settings = await envoySettings(env, config, { session: SESSION })
+  const servers = settings.enabled ? pathServers(settings.inbound) : undefined
+  if (servers === undefined) throw new Error("the session trades no broker token")
+  return servers
+}
+
+async function onServers(
+  native: string,
+  run: (run: NativeRun, relay: FakeNatsServer) => Promise<void>,
+): Promise<void> {
+  const relay = new FakeNatsServer({ nonce: crypto.randomUUID() })
+  const envoy = new StandInEnvoy()
+  envoy.servers = await serversOf(native, relay.url)
+  envoy.dial = nativeDial({
+    name: "claude-native",
+    listenerUrl: "http://127.0.0.1:9",
+    signal: new AbortController().signal,
+    stopping: () => false,
+    warn: () => undefined,
+    useStream: () => undefined,
+  })
+  try {
+    const started = await startNative({ envoy })
+    await run(started, relay)
+    await started.process.kill()
+  } finally {
+    relay.stopNow()
+  }
+}
+
+const relayServes = (relay: FakeNatsServer): Promise<unknown> =>
+  until("the relay to open on its own server", () =>
+    relay.subscribed.includes(deliverSubject(SESSION)),
+  )
+
+test("without a server for the native path, a session names only the relay and takes its mail there", async () => {
+  const envoy = new StandInEnvoy("legacy")
+  envoy.servers = await serversOf("")
+  const run = await startSession({ envoy })
+  await servesOnRelay(run, { name: "card-relay", seq: 1 })
+  expect(envoy.requests.map(({ paths }) => paths)).toEqual([["legacy"]])
+  expect(envoy.libraries).toEqual([])
+})
+
+test("where an answer names the native path and no server for it is set, neither path starts and Claude hears once why", async () => {
+  const envoy = new StandInEnvoy()
+  envoy.servers = await serversOf("")
+  const { machine } = await startSession({ envoy })
+  const told = () => machine.shown("ENVOY_NATIVE_NATS_URL")
+  await until("Claude to hear why", async () => (await told()) > 0)
+  expect(await told()).toBe(1)
+  expect(envoy.requests.map(({ paths }) => paths)).toEqual([["legacy"]])
+  expect([envoy.libraries, envoy.relays]).toEqual([[], []])
+})
+
+test("each path dials only the servers of its own setting", async () => {
+  const native = new FakeNatsServer({ nonce: crypto.randomUUID() })
+  try {
+    await onServers(native.url, async ({ envoy }, relay) => {
+      await until("the native path's dial", () => native.connects.length > 0)
+      expect(relay.connects).toEqual([])
+      const dials = native.connects.length
+      await envoy.moveToRelay()
+      await relayServes(relay)
+      expect(native.connects).toHaveLength(dials)
+    })
+  } finally {
+    native.stopNow()
+  }
+})
+
+test("the native path dials each wss server of its setting, and the relay none of them", async () => {
+  const native = wssServers()
+  try {
+    await onServers(native.setting, async ({ envoy }, relay) => {
+      await until("a dial of each native server", native.areDialled)
+      expect(relay.connects).toEqual([])
+      await envoy.moveToRelay()
+      await relayServes(relay)
+    })
+  } finally {
+    native.stop()
+  }
+})
+
 test("a card of the native path shows once, and its repeat shows nothing", async () => {
   const { envoy, machine } = await startNative()
   const raw = agentMail("card-1")
@@ -206,6 +352,75 @@ test("a person's message runs as their turn, is accepted once, and does not run 
   const next = await startNative({ machine })
   expect(await next.envoy.library.give("m-1", raw)).toBe("handled-before")
   expect(await machine.shown()).toBe(1)
+})
+
+test.each(CARD_PATHS)(
+  "on $path, a card that a killed process handed over and lost shows once more, and says that it may be a repeat",
+  async (on) => {
+    const machine = await new Machine().create()
+    const raw = agentMail("card-1")
+    const killed = await on.start(machine)
+    killed.process.harness("took it and lost its row")
+    on.give(killed, raw)
+    await until("Claude Code to get it", () => killed.process.writtenFor.length > 0)
+    await killed.process.kill()
+    expect(await machine.texts()).toEqual([])
+
+    const next = await on.start(machine)
+    expect(await on.give(next, raw)()).toBe(on.shown)
+    const [text, ...others] = await machine.texts()
+    expect(text).toContain(wordsOf("card-1"))
+    expect(text).toContain(MAY_BE_A_REPEAT)
+    expect(others).toEqual([])
+  },
+)
+
+test.each(CARD_PATHS)(
+  "on $path, a card whose mod went away before a request carried it shows once more, and says that it may be a repeat",
+  async (on) => {
+    const machine = await new Machine().create()
+    const raw = agentMail("card-1")
+    const run = await on.start(machine)
+    const { process } = run
+    process.harness("took it and lost its row")
+    const first = on.give(run, raw)
+    await until("Claude Code to get it", () => process.writtenFor.length > 0)
+    expect(await process.entered()).toBe("written")
+    process.changeMod()
+    expect(await first()).toBe(on.givenBack)
+    expect(await machine.texts()).toEqual([])
+
+    process.harness("writes its row")
+    process.startTurn()
+    expect(await on.give(run, raw, 2)()).toBe(on.shown)
+    const [text, ...others] = await machine.texts()
+    expect(text).toContain(wordsOf("card-1"))
+    expect(text).toContain(MAY_BE_A_REPEAT)
+    expect(others).toEqual([])
+  },
+)
+
+test("a card that Claude Code gave back before a /clear shows in the new session with no word of a repeat", async () => {
+  const { envoy, machine, process } = await startNative()
+  const raw = agentMail("card-1")
+  const old = envoy.library
+  process.harness("left its row out")
+  const first = old.give("m-1", raw)
+  await until("Claude Code to have the row", process.holds)
+  await process.escapeAsAStepBegins()
+  process.harness("refuses its row")
+  process.startTurn()
+  await process.endTurn()
+  expect(await first).toBe("not-now")
+
+  await process.change(ELSEWHERE, "clear")
+  await until("the old session to end", () => old.hasEnded)
+  await until("the new session's path to open", () => envoy.library !== old)
+  process.harness("writes its row")
+  process.startTurn()
+  expect(await envoy.library.give("m-1", raw, { from: SESSION })).toBe("handled")
+  expect(await machine.shown(wordsOf("card-1"), ELSEWHERE)).toBe(1)
+  expect(await machine.shown(MAY_BE_A_REPEAT, ELSEWHERE)).toBe(0)
 })
 
 test("a person's message that a killed process handed over and lost shows once more, and says that it may be a repeat", async () => {

@@ -7,14 +7,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/agents/{session_id}/task", Caller: core.CallerRule{Kind: core.CallerReportSessionForAPI}, Versions: core.OnlyInternal,
+		Method: http.MethodGet, Pattern: "/agents/{session_id}/task", Caller: routing.Caller{Kind: routing.CallerReportSession}, Versions: routing.OnlyInternal,
 		Internal: core.InternalAddress{Programs: []core.Program{core.LegionWorker}},
-		Sight:    core.SightOwnForAPI,
-		Read: core.ReadEntry{Writes: core.ReadWritesStateForAPI, AsOf: core.AsOfNoHistoryForAPI,
+		Sight:    routing.SightOwn,
+		Read: routing.Read{Writes: routing.ReadWritesState, AsOf: routing.AsOfNoHistory,
 			WriteNote: "The first read of a launch's text records its time in workflow_run_launches.task_text_read_at."},
 		Description: "Read the task of the session the path names, with that session's own proven credential: its issue, its key in the plan, " +
 			"the attempt, the launch, the binding, the team's run and the text that the daemon saved when it confirmed the launch. " +
@@ -29,10 +30,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"That answer names the launch in attempt and launch, beside code and error. " +
 			"A launch on an issue that the session may not see is left out of all of this. " +
 			"The first read of a launch records its time, which says only that the worker asked.",
-		Handler: (&Server{Server: s}).readAgentTask, Resource: "task", Kind: core.KindSingletonForAPI,
+		Handler: (&Server{Server: s}).readAgentTask, Resource: "task", Kind: routing.KindSingleton,
 		Query: agentTaskQuery{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: report.AgentTask{},
-			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: taskLaunchTaken{}}}},
+			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: taskLaunchTaken{}}}},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal,
 			{Condition: apicode.NoTaskIsReady, Code: apicode.NoTaskReady}, {Condition: apicode.NewestLaunchTaken, Code: apicode.TaskLaunchTaken},
 			core.ProjectNotCoveredRefusal},

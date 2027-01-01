@@ -214,6 +214,7 @@ go_test(
         "shifted_times_test.go",
         "shutdown_ownership_live_test.go",
         "snapshot_test.go",
+        "socketqueues_test.go",
         "stamp_test.go",
         "stream_copies_test.go",
     ],

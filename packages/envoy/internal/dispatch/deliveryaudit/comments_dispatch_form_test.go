@@ -21,8 +21,8 @@ func TestADeliveryOnDispatchsFormIsTheClaimantsOwnRow(t *testing.T) {
 	comment := r.comment(t, "/api/v1/issues/"+issue+"/comments", "alice", "", map[string]any{"body": "Over to you."})
 	r.publishAll(t)
 	recorded, err := r.database.Pool.Exec(context.Background(), `
-		update events set published_destinations = array_replace(published_destinations, $2, 'notifications.dispatch.agent.ACME.s-claimant')
-		where type = 'comment.created' and payload ->> 'id' = $1 and $2 = any(published_destinations)
+		update event_delivery_state set published_destinations = array_replace(published_destinations, $2, 'notifications.dispatch.agent.ACME.s-claimant')
+		where id in (select id from events where type = 'comment.created' and payload ->> 'id' = $1) and $2 = any(published_destinations)
 	`, comment, contracts.LegacyAgentSubject("s-claimant"))
 	if err != nil || recorded.RowsAffected() != 1 {
 		t.Fatalf("record the delivery to the claimant on Dispatch's form: %d event(s), %v", recorded.RowsAffected(), err)
