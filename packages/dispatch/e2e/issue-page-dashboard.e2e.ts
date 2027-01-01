@@ -1037,6 +1037,7 @@ async function expectPageColours(
   for (const colorScheme of ["light", "dark"] as const) {
     await region.page().emulateMedia({ colorScheme });
     await expect
+      .configure({ soft: true, timeout: 3_000 })
       .poll(() => offPalette(region), {
         message: `in ${colorScheme} ${where} draws a colour off the page's palette`,
       })
@@ -1175,11 +1176,13 @@ async function expectLastRowsHandTheFocusOn(
     const drawnAt = (y: number) =>
       row.contains(document.elementFromPoint(box.x + box.width / 2, y));
     return {
+      active: document.activeElement?.outerHTML.slice(0, 200) ?? "none",
       focused: row.contains(document.activeElement),
       uncovered: [box.top + 2, box.bottom - 2].map(drawnAt),
     };
   });
-  expect(read, `${by}: the first new row has the focus and nothing covers it`).toEqual({
+  expect.soft(read, `${by}: the first new row has the focus and nothing covers it`).toEqual({
+    active: "",
     focused: true,
     uncovered: [true, true],
   });
@@ -1352,12 +1355,12 @@ test("on a wide touch screen the press areas of the buttons that show more rows 
     ).toBe(true);
     const expectOwnArea = async (control: Locator, name: string) => {
       const read = await pressedArea(control);
-      expect(read.others, `${name}: the page drew controls to read against`).toBeGreaterThan(1);
-      expect(
+      expect.soft(read.others, `${name}: the page drew controls to read against`).toBeGreaterThan(1);
+      expect.soft(
         { over: read.over, past: read.past },
         `${name}: its press area covers a neighbour or leaves its line`
       ).toEqual({ over: [], past: 0 });
-      expect(read.high, `${name}: its press area`).toBe(PRESS_SQUARE);
+      expect.soft(read.high, `${name}: its press area`).toBe(PRESS_SQUARE);
     };
     await expectOwnArea(nextFive(waitingOf(view)), "Show the next five");
     await view.getByRole("button", { name: new RegExp(`^${TILES.children}`) }).click();
@@ -1426,12 +1429,12 @@ test("on a narrow phone the buttons that show more rows and New thread break the
       [280, 32],
     ] as const) {
       expect(await readDashboard(width, font), outAt(width, font)).toEqual({ tile: 0, waiting: 0 });
-      expect(await readThreads(width, font), outAt(width, font)).toEqual({
+      expect.soft(await readThreads(width, font), outAt(width, font)).toEqual({
         newThread: 0,
         threads: 0,
       });
     }
-    expect(await readThreads(240, 32), outAt(240, 32)).toEqual({ newThread: 0, threads: 0 });
+    expect.soft(await readThreads(240, 32), outAt(240, 32)).toEqual({ newThread: 0, threads: 0 });
   });
 });
 

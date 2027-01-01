@@ -1375,6 +1375,9 @@ test("Back after the Inbox shortcut restores Open navigation without focusing th
         await page.goBack();
         await expect(page).toHaveURL(issueUrl);
         await expect(box, "Back removed the open composer").toBeVisible();
+        await page.waitForTimeout(1500);
+        const active = await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 300));
+        expect.soft(active, "DIAG focused element after Back").toBe("");
         await expect(opener, "Back sent keyboard focus away from Open navigation").toBeFocused({
           timeout: 5_000,
         });
