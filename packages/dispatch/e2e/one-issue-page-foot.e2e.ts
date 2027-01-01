@@ -107,6 +107,7 @@ test("the new issue page's end room for the floats stands inside the row of the 
           .toBeGreaterThanOrEqual(floats.place - 1);
       }
     }
+    expect.soft(false, "FOOT-PROBE: fail once so the run prints the measurement").toBe(true);
   } finally {
     await context.close();
   }
