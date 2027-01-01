@@ -27,7 +27,7 @@ var (
 	tourKeyWord     = regexp.MustCompile(`(TOUR|Tour|tour)([0-9]+|ROSTER)\b`)
 	absentKeyWord   = regexp.MustCompile(`(NONE|None|none)([0-9]+|ROSTER)\b`)
 	rowID           = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
-	ownOfEachAnswer = regexp.MustCompile(`"(?:took_ms|search_id)":(?:"[^"]*"|[0-9]+)|\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?(?:\.\d+)?(?:Z|[+-]\d\d(?::?\d\d)?)?|[0-9a-f]{40,64}|127\.0\.0\.1:\d+`)
+	ownOfEachAnswer = regexp.MustCompile(`"(?:took_ms|search_id)":(?:"[^"]*"|[0-9]+)|page_token=[\w-]+|\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?(?:\.\d+)?(?:Z|[+-]\d\d(?::?\d\d)?)?|[0-9a-f]{40,64}|127\.0\.0\.1:\d+`)
 )
 
 const hiddenTourWord = "Zanzibar"
@@ -175,6 +175,7 @@ func (tour *hiddenTour) seed(t *testing.T) {
 	t.Helper()
 	deps := *api.ServerDepsForTest(tour.Served)
 	testserver.SeedMember(t, tour.Database, deps, apitest.UnlistedPerson, "full", "")
+	testserver.SeedMember(t, tour.Database, deps, apitest.ListedPerson, "full", "")
 	apitest.RequireTaken(t, "create the public project", apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/projects",
 		map[string]string{"key": tour.open, "name": "A public project"}, "alice"), http.StatusCreated)
 	testserver.SeedMember(t, tour.Database, deps, apitest.AccessRestricted, "restricted", tour.open)
@@ -195,6 +196,7 @@ func (tour *hiddenTour) hide(t *testing.T, first int32, named string) {
 	apitest.SeedExec(t, tour.Database, "title the step's issues", `update issues set title = $2 where project_key = any($1)`, tour.keys, hiddenTourWord+" issue")
 	for _, key := range tour.keys {
 		testserver.MakeProjectPrivate(t, tour.Database, *api.ServerDepsForTest(tour.Served), key)
+		testserver.SeedMember(t, tour.Database, *api.ServerDepsForTest(tour.Served), apitest.ListedPerson, "full", key)
 	}
 }
 
@@ -266,6 +268,19 @@ func (tour *hiddenTour) unsentNames(answer *httptest.ResponseRecorder, sent stri
 		}
 	}
 	return names
+}
+
+func (tour *hiddenTour) answersToItsDaemon(t *testing.T, route core.ApiRouteForTest, request testserver.TourRequest) (ofAMember, ofAnOutsider string) {
+	t.Helper()
+	read := func(person string) string {
+		token, answer := fmt.Sprintf("hidden-target-%d-daemon-of-%s", tour.number, person), testserver.LiveDaemonTokenOf(tour.broker.Jkt, tour.keys[0])
+		answer.Person = person
+		tour.BrokerSays(token, answer)
+		asked := request
+		asked.As = testserver.TourCaller{Token: token, Broker: tour.broker}
+		return wholeAnswer(tour.Send(t, route, asked, ""), func(text string) string { return strings.ReplaceAll(text, person, "<its person>") })
+	}
+	return read(apitest.ListedPerson), read(apitest.UnlistedPerson)
 }
 
 func (tour *hiddenTour) tellsAReaderOfIt(t *testing.T, step testserver.TourStep, route core.ApiRouteForTest, request testserver.TourRequest, twin absentTwin) bool {
@@ -393,6 +408,11 @@ func compareHiddenTargets(t *testing.T, part string, tellsNoReader ...string) {
 					if names := tour.unsentNames(answer, sent, caller.itsKey); len(names) > 0 {
 						t.Errorf("%s by %s is answered with %q of the hidden project: %d %.500s", form, caller.name, names, answer.Code, answer.Body)
 					}
+				}
+			}
+			if step.Method == http.MethodGet {
+				if want, got := tour.answersToItsDaemon(t, route, request); got != want {
+					t.Errorf("the project's daemon reads for a person off its list:\n%.700s\nand for a member:\n%.700s", got, want)
 				}
 			}
 			if !tour.tellsAReaderOfIt(t, step, route, request, twin) {
