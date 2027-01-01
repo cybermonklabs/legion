@@ -396,3 +396,48 @@ func TestEveryRowOfAChosenWriteIsPlanned(t *testing.T) {
 		t.Fatalf("plan = %s, want a row for each place of the suggestion: %s", got, want)
 	}
 }
+
+func TestAStateTheRouteChoseIsKeptWhenTheIssueChangeStandsInForItsWrite(t *testing.T) {
+	t.Parallel()
+	const issueTodo = "PUT /api/v2/issues/{key}/state state=todo"
+	catalogue, err := goingapi.New([]goingapi.Operation{
+		{Name: changeIssue, Method: "PATCH", Pattern: "/api/v2/issues/{key}", Group: "issues", Description: "Change an issue.", Kept: goingapi.KeptFields, Row: "Change", Example: "set DEMO-1 to P1",
+			Body: json.RawMessage(`{"type":"object","properties":{"status":{"type":["null","string"],"enum":["todo","in_progress","done",null]},"labels_add":{"type":"array","items":{"type":"string"}}}}`)},
+		{Name: issueTodo, Method: "PUT", Pattern: "/api/v2/issues/{key}/state", Group: "issues", Description: "Move an issue to a state.",
+			Picks: map[string]any{"state": "todo"}, Row: "Set the state of", Example: "put this and its sub-issues back in todo", Same: changeIssue,
+			Beyond: []string{"include_children"}, Words: map[string]string{"include_children": "with its sub-issues"}},
+		{Name: readIssue, Method: "GET", Pattern: "/api/v2/issues/{key}", Group: "issues", Description: "Read an issue."},
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		second string
+		want   []string
+	}{
+		"the route chose the state": {issueTodo, []string{`PATCH DEMO-1 {"status":"todo"}`, `PATCH DEMO-1 {"labels_add":["legion"]}`}},
+		"the route chose no value":  {noRoute, []string{`PATCH DEMO-1 {"labels_add":["legion"]}`}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			source := scripted{issues: board(demo("DEMO-1", func(i *Issue) { i.Labels = []string{"backup"} })), labels: []string{"backup", "legion"},
+				yes:     map[string]bool{"several": true, "op:label_add": true},
+				choices: map[string]string{"route": changeIssue, "change:2": tc.second, "change:3": noRoute, "change:4": noRoute, "add:DEMO-1": "legion"}}
+			outcome, err := PlanChosen(t.Context(), source, Request{Words: "hand this to legion: label legion, P1, todo", Issue: "DEMO-1", Project: "DEMO"}, catalogue)
+			var got []string
+			switch {
+			case err != nil:
+				got = []string{"error: " + err.Error()}
+			case outcome.Proposal == nil:
+				got = []string{outcome.Question}
+			default:
+				for _, change := range outcome.Proposal.Changes {
+					got = append(got, shownCall(t, change))
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("plan = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}

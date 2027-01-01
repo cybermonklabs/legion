@@ -66,6 +66,7 @@ import { buildReferencePath } from "../../refs/routes";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { AnswerBlocks } from "../blocks/AnswerBlock";
 import { type ApprovalMode, MODE_LABELS } from "../RunControls";
+import { PLAN_MOVED_WORDS, RUN_STATE_WORDS } from "../run-states";
 import type { ValueEdits } from "./call-values";
 import { Sparkle } from "./DoRow";
 import { type Editor, listOf, rowEditors, rowProject } from "./plan-edits";
@@ -199,8 +200,6 @@ export interface RunModel {
   readonly undoRun: () => void;
   readonly values: ValueEdits;
 }
-
-const PLAN_MOVED_WORDS = "The plan changed before your approval, and nothing was approved.";
 
 const PLAN_HIDDEN = "Something in this plan is hidden from you now, so Dispatch does not show it.";
 
@@ -2207,7 +2206,7 @@ export function RunView({ children, model, onScroll, viewRef }: RunViewProps): R
           className={`min-w-0 rounded-md px-3 py-2 text-sm ${calloutDangerBg} ${textPrimaryOnSurface}`}
           data-plan-moved=""
         >
-          {PLAN_MOVED_WORDS}
+          {`${PLAN_MOVED_WORDS}.`}
         </p>
       ) : null}
       <RunBlocks model={model} />
@@ -2252,7 +2251,7 @@ export function RunView({ children, model, onScroll, viewRef }: RunViewProps): R
 const KEPT_SHOWN = 3;
 
 const KEPT_LEADS: Readonly<Record<Exclude<RunPhase, "result">, string>> = {
-  failure: "Stopped",
+  failure: RUN_STATE_WORDS.stopped,
   landing: "Making the changes",
   question: "A question for you",
   rejected: "Nothing changed",
@@ -2264,10 +2263,10 @@ function keptLead(run: ChangeRun | undefined): string | undefined {
   if (run === undefined) return undefined;
   const { ended, phase } = phaseOf(run);
   if (!ended) return undefined;
-  if (phase !== "result" && run.state === "failed") return "Failed";
+  if (phase !== "result" && run.state === "failed") return RUN_STATE_WORDS.failed;
   if (phase === "question" && run.line === "ask") return "Answered";
   if (phase !== "result") return KEPT_LEADS[phase];
-  return run.plan === undefined ? "Done" : resultWords(run.plan);
+  return run.plan === undefined ? RUN_STATE_WORDS.done : resultWords(run.plan);
 }
 
 export interface KeptLine {

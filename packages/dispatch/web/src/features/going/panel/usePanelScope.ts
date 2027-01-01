@@ -12,14 +12,12 @@ import {
   readHeldSelection,
   readSelectedIssues,
   scopeOfPage,
-  scopeWords,
   selectionContext,
   watchHeldSelection,
 } from "../../search/bar-scope";
 import type { RunPlace } from "../plan-card/run-api";
 
 export interface PanelScope {
-  readonly chip: string;
   readonly place: RunPlace;
 }
 
@@ -47,7 +45,6 @@ export function usePanelScope(): PanelScope {
   const issue = issueOfPage(address.pathname, address.search, unknownToShell);
   const project = projectOfPage(address.pathname, unknownToShell);
   return {
-    chip: scope === undefined ? "this page" : scopeWords(scope),
     place: {
       context: {
         ...carried,

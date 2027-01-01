@@ -21,7 +21,7 @@ func TestARunSavesItsSourcesOnceBeforeItsPlanAndOnlyWhileTheyWait(t *testing.T) 
 		"/api/v2/issues/DEMO-1":            `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
 		"/api/v2/projects/DEMO/labels":     `{"labels":["wontfix"]}`,
 	}
-	yes := map[string]bool{"op:label_add": true, "add:DEMO-1:wontfix": true}
+	yes := map[string]bool{"op:label_add": true}
 	for _, tc := range []struct {
 		name    string
 		unsaved bool
@@ -36,7 +36,7 @@ func TestARunSavesItsSourcesOnceBeforeItsPlanAndOnlyWhileTheyWait(t *testing.T) 
 			wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
 				switch {
 				case request.Kind == agentwire.KindDecision:
-					return agentwire.CallAnswer{Status: 200, Decision: decided(yes, nil, request.Decision)}, nil
+					return agentwire.CallAnswer{Status: 200, Decision: decided(yes, map[string]string{"add:DEMO-1": "wontfix"}, request.Decision)}, nil
 				case request.Kind == agentwire.KindPlan:
 					return agentwire.CallAnswer{Status: 200, Body: []byte(`{"plan":1,"rows":[{"row":0,"tool":"dispatch","arguments":{}}]}`)}, nil
 				case readOf(request) != "":
@@ -84,7 +84,7 @@ func TestAPlanWritesTheRowsAutoReviewApprovedAndWaitsOnlyForTheRest(t *testing.T
 		"/api/v2/issues/DEMO-1":            `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
 		"/api/v2/projects/DEMO/labels":     `{"labels":["wontfix"]}`,
 	}
-	yes := map[string]bool{"op:label_add": true, "add:DEMO-1:wontfix": true}
+	yes := map[string]bool{"op:label_add": true}
 	for _, tc := range []struct {
 		name   string
 		answer string
@@ -103,7 +103,7 @@ func TestAPlanWritesTheRowsAutoReviewApprovedAndWaitsOnlyForTheRest(t *testing.T
 			wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
 				switch {
 				case request.Kind == agentwire.KindDecision:
-					return agentwire.CallAnswer{Status: 200, Decision: decided(yes, nil, request.Decision)}, nil
+					return agentwire.CallAnswer{Status: 200, Decision: decided(yes, map[string]string{"add:DEMO-1": "wontfix"}, request.Decision)}, nil
 				case request.Kind == agentwire.KindPlan:
 					return agentwire.CallAnswer{Status: 200, Body: []byte(tc.answer)}, nil
 				case readOf(request) != "":
@@ -143,7 +143,7 @@ func TestAnEarlierQuestionReachesThePlannerAsNoPartOfTheRequest(t *testing.T) {
 		"/api/v2/issues/DEMO-1":            `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
 		"/api/v2/projects/DEMO/labels":     `{"labels":["wontfix"]}`,
 	}
-	yes := map[string]bool{"op:label_add": true, "add:DEMO-1:wontfix": true}
+	yes := map[string]bool{"op:label_add": true}
 	var intent []string
 	wire := &fakeWire{}
 	wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
@@ -160,7 +160,7 @@ func TestAnEarlierQuestionReachesThePlannerAsNoPartOfTheRequest(t *testing.T) {
 					intent = append(intent, state.Request)
 				}
 			}
-			return agentwire.CallAnswer{Status: 200, Decision: decided(yes, nil, request.Decision)}, nil
+			return agentwire.CallAnswer{Status: 200, Decision: decided(yes, map[string]string{"add:DEMO-1": "wontfix"}, request.Decision)}, nil
 		case request.Kind == agentwire.KindPlan:
 			return agentwire.CallAnswer{Status: 200, Body: []byte(`{"plan":1,"rows":[{"row":0,"tool":"dispatch","arguments":{}}]}`)}, nil
 		case readOf(request) != "":

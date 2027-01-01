@@ -68,7 +68,14 @@ function Where(): null {
   return null;
 }
 
-function show(run: ChangeRun, barOpen = false) {
+function undoAnswer(ok: boolean) {
+  return {
+    lines: [{ fields: [{ field: "state", message: "", ok }], plan: filing.plan, row: 0 }],
+    run: filed.id,
+  };
+}
+
+function show(run: ChangeRun, barOpen = false, undone = true) {
   const sent: { method: string; path: string; body: unknown }[] = [];
   const spies = [
     spyOn(api, "get").mockImplementation((() =>
@@ -80,10 +87,7 @@ function show(run: ChangeRun, barOpen = false) {
     }) => {
       sent.push({ body: request.body, method: request.method, path: request.path });
       if (request.path.endsWith("/reversal")) {
-        return Promise.resolve({
-          fields: [{ field: "issue", message: "closed", ok: true }],
-          state: "undone",
-        });
+        return Promise.resolve(undoAnswer(undone));
       }
       return Promise.resolve({ ...changeRun({ id: "run-2", line: "file" }) });
     }) as unknown as typeof api.send),
@@ -174,6 +178,17 @@ test("Undo in the notice closes the filed issue and says so", async () => {
   expect(sent.map((one) => `${one.method} ${one.path}`)).toContain(
     "PUT /api/v2/going-runs/run-1/reversal"
   );
+});
+
+test("an Undo that kept the filed issue says that nothing was undone, and keeps Open", async () => {
+  show(filed, false, false);
+  await notice();
+  act(() => screen.getByRole("button", { name: "Undo" }).click());
+  await waitFor(() => {
+    expect(screen.getByTestId("going-filing").textContent).toBe(
+      "Filed DEMO-31 “Write down the sextant rota”. Nothing undone.Open"
+    );
+  });
 });
 
 test("Open in the notice opens the filed issue, and the page did not move before it", async () => {

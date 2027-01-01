@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import type { WriteMethod } from "../../api/client";
 import { textMutedOnSurface } from "../../theme/shell-classes";
+import { errorWords } from "../going/run-states";
 import { SendStoppedError } from "../writes/keyed-write";
 import { type Attempt, plainWrite, type Writes } from "../writes/write-store";
 
@@ -52,15 +53,11 @@ export type UnconfirmedWrite =
   | { readonly kind: "refused"; readonly refusal: string }
   | { readonly kind: "stopped" };
 
-export function refusalText(error: unknown, whenSilent: string): string {
-  return error instanceof Error && error.message !== "" ? error.message : whenSilent;
-}
-
 export function unconfirmedWrite(error: unknown, whenSilent: string): UnconfirmedWrite {
   if (error instanceof SendStoppedError) {
     return { kind: "stopped" };
   }
-  return { kind: "refused", refusal: refusalText(error, whenSilent) };
+  return { kind: "refused", refusal: errorWords(error, whenSilent) };
 }
 
 export type UnconfirmedPress = UnconfirmedWrite & { readonly words: string };

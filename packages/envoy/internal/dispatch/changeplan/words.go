@@ -18,7 +18,6 @@ var (
 	labelPattern  = regexp.MustCompile(`[\p{L}\p{N}][\p{L}\p{N}_:/.-]*`)
 	fileSaid      = regexp.MustCompile(`(?i)^\s*file\s*:`)
 	newSaid       = regexp.MustCompile(`(?i)\bnew (?:sub-?)?(?:issue|bug|task)s?\b`)
-	labelSaid     = regexp.MustCompile(`(?i)\b(?:label|tag)`)
 	titleStart    = regexp.MustCompile(`(?i)\b(?:to|as)\b|:`)
 	clauseStart   = regexp.MustCompile(`(?i)[.,;]\s|\s(?:and|then)\s`)
 	isoDate       = regexp.MustCompile(`\b20[0-9]{2}-[01][0-9]-[0-3][0-9]\b`)
@@ -300,26 +299,6 @@ func counted(count int, noun string) string {
 type answers map[string]agentloop.Decision
 
 func (a answers) yes(id string) bool { return a[id].Noul > likely }
-
-func (a answers) named(prefix string, words []string) []string {
-	var sure []string
-	best, next, first := 0.0, 0.0, ""
-	for _, word := range words {
-		likelihood := a[prefix+word].Noul
-		if likelihood > likely {
-			sure = append(sure, word)
-		}
-		if likelihood > best {
-			best, next, first = likelihood, best, word
-		} else if likelihood > next {
-			next = likelihood
-		}
-	}
-	if len(sure) == 0 && best > 0.2 && best > 1.5*next {
-		return []string{first}
-	}
-	return sure
-}
 
 func (a answers) pick(id string) string { return a[id].Choice }
 
