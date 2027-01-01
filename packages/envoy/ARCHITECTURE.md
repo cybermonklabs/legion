@@ -914,6 +914,7 @@ The four share one module, which pins their dependency versions, and one image; 
   When that producer's launch recorded no GitHub ids of the pull request, as the daemon's import writes it, no observation delivers the producer; the merger's report of the merge commit stands when the merged head holds the producer's report, and the producer stays undelivered.
   A converted merger with no such producer has no work to return, and Dispatch refuses its failing report with that reason.
   The import decides an undecided failing report of a live converted merger by the same rule, its shape included: when the rule refuses the return, only the merger's own attempt fails, and the producer keeps its pass.
+  The import asks that rule before it reads the tasks that the report names, so it takes a report that names the merger's own task, and fails only the merger for it.
   An attempt that follows a converted merger's attempt of the same task, after a return, a retake or a release, is a converted merger too.
 
 - A write of the wait graph (a parent, a blocker, a plan's needs, a create, a close, a reopen, a priority) locks the issue trees that it reads, shared, and those that it changes, exclusive (`internal/dispatch/treelocks`).
