@@ -170,7 +170,7 @@ func TestMigrateChildrenSelectApplicationName(t *testing.T) {
 			options.Env["DISPATCH_TEST_HOOKS"] = "1"
 			command := releaseCommand(t, namedApplication(options.Env, application), row.args...)
 			command.Dir = options.Dir
-			process := cmdtest.Start(t, row.name, command)
+			process := startCommand(t, row.name, command)
 			waitForApplicationChildBehind(t, holder, process, application)
 			if err := process.Cmd.Process.Kill(); err != nil {
 				t.Fatal(err)

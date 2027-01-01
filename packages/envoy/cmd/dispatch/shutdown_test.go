@@ -1592,7 +1592,7 @@ func TestDispatchRefusesAListenFDThatIsNotASocketAndBindsNothing(t *testing.T) {
 		"DISPATCH_LISTEN_FD":               "3",
 	})
 	cmd.ExtraFiles = []*os.File{notASocket}
-	process := &dispatchProcess{Process: cmdtest.Start(t, "Dispatch", cmd)}
+	process := &dispatchProcess{Process: startCommand(t, "Dispatch", cmd)}
 	process.WaitExit(t, "its start")
 	output := process.Output.String()
 	if code := cmd.ProcessState.ExitCode(); code != 1 {
@@ -1720,6 +1720,14 @@ func dispatchCommand(t *testing.T, binary string, env map[string]string, args ..
 	cmd := exec.CommandContext(testwait.Context(t), binary, args...)
 	cmd.Dir, cmd.Env = home, environmentList(environment)
 	return cmd
+}
+
+// startCommand takes the deadline off cmd: it is the moment at which WaitExit gives up and asks the
+// process for its stacks, and a kill at that moment loses them. The end of the test ends the process.
+func startCommand(t *testing.T, name string, cmd *exec.Cmd) *cmdtest.Process {
+	t.Helper()
+	cmd.Cancel = func() error { return os.ErrProcessDone }
+	return cmdtest.Start(t, name, cmd)
 }
 
 func homeEnvironment(home string) map[string]string {
