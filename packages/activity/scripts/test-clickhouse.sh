@@ -11,9 +11,10 @@
 # with the `transcripts` database the store-fixture cases need. CLICKHOUSE names the clickhouse binary:
 # a path, or a name the script looks up on PATH (`clickhouse` by default). CLICKHOUSE_MEMORY is the
 # server's limit in bytes (4 GB by default). The server runs in a session of its own, so the
-# terminal's Ctrl-C reaches this script and COMMAND and not the server, and it gets SIGTERM when
-# this script ends by any signal, SIGKILL too (setpriv from util-linux, on PATH). While the script
-# stops a server that ignores SIGTERM, its next signal kills the server.
+# terminal's Ctrl-C reaches this script and COMMAND and not the server. A keeper process starts the
+# server and stays its parent: when this script ends by any signal, SIGKILL too, the keeper kills the
+# server and removes its directory (setpriv from util-linux, on PATH). While the script stops a server
+# that ignores SIGTERM, its next SIGTERM, SIGINT or SIGHUP kills the server.
 # Example: scripts/test-clickhouse.sh bun test server/surfaces/experiment/grades.clickhouse.test.ts
 set -euo pipefail
 if (($# == 0)); then
@@ -43,16 +44,16 @@ fi
 # The server starts in its own directory, so a relative path is taken from here first.
 [[ $clickhouse == /* ]] || clickhouse=$PWD/$clickhouse
 dir=$(mktemp -d "${TMPDIR:-/tmp}/activity-clickhouse.XXXXXX")
-server=
+keeper=
 # The EXIT trap runs stop; ShellCheck 0.11 does not see that call when the script ends in exit.
 # shellcheck disable=SC2329
 stop() {
-  if [[ -n $server ]]; then
-    # A server that ignores SIGTERM keeps the wait below going. The next signal to this script (a
-    # second Ctrl-C, a supervisor's next SIGTERM) kills it, so no server outlives the script.
-    trap 'kill -KILL "$server" 2>/dev/null || true' TERM INT HUP
-    kill "$server" 2>/dev/null || true
-    while kill -0 "$server" 2>/dev/null; do wait "$server" 2>/dev/null || true; done
+  if [[ -n $keeper ]]; then
+    # A server that ignores SIGTERM keeps the wait below going. The next SIGTERM, SIGINT or SIGHUP to
+    # this script kills the keeper, and the kernel then kills the server.
+    trap 'kill -KILL "$keeper" 2>/dev/null || true' TERM INT HUP
+    kill "$keeper" 2>/dev/null || true
+    while kill -0 "$keeper" 2>/dev/null; do wait "$keeper" 2>/dev/null || true; done
   fi
   rm -rf -- "$dir"
 }
@@ -79,14 +80,52 @@ cat > "$dir/config.d/local.xml" <<XML
     </logger>
 </clickhouse>
 XML
-# setsid makes the server the leader of a new session and process group. It does not fork here: a
-# background job of a script without job control is in the script's group, and not its leader.
-# No kill to the script's group reaches a server in another group, so setpriv has the kernel send
-# it SIGTERM when this script's shell ends.
-(cd "$dir" && exec setsid -- setpriv --pdeathsig TERM -- "$clickhouse" server --config-file=config.xml) &
+# The keeper's arguments are the server's directory and then the server's command. The
+# kernel sends the server SIGKILL when the keeper ends (setpriv). On SIGTERM, which stop sends, the
+# keeper passes SIGTERM on; on SIGUSR1, which the kernel sends it when this script's shell ends,
+# however it ends, it kills the server. Once the server has exited on either, the keeper removes the
+# directory; a server that exits on its own leaves it, and its error log, to this script. The keeper
+# exits with the server's status.
+read -r -d '' keeper_code <<'SH' || true
+dir=$1
+shift
+asked=
+server=
+ask() {
+  asked=$1
+  [[ -z $server ]] || kill "-$1" "$server" 2>/dev/null || true
+}
+trap 'ask TERM' TERM
+trap 'ask KILL' USR1
+setpriv --pdeathsig KILL -- "$@" &
 server=$!
+# A signal that came before the line above set $server reaches the server here.
+[[ -z $asked ]] || kill "-$asked" "$server" 2>/dev/null || true
+while kill -0 "$server" 2>/dev/null; do wait "$server" || true; done
+status=0
+wait "$server" || status=$?
+[[ -z $asked ]] || rm -rf -- "$dir"
+exit "$status"
+SH
+# setsid makes the keeper the leader of a new session and process group, which the server joins. It
+# does not fork here: a background job of a script without job control is in the script's group, and
+# not its leader. No kill to the script's group reaches a process in another group, so setpriv has the
+# kernel send the keeper SIGUSR1 when this script's shell ends.
+(cd "$dir" && exec setsid -- setpriv --pdeathsig USR1 -- bash -c "$keeper_code" keeper "$dir" \
+  "$clickhouse" server --config-file=config.xml) &
+keeper=$!
 url=http://127.0.0.1:$http/
-# The server has 60 s to answer; each try waits at most 2 s.
+# The last lines of the server's error log, or a note that it wrote none.
+log_tail() {
+  if [[ -s $dir/server.err ]]; then
+    echo "the last lines of its error log, $dir/server.err:" >&2
+    tail -n 20 -- "$dir/server.err" >&2
+  else
+    echo "it wrote no error log." >&2
+  fi
+}
+# The wait ends when the server answers, or at once when its process exits. The 60 s deadline is
+# only a backstop for a server that hangs without answering; each try waits at most 2 s.
 deadline=$((SECONDS + 60))
 ready=
 while ((SECONDS < deadline)); do
@@ -94,19 +133,19 @@ while ((SECONDS < deadline)); do
     ready=1
     break
   fi
-  if ! kill -0 "$server" 2>/dev/null; then
+  if ! kill -0 "$keeper" 2>/dev/null; then
     status=0
-    wait "$server" || status=$?
-    server=
-    echo "$0: the ClickHouse server exited with status $status before it answered at $url:" >&2
-    if [[ -s $dir/server.err ]]; then cat -- "$dir/server.err" >&2; fi
+    wait "$keeper" || status=$?
+    keeper=
+    echo "$0: the ClickHouse server exited with status $status before it answered at $url;" >&2
+    log_tail
     exit 1
   fi
   sleep 0.1
 done
 if [[ -z $ready ]]; then
-  echo "$0: the ClickHouse server did not answer at $url within 60 s:" >&2
-  if [[ -s $dir/server.err ]]; then cat -- "$dir/server.err" >&2; fi
+  echo "$0: the ClickHouse server did not answer at $url within 60 s;" >&2
+  log_tail
   exit 1
 fi
 if ! created=$(curl -sS --max-time 30 --fail-with-body "$url" --data-binary 'CREATE DATABASE IF NOT EXISTS transcripts' 2>&1); then
