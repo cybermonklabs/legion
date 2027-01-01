@@ -195,6 +195,7 @@ An incidental defect found during merge or retro goes to the architect. A defect
 Write a `plan_task` block for each runnable task in the issue's `plan.md` document.
 Give it a unique lowercase ID, one `role` and text that describes the result and how to check it.
 `needs` gives the task's prerequisites. `attests` gives the tasks whose work a checker judges.
+A task with `attests` and no `role` goes to a reviewer, in a plan that names roles.
 Use space-separated Dispatch references for both.
 `attests` names task blocks in the same plan.
 `needs` can name a task block in a different issue or project, such as `dispatch://WIDGETS-43/artifact/plan-md#b-index`.
