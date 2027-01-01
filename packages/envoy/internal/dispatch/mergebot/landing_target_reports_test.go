@@ -354,6 +354,50 @@ The owner review is present.
 		requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
 	})
 
+	t.Run("build_retry_repairs_required_check", func(t *testing.T) {
+		r, g, records, finish := testerBuildStaging(t)
+		repaired := mergebot.GroupTargetCheck{ID: postRuleCheckID, Target: testerReachedTarget, Test: postRuleTestCase}
+		kept := mergebot.GroupTargetCheck{ID: "c-confirmation", Target: testerUnrelatedTarget, Test: postRuleTestCase}
+		postRuleIssue(t, r, 2, mergebot.IssueResults{
+			Read: true, Failing: []string{kept.ID, repaired.ID}, GroupTargets: []mergebot.GroupTargetCheck{kept, repaired},
+		})
+		r.b.GroupTargets = r.s.GroupTargetReports
+		lease := r.b.WindowLease
+		r.b.WindowLease = func(context.Context, func(context.Context) error) (bool, error) { return false, nil }
+		r.step(t)
+		first := r.first(t)
+		finish(first, testerBuildFailure(testerReachedTarget, "pkg/x.go"))
+		second := requireSecondRun(t, r, first, testerReachedTarget)
+		finish(second, nil)
+		r.step(t)
+		r.b.WindowLease = lease
+		deliverPostRuleRun(t, r, second, first.Pushes[0].N, records)
+		r.step(t)
+		requireNoTesterGitHubWrites(t, g)
+		requirePostRuleWaiting(t, r, first)
+		deliverPostRuleRun(t, r, second, second.Pushes[1].N, records)
+		for _, want := range []struct {
+			push             int
+			check            mergebot.GroupTargetCheck
+			selected, passed bool
+		}{
+			{first.Pushes[0].N, repaired, true, false},
+			{first.Pushes[0].N, kept, true, true},
+			{second.Pushes[1].N, repaired, true, true},
+			{second.Pushes[1].N, kept, false, false},
+		} {
+			evidence, err := r.s.GroupTargetReports(t.Context(), second, want.push)
+			if err != nil || evidence == nil {
+				t.Fatalf("push %d's target reports = %v, %v; want an accepted batch", want.push, evidence, err)
+			}
+			if selected, passed := evidence.Proves(2, "head-2", want.check); selected != want.selected || passed != want.passed {
+				t.Fatalf("push %d proves %s: selected %t, passed %t; want %t, %t", want.push, want.check.ID, selected, passed, want.selected, want.passed)
+			}
+		}
+		r.landSteps(t, g, 4)
+		requireBuildTesterLanding(t, r, g, mergebot.StagingPassed)
+	})
+
 	t.Run("build_base_match_reached_posts", func(t *testing.T) {
 		r, g, records, finish := testerBuildStaging(t)
 		failure := testerBuildFailure("//pkg:x_test", "pkg/x.go")

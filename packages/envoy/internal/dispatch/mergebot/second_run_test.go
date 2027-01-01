@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -59,6 +60,41 @@ func TestMergeBotRunsFailedTestsOnceMore(t *testing.T) {
 		}
 		if len(batches) != 1 || batches[0].Run != mergebot.BuildTargetRun(first, first.Pushes[0].N) {
 			t.Fatalf("the commit's batches = %+v; want the first run's batch alone, not the second run's", batches)
+		}
+	})
+
+	t.Run("every_test_retried_read_by_exact_push_only", func(t *testing.T) {
+		r, _, records, finish := testerBuildStaging(t)
+		r.step(t)
+		first := r.first(t)
+		failed := testerBuildFailure(testerReachedTarget, "pkg/x.go")
+		failed.Targets = append(failed.Targets, testerBuildFailure(testerUnrelatedTarget, "z/z.go").Targets...)
+		finish(first, failed)
+		second := requireSecondRun(t, r, first, testerReachedTarget, testerUnrelatedTarget)
+		finish(second, nil)
+		r.step(t)
+		every := []string{testerReachedTarget, testerUnrelatedTarget}
+		batch := secondRunReports(t, records, second)
+		if sel := batch.Selection; sel == nil || !slices.Equal(sel.Reached, every) || !slices.Equal(sel.Universe, every) ||
+			sel.NotSelected == nil || len(sel.NotSelected) != 0 || len(batch.Reports) != len(every) {
+			t.Fatalf("the second run reported %+v; want every test reached and none left out, the shape of a full run's batch", batch)
+		}
+		deliverPostRuleRun(t, r, second, first.Pushes[0].N, records)
+		deliverPostRuleRun(t, r, second, second.Pushes[1].N, records)
+		retry, err := r.s.GroupTargetReports(t.Context(), second, second.Pushes[1].N)
+		if err != nil || retry == nil {
+			t.Fatalf("the exact read of the second run = %v, %v; want its batch", retry, err)
+		}
+		check := mergebot.GroupTargetCheck{ID: postRuleCheckID, Target: testerReachedTarget, Test: postRuleTestCase}
+		if selected, passed := retry.Proves(2, "head-2", check); !selected || !passed {
+			t.Fatalf("the second run proves %s: selected %t, passed %t; want its pass of %s", check.ID, selected, passed, testerReachedTarget)
+		}
+		batches, err := r.s.TargetReportBatches(t.Context(), stagingRepo, first.SHA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(batches) != 1 || batches[0].Run != mergebot.BuildTargetRun(first, first.Pushes[0].N) {
+			t.Fatalf("the commit's batches = %+v; want the first run's batch alone, not the second run's full-shaped batch", batches)
 		}
 	})
 
@@ -189,6 +225,119 @@ func TestMergeBotRunsFailedTestsOnceMore(t *testing.T) {
 			records.writes[0].failures[testerUnrelatedTarget] == "" || len(records.flaky) != 0 {
 			t.Fatalf("main failure writes = %+v, flaky writes = %+v; want the second run's failure of %s at the landed %s and no flaky test",
 				records.writes, records.flaky, testerUnrelatedTarget, g.main)
+		}
+	})
+
+	t.Run("one_flaky_one_red_lands", func(t *testing.T) {
+		r, g, records, finish := testerBuildStaging(t)
+		r.step(t)
+		first := r.first(t)
+		failed := testerBuildFailure(testerReachedTarget, "pkg/x.go")
+		failed.Targets[0].Status = "TIMEOUT"
+		failed.Targets = append(failed.Targets, testerBuildFailure(testerUnrelatedTarget, "z/z.go").Targets...)
+		finish(first, failed)
+		second := requireSecondRun(t, r, first, testerReachedTarget, testerUnrelatedTarget)
+		finish(second, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
+		r.step(t)
+		r.landSteps(t, g, 4)
+		requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
+		for range 2 {
+			if err := finishFailureRecords(t, r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		flaky := map[string]string{testerReachedTarget: testerSecondRunEvidence(t, r, first, testerReachedTarget)}
+		if len(records.flaky) != 1 || records.flaky[0].staging != first.ID || records.flaky[0].push != second.Pushes[1].N ||
+			records.flaky[0].commit != first.SHA || !maps.Equal(records.flaky[0].failures, flaky) {
+			t.Fatalf("flaky writes = %+v; want one for the second run at the staging commit %s with the first run's evidence %v",
+				records.flaky, first.SHA, flaky)
+		}
+		red := map[string]string{testerUnrelatedTarget: testerSecondRunEvidence(t, r, second, testerUnrelatedTarget)}
+		if len(records.writes) != 1 || records.writes[0].staging != first.ID || records.writes[0].push != second.Pushes[1].N ||
+			records.writes[0].commit != g.main || !maps.Equal(records.writes[0].failures, red) {
+			t.Fatalf("main failure writes = %+v; want one for the second run at the landed %s with %v", records.writes, g.main, red)
+		}
+		events, err := r.s.BuildEvents(t.Context(), stagingRepo, first.ID, second.Pushes[1].N)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(events, func(e mergebot.BuildEvent) bool { return e.FlakyWritten }) ||
+			!slices.ContainsFunc(events, func(e mergebot.BuildEvent) bool { return e.MainFailureWritten }) {
+			t.Fatalf("second run journal = %+v; want the flaky record and the landed failure both acknowledged", events)
+		}
+	})
+
+	t.Run("second_run_with_no_result_then_its_repeat", func(t *testing.T) {
+		r, _, records, finish := testerBuildStaging(t)
+		r.step(t)
+		first := r.first(t)
+		failed := testerBuildFailure(testerReachedTarget, "pkg/x.go")
+		failed.Targets = append(failed.Targets, testerBuildFailure(testerUnrelatedTarget, "z/z.go").Targets...)
+		finish(first, failed)
+		named := []string{testerReachedTarget, testerUnrelatedTarget}
+		second := requireSecondRun(t, r, first, named...)
+		plan := requireNamedPlanJournaledFirst(t, r, second, named...)
+		launched, err := r.s.BuildEvents(t.Context(), stagingRepo, first.ID, second.Pushes[1].N)
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := slices.IndexFunc(launched, func(e mergebot.BuildEvent) bool { return e.Kind == mergebot.BuildJobCreated && e.Name == plan })
+		if at < 0 {
+			t.Fatalf("the second run journal = %+v; want the create of its plan Job %s", launched, plan)
+		}
+		if err := r.b.BuildTester.Manager.DeleteJob(t.Context(), plan, launched[at].UID); err != nil {
+			t.Fatal(err)
+		}
+		r.step(t)
+		ended, err := r.s.BuildEvents(t.Context(), stagingRepo, first.ID, second.Pushes[1].N)
+		if err != nil {
+			t.Fatal(err)
+		}
+		results := slices.DeleteFunc(ended, func(e mergebot.BuildEvent) bool { return e.Kind != mergebot.BuildResult })
+		if len(results) != 1 || results[0].Result != "none" {
+			t.Fatalf("the second run's results = %+v; want one result, none; %s", results, r.logs.String())
+		}
+		if err := finishFailureRecords(t, r); err != nil {
+			t.Fatal(err)
+		}
+		if records.attempts != 0 || len(records.flaky) != 0 {
+			t.Fatalf("after a second run with no result: %d document writes, flaky writes %+v; want none", records.attempts, records.flaky)
+		}
+		var repeat mergebot.Staging
+		for range 3 {
+			if s := stagingByID(t, r, first.ID); len(s.Pushes) == 3 && !s.Pushes[2].SentAt.IsZero() {
+				repeat = s
+				break
+			}
+			r.step(t)
+		}
+		if len(repeat.Pushes) != 3 || repeat.Verdict != "" || repeat.Pushes[2].Reason != mergebot.PushRunsAgain ||
+			!slices.Equal(repeat.Pushes[2].Named, named) || repeat.Pushes[2].NamedOf != first.Pushes[0].N {
+			t.Fatalf("staging = %+v; want the second run of %v from push %d sent again; %s",
+				stagingByID(t, r, first.ID), named, first.Pushes[0].N, r.logs.String())
+		}
+		finish(repeat, nil)
+		r.step(t)
+		for range 2 {
+			if err := finishFailureRecords(t, r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		flaky := map[string]string{
+			testerReachedTarget:   testerSecondRunEvidence(t, r, first, testerReachedTarget),
+			testerUnrelatedTarget: testerSecondRunEvidence(t, r, first, testerUnrelatedTarget),
+		}
+		if len(records.flaky) != 1 || records.flaky[0].staging != first.ID || records.flaky[0].push != repeat.Pushes[2].N ||
+			records.flaky[0].commit != first.SHA || !maps.Equal(records.flaky[0].failures, flaky) {
+			t.Fatalf("flaky writes = %+v; want one for the repeat, push %d, at the staging commit %s with the first run's evidence %v",
+				records.flaky, repeat.Pushes[2].N, first.SHA, flaky)
+		}
+		events, err := r.s.BuildEvents(t.Context(), stagingRepo, first.ID, repeat.Pushes[2].N)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(events, func(e mergebot.BuildEvent) bool { return e.FlakyWritten }) {
+			t.Fatalf("the repeat's journal = %+v; want its flaky record acknowledged", events)
 		}
 	})
 

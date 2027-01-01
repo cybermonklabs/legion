@@ -347,6 +347,26 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		}
 		t.Fatalf("no target report for blocked test %s", failedLabel)
 	})
+	t.Run("failed_build_blocked_targets_run_once_more", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		r.targets = append(r.targets, buildTarget{Label: "//b:lib"}, buildTarget{Label: "//c:c_test", Test: true})
+		parts := r.toParts(jobRun{})
+		r.run(parts[0], jobRun{objects: r.partObjects(1, 1, map[string]string{"//b:lib": "build_failed", failedLabel: "aborted"})})
+		r.run(parts[1], jobRun{objects: r.partObjects(2, 0, nil)})
+		if read := r.read(); read.State != BuildFailed || len(read.Failures.Jobs) != 1 ||
+			!slices.Equal(read.Failures.Jobs[0].Failed, []string{"//b:lib"}) || !slices.Equal(read.Failures.Jobs[0].Blocked, []string{failedLabel}) {
+			t.Fatalf("read = %+v; want //b:lib failed and %s blocked in one part", read, failedLabel)
+		}
+		b, stagings := r.bot()
+		r.stepBot(b)
+		want := []string{failedLabel, "//b:lib"}
+		if len(stagings.ended)+len(stagings.unknown) != 0 || len(stagings.pushes) != 1 || stagings.pushes[0].Reason != PushSecondRun ||
+			!slices.Equal(stagings.pushes[0].Named, want) || stagings.pushes[0].NamedOf != r.push.N {
+			t.Fatalf("ends %v %v, pushes %+v; want one second run of %v after push %d, without the passing //b:b_test and //c:c_test",
+				stagings.ended, stagings.unknown, stagings.pushes, want, r.push.N)
+		}
+	})
 	t.Run("failed_unknown", func(t *testing.T) {
 		t.Parallel()
 		r := newBuildRig(t)

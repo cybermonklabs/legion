@@ -119,6 +119,48 @@ func TestBuildNamedRunTestsOnlyTheNamedTargets(t *testing.T) {
 		}
 	})
 
+	t.Run("bot_waits_for_the_arm_job", func(t *testing.T) {
+		t.Parallel()
+		r := newNamedRig(t)
+		r.s.Pushes = []StagingPush{{N: 1, Ref: "automation/merge-bot-build/x/1"}}
+		parts := r.toParts(jobRun{})
+		arm := slices.IndexFunc(parts, func(name string) bool { return r.jobEvent(name, BuildJobIntent).Arch == BuildArchArm })
+		if len(parts) != 3 || arm != len(parts)-1 {
+			t.Fatalf("part Jobs %v, Arm part at %d; want three parts with the Arm part last", parts, arm)
+		}
+		b, stagings := r.bot()
+		stepOpen := func(ended string) {
+			t.Helper()
+			r.stepBot(b)
+			if results := r.jr.kinds(BuildResult); len(results) != 0 || len(stagings.ended)+len(stagings.unknown)+len(stagings.pushes) != 0 {
+				t.Fatalf("after %s ended: results %+v, ends %v %v, pushes %+v; want no result and no decision while the Arm Job runs",
+					ended, results, stagings.ended, stagings.unknown, stagings.pushes)
+			}
+		}
+		stepOpen(r.jobsOf(BuildRolePlan)[0])
+		for i, name := range parts[:arm] {
+			failed, exit := map[string]string{}, 0
+			if i == 0 {
+				failed["//a:a_test"], exit = "failed", 3
+			}
+			r.run(name, jobRun{objects: r.partObjects(i+1, exit, failed)})
+			stepOpen(name)
+		}
+		r.run(parts[arm], jobRun{objects: r.partObjects(arm+1, 0, nil)})
+		r.stepBot(b)
+		results := r.jr.kinds(BuildResult)
+		if len(results) != 1 || results[0].Push != r.push.N || results[0].Result != "failed" || len(results[0].FailedParts) != 1 ||
+			!slices.Equal(results[0].FailedParts[0].Failed, []string{"//a:a_test"}) {
+			t.Fatalf("results %+v; want the bot's one failed result of //a:a_test once the Arm Job ended", results)
+		}
+		if len(r.publications) != 1 || results[0].TargetReportsDigest != r.publications[0].digest {
+			t.Fatalf("result %+v, publications %+v; want the bot's one publication bound to its result", results[0], r.publications)
+		}
+		if len(stagings.ended)+len(stagings.unknown) != 1 || len(stagings.pushes) != 0 {
+			t.Fatalf("ends %v %v, pushes %+v; want the second run judged once when its last Job ended", stagings.ended, stagings.unknown, stagings.pushes)
+		}
+	})
+
 	t.Run("restart_between_intent_and_create", func(t *testing.T) {
 		t.Parallel()
 		r := newNamedRig(t)
@@ -203,8 +245,8 @@ func TestBuildReplaysFailedTargetsFromAnOlderResult(t *testing.T) {
 }
 
 // A named-test run takes only a result of its own plan: a plan Job that a release before named
-// runs started for the full list, or for another list or commit, gives the push no result, and
-// the named run runs again with the same list.
+// runs started for the full list, or for another list or commit, or a result with no plan Job's
+// intent, gives the push no result, and the named run runs again with the same list.
 func TestBuildNamedRunTakesOnlyItsOwnPlan(t *testing.T) {
 	t.Parallel()
 	named := []string{"//a:a_test"}
@@ -217,7 +259,7 @@ func TestBuildNamedRunTakesOnlyItsOwnPlan(t *testing.T) {
 		r.stepBot(b)
 		if len(stagings.ended)+len(stagings.unknown) != 0 || len(stagings.pushes) != 2 || stagings.pushes[1].Reason != PushRunsAgain ||
 			!slices.Equal(stagings.pushes[1].Named, named) || stagings.pushes[1].NamedOf != second.NamedOf {
-			t.Fatalf("ends %v %v, pushes %+v; want the full plan refused and the named run of %v to run again",
+			t.Fatalf("ends %v %v, pushes %+v; want the foreign plan refused and the named run of %v to run again",
 				stagings.ended, stagings.unknown, stagings.pushes, named)
 		}
 	}
@@ -269,6 +311,33 @@ func TestBuildNamedRunTakesOnlyItsOwnPlan(t *testing.T) {
 		r.now = r.now.Add(r.tester.Settings.EndGrace)
 		runsAgain(t, r)
 	})
+	for _, tc := range []struct {
+		name, commit, want string
+	}{
+		{name: "named_plan_of_another_commit", commit: strings.Repeat("e", 40), want: "was started for commit"},
+		{name: "result_without_a_plan_intent", want: "no plan Job's intent names them"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			r.s.Pushes = []StagingPush{r.push}
+			var events []BuildEvent
+			if tc.commit != "" {
+				events = append(events, BuildEvent{Kind: BuildJobIntent, Job: "mbb-other-2-plan", Role: BuildRolePlan, Arch: "amd64", Token: "other",
+					Named: named, Commit: tc.commit})
+			}
+			events = append(events, BuildEvent{Kind: BuildResult, Result: "passed", Bound: true, TargetReportsDigest: "recorded-digest"})
+			for _, e := range events {
+				e.Repo, e.Staging, e.Push, e.At = r.s.Repo, r.s.ID, second.N, r.now
+				if err := r.jr.AppendBuildEvent(t.Context(), e); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.push = second
+			wantNoResult(t, r.read(), tc.want)
+			runsAgain(t, r)
+		})
+	}
 }
 
 func TestBuildNamedRunJudgesTheFirstRecordedResult(t *testing.T) {
@@ -398,33 +467,53 @@ func TestBuildMissingOutputOutsideTheSecondRunRunsAgain(t *testing.T) {
 
 // A run with missing output of two failed tests, one of them a failure that the base already has,
 // runs again in full: the base's failure leaves the second run, and its missing output must not
-// leave with it.
+// leave with it, also when the missing output first in target order is of the other test, which
+// the second run covers.
 func TestBuildMissingOutputOfABaseFailureRunsAgain(t *testing.T) {
 	t.Parallel()
-	r := newBuildRig(t)
-	r.baseFails("//a:a_test")
-	parts := r.toParts(jobRun{})
-	for i, label := range []string{"//a:a_test", "//b:b_test"} {
-		pkg := label[2:3]
-		objects := r.partObjects(i+1, 3, map[string]string{label: "failed"})
-		delete(objects, "testlogs/"+pkg+"/"+pkg+"_test/test.xml")
-		objects[BuildFailedObject] = mustJSON(r.failureOf(label))
-		r.run(parts[i], jobRun{objects: objects})
-	}
-	b, stagings := r.bot()
-	b.StagingGitHub = memberChanges{changes: map[int]MemberChange{1: {Number: 1, Files: []string{"b/b.go"}}, 2: {Number: 2, Files: []string{"other.txt"}}}}
-	r.stepBot(b)
-	omitted := false
-	for _, e := range r.jr.kinds(BuildEvidence) {
-		if e.Staging == r.s.ID && e.Push == 1 && e.Cause != nil {
-			omitted = slices.ContainsFunc(e.Cause.Omitted, func(o OmittedTarget) bool { return o.Label == "//a:a_test" })
-		}
-	}
-	if !omitted {
-		t.Fatalf("the first run's cause does not leave out //a:a_test, the base's failure: %+v", r.jr.kinds(BuildEvidence))
-	}
-	if !ranAgainInFull(stagings) {
-		t.Fatalf("ends %v %v, pushes %+v; want a full run again for the missing output of //a:a_test", stagings.ended, stagings.unknown, stagings.pushes)
+	for _, row := range []struct {
+		name, base string
+	}{
+		{name: "base_failure_first", base: "//a:a_test"},
+		{name: "base_failure_second", base: "//b:b_test"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			r.baseFails(row.base)
+			parts := r.toParts(jobRun{})
+			for i, label := range []string{"//a:a_test", "//b:b_test"} {
+				pkg := label[2:3]
+				objects := r.partObjects(i+1, 3, map[string]string{label: "failed"})
+				delete(objects, "testlogs/"+pkg+"/"+pkg+"_test/test.xml")
+				objects[BuildFailedObject] = mustJSON(r.failureOf(label))
+				r.run(parts[i], jobRun{objects: objects})
+			}
+			b, stagings := r.bot()
+			b.StagingGitHub = memberChanges{changes: map[int]MemberChange{1: {Number: 1, Files: []string{"b/b.go"}}, 2: {Number: 2, Files: []string{"other.txt"}}}}
+			r.stepBot(b)
+			var missing []string
+			for _, e := range r.jr.kinds(BuildResult) {
+				if e.Staging == r.s.ID && e.Push == 1 {
+					missing = e.MissingTestOutputs
+				}
+			}
+			if !slices.Equal(missing, []string{"//a:a_test", "//b:b_test"}) {
+				t.Fatalf("the first run's result lists missing outputs %v; want //a:a_test, then //b:b_test", missing)
+			}
+			omitted := false
+			for _, e := range r.jr.kinds(BuildEvidence) {
+				if e.Staging == r.s.ID && e.Push == 1 && e.Cause != nil {
+					omitted = slices.ContainsFunc(e.Cause.Omitted, func(o OmittedTarget) bool { return o.Label == row.base })
+				}
+			}
+			if !omitted {
+				t.Fatalf("the first run's cause does not leave out %s, the base's failure: %+v", row.base, r.jr.kinds(BuildEvidence))
+			}
+			if !ranAgainInFull(stagings) {
+				t.Fatalf("ends %v %v, pushes %+v; want a full run again for the missing output of %s", stagings.ended, stagings.unknown, stagings.pushes, row.base)
+			}
+		})
 	}
 }
 

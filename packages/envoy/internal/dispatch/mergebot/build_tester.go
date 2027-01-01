@@ -868,6 +868,10 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 // BuildCausePendingSecondRun identifies an interim cause that records the base comparison.
 const BuildCausePendingSecondRun = "the failed tests run once more at the same commit before a cause is judged"
 
+// ErrBuildCauseSuperseded is the journal's refusal to finalize an interim cause after a later push
+// of the staging: the second run, or another push, follows the run whose cause was to be finalized.
+var ErrBuildCauseSuperseded = errors.New("a later push of the staging follows the run whose cause was to be finalized")
+
 const pinnedBaseStall = "for 30 minutes after the first run's result, the base builds that its cause compared stayed unreadable or no longer gave the failures that it left out, so no cause could keep the failures that the base already has"
 
 var errPinnedBaseLost = errors.New(pinnedBaseStall)

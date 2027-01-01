@@ -354,27 +354,40 @@ func TestBuildMissingOutputBesideOnlyBaseFailuresRunsAgain(t *testing.T) {
 }
 
 // A failed first run that an earlier release recorded with one missing output, and no list of
-// them, runs again in full: the record cannot say which other tests lack output.
+// them, runs again in full: the record cannot say which other tests lack output, also when the one
+// it names is a failed test that the second run would cover.
 func TestBuildLegacyMissingOutputRunsAgain(t *testing.T) {
 	t.Parallel()
-	r := newBuildRig(t)
-	other := r.partObjects(2, 0, nil)
-	delete(other, "testlogs/b/b_test/test.xml")
-	read := r.partsRun(map[int]jobRun{1: {objects: r.partObjects(1, 3, map[string]string{"//a:a_test": "failed"})}, 2: {objects: other}})
-	if read.State != BuildFailed {
-		t.Fatalf("state %v (%s); want a failure", read.State, read.Reason)
-	}
-	read = read.forDecision()
-	if read.MissingTestOutput != "//b:b_test" {
-		t.Fatalf("missing output %q; want //b:b_test", read.MissingTestOutput)
-	}
-	read.MissingTestOutputs = nil
-	if err := r.tester.recordBuildResult(t.Context(), r.s, r.push.N, read, r.now, false); err != nil {
-		t.Fatal(err)
-	}
-	b, stagings := r.bot()
-	r.stepBot(b)
-	if !ranAgainInFull(stagings) {
-		t.Fatalf("ends %v %v, pushes %+v; want a full run again for a result that does not list its missing outputs", stagings.ended, stagings.unknown, stagings.pushes)
+	for _, row := range []struct {
+		name, missing string
+		part          int
+	}{
+		{name: "outside_the_second_run", missing: "//b:b_test", part: 2},
+		{name: "in_the_second_run", missing: "//a:a_test", part: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			runs := map[int]jobRun{1: {objects: r.partObjects(1, 3, map[string]string{"//a:a_test": "failed"})}, 2: {objects: r.partObjects(2, 0, nil)}}
+			pkg := row.missing[2:3]
+			delete(runs[row.part].objects, "testlogs/"+pkg+"/"+pkg+"_test/test.xml")
+			read := r.partsRun(runs)
+			if read.State != BuildFailed {
+				t.Fatalf("state %v (%s); want a failure", read.State, read.Reason)
+			}
+			read = read.forDecision()
+			if read.MissingTestOutput != row.missing || !slices.Equal(read.MissingTestOutputs, []string{row.missing}) {
+				t.Fatalf("missing outputs %q %v; want %s alone", read.MissingTestOutput, read.MissingTestOutputs, row.missing)
+			}
+			read.MissingTestOutputs = nil
+			if err := r.tester.recordBuildResult(t.Context(), r.s, r.push.N, read, r.now, false); err != nil {
+				t.Fatal(err)
+			}
+			b, stagings := r.bot()
+			r.stepBot(b)
+			if !ranAgainInFull(stagings) {
+				t.Fatalf("ends %v %v, pushes %+v; want a full run again for a result that does not list its missing outputs", stagings.ended, stagings.unknown, stagings.pushes)
+			}
+		})
 	}
 }

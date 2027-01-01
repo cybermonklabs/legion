@@ -2,6 +2,7 @@ package mergebotstore_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -179,6 +180,89 @@ func TestIntendPushRefusesAMalformedNamedRun(t *testing.T) {
 	if err := p.QueryRow(t.Context(), `select named,named_of from merge_bot_staging_pushes where repo=$1 and staging=$2 and n=2`, g.Repo, g.ID).Scan(&named, &of); err != nil ||
 		!reflect.DeepEqual(named, []string{"//a:a_test"}) || of != 1 {
 		t.Fatalf("push 2 keeps named %v of push %d (%v); want //a:a_test of push 1", named, of, err)
+	}
+}
+
+// A run's final cause and a second run after its interim cause exclude each other at the store,
+// whichever of two pods comes first: once a final cause is journaled, no second run of that push
+// is intended, and once the second run is intended, the interim cause is not finalized.
+func TestSecondRunAndFinalCauseExcludeEachOther(t *testing.T) {
+	t.Parallel()
+	interimAfterFailure := func(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging) {
+		t.Helper()
+		s, p, g := pushStaging(t)
+		if err := s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Kind: mergebot.BuildResult, Result: "failed", Bound: true}); err != nil {
+			t.Fatal(err)
+		}
+		interim := mergebot.Cause{Unknown: mergebot.BuildCausePendingSecondRun}
+		if got, err := s.RecordBuildCause(t.Context(), mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Cause: &interim}); err != nil || got.Unknown != interim.Unknown {
+			t.Fatalf("interim cause = %+v, %v", got, err)
+		}
+		return s, p, g
+	}
+	final := mergebot.Cause{Complete: true, Targets: []mergebot.CauseTarget{{Label: "//a:a_test"}}}
+	finalize := func(t *testing.T, s *mergebotstore.Store, g mergebot.Staging) (mergebot.Cause, error) {
+		return s.RecordBuildCause(t.Context(), mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Cause: &final, FinalizesCause: true})
+	}
+	second := func(g mergebot.Staging) mergebot.StagingPush {
+		return mergebot.StagingPush{N: 2, Ref: "automation/merge-bot/" + g.ID.String() + "/2", Reason: mergebot.PushSecondRun, Named: []string{"//a:a_test"}, NamedOf: 1}
+	}
+	pushes := func(t *testing.T, p *store.Pool, g mergebot.Staging) int {
+		t.Helper()
+		var n int
+		if err := p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_pushes where repo=$1 and staging=$2`, g.Repo, g.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	t.Run("final_cause_first", func(t *testing.T) {
+		t.Parallel()
+		s, p, g := interimAfterFailure(t)
+		if got, err := finalize(t, s, g); err != nil || got.Unknown != "" || !got.Complete || len(got.Targets) != 1 || got.Targets[0].Label != "//a:a_test" {
+			t.Fatalf("finalize = %+v, %v; want the final cause", got, err)
+		}
+		if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, 1, 101, second(g)); ok || err != nil {
+			t.Fatalf("second run after the final cause = %t, %v; want a stale intent", ok, err)
+		}
+		if n := pushes(t, p, g); n != 1 {
+			t.Fatalf("push rows = %d; want the first push alone", n)
+		}
+	})
+	t.Run("second_run_first", func(t *testing.T) {
+		t.Parallel()
+		s, p, g := interimAfterFailure(t)
+		if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, 1, 101, second(g)); !ok || err != nil {
+			t.Fatalf("second run after the interim cause = %t, %v", ok, err)
+		}
+		if got, err := finalize(t, s, g); !errors.Is(err, mergebot.ErrBuildCauseSuperseded) {
+			t.Fatalf("finalize after the second run = %+v, %v; want %v", got, err, mergebot.ErrBuildCauseSuperseded)
+		}
+		var finals int
+		if err := p.QueryRow(t.Context(), `select count(*) from merge_bot_build_journal where repo=$1 and staging=$2 and push=1
+			and kind='evidence' and job='' and payload->'Cause'->>'Unknown' is distinct from $3 and payload ? 'Cause'`,
+			g.Repo, g.ID, mergebot.BuildCausePendingSecondRun).Scan(&finals); err != nil || finals != 0 {
+			t.Fatalf("final causes of push 1 = %d, %v; want none", finals, err)
+		}
+		if n := pushes(t, p, g); n != 2 {
+			t.Fatalf("push rows = %d; want the first push and the second run", n)
+		}
+	})
+}
+
+// A staging that holds a verdict takes no further push: a land-mode pass stays in flight to land,
+// and a pod that judged the run before that verdict cannot start another run of it.
+func TestIntendPushRefusesAPushAfterAVerdict(t *testing.T) {
+	t.Parallel()
+	s, p, g := pushStaging(t)
+	if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 101, mergebot.StagingLands, nil, nil, mergebot.ModeLand); !ok || err != nil {
+		t.Fatalf("EndStaging = %t, %v", ok, err)
+	}
+	if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, 1, 101, mergebot.StagingPush{N: 2, Ref: "automation/merge-bot/" + g.ID.String() + "/2", Reason: mergebot.PushRunsAgain}); ok || err != nil {
+		t.Fatalf("push after the verdict = %t, %v; want a stale intent", ok, err)
+	}
+	var n int
+	if err := p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_pushes where repo=$1 and staging=$2`, g.Repo, g.ID).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("push rows = %d, %v; want the first push alone", n, err)
 	}
 }
 func TestObserveCancelsCountsEachWorkOnce(t *testing.T) {
