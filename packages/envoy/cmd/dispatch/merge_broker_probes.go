@@ -105,7 +105,7 @@ func (p *mergeBrokerProbes) claimDemand(profiles []string, asked [][]string) map
 	claimed := map[string][]string{}
 	for other, with := range covered {
 		state := p.parked[strings.ToLower(other)]
-		if state != nil && state.pending && !slices.ContainsFunc(state.profiles, func(profile string) bool { return !slices.Contains(with, profile) }) {
+		if state != nil && state.pending && allIn(state.profiles, with) {
 			state.pending = false
 			claimed[other] = with
 		}
@@ -153,7 +153,7 @@ func (p *mergeBrokerProbes) beforeWrite(ctx context.Context, repo string) error 
 			return nil
 		}
 		if ctx.Err() == nil {
-			p.queueParked("")
+			p.queueParked("", nil)
 		}
 		p.mu.Unlock()
 		p.signal()
@@ -248,7 +248,7 @@ func (p *mergeBrokerProbes) beforeWrite(ctx context.Context, repo string) error 
 		resumed = append(resumed, p.servedTogether(served[profile], profile)...)
 	}
 	if answeredAfterOutage {
-		p.queueParked(key)
+		p.queueParked(key, together)
 	}
 	for other, try := range together {
 		p.triedTogether(other, try, state.lastTry)
@@ -329,12 +329,16 @@ func (p *mergeBrokerProbes) tryAt(now time.Time, state *parkedBrokerRepository) 
 	return p.nextTry
 }
 
-func (p *mergeBrokerProbes) queueParked(except string) {
+func (p *mergeBrokerProbes) queueParked(except string, tried map[string]*jointTry) {
 	for key, state := range p.parked {
-		if key != except {
+		if try := tried[state.repo]; key != except && (try == nil || !allIn(state.profiles, try.profiles)) {
 			state.pending = true
 		}
 	}
+}
+
+func allIn(profiles, with []string) bool {
+	return !slices.ContainsFunc(profiles, func(profile string) bool { return !slices.Contains(with, profile) })
 }
 
 func (p *mergeBrokerProbes) signal() {
@@ -377,7 +381,7 @@ func (p *mergeBrokerProbes) recoverInBackground(ctx context.Context) {
 		}
 		now := p.clock.Now()
 		if !nextHour.IsZero() && !now.Before(nextHour) {
-			p.queueParked("")
+			p.queueParked("", nil)
 			elapsedHours := now.Sub(p.parkedAt) / time.Hour
 			nextHour = p.parkedAt.Add((elapsedHours + 1) * time.Hour)
 			if nextHour.After(lastHour) {

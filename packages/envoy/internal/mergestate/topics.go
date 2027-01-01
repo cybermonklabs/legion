@@ -78,10 +78,13 @@ func (r *Reader) resolveTopics(ctx context.Context, report bool) time.Time {
 				if current.Incarnation != topic.Incarnation || current.Resolved || absent && current.OwedSeq != topic.OwedSeq {
 					return ErrUnchanged
 				}
-				current.NextReadAt = ms(at)
 				if absent {
+					current.NextReadAt = ms(at)
 					current.Failed, current.ParkedAt = 0, 0
 					return nil
+				}
+				if current.OwedSeq == topic.OwedSeq {
+					current.NextReadAt = ms(at)
 				}
 				current.miss(t, topic.OwedSeq)
 				current.keepWake(began, t)
