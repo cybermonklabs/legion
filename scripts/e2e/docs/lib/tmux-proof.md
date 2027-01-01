@@ -32,7 +32,7 @@ Each item below names a function, then what it does.
 
 - `proof_fixture_buckets`, `start_proof_listener`
 
-  provision the operator-managed buckets with the release's `fixturebuckets`, and with `-ci-evidence`, the CI copy and receipt streams Dispatch's CI intake reads, where that `fixturebuckets` has the flag; the listener then starts with `ENVOY_GITHUB_CI_COPIES=on`, so each check run delivery reaches Dispatch's CI record.
+  provision the operator-managed buckets with the release's `fixturebuckets`, and with `-ci-evidence`, the CI copy and receipt streams Dispatch's CI intake reads, where that `fixturebuckets` has the flag; the listener then starts with `ENVOY_GITHUB_CI_COPIES=on`, so each CI delivery of the relay reaches Dispatch's CI record.
   A release whose `fixturebuckets` has no such flag runs without the streams and the setting, with a note
 
 - `start_dispatch_github`
@@ -43,7 +43,7 @@ Each item below names a function, then what it does.
 
 - `start_proof_relay`
 
-  starts [`lib/github-relay.ts`](./github-relay.md#libgithub-relayts) as the proof human, for the run's own pull requests (head branch `legion/<project>-…`): it posts their `pull_request` and `check_run` deliveries to the run's listener, signed with the run's webhook secret, and writes each to `relay.jsonl` in the evidence.
+  starts [`lib/github-relay.ts`](./github-relay.md#libgithub-relayts) as the proof human, for the run's own pull requests (head branch `legion/<project>-…`): it posts their `pull_request`, `check_run`, `workflow_run` and `check_suite` deliveries to the run's listener, signed with the run's webhook secret, and writes each to `relay.jsonl` in the evidence.
   A relay that stops writes its exit and its last line to `pane-endpoint-violation.txt`, which ends the run at the next poll of any check
 
 - `guard_airlock_grant` and `retire_airlock_guard`, of [`lib/airlock.sh`](./airlock.md#libairlocksh)

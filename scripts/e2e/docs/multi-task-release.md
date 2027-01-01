@@ -58,7 +58,7 @@ A release that reads no such setting ignores it.
 The daemon learns that a pull request opened, moved its head, closed or merged from GitHub's webhook events, which GitHub delivers to Dispatch's GitHub App and the listener relays; no periodic pass of the daemon's makes up a missed merge event.
 The scratch rig has no public webhook endpoint, so GitHub delivers it nothing, and without a stand-in an issue whose pull request merged stays in `merging` for good.
 So the run starts [`lib/github-relay.ts`](./lib/github-relay.md#libgithub-relayts) once the daemon serves, as the proof human, for the run's own pull requests, those whose head branch starts `legion/<project>-`.
-Every 15 s it posts their `pull_request` deliveries (`opened`, `synchronize` and `closed`) and the `check_run` deliveries of their open heads (`created` and `completed`) to the run's own listener's `/webhook/github`, signed with the run's own webhook secret.
+Every 15 s it posts their `pull_request` deliveries (`opened`, `synchronize` and `closed`) and the `check_run`, `workflow_run` and `check_suite` deliveries of their open heads to the run's own listener's `/webhook/github`, signed with the run's own webhook secret.
 Each delivery and the listener's answer is a line of `relay.jsonl` in the evidence.
 The relay stops with exit 3 when fewer than 5000 calls of the installation's hour are left; a relay that stops for any reason writes its exit and its last line to `pane-endpoint-violation.txt`, and the run fails at the next poll of any check.
 
@@ -68,7 +68,7 @@ So the run makes a throwaway App key and starts [`lib/single-node-dispatch-githu
 The adapter reads the smoke repository as the implement App, and writes nothing.
 
 A reviewing task waits for the CI of its head, which Dispatch reads from its CI record.
-Where the release's `fixturebuckets` has `-ci-evidence`, the run provisions the CI copy and receipt streams with it, and the listener starts with `ENVOY_GITHUB_CI_COPIES=on`, so each `check_run` delivery reaches that record.
+Where the release's `fixturebuckets` has `-ci-evidence`, the run provisions the CI copy and receipt streams with it, and the listener starts with `ENVOY_GITHUB_CI_COPIES=on`, so each of the relay's CI deliveries reaches that record.
 A release whose `fixturebuckets` has no such flag runs without the streams, with a note.
 
 The listener starts with its GitHub route on (`ENVOY_WEBHOOKS=github`, a secret of the run's own, and the review role's App as its verdict App).
