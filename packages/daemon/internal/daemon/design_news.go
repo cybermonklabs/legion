@@ -648,7 +648,6 @@ func (w *workflowRuntime) queueStoppedStep(ctx context.Context, tx pgx.Tx, issue
 		return err
 	}
 	pg.OnCommit(ctx, func() {
-		w.readIssueAgain(issue)
 		if sent {
 			w.log.Info("workflow: the step that a stop cancelled before the architect was given it is queued again, as its stop is lifted",
 				"issue", issue, "claim", token)
