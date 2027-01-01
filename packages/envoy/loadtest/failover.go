@@ -243,7 +243,7 @@ func loadSchedule(load []string) (*failoverSchedule, error) {
 	given := map[string]string{"schedule-start-minute": "0", "duration": loadDurationDefault.String()}
 	var args []string
 	for _, name := range []string{"schedule", "schedule-start-minute", "duration", "mix", "mix-hour"} {
-		if value := loadFlag(load, name); value != "" {
+		if value := loadFlag(load, name); value != "" && (name != "mix-hour" || value != mixHourPeak) {
 			given[name], args = value, append(args, "-"+name+"="+value)
 		}
 	}

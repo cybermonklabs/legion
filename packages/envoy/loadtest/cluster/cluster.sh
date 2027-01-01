@@ -1122,7 +1122,8 @@
 #       the measured run is shaped, from minute N (default 0), with no window past the source
 #       hour and no change to the pre-window. Its loadgen checks are made before up takes the
 #       lock, with the loadgen up builds: replay-plan -source mix on --reuse-copy's copy.json, or
-#       without it schedule-check, which leaves a --mix-hour peak and --plan to the check on the new
+#       without it schedule-check, which refuses a day's capture at --mix-hour peak beside a
+#       --schedule (give the schedule's hour) and leaves --plan to the check on the new
 #       copy's record. Each hub claim holds this run's writes, sized from
 #       --phase-duration, --duration and the two multiples before up makes it (The hub's data
 #       volumes, below); up holds the hub's claims and the Postgres claim
