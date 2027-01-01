@@ -327,6 +327,118 @@ func TestGoalTakesAsTheLayerBelowOnlyAPullRequestOfTheRepositoryOpenWhenTheLayer
 	}
 }
 
+// #21 is based on feature, the head branch of #20. As the window reads a chain made by hand, a
+// branch that two open pull requests are based on forks the chain, and no pull request above the
+// fork is a layer: #21 then stays on its own base, not main, at the time it is ready. The record
+// lists the pull requests based on each branch a layer is based on; a record without that list
+// decides a fork only where its own pull requests show one, and otherwise leaves the merge target
+// of the layer unknown.
+func TestGoalReadsNoLayerAboveAForkAsTheWindowDoes(t *testing.T) {
+	t.Parallel()
+	const h = time.Hour
+	chain := func(extra ...int) *goalRecord {
+		b := newGoalBuild().pr(20, 2, goalAt(-h), goalNotMerged).pr(21, 3, goalAt(-h), goalNotMerged).headed(20, "feature").based(21, "feature")
+		rows := []goalRow{goalIn(20), goalIn(21)}
+		for _, n := range extra {
+			b.pr(n, 4, goalAt(-h), goalNotMerged).based(n, "feature")
+			rows = append(rows, goalIn(n))
+		}
+		return b.group("ready", goalAt(2*h), rows...).record()
+	}
+	deep := newGoalBuild().pr(19, 1, goalAt(-h), goalNotMerged).pr(20, 2, goalAt(-h), goalNotMerged).pr(21, 3, goalAt(-h), goalNotMerged).
+		headed(19, "base-19").headed(20, "feature").based(20, "base-19").based(21, "feature").
+		group("ready", goalAt(2*h), goalIn(19), goalIn(20), goalIn(21)).record()
+	pull := func(number int, created time.Time, closed ...time.Time) map[string]any {
+		row := map[string]any{"number": number, "created_at": created.Format(time.RFC3339), "closed_at": nil}
+		if len(closed) > 0 {
+			row["closed_at"] = closed[0].Format(time.RFC3339)
+		}
+		return row
+	}
+	based := func(branch string, pulls ...map[string]any) map[string]any {
+		return map[string]any{"branch": branch, "pull_requests": pulls}
+	}
+	bases := func(list ...map[string]any) func(map[string]any) {
+		return func(record map[string]any) { record["bases"] = list }
+	}
+	noBases := func(record map[string]any) { delete(record, "bases") }
+	for _, tc := range []struct {
+		name         string
+		record       *goalRecord
+		raw          func(map[string]any)
+		want, absent []string
+	}{
+		{"a second pull request based on the branch, open when the layer is ready", chain(), bases(based("feature", pull(21, goalAt(-h)), pull(22, goalAt(-h)))),
+			[]string{"ready with a merge target other than main, not counted: #21 into feature", "top-ranked 10%: 1 of 1 ready pull requests"}, []string{"UNKNOWN: #"}},
+		{"a second pull request based on the branch, closed before the layer is ready", chain(), bases(based("feature", pull(21, goalAt(-h)), pull(22, goalAt(-h), goalAt(h)))),
+			[]string{"top-ranked 10%: 1 of 2 ready pull requests"}, []string{"not counted", "UNKNOWN: #"}},
+		{"a second pull request based on the branch, opened after the layer is ready", chain(), bases(based("feature", pull(21, goalAt(-h)), pull(22, goalAt(3*h)))),
+			[]string{"top-ranked 10%: 1 of 2 ready pull requests"}, []string{"not counted", "UNKNOWN: #"}},
+		{"a fork below the layer below", deep, bases(based("feature", pull(21, goalAt(-h))), based("base-19", pull(20, goalAt(-h)), pull(23, goalAt(-h)))),
+			[]string{"ready with a merge target other than main, not counted: #20 into base-19, #21 into base-19", "top-ranked 10%: 1 of 1 ready pull requests"}, []string{"UNKNOWN: #"}},
+		{"a record with no list, whose pull requests show no fork", chain(), noBases,
+			[]string{"UNKNOWN: #21 is ready in the window and its merge target is unknown: the record holds no read of the pull requests based on its base feature"}, []string{"not counted"}},
+		{"a record with no list, whose pull requests show the fork", chain(22), noBases,
+			[]string{"ready with a merge target other than main, not counted: #21 into feature, #22 into feature", "top-ranked 10%: 1 of 1 ready pull requests"}, []string{"UNKNOWN: #"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			report := replayGoal(t, tc.record, tc.raw).report()
+			for _, want := range tc.want {
+				if !strings.Contains(report, want) {
+					t.Errorf("the report omits %q:\n%s", want, report)
+				}
+			}
+			for _, absent := range tc.absent {
+				if strings.Contains(report, absent) {
+					t.Errorf("the report gives %q:\n%s", absent, report)
+				}
+			}
+		})
+	}
+}
+
+// #1 is ready from 06:00, and no later group leaves it out. A close without a merge ends its wait:
+// it stays in the population as a ready pull request that did not merge, with its wait up to its
+// close, and waits at no hourly reading and at neither end of the window after its close.
+func TestGoalAPullRequestClosedWithoutAMergeStopsWaitingAtItsClose(t *testing.T) {
+	t.Parallel()
+	const h = time.Hour
+	for _, tc := range []struct {
+		name         string
+		created      time.Time
+		ready        time.Time
+		closed       time.Time
+		want, absent []string
+	}{
+		{"closed in the window", goalAt(-h), goalAt(h), goalAt(2 * h), []string{"top-ranked 10%: 1 of 1 ready pull requests; median wait 1h0m0s",
+			"oldest wait of the top-ranked 10% at the hourly readings: 0s, #1 at 2026-12-09T06:00:00Z", "ready and not merged: 0 at the start, 0 at the end"}, []string{"FAIL"}},
+		{"closed before the window, while the group before it still lists it", goalAt(-3 * h), goalAt(-2 * h), goalAt(-h),
+			[]string{"2026-12-16T05:00:00Z: 0 ready pull requests"}, []string{"FAIL"}},
+		{"open to the window's end", goalAt(-h), goalAt(h), time.Time{}, []string{"top-ranked 10%: 1 of 1 ready pull requests; median wait 167h0m0s",
+			"ready and not merged: 0 at the start, 1 at the end"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newGoalBuild().pr(1, 1, tc.created, goalNotMerged).group("ready", tc.ready, goalIn(1)).record()
+			if !tc.closed.IsZero() {
+				r.PullRequests[0].ClosedAt = &tc.closed
+			}
+			report := replayGoal(t, r, nil).report()
+			for _, want := range tc.want {
+				if !strings.Contains(report, want) {
+					t.Errorf("the report omits %q:\n%s", want, report)
+				}
+			}
+			for _, absent := range tc.absent {
+				if strings.Contains(report, absent) {
+					t.Errorf("the report gives %q:\n%s", absent, report)
+				}
+			}
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestGoalJobMinutesComeFromTheFile(t *testing.T) {
 	t.Parallel()
