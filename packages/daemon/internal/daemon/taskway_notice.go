@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
@@ -132,6 +133,9 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 	if len(due) == 0 {
 		return nil
 	}
+	if left, err := n.leftTree(ctx, token); left || err != nil {
+		return err
+	}
 	var ready []store.SavedTaskLaunch
 	var sendErrors error
 	for _, row := range due {
@@ -176,6 +180,26 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 		}
 	}
 	return sendErrors
+}
+
+// taskwayTrees reads a claim and the tree its issue is placed in. The daemon's store is one: a notice then waits
+// while the claim runs in a tree its issue has left, as taskTreeHold holds a launch there.
+type taskwayTrees interface {
+	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
+	IssueTree(ctx context.Context, issue string) (string, error)
+}
+
+func (n *taskwayNotices) leftTree(ctx context.Context, token claim.Token) (bool, error) {
+	trees, ok := n.launches.(taskwayTrees)
+	if !ok {
+		return false, nil
+	}
+	c, found, err := trees.ReadClaim(ctx, token)
+	if err != nil || !found || c.Tree == "" {
+		return false, err
+	}
+	placed, err := trees.IssueTree(ctx, c.Issue)
+	return err == nil && placed != c.Tree, err
 }
 
 // dueOf keeps one state for each open launch of the claim, drops what no longer stands open, and

@@ -1470,6 +1470,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return err
 	}
 	if byCommand {
+		if attachToProcess || awaitingProcessSession {
+			if err := w.taskTreeHold(ctx, issue, m.View().Claim); err != nil {
+				return err
+			}
+		}
 		bound, err := w.bindTaskText(ctx, client, launch, binding, snapshot, confirmed, text)
 		if taskCustodyRefusal(err) {
 			w.custodyRefusals.note(w.log, launch.TaskLaunch, err)
