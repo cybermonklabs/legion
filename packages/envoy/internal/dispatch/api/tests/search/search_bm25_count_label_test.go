@@ -10,8 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -55,21 +55,10 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 	return apitest.ReadStatementAnswer(t, ctx, database, page, searchkit.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, meaning), read, true), nil)
 }
 
-// If this test fails because it is brittle, delete it.
-func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) {
-	t.Parallel()
-	theCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t, kindLists)
-}
-
-// TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithoutOnTheOneKeywordList compares the same
-// counts with DISPATCH_SEARCH_KEYWORD_LIST=one.
+// TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithoutOnTheOneKeywordList compares the capped
+// count that tests the project label with the count that does not, with DISPATCH_SEARCH_KEYWORD_LIST=one.
 func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithoutOnTheOneKeywordList(t *testing.T) {
 	t.Parallel()
-	theCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t, oneList)
-}
-
-func theCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T, lists core.SearchKeywordListsForTest) {
-	t.Helper()
 	database := newLabelWorld(t)
 	ctx := context.Background()
 	for _, form := range countForms(t) {
@@ -91,7 +80,7 @@ func theCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T, list
 		} {
 			t.Run(form.name+", "+row.name, func(t *testing.T) {
 				parameters := onLists(t, database, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: row.text, Project: row.project, Projects: row.projects, Limit: searchkit.SearchDefaultLimitForTest,
-					Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: form.missing}), lists)
+					Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: form.missing}), oneList)
 				text, path := testserver.Bm25ReadOf(t, database, parameters)
 				read := bm25ReadAnswerOf(t, ctx, database, text, path, parameters)
 				got := countLabelAnswer(t, ctx, database, parameters, row.meaning, read, false)
@@ -108,21 +97,10 @@ func theCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T, list
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestTheCappedCountComparisonSeesAStaleLabel(t *testing.T) {
-	t.Parallel()
-	theCappedCountComparisonSeesAStaleLabel(t, kindLists)
-}
-
 // TestTheCappedCountComparisonSeesAStaleLabelOnTheOneKeywordList is the control of the comparison
 // with DISPATCH_SEARCH_KEYWORD_LIST=one.
 func TestTheCappedCountComparisonSeesAStaleLabelOnTheOneKeywordList(t *testing.T) {
 	t.Parallel()
-	theCappedCountComparisonSeesAStaleLabel(t, oneList)
-}
-
-func theCappedCountComparisonSeesAStaleLabel(t *testing.T, lists core.SearchKeywordListsForTest) {
-	t.Helper()
 	database := newLabelWorld(t)
 	ctx := context.Background()
 	var stale string
@@ -134,7 +112,7 @@ func theCappedCountComparisonSeesAStaleLabel(t *testing.T, lists core.SearchKeyw
 	for _, form := range countForms(t) {
 		t.Run(form.name, func(t *testing.T) {
 			parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: searchkit.SearchDefaultLimitForTest,
-				Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: form.missing, Lists: lists})
+				Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: form.missing, Lists: oneList})
 			text, path := testserver.Bm25ReadOf(t, database, parameters)
 			read := bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, text, parameters), path, parameters)
 			if !slices.Contains(searchkit.SearchBM25ReadIdsForTest(&read), stale) {

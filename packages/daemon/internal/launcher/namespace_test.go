@@ -43,8 +43,8 @@ func (d heldDaemon) Changed(state agentrun.State) {
 	d.Daemon.Changed(state)
 }
 
-func runHeld(ctx context.Context, settings agentrun.Settings, program agentrun.Program, host agentrun.Host, daemon agentrun.Daemon) error {
-	return agentrun.Run(ctx, settings, program, host, heldDaemon{Daemon: daemon, hold: settings.Journal + heldChangedSuffix})
+func runHeld(ctx context.Context, settings agentrun.Settings, program agentrun.Program, host agentrun.Host, daemon agentrun.Daemon, to agentrun.Dispatch) error {
+	return agentrun.Run(ctx, settings, program, host, heldDaemon{Daemon: daemon, hold: settings.Journal + heldChangedSuffix}, to)
 }
 
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.

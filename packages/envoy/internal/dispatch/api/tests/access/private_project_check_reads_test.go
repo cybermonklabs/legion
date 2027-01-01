@@ -38,12 +38,9 @@ func TestAPrivateProjectsNearCopyChecksReadAsAMissingProjects(t *testing.T) {
 	read := func(login, path string) *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, login)
 	}
-	const list = "/api/v1/near-copy-checks?project="
-	listV2 := func(project string) string { return "/api/v2/projects/" + project + "/near-copy-checks" }
+	list := func(project string) string { return "/api/v2/projects/" + project + "/near-copy-checks" }
 	for _, route := range []struct{ name, private, missing, public string }{
-		{"the list", list + apitest.PrivateTestProject, list + apitest.MissingProject, list + apitest.BrokerTestProject},
-		{"the list after a row", list + apitest.PrivateTestProject + "&after=" + private, list + apitest.MissingProject + "&after=" + absent, ""},
-		{"the v2 list", listV2(apitest.PrivateTestProject), listV2(apitest.MissingProject), listV2(apitest.BrokerTestProject)},
+		{"the list", list(apitest.PrivateTestProject), list(apitest.MissingProject), list(apitest.BrokerTestProject)},
 		{"by id", "/api/v2/near-copy-checks/" + private, "/api/v2/near-copy-checks/" + absent, "/api/v2/near-copy-checks/" + public},
 	} {
 		t.Run(route.name, func(t *testing.T) {
@@ -56,11 +53,8 @@ func TestAPrivateProjectsNearCopyChecksReadAsAMissingProjects(t *testing.T) {
 				t.Errorf("%s gives the private project's text: %s", route.private, hidden.Body)
 			}
 			owner := read(apitest.BrokerTestPerson, route.private)
-			if owner.Code != http.StatusOK || route.public != "" && !strings.Contains(owner.Body.String(), planted) {
+			if owner.Code != http.StatusOK || !strings.Contains(owner.Body.String(), planted) {
 				t.Errorf("%s for the project's owner: %d %s, want 200 with the text", route.private, owner.Code, owner.Body)
-			}
-			if route.public == "" {
-				return
 			}
 			if open := read(apitest.UnlistedPerson, route.public); open.Code != http.StatusOK || !strings.Contains(open.Body.String(), planted) {
 				t.Errorf("%s: %d %s, want 200 with the public project's text", route.public, open.Code, open.Body)

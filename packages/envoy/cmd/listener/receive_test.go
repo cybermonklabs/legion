@@ -269,6 +269,12 @@ func awaitReceived(t *testing.T, received <-chan receivedMessage, within time.Du
 	}
 }
 
+func awaitReceivedPastHandBacks(t *testing.T, received <-chan receivedMessage, data string, within time.Duration, what string) {
+	t.Helper()
+	for awaitReceived(t, received, within, what+", for "+data).data != data {
+	}
+}
+
 func noneReceived(t *testing.T, received <-chan receivedMessage, within time.Duration, what string) {
 	t.Helper()
 	select {

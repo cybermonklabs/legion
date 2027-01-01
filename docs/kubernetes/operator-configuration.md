@@ -41,7 +41,7 @@ each issue's pod (every role of it alike) and the image probe's.
   A later change of it moves the record onto the new repository, its default branch and GitHub's spelling of it, in the pass that reads the change: a live Dispatch event of the issue, the hand-over the outbox completes, or a pass over Dispatch's listing, which makes the single-issue correction for each recorded issue it reads, as a live event of that issue would: the one pass over every recorded issue the daemon makes once its boot is over, or one it owes an issue whose earlier pass GitHub did not answer (below) or found the record moved.
   Each of those passes reads both role Apps' installations on the repository the change names, GitHub's spelling of it and its default branch at that moment, and writes the correction from that read alone.
   That correction is one statement in the fact's own transaction (`record.(*Postgres).CorrectIssueRepository`), so it moves nothing to the backlog, reruns nothing and opens no generation, and the record keeps the repository the issue left and the moment of the correction.
-  Under this runtime the daemon then replaces the issue's pod, since the pod holds the clone, the gh directories and the token of the repository the issue has left, and the update round carries that replacement as it carries any other: every role is asked to push its work and answer the round, and the pod is replaced once every role has answered or at the round's bound, with no rescue of what a role left unpushed ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+  Under this runtime the daemon then replaces the issue's pod, since the pod holds the clone, the gh directories and the token of the repository the issue has left, and the update round carries that replacement as it carries any other: the round asks no role anything, and the pod is replaced once nothing holds it, with no rescue of what a role left unpushed ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
   Under `runtime: tmux` the daemon replaces nothing ([How workspaces are provisioned on the host](../deployment.md#how-workspaces-are-provisioned-on-the-host)).
   The next task of each worker of the issue names the new repository, the repository the issue left and the moment of the correction, and, where the correction left the issue's pull request open on the repository the issue left, that pull request and that repository, and that the daemon applies no GitHub event of it to the issue from then on.
   The record says the same with no key of its own: the issue's `pullRequest.repo` on `GET /legion/v1/state` is the repository the pull request was opened on, which no correction moves, and `repo` beside it is the repository the issue works now.
@@ -127,9 +127,9 @@ each issue's pod (every role of it alike) and the image probe's.
   The stop leaves the issue where it stood, in its phase, and the stop frees no slot: an admission slot the issue held stays held, with no worker in it;
   an issue still waiting for a slot leaves the waiting line, because the next admission pass ends the start it was owed, unless a relaunch of that worker queued before the stop is still waiting to run.
   A stop is no claim failure, so the stop writes no workflow fact and the issue's architect is not told.
-  What starts a stopped phase worker again is the workflow's own next start of its role:
-  a backward move into its phase, the admission pass's return of a parent from `awaiting_children` into its phase once no Dispatch child under it is open, or the first run of a re-admitted tree (the root's promotion, or the admission pass that finds the tree running when its design gate opened first);
-  the retry of a held issue is a fourth, and it starts the worker only after something else has held the issue, since the stop holds nothing.
+  The workflow starts a stopped phase worker when the issue moves back into its phase or when the admission pass returns a parent from `awaiting_children` once none of its Dispatch children are open.
+  Re-admission starts the tree again when the root is promoted or when the admission pass finds the tree running if the design gate opened first.
+  Retrying a held issue also starts its worker if something else held the issue after the stop.
   Each of these brings the worker back in the session the claim kept.
 
 - **The daemon's alert topic.**
@@ -170,7 +170,7 @@ each issue's pod (every role of it alike) and the image probe's.
 
 - **`models`**, a top-level `legion.yaml` key, lists the models a role of an owner's plan may name, in the order the owner is told them: `models: [<model>, …]`.
   The listed models are `models` alone.
-  Every architect is told them in its `Legion addressing` line, right after the sentence every launch is told and before the design gate steps and the production check (`The models of this deployment, which a role of your plan can name: <m1>, <m2>.`, or `This deployment lists no model, so a role of your plan names none and starts on the default model.`).
+  Every architect is told them in its `Legion addressing` line (`The models of this deployment, which a role of your plan can name: <m1>, <m2>.`, or `This deployment lists no model, so a role of your plan names none and starts on the default model.`).
   `legion config check` prints them on one line right after the project lines (`models: <m1>, <m2>`, or `models: none` where none is named).
   The served settings carry them as `settings.models`, absent where none is named.
   The daemon reads them when it boots, so a change to `models` takes effect when the daemon restarts.
@@ -255,7 +255,7 @@ each issue's pod (every role of it alike) and the image probe's.
     A restored first-queue position whose old reason cleared names no reason.
     Each paced release names `letOutAt`, the let-out moment.
     A supervisor release also names `joinedAt`, the original join time.
-    A restored launch also names `KeptPlace`.
+    A restored launch also names `keptPlace`.
 
     For a recorded wait at the latest join, the line names `dueAtJoin`, the due moment that join was given.
     `laterThanDue` measures how much later than that the wake's work started.

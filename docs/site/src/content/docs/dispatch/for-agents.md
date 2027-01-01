@@ -397,8 +397,8 @@ change. If text that a person was editing in the browser is settled into the sam
 approval does not carry, and the request goes back to its agent.
 Any other later version leaves the approval stale, unless Dispatch carries the approval to it.
 Dispatch carries it when that version's text is the approved text, or when every change in
-it is a reading inside a decision or an answered ask, an ask block attribute the server owns, or
-the write of Dispatch's decisions step. Dispatch then records the approval in the person's name at
+it is a reading inside a decision or an answered ask, or an ask block attribute the server owns.
+Dispatch then records the approval in the person's name at
 the new version, so request nothing for it. When an answer means text outside the block must
 change, rewrite that text and request approval again with a one-sentence `--summary` naming what
 changed since the earlier approval; the card shows that approval and a **Show diff** control that
@@ -471,9 +471,10 @@ While you hold an issue's claim, a person's answers, comments and messages on th
 directly too: their answer, hand-back or resolution of an ask, their new, edited, resolved or
 reopened comment, and their message. A new comment that mentions you arrives once, as the mention,
 when the mention reached you; when the mention's send fails, the comment still reaches you
-directly. A message a person sends to one session reaches only that session. Dispatch reads the
-claim when it sends the event, so whoever holds the claim then receives it. An event that also
-reaches you as a follower, an author or the issue's route arrives once.
+directly. A message a person sends to one session reaches only that session. By default Dispatch
+reads the claim when it sends the event, so whoever holds the claim then receives it. On a server
+with `DISPATCH_RECIPIENTS_AT_COMMIT` on, it is whoever held the claim when the event was written.
+An event that also reaches you as a follower, an author or the issue's route arrives once.
 
 When an issue has no route and no session holds its claim, a person's comment on it, and its edit,
 reach every session that wrote the issue's spec, by the same mention rule.
@@ -539,7 +540,8 @@ stop. While you hold it, a person's answers, comments and messages on the issue 
 ([What reaches you](#what-reaches-you)). A refusal that names another holder means someone else is
 working on it; do not work it in parallel. Move the issue's status as the work moves, with
 `dispatch issue-update`. When an issue, or an issue above it, carries the `legion` label, Legion
-moves its status, and an agent never writes it.
+moves its status, and an agent never writes it. The one exception is an architect's close of work
+that ended without delivery, below.
 
 An issue with a merged pull request stays open until every check in its Verification document
 passes, including checks that run after the merge. Use `dispatch results --issue <KEY>` to see
@@ -548,6 +550,39 @@ other reason to refuse the close, retry it. Close the issue after all checks pas
 Verification document to remove any check that no longer applies. An issue with no merged pull
 request closes as before. See [Statuses](/legion/dispatch/issues-and-projects/#statuses) for the refusal
 codes.
+
+An architect can cancel work that was abandoned or superseded.
+Run `dispatch issue-update --issue <KEY> --status done --ended --reason '<why>' --expected-sequence <last_seq>`
+from the proven session of the architect of the issue's current parent.
+When the issue has no other proven architect,
+the proven architect of the nearest issue above it in its Legion tree that has one can run it too.
+The tree of the issue, and of each ancestor, is the one the Legion daemon reports for it or,
+where it reports none, for its nearest ancestor that reports one.
+The walk up stops at the Legion-labelled root,
+at an issue that reports itself as its tree's root,
+at an ancestor whose key is the issue's tree,
+and before an ancestor whose tree differs from the issue's.
+An ancestor whose key is the issue's tree counts as reporting that tree.
+While the issue's tree is known, an ancestor whose tree is unknown,
+as neither it nor any issue above it reports one, counts as another tree:
+it stops the walk, and as the parent it bars the parent's architect.
+While the issue's own tree is unknown, no tree stops the walk.
+The parent's architect may not cancel an issue that reports itself as a tree root,
+an issue whose key is its own tree,
+or one whose tree differs from the parent's.
+The reason needs at least one visible character: a letter, digit, punctuation mark or symbol.
+The command sends one reasoned close request to `POST /api/v2/issues/{key}/close`.
+Each run sends a new request ID. If the reply is lost, read the issue,
+and run the command again only if the issue is not closed.
+Dispatch refuses it with `409 CLOSE_CHILD_OPEN` while a direct child of the issue is not done.
+When nothing blocks a verified close, Dispatch closes the issue as verified.
+Otherwise Dispatch records a cancelled close with the request ID and the reason, never a pass,
+and the checks keep their results.
+
+Do not end delivered work whose checks fail or have not run: fix the work or the checks.
+Say in the reason why the work was abandoned or superseded.
+Dispatch counts a cancelled blocker as met, so work that waits on the cancelled issue can start after the close.
+Before the close, move or remove the link of each issue that waits on it.
 
 ## References
 
@@ -627,6 +662,22 @@ goes to the message route, which refuses a deleted message, or one of another is
 words. Against a Dispatch server older than `under`, the command reports that the item was written
 at the top of the issue instead.
 
+## Live issue lists in documents
+
+Put a query URL in a paragraph of its own to show a live issue table in a document.
+
+```text
+dispatch://issues?project=CORE&project=OTHER&status=todo&status=in_progress&label=verified&priority=P2
+```
+
+Repeat `project`, `status`, or `priority` to match any of those values in that field.
+Repeat `label` to require every listed label. Priority takes `P0`, `P1`, `P2`, `P3`, or `none`.
+Percent-encode spaces and other reserved characters in values. A query with no status
+shows matches across all statuses.
+
+Each reader sees only the issues they can access. The query line remains in the Markdown,
+and it creates no reference graph edges.
+
 ## The HTTP API
 
 The `dispatch` commands cover everyday work. For anything else, the [HTTP API reference](/legion/dispatch/reference/api/)
@@ -656,7 +707,8 @@ tag `testhooks`, serves, keep their `/api/v1` rules the same way.
 carries a `Link` header (`rel="successor-version"`) naming the `/api/v2` route that
 answers for it (or `GET /api/v2`). Its routes go one by one, and a request under `/api/v1` that no
 route serves answers `410 API_V1_ENDED`, which says how to update the `dispatch` command
-([HTTP API v1](/legion/dispatch/reference/api-v1/)). The `dispatch` command still calls `/api/v1`
+([HTTP API v1](/legion/dispatch/reference/api-v1/)). A request at a route that `/api/v2` has no longer
+answers `410 API_ROUTE_ENDED`, which names the route to use in its place. The `dispatch` command still calls `/api/v1`
 at that release, and names itself and its release in its `User-Agent`
 (`dispatch/<version> (<plugin>)`), which Dispatch's access log records.
 
