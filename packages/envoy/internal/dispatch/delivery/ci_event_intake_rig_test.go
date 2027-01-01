@@ -194,8 +194,8 @@ func newCIIntake(tuning *ciIntakeTuning, client *envoybustest.Client, pool *stor
 	if met == nil {
 		met = metrics.New()
 	}
-	lane := DedicatedCILanes[0]
-	intake := newCILane(tuning, client, pool, leases, registry, lane.Stream, lane.Durable, lane.PositionKey)
+	lane := dedicatedCILanes[0]
+	intake := newCILane(tuning, client, pool, leases, registry, lane.stream, lane.durable, lane.positionKey)
 	intake.metrics = registerCIIntakeMetrics(met, intake.replayer.Attempts)
 	intake.windowFailures = ciIntakeWindowFailures(met)
 	return intake
@@ -221,12 +221,12 @@ func (r *ciRig) startLane(durable string) (*CIIntake, func()) {
 
 func (r *ciRig) openLane(durable string) (*CIIntake, *envoybustest.Client) {
 	r.t.Helper()
-	for _, lane := range DedicatedCILanes {
-		if lane.Durable != durable {
+	for _, lane := range dedicatedCILanes {
+		if lane.durable != durable {
 			continue
 		}
 		client := r.connectIntake()
-		intake := newCILane(r.tuning, client, r.pool, storetest.RawLeases(r.t, r.pool), r.registry, lane.Stream, lane.Durable, lane.PositionKey)
+		intake := newCILane(r.tuning, client, r.pool, storetest.RawLeases(r.t, r.pool), r.registry, lane.stream, lane.durable, lane.positionKey)
 		met := metrics.New()
 		intake.metrics = registerCIIntakeMetrics(met, func() map[string]int { return nil })
 		intake.windowFailures = ciIntakeWindowFailures(met)

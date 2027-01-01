@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -32,6 +34,12 @@ var outcomeLabels = map[string][][2]string{
 	LineDropped:   {{"outcome", LineDropped}},
 	LineFailed:    {{"outcome", LineFailed}},
 	LineAbandoned: {{"outcome", LineAbandoned}},
+}
+
+// Outcomes returns the outcomes a counter of lines (NewLineCounter) serves, each at 0 until its
+// first line, in sorted order.
+func Outcomes() []string {
+	return slices.Sorted(maps.Keys(outcomeLabels))
 }
 
 type slot struct {

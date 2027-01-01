@@ -144,6 +144,22 @@ type KindReport struct {
 // earlier release's, which the census cannot hold to a node until the backfill marks them.
 func (k KindReport) Empty() bool { return k.Rows == 0 && k.Nodes == 0 && k.Unmarked == 0 }
 
+// DeclaredKind is one kind the census reads, as its projection declares it.
+type DeclaredKind struct {
+	Kind                    string
+	EmptyAgrees, MayBeEmpty bool
+}
+
+// DeclaredKinds returns the kinds the census reads, one for each of its projections, in their
+// order: what a census report can be held to without a second census.
+func DeclaredKinds() []DeclaredKind {
+	kinds := make([]DeclaredKind, 0, len(projections))
+	for _, held := range projections {
+		kinds = append(kinds, DeclaredKind{Kind: held.name, EmptyAgrees: held.emptyAgrees, MayBeEmpty: held.mayBeEmpty})
+	}
+	return kinds
+}
+
 // Difference is one disagreement: why it is one, and the row or node it was found at.
 type Difference struct{ Cause, At string }
 

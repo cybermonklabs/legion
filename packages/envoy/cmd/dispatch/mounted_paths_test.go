@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-func TestMountedPathsExportsRepresentativeRoutes(t *testing.T) {
+func TestMountedPathsExportsEveryDeclaredRoute(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	if code := runSubcommand(t.Context(), []string{"mounted-paths"}, envGetter(nil), &stdout, &stderr); code != 0 {

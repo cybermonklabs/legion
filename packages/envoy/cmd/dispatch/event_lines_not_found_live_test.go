@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -230,11 +231,12 @@ func TestEachCILaneReadHasOneLineOfItsAnswersCode(t *testing.T) {
 		return infoRequest{name: lane.name, index: index, caller: ciReadCaller, code: lane.code,
 			after: start.Add(time.Duration(from) * time.Second), before: start.Add(time.Duration(to) * time.Second), required: required}
 	}
-	copyStream := read(ciLanes[0], 0, 0, 10, true)
-	copyStream.name, copyStream.caller = ciLanes[0].reads()[1], ciStreamReadCaller
+	copyLane, receiptLane, notificationLane := ciLaneOn(t, cievidence.CopiesStream), ciLaneOn(t, cievidence.ReceiptsStream), ciLaneOn(t, testnatsstream.NotificationsStream)
+	copyStream := read(copyLane, 0, 0, 10, true)
+	copyStream.name, copyStream.caller = copyLane.reads()[1], ciStreamReadCaller
 	noCopyStream := notFoundLine(t, ciStreamReadCaller, streamNotFound, 5)
-	copies, receipts, notifications := read(ciLanes[0], 0, 0, 10, true), read(ciLanes[1], 0, 0, 10, true), read(ciLanes[2], 0, 0, 10, true)
-	lateCopy := read(ciLanes[0], 0, 0, 8, false)
+	copies, receipts, notifications := read(copyLane, 0, 0, 10, true), read(receiptLane, 0, 0, 10, true), read(notificationLane, 0, 0, 10, true)
+	lateCopy := read(copyLane, 0, 0, 8, false)
 	noStream, noDurable := notFoundLine(t, ciReadCaller, streamNotFound, 5), notFoundLine(t, ciReadCaller, consumerNotFound, 5)
 	for _, row := range []struct {
 		name  string
@@ -254,7 +256,7 @@ func TestEachCILaneReadHasOneLineOfItsAnswersCode(t *testing.T) {
 		{"one 10059 line for the copy lane's answer after the bound and the receipt lane's before it, whose window ends later",
 			[]infoRequest{lateCopy, receipts}, []keptLine{noStream}, nil},
 		{"two rounds of reads whose lines go to the receipt lane's answers before the bound and to the copy lane's after it that the receipt lane can spare",
-			[]infoRequest{lateCopy, receipts, read(ciLanes[0], 1, 20, 28, false), read(ciLanes[1], 1, 20, 40, true)},
+			[]infoRequest{lateCopy, receipts, read(copyLane, 1, 20, 28, false), read(receiptLane, 1, 20, 40, true)},
 			[]keptLine{noStream, notFoundLine(t, ciReadCaller, streamNotFound, 25), notFoundLine(t, ciReadCaller, streamNotFound, 35)}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {

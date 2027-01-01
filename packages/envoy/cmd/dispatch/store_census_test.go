@@ -111,7 +111,7 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 
 	requireTheCensusWritesNothing(t, ctx, databaseURL, func(readOnly string) {
 		report := runStoreCensus(t, readOnly)
-		requireEveryKindCarriesAPopulation(t, report, declaredCensusKinds(t, readOnly))
+		requireEveryKindCarriesAPopulation(t, report, declaredCensusKinds(t))
 		requireTheLongRoleIsCountedPastTheBound(t, report)
 		requireTheOlderAndThisBuildsRoles(t, report)
 	})
@@ -958,7 +958,7 @@ func censusCount(t *testing.T, text string) int64 {
 	return count
 }
 
-func requireEveryKindCarriesAPopulation(t *testing.T, report []kindCensus, declared []graphcensus.KindReport) {
+func requireEveryKindCarriesAPopulation(t *testing.T, report []kindCensus, declared []graphcensus.DeclaredKind) {
 	t.Helper()
 	checked := map[string]kindCensus{}
 	for _, kind := range report {
@@ -987,7 +987,7 @@ func requireEveryKindCarriesAPopulation(t *testing.T, report []kindCensus, decla
 		}
 	}
 	for kind := range checked {
-		t.Errorf("the census checked kind %s, which the census in this process does not read", kind)
+		t.Errorf("the census checked kind %s, which no projection of the census declares", kind)
 	}
 	if populated == 0 {
 		t.Errorf("the census read no kind that every store holds rows of, so this run proves nothing")

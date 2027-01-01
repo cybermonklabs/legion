@@ -626,16 +626,28 @@ func (l ciIntakeLane) reads() []infoName {
 	return []infoName{l.name, {stream: l.name.stream}}
 }
 
-var ciLanes = func() (lanes [len(delivery.DedicatedCILanes)]ciIntakeLane) {
-	for i, lane := range delivery.DedicatedCILanes {
+var ciLanes = func() []ciIntakeLane {
+	var lanes []ciIntakeLane
+	for _, lane := range delivery.DedicatedCILanes() {
 		code := streamNotFound
 		if lane.Stream == testnatsstream.NotificationsStream {
 			code = consumerNotFound
 		}
-		lanes[i] = ciIntakeLane{infoName{lane.Stream, lane.Durable}, code}
+		lanes = append(lanes, ciIntakeLane{infoName{lane.Stream, lane.Durable}, code})
 	}
 	return lanes
 }()
+
+func ciLaneOn(t *testing.T, stream string) ciIntakeLane {
+	t.Helper()
+	for _, lane := range ciLanes {
+		if lane.name.stream == stream {
+			return lane
+		}
+	}
+	t.Fatalf("the server starts no CI lane on the stream %s", stream)
+	return ciIntakeLane{}
+}
 
 var clickHouseConsumer = infoName{testnatsstream.NotificationsStream, testnatsstream.NotificationsDurable}
 

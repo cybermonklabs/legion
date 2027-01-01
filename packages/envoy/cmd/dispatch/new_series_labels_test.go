@@ -31,16 +31,24 @@ func TestNewSeriesLabelsAreBounded(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	small := newSeriesLabelSets(t, labelScale{projects: 1, issues: 3, sessions: 2, roles: 1, people: 1})
 	large := newSeriesLabelSets(t, labelScale{projects: 3, issues: 9, sessions: 5, roles: 3, people: 3})
-	sampled := 0
-	for name, sets := range large {
-		if len(sets) == 0 {
-			t.Logf("%s is declared on the larger run's /metrics with no sample, so this run checks none of its labels", name)
-			continue
-		}
-		sampled++
+	if len(large) == 0 {
+		t.Fatal("the larger run's /metrics declares no series of the server")
 	}
-	if sampled == 0 {
-		t.Fatal("the larger run's /metrics holds no sample of a series of the server")
+	for name, sets := range large {
+		why, undriven := undrivenSeries[name]
+		switch {
+		case len(sets) == 0 && undriven:
+			t.Logf("%s has no sample here: %s", name, why)
+		case len(sets) == 0:
+			t.Errorf("the larger run's /metrics declares %s with no sample, and undrivenSeries gives no reason this run leaves it unsampled", name)
+		case undriven:
+			t.Logf("%s has a sample here, though undrivenSeries says: %s", name, why)
+		}
+	}
+	for name := range undrivenSeries {
+		if _, declared := large[name]; !declared {
+			t.Errorf("undrivenSeries names %s, which the larger run's /metrics does not declare", name)
+		}
 	}
 	t.Run("every registered database sampler series is covered", func(t *testing.T) {
 		registry := metrics.New()
@@ -53,7 +61,7 @@ func TestNewSeriesLabelsAreBounded(t *testing.T) {
 	})
 	for name := range small {
 		if _, ok := large[name]; !ok {
-			t.Errorf("%s has a sample after the smaller run and none after the larger", name)
+			t.Errorf("%s is declared after the smaller run and not after the larger", name)
 		}
 	}
 	for name := range large {
@@ -67,10 +75,64 @@ func TestNewSeriesLabelsAreBounded(t *testing.T) {
 	}
 }
 
+const (
+	noCIMessage     = "no CI-lane message reaches the server's CI intake"
+	noGitHubApp     = "the server has no GitHub App, so it sends GitHub no request"
+	noListReadAhead = "no reader lists the events ahead of the order they commit in"
+	noMeaningGraph  = "the server builds no meaning vector graph and runs no prewarm or repeat pass"
+	noAgentRun      = "no agent run relays or replays a frame"
+	noCSPReport     = "no page posts a CSP report"
+	noBrokerToken   = "the server holds no broker-token verifier, so the gauge writes no sample"
+)
+
 var undrivenSeries = map[string]string{
 	"envoy_dispatch_block_index_owed_seconds":   "every write here indexes its own version; the series carries no label (TestAWriteThatLeavesItsIndexWakesThePassThatCompletesIt)",
 	"envoy_dispatch_ci_unread_undated_heads":    "the server has no GitHub App, so it runs no CI reconcile; the series carries no label (TestOldestUnreadHeadAgeIsServedByEveryProcess)",
 	"envoy_dispatch_webhook_projection_seconds": "no GitHub message reaches the delivery intake; its event and projection labels are closed sets (TestAHeadAndACheckStatesWriteAreTimed)",
+
+	"envoy_dispatch_advisory_lock_cancelled_total":       "no advisory lock take here ends its context before its batch is answered",
+	"envoy_dispatch_agent_frame_relay_seconds":           noAgentRun,
+	"envoy_dispatch_agent_replay_seconds":                noAgentRun,
+	"envoy_dispatch_broker_token_cache_capacity":         noBrokerToken,
+	"envoy_dispatch_broker_token_live_peak":              noBrokerToken,
+	"envoy_dispatch_ci_intake_applied_total":             noCIMessage,
+	"envoy_dispatch_ci_intake_apply_seconds":             noCIMessage,
+	"envoy_dispatch_ci_intake_gap_messages_total":        noCIMessage,
+	"envoy_dispatch_ci_intake_parked_total":              noCIMessage,
+	"envoy_dispatch_ci_intake_refused_total":             noCIMessage,
+	"envoy_dispatch_ci_intake_replayed_total":            noCIMessage,
+	"envoy_dispatch_ci_intake_window_failures_total":     noCIMessage,
+	"envoy_dispatch_ci_parked_retry_attempts":            noCIMessage,
+	"envoy_dispatch_ci_repair_answers_total":             noCIMessage,
+	"envoy_dispatch_csp_reports_refused_total":           noCSPReport,
+	"envoy_dispatch_csp_reports_total":                   noCSPReport,
+	"envoy_dispatch_delivery_accept_seconds":             "no GitHub webhook delivery reaches the server",
+	"envoy_dispatch_file_replacements_unguarded_total":   "no document file is replaced",
+	"envoy_dispatch_github_graphql_points_total":         noGitHubApp,
+	"envoy_dispatch_github_graphql_pool_waits_total":     noGitHubApp,
+	"envoy_dispatch_github_request_seconds":              noGitHubApp,
+	"envoy_dispatch_github_requests_total":               noGitHubApp,
+	"envoy_dispatch_legion_fence_checks_total":           "no request passes a Legion fence",
+	"envoy_dispatch_legion_fence_raises_total":           "no request passes a Legion fence",
+	"envoy_dispatch_list_gaps_dropped_total":             noListReadAhead,
+	"envoy_dispatch_list_marks_ahead_total":              noListReadAhead,
+	"envoy_dispatch_list_marks_ordered_total":            noListReadAhead,
+	"envoy_dispatch_list_read_ahead_held_total":          noListReadAhead,
+	"envoy_dispatch_list_read_ahead_statements_total":    noListReadAhead,
+	"envoy_dispatch_list_read_ahead_timeouts_total":      noListReadAhead,
+	"envoy_dispatch_list_read_ahead_turns_total":         noListReadAhead,
+	"envoy_dispatch_list_rows_read_ahead_total":          noListReadAhead,
+	"envoy_dispatch_meaning_graph_misses":                noMeaningGraph,
+	"envoy_dispatch_meaning_prewarm_bytes_total":         noMeaningGraph,
+	"envoy_dispatch_meaning_prewarm_passes_total":        noMeaningGraph,
+	"envoy_dispatch_meaning_prewarm_read_seconds_total":  noMeaningGraph,
+	"envoy_dispatch_meaning_vector_repeat_queue_rows":    noMeaningGraph,
+	"envoy_dispatch_outbox_role_forwards_held_total":     "no role here has a holder, so no role forward waits on one",
+	"envoy_dispatch_outbox_windows_total":                "the outbox hands no run of publishes to a JetStream fast batch",
+	"envoy_dispatch_overload_refusals_total":             "no request is refused for overload",
+	"envoy_dispatch_priorities_request_duration_seconds": "no request reads priorities",
+	"envoy_dispatch_result_roles_named_total":            "no result write names a role",
+	"envoy_dispatch_search_record_failures_total":        "no search is recorded, so none fails",
 }
 
 var schemaSeries = map[string]bool{

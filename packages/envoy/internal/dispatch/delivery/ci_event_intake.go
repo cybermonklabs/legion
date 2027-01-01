@@ -42,8 +42,8 @@ func CIIntakeLeaseCallers() []string {
 
 func CIIntakeDuties() []string {
 	var names []string
-	for _, lane := range DedicatedCILanes {
-		names = append(names, intakeHoldName(lane.PositionKey))
+	for _, lane := range dedicatedCILanes {
+		names = append(names, intakeHoldName(lane.positionKey))
 	}
 	return names
 }
@@ -64,9 +64,9 @@ func startDedicatedCIIntake(ctx context.Context, tuning func() *ciIntakeTuning, 
 	}
 	registry := cievents.Default()
 	var intakes []*CIIntake
-	for _, lane := range DedicatedCILanes {
-		intake := newCILane(tuning(), client, pool, leases, registry, lane.Stream, lane.Durable, lane.PositionKey)
-		if lane.Stream != cievidence.ReceiptsStream {
+	for _, lane := range dedicatedCILanes {
+		intake := newCILane(tuning(), client, pool, leases, registry, lane.stream, lane.durable, lane.positionKey)
+		if lane.stream != cievidence.ReceiptsStream {
 			intake.window = window
 		}
 		intakes = append(intakes, intake)
@@ -85,12 +85,23 @@ func startDedicatedCIIntake(ctx context.Context, tuning func() *ciIntakeTuning, 
 	}), nil
 }
 
-// DedicatedCILanes are the streams StartDedicatedCIIntake reads, each through its own durable and
-// its own position, in the order it starts them.
-var DedicatedCILanes = [...]struct{ Stream, Durable, PositionKey string }{
+var dedicatedCILanes = [...]struct{ stream, durable, positionKey string }{
 	{cievidence.CopiesStream, bus.DispatchCIDurable, bus.DispatchCICopiesPosition},
 	{cievidence.ReceiptsStream, cievidence.ReceiptsDurable, cievidence.ReceiptsDurable},
 	{bus.Stream, bus.DispatchCINotificationsDurable, bus.DispatchCINotificationsDurable},
+}
+
+// DedicatedCILane is one stream StartDedicatedCIIntake reads, through its own durable and its
+// own position.
+type DedicatedCILane struct{ Stream, Durable, PositionKey string }
+
+// DedicatedCILanes returns the lanes StartDedicatedCIIntake reads, in the order it starts them.
+func DedicatedCILanes() []DedicatedCILane {
+	lanes := make([]DedicatedCILane, 0, len(dedicatedCILanes))
+	for _, lane := range dedicatedCILanes {
+		lanes = append(lanes, DedicatedCILane{Stream: lane.stream, Durable: lane.durable, PositionKey: lane.positionKey})
+	}
+	return lanes
 }
 
 // CIIntake is one process's CI-lane intake.

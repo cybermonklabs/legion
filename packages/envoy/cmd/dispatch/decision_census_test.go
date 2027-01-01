@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -39,16 +38,13 @@ func censusBody(t *testing.T, body any) string {
 	return string(encoded)
 }
 
-func declaredCensusKinds(t *testing.T, databaseURL string) []graphcensus.KindReport {
+func declaredCensusKinds(t *testing.T) []graphcensus.DeclaredKind {
 	t.Helper()
-	report, err := graphcensus.StoreCensus(context.Background(), databaseURL, false, docs.ReturnDeclined)
-	if err != nil {
-		t.Fatalf("read the store census in this process: %v", err)
+	kinds := graphcensus.DeclaredKinds()
+	if len(kinds) == 0 {
+		t.Fatal("the census declares no projection")
 	}
-	if len(report.Kinds) == 0 {
-		t.Fatalf("the store census in this process read no kind")
-	}
-	return report.Kinds
+	return kinds
 }
 
 func storeCensusOf(t *testing.T, databaseURL, when string) (int, string) {
@@ -136,7 +132,7 @@ func TestTheStoreCensusHoldsThisChildsKindsToAServerSeededDatabase(t *testing.T)
 	if code != 0 {
 		t.Fatalf("census --store over the seeded database exited %d, want 0", code)
 	}
-	for _, kind := range declaredCensusKinds(t, databaseURL) {
+	for _, kind := range declaredCensusKinds(t) {
 		if !kind.MayBeEmpty {
 			requireCensusLine(t, printed, kind.Kind, true)
 		}

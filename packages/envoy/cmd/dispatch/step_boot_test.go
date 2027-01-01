@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -65,20 +64,15 @@ func TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass(t *testing.T
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, row.missing)
 	scrape := string(p.call(t, http.MethodGet, "/metrics", "", http.StatusOK))
-	declared := metrics.New()
-	accesslog.NewLineCounter(declared, accesslog.LinesMetric, "Access lines")
-	samples := 0
-	for sample := range strings.Lines(string(declared.Text(accesslog.LinesMetric))) {
-		if strings.HasPrefix(sample, "#") {
-			continue
-		}
-		samples++
-		if !strings.Contains(scrape, sample) {
-			t.Errorf("the first scrape while prerequisites are missing has no zero sample %s:\n%s", strings.TrimSpace(sample), scrape)
-		}
+	outcomes := accesslog.Outcomes()
+	if len(outcomes) == 0 {
+		t.Fatalf("accesslog declares no outcome of %s", accesslog.LinesMetric)
 	}
-	if samples == 0 {
-		t.Fatalf("a counter of access lines declares no sample of %s", accesslog.LinesMetric)
+	for _, outcome := range outcomes {
+		sample := accesslog.LinesMetric + `{outcome="` + outcome + `"} 0`
+		if !strings.Contains(scrape, sample+"\n") {
+			t.Errorf("the first scrape while prerequisites are missing has no zero sample %s:\n%s", sample, scrape)
+		}
 	}
 	requireStartingRoutes(t, p)
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {

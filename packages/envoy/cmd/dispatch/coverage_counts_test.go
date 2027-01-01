@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -443,8 +444,10 @@ func TestTheCoverageRoutesReadTheHeldEpochAndReleaseIt(t *testing.T) {
 func requireCoverageWriterLocks(t *testing.T, database *store.Store, upkeep, blocked bool) {
 	t.Helper()
 	tables := storetest.CoverageComparisonTables(upkeep)
-	if len(tables) == 0 {
-		t.Fatalf("the coverage comparison holds no table: upkeep=%t", upkeep)
+	for _, table := range coverageOracleTables(t, database, upkeep) {
+		if !slices.Contains(tables, table) {
+			tables = append(tables, table)
+		}
 	}
 	for _, table := range tables {
 		tx, err := database.Pool.Begin(t.Context())
@@ -466,6 +469,48 @@ func requireCoverageWriterLocks(t *testing.T, database *store.Store, upkeep, blo
 			t.Errorf("released comparison still blocks a coverage writer: upkeep=%t table=%s error=%v", upkeep, table, lockErr)
 		}
 	}
+}
+
+func coverageOracleTables(t *testing.T, database *store.Store, upkeep bool) []string {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("begin the read of the tables the coverage oracle reads: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	read := func(statement string) {
+		t.Helper()
+		rows, err := tx.Query(ctx, statement, "")
+		if err != nil {
+			t.Fatalf("run the coverage oracle: upkeep=%t: %v", upkeep, err)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the coverage oracle: upkeep=%t: %v", upkeep, err)
+		}
+	}
+	if upkeep {
+		read(upkeepCoverageSource(t))
+	} else {
+		oracles := readCoverageOracles(t)
+		read(oracles.before)
+		if _, err := tx.Exec(ctx, oracles.routeSettings); err != nil {
+			t.Fatalf("set the settings main ran its route statement under: %v", err)
+		}
+		read(oracles.route)
+	}
+	var tables []string
+	if err := tx.QueryRow(ctx, `select coalesce(array_agg(distinct c.relname::text order by c.relname::text), '{}')
+		from pg_locks l join pg_class c on c.oid = l.relation
+		where l.pid = pg_backend_pid() and l.locktype = 'relation' and l.granted
+			and c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p')`).Scan(&tables); err != nil {
+		t.Fatalf("read the tables the coverage oracle locked: %v", err)
+	}
+	if len(tables) == 0 {
+		t.Fatalf("the coverage oracle read no table: upkeep=%t", upkeep)
+	}
+	return tables
 }
 
 func requireCoverageIsMains(t *testing.T, server *dispatchProcess, database *store.Store) {
