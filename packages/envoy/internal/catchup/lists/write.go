@@ -124,7 +124,7 @@ func (k *Keeper) copy(ctx context.Context, c *call, r *reading, next stores.List
 		return err
 	}
 	wanted := next.WholeWanted != nil && (r.Copy.WholeWanted == nil || r.Copy.WholeWanted.Since != next.WholeWanted.Since)
-	r.CopyAt, r.Copy = at, next
+	r.CopyAt, r.Copy, r.recordMayBeNewer = at, next, false
 	if wanted && k.settings.Wanted != nil {
 		k.settings.Wanted(r.Session)
 	}

@@ -171,11 +171,27 @@ func (k *Keeper) record(ctx context.Context, c *call, r *reading, next stores.Se
 	if !anew && stands(r.RecordAt) && bytes.Equal(body, r.RecordAt.Value.Data) {
 		return nil
 	}
+	if r.recordMayBeNewer {
+		if err := k.copyStands(ctx, c.store, r.Session, r.CopyAt); err != nil {
+			return err
+		}
+	}
 	at, err := k.put(ctx, c, r.Session, r.RecordAt, body)
 	if err != nil {
 		return err
 	}
-	r.RecordAt, r.Record = at, next
+	r.RecordAt, r.Record, r.recordMayBeNewer = at, next, !c.wrote
+	return nil
+}
+
+func (k *Keeper) copyStands(ctx context.Context, store *stores.Store, session string, read stores.Record) error {
+	now, _, err := store.ReadListCopy(ctx, session)
+	if err != nil {
+		return k.failed(session, "the copy of the list was not read again", err)
+	}
+	if now.StoreID != read.StoreID || now.Value.Seq != read.Value.Seq {
+		return ErrChanged
+	}
 	return nil
 }
 
