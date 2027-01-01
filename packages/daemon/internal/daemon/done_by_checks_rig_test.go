@@ -845,42 +845,6 @@ func (r *doneByChecksRig) controllerNotices(kind string) []listenerPublish {
 	return got
 }
 
-func (r *doneByChecksRig) sessionStatus(issue string, c *stepClaimant, status string) int64 {
-	t := r.t
-	t.Helper()
-	r.awaitHolds(c)
-	code, body := r.agent(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{
-		"status": status, "actor": map[string]string{"kind": "session", "id": c.session},
-	})
-	if code != http.StatusOK {
-		t.Fatalf("%s's write of %s on %s = %d %s, want 200", c.token, status, issue, code, body)
-	}
-	var written createdIssue
-	if err := json.Unmarshal(body, &written); err != nil {
-		t.Fatalf("decode %s's write of %s on %s: %v", c.token, status, issue, err)
-	}
-	t.Logf("%s (session %s) wrote %s on %s in Dispatch: seq %d", c.token, c.session, status, issue, written.LastSeq)
-	return written.LastSeq
-}
-
-func (r *doneByChecksRig) awaitHolds(c *stepClaimant) {
-	t := r.t
-	t.Helper()
-	want := dispatch.RoleHolder{Role: string(c.role), Session: c.session}
-	began := time.Now()
-	var held struct {
-		Holders []dispatch.RoleHolder `json:"holders"`
-	}
-	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, fmt.Sprintf("Dispatch to name %s the %s of %s", c.session, c.role, c.issue), func() bool {
-		held.Holders = nil
-		if err := r.personRead("/api/v1/issues/"+c.issue+"/role-holders", &held); err != nil {
-			return false
-		}
-		return slices.Contains(held.Holders, want)
-	})
-	t.Logf("Dispatch names %s the %s of %s %s after the wait began", c.session, c.role, c.issue, time.Since(began).Round(time.Millisecond))
-}
-
 func (r *doneByChecksRig) editDocument(issue string, c *stepClaimant, name, content string) (int, []byte) {
 	t := r.t
 	t.Helper()
