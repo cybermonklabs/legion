@@ -29,6 +29,7 @@ go_test(
     name = "sessionmove_test",
     size = "small",
     srcs = [
+        "again_test.go",
         "back_cut_test.go",
         "back_end_test.go",
         "back_refusals_test.go",
