@@ -1,7 +1,9 @@
 package api_test
 
 import (
+	"context"
 	"crypto/ecdsa"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -306,4 +309,389 @@ func TestAnOIDCWorkloadsRegistrationAndExchangeAskTheDirectoryNothing(t *testing
 	if asked := directory.questions(); len(asked) != 0 {
 		t.Fatalf("the OIDC workload's registration and exchange asked the Directory %v, want nothing", asked)
 	}
+}
+
+// oidcWorkload is an instance of ciphertest.OIDCAccount: its uid, its token and the key its
+// session proves.
+type oidcWorkload struct {
+	uid, token string
+	key        *ecdsa.PrivateKey
+}
+
+func newOIDCWorkload(t *testing.T, r *ciphertest.Rig) oidcWorkload {
+	t.Helper()
+	uid := uuid.NewString()
+	return oidcWorkload{uid: uid, token: r.MintOIDCToken(t, ciphertest.OIDCSpace, uid), key: ciphertest.NewSigningKey(t)}
+}
+
+// registerWorkloadAt registers w for session at generation as ciphertest.DaemonAccount, bound to
+// w's key.
+func registerWorkloadAt(t *testing.T, r *ciphertest.Rig, w oidcWorkload, session string, generation int) (int, []byte) {
+	t.Helper()
+	return r.Req(t, http.MethodPost, "/v1/oauth/exchange/pod-sessions",
+		map[string]string{"Authorization": "Bearer " + r.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour)},
+		map[string]any{"pod_token": w.token, "session": session, "thumbprint": thumbprintOf(t, w.key), "generation": generation})
+}
+
+// registerRolesPodAt registers the ciphertest.ExchangeRolesAccount pod pod for session at
+// generation as ciphertest.DaemonAccount, bound to key, or to no key where key is nil.
+func registerRolesPodAt(t *testing.T, r *ciphertest.Rig, pod, session string, key *ecdsa.PrivateKey, generation int) (int, []byte) {
+	t.Helper()
+	body := map[string]any{"pod_token": r.MintAccountPodToken(t, ciphertest.ExchangeRolesAccount, pod, time.Hour), "session": session, "generation": generation}
+	if key != nil {
+		body["thumbprint"] = thumbprintOf(t, key)
+	}
+	return r.Req(t, http.MethodPost, "/v1/oauth/exchange/pod-sessions",
+		map[string]string{"Authorization": "Bearer " + r.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour)}, body)
+}
+
+func workloadTrade(t *testing.T, r *ciphertest.Rig, w oidcWorkload, session string) ciphertest.TokenResponse {
+	t.Helper()
+	return ciphertest.TokenForm(t, r.URL, w.key, ciphertest.OIDCExchangeForm(w.token, session))
+}
+
+func rolesPodTrade(t *testing.T, r *ciphertest.Rig, pod, session string, key *ecdsa.PrivateKey) ciphertest.TokenResponse {
+	t.Helper()
+	return ciphertest.TokenForm(t, r.URL, key, ciphertest.PodExchangeForm(r.MintSubjectToken(t, ciphertest.ExchangeRolesAccount, pod), session))
+}
+
+func tokenActive(t *testing.T, r *ciphertest.Rig, token string) bool {
+	t.Helper()
+	return decode[map[string]any](t, r.RawIntrospect(t, token))["active"] == true
+}
+
+func requireToken(t *testing.T, what string, answer ciphertest.TokenResponse) {
+	t.Helper()
+	if answer.Status != http.StatusOK || answer.AccessToken == "" {
+		t.Fatalf("%s = %d %s, want 200 and a token", what, answer.Status, answer.Body)
+	}
+}
+
+func requireRefusedGrant(t *testing.T, what string, answer ciphertest.TokenResponse) {
+	t.Helper()
+	if refusal := decode[map[string]any](t, answer.Body); answer.Status != http.StatusBadRequest || refusal["error"] != "invalid_grant" || answer.AccessToken != "" {
+		t.Fatalf("%s = %d %s, want 400 invalid_grant and no token", what, answer.Status, answer.Body)
+	}
+}
+
+// requireEndedByTheMove fails t unless every access token of session that rests on the
+// registration of instance, a pod's uid or a workload's, is inactive and has a row of
+// ended_rights of cause session_moved, the row the copies that cut NATS connections read.
+func requireEndedByTheMove(t *testing.T, r *ciphertest.Rig, session, instance string) {
+	t.Helper()
+	requests := oidcColumn(t, r, `select distinct request_id from oauth_access_tokens
+		where request #>> '{session,extra,session}' = $1 and (request #>> '{session,extra,session_registration}')::jsonb ->> 1 = $2
+		order by 1`, session, instance)
+	if len(requests) == 0 {
+		t.Fatalf("no access token of %s rests on the registration of %s, so this check sees no token to end", session, instance)
+	}
+	if live := oidcColumn(t, r, `select request_id from oauth_access_tokens where active and request_id = any($1)`, requests); len(live) != 0 {
+		t.Fatalf("the tokens of %s's requests %v are active after the move, want every token of %s inactive", instance, live, session)
+	}
+	rights := storetest.EndedRights(t, r.Store.Pool)
+	for _, request := range requests {
+		if want := "token " + request + " session_moved"; !slices.Contains(rights, want) {
+			t.Fatalf("ended_rights holds %v, want %q: without it no copy cuts the connections of the token the move ended", rights, want)
+		}
+	}
+}
+
+// lockWaiters is the number of the Rig database's backends that wait for a lock of a statement on
+// a session's registrations or on its name's binding, the two a trade and a move take.
+func lockWaiters(t *testing.T, r *ciphertest.Rig) int {
+	t.Helper()
+	var waiting int
+	if err := r.Store.Pool.QueryRow(testwait.Context(t), `select count(*) from pg_stat_activity
+		where datname = current_database() and wait_event_type = 'Lock'
+			and (query like '%oauth_pod_sessions%' or query like '%oauth_session_bindings%')`).Scan(&waiting); err != nil {
+		t.Fatal(err)
+	}
+	return waiting
+}
+
+// A move ends the prior assignment, its connections and grants included, before the replacement
+// can act (spec v134, Identity and sign-in): every token of the instance the session left ends,
+// and each has the row that cuts its connections at the hub, however the old instance's trade,
+// its late registration or its release falls beside the move.
+func TestAMoveEndsEveryRightOfTheInstanceItLeft(t *testing.T) {
+	t.Parallel()
+	r := ciphertest.NewRig(t, ciphertest.WithOIDCIssuer())
+	register := func(t *testing.T, w oidcWorkload, session string, generation int) {
+		t.Helper()
+		if status, body := registerWorkloadAt(t, r, w, session, generation); status != http.StatusOK {
+			t.Fatalf("registering %s for %s at generation %d = %d %s, want 200", w.uid, session, generation, status, body)
+		}
+	}
+	t.Run("the old instance's trade is open at the move", func(t *testing.T) {
+		const session = "moved-open"
+		old, moved := newOIDCWorkload(t, r), newOIDCWorkload(t, r)
+		register(t, old, session, 1)
+		requireToken(t, "the old instance's first trade", workloadTrade(t, r, old, session))
+		ctx := testwait.Context(t)
+		tx, err := r.Store.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		if _, err := tx.Exec(ctx, `select 1 from oauth_session_bindings where session = $1 for update`, session); err != nil {
+			t.Fatal(err)
+		}
+		type answered struct {
+			trade  ciphertest.TokenResponse
+			status int
+			err    error
+		}
+		open, move := make(chan answered, 1), make(chan answered, 1)
+		go func() {
+			trade, err := ciphertest.PostTokenForm(ctx, r.URL, old.key, ciphertest.OIDCExchangeForm(old.token, session))
+			open <- answered{trade: trade, err: err}
+		}()
+		for lockWaiters(t, r) == 0 {
+			select {
+			case early := <-open:
+				t.Fatalf("the old instance's trade answered %d %s, %v while the test held the session name, want it to wait", early.trade.Status, early.trade.Body, early.err)
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		body, err := json.Marshal(map[string]any{"pod_token": moved.token, "session": session, "thumbprint": thumbprintOf(t, moved.key), "generation": 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		header := http.Header{"Content-Type": {"application/json"}, "Authorization": {"Bearer " + r.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour)}}
+		go func() {
+			status, err := sendOn(ctx, http.DefaultClient, http.MethodPost, r.URL+"/v1/oauth/exchange/pod-sessions", header, string(body))
+			move <- answered{status: status, err: err}
+		}()
+		var registered *answered
+		for registered == nil && lockWaiters(t, r) < 2 {
+			select {
+			case answer := <-move:
+				registered = &answer
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		if err := tx.Commit(context.WithoutCancel(ctx)); err != nil {
+			t.Fatal(err)
+		}
+		traded := <-open
+		if registered == nil {
+			answer := <-move
+			registered = &answer
+		}
+		if traded.err != nil || registered.err != nil {
+			t.Fatalf("the open trade: %v; the move: %v", traded.err, registered.err)
+		}
+		if registered.status != http.StatusOK {
+			t.Fatalf("the move registered while the old instance's trade was open = %d, want 200", registered.status)
+		}
+		if traded.trade.Status == http.StatusOK && tokenActive(t, r, traded.trade.AccessToken) {
+			t.Fatal("the token of the old instance's trade that was open at the move is active after the move, want the move to wait for that trade and end its token")
+		}
+		requireEndedByTheMove(t, r, session, old.uid)
+		requireToken(t, "the new instance's trade", workloadTrade(t, r, moved, session))
+	})
+	t.Run("a late registration of the old instance at a lower generation", func(t *testing.T) {
+		const session = "moved-late"
+		old, moved := newOIDCWorkload(t, r), newOIDCWorkload(t, r)
+		register(t, old, session, 1)
+		requireToken(t, "the old instance's trade before the move", workloadTrade(t, r, old, session))
+		register(t, moved, session, 2)
+		status, body := registerWorkloadAt(t, r, old, session, 1)
+		if status != http.StatusConflict || decode[wireError](t, body).Code != "GENERATION_SUPERSEDED" {
+			t.Fatalf("the old instance's late registration at generation 1, after the move at 2 = %d %s, want 409 GENERATION_SUPERSEDED", status, body)
+		}
+		requireRefusedGrant(t, "the old instance's trade after its late registration", workloadTrade(t, r, old, session))
+		answer := workloadTrade(t, r, moved, session)
+		requireToken(t, "the new instance's trade after the old one's late registration", answer)
+		if !tokenActive(t, r, answer.AccessToken) {
+			t.Fatal("the new instance's token is inactive after the old one's late registration, want it active")
+		}
+		if live := oidcColumn(t, r, `select pod_uid from oauth_pod_sessions where session = $1 and released_at is null`, session); !slices.Equal(live, []string{moved.uid}) {
+			t.Fatalf("%s's live registrations are %v, want the new instance %s alone", session, live, moved.uid)
+		}
+	})
+	t.Run("the registrar released the old instance before the move", func(t *testing.T) {
+		const session = "moved-released"
+		old, moved := newOIDCWorkload(t, r), newOIDCWorkload(t, r)
+		register(t, old, session, 1)
+		requireToken(t, "the old instance's trade before the release", workloadTrade(t, r, old, session))
+		if status, body := r.Req(t, http.MethodPost, "/v1/oauth/exchange/pod-sessions/release",
+			map[string]string{"Authorization": "Bearer " + r.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour)},
+			map[string]any{"sessions": []string{session}}); status != http.StatusOK {
+			t.Fatalf("releasing %s = %d %s, want 200", session, status, body)
+		}
+		register(t, moved, session, 2)
+		requireEndedByTheMove(t, r, session, old.uid)
+	})
+	t.Run("the old instance's token has connections at the hub", func(t *testing.T) {
+		const session = "moved-cut"
+		old, moved := newOIDCWorkload(t, r), newOIDCWorkload(t, r)
+		register(t, old, session, 1)
+		requireToken(t, "the old instance's trade before the move", workloadTrade(t, r, old, session))
+		register(t, moved, session, 2)
+		requireEndedByTheMove(t, r, session, old.uid)
+	})
+}
+
+// The owner registers a moved session's existing name for the new workload under the same checks
+// (spec v134, Identity and sign-in): the name keeps its registrar, and a session moves between a
+// Kubernetes pod and an OIDC workload of the same person and project in either direction. The
+// trade of the workload it moved to takes the name, and the one it left is refused and its
+// tokens end.
+func TestASessionMovesBetweenAPodAndAnOIDCWorkloadBothWays(t *testing.T) {
+	t.Parallel()
+	r := ciphertest.NewRig(t, ciphertest.WithOIDCIssuer())
+	const session = "moved-between-kinds"
+	pod, podKey := uuid.NewString(), ciphertest.NewSigningKey(t)
+	workload := newOIDCWorkload(t, r)
+	if status, body := registerRolesPodAt(t, r, pod, session, nil, 1); status != http.StatusOK {
+		t.Fatalf("registering the pod = %d %s, want 200", status, body)
+	}
+	podToken := rolesPodTrade(t, r, pod, session, podKey)
+	requireToken(t, "the pod's trade", podToken)
+
+	if status, body := registerWorkloadAt(t, r, workload, session, 2); status != http.StatusOK {
+		t.Fatalf("registering the session for the workload = %d %s, want 200", status, body)
+	}
+	workloadToken := workloadTrade(t, r, workload, session)
+	requireToken(t, "the workload's trade after the move from the pod", workloadToken)
+	requireRefusedGrant(t, "the pod's trade after the move to the workload", rolesPodTrade(t, r, pod, session, podKey))
+	requireEndedByTheMove(t, r, session, pod)
+
+	if status, body := registerRolesPodAt(t, r, pod, session, nil, 3); status != http.StatusOK {
+		t.Fatalf("registering the session for the pod again = %d %s, want 200", status, body)
+	}
+	requireToken(t, "the pod's trade after the move back", rolesPodTrade(t, r, pod, session, podKey))
+	requireRefusedGrant(t, "the workload's trade after the move back to the pod", workloadTrade(t, r, workload, session))
+	requireEndedByTheMove(t, r, session, workload.uid)
+}
+
+// Every registration of a session takes the name's row first, so a move and a renewal of the
+// instance it leaves, and a release beside them, take turns and never deadlock: none answers 500.
+func TestMovesAndRenewalsOfOneSessionAtOnceAnswerNoServerError(t *testing.T) {
+	t.Parallel()
+	r := ciphertest.NewRig(t, ciphertest.WithOIDCIssuer())
+	const session, rounds, calls = "moved-often", 100, 5
+	a, b := newOIDCWorkload(t, r), newOIDCWorkload(t, r)
+	if status, body := registerWorkloadAt(t, r, a, session, 0); status != http.StatusOK {
+		t.Fatalf("registering the first instance = %d %s, want 200", status, body)
+	}
+	type call struct {
+		path, body string
+		header     http.Header
+	}
+	plan := make([]call, 0, rounds*calls)
+	for range rounds {
+		for i := range calls {
+			c := call{path: "/v1/oauth/exchange/pod-sessions", header: http.Header{"Content-Type": {"application/json"},
+				"Authorization": {"Bearer " + r.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour)}}}
+			var body any = map[string]any{"sessions": []string{session}}
+			switch {
+			case i == calls-1:
+				c.path += "/release"
+			case i%2 == 0:
+				body = map[string]any{"pod_token": a.token, "session": session, "thumbprint": thumbprintOf(t, a.key), "generation": 0}
+			default:
+				body = map[string]any{"pod_token": b.token, "session": session, "thumbprint": thumbprintOf(t, b.key), "generation": 0}
+			}
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.body = string(raw)
+			plan = append(plan, c)
+		}
+	}
+	ctx := testwait.Context(t)
+	var mu sync.Mutex
+	answers := map[int]int{}
+	var failed []error
+	for round := range rounds {
+		var wg sync.WaitGroup
+		for _, c := range plan[round*calls : (round+1)*calls] {
+			wg.Go(func() {
+				status, err := sendOn(ctx, http.DefaultClient, http.MethodPost, r.URL+c.path, c.header, c.body)
+				mu.Lock()
+				defer mu.Unlock()
+				if err != nil {
+					failed = append(failed, err)
+					return
+				}
+				answers[status]++
+			})
+		}
+		wg.Wait()
+	}
+	if len(failed) != 0 {
+		t.Fatalf("%d calls got no answer, the first: %v", len(failed), failed[0])
+	}
+	if answers[http.StatusInternalServerError] != 0 || answers[http.StatusOK] == 0 {
+		t.Fatalf("%d registrations and releases of one session, %d at a time, were answered %v: want no 500 and some 200", rounds*calls, calls, answers)
+	}
+}
+
+// operate.md says an instance is 1 to 256 printable bytes with no white space: a claim that holds
+// white space or a NUL names no instance, so the route refuses its registration 400
+// POD_NOT_BOUND and the exchange refuses its trade.
+func TestAnInstanceClaimWithWhiteSpaceOrANULNamesNoInstance(t *testing.T) {
+	t.Parallel()
+	r := ciphertest.NewRig(t, ciphertest.WithOIDCIssuer())
+	for _, c := range []struct{ name, instance, session string }{
+		{"a space", "a b", "instance-space"},
+		{"a newline", "a\nb", "instance-newline"},
+		{"a NUL", "a\x00b", "instance-nul"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := oidcWorkload{uid: c.instance, token: r.MintOIDCToken(t, ciphertest.OIDCSpace, c.instance), key: ciphertest.NewSigningKey(t)}
+			status, body := registerWorkloadAt(t, r, w, c.session, 1)
+			if status != http.StatusBadRequest || decode[wireError](t, body).Code != "POD_NOT_BOUND" {
+				t.Fatalf("registering an instance with %s = %d %s, want 400 POD_NOT_BOUND", c.name, status, body)
+			}
+			if rows := oidcColumn(t, r, `select pod_uid from oauth_pod_sessions where session = $1`, c.session); len(rows) != 0 {
+				t.Fatalf("the refused registration wrote %q", rows)
+			}
+			answer := workloadTrade(t, r, w, c.session)
+			if refusal := decode[map[string]any](t, answer.Body); answer.Status != http.StatusBadRequest || refusal["error"] != "invalid_request" || answer.AccessToken != "" {
+				t.Fatalf("the trade of an instance with %s = %d %s, want 400 invalid_request and no token", c.name, answer.Status, answer.Body)
+			}
+		})
+	}
+}
+
+// The exchange takes a registration only for a token of the account and the issuer it recorded,
+// and an OIDC workload's trade only on a registration bound to a key: an instance claim is its
+// issuer's to sign, so a workload whose instance names a pod's uid gets nothing of that pod's
+// registration, and a pod whose uid a workload's registration names gets nothing of that.
+func TestAnExchangeTakesOnlyARegistrationOfItsOwnAccount(t *testing.T) {
+	t.Parallel()
+	r := ciphertest.NewRig(t, ciphertest.WithOIDCIssuer())
+	t.Run("a workload whose instance names a pod registered with no key", func(t *testing.T) {
+		const session = "account-pod-keyless"
+		pod := uuid.NewString()
+		if status, body := registerRolesPodAt(t, r, pod, session, nil, 1); status != http.StatusOK {
+			t.Fatalf("registering the pod = %d %s, want 200", status, body)
+		}
+		w := oidcWorkload{uid: pod, token: r.MintOIDCToken(t, ciphertest.OIDCSpace, pod), key: ciphertest.NewSigningKey(t)}
+		answer := workloadTrade(t, r, w, session)
+		requireRefusedGrant(t, "the workload's trade on the pod's registration", answer)
+		if description, _ := decode[map[string]any](t, answer.Body)["error_description"].(string); !strings.HasPrefix(description, oauthwire.PodSessionNotRegistered+":") {
+			t.Fatalf("the workload's trade on the pod's registration = %s, want %s", answer.Body, oauthwire.PodSessionNotRegistered)
+		}
+	})
+	t.Run("a workload whose instance names a pod registered with the workload's key", func(t *testing.T) {
+		const session = "account-pod-keyed"
+		w := newOIDCWorkload(t, r)
+		if status, body := registerRolesPodAt(t, r, w.uid, session, w.key, 1); status != http.StatusOK {
+			t.Fatalf("registering the pod = %d %s, want 200", status, body)
+		}
+		requireRefusedGrant(t, "the workload's trade on the pod's registration", workloadTrade(t, r, w, session))
+	})
+	t.Run("a pod whose uid names a workload's registration", func(t *testing.T) {
+		const session = "account-workload"
+		w := newOIDCWorkload(t, r)
+		if status, body := registerWorkloadAt(t, r, w, session, 1); status != http.StatusOK {
+			t.Fatalf("registering the workload = %d %s, want 200", status, body)
+		}
+		requireRefusedGrant(t, "the pod's trade on the workload's registration", rolesPodTrade(t, r, w.uid, session, w.key))
+	})
 }
