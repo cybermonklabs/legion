@@ -38,8 +38,8 @@ go_test(
         "writer_accounts_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        "//packages/envoy:go.mod",  # keep
         "//dispatch/internal:go_tree",  # keep
+        "//packages/envoy:go.mod",  # keep
         "//packages/envoy:go_tree",  # keep
     ],
     embed = [":verify"],

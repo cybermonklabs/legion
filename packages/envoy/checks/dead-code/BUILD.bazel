@@ -116,8 +116,8 @@ dead_code_report(
         "unused.yml",
         ":testonly_srcs",
         "//:go_work",
-        "//packages/envoy/cmd/dispatch:go_tree",
         "//dispatch/internal:go_tree",
+        "//packages/envoy/cmd/dispatch:go_tree",
         "//packages/envoy/internal/dispatch:go_tree",
     ],
     flags = [
