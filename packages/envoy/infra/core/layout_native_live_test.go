@@ -53,6 +53,8 @@ type nativeStoreOnServer struct {
 	admin, near     *rigClient
 }
 
+const copiesOfAPull = 3
+
 func (s nativeStoreOnServer) body(t *testing.T, operation, consumer, filter string) []byte {
 	t.Helper()
 	ctx := rigContext(t)
@@ -75,6 +77,11 @@ func (s nativeStoreOnServer) body(t *testing.T, operation, consumer, filter stri
 		body = map[string]any{"last_by_subj": s.sample}
 	case "STREAM.MSG.DELETE":
 		body = map[string]any{"seq": seq}
+	case "CONSUMER.MSG.NEXT":
+		for range copiesOfAPull - 1 {
+			storeOn(t, s.admin.Conn, s.sample, "sample")
+		}
+		body = map[string]any{"batch": copiesOfAPull}
 	case "STREAM.PURGE":
 		body = map[string]any{"filter": s.sample}
 	case "STREAM.CREATE", "STREAM.UPDATE":
@@ -138,7 +145,8 @@ func nativeCall(entry, stream string) (subject, operation, consumer string, ok b
 }
 
 // Each call that a program's right allows on a store of the new servers gets one answer, with no error, from
-// that store. A call on a store that stands on other servers gets none.
+// that store, and a call for the next copies gets each copy that it asks for. A call on a store that stands on
+// other servers gets none.
 func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 	t.Parallel()
 	h := newNativeHub(t)
@@ -188,19 +196,20 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 				want    int
 			}
 			var asked []question
-			ask := func(subject string, body []byte, want int) *natsgo.Msg {
+			ask := func(subject string, body []byte, want int) []*natsgo.Msg {
 				t.Helper()
 				inbox := conn.NewInbox()
 				answers, err := conn.SubscribeSync(inbox)
 				require.NoError(t, err)
 				asked = append(asked, question{subject, answers, want})
 				require.NoError(t, conn.PublishRequest(subject, inbox, body))
-				if want == 0 {
-					return nil
+				var heard []*natsgo.Msg
+				for range want {
+					answer, err := answers.NextMsgWithContext(testwait.Context(t))
+					require.NoError(t, err, "%s got %d answers of %d", subject, len(heard), want)
+					heard = append(heard, answer)
 				}
-				answer, err := answers.NextMsgWithContext(testwait.Context(t))
-				require.NoError(t, err, "%s was not answered", subject)
-				return answer
+				return heard
 			}
 			reached := 0
 			for _, entry := range program.grant.Publish {
@@ -213,7 +222,7 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 					if !reader && entry != "$JS.API.INFO" {
 						want = 0
 					}
-					if answer := ask(entry, nil, want); answer != nil {
+					for _, answer := range ask(entry, nil, want) {
 						require.Empty(t, namedStore(t, entry, answer))
 					}
 					continue
@@ -240,12 +249,23 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 							filter = store.sample
 							subject = untilFilter + "." + filter
 						}
-						answer := ask(subject, store.body(t, operation, consumer, filter), 1)
-						if got := namedStore(t, subject, answer); got != "" {
-							require.Equal(t, name, got, "%s was answered by another store", subject)
+						want := 1
+						if operation == "CONSUMER.MSG.NEXT" {
+							want = copiesOfAPull
 						}
-						if operation == "STREAM.MSG.GET" {
-							require.Contains(t, string(answer.Data), `"subject":"`+store.sample+`"`, subject)
+						for i, answer := range ask(subject, store.body(t, operation, consumer, filter), want) {
+							if got := namedStore(t, subject, answer); got != "" {
+								require.Equal(t, name, got, "%s was answered by another store", subject)
+							}
+							switch operation {
+							case "STREAM.MSG.GET":
+								require.Contains(t, string(answer.Data), `"subject":"`+store.sample+`"`, subject)
+							case "CONSUMER.MSG.NEXT":
+								copied, err := answer.Metadata()
+								require.NoError(t, err, "%s was answered with %v", subject, answer.Header)
+								require.Equal(t, consumer, copied.Consumer, subject)
+								require.EqualValues(t, i+1, copied.Sequence.Consumer, "the copies of %s", subject)
+							}
 						}
 						reached++
 					}
@@ -254,8 +274,8 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 						if !ok || slices.ContainsFunc(program.grant.PublishDeny, func(deny string) bool { return bus.SubjectContains(deny, meet) }) {
 							continue
 						}
-						answer := ask(instance(meet), []byte("stored"), 1)
-						require.Equal(t, name, namedStore(t, meet, answer), "%s was stored elsewhere", meet)
+						answers := ask(instance(meet), []byte("stored"), 1)
+						require.Equal(t, name, namedStore(t, meet, answers[0]), "%s was stored elsewhere", meet)
 						reached++
 					}
 				}
@@ -267,7 +287,7 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 			require.NoError(t, conn.Flush())
 			testwait.Span(t, noAnswer, "a second answer comes as fast as the first")
 			for _, q := range asked {
-				got := min(q.want, 1)
+				got := q.want
 				for {
 					m, err := q.answers.NextMsg(1)
 					if errors.Is(err, natsgo.ErrNoResponders) {
