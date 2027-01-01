@@ -341,6 +341,7 @@ func TestTextsAtOneDistanceAreComparedInTheOrderOfTheirIDs(t *testing.T) {
 func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	time.Sleep(65 * time.Second)
 	at := store.TextVersions{Cut: built.cut.Time()}
 	identity := (&apitest.FakeEmbedder{}).Identity()
 	walked := func(statement explaintest.Statement) []string {
