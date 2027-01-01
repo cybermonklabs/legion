@@ -98,6 +98,7 @@ type clientTestHooks struct {
 	beforeSubjectsKept     func()
 	replyWaitBegins        atomic.Pointer[func()]
 	beforeConfirmedPublish atomic.Pointer[func(requestCtx context.Context)]
+	beforeArm              atomic.Pointer[func(subject string)]
 	beforeCoreSubscription atomic.Pointer[func()]
 	afterCoreSubscription  atomic.Pointer[func(*nats.Subscription)]
 	beforeDefiniteDial     atomic.Pointer[func()]
@@ -286,6 +287,15 @@ func (c *Client) beforeConfirmedPublishForTest(requestCtx context.Context) {
 	}
 	if begins := c.beforeConfirmedPublish.Load(); begins != nil {
 		(*begins)(requestCtx)
+	}
+}
+
+func (c *Client) beforeArmForTest(subject string) {
+	if c == nil {
+		return
+	}
+	if before := c.beforeArm.Load(); before != nil {
+		(*before)(subject)
 	}
 }
 
