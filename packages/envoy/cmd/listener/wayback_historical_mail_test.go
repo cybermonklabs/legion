@@ -37,6 +37,8 @@ const waybackSession = "ses_wayback_mailbox"
 
 const waybackSettle = 30 * time.Second
 
+const waybackAway = "box-b"
+
 type waybackFloor struct {
 	Name       string
 	Created    time.Time
@@ -88,7 +90,9 @@ func (r *waybackRelays) count() int {
 // each names the unanswered probe, publishes nothing and binds no permit. The released listener
 // relays the inventory-only original exactly once and never the acknowledged held original, and when
 // a listener of this build serves again, the held copy is delivered and reaches the session exactly
-// once.
+// once. From the last stop until the inventory-only copy is recorded and its delivery is UNKNOWN,
+// the session is registered on another machine, so no listener here relays its mail; then it comes
+// back to this machine.
 // ENVOY_LISTENER_OLD_CLEARS_ATOMIC says whether the released listener's start clears allow_atomic on
 // the stream that this build's listener made: true for v82, which rewrites that stream, false for
 // v70, which leaves a stream of a newer generation alone. Where it clears it, the runbook step reads
@@ -148,11 +152,15 @@ func TestTheWayBackLeavesInventoryOnlyMailToTheReleasedListenerAndDeliversHeldMa
 				assert.Empty(t, gate.BoundGone, "no delivery is bound and open at the stop")
 				assert.Empty(t, gate.Pending, "this build's listener acknowledged every held original, so the pending read must list none")
 				assert.Empty(t, gate.KeptPending, "the mailbox holds no kept mail")
+				rig.setSessionMachine(t, waybackAway)
 				waybackStop(t, current)
 			} else {
 				history := mpStartPod(t, old, rig.server.AdminURL, "pod-released-history")
 				mpWaitActive(t, history, 30*time.Second)
 				rig.enableAtomicPublish(t)
+				history.registerNATS(t, nil, waybackSession)
+				rig.requireTaken(t, rig.publishPlain(t, "released-history"))
+				rig.setSessionMachine(t, waybackAway)
 				waybackStop(t, history)
 			}
 			stopped := time.Now()
@@ -173,6 +181,8 @@ func TestTheWayBackLeavesInventoryOnlyMailToTheReleasedListenerAndDeliversHeldMa
 			report := rig.inventory(t)
 			rig.requireCustodyRow(t, report.StreamID, copySeq)
 			copyReplacement := rig.deliverWithNoListener(t, report.StreamID, copySeq)
+			rig.setSessionMachine(t, mpMachine)
+			rig.requireTaken(t, copySeq)
 
 			previous.registerNATS(t, nil, waybackSession)
 			plain := rig.publishPlain(t, "released")
@@ -318,7 +328,8 @@ func TestAHeldCopyWhoseOriginalIsStillPendingReachesTheSessionOnceOnTheWayBack(t
 // original, and the released listener relays the original and the replacement: 2 copies, 1 plus the
 // count. When the session registers again before the stop, this build's listener drops the original
 // by its delivered_sequence, the pending read lists nothing, and the session gets the replacement
-// alone.
+// alone. An offline session is registered on another machine, so no listener here relays its mail
+// until it comes back to this machine.
 // ENVOY_LISTENER_OLD_BINARY and ENVOY_LISTENER_OLD_CLEARS_ATOMIC are read as
 // TestTheWayBackLeavesInventoryOnlyMailToTheReleasedListenerAndDeliversHeldMailOnce reads them.
 func TestAnInventoryOnlyCopyReplacedAtTheForwardStepReachesTheSessionOnceOnTheWayBack(t *testing.T) {
@@ -346,6 +357,7 @@ func TestAnInventoryOnlyCopyReplacedAtTheForwardStepReachesTheSessionOnceOnTheWa
 			rig.enableAtomicPublish(t)
 			first.registerNATS(t, nil, waybackSession)
 			rig.requireTaken(t, rig.publishPlain(t, "this-build"))
+			rig.setSessionMachine(t, waybackAway)
 			waybackStop(t, first)
 
 			seen := rig.relayed.count()
@@ -359,10 +371,11 @@ func TestAnInventoryOnlyCopyReplacedAtTheForwardStepReachesTheSessionOnceOnTheWa
 			replacement := rig.requireDelivered(t, report.StreamID, original)
 			t.Logf("WAYBACK-STEP7 the forward delivery of the inventory-only copy %d, whose original is pending, published %d", original, replacement)
 			if row.returns {
-				forward.registerNATS(t, nil, waybackSession)
+				rig.setSessionMachine(t, mpMachine)
 				rig.requireRelayed(t, replacement)
 				assert.True(t, rig.settledWithin(t, replacement),
 					"this build's listener must drop the original %d by its delivered_sequence, so the mailbox's ack floor passes the replacement %d within %s", original, replacement, waybackSettle)
+				forward.registerNATS(t, nil, waybackSession)
 			}
 			gate := rig.mailGate(t, time.Time{})
 			if row.returns {
@@ -372,6 +385,10 @@ func TestAnInventoryOnlyCopyReplacedAtTheForwardStepReachesTheSessionOnceOnTheWa
 			}
 			waybackStop(t, forward)
 			previous := rig.goBack(t, old, "pod-released", clearsAtomic, released)
+			if !row.returns {
+				rig.setSessionMachine(t, mpMachine)
+				rig.requireTaken(t, replacement)
+			}
 			previous.registerNATS(t, nil, waybackSession)
 			plain := rig.publishPlain(t, "released")
 			rig.requireTaken(t, plain)
@@ -495,6 +512,14 @@ func (rig *waybackRig) applyTopology(t *testing.T) {
 			object.Replicas = 1
 			declared[i].Object = &object
 		}
+		consumers := make([]topology.Consumer, len(declared[i].Consumers))
+		copy(consumers, declared[i].Consumers)
+		for j := range consumers {
+			if consumers[j].Config.Replicas > 1 {
+				consumers[j].Config.Replicas = 1
+			}
+		}
+		declared[i].Consumers = consumers
 	}
 	conn := testnats.Connect(t, rig.server.AdminURL)
 	t.Cleanup(conn.Close)
@@ -745,6 +770,22 @@ func (rig *waybackRig) plantAside(t *testing.T, issue string) uint64 {
 	require.NoError(t, err)
 	require.False(t, ack.Duplicate)
 	return ack.Sequence
+}
+
+func (rig *waybackRig) setSessionMachine(t *testing.T, machine string) {
+	t.Helper()
+	kv, err := rig.js.KeyValue(t.Context(), bus.SessionBucket)
+	require.NoError(t, err)
+	entry, err := kv.Get(t.Context(), waybackSession)
+	require.NoError(t, err, "read %s's registration", waybackSession)
+	var record map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(entry.Value(), &record), "%s", entry.Value())
+	record["machine_id"], err = json.Marshal(machine)
+	require.NoError(t, err)
+	value, err := json.Marshal(record)
+	require.NoError(t, err)
+	_, err = kv.Update(t.Context(), waybackSession, value, entry.Revision())
+	require.NoError(t, err, "register %s on %s", waybackSession, machine)
 }
 
 func (rig *waybackRig) requireHeld(t *testing.T, seq uint64) {
