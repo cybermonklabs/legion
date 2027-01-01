@@ -112,3 +112,38 @@ func TestRunWritesThePathOrStdout(t *testing.T) {
 	require.Contains(t, stderr.String(), "usage: dispatch-grant [-listeners] [<path>]")
 	require.Empty(t, stdout.String())
 }
+
+// TestTheDocumentHoldsTheControllerEntriesButNotTheReadsTheBrokerServesFirst reads dispatch-grant.json
+// as run writes it. It holds the controller entries, and it holds neither the info of every consumer on
+// the notifications stream nor the message read of the session consumers' bucket: a deployment's broker
+// serves those two before Dispatch's grant holds them.
+func TestTheDocumentHoldsTheControllerEntriesButNotTheReadsTheBrokerServesFirst(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 0, run(nil, &stdout, &stderr), stderr.String())
+	var document grantDocument
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &document), stdout.String())
+	for _, entry := range []string{
+		"$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS",
+		"envoy.dispatch.controller-delivery.*",
+		"envoy.dispatch.controller-delivery-reply.*",
+		"envoy.dispatch.marked-expiry.v1",
+		"$JS.API.CONSUMER.INFO.DISPATCH_MARKED_EXPIRIES.dispatch-marked-expiries",
+		"$JS.API.CONSUMER.MSG.NEXT.DISPATCH_MARKED_EXPIRIES.dispatch-marked-expiries",
+		"$JS.ACK.DISPATCH_MARKED_EXPIRIES.dispatch-marked-expiries.>",
+	} {
+		require.Contains(t, document.Publish.Allow, entry, "dispatch-grant.json lacks the publish of %s", entry)
+	}
+	for _, entry := range []string{
+		"envoy.dispatch.controller-delivery.* dispatch-controller-delivery",
+		"envoy.dispatch.controller-delivery-reply.*",
+	} {
+		require.Contains(t, document.Subscribe.Allow, entry, "dispatch-grant.json lacks the subscribe of %s", entry)
+	}
+	for _, entry := range []string{
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
+	} {
+		require.NotContains(t, document.Publish.Allow, entry, "dispatch-grant.json allows the publish of %s", entry)
+	}
+}

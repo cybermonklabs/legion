@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The listener, Dispatch and edge grants allow the controller subjects: the controller delivery service and its replies, an edge's controller claim and its answers, the controller feed intake and its answers, the controller feed receipts and their stream's message read, and the marked-expiry notice with Dispatch's reads of its durable. No code of this release publishes or subscribes on these subjects yet. A broker that serves this release's grants lets a later Dispatch release use them.
+  Login level 6 prevents other logins from publishing on these subjects and on the kept lane's delivery permits and duplicates. Deploy the infrastructure release that holds level 6 and auth services that offer it before raising the hub.
+time: 2027-01-01T03:46:36Z
+custom:
+  Issue: INFRA-9487
