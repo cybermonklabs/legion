@@ -142,7 +142,7 @@ func TestReportReceiptReadsUseBothIndexKeys(t *testing.T) {
 		}
 	}
 	check("before migration", false)
-	if err := storetest.MigrateThrough(ctx, db, migration); err != nil {
+	if _, err := storetest.MigrateVersions(ctx, db, []int{migration}); err != nil {
 		t.Fatalf("migrate the populated event log: %v", err)
 	}
 	if _, err := db.BuildOwedIndexes(ctx, nil, nil); err != nil {

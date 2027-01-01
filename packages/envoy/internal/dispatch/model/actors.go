@@ -47,8 +47,11 @@ const (
 // for the records a daemon writes of an issue, its step records, its plans, its attestation
 // records, its role holders and the step_session of its own project's handoffs (api's
 // isIssueDaemon): a broker token that proves a daemon's session writes them only while it holds
-// this scope. The secrets broker grants it to the daemon's token alone, and Dispatch reads it from
-// the broker's answer (brokerTokenActor).
+// this scope. A broker token that holds it, and no other scope, and names one project also sees that
+// project in every read and every write while the project is private, whether or not the token's
+// person does (access.DaemonProject). The secrets broker grants it to the daemon's token alone, and
+// Dispatch reads it from the broker's answer (brokerTokenActor), where an answer that names it
+// beside ScopeIssueCreate gives the token neither.
 //
 // It is not in Scopes, and it must stay out. The browser's credential and the words a personal
 // token's scopes may hold both read Scopes, and neither may hold this scope: it is the daemon's
@@ -238,10 +241,8 @@ func SocketReader(ctx context.Context) (Actor, bool) {
 	return reader, ok
 }
 
-// DeliveryRankCutoverActor is Dispatch's own system actor of the project.updated events the
-// delivery-rank cutover appends (api.DeliveryRankCutover): the moment from which Dispatch ranks by
-// the one rule and a process of the release before, which ranked each project by its own setting,
-// answers no decision.
+// DeliveryRankCutoverActor is the system actor of the stored project.updated events that mark when
+// Dispatch began to rank the issues of every project by one board order.
 var DeliveryRankCutoverActor = Actor{Kind: "system", ID: "delivery-rank-cutover"}
 
 // Viewer is what one caller may see, resolved once a request (access.Resolve). Sees is every
