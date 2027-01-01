@@ -22,7 +22,11 @@ func TestALargeDocumentThatKeepsItsLinksIsStoredAsTheBaseStoresIt(t *testing.T) 
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: logger})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	upload := func(t *testing.T, name, markdown string) *httptest.ResponseRecorder {
-		return apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": name}, name, "text/markdown", []byte(markdown), "alice")
+		uploads, fields := "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": name}
+		if base := apitest.UploadBaseNamed(t, handler, uploads, name); base != nil {
+			fields["precondition"] = apitest.EncodeUploadBase(t, base)
+		}
+		return apitest.MultipartRequest(t, handler, uploads, fields, name, "text/markdown", []byte(markdown), "alice")
 	}
 	uploaded := func(t *testing.T, name, markdown string) string {
 		t.Helper()
