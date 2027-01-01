@@ -40,9 +40,7 @@ func Run(ctx context.Context, deps Deps) {
 		return
 	}
 	for ctx.Err() == nil {
-		ask, asked := deps.clock().WithTimeout(ctx, holdTTL)
-		err := deps.checkActive(ask, deps.Leases)
-		asked()
+		err := deps.checkActive(ctx, deps.Leases)
 		if err == nil {
 			deps.Holder = uuid.New()
 			var hold *duty.Hold

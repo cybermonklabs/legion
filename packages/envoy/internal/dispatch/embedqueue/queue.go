@@ -156,10 +156,7 @@ type dueBatch struct {
 
 func nextBatch(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{}, after scanCursor) (dueBatch, error) {
 	batch := dueBatch{last: after}
-	err := deps.unrecorded.forgetGone(ctx, deps.Store.Pool)
-	if err != nil {
-		return batch, err
-	}
+	var err error
 	if batch.rows, batch.last, err = scanPending(ctx, deps, inFlight, after); err != nil {
 		return batch, err
 	}
