@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -61,54 +62,89 @@ func TestAWorkerBatchWritesWhileAStepsTransactionStands(t *testing.T) {
 	requireSearchItems(t, commentsOf(storedSearchItems(t, s)), commentsOf(expectedSearchItems(t, s)))
 }
 
-// A step whose process freezes between its statement and its COMMIT loses its session at the limit
-// that each session of the store has for sitting idle in a transaction, and another process's step
-// gets the lease. The join stands: the step had published it.
+// The two kinds of work on the bm25 indexes that have a transaction, a name and a lease of their own.
+var searchIndexWorks = []struct {
+	name, application, lease, otherLease string
+	written                              string // where the rows that it must not write are counted
+	run                                  func(context.Context, *Store) error
+}{
+	{"a step", SearchIndexStepApplicationName, searchIndexCompactionLease, searchIndexWriteOutLease, "pg_stat_xact_all_tables", func(ctx context.Context, s *Store) error {
+		step, err := s.CompactSearchIndex(ctx, compactedIndex)
+		if err == nil && !step.Ran {
+			return errors.New("the step joined nothing")
+		}
+		return err
+	}},
+	{"a write-out", SearchIndexWriteOutApplicationName, searchIndexWriteOutLease, searchIndexCompactionLease, "pg_stat_xact_user_tables", func(ctx context.Context, s *Store) error {
+		return s.writeOutSearchIndex(ctx, compactedIndex)
+	}},
+}
+
+// A step or a write-out whose process freezes between its statement and its COMMIT loses its session
+// at the limit that each session of the store has for sitting idle in a transaction, and another
+// process gets the lease. The work stands: it was published before.
 //
 // Negative controls: where the pool's sessions have no such limit, or a step lifts it, the frozen
-// step keeps the lease for as long as it is frozen.
+// one keeps the lease for as long as it is frozen.
 func TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
-	s := openTestStoreWithPool(t, func(config *pgxpool.Config) {
-		config.ConnConfig.RuntimeParams[idleTransactionSetting] = "1000"
-	})
-	before := oweAJoin(t, s, 0)
-	other := connectForTest(t, ctx, s)
-	s.beforeSearchIndexStepCommit = func(context.Context, pgx.Tx) {
-		testwait.Eventually(t, "another process's step to get the lease of the frozen one", func() bool {
-			tx, err := other.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
+	for _, work := range searchIndexWorks {
+		t.Run(work.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			s := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+				config.ConnConfig.RuntimeParams[idleTransactionSetting] = "1000"
+			})
+			before := oweAJoin(t, s, 0)
+			seedSearchItemsExec(t, s, "a message in the index's memory", savedMessage, "first")
+			other := connectForTest(t, ctx, s)
+			s.beforeSearchIndexStepCommit = func(context.Context, pgx.Tx) {
+				testwait.Eventually(t, "another process to get the lease of the frozen one", func() bool {
+					tx, err := other.Begin(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() { _ = tx.Rollback(ctx) }()
+					return takeLease(t, tx, work.lease)
+				})
 			}
-			defer func() { _ = tx.Rollback(ctx) }()
-			return takeStepLease(t, tx)
+			if err := work.run(ctx, s); !ReadSQLState(err).Is(pgerrcode.IdleInTransactionSessionTimeout) {
+				t.Fatalf("%s that froze answered %v, want its session ended for sitting idle", work.name, err)
+			}
+			if after := compactionLevels(t, s); slices.Equal(after.Levels, before.Levels) {
+				t.Errorf("after %s that froze %s reads %v as before it, want its work to stand", work.name, compactedIndex, after.Levels)
+			}
 		})
-	}
-	step, err := s.CompactSearchIndex(ctx, compactedIndex)
-	if !ReadSQLState(err).Is(pgerrcode.IdleInTransactionSessionTimeout) {
-		t.Fatalf("the frozen step answered %+v, %v, want its session ended for sitting idle", step, err)
-	}
-	if after := compactionLevels(t, s); after.Levels[0] >= before.Levels[0] {
-		t.Errorf("after the frozen step %s reads %v, want its join to stand over %v", compactedIndex, after.Levels, before.Levels)
 	}
 }
 
-// A step runs under its own limits and its own name, but under its session's limit on sitting idle,
-// and its connection goes back to the pool with what it had. It writes no row of any table, which is
-// what lets a read that waits for open writers of events pass over it
-// (textVersionsOpenWritersQuery): a row of the test's own shows that the count sees one.
+// A step and a write-out each run under limits and a name of their own, but under their session's
+// limit on sitting idle, and their connection goes back to the pool with what it had. Neither writes
+// a row of a table of Dispatch, which is what lets a read that waits for open writers of events pass over
+// them (textVersionsOpenWritersQuery): a row of the test's own shows that the count sees one. A step
+// writes none of a system table either, and a write-out changes its index's row in pg_class.
 //
 // Negative controls: a step that sets no statement_timeout reads the session's; a step that writes
 // a row counts 1.
 func TestAStepHasItsOwnLimitsAndNameAndWritesNoRow(t *testing.T) {
 	t.Parallel()
+	for _, work := range searchIndexWorks {
+		t.Run(work.name, func(t *testing.T) {
+			t.Parallel()
+			migrated := openTestStore(t)
+			oweAJoin(t, migrated, 0)
+			seedSearchItemsExec(t, migrated, "a message in the index's memory", savedMessage, "first")
+			s, _ := singleConnection(t, migrated)
+			requireOwnLimitsAndNoRow(t, s, work.application, work.written, work.run)
+		})
+	}
+}
+
+func requireOwnLimitsAndNoRow(t *testing.T, s *Store, application, written string, run func(context.Context, *Store) error) {
+	t.Helper()
 	ctx := testwait.Context(t)
-	migrated := openTestStore(t)
-	oweAJoin(t, migrated, 0)
-	s, _ := singleConnection(t, migrated)
 	const settings = `select current_setting('statement_timeout'), current_setting('lock_timeout'), current_setting('idle_in_transaction_session_timeout'), current_setting('application_name')`
-	const writtenRows = `select coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del), 0)::bigint from pg_stat_xact_all_tables`
+	writtenRows := `select coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del), 0)::bigint from ` + written
 	type bounds struct{ statement, lock, idle, name string }
 	var before, inside, after bounds
 	if err := s.Pool.QueryRow(ctx, settings).Scan(&before.statement, &before.lock, &before.idle, &before.name); err != nil {
@@ -116,12 +152,12 @@ func TestAStepHasItsOwnLimitsAndNameAndWritesNoRow(t *testing.T) {
 	}
 	s.beforeSearchIndexStepCommit = func(ctx context.Context, tx pgx.Tx) {
 		if err := tx.QueryRow(ctx, settings).Scan(&inside.statement, &inside.lock, &inside.idle, &inside.name); err != nil {
-			t.Errorf("read the step's limits: %v", err)
+			t.Errorf("read the limits: %v", err)
 			return
 		}
-		var written, witness int64
-		if err := tx.QueryRow(ctx, writtenRows).Scan(&written); err != nil || written != 0 {
-			t.Errorf("the step's transaction wrote %d rows (%v), want none", written, err)
+		var rows, witness int64
+		if err := tx.QueryRow(ctx, writtenRows).Scan(&rows); err != nil || rows != 0 {
+			t.Errorf("the transaction wrote %d rows (%v), want none", rows, err)
 			return
 		}
 		if _, err := tx.Exec(ctx, `insert into search_items_queue (kind, item_id) values ('comment', 'witness')`); err != nil {
@@ -132,30 +168,40 @@ func TestAStepHasItsOwnLimitsAndNameAndWritesNoRow(t *testing.T) {
 			t.Errorf("control: after one insert the transaction counts %d rows (%v), want 1", witness, err)
 		}
 	}
-	if step, err := s.CompactSearchIndex(ctx, compactedIndex); err != nil || !step.Ran {
-		t.Fatalf("the step answered %+v, %v, want a join", step, err)
+	if err := run(ctx, s); err != nil || inside.name == "" {
+		t.Fatalf("the work answered %v (its transaction was read: %v)", err, inside.name != "")
 	}
 	if err := s.Pool.QueryRow(ctx, settings).Scan(&after.statement, &after.lock, &after.idle, &after.name); err != nil {
 		t.Fatal(err)
 	}
-	if want := (bounds{"4min", "40s", before.idle, SearchIndexStepApplicationName}); inside != want {
-		t.Errorf("the step ran under %+v, want %+v", inside, want)
+	if want := (bounds{"4min", "40s", before.idle, application}); inside != want {
+		t.Errorf("the work ran under %+v, want %+v", inside, want)
 	}
 	if after != before || after.name == inside.name {
-		t.Errorf("after the step its connection holds %+v, want what it held before it, %+v", after, before)
+		t.Errorf("after the work its connection holds %+v, want what it held before it, %+v", after, before)
 	}
 }
 
-// A search at a past time is answered for a time after a running step began, since a step writes no
-// event. Any other open transaction of the same role still ends the reach at its own start, since it
-// may write an event that carries that time, and so does one that has the name of a step without the
-// lease of the steps, or with that lease in shared mode, or the lease without the name.
+// A search at a past time is answered for a time after a running step or write-out began, since
+// neither writes an event. Any other open transaction of the same role still ends the reach at its own
+// start, since it may write an event that carries that time, and so does one that has the name without
+// the lease that goes with it, or with that lease in shared mode, or the lease without the name.
 //
 // Negative controls: a query that does not leave the step out ends the reach at the step's start; a
-// query that asks for the name alone, for the lease alone, or for the lease in any mode, answers a
-// reach after the start of the transaction that has it.
+// query that asks for the name alone, for the lease alone, for either lease, or for the lease in any
+// mode, answers a reach after the start of the transaction that has it.
 func TestAStepDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
 	t.Parallel()
+	for _, work := range searchIndexWorks {
+		t.Run(work.name, func(t *testing.T) {
+			t.Parallel()
+			requireNoHoldOnThePast(t, work.application, work.lease, work.otherLease, work.run)
+		})
+	}
+}
+
+func requireNoHoldOnThePast(t *testing.T, application, lease, otherLease string, run func(context.Context, *Store) error) {
+	t.Helper()
 	ctx := testwait.Context(t)
 	s := openTestStore(t)
 	s.TextVersionsReachMargin = 10 * time.Millisecond
@@ -189,33 +235,36 @@ func TestAStepDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
 			}
 		}
 	}
-	if _, err := s.CompactSearchIndex(ctx, compactedIndex); err != nil || !reached {
-		t.Fatalf("the step: %v (its transaction was read: %v)", err, reached)
+	if err := run(ctx, s); err != nil || !reached {
+		t.Fatalf("the work: %v (its transaction was read: %v)", err, reached)
 	}
 
 	for _, other := range []struct {
-		what                string
-		name, lease, shared bool
+		what   string
+		name   bool
+		lease  string
+		shared bool
 	}{
 		{what: "another transaction"},
-		{what: "a transaction with the name of a step and no lease", name: true},
-		{what: "a transaction with the lease of the steps and another name", lease: true},
-		{what: "a transaction with the name of a step and its lease in shared mode", name: true, shared: true},
+		{what: "a transaction with the name and no lease", name: true},
+		{what: "a transaction with the lease and another name", lease: lease},
+		{what: "a transaction with the name and the lease of the other work", name: true, lease: otherLease},
+		{what: "a transaction with the name and its lease in shared mode", name: true, shared: true},
 	} {
 		writer, err := connectForTest(t, ctx, s).Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if other.name {
-			if _, err := writer.Exec(ctx, `set local application_name = '`+SearchIndexStepApplicationName+`'`); err != nil {
+			if _, err := writer.Exec(ctx, `set local application_name = '`+application+`'`); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if other.lease && !takeStepLease(t, writer) {
+		if other.lease != "" && !takeLease(t, writer, other.lease) {
 			t.Fatalf("%s did not get the free lease", other.what)
 		}
 		if other.shared {
-			if _, err := writer.Exec(ctx, `select pg_advisory_xact_lock_shared($1, hashtext($2))`, advisorystore.LeaseNamespace, searchIndexCompactionLease); err != nil {
+			if _, err := writer.Exec(ctx, `select pg_advisory_xact_lock_shared($1, hashtext($2))`, advisorystore.LeaseNamespace, lease); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -226,6 +275,74 @@ func TestAStepDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
 		if err := writer.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// A write-out runs beside a step: while a step that has joined segments still holds its transaction
+// open, and so the lease of the steps, a write-out adds a segment to the same index and clears the note of
+// a row that was saved before. The note of a row saved in that moment would stay until the step commits,
+// since a step takes a transaction ID as it publishes its join. It has none while it joins, so then it
+// holds back no note (TestTheNotesAreClearedWhileAStepRuns).
+//
+// Negative control: a write-out under the lease of the steps answers ErrSearchIndexStepHeld and
+// leaves the note.
+func TestAWriteOutRunsBesideAStep(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	s := openTestStore(t)
+	oweAJoin(t, s, 0)
+	seedSearchItemsExec(t, s, "a message", savedMessage, "first")
+	reached := false
+	s.beforeSearchIndexStepCommit = func(context.Context, pgx.Tx) {
+		s.beforeSearchIndexStepCommit = nil
+		reached = true
+		before := compactionLevels(t, s).Levels
+		testwait.Eventually(t, "the write-out to clear every note beside the step", func() bool {
+			due, err := s.SearchItemsUnwritten(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.WriteOutSearchIndexes(ctx, due); err != nil {
+				t.Fatalf("the write-out beside a step answered %v", err)
+			}
+			return len(unwrittenNotes(t, s)) == 0
+		})
+		if after := compactionLevels(t, s).Levels; after[0] != before[0]+1 {
+			t.Errorf("beside the step the write-out moved the segments of %s from %v to %v, want one more", compactedIndex, before, after)
+		}
+	}
+	if step, err := s.CompactSearchIndex(ctx, compactedIndex); err != nil || !step.Ran || !reached {
+		t.Fatalf("the step beside a write-out answers %+v, %v (its transaction was read: %v), want its join", step, err, reached)
+	}
+}
+
+// A write-out that is cut off after it has set the option, by its server process's end, leaves the option
+// of its index off, and the next one writes the index out.
+func TestAWriteOutThatIsCutOffLeavesTheOptionOff(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	s := openTestStore(t)
+	seedSearchItemsExec(t, s, "a message", savedMessage, "first")
+	definitions := searchIndexDefinitions(t, s)
+	s.beforeSearchIndexStepCommit = func(ctx context.Context, tx pgx.Tx) {
+		s.beforeSearchIndexStepCommit = nil
+		var options string
+		if err := tx.QueryRow(ctx, `select reloptions::text from pg_class where oid = $1::text::regclass`, compactedIndex).Scan(&options); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(options, "compaction=manual") {
+			t.Errorf("inside the write-out the index has the options %s, want compaction=manual", options)
+		}
+		seedSearchItemsExec(t, s, "the end of the write-out's session", `select pg_terminate_backend($1)`, int64(BackendPID(tx)))
+	}
+	if err := s.writeOutSearchIndex(ctx, compactedIndex); err == nil {
+		t.Error("the write-out whose session ended answers no error, so its caller would clear the notes")
+	}
+	if after := searchIndexDefinitions(t, s); after != definitions {
+		t.Errorf("after the cut write-out the indexes are\n%s\nwant them as they were\n%s", after, definitions)
+	}
+	if err := s.writeOutSearchIndex(ctx, compactedIndex); err != nil {
+		t.Errorf("the next write-out answers %v", err)
 	}
 }
 
