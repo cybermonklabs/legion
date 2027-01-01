@@ -183,11 +183,7 @@ export function useMarginSheet(
   const unsent = useUnsentDrafts();
   const composeName =
     visibleArtifactId === undefined ? "" : composerNameOf(marginComposeSendKey(visibleArtifactId));
-  const keptForWords = unsent.useAway(composeName);
-  const keptDrafts = useMemo(
-    () => keptForWords.filter((away) => away.anchor !== undefined),
-    [keptForWords]
-  );
+  const keptDrafts = unsent.useAway(composeName);
   const discardKeptDraft = useCallback(
     (away: AwayDraft) =>
       unsent.forgetAway(composeName, { anchor: away.anchor, replyTo: away.replyTo }),
@@ -196,7 +192,7 @@ export function useMarginSheet(
   const asideOffered = useMemo(() => stoppedOfferOf(keptAside) !== undefined, [keptAside]);
   const composeOffers =
     pendingCompose !== undefined &&
-    (asideOffered || keptForOtherWords(keptForWords, pendingCompose.anchor, null) !== undefined);
+    (asideOffered || keptForOtherWords(keptDrafts, pendingCompose.anchor, null) !== undefined);
   const removePin = useCallback(
     (id: string) => {
       if (owner?.kind === "issue") writePin(queryClient, owner.key, { id, op: "unpin" });
@@ -443,11 +439,12 @@ export function useMarginSheet(
   );
   const closeComposer = useCallback(
     (composer: MarginComposer, returnToDocument = false) => {
-      const { artifact } = composer.anchor;
+      const { anchor, artifact } = composer;
       const atComposer =
         focusOnDocument() || document.activeElement?.closest("[data-margin-composer]") != null;
       if (
         returnToDocument &&
+        anchor !== undefined &&
         composer.kind === "comment" &&
         documentBridge?.artifactId === artifact &&
         documentBridge.focusComment !== undefined &&
@@ -455,7 +452,7 @@ export function useMarginSheet(
         sheetThreadKey === undefined
       ) {
         // Move the caret before the box disappears so its focus handoff has nothing to restore.
-        documentBridge.focusComment(composer.anchor);
+        documentBridge.focusComment(anchor);
         if (window.matchMedia(COMPACT_VIEWPORT_QUERY).matches) {
           readerClosed.current.review = false;
           setExpandedOwnerId(undefined);
@@ -481,7 +478,7 @@ export function useMarginSheet(
       documentCompose.open.kind !== "comment" &&
       !composeOffers
     ) {
-      cancelCompose(documentCompose.open.anchor.artifact, documentCompose.seq);
+      cancelCompose(documentCompose.open.artifact, documentCompose.seq);
     }
   }, [cancelCompose, composeOffers, documentCompose, isClosed]);
   const arrivedAt = useRef<string | undefined>(undefined);
@@ -545,9 +542,10 @@ export function useMarginSheet(
   const turnedAway =
     shownCompose?.turnedAway === true && shownCompose.artifact === visibleArtifactId;
   const shownComposer = useMemo<MarginComposer | undefined>(() => {
-    if (heldRequest?.anchor !== undefined) {
+    if (heldRequest !== undefined && visibleArtifactId !== undefined) {
       return {
         anchor: heldRequest.anchor,
+        artifact: visibleArtifactId,
         kind: heldRequest.kind,
         owner: heldRequest.owner,
         seq: documentCompose?.seq,
@@ -555,15 +553,16 @@ export function useMarginSheet(
       };
     }
     if (documentCompose?.open === undefined || owner === undefined) return undefined;
-    const { anchor, kind } = documentCompose.open;
+    const { anchor, artifact, kind } = documentCompose.open;
     return {
       anchor,
+      artifact,
       kind,
       owner: composerOwner(owner),
       seq: documentCompose.seq,
       turnedAway: false,
     };
-  }, [documentCompose, heldRequest, owner, turnedAway]);
+  }, [documentCompose, heldRequest, owner, turnedAway, visibleArtifactId]);
   const documentItemId = documentRoute?.item?.id;
   useEffect(() => {
     if (documentItemId !== undefined && addressActs.current?.signal.aborted !== true) {
