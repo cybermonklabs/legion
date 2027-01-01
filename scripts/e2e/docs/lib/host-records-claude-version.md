@@ -14,4 +14,4 @@ Until then the transcript has a line with the same `rowUuid`, an empty `content`
 
 `takesPromptsInATurn` says whether a person's message in a running turn is a prompt that waits for it, which holds from 2.1.333 on.
 
-`isClaudeAtLeast` compares two versions, for the schedules that need Claude Code from some version on.
+`isClaudeAtLeast` compares two versions, for the schedules that need a newer Claude Code than the worker's.
