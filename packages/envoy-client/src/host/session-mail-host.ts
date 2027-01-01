@@ -882,10 +882,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       openBefore(entry).some((other) => !other.gone.signal.aborted && isSame(other)) ||
       [...commands.values()].some((command) => command.state !== "queued" && isSame(command)) ||
       completions.some(isSame) ||
-      owed.some(isSame) ||
-      [...attempts.values()].some(
-        ({ payload }) => payload.stoppedAt !== undefined && isSame(payload)
-      );
+      owed.some(isSame);
     if (isHandled) return false;
     const begun = [...[...attempts.values()].map(({ payload }) => payload.identity), ...handOvers];
     for (const identity of begun) {
