@@ -257,6 +257,8 @@ function sameStateRow(left: AgentStateRow | undefined, right: AgentStateRow | un
     left.machine_label === right.machine_label &&
     left.state === right.state &&
     left.last_seen === right.last_seen &&
+    left.held_messages?.count === right.held_messages?.count &&
+    left.held_messages?.reason === right.held_messages?.reason &&
     sameValues(left.roles ?? [], right.roles ?? []) &&
     sameValues(left.capabilities ?? [], right.capabilities ?? [])
   );

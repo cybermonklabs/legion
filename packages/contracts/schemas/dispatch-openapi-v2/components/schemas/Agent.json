@@ -13,6 +13,9 @@
     "dir": {
       "type": "string"
     },
+    "held_messages": {
+      "$ref": "#/components/schemas/HeldMessages"
+    },
     "host": {
       "type": "string"
     },

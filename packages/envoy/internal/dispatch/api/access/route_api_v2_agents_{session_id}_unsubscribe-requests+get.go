@@ -30,7 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:     unsubscribeRequestsV2Query{},
 		Shape:     core.RouteShape{Status: http.StatusOK, Response: core.Page[unsubscribeRequest]{}},
 		NoCommand: "program-only:unsubscribe-requests",
-		Refusals: core.ListRefusals(core.SessionIDMalformedRefusal, unsubscribeRequestNotTheSessionRefusal,
+		Refusals: core.ListRefusals(core.SessionIDMalformedRefusal, core.NamedSessionNotTheSessionRefusal,
 			core.ActingSessionMismatchRefusal),
 	}
 })

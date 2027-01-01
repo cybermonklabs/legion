@@ -661,6 +661,10 @@ const SCOPED_BODY = [
     ),
   },
   {
+    match: routes([["PATCH", "/api/v2/agents/{session_id}"]]),
+    fields: exclusions(["held_messages.reason", "state or routing tags (record_unsaved)"]),
+  },
+  {
     match: routes([["PUT", "/api/v2/going-requests/{id}/cancellation"]]),
     fields: exclusions(["reason", "state or routing tags (empty, stopped or superseded)"]),
   },
