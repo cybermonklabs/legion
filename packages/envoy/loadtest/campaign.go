@@ -1184,6 +1184,7 @@ type campaignCluster interface {
 	FixRoom(ctx context.Context, name string) (string, error)
 	Paused(ctx context.Context, name string) (bool, error)
 	Resume(ctx context.Context, name string) error
+	MarkReady(ctx context.Context, name, instance string, hourUSD float64) error
 	Room(ctx context.Context, runs []string) (campaignRoom, error)
 	SwapAsked(ctx context.Context, name string) (bool, error)
 	SwapAnswer(ctx context.Context, name, answer string) error
@@ -2212,6 +2213,11 @@ func (c *campaign) copyEnded(ctx context.Context, j *campaignJob) error {
 			rec.Mark == nil || rec.Mark.SHA256 == "" || rec.Mark.Instance != inst.Name) {
 			return fmt.Errorf("the dry run's copy %s's %s holds guard_before %q, guard_after %q and the mark %+v, not refused before a mark made on its instance %s and passed after it",
 				cp.Key, campaignLastFile[j.Role], rec.GuardBefore, rec.GuardAfter, rec.Mark, inst.Name)
+		}
+		if cp.Role == campaignRolePrepare {
+			if err := c.kube.MarkReady(ctx, j.Name, inst.Name, c.st.CopyHourUSD[cp.Key]); err != nil {
+				return fmt.Errorf("the copy %s: writing on its Job that it is ready, for the clean-up: %w", cp.Key, err)
+			}
 		}
 		cp.Instance = inst.Name
 		c.say("dump %d: the copy %s is ready on %s", d.Index, cp.Key, inst.Name)
@@ -10499,6 +10505,13 @@ func (k kubeCampaignCluster) Resume(ctx context.Context, name string) error {
 		return err
 	}
 	_, err = k.kubectl(ctx, "exec", pod, "-c", "runner", "--", "touch", "/work/steps/resume")
+	return err
+}
+
+// MarkReady writes on the preparation's Job name which instance holds its ready copy and what that costs an hour. The
+// clean-up spares a copy by this mark alone, and can run when nobody reads the campaign's records any more.
+func (k kubeCampaignCluster) MarkReady(ctx context.Context, name, instance string, hourUSD float64) error {
+	_, err := k.kubectl(ctx, "annotate", "job", name, fmt.Sprintf("dispatch-loadtest/ready-copy=%s %.2f", instance, hourUSD), "--overwrite")
 	return err
 }
 
