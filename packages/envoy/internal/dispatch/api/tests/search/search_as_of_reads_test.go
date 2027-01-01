@@ -361,16 +361,18 @@ func TestTextsAtOneDistanceAreComparedInTheOrderOfTheirIDs(t *testing.T) {
 		identity, at, embed.Literal(apitest.AngledVector(0.5, 2)), embed.Literal(apitest.QueryVector())); err != nil {
 		t.Fatal(err)
 	}
-	const ids = `select array_agg(c.id) from public.search_texts_nearest('issue', $1, $2, null, $3::vector) c`
-	const sorted = `select array_agg(id order by embedding <=> $3::vector, id) from embeddings where kind = 'issue' and model = $1 and embedded_at <= $2`
-	var got, want []string
-	for sql, into := range map[string]*[]string{ids: &got, sorted: &want} {
-		if err := database.Pool.QueryRow(t.Context(), sql, identity, at, embed.Literal(apitest.QueryVector())).Scan(into); err != nil {
+	read := func(sql string) (ids []string) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), sql, identity, at, embed.Literal(apitest.QueryVector())).Scan(&ids); err != nil {
 			t.Fatal(err)
 		}
+		return ids
 	}
-	if len(want) != 200 || !slices.Equal(got, want) {
-		t.Errorf("200 texts at two distances are compared in the order\n%v\nwant the nearer first and those at one distance by id\n%v", got, want)
+	want := read(`select array_agg(id order by embedding <=> $3::vector, id) from embeddings where kind = 'issue' and model = $1 and embedded_at <= $2`)
+	for _, comparison := range []string{`public.search_texts_nearest('issue', $1, $2, null, $3::vector)`, `public.search_texts_copied('issue', $1, $2, null, $3::vector, 200)`} {
+		if got := read(`select array_agg(c.id) from ` + comparison + ` c`); len(want) != 200 || !slices.Equal(got, want) {
+			t.Errorf("%s compares 200 texts at two distances in the order\n%v\nwant the nearer first and those at one distance by id\n%v", comparison, got, want)
+		}
 	}
 }
 
