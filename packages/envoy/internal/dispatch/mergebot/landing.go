@@ -341,7 +341,7 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 	merged := 0
 	for i, m := range unit {
 		pull, err := l.reads.PullRequest(ctx, l.s.Repo, m.Number)
-		if layer, recorded := recordedMerge(merges, unit, i); err != nil && recorded {
+		if layer, recorded := recordedMerge(merges, m); err != nil && recorded {
 			pull, err = PullRequestState{Head: m.Head, Closed: true, Merged: true, MergeCommit: layer.Commit, MergedAt: layer.LandedAt}, nil
 		}
 		if err != nil {
@@ -446,10 +446,12 @@ func recoveredLandTrailers(ctx context.Context, s Staging, action MergeAction, l
 	return invalidLandTrailers(ctx, s, layers, commits, action.ID != 0 && !directTrailers)
 }
 
-func recordedMerge(merges []MergeAction, unit []Member, index int) (MergeLayer, bool) {
+func recordedMerge(merges []MergeAction, m Member) (MergeLayer, bool) {
 	for _, a := range merges {
-		if a.of(unit) && a.Layers[index].ObservedMerged && a.Layers[index].Commit != "" {
-			return a.Layers[index], true
+		for _, layer := range a.Layers {
+			if layer.Number == m.Number && layer.Head == m.Head && layer.ObservedMerged && layer.Commit != "" {
+				return layer, true
+			}
 		}
 	}
 	return MergeLayer{}, false

@@ -272,10 +272,11 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 			return errors.Join(err, readErr)
 		}
 		if without {
-			held, journalErr := l.journalHolds(ctx, *m)
+			merges, journalErr := l.store.Merges(ctx, l.s.Repo, l.s.ID)
 			if journalErr != nil {
 				return errors.Join(err, journalErr)
 			}
+			_, held := recordedMerge(merges, *m)
 			without = !held
 		}
 		if without {
@@ -439,24 +440,6 @@ func (l *landing) nextGroupGoesWithout(ctx context.Context, m Member) (bool, err
 	}
 	_, takes := memberNumber(group.Members, m.Number)
 	return !takes, nil
-}
-
-func (l *landing) journalHolds(ctx context.Context, m Member) (bool, error) {
-	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
-	if err != nil {
-		return false, err
-	}
-	members, err := l.remainingMembers(ctx)
-	if err != nil {
-		return false, err
-	}
-	for _, unit := range StagingUnits(members) {
-		if i := slices.IndexFunc(unit, func(u Member) bool { return u.Number == m.Number && u.Head == m.Head }); i >= 0 {
-			_, held := recordedMerge(merges, unit, i)
-			return held, nil
-		}
-	}
-	return false, nil
 }
 
 func (l *landing) awaitMergeCall(ctx context.Context, unit []Member, noResult int) error {
