@@ -507,7 +507,7 @@ In every other state they run as the tables' owner, since this build is of step 
 Every other statement runs on the system pool as the login that owns the tables, and the server's own access checks decide what an answer shows.
 The document socket (`/ws/doc/{room}`) reads nothing on the request pool.
 Its text is loaded once for all sockets of the document, and each of its other reads decides who may open or write the document, or gives a fact that is the same for every socket.
-The check of an open document runs as the owner, so its statement holds the whole rule: it reads the access of the socket's credential and judges the document's project by it (`socketProjectAccessSQL`).
+The check of an open document runs as the owner, so its statement holds the whole rule: it reads the access of the socket's credential and judges the document by it (`socketProjectAccessSQL`).
 
 Two functions give a rule a fact about a row that the reader may not see: `dispatch_conversation_first`, which post began a direct conversation, and `dispatch_session_of_another`, whether a session belongs to another person than the named one.
 A rule that read those tables itself would take a hidden post for the end of the conversation, and a hidden person for none.
