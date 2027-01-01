@@ -233,7 +233,11 @@ class DroppedRequiredTest(RequiredFixture):
         target = f'//{fence}:formal_model_dispatch_fence'
         for package in (fence, 'tests/models'):
             self.write(package + '/BUILD.bazel')
-        self.query_bazel({fence: [['sh_test', 'other_test', []]], 'tests/models': [['sh_test', 'model_test', []]]})
+        self.query_bazel({
+            fence: [['sh_test', 'other_test', []]],
+            'tests/models': [['sh_test', 'model_test', []]],
+            'scripts': [['sh_test', 'check_biome_tree_rest', []]],
+        })
         self.base = self.commit()
         self.write('tests/models/manifest.json', 'changed')
         head = self.commit()
