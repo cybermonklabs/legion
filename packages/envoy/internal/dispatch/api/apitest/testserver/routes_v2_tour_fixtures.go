@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -189,7 +190,7 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 		DashboardAssets:          HoldingSourceMap(apitest.TourSourceMap),
 		Identity:                 principals,
 		Admins:                   []string{"alice"},
-		Tracer:                   tracer,
+		Tracer:                   storetest.BoundingWaits(tracer),
 		Metrics:                  metrics.New(),
 		Telemetry:                eventStore.Reader(),
 		CiStamps:                 StampedCIStamps{},

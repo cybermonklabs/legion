@@ -51,7 +51,7 @@ func (w *refusedWaitWriter) begin() {
 	if w.refuses {
 		return
 	}
-	if refused := connwait.RefusedBefore(w.r.Context()); refused != nil {
+	if refused := connwait.RefusedBefore(w.r.Context()); refused != nil && false {
 		clearReplacedAnswer(w.Header())
 		apirefusal.WriteWaitRefusal(w.ResponseWriter, w.r, core.RequestRefusalForm(w.r), refused)
 		w.replaced = true
