@@ -80,13 +80,16 @@ func newAgainRigOn(t *testing.T, reader core.PodReader, database *store.Store) (
 		apitest.WantStatus(t, "GET "+target, response, http.StatusOK)
 		return response.Body.String()
 	}
-	return f, read, func() {
-		apitest.AccessWrite(t, f.Rig.Database, "make SEEN private", func(tx pgx.Tx) error {
-			_, _, err := access.SetVisibility(t.Context(), tx, f.Rig.Deps.Events, apitest.SightSeen, model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
-			return err
-		})
-		api.ServerSocketAccessForTest(f.Rig.Served).Invalidate()
-	}
+	return f, read, func() { makePrivate(t, f, apitest.SightSeen) }
+}
+
+func makePrivate(t *testing.T, f *testserver.SightFixture, project string) {
+	t.Helper()
+	apitest.AccessWrite(t, f.Rig.Database, "make "+project+" private", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, f.Rig.Deps.Events, project, model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	api.ServerSocketAccessForTest(f.Rig.Served).Invalidate()
 }
 
 // Each read names againUnplaced, so it asks for the bindings also where it brings no pod.
