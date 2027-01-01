@@ -87,6 +87,7 @@ Where the Dispatch commit's `e2e/run-github-listener.sh` provisions the operator
 It is the listener commit's own where that commit holds `internal/testnats/cmd/fixturebuckets`, else a copy of the Dispatch commit's from the verified binaries, which the step's log names; the step fails, naming why, where neither exists.
 Where that script provisions nothing, the step places no `fixturebuckets`.
 The Go builds, `verified-binaries`, `listener` and `static-binaries`, print the SHA-256 of each binary they made.
+At a Dispatch commit older than the move to `cmd/dispatchd`, each build and test of the server takes the server's directory before the move in its place.
 
 ## Everything the run takes is its own
 
@@ -159,7 +160,7 @@ The steps, by check:
   `go-store` and `go-github`, as above;
   `go-githuboauth`, `go test -tags testhooks -count=1 -v ./internal/dispatch/githuboauth/`;
   `go-routes`, `go test -tags testhooks -count=1 -v -run 'GitHubLink|BrowserPrincipal' ./internal/dispatch/routes/`;
-  `go-cmd-dispatch`, `go test -tags testhooks -count=1 -v -run 'Settings|README|GitHub' -skip '^TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository$' ./cmd/dispatchd/`, which skips the one test it matches that needs ClickHouse, since the driver starts none;
+  `go-cmd-dispatch`, `go test -tags testhooks -count=1 -v -run 'Settings|README|GitHub' -skip '^TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository$' ./cmd/dispatchd/`, which skips the one test it matches that needs ClickHouse, since the driver starts none (a Dispatch commit older than the move gets the server's directory before the move);
   `account-list` and `account`, `e2e/github-account-link.multiprocess.e2e.ts` under the verified profile, whose identity rows also run against the signed-IAP pair `DISPATCH_E2E_IAP_SERVER_BIN` names
 
 - `c-snippet-events`

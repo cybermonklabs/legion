@@ -44,7 +44,7 @@ LOADTEST_ENV = {
             "command": "envoy-dispatch",
             "binaries": [{
                 "flags": [],
-                "path": "$(rlocationpath //packages/envoy/cmd/dispatchd)",
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatchd:dispatch)",
             }],
         },
         {
@@ -556,8 +556,8 @@ go_test(
         ":common_scripts",  # keep
         "//bazel/postgres",  # keep
         "//bazel/postgres:bin_postgres",  # keep
-        "//packages/envoy/cmd/dispatchd",  # keep
         "//packages/envoy/cmd/dispatch-seed",  # keep
+        "//packages/envoy/cmd/dispatchd:dispatch",  # keep
         "//packages/envoy/cmd/listener",  # keep
         "//packages/envoy/cmd/listener:listener_test_identity_armed",  # keep
     ],
@@ -994,6 +994,7 @@ tool_harness_test(
         "go_sdk",
         "go_stdlib",
         "jq",
+        "tar",
     ],
 )
 

@@ -41,7 +41,7 @@ BUS = ENVOY + '/internal/bus'
 TELEMETRY = ENVOY + '/internal/dispatch/telemetry'
 CONTROLS = f'//{PROGRAMS}/listener:control_'
 CONTROL_PATCHES = PROGRAMS + '/listener/faults/'
-MEMORY = tuple(f'//{PROGRAMS}/dispatch:{name}' for name in ('dispatch_full_margin_memory_', 'dispatch_memory_', 'results_rules_'))
+MEMORY = tuple(f'//{PROGRAMS}/dispatchd:{name}' for name in ('dispatch_full_margin_memory_', 'dispatch_memory_', 'results_rules_'))
 MEMORY_PLANS = [{*names.split(), 'programs', 'other'} for names in
                 ('tools', 'vets', 'tools vets', 'layout web vets', 'layout web tools vets')]
 LAYOUT_TESTS = ('//packages/dispatch:e2e_layout_shard_', '//packages/dispatch:e2e_multiprocess_dashboard_')
@@ -61,7 +61,7 @@ def plan(packages):
     def touches(root):
         return any(inside(package, root) for package in packages)
 
-    dispatch = PROGRAMS + '/dispatch' in packages
+    dispatch = PROGRAMS + '/dispatchd' in packages
     if dispatch and touches(API) or any(api_code(package) for package in packages):
         packages = packages | {API}
     plugins = {'packages/pi-envoy', 'packages/claude-envoy'} <= packages
@@ -144,7 +144,7 @@ def plan(packages):
 
 def assign(label, parts, *, separate_listener, listener_on_tools, share_tools):
     package = label[2:].partition(':')[0]
-    if 'dispatch' in parts and package == PROGRAMS + '/dispatch':
+    if 'dispatch' in parts and package == PROGRAMS + '/dispatchd':
         return 'dispatch'
     if listener_on_tools and package == PROGRAMS + '/listener':
         return 'tools'
@@ -190,7 +190,7 @@ def divide(labels, parts):
     if len(set(labels)) != len(labels):
         sys.exit('Duplicate target in the required selection.')
     separate_listener = ('programs' in parts and ('api' in parts or 'vets' in parts) and
-                         any(label.startswith(f'//{PROGRAMS}/dispatch:') for label in labels))
+                         any(label.startswith(f'//{PROGRAMS}/dispatchd:') for label in labels))
     rest = [name for name in parts if name not in ('memory', 'controls', *GRAPH_PARTS)]
     share_api = (separate_listener and set(rest) == {'tools', 'programs', 'vets', 'other'} and
                  {ENVOY + '/loadtest', ENVOY + '/internal/dispatch/store'} <=
@@ -229,11 +229,11 @@ def planned_parts(base, head):
     selector = runpy.run_path(str(Path(__file__).with_name('ci-required.py')))
     packages, modules, paths, graph = selector['owners'](base, head)
     parts = plan(packages | modules)
-    if PROGRAMS + '/dispatch' in packages and set(parts) in MEMORY_PLANS:
+    if PROGRAMS + '/dispatchd' in packages and set(parts) in MEMORY_PLANS:
         parts = [*parts[:-1], 'memory', 'other']
     if PROGRAMS + '/listener' in packages and any(
             path.startswith(CONTROL_PATCHES) and path.endswith('.patch') for path in paths):
-        if not parts and PROGRAMS + '/dispatch' in packages:
+        if not parts and PROGRAMS + '/dispatchd' in packages:
             parts = ['dispatch', 'controls', 'other']
         else:
             parts = [*parts[:-1], 'controls', 'other']

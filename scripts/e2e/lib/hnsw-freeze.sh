@@ -170,7 +170,9 @@ case "$mode" in
     run_stage baseline-fetch "$output/builds/baseline-fetch.log" fetch_baseline
     mkdir "$work/base"
     run_stage baseline-archive "$output/builds/baseline-archive.log" archive_baseline
-    build dispatch-main "$work/base" ./cmd/dispatchd -tags testhooks -ldflags "-X main.buildCommit=$base"
+    pkg=./cmd/dispatchd
+    [ -d "$work/base/packages/envoy/cmd/dispatchd" ] || pkg=./cmd/dispatch
+    build dispatch-main "$work/base" "$pkg" -tags testhooks -ldflags "-X main.buildCommit=$base"
     build dispatch-seed "$root" ./cmd/dispatch-seed
     run_stage seed-proof "$output/seed.log" \
       "$output/bin/freeze-test" --mode seed --binary "$output/bin/dispatch-head" \

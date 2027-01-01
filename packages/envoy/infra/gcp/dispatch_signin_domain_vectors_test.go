@@ -26,7 +26,7 @@ type dispatchDomainVectorSet struct {
 
 func readDispatchDomainVectors(t *testing.T) dispatchDomainVectors {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "cmd", "dispatch", "testdata", "signin-domain-vectors.json"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "cmd", "dispatchd", "testdata", "signin-domain-vectors.json"))
 	require.NoError(t, err)
 	var vectors dispatchDomainVectors
 	require.NoError(t, json.Unmarshal(raw, &vectors))

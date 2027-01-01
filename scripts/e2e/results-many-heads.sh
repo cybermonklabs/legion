@@ -152,8 +152,10 @@ git -C "$work/baseline-git" fetch -q --depth 1 origin "$baseline" ||
   fail "could not fetch the baseline $baseline from the checkout's origin"
 git -C "$work/baseline-git" archive "$baseline" packages/envoy | tar -x -C "$work/baseline-src" ||
   fail "could not take packages/envoy out of the baseline $baseline"
-go -C "$work/baseline-src/packages/envoy" build -tags testhooks -o "$base_bin" ./cmd/dispatchd ||
-  fail "the baseline's ./cmd/dispatchd did not build"
+pkg=./cmd/dispatchd
+[ -d "$work/baseline-src/packages/envoy/cmd/dispatchd" ] || pkg=./cmd/dispatch
+go -C "$work/baseline-src/packages/envoy" build -tags testhooks -o "$base_bin" "$pkg" ||
+  fail "the baseline's $pkg did not build"
 head_sha256=$(sha256sum "$head_bin" | cut -c1-64)
 base_sha256=$(sha256sum "$base_bin" | cut -c1-64)
 note "head envoy-dispatch $head_commit sha256 $head_sha256"

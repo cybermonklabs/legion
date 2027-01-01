@@ -215,7 +215,7 @@ func TestProofCheckoutRootLayouts(t *testing.T) {
 		t.Run(layout.name, func(t *testing.T) {
 			root := t.TempDir()
 			files := map[string]string{
-				"packages/daemon/cmd/legion/main.go":  "package main\n\nfunc main() {}\n",
+				"packages/daemon/cmd/legion/main.go":   "package main\n\nfunc main() {}\n",
 				"packages/envoy/cmd/dispatchd/main.go": "package main\n\nfunc main() {}\n",
 			}
 			for path, body := range layout.metadata {

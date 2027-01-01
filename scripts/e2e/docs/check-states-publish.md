@@ -115,7 +115,9 @@ Built from main at `c508a7cd4444f`, whose server withholds `check.state_changed`
 
 ```sh
 git -C <checkout> worktree add --detach "$TMPDIR/<withholding tree>" c508a7cd4444f
-go -C "$TMPDIR/<withholding tree>/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-withholds" ./cmd/dispatchd
+pkg=./cmd/dispatchd
+[ -d "$TMPDIR/<withholding tree>/packages/envoy/cmd/dispatchd" ] || pkg=./cmd/dispatch
+go -C "$TMPDIR/<withholding tree>/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-withholds" "$pkg"
 DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-withholds" bash scripts/e2e/check-states-publish.sh
 # → FAIL open-head, FAIL former-head, FAIL new-result, FAIL test-handoff and
 #   FAIL test-handoff-unsettled, each on "0 check.state_changed envelope(s) of ACME-1 came after …";

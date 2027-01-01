@@ -112,7 +112,9 @@ Built from main at `e3ffe20cd5e`, whose answers read carries no cursor, the same
 ```sh
 mkdir -p "$TMPDIR/main-src"
 git --git-dir=<the checkout's git directory> archive e3ffe20cd5e packages/envoy | tar -x -C "$TMPDIR/main-src"
-go -C "$TMPDIR/main-src/packages/envoy" build -o "$TMPDIR/envoy-dispatch-main" ./cmd/dispatchd
+pkg=./cmd/dispatchd
+[ -d "$TMPDIR/main-src/packages/envoy/cmd/dispatchd" ] || pkg=./cmd/dispatch
+go -C "$TMPDIR/main-src/packages/envoy" build -o "$TMPDIR/envoy-dispatch-main" "$pkg"
 DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-main" bash scripts/e2e/answers-cursor.sh
 # → FAIL full-read: the full read of the present with no max_chars answers no cursor
 #   (members items, session_id, since, total), want one; exit 1

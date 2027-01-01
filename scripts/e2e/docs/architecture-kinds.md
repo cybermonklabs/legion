@@ -120,7 +120,9 @@ The sync then passes, and the run fails at the edge comparison, since the base s
 ```sh
 mkdir -p "$TMPDIR/base-src"
 git --git-dir="$(git rev-parse --git-common-dir)" archive <base commit> packages/envoy | tar -x -C "$TMPDIR/base-src"
-go -C "$TMPDIR/base-src/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatchd
+pkg=./cmd/dispatchd
+[ -d "$TMPDIR/base-src/packages/envoy/cmd/dispatchd" ] || pkg=./cmd/dispatch
+go -C "$TMPDIR/base-src/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-base" "$pkg"
 mkdir "$TMPDIR/<list notes>"
 for note in .dispatch/architecture/*.md; do
   sed -E 's/^depends_on: \{\}$/depends_on: []/;/^depends_on:$/,/^[^ ]*:/s/^  ([a-z0-9-]+): (build|runtime)$/  - \1/' \

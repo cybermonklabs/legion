@@ -90,7 +90,9 @@ if [ -n "${HOST_RECORDS_BASE:-}" ]; then
     pack_claude "$work/base-source" "$work/base"
     base_plugin=$work/base/plugin
   fi
-  go -C "$work/base-source/packages/envoy" build -tags testhooks -o "$work/bin/dispatch-base" ./cmd/dispatchd >"$work/logs/build-dispatch-base.log" 2>&1 || fail 'build the exact base Dispatch'
+  pkg=./cmd/dispatchd
+  [ -d "$work/base-source/packages/envoy/cmd/dispatchd" ] || pkg=./cmd/dispatch
+  go -C "$work/base-source/packages/envoy" build -tags testhooks -o "$work/bin/dispatch-base" "$pkg" >"$work/logs/build-dispatch-base.log" 2>&1 || fail 'build the exact base Dispatch'
 fi
 sha256sum "$work/bin/"* >"$work/binaries.sha256"
 claude_version=${HOST_RECORDS_CLAUDE_VERSION:?expected the version of Claude Code}

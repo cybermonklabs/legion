@@ -688,7 +688,7 @@ func TestTheV1TenfoldModeRunsItsPartsAloneOrInTurn(t *testing.T) {
 mode=v1-tenfold v1_part=$TEST_PART profile=tenfold work=$TEST_WORK out=$TEST_WORK/out bucket=gs://fixture/run
 src=$TEST_WORK/src lt=$TEST_WORK/lt step=$TEST_WORK/step mix=mix base_commit=base
 test_pgdata=$TEST_WORK/testpg/data test_pg_options='-c fsync=off' test_db=postgres://fixture pg_bin=$TEST_WORK/pg
-mkdir -p "$out" "$step" "$pg_bin" "$src/packages/envoy" "$work/base-tree/packages/envoy"
+mkdir -p "$out" "$step" "$pg_bin" "$src/packages/envoy" "$work/base-tree/packages/envoy/cmd/dispatchd"
 cat >"$pg_bin/pg_ctl" <<'BASH'
 #!/usr/bin/env bash
 [ "${!#}" = restart ] || exit 9

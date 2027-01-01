@@ -84,7 +84,9 @@ elif [ -z "$base_bin" ]; then
   mkdir "$work/base"
   (set -o pipefail; git -C "$root" archive "$base_commit" | tar -x -C "$work/base") || fail 'cannot archive the previous release'
   base_bin=$work/bin/dispatch-base
-  go -C "$work/base/packages/envoy" build -buildvcs=false -tags testhooks -o "$base_bin" ./cmd/dispatchd
+  pkg=./cmd/dispatchd
+  [ -d "$work/base/packages/envoy/cmd/dispatchd" ] || pkg=./cmd/dispatch
+  go -C "$work/base/packages/envoy" build -buildvcs=false -tags testhooks -o "$base_bin" "$pkg"
 else base_bin=$(absolute_binary "$base_bin"); fi
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/dispatch-head

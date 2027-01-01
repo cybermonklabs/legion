@@ -55,7 +55,9 @@ scratch=$(mktemp -d "$TMPDIR/plan-task-size-build.XXXXXXXX")
 . scripts/e2e/lib/merge-base.sh
 fetch_base_commit "$PWD" 6cece6d2631cdcae657df24b08c873a9acc6e08d
 git worktree add --detach "$scratch/v16" 6cece6d2631cdcae657df24b08c873a9acc6e08d
-go -C "$scratch/v16/packages/envoy" build -tags testhooks -o "$scratch/v16-dispatch" ./cmd/dispatchd
+pkg=./cmd/dispatchd
+[ -d "$scratch/v16/packages/envoy/cmd/dispatchd" ] || pkg=./cmd/dispatch
+go -C "$scratch/v16/packages/envoy" build -tags testhooks -o "$scratch/v16-dispatch" "$pkg"
 git worktree remove --force "$scratch/v16"
 manifest="$PWD/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json"
 for version in 18 19; do

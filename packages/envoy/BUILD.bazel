@@ -445,7 +445,7 @@ static_binaries(
         "//packages/envoy/cmd/cipherd": "cipherd",
         "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
         "//packages/envoy/cmd/dev-proxy-stands": "dev-proxy-stands",
-        "//packages/envoy/cmd/dispatchd:dispatch_test_plain": "dispatch",
+        "//packages/envoy/cmd/dispatchd:dispatch_test_plain": "dispatchd",
         "//packages/envoy/cmd/listener": "listener",
         "//packages/envoy/cmd/spec-check": "spec-check",
         "//packages/envoy/internal/testnats/cmd/calloutd": "calloutd",
@@ -474,7 +474,7 @@ _CALLOUT_SESSION_BINARIES = {
 # keep
 static_binaries(
     name = "callout_binaries",
-    binaries = _CALLOUT_SESSION_BINARIES | {"//packages/envoy/cmd/dispatchd": "dispatch"},
+    binaries = _CALLOUT_SESSION_BINARIES | {"//packages/envoy/cmd/dispatchd:dispatch": "dispatch"},
     visibility = ["//scripts:__pkg__"],
 )
 
@@ -557,7 +557,7 @@ go_srcs(
     name = "pi_legion_go_srcs",
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [
-        "//packages/envoy/cmd/dispatchd",
+        "//packages/envoy/cmd/dispatchd:dispatch",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/internal/dispatch/store/cmd/connections",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets",

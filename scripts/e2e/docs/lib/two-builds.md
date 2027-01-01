@@ -37,6 +37,7 @@ Each item below names a function, then what it does.
 
   make the work directory under `TMPDIR` named for the proof NAME and build both binaries into it, empty the database's `public` schema with [`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)'s `empty_public_schema` so the base build migrates it from nothing and this build migrates it forward, and start the harness's fake Envoy listener.
   The build stamps each binary with the commit it is built from (`-ldflags "-X main.buildCommit=<sha>"`): the base with `base_sha`, and the head with HEAD_SOURCE, built from this checkout (which the caller has checked is that commit and clean), or from the base tree again where HEAD_SOURCE is `base_sha`.
+  Each tree builds its `./cmd/dispatchd`, or the server's directory before the move where it predates the move to `cmd/dispatchd`.
 
 - `two_builds_nats`
 

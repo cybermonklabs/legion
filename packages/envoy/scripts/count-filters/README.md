@@ -8,7 +8,7 @@ They run on each caller's actual HTTP rows, not copied rules or fixtures.
 
 ## Isolated runner and CI
 
-From the repository root, with dependencies and contracts built and `go` on `PATH` (unless `DISPATCH_COUNT_FILTERS_BINARY` names a prebuilt binary, or `LEGION_ENVOY_STACK_BIN` names a directory holding `dispatch` built from this checkout):
+From the repository root, with dependencies and contracts built and `go` on `PATH` (unless `DISPATCH_COUNT_FILTERS_BINARY` names a prebuilt binary, or `LEGION_ENVOY_STACK_BIN` names a directory holding `dispatchd` built from this checkout):
 
 ```bash
 DISPATCH_TEST_DATABASE_URL=<test Postgres URL> LEGION_PROOF_DEADLINE_MS=<epoch ms> bun packages/envoy/scripts/count-filters/run.ts

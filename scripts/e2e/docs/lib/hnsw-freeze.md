@@ -19,6 +19,7 @@ Every server build, the wrong builds and seed mode's main build included, carrie
 `dispatch-freeze-test` also starts each server with `DISPATCH_TEST_HOOKS=1`: seed mode's main build can be an older one, which turns its test hooks on only with that setting, and a build of the current code ignores it.
 Scenario mode uses `dispatch-freeze-test --mode mutants` to write checked source overlays outside the checkout, then builds the seven wrong server binaries.
 Seed mode archives the recorded main commit into its own scratch directory and builds that server, then builds the checkout's unmodified `cmd/dispatch-seed`.
+It builds the server's directory before the move where the commit predates the move to `cmd/dispatchd`.
 Only seed mode stamps its two server builds with production's `-ldflags "-X main.buildCommit=<full-source-SHA>"` syntax.
 The head stamp is the recorded `git rev-parse HEAD` value, shared by the exact same warm, high-control and low binary.
 The distinct main binary carries the validated `--base-commit` value.

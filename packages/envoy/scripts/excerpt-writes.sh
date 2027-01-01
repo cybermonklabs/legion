@@ -332,7 +332,9 @@ take_tree() {
 step "build the base commit $base_sha's envoy-dispatch and dispatch-seed"
 take_tree "$base_sha" "$base_tree"
 mkdir -p "$scratch/bin/base" "$scratch/bin/head"
-(cd "$base_tree/packages/envoy" && go build -tags testhooks -o "$scratch/bin/base/envoy-dispatch" ./cmd/dispatchd)
+base_server=./cmd/dispatchd
+[ -d "$base_tree/packages/envoy/cmd/dispatchd" ] || base_server=./cmd/dispatch
+(cd "$base_tree/packages/envoy" && go build -tags testhooks -o "$scratch/bin/base/envoy-dispatch" "$base_server")
 (cd "$base_tree/packages/envoy" && go build -o "$scratch/bin/base/dispatch-seed" ./cmd/dispatch-seed)
 
 step "build the head commit $head_sha's envoy-dispatch"

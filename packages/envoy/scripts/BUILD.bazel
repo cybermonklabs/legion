@@ -868,7 +868,7 @@ static_binaries(
         "//packages/envoy/cmd/cipher-helper": "agent-secrets-helper",
         "//packages/envoy/cmd/cipherd": "broker",
         "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
-        "//packages/envoy/cmd/dispatchd": "dispatch",
+        "//packages/envoy/cmd/dispatchd:dispatch": "dispatch",
         "//packages/envoy/cmd/listener": "listener",
         "//packages/envoy/cmd/natsprobe": "natsprobe",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",

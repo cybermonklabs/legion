@@ -408,6 +408,75 @@ EOF
   else
     printf 'PASS: build_at_commit refuses an overlay file that links out of the archive and leaves the file it names unchanged\n'
   fi
+
+  local server_case selected_dir source_dir want old=dispatch
+  export CLUSTER_ROOT=$root/cluster
+  stored_order_sources() {
+    printf 'package docs\n\nimport m "github.com/cybermonklabs/legion/packages/envoy/internal/identity"\n\nfunc Selected() string { return m.Tree }\n' \
+      >"$1/packages/envoy/internal/dispatch/docs/storedorder.go"
+    printf 'package main\n\nimport (\n\t"fmt"\n\n\td "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"\n)\n\nfunc storedOrder(_ []string) { fmt.Println(d.Selected()) }\n' \
+      >"$1/$2/storedorder.go"
+    subcommand_table $'\t{"stored-order", func(args []string) {' $'\t\tstoredOrder(args)' $'\t}},' >"$1/$2/subcommands.go"
+  }
+  for server_case in old-from-new new-from-old old-own; do
+    case $server_case in
+      old-from-new) selected_dir=packages/envoy/cmd/$old source_dir=packages/envoy/cmd/dispatchd ;;
+      new-from-old) selected_dir=packages/envoy/cmd/dispatchd source_dir=packages/envoy/cmd/$old ;;
+      old-own) selected_dir=packages/envoy/cmd/$old source_dir="" ;;
+    esac
+    tree=$root/$server_case
+    mkdir -p "$tree/packages/envoy/internal/identity" "$tree/packages/envoy/internal/dispatch/docs" "$tree/$selected_dir"
+    git -C "$tree" init -q
+    git -C "$tree" config user.email reader-fixture@example.invalid
+    git -C "$tree" config user.name reader-fixture
+    git -C "$tree" config commit.gpgsign false
+    printf 'module github.com/cybermonklabs/legion\n\ngo 1.21\n' >"$tree/go.mod"
+    printf 'package identity\n\nconst Tree = "selected-%s"\n' "$server_case" >"$tree/packages/envoy/internal/identity/identity.go"
+    printf 'package main\n\nimport "os"\n\nfunc main() {\n\tfor _, entry := range subcommands {\n\t\tif len(os.Args) == 2 && entry.name == os.Args[1] {\n\t\t\tentry.run(os.Args[2:])\n\t\t\treturn\n\t\t}\n\t}\n\tos.Exit(2)\n}\n' \
+      >"$tree/$selected_dir/main.go"
+    if [[ -z $source_dir ]]; then
+      stored_order_sources "$tree" "$selected_dir"
+    else
+      subcommand_table >"$tree/$selected_dir/subcommands.go"
+    fi
+    git -C "$tree" add -A
+    git -C "$tree" commit -qm selected
+    selected=$(git -C "$tree" rev-parse HEAD) overlay=""
+    if [[ -n $source_dir ]]; then
+      git -C "$tree" mv "$selected_dir" "$source_dir"
+      printf 'package identity\n\nconst Tree = "source-%s"\n' "$server_case" >"$tree/packages/envoy/internal/identity/identity.go"
+      stored_order_sources "$tree" "$source_dir"
+      git -C "$tree" add -A
+      git -C "$tree" commit -qm overlay-source
+      overlay=$(git -C "$tree" rev-parse HEAD)
+      want=$(jq -nc --arg c "$selected" --arg s "$overlay" --arg f "$source_dir/storedorder.go" --arg r "$selected_dir/subcommands.go" \
+        '{built_from: $c, overlay_source: $s, overlay_files: ["packages/envoy/internal/dispatch/docs/storedorder.go", $f], registration: $r}')
+    else
+      want=$(jq -nc --arg c "$selected" '{built_from: $c, overlay_source: null, overlay_files: [], registration: null}')
+    fi
+    REPO_DIR=$tree
+    set +e
+    (
+      set -e
+      stored_order_args "$selected" "$overlay" ""
+      stored_order_build "$selected" "$overlay" ""
+      printed=$("$CHECKER_TMP/envoy-dispatch" stored-order)
+      [[ $printed == "selected-$server_case" ]] || { printf 'the checker printed %s\n' "$printed" >&2; exit 1; }
+      jq -e --argjson w "$want" '{built_from, overlay_source, overlay_files, registration} == $w' <<<"$STORED_ORDER_STATE" ||
+        { printf 'state.json stored_order would be %s\n' "$STORED_ORDER_STATE" >&2; exit 1; }
+    ) >"$root/$server_case.log" 2>&1
+    status=$?
+    set -e
+    if ((status)); then
+      printf 'FAIL: the stored-order checker of %s (dispatch tree %s, source tree %s) did not build from each commit'"'"'s own server package (exit %s)\n' \
+        "$server_case" "$selected_dir" "${source_dir:-none}" "$status" >&2
+      cat "$root/$server_case.log" >&2
+      failed=1
+    else
+      printf 'PASS: the stored-order checker of %s builds from each commit'"'"'s own server package (dispatch tree %s, source tree %s)\n' \
+        "$server_case" "$selected_dir" "${source_dir:-none}"
+    fi
+  done
   exit "$failed"
 )
 

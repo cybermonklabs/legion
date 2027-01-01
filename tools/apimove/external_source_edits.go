@@ -35,7 +35,7 @@ func (rw *rewriter) rewriteRuntimeSourceEdits(root, moduleDir string, out fileCh
 	if len(sources) == 0 {
 		return nil
 	}
-	filename := filepath.Join(moduleDir, "cmd", "dispatch", "merge_bot_runtime_test.go")
+	filename := filepath.Join(moduleDir, "cmd", "dispatchd", "merge_bot_runtime_test.go")
 	src, err := externalSource(filename, out)
 	if errors.Is(err, os.ErrNotExist) || err == nil && src == nil {
 		return nil

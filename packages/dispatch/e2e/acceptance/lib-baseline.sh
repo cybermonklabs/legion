@@ -307,9 +307,11 @@ baseline_start() {
   if [[ -z "$given_binary" ]]; then
     git -C "$baseline_workspace" archive "$baseline_commit" | tar -x -C "$baseline_work/tree" ||
       baseline_fail "could not take the tree of $baseline_commit out of $baseline_workspace"
+    baseline_server=./cmd/dispatchd
+    [[ -d "$baseline_work/tree/packages/envoy/cmd/dispatchd" ]] || baseline_server=./cmd/dispatch
     go -C "$baseline_work/tree/packages/envoy" build -tags testhooks -ldflags "-X main.buildCommit=$baseline_commit" \
-      -o "$baseline_work/bin/dispatch-baseline" ./cmd/dispatchd ||
-      baseline_fail "the ./cmd/dispatchd of $baseline_commit did not build"
+      -o "$baseline_work/bin/dispatch-baseline" "$baseline_server" ||
+      baseline_fail "the $baseline_server of $baseline_commit did not build"
     baseline_binary="$baseline_work/bin/dispatch-baseline"
   fi
 

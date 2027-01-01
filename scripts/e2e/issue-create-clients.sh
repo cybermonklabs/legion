@@ -117,7 +117,9 @@ if [ -z "$base_bin" ]; then
   mkdir "$work/base" || fail 'create producer tree'
   (set -o pipefail; git -C "$root" archive "$base_commit" | tar -x -C "$work/base") || fail 'archive producer'
   base_bin=$work/bin/dispatch-base
-  timed build-producer go -C "$work/base/packages/envoy" build -buildvcs=false -tags testhooks -o "$base_bin" ./cmd/dispatchd || fail 'build producer'
+  pkg=./cmd/dispatchd
+  [ -d "$work/base/packages/envoy/cmd/dispatchd" ] || pkg=./cmd/dispatch
+  timed build-producer go -C "$work/base/packages/envoy" build -buildvcs=false -tags testhooks -o "$base_bin" "$pkg" || fail 'build producer'
 else base_bin=$(absolute_binary "$base_bin") || fail 'resolve producer'; fi
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/dispatch-head
