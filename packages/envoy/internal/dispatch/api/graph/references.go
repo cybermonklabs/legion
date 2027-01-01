@@ -130,7 +130,7 @@ func (s *Server) readReferences(
 		}
 	}
 	pinRemoved := node.Pin != nil && node.Pin.State == "removed"
-	readEdges := !nodeOnly && !pinRemoved && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
+	readEdges := query.Direction != "in" && !nodeOnly && !pinRemoved && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
 	if readEdges && query.Since != nil {
 		safe, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
 		if err != nil {
