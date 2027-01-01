@@ -43,7 +43,7 @@ const (
 	// DefaultGrace is how long the wrapped process has between its SIGTERM and its SIGKILL. Oh My Pi
 	// ends on SIGTERM within its cleanup pass of 10 s, which waits up to 7 s for its queued session
 	// writes and then names what it could not store; the 2 s beyond let it end by itself in a loaded pod.
-	DefaultGrace     = 12 * time.Second
+	DefaultGrace     = 5 * time.Second
 	DefaultStopGrace = 20 * time.Second
 	DrainTimeout     = time.Second
 	MinWarmUpDrain   = 3 * time.Second
