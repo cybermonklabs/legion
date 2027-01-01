@@ -741,6 +741,9 @@ func (s *Store) MigrateSchema(t testing.TB) []int {
 	client := s.Client(Schema)
 	if s.ownDDLWait {
 		client = s.replicatedDDL(t)
+		if err := s.ServerClient(t, s.servers[1].Name, Admin).Exec(t.Context(), "DETACH DATABASE events"); err != nil {
+			t.Fatalf("plant 4: detach events on %s: %v", s.servers[1].Name, err)
+		}
 	}
 	applied, err := telemetry.Migrate(t.Context(), client, Unlocked)
 	if err != nil {
