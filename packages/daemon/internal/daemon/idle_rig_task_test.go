@@ -735,7 +735,7 @@ func (w *idleRigTaskWork) foldTasksLocked(key string, snapshot *dispatch.Workflo
 	var folded []string
 	for _, task := range given {
 		slot := w.slots[key+"/"+task.key]
-		held := dispatch.WorkflowTaskSlot{ID: task.key, Key: task.key, Attempt: task.attempt, ReadinessRevision: task.revision,
+		held := dispatch.WorkflowTaskSlot{ID: task.key, Key: task.key, Attempt: task.attempt, ReadinessRevision: task.revision + 1,
 			ReleaseID: slot.releaseID, ClosedAt: slot.closedAt, DependencyInputs: slices.Clone(task.dependencies)}
 		if task.attempt != "" {
 			held.TeamRun, held.LaunchReady = task.team, true
