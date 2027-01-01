@@ -1465,7 +1465,10 @@ a session measures its age at the current time throughout. So during that time
 `live` field can call a session `unresponsive` that `GET /v1/sessions` still lists `live`.
 
 The role claim reaper, an unsubscribe (an administrator's `DELETE /v1/interests/<session_id>` too) and a registration by a session whose token may not
-hold the role can release a role claim. The reaper keeps a claim renewed inside the live
+hold the role can release a role claim.
+A listener that is not an edge first stores a record of the release, so the role's next holder gets the role messages that the former holder did not read.
+Where that record does not store, the claim stands: the unsubscribe or the registration gets `503` with `Retry-After: 1`, and the reaper tries again at its next run.
+The reaper keeps a claim renewed inside the live
 window whatever its holder's session record says: a holder renews its claim by registering, and
 the process that holds it keeps the role. Past that window the reaper weighs the claim on its
 holder's session, as it always has: it keeps the claim while that session is not yet `gone` and
