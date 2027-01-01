@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -337,36 +336,35 @@ func linkFromOwnWriteCatchUp(t *testing.T) {
 
 func linkFromListedTodo(t *testing.T) {
 	session := dispatch.Actor{Kind: "session", ID: "ses_entry_todo"}
-	park := listedSessionMove(2, session, "backlog", "")
-	w, client, _ := writeBoard(t, "backlog", 2, []json.RawMessage{park}, nil)
-	if err := w.reconcile(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	before := readIssue(t, w.pool, writeChild)
-	if before == nil || before.StoppedBy != writeChild || before.StopSeq != 2 {
-		t.Fatalf("the repository-recovery fixture lacks its session's stop: %+v", before)
-	}
-	board := nativeRecoverySnapshots{snapshot: &dispatch.WorkflowSnapshot{Issue: writeChild, Project: w.dispatchProject,
-		Open: true, Status: "todo", Revision: 3, Parent: &dispatch.WorkflowTaskReference{Issue: writeRoot, TaskKey: "default/child"}}}
-	queue, err := newTaskIssueQueue(w, board, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.life, w.taskIssues = t.Context(), queue
-	queue.life = w.life
-	w.handlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
-	queue.lifecycleHandlers = w.handlers
+	parent := writeRoot
+	child := record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild,
+		Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+		Rank: "B", LastDispatchSeq: 1, HandedOver: true, Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}
+	todo := nativeStatusMove(writeChild, 3, session, "todo", map[string]any{
+		"parent": writeRoot, "rank": "B", "external_links": entryLinkFields(106),
+	})
+	rig := newListedProofRig(t, []json.RawMessage{
+		listedProofMove(1, listedProofPerson, "in_progress", true, "title"),
+		listedProofMove(2, session, "backlog", true), todo,
+	}, child, liveProofRoot())
+	w := rig.w
 	w.engine.UseNativeLinks(workflow.NativeLinks{Owns: w.nativeLinkIssue, Owed: w.wakeLinkDebt})
+	w.handlers = rig.queue.lifecycleHandlers
+	rig.snaps.mu.Lock()
+	rig.snaps.snapshot.Status, rig.snaps.snapshot.Revision, rig.snaps.snapshot.Labeled = "backlog", 2, true
+	rig.snaps.mu.Unlock()
+	deliverEntryHint(t, w, nativeLifecycleHint(writeChild, 2))
+	if hold := backlogStopHoldOf(t, w.pool, writeChild); hold.by != writeChild || hold.actor != "session:ses_entry_todo" || hold.seq != 2 {
+		t.Fatalf("the child's delivered park left %+v, want its session's stop at 2", hold)
+	}
 	x := watchLinkEntry(t, w, writeChild, writeRoot)
-	todo := issueEvent(writeChild, 3, "issue.updated", session, map[string]any{"key": writeChild, "status": "todo", "title": writeChild,
-		"parent": writeRoot, "resolved_repo": "acme/widgets", "changed": []string{"status"}, "external_links": entryLinkFields(106)})
-	client.logs[writeChild] = []json.RawMessage{park, todo}
-	client.listed[1].Status, client.listed[1].LastSeq = "todo", 3
-	w.recovering = map[string]bool{"acme/widgets": true}
-	w.recoverRepositories(t.Context())
+	rig.snaps.mu.Lock()
+	rig.snaps.snapshot.Status = "todo"
+	rig.snaps.mu.Unlock()
+	rig.listing(3, true)
 	got := x.require(t, "dispatch", intake.DispatchEventID(1003), 3, 106, false)
-	if got.StoppedBy != "" || got.DispatchStatus != "todo" || got.LastDispatchSeq != 3 {
-		t.Fatalf("repository recovery did not replay the session's own Todo and clear its stop: %+v", got)
+	if got.StoppedBy != "" || got.LastDispatchSeq != 3 || got.Generation != 2 || !record.InWorkflow(*got) {
+		t.Fatalf("the native listing did not replay the session's Todo and resume the child: %+v", got)
 	}
 }
 
