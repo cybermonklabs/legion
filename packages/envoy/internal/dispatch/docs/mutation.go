@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"maps"
 	"runtime/debug"
+	"runtime/pprof"
 	"slices"
 	"sort"
 	"strconv"
@@ -220,8 +221,22 @@ type liveWriteOptions struct {
 	marksAlone     *bool
 }
 
+func (s *Service) timeRepeatedGrowthEdit(ctx context.Context, phase string) func() {
+	fixture, _ := pprof.Label(ctx, "fixture")
+	request, _ := pprof.Label(ctx, "request")
+	if fixture != "42_KB_of_)_" || (request != "POST edits 1" && request != "POST edits 2") {
+		return func() {}
+	}
+	start := time.Now()
+	return func() {
+		s.log().Info("repeat-insert packed edit phase", "request", request, "phase", phase, "us", time.Since(start).Microseconds())
+	}
+}
+
 func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, actor model.Actor, opts liveWriteOptions, mutate liveMutation) error {
+	finishOpen := s.timeRepeatedGrowthEdit(ctx, "open_operation")
 	op, err := s.openLiveOperation(ctx, artifactID)
+	finishOpen()
 	if err != nil {
 		return err
 	}
@@ -251,7 +266,10 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	op.settled = made.places
 	contentChanged, added := made.contentChanged, made.added
 	op.marksAlone = opts.marksAlone != nil && *opts.marksAlone
-	if err := s.recordLiveOperation(ctx, &op, actor, made.rendered, contentChanged, made.rendering); err != nil {
+	finishRecord := s.timeRepeatedGrowthEdit(ctx, "record_live_operation")
+	err = s.recordLiveOperation(ctx, &op, actor, made.rendered, contentChanged, made.rendering)
+	finishRecord()
+	if err != nil {
 		return err
 	}
 	s.logDroppedImageLinks(artifactID, made.droppedLinks)
@@ -320,9 +338,11 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 		_, err := started()
 		return err
 	}
+	finishMutation := s.timeRepeatedGrowthEdit(ctx, "mutate_fork")
 	margin, mutateErr := op.change(func() error {
 		return mutate(fork, before, started, func(inner func(*crdt.Transaction)) { fork.Transact(inner) })
 	})
+	finishMutation()
 	if mutateErr != nil {
 		return writtenOperation{}, joinedSchemaError(s.qualifyPlacementRetries(ctx, op.tx, write.artifactID, before.Node(), opts.refuse, actor, func() (string, error) {
 			was, err := started()
@@ -341,6 +361,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 		return writtenOperation{unchanged: true}, nil
 	}
 	s.serviceSeams.runAfterLiveChange()
+	finishRead := s.timeRepeatedGrowthEdit(ctx, "read_written_tree")
 	schema := pmdoc.ServedSchema()
 	tree, err := s.readForkTree(fork)
 	var markdown string
@@ -349,6 +370,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	if err == nil {
 		markdown, offsets, layout, err = writtenRendering(opts.rendered, tree)
 	}
+	finishRead()
 	if err != nil {
 		return writtenOperation{}, joinedSchemaError(err, start)
 	}
@@ -400,7 +422,9 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	if opts.rendered != nil {
 		written.droppedLinks = opts.rendered.droppedLinks
 	}
+	finishJudge := s.timeRepeatedGrowthEdit(ctx, "check_written_tree")
 	excused, err := judge(previous, written)
+	finishJudge()
 	if err != nil {
 		working := s.stillWorkingIn(ctx)
 		if opts.refuse != nil {
@@ -2362,12 +2386,19 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		}
 		tree := start.node
 		stamped := stampAskBlockIDs(tree)
-		if write.batch, err = s.applyOperations(ctx, artifactID, start, ops, working); err != nil {
+		finishOperations := s.timeRepeatedGrowthEdit(ctx, "apply_operations")
+		write.batch, err = s.applyOperations(ctx, artifactID, start, ops, working)
+		finishOperations()
+		if err != nil {
 			return err
 		}
-		if write.outcome, write.valid, write.written, err = s.finishBatch(ctx, artifactID, write.batch, len(ops), dropperOf(ctx, actor), previous, working); err != nil {
+		finishBatch := s.timeRepeatedGrowthEdit(ctx, "finish_edit_batch")
+		write.outcome, write.valid, write.written, err = s.finishBatch(ctx, artifactID, write.batch, len(ops), dropperOf(ctx, actor), previous, working)
+		finishBatch()
+		if err != nil {
 			return err
 		}
+		defer s.timeRepeatedGrowthEdit(ctx, "write_fork_update")()
 		return recordInsertedText(ctx, artifactID, "", false, fragment, since, write.batch.writes, func() error {
 			if err := working(); err != nil {
 				return err
