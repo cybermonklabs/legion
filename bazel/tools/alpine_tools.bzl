@@ -11,27 +11,27 @@ its system configuration is too unless the caller names a file (GIT_CONFIG_SYSTE
 come from the pinned packages, and so do its network trust roots wherever neither the caller's
 environment nor git's configuration names a bundle. Git's helper path holds its shell commands
 and wraps each executable with the same loader. curl always takes OpenSSL's configuration and
-modules from the pinned packages, and runs with no LD_PRELOAD. Except in an operation that a config
-file starts (below), each transfer trusts the pinned bundle (SSL_CERT_FILE) and the bundle's
-directory (SSL_CERT_DIR), which holds no hashed name, so libcurl's built-in file and directory,
-/etc/ssl/cert.pem and /etc/ssl/certs, add none to a server's verification; an HTTPS proxy's file
-stays the built-in one. A caller's SSL_CERT_FILE or SSL_CERT_DIR replaces the matching default, and
-a caller's CURL_CA_BUNDLE replaces SSL_CERT_FILE. curl reads neither variable for a transfer that
-names --cacert or --capath, so the wrapper passes the two as --cacert and --capath where each of
-curl's operations starts: before the caller's arguments (after a leading -q or --disable, which
-curl reads only there; a -q grouped with other short options is split from them) and after each
---next or -:, alone or in a group of short options (-s:). It reads the arguments as curl does: an
-option's value is no separator, a short option that takes a value ends its group, and every
-argument after -- is a URL. _CURL_VALUE_OPTIONS and _CURL_VALUE_LETTERS name curl 8.14.1's options
-that take a value: those its --help all shows with one, and --krb4, which it leaves out;
-//bazel/tools/curlwrapper:curlwrapper_test compares them with the pinned curl. A caller's own
---cacert or --capath comes later in its operation and replaces the one the wrapper passed. The
-wrapper reads no config file: an operation that a -K or --config file starts with next trusts
-SSL_CERT_FILE and SSL_CERT_DIR where it names neither cacert nor capath, and libcurl's built-in
-file or directory beside the one it names. A .curlrc's cacert or capath gives way to the wrapper's
-options unless the .curlrc holds next: curl then gives the wrapper's --cacert to the .curlrc's
-first operation and its --capath to the last, so the first also trusts libcurl's built-in
-directory and the last its built-in file.
+modules from the pinned packages, and runs with no LD_PRELOAD. Each transfer trusts the pinned
+bundle (SSL_CERT_FILE) and the bundle's directory (SSL_CERT_DIR), which holds no hashed name, so
+libcurl's built-in file and directory, /etc/ssl/cert.pem and /etc/ssl/certs, add none to a server's
+verification; an HTTPS proxy's file stays the built-in one. A caller's SSL_CERT_FILE or SSL_CERT_DIR
+replaces the matching default, and a caller's CURL_CA_BUNDLE replaces SSL_CERT_FILE. curl reads
+neither variable for a transfer that names --cacert or --capath, so the wrapper passes the two as
+--cacert and --capath where each of curl's operations starts: after the -q it passes first, so curl
+reads no .curlrc, and after each --next or -:, alone or in a group of short options (-s:). It reads
+the arguments as curl does: an option's value is no separator, a short option that takes a value
+ends its group, and every argument after -- is a URL. _CURL_VALUE_OPTIONS and _CURL_VALUE_LETTERS
+name curl 8.14.1's options that take a value: those its --help all shows with one, and --krb4,
+which it leaves out; //bazel/tools/curlwrapper:curlwrapper_test compares them with the pinned curl.
+A caller's own --cacert or --capath comes later in its operation and replaces the one the wrapper
+passed. Before curl starts, the wrapper reads each config file that -K or --config names, and
+standard input for -, and passes curl the lines it read: a file's on a descriptor of their own
+(/dev/fd/3 and up), standard input's on standard input, with no NUL byte, which a shell does not
+read. It exits 2 instead of starting curl where a config line starts another operation (next,
+--next, -: or a group of short options that holds :) or names another config file, and for
+--expand-config, whose file curl names only after expanding variables. The shell that starts curl
+assigns no variable but those it exports for curl, so curl's --variable %name reads every other
+variable as the caller set it.
 
 Fetching runs no program of the host: each helper's kind is read from its first bytes.
 """
@@ -235,54 +235,192 @@ case "${{0##*/}}" in
             export GIT_SSL_CAINFO
         fi
         ;;
-    curl)
-        export OPENSSL_MODULES="$p/libcrypto3/usr/lib/ossl-modules" OPENSSL_ENGINES="$p/libcrypto3/usr/lib/engines-3" OPENSSL_CONF="$p/libcrypto3/etc/ssl/openssl.cnf"
-        unset LD_PRELOAD
-        if [ -n "${{CURL_CA_BUNDLE:-}}" ]; then
-            SSL_CERT_FILE=$CURL_CA_BUNDLE
-            unset CURL_CA_BUNDLE
-        fi
-        : "${{SSL_CERT_FILE:=$p/ca-certificates-bundle/etc/ssl/certs/ca-certificates.crt}}" "${{SSL_CERT_DIR:=$p/ca-certificates-bundle/etc/ssl/certs}}"
-        export SSL_CERT_FILE SSL_CERT_DIR
-        first=
-        case "${{1-}}" in
-            --disable|-q|-q-*) first=$1; shift ;;
-            -q*) first=-q; a=-${{1#-q}}; shift; set -- "$a" "$@" ;;
-        esac
-        value= end=
-        for a do
-            shift
-            set -- "$@" "$a"
-            if [ -n "$end$value" ]; then
-                value=
-                continue
-            fi
-            boundary=
-            case $a in
-                --) end=1 ;;
-                --next) boundary=1 ;;
-                --*)
-                    n=${{a#--}}
-                    case ${{n#expand-}} in {curl_values}) value=1 ;; esac
-                    ;;
-                -?*)
-                    n=${{a#-}}
-                    while [ -n "$n" ]; do
-                        c=${{n%"${{n#?}}"}}
-                        n=${{n#?}}
-                        case $c in
-                            :) boundary=1; break ;;
-                            [{curl_value_letters}]) [ -n "$n" ] || value=1; break ;;
-                        esac
-                    done
-                    ;;
-            esac
-            [ -z "$boundary" ] || set -- "$@" --cacert "$SSL_CERT_FILE" --capath "$SSL_CERT_DIR"
-        done
-        set -- ${{first:+"$first"}} --cacert "$SSL_CERT_FILE" --capath "$SSL_CERT_DIR" "$@"
-        ;;
 esac
 exec "$p/musl/lib/ld-musl-{arch}.so.1" --library-path "{library_path}" "$p/{program}" "$@"
+"""
+
+_CURL_WRAPPER = r"""#!/bin/sh
+# {program} of Alpine {release}, run by the repository's musl loader with its own libraries.
+# This shell assigns no variable but those it exports for curl, so curl's --variable %name reads
+# every other variable as the caller set it: a subshell reads the arguments and the config files
+# they name, and prints the commands that start curl, which this shell evaluates.
+eval "$(
+    nl='
+'
+    pair='--cacert "$SSL_CERT_FILE" --capath "$SSL_CERT_DIR"'
+    refuse() {{
+        printf 'curl wrapper: %s\n' "$1" >&2
+        printf '%s\n' 'exit 2'
+        exit
+    }}
+    quote() {{
+        q=$1
+        quoted=
+        while :; do
+            case $q in
+                (*\'*)
+                    quoted=$quoted${{q%%\'*}}\'\\\'\'
+                    q=${{q#*\'}}
+                    ;;
+                (*) break ;;
+            esac
+        done
+        quoted=\'$quoted$q\'
+    }}
+    classify() {{
+        kind=
+        rest=
+        case $1 in
+            (-[!-]*)
+                n=${{1#-}}
+                while [ -n "$n" ]; do
+                    c=${{n%"${{n#?}}"}}
+                    n=${{n#?}}
+                    case $c in
+                        (:) kind=next; return ;;
+                        ([{curl_value_letters}]) kind=value; rest=$n; [ "$c" != K ] || kind=config; return ;;
+                    esac
+                done
+                ;;
+            (*)
+                n=${{1#--}}
+                case $n in
+                    (next|expand-next) kind=next ;;
+                    (config) kind=config ;;
+                    (expand-config) kind=expand ;;
+                    (no-*) ;;
+                    (*) case ${{n#expand-}} in ({curl_values}) kind=value ;; esac ;;
+                esac
+                ;;
+        esac
+    }}
+    readconfig() {{
+        text=
+        lineno=0
+        while IFS= read -r line || [ -n "$line" ]; do
+            lineno=$((lineno + 1))
+            text=$text$line$nl
+            w=$line
+            while :; do
+                case $w in
+                    ([[:blank:]]*) w=${{w#?}} ;;
+                    (*) break ;;
+                esac
+            done
+            case $w in
+                (-*) w=${{w%%[[:blank:]]*}} ;;
+                (*) w=${{w%%[[:blank:]=:]*}} ;;
+            esac
+            classify "$w"
+            case $kind in
+                (next) refuse "$1, line $lineno: $w starts another operation, which gets no pinned trust roots from the wrapper; start each operation on the command line (--next)" ;;
+                (config|expand) refuse "$1, line $lineno: $w reads another config file; name each config file on the command line" ;;
+            esac
+        done
+    }}
+    config() {{
+        path=
+        if [ "$1" = - ]; then
+            [ -z "$stdin" ] || return 0
+            stdin=1
+            readconfig 'the config on standard input'
+            heredoc 0
+        elif [ -r "$1" ] && [ ! -d "$1" ]; then
+            [ -d /dev/fd ] || refuse "$1: this machine has no /dev/fd, through which the wrapper passes curl the config file it read"
+            while :; do
+                fd=$((fd + 1))
+                [ "$fd" -le 9 ] || refuse "$1: no file descriptor from 3 to 9 is free to pass curl the config file the wrapper read"
+                {{ true >&"$fd"; }} 2>/dev/null || break
+            done
+            readconfig "$1" <"$1"
+            heredoc "$fd"
+            path=/dev/fd/$fd
+        fi
+    }}
+    heredoc() {{
+        d=CURL_CONFIG
+        while :; do
+            case $nl$text in
+                (*"$nl$d$nl"*) d=${{d}}_ ;;
+                (*) break ;;
+            esac
+        done
+        redirections="$redirections $1<<'$d'"
+        documents=$documents$text$d$nl
+    }}
+    if command -v readlink >/dev/null; then
+        self=$(readlink -f -- "$0")
+    else
+        self=$(/usr/bin/readlink -f -- "$0")
+    fi || refuse "readlink -f -- $0 failed"
+    p=${{self%/*/*}}/pkg
+    words=
+    take=
+    end=
+    i=0
+    fd=2
+    stdin=
+    redirections=
+    documents=
+    for a do
+        i=$((i + 1))
+        word="\"\${{$i}}\""
+        if [ -n "$take" ]; then
+            if [ "$take" = config ]; then
+                config "$a"
+                if [ -n "$path" ]; then
+                    quote "$path"
+                    word=$quoted
+                fi
+            fi
+            take=
+        elif [ -z "$end" ]; then
+            case $a in
+                (--) end=1 ;;
+                (-?*)
+                    classify "$a"
+                    case $kind in
+                        (next) word="$word $pair" ;;
+                        (expand) refuse "$a: curl names this config file only after expanding variables, later than the wrapper reads config files; use --config" ;;
+                        (config|value)
+                            if [ -z "$rest" ]; then
+                                take=$kind
+                            elif [ "$kind" = config ]; then
+                                quote "${{a%"$rest"}}"
+                                head=$quoted
+                                config "$rest"
+                                if [ -n "$path" ]; then
+                                    quote "$path"
+                                    word="$head $quoted"
+                                fi
+                            fi
+                            ;;
+                    esac
+                    ;;
+            esac
+        fi
+        words="$words $word"
+    done
+    quote "$p/libcrypto3/usr/lib/ossl-modules"
+    modules=$quoted
+    quote "$p/libcrypto3/usr/lib/engines-3"
+    engines=$quoted
+    quote "$p/libcrypto3/etc/ssl/openssl.cnf"
+    printf 'export OPENSSL_MODULES=%s OPENSSL_ENGINES=%s OPENSSL_CONF=%s\n' "$modules" "$engines" "$quoted"
+    printf '%s\n' 'unset LD_PRELOAD' 'if [ -n "${{CURL_CA_BUNDLE:-}}" ]; then SSL_CERT_FILE=$CURL_CA_BUNDLE; unset CURL_CA_BUNDLE; fi'
+    quote "$p/ca-certificates-bundle/etc/ssl/certs/ca-certificates.crt"
+    printf '[ -n "${{SSL_CERT_FILE:-}}" ] || SSL_CERT_FILE=%s\n' "$quoted"
+    quote "$p/ca-certificates-bundle/etc/ssl/certs"
+    printf '[ -n "${{SSL_CERT_DIR:-}}" ] || SSL_CERT_DIR=%s\n' "$quoted"
+    printf '%s\n' 'export SSL_CERT_FILE SSL_CERT_DIR'
+    quote "$p/musl/lib/ld-musl-{arch}.so.1"
+    loader=$quoted
+    quote "{library_path}"
+    libraries=$quoted
+    quote "$p/{program}"
+    printf 'exec %s --library-path %s %s -q %s%s%s\n%s%s\n' "$loader" "$libraries" "$quoted" "$pair" "$words" "$redirections" "$documents" 'exit 2'
+)"
+exit 2
 """
 
 _BUILD = """package(default_visibility = ["//visibility:public"])
@@ -297,10 +435,17 @@ filegroup(
 ])
 
 def _wrapper(rctx, release, library_path, program):
+    if program == _PROGRAMS["curl/curl"]:
+        return _CURL_WRAPPER.format(
+            arch = rctx.attr.arch,
+            curl_value_letters = _CURL_VALUE_LETTERS,
+            curl_values = "|".join(_CURL_VALUE_OPTIONS),
+            library_path = library_path,
+            program = program,
+            release = release,
+        )
     return _WRAPPER.format(
         arch = rctx.attr.arch,
-        curl_value_letters = _CURL_VALUE_LETTERS,
-        curl_values = "|".join(_CURL_VALUE_OPTIONS),
         library_path = library_path,
         program = program,
         release = release,

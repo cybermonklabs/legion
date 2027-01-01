@@ -3,6 +3,7 @@
 package curlwrapper
 
 import (
+	"cmp"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -28,6 +29,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -253,7 +255,16 @@ func curlArguments(args ...string) []string {
 
 func (w wrapper) run(t *testing.T, env []string, args ...string) result {
 	t.Helper()
-	got, err := execute(t, exec.Command(w.path, args...), env...)
+	return w.runInput(t, env, "", args...)
+}
+
+func (w wrapper) runInput(t *testing.T, env []string, stdin string, args ...string) result {
+	t.Helper()
+	cmd := exec.Command(w.path, args...)
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	got, err := execute(t, cmd, env...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,14 +304,29 @@ func TestCurlTrustsOnlyThePinnedRootsByDefault(t *testing.T) {
 	}
 }
 
+func writeFile(t *testing.T, name, text string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func TestCurlTrustsAnIssuerItsCallerNames(t *testing.T) {
 	t.Parallel()
 	w := declaredCurl(t)
-	a := newAuthority(t, serve)
+	a := newAuthority(t, func(rw http.ResponseWriter, r *http.Request) {
+		serve(rw, r)
+		if check := r.Header.Get("X-Check"); check != "" {
+			_, _ = io.WriteString(rw, ", "+check)
+		}
+	})
+	config := writeFile(t, "cacert", fmt.Sprintf("cacert = %q\n", a.certificate))
 	for _, c := range []struct {
-		name         string
-		env, args    []string
-		file, folder string
+		name, stdin, stdout string
+		env, args           []string
+		file, folder        string
 	}{
 		{name: "--cacert", args: []string{"--cacert", a.certificate}, file: a.certificate, folder: w.rootDir},
 		{name: "--capath", args: []string{"--capath", a.hashed}, file: w.roots, folder: a.hashed},
@@ -310,11 +336,21 @@ func TestCurlTrustsAnIssuerItsCallerNames(t *testing.T) {
 		{name: "--cacert and data --next", args: []string{"--cacert", a.certificate, "--data", "--next"}, file: a.certificate, folder: w.rootDir},
 		{name: "--cacert and data -:", args: []string{"--cacert", a.certificate, "-d", "-:"}, file: a.certificate, folder: w.rootDir},
 		{name: "--cacert and data -: after -sd", args: []string{"--cacert", a.certificate, "-sd", "-:"}, file: a.certificate, folder: w.rootDir},
+		{
+			name: "--expand-cacert from the caller's variable", env: []string{"value=" + filepath.Dir(a.certificate)},
+			args: []string{"--variable", "%value", "--expand-cacert", "{{value}}/" + filepath.Base(a.certificate)}, file: a.certificate, folder: w.rootDir,
+		},
+		{name: "cacert in a -K file", args: []string{"-K", config}, file: a.certificate, folder: w.rootDir},
+		{
+			name: "a header on standard input for --config -, as gcp_test's caller passes it", stdin: "header = \"X-Check: ok\"\n",
+			args: []string{"--cacert", a.certificate, "--config", "-"}, stdout: body + ", ok", file: a.certificate, folder: w.rootDir,
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := w.curl(t, c.env, append(c.args, a.url)...)
-			if got.code != 0 || got.stdout != body {
-				t.Fatalf("curl exited %d with %q, want 0 with %q:\n%s", got.code, got.stdout, body, got.stderr)
+			want := cmp.Or(c.stdout, body)
+			got := w.runInput(t, c.env, c.stdin, curlArguments(append(c.args, a.url)...)...)
+			if got.code != 0 || got.stdout != want {
+				t.Fatalf("curl exited %d with %q, want 0 with %q:\n%s", got.code, got.stdout, want, got.stderr)
 			}
 			if want := each(c.file, c.folder, 1); !slices.Equal(trusted(got.stderr), want) {
 				t.Fatalf("curl trusted %q, want %q:\n%s", trusted(got.stderr), want, got.stderr)
@@ -326,41 +362,110 @@ func TestCurlTrustsAnIssuerItsCallerNames(t *testing.T) {
 func TestCurlTrustsNoIssuerOfTheHostDirectory(t *testing.T) {
 	t.Parallel()
 	w := declaredCurl(t)
-	a := newAuthority(t, serve)
-	home := t.TempDir()
-	if err := os.WriteFile(filepath.Join(home, ".curlrc"), []byte("insecure\n"), 0o644); err != nil {
+	var requests atomic.Int64
+	a := newAuthority(t, func(rw http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		serve(rw, r)
+	})
+	pinned := func(transfers int) []string { return each(w.roots, w.rootDir, transfers) }
+	curlrc := []string{"CURL_HOME=" + filepath.Dir(writeFile(t, ".curlrc", "insecure\n"))}
+	roots, err := os.ReadFile(w.roots)
+	if err != nil {
 		t.Fatal(err)
 	}
-	curlrc := []string{"CURL_HOME=" + home}
-	config := filepath.Join(t.TempDir(), "two-operations")
-	if err := os.WriteFile(config, fmt.Appendf(nil, "url = %q\nnext\nurl = %q\n", a.url, a.url), 0o644); err != nil {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "etc/ssl/certs"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(root, "etc/ssl/cert.pem"), roots, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oneOperation := fmt.Sprintf("url = %q\n", a.url)
+	once := writeFile(t, "one-operation", oneOperation)
 	rows := []struct {
 		name      string
 		env, args []string
-		transfers int
+		stdin     string
+		trust     []string
 	}{
-		{"no option", nil, curlArguments(a.url), 1},
-		{"--cacert", nil, curlArguments("--cacert", w.roots, a.url), 1},
-		{"-q", curlrc, append([]string{"-q"}, curlArguments("--cacert", w.roots, a.url)...), 1},
-		{"-qH", curlrc, append([]string{"-qH", "X-Check: ok"}, curlArguments(a.url)...), 1},
-		{"--next", nil, curlArguments(a.url, "--next", "--cacert", w.roots, a.url), 2},
-		{"-:", nil, curlArguments(a.url, "-:", "--cacert", w.roots, a.url), 2},
-		{"-s:", nil, curlArguments(a.url, "-s:", "--cacert", w.roots, a.url), 2},
-		{"-:s", nil, curlArguments(a.url, "-:s", "--cacert", w.roots, a.url), 2},
-		{"--next and no option", nil, curlArguments(a.url, "--next", a.url), 2},
-		{"-: and no option", nil, curlArguments(a.url, "-:", a.url), 2},
-		{"a -K file whose next names no option", nil, curlArguments("-K", config), 2},
+		{"no option", nil, curlArguments(a.url), "", pinned(1)},
+		{"--cacert", nil, curlArguments("--cacert", w.roots, a.url), "", pinned(1)},
+		{"-q", curlrc, append([]string{"-q"}, curlArguments("--cacert", w.roots, a.url)...), "", pinned(1)},
+		{"-qH", curlrc, append([]string{"-qH", "X-Check: ok"}, curlArguments(a.url)...), "", pinned(1)},
+		{"--next", nil, curlArguments(a.url, "--next", "--cacert", w.roots, a.url), "", pinned(2)},
+		{"-:", nil, curlArguments(a.url, "-:", "--cacert", w.roots, a.url), "", pinned(2)},
+		{"-s:", nil, curlArguments(a.url, "-s:", "--cacert", w.roots, a.url), "", pinned(2)},
+		{"-:s", nil, curlArguments(a.url, "-:s", "--cacert", w.roots, a.url), "", pinned(2)},
+		{"--next and no option", nil, curlArguments(a.url, "--next", a.url), "", pinned(2)},
+		{"-: and no option", nil, curlArguments(a.url, "-:", a.url), "", pinned(2)},
+		{
+			"--expand-cacert from the caller's variable", []string{"value=" + root},
+			curlArguments("--variable", "%value", "--expand-cacert", "{{value}}/etc/ssl/cert.pem", a.url), "", each(filepath.Join(root, "etc/ssl/cert.pem"), w.rootDir, 1),
+		},
+		{
+			"--expand-capath from the caller's variable", []string{"value=" + root},
+			curlArguments("--variable", "%value", "--expand-capath", "{{value}}/etc/ssl/certs", a.url), "", each(w.roots, filepath.Join(root, "etc/ssl/certs"), 1),
+		},
+		{"a -K file", nil, curlArguments("-K", once), "", pinned(1)},
+		{"a --config file", nil, curlArguments("--config", once), "", pinned(1)},
+		{"a -K file in the same argument", nil, curlArguments("-K" + once), "", pinned(1)},
+		{"a -K file after -s in one group", nil, curlArguments("-sK", once), "", pinned(1)},
+		{"--config -", nil, curlArguments("--config", "-"), oneOperation, pinned(1)},
+		{"a .curlrc that holds next", []string{"CURL_HOME=" + filepath.Dir(writeFile(t, ".curlrc", oneOperation+"next\n"))}, curlArguments(a.url), "", pinned(1)},
 	}
+	twoOperations := func(between string) string {
+		return writeFile(t, "two-operations", fmt.Sprintf("url = %q\n%s\nurl = %q\n", a.url, between, a.url))
+	}
+	const next, nested = "starts another operation", "reads another config file"
+	refused := []struct {
+		name, stdin, message string
+		args                 []string
+	}{
+		{"a -K file whose next names only cacert", "", "line 2: next " + next, curlArguments("-K", twoOperations(fmt.Sprintf("next\ncacert = %q", w.roots)))},
+		{"a -K file whose next names only capath", "", "line 2: next " + next, curlArguments("-K", twoOperations(fmt.Sprintf("next\ncapath = %q", w.rootDir)))},
+		{"a -K file whose next names neither", "", "line 2: next " + next, curlArguments("-K", twoOperations("next"))},
+		{"a -K file whose next names both", "", "line 2: next " + next, curlArguments("-K", twoOperations(fmt.Sprintf("next\ncacert = %q\ncapath = %q", w.roots, w.rootDir)))},
+		{"a --config file that says --next", "", "line 2: --next " + next, curlArguments("--config", twoOperations("--next"))},
+		{"a -K file in the same argument that says -:", "", "line 2: -: " + next, curlArguments("-K" + twoOperations("-:"))},
+		{"a -K file after -s that says -v:", "", "line 2: -v: " + next, curlArguments("-sK", twoOperations("-v:"))},
+		{"a -K file that says next=", "", "line 2: next " + next, curlArguments("-K", twoOperations("next="))},
+		{"--config - whose next names neither", fmt.Sprintf("url = %q\nnext\nurl = %q\n", a.url, a.url), "the config on standard input, line 2: next " + next, curlArguments("--config", "-")},
+		{"a -K file that names another config file", "", "line 1: config " + nested, curlArguments("-K", writeFile(t, "nested", fmt.Sprintf("config = %q\n", once)))},
+		{"a -K file that names another with -K", "", "line 1: -K " + nested, curlArguments("-K", writeFile(t, "nested", fmt.Sprintf("-K %q\n", once)))},
+		{"--expand-config", "", "--expand-config: curl names this config file only after expanding variables", curlArguments("--expand-config", once)},
+	}
+	hidden := curlArguments("-K", writeFile(t, "hidden", fmt.Sprintf("url = %q\n-n\x00%s:\ncacert = %q\nurl = %q\n", a.url, strings.Repeat("x", 124), w.roots, a.url)))
+	const hiddenName = "a -K file where curl, reading 127 bytes at a time up to a NUL, reads the -n: that a shell does not"
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
-			got := w.run(t, r.env, r.args...)
-			if want := each(w.roots, w.rootDir, r.transfers); got.code != 60 || !slices.Equal(trusted(got.stderr), want) {
-				t.Fatalf("curl exited %d trusting %q, want 60 trusting %q:\n%s", got.code, trusted(got.stderr), want, got.stderr)
+			requests.Store(0)
+			got := w.runInput(t, r.env, r.stdin, r.args...)
+			if got.code != 60 || !slices.Equal(trusted(got.stderr), r.trust) {
+				t.Fatalf("curl exited %d trusting %q, want 60 trusting %q:\n%s", got.code, trusted(got.stderr), r.trust, got.stderr)
+			}
+			if n := requests.Load(); n != 0 {
+				t.Fatalf("the server answered %d requests, want none (every transfer fails verification):\n%s", n, got.stderr)
 			}
 		})
 	}
+	for _, r := range refused {
+		t.Run("refused: "+r.name, func(t *testing.T) {
+			requests.Store(0)
+			got := w.runInput(t, nil, r.stdin, r.args...)
+			if got.code != 2 || !strings.Contains(got.stderr, "curl wrapper: ") || !strings.Contains(got.stderr, r.message) {
+				t.Fatalf("curl exited %d, want 2 from the wrapper with %q:\n%s", got.code, r.message, got.stderr)
+			}
+			if n := requests.Load(); n != 0 {
+				t.Fatalf("the server answered %d requests, want none:\n%s", n, got.stderr)
+			}
+		})
+	}
+	t.Run(hiddenName, func(t *testing.T) {
+		requests.Store(0)
+		if got := w.run(t, nil, hidden...); got.code == 0 || requests.Load() != 0 {
+			t.Fatalf("curl exited %d and the server answered %d requests, want a failure and none:\n%s", got.code, requests.Load(), got.stderr)
+		}
+	})
 	for _, place := range []struct {
 		path, target string
 		named        []string
@@ -369,26 +474,43 @@ func TestCurlTrustsNoIssuerOfTheHostDirectory(t *testing.T) {
 		{"/etc/ssl/cert.pem", "/etc/ssl/cert.pem", []string{"SSL_CERT_FILE=/etc/ssl/cert.pem"}},
 	} {
 		t.Run("an issuer in "+place.path+" of a mount namespace", func(t *testing.T) {
-			named := w.namespaced(t, a, place.target, place.named, curlArguments(a.url)...)
+			named := w.namespaced(t, a, place.target, place.named, "", curlArguments(a.url)...)
 			if named.code != 0 || named.stdout != body {
 				t.Fatalf("curl exited %d where its caller names %s, which holds the issuer, want 0:\n%s", named.code, place.path, named.stderr)
 			}
 			for _, r := range rows {
-				if got := w.namespaced(t, a, place.target, r.env, r.args...); got.code != 60 {
-					t.Errorf("%s: curl exited %d for an issuer that only %s holds, want 60 (peer verification failed):\n%s", r.name, got.code, place.path, got.stderr)
+				requests.Store(0)
+				if got := w.namespaced(t, a, place.target, r.env, r.stdin, r.args...); got.code != 60 || requests.Load() != 0 {
+					t.Errorf("%s: curl exited %d and the server answered %d requests for an issuer that only %s holds, want 60 (peer verification failed) and none:\n%s",
+						r.name, got.code, requests.Load(), place.path, got.stderr)
 				}
+			}
+			for _, r := range refused {
+				requests.Store(0)
+				if got := w.namespaced(t, a, place.target, nil, r.stdin, r.args...); got.code != 2 || requests.Load() != 0 {
+					t.Errorf("%s: curl exited %d and the server answered %d requests for an issuer that only %s holds, want the wrapper's 2 and none:\n%s",
+						r.name, got.code, requests.Load(), place.path, got.stderr)
+				}
+			}
+			requests.Store(0)
+			if got := w.namespaced(t, a, place.target, nil, "", hidden...); got.code == 0 || requests.Load() != 0 {
+				t.Errorf("%s: curl exited %d and the server answered %d requests for an issuer that only %s holds, want a failure and none:\n%s",
+					hiddenName, got.code, requests.Load(), place.path, got.stderr)
 			}
 		})
 	}
 }
 
-func (w wrapper) namespaced(t *testing.T, a authority, target string, env []string, args ...string) result {
+func (w wrapper) namespaced(t *testing.T, a authority, target string, env []string, stdin string, args ...string) result {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(self, append([]string{w.path}, args...)...)
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
 		UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
@@ -466,11 +588,20 @@ func (w wrapper) printing(t *testing.T) wrapper {
 	if err != nil || len(loaders) != 1 {
 		t.Fatalf("the curl tool holds the musl loaders %q (%v), want one", loaders, err)
 	}
-	root := t.TempDir()
+	root := filepath.Join(t.TempDir(), "it's")
 	path := filepath.Join(root, "curl", "curl")
 	for name, data := range map[string]string{
 		path: string(script),
-		filepath.Join(root, "pkg", "musl", "lib", filepath.Base(loaders[0])): "#!/bin/sh\nshift 3\nprintf '%s\\0' \"$@\"\n",
+		filepath.Join(root, "pkg", "musl", "lib", filepath.Base(loaders[0])): `#!/bin/sh
+shift 3
+printf '%s\0' "$@"
+for a do
+    case $a in
+        /dev/fd/*) while IFS= read -r l || [ -n "$l" ]; do printf '%s\n' "$l"; done <"$a" ;;
+    esac
+done
+while IFS= read -r l || [ -n "$l" ]; do printf '%s\n' "$l"; done
+`,
 	} {
 		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 			t.Fatal(err)
@@ -482,59 +613,153 @@ func (w wrapper) printing(t *testing.T) wrapper {
 	return wrapper{path: path}
 }
 
+func pinnedArguments(args ...string) []string {
+	var out []string
+	for _, a := range append([]string{"-q", "PIN"}, args...) {
+		if a == "PIN" {
+			out = append(out, "--cacert", "F", "--capath", "D")
+		} else {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
 //nolint:paralleltest // It writes the programs it runs, and a parallel test's fork can hold one open for writing (ETXTBSY).
 func TestCurlPassesThePinnedRootsWhereEachOperationStarts(t *testing.T) {
 	w := declaredCurl(t).printing(t)
 	const pin = "PIN"
 	for _, c := range []struct{ args, want []string }{
-		{[]string{"U"}, []string{pin, "U"}},
-		{[]string{"-q", "U"}, []string{"-q", pin, "U"}},
-		{[]string{"--disable", "U"}, []string{"--disable", pin, "U"}},
-		{[]string{"-qH", "X", "U"}, []string{"-q", pin, "-H", "X", "U"}},
-		{[]string{"-qsH", "X", "U"}, []string{"-q", pin, "-sH", "X", "U"}},
-		{[]string{"-qHX", "U"}, []string{"-q", pin, "-HX", "U"}},
-		{[]string{"-q-x", "U"}, []string{"-q-x", pin, "U"}},
-		{[]string{"-q:", "U"}, []string{"-q", pin, "-:", pin, "U"}},
-		{[]string{"U", "--next", "U"}, []string{pin, "U", "--next", pin, "U"}},
-		{[]string{"U", "-:", "U"}, []string{pin, "U", "-:", pin, "U"}},
-		{[]string{"U", "-s:", "U"}, []string{pin, "U", "-s:", pin, "U"}},
-		{[]string{"U", "-:s", "U"}, []string{pin, "U", "-:s", pin, "U"}},
-		{[]string{"U", "-:H", "X"}, []string{pin, "U", "-:H", pin, "X"}},
-		{[]string{"U", "--data", "--next", "U"}, []string{pin, "U", "--data", "--next", "U"}},
-		{[]string{"U", "--expand-data", "--next", "U"}, []string{pin, "U", "--expand-data", "--next", "U"}},
-		{[]string{"U", "--no-progress-meter", "--next", "U"}, []string{pin, "U", "--no-progress-meter", "--next", pin, "U"}},
-		{[]string{"U", "--krb4", "--next", "U"}, []string{pin, "U", "--krb4", "--next", "U"}},
-		{[]string{"U", "--config", "--next", "U"}, []string{pin, "U", "--config", "--next", "U"}},
-		{[]string{"U", "-d", "-:", "U"}, []string{pin, "U", "-d", "-:", "U"}},
-		{[]string{"U", "-sd", "-:", "U"}, []string{pin, "U", "-sd", "-:", "U"}},
-		{[]string{"U", "-d:", "U"}, []string{pin, "U", "-d:", "U"}},
-		{[]string{"U", "-H", "-s:", "U"}, []string{pin, "U", "-H", "-s:", "U"}},
-		{[]string{"U", "-K", "-:", "U"}, []string{pin, "U", "-K", "-:", "U"}},
-		{[]string{"U", "--", "--next"}, []string{pin, "U", "--", "--next"}},
-		{[]string{"U", "--data", "--", "--next", "U"}, []string{pin, "U", "--data", "--", "--next", pin, "U"}},
-		{[]string{"U", "-d"}, []string{pin, "U", "-d"}},
+		{[]string{"U"}, []string{"U"}},
+		{[]string{"-q", "U"}, []string{"-q", "U"}},
+		{[]string{"--disable", "U"}, []string{"--disable", "U"}},
+		{[]string{"-qH", "X", "U"}, []string{"-qH", "X", "U"}},
+		{[]string{"-qsH", "X", "U"}, []string{"-qsH", "X", "U"}},
+		{[]string{"-qHX", "U"}, []string{"-qHX", "U"}},
+		{[]string{"-q-x", "U"}, []string{"-q-x", "U"}},
+		{[]string{"-q:", "U"}, []string{"-q:", pin, "U"}},
+		{[]string{"U", "--next", "U"}, []string{"U", "--next", pin, "U"}},
+		{[]string{"U", "-:", "U"}, []string{"U", "-:", pin, "U"}},
+		{[]string{"U", "-s:", "U"}, []string{"U", "-s:", pin, "U"}},
+		{[]string{"U", "-:s", "U"}, []string{"U", "-:s", pin, "U"}},
+		{[]string{"U", "-:H", "X"}, []string{"U", "-:H", pin, "X"}},
+		{[]string{"U", "--expand-next", "U"}, []string{"U", "--expand-next", pin, "U"}},
+		{[]string{"U", "--data", "--next", "U"}, []string{"U", "--data", "--next", "U"}},
+		{[]string{"U", "--expand-data", "--next", "U"}, []string{"U", "--expand-data", "--next", "U"}},
+		{[]string{"U", "--no-progress-meter", "--next", "U"}, []string{"U", "--no-progress-meter", "--next", pin, "U"}},
+		{[]string{"U", "--krb4", "--next", "U"}, []string{"U", "--krb4", "--next", "U"}},
+		{[]string{"U", "--config", "--next", "U"}, []string{"U", "--config", "--next", "U"}},
+		{[]string{"U", "-d", "-:", "U"}, []string{"U", "-d", "-:", "U"}},
+		{[]string{"U", "-sd", "-:", "U"}, []string{"U", "-sd", "-:", "U"}},
+		{[]string{"U", "-d:", "U"}, []string{"U", "-d:", "U"}},
+		{[]string{"U", "-H", "-s:", "U"}, []string{"U", "-H", "-s:", "U"}},
+		{[]string{"U", "-K", "-:", "U"}, []string{"U", "-K", "-:", "U"}},
+		{[]string{"U", "--", "--next"}, []string{"U", "--", "--next"}},
+		{[]string{"U", "--data", "--", "--next", "U"}, []string{"U", "--data", "--", "--next", pin, "U"}},
+		{[]string{"U", "-d"}, []string{"U", "-d"}},
+		{[]string{"U", "it's", "a'b'"}, []string{"U", "it's", "a'b'"}},
 	} {
 		t.Run(strings.Join(c.args, " "), func(t *testing.T) {
 			got := w.run(t, []string{"SSL_CERT_FILE=F", "SSL_CERT_DIR=D"}, c.args...)
 			passed := strings.Split(strings.TrimSuffix(got.stdout, "\x00"), "\x00")
-			var want []string
-			for _, a := range c.want {
-				if a == pin {
-					want = append(want, "--cacert", "F", "--capath", "D")
-				} else {
-					want = append(want, a)
-				}
-			}
-			if got.code != 0 || !slices.Equal(passed, want) {
+			if want := pinnedArguments(c.want...); got.code != 0 || !slices.Equal(passed, want) {
 				t.Fatalf("the wrapper passed curl %q and exited %d, want %q and 0:\n%s", passed, got.code, want, got.stderr)
 			}
 		})
 	}
 }
 
+//nolint:paralleltest // It writes the programs it runs, and a parallel test's fork can hold one open for writing (ETXTBSY).
+func TestCurlWrapperPassesCurlTheConfigLinesItRead(t *testing.T) {
+	w := declaredCurl(t).printing(t)
+	header := "header = \"X-Check: ok\"\n"
+	file := writeFile(t, "config", header)
+	other := writeFile(t, "it's another", "# a comment\r\n\tverbose\nCURL_CONFIG\nsilent")
+	withNUL := writeFile(t, "nul", "header = \"X: a\x00b\"\n")
+	dir := t.TempDir()
+	absent := filepath.Join(dir, "absent")
+	for _, c := range []struct {
+		name, stdin, lines string
+		args, passed       []string
+		held               bool
+	}{
+		{name: "-K", args: []string{"-K", file, "U"}, passed: []string{"-K", "/dev/fd/3", "U"}, lines: header},
+		{
+			name: "--config, then -K in the same argument", args: []string{"--config", file, "-K" + other, "U"},
+			passed: []string{"--config", "/dev/fd/3", "-K", "/dev/fd/4", "U"}, lines: header + "# a comment\r\n\tverbose\nCURL_CONFIG\nsilent\n",
+		},
+		{name: "-sK in the same argument", args: []string{"-sK" + file, "U"}, passed: []string{"-sK", "/dev/fd/3", "U"}, lines: header},
+		{name: "--config -", stdin: header + "silent", args: []string{"--config", "-", "U"}, passed: []string{"--config", "-", "U"}, lines: header + "silent\n"},
+		{name: "a NUL byte, which no shell reads", args: []string{"-K", withNUL}, passed: []string{"-K", "/dev/fd/3"}, lines: "header = \"X: ab\"\n"},
+		{name: "a descriptor its caller holds", args: []string{"-K", file}, passed: []string{"-K", "/dev/fd/4"}, lines: header, held: true},
+		{name: "a file it cannot read", args: []string{"-K", absent}, passed: []string{"-K", absent}},
+		{name: "a directory", args: []string{"-K", dir}, passed: []string{"-K", dir}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cmd := exec.Command(w.path, c.args...)
+			if c.stdin != "" {
+				cmd.Stdin = strings.NewReader(c.stdin)
+			}
+			if c.held {
+				held, err := os.Open(os.DevNull)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer held.Close()
+				cmd.ExtraFiles = []*os.File{held}
+			}
+			got, err := execute(t, cmd, "SSL_CERT_FILE=F", "SSL_CERT_DIR=D")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := strings.Join(pinnedArguments(c.passed...), "\x00") + "\x00" + c.lines; got.code != 0 || got.stdout != want {
+				t.Fatalf("the wrapper passed curl %q and exited %d, want %q and 0:\n%s", got.stdout, got.code, want, got.stderr)
+			}
+		})
+	}
+}
+
+var assigned = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)=`)
+
+func TestCurlReadsEachVariableAsItsCallerSetIt(t *testing.T) {
+	t.Parallel()
+	w := declaredCurl(t)
+	real, err := filepath.EvalSymlinks(w.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := os.ReadFile(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	documented := []string{"CURL_CA_BUNDLE", "IFS", "LD_PRELOAD", "OPENSSL_CONF", "OPENSSL_ENGINES", "OPENSSL_MODULES", "SSL_CERT_DIR", "SSL_CERT_FILE"}
+	var names []string
+	for _, m := range assigned.FindAllSubmatch(script, -1) {
+		if name := string(m[1]); !slices.Contains(documented, name) && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		t.Fatalf("%s assigns no variable", real)
+	}
+	var env []string
+	args := []string{"-sS", "-o", os.DevNull}
+	var format, want strings.Builder
+	for _, name := range names {
+		env = append(env, name+"=the caller's "+name)
+		args = append(args, "--variable", "%"+name)
+		format.WriteString("{{" + name + "}}\n")
+		want.WriteString("the caller's " + name + "\n")
+	}
+	got := w.run(t, env, append(args, "--expand-write-out", format.String(), "file://"+os.DevNull)...)
+	if got.code != 0 || got.stdout != want.String() {
+		t.Fatalf("curl exited %d and wrote out the variables %q as\n%s\nwant 0 and\n%s\n%s", got.code, names, got.stdout, want.String(), got.stderr)
+	}
+}
+
 var (
-	valueOptions = regexp.MustCompile(`(?m)^ *case \$\{n#expand-\} in ([a-z0-9.|-]+)\) value=1 ;; esac$`)
-	valueLetters = regexp.MustCompile(`(?m)^ *\[([[:alnum:]]+)\]\) \[ -n "\$n" \] \|\| value=1; break ;;$`)
+	valueOptions = regexp.MustCompile(`(?m)^ *\(\*\) case \$\{n#expand-\} in \(([a-z0-9.|-]+)\) kind=value ;; esac ;;$`)
+	valueLetters = regexp.MustCompile(`(?m)^ *\(\[([[:alnum:]]+)\]\) kind=value; rest=\$n;`)
 	helpOption   = regexp.MustCompile(`^ (?:-(\S), |    )--([a-z0-9.-]+)( <[^>]*>)?(?: |$)`)
 )
 
