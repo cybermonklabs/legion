@@ -283,6 +283,42 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A logger record that a test prints itself, indented, is compared as a line of that test's output only when the test fails on both schemas.
   In the output of a test that fails on both schemas, it refuses any other unindented line, even one that is the same on both schemas.
 
+- A new table may carry triggers and foreign keys, which only the replay can accept; without the replay, the rollback check refuses each one that no compiled-in record lists.
+  The replay still judges a trigger or foreign key that a record lists, and prints its refusal of one with the record's reason in place of failing.
+  The replay accepts them only when it finds no way for the previous release to reach the new table, within the limits below.
+  The previous catalog must have no relation or type, in any schema, with the new table's name or a name that PostgreSQL gives to the table's indexes, array type, sequences, or constraint indexes.
+  The previous release's shipped SQL and the previous catalog's functions and rules must not name the new table or run dynamic SQL.
+  A foreign key to a table the previous daemon has passes only when that SQL and those functions and rules run no DELETE, TRUNCATE, or MERGE on that table or on a table whose deletes or key updates cascade into it, no TRUNCATE on any table it references, and no UPDATE of a referenced or cascading key.
+  A foreign key of the referenced table to itself, or a cycle of foreign keys back to it, counts as a table whose updates cascade into it.
+  An older statement that names a table without its schema counts against every table of that name.
+  The shipped SQL is what the Go code of each package the previous release's images build sends to PostgreSQL, and the files those packages embed; `_test.go` files are left out, and every build tag counts.
+  Those packages are the `package main` packages that the `go build` and `go install` lines of the previous release's Dockerfiles compile, and each package they import through the module or a module its go.mod maps to a local directory; when the check cannot read that set, every `package main` of the module counts.
+  When an import of the module matches no package, the scan reads every non-test package.
+  A call sends SQL when it is a pgx connection, pool, transaction, or batch method, a `database/sql` call, a method of such a name on a value whose type the check cannot resolve, a function of the source that passes its argument on to one, or an os/exec run of psql, of another SQL client, or of a command wrapper that can run one; a `database/sql` handle that `sql.Open` makes with a constant driver name other than PostgreSQL's sends none.
+  A program, or an argument of one, that an environment variable or a field of a decoded message gives is outside the check, and the job log lists it under Not proven; the SQL the release builds around it still counts.
+  The scan follows each value a call sends to the constant strings it can be (constants, concatenations, `fmt.Sprintf` with a constant format, joins of lists it reads in order, the branches that assign it, the arguments of each call, and the embedded files `fs.ReadFile` reads), and a value it cannot follow refuses at its file and line.
+  A function's result is read with each call's own arguments, up to 12 calls deep; the scan follows values to a fixed point, and after 30 rounds it stops following a value that still grows.
+  Such a value refuses each call whose reading reaches it; a list's written elements and an append's room reach it only when its type can hold a list of strings or functions, and every call refuses when a value whose type can hold a function decides which functions a call of a function value reaches.
+  A string, or a list of strings, that code builds from itself (such as `x = "a" + x`) stops after four values: in place of the next one, the string refuses where code builds it, and the list counts its elements in no order.
+  A loop that builds a string, or a local list of strings, from its own value is unrolled in order over a list literal or a package list the source only reads.
+  In such a loop, a `continue`, `break`, `return` or `goto` takes only its branch where the scan can compute the condition exactly (from constants, the element's index, or a field of the element's struct literal that only struct literals set), and either branch otherwise.
+  In a function with a `goto`, such a string refuses, and such a list counts its elements in no order.
+  A list a loop appends to reads in order only where the scan can place each append before the read and no other append writes into its room; elsewhere its elements count in no order.
+  A list that `make` sizes to a list literal's length, and that a range over that literal fills by index, reads in order after the loop when the loop's body has no branch statement and nothing else writes the list.
+  The elements of a list or map refuse where code can change it after its literal: a store to an element through any name that holds it, an element's address, a copy, sort or slices call, an append into its room (two appends onto one list with room write each other's elements), a field that code outside the source or a decoding call can set, or code the check cannot see that reaches it.
+  A value converted to an interface type, or given to a function value or to code the check cannot see, counts as reachable from that code; a read that can give a zero value (a missing map key, a closed channel, a list's room past its length, a variable or field no assignment sets) counts that zero value.
+  A value a function of the exact shape `"'" + strings.ReplaceAll(s, "'", "''") + "'"` quotes reads as a string literal, unless the previous release can leave `standard_conforming_strings` off: a SET, connection string, or pool setting of off, or a list of settings that says a pooled connection can carry it off.
+  A value a function of the exact shape ``"E'" + strings.NewReplacer(`\`, `\\`, `'`, `''`).Replace(s) + "'"`` writes reads as an escape string literal, whatever `standard_conforming_strings` is.
+  The scan leaves out an embedded migration only when the database it migrates records that exact version, and the same checksum or text where its `schema_version` keeps one.
+  For `internal/store/migrations`, that database is the store template; for `internal/agentsession/sessionlog/migrations`, it is a harness database that the replay builds from the previous release's sessionlog migrations.
+  The scan splits each string a call sends into the statements PostgreSQL would run and refuses each piece it cannot parse; in an embedded file that no call sends, it skips prose and psql meta-commands.
+  It counts a table as named only where the parser sees a table reference, not inside a string such as `nextval('name')`; the name check on every relation and type covers that case for the new table's own names.
+  A catalog function or rule body that does not parse refuses, and the catalog scan does not read aggregates or the `_RETURN` rules of views.
+  The replay also refuses such a foreign key when one of those keys is a generated column, when a BEFORE UPDATE trigger on the referenced table or a cascading table can change one of them (by assigning NEW or OLD, or by running a CALL), or when a view, rule, partition, or inheritance reaches those tables' rows under another name.
+  The replay refuses a trigger on a table the previous daemon has, and the check refuses a trigger function unless it is a plain `CREATE FUNCTION ... RETURNS trigger`.
+  The job log names each accepted trigger and foreign key with the evidence: what it read, the BEFORE UPDATE triggers it judged harmless, and the catalog writes there that change only other columns.
+  A refusal names the statement and the referenced table, then the older write it found, at the previous build's file and line or at the function or rule that runs it, or else the catalog object that reaches the table.
+
 - When changing Bun or a pinned release tool, update its version and digest together.
 
 - When updating `bazel/tools/alpine-tools.lock.json`, push the proposed lock and run **Publish Alpine tools mirror** on `main` with the proposed commit SHA as `lock_sha`.
