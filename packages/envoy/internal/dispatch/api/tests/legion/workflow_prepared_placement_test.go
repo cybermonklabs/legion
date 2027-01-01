@@ -180,6 +180,7 @@ func TestPreparedPlacementArchivedImportOmitsField(t *testing.T) {
 }
 
 func TestImportedReviewKeepsItsReviewIDAndLaunchPlacement(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		current bool
@@ -194,6 +195,7 @@ func TestImportedReviewKeepsItsReviewIDAndLaunchPlacement(t *testing.T) {
 		{name: "superseded launch", current: true, relaunched: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newPreparedPlacementFixture(t)
 			delete(f.queued, "prepared_placement")
 			plan := f.body["plan"].(map[string]any)
@@ -326,9 +328,11 @@ func TestImportedReportOfASupersededAttemptStaysHistory(t *testing.T) {
 }
 
 func TestPreparedPlacementRefusesOutOfScopeImport(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"wrong_repository", "wrong_number", "abbreviated_revision", "zero_revision", "wrong_workspace",
 		"wrong_place", "historical", "stopped", "already_bound", "already_reported", "wrong_plan_version"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newPreparedPlacementFixture(t)
 			placement := f.want
 			switch name {
@@ -369,9 +373,11 @@ func TestPreparedPlacementRefusesOutOfScopeImport(t *testing.T) {
 }
 
 func TestPreparedPlacementConfirmFirstLaunch(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"absent", "matching", "moved", "closed", "foreign", "unattributed", "fork", "moved_under_another_spelling",
 		"wrong_binding_head", "missing_binding_repository", "missing_binding_pull"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newPreparedPlacementFixture(t)
 			f.importWorkflow(t, 1)
 			f.launchCount(t, 0)
@@ -470,6 +476,7 @@ func TestPreparedPlacementConfirmFirstLaunch(t *testing.T) {
 }
 
 func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
+	t.Parallel()
 	repositoryID, pullID := apitest.TestPullIDs(apitest.PreparedFixtureRepo, preparedPlacementNumber)
 	type identity struct{ repository, pull int64 }
 	whole, repositoryAlone, pullAlone := identity{repositoryID, pullID}, identity{repository: repositoryID}, identity{pull: pullID}
@@ -492,6 +499,7 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 		{name: "a tester keeps its imported repository ID only", role: "tester", imported: repositoryAlone, observed: whole, want: repositoryAlone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newPreparedPlacementFixture(t)
 			f.body["plan"].(map[string]any)["tasks"].([]map[string]any)[1]["role"] = cmp.Or(tc.role, "implementer")
 			f.Github.RejectRequests(t)

@@ -108,8 +108,10 @@ func takeUnconfirmedMergerAt(t *testing.T, launchHead, base string) boundMergerF
 }
 
 func TestGeneratedMergerConfirmationRequiresTheOriginalPullIdentity(t *testing.T) {
+	t.Parallel()
 	for _, changed := range []string{"missing original observation identity", "replacement at the same name"} {
 		t.Run(changed, func(t *testing.T) {
+			t.Parallel()
 			m := takeUnconfirmedMergerAt(t, apitest.TaskWorkflowHead, "")
 			repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
 			setIdentity := func(repoID, prID any) {
@@ -242,6 +244,7 @@ func (m boundMergerFixture) requireOneReturn(t *testing.T, receipt string) workf
 // distinct defect, and the engine returns the task once from that report. A replay returns the
 // same answer with no other effect, and the defect opens no next change.
 func TestABoundMergerReturnsAFailedRequiredCheckOnce(t *testing.T) {
+	t.Parallel()
 	m := newBoundMergerFixture(t)
 	m.publish("no", "fail", "failure")
 	m.requireHeldFailure(t)
@@ -281,6 +284,7 @@ func TestABoundMergerReturnsAFailedRequiredCheckOnce(t *testing.T) {
 // merged work's unchanged head. It refuses every other caller or cause with its code and reason,
 // and returns nothing.
 func TestABoundMergerReturnRefusesAnyOtherCallerOrCause(t *testing.T) {
+	t.Parallel()
 	m := newBoundMergerFixture(t)
 	type refusal struct {
 		Code  string `json:"code"`
@@ -325,6 +329,7 @@ func TestABoundMergerReturnRefusesAnyOtherCallerOrCause(t *testing.T) {
 // R7a, R52: a merger launch retired without a report no longer holds the failure, so the failure
 // starts its one fix, and a late return from that launch returns nothing more.
 func TestARetiredMergerReleasesTheHeldCIFailure(t *testing.T) {
+	t.Parallel()
 	m := newBoundMergerFixture(t)
 	m.publish("no", "fail", "failure")
 	m.requireHeldFailure(t)
@@ -352,6 +357,7 @@ func TestARetiredMergerReleasesTheHeldCIFailure(t *testing.T) {
 }
 
 func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) {
+	t.Parallel()
 	const currentBase = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const staleBase = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	for _, tc := range []struct {
@@ -374,6 +380,7 @@ func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) 
 		{name: "renamed original disagrees on state at the same time", readiness: report.GitHubReadinessNo, conflict: "CONFLICTING", observation: "renamed tied"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			launchHead := apitest.TaskWorkflowHead
 			if tc.observation == "carried" {
 				launchHead = apitest.LifecycleNextHead
@@ -532,12 +539,14 @@ func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) 
 // while the one retro keeps its attempt, running or reported. The retry merges the fix with the
 // retro still unreported, and the delivery starts no second retro.
 func TestARetryAfterAReturnedMergeStartsOnlyTheMerger(t *testing.T) {
+	t.Parallel()
 	for _, retroReports := range []bool{false, true} {
 		name := "retro running"
 		if retroReports {
 			name = "retro reported"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			m := newBoundMergerFixture(t)
 			apitest.SeedExec(t, m.Database, "record the protected default branch", `
 				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)

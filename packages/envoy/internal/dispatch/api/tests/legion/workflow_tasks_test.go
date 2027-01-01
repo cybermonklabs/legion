@@ -89,6 +89,7 @@ func TestTaskTakeGrantsOnlyOneTeam(t *testing.T) {
 }
 
 func TestTaskFailureRoundCapturesOnlyConfirmedChecks(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	checker := func(id string) map[string]any {
 		return map[string]any{"id": id, "role": "reviewer", "needs": []string{"work"}, "attests": []string{"work"}}
@@ -191,8 +192,15 @@ func TestClosedTaskRetainsItsBoundReportAsHistory(t *testing.T) {
 }
 
 func TestIssueWorkflowSnapshotQueryCountDoesNotGrowWithTheProject(t *testing.T) {
-	t.Run("step form", func(t *testing.T) { measureWorkflowSnapshot(t, false) })
-	t.Run("task form", func(t *testing.T) { measureWorkflowSnapshot(t, true) })
+	t.Parallel()
+	t.Run("step form", func(t *testing.T) {
+		t.Parallel()
+		measureWorkflowSnapshot(t, false)
+	})
+	t.Run("task form", func(t *testing.T) {
+		t.Parallel()
+		measureWorkflowSnapshot(t, true)
+	})
 }
 
 func measureWorkflowSnapshot(t *testing.T, taskForm bool) {
@@ -509,8 +517,10 @@ func TestManualTaskOpenRequiresExactEndForAnUnregisteredLaunch(t *testing.T) {
 }
 
 func TestOutsideRetirementResultDoesNotProveScopeEnd(t *testing.T) {
+	t.Parallel()
 	for _, result := range []string{report.CheckoutMismatch, "retained_result"} {
 		t.Run(result, func(t *testing.T) {
+			t.Parallel()
 			rig, taker, team, take := testserver.ManualOutsideTask(t)
 			attempt := take()
 			binding := uuid.NewString()
@@ -544,6 +554,7 @@ func TestOutsideRetirementResultDoesNotProveScopeEnd(t *testing.T) {
 }
 
 func TestPersonReopensExactPreparedOutsideLaunchWithoutItsDaemon(t *testing.T) {
+	t.Parallel()
 	rig, taker, team, take := testserver.ManualOutsideTask(t)
 	attempt := take()
 	binding := uuid.NewString()
@@ -855,6 +866,7 @@ func TestTaskRenameKeepsTheOriginalGrantConfirmableByStableIdentity(t *testing.T
 }
 
 func TestTaskMergeRequiresIndependentPassForEveryContributor(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	const (
 		repo       = mergewindowtest.Repo
@@ -1031,6 +1043,7 @@ func TestAnAdoptedImplementationNeedsAnIndependentPassAtItsRevision(t *testing.T
 }
 
 func TestTaskConfirmationRefusesReadinessLostAfterTake(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"},
 		map[string]any{"id": "review", "role": "reviewer", "needs": []string{"work"}, "attests": []string{"work"}},
@@ -1240,8 +1253,12 @@ func TestTaskLaunchPinsDefaultBranchHead(t *testing.T) {
 }
 
 func TestImportedWorktreeLaunchRetainsRecordedPlacementAfterCheckoutMismatch(t *testing.T) {
+	t.Parallel()
 	for role, kind := range map[string]string{"implementer": "implementation", "reviewer": "review"} {
-		t.Run(role, func(t *testing.T) { checkImportedWorktreeLaunch(t, role, kind) })
+		t.Run(role, func(t *testing.T) {
+			t.Parallel()
+			checkImportedWorktreeLaunch(t, role, kind)
+		})
 	}
 }
 
@@ -1364,8 +1381,10 @@ func TestContinuedWorktreeLaunchRetainsRecordedPlacementAfterCheckoutMismatch(t 
 }
 
 func TestRevisionlessImportedTaskCheckoutRetirement(t *testing.T) {
+	t.Parallel()
 	for _, source := range []string{"import", "import_no_pull_request", "continuation", "native"} {
 		t.Run(source, func(t *testing.T) {
+			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
 			const task, repo = "default", "acme/widgets"
 			pull := 41
@@ -1564,6 +1583,7 @@ func TestTaskLaunchRecordsTheResolvedRoleTypeOnce(t *testing.T) {
 }
 
 func TestTaskLaunchRejectsStaleOrAbsentAssignedPull(t *testing.T) {
+	t.Parallel()
 	const (
 		repo = "acme/widgets"
 		pull = 70
@@ -1571,6 +1591,7 @@ func TestTaskLaunchRejectsStaleOrAbsentAssignedPull(t *testing.T) {
 	)
 	for _, kind := range []string{"assigned", "opening"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
 			if kind == "assigned" {
 				rig.ServeRepositoryRead(repo)
@@ -1869,12 +1890,14 @@ func TestWorkflowRecordsExecutionFactsForTheExactTaskLaunch(t *testing.T) {
 }
 
 func TestTaskRetroReportRetainsItsSignedRating(t *testing.T) {
+	t.Parallel()
 	for _, historical := range []bool{false, true} {
 		name := "current launch"
 		if historical {
 			name = "closed launch"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
 			rig.SetPlan(t, map[string]any{"id": "retro", "role": "retro"})
 			team := uuid.NewString()
