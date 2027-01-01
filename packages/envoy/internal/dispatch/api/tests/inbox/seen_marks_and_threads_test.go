@@ -373,17 +373,21 @@ func TestADismissedPositionTellsNoHiddenDismissal(t *testing.T) {
 }
 
 // TestAnInboxWriteByFilterChangesNoConversationItsCallerCannotRead sends each write that PATCH /api/v2/me/marks takes with a
-// filter, twice. The two projects hold the same conversations, so off the list the caller changes as many as the second time,
-// back on it, when the private project's are all that is left.
+// filter or with type, twice. The two projects hold the same conversations, so off the list the caller changes as many as the
+// second time, back on it, when the private project's are all that is left.
 func TestAnInboxWriteByFilterChangesNoConversationItsCallerCannotRead(t *testing.T) {
 	t.Parallel()
 	rig := newSeenRig(t)
 	var hidden []string
 	for project := range seenSessions {
-		open, dismissed := rig.direct(t, project), rig.direct(t, project)
-		rig.dismiss(t, "a direct message to an agent", dismissed)
+		open, dismissed := rig.threads(t, project), rig.threads(t, project)
+		for kind, thread := range dismissed {
+			rig.dismiss(t, kind, thread)
+		}
 		if project == countsPrivateProject {
-			hidden = []string{open, dismissed, rig.replyTo(t, open), rig.replyTo(t, dismissed)}
+			const direct = "a direct message to an agent"
+			hidden = slices.Concat(slices.Collect(maps.Values(open)), slices.Collect(maps.Values(dismissed)),
+				[]string{rig.replyTo(t, open[direct]), rig.replyTo(t, dismissed[direct])})
 		}
 	}
 	hiddenRows := func() string {
@@ -394,25 +398,35 @@ func TestAnInboxWriteByFilterChangesNoConversationItsCallerCannotRead(t *testing
 				select d::text as mark from user_agent_thread_dismissed d where d.login = $1 and d.message_id = any($2::uuid[])
 				union all
 				select r::text from user_agent_reply_read r where r.login = $1 and r.reply_id = any($2::uuid[])
+				union all
+				select u::text from user_threads u where u.login = $1 and u.thread_id = any($2::uuid[])
 			) marks`, seenReader, hidden).Scan(&rows); err != nil {
 			t.Fatalf("read the marks on the private project's conversations: %v", err)
 		}
 		return rows
 	}
 	rig.makePrivate(t)
+	const byType = "?type=question,comment,message"
 	for _, write := range []struct {
-		name, through string
-		fields        map[string]any
+		name, query, through string
+		fields               map[string]any
 	}{
-		{"read", "read_through", nil},
-		{"dismiss", "dismissed_through", nil},
-		{"restore", "dismissed_through", map[string]any{"dismissed": false}},
+		{"read", "", "read_through", nil},
+		{"dismiss", "", "dismissed_through", nil},
+		{"restore", "", "dismissed_through", map[string]any{"dismissed": false}},
+		{"read by type", byType, "read_through", nil},
+		{"dismiss by type", byType, "dismissed_through", nil},
+		{"restore by type", byType, "dismissed_through", map[string]any{"dismissed": false}},
 	} {
 		send := func(who string) int {
 			t.Helper()
 			set := map[string]any{write.through: testserver.DatabaseNow(t, rig.database.Pool).UTC().Format(time.RFC3339Nano)}
 			maps.Copy(set, write.fields)
-			answer := rig.send(t, http.MethodPatch, "/api/v2/me/marks", map[string]any{"filter": map[string]any{"kind": []string{"agent"}}, "set": set})
+			body := map[string]any{"filter": map[string]any{"kind": []string{"agent"}}, "set": set}
+			if write.query != "" {
+				delete(body, "filter")
+			}
+			answer := rig.send(t, http.MethodPatch, "/api/v2/me/marks"+write.query, body)
 			if answer.Code != http.StatusOK {
 				t.Fatalf("%s, %s: %d %s", who, write.name, answer.Code, answer.Body.String())
 			}

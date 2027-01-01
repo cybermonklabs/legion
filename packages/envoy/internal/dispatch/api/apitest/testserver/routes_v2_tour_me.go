@@ -182,6 +182,13 @@ func meTourSteps() []TourStep {
 			},
 		},
 		{
+			Method: http.MethodPatch, Pattern: "/me/marks", Name: "one type of thread read", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				thread(t, tour)
+				return TourRequest{Query: url.Values{"type": {"comment"}}, Body: map[string]any{"set": map[string]any{"read_through": now()}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodPatch, Pattern: "/me/marks", Name: "the narrowing read", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				thread(t, tour)
