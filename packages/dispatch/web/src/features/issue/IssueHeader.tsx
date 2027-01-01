@@ -52,6 +52,7 @@ import {
 } from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
+import { statusPickOnly } from "../issue-page/useIssueHeaderWrites";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { issueStatuses, openIssueStatuses, statusText } from "../project/board-model";
 import { AgentName, useCachedAgentText } from "../refs/AgentName";
@@ -101,10 +102,6 @@ export const STATUS_TRIGGER_SELECTOR = `[${STATUS_TRIGGER_ATTRIBUTE}]`;
 
 function statusMarks(shown: string): ListMarks {
   return { trigger: { [STATUS_TRIGGER_ATTRIBUTE]: shown } };
-}
-
-function statusPickOnly(input: IssueUpdateInput | undefined): boolean {
-  return input !== undefined && Object.keys(input).length === 1 && input.status !== undefined;
 }
 
 function issueUpdateLabel(key: string, input: IssueUpdateInput): string {
