@@ -374,14 +374,18 @@ type referenceRowV2 struct {
 	AlsoReferences bool                     `json:"also_references,omitempty"`
 }
 
+type referenceSummaryV2Query struct {
+	Mentions bool `query:"mentions" default:"true"`
+}
+
 type referenceSummaryV2 struct {
 	Links      referenceDirectionV2 `json:"links"`
 	LinkedFrom referenceDirectionV2 `json:"linked_from"`
 }
 
 type referenceDirectionV2 struct {
-	Deliberate []referenceSummaryRowV2          `json:"deliberate"`
-	Mentions   core.Page[referenceSummaryRowV2] `json:"mentions"`
+	Deliberate []referenceSummaryRowV2           `json:"deliberate"`
+	Mentions   *core.Page[referenceSummaryRowV2] `json:"mentions"`
 }
 
 type referenceSummaryRowV2 struct {
@@ -735,35 +739,61 @@ func (s *Server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getIssueReferenceSummaryV2(w http.ResponseWriter, r *http.Request) {
-	core.NoteReadShape(r.Context(), core.ReadShape{Members: []core.ReadShapeMember{{Name: "relation", Value: "summary"}}})
-	out, in, err := s.closureSummary(r.Context(), s.RequestReader(r), r.PathValue("key"))
+	mentions := core.V2Query[referenceSummaryV2Query](r).Mentions
+	shape := core.ReadShape{Members: []core.ReadShapeMember{{Name: "relation", Value: "summary"}}}
+	if !mentions {
+		shape.Members = append(shape.Members, core.ReadShapeMember{Name: "mentions", Value: "false"})
+	}
+	core.NoteReadShape(r.Context(), shape)
+	answer, err := s.readReferenceSummaryV2(r.Context(), s.RequestReader(r), r.PathValue("key"), mentions)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer := referenceSummaryV2{Links: newReferenceDirectionV2(out), LinkedFrom: newReferenceDirectionV2(in)}
 	texttrees.ShapeBuilt(texttrees.Wanted(r), func(reader *texttrees.Reader) {
-		for _, rows := range [...][]referenceSummaryRowV2{answer.Links.Deliberate, answer.Links.Mentions.Items, answer.LinkedFrom.Deliberate, answer.LinkedFrom.Mentions.Items} {
-			for index := range rows {
-				reader.TextIn(graphkit.GraphTextMode(rows[index].Node), &rows[index].NameTree, rows[index].Name)
+		for _, direction := range [...]referenceDirectionV2{answer.Links, answer.LinkedFrom} {
+			shapeSummaryNames(reader, direction.Deliberate)
+			if direction.Mentions != nil {
+				shapeSummaryNames(reader, direction.Mentions.Items)
 			}
 		}
 	})
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
+func (s *Server) readReferenceSummaryV2(ctx context.Context, who model.Actor, issueKey string, mentions bool) (referenceSummaryV2, error) {
+	if !mentions {
+		out, in, err := s.closureDeliberate(ctx, who, issueKey)
+		return referenceSummaryV2{
+			Links:      referenceDirectionV2{Deliberate: newReferenceSummaryRowsV2(out)},
+			LinkedFrom: referenceDirectionV2{Deliberate: newReferenceSummaryRowsV2(in)},
+		}, err
+	}
+	out, in, err := s.closureSummary(ctx, who, issueKey)
+	return referenceSummaryV2{Links: newReferenceDirectionV2(out), LinkedFrom: newReferenceDirectionV2(in)}, err
+}
+
+func shapeSummaryNames(reader *texttrees.Reader, rows []referenceSummaryRowV2) {
+	for index := range rows {
+		reader.TextIn(graphkit.GraphTextMode(rows[index].Node), &rows[index].NameTree, rows[index].Name)
+	}
+}
+
 func newReferenceDirectionV2(links refs.DirectionSummary) referenceDirectionV2 {
-	rows := func(links []refs.SummaryLink) []referenceSummaryRowV2 {
-		listed := make([]referenceSummaryRowV2, len(links))
-		for index, link := range links {
-			listed[index] = referenceSummaryRowV2{ReferenceLink: link.ReferenceLink, AlsoReferences: link.AlsoReferences}
-		}
-		return listed
-	}
 	return referenceDirectionV2{
-		Deliberate: rows(links.Deliberate),
-		Mentions:   core.Page[referenceSummaryRowV2]{Items: rows(links.Mentions), Total: links.MentionCount, Limit: summaryMentions},
+		Deliberate: newReferenceSummaryRowsV2(links.Deliberate),
+		Mentions: &core.Page[referenceSummaryRowV2]{
+			Items: newReferenceSummaryRowsV2(links.Mentions), Total: links.MentionCount, Limit: summaryMentions,
+		},
 	}
+}
+
+func newReferenceSummaryRowsV2(links []refs.SummaryLink) []referenceSummaryRowV2 {
+	listed := make([]referenceSummaryRowV2, len(links))
+	for index, link := range links {
+		listed[index] = referenceSummaryRowV2{ReferenceLink: link.ReferenceLink, AlsoReferences: link.AlsoReferences}
+	}
+	return listed
 }
 
 func (s *Server) recordIssueResultV2(w http.ResponseWriter, r *http.Request) {
