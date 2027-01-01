@@ -52,10 +52,7 @@ func callerALayer(callerMount, callerCredential) bool { return true }
 // person (refuseAnswersOfAnotherPerson).
 var callerSessionAnswersMounts = []string{"GET /api/v1/agents/{session_id}/answers", "GET /api/v2/agents/{session_id}/answers"}
 
-const (
-	callerAgentMark = "PUT /api/v1/me/agents/{session_id}/state"
-	callerBroadcast = "POST /api/v2/broadcasts"
-)
+const callerAgentMark = "PUT /api/v1/me/agents/{session_id}/state"
 
 func takeBackFilledPairs(t *testing.T, w *callerWorld) {
 	t.Helper()
@@ -241,7 +238,7 @@ var callerValueChecks = []callerValueCheck{
 	{code: apicode.RunReportForbidden, check: "the exact session bound to the requested task launch (authorizeTaskLaunchSession)",
 		value:   "the stored launch's worker session",
 		why:     "a proved session can receive work for a launch bound to that session",
-		mounts:  []string{apitest.TaskLaunchReadRow, apitest.TaskTextReadRow},
+		mounts:  []string{apitest.TaskLaunchReadRow},
 		witness: callerMounted{mount: apitest.TaskLaunchReadRow},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
@@ -258,6 +255,21 @@ var callerValueChecks = []callerValueCheck{
 			v.Exec(t, bind, issue, run, number, session)
 			defer v.Exec(t, bind, issue, run, number, bound)
 			return v.Send(t, built.send, built.target)
+		}},
+	{code: apicode.RunReportForbidden, check: "a session's hold of its task to itself (agentTask)",
+		value:   "the session the path names",
+		why:     "the rule admits every proven session, and each reads the task of its own session alone",
+		mounts:  []string{apitest.AgentTaskReadRow},
+		witness: callerMounted{mount: apitest.AgentTaskReadRow},
+		vary: func(t *testing.T, v callerVary) (reply callerReply) {
+			session := v.credentialActor(t, v.built).ID
+			send := v.built.send.rekeyed()
+			send.target = callerFilled(t, v.mount.pattern, map[string]string{"session_id": session}, nil)
+			v.w.whileDriveProjectIsPublic(t, func() {
+				v.w.drive.SeedAgentTask(t, session)
+				reply = v.Send(t, send, v.built.target)
+			})
+			return reply
 		}},
 	{code: apicode.RunReportForbidden, check: "the daemon of the team that took the exact task attempt (RecordTaskLaunchExecution)",
 		value:   "the attempt's stored team project",
@@ -518,11 +530,11 @@ var callerHandlerChecks = []callerHandlerCheck{
 
 func admitAsIssueDaemon(t *testing.T, v callerVary) callerReply {
 	t.Helper()
-	at := slices.IndexFunc(capturedCallers, func(kind capturedCaller) bool { return kind.id == "daemon" })
+	at := slices.IndexFunc(capturedCallers(), func(kind capturedCaller) bool { return kind.id == "daemon" })
 	if at < 0 {
 		t.Fatalf("no issue daemon caller for the admission control of %s", v.mount.Name())
 	}
-	v.kind = capturedCallers[at]
+	v.kind = capturedCallers()[at]
 	built := v.fresh(t)
 	return v.Send(t, built.send, built.target)
 }

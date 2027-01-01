@@ -448,8 +448,8 @@ test("a broadcast that an earlier build saved at /api/v1 goes to /api/v2 under i
       expect(shownStatus(client, after)).toEqual({
         discard: true,
         status:
-          "Could not send to 1 agent: the key is another request's. Dispatch has not confirmed " +
-          "your message: it may have been delivered. With a Retry, it can be delivered twice.",
+          "Sending to 1 agent ended: Dispatch has not confirmed your message: it may have been " +
+          "delivered. Dispatch's last answer: \"the key is another request's\". With a Retry, it can be delivered twice.",
       });
     } finally {
       send.mockRestore();
@@ -501,8 +501,8 @@ test("a used key that an earlier build saved as a plain refusal says that the br
       expect(shownStatus(client, after)).toEqual({
         discard: true,
         status:
-          "Could not send to 1 agent: the key is another request's. Dispatch has not confirmed " +
-          "your message: it may have been delivered. With a Retry, it can be delivered twice.",
+          "Sending to 1 agent ended: Dispatch has not confirmed your message: it may have been " +
+          "delivered. Dispatch's last answer: \"the key is another request's\". With a Retry, it can be delivered twice.",
       });
 
       after.retry(after.rows()[0]?.id ?? 0);
@@ -608,22 +608,28 @@ test.each([
   }
 );
 
+const endedAddress = "Dispatch was updated and no longer takes this request";
+
 test.each([
-  { discard: false, lost: false, name: "at once", unsure: "" },
+  {
+    discard: false,
+    lost: false,
+    name: "at once",
+    status: `Could not send to 1 agent: ${endedAddress}`,
+  },
   {
     discard: true,
     lost: true,
     name: "after a first answer that was lost",
-    unsure:
-      ". Dispatch has not confirmed your message: it may have been delivered. With a Retry, it can " +
-      "be delivered twice.",
+    status:
+      "Sending to 1 agent ended: Dispatch has not confirmed your message: it may have been " +
+      `delivered. Dispatch's last answer: "${endedAddress}". With a Retry, it can be delivered twice.`,
   },
 ])(
   "a broadcast that an earlier build sends to its ended address stops there with its text, refused $name, and its Retry after the update goes to /api/v2",
-  async ({ discard, lost, unsure }) => {
+  async ({ discard, lost, status }) => {
     await onFakeClock(async () => {
       const tab = keptTab();
-      const ended = "Dispatch was updated and no longer takes this request";
       const answers: Error[] = lost
         ? [new NetworkError("/api/v1/broadcasts", new TypeError("Failed to fetch"))]
         : [];
@@ -631,7 +637,13 @@ test.each([
         bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
         return Promise.reject(
           answers.shift() ??
-            new ApiError(410, { code: "API_V1_ENDED", error: ended }, undefined, undefined, true)
+            new ApiError(
+              410,
+              { code: "API_V1_ENDED", error: endedAddress },
+              undefined,
+              undefined,
+              true
+            )
         );
       });
       const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
@@ -650,10 +662,7 @@ test.each([
         await tick(SEND_DEADLINE_MS);
         expect(send).not.toHaveBeenCalled();
         for (const writes of [before, after]) {
-          expect(shownStatus(client, writes)).toEqual({
-            discard,
-            status: `Could not send to 1 agent: ${ended}${unsure}`,
-          });
+          expect(shownStatus(client, writes)).toEqual({ discard, status });
         }
 
         after.retry(after.rows()[0]?.id ?? 0);
@@ -693,8 +702,8 @@ test("a restored draft whose key the address before /api/v2 took says that it ma
         expect(shownStatus(client, writes)).toEqual({
           discard: true,
           status:
-            "Could not send to 1 agent: the key is another request's. Dispatch has not confirmed " +
-            "your message: it may have been delivered. With a Retry, it can be delivered twice.",
+            "Sending to 1 agent ended: Dispatch has not confirmed your message: it may have been " +
+            "delivered. Dispatch's last answer: \"the key is another request's\". With a Retry, it can be delivered twice.",
         });
       }
     } finally {

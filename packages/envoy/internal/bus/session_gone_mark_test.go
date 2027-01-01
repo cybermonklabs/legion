@@ -171,7 +171,10 @@ func (rig *lateUpdateRig) leaveUpdateUnanswered(t *testing.T) (land func()) {
 	call, giveUp := context.WithCancel(testwait.Context(t))
 	defer giveUp()
 	left := make(chan error, 1)
-	go func() { left <- rig.consumers.UpdateFilter(call, rig.session, twoFollows[1:]) }()
+	go func() {
+		_, err := rig.consumers.UpdateFilter(call, rig.session, twoFollows[1:])
+		left <- err
+	}()
 	testwait.Until(t, "the update without the left topic to be sent", func() (int, bool) {
 		sent := rig.writes.Sent()
 		return sent, sent == 1

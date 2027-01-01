@@ -75,7 +75,7 @@ func graphs(t testing.TB, database *store.Store) {
 func (w *vectorArmWorld) meaningItemOf(t *testing.T, parameters searchkit.SearchParameters, arm *searchkit.MeaningVectorArmKindForTest, kind core.MeaningItemKindForTest, project string) (explaintest.Statement, []string) {
 	t.Helper()
 	q := searchkit.ServerNewMeaningQueueForTest(w.served.Server, parameters, []*searchkit.MeaningVectorArmKindForTest{arm}, nil,
-		searchkit.SearchParametersBoundClockForTest(parameters).Now().Add(searchkit.SearchStatementBoundForAPI), w.embedder.Identity(), nil)
+		searchkit.SearchParametersBoundClockForTest(parameters).Now().Add(searchkit.SearchStatementBoundForAPI), w.embedder.Identity())
 	searchkit.MeaningQueueSetVectorForTest(q, t.Context(), apitest.QueryVector())
 	item := searchkit.NewMeaningItemForTest(searchkit.MeaningItemFieldsForTest{Kind: kind, Arm: arm, Project: project})
 	statement := searchkit.MeaningQueueStatementForTest(q, item)
@@ -161,6 +161,13 @@ func searchShapeOf(t *testing.T, served *api.ServerForTest, database *store.Stor
 	t.Helper()
 	api.ServerDetachedForTest(served).Wait()
 	return oneSearchRecord(t, database, "id = $1::uuid", searchID).Shape
+}
+
+func requireVectorArms(t *testing.T, target, shape string, on bool) {
+	t.Helper()
+	if want := on && !strings.Contains(target, core.AsOfParameterForTest+"="); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) != want {
+		t.Errorf("GET %s ran as %q, want its arms over meaning_vectors run: %t, since a search of the present alone runs them", target, shape, want)
+	}
 }
 
 // TestAVectorArmFindsACommentAndADocumentByMeaningAlone holds the document and comment arms over

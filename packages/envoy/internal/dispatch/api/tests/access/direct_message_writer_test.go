@@ -148,7 +148,7 @@ func (d *directMessages) setVisibility(visibility string) {
 
 // TestADirectMessageIsHiddenWithTheAgentThatWroteItByV1: an agent of HIDDEN works for a person who is on the project's list, so
 // Dispatch stores what it writes as that person's, with its session beside the name. The control makes the project public
-// again, and everybody then reads every message whole, but the limited member the conversation of their own agent alone.
+// again, and everybody then reads every message whole, but the limited member, for whom nothing changes.
 func TestADirectMessageIsHiddenWithTheAgentThatWroteItByV1(t *testing.T) {
 	t.Parallel()
 	readDirectMessagesOfAHiddenAgent(t, "v1", "/api/v1/events/log", "/blocks", "/history")
@@ -489,8 +489,8 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 
 	setVisibility(model.ProjectPublic)
 	everybody := func(conversation messageConversation, reader messageCaller) []string {
-		if reader.who == limited.who && conversation.word != joinedForLimited.word {
-			return []string{none, none, none}
+		if reader.who == limited.who {
+			return expected(conversation, reader)
 		}
 		return []string{whole, whole, whole}
 	}
@@ -514,8 +514,11 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 	quoted := post(member, limitedAgent, quotedWords, own)
 	post(member, limitedAgent, "About that.", quoted)
 	apitest.SeedExec(t, f.Rig.Database, "take the parties of a quoted message", `update graph_nodes set parties = null where kind = 'message' and id = $1`, quoted)
-	if response := serve(limited.request(t, http.MethodGet, "/api/v1/messages/"+own, nil)); strings.Count(response.Body.String(), quotedWords) < 2 {
-		t.Errorf("while everything is public, a limited member loses the text that an answer quotes from a message with no parties: %d %s", response.Code, response.Body.String())
+	for _, reader := range []messageCaller{limited, member} {
+		response := serve(reader.request(t, http.MethodGet, "/api/v1/messages/"+own, nil))
+		if reads := strings.Contains(response.Body.String(), quotedWords); response.Code != http.StatusOK || reads != (reader.who == member.who) {
+			t.Errorf("while everything is public, %s reads the text of a message with no parties: %t, want it for the full member alone: %d %s", reader.who, reads, response.Code, response.Body.String())
+		}
 	}
 
 	ownAnswer := post(asking, visibleAgent, "I know it too.", begun)

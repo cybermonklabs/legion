@@ -233,8 +233,8 @@ func TestTheRolesContainerEnvironmentNamesNoRole(t *testing.T) {
 			t.Fatalf("%s's launch gives the roles container no environment, want POD_UID from the downward API", spec.Role)
 		}
 		for _, v := range c.Env {
-			if v.ValueFrom == nil {
-				t.Errorf("%s's launch puts %s=%q in the roles container's own environment, want only kubelet-resolved values", spec.Role, v.Name, v.Value)
+			if v.ValueFrom == nil && v.Name != launcher.ProbeAddressVariable {
+				t.Errorf("%s's launch puts %s=%q in the roles container's own environment, want only kubelet-resolved values and the address of the probe", spec.Role, v.Name, v.Value)
 			}
 			for _, role := range claim.Roles {
 				if strings.Contains(v.String(), string(role)) {
@@ -272,8 +272,10 @@ func TestMicroVMLauncherReceivesOnlyOperatorMetadataInputs(t *testing.T) {
 		}
 	}
 	delete(opts.Pod.Env, "OPERATOR_SETTING")
-	if !maps.Equal(got, opts.Pod.Env) {
-		t.Errorf("launcher plain environment = %v, want only %v", got, opts.Pod.Env)
+	want := maps.Clone(opts.Pod.Env)
+	want[launcher.ProbeAddressVariable] = ":8170"
+	if !maps.Equal(got, want) {
+		t.Errorf("launcher plain environment = %v, want only %v", got, want)
 	}
 }
 

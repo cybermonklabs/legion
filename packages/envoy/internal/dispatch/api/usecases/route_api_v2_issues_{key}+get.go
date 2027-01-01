@@ -9,14 +9,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/issues/{key}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  core.AnswersAtACut(core.ReadNoHistory, apiissues.IssueReadAtACutText),
-		Judge: &core.JudgeAdmission{Queries: []url.Values{{}, {"exclude": {"artifacts"}}}},
+		Judge: &routing.JudgeAdmission{Queries: []url.Values{{}, {"exclude": {"artifacts"}}}},
 		Description: "Read one issue: its own fields, and artifacts, its documents, files and images in " +
 			"creation order as GET /api/v2/issues/{key}/artifacts lists them. exclude=artifacts leaves artifacts " +
 			"out: the answer is then the issue's own fields and the members include= names, read with no " +
@@ -32,7 +33,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"blocks. plan_needs and plan_needed_by leave out a need whose other issue the caller cannot see; " +
 			"comment_count, how many comments GET /api/v2/issues/{key}/comments lists with no " +
 			"artifact=, 0 when it holds none; progress, {tasks, children}: its spec's task-list items (`- [ ]` and " +
-			"`- [x]`, nested lists included) and its direct children, each as {done, total} and null when it has none; " +
+			"`- [x]`, nested lists included) and its direct children that the caller can see, each as {done, total} and null when it has none; " +
 			"open_asks, its open asks, oldest first, each as GET " +
 			"/api/v2/asks answers it; children, its direct children, each with a rollup of its subtree and with " +
 			"plan_needs, the child's stored qualified plan needs as plan_needs names them, left out when it holds none " +
@@ -87,7 +88,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"components_reason_tree. The Legion daemon uses exclude=artifacts for its IssueRow read. This route rejects undeclared query keys with 400 QUERY_KEY_UNKNOWN " +
 			"before any issue lookup. A server that predates exclude names that key in the refusal.",
 		Handler:  (&Server{Server: s}).getIssueV2,
-		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",
+		Resource: "issues", Kind: routing.KindItem, Key: "{key}",
 		Query:        apiissues.IssueReadV2Query{},
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueReadV2{}},
 		AbsentFields: apiissues.IssueReadAbsentFields(),
