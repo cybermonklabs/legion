@@ -1,3 +1,4 @@
+import type { Anchor, Artifact, Ask, InboxThreadType } from "@legion/contracts";
 import { shortSessionId } from "@legion/contracts/actor-label";
 import { decodeBlockId, ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { hasControlCharacter, itemFromSearch } from "@legion/contracts/dispatch-href";
@@ -12,10 +13,8 @@ import {
   PROJECT_KEY_PATTERN,
 } from "@legion/contracts/dispatch-tools-constants";
 import type { DOMOutputSpec } from "@legion/proof-editor/display";
-
 import type { ArtifactOwner } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
-import type { Anchor, Artifact, Ask, InboxThreadType } from "../../api/types";
 import { addressPath, addressWithParam } from "../../lib/page-address";
 import { agentsAddress } from "../agents/agent-search";
 import { artifactSlugPattern } from "./artifact-slug";
