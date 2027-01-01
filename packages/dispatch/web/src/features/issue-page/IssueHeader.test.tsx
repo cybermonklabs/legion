@@ -3278,6 +3278,37 @@ test("Agents following in Issue actions reads the issue's agents only once press
   }
 });
 
+test("an agent that another session unsubscribes takes its focused Unsubscribe away and leaves the focus on the page, not on Pin", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([
+    subscriber("planner", "Planner"),
+  ]);
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1", queryClient);
+
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    await openIssueActions();
+    await user.click(screen.getByRole("menuitem", { name: CONTROL_LABELS.agents_following }));
+    const following = await screen.findByTestId("issue-following");
+    const unsubscribe = await within(following).findByRole("button", { name: "Unsubscribe" });
+    act(() => unsubscribe.focus());
+    expect(unsubscribe).toHaveFocus();
+
+    getIssueSubscribers.mockResolvedValue([subscriber("reviewer", "Reviewer")]);
+    await act(() => queryClient.invalidateQueries());
+    await within(following).findByText("Reviewer");
+    expect(unsubscribe).not.toBeInTheDocument();
+    await act(() => new Promise((settled) => setTimeout(settled, 20)));
+    expect(document.body).toHaveFocus();
+  } finally {
+    view.unmount();
+    getIssueSubscribers.mockRestore();
+    restore();
+  }
+});
+
 test.each([
   { name: "outside a writing box, the box opens again", writing: false },
   { name: "in a writing box, Issue actions is marked until the box opens", writing: true },

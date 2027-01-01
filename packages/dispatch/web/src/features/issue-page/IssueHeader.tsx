@@ -39,6 +39,8 @@ import { useIssueSubscribers } from "./useIssueSubscribers";
 
 const REOPEN_CONTROL = '[data-issue-action="reopen"]';
 
+const FOLLOWING_ATTRIBUTE = "data-agents-following";
+
 const HEADER_FOCUS_FALLBACKS: readonly FocusFallback[] = [
   standingDetailsControl,
   ({ lost, root }) =>
@@ -103,7 +105,7 @@ export function IssueHeader({
   }, [followingAsked, followingFailure, followingOpen]);
   const ancestors = useHeaderAncestors(issue.key, issue.parent);
   const copy = useCopyFeedback();
-  useFocusKeeper(header, HEADER_FOCUS_FALLBACKS);
+  useFocusKeeper(header, HEADER_FOCUS_FALLBACKS, `[${FOLLOWING_ATTRIBUTE}]`);
   const closing = pendingStatus === "done" && statusWrite.isPending;
   const reopening = pendingStatus === "backlog" && statusWrite.isPending;
   useIssuePalette({
@@ -219,6 +221,7 @@ export function IssueHeader({
           <div
             className="flex min-w-0 flex-col gap-2 pb-2"
             data-testid="issue-following"
+            {...{ [FOLLOWING_ATTRIBUTE]: "" }}
             hidden={!followingOpen}
             ref={followingBox}
           >
