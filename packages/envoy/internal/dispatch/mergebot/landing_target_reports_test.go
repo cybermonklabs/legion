@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -224,8 +225,9 @@ The owner review is present.
 		r.step(t)
 		bodies := forkComments(t, r)
 		if len(bodies) != 1 || !strings.Contains(bodies[0], "#2 at head-2 left merge bot staging "+staging.ID.String()) ||
-			!strings.Contains(bodies[0], "Failed test:\n```\nc-exact\n```") {
-			t.Fatalf("TEST-2 comments = %q; want one departure comment naming c-exact; departures=%+v logs=%s", bodies, departures(t, r, staging.ID), r.logs.String())
+			!strings.Contains(bodies[0], "Reason: the staging run did not prove a check that this pull request's issue lists: the check did not run, or it did not pass.") ||
+			!strings.Contains(bodies[0], "Check:\n```\nc-exact\n```") || strings.Contains(bodies[0], "reads a file") {
+			t.Fatalf("TEST-2 comments = %q; want one departure comment that says the run did not prove c-exact; departures=%+v logs=%s", bodies, departures(t, r, staging.ID), r.logs.String())
 		}
 		if got := departures(t, r, staging.ID)[2]; got.issue != "TEST-2" || !got.told {
 			t.Fatalf("#2 departure = %+v; want a stored notice on TEST-2", got)
@@ -251,8 +253,8 @@ The owner review is present.
 			t.Fatalf("merge-bot on head-4 = %q, on head-2 = %q; want failure on the refused head alone, not on #2, which left; posts=%v",
 				g.check("head-4"), g.check("head-2"), g.posts())
 		}
-		if got := departures(t, r, staging.ID); len(got) != 1 || got[2].reason != mergebot.LeftOwnFailure {
-			t.Fatalf("departures = %+v; want #2's own failure alone", got)
+		if got := departures(t, r, staging.ID); len(got) != 1 || got[2].reason != "check_not_proven" {
+			t.Fatalf("departures = %+v; want #2's departure for its check alone", got)
 		}
 	})
 
@@ -265,6 +267,23 @@ The owner review is present.
 		}
 		if got := departures(t, r, staging.ID); len(got) != 1 || got[2].reason != mergebot.LeftNotReady {
 			t.Fatalf("departures = %+v; want #2's not-ready departure alone", got)
+		}
+	})
+
+	t.Run("stage_mode_resume_logs_the_tree_difference", func(t *testing.T) {
+		held := true
+		r, g, _ := rejectedPostRuleCase(t, 2, func(r *stagingRig) {
+			r.b.Stagings = finishHeld{landingStore: r.s, held: &held}
+		})
+		if merges := g.merges(); len(merges) != 3 || landed(t, r) {
+			t.Fatalf("merges = %v, landed %t; want #1, #3 and #4 merged and the finish held; logs=%s", merges, landed(t, r), r.logs.String())
+		}
+		held = false
+		r.b.Modes = mergebot.Modes{stagingRepo: mergebot.ModeStage}
+		before := len(r.logs.String())
+		r.step(t)
+		if resumed := r.logs.String()[before:]; !landed(t, r) || !strings.Contains(resumed, "main holds a tree other than the tested tree") {
+			t.Fatalf("landed %t; want the stage-mode resume to finish the landing and log the tree difference; resume logs=%s", landed(t, r), resumed)
 		}
 	})
 
@@ -661,8 +680,8 @@ func hasPostRuleSuccess(g *landingGitHub) bool {
 func requirePostRuleLeftAlone(t *testing.T, r *stagingRig, g *landingGitHub, staging mergebot.Staging, number int) {
 	t.Helper()
 	got := departures(t, r, staging.ID)
-	if d := got[number]; len(got) != 1 || d.reason != mergebot.LeftOwnFailure || d.test != "c-exact" {
-		t.Fatalf("departures = %+v; want one own_failure for #%d naming c-exact; logs=%s", got, number, r.logs.String())
+	if d := got[number]; len(got) != 1 || d.reason != "check_not_proven" || d.test != "c-exact" {
+		t.Fatalf("departures = %+v; want one check_not_proven for #%d naming c-exact; logs=%s", got, number, r.logs.String())
 	}
 	var merges, successes []string
 	for _, m := range staging.Members {
@@ -799,7 +818,7 @@ type notReadyFirst struct {
 
 func (s notReadyFirst) RecordLandingDeparture(ctx context.Context, lefts ...mergebot.StagingLeft) error {
 	for _, left := range lefts {
-		if left.Reason == mergebot.LeftOwnFailure {
+		if left.Reason != mergebot.LeftLayerBelow {
 			left.Reason = mergebot.LeftNotReady
 			if err := s.landingStore.RecordLandingDeparture(ctx, left); err != nil {
 				return err
@@ -807,4 +826,18 @@ func (s notReadyFirst) RecordLandingDeparture(ctx context.Context, lefts ...merg
 		}
 	}
 	return s.landingStore.RecordLandingDeparture(ctx, lefts...)
+}
+
+// finishHeld refuses each finish of a landing while held, as a process that stops after the
+// landing's last merge and before its finish leaves it.
+type finishHeld struct {
+	landingStore
+	held *bool
+}
+
+func (s finishHeld) FinishLanding(ctx context.Context, repo string, staging uuid.UUID) (bool, error) {
+	if *s.held {
+		return false, errors.New("the process stopped before the finish")
+	}
+	return s.landingStore.FinishLanding(ctx, repo, staging)
 }

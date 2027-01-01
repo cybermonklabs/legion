@@ -151,20 +151,22 @@ func TestMergeBotStagingRouteKeepsTheStagedReadersOfADepartureWithNoIssue(t *tes
 	id := stagingDayRow(t, db, "acme/widgets", day, []mergebot.Member{
 		{Number: 7, Head: "head-seven", Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "OLD-7", Project: "OLD"}},
 		{Number: 8, Head: "head-eight", Rank: mergewindow.DeliveryRank{Known: true}},
+		{Number: 9, Head: "head-nine", Rank: mergewindow.DeliveryRank{Known: true}},
 	})
 	apitest.SeedExec(t, db, "departures that name no issue", `insert into merge_bot_staging_left values
 		('acme/widgets',$1,7,'head-seven','','not_ready',41,'issue_acceptance_not_passed'),
-		('acme/widgets',$1,8,'head-eight','','own_failure',41,'//public:test')`, id)
-	for _, tc := range []struct{ login, cleared string }{
-		{"bob", "issue_acceptance_not_passed"},
-		{"alice", ""},
+		('acme/widgets',$1,8,'head-eight','','own_failure',41,'//public:test'),
+		('acme/widgets',$1,9,'head-nine','','check_not_proven',41,'c-exact')`, id)
+	for _, tc := range []struct{ login, cleared, check string }{
+		{"bob", "issue_acceptance_not_passed", "c-exact"},
+		{"alice", "", ""},
 	} {
 		t.Run(tc.login, func(t *testing.T) {
 			report := botDayJSON(t, handler, "staging", tc.login, "repo=Acme/Widgets&day=2026-12-07")
 			left := report["stagings"].([]any)[0].(map[string]any)["left"].([]any)
-			cleared, unclaimed := left[0].(map[string]any), left[1].(map[string]any)
-			if cleared["test"] != tc.cleared || cleared["comment"] != "" || unclaimed["test"] != "//public:test" {
-				t.Fatalf("departures = %+v; want #7's test %q and #8's test for every reader", left, tc.cleared)
+			cleared, unclaimed, check := left[0].(map[string]any), left[1].(map[string]any), left[2].(map[string]any)
+			if cleared["test"] != tc.cleared || cleared["comment"] != "" || unclaimed["test"] != "//public:test" || check["test"] != tc.check {
+				t.Fatalf("departures = %+v; want #7's test %q, #8's test for every reader and #9's check %q", left, tc.cleared, tc.check)
 			}
 		})
 	}

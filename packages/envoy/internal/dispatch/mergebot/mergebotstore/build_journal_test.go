@@ -466,14 +466,15 @@ func TestConfirmMergeWaitsForAllPinnedMembers(t *testing.T) {
 // TestALandingFinishesWithoutAMemberThatLeftItAlone: a member that left its landing alone needs no
 // merge. The landing finishes on the other member's merge, and the full run on main runs at that
 // merge. Where main then holds another tree than the tested tree, the group's own failures do not
-// go on main's record; where it holds the tested tree, they do. Where the landing fails after that
-// merge, the departure stands and the full run on main stays. A member that was not ready ends the
-// landing, so it counts: nothing finishes and nothing runs on main.
+// go on main's record; where it holds the tested tree, they do, also where the other member merged
+// outside the landing. Where the landing fails after that merge, the departure stands and the full
+// run on main stays. A member that was not ready ends the landing, so it counts: nothing finishes
+// and nothing runs on main.
 func TestALandingFinishesWithoutAMemberThatLeftItAlone(t *testing.T) {
 	t.Parallel()
-	s, _ := openStore(t)
+	s, p := openStore(t)
 	for _, departed := range []int{1, 2} {
-		for _, end := range []string{"finished", "same-tree", "failed-after-merge", "not-ready"} {
+		for _, end := range []string{"finished", "same-tree", "failed-after-merge", "merged-outside", "not-ready"} {
 			if end == "not-ready" && departed == 1 {
 				continue
 			}
@@ -493,7 +494,7 @@ func TestALandingFinishesWithoutAMemberThatLeftItAlone(t *testing.T) {
 					t.Fatalf("EndStaging = %t, %v", ok, err)
 				}
 				left, stays := g.Members[departed-1], g.Members[2-departed]
-				reason := mergebot.LeftOwnFailure
+				reason := "check_not_proven"
 				if end == "not-ready" {
 					reason = mergebot.LeftNotReady
 				}
@@ -512,10 +513,17 @@ func TestALandingFinishesWithoutAMemberThatLeftItAlone(t *testing.T) {
 				if end == "same-tree" {
 					tree = "tested-tree"
 				}
-				if err := s.ConfirmMerge(ctx, id, []mergebot.MergeLayer{{Commit: "only-landed", Parent: g.BaseSHA, Tree: tree}}, false); err != nil {
+				if end == "merged-outside" {
+					// The other member merged, with the tested tree, but not as the bot's merge lands it.
+					outside := []mergebot.MergeLayer{{Number: stays.Number, Head: stays.Head, Commit: "outside-landed", Parent: g.BaseSHA, Tree: "tested-tree"}}
+					if _, err := p.Exec(ctx, `update merge_bot_merges set action='failure_posted',refused_kind=$2,refused_reason='unconfirmed merge: no trailers',
+						refused_at=now(),failure_posted_at=now(),layers=$3::jsonb where id=$1`, id, mergebot.RefusedMergedOutside, outside); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := s.ConfirmMerge(ctx, id, []mergebot.MergeLayer{{Commit: "only-landed", Parent: g.BaseSHA, Tree: tree}}, false); err != nil {
 					t.Fatal(err)
 				}
-				if end == "failed-after-merge" {
+				if end == "failed-after-merge" || end == "merged-outside" {
 					reason := "main moved past the group's last merge"
 					if err := s.FailLanding(ctx, g.Repo, g.ID, reason); err != nil {
 						t.Fatal(err)
@@ -533,15 +541,17 @@ func TestALandingFinishesWithoutAMemberThatLeftItAlone(t *testing.T) {
 				}
 				finished, err := s.FinishLanding(ctx, g.Repo, g.ID)
 				intents, intentsErr := s.MainBuildIntents(ctx, g.Repo, g.ID)
-				switch {
-				case end == "not-ready":
+				switch end {
+				case "not-ready", "merged-outside":
 					if finished || err != nil || len(intents) != 0 || intentsErr != nil {
-						t.Fatalf("FinishLanding = %t, %v, MainBuildIntents = %+v, %v; want #%d, which was not ready, to count", finished, err, intents, intentsErr, left.Number)
+						t.Fatalf("FinishLanding = %t, %v, MainBuildIntents = %+v, %v; want no finish and no full run on main with no confirmed merge", finished, err, intents, intentsErr)
 					}
-				case finished == (end == "failed-after-merge") || err != nil || intentsErr != nil || len(intents) != 1 || intents[0].MainCommit != "only-landed" ||
-					intents[0].MainBase != g.BaseSHA || intents[0].MainTree != tree:
-					t.Fatalf("FinishLanding = %t, %v, MainBuildIntents = %+v, %v; want the full run on main at #%d's merge, and the landing finished only where it did not fail",
-						finished, err, intents, intentsErr, stays.Number)
+				default:
+					if finished == (end == "failed-after-merge") || err != nil || intentsErr != nil || len(intents) != 1 || intents[0].MainCommit != "only-landed" ||
+						intents[0].MainBase != g.BaseSHA || intents[0].MainTree != tree {
+						t.Fatalf("FinishLanding = %t, %v, MainBuildIntents = %+v, %v; want the full run on main at #%d's merge, and the landing finished only where it did not fail",
+							finished, err, intents, intentsErr, stays.Number)
+					}
 				}
 				if end == "failed-after-merge" {
 					if next, found, err := s.NextMainBuild(ctx, g.Repo); err != nil || !found || next.Staging != g.ID || next.MainCommit != "only-landed" {
@@ -549,12 +559,16 @@ func TestALandingFinishesWithoutAMemberThatLeftItAlone(t *testing.T) {
 					}
 				}
 				batches, err := s.PendingMainFailureRecords(ctx, g.Repo, 0, 5)
-				if end == "same-tree" {
-					if err != nil || len(batches) != 1 || batches[0].Main || batches[0].Group != g.Group || batches[0].Commit != "only-landed" || batches[0].Tree != "tested-tree" {
-						t.Fatalf("PendingMainFailureRecords = %+v, %v; want one group failure batch at #%d's merge, which holds the tested tree", batches, err, stays.Number)
+				switch end {
+				case "same-tree", "merged-outside":
+					commit := map[string]string{"same-tree": "only-landed", "merged-outside": "outside-landed"}[end]
+					if err != nil || len(batches) != 1 || batches[0].Main || batches[0].Group != g.Group || batches[0].Commit != commit || batches[0].Tree != "tested-tree" {
+						t.Fatalf("PendingMainFailureRecords = %+v, %v; want one group failure batch at %s, which holds the tested tree", batches, err, commit)
 					}
-				} else if err != nil || len(batches) != 0 {
-					t.Fatalf("PendingMainFailureRecords = %+v, %v; want no group failure on a main whose tree the group did not test", batches, err)
+				default:
+					if err != nil || len(batches) != 0 {
+						t.Fatalf("PendingMainFailureRecords = %+v, %v; want no group failure on a main whose tree the group did not test", batches, err)
+					}
 				}
 			})
 		}
