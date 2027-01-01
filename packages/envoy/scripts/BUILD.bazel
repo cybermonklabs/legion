@@ -958,6 +958,18 @@ sh_binary(
 )
 
 tool_harness_test(
+    name = "release_fetch_test",
+    size = "small",
+    src = "release-fetch.test.sh",
+    data = [
+        "release-fetch.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = ["bun"],
+)
+
+tool_harness_test(
     name = "release_source_test",
     size = "small",
     src = "release-source.test.sh",
@@ -985,9 +997,6 @@ filegroup(
 [
     dispatch_release_build(
         name = "dispatch_%s_release" % build,
-        # That release compiles go-pgquery's parser from WebAssembly at each start, for about 1.5 s of
-        # CPU; with this tag the same module links the C parser.
-        cgo_gotags = ["pgquery_cgo"] if build == "base" else [],
         commit = PINS[pin],
         recipe = dispatch_release_recipe("dispatch_%s_release_source" % build),
         source = "@dispatch_%s_release_source//:release" % build,
@@ -997,18 +1006,22 @@ filegroup(
         ),
     )
     for build, pin in [
-        ("base", "BASE_COMMIT"),
         ("earlier_page", "EARLIER_PAGE_COMMIT"),
         ("previous", "PREVIOUS_RELEASE_COMMIT"),
         ("rollback_floor", "ROLLBACK_FLOOR_COMMIT"),
     ]
 ]
 
+# A release that holds the migrations the newest baseline covers.
 dispatch_release_build(
-    name = "issue_create_producer",
-    recipe = dispatch_release_recipe("dispatch_issue_create_source"),
-    source = "@dispatch_issue_create_source//:release",
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    name = "dispatch_covered_migrations",
+    recipe = dispatch_release_recipe("dispatch_covered_migrations_source"),
+    source = "@dispatch_covered_migrations_source//:release",
+    tags = ["manual"],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 dispatch_release_build(
@@ -1016,14 +1029,6 @@ dispatch_release_build(
     commit = "175e90fbc9c371544dd8a0ee3032ca1a0b3d7705",
     recipe = dispatch_release_recipe("dispatch_recipient_order_previous_source"),
     source = "@dispatch_recipient_order_previous_source//:release",
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
-)
-
-dispatch_release_build(
-    name = "dispatch_upkeep_expanded",
-    recipe = dispatch_release_recipe("dispatch_upkeep_expanded_source"),
-    source = "@dispatch_upkeep_expanded_source//:release",
-    tags = ["manual"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
@@ -1132,17 +1137,15 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-tool_harness_test(
+harness_test(
     name = "squawk_migrations_test",
     size = "small",
     src = "squawk-migrations.test.sh",
     data = [
         "squawk-migrations.sh",
-        "//:.squawk.toml",
         "//bazel:change-base.sh",
         "//bazel/sh:test-lib.sh",
     ],
-    tools = ["squawk"],
 )
 
 tool_harness_test(
