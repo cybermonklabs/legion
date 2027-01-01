@@ -37,7 +37,6 @@ func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) err
 	if err != nil || failed {
 		return err
 	}
-	m.spendShimCopy(r.DeliveryID, r.SendID)
 	return m.providerErrorClears(ctx, cause, false)
 }
 
