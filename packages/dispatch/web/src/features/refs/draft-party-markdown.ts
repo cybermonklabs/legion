@@ -5,6 +5,7 @@ import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import { gfmFootnote } from "micromark-extension-gfm-footnote";
 import { gfmTable } from "micromark-extension-gfm-table";
 
+import { DELIVERY_COMMANDS } from "../conversation/send-words";
 import { deliveryAddressOf } from "./party-mention";
 import { linkAround, type PartyReference, partyReferenceCandidates } from "./party-references";
 
@@ -14,6 +15,8 @@ const bodyMarkdown = {
   extensions: [gfmFootnote(), gfmTable()],
   mdastExtensions: [gfmFootnoteFromMarkdown(), gfmTableFromMarkdown()],
 };
+
+const COMMANDS = Object.values(DELIVERY_COMMANDS).map((command) => `${command} `);
 
 export interface DraftParties {
   readonly targets: readonly string[];
@@ -29,9 +32,9 @@ interface MarkdownNode {
   readonly children?: readonly MarkdownNode[];
 }
 
-function bodyPartyRanges(body: string) {
+function bodyPartyRanges(body: string, command: string) {
   const ranges: { start: number; end: number }[] = [];
-  const mark = body.startsWith("\uFEFF") ? 1 : 0;
+  const mark = body.startsWith("\uFEFF") ? 1 : command.length;
   const visit = (node: MarkdownNode) => {
     switch (node.type) {
       case "blockquote":
@@ -65,9 +68,17 @@ function bodyPartyRanges(body: string) {
   }
 }
 
-function deliveredReferences(body: string, references: readonly PartyReference[]) {
+function commandOf(body: string): string {
+  return COMMANDS.find((command) => body.startsWith(command)) ?? "";
+}
+
+function deliveredReferences(
+  body: string,
+  references: readonly PartyReference[],
+  command = commandOf(body)
+) {
   if (references.length === 0) return references;
-  const ranges = bodyPartyRanges(body);
+  const ranges = bodyPartyRanges(body, command);
   let index = 0;
   return references.filter(({ start }) => {
     while (ranges[index] !== undefined && ranges[index].end <= start) index += 1;
@@ -81,14 +92,16 @@ export function draftParties(
 ): DraftParties {
   const targets: string[] = [];
   const seen = new Set<string>();
-  let named = false;
-  for (const found of deliveredReferences(body, candidates)) {
-    named = true;
+  const delivered = deliveredReferences(body, candidates);
+  for (const found of delivered) {
     const target = deliveryAddressOf(found.route);
     if (target === undefined || seen.has(target)) continue;
     seen.add(target);
     targets.push(target);
   }
+  const named =
+    delivered.length > 0 ||
+    (commandOf(body) !== "" && deliveredReferences(body, candidates, "").length > 0);
   return { named, targets };
 }
 

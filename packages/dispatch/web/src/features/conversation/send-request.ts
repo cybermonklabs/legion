@@ -355,16 +355,15 @@ async function attempt(
     );
   }
   const candidates = partyReferenceCandidates(body);
-  let named = false;
-  if (candidates.length > 0) {
-    const { draftParties } = loadedDraftPartyReader() ?? (await loadDraftParties());
-    named = draftParties(body, candidates).named;
-  }
+  const reader =
+    candidates.length === 0 ? undefined : (loadedDraftPartyReader() ?? (await loadDraftParties()));
+  const named = reader?.draftParties(body, candidates).named === true;
   const baseBody = kind === "suggestion" && body.trim() === "" ? "Suggested replacement." : body;
   const plan =
     !named || pickedDelivery === undefined
       ? deliveryPlan(baseBody, named ? plainDelivery : undefined)
       : { body: baseBody, delivery: pickedDelivery };
+  const delivered = reader?.draftParties(plan.body).named === true;
   const comment: CreateCommentInput = {
     body: plan.body,
     ...(replyTo === null
@@ -373,7 +372,7 @@ async function attempt(
         ? { ask_id: replyTo.id }
         : { reply_to: replyTo.id }),
     ...(kind === "suggestion" ? { suggestion: { replace_with: replacement } } : {}),
-    ...(named ? { delivery: plan.delivery ?? plainDelivery } : {}),
+    ...(delivered ? { delivery: plan.delivery ?? plainDelivery } : {}),
   };
   const input = replyTo === null ? { ...comment, anchor: selection } : comment;
   return owner.kind === "issue"
