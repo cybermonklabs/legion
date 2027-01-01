@@ -101,10 +101,10 @@ func (p *prevalidatedBatch) serves(start *pmdoc.Node) bool {
 	return p.schema == pmdoc.ServedSchema() && p.batch.beforeTree.EqualWithBlockIDs(start)
 }
 
-func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, tree *pmdoc.Node, ops []model.EditOp, precondition model.EditPrecondition, working stillWorking) (*prevalidatedBatch, error) {
+func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, start *batchTree, ops []model.EditOp, precondition model.EditPrecondition, working stillWorking) (*prevalidatedBatch, error) {
 	run := &prevalidatedBatch{schema: pmdoc.ServedSchema(), coverage: watchedGuardCoverage(precondition)}
 	var err error
-	run.batch, err = applyBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
+	run.batch, err = applyBatch(start, ops, func(current *batchTree, op model.EditOp) error {
 		snapshot, table, err := s.prevalidateTableEditAnchor(ctx, artifactID, current, op)
 		if err != nil {
 			return err

@@ -274,20 +274,25 @@ function firstLineOfRow(row: WordedRow): string {
   return firstSentenceOf(words.trim() === "" ? chosenWords(row) : words);
 }
 
-function citedWords(tree: AssembledTree, address: string, limit: number): string {
+function citedWords(tree: AssembledTree, address: string): string {
   const cited = tree.rows.get(tree.byAddress.get(address) ?? "");
-  if (cited !== undefined) return firstLineOfRow(cited).slice(0, limit + 1);
+  if (cited !== undefined) return firstLineOfRow(cited);
   const route = parseDispatchReference(address);
   return route?.kind === "issue" ? route.key : "";
 }
 
 export function firstLineIn(tree: AssembledTree, row: WordedRow, limit = 80): string {
   const line = firstLineOfRow(row);
+  const citedLines = new Map<string, string>();
   let named = "";
   let at = 0;
   for (const { start, value } of referenceSpans(line, "dispatch://")) {
     if (named.length > limit) break;
-    const words = citedWords(tree, value, limit);
+    let words = citedLines.get(value);
+    if (words === undefined) {
+      words = citedWords(tree, value);
+      citedLines.set(value, words);
+    }
     if (words === "") continue;
     named += `${line.slice(at, start)}${words}`;
     at = start + value.length;

@@ -21,6 +21,7 @@ const (
 	roleReceiptRefusedLine   = "listener refused the receipt of a role message to its sender"
 	roleReceiptNotStoredLine = "listener receipt of a role message not stored"
 	roleReceiptAgainLine     = "listener receipt of a role message not stored; the session is sent the frame again"
+	roleReceiptLeftLine      = "listener receipt not stored; left the frame to the next relay"
 )
 
 type relayRoleReceipt struct {
@@ -88,18 +89,24 @@ func (m *sessionRelays) sendOwedReceipt(parent context.Context, sessionID string
 	}
 	m.framesMu.Lock()
 	counted, answer := m.receiptResultLocked(record, identity, frame, result)
+	disowned := false
 	if frame != nil && answer != bus.RelayReplyDone {
 		m.dropHeldAnswerLocked(sessionID, frame.expiryKey())
+		disowned = frame.run.disowned
 	}
 	m.framesMu.Unlock()
-	switch counted {
-	case roleReceiptAgain:
+	left := answer == bus.RelayReplyNak && (disowned || m.handOverLeft() <= 0)
+	switch {
+	case left:
+		m.logger.Warn(roleReceiptLeftLine, append(attrs, slog.String("error", err.Error()))...)
+		return "", time.Time{}
+	case counted == roleReceiptAgain:
 		m.logger.Warn(roleReceiptAgainLine, append(attrs, slog.String("error", err.Error()))...)
-	case roleReceiptStored:
+	case counted == roleReceiptStored:
 		m.logger.Info(roleReceiptStoredLine, attrs...)
-	case roleReceiptRefused:
+	case counted == roleReceiptRefused:
 		m.logger.Error(roleReceiptRefusedLine, append(attrs, slog.String("error", err.Error()))...)
-	case roleReceiptNotStored:
+	case counted == roleReceiptNotStored:
 		m.logger.Warn(roleReceiptNotStoredLine, append(attrs, slog.String("error", err.Error()))...)
 	}
 	if counted != roleReceiptAgain {

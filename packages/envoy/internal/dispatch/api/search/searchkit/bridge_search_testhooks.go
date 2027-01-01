@@ -138,6 +138,8 @@ var KeywordListArgumentsForTest = keywordListArguments
 
 const SearchConditionMetShareForTest = searchConditionMetShare
 
+var SearchConditionRanksEveryWordForTest = searchConditionRanksEveryWord
+
 func SearchConditionMetForTest(p SearchParameters, engine searchEngine, most int) (settings []string, statement string, arguments []any) {
 	statement, arguments = p.conditionMet(engine, p.Kinds.candidateKinds(), most)
 	return searchConditionScan, statement, arguments
@@ -647,6 +649,12 @@ const SearchViewerForTest = searchViewer
 
 const SearchWindowCandidatesForTest = searchWindowCandidates
 
+const (
+	SearchCopiedMarginForTest = searchCopiedMargin
+	SearchCopiedTextsForTest  = searchCopiedTexts
+	SearchCopiedIssuesForTest = searchCopiedIssues
+)
+
 func SearchWindowLimitForTest() *string { return &searchWindowLimit }
 
 var WindowItemUUIDForTest = windowItemUUID
@@ -682,6 +690,8 @@ var (
 
 	FillRelatedItemsForTest = fillRelatedItems
 
+	ReadRelatedHiddenKeyWordsForTest = readRelatedHiddenKeyWords
+
 	RelatedAskStatesForTest                  = relatedAskStates
 	RelatedKeywordMatchesQueryForTest        = relatedKeywordMatchesQuery
 	RelatedMatchArgumentsForTest             = relatedMatchArguments
@@ -694,6 +704,8 @@ var (
 	RelatedRawStatusCommentExclusionForTest  = relatedRawStatusCommentExclusion
 	RelatedTermCountsSQLForTest              = relatedTermCountsSQL
 	RelatedTermSetSQLForTest                 = relatedTermSetSQL
+	RelatedTermShownCountsSQLForTest         = relatedTermShownCountsSQL
+	RelatedTermShownSetSQLForTest            = relatedTermShownSetSQL
 	SearchAsOfMeaningQueryForTest            = searchAsOfMeaningQuery
 	SearchAsOfMeaningScopedQueryForTest      = searchAsOfMeaningScopedQuery
 	SearchAsOfWordsArgumentsForTest          = searchAsOfWordsArguments

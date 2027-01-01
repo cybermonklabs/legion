@@ -111,14 +111,55 @@ func (r *eventRig) kept(t *testing.T, number int) []string {
 	return kept
 }
 
-func TestAnEventSurvivesEachDatabaseFailure(t *testing.T) {
+// TestAnEventSurvivesAFailureAtTheFirstOfEachFourDatabaseCalls fails the first, fifth, ninth and
+// each later fourth call of an event's handling, once each, at a delivery of its own, and finds
+// the database as where nothing fails. This test and the three after it split the calls of one
+// handling four ways: each failed call repeats the whole handling up to it, so one test over every
+// call of a long handling took most of its shard's deadline.
+//
+// Fails where a handling whose database call failed once leaves the database apart from one where
+// nothing fails, or where the handling makes no database call.
+func TestAnEventSurvivesAFailureAtTheFirstOfEachFourDatabaseCalls(t *testing.T) {
 	t.Parallel()
+	survivesEachDatabaseFailureFrom(t, 1)
+}
+
+// TestAnEventSurvivesAFailureAtTheSecondOfEachFourDatabaseCalls fails the second call of an
+// event's handling and each fourth one after it.
+//
+// Fails where such a failed call leaves the database apart from a handling where nothing fails.
+func TestAnEventSurvivesAFailureAtTheSecondOfEachFourDatabaseCalls(t *testing.T) {
+	t.Parallel()
+	survivesEachDatabaseFailureFrom(t, 2)
+}
+
+// TestAnEventSurvivesAFailureAtTheThirdOfEachFourDatabaseCalls fails the third call of an
+// event's handling and each fourth one after it.
+//
+// Fails where such a failed call leaves the database apart from a handling where nothing fails.
+func TestAnEventSurvivesAFailureAtTheThirdOfEachFourDatabaseCalls(t *testing.T) {
+	t.Parallel()
+	survivesEachDatabaseFailureFrom(t, 3)
+}
+
+// TestAnEventSurvivesAFailureAtTheFourthOfEachFourDatabaseCalls fails the fourth call of an
+// event's handling and each fourth one after it.
+//
+// Fails where such a failed call leaves the database apart from a handling where nothing fails.
+func TestAnEventSurvivesAFailureAtTheFourthOfEachFourDatabaseCalls(t *testing.T) {
+	t.Parallel()
+	survivesEachDatabaseFailureFrom(t, 4)
+}
+
+const databaseFailureStride = 4
+
+func survivesEachDatabaseFailureFrom(t *testing.T, first int) {
 	for _, event := range eventCases() {
 		t.Run(event.name, func(t *testing.T) {
 			t.Parallel()
 			rig := startEventRig(t)
 			want := rig.factsWhereNothingFails(t, event, firstEventNumber)
-			for n := 1; ; n++ {
+			for n := first; ; n += databaseFailureStride {
 				number := firstEventNumber + n
 				rig.failing.failNth(eventGUID(number), n)
 				rig.deliver(t, event, number)

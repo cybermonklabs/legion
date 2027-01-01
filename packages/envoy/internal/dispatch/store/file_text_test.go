@@ -3,10 +3,8 @@ package store
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,15 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/testwait"
-)
-
-// fileTextTableVersion creates file_text, and fileTextTriggerVersion adds the trigger on
-// artifact_versions that owes each new file version its text and owes the latest version of each
-// file stored before it.
-const (
-	fileTextTableVersion       = 20261224024523
-	fileTextTriggerVersion     = 20261224024627
-	fileTextSearchQueueVersion = 20261229151922
 )
 
 // fileTextRow is a file's row of file_text as a test reads it.
@@ -583,106 +572,6 @@ func openerOf(objects files.Store) FileObjectOpener {
 	}
 }
 
-// TestFileTextReachesFilesFromBeforeTheChange: files stored before the migration, one with its
-// bytes in its version rows (a server with no bucket) and one with them in the file store, are
-// owed the text of their latest version by the migration, and the extractor writes it, and
-// writes not_text for a binary file; an image and a document are owed nothing. The search queue's
-// migration, which runs after a release with the extractor may have written that text, queues
-// none of their items, so no person's write waits behind them. OweFileSearchItemsMissing then owes
-// each text file its item in file_text_search_owed; queued one at a time (queueOwedFileSearchItem),
-// both text files reach the search table and the binary file does not. After the migrations, a version the previous
-// build inserts, writing no file text, is owed by the trigger, and the extractor's next batch
-// writes its text, which the search table then holds.
-func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, fileTextTableVersion-1)
-	objects := filestest.NewMemory()
-	seedFileTextIssue(t, store)
-	inRow := seedFileTextArtifact(t, store, "file", "audit.sql")
-	storeFileVersion(t, store, objects, inRow, 1, []byte("-- the version the second replaced\n"), true)
-	storeFileVersion(t, store, objects, inRow, 2, []byte("-- whose project label differs from its owner\n"), true)
-	inStore := seedFileTextArtifact(t, store, "file", "notes.jsonl")
-	storeFileVersion(t, store, objects, inStore, 1, []byte("{\"note\":\"a phrase kept in the bucket\"}\n"), false)
-	binary := seedFileTextArtifact(t, store, "file", "dump.bin")
-	storeFileVersion(t, store, objects, binary, 1, []byte("PK\x03\x04\x00\x00 an archive"), false)
-	image := seedFileTextArtifact(t, store, "image", "photo.png")
-	storeFileVersion(t, store, objects, image, 1, []byte("\x89PNG\r\n\x1a\n not text either way"), true)
-	document := seedFileTextArtifact(t, store, "doc", "design.md")
-	seedSearchItemsExec(t, store, "the document's version", `
-		insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, '# Design', '[]')`, document)
-
-	if err := store.migrate(ctx, migrationsThrough(t, fileTextTriggerVersion)); err != nil {
-		t.Fatalf("migrate through %d: %v", fileTextTriggerVersion, err)
-	}
-	requireFileText(t, store, "the file with its bytes in its rows", inRow, 2, "pending", "")
-	requireFileText(t, store, "the file with its bytes in the file store", inStore, 1, "pending", "")
-	requireFileText(t, store, "the binary file", binary, 1, "pending", "")
-	for what, id := range map[string]string{"the image": image, "the document": document} {
-		if row, ok := readFileTextRow(t, store, id); ok {
-			t.Errorf("%s has the file_text row %+v, want none: only a file has a file text", what, row)
-		}
-	}
-
-	drainSearchItems(t, store)
-	if claimed := extractFileTexts(t, store, objects); claimed != 3 {
-		t.Fatalf("the extractor's batch claimed %d rows, want the 3 the migration owed", claimed)
-	}
-	requireFileText(t, store, "the file with its bytes in its rows", inRow, 2, "text", "-- whose project label differs from its owner\n")
-	requireFileText(t, store, "the file with its bytes in the file store", inStore, 1, "text", "{\"note\":\"a phrase kept in the bucket\"}\n")
-	requireFileText(t, store, "the binary file", binary, 1, "not_text", "")
-
-	if err := store.migrate(ctx, migrationsThrough(t, fileTextSearchQueueVersion)); err != nil {
-		t.Fatalf("migrate through %d: %v", fileTextSearchQueueVersion, err)
-	}
-	var queued int
-	if err := store.Pool.QueryRow(ctx, `select count(*) from search_items_queue where kind = 'document' and item_id = any($1)`,
-		[]string{inRow, inStore, binary}).Scan(&queued); err != nil {
-		t.Fatal(err)
-	}
-	if queued != 0 {
-		t.Errorf("the migration queued %d items of the files whose text was written before it, want none: the backlog lane queues them one at a time", queued)
-	}
-	if owed, err := store.OweFileSearchItemsMissing(ctx); err != nil || owed != 2 {
-		t.Fatalf("OweFileSearchItemsMissing owed %d files (%v), want the two text files", owed, err)
-	}
-	var owedItems []string
-	for range 3 {
-		result, err := store.queueOwedFileSearchItem(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		owedItems = append(owedItems, result.Wrote...)
-	}
-	want := []string{inRow, inStore}
-	slices.Sort(owedItems)
-	slices.Sort(want)
-	if !slices.Equal(owedItems, want) {
-		t.Errorf("queueOwedFileSearchItem queued %v over three calls, want each text file once, %v", owedItems, want)
-	}
-	drainSearchItems(t, store)
-	for what, file := range map[string]struct{ id, text string }{
-		"the file with its bytes in its rows":       {inRow, "-- whose project label differs from its owner\n"},
-		"the file with its bytes in the file store": {inStore, "{\"note\":\"a phrase kept in the bucket\"}\n"},
-	} {
-		if text, _, ok := readSearchItemOf(t, store, file.id); !ok || !strings.Contains(text, file.text) {
-			t.Errorf("%s: search item %q (there: %v), want one holding its file text %q", what, text, ok, file.text)
-		}
-	}
-	if text, _, ok := readSearchItemOf(t, store, binary); ok {
-		t.Errorf("the binary file has the search item %q, want none", text)
-	}
-
-	storeFileVersion(t, store, objects, inStore, 2, []byte("a phrase the previous build stored\n"), false)
-	requireFileText(t, store, "the version the previous build inserted", inStore, 2, "pending", "")
-	extractFileTexts(t, store, objects)
-	requireFileText(t, store, "the version the previous build inserted", inStore, 2, "text", "a phrase the previous build stored\n")
-	drainSearchItems(t, store)
-	if text, _, ok := readSearchItemOf(t, store, inStore); !ok || !strings.Contains(text, "a phrase the previous build stored") {
-		t.Errorf("the version the previous build inserted: search item %q (there: %v), want its file text", text, ok)
-	}
-}
-
 // TestAFileTextRowTakesOnlyAVersionAtLeastItsOwn: the trigger owes a file the text of a version
 // it inserts only when that version is at least the one its row holds, and then clears the row's
 // text and its claim, so the newer version is extracted at once; a version below the row's leaves
@@ -849,102 +738,12 @@ func TestAFileWhoseBytesCannotBeReadIsReadLessOftenEachTime(t *testing.T) {
 	requireFileText(t, store, "the new version", file, 2, "text", "a new version, in its row\n")
 }
 
-// TestAVersionOwedNowIsClaimedBeforeTheBackfill: while the rows the migration owes for files
-// stored before it are still pending, more of them than one batch claims, two versions inserted
-// after the extractor started, by the release before this one, get their text in the next batch of
-// the fresh lane, though one file comes before every backfilled file in key order and the other
-// after. The batch claims no other row: an upload during the first deploy's backfill waits for none
-// of it.
-//
-// Negative control: a batch that claims whatever is owed reads the backfill's files too.
-func TestAVersionOwedNowIsClaimedBeforeTheBackfill(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, fileTextTableVersion-1)
-	objects := filestest.NewMemory()
-	seedFileTextIssue(t, store)
-	backfill := fileTextBatch + 4
-	for index := range backfill {
-		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", index+1)
-		seedFileTextFileWithID(t, store, id, fmt.Sprintf("old-%02d.txt", index))
-		storeFileVersion(t, store, objects, id, 1, []byte(fmt.Sprintf("a file stored before the change, number %d\n", index)), true)
-	}
-	if err := store.migrate(ctx, migrationsThrough(t, fileTextTriggerVersion)); err != nil {
-		t.Fatalf("migrate through %d: %v", fileTextTriggerVersion, err)
-	}
-	since, err := store.FileTextLaneStart(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const first, last = "00000000-0000-4000-8000-000000000000", "ffffffff-ffff-4fff-bfff-ffffffffffff"
-	for _, id := range []string{first, last} {
-		seedFileTextFileWithID(t, store, id, "new-"+id[:1]+".txt")
-		storeFileVersion(t, store, objects, id, 1, []byte("a version the previous build stored during the backfill\n"), true)
-	}
-
-	if result, err := store.ExtractFileTexts(ctx, openerOf(objects), FileTextLane{Since: since}); err != nil || result.Claimed != 2 {
-		t.Fatalf("the fresh lane's batch claimed %d rows (%v), want the 2 owed since it started", result.Claimed, err)
-	}
-	requireFileText(t, store, "the version owed after the migration, first in key order", first, 1, "text", "a version the previous build stored during the backfill\n")
-	requireFileText(t, store, "the version owed after the migration, last in key order", last, 1, "text", "a version the previous build stored during the backfill\n")
-	var pending int
-	if err := store.Pool.QueryRow(ctx, `select count(*) from file_text where state = 'pending'`).Scan(&pending); err != nil {
-		t.Fatal(err)
-	}
-	if pending != backfill {
-		t.Fatalf("%d rows are still owed after the fresh lane's batch, want the backfill's %d", pending, backfill)
-	}
-}
-
-// TestTheBackfillReadsTheNewestFilesFirst: the migration owes each file stored before it at the
-// time its latest version was created, so the backlog lane reads the newest first, one a batch,
-// whatever their key order: here the oldest files come first in key order, and a backfill owed all
-// at one time would read them first.
-func TestTheBackfillReadsTheNewestFilesFirst(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, fileTextTableVersion-1)
-	objects := filestest.NewMemory()
-	seedFileTextIssue(t, store)
-	const backfill = 4
-	ids := make([]string, backfill)
-	for index := range backfill {
-		// Key order is age order: the first id is the oldest file, created backfill hours ago.
-		ids[index] = fmt.Sprintf("00000000-0000-4000-8000-%012d", index+1)
-		seedFileTextFileWithID(t, store, ids[index], fmt.Sprintf("stored-%02d.txt", index))
-		storeFileVersion(t, store, objects, ids[index], 1, []byte(fmt.Sprintf("a file stored before the change, number %d\n", index)), true)
-		seedSearchItemsExec(t, store, "the version's age", `update artifact_versions set created_at = now() - make_interval(hours => $2) where artifact_id = $1`, ids[index], backfill-index)
-	}
-	if err := store.migrate(ctx, migrationsThrough(t, fileTextTriggerVersion)); err != nil {
-		t.Fatalf("migrate through %d: %v", fileTextTriggerVersion, err)
-	}
-
-	since, err := store.FileTextLaneStart(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var read []string
-	for range backfill {
-		result, err := store.ExtractFileTexts(ctx, openerOf(objects), FileTextLane{Since: since, Backlog: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		read = append(read, result.Wrote...)
-	}
-	slices.Reverse(ids)
-	if !slices.Equal(read, ids) {
-		t.Errorf("the backlog lane read %v over %d batches, want one file a batch, the newest first: %v", read, backfill, ids)
-	}
-}
-
 // TestAFileAnAgentSessionOwnsHasNoFileText: search reads the files of issues and projects alone
-// (INFRA-9261's decision d-scope), so a file an agent session owns is owed no file text, neither
-// by the migration, for one stored before it, nor by the trigger, for a version inserted after it,
-// while a project's file stored beside it is.
+// (INFRA-9261's decision d-scope), so a file an agent session owns is owed no file text, while a project's file stored beside it is.
 func TestAFileAnAgentSessionOwnsHasNoFileText(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openMigratedTestStore(t, fileTextTableVersion-1)
+	store := openTestStore(t)
 	objects := filestest.NewMemory()
 	seedFileTextIssue(t, store)
 	session := seedSessionFile(t, store, "01a2b3c4-session", "notes.txt")
@@ -958,10 +757,7 @@ func TestAFileAnAgentSessionOwnsHasNoFileText(t *testing.T) {
 		t.Fatalf("seed the project's file: %v", err)
 	}
 	storeFileVersion(t, store, objects, project, 1, []byte("a project's report\n"), true)
-	if err := store.migrate(ctx, migrationsThrough(t, fileTextTriggerVersion)); err != nil {
-		t.Fatalf("migrate through %d: %v", fileTextTriggerVersion, err)
-	}
-	requireFileText(t, store, "the project's file stored before the migration", project, 1, "pending", "")
+	requireFileText(t, store, "the project's file", project, 1, "pending", "")
 	storeFileVersion(t, store, objects, session, 2, []byte("a session's second note\n"), true)
 	storeFileVersion(t, store, objects, project, 2, []byte("a project's second report\n"), true)
 	requireFileText(t, store, "the project's file after its version 2", project, 2, "pending", "")
