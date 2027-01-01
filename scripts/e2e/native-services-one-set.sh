@@ -259,6 +259,7 @@ begin read-service
 catchup_port=$(free_port)
 start_with_settings catchup PATH="$PATH" HOME=/nonexistent TMPDIR="$work" \
   ENVOY_CATCHUP_NATS_URLS="$servers" ENVOY_CATCHUP_NATS_TOKEN_FILE="$work/catchup-token" ENVOY_CATCHUP_HEALTH_PORT="$catchup_port" \
+  ENVOY_CATCHUP_OLD_MAIL_GIB=2 GOMEMLIMIT=3GiB \
   -- "$work/bin/catchup"
 pids+=("$catchup_pid")
 await_start catchup "$catchup_pid" 120 "the read service to be ready" curl -fsS --max-time 2 "http://127.0.0.1:$catchup_port/readyz"
