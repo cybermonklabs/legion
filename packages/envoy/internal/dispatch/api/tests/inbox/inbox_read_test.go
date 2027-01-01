@@ -578,24 +578,27 @@ func TestAMarkAllOverADocumentAndAnIssueTakesTheirLocksInLockKeyOrder(t *testing
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	issue := apitest.CreateInteractionIssue(t, handler, "PA", "Unread on an issue", "A spec").Key
-	var document string
-	for number := 0; document == ""; number++ {
-		if number == 64 {
-			t.Fatalf("none of %d documents has a lock key above the one of %s", number, issue)
-		}
-		id := testserver.CreateProjectDocument(t, handler, "PA", fmt.Sprintf("Notes %d", number), "# Notes\n\nStep one.\n").ID
-		var above bool
-		if err := database.Pool.QueryRow(t.Context(), `select hashtext($1) > hashtext($2)`,
-			store.ArtifactOwner(id).LockKey(), store.IssueOwner(issue).LockKey()).Scan(&above); err != nil {
-			t.Fatalf("order the lock keys: %v", err)
-		}
-		if above {
-			document = id
-		}
-	}
+	document := documentSortedBeside(t, handler, database, "PA", issue, "above")
 	apitest.SeedUnreadThread(t, handler, "/api/v1/issues/"+issue+"/comments", "Read me on the issue?")
 	apitest.SeedUnreadThread(t, handler, "/api/v1/artifacts/"+document+"/comments", "Read me on the document?")
 	requireMarkAllLocksInKeyOrder(t, handler, database, store.ArtifactOwner(document), store.IssueOwner(issue))
+}
+
+func documentSortedBeside(t *testing.T, handler http.Handler, database *store.Store, project, issue, side string) string {
+	t.Helper()
+	for number := range 64 {
+		document := testserver.CreateProjectDocument(t, handler, project, fmt.Sprintf("Notes %d", number), "# Notes\n\nStep one.\n").ID
+		var found string
+		if err := database.Pool.QueryRow(t.Context(), `select case when hashtext($1) > hashtext($2) then 'above' else 'below' end`,
+			store.ArtifactOwner(document).LockKey(), store.IssueOwner(issue).LockKey()).Scan(&found); err != nil {
+			t.Fatalf("order the lock keys: %v", err)
+		}
+		if found == side {
+			return document
+		}
+	}
+	t.Fatalf("none of 64 documents has a lock key %s the one of %s", side, issue)
+	return ""
 }
 
 func requireMarkAllLocksInKeyOrder(t *testing.T, handler http.Handler, database *store.Store, higher, lower store.Owner) {
