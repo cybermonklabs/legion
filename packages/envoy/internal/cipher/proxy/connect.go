@@ -344,7 +344,7 @@ func (s *Server) connectTunnel(w http.ResponseWriter, r *http.Request, hijacker 
 	bounded := tunnelconn.Idle(client, s.idle, s.clock)
 	boundedUpstream := tunnelconn.Idle(upstream, s.idle, s.clock)
 	ends := bothEnds{client: bounded, upstream: boundedUpstream}
-	leavePolicy := s.watchUnread(confirmed, &unreadCall{
+	leavePolicy := s.watchUnread(confirmed, joined, &unreadCall{
 		grant: info.grant, placeholder: info.password, rec: answerOf(w), host: info.host, port: info.port,
 		bound: &cutCall{http.StatusForbidden, codeHostNowBound, "the policy now binds " + info.host + ", whose requests the airlock reads, so a tunnel to it is not carried"},
 		end:   func(why *cutCall) { cut(why) },

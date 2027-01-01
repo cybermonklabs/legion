@@ -256,9 +256,7 @@ func TestTheProxyTakesARequestOnlyOnceTheProcessMayServe(t *testing.T) {
 	}
 }
 
-// openStream is a GET of target through the proxy, whose service has sent the first line of its answer
-// and goes on with it.
-func openStream(t *testing.T, r *rig, target string, headers ...string) {
+func openCompletionStream(t *testing.T, r *rig, target string, headers ...string) {
 	t.Helper()
 	request, err := newRequest(testwait.Context(t), http.MethodGet, target, "", headers...)
 	if err != nil {
@@ -305,7 +303,7 @@ func TestACompletionLineNamesTheRefusalThatEndedItsCall(t *testing.T) {
 				serve(w, request)
 				return true
 			})
-			openStream(t, r, "https://"+boundHost+"/v1/stream", "Authorization", "Bearer "+workerPlaceholder)
+			openCompletionStream(t, r, "https://"+boundHost+"/v1/stream", "Authorization", "Bearer "+workerPlaceholder)
 			return func() { close(finish) }
 		}, rulesOn(keptHost), codeNotAllowed},
 		{"a joined connection", routeCall, func(t *testing.T, r *rig) func() {
@@ -320,7 +318,7 @@ func TestACompletionLineNamesTheRefusalThatEndedItsCall(t *testing.T) {
 			t.Cleanup(service.Close)
 			r.addresses[plainHost] = []netip.Addr{netip.MustParseAddr("93.184.216.61")}
 			r.dialTo[net.JoinHostPort(plainHost, "80")] = service.Listener.Addr().String()
-			openStream(t, r, "http://"+plainHost+"/stream")
+			openCompletionStream(t, r, "http://"+plainHost+"/stream")
 			return func() { close(finish) }
 		}, rulesOn(boundHost, plainHost), codePlainHTTP},
 	} {

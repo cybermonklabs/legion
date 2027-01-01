@@ -103,9 +103,7 @@ type grantWatch struct {
 	// by. Every placeholder of a grant is read as the same grant (AirlockConnection), so the call
 	// that made the entry may end while the entry reads on with it.
 	grant, placeholder string
-	// operator is the person the grant's session acts for, as the newest connection read names
-	// them: the one a reading asks the hold about while its own connection read has not answered.
-	operator string
+	hold               holdSubject
 
 	// members is every open call that depends on the grant. carrying is how many of them carry a
 	// value of it, those handled for this grant that take one (connInfo.takesValue): a reading reads
@@ -132,7 +130,6 @@ type grantWatch struct {
 	values        *valuesAnswer
 	readingValues bool
 	ended         *readRefusal
-	decided       *connectionAnswer
 }
 
 // reading is one moment of an entry's grid, or the look of one request before it leaves
@@ -147,6 +144,15 @@ type reading struct {
 type connectionAnswer struct {
 	reading
 	grant requests.AirlockConnection
+}
+
+type holdSubject struct {
+	person string
+	policy policyKey
+}
+
+func holdSubjectOf(grant requests.AirlockConnection) holdSubject {
+	return holdSubject{person: heldAs(grant), policy: policyKeyOf(grant.Policy)}
 }
 
 // valuesAnswer is the grant's values as one reading read them.
@@ -185,6 +191,7 @@ type carriedCall struct {
 	presented, handled *grantWatch
 	admitted           admission
 	policy             *carriedPolicy
+	unread             *unreadCall
 	rec                *answerWriter
 	// joined is the call's number in the order of joins and readings (carriedCalls.seq).
 	joined uint64
@@ -222,10 +229,10 @@ func (s *Server) watchCarried(presented requests.AirlockConnection, admitted adm
 	defer w.mu.Unlock()
 	w.seq++
 	call.joined = w.seq
-	call.presented = s.joinLocked(now, admitted.presented, presented.GrantID, info.password, heldAs(presented), call)
+	call.presented = s.joinLocked(now, admitted.presented, presented.GrantID, info.password, holdSubjectOf(presented), call)
 	call.handled = call.presented
 	if info.handledBy != "" {
-		call.handled = s.joinLocked(now, admitted.handled, info.grant.GrantID, info.handledBy, heldAs(info.grant), call)
+		call.handled = s.joinLocked(now, admitted.handled, info.grant.GrantID, info.handledBy, holdSubjectOf(info.grant), call)
 	}
 	if info.takesValue() {
 		call.handled.carrying++
@@ -250,7 +257,7 @@ func (s *Server) watchCarried(presented requests.AirlockConnection, admitted adm
 // after checked at the latest, and is brought forward where it is due later. A check older than that
 // moves nothing: the request does not leave by it (lastLook). One join brings one reading forward at
 // most: a new entry's first, or one that follows a reading which started between checked and the join.
-func (s *Server) joinLocked(now, checked time.Time, grantID, placeholder, operator string, call *carriedCall) *grantWatch {
+func (s *Server) joinLocked(now, checked time.Time, grantID, placeholder string, subject holdSubject, call *carriedCall) *grantWatch {
 	w := s.carried
 	g, ok := w.watches[grantID]
 	if !ok {
@@ -258,7 +265,7 @@ func (s *Server) joinLocked(now, checked time.Time, grantID, placeholder, operat
 		g = &grantWatch{
 			grant:       grantID,
 			placeholder: placeholder,
-			operator:    operator,
+			hold:        subject,
 			members:     map[*carriedCall]struct{}{},
 			timer:       s.clock.NewTimer(s.watch),
 			due:         now.Add(s.watch),
@@ -373,31 +380,29 @@ func (s *Server) watchGrant(watch context.Context, g *grantWatch) {
 		}
 		start := s.clock.Now()
 		ctx, endReads := s.clock.WithTimeout(watch, watchReadBound)
-		read, operator, open := s.beginWatched(g, start)
+		read, subject, open := s.beginWatched(g, start)
 		if !open {
 			endReads()
 			return
 		}
 		go func() {
 			defer endReads()
-			s.readWatched(ctx, watch, g, read, operator)
+			s.readWatched(ctx, watch, g, read, subject)
 		}()
 	}
 }
 
-// beginWatched numbers the reading of g that starts at start, arms g's timer for the next one, and
-// answers the person whose hold the reading asks about, and false for an entry that has left.
-func (s *Server) beginWatched(g *grantWatch, start time.Time) (read reading, operator string, open bool) {
+func (s *Server) beginWatched(g *grantWatch, start time.Time) (read reading, subject holdSubject, open bool) {
 	w := s.carried
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if g.closed {
-		return reading{}, "", false
+		return reading{}, holdSubject{}, false
 	}
 	w.seq++
 	g.due = nextWatch(g.due, start, s.watch)
 	g.timer.ResetAt(g.due)
-	return reading{began: w.seq, start: start}, g.operator, true
+	return reading{began: w.seq, start: start}, g.hold, true
 }
 
 // nextWatch is the first moment after start on the grid of interval that due is on: due plus one
@@ -418,22 +423,20 @@ func nextWatch(due, start time.Time, interval time.Duration) time.Time {
 // which watchReadBound ends, and the values are read on watch, the entry's own context, beside the
 // readings that follow.
 //
-// The hold is asked about the person the entry knows, operator, whatever becomes of the connection
-// read: a read that cannot ask Dispatch fails in the very outage in which the hold's kept answer
-// still says whether the person may be served. Where the connection read names another person, the
-// hold is asked about them too. Every grant of one enrollment acts for the enrollment's one person,
-// so a call depending on two grants is held to that person's hold by either reading.
-func (s *Server) readWatched(ctx, watch context.Context, g *grantWatch, read reading, operator string) {
+// The parallel hold uses the policy and person known at the start of the read, including when the
+// connection cannot be read. If the connection answers under a different policy or for another
+// person, its hold is checked separately.
+func (s *Server) readWatched(ctx, watch context.Context, g *grantWatch, read reading, subject holdSubject) {
 	var hold sync.WaitGroup
 	defer hold.Wait()
-	hold.Go(func() { s.readHold(ctx, g, read, operator) })
+	hold.Go(func() { s.readHold(ctx, g, read, subject) })
 	grant, refused := s.readGrant(ctx, g, read, nil)
 	if refused != nil && !pausedRead(grant, refused.err) {
 		return
 	}
 	s.readValues(watch, g, read, grant)
-	if held := heldAs(grant); held != operator {
-		s.readHold(ctx, g, read, held)
+	if current := holdSubjectOf(grant); current != subject {
+		s.readHold(ctx, g, read, current)
 	}
 }
 
@@ -466,7 +469,7 @@ func (s *Server) readGrant(ctx context.Context, g *grantWatch, read reading, loo
 	case err == nil || pausedRead(grant, err):
 		s.publish(g, read, looking, func() {
 			if g.connection == nil || g.connection.began < read.began {
-				g.operator = heldAs(grant)
+				g.hold = holdSubjectOf(grant)
 				g.connection = &connectionAnswer{reading: read, grant: grant}
 			}
 		})
@@ -498,12 +501,31 @@ func pausedRead(grant requests.AirlockConnection, err error) bool {
 	return grant.GrantID != "" && errors.As(err, &paused)
 }
 
-// readHold asks the hold about operator as part of read, and ends the calls that depend on g where
-// the answer does (carryHold).
-func (s *Server) readHold(ctx context.Context, g *grantWatch, read reading, operator string) {
-	if why := s.carryHold(ctx, operator); why != nil {
-		s.refuseCalls(g, read, nil, why)
+func (s *Server) readHold(ctx context.Context, g *grantWatch, read reading, subject holdSubject) {
+	if why := s.carryHold(ctx, subject.person); why != nil {
+		s.refuseHold(g, read, subject.policy, nil, why)
 	}
+}
+
+func (s *Server) refuseHold(g *grantWatch, read reading, policy policyKey, switching *carriedPolicy, why *cutCall) {
+	w := s.carried
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for call := range g.members {
+		if call.joined < read.began && (call.holdPolicy() == policy || switching != nil && call.policy == switching) {
+			s.cutLocked(g, call, why)
+		}
+	}
+}
+
+func (c *carriedCall) holdPolicy() policyKey {
+	if c.policy != nil {
+		return c.policy.key
+	}
+	if c.unread != nil {
+		return c.unread.policy.key
+	}
+	return policyKeyOf(c.info.grant.Policy)
 }
 
 // readValues starts a read of the values of grant, g's grant as read's connection read answered it,
@@ -712,7 +734,7 @@ func (w *carriedCalls) uncheckedSince(call *carriedCall, then time.Time) (stale 
 	if call.handled != call.presented && call.checkedAt(call.handled, call.admitted.handled).Before(then) {
 		stale = append(stale, call.handled)
 	}
-	return stale, call.handled.operator
+	return stale, call.handled.hold.person
 }
 
 // begin numbers a reading that starts at start.

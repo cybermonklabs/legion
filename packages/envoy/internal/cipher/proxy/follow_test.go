@@ -337,6 +337,105 @@ func TestAnOpenCallWhoseReleaseCannotBeCheckedEndsUndecided(t *testing.T) {
 	}
 }
 
+func TestAValueCarrierCannotBorrowAnUncheckedGrantAtTheSwitch(t *testing.T) {
+	testValueCarrierSwitch(t, false)
+}
+
+func TestAValueCarrierKeepsItsCheckWhenAnotherTransitionDoesNotCheck(t *testing.T) {
+	testValueCarrierSwitch(t, true)
+}
+
+func testValueCarrierSwitch(t *testing.T, checked bool) {
+	t.Helper()
+	rules := enrollmentRules()
+	watched, options, registry := carriedOptions()
+	options.GitHubAPIHost = boundHost
+	r := newServedRig(t, nil, rules, options)
+	r.grants = watched.fakeGrants
+	r.addGrant(peerPlaceholder, peerGrantID, testEnrollID, peerName, peerValue)
+	holdCalls(r)
+	fake := r.fake(t)
+
+	withoutValue := startHeld(r, r.client(peerPlaceholder), heldPath(0), "Authorization", commandCredential)
+	t.Cleanup(withoutValue.cancel)
+	awaitHeldUnder(t, r.proxy, 1, 1)
+	r.awaitSent(t, "the call without a grant value to reach the service")
+	first := watched.shut(t, "connection "+peerPlaceholder)
+	watched.activate(rules)
+	testwait.Receive(t, "the first generation's read of the handled grant", first.arrived)
+
+	withValue := startHeld(r, r.client(workerPlaceholder), heldPath(1), "X-Second", "Token "+peerPlaceholder)
+	t.Cleanup(withValue.cancel)
+	awaitHeldUnder(t, r.proxy, 2, 1)
+	awaitCalls(t, registry, 2)
+	testwait.Until(t, "the second generation's value to reach the service", func() (int, bool) {
+		sent := r.requests()
+		for _, request := range sent {
+			if request.Path == heldPath(1) && request.Header.Get("X-Second") == "Token "+peerValue {
+				return len(sent), true
+			}
+		}
+		return len(sent), false
+	})
+
+	w := r.proxy.carried
+	w.mu.Lock()
+	second := w.policies[policyKey{generation: 2}]
+	presentedWatch := w.watches[testGrantID]
+	w.mu.Unlock()
+	if second == nil || presentedWatch == nil {
+		t.Fatal("the value carrier has no generation-2 policy or presented grant watch")
+	}
+	watched.refuseConnection(peerPlaceholder, databaseDown)
+	first.open()
+	retry := fake.Now().Add(decideRetry)
+	by := fake.Now().Add(decideWithin)
+	fake.AwaitArmedAt(t, "the first generation to retry its grant read", retry)
+	watched.liveAgain(peerPlaceholder)
+
+	presented := watched.shut(t, "connection "+workerPlaceholder)
+	release := watched.shut(t, "release "+peerGrantID)
+	watched.refuseValues(databaseDown)
+	watched.activate(rules)
+	testwait.Receive(t, "the value carrier's presented grant read", presented.arrived)
+	testwait.Receive(t, "the value carrier's handled grant release check", release.arrived)
+	var rerelease *readGate
+	if checked {
+		rerelease = watched.shut(t, "release "+peerGrantID)
+		release.open()
+		fake.AwaitArmedCountAt(t, "both cohorts to arm their handled grant retry", retry, 2)
+	}
+	fake.Set(retry)
+	awaitHeldUnder(t, r.proxy, 3, 1)
+	if checked {
+		testwait.Receive(t, "the next check of the value carrier's handled grant to wait", rerelease.arrived)
+	}
+	read := w.begin(fake.Now())
+	grant, refused := r.proxy.readGrant(t.Context(), presentedWatch, read, nil)
+	if refused != nil {
+		t.Fatalf("read the presented grant under generation 3: %v", refused.err)
+	}
+	r.proxy.checkSwitchedGrant(t.Context(), second, presentedWatch, read, grant, false)
+	w.mu.Lock()
+	pending := len(second.calls)
+	w.mu.Unlock()
+	if checked {
+		if pending != 0 {
+			t.Fatal("the later unchecked read hid the successful release check from the value carrier")
+		}
+		awaitHeldUnder(t, r.proxy, 3, 2)
+		fake.Set(by)
+		stillOpen(t, "past both old policies' deadlines", []*heldCall{withValue, withoutValue})
+		return
+	}
+	if pending != 1 {
+		t.Fatal("the value carrier left its cutoff before its handled grant's release check answered")
+	}
+	fake.Set(by)
+	endedWith(t, "the value carrier at its decision deadline", []*heldCall{withValue}, http.StatusServiceUnavailable, codePolicyStale, undecidedInTime.why)
+	stillOpen(t, "after the value carrier's deadline", []*heldCall{withoutValue})
+}
+
 // TestAReadThatGetsNoValuesDecidesNoOpenCall: while the decision waits for the release checks, the
 // next read of the grant's own watch finds the grant live under the new policy and gets none of its
 // values. That read does not say that a release is allowed, so it leaves the call undecided, and the

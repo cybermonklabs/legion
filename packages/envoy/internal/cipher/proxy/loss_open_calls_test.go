@@ -716,8 +716,7 @@ const privToken = "PRIV_TOKEN"
 // privValue is its value.
 const privValue = "the-real-value-of-priv"
 
-// unreadCall fails t unless got is the answer of a call whose grants nobody could read.
-func unreadCall(t *testing.T, what string, got called) {
+func requireLostContact(t *testing.T, what string, got called) {
 	t.Helper()
 	if got.err != nil || got.answer.StatusCode != http.StatusServiceUnavailable || got.answer.Header.Get(codeHeader) != codeGrantUnreadable || !strings.Contains(got.body, contactLost) {
 		t.Fatalf("%s ended with %+v %q (%v); want 503 %s, %q", what, got.answer, got.body, got.err, codeGrantUnreadable, contactLost)
@@ -796,7 +795,7 @@ func TestAnOpenCallWithoutContactEndsAfterTenMinutes(t *testing.T) {
 
 	fake.Set(opened.Add(lostContact))
 	for _, grant := range []string{testGrantID, stuckGrant} {
-		unreadCall(t, "the call of "+grant, testwait.Receive(t, "the call of "+grant+" to end", calls[grant][0].done))
+		requireLostContact(t, "the call of "+grant, testwait.Receive(t, "the call of "+grant+" to end", calls[grant][0].done))
 	}
 	awaitCalls(t, registry, len(holders)-2)
 	for minute := 10; minute <= 18; minute++ {
@@ -804,7 +803,7 @@ func TestAnOpenCallWithoutContactEndsAfterTenMinutes(t *testing.T) {
 	}
 	stillOpen(t, "nine minutes after its last good reading, "+againGrant, calls[againGrant])
 	fake.Set(opened.Add(9*time.Minute + lostContact))
-	unreadCall(t, "the call of "+againGrant, testwait.Receive(t, "the call of "+againGrant+" to end", calls[againGrant][0].done))
+	requireLostContact(t, "the call of "+againGrant, testwait.Receive(t, "the call of "+againGrant+" to end", calls[againGrant][0].done))
 	for _, grant := range []string{sharedGrantID, pausedGrant} {
 		stillOpen(t, "after nineteen minutes, "+grant, calls[grant])
 	}

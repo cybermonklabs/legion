@@ -5,15 +5,15 @@
 
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -378,10 +378,17 @@
+@@ -385,10 +385,17 @@
  			endReads()
  			return
  		}
 -		go func() {
 -			defer endReads()
--			s.readWatched(ctx, watch, g, read, operator)
+-			s.readWatched(ctx, watch, g, read, subject)
 -		}()
-+		s.readWatched(ctx, watch, g, read, operator)
++		s.readWatched(ctx, watch, g, read, subject)
 +		endReads()
 +		after := s.clock.Now().Add(2 * time.Second)
 +		s.carried.mu.Lock()
@@ -27,11 +27,11 @@
  	}
  }
  
-@@ -396,7 +403,6 @@
+@@ -401,7 +408,6 @@
  	}
  	w.seq++
  	g.due = nextWatch(g.due, start, s.watch)
 -	g.timer.ResetAt(g.due)
- 	return reading{began: w.seq, start: start}, g.operator, true
+ 	return reading{began: w.seq, start: start}, g.hold, true
  }
  

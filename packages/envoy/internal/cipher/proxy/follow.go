@@ -90,6 +90,7 @@ type carriedPolicy struct {
 	key     policyKey
 	calls   map[*carriedCall]struct{}
 	unread  map[*unreadCall]struct{}
+	answers map[*grantWatch]*connectionAnswer
 
 	// confirmed is a moment the head is known to have admitted the policy at or after: the start of
 	// the last read that said so, or of the read the first call was decided by.
@@ -186,12 +187,13 @@ func (s *Server) holdCallLocked(call *carriedCall, reading *connectionAnswer) {
 
 // watchUnread holds an unread call under the policy it was decided under, from now until the function
 // it answers is called. confirmed is a moment before the head last admitted that policy.
-func (s *Server) watchUnread(confirmed time.Time, u *unreadCall) (leave func()) {
+func (s *Server) watchUnread(confirmed time.Time, call *carriedCall, u *unreadCall) (leave func()) {
 	w := s.carried
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	u.policy = s.followLocked(confirmed, u.grant.Policy)
 	u.policy.unread[u] = struct{}{}
+	call.unread = u
 	return func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -342,7 +344,7 @@ func (s *Server) decideGrantAgain(ctx context.Context, p *carriedPolicy, g *gran
 
 func (s *Server) checkSwitchedGrant(ctx context.Context, p *carriedPolicy, g *grantWatch, read reading, grant requests.AirlockConnection, releases bool) {
 	if why := s.carryHold(ctx, heldAs(grant)); why != nil {
-		s.refuseCalls(g, read, nil, why)
+		s.refuseHold(g, read, policyKeyOf(grant.Policy), p, why)
 		return
 	}
 	if releases {
@@ -364,12 +366,15 @@ func (s *Server) checkSwitchedGrant(ctx context.Context, p *carriedPolicy, g *gr
 	w := s.carried
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if g.closed || ctx.Err() != nil || g.decided != nil && g.decided.began > read.began {
+	if g.closed || ctx.Err() != nil {
 		return
 	}
-	g.decided = &connectionAnswer{reading: read, grant: grant}
+	if p.answers == nil {
+		p.answers = make(map[*grantWatch]*connectionAnswer)
+	}
+	p.answers[g] = &connectionAnswer{reading: read, grant: grant}
 	for call := range p.calls {
-		presented, handled := call.presented.decided, call.handled.decided
+		presented, handled := p.answers[call.presented], p.answers[call.handled]
 		if call.why != nil || call.info.decided.operation == nil || presented == nil || handled == nil ||
 			presented.began <= call.joined || handled.began <= call.joined {
 			continue

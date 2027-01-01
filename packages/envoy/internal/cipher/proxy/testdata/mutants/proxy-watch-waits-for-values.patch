@@ -5,20 +5,20 @@
 
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -378,10 +378,8 @@
+@@ -385,10 +385,8 @@
  			endReads()
  			return
  		}
 -		go func() {
 -			defer endReads()
--			s.readWatched(ctx, watch, g, read, operator)
+-			s.readWatched(ctx, watch, g, read, subject)
 -		}()
-+		s.readWatched(ctx, watch, g, read, operator)
++		s.readWatched(ctx, watch, g, read, subject)
 +		endReads()
  	}
  }
  
-@@ -517,12 +515,13 @@
+@@ -539,12 +537,13 @@
  func (s *Server) readValues(watch context.Context, g *grantWatch, read reading, grant requests.AirlockConnection) {
  	w := s.carried
  	w.mu.Lock()

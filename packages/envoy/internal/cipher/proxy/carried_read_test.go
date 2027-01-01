@@ -772,7 +772,7 @@ func joinedCall(t *testing.T, s *Server, presented, handled requests.AirlockConn
 	read := func(g *grantWatch) func() {
 		return func() {
 			t.Helper()
-			s.readWatched(t.Context(), t.Context(), g, s.carried.begin(s.clock.Now()), "")
+			s.readWatched(t.Context(), t.Context(), g, s.carried.begin(s.clock.Now()), holdSubject{})
 			testwait.Until(t, "the reading of the values to end", func() (struct{}, bool) {
 				s.carried.mu.Lock()
 				defer s.carried.mu.Unlock()

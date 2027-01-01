@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
@@ -124,6 +126,8 @@ func stalledHold(t *testing.T) (*hold.Gate, *stalledKeeper) {
 // heldConnection is the rig's grant acting for holdPerson, so each request of it asks the hold.
 func heldConnection() requests.AirlockConnection {
 	conn := testConnection()
+	conn.Policy.Head.ProfileGeneration = 1
+	conn.Policy.ChecksProjects = true
 	conn.Operator = holdPerson
 	return conn
 }
@@ -358,7 +362,7 @@ func checkInBackground(t *testing.T, s *Server, ctx context.Context, grant reque
 	call, _, _ := joinedCall(t, s, grant, grant, pair{name: workerName, slot: requests.SlotValue}, workerPlaceholder, "", func(*cutCall) {})
 	done := make(chan *cutCall, 1)
 	go func() {
-		s.readWatched(ctx, ctx, call.presented, s.carried.begin(s.clock.Now()), grant.Operator)
+		s.readWatched(ctx, ctx, call.presented, s.carried.begin(s.clock.Now()), holdSubjectOf(grant))
 		done <- whyEnded(s, call)
 	}()
 	return done
@@ -621,6 +625,66 @@ func TestACarriedCallsOwnValueReadDoesNotDelayTheHoldCut(t *testing.T) {
 				t.Fatalf("the watch read the values %d times while the first read ran; want that one alone", reads)
 			}
 		})
+	}
+}
+
+type switchHoldAccess struct {
+	armed atomic.Bool
+	asked chan struct{}
+	reply chan struct{}
+}
+
+func (h *switchHoldAccess) Person(ctx context.Context, _ string) (projectaccess.PersonAnswer, error) {
+	if !h.armed.CompareAndSwap(true, false) {
+		return projectaccess.PersonAnswer{}, nil
+	}
+	close(h.asked)
+	select {
+	case <-h.reply:
+		return projectaccess.PersonAnswer{Held: true}, nil
+	case <-ctx.Done():
+		return projectaccess.PersonAnswer{}, ctx.Err()
+	}
+}
+
+func (*switchHoldAccess) KeptHold(context.Context, string) (projectaccess.KeptStanding, bool, error) {
+	return projectaccess.KeptStanding{}, false, nil
+}
+
+func TestAnOldHoldDoesNotEndACallTheNewPolicyAllows(t *testing.T) {
+	watched, options, registry := carriedOptions()
+	access := &switchHoldAccess{asked: make(chan struct{}), reply: make(chan struct{})}
+	reply := sync.OnceFunc(func() { close(access.reply) })
+	t.Cleanup(reply)
+	options.Hold = hold.New(hold.Config{Access: access, Clock: watched.clock, Now: watched.clock.Now})
+	watched.setConnection(workerPlaceholder, heldConnection())
+	r := newServedRig(t, nil, testRules(), options)
+	r.grants = watched.fakeGrants
+	stand := newSocketStand(r)
+	conn, _ := dialSocket(t, r, workerPlaceholder)
+	exchange(t, conn, websocket.TextMessage, "before the switch")
+	awaitHeldUnder(t, r.proxy, 1, 1)
+
+	fake := r.fake(t)
+	r.watchTick(t)
+	awaitWatchesArmed(t, r, fake.Now().Add(watchInterval))
+	access.armed.Store(true)
+	r.watchTick(t)
+	testwait.Receive(t, "the old policy's question of the hold", access.asked)
+	watched.mu.Lock()
+	watched.checksNoProjects = true
+	watched.mu.Unlock()
+	watched.activate(testRules())
+	awaitHeldUnder(t, r.proxy, 2, 1)
+
+	reply()
+	testwait.Until(t, "the old policy's hold reading to end", func() (struct{}, bool) {
+		return struct{}{}, readingsEnded(r.proxy, fake, fake.Now())
+	})
+	exchange(t, conn, websocket.TextMessage, "after the old held reply")
+	awaitCalls(t, registry, 1)
+	if read := stand.read(); len(read) != 2 {
+		t.Fatalf("the service read %q; want a message on each side of the switch", read)
 	}
 }
 

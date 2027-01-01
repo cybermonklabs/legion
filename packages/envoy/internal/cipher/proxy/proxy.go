@@ -1032,7 +1032,7 @@ func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *htt
 	if !s.mayLeave(w, r, joined, info, pair{}, "") {
 		return
 	}
-	leave := s.watchUnread(s.clock.Now(), &unreadCall{
+	leave := s.watchUnread(s.clock.Now(), joined, &unreadCall{
 		grant: grant, placeholder: placeholder, rec: answerOf(w), host: host, port: 443,
 		bound: &cutCall{http.StatusForbidden, codePlainHTTP, plainHTTPRefused(host)}, end: end,
 	})
