@@ -5,6 +5,9 @@ fail() { printf 'skew pack modules: %s\n' "$*" >&2; exit 1; }
 [[ $# == 6 ]] || fail "usage: $0 <pack> <commit> <tree> <output-directory> <go> <import-daemon-dispatch-skew-pack.sh>"
 pack=$1 commit=$2 tree=$3 out=$4 go=$5 import=$6
 [[ $commit =~ ^[0-9a-f]{40}$ && $tree =~ ^[0-9a-f]{40}$ ]] || fail "the pinned commit '$commit' and tree '$tree' are not both 40 hex digits"
+# The go command is the host-compatible SDK's bin/go, which bazel/skew_packs.bzl passes. Only an absolute
+# path to an executable file named go is run, so env below runs that go and never one that PATH finds.
+[[ $go == /* && ${go##*/} == go && -f $go && -x $go ]] || fail "the go command '$go' is not an absolute path to an executable file named go"
 [[ -f $pack ]] || fail "no pack at $pack"
 [[ ! -e $out && ! -L $out ]] || fail "$out exists"
 mapfile -t inherited < <(git rev-parse --local-env-vars)
@@ -40,7 +43,7 @@ take() {
 mkdir -p -- "$out"
 take go.work required
 take go.work.sum optional
-uses=$(cd "$out" && HOME=$scratch GOPATH=$scratch/go GOENV=off GOFLAGS='' GOTOOLCHAIN=local GOWORK='' \
+uses=$(cd "$out" && env HOME="$scratch" GOPATH="$scratch/go" GOENV=off GOFLAGS='' GOTOOLCHAIN=local GOWORK='' \
   "$go" work edit -json go.work | sed -n 's/^[[:space:]]*"DiskPath": "\(.*\)",\{0,1\}$/\1/p') ||
   fail "go work edit -json cannot read go.work at $commit"
 [[ -n $uses ]] || fail "go.work at $commit uses no module"

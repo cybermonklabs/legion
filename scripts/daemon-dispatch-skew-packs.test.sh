@@ -492,9 +492,21 @@ if TMPDIR=$work bash "$module_files" "$work/modules.pack" "$mod_commit" "$tree" 
 fi
 grep -F "wrong root tree for $mod_commit" "$work/other-tree.err"
 [[ ! -e $work/otherfiles ]] || { echo 'the module files of a pack of another commit or tree were written' >&2; exit 1; }
+# The go command runs only as an absolute path to an executable file named go: a name that a shell
+# builtin could take, a relative path, or a file of another name is refused before the pack is read.
+cp "$work/gowrap/bin/go" "$work/gowrap/bin/not-go"
+for bad_go in source go "$work/gowrap/bin/not-go" "$work/absent/bin/go"; do
+  if TMPDIR=$work bash "$module_files" "$work/good.pack" "$commit" "$tree" "$work/badgofiles" "$bad_go" "$import_pack" 2>"$work/bad-go.err"; then
+    echo "the module files were read with the go command '$bad_go'" >&2
+    exit 1
+  fi
+  grep -F "skew pack modules: the go command '$bad_go' is not an absolute path to an executable file named go" "$work/bad-go.err" ||
+    { printf 'the go command %s was refused another way:\n' "$bad_go" >&2; cat "$work/bad-go.err" >&2; exit 1; }
+  [[ ! -e $work/badgofiles ]] || { echo "the module files were written with the go command '$bad_go'" >&2; exit 1; }
+done
 printf 'skew pack fixture: verified good pack and rejected wrong commit, wrong tree, missing blob, missing blob behind an inherited alternate, extra history, a second pack that relies on the first import, and a directory as output; an inherited GIT_DIR left the import in place\n'
 printf 'skew launcher fixture: refused one missing pack of each kind, both missing, an unreadable pack state, a Docker that is not the Job test Docker, a cgroup that is not the isolated test cgroup, and neither, each before any Docker call or evidence\n'
 printf 'skew event filter fixture: kept the one passing event of the named test in %s, and refused the same event in another package, events in two packages, an event with no package, a failed event and a subtest event alone\n' "$event_package"
 printf 'skew failure record fixture: listed a setup failure, a build failure and a package that failed with no failed test, each with its go output, kept the failed test block, printed nothing for a passing run or for a package that printed FAIL lines and passed, kept the FAIL line of a stream cut before its fail event, kept the FAIL line of the script log of run 3 with no events file, an empty one or one of text alone, started each record with one line for each failure, and kept the first and last 30 lines of each long block\n'
 printf 'skew launcher Go fixture: set GOPROXY to the daemon tree and then the Dispatch tree, offline; refused a tree whose commit file names the other pack, a tree with no zip, a tree path with a comma and a pack of another commit, with no GOPROXY; kept a go-failures.txt that starts with the setup failure from the events, a go-test-stderr.txt with no download line and no password, and the first 400 lines and a count of a longer record\n'
-printf 'skew pack modules fixture: took go.work, go.work.sum and the used module go.mod and go.sum from a pack commit, skipping a go.mod outside go.work; built it from that tree behind one that lacks the pinned version; failed from the main-like tree alone with v1.2.0.mod: no such file or directory; refused a go.sum that does not match the download at its pin; refused a commit with no go.work, a pack of two commits, a pack that lacks a blob of its commit, a pack of another commit than the pinned one and a pack whose commit has another tree than the pinned one, before any download\n'
+printf 'skew pack modules fixture: took go.work, go.work.sum and the used module go.mod and go.sum from a pack commit, skipping a go.mod outside go.work; built it from that tree behind one that lacks the pinned version; failed from the main-like tree alone with v1.2.0.mod: no such file or directory; refused a go.sum that does not match the download at its pin; refused a commit with no go.work, a pack of two commits, a pack that lacks a blob of its commit, a pack of another commit than the pinned one and a pack whose commit has another tree than the pinned one, before any download; refused a go command that is not an absolute path to an executable file named go\n'
