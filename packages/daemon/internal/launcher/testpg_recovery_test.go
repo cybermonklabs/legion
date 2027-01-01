@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -22,19 +23,62 @@ func (r *pgDiskRig) asSuperuser(t *testing.T, sql string) string {
 	return out
 }
 
+func pgRecoveryPhase(t *testing.T, began *time.Time, phase string) {
+	t.Helper()
+	now := time.Now()
+	t.Logf("pg recovery phase %s ns=%d", phase, now.Sub(*began).Nanoseconds())
+	*began = now
+}
+
+const pgRecoveryLogName = "recovery-phases.log"
+
+func pgRecoveryCleanup(t *testing.T) func(*pgDiskRig) {
+	t.Helper()
+	var began time.Time
+	t.Cleanup(func() {
+		if !began.IsZero() {
+			pgRecoveryPhase(t, &began, "fixture-cleanup")
+		}
+	})
+	return func(r *pgDiskRig) {
+		t.Cleanup(func() {
+			phases, err := os.ReadFile(filepath.Join(r.dir, pgRecoveryLogName))
+			if err != nil {
+				t.Logf("pg recovery shell timing file: %v", err)
+			} else {
+				for _, line := range strings.Split(strings.TrimSpace(string(phases)), "\n") {
+					t.Log(line)
+				}
+			}
+			began = time.Now()
+		})
+	}
+}
+
 func newUnrecoverablePGDiskRig(t *testing.T) *pgDiskRig {
 	t.Helper()
-	r := newPGDiskRig(t)
+	began := time.Now()
+	r := newStoppedPGDiskRig(t)
+	r.cfg.testPG.env = append(r.cfg.testPG.env, "LEGION_TESTPG_RECOVERY_PROFILE="+filepath.Join(r.dir, pgRecoveryLogName))
+	pgRecoveryPhase(t, &began, "fixture-qualification")
+	r.unpackCluster(t, r.dir)
+	pgRecoveryPhase(t, &began, "fixture-unpack-and-admit")
+	r.start(t, 5432)
+	pgRecoveryPhase(t, &began, "fixture-first-ensure")
 	r.makeDatabases(t, "tpg_one")
+	pgRecoveryPhase(t, &began, "seed-database")
 	r.asSuperuser(t, "create table tpg_page (n integer) with (autovacuum_enabled = false)")
 	r.asSuperuser(t, "insert into tpg_page values (1)")
 	r.asSuperuser(t, "checkpoint")
 	page := filepath.Join(r.dir, "data", r.asSuperuser(t, "select pg_relation_filepath('tpg_page')"))
 	r.asSuperuser(t, "set synchronous_commit = on; insert into tpg_page values (2)")
+	pgRecoveryPhase(t, &began, "seed-and-checkpoint-page")
 	r.stop(t)
+	pgRecoveryPhase(t, &began, "stop-before-corruption")
 	if err := os.WriteFile(page, bytes.Repeat([]byte{0xa5}, pgDiskPage), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	pgRecoveryPhase(t, &began, "corrupt-page")
 	return r
 }
 
@@ -63,13 +107,17 @@ func (r *pgDiskRig) assertReplaced(t *testing.T) string {
 
 func TestPGDiskAClusterWhoseCrashRecoveryFailsIsReplaced(t *testing.T) {
 	t.Parallel()
+	finish := pgRecoveryCleanup(t)
 	r := newUnrecoverablePGDiskRig(t)
+	defer finish(r)
+	began := time.Now()
 	if err := os.MkdirAll(filepath.Join(r.dir, pgDiskBrokenName, "base"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.ensure(); err != nil {
 		t.Fatalf("ensure over a cluster that cannot recover: %v\n%s\n%s", err, r.log, r.serverLog(t))
 	}
+	pgRecoveryPhase(t, &began, "ensure-replacement")
 	line := r.assertReplaced(t)
 	if !strings.Contains(line, "FATAL") || !strings.Contains(line, "invalid page in block 0") {
 		t.Errorf("the line %q does not end with the server's reason, an invalid page in block 0", line)
@@ -77,6 +125,7 @@ func TestPGDiskAClusterWhoseCrashRecoveryFailsIsReplaced(t *testing.T) {
 	if !strings.Contains(r.log.String(), line+"\n") {
 		t.Errorf("the container's log does not hold %q:\n%s", line, r.log)
 	}
+	pgRecoveryPhase(t, &began, "verify-replacement")
 }
 
 func TestPGDiskAReplacementCutDuringItsInitdbStillSaysWhatWasLost(t *testing.T) {
@@ -84,9 +133,13 @@ func TestPGDiskAReplacementCutDuringItsInitdbStillSaysWhatWasLost(t *testing.T) 
 	for name, cut := range map[string]func(*testing.T, *pgDiskRig){
 		"the start is killed": func(t *testing.T, r *pgDiskRig) {
 			r.cfg.testPG.env = append(r.cfg.testPG.env, "PGBIN="+r.binWithInitdb(t, r.initdbThatKillsItsStart()))
-			if err := r.ensure(); err == nil {
+			began := time.Now()
+			err := r.ensure()
+			pgRecoveryPhase(t, &began, "ensure-until-killed")
+			if err == nil {
 				t.Fatalf("ensure served, so nothing was cut\n%s", r.log)
 			}
+			t.Logf("pg recovery cut ensure: %v", err)
 		},
 		"the start outlives the ensure that ran it": func(t *testing.T, r *pgDiskRig) {
 			gate := t.TempDir()
@@ -98,6 +151,7 @@ func TestPGDiskAReplacementCutDuringItsInitdbStillSaysWhatWasLost(t *testing.T) 
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			ended := make(chan error, 1)
+			beganAt := time.Now()
 			go func() { ended <- runTestPG(ctx, r.cfg, r.roleLog(), &pidGuard{}, ensureRun(r.cfg)) }()
 			testwait.Eventually(t, "the replacement to start initdb", func() bool {
 				select {
@@ -107,10 +161,14 @@ func TestPGDiskAReplacementCutDuringItsInitdbStillSaysWhatWasLost(t *testing.T) 
 				}
 				return pgDiskExists(t, began)
 			})
+			pgRecoveryPhase(t, &beganAt, "ensure-until-initdb-gate")
 			cancel()
-			if err := testwait.Receive(t, "the cut ensure to return", ended); err == nil {
+			err := testwait.Receive(t, "the cut ensure to return", ended)
+			pgRecoveryPhase(t, &beganAt, "cancel-ensure-and-wait")
+			if err == nil {
 				t.Fatalf("ensure served, so nothing was cut\n%s", r.log)
 			}
+			t.Logf("pg recovery cut ensure: %v", err)
 			if err := os.WriteFile(goOn, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -118,13 +176,19 @@ func TestPGDiskAReplacementCutDuringItsInitdbStillSaysWhatWasLost(t *testing.T) 
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			finish := pgRecoveryCleanup(t)
 			r := newUnrecoverablePGDiskRig(t)
+			defer finish(r)
+			began := time.Now()
 			cut(t, r)
+			pgRecoveryPhase(t, &began, "cut-replacement")
 			r.cfg.testPG.env = append(r.cfg.testPG.env, "PGBIN="+r.bin)
 			if err := r.ensure(); err != nil {
 				t.Fatalf("the ensure after the cut: %v\n%s\n%s", err, r.log, r.serverLog(t))
 			}
+			pgRecoveryPhase(t, &began, "ensure-after-cut")
 			r.assertReplaced(t)
+			pgRecoveryPhase(t, &began, "verify-replacement")
 		})
 	}
 }
