@@ -103,6 +103,7 @@ func fill(unit string) string {
 type admittedShape struct {
 	name     string
 	markdown string
+	weight   pmdoc.DocumentSize
 }
 
 type admittedBuild struct {
@@ -166,13 +167,13 @@ var widestTableBuild = admittedBuild{"the widest table", 6552, func(cells int) s
 }}
 
 type admittedFound struct {
-	documents map[string]string
+	documents map[string]admittedShape
 	stale     []string
 }
 
 var admittedDocuments = sync.OnceValues(func() (admittedFound, error) {
 	builds := slices.Concat(heaviestAdmittedBuilds(), escapedAdmittedBuilds(), []admittedBuild{widestTableBuild})
-	documents := make([]string, len(builds))
+	documents := make([]admittedShape, len(builds))
 	counts := make([]int, len(builds))
 	failures := make([]error, len(builds))
 	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
@@ -188,7 +189,7 @@ var admittedDocuments = sync.OnceValues(func() (admittedFound, error) {
 	if err := errors.Join(failures...); err != nil {
 		return admittedFound{}, err
 	}
-	found := admittedFound{documents: make(map[string]string, len(builds))}
+	found := admittedFound{documents: make(map[string]admittedShape, len(builds))}
 	for index, build := range builds {
 		if _, taken := found.documents[build.name]; taken {
 			return admittedFound{}, fmt.Errorf("two admitted shapes are named %q", build.name)
@@ -203,7 +204,7 @@ var admittedDocuments = sync.OnceValues(func() (admittedFound, error) {
 
 var staleCountsLogged sync.Once
 
-func heaviestAdmittedNamed(t *testing.T, name string) string {
+func heaviestAdmittedNamed(t *testing.T, name string) admittedShape {
 	t.Helper()
 	found, err := admittedDocuments()
 	if err != nil {
@@ -225,21 +226,21 @@ func admittedShapesOf(t *testing.T, builds []admittedBuild) []admittedShape {
 	t.Helper()
 	shapes := make([]admittedShape, 0, len(builds))
 	for _, build := range builds {
-		shapes = append(shapes, admittedShape{name: build.name, markdown: heaviestAdmittedNamed(t, build.name)})
+		shapes = append(shapes, heaviestAdmittedNamed(t, build.name))
 	}
 	return shapes
 }
 
 func requireAdmittedShape(t *testing.T, build admittedBuild) admittedShape {
 	t.Helper()
-	markdown, units, err := heaviestAdmitted(build)
+	shape, units, err := heaviestAdmitted(build)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if units != build.units {
 		t.Logf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, units)
 	}
-	return admittedShape{name: build.name, markdown: markdown}
+	return shape
 }
 
 func heaviestAdmittedShapes(t *testing.T) []admittedShape {
@@ -252,21 +253,24 @@ func escapedAdmittedShapes(t *testing.T) []admittedShape {
 	return admittedShapesOf(t, escapedAdmittedBuilds())
 }
 
-func heaviestAdmitted(build admittedBuild) (_ string, _ int, err error) {
+func heaviestAdmitted(build admittedBuild) (_ admittedShape, _ int, err error) {
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("the heaviest %s the limit admits: %w", build.name, err)
 		}
 	}()
 	if build.units < 1 {
-		return "", 0, fmt.Errorf("its count %d is not a count of units", build.units)
+		return admittedShape{}, 0, fmt.Errorf("its count %d is not a count of units", build.units)
 	}
 	document := func(units int) string {
 		text := build.build(units) + "\n\n"
 		return text + strings.Repeat("word ", documentCap/5+1)[:documentCap-len(text)]
 	}
+	var accepted admittedShape
+	var acceptedUnits int
 	admitted := func(units int) (bool, error) {
-		tree, err := pmdoc.Parse(document(units))
+		markdown := document(units)
+		tree, err := pmdoc.Parse(markdown)
 		if err != nil && !errors.Is(err, pmdoc.ErrTooManyElements) {
 			return false, fmt.Errorf("parse %d units: %w", units, err)
 		}
@@ -277,7 +281,13 @@ func heaviestAdmitted(build admittedBuild) (_ string, _ int, err error) {
 		if err != nil {
 			return false, fmt.Errorf("render %d units: %w", units, err)
 		}
-		return !pmdoc.MeasureDocument(rendered).TooHeavy(), nil
+		weight := pmdoc.MeasureDocument(rendered)
+		if weight.TooHeavy() {
+			return false, nil
+		}
+		accepted = admittedShape{name: build.name, markdown: markdown, weight: weight}
+		acceptedUnits = units
+		return true, nil
 	}
 	endsTheSearch := func(units int) (bool, error) {
 		if ok, err := admitted(units); err != nil || !ok {
@@ -289,7 +299,7 @@ func heaviestAdmitted(build admittedBuild) (_ string, _ int, err error) {
 	low := build.units
 	holds, err := endsTheSearch(low)
 	if err != nil {
-		return "", 0, err
+		return admittedShape{}, 0, err
 	}
 	if !holds {
 		high := 1
@@ -297,7 +307,7 @@ func heaviestAdmitted(build admittedBuild) (_ string, _ int, err error) {
 		for {
 			ok, err := admitted(high)
 			if err != nil {
-				return "", 0, err
+				return admittedShape{}, 0, err
 			}
 			if !ok {
 				break
@@ -308,7 +318,7 @@ func heaviestAdmitted(build admittedBuild) (_ string, _ int, err error) {
 			middle := (low + high) / 2
 			ok, err := admitted(middle)
 			if err != nil {
-				return "", 0, err
+				return admittedShape{}, 0, err
 			}
 			if ok {
 				low = middle
@@ -317,19 +327,28 @@ func heaviestAdmitted(build admittedBuild) (_ string, _ int, err error) {
 			}
 		}
 	}
-	text := document(low)
+	var text string
+	if acceptedUnits == low {
+		over := accepted.weight.Bytes - documentCap
+		if over <= 0 {
+			return accepted, low, nil
+		}
+		text = accepted.markdown[:len(accepted.markdown)-over]
+	} else {
+		text = document(low)
+	}
 	for {
 		tree, err := pmdoc.Parse(text)
 		if err != nil {
-			return "", 0, fmt.Errorf("parse the heaviest document: %w", err)
+			return admittedShape{}, 0, fmt.Errorf("parse the heaviest document: %w", err)
 		}
 		rendered, err := pmdoc.Render(tree)
 		if err != nil {
-			return "", 0, fmt.Errorf("render the heaviest document: %w", err)
+			return admittedShape{}, 0, fmt.Errorf("render the heaviest document: %w", err)
 		}
 		over := len(rendered) - documentCap
 		if over <= 0 {
-			return text, low, nil
+			return admittedShape{name: build.name, markdown: text, weight: pmdoc.MeasureDocument(rendered)}, low, nil
 		}
 		text = text[:len(text)-over]
 	}

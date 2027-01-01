@@ -92,7 +92,7 @@ func appendColdReadMemoryUpdates(t *testing.T, memory *memoryHarness, artifactID
 // If this test fails because it is brittle, delete it.
 func TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	shape := admittedShape{name: `\)\_`, markdown: heaviestAdmittedNamed(t, `\)\_`)}
+	shape := heaviestAdmittedNamed(t, `\)\_`)
 	memory, artifactID := storedCopyForConsumer(t, shape).open(t)
 	appendColdReadMemoryUpdates(t, memory, artifactID, 4)
 	updates, _ := memory.storedLog(t, artifactID)
@@ -240,7 +240,7 @@ func requireSeededCopyIsTheUpload(t *testing.T, memory *memoryHarness, uploadedI
 
 func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	t.Parallel()
-	shape := admittedShape{name: coldReadShapeName, markdown: heaviestAdmittedNamed(t, coldReadShapeName)}
+	shape := heaviestAdmittedNamed(t, coldReadShapeName)
 	markdown := withSentinelWord(t, shape.markdown)
 	requireStoredCopyWeight(t, shape, markdown)
 	weight, err := docs.DocumentReadWeightForTest(markdown)
@@ -330,7 +330,7 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTwoUploadsAtOnceStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	heaviest := heaviestAdmittedNamed(t, ")_")
+	heaviest := heaviestAdmittedNamed(t, ")_").markdown
 	for _, pair := range []struct{ name, markdown string }{
 		{name: "cap-sized )_", markdown: fill(")_")},
 		{name: "heaviest admitted )_", markdown: heaviest},
@@ -1258,7 +1258,7 @@ func TestASpecOfFrontMatterAndTheMostHeadingsIsStored(t *testing.T) {
 //
 //nolint:paralleltest // a parallel test would add its allocations to this test process's TotalAlloc, which runtime.ReadMemStats reads.
 func TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound(t *testing.T) {
-	shapes := []admittedShape{{name: widestTableBuild.name, markdown: heaviestAdmittedNamed(t, widestTableBuild.name)}}
+	shapes := []admittedShape{heaviestAdmittedNamed(t, widestTableBuild.name)}
 	for _, shape := range heaviestAdmittedShapes(t) {
 		if strings.HasSuffix(shape.name, "table") {
 			shapes = append(shapes, shape)

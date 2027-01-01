@@ -136,21 +136,16 @@ func requireStoredCopyWeight(t *testing.T, shape admittedShape, markdown string)
 	if len(markdown) != len(shape.markdown) {
 		t.Fatalf("sentinel copy of %s has %d bytes, want %d", shape.name, len(markdown), len(shape.markdown))
 	}
-	measure := func(kind, markdown string) pmdoc.DocumentSize {
-		t.Helper()
-		tree, err := pmdoc.Parse(markdown)
-		if err != nil {
-			t.Fatalf("parse the %s of %s: %v", kind, shape.name, err)
-		}
-		rendered, err := pmdoc.Render(tree)
-		if err != nil {
-			t.Fatalf("render the %s of %s: %v", kind, shape.name, err)
-		}
-		return pmdoc.MeasureDocument(rendered)
+	tree, err := pmdoc.Parse(markdown)
+	if err != nil {
+		t.Fatalf("parse the sentinel copy of %s: %v", shape.name, err)
 	}
-	plain := measure("plain document", shape.markdown)
-	if stored := measure("sentinel copy", markdown); stored != plain {
-		t.Fatalf("sentinel copy of %s weighs %+v, want %+v", shape.name, stored, plain)
+	rendered, err := pmdoc.Render(tree)
+	if err != nil {
+		t.Fatalf("render the sentinel copy of %s: %v", shape.name, err)
+	}
+	if stored := pmdoc.MeasureDocument(rendered); stored != shape.weight {
+		t.Fatalf("sentinel copy of %s weighs %+v, want %+v", shape.name, stored, shape.weight)
 	}
 }
 
