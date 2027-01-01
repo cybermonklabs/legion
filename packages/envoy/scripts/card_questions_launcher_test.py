@@ -97,7 +97,7 @@ def listing(*names):
 
 
 class SuppliedBinaryTest(unittest.TestCase):
-    def launch(self, operation, settings_answer, *options, accessor=False):
+    def launch(self, operation, settings_answer, *options, accessor=False, environment=None):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         scratch = Path(directory.name)
@@ -157,6 +157,7 @@ class SuppliedBinaryTest(unittest.TestCase):
                 "HOME": str(scratch),
                 "TMPDIR": str(scratch),
                 "DATABASE_URL": FIXTURE_DATABASE,
+                **(environment or {}),
             },
             cwd=scratch,
             stdin=subprocess.DEVNULL,
@@ -226,6 +227,22 @@ class SuppliedBinaryTest(unittest.TestCase):
                 self.assert_started(
                     operation, self.launch(operation, answer(stdout=listing(*names)))
                 )
+
+    def test_ask_gives_the_server_the_models_it_answers_with_and_no_other_setting(self):
+        models = {
+            "DISPATCH_COMMAND_BAR_MODEL_KIND": "anthropic",
+            "DISPATCH_DECISION_MODEL": "a-decision-model",
+            "DISPATCH_DECISION_MODEL_ENDPOINT": "https://decisions.example.test",
+            "DISPATCH_DECISION_MODEL_TOKEN_FILE": "/keys/decision",
+        }
+        launched = self.launch(
+            "ask",
+            answer(stdout=listing(EMBEDDER_OFF, FROZEN_SEARCH_FILE)),
+            environment=models | {"UNRELATED_SETTING": "kept out"},
+        )
+        self.assert_started("ask", launched)
+        self.assertEqual({name: launched.served.get(name) for name in models}, models)
+        self.assertNotIn("UNRELATED_SETTING", launched.served)
 
     def test_a_binary_from_before_the_settings_command_starts(self):
         for operation in ("load", "ask"):
