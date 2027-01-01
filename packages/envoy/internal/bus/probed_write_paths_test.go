@@ -155,37 +155,37 @@ func TestEachCallerPathSendsAnUncertainWriteOnceAndItsProbeAloneOnAConnectionOfI
 	purge := nats.StreamPurgeRequest{Subject: "notifications." + writtenMark}
 	unnamed := nats.ConsumerConfig{AckPolicy: nats.AckExplicitPolicy, FilterSubject: probedSubject, Description: writtenMark}
 	paths := []probedWritePath{
-		{name: "refusalReads.AddStream", subject: jsAPI("STREAM.CREATE", "PROBED_ADDED"), write: func(ctx context.Context, r *probedWriteRig) error {
-			_, err := r.reads.AddStream(marked("PROBED_ADDED", "probed.added.>"), nats.Context(ctx))
+		{name: "refusalReads.AddStream", subject: jsAPI("STREAM.CREATE", "PROBED_ADDED"), write: func(_ context.Context, r *probedWriteRig) error {
+			_, err := r.reads.AddStream(marked("PROBED_ADDED", "probed.added.>"))
 			return err
 		}},
 		{name: "refusalReads.createStream", subject: jsAPI("STREAM.CREATE", "PROBED_CREATED"), write: func(_ context.Context, r *probedWriteRig) error {
 			_, err := createStream(r.reads, marked("PROBED_CREATED", "probed.created.>"))
 			return err
 		}},
-		{name: "refusalReads.UpdateStream", subject: updated, write: func(ctx context.Context, r *probedWriteRig) error {
-			_, err := r.reads.UpdateStream(marked(Stream, "notifications.>"), nats.Context(ctx))
+		{name: "refusalReads.UpdateStream", subject: updated, write: func(_ context.Context, r *probedWriteRig) error {
+			_, err := r.reads.UpdateStream(marked(Stream, "notifications.>"))
 			return err
 		}},
-		{name: "refusalReads.updateStreamServed", subject: updated, write: func(ctx context.Context, r *probedWriteRig) error {
-			_, err := r.reads.updateStreamServed(marked(Stream, "notifications.>"), servedSettings{allowBatched: true}, nats.Context(ctx))
+		{name: "refusalReads.updateStreamServed", subject: updated, write: func(_ context.Context, r *probedWriteRig) error {
+			_, err := r.reads.updateStreamServed(marked(Stream, "notifications.>"), servedSettings{allowBatched: true})
 			return err
 		}},
-		{name: "refusalReads.PurgeStream", subject: purged, write: func(ctx context.Context, r *probedWriteRig) error {
-			return r.reads.PurgeStream(Stream, nats.Context(ctx), &purge)
+		{name: "refusalReads.PurgeStream", subject: purged, write: func(_ context.Context, r *probedWriteRig) error {
+			return r.reads.PurgeStream(Stream, &purge)
 		}},
-		{name: "refusalReads.UpdateConsumer", subject: keptCreate, write: func(ctx context.Context, r *probedWriteRig) error {
+		{name: "refusalReads.UpdateConsumer", subject: keptCreate, write: func(_ context.Context, r *probedWriteRig) error {
 			config := consumer(probedConsumer)
-			_, err := r.reads.UpdateConsumer(Stream, &config, nats.Context(ctx))
+			_, err := r.reads.UpdateConsumer(Stream, &config)
 			return err
 		}},
-		{name: "refusalReads.AddConsumer of a consumer the stream does not hold", subject: jsAPI("CONSUMER.CREATE", Stream, "absent", probedSubject), reads: 1, write: func(ctx context.Context, r *probedWriteRig) error {
+		{name: "refusalReads.AddConsumer of a consumer the stream does not hold", subject: jsAPI("CONSUMER.CREATE", Stream, "absent", probedSubject), reads: 1, write: func(_ context.Context, r *probedWriteRig) error {
 			config := consumer("absent")
-			_, err := r.reads.AddConsumer(Stream, &config, nats.Context(ctx))
+			_, err := r.reads.AddConsumer(Stream, &config)
 			return err
 		}},
-		{name: "refusalReads.DeleteConsumer", subject: deleted, bare: true, write: func(ctx context.Context, r *probedWriteRig) error {
-			return r.reads.DeleteConsumer(Stream, probedConsumer, nats.Context(ctx))
+		{name: "refusalReads.DeleteConsumer", subject: deleted, bare: true, write: func(_ context.Context, r *probedWriteRig) error {
+			return r.reads.DeleteConsumer(Stream, probedConsumer)
 		}},
 		{name: "updateStream of a stream the bus does not keep", subject: jsAPI("STREAM.UPDATE", probedOther), write: func(_ context.Context, r *probedWriteRig) error {
 			return r.updateMarked(probedOther)
