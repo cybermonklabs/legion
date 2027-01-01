@@ -462,7 +462,8 @@ jobs:
       - name: Check test inventory beside Build and test
         id: inventory-beside-build
         background: true
-        timeout-minutes: 11
+        # A pull request that changes a checker runs the base's and then its own, each within the limit below.
+        timeout-minutes: 22
         env:
           # Beside Build and test it shares the runner's CPUs: it took 160 to 232 s in trials where the
           # same check took 123 to 140 s alone. A checker of the comparison base that predates this
