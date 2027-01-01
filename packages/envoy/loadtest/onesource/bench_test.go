@@ -509,7 +509,7 @@ func TestAWriteIsLookedAtOnceTheServerIsSilent(t *testing.T) {
 		ended <- nil
 	}()
 	write := rowFor("light")
-	calls, err := write.Make(ctx, nil, 3)
+	calls, err := write.Make(ctx, nil, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

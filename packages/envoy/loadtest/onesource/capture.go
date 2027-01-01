@@ -158,9 +158,6 @@ func (t *Tap) Needed(request func()) []Sent {
 	t.answer = answer
 	t.mu.Unlock()
 	sent := t.During(request)
-	t.mu.Lock()
-	t.answer = nil
-	t.mu.Unlock()
 	close(answer)
 	return sent
 }
