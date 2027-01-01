@@ -146,6 +146,8 @@ type step3Bench struct {
 	texts    map[[2]any][]byte
 	first    map[int]string
 	runs     []step3Run
+	at       string
+	stopped  []string
 }
 
 func (b *step3Bench) exec(what, sql string, args ...any) {
@@ -412,8 +414,13 @@ func (b *step3Bench) empty() {
 		end $$`)
 }
 
+func (search step3Search) in(form step3Form) string {
+	return fmt.Sprintf("search %d of %s, failed in production %t, in %s", search.n, search.row, search.failed, form.name)
+}
+
 func (b *step3Bench) cold(search step3Search, form step3Form, turn int) (read int64) {
 	b.t.Helper()
+	b.at = search.in(form)
 	b.empty()
 	before := b.held()
 	searchkit.UseStep3Form(form.form)
@@ -473,6 +480,7 @@ func (b *step3Bench) alone(searches []step3Search, forms []step3Form, round int)
 			if search.failed {
 				turns = []int{round}
 			}
+			b.at = search.in(form)
 			searchkit.UseStep3Form(form.form)
 			if !search.failed {
 				b.ask(search, form)
@@ -510,6 +518,7 @@ func (b *step3Bench) aloneCold(searches []step3Search, forms []step3Form, round 
 
 func (b *step3Bench) together(searches []step3Search, form step3Form, turn int, cold bool) {
 	b.t.Helper()
+	b.at = "all rows in " + form.name
 	if cold {
 		b.empty()
 	}
@@ -630,6 +639,9 @@ func step3Unanswered(runs []step3Run) float64 {
 // which more runs can only widen: the bar would be lower for having looked once more.
 const step3LastCold = 3
 
+// step3ColdRounds is how often today's form must have answered a row's searches with an empty cache before the row gets a verdict.
+const step3ColdRounds = 3
+
 // judge prints, for each way of running and each row, today's time and each form's, and lists the single searches that got slower.
 func (b *step3Bench) judge() {
 	type key struct {
@@ -694,7 +706,7 @@ func (b *step3Bench) judge() {
 				continue
 			}
 			mark := ""
-			if rounds < 2 {
+			if rounds < 2 || k.cold && rounds < step3ColdRounds {
 				mark = " no verdict"
 			} else if middle[form.name] > middle["today"]+spread["today"][0] || slowest[form.name] > slowest["today"]+spread["today"][1] {
 				mark = " SLOWER"
@@ -717,6 +729,9 @@ func (b *step3Bench) judge() {
 				}
 			}
 		}
+	}
+	for _, stopped := range b.stopped {
+		b.t.Log("stopped round: " + stopped)
 	}
 }
 
@@ -1329,14 +1344,13 @@ func step3Measure(t *testing.T) (address string) {
 					t.Errorf("this program stopped with a %T\n%s", fault, debug.Stack())
 				}
 			}()
-			b.t = t
+			b.t, b.at = t, "no search"
 			run()
 			whole = true
 		})
 		b.t = t
 		if !whole {
-			b.runs = b.runs[:kept]
-			t.Logf("%s stopped early: its runs are in runs.csv and count in no verdict", name)
+			b.runs, b.stopped = b.runs[:kept], append(b.stopped, name+", at "+b.at+"; its runs are in runs.csv and count in no verdict")
 		}
 		t.Logf("after %s, %.0f s:", name, time.Since(started).Seconds())
 		b.judge()
@@ -1369,12 +1383,13 @@ func step3Measure(t *testing.T) (address string) {
 		b.t.Logf("records with the controls: %s", b.apart())
 		b.exec("leave the records of the controls out", `delete from public.search_records`)
 		round("control 6: a round that stops after one search", func() {
-			b.keep(b.ask(searches[0], step3Forms[0]))
+			b.alone(searches[:1], step3Forms[1:2], 0)
 			b.t.SkipNow()
 		})
-		if len(b.runs) > 0 {
-			t.Errorf("control 6: the round stopped, and %d of its runs still count", len(b.runs))
+		if len(b.runs) > 0 || len(b.stopped) != 1 || !strings.Contains(b.stopped[0], searches[0].in(step3Forms[1])) {
+			t.Errorf("control 6: the round stopped, %d of its runs still count, and the verdict names %v", len(b.runs), b.stopped)
 		}
+		b.stopped = nil
 		if t.Failed() {
 			return address
 		}
@@ -1461,6 +1476,7 @@ func (b *step3Bench) warmThenCold(searches []step3Search) {
 		return
 	}
 	for _, form := range step3Forms {
+		b.at = searches[0].in(form)
 		searchkit.UseStep3Form(form.form)
 		b.ask(searches[0], form)
 		read, readMS := b.disk()
