@@ -401,7 +401,7 @@ const starlarkMethods = [
 // environment it gives. A person has read each: none runs `bun test`, itself or through a script, a
 // shell, `env` or Bun's own environment (BUN_OPTIONS). Another step, or a step in another file,
 // fails here until this list takes it after such a read. What these programs do (the shell scripts,
-// build-preview.sh, perf/preview.ts, Playwright) is not read here.
+// build-preview.sh, perf/preview.ts, scripts/pulls-design.ts, Playwright) is not read here.
 const reviewedSteps: Record<string, string[]> = {
   "BUILD.bazel": [
     "bun_script_test: bun run typecheck",
@@ -521,8 +521,9 @@ test("no other step or setting of the package runs the files bun test runs: each
     }
   }
   // The environment those steps give: one top-level binding of that name, to the reviewed value,
-  // and no other use of the name. activity_preview_targets takes no parameter, and BUILD.bazel
-  // calls it once with no argument, so no value reaches its steps from outside these lines.
+  // and no other use of the name. activity_preview_targets takes no parameter (its one mention in
+  // code is its def, a whole line of the code between two newlines), and BUILD.bazel calls it once
+  // with no argument, so no value reaches its steps from outside these lines.
   const runfiles = bindings(preview, "_PREVIEW_RUNFILE");
   if (
     !Bun.deepEquals(runfiles, [
@@ -536,7 +537,7 @@ test("no other step or setting of the package runs the files bun test runs: each
     faults.push("preview.bzl uses _PREVIEW_RUNFILE other than as a reviewed step's env");
   if (
     (code(preview).match(/\bactivity_preview_targets\b/g)?.length ?? 0) !== 1 ||
-    !/^def activity_preview_targets\(\):$/m.test(preview)
+    !code(preview).split("\n").includes("def activity_preview_targets():")
   )
     faults.push("preview.bzl's activity_preview_targets is not one def that takes no parameter");
   if (!Bun.deepEquals(calls(build, "activity_preview_targets"), [""]))
