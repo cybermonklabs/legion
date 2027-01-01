@@ -12723,7 +12723,11 @@ function installAdmissionSocket(
   const mailboxAttached = (): boolean => {
     const native = nativeOf(vars);
     if (native !== undefined)
-      return native.isAttached && vars.way?.transport.status().kind === "connected";
+      return (
+        native.isAttached &&
+        native.session.hasRights() &&
+        vars.way?.transport.status().kind === "connected"
+      );
     const { relay: owner, connection } = vars;
     return (
       owner !== undefined &&

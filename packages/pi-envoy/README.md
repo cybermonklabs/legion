@@ -151,7 +151,8 @@ A client connects, writes one line, `status\n`, `close\n` or `open\n`, and reads
   accepted the registration at the relay's current epoch, and the NATS connection is up. It is
   false after a refusal, after a disconnect, and while a registration at a new epoch waits for
   its answer. On Envoy's native path, Envoy has stored the session's topics since the session
-  came to that path, and the connection is up.
+  came to that path, the last sign-in gave the session rights, and the connection is up. It is
+  false while the session signs in again.
 - `input_since_close`: input reached a session after the latest `close`; false before any `close`
   and again after each new one.
 

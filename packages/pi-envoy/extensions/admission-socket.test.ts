@@ -743,6 +743,26 @@ describe("on Envoy's native path", () => {
   );
 
   test(
+    "the mailbox is attached only while the last sign-in gives the session rights",
+    withAdmissionSocket(async (socket) => {
+      const { envoy } = await startAdmitted("rights");
+      envoy.library.listStored();
+      await until("the mailbox to be attached", () => isAttached(socket));
+      await envoy.signInAgain("a_later_scope");
+      expect(await isAttached(socket)).toBe(false);
+      await envoy.signInAgain();
+      expect(await isAttached(socket)).toBe(true);
+
+      const answer = Promise.withResolvers<void>();
+      const again = envoy.signInAgain("named", answer.promise);
+      expect(await isAttached(socket)).toBe(false);
+      answer.resolve();
+      await settled("the session to sign in again", again);
+      expect(await isAttached(socket)).toBe(true);
+    })
+  );
+
+  test(
     "a message taken before the close goes on, and the actor is busy until it has its word",
     withAdmissionSocket(async (socket) => {
       const { host, envoy } = await startAdmitted("taken");
