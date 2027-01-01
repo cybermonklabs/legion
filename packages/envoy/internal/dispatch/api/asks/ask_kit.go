@@ -130,6 +130,10 @@ func (k AskKit) MayBeAsked(ctx context.Context, login string, project func() (st
 	return issuekit.AllowedProjectLogin(ctx, k.Database(), login, project)
 }
 
+func (k AskKit) MayNotBeAsked(ctx context.Context, named *string, person string) error {
+	return issuekit.MayNotBeAsked(ctx, named, person)
+}
+
 func (k AskKit) SignedIn(ctx context.Context, login string) (string, error) {
 	return core.AllowedLogin(ctx, k.Database(), login)
 }
@@ -217,18 +221,22 @@ func (k askKit) MayOpen(r *http.Request, input askroutes.CreateAskInput) error {
 		}
 		own = document
 	}
-	if _, _, err := k.Writer(r, input.Actor); err != nil {
+	writer, _, err := k.Writer(r, input.Actor)
+	if err != nil {
 		return err
 	}
+	opening := asks.New{IssueKey: own.IssueKey, ArtifactID: own.ArtifactID, Author: writer}
 	if _, err := askroutes.NewAskOf(input, true); err != nil {
 		return err
 	}
 	if input.AskedOf != nil {
-		if _, err := k.MayBeAsked(ctx, *input.AskedOf, func() (string, error) {
+		login, err := k.MayBeAsked(ctx, *input.AskedOf, func() (string, error) {
 			return k.AskReads().In(q).OwnerProject(ctx, own.IssueKey, own.ArtifactID)
-		}); err != nil {
+		})
+		if err != nil {
 			return err
 		}
+		opening.AskedOf = &login
 	}
 	under, err := askroutes.UnderOf(asking.Owner{IssueKey: own.IssueKey, ArtifactID: own.ArtifactID}, input)
 	if err != nil {
@@ -241,9 +249,12 @@ func (k askKit) MayOpen(r *http.Request, input askroutes.CreateAskInput) error {
 		if under.Reader, err = k.UnderReader(r); err != nil {
 			return err
 		}
-		if _, err := conversationkit.PlaceAskUnder(ctx, q, *own.IssueKey, *under, uuid.NewString(), time.Now()); err != nil {
+		if opening.Under, err = conversationkit.PlaceAskUnder(ctx, q, *own.IssueKey, *under, uuid.NewString(), time.Now()); err != nil {
 			return err
 		}
+	}
+	if err := asks.WouldRefuseUnread(ctx, q, opening); err != nil {
+		return err
 	}
 	return conversationkit.Of(k.Server).RefuseAskQuote(ctx, q, own, input.Anchor)
 }

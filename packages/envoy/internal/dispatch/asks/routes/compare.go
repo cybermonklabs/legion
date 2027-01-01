@@ -36,7 +36,7 @@ func (h *Routes) compare(w http.ResponseWriter, r *http.Request, owner Owner, in
 
 func (h *Routes) verdict(r *http.Request, owner Owner, input CreateAskInput, started time.Time) (compare.Verdict, error) {
 	if err := h.Kit.MayOpen(r, input); err != nil {
-		return compare.Verdict{}, err
+		return compare.Verdict{}, h.unreadRefused(r.Context(), input.AskedOf, err)
 	}
 	ask, actor, err := h.newAsk(r, owner, input)
 	if err != nil {

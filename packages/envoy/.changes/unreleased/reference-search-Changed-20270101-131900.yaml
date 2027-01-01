@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch finds the references in a long text faster. It reads each link once by its characters in place of a regular expression for each one. Which texts are references does not change.
+time: 2027-01-01T13:19:00.000000Z
+custom:
+  Issue: reference-search

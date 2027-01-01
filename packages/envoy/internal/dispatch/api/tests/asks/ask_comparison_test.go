@@ -506,6 +506,20 @@ func TestAskComparisonOfAPersonAndWithoutAnIdIsMadeToo(t *testing.T) {
 	}
 }
 
+func wantSameRefusal(t *testing.T, created, tried *httptest.ResponseRecorder) {
+	t.Helper()
+	if created.Code/100 != 4 {
+		t.Fatalf("the create answers %d %s, want a refusal to compare with", created.Code, created.Body.String())
+	}
+	type refusal struct {
+		Code, Error, Title, Detail string
+		Status                     int
+	}
+	if want, got := apitest.DecodeBody[refusal](t, created), apitest.DecodeBody[refusal](t, tried); tried.Code != created.Code || got != want {
+		t.Errorf("the dry run answers %d %+v, want the create's %d %+v", tried.Code, got, created.Code, want)
+	}
+}
+
 func TestAskComparisonRefusesWhatTheCreateRefuses(t *testing.T) {
 	t.Parallel()
 	w := newComparisonWorld(t, modeltest.Reply{Text: settlesNone})
@@ -546,16 +560,7 @@ func TestAskComparisonRefusesWhatTheCreateRefuses(t *testing.T) {
 		t.Run(c.what, func(t *testing.T) {
 			created := w.send(http.MethodPost, "/api/v2/"+c.owner+"/asks", w.body(c.more))
 			tried := w.tryOn(c.owner, uuid.NewString(), c.more)
-			if created.Code/100 != 4 {
-				t.Fatalf("the create answers %d %s, want a refusal to compare with", created.Code, created.Body.String())
-			}
-			type refusal struct {
-				Code, Error, Title, Detail string
-				Status                     int
-			}
-			if want, got := apitest.DecodeBody[refusal](t, created), apitest.DecodeBody[refusal](t, tried); tried.Code != created.Code || got != want {
-				t.Errorf("the dry run answers %d %+v, want the create's %d %+v", tried.Code, got, created.Code, want)
-			}
+			wantSameRefusal(t, created, tried)
 		})
 	}
 	if now := w.count("asks"); now != asked {
@@ -567,6 +572,53 @@ func TestAskComparisonRefusesWhatTheCreateRefuses(t *testing.T) {
 	w.try(map[string]any{"under": "dispatch://" + w.next})
 	id := uuid.NewString()
 	w.verdict(w.tryOn("artifacts/"+document.ID, id, nil), id)
+}
+
+func TestAskComparisonNamesNoEarlierQuestionToAskSomebodyWhoCannotReadTheProject(t *testing.T) {
+	t.Parallel()
+	w := newComparisonWorld(t, modeltest.Reply{Text: settlesFirst})
+	earlier := w.answered(w.earlier, "May I push the branch?", "Push it.")
+	const member, outsider = "robin@example.com", "kim@example.com"
+	testserver.SeedMember(t, w.database, w.deps, member, "restricted", "DEMO")
+	testserver.SeedMember(t, w.database, w.deps, outsider, "restricted", "")
+	assigned := apitest.CreateSearchIssue(t, w.handler, "DEMO", "Tag the branch", "How the branch is tagged.")
+	apitest.SeedExec(t, w.database, "an assignee who cannot read the project", `update issues set assignee = $2 where key = $1`, assigned, outsider)
+	limited, asked := w.tokenInDemo(member), w.count("asks")
+	for _, c := range []struct {
+		what, issue, token string
+		more               map[string]any
+		namesThem          bool
+	}{
+		{"named", w.next, "agent-token", map[string]any{"asked_of": outsider}, true},
+		{"named by a limited member", w.next, limited, map[string]any{"asked_of": outsider}, true},
+		{"the assignee", assigned, "agent-token", nil, true},
+		{"the assignee, asked by a limited member", assigned, limited, nil, false},
+		{"the assignee, asked by an agent under a node", assigned, "agent-token", map[string]any{"under": "dispatch://" + assigned}, true},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			target := "/api/v2/issues/" + c.issue + "/asks"
+			tried := apitest.AgentRequest(t, w.handler, http.MethodPost, target+"?dry_run=true", w.body(c.more), c.token)
+			wantSameRefusal(t, apitest.AgentRequest(t, w.handler, http.MethodPost, target, w.body(c.more), c.token), tried)
+			words := tried.Body.String()
+			if !strings.Contains(words, "ASSIGNEE_NOT_ALLOWED") || strings.Contains(words, earlier) || strings.Contains(words, outsider) != c.namesThem {
+				t.Errorf("the dry run answers %s, want ASSIGNEE_NOT_ALLOWED, the person named: %t, and no earlier question", words, c.namesThem)
+			}
+		})
+	}
+	if now, rows, requests := w.count("asks"), w.count("near_copy_checks where kind = 'ask'"), len(w.stand.Requests()); now != asked || rows != 0 || requests != 0 {
+		t.Errorf("the refused dry runs left %d questions of %d, %d rows and %d requests to the model, want nothing new", now, asked, rows, requests)
+	}
+
+	body, id, target := w.body(map[string]any{"under": "dispatch://" + assigned}), uuid.NewString(), "/api/v2/issues/"+assigned+"/asks"
+	delete(body, "actor")
+	body["comparison"] = id
+	tried := w.verdict(apitest.DispatchRequest(t, w.handler, http.MethodPost, target+"?dry_run=true", body, "alice"), id)
+	if tried.Outcome != "refused" {
+		t.Errorf("the verdict of a person's question to agents is %+v, want the earlier question named", tried)
+	}
+	if created := apitest.DispatchRequest(t, w.handler, http.MethodPost, target, body, "alice"); created.Code != http.StatusCreated {
+		t.Errorf("a person's question to agents answers %d %s, want 201", created.Code, created.Body.String())
+	}
 }
 
 func TestAskComparisonNotMadeCreatesTheQuestion(t *testing.T) {
@@ -601,14 +653,14 @@ func TestAskComparisonNotMadeCreatesTheQuestion(t *testing.T) {
 				c.change(w)
 			}
 			id, target := uuid.NewString(), "/api/v2/issues/"+w.next+"/asks"
-			send := w.send
+			body, send := w.body(map[string]any{"comparison": id}), w.send
 			if c.reason == "private" {
+				body["asked_of"] = "alice"
 				token := w.tokenInDemo("alice")
 				send = func(method, target string, body map[string]any) *httptest.ResponseRecorder {
 					return apitest.AgentRequest(t, w.handler, method, target, body, token)
 				}
 			}
-			body := w.body(map[string]any{"comparison": id})
 			verdict := w.verdict(send(http.MethodPost, target+"?dry_run=true", body), id)
 			if c.create == nil && (verdict.Outcome != "not_made" || verdict.Reason != c.reason) {
 				t.Errorf("the verdict is %+v, want not_made for %s", verdict, c.reason)

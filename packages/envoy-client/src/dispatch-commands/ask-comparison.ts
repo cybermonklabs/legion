@@ -12,7 +12,7 @@ import {
   type AskOwner,
   answeredByOlderBuild,
   type DispatchClient,
-  refusedQueryKey,
+  queryKeyUnknown,
 } from "../dispatch-http";
 import { printable } from "../runner-log";
 import type { DispatchToolResult } from "./context";
@@ -58,7 +58,7 @@ export async function compareAsk(
     const { id, would_go_to: wouldGoTo, matches } = verdict;
     return { kind: "repeat", id, wouldGoTo, matches };
   } catch (error) {
-    const older = answeredByOlderBuild(error) || refusedQueryKey(error);
+    const older = answeredByOlderBuild(error) || queryKeyUnknown(error, "dry_run");
     return older
       ? { kind: "ask", input: {} }
       : { kind: "ask", input: { comparison, unread: true }, notMade: "unread" };

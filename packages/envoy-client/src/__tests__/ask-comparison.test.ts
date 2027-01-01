@@ -102,9 +102,9 @@ const judged =
 const passed = judged({ outcome: "passed" });
 
 const refused =
-  (status: number, code: string, error = "refused"): Answer =>
+  (status: number, code: string, error = "refused", more: Record<string, unknown> = {}): Answer =>
   () =>
-    Response.json({ code, error }, { status });
+    Response.json({ code, error, ...more }, { status });
 
 const lost: Answer = () => {
   throw Object.assign(new TypeError("fetch failed"), { code: "ECONNRESET" });
@@ -691,7 +691,10 @@ describe("a comparison whose verdict the command did not hear", () => {
   });
 
   test.each([
-    ["the key dry_run", refused(400, "QUERY_KEY_UNKNOWN", "unknown query key dry_run")],
+    [
+      "the key dry_run",
+      refused(400, "QUERY_KEY_UNKNOWN", "unknown query key dry_run", { key: "dry_run" }),
+    ],
     ["the route", refused(404, "NOT_FOUND", `${NO_ROUTE_MESSAGE_PREFIX}POST ${CREATE}`)],
   ])(
     "on a server that does not know %s is said, and the create is the one of an older command",
