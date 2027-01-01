@@ -699,7 +699,7 @@ func (r *backgroundWireTrace) finish(ctx context.Context, err error) {
 
 var (
 	backgroundLiftIn  = backgroundSQL("savepoint dispatch_lifted_prepare; " + store.LiftDefaultStatementTimeout)
-	backgroundLiftOut = "rollback to savepoint dispatch_lifted_prepare; release savepoint dispatch_lifted_prepare"
+	backgroundLiftOut = "rollback to savepoint control_never_sent"
 )
 
 func backgroundSQL(sql string) string {
