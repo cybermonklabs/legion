@@ -160,6 +160,64 @@ func TestADropThatIsSaidDuringTheNextTurn(t *testing.T) {
 	require.Equal(t, 2, h.turns)
 }
 
+// While the launcher looks for a message of a stopped turn, it takes a new offer for one that it has. So it can say
+// "dropped" when the next turn is over already, and then nothing else would bring the message.
+func TestADropThatIsSaidAfterTheNextTurn(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		then  []acp.StopReason
+		comes bool
+	}{
+		{"which ended well", nil, true},
+		{"and after one that failed", []acp.StopReason{legionacp.StopReasonFailed}, true},
+		{"and after one that a person stopped", []acp.StopReason{acp.StopReasonCancelled}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := startHub(t)
+			h.unsure = true
+			h.begin()
+			r := join(t, h)
+			r.put("m1")
+			h.waitFor("m1")
+			h.end(acp.StopReasonCancelled)
+			h.mu.Lock()
+			h.fates["m1"] = "slow"
+			h.beginLocked("")
+			h.mu.Unlock()
+			h.awaitAsked(2)
+			h.mu.Lock()
+			h.late(wentIn)
+			h.mu.Unlock()
+			r.catchUp(h)
+			h.mu.Lock()
+			h.endLocked(acp.StopReasonEndTurn)
+			for _, reason := range row.then {
+				h.beginLocked("")
+				h.completeLocked(reason)
+			}
+			turns := h.turns
+			h.held["m1"], h.waiting = !row.comes, nil
+			h.dropLocked("m1")
+			h.mu.Unlock()
+			if !row.comes {
+				testwait.Span(t, 500*time.Millisecond, "the message would start a turn at once, and nothing says that it does not")
+				h.wantCalls("m1", legionacp.MethodSteering, legionacp.MethodSteering)
+				h.begin()
+			}
+			testwait.Eventually(t, "the message to go in again", func() bool {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				return slices.Contains(h.waiting, "m1")
+			})
+			h.save()
+			r.wantSettled("m1")
+			require.Equal(t, turns+1, h.turns)
+		})
+	}
+}
+
 // The program offers a message and has not read yet of a stop and of the next turn. The launcher takes the
 // message into that turn, so the stop says nothing of it.
 func TestAStopOfBeforeTheLauncherTookTheMessage(t *testing.T) {
