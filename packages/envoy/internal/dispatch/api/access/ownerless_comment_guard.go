@@ -17,7 +17,7 @@ func (s *Server) RefuseOwnerlessComment(route core.ApiRoute, handler http.Handle
 			return
 		}
 		if refusal := s.OwnerlessRefusal(r.Context(), s.Database(), r.PathValue("id")); refusal != nil {
-			s.WriteHandlerError(w, r, core.SharedLayerRefusal(core.CalledRoute(r.Context()), refusal))
+			s.WriteHandlerError(w, r, refusal)
 			return
 		}
 		handler(w, r)

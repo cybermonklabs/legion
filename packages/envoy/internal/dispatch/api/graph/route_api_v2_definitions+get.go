@@ -21,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		List:        routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true},
 		Query:       definitionsQuery{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: DefinitionList{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.LimitRefusal, core.ActingSessionMismatchRefusal},
 		RefusalForm: routing.RefusalProblem,
 	}
 })

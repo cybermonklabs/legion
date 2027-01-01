@@ -417,7 +417,7 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		form := RequestRefusalForm(r)
+		form := RequestRefusalForm(r).Kept()
 		replayed := body
 		if held.Problem != nil {
 			if !held.OwnRefusal {

@@ -48,7 +48,10 @@ func (version ApiVersion) refusalForm() refusalform.Form {
 }
 
 func (route ApiRoute) RefusalFormForAPI() refusalform.Form {
-	if route.V2Bound() {
+	switch {
+	case route.FollowsTheCases():
+		return refusalform.V2Final
+	case route.V2Bound():
 		return refusalform.V2Problem
 	}
 	return route.Version.refusalForm()

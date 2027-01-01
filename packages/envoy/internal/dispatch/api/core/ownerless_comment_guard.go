@@ -75,7 +75,7 @@ func namesLaterPost(ctx context.Context, q Queryer, requested string) (bool, err
 func (s *Server) OwnerlessRefusalAfterBody(r *http.Request, requested string) error {
 	ctx, cancel := s.Clock().WithTimeout(context.WithoutCancel(r.Context()), KeyedBookkeeping)
 	defer cancel()
-	return SharedLayerRefusal(CalledRoute(r.Context()), s.OwnerlessRefusal(ctx, s.Database(), requested))
+	return s.OwnerlessRefusal(ctx, s.Database(), requested)
 }
 
 type CommentBodyCheckKey struct{}

@@ -93,32 +93,32 @@ var (
 	//carry:part documents_codes.go
 	//carry:part asks_codes.go
 	//carry:part search_codes.go
-	InvalidBody = both("INVALID_BODY", http.StatusBadRequest, "A member of the request body is missing or holds a value the route does not take.")
+	InvalidBody = paired(InvalidInput, "INVALID_BODY", http.StatusBadRequest, "A member of the request body is missing or holds a value the route does not take.")
 
 	//carry:part checks_codes.go
 	//carry:part issues_codes.go
 	//carry:part posts_codes.go
 	//carry:part identity_codes.go
 	//carry:part issues_codes.go
-	InvalidJSON = both("INVALID_JSON", http.StatusBadRequest, "The request body, or a JSON part of a multipart upload, is not one valid JSON value of the form the route reads.")
+	InvalidJSON = paired(InvalidInput, "INVALID_JSON", http.StatusBadRequest, "The request body, or a JSON part of a multipart upload, is not one valid JSON value of the form the route reads.")
 	//carry:part agents_codes.go
 	//carry:part documents_codes.go
 	//carry:part search_codes.go
 
-	InvalidKind = both("INVALID_KIND", http.StatusBadRequest, "The kind the request names, in its path, its query or its body, is not one the route takes; the error lists the kinds it takes.")
+	InvalidKind = paired(InvalidInput, "INVALID_KIND", http.StatusBadRequest, "The kind the request names, in its path, its query or its body, is not one the route takes; the error lists the kinds it takes.")
 
-	InvalidLimit = both("INVALID_LIMIT", http.StatusBadRequest, "The limit query is not one integer within the route's bounds; the error names the bounds.")
+	InvalidLimit = paired(InvalidInput, "INVALID_LIMIT", http.StatusBadRequest, "The limit query is not one integer within the route's bounds; the error names the bounds.")
 	//carry:part documents_codes.go
 	//carry:part posts_codes.go
 	//carry:part search_codes.go
 
-	InvalidOffset = both("INVALID_OFFSET", http.StatusBadRequest, "The offset query is not one integer of 0 or more.")
+	InvalidOffset = paired(InvalidInput, "INVALID_OFFSET", http.StatusBadRequest, "The offset query is not one integer of 0 or more.")
 
 	//carry:part documents_codes.go
 	//carry:part issues_codes.go
 	//carry:part projects_codes.go
 
-	InvalidQuery = both("INVALID_QUERY", http.StatusBadRequest, "A query parameter, or a member of some write bodies such as an inbox dismissal's threads or seen_replies or a marks write's items, filter or set, is missing, unreadable or holds a value the route does not take. The error says which value is refused and, where it can, what the key takes.")
+	InvalidQuery = paired(InvalidInput, "INVALID_QUERY", http.StatusBadRequest, "A query parameter, or a member of some write bodies such as an inbox dismissal's threads or seen_replies or a marks write's items, filter or set, is missing, unreadable or holds a value the route does not take. The error says which value is refused and, where it can, what the key takes.")
 	//carry:part graph_codes.go
 	//carry:part github_codes.go
 	//carry:part asks_codes.go
@@ -134,7 +134,7 @@ var (
 	//carry:part issues_codes.go
 	// InvalidUTF8 protects PostgreSQL text, which cannot store invalid UTF-8.
 	// JSON decoding replaces invalid UTF-8 with U+FFFD instead.
-	InvalidUTF8 = both("INVALID_UTF8", http.StatusBadRequest, "A field, path parameter or query parameter holds a byte that is not UTF-8, which Dispatch cannot store; the error names the field, the byte and its position. Invalid UTF-8 in a JSON body becomes U+FFFD instead.")
+	InvalidUTF8 = paired(InvalidInput, "INVALID_UTF8", http.StatusBadRequest, "A field, path parameter or query parameter holds a byte that is not UTF-8, which Dispatch cannot store; the error names the field, the byte and its position. Invalid UTF-8 in a JSON body becomes U+FFFD instead.")
 	//carry:part documents_codes.go
 	//carry:part issues_codes.go
 
@@ -161,7 +161,7 @@ var (
 	//carry:part documents_codes.go
 	// NULCharacter protects PostgreSQL text and jsonb, which cannot store U+0000.
 	// In a live document's text, reads and saved versions replace it with U+FFFD, as CommonMark does.
-	NULCharacter = both("NUL_CHARACTER", http.StatusBadRequest, "A string of the request holds U+0000, which PostgreSQL cannot store in text or jsonb; the error names where and at which character. Nothing is written.")
+	NULCharacter = paired(InvalidInput, "NUL_CHARACTER", http.StatusBadRequest, "A string of the request holds U+0000, which PostgreSQL cannot store in text or jsonb; the error names where and at which character. Nothing is written.")
 	//carry:part identity_codes.go
 	OwnerInvalid = both("OWNER_INVALID", http.StatusBadRequest, "A read of comments, asks or anchors does not name exactly one issue or one document as their owner.")
 	//carry:part issues_codes.go
@@ -306,7 +306,7 @@ var (
 
 	PreconditionRequired = restatused("PRECONDITION_REQUIRED", http.StatusBadRequest, http.StatusPreconditionRequired, "The write takes effect only over the state its caller read, and the request names no revision of that state: for example an edit of a comment's body with no ETag in If-Match, or with *, or an upload that replaces a document and names no token of the version it replaces. The error names the operation and the revision it needs. Nothing is written.")
 
-	StateInvalid = both("STATE_INVALID", http.StatusBadRequest, "A body keyed by its state names no state, or one the route does not take; the error lists the states it takes.")
+	StateInvalid = paired(InvalidInput, "STATE_INVALID", http.StatusBadRequest, "A body keyed by its state names no state, or one the route does not take; the error lists the states it takes.")
 )
 
 var (
@@ -353,7 +353,7 @@ var (
 
 	//carry:part documents_codes.go
 
-	InvalidAsOf = both(contracts.DispatchInvalidAsOf, http.StatusBadRequest, "The as_of cannot be read, is sent more than once, or names a time later than the database's present.")
+	InvalidAsOf = paired(InvalidInput, contracts.DispatchInvalidAsOf, http.StatusBadRequest, "The as_of cannot be read, is sent more than once, or names a time later than the database's present.")
 	//carry:part search_codes.go
 
 	//carry:part checks_codes.go

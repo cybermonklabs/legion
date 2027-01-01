@@ -29,9 +29,6 @@ var (
 	EventTypesInvalidRefusal = apicode.Refusal{Condition: apicode.OwnerEventTypesInvalid, Code: apicode.InvalidQuery}
 )
 
-// ListRefusals are the refusals of an old list, and more. A list that follows the cases declares
-// UndeclaredKeyRefusal in place of it: there the decoder refuses a limit and an offset that do not fit
-// as InvalidInput (apicode.SharedLayerCode).
 func ListRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{UndeclaredKeyRefusal, LimitRefusal, OffsetRefusal}, more...)
 }

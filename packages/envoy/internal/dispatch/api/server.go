@@ -51,7 +51,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -849,7 +848,7 @@ func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.Ha
 	if route.Deadline != 0 {
 		handler = withReadBound(route.Deadline, handler)
 	}
-	if route.RefusalFormForAPI() == apirefusal.V2Problem {
+	if route.RefusalFormForAPI().Problem() {
 		handler = withinHandlerScope(handler)
 	}
 	for _, layer := range layers {

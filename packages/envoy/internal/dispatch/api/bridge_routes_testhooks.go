@@ -141,9 +141,10 @@ var ServerReadPressTimeForTest = func(s *server, arg0 context.Context, arg1 time
 // CodesWithCasesForTest is each code that the document names for route, with those of its cases.
 func CodesWithCasesForTest(route core.ApiRoute) []apicode.Code { return codesOf(route, operationCodes) }
 
-// SharedLayerCodesForTest is each code that a layer before route's handler can answer there.
+// SharedLayerCodesForTest is each code that a layer before route's handler refuses with. The form of the
+// answer there can send the partner of one in its place (apirefusal.CodeIn).
 func SharedLayerCodesForTest(route core.ApiRoute) []apicode.Code {
-	return sharedLayerCodes(mountedPolicy(route), routeFactsOf(route))
+	return layerCodes(mountedPolicy(route), routeFactsOf(route))
 }
 
 var ServerReadV2QueryForTest = func(s *server, decoder *usecases.V2Decoder, handler apihttp.HandlerFunc) apihttp.HandlerFunc {

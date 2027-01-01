@@ -132,7 +132,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 					checked++
 					status := fmt.Sprint(refusal.Status)
 					mediaType, plain := "application/json", []byte(`{"code":"REFUSED","error":"The request was refused."}`)
-					if core.ApiRouteRefusalFormForTest(route) == apirefusal.V2Problem {
+					if core.ApiRouteRefusalFormForTest(route).Problem() {
 						mediaType = apirefusal.ProblemContentType
 						if plain, err = apirefusal.ProblemOf("REFUSED", "Refused", refusal.Status, plain); err != nil {
 							t.Fatal(err)

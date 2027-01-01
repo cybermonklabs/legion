@@ -21,12 +21,27 @@ const (
 	// V2Problem answers /api/v2's names in an RFC 9457 problem of application/problem+json: the
 	// body's members behind type, title, status and detail (apirefusal.ProblemOf).
 	V2Problem Form = 3
+	// V2Final answers as V2Problem does, at an address that stands in its final form: a code that has a
+	// partner (apicode.Code.Partner) goes out with the partner's name and status.
+	V2Final Form = 4
 )
 
-// Names is the form whose names and statuses f answers a code with: V2 for both /api/v2 forms,
-// and f itself for every other.
+// Problem reports whether a refusal in form f is an RFC 9457 problem.
+func (f Form) Problem() bool { return f == V2Problem || f == V2Final }
+
+// Kept is the form in which an address of form f sends a refusal that was kept for a repeat: f
+// without the partners of V2Final, since a repeat gets the code that was given first.
+func (f Form) Kept() Form {
+	if f == V2Final {
+		return V2Problem
+	}
+	return f
+}
+
+// Names is the plain form of the API whose names and statuses f answers with: V2 for each /api/v2
+// form, and f itself for every other.
 func (f Form) Names() Form {
-	if f == V2Problem {
+	if f.Problem() {
 		return V2
 	}
 	return f
@@ -41,24 +56,25 @@ func (f Form) String() string {
 		return "v2"
 	case V2Problem:
 		return "v2-problem"
+	case V2Final:
+		return "v2-final"
 	}
 	return "form " + strconv.Itoa(int(f))
 }
 
-// ContentType is the Content-Type of a refusal written in form f: an RFC 9457 problem's for
-// V2Problem, and application/json for every other form.
+// ContentType is the Content-Type of a refusal written in form f: an RFC 9457 problem's where f is
+// one (Problem), and application/json for every other form.
 func (f Form) ContentType() string {
-	if f == V2Problem {
+	if f.Problem() {
 		return ProblemContentType
 	}
 	return "application/json"
 }
 
-// ProblemContentType is the Content-Type of a refusal written in the form V2Problem.
+// ProblemContentType is the Content-Type of a refusal that is a problem (Form.Problem).
 const ProblemContentType = "application/problem+json"
 
-// IsProblem reports whether header names the Content-Type of the form V2Problem, with or without
-// parameters after it.
+// IsProblem reports whether header names ProblemContentType, with or without parameters after it.
 func IsProblem(header http.Header) bool {
 	mediaType, _, err := mime.ParseMediaType(header.Get("Content-Type"))
 	return err == nil && mediaType == ProblemContentType
@@ -69,7 +85,7 @@ func IsProblem(header http.Header) bool {
 // member is the steps of a refused write of several (dispatchwire.ProblemStep), and steps in every
 // other form.
 func InvocationStepsMember(f Form) string {
-	if f == V2Problem {
+	if f.Problem() {
 		return "invocation_steps"
 	}
 	return "steps"

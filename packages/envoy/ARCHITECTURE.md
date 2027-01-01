@@ -1248,9 +1248,13 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A case that many `/api/v2` routes meet, such as a question that is missing, has one condition and one code: `shared` declares the two together in `internal/dispatch/api/apicode`, beside the condition.
   `internal/dispatch/routes/v2/refusalfaults/` holds one file for each old route that answers such a case otherwise, with a line for each of those refusals, and a test refuses any other, so that list only gets shorter.
-  The server reads this folder and `final/` (package `v2routes`), for the layers that every route shares and that answer before the handler, such as the decoder of a request: they serve old routes and final ones, and only the two lists tell which is which.
-  At a route that has a file in `internal/dispatch/routes/v2/final/` and none in `refusalfaults/`, these layers answer the codes of the cases (`apicode.SharedLayerCode`): a value that does not fit is `INVALID_INPUT`, whose member `input` is the query key or the path of the body's member as the caller sent it.
-  At every other route, which is an old one, they answer as before, in the codes that `v2routes.SharedLayerRefusals` lists.
+  The server reads this folder and `final/` (package `v2routes`), because one function can serve an old route and a final one, as the decoder of a request does, and only the two lists tell which is which.
+  A code that old routes keep names the code of the case as its partner, where it is declared (`apicode.Code.Partner`), and the form of the answer picks one of the two: `refusalform.V2Final` is the form of a route that has a file in `internal/dispatch/routes/v2/final/` and none in `refusalfaults/`, and of each address under `/api/internal`.
+  There `apirefusal` sends the partner, and the OpenAPI document names it, so the function refuses with one code and never asks where it is served.
+  A value that does not fit is then `INVALID_INPUT`, whose member `input` is the query key or the path of the body's member as the caller sent it: a place that refuses with a code of that partner names it with `core.InputErrorf`.
+  At every other route, which is an old one, the code goes out as it is; `v2routes.SharedLayerRefusals` lists the ones of the layers before a handler.
+  A refusal that is kept for a repeat comes back with the code that it was given first, also at the other address of its route.
+  A layer outside the routes, such as the answer after a panic, takes its form from the path alone (`apirefusal.FormOfPath`), which tells no final address from an old one, so a code that such a layer answers can have a partner only once that function can.
   An old form at a final address with no refusal of its own to list has a file with the one line `shared layers`.
   So the file of an old route goes once its row declares the codes of the cases, and the layers follow with it.
   `internal/dispatch/api/testdata/v2-refusal-codes-beside.txt` names the codes that stand beside the cases, because a caller does something else next.
@@ -1259,7 +1263,8 @@ The four share one module, which pins their dependency versions, and one image; 
   An internal address is a second address of a row (`RouteRow.Internal`), or the only one of a row whose `Versions` is `OnlyInternal`, and never a copy of a row.
   `POST /api/internal/rum/forward` alone is no row: `internal/dispatch/routes/mounted_paths.go` mounts it, as it mounts its public address, since no caller rule of a row answers an agent's token with the forward's `401 NO_IDENTITY`.
   `internal/dispatch/api/internal_mounts.go` states its programs, its callers and its refusals, from which the document describes it.
-  The same handler stands at each address, so the caller rule, the sight class, the project, the Legion fence, the request key, the types and the refusals are one.
+  The same handler stands at each address, so the caller rule, the sight class, the project, the Legion fence, the request key and the types are one.
+  The refusals are one too, but for a code that has a partner: an internal address counts as final, so it answers the partner, also where the row's public address is an old one.
   The internal address can have another method and other words than the row, and a rule that finds a route by its method or its path asks `ApiRoute.RowAddress`, which is the same at each address.
   One rule compares the public address instead: whoever removed a document gets its kept answer again at `DELETE /api/v2/artifacts/{id}` alone (`ownRemovalFirst`), so that row takes no internal address while the rule stands so.
   The digest of a keyed write covers the public address at both (`ApiRoute.KeyedAddress`), so a write sent again at the row's other address gets its first answer.

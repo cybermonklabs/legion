@@ -244,13 +244,11 @@ type CaseEntry struct {
 func (route *ApiRoute) MountCases() {
 	route.Entries, route.By = nil, route.By.mounted()
 	stated := !route.BodyLimit.Code.IsZero()
-	method, pattern := route.KeyedAddress()
 	for _, cases := range []Cases{route.Cases, route.DryRun} {
 		for _, name := range slices.Sorted(maps.Keys(cases)) {
 			held := cases[name]
 			entry := CaseEntry{Name: name, DryRun: len(route.Entries) >= len(route.Cases), Path: map[string]string{}, Takes: held.Takes}
-			entry.Route = ApiRoute{RouteRow: held.Entry, Version: ApiV2, Columns: true, Ref: RouteRef{Entry: true}, Called: RowAddress{Method: route.Method, Pattern: route.Pattern},
-				CaseOf: RowAddress{Method: method, Pattern: pattern}}
+			entry.Route = ApiRoute{RouteRow: held.Entry, Version: ApiV2, Columns: true, Ref: RouteRef{Entry: true}, Called: RowAddress{Method: route.Method, Pattern: route.Pattern}}
 			entry.Route.Versions = OnlyV2
 			entry.Route.ProjectOf = ProjectPathOf(held.Entry.ProjectOf, held.Entry.Pattern)
 			entry.Route.Pattern = VersionPrefix(ApiV2) + held.Entry.Pattern

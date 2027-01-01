@@ -1,5 +1,5 @@
-// Package v2routes tells which routes of /api/v2 follow the cases of refusals that many routes meet
-// (apicode.Condition) also in what the layers that every route shares answer. It reads two folders
+// Package v2routes tells which routes of /api/v2 stand in their final form, where each refusal goes out
+// in the code of the case that it meets (apicode.Condition, refusalform.V2Final). It reads two folders
 // with one file for each route, which the file's escaped name gives. final/ has the routes that the
 // API is meant to have. refusalfaults/ has the old ones that answer a case in a way of their own, with
 // a line for each such refusal: its code, and the condition that the route declares.

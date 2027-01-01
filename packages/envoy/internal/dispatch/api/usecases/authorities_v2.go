@@ -34,7 +34,7 @@ func (s *Server) GateV2Authorities(route core.ApiRoute, handler http.HandlerFunc
 		}
 		admission, err := s.authorityRefusal(r.Context(), s.Database(), caller, proved, &mounted, r, decoded)
 		if err != nil {
-			s.WriteHandlerError(w, r, core.SharedLayerRefusal(core.CalledRoute(r.Context()), err))
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		handler(w, requestkit.Of(s.Server).WithControllerAdmission(r, admission))

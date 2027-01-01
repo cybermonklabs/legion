@@ -886,7 +886,7 @@ func CallerCodes() []apicode.Code {
 }
 
 func RefusalCodes(p routing.Policy, facts RouteFacts) map[string]any {
-	return codeStatuses(operationCodes(p, facts))
+	return codeStatuses(codesIn(facts.Form, operationCodes(p, facts)))
 }
 
 func codeStatuses(codes []apicode.Code) map[string]any {
@@ -1030,14 +1030,14 @@ func mountedPolicy(route core.ApiRoute) routing.Policy {
 
 func routeFactsOf(route core.ApiRoute) RouteFacts {
 	facts := RouteFacts{
-		Method: route.Method, V2: route.Version == core.ApiV2, Decoded: route.Decoded(), layerFacts: layerFacts{route.FollowsTheCases(), route.NamesTheInput()},
+		Method: route.Method, V2: route.Version == core.ApiV2, Decoded: route.Decoded(), layerFacts: layerFacts{route.RefusalFormForAPI(), route.NamesTheInput()},
 		ApproveStates: route.ApproveStates, List: core.RouteIndexListOf(route), Position: core.RouteIndexPositionOf(route),
 		Body: route.Body.Kind, BodyNamesWriter: usecases.BodyDeclaresMember(route.Body, "actor"),
 		AddressesSessions: access.AddressesOneSession(route) || access.AddressesSessions(route.Body),
 		ActsAsPerson:      slices.Contains(requestkit.CallerRuleScopes(route.Caller), model.ScopePerson), Keyed: usecases.KeyedMethod(route),
 		Tagged: route.TagsItsAnswers(), ReportsRecipients: core.ReportsWriteRecipients(route), AmbiguousID: route.AnswersAmbiguousID(),
 		DeletedDocument: route.AnswersDeletedDocument(),
-		Problem:         route.RefusalFormForAPI() == refusalform.V2Problem,
+		Problem:         route.RefusalFormForAPI().Problem(),
 	}
 	if query, err := core.CompileV2Query(route.Query); err == nil {
 		_, facts.Offset = query.Field("offset")

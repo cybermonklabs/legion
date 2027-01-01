@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -73,16 +74,20 @@ func valueGivenTwice(t *testing.T, route core.ApiRouteForTest) (key, message str
 	return "", ""
 }
 
+func atAFinalForm(route core.ApiRouteForTest) bool {
+	return route.AtInternal() || v2routes.FollowsTheCases(apptest.RouteName(route))
+}
+
 // TestEachV2RouteRefusesABadQueryInTheCodesThatItsFileKeeps sends every /api/v2 route that the
 // decoder reads a value that does not fit and a query key that no route has. A route in its final
-// form answers the code of the case and the name of the key. An old one, which v2routes names as
-// such, answers each byte of before.
+// form, and each address under /api/internal, answers the code of the case and the name of the key. An
+// old one, which v2routes names as such, answers each byte of before.
 func TestEachV2RouteRefusesABadQueryInTheCodesThatItsFileKeeps(t *testing.T) {
 	t.Parallel()
 	served := &api.ServerForTest{Server: &core.Server{}}
 	follow, old := 0, 0
 	for _, route := range apptest.Table(false) {
-		if route.Version != core.ApiV2ForTest || route.AtInternal() || !route.Decoded() {
+		if route.Version != core.ApiV2ForTest || !route.Decoded() {
 			continue
 		}
 		name := apptest.RouteName(route)
@@ -105,7 +110,7 @@ func TestEachV2RouteRefusesABadQueryInTheCodesThatItsFileKeeps(t *testing.T) {
 			`this route does not declare the query key "zz_undeclared"; it declares `+strings.Join(declared, ", "), "key", "zz_undeclared", "declared", declared))
 		key, message := valueGivenTwice(t, route)
 		want := problemText(t, apicode.InvalidInput, message, "input", key)
-		if !v2routes.FollowsTheCases(name) {
+		if !atAFinalForm(route) {
 			old++
 			want = problemText(t, apicode.InvalidQuery, message)
 		} else {
@@ -117,6 +122,93 @@ func TestEachV2RouteRefusesABadQueryInTheCodesThatItsFileKeeps(t *testing.T) {
 	}
 	if follow == 0 || old == 0 {
 		t.Errorf("%d routes follow the cases and %d are old, want some of each", follow, old)
+	}
+}
+
+type badValue struct {
+	what, query, path, input string
+}
+
+func badValues(t *testing.T, route core.ApiRouteForTest) []badValue {
+	t.Helper()
+	fields := querySchema(t, route).Fields
+	beside := func(key string) string {
+		var rest string
+		for _, field := range fields {
+			if field.Required && field.Key != key {
+				rest += "&" + field.Key + "=x"
+			}
+		}
+		return rest
+	}
+	var values []badValue
+	send := func(what, key, query string) {
+		values = append(values, badValue{what: what, query: query + beside(key), input: key})
+	}
+	ofEachKind := func(key string) {
+		send("a NUL character", key, key+"=%00")
+		send("a byte that is not UTF-8", key, key+"=%ff")
+	}
+	if !route.NoSession {
+		ofEachKind("session")
+		send("two values", "session", "session=a&session=b")
+	}
+	if testserver.RowAnswersAsOf(route) {
+		ofEachKind(core.AsOfParameterForTest)
+		send("two values", core.AsOfParameterForTest, "as_of=2026-01-01T00:00:00Z&as_of=2026-01-01T00:00:00Z")
+		send("a time that is none", core.AsOfParameterForTest, "as_of=yesterday")
+	}
+	for _, field := range fields {
+		ofEachKind(field.Key)
+		if field.Kind != core.QueryList && field.Kind != core.QueryFilterValue {
+			send("two values", field.Key, field.Key+"=1&"+field.Key+"=1")
+		}
+		if field.Enum != nil || field.Kind == core.QueryLimit || field.Kind == core.QueryOffset || field.Scalar != nil && field.Scalar.Kind() != reflect.String {
+			send("a value of another kind", field.Key, field.Key+"=~")
+		}
+	}
+	for _, wildcard := range core.PatternWildcards(route.Pattern) {
+		for what, sent := range map[string]string{"a NUL character": "\x00", "a byte that is not UTF-8": "\xff"} {
+			values = append(values, badValue{what: what + " in the path", path: sent, input: wildcard, query: strings.TrimPrefix(beside(""), "&")})
+		}
+	}
+	return values
+}
+
+// TestEachFinalRouteNamesTheValueThatDoesNotFit sends each route in its final form, and each address
+// under /api/internal, one bad value of each kind that its query and its path can hold. The code is the
+// partner of several (apicode.Code.Partner), so the member input alone tells a program which value did
+// not fit. The caller is one that the route admits, so no other layer refuses first.
+func TestEachFinalRouteNamesTheValueThatDoesNotFit(t *testing.T) {
+	t.Parallel()
+	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	walked, sent := 0, map[string]int{}
+	for _, route := range apptest.Table(false) {
+		if route.Version != core.ApiV2ForTest || !route.Decoded() || !atAFinalForm(route) {
+			continue
+		}
+		walked++
+		name := apptest.RouteName(route)
+		route.Handler = func(http.ResponseWriter, *http.Request) { t.Errorf("the handler of %s ran", name) }
+		chain := api.ServerRouteHandlerForTest(served, route)
+		for _, value := range badValues(t, route) {
+			request := testserver.AsOfProbe(route, value.query, "")
+			if value.path != "" {
+				request.SetPathValue(value.input, value.path)
+			}
+			response := httptest.NewRecorder()
+			chain.ServeHTTP(response, request)
+			refusal := apitest.DecodeBody[struct{ Code, Input string }](t, response)
+			if response.Code != http.StatusBadRequest || refusal.Code != apicode.InvalidInput.Name() || refusal.Input != value.input {
+				t.Errorf("%s with %s in %s (%q): answered %d %s, want 400 %s and the input %s",
+					name, value.what, value.input, value.query, response.Code, response.Body, apicode.InvalidInput.Name(), value.input)
+			}
+			sent[value.what]++
+		}
+	}
+	t.Logf("%d routes were sent %v", walked, sent)
+	if walked == 0 || len(sent) < 7 {
+		t.Errorf("%d routes were sent %v, want each kind of bad value", walked, sent)
 	}
 }
 
@@ -370,23 +462,32 @@ func TestAServedRouteRefusesInTheCodesOfItsOwnAddress(t *testing.T) {
 	}
 }
 
-// TestTheDocumentNamesTheCodesThatTheSharedLayersAnswer reads what /api/v2's document says of each
-// route that the decoder reads: INVALID_INPUT for a route in its final form, and the codes of before
-// for an old one, beside INVALID_INPUT where its row declares it.
+// TestTheDocumentNamesTheCodesThatTheSharedLayersAnswer reads what the documents say of each
+// /api/v2 route that the decoder reads: INVALID_INPUT for a route in its final form and for each address
+// under /api/internal, and the codes of before for an old one, beside INVALID_INPUT where its row
+// declares it.
 func TestTheDocumentNamesTheCodesThatTheSharedLayersAnswer(t *testing.T) {
 	t.Parallel()
-	_, document := testserver.ReadOpenAPI(t, core.ApiV2ForTest)
+	_, public := testserver.ReadOpenAPI(t, core.ApiV2ForTest)
+	mux := http.NewServeMux()
+	api.RegisterForTest(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
+	internal := httptest.NewRecorder()
+	mux.ServeHTTP(internal, httptest.NewRequest(http.MethodGet, requestkit.OpenAPIInternalPath, nil))
+	programs := apitest.DecodeBody[apitest.OpenAPIDocumentForTest](t, internal)
 	for _, route := range apptest.Table(false) {
-		if route.Version != core.ApiV2ForTest || route.AtInternal() || !route.Decoded() {
+		if route.Version != core.ApiV2ForTest || !route.Decoded() {
 			continue
 		}
-		name := apptest.RouteName(route)
+		name, document := apptest.RouteName(route), public
+		if route.AtInternal() {
+			document = programs
+		}
 		operation, documented := document.Paths[route.Pattern][strings.ToLower(route.Method)]
 		if !documented {
 			t.Errorf("the document has no operation %s", name)
 			continue
 		}
-		old := !v2routes.FollowsTheCases(name)
+		old := !atAFinalForm(route)
 		_, before := operation.RefusalCodes[apicode.NULCharacter.Name()]
 		_, now := operation.RefusalCodes[apicode.InvalidInput.Name()]
 		declared := slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code.Name() == apicode.InvalidInput.Name() })

@@ -36,7 +36,7 @@ func (s *Server) RefuseUnstorableParameters(pattern string, handler http.Handler
 	wildcards := core.PatternWildcards(pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if refusal := UnstorableParameter(r, wildcards); refusal != nil {
-			s.WriteHandlerError(w, r, core.SharedLayerRefusal(core.CalledRoute(r.Context()), refusal))
+			s.WriteHandlerError(w, r, refusal)
 			return
 		}
 		handler(w, r)

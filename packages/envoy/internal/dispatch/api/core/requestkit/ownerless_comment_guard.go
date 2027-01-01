@@ -53,7 +53,7 @@ func (s *Server) AnswerMessageIDAsMissing(route core.ApiRoute, handler http.Hand
 		switch {
 		case ownerless != nil && *ownerless:
 			core.DropKeyedAnswer(r.Context())
-			s.WriteHandlerError(w, r, core.SharedLayerRefusal(core.CalledRoute(r.Context()), core.OwnerlessCommentRefusal(id)))
+			s.WriteHandlerError(w, r, core.OwnerlessCommentRefusal(id))
 		case ownerless == nil && message:
 			answerAsUnheldID(w, r, requested, handler)
 		default:

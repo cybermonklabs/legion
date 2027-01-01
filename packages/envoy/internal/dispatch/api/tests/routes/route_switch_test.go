@@ -25,8 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
-	v2routes "github.com/sjawhar/envoy/internal/dispatch/routes/v2"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -103,13 +104,9 @@ func requireRefused(t *testing.T, what string, answer *httptest.ResponseRecorder
 	}
 }
 
-// atAFinalAddress is the name under which a route in its final form answers code, which a layer that
-// every route shares answers at an old one.
 func atAFinalAddress(code string) string {
-	for _, old := range v2routes.SharedLayerRefusals {
-		if old.Code.Name() == code {
-			return apicode.SharedLayerCode(old.Code).Name()
-		}
+	if declared, found := apicode.ByName(code); found {
+		return apirefusal.CodeIn(refusalform.V2Final, declared).Name()
 	}
 	return code
 }

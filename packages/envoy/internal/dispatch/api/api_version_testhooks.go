@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 var heldV2Answers func(w http.ResponseWriter, r *http.Request, route core.ApiRoute) (http.ResponseWriter, func())
@@ -16,7 +15,7 @@ var heldV2Answers func(w http.ResponseWriter, r *http.Request, route core.ApiRou
 // the route with cases holds what the case answers to the document of the address called.
 func withHeldAnswers(route core.ApiRoute, mounted http.HandlerFunc) http.HandlerFunc {
 	hold := heldV2Answers
-	if hold == nil || route.RefusalFormForAPI() != apirefusal.V2Problem || route.CaseOf != (core.RowAddress{}) {
+	if hold == nil || !route.RefusalFormForAPI().Problem() || route.Called != (core.RowAddress{}) {
 		return mounted
 	}
 	return func(w http.ResponseWriter, r *http.Request) {

@@ -22,6 +22,7 @@ type Code struct {
 	otherStatus int
 	meaning     string
 	ordinal     int
+	partner     *Code
 }
 
 type codeKind uint8
@@ -73,6 +74,15 @@ func (c Code) Title() string {
 // code of All it is its part of its name's entry in ProblemTypes. It is "" for a code /api/v2 does
 // not answer.
 func (c Code) Meaning() string { return c.meaning }
+
+// Partner is the code of a case that many routes meet (Condition) which an address in its final form
+// answers in place of c (refusalform.V2Final), and false where c has none and goes out as it is.
+func (c Code) Partner() (Code, bool) {
+	if c.partner == nil {
+		return Code{}, false
+	}
+	return *c.partner, true
+}
 
 // IsServer reports whether the code is a server code: one answered off the API under one name
 // and one status whatever the version (ServerName, ServerStatus).
@@ -205,6 +215,12 @@ func declare(c Code) Code {
 
 func both(name string, status int, meaning string) Code {
 	return declare(sameInBoth(name, status, meaning))
+}
+
+func paired(partner Code, name string, status int, meaning string) Code {
+	code := sameInBoth(name, status, meaning)
+	code.partner = &partner
+	return declare(code)
 }
 
 func sameInBoth(name string, status int, meaning string) Code {

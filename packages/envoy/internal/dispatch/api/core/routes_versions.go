@@ -192,7 +192,6 @@ type ApiRoute struct {
 	Columns       bool       `json:"-" dispatch:"private"`
 	OfRow         RowAddress `json:"-" dispatch:"private"`
 	Called        RowAddress `json:"-" dispatch:"private"`
-	CaseOf        RowAddress `json:"-" dispatch:"private"`
 	SwitchReads   string     `json:"-" dispatch:"private"`
 	Ref           RouteRef   `json:"-" dispatch:"private"`
 	HandlerKey    HandlerKey `json:"-" dispatch:"private"`

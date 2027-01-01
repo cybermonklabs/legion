@@ -47,7 +47,7 @@ func handlerOnlyRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 }
 
 func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
-	if route.RefusalFormForAPI() != apirefusal.V2Problem {
+	if !route.RefusalFormForAPI().Problem() {
 		return nil
 	}
 	handlerCodes := append(codesOf(route, routeOwnRefusalCodes), codesOf(route, handlerOnlyRefusalCodes)...)

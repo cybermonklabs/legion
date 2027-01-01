@@ -75,7 +75,7 @@ func (s *Server) WriteV2DecodeError(w http.ResponseWriter, r *http.Request, err 
 		})
 		return
 	}
-	s.WriteHandlerError(w, r, core.SharedLayerRefusal(core.CalledRoute(r.Context()), err))
+	s.WriteHandlerError(w, r, err)
 }
 
 func CheckV2Body(body core.RequestBodyForAPI) error {

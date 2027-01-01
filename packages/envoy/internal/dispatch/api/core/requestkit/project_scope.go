@@ -95,7 +95,7 @@ func (s *Server) ProjectOfCheckResult(ctx context.Context, q core.Queryer, path 
 func (s *Server) RefusesSessionOtherThanProved(w http.ResponseWriter, r *http.Request, method, pattern, addressed string) bool {
 	proved, _, err := s.CallerSession(r)
 	if err == nil {
-		err = core.SharedLayerRefusal(core.CalledRoute(r.Context()), OtherSessionRefusal(proved, method, pattern, addressed))
+		err = OtherSessionRefusal(proved, method, pattern, addressed)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

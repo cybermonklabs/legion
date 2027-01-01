@@ -88,7 +88,7 @@ func holdV2Problems(t *testing.T, document map[string]any, routes []core.ApiRout
 			t.Errorf("%s has no responses in the document", name)
 			continue
 		}
-		if core.ApiRouteRefusalFormForTest(route) != apirefusal.V2Problem {
+		if !core.ApiRouteRefusalFormForTest(route).Problem() {
 			other++
 			const plain = "ErrorBody"
 			if def := apitest.OpenAPIAt(responses, "default", "content"); referenceOf(def, "application/json") != plain || len(def) != 1 {
