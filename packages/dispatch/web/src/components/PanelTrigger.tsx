@@ -19,7 +19,7 @@ import { useTooltips } from "./tooltips";
 
 export const PANEL_FRAME = "flex max-h-[min(20rem,var(--available-height))] w-64 flex-col";
 
-const FIELDS_FRAME = "flex w-[294px] flex-col";
+const FIELDS_FRAME = "flex w-min min-w-[294px] max-w-(--available-width) flex-col";
 
 export interface BarAppearance {
   readonly kind: "bar";

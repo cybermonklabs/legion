@@ -185,6 +185,7 @@ export function ThreadsControls({
         value: view.q,
       }}
       switch={tight ? undefined : sections}
+      wrap
     />
   );
 }

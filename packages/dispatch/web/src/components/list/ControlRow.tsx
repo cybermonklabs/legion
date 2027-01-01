@@ -42,6 +42,7 @@ import { PANEL_FRAME, PanelTrigger } from "../PanelTrigger";
 import { SEARCH_HINT_ROOM, SearchBox, type SearchBoxProps } from "../SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "../SegmentedControl";
 import { ViewPanel, type ViewPanelOptions } from "../ViewPanel";
+import { useWrapWhenFull } from "./wrap-when-full";
 
 const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2 ${CLEARANCE_FOR_32}`;
 
@@ -323,6 +324,7 @@ export interface ControlRowProps<TData = unknown> {
   readonly size?: ControlSize;
   readonly switch?: SegmentedControlProps;
   readonly trigger?: FilterTriggerProps;
+  readonly wrap?: boolean;
 }
 
 export function ControlRow<TData = unknown>({
@@ -345,6 +347,7 @@ export function ControlRow<TData = unknown>({
   size = "comfortable",
   switch: segments,
   trigger,
+  wrap = false,
 }: ControlRowProps<TData>): ReactNode {
   const rowRef = useRef<HTMLDivElement>(null);
   useControlRowKeys(keyScope, rowRef);
@@ -363,6 +366,11 @@ export function ControlRow<TData = unknown>({
     narrowWidth || ((chips !== undefined || filter !== undefined) && search === undefined);
   const inPhone = phone !== undefined;
   const narrowControls = !inPhone && narrowBar;
+  const wraps = useWrapWhenFull(
+    rowRef,
+    wrap && !inPhone,
+    `${narrowBar} ${filter?.count ?? ""} ${clear === undefined} ${segments?.value ?? ""}`
+  );
 
   const all =
     chips === undefined || inPhone || (narrowBar && trigger !== undefined)
@@ -782,7 +790,7 @@ export function ControlRow<TData = unknown>({
   );
   const own = inPhone
     ? "flex min-w-0 flex-col -mx-2.5 px-2.5"
-    : "flex min-w-0 flex-nowrap items-center gap-2";
+    : `flex min-w-0 ${wraps ? "flex-wrap" : "flex-nowrap"} items-center gap-2`;
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus and blur handlers only note which control of a slot holds the focus, for the hand-off when a commit takes that control away (`useFocusPlace`) and for the one to **More** as the bar narrows, and the capture handlers only arm that hand-off at a press inside the bar (`armOnPress`), so the bar needs no role of its own.

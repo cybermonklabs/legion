@@ -32,6 +32,7 @@ import {
 } from "./api";
 import { apiPath } from "./api-path";
 import { expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
+import { setDefaultFont } from "./default-font";
 import { threadCard } from "./editor";
 import {
   control,
@@ -2370,6 +2371,60 @@ test("with the sidebar open, the Threads tab's bar counts one narrowing on a who
       await nextFrames(page);
       await picture(page, testInfo, `threads-bar-${width}.png`);
       expect.soft(await barFaults(bar), `the bar at ${width} px`).toEqual([]);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds an issue and loads its Threads tab at two widths with a 32 px font.
+test("with a 32 px font the Threads tab's head keeps every control inside its box, over none of the others, at 1024 px and in an 832 px box", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  await createComment(issue.key, { body: "The mirror's clock setting needs a better name." });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await setDefaultFont(page, 32);
+    const head = page.locator("[data-issue-threads-head]").first();
+    const bar = controlRow(head);
+    const widthOf = () => head.evaluate((box) => box.getBoundingClientRect().width);
+    await page.setViewportSize({ height: 900, width: 1024 });
+    await page.goto(threadsAt(issue.key));
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(1);
+    const boxAt1024 = await widthOf();
+    for (const width of [1024, Math.round(1024 - boxAt1024 + 832)]) {
+      await page.setViewportSize({ height: 900, width });
+      await expect(bar.getByRole("button", { exact: true, name: "New thread" })).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      await nextFrames(page);
+      const box = Math.round(await widthOf());
+      const faults = await bar.evaluate((row) => {
+        const edge = row.getBoundingClientRect();
+        const shown = [...row.querySelectorAll("button, input")].filter(
+          (each) => each.getClientRects().length > 0
+        );
+        const nameOf = (each: Element) =>
+          each.getAttribute("aria-label") ?? each.textContent?.trim() ?? each.tagName;
+        const out = shown.flatMap((each) => {
+          const drawn = each.getBoundingClientRect();
+          return drawn.left < edge.left - 0.5 || drawn.right > edge.right + 0.5
+            ? [`"${nameOf(each)}" spans ${Math.round(drawn.left)} to ${Math.round(drawn.right)} px`]
+            : [];
+        });
+        const over = shown.flatMap((one, index) =>
+          shown.slice(index + 1).flatMap((two) => {
+            const [a, b] = [one.getBoundingClientRect(), two.getBoundingClientRect()];
+            const wide = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+            const high = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+            return wide > 0.5 && high > 0.5 ? [`"${nameOf(one)}" lies over "${nameOf(two)}"`] : [];
+          })
+        );
+        return [...out, ...over];
+      });
+      expect(faults, `the Threads tab's head in a ${box} px box at ${width} px`).toEqual([]);
     }
   } finally {
     await alice.close();
