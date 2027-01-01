@@ -479,7 +479,8 @@ function noteRead(event: QueryCacheNotifyEvent): void {
   failedReads.set(query, { error, gone, nextPage });
 }
 
-export function failedRead(query: Query | undefined): FailedRead | undefined {
+function failedRead(client: QueryClient, queryKey: QueryKey): FailedRead | undefined {
+  const query = client.getQueryCache().find({ exact: true, queryKey });
   return query === undefined ? undefined : failedReads.get(query);
 }
 
@@ -493,9 +494,7 @@ export function useFailedRead(queryKey: QueryKey): FailedRead | undefined {
       }),
     [client, queryHash]
   );
-  return useSyncExternalStore(subscribe, () =>
-    failedRead(client.getQueryCache().find({ exact: true, queryKey }))
-  );
+  return useSyncExternalStore(subscribe, () => failedRead(client, queryKey));
 }
 
 const waitingForPaused = new WeakSet<QueryClient>();
