@@ -3765,7 +3765,7 @@ func (c *campaign) checkLife(shape tableShape, r campaignPlannedRun) time.Durati
 	cfg := c.st.Config
 	life := cfg.runLife(shape) - campaignLifeMargin - time.Duration(cfg.Clone+cfg.Warmup+cfg.Window) - c.laterSteps(shape, r)
 	life -= max(0, campaignMaxWarmup-time.Duration(cfg.Warmup))
-	return life
+	return life - c.searchReadWait(r)
 }
 
 func (c *campaign) rerunBound(host *campaignJob, cut bool) (time.Duration, error) {

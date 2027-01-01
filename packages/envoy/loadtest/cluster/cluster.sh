@@ -492,6 +492,7 @@
 #                 [--mix-top-up FILE]
 #                 --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D [--embed-query-delays FILE] [--production-answers FILE]
 #                 --stub-embed-documents-latency D [--webhook-rates FILE | --webhook-no-record WHY]
+#                 [--expect-search-read TEXT]
 #                 [--background-multiple M --phase-duration T --embed-pending N [--phase-mix FILE]
 #                  [--background-base FILE --phase-pending P]]
 #       For a run whose copy is up (its Dispatch scaled above 0), on either database. Replays
@@ -731,6 +732,14 @@
 #       container's start: until then it walks whole tables. After 30 minutes the run ends, naming the
 #       server; it ends after 2 minutes where a server logged no line of its jobs. A server whose jobs
 #       hold no such step is not waited for. start-tables.json holds each server's seconds.
+#       --expect-search-read TEXT, the message of the line that a server logs once it has read the pages
+#       of search_items into the database machine's memory, as a worker does once after each start of
+#       the database: the servers are rolled and the load starts only after one of them has logged it
+#       since the database's start (pg_postmaster_start_time). After 20 minutes the run ends, naming the
+#       line and that start. A later step on the same start does not wait again, and no load waits for
+#       it after a restart inside its step: prewarm-report then gives the seconds from the database's
+#       start to the line. Without the flag, and for --base-build, nothing waits. start-tables.json's
+#       search_read says which.
 #       The CI lane (cilane.sh): after the copy is up and before anything of the window, every run
 #       reads the copy's CI lane through loadgen ci-lane in the runner, behind the copy target guard,
 #       a refusal of which stops the run before load: the view ci_lane_serving, the generation, op
@@ -2691,6 +2700,7 @@ START_TABLES_WORKER_JOB=worker-start-tables START_TABLES_WORKER=/work/worker-sta
 START_TABLES_LIMIT_SECONDS=1800 START_TABLES_MARGIN_SECONDS=600
 DECISIONS_STEP_FILE=decisions-step.json
 DECISIONS_STEP_LIMIT_SECONDS=1800 DECISIONS_STEP_JOBS_SECONDS=120 DECISIONS_STEP_POLL_SECONDS=5
+SEARCH_READ_FILE=search-read.json SEARCH_READ_LIMIT_SECONDS=1200 SEARCH_READ_POLL_SECONDS=5
 # shellcheck disable=SC2016 # awk's variables
 DECISIONS_STEP_LINES='
 index($0, " msg=\"dispatch: jobs\" ") { runs = index($0, "decision step") ? "true" : "false" }
@@ -4940,8 +4950,55 @@ replay_decisions_step() {
   fi
 }
 
+search_read_line() { [ -n "$REPLAY_BASE_BUILD" ] || printf '%s' "${OPT[expect-search-read]:-}"; }
+
+database_start() {
+  local script
+  # shellcheck disable=SC2016 # expanded by the runner's sh
+  script=$(printf '# database-start\n%s\n/work/loadgen start-tables -dsn-file "$f" -database-start\n' "$COPY_DSN_ENV_PREFIX")
+  runner_exec sh -c "$script" sh
+}
+
+replay_search_read() {
+  local name=$1 file=$RUN_DIR/steps/$1/$SEARCH_READ_FILE kept=$RUN_DIR/$SEARCH_READ_FILE said=$RUN_DIR/tmp/search-read-$1.said line started began waited=0 pods pod at=""
+  line=$(search_read_line)
+  if [ -z "$line" ]; then
+    echo '{"expected": false}' >"$file" || die "replay-mix $name: writing $file failed"
+    note "replay-mix $name: $([ -z "$REPLAY_BASE_BUILD" ] && echo 'no --expect-search-read was given' || echo "the base's control build is held to no --expect-search-read"), so the load waits for no read of search_items into the database machine's memory"
+  else
+    started=$(database_start) && valid rfc3339 "$started" ||
+      die "replay-mix $name: when the run's database started could not be read, so whether a server has read search_items into its machine's memory since is unknown and no load was started"
+    if jq -e --arg d "$started" '.database_started_at == $d' "$kept" >/dev/null 2>&1; then
+      jq '.waited_s = 0' "$kept" >"$file" || die "replay-mix $name: writing $file failed"
+      note "replay-mix $name: the run has seen the read of search_items into the database machine's memory since the database's start at $started, at $(jq -r .read_at "$file")"
+    else
+      note "replay-mix $name: the load starts once a Dispatch server has logged '$line' since the database's start at $started, within $SEARCH_READ_LIMIT_SECONDS s"
+      began=$(now)
+      while :; do
+        pods=$(dispatch_pods_started) || pods=""
+        while IFS='|' read -r pod _; do
+          [ -n "$pod" ] || continue
+          at=$(kube_read exec "$pod" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" -since-time="$started" -timestamps 2>"$said" </dev/null |
+            awk -v said=" msg=\"$line\"" 'at == "" && index($0, said) { at = $1 } END { print at }') || at=""
+          [ -z "$at" ] || break
+        done <<<"$pods"
+        waited=$(($(now) - began))
+        [ -z "$at" ] || break
+        ((waited < SEARCH_READ_LIMIT_SECONDS)) ||
+          die "replay-mix $name: no Dispatch server of the run logged '$line' since the database's start at $started, after $waited s of waiting, so a load would measure a cold start and none was started; servers read: $(cut -d'|' -f1 <<<"$pods" | paste -sd' ')$([ ! -s "$said" ] || echo "; $(server_log_said "$said")")"
+        sleep "$SEARCH_READ_POLL_SECONDS"
+      done
+      jq -n --arg l "$line" --argjson limit "$SEARCH_READ_LIMIT_SECONDS" --arg d "$started" --arg at "$at" --arg pod "$pod" --argjson w "$waited" \
+        '{expected: true, line: $l, limit_s: $limit, database_started_at: $d, read_at: $at, pod: $pod, waited_s: $w}' >"$file" && cp -f -- "$file" "$kept" ||
+        die "replay-mix $name: writing $file failed"
+      note "replay-mix $name: $pod had read search_items into the database machine's memory at $at, after $waited s of waiting here"
+    fi
+  fi
+  runner_put "$file" "/work/steps/$name/$SEARCH_READ_FILE"
+}
+
 replay_start_tables() {
-  local name=$1 dir=$RUN_DIR/steps/$1 args=(-scope-questions -decisions-step "/work/steps/$1/$DECISIONS_STEP_FILE" -out "/work/steps/$1/$START_TABLES_FILE")
+  local name=$1 dir=$RUN_DIR/steps/$1 args=(-scope-questions -decisions-step "/work/steps/$1/$DECISIONS_STEP_FILE" -search-read "/work/steps/$1/$SEARCH_READ_FILE" -out "/work/steps/$1/$START_TABLES_FILE")
   replay_decisions_step "$name"
   if keyword_list_one; then
     note "replay-mix $name: the load starts once search_items_unwritten holds at most 500 rows (loadgen start-tables), within $START_TABLES_LIMIT_SECONDS s"
@@ -8411,7 +8468,7 @@ UP_LAYOUT_FLAGS="layout dispatch-replicas dispatch-cpu api-replicas api-cpu api-
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class runner-cpu runner-memory runner-compute-class dispatch-memory listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched db-empty attribute-spend"
-REPLAY_MIX_VALUE_FLAGS="public-projects mix phase-mix share mix-top-up search-profile rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute warmup probe hot-set-relations graph-kinds fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency embed-query-delays production-answers phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check"
+REPLAY_MIX_VALUE_FLAGS="public-projects mix phase-mix share mix-top-up search-profile rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute warmup probe hot-set-relations graph-kinds fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency embed-query-delays production-answers phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record expect-search-read ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check"
 
 layout_opts() {
   local memory=$1 role f api worker
@@ -9205,6 +9262,8 @@ replay_mix_check_opts() {
   ci_lane_check_opts "$cmd"
   prewindow_check_opts "$cmd"
   stub_embed_check_opts "$cmd"
+  [ -z "${OPT[expect-search-read]+set}" ] || [[ ${OPT[expect-search-read]} =~ ^[^[:space:]\"\\[:cntrl:]][^\"\\[:cntrl:]]*$ ]] ||
+    die "$cmd: --expect-search-read '${OPT[expect-search-read]}' is not the whole message of a server's log line, with no double quote, backslash or control character"
   named_day_check "$cmd" mix embed-sample webhook-rates
   [ -z "${OPT[phase-mix]:-}" ] || named_day_check "$cmd" phase-mix webhook-rates
 }
@@ -10373,6 +10432,7 @@ replay_mix_run() {
   ! mix_registers_fewer "$mix" || fewer=fewer
   session_list_start "$name" "/work/steps/$name/$base" "$sess" "$hour" "$fewer"
 
+  replay_search_read "$name"
   stub_embed_start "$name"
   [ -z "${OPT[fleet]:-}" ] || replay_mix_fleet_up "$name"
   file_store_rewrite "$name"

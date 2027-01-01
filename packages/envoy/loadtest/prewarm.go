@@ -47,6 +47,7 @@ type prewarmReport struct {
 	UntilWalkable           *untilWalkable         `json:"until_walkable,omitempty"`
 	ToPrewarmEnd            *prewarmToEnd          `json:"to_prewarm_end,omitempty"`
 	SearchCheck             prewarmSearchCheck     `json:"search_check"`
+	SearchRead              *searchRead            `json:"search_read,omitempty"`
 	BaseBuild               bool                   `json:"base_build"`
 	Offered                 []prewarmOfferedMinute `json:"offered"`
 	Unmeasured              string                 `json:"unmeasured,omitempty"`
@@ -168,6 +169,7 @@ func prewarmReportCommand(ctx context.Context, args []string, tokenSource func(c
 	walkableFlag := fs.String("walkable", "", "loadgen graph-walkable -wait's output, taken after the restart: when the restarted server had made every meaning graph walkable (required, but with -base-build)")
 	baseBuild := fs.Bool("base-build", false, "the run's build is the base's control build: "+baseBuildNote+"; the return waits on no meaning graph, and -walkable and -prewarm-rate are refused")
 	prewarmRateFlag := fs.String("prewarm-rate", "", "loadgen prewarm-rate's output for the step, whose last_pass_end, the prewarm's last pass line, ends to_prewarm_end (default: none, to_prewarm_end unmeasured)")
+	searchReadLine := fs.String("search-read-line", "", "the message a server logs once it has read search_items into the database machine's memory after a start of the database; search_read gives its seconds from -walkable's server_started, or no read_at where the step's logs hold none since (default: no search_read)")
 	fs.Usage = func() {
 		w := fs.Output()
 		_, _ = fmt.Fprintln(w, "usage: loadgen prewarm-report -step <dir> -name <name> -restart-at <t> -accepting-at <t> (-ready-at <t> | -ready-from-log -project <p> -instance <name>) (-walkable <graph-walkable.json> [-prewarm-rate <file>] | -base-build)")
@@ -236,7 +238,9 @@ JSON fields:
   cut's cause), and the record's bytes_read, bytes_left and projected_end, null for a prewarm that
   ended; unmeasured, saying why,
   where the prewarm's end is not known), search_check (the search's own check: count_5xx from
-  -accepting-at, limit_s, passed and why), and base_build (whether -base-build was given).`)
+  -accepting-at, limit_s, passed and why), search_read (with -search-read-line: line,
+  database_started_at, read_at, pod and since_database_start_s), and base_build (whether
+  -base-build was given).`)
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -269,6 +273,8 @@ JSON fields:
 		return fmt.Errorf("-recover-within must be above 0, not %s", *recoverWithin)
 	case *baseBuild && *prewarmRateFlag != "":
 		return errors.New("-prewarm-rate goes with a build that prewarms its meaning graphs; -base-build's has none")
+	case *baseBuild && *searchReadLine != "":
+		return errors.New("-search-read-line goes with a build that reads search_items into memory; -base-build's is held to none")
 	case *baseBuild && *walkableFlag != "":
 		return errors.New("-walkable goes with a build whose search reaches meaning graphs; -base-build's has none to wait on")
 	case !*baseBuild && *walkableFlag == "":
@@ -321,6 +327,11 @@ JSON fields:
 		for _, g := range walkable.Graphs {
 			if g.Large && !g.Walkable {
 				report.GraphsStillCold = append(report.GraphsStillCold, g)
+			}
+		}
+		if *searchReadLine != "" {
+			if report.SearchRead, err = searchReadInStep(*step, *searchReadLine, walkable.ServerStarted); err != nil {
+				return err
 			}
 		}
 	}
@@ -576,7 +587,7 @@ func cloudSQLReadyFilter(project, instance string) string {
 		strconv.Quote(project+":"+instance), strconv.Quote("projects/"+project+"/logs/cloudsql.googleapis.com%2Fpostgres.log"), strconv.Quote(readyLogText))
 }
 
-func readStepFamilyLines(step string, family routeFamily, window reportWindow) ([]requestLine, error) {
+func eachStepLogLine(step string, each func(path, line string)) ([]string, error) {
 	logs, err := filepath.Glob(filepath.Join(step, finalLogPrefix+"*"+finalLogSuffix))
 	if err != nil {
 		return nil, err
@@ -584,8 +595,6 @@ func readStepFamilyLines(step string, family routeFamily, window reportWindow) (
 	if len(logs) == 0 {
 		return nil, fmt.Errorf("the step %s holds no Dispatch pod log, %s<pod>%s", step, finalLogPrefix, finalLogSuffix)
 	}
-	var out []requestLine
-	held := false
 	for _, path := range logs {
 		f, err := openStepLog(path)
 		if err != nil {
@@ -594,20 +603,32 @@ func readStepFamilyLines(step string, family routeFamily, window reportWindow) (
 		sc := bufio.NewScanner(f)
 		sc.Buffer(make([]byte, 1<<16), 1<<20)
 		for sc.Scan() {
-			line, ok := parseRequestLine(time.Time{}, strings.TrimSpace(sc.Text()))
-			if !ok {
-				continue
-			}
-			held = held || inWindow(line.At, window.From, window.To)
-			if classifyRoute(line.Method, line.Route).Family == family {
-				out = append(out, line)
-			}
+			each(path, strings.TrimSpace(sc.Text()))
 		}
 		err = sc.Err()
 		_ = f.Close()
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
+	}
+	return logs, nil
+}
+
+func readStepFamilyLines(step string, family routeFamily, window reportWindow) ([]requestLine, error) {
+	var out []requestLine
+	held := false
+	logs, err := eachStepLogLine(step, func(_, text string) {
+		line, ok := parseRequestLine(time.Time{}, text)
+		if !ok {
+			return
+		}
+		held = held || inWindow(line.At, window.From, window.To)
+		if classifyRoute(line.Method, line.Route).Family == family {
+			out = append(out, line)
+		}
+	})
+	if err != nil {
+		return nil, err
 	}
 	if !held {
 		return nil, errors.New(noRequestLine(logs, window))

@@ -1479,17 +1479,25 @@ shape_prewarm_setting() {
 }
 
 shape_prewarm_report() {
-  local id=$1 step=/work/steps/prewarm-$1 rate=()
+  local id=$1 step=/work/steps/prewarm-$1 rate=() line read=() report
   local files=("prewarm-$1.json" "prewarm-arm-$1.json" "graphs-warm-$1.json" "$(prewarm_log_file "prewarm-$1")")
   ! prewarm_rate_written "prewarm-$id" || files+=("$(prewarm_rate_file "prewarm-$id")")
   if [ "$id" = "$SHAPE_PAST_60" ]; then
     files+=("prewarm-end-$id.json")
     ! prewarm_rate_written "prewarm-$id" || rate=(-prewarm-rate "$step/$(prewarm_rate_file "prewarm-$id")")
   fi
+  line=$(search_read_line)
+  [ -z "$line" ] || read=(-search-read-line "$line")
   note "shape: the prewarm step $id's report (loadgen prewarm-report)"
   runner_exec -t "$STEP_FILES_SECONDS" /work/loadgen prewarm-report -step "$step" -name "$id" -restart-at "$PREWARM_REQUESTED_AT" -accepting-at "$PREWARM_ACCEPTING_AT" -ready-at "$PREWARM_READY_AT" \
-    -walkable "$step/graphs-warm-$id.json" ${rate[@]+"${rate[@]}"} -out "$step/prewarm-$id.json" ||
+    -walkable "$step/graphs-warm-$id.json" ${rate[@]+"${rate[@]}"} ${read[@]+"${read[@]}"} -out "$step/prewarm-$id.json" ||
     die "shape: loadgen prewarm-report of the prewarm step $id failed (above)"
+  if [ -n "$line" ]; then
+    report=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$step/prewarm-$id.json") &&
+      report=$(jq -c '.search_read | if .read_at == null then empty else . end' <<<"$report") ||
+      die "shape: reading the prewarm step $id's report of the read of search_items failed"
+    [ -z "$report" ] || printf '%s\n' "$report" >"$RUN_DIR/$SEARCH_READ_FILE" || die "shape: writing $RUN_DIR/$SEARCH_READ_FILE failed"
+  fi
   step_job_files "prewarm-$id" "${files[@]}"
 }
 

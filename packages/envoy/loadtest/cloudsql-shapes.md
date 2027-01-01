@@ -157,6 +157,9 @@ Before the worker starts, here and in `prepare`, a table that came from another 
 A server build before legion#10962 runs the decisions step, which walks whole tables in the first tick of each worker.
 So no load starts before each server whose log line `dispatch: jobs` names that step has logged `dispatch: decisions step finished tick` with `succeeded=true` since its start: after 30 minutes the run ends with the server named, and a build without the step is not waited for.
 *start-tables.json* holds each such server's seconds from its start to that line, the time from the worker's start until the count was reached, the count before the load, and how many documents have a row in `document_scope_questions`, which holds no run.
+With `--expect-search-read TEXT`, the message that a server logs once it has read the pages of `search_items` into the database machine's memory, the load also waits for that line: a worker reads them once after each start of the database.
+A line from before the database's start does not count, and after 20 minutes the run ends with the line named; the campaign takes those 20 minutes from a run's life.
+After the restart inside a prewarm step the load goes on without that wait, as production's does, and *prewarm-restart.json*'s `search_read` gives the seconds from the database's start to the line, or no `read_at` where none came.
 For a build without that setting, and at another value than `one`, nothing waits; for a database without a table the file says so. The campaign's result and the shapes report post these lines.
 Then it measures the most bytes the instance sends as *network-limit.json* (`loadgen server-network`): one pod takes rows that the server makes itself on 32 connections for a minute.
 The measured step also gives what one of Dispatch's database sessions takes of the instance's memory, and how much is left for the file cache ([below](#what-one-database-session-takes)).

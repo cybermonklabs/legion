@@ -670,6 +670,7 @@ go_library(
         "search_pool_file.go",
         "search_pools.go",
         "search_profile.go",
+        "search_read.go",
         "search_record.go",
         "search_recounts.go",
         "search_sampler.go",
