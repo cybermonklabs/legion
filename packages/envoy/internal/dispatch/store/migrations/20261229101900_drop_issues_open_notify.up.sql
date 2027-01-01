@@ -15,3 +15,4 @@ set local lock_timeout = '3s';
 drop trigger issues_open_notify on issues;
 -- squawk-ignore ban-drop-function
 drop function issues_open_notify();
+delete from public.comments where false;
