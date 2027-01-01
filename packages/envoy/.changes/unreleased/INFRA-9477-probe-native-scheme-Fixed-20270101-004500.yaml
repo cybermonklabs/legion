@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The probe's session on the native path reads a server that is written without a scheme as the first
+  server of its list says, as every other connection of the probe does. Before, it read one in a `ws`
+  or `wss` list as `nats`, so its dial of that server timed out.
+time: 2027-01-01T00:45:00Z
+custom:
+  Issue: INFRA-9477

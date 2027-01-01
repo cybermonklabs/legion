@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1064,6 +1065,28 @@ func TestTheNativeSessionDialsTheHubByNameThroughTheProxy(t *testing.T) {
 	t.Cleanup(conn.Close)
 	if requests := through.Requests(); len(requests) != 1 || requests[0].Address != "hub.example:4222" {
 		t.Errorf("the proxy was asked for %+v, want hub.example:4222 by its name", requests)
+	}
+}
+
+func TestTheNativeSessionDialsAServerWithNoSchemeAsTheFirstOfItsList(t *testing.T) {
+	t.Parallel()
+	var upgrades atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") == "websocket" {
+			upgrades.Add(1)
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(server.Close)
+	servers := []string{"ws://hub.example:8080", strings.TrimPrefix(server.URL, "http://")}
+	dial := nativeDials(servers, nativeID, func(string) (string, bool) { return "", false })[1]
+	conn, err := dial(testwait.Context(t), nativeclient.Rights{Context: strings.Repeat("0", 64)}, nativeclient.Events{Push: func([]byte) {}, Lost: func(error) {}, Failed: func(error) {}})
+	if err == nil {
+		conn.Close()
+		t.Fatal("the dial of a server that refuses each websocket succeeded")
+	}
+	if upgrades.Load() == 0 {
+		t.Errorf("the server was asked for no websocket; the dial ended with %v", err)
 	}
 }
 
