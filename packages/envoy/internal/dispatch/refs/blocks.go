@@ -1333,14 +1333,14 @@ func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown s
 	return PlanDocumentWindows(artifactID, title, markdown, blocks).WriteLast(ctx, tx)
 }
 
-// documentWindowBatch is the most windows that one transaction writes ahead of a document's last ones. The
-// transaction holds the document's owner, and the first write of a window takes about 0.2 ms.
+// documentWindowBatch is the most windows that one transaction writes or deletes ahead of a document's last ones.
+// The transaction holds the document's owner, and the first write of a window takes about 0.2 ms.
 const documentWindowBatch = 2000
 
-// DocumentWindows writes the windows of one read of a document in transactions of a bounded size, so that the
-// number of its blocks does not decide how long its owner is held. WriteLast alone deletes the windows that the
-// document no longer has, stamps the version and clears the marker. So a document whose windows were begun and
-// not ended stays owed them, and a later pass writes none of the begun ones again.
+// DocumentWindows writes the windows of one read of a document in transactions of a bounded size, so that
+// neither the blocks it has nor those it lost decide how long its owner is held. WriteLast alone stamps the
+// version and clears the marker. So a document whose windows were begun and not ended stays owed them, and a
+// later pass writes none of the begun ones again.
 type DocumentWindows struct {
 	artifactID string
 	left       ownerWindows
@@ -1351,10 +1351,41 @@ func PlanDocumentWindows(artifactID, title, markdown string, blocks []pmdoc.Bloc
 	return &DocumentWindows{artifactID: artifactID, left: windowsOf(artifactID, documentWindows(title, markdown, blocks))}
 }
 
-// WritesAhead says whether WriteAhead is due before WriteLast.
-func (w *DocumentWindows) WritesAhead() bool { return len(w.left.rows) > documentWindowBatch }
+// WriteAhead writes or deletes one batch, for the caller to commit. It answers false, with nothing written, where
+// WriteLast alone is left. The deletes come last, so a search in between still finds the text that stands.
+func (w *DocumentWindows) WriteAhead(ctx context.Context, tx pgx.Tx) (bool, error) {
+	if len(w.left.rows) > documentWindowBatch {
+		return true, w.writeBatch(ctx, tx)
+	}
+	rows, err := tx.Query(ctx, droppedWindows(storedOrQueuedWindows, "$3")+` limit $4`,
+		DocumentWindowKind, w.artifactID, w.left.ids, documentWindowBatch+1)
+	if err != nil {
+		return false, fmt.Errorf("list the dropped windows of document %s: %w", w.artifactID, err)
+	}
+	dropped, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return false, fmt.Errorf("list the dropped windows of document %s: %w", w.artifactID, err)
+	}
+	if len(dropped) <= documentWindowBatch {
+		return false, nil
+	}
+	return true, w.deleteBatch(ctx, tx, dropped[:documentWindowBatch])
+}
 
-func (w *DocumentWindows) WriteAhead(ctx context.Context, tx pgx.Tx) error {
+func (w *DocumentWindows) deleteBatch(ctx context.Context, tx pgx.Tx, batch []string) error {
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		queueWindowLocks(b, DocumentWindowKind, w.artifactID)
+		restore := b.QueueStatementTimeout(windowsStatementTimeout)
+		b.Queue(fmt.Sprintf("delete a batch of the dropped windows of document %s", w.artifactID),
+			`delete from embeddings where kind = $1 and id = any($2::text[])`, DocumentWindowKind, batch)
+		restore()
+		queueDequeue(b, DocumentWindowKind, w.artifactID,
+			`array(select id from public.embedding_queue_windows($1, $2) where id <> all($3::text[]))`, batch)
+		return nil
+	})
+}
+
+func (w *DocumentWindows) writeBatch(ctx context.Context, tx pgx.Tx) error {
 	batch, err := json.Marshal(w.left.rows[:documentWindowBatch])
 	if err != nil {
 		return fmt.Errorf("encode a batch of the windows of document %s: %w", w.artifactID, err)
@@ -1540,28 +1571,40 @@ func queueOwnerWindows(b *store.WriteBatch, kind, ownerKey string, windows owner
 	return nil
 }
 
-// queueDroppedQueuedWindows deletes the owner's queued windows that ids does not name. The delete runs inside a function,
-// whose generic plan would compare each queued window with every id, so it is planned for its values.
+// queueDroppedQueuedWindows deletes the owner's queued windows that ids does not name.
 func queueDroppedQueuedWindows(b *store.WriteBatch, kind, ownerKey string, ids []string) {
+	queueDequeue(b, kind, ownerKey, `$3::text[]`, ids)
+}
+
+// queueDequeue deletes the owner's queued windows but those that the SQL of kept names, which reads ids as $3. The
+// delete runs inside a function, whose generic plan would compare each queued window with every kept id, so it is
+// planned for its values.
+func queueDequeue(b *store.WriteBatch, kind, ownerKey, kept string, ids []string) {
 	b.Queue("plan the delete of the dropped queued windows for its values", planForItsValues)
 	b.Queue(fmt.Sprintf("delete the dropped queued windows of %s %s", kind, ownerKey),
-		`select embedding_windows_dequeue($1, $2, $3::text[])`, kind, ownerKey, ids)
+		`select embedding_windows_dequeue($1, $2, `+kept+`)`, kind, ownerKey, ids)
 	b.Queue("plan the statements after it as the session does", planAsTheSession)
 }
 
-func droppedWindows(wanted string) string {
+const storedWindows = `
+				select id from embeddings
+				where kind = $1 and kind in ` + WindowKinds + ` and split_part(id, '#', 1) = $2`
+
+const storedOrQueuedWindows = storedWindows + `
+				union
+				select id from public.embedding_queue_windows($1, $2)`
+
+func droppedWindows(stored, wanted string) string {
 	return `
 			select stored.id
-			from (
-				select id from embeddings
-				where kind = $1 and kind in ` + WindowKinds + ` and split_part(id, '#', 1) = $2
+			from (` + stored + `
 			) stored
 			full join unnest(` + wanted + `::text[]) as wanted (id) on wanted.id = stored.id
 			where wanted.id is null
 		`
 }
 
-type windowRow struct {
+type windowToWrite struct {
 	Suffix string   `json:"suffix"`
 	Text   string   `json:"text"`
 	Covers []string `json:"covers"`
@@ -1569,15 +1612,15 @@ type windowRow struct {
 
 // ownerWindows are the windows to write for an owner, and the ids of all that it keeps.
 type ownerWindows struct {
-	rows []windowRow
+	rows []windowToWrite
 	ids  []string
 }
 
 func windowsOf(ownerKey string, windows []itemblocks.Window) ownerWindows {
-	kept := ownerWindows{rows: make([]windowRow, 0, len(windows)), ids: make([]string, 0, len(windows))}
+	kept := ownerWindows{rows: make([]windowToWrite, 0, len(windows)), ids: make([]string, 0, len(windows))}
 	places := make(map[string]int, len(windows))
 	for _, window := range windows {
-		written := windowRow{Suffix: window.IDSuffix, Text: window.Text, Covers: window.Covers}
+		written := windowToWrite{Suffix: window.IDSuffix, Text: window.Text, Covers: window.Covers}
 		// A block can carry the very id that names a piece of a longer one (itemblocks.Windows), and
 		// one insert cannot write a row twice.
 		if place, named := places[window.IDSuffix]; named {
@@ -1605,7 +1648,7 @@ func windowsStatement(kind, ownerKey string, windows ownerWindows, state blockSt
 			on conflict (kind, owner_key) do update
 			  set block_state = excluded.block_state, written_at = excluded.written_at
 		),
-		gone as materialized (` + droppedWindows("$4") + `),
+		gone as materialized (` + droppedWindows(storedWindows, "$4") + `),
 		dropped as (
 			delete from embeddings e using gone where e.kind = $1 and e.id = gone.id
 		)
@@ -1632,10 +1675,10 @@ const documentBlockState = `coalesce(v.version::text, '')`
 // when the column arrived. The one statement that writes a document's windows clears it,
 // beside the stamp of the version those windows were written from (WriteDocumentWindows,
 // writeWindows), so the clear and the windows cannot come apart; that statement's own
-// `dropped` is the only delete of a window row in the server, and a route that removes one
-// otherwise marks its owner here, or this read will not see it. The marker of a retired
-// document that holds no block index is cleared alone, with no window written
-// (SettleUnindexedDocumentWindows).
+// `dropped` is the only delete of a window row in the server beside DocumentWindows' batches, which
+// leave the marker standing, and a route that removes one otherwise marks its owner here, or this
+// read will not see it. The marker of a retired document that holds no block index is cleared
+// alone, with no window written (SettleUnindexedDocumentWindows).
 //
 // The reading this replaced decided owedness from state - whether a stamp stood at the
 // version the blocks are indexed at, and whether a window row existed at all - which is two

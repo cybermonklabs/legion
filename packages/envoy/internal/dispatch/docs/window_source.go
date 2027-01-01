@@ -193,9 +193,13 @@ func (s *Service) lockReadSource(ctx context.Context, source *windowSource, arti
 func (s *Service) writeSourceWindows(ctx context.Context, source *windowSource, artifactID, settings string) (stands bool, err error) {
 	title := source.owner.Name
 	windows := refs.PlanDocumentWindows(artifactID, title, source.text.markdown, source.text.blocks)
-	for windows.WritesAhead() {
-		if err := windows.WriteAhead(ctx, source.tx); err != nil {
+	for {
+		ahead, err := windows.WriteAhead(ctx, source.tx)
+		if err != nil {
 			return false, err
+		}
+		if !ahead {
+			return true, windows.WriteLast(ctx, source.tx)
 		}
 		if s.overtaken(artifactID, source.schema) {
 			return false, nil
@@ -210,7 +214,6 @@ func (s *Service) writeSourceWindows(ctx context.Context, source *windowSource, 
 			return false, nil
 		}
 	}
-	return true, windows.WriteLast(ctx, source.tx)
 }
 
 func (s *Service) readWindowSource(ctx context.Context, artifactID string, liveIDs bool) (source windowSource, err error) {
