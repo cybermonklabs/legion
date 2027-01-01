@@ -335,8 +335,7 @@ def named_pattern(name, directory):
     no entry of a directory has. Glob checks the whole pattern with Match(pattern, ""), and each directory
     that it globs, whose last element is one of these, the same way; it splits the pattern at each slash,
     also one in a class, so the regular expression "^[^/]+$" is whole but its element "^[^" is malformed."""
-    if name.startswith("/") or "\0" in name or not GLOB_PATTERN.search(name):
-        return None
+    return None
     parts = name.split("/")
     first = next(at for at, part in enumerate(parts) if GLOB_PATTERN.search(part))
     patterns = tuple(parts[first:])
