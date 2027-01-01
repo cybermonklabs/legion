@@ -124,14 +124,21 @@ func (h *Here) start(ctx context.Context, build Build) (err error) {
 	if h.build = build; err != nil || len(h.dropped) > 0 {
 		return err
 	}
-	return h.on(ctx, func(db *pgx.Conn) error { return h.index(ctx, h.Log, db) })
+	if err := h.on(ctx, func(db *pgx.Conn) error { return h.index(ctx, h.Log, db) }); err != nil {
+		return err
+	}
+	h.Log.built(h.serving.said(indexBuilt))
+	return nil
 }
 
 func (h *Here) index(ctx context.Context, log *Log, db *pgx.Conn) error {
 	if err := Searched(ctx, log, db, searchedStill, searchedEvery); err != nil {
 		return err
 	}
-	return Indexed(ctx, log, db, IndexWait{Still: indexedStill, Most: indexedMost, Repair: h.Indexed, Every: searchedEvery, Close: h.CloseRepair})
+	if err := Indexed(ctx, log, db, IndexWait{Still: indexedStill, Most: indexedMost, Repair: h.Indexed, Every: searchedEvery, Close: h.CloseRepair}); err != nil {
+		return err
+	}
+	return Built(ctx, log, db, builtStill, searchedEvery)
 }
 
 // Alone stops the servers first: a worker would add its own pages to those of a write.

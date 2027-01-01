@@ -79,6 +79,7 @@ echo "$*" >>"$F/verbs"
 case $1 in
 start | rollout)
   touch "$F/up"
+  echo '{"message":"dispatch: built an owed index","index":"public.an_index","table":"public.graph_tuples","took":"2s"}' >>"$F/root/log"
   [ -e "$F/silent" ] || echo '{"message":"dispatch: version pass deferred"}' >>"$F/root/log" ;;
 up) echo '{"data": {"run": "a-run"}}' >"$F/configmap/lock" ;;
 replay-mix) rm -f "$F/up" ;;
@@ -269,6 +270,9 @@ func TestARunInTheClusterMovesItsServersByTheCommandsAndMeasuresInTheOtherPod(t 
 		t.Fatal(err)
 	}
 
+	if said := c.out.String(); strings.Count(said, `"what":"the indexes that the worker has to build","missing":0`) != 4 || !strings.Contains(said, `"what":"an index that the worker built","index":"an_index","table":"graph_tuples","took":2000`) {
+		t.Errorf("after one of its four starts the program does not say that each index stands, or how long the worker took: %s", said)
+	}
 	if longest != 90*time.Minute {
 		t.Errorf("the list of public projects has to hold for %v at the longest; want the whole load", longest)
 	}

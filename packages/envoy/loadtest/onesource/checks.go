@@ -1,7 +1,11 @@
 package onesource
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"maps"
 	"math"
 	"regexp"
@@ -54,7 +58,9 @@ const (
 	searchedEvery = 10 * time.Second
 	indexedStill  = 10 * time.Minute
 	indexedMost   = 4 * time.Hour
+	builtStill    = 15 * time.Minute
 	settledEvery  = time.Minute
+	saidOnce      = 5 * time.Minute
 )
 
 // Ready refuses a copy that holds short answers already, and one that is not Fair.
@@ -160,6 +166,11 @@ and (coalesce(s.last_analyze, '-infinity') < $1 or $2 and c.relkind <> 'p' and c
 	return nil
 }
 
+const notBuilt = `select d.index_name from public.index_build_declarations d
+	where not exists (select from pg_index i join pg_class c on c.oid = i.indexrelid join pg_namespace n on n.oid = c.relnamespace join pg_class t on t.oid = i.indrelid
+		where n.nspname = d.schema and c.relname = d.index_name and t.relname = d.table_name and i.indisvalid)
+	and d.index_name <> all($1::text[])`
+
 // Whole refuses a database in which an index is missing or invalid. dropped are those that the control
 // has dropped itself.
 func Whole(ctx context.Context, db *pgx.Conn, dropped ...string) error {
@@ -168,8 +179,7 @@ func Whole(ctx context.Context, db *pgx.Conn, dropped ...string) error {
 		sql  string
 		args []any
 	}{
-		{"an index that a migration declares is not built", `select count(*) from public.index_build_declarations d where d.index_name <> all($1::text[]) and to_regclass(quote_ident(d.schema) || '.' || quote_ident(d.index_name)) is null`,
-			[]any{append([]string{""}, dropped...)}},
+		{"an index that a migration declares is not built", `select count(*) from (` + notBuilt + `) x`, []any{append([]string{""}, dropped...)}},
 		{"an index is invalid", `select count(*) from pg_index where not indisvalid`, nil},
 	} {
 		var wrong int64
@@ -223,10 +233,7 @@ var ownBlocks = []Word{"ask_block_state", "comment_block_state", "message_block_
 // Indexed waits until the worker has given each old question, comment and message the index of its
 // blocks, by which the server shows some facts of them.
 func Indexed(ctx context.Context, log *Log, db *pgx.Conn, wait IndexWait) error {
-	const (
-		step     = "the index of the blocks"
-		saidOnce = 5 * time.Minute
-	)
+	const step = "the index of the blocks"
 	if wait.Close {
 		if err := CloseRepair(ctx, log, db); err != nil {
 			return err
@@ -273,6 +280,91 @@ func Indexed(ctx context.Context, log *Log, db *pgx.Conn, wait IndexWait) error 
 		}
 		if err := pause(ctx, wait.Every); err != nil {
 			return err
+		}
+	}
+}
+
+// Built waits until each index that a migration declares stands. A migration only notes an index of a
+// large table, and the worker builds it after its start. Built gives up once no index build has moved for
+// still and no index has come. It waits for none that the control has dropped.
+func Built(ctx context.Context, log *Log, db *pgx.Conn, still, every time.Duration, dropped ...string) error {
+	const step = "the indexes that the worker has to build"
+	began, said := time.Now(), time.Time{}
+	least, last, moved := math.MaxInt, "", began
+	for {
+		missing, err := column(ctx, db, notBuilt+` order by 1`, append([]string{""}, dropped...))
+		if err != nil {
+			return Fail(step, err)
+		}
+		builds, err := building(ctx, db)
+		if err != nil {
+			return Fail(step, err)
+		}
+		var now string
+		for _, one := range builds {
+			now += one.at + ";"
+		}
+		if len(missing) < least || now != last {
+			least, last, moved = min(least, len(missing)), now, time.Now()
+		}
+		if len(missing) == 0 || time.Since(said) >= saidOnce {
+			said = time.Now()
+			log.Say(step, Count("missing", len(missing)), Millis("waited", time.Since(began)))
+			for _, one := range builds {
+				log.Say("an index build goes on", Name("index", Word(one.index)), Name("table", Word(one.table)), Name("phase", Word(one.phase)))
+			}
+		}
+		switch {
+		case len(missing) == 0:
+			return nil
+		case time.Since(moved) >= still:
+			return Refuse("no index build moves, and these indexes are still missing: " + Word(strings.Join(missing, " ")))
+		}
+		if err := pause(ctx, every); err != nil {
+			return err
+		}
+	}
+}
+
+type indexBuild struct{ index, table, phase, at string }
+
+func building(ctx context.Context, db *pgx.Conn) ([]indexBuild, error) {
+	rows, err := db.Query(ctx, `select coalesce(c.relname, '')::text, coalesce(t.relname, '')::text, p.phase, concat_ws(' ', p.pid, p.phase, p.lockers_done, p.blocks_done, p.tuples_done, p.partitions_done)
+		from pg_stat_progress_create_index p left join pg_class c on c.oid = p.index_relid left join pg_class t on t.oid = p.relid
+		where p.datid = (select oid from pg_database where datname = current_database()) order by p.pid`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (one indexBuild, err error) {
+		return one, row.Scan(&one.index, &one.table, &one.phase, &one.at)
+	})
+}
+
+const indexBuilt = "dispatch: built an owed index"
+
+func (l *Log) built(lines [][]byte) {
+	for _, line := range lines {
+		var one struct{ Index, Table, Took string }
+		err := json.Unmarshal(line, &one)
+		took, wrong := time.ParseDuration(one.Took)
+		index, table := one.Index[strings.LastIndex(one.Index, ".")+1:], one.Table[strings.LastIndex(one.Table, ".")+1:]
+		if err != nil || wrong != nil || !catalogName.MatchString(index) || !catalogName.MatchString(table) {
+			l.Say("nobody can read what the worker says of an index that it built")
+			continue
+		}
+		l.Say("an index that the worker built", Name("index", Word(index)), Name("table", Word(table)), Millis("took", took))
+	}
+}
+
+func linesWith(log io.Reader, words string) (found [][]byte) {
+	lines := bufio.NewReader(log)
+	for {
+		line, err := lines.ReadBytes('\n')
+		if bytes.Contains(line, []byte(words)) {
+			found = append(found, line)
+		}
+		if err != nil {
+			return found
 		}
 	}
 }

@@ -1037,6 +1037,10 @@ The program waits for that, and stops once the rows that wait have not fallen fo
 A build can also write the windows of the meanings again, once for its release.
 `one-source-lists` waits for the end of that too, at most `-index-within`, since it would work beside each measurement.
 `values-kept` does not wait: it compares no window, and says so.
+`migrate` only notes an index of a large table, and the worker builds it after its start.
+`one-source-lists` waits until each index that *index_build_declarations* names stands and is valid, before any `vacuum` and before it measures.
+Every five minutes its log says how many are missing and which one is being built, and at the end how long the worker took for each.
+It stops once no index build has moved and no index has come for 15 minutes.
 
 Before its first request, the load reads from the copy which items it may use, for each hour anew.
 That may take `-load-ready-within`, 30 minutes.

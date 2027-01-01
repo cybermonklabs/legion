@@ -413,7 +413,7 @@ func (t *There) serve(ctx context.Context, build Build) error {
 	if err := t.deferred(ctx, since); err != nil {
 		return err
 	}
-	if err := t.searched(ctx); err != nil {
+	if err := t.searched(ctx, since); err != nil {
 		return err
 	}
 	if t.distant == nil {
@@ -525,13 +525,38 @@ func (t *There) pods(ctx context.Context, which string) ([]string, error) {
 	return names, nil
 }
 
-func (t *There) searched(ctx context.Context) error {
-	return t.on(ctx, func(db *pgx.Conn) error {
+func (t *There) searched(ctx context.Context, since time.Time) error {
+	if err := t.on(ctx, func(db *pgx.Conn) error {
 		if err := Searched(ctx, t.Log, db, searchedStill, searchedEvery); err != nil {
 			return err
 		}
-		return Indexed(ctx, t.Log, db, IndexWait{Still: indexedStill, Most: indexedMost, Repair: t.Indexed, Every: searchedEvery, Close: t.CloseRepair})
-	})
+		if err := Indexed(ctx, t.Log, db, IndexWait{Still: indexedStill, Most: indexedMost, Repair: t.Indexed, Every: searchedEvery, Close: t.CloseRepair}); err != nil {
+			return err
+		}
+		return Built(ctx, t.Log, db, builtStill, searchedEvery, t.dropped...)
+	}); err != nil {
+		return err
+	}
+	workers, err := t.pods(ctx, serverPods+t.Worker)
+	if err != nil {
+		return err
+	}
+	for _, worker := range workers {
+		said, err := t.said(ctx, worker, since)
+		if err != nil {
+			return err
+		}
+		t.Log.built(linesWith(bytes.NewReader(said), indexBuilt))
+	}
+	return nil
+}
+
+func (t *There) said(ctx context.Context, worker string, since time.Time) ([]byte, error) {
+	said, err := t.got(ctx, "exec", worker, "-c", "envoy-dispatch", "--", "/opt/loadgen/loadgen", "server-log-read", "-dir", "/var/run/server-log", "-since-time", since.UTC().Format(time.RFC3339))
+	if err != nil {
+		return nil, Fail("the log of a worker", err)
+	}
+	return said, nil
 }
 
 func (t *There) deferred(ctx context.Context, since time.Time) error {
@@ -541,9 +566,9 @@ func (t *There) deferred(ctx context.Context, since time.Time) error {
 	}
 	for _, worker := range workers {
 		for end := time.Now().Add(t.Deferred); ; {
-			said, err := t.got(ctx, "exec", worker, "-c", "envoy-dispatch", "--", "/opt/loadgen/loadgen", "server-log-read", "-dir", "/var/run/server-log", "-since-time", since.UTC().Format(time.RFC3339))
+			said, err := t.said(ctx, worker, since)
 			if err != nil {
-				return Fail("the log of a worker", err)
+				return err
 			}
 			if bytes.Contains(said, []byte(passDeferred)) {
 				break
@@ -910,12 +935,10 @@ func (t *There) serveAgain(ctx context.Context, build Build) error {
 	if t.serving && t.build == build {
 		return nil
 	}
-	dropped := t.dropped
-	t.dropped = nil
-	if err := t.serve(ctx, build); err != nil || len(dropped) == 0 {
+	if err := t.serve(ctx, build); err != nil || len(t.dropped) == 0 {
 		return err
 	}
-	return t.Drop(ctx, dropped)
+	return t.Drop(ctx, t.dropped)
 }
 
 func (t *There) judged(ctx context.Context, judge []string, report string) (Judged, error) {
@@ -981,7 +1004,7 @@ func (t *There) Roll(ctx context.Context, from, to Build) (Waits, error) {
 		return waits, Fail("moving the servers to a later build", err)
 	}
 	t.build = to
-	if err := errors.Join(t.deferred(ctx, since), t.searched(ctx), t.carry(ctx, to)); err != nil {
+	if err := errors.Join(t.deferred(ctx, since), t.searched(ctx, since), t.carry(ctx, to)); err != nil {
 		return waits, err
 	}
 	return waits, t.knows(ctx)

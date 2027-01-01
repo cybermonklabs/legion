@@ -153,6 +153,73 @@ func TestADatabaseWithAMissingIndexIsNotMeasured(t *testing.T) {
 	}
 }
 
+func TestNothingIsMeasuredBeforeTheWorkerHasBuiltEachIndex(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	waited := func() (string, error) {
+		var log bytes.Buffer
+		err := onesource.Built(context.Background(), onesource.NewLog(&log, time.Now), conn, 50*time.Millisecond, 10*time.Millisecond)
+		return log.String(), err
+	}
+	if said, err := waited(); err != nil || strings.Count(said, "\n") != 1 || !strings.Contains(said, `"missing":0`) {
+		t.Errorf("a database that every migration has seen: %v, %q", err, said)
+	}
+	mustExec(t, conn, `create table public.owing (v int); insert into public.owing values (1), (1); create table public.another (v int); create index elsewhere on public.another (v);
+		insert into index_build_declarations (version, schema, table_name, index_name, owed_since) values (1, 'public', 'owing', 'twice', now()), (1, 'public', 'owing', 'elsewhere', now())`)
+	if _, err := conn.Exec(context.Background(), `create unique index concurrently twice on public.owing (v)`); err == nil {
+		t.Fatal("an index of two equal rows is unique")
+	}
+	if said, err := waited(); err == nil || err.Error() != "no index build moves, and these indexes are still missing: elsewhere twice" || !strings.Contains(said, `"missing":2`) {
+		t.Errorf("an index that is invalid and one of another table: %v, %q", err, said)
+	}
+	mustExec(t, conn, `drop index public.twice, public.elsewhere; create index twice on public.owing (v); create index elsewhere on public.owing (v)`)
+	if said, err := waited(); err != nil || !strings.Contains(said, `"missing":0`) {
+		t.Errorf("once both stand: %v, %q", err, said)
+	}
+}
+
+func TestTheWaitForTheIndexesGoesOnWhileABuildMovesOrFewerAreMissing(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, moves, missing string
+		ends                 bool
+	}{
+		{"a build that moves", `nextval('beside.polls')`, `select 'owed' as index_name where (select last_value from beside.polls) < 12`, true},
+		{"a build that stands still", `nextval('beside.polls') * 0`, `select 'owed' as index_name where (select last_value from beside.polls) < 1000`, false},
+		{"fewer are missing at each look", `nextval('beside.polls') * 0`, `select 'owed_' || n as index_name from generate_series((select last_value from beside.polls), 11) n`, true},
+	} {
+		conn := connected(t)
+		mustExec(t, conn, `alter table public.index_build_declarations rename to gone; create schema beside; create sequence beside.polls;
+			create view public.index_build_declarations as select 'public' as schema, 'owing' as table_name, x.index_name from (`+c.missing+`) x;
+			create view beside.pg_stat_progress_create_index as select pg_backend_pid() as pid, (select oid from pg_database where datname = current_database()) as datid, 'public.comments'::regclass::oid as relid,
+				'public.comments_pkey'::regclass::oid as index_relid, 'building index: loading tuples in tree'::text as phase, 0 as lockers_done, `+c.moves+` as blocks_done, 0 as tuples_done, 0 as partitions_done;
+			set search_path = beside, pg_catalog, public`)
+		var log bytes.Buffer
+		err := onesource.Built(context.Background(), onesource.NewLog(&log, time.Now), conn, 50*time.Millisecond, 20*time.Millisecond)
+		if ended := err == nil; ended != c.ends {
+			t.Errorf("%s: %v, %q", c.name, err, log.String())
+		}
+		if want := `"index":"comments_pkey","table":"comments","phase":"building index: loading tuples in tree"`; !strings.Contains(log.String(), want) {
+			t.Errorf("%s: the log lacks %s: %q", c.name, want, log.String())
+		}
+	}
+}
+
+func TestTheLogNamesEachIndexThatTheWorkerBuiltWithItsTime(t *testing.T) {
+	t.Parallel()
+	var log bytes.Buffer
+	onesource.SayBuilt(onesource.NewLog(&log, time.Now), `{"message":"dispatch: building an owed index","index":"public.first","table":"public.graph_tuples"}
+{"message":"dispatch: built an owed index","index":"public.first","table":"public.graph_tuples","took":"3m1.5s"}
+{"message":"dispatch: built an owed index","index":"a planted word","table":"public.graph_tuples","took":"1s"}
+{"message":"dispatch: built an owed index","index":"public.third","table":"public.graph_tuples","took":"a planted word"}
+{"message":"dispatch: built an owed index","index":"public.fourth`)
+	said := log.String()
+	if strings.Count(said, "\n") != 4 || !strings.Contains(said, `"what":"an index that the worker built","index":"first","table":"graph_tuples","took":181500`) ||
+		strings.Count(said, "nobody can read what the worker says of an index") != 3 || strings.Contains(said, "planted") {
+		t.Errorf("the log says %q", said)
+	}
+}
+
 func TestNothingIsMeasuredBeforeEachTextFileHasItsRowOfTheSearch(t *testing.T) {
 	t.Parallel()
 	conn := connected(t)

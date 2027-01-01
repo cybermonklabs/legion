@@ -1,7 +1,6 @@
 package onesource
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -12,7 +11,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -87,6 +85,7 @@ const (
 type Serving struct {
 	*Process
 	Base string
+	said func(words string) [][]byte
 }
 
 // Serve starts a server of the build in this role, for the database at dsn, and waits until it
@@ -98,7 +97,8 @@ func (s *Station) Serve(ctx context.Context, build Build, role, dsn string) (*Se
 	}
 	base := fmt.Sprintf("http://127.0.0.1:%d", port)
 	name := Word("dispatch-" + string(build) + "-" + role)
-	logged := s.logSize(name)
+	from := s.logSize(name)
+	said := func(words string) [][]byte { return s.logged(name, from, words) }
 	process, err := Start(name, s.Dir, s.Program(build), slices.Concat(s.Settings, []string{"DATABASE_URL=" + dsn, "DISPATCH_LISTEN_HOST=127.0.0.1",
 		fmt.Sprintf("DISPATCH_PORT=%d", port), "DISPATCH_SERVER_URL=" + base, "DISPATCH_ROLES=" + role, "DISPATCH_MIGRATE_STEP=on", "DISPATCH_VERSION_PASS=off"}))
 	if err != nil {
@@ -108,12 +108,12 @@ func (s *Station) Serve(ctx context.Context, build Build, role, dsn string) (*Se
 		return nil, errors.Join(err, process.Stop())
 	}
 	if role != "api" {
-		deferred := func(context.Context) bool { return s.logged(name, logged, passDeferred) }
+		deferred := func(context.Context) bool { return len(said(passDeferred)) > 0 }
 		if err := process.Until(ctx, s.Deferred, deferred); err != nil {
 			return nil, errors.Join(Fail("the server did not say that it leaves the old versions of documents alone", err), process.Stop())
 		}
 	}
-	return &Serving{Process: process, Base: base}, nil
+	return &Serving{Process: process, Base: base, said: said}, nil
 }
 
 func freePort(ctx context.Context) (int, error) {
@@ -146,25 +146,16 @@ func (s *Station) logSize(name Word) int64 {
 	return file.Size()
 }
 
-func (s *Station) logged(name Word, from int64, words string) bool {
+func (s *Station) logged(name Word, from int64, words string) [][]byte {
 	file, err := os.Open(filepath.Join(s.Dir, string(name)+".log"))
 	if err != nil {
-		return false
+		return nil
 	}
 	defer func() { _ = file.Close() }()
 	if _, err := file.Seek(from, 0); err != nil {
-		return false
+		return nil
 	}
-	lines := bufio.NewReader(file)
-	for {
-		line, err := lines.ReadString('\n')
-		if strings.Contains(line, words) {
-			return true
-		}
-		if err != nil {
-			return false
-		}
-	}
+	return linesWith(file, words)
 }
 
 // Migrate runs the build's migrations.

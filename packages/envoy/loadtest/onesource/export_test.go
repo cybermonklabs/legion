@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -362,6 +363,9 @@ func AsWrite(turn *Turn, ms float64) *Turn {
 	}
 	return turn
 }
+
+// SayBuilt prints what the log of a worker says of each index that it built.
+func SayBuilt(log *Log, said string) { log.built(linesWith(strings.NewReader(said), indexBuilt)) }
 
 // PutAt names the item of a turn.
 func PutAt(turn *Turn, item string, stands ...Stand) { turn.item.Item, turn.item.Stands = item, stands }
