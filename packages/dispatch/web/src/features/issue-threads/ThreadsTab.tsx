@@ -566,9 +566,11 @@ export default function ThreadsTab({
     return () => resized.disconnect();
   }, [heights, listElement]);
   const entryOf = new Map(list.rows.map((entry) => [threadsRowId(entry.row), entry]));
+  const rowsSeen = useRef(new Map<string, string>());
+  const recordsSeen = useRef(new Map<string, string>());
   const recordOf = (id: string) => {
     const entry = entryOf.get(id);
-    return entry === undefined ? undefined : entryRecord(entry);
+    return entry === undefined ? recordsSeen.current.get(id) : entryRecord(entry);
   };
   const atOf = (row: InboxListRow) =>
     entryOf.get(rowId(row))?.thread?.reply.created_at ?? rowLastActivityAt(row);
@@ -639,10 +641,12 @@ export default function ThreadsTab({
   const steady = rowsRead && list.settled && !list.partFailed && !list.refreshFailed;
   const reading = record !== undefined && !composing;
   const inBox = (selector: string) => box?.querySelector<HTMLElement>(selector) ?? null;
-  const rowIdOf = (threadId: string | undefined) => {
-    const entry = list.rows.find((each) => entryRecord(each) === threadId);
-    return entry === undefined ? undefined : threadsRowId(entry.row);
-  };
+  for (const entry of list.rows) {
+    rowsSeen.current.set(entryRecord(entry), threadsRowId(entry.row));
+    recordsSeen.current.set(threadsRowId(entry.row), entryRecord(entry));
+  }
+  const rowIdOf = (threadId: string | undefined) =>
+    threadId === undefined ? undefined : rowsSeen.current.get(threadId);
   const searchField = () => {
     const field = inBox("[data-issue-threads-head] input[type='search']");
     return field?.checkVisibility?.() === false ? null : field;
@@ -842,6 +846,7 @@ export default function ThreadsTab({
       waiting={list.waiting}
     />
   );
+  const paneShown = record !== undefined && !(automatic && steady && shownRecords.length === 0);
   const pane = composing ? (
     <NewThreadPane
       issueKey={issueKey}
@@ -850,8 +855,7 @@ export default function ThreadsTab({
         if (threadId !== undefined) handle.current?.openWithoutRow(rowIdOf(threadId) ?? threadId);
       }}
     />
-  ) : record === undefined ||
-    (automatic && steady && shownRecords.length === 0) ? null : openedHandoff !== undefined ? (
+  ) : !paneShown ? null : openedHandoff !== undefined ? (
     <HandoffPane handoff={openedHandoff} key={openedHandoff.id} />
   ) : openedRow === undefined ? (
     paneNote(opened, looped)
@@ -873,9 +877,15 @@ export default function ThreadsTab({
           kind: "item",
           owner: { issue: { key: issueKey, title } },
         }
-      : openedRow === undefined
-        ? undefined
-        : threadRow(openedRow);
+      : openedRow !== undefined
+        ? threadRow(openedRow)
+        : !paneShown
+          ? undefined
+          : {
+              id: rowIdOf(record) ?? record,
+              kind: "item",
+              owner: { issue: { key: issueKey, title } },
+            };
   return (
     <InboxAskWrites>
       <PaintMark value="issue-panel-content">
@@ -904,13 +914,14 @@ export default function ThreadsTab({
             candidates={shown}
             composing={composing}
             documentAddress={(row) => {
-              if (row !== undefined) {
-                const entry = entryOf.get(threadsRowId(row));
-                return entry === undefined || isHandoffEntry(entry)
+              const focused = handle.current?.focusedRow()?.dataset.inboxRow;
+              const entry = entryOf.get(focused ?? (row === undefined ? "" : threadsRowId(row)));
+              if (entry !== undefined) {
+                return isHandoffEntry(entry)
                   ? undefined
                   : rowDocumentAddress(entry.facts ?? entry.row, artifacts);
               }
-              return reading && opened?.kind === "row"
+              return focused === undefined && reading && opened?.kind === "row"
                 ? rowDocumentAddress(opened.facts, artifacts)
                 : undefined;
             }}

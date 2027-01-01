@@ -52,6 +52,7 @@ export interface PhoneBarFocus {
 export function useListFocus<Row extends ListRow>({
   bulkBarRef,
   byId,
+  openItem,
   columns,
   composing,
   dismissedRowIndex,
@@ -77,6 +78,7 @@ export function useListFocus<Row extends ListRow>({
 }: {
   bulkBarRef: RefObject<HTMLElement | null>;
   byId: ReadonlyMap<string, Row>;
+  openItem: () => Row | undefined;
   columns: boolean;
   composing: boolean;
   dismissedRowIndex: (id: string) => number;
@@ -449,7 +451,8 @@ export function useListFocus<Row extends ListRow>({
   /** The row the keys act on: the one the column is showing, or the one holding the focus. */
   const handRow = (): Row | undefined => {
     const id = keysOnShownRow ? paneSelection.selectedNow.current : focusedRow()?.dataset.inboxRow;
-    return id === undefined ? undefined : byId.get(id);
+    if (id === undefined) return undefined;
+    return byId.get(id) ?? (keysOnShownRow ? openItem() : undefined);
   };
   /** Where the Inbox's keys act: the reading column while it is on - the Snooze in its card's
    *  head band, and Open page and Copy reference in that head's More, and the answer form of whatever it is showing - else the row holding

@@ -488,7 +488,8 @@ export function usePaneSelection<Row extends ListRow>({
   const takeUnlisted = (visible: readonly PlacedRow<Row>[]): boolean => {
     if (keepsUnlisted(visible)) return true;
     const id = address.item;
-    if (!opensUnlisted || id === undefined || id === shownItem.current) return false;
+    if (!opensUnlisted || id === undefined) return false;
+    if (id === shownItem.current && id !== selectedId) return false;
     if (listedRows.current.some((placed) => idOf(placed.row) === id)) return false;
     shownItem.current = id;
     unlisted.current = id;

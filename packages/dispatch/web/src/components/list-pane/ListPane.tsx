@@ -302,6 +302,22 @@ const NO_REASONS: ListViewport = { leaving: never };
 
 const noAddress = (): undefined => undefined;
 
+interface DrawnControl {
+  readonly control: string | null;
+  readonly name: string;
+}
+
+function controlName(element: Element): string {
+  return element.getAttribute("aria-label") ?? element.textContent?.trim() ?? "";
+}
+
+function drawnControl(box: HTMLElement, { control, name }: DrawnControl): HTMLElement | undefined {
+  const drawn = box.querySelectorAll<HTMLElement>(
+    control === null ? "button" : `[data-control="${CSS.escape(control)}"]`
+  );
+  return [...drawn].find((each) => controlName(each) === name);
+}
+
 function isReadingItem<Row extends ListRow>(subject: Row | ReadingItem): subject is ReadingItem {
   return subject.kind === "item";
 }
@@ -481,7 +497,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     presented: drawn,
     region: regionRef,
     replyUnderWay: (row) => acts.replyUnderWay(row, list),
-    rowsReady: ready,
+    rowsReady: active && ready,
     snoozeRefused: acts.snoozeRefused,
     snoozing: acts.snoozing,
   });
@@ -595,6 +611,10 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     listRef,
     listScroller,
     mode,
+    openItem: () => {
+      const shown = handle.current === null ? undefined : subjectOf?.(handle.current);
+      return shown === undefined || isReadingItem(shown) ? undefined : shown;
+    },
     ownSend,
     paneRef,
     paneScroller,
@@ -608,11 +628,20 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     startOpenTiming,
     tightHead,
   });
-  const opener = useRef<{ readonly element: HTMLElement | undefined; readonly id: string }>(
-    undefined
-  );
+  const opener = useRef<{
+    readonly control: DrawnControl | undefined;
+    readonly element: HTMLElement | undefined;
+    readonly id: string;
+  }>(undefined);
   const openWithoutRow = (id: string, element?: HTMLElement) => {
-    opener.current = { element, id };
+    opener.current = {
+      control:
+        element === undefined
+          ? undefined
+          : { control: element.getAttribute("data-control"), name: controlName(element) },
+      element,
+      id,
+    };
     paneSelection.openUnlisted(id);
   };
   const focusRow = (id: string) => {
@@ -629,7 +658,14 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     if (opened === undefined || paneSelection.paneId === opened.id) return;
     opener.current = undefined;
     if (paneSelection.paneId !== undefined || !focusLost()) return;
-    if (opened.element?.isConnected === true) opened.element.focus({ preventScroll: true });
+    const around = regionRef.current?.parentElement;
+    const element =
+      opened.element?.isConnected === true
+        ? opened.element
+        : around === null || around === undefined || opened.control === undefined
+          ? undefined
+          : drawnControl(around, opened.control);
+    element?.focus({ preventScroll: true });
   });
   const { answerReach, backApplies, cardHand, cardScope, keys, listKeys } = useListKeys({
     active,
