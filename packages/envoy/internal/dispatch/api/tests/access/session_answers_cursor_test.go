@@ -261,13 +261,17 @@ func TestWithdrawAnswerLeavesAnUnfollowedAskUnfollowedAtACut(t *testing.T) {
 	apitest.RequireTaken(t, "withdraw the answer after unfollowing", response, http.StatusOK)
 	rig.Settle(t)
 
-	path := "/api/v2/asks/" + askID + "?include=thread"
+	path := "/api/v1/asks/" + askID
 	for _, target := range []string{path, testserver.WithAsOf(t, path, apitest.DatabaseCut(t, f.Database))} {
 		read := apitest.DispatchRequest(t, f.Handler, http.MethodGet, target, nil, "alice")
 		apitest.RequireTaken(t, target, read, http.StatusOK)
-		ask := apitest.DecodeBody[displaymodel.AskV2](t, read)
-		if ask.Thread == nil || len(ask.Thread.Followers) != 0 {
-			t.Errorf("%s returned thread %+v, want a thread with no followers", target, ask.Thread)
+		got := apitest.DecodeBody[struct {
+			Ask       model.Ask           `json:"ask"`
+			Followers []model.AskFollower `json:"followers"`
+		}](t, read)
+		if got.Ask.ID != askID || got.Ask.State != "open" || len(got.Followers) != 0 {
+			t.Errorf("%s returned ask %s in state %s with followers %+v, want the reopened ask with no followers",
+				target, got.Ask.ID, got.Ask.State, got.Followers)
 		}
 	}
 }
