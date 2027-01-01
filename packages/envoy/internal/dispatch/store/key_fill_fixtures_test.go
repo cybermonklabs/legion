@@ -532,3 +532,46 @@ func endStepsBeforeDirectPosts(t *testing.T, database *Store) {
 	changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select unnest($1::text[]), now(), now()
 		on conflict (table_name) do update set started_at = coalesce(key_fills.started_at, now()), done_at = now()`, append(RowSecurityClasses.stepsBeforeDirectPosts(), MovedPostWritersStep))
 }
+
+func requireBulkSeedCopyEquivalence(t *testing.T, database *Store) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, `create type public.bulk_seed_detail as (held text, changed text);
+		create table public.bulk_seed_shape (
+			id bigint generated always as identity primary key,
+			detail public.bulk_seed_detail,
+			names text[],
+			metadata json,
+			derived bigint generated always as (id * 2) stored
+		);
+		insert into public.bulk_seed_shape (id, detail, names, metadata) overriding system value values
+			(0, row('old field', 'old value')::public.bulk_seed_detail, '[2:3]={a,b}', '{"b":0,"a":1,"a":2}')`); err != nil {
+		t.Fatal(err)
+	}
+	fixture := keyFillClone{relation: "bulk_seed_shape", row: map[string]string{
+		"id":       `nextval('public.bulk_seed_shape_id_seq')`,
+		"detail":   `jsonb_build_object('changed', 'new value')`,
+		"metadata": `case when n % 2 = 0 then original.value -> 'metadata' else 'null'::jsonb end`,
+	}}
+	if err := cloneKeyFillRows(ctx, tx, fixture, 1, 3); err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	var complete, nullMetadata, copiedMetadata int
+	if err := tx.QueryRow(ctx, `select array_agg(id order by id),
+		count(*) filter (where (detail).held is null and (detail).changed = 'new value' and names::text = '{a,b}' and derived = id * 2),
+		count(*) filter (where metadata is null),
+		count(*) filter (where metadata::text = '{"a": 2, "b": 0}')
+		from public.bulk_seed_shape where id <> 0`).Scan(&ids, &complete, &nullMetadata, &copiedMetadata); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ids, []int64{1, 2, 3}) || complete != 3 || nullMetadata != 2 || copiedMetadata != 1 {
+		t.Fatalf("bulk seed copies: IDs %v, full rows %d, null metadata %d, copied metadata %d, want [1 2 3], 3, 2, 1", ids, complete, nullMetadata, copiedMetadata)
+	}
+	t.Log("bulk seed equivalence: exact nested replacement, canonical array, nullable JSON, generated column and three sequence values")
+}
