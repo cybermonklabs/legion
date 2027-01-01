@@ -22,7 +22,7 @@ import { isCheck, isStatement, lineWordsRaw, type TreeNode } from "./issue-tree"
 import { NodeGlyph } from "./NodeGlyph";
 import { type LineNames, oneLineCut, referenceStandIns, useOneLineBox } from "./one-line";
 import { useOutlineRequest } from "./outline-request";
-import { authorText, CAP, pageChrome, pressLine } from "./page-structure";
+import { authorText, CAP, pageChrome } from "./page-structure";
 import {
   CONTENTS_MARK_WORDS,
   CONTROL_LABELS,
@@ -258,7 +258,7 @@ export function ContentsList({
           {CONTROL_LABELS.contents}
         </h2>
         <PaletteScope name="page">
-          <span className={pressLine} {...pageChrome}>
+          <span {...pageChrome}>
             <Switch
               checked={focusBranch}
               label={CONTROL_LABELS.focus_branch}
@@ -311,6 +311,7 @@ export function ContentsList({
                 />
               ))}
               {holds ? (
+                // biome-ignore lint/plugin/native-control: the fold mark of a tree row, 12 px wide so that the row's words keep their place, and no Tab stop, since the arrow keys fold the row; the shared IconButton is 28 px wide
                 <button
                   aria-label={folded.has(node.id) ? CONTROL_LABELS.unfold : CONTROL_LABELS.fold}
                   className={`h-8 w-3 shrink-0 text-center text-xs ${pageQuietText}`}

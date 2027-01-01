@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Legion binds implementation roles assigned to attest work as checkers and keeps the configured role type for session reuse.
+  Repository overlays follow the built-in checker instructions, and replacements supply their own role text. Both keep the requirement for an independent subagent to review any behavior-neutral cleanup.
+time: 2027-01-01T09:27:00Z
+custom:
+  Issue: INFRA-3570
