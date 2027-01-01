@@ -56,7 +56,7 @@ read_releases() {
   ((last <= ${#versions[@]})) || last=${#versions[@]}
   query='query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {'
   for ((index = first; index < last; index++)); do
-    query+=" r$index: release(tagName: \"$prefix${versions[index]}\") { isDraft isPrerelease }"
+    query+=" r$index: release(tagName: \"$prefix${versions[index]}\") { isDraft isPrerelease publishedAt }"
   done
   query+=' } }'
   requests=$((requests + 1)) asked=$last
@@ -71,7 +71,7 @@ read_releases() {
     .data.repository as $answers
     | range($first; $last) as $index
     | $answers["r\($index)"]
-    | if . == null then "none" elif .isDraft then "draft" elif .isPrerelease then "unpublished" else "public" end' \
+    | if . == null then "none" elif .isDraft then "draft" elif .isPrerelease then "unpublished" else ("public:" + (.publishedAt // "")) end' \
     "$work/github-answer")
   mapfile -t -O "$first" states <<< "$answers"
 }
@@ -87,7 +87,7 @@ gh_http_status() {
 read_release() {
   requests=$((requests + 1))
   if ! states[$1]=$(gh api "repos/$repo/releases/tags/$2" --jq \
-    'if .draft == false and .prerelease == false then "public"
+    'if .draft == false and .prerelease == false then ("public:" + (.published_at // ""))
      elif .draft == true or .prerelease == true then "unpublished"
      else error("invalid release state") end' 2> "$work/github-error"); then
     [[ $(gh_http_status "$work/github-error") == 404 ]] || { cat "$work/github-error" >&2; exit 1; }
@@ -201,7 +201,7 @@ fi
 sorted=$(printf '%s\n' "${!tag_objects[@]}" | sort -rV)
 versions=() states=() requests=0 asked=0 reached=0
 [ -z "$sorted" ] || mapfile -t versions <<< "$sorted"
-base='' previous=0.0.0 reservation='' highest_merged='' shipped=false
+base='' previous=0.0.0 published_at='' reservation='' highest_merged='' shipped=false
 for ((index = 0; index < ${#versions[@]}; index++)); do
   reached=$((index + 1))
   candidate=${versions[index]}
@@ -213,9 +213,9 @@ for ((index = 0; index < ${#versions[@]}; index++)); do
   ((index < asked)) || read_releases "$index"
   [ "${states[index]}" != draft ] || read_release "$index" "$tag"
   case ${states[index]} in
-    public)
+    public:*)
       if is_ancestor "$tag_commit" "$commit"; then
-        base=$tag_commit previous=$candidate
+        base=$tag_commit previous=$candidate published_at=${states[index]#public:}
         break
       elif is_ancestor "$commit" "$tag_commit"; then
         shipped=true
@@ -303,7 +303,7 @@ if [ -z "$content_decision" ] && [ ${#npm_packages[@]} -gt 0 ] && [ "$#" -eq 0 ]
       content_decision=changed
     fi
   else
-    content_decision=$("$root/release-pack-decision.sh" "${pre_build_args[@]}" "$package" "$previous" "${npm_packages[@]}") || {
+    content_decision=$("$root/release-pack-decision.sh" --published-at "$published_at" "${pre_build_args[@]}" "$package" "$previous" "${npm_packages[@]}") || {
       printf 'release-plan.sh: pack comparison failed for %s; cannot establish prior content\n' "$package" >&2
       exit 1
     }

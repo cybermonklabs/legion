@@ -159,9 +159,13 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 			for _, variant := range []struct {
 				name   string
 				hooked bool
-			}{{"with the flush hook", true}, {"with no hook", false}} {
+				delay  time.Duration
+			}{{"with the flush hook", true, wait}, {"with no hook", false, wait}, {"at the flush reply", false, 0}} {
 				hooked := variant.hooked
 				t.Run(variant.name, func(t *testing.T) {
+					// Distinct start times expose a budget armed from the service's start.
+					// Keep the whole suite below the live hub's authorization window.
+					fake.Advance(100 * time.Millisecond)
 					start := fake.Now()
 					probeFake := clocktest.New(start)
 					flushedErr := make(chan error, 1)
@@ -172,10 +176,10 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 					var stdout, stderr bytes.Buffer
 					done := make(chan int, 1)
 					go func() {
-						done <- run(probeFake, flushed, append([]string{"--servers", url, "--wait", wait.String()}, row.args...), getenv, &stdout, &stderr)
+						done <- run(probeFake, flushed, append([]string{"--servers", url, "--wait", variant.delay.String()}, row.args...), getenv, &stdout, &stderr)
 					}()
 					exit, exited := 0, false
-					if row.exit == exitServed {
+					if row.exit == exitServed && variant.delay > 0 {
 						waitAt := start.Add(wait)
 						testwait.Until(t, "the probe's --wait armed for "+waitAt.Format(time.RFC3339Nano)+", or its exit", func() (string, bool) {
 							select {
@@ -193,14 +197,13 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 									"the connection had recorded an error when its subscribe was flushed")
 							}
 							probeFake.Set(waitAt)
-							fake.Set(waitAt)
 						}
 					}
 					if !exited {
 						exit = testwait.Receive(t, "the probe's exit", done)
 					}
 					require.Equal(t, row.exit, exit, "stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
-					if row.exit != exitServed {
+					if row.exit != exitServed || variant.delay == 0 {
 						require.Equal(t, start, probeFake.Now(), "the probe's clock moved, so the answer may have come at the wait's end")
 					}
 					for _, line := range row.output {
