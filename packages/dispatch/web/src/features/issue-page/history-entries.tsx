@@ -31,7 +31,13 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { Identifier, RunAgent, Time } from "../steps/StepsTab";
-import type { ShownState, StepRow } from "../steps/steps-model";
+import {
+  PLAN_TASK,
+  PLAN_TASK_NAME,
+  type ShownState,
+  type StepRow,
+  taskTitle,
+} from "../steps/steps-model";
 import { type HandoffFold, HistoryHandoff, NoValue } from "./HistoryHandoff";
 import type { HandoffBodyReads } from "./handoff-band";
 import type {
@@ -128,7 +134,7 @@ export function Entry({
         aria-current={marked ? "true" : undefined}
         aria-label={
           bare
-            ? `${CONTROL_LABELS.history_run}: ${CONTROL_LABELS.steps_task} ${entry.task}, ${STEP_FIELDS.step} ${entry.row.label}`
+            ? `${CONTROL_LABELS.history_run}: ${taskTitle(entry.task)}, ${STEP_FIELDS.step} ${entry.row.label}`
             : undefined
         }
         className={`${ENTRY} flex min-w-0 flex-col gap-1${mark}`}
@@ -358,6 +364,7 @@ const RESULT_COLOURS: Record<Exclude<StepRow["state"], "other">, string> = {
   failed: pageStateText.failed,
   passed: pageStateText.passed,
   running: pageStatusProgressText,
+  starting: pageStatusProgressText,
   stopped: "",
 };
 
@@ -413,8 +420,8 @@ function RunFields({ row, task }: { row: StepRow; task: string }): ReactNode {
   return (
     <dl className="flex min-w-0 flex-col gap-1 text-xs">
       <RunField field="task" label={CONTROL_LABELS.steps_task}>
-        <span className="font-semibold" {...authorText}>
-          {task}
+        <span className="font-semibold" {...(task === PLAN_TASK ? pageChrome : authorText)}>
+          {task === PLAN_TASK ? PLAN_TASK_NAME : task}
         </span>
       </RunField>
       <RunField field="step" label={STEP_FIELDS.step}>
@@ -429,7 +436,11 @@ function RunFields({ row, task }: { row: StepRow; task: string }): ReactNode {
         {row.type === "" ? <NoValue /> : <span {...authorText}>{row.type}</span>}
       </RunField>
       <RunField field="agent" label={STEP_FIELDS.agent}>
-        {row.agent === "" && row.session === "" ? (
+        {row.state === "starting" ? (
+          <span className={pageQuietText} {...pageChrome}>
+            {CONTROL_LABELS.step_no_agent}
+          </span>
+        ) : row.agent === "" && row.session === "" ? (
           <NoValue />
         ) : (
           <span className="font-mono" {...authorText}>

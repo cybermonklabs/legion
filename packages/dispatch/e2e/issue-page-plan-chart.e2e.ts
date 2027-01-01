@@ -513,7 +513,7 @@ test("while Legion's runs are read again after a gap, the Plan view's rows stay 
     const gap = await watchLiveGap(page);
     let held: Promise<void> | undefined;
     await page.route(
-      (url) => url.pathname === `/api/v1/issues/${seeded.key}/steps`,
+      (url) => url.pathname === `/api/v2/issues/${seeded.key}/runs`,
       async (route) => {
         await held;
         await route.continue();

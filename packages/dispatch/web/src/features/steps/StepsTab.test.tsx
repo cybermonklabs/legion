@@ -97,6 +97,59 @@ test("the Steps tab draws each task's runs as a table, a running run as running"
   }
 });
 
+test("the Steps tab reads starting for a run with no agent yet, and names the run that makes the plan", async () => {
+  const taken = { agent: "", ended_at: null, model: "", result: "" } as const;
+  const tab = renderTab(async () => ({
+    issue: "CORE-1",
+    tasks: [
+      {
+        document: null,
+        needs: null,
+        steps: [
+          record({
+            ...taken,
+            generation: 0,
+            id: "plan-1",
+            role: "planner",
+            step: 1,
+            task: "@plan",
+            type: "",
+          }),
+        ],
+        task: "@plan",
+      },
+      {
+        document: null,
+        needs: null,
+        steps: [
+          record({ agent: "", id: "ended", model: "", result: "stopped" }),
+          record({ ...taken, attempt: 2, id: "taken" }),
+        ],
+        task: "default",
+      },
+    ],
+  }));
+
+  try {
+    const plan = await screen.findByRole("table", { name: "Steps of the plan" });
+    const agentAndState = (table: HTMLElement) =>
+      bodyRows(table).map((cells) => [cells[1], cells[3], cells[8], cells[10]]);
+    expect(agentAndState(plan)).toEqual([["planner", "No agent yet", "starting", "—"]]);
+    expect(agentAndState(screen.getByRole("table", { name: "Steps of task default" }))).toEqual([
+      ["implementer", "—", "stopped", "unknown"],
+      ["implementer", "No agent yet", "starting", "—"],
+    ]);
+    expect(screen.getByRole("region", { name: "The plan" }).contains(plan)).toBe(true);
+    expect(screen.getAllByRole("heading").map((heading) => heading.textContent)).toEqual([
+      "The plan",
+      "Task default",
+    ]);
+    expect(document.body.textContent).not.toContain("@plan");
+  } finally {
+    tab.restore();
+  }
+});
+
 test("Steps links each attempt to its recorded session even when the agent names match", async () => {
   const tab = renderTab(async () => ({
     conversation_sessions: ["omp:original-actor", "omp:replacement-actor"],

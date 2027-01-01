@@ -1508,6 +1508,45 @@ test("the task default", () => {
   ]);
 });
 
+test("the run that makes the plan is one named row, which ends when the plan is made", () => {
+  const planning = { generation: 0, role: "planner", step: 1, task: "@plan" } as const;
+  const taken = stepRecord({
+    ...planning,
+    agent: "",
+    ended_at: null,
+    id: "taken",
+    model: "",
+    result: "",
+    started_at: clock("17:00"),
+  });
+  const made = stepRecord({
+    ...planning,
+    ended_at: clock("17:30"),
+    id: "made",
+    started_at: clock("17:00"),
+  });
+  const draw = (...records: StepRecord[]) =>
+    drawing(
+      chartOf(
+        planTaskRows({
+          blocks: undefined,
+          issue: { ...theIssue(), artifacts: [] },
+          steps: steps({ document: null, needs: null, steps: records, task: "@plan" }),
+          tasks: [],
+        })
+      )
+    );
+  expect(draw(taken)).toEqual({
+    "The plan": { actual: [t("17:00"), t("19:00")], reason: "no-estimate" },
+  });
+  expect(draw(made)).toEqual({
+    "The plan": { actual: [t("17:00"), t("17:30")], end: t("17:30"), reason: "no-estimate" },
+  });
+  expect(draw(made, { ...taken, started_at: clock("18:00") })).toEqual({
+    "The plan": { actual: [t("17:00"), t("19:00")], reason: "no-estimate" },
+  });
+});
+
 // The first test of INFRA-4116's captured read: `dispatch api --path
 // /api/v1/issues/INFRA-4116/steps`, read on 2026-11-30.
 test("a task id that names no plan task", () => {
