@@ -3628,6 +3628,29 @@ def test_a_place_for_modules_that_was_nowhere_is_said(
     assert "stays" not in record["links"]
 
 
+@pytest.mark.parametrize("above", ["packages", None], ids=["the folder above too", "the place"])
+def test_a_module_that_was_not_there_counts_where_the_stage_made_it_and_took_it_away(
+    above: str | None, root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In the next run it is not there again, unless somebody else puts it there."""
+    place = "packages/pivot"
+    monkeypatch.setattr(sys, "path", [place, *sys.path])
+    monkeypatch.setattr(sys, "path_importer_cache", {**sys.path_importer_cache})
+    if above is None:
+        (root / "packages").mkdir()
+
+    def work() -> None:
+        assert importlib.util.find_spec("seldom") is None
+        os.makedirs(place, exist_ok=True)
+        with open(f"{place}/seldom.py", "w") as file:
+            file.write("VALUE = 1")
+        importlib.invalidate_caches()
+        assert importlib.util.find_spec("seldom") is not None
+        shutil.rmtree(above or place)
+
+    assert f"{place}/seldom.py" in stage(work)["links"]
+
+
 def test_a_module_that_is_loaded_before_the_stages_is_the_hosts(
     root: pathlib.Path, stage: Finish
 ) -> None:

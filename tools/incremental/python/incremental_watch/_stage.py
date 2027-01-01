@@ -1707,6 +1707,8 @@ def _find_modules(seen: Seen) -> None:
         lists = seen.modules[look]
         is_nowhere = "/" not in name and all(one is not None and name not in one for one in lists)
         seen.found(path, _hooks.NOTHING if is_nowhere else _hooks.SOMETHING)
+        if look[0] in seen.nowhere and path in seen.made and there(path, follow=False) is None:
+            seen.absent.add(path)  # the stage made the place as well, and took both away
     if seen.modules:
         # Python asks once in a process whether a place for modules is there.
         for path in [whole(entry or ".") for entry in sys.path if isinstance(entry, str)]:
