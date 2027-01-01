@@ -21,12 +21,12 @@ import { api } from "../../api/client";
 import { userStateQuery, whoAmIQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
 import { useReadPress } from "../../components/held-press";
+import { JumpToLatest } from "../../components/JumpToLatest";
 import {
   compactInboxRowAge,
   HostedRowContext,
   InboxRowShell,
 } from "../../components/list/InboxRowFrame";
-import { JumpToLatest } from "../../components/JumpToLatest";
 import { PaintMark } from "../../components/list/paint-mark";
 import { PaneDivider } from "../../components/list-pane/PaneDivider";
 import { PhoneReadingView, type ReadingItem } from "../../components/list-pane/PhoneReadingView";
