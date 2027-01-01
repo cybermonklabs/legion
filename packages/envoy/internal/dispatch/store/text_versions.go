@@ -280,13 +280,15 @@ const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is n
 
 // WritingClientBackend is the condition, over pg_stat_activity a, of a client backend that may write a
 // row (ClientBackend). Each read that waits for the open transactions of all clients, or counts them,
-// asks for it. It leaves out two sessions of this server, neither of which writes a row of a table:
+// asks for it. It leaves out three sessions of this server, none of which commits a row of a table:
 //
 //   - A meaning graph build, whose transaction can stay open for hours and outlives the process that
 //     sent it. Once its connection has the name and the key, it sends the build of one index, the drop
 //     of that index's leftover, reads and settings of its own session, and closes (graphPass.launch).
 //   - A step of the search index compaction, open for up to SearchIndexStepTimeout
 //     (CompactSearchIndex).
+//   - The write-out of one search index, with the same limit (WriteOutSearchIndexes). It rolls back the
+//     only row that it writes, the index's in pg_class.
 //
 // So passing over them misses no event below the keyword table's reach, no event that the recipients'
 // catch-up has to update, and no write that search upkeep has to mark. The keyword fill's load signal
@@ -294,21 +296,24 @@ const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is n
 // time refused.
 //
 // A build has IndexBuildApplication, or EarlierGraphBuildApplication where an earlier release sent it,
-// and holds MeaningGraphBuildsKey, and a step has
-// SearchIndexStepApplicationName and holds the lease of the steps. The name alone proves nothing: each
-// background index build has it, and the graph pass's coordinator writes rows (markRepeatRange).
+// and holds MeaningGraphBuildsKey. A step has SearchIndexStepApplicationName and holds the lease of the
+// steps, and a write-out has SearchIndexWriteOutApplicationName and holds the lease of the write-outs.
+// The name alone proves nothing: each background index build has the build's name, and the graph pass's
+// coordinator writes rows (markRepeatRange).
 //
 // The case looks in pg_locks only for a session that has one of these names: PostgreSQL reads that whole
 // list again for each session it looks up.
 var WritingClientBackend = ClientBackend + `
-   and case when a.application_name in ('` + IndexBuildApplication + `', '` + EarlierGraphBuildApplication + `', '` + SearchIndexStepApplicationName + `')
+   and case when a.application_name in ('` + IndexBuildApplication + `', '` + EarlierGraphBuildApplication + `', '` + SearchIndexStepApplicationName + `', '` + SearchIndexWriteOutApplicationName + `')
             then not exists (select from pg_catalog.pg_locks k
                  where k.pid = a.pid and k.locktype = 'advisory' and k.granted
                    and (a.application_name in ('` + IndexBuildApplication + `', '` + EarlierGraphBuildApplication + `') and k.objsubid = 1
                         and k.classid = ` + strconv.FormatInt(MeaningGraphBuildsKey>>32, 10) + `::oid
                         and k.objid = ` + strconv.FormatInt(MeaningGraphBuildsKey&0xffffffff, 10) + `::oid
                      or a.application_name = '` + SearchIndexStepApplicationName + `'
-                        and ` + duty.LeaseHeldCondition("k", QuoteLiteral(searchIndexCompactionLease)) + `))
+                        and ` + duty.LeaseHeldCondition("k", QuoteLiteral(searchIndexCompactionLease)) + `
+                     or a.application_name = '` + SearchIndexWriteOutApplicationName + `'
+                        and ` + duty.LeaseHeldCondition("k", QuoteLiteral(searchIndexWriteOutLease)) + `))
             else true
        end`
 

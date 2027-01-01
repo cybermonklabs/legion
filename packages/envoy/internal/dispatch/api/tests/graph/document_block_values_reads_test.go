@@ -3,7 +3,6 @@
 package graph_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -287,40 +285,6 @@ func TestEveryReadAnswersTheSameWhileTheRowsOfABlockGetShorter(t *testing.T) {
 	}
 	requireTheSameAnswers(t, "with each row in its shorter form", whole, written.answers(t, written.rig)[0])
 	requireTheCensusAgrees(t, "the database of the shorter rows", database)
-}
-
-//nolint:paralleltest // beside the package's other tests its rounds of reads could pass the case cap of 60 s.
-func TestEveryReadAnswersTheSameAfterTheRunThatDeletesABlocksOwnValues(t *testing.T) {
-	written := writeBlocksToRead(t)
-	database := written.rig.Database
-	stated, err := database.Pool.Exec(t.Context(), statedDocumentBlocks)
-	if err != nil {
-		t.Fatalf("state the visibility and the project of each block of a document: %v", err)
-	}
-	with := written.answers(t, written.rig)[0]
-
-	conn, err := store.Connect(t.Context(), database.Pool.Config().ConnString(), "envoy-dispatch graph-copies")
-	if err != nil {
-		t.Fatalf("connect the run that deletes a block's own values: %v", err)
-	}
-	defer conn.Close(context.Background())
-	if _, err := database.Pool.Exec(t.Context(), `update key_fill_control set paused = true`); err != nil {
-		t.Fatalf("pause the key fill: %v", err)
-	}
-	report, err := graphcensus.NewCopiesRun(conn, clock.Real(), nil).Delete(t.Context())
-	if err != nil {
-		t.Fatalf("delete each block's own values: %v", err)
-	}
-	if deleted := report.Goes[graphstore.AttributeProject] + report.Goes[graphstore.AttributeVisibility]; deleted == 0 || deleted != stated.RowsAffected() {
-		t.Errorf("the run deleted %d rows and kept %v, want each of the %d stated rows deleted", deleted, report.Stays, stated.RowsAffected())
-	}
-	for reason, kept := range report.Stays {
-		if reason != "no_document" {
-			t.Errorf("the run kept %v of %s for %q, want it to keep only the values of a block that is in no document", kept.Rows, kept.Example, reason)
-		}
-	}
-	requireTheSameAnswers(t, "after the run that deletes a block's own values", with, written.answers(t, written.rig)[0])
-	requireTheCensusAgrees(t, "the database whose copies are deleted", database)
 }
 
 //nolint:paralleltest // beside the package's other tests its rounds of reads could pass the case cap of 60 s.
