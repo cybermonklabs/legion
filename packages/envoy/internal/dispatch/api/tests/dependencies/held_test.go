@@ -98,7 +98,7 @@ func TestEachDependencyWriteHoldsTheTreesOfItsRow(t *testing.T) {
 			t.Errorf("%s changed the wait graph: %t, want %t", kind.name, changed, !kind.keepsGraph)
 		}
 	})
-	t.Run("a close on checks whose tree another write holds", aCloseRepeatsWhileItsTreeIsHeld)
+	t.Run("a close on checks whose tree another write holds", aCloseWaitsWhileItsTreeIsHeld)
 }
 
 //nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
