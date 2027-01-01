@@ -1,0 +1,14 @@
+# nats-loss-yes-compared-without-a-lock: a yes is compared with counts that a loss under way has not committed yet, and is kept beside it.
+# package: ./internal/cipher/store/
+# must fail: TestAYesWaitsForALossThatIsUnderWay
+--- a/packages/envoy/internal/cipher/store/project_standing.go
++++ b/packages/envoy/internal/cipher/store/project_standing.go
+@@ -68,7 +68,7 @@
+ 	}
+ 	moved := false
+ 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+-		now, err := accesscount.Share(ctx, tx, names)
++		now, err := accesscount.Read(ctx, tx, names...)
+ 		if err != nil {
+ 			return err
+ 		}

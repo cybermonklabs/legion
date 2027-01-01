@@ -522,7 +522,7 @@ export function getIssueCoverage(issue: string, options: ApiOptions = {}) {
 }
 
 export async function listIssues(project: string, options: ApiOptions = {}) {
-  const answered = await get("/api/v1/issues", { query: { project } }, options);
+  const answered = await get("/api/v1/issues", { query: { project: [project] } }, options);
   if (!Array.isArray(answered)) {
     throw new Error("GET /api/v1/issues answered a page where the whole list was asked for");
   }
@@ -1334,6 +1334,17 @@ export function rotateLiveSockets(options: ApiOptions = {}) {
 
 export function quiesceDocuments(options: ApiOptions = {}) {
   return postHook("/api/v1/artifacts/_test/quiesce", {}, { as: "agent", ...options });
+}
+
+export function holdRoomLimit(full: boolean, options: ApiOptions = {}) {
+  const pattern = "/api/v1/artifacts/_test/room-limit" satisfies HookPathsOf<"put">;
+  const body: HookBody<typeof pattern, "put"> = { full };
+  return send<Answer<HookOp<typeof pattern, "put">>>(pattern, "PUT", { body }, options);
+}
+
+export function listOpenRooms(options: ApiOptions = {}) {
+  const pattern = "/api/v1/artifacts/_test/rooms" satisfies HookPathsOf<"get">;
+  return send<Answer<HookOp<typeof pattern, "get">>>(pattern, "GET", {}, options);
 }
 
 export function forgetDatabase(options: ApiOptions = {}) {

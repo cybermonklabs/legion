@@ -6,7 +6,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -62,11 +61,4 @@ func (j *writeReporter) awaitFirstWrite(publisher fastPublisher, answered <-chan
 		return <-answered, true
 	}
 	return firstAnswer{}, false
-}
-
-func (w *window) orbitAckTimeout() time.Duration {
-	if w.client.customAcknowledgementClock() {
-		return time.Hour
-	}
-	return publishAcknowledgementTimeout + time.Second
 }

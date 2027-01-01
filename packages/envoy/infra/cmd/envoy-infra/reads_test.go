@@ -23,8 +23,10 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/hubfile"
 	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 var readFloor = strings.Repeat("a", 40)
@@ -65,13 +67,15 @@ func (f fakeReleases) Compare(context.Context, string, string) (barrierread.Comp
 }
 func (fakeReleases) TagCommit(context.Context, string) (string, error) { return readCommit, nil }
 
+var readLevel, _ = natslevel.FirstDeny(bus.MailboxHoldBarrier)
+
 func readsAuthorization(t *testing.T, step natslayout.Step, users ...core.User) string {
 	t.Helper()
 	listener := core.ListenerPermissions("example-listener")
 	a := core.Authorization{Users: append([]core.User{
 		{Name: "example-listener", NKey: "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", Publish: &listener.Publish, Subscribe: &listener.Subscribe, HasSeed: true},
 		{Name: "example-auth", NKey: "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", HasSeed: true, Publish: &core.Rules{Allow: []string{"$SYS._INBOX.>"}}, Subscribe: &core.Rules{Allow: []string{"$SYS.REQ.USER.AUTH"}}},
-	}, users...), Callout: &core.AuthCallout{Issuer: "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G", XKey: "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", ServiceUser: "example-auth"}, Layout: step, LoginLevel: new(1)}
+	}, users...), Callout: &core.AuthCallout{Issuer: "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G", XKey: "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", ServiceUser: "example-auth"}, Layout: step, LoginLevel: new(readLevel)}
 	text, err := a.Render(nil)
 	require.NoError(t, err)
 	return text
@@ -89,7 +93,7 @@ func readArgs(t *testing.T, name string, fixture *censusfixturetest.Fixture) []s
 }
 
 func readingForCommand() census.Reading {
-	return census.Reading{Hub: census.Hub{Namespace: "hub", StatefulSet: "hub", UID: "hub-uid", Generation: 1}, Servers: []census.ServerReading{{Name: "hub-2", VarzAfter: &census.Varz{Now: "2026-12-23T12:00:00Z"}, Login: &census.LoginReading{Level: 1}}}}
+	return census.Reading{Hub: census.Hub{Namespace: "hub", StatefulSet: "hub", UID: "hub-uid", Generation: 1}, Servers: []census.ServerReading{{Name: "hub-2", VarzAfter: &census.Varz{Now: "2026-12-23T12:00:00Z"}, Login: &census.LoginReading{Level: readLevel}}}}
 }
 
 func TestTheReadsNameAMissingKubeconfigFile(t *testing.T) {
@@ -260,13 +264,13 @@ func TestLoginLevelBothCommandsRunTheirOwnCensusOnTheBinary(t *testing.T) {
 				client  *census.Connection
 				refuses bool
 			}{
-				{"each server at the level", 1, nil, false},
-				{"a server below the level", 0, nil, true},
-				{"an open old client", 1, &census.Connection{State: "open"}, name == "barrier-read"},
-				{"an old client ended twenty-nine minutes before", 1, &census.Connection{State: "closed", Stop: "2026-12-23T11:31:00Z"}, name == "barrier-read"},
-				{"a lower-tagged client ended twenty-nine minutes before", 1, &census.Connection{State: "closed", Stop: "2026-12-23T11:31:00Z", LoginLevel: new(0)}, name == "barrier-read"},
-				{"a client at the level that signed in before the raise", 1, &census.Connection{State: "open", LoginLevel: new(1)}, false},
-				{"a client at the level that ended ten seconds before", 1, &census.Connection{State: "closed", Stop: "2026-12-23T11:59:50Z", LoginLevel: new(1)}, false},
+				{"each server at the level", readLevel, nil, false},
+				{"a server below the level", readLevel - 1, nil, true},
+				{"an open old client", readLevel, &census.Connection{State: "open"}, name == "barrier-read"},
+				{"an old client ended twenty-nine minutes before", readLevel, &census.Connection{State: "closed", Stop: "2026-12-23T11:31:00Z"}, name == "barrier-read"},
+				{"a lower-tagged client ended twenty-nine minutes before", readLevel, &census.Connection{State: "closed", Stop: "2026-12-23T11:31:00Z", LoginLevel: new(readLevel - 1)}, name == "barrier-read"},
+				{"a client at the level that signed in before the raise", readLevel, &census.Connection{State: "open", LoginLevel: new(readLevel)}, false},
+				{"a client at the level that ended ten seconds before", readLevel, &census.Connection{State: "closed", Stop: "2026-12-23T11:59:50Z", LoginLevel: new(readLevel)}, false},
 			} {
 				t.Run(row.name, func(t *testing.T) {
 					var clients []census.Connection
@@ -282,7 +286,7 @@ func TestLoginLevelBothCommandsRunTheirOwnCensusOnTheBinary(t *testing.T) {
 					if row.refuses {
 						require.Equal(t, 1, code, stderr)
 						require.Empty(t, stdout)
-						require.Contains(t, stderr, "login level 1")
+						require.Contains(t, stderr, fmt.Sprintf("login level %d", readLevel))
 						if row.client != nil {
 							require.Contains(t, stderr, "hub-2")
 							require.Contains(t, stderr, "session")
@@ -294,7 +298,7 @@ func TestLoginLevelBothCommandsRunTheirOwnCensusOnTheBinary(t *testing.T) {
 					}
 				})
 			}
-			fixture.SetLog(commandCensusLog(1))
+			fixture.SetLog(commandCensusLog(readLevel))
 			for _, extra := range [][]string{{"--deny", "example.unknown"}, {"--rule", "example unknown rule"}, {"--hold-id", "example-never-held"}} {
 				stdout, _, code := runBinary(t, binary, env, append(slices.Clone(args), extra...)...)
 				require.Equal(t, 1, code)

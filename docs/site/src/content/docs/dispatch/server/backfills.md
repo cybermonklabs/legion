@@ -35,6 +35,10 @@ No other table has a longer limit, because a fill that asks for one more lock af
 A write that waits for the row gets it in the pause after the try that it met.
 A row that another transaction holds is no such row: the job tries it again each second, for about a minute, before it does the same.
 The log line lists the tables left out, and the leased job tries them again later.
+Until the row is filled, `waits_for` in `key_fill_control` names it too, in a line such as `a row of comments, (12,3) {"id": "…"}, could not finish within half the server's deadlock_timeout; until it is filled, the fill leaves out comments and every table that takes keys from it`.
+The log line and `waits_for` leave out each column of a primary key that the role `dispatch_reader` may not read, such as `idempotency_key` in `request_keys`.
+That column has one line for each thing that the fill waits for, and `a migration` is another one.
+To see what holds the fill, run `select paused, stopped_because, waits_for from key_fill_control;`.
 `graph_tuples`, the largest table, comes last, so an operator can pause the job once every other table is done and fill this one at another time.
 Before each batch of that table the job waits until no mark in `session_tuple_marks` is left, which a worker of its own works off, and it logs each minute how many there are.
 A walk that found a row to fill is followed by another, and the table is done after a walk that found none.
@@ -211,6 +215,19 @@ The counts that it prints are those of its committed batches, also where its las
 If the connection ends while the last commit is answered, they can be one batch too low; `graph_copies_run` then holds the right counts, and the next start prints them.
 Where it cannot read what an earlier start had deleted, it prints no counts.
 Only the backup brings deleted rows back; no read needs them.
+
+### The recipients' catch-up pass
+
+A build before this one records no recipients, so this pass (`store.CatchUpRecipients`) writes a row for each session that such a build sent a person's event to: without it, an agent's answers read would not list those items.
+It is no release pass, because the build before keeps publishing until the roll ends, and publishes again after a rollback: each process with the role `api` runs it before it serves, and then every 5 seconds for its whole life.
+The first boot reads every published event of the types that the answers read lists, and a later one only those after the pass's cursor.
+A publish records its transaction's start as `published_at`, not its commit, so the cursor stops short of the oldest open transaction that can update `events`.
+That delays no other event's rows: the next passes read the same events again.
+An item of such a build is listed within about six seconds of its publish, and until then a read at a past cut can miss it too.
+While the start of such a transaction is hidden from Dispatch's database role, the cursor stays where it is and the log says so; the boot still serves.
+While no cursor exists, an item whose own publish has such a hidden start waits until a pass can read every start.
+A failure of the pass at boot ends the boot, so the build before keeps serving.
+A session id longer than 1,905 bytes gets no row, and the pass logs its event.
 
 ### Backfilling the file text of uploaded files
 

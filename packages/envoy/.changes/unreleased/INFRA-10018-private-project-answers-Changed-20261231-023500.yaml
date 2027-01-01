@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  While a project is private, the answer of a write and the repeat of an answer Dispatch keeps name the issues that their reader may see: the refusal of a parent that would close a ring, of a priority that only `p0` may take away, of a close, and of a plan or a step that is part of another issue, the refusal of an import whose pull request is linked to other issues, and the plan that an edit of an imported plan's text answers. A refused close tells without a number that a child or a failed result of another project, or a joining pull request that it cannot name, is still open, and `count` in `blockers` is the number of the keys beside it. The recipients of a write leave out the events of a project that its caller does not see. An approval of a child's design by a session that does not see the parent's project is refused `PARENT_APPROVER_REQUIRED`, as from a session that does not hold the parent's architect claim. `PROJECT_SCOPE` says that the target does not exist or that the person is not on its project's list, in one text for both. A run report that nobody has answers `RUN_REPORT_FORBIDDEN`, the answer of another session's report, to a caller who does not see the project that works the run.
+time: 2026-12-31T02:35:00Z
+custom:
+  Issue: INFRA-10018

@@ -97,8 +97,8 @@ func TestAResumedIssuesStoppedTaskReopensOnlyOnceItsLaunchEnded(t *testing.T) {
 }
 
 // Only the release a stop or the close of the issue makes of a held task carries a release name, and a
-// daemon that starts afresh names it the same; a cancelled task and a release Dispatch requires leave
-// the name to Dispatch, and nothing reopens them (spec R57, spec.md:455).
+// daemon that starts afresh names it the same; a release Dispatch requires leaves the name to Dispatch,
+// and nothing reopens it (spec R57, spec.md:455).
 func TestATaskReleaseNamesTheStopOnlyForAHeldTaskOfAStoppedOrClosedIssue(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -119,8 +119,6 @@ func TestATaskReleaseNamesTheStopOnlyForAHeldTaskOfAStoppedOrClosedIssue(t *test
 	}{
 		{name: "stopped open issue", stoppedBy: custodyTestIssue, status: "backlog", open: true, stop: true},
 		{name: "closed issue", status: "done", stop: true},
-		{name: "cancelled task of a stopped issue", stoppedBy: custodyTestIssue, status: "backlog", open: true,
-			slot: func(s dispatch.WorkflowTaskSlot) dispatch.WorkflowTaskSlot { s.Cancelled = true; return s }},
 		{name: "required release of a stopped issue's task", stoppedBy: custodyTestIssue, status: "backlog", open: true,
 			slot: func(s dispatch.WorkflowTaskSlot) dispatch.WorkflowTaskSlot { s.ReleaseRequired = true; return s }},
 	} {

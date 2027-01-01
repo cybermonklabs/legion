@@ -70,6 +70,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/delivery/measures",
         "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/legion/legionseed",
         "//packages/envoy/internal/dispatch/legion/legiontest",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
@@ -85,24 +86,5 @@ go_test(
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
-    ],
-)
-
-# keep
-exports_files(
-    [
-        "testdata/golden_issue_parts.json",
-    ],
-    visibility = [
-        "//packages/envoy/internal/dispatch/legionfacts:__pkg__",
-    ],
-)
-
-# keep
-filegroup(
-    name = "files_testdata_main_6fe28d84_any_sql",
-    srcs = glob(["testdata/main-6fe28d84/*.sql"]),
-    visibility = [
-        "//packages/envoy/internal/dispatch/legionfacts:__pkg__",
     ],
 )
