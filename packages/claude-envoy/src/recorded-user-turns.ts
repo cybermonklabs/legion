@@ -243,12 +243,27 @@ export function createRecordedUserTurns<Effort>(
         "the mod that took this message is gone, and the line is not there",
       )
     }
+    const comesLate = async (): Promise<boolean> => {
+      const late = AbortSignal.timeout(options.lateRowMs ?? LATE_ROW_MS)
+      return await runtime.row(identity, checked, late).then(
+        () => true,
+        () => !late.aborted,
+      )
+    }
+    const endsUnsure = (error: ModRequestUnansweredError): MessageEnd => {
+      if (isEnded()) return "let go"
+      if (error instanceof ModRequestGoneError) noteUnsure()
+      else runtime.mayHaveShown(identity)
+      throw error
+    }
+    const endsUnanswered = async (error: ModRequestUnansweredError): Promise<MessageEnd> =>
+      (await comesLate()) ? "taken" : endsUnsure(error)
     const savesRefusal = async (end: Promise<MessageEnd>): Promise<MessageEnd> => {
       try {
         return await end
       } catch (error) {
         if (error instanceof NoteRefused && attempted) await runtime.attemptRefused(identity)
-        if (error instanceof ModRequestGoneError) noteUnsure()
+        if (error instanceof ModRequestUnansweredError) return endsUnsure(error)
         throw error
       }
     }
@@ -298,7 +313,11 @@ export function createRecordedUserTurns<Effort>(
         return { as: "taken", end: saved }
       } catch (error) {
         if (error instanceof MessageWithdrawn) return { as: "withdrawn", reason: error.message }
-        if (error instanceof ModRequestUnansweredError) return { as: "taken" }
+        if (error instanceof ModRequestUnansweredError) {
+          const end = endsUnanswered(error)
+          end.catch(() => undefined)
+          return { as: "taken", end }
+        }
         if (error instanceof ComposerSendUnsure) return { as: "not-known", reason: error.message }
         if (mod.turnRefused(error) || error instanceof PromptDropped) {
           return { as: "refused", reason: error.message }
@@ -310,12 +329,7 @@ export function createRecordedUserTurns<Effort>(
           await runtime.attemptRefused(identity)
           throw error
         }
-        const late = AbortSignal.timeout(options.lateRowMs ?? LATE_ROW_MS)
-        const isWritten = await runtime.row(identity, checked, late).then(
-          () => true,
-          () => !late.aborted,
-        )
-        if (!isWritten) throw error
+        if (!(await comesLate())) throw error
         return { as: "taken" }
       }
     }

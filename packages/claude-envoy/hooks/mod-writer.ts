@@ -291,6 +291,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   const storedPrompts = new Map<string, StoredPrompt>()
   const enteredPrompts = new Map<string, EnteredPrompt>()
   const appendedRows = new Set<{ readonly text: string }>()
+  const underWay = new Map<string, (error: Error) => void>()
+  const unseenPrompts = new Set<string>()
 
   const arrived = (): Arrival => ({ at: Date.now(), order: ++arrivals })
 
@@ -358,6 +360,25 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         await engine.storeDelete(old)
       }
     } catch {}
+  }
+
+  const unlessLeft = <Answer>(
+    name: WriteName | undefined,
+    answer: Promise<Answer>,
+  ): Promise<Answer> => {
+    if (name === undefined) return answer
+    const { promise, resolve, reject } = Promise.withResolvers<Answer>()
+    underWay.set(name.key, reject)
+    void answer.then(resolve, reject).then(() => {
+      if (underWay.get(name.key) === reject) underWay.delete(name.key)
+    })
+    return promise
+  }
+
+  const goesBackUnseen = (name: WriteName | undefined): boolean => {
+    if (name?.isRecorded !== true || unseenPrompts.has(name.key)) return false
+    unseenPrompts.add(name.key)
+    return true
   }
 
   const awaitRow = (
@@ -483,7 +504,10 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     delete row.quote
   }
 
-  const giveBack = (messages: readonly Pick<WatchedRow, "id" | "message" | "name">[]): void => {
+  const giveBack = (
+    messages: readonly Pick<WatchedRow, "id" | "message" | "name">[],
+    mayBeSeen = false,
+  ): void => {
     if (messages.length === 0) return
     send({
       kind: "rows-given-back",
@@ -492,6 +516,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         message.kind === "person" ? message.messageId : [],
       ),
       tokens: messages.flatMap(({ name }) => name?.token ?? []),
+      ...(mayBeSeen ? { mayBeSeen: true as const } : {}),
     })
   }
 
@@ -501,7 +526,12 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     if (!isIdleByItself()) return
     const held = [...watched].filter(([, { isHeld, isOpen }]) => isHeld && isOpen)
     for (const [key] of held) watched.delete(key)
-    giveBack(held.map(([, row]) => row))
+    const rows = held.map(([, row]) => row)
+    giveBack(rows.filter(({ mayStand }) => mayStand !== true))
+    giveBack(
+      rows.filter(({ mayStand }) => mayStand === true),
+      true,
+    )
   }
 
   const isUnquoted = ({ quote, wakes = 0 }: WatchedRow, isAgain: boolean): boolean =>
@@ -589,7 +619,10 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     }
     let answer: PromptSubmitResult
     try {
-      answer = await engine.submit({ text, ...(asUser ? { asUser: true as const } : {}) })
+      answer = await unlessLeft(
+        claim.name,
+        engine.submit({ text, ...(asUser ? { asUser: true as const } : {}) }),
+      )
     } catch (error) {
       startsNoTurn()
       throw error
@@ -660,7 +693,11 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       appendedRows.add(row)
       const during = turn
       try {
-        return stored(await engine.append({ message: { type: "user", content } }), during)
+        const answer = await unlessLeft(
+          waiting?.name,
+          engine.append({ message: { type: "user", content } }),
+        )
+        return stored(answer, during)
       } finally {
         appendedRows.delete(row)
         answered.resolve()
@@ -971,7 +1008,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (session !== sessionsEnded || turnPrompts.has(prompt)) return
       if (end === "refused" || end === "unsaved") holdRow(message, [], name, arrival)
       if (end !== "unseen" || name === undefined || !enteredPrompts.delete(name.key)) return
-      void remember(engine, name, { as: "prompt" })
+      if (goesBackUnseen(name)) giveBack([{ message, name }], true)
+      else void remember(engine, name, { as: "prompt" })
     })
   }
 
@@ -1038,7 +1076,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         return isPerson ? { as: "prompt", waits: true } : { as: "row", uuid, waits: true }
       }
       if (sent.drop !== undefined) return { deny: sent.drop, as: "prompt" }
-      return row === "unseen" ? { as: "prompt" } : { as: "row", uuid: row.uuid, waits: true }
+      if (row !== "unseen") return { as: "row", uuid: row.uuid, waits: true }
+      return goesBackUnseen(name) ? { as: "prompt", mayBeSeen: true } : { as: "prompt" }
     }
     return await writeRow(engine, message, args.content, name, { waiting })
   }
@@ -1143,6 +1182,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (earlier !== undefined) return earlier
       const result = await writeMessage(engine, args, session, name)
       if (result.deny !== undefined || result.waits === true) return result
+      if (result.as === "prompt" && result.mayBeSeen === true) return result
       await remember(engine, name, result)
       return result
     })()
@@ -1473,6 +1513,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       turnPrompts.clear()
       storedPrompts.clear()
       enteredPrompts.clear()
+      unseenPrompts.clear()
       written.clear()
       for (const waiting of awaitedRows) {
         waiting.isForeign = true
@@ -1526,9 +1567,22 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (committed?.token === token) return { cancelled: false, stop: await committed.stop }
       return { cancelled: false }
     },
-    takeBack({ eventId, messageId, recordName, sessionId = options.sessionId() }) {
+    takeBack({ eventId, forRepeat, messageId, recordName, sessionId = options.sessionId() }) {
       const { key } = recordedName(sessionId, eventId, messageId, recordName)
       const isNamed = ({ name }: { readonly name?: WriteName }): boolean => name?.key === key
+      const last = written.get(key)
+      const hasRow = last?.write.as === "row" && !last.isLetGo
+      if (forRepeat === true) {
+        const followed = [
+          ...unwritten,
+          ...turnPrompts,
+          ...watched.values(),
+          ...storedPrompts.values(),
+        ]
+        if (hasRow || enteredPrompts.has(key) || followed.some(isNamed)) return "seen"
+        underWay.get(key)?.(new Error("Claude Code gave this message's write no answer"))
+        return "not-known"
+      }
       const waiting = [...unwritten].find(isNamed)
       if (waiting !== undefined) {
         withdrawWaiting(waiting)
@@ -1548,8 +1602,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         return "withdrawn"
       }
       if ([...storedPrompts.values()].some(isNamed)) return "seen"
-      const last = written.get(key)
-      return last?.write.as === "row" && !last.isLetGo ? "seen" : "not-known"
+      return hasRow ? "seen" : "not-known"
     },
     notePending: () => noting?.promise,
     pointerPending: () => pointing,
