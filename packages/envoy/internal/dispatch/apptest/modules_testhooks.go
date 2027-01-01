@@ -23,18 +23,19 @@ func RegisterModules(mux api.RouteMux, lifetime context.Context, deps core.Deps)
 	return app.MountForTest(mux, lifetime, deps)
 }
 
-func composedOver(hooks bool) []app.ComposedRoute {
-	composed, faults := app.Compose(app.Modules(), core.Deps{TestHooks: testHooks(hooks)})
-	if len(faults) > 0 {
-		panic("the composition refused the module list: " + strings.Join(faults, "; "))
+// ComposedModules is each route of Dispatch's module list with its module.
+func ComposedModules(hooks bool) []app.ComposedRoute {
+	composition := app.Build(app.Modules(), core.Deps{TestHooks: testHooks(hooks)})
+	if len(composition.Faults) > 0 {
+		panic("the composition refused the module list: " + strings.Join(composition.Faults, "; "))
 	}
-	return composed
+	return composition.Routes
 }
 
 // Table binds its routes to no server: a walk that runs a route's own handler takes
 // testserver.ServedRoutes in its place.
 func Table(hooks bool) []core.ApiRouteForTest {
-	composed := composedOver(hooks)
+	composed := ComposedModules(hooks)
 	routes := make([]core.ApiRouteForTest, len(composed))
 	for index, route := range composed {
 		routes[index] = route.Route.Route
@@ -67,12 +68,18 @@ type Visits struct {
 	reached map[string]bool
 }
 
-// VisitsOf holds the walk of t to the composed routes inClass takes: at the test's end it fails
+// VisitsOf is VisitsAmong over Dispatch's module list.
+func VisitsOf(t *testing.T, hooks bool, inClass func(core.ApiRouteForTest) bool) *Visits {
+	t.Helper()
+	return VisitsAmong(t, ComposedModules(hooks), inClass)
+}
+
+// VisitsAmong holds the walk of t to the routes of composed that inClass takes: at the test's end it fails
 // naming each route of the class the walk did not add, and each it added that is not of the class.
 // inClass must judge the route itself. A class read from the walk's own list loses each route the
 // list lost, and the walk then passes. A walk adds a route once it has sent its request or made its
 // check, so a route with no input counts as missed.
-func VisitsOf(t *testing.T, hooks bool, inClass func(core.ApiRouteForTest) bool) *Visits {
+func VisitsAmong(t *testing.T, composed []app.ComposedRoute, inClass func(core.ApiRouteForTest) bool) *Visits {
 	t.Helper()
 	walk := &Visits{reached: map[string]bool{}}
 	testcleanup.Add(t, func() {
@@ -86,7 +93,7 @@ func VisitsOf(t *testing.T, hooks bool, inClass func(core.ApiRouteForTest) bool)
 		walk.mu.Lock()
 		defer walk.mu.Unlock()
 		module := map[string]string{}
-		for _, route := range composedOver(hooks) {
+		for _, route := range composed {
 			if inClass(route.Route.Route) {
 				module[route.Key()] = route.Module
 			}

@@ -13,20 +13,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
-
-func servedRoutes() []core.ApiRouteForTest {
-	return api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
-}
 
 func buildWithToolRows(routes []core.ApiRouteForTest, tool string, rows ...goingtools.Route) error {
 	table := maps.Clone(goingtools.WritesV2())
@@ -37,7 +33,7 @@ func buildWithToolRows(routes []core.ApiRouteForTest, tool string, rows ...going
 
 func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 	t.Parallel()
-	routes := api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))
+	routes := apptest.Table(true)
 	for _, build := range []struct {
 		name, tool string
 		row        goingtools.Route
@@ -99,7 +95,7 @@ func TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.
 
 func goingCatalogue(t *testing.T) core.GoingCatalogue {
 	t.Helper()
-	catalogue, err := going.BuildGoingCatalogueWithForTest(servedRoutes(), goingtools.WritesV2())
+	catalogue, err := going.BuildGoingCatalogueWithForTest(apptest.Table(false), goingtools.WritesV2())
 	if err != nil {
 		t.Fatalf("build the catalogue: %v", err)
 	}
@@ -283,7 +279,7 @@ func TestAGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T) {
 		t.Fatal("reminds_of is a relation one of the edge families declares; pick a name neither has")
 	}
 
-	err := buildWithToolRows(servedRoutes(), "dispatch_whoami", goingtools.Route{
+	err := buildWithToolRows(apptest.Table(false), "dispatch_whoami", goingtools.Route{
 		Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{},
 		Relations: []string{"mentions", "reminds_of"},
 	})
