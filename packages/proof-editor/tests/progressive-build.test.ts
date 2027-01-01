@@ -229,19 +229,18 @@ function partway(built: Built): Look[] {
 }
 
 async function sizesOfTheBatches(
-  costOf: (blocks: number, batch: number, built: number) => number
+  markdown: string,
+  costOf: (blocks: number, batch: number) => number
 ): Promise<number[]> {
   const sizes: number[] = [];
-  let built = 0;
   let clock = 0;
   const now = spyOn(performance, "now").mockImplementation(() => clock);
   try {
     await buildInBatches(
-      paragraphs(BLOCKS),
+      markdown,
       {
         onBatch: (_, { length }) => {
-          clock += costOf(length, sizes.length, built);
-          built += length;
+          clock += costOf(length, sizes.length);
           sizes.push(length);
           return undefined;
         },
@@ -255,53 +254,42 @@ async function sizesOfTheBatches(
 }
 
 describe("the size of each batch", () => {
-  test("grows where the whole document's work is what costs", async () => {
-    expect(await sizesOfTheBatches(() => 500)).toEqual([8, 2, 1, 4, 16, 64, 65]);
-    expect(await sizesOfTheBatches((blocks) => 125 + blocks)).toEqual([8, 4, 2, 8, 32, 106]);
+  test("is a share of the document at least, however slow the computer is", async () => {
+    const sizes = await sizesOfTheBatches(paragraphs(BLOCKS), () => 10_000);
+
+    let built = 0;
+    for (const size of sizes.slice(0, -1)) {
+      expect(size).toBeGreaterThanOrEqual(Math.floor(built * (1 / 16)));
+      built += size;
+    }
+    expect(sizes.slice(0, -1).at(-1)).toBeGreaterThan(1);
   });
 
-  test("grows again after a first batch that cost the most", async () => {
-    const sizes = await sizesOfTheBatches((blocks, batch) => (batch === 0 ? 800 : 199 + blocks));
-
-    expect(sizes).toEqual([8, 2, 1, 4, 16, 64, 65]);
-  });
-
-  test("grows on where small batches cost a little more by turns", async () => {
-    const sizes = await sizesOfTheBatches(
-      (blocks, batch) => 500 + blocks / 4 + (batch % 2 === 0 ? 0 : 4)
+  test("is the same again after one slow batch", async () => {
+    const even = await sizesOfTheBatches(paragraphs(BLOCKS), (blocks) => 20 * blocks);
+    const slowOnce = await sizesOfTheBatches(paragraphs(BLOCKS), (blocks, batch) =>
+      batch === 3 ? 10_000 : 20 * blocks
     );
 
-    expect(sizes).toEqual([8, 2, 1, 4, 16, 64, 65]);
+    expect(even.slice(0, 8)).toEqual([8, 6, 6, 6, 6, 6, 6, 6]);
+    expect(slowOnce.slice(0, 8)).toEqual([8, 6, 6, 6, 2, 6, 6, 6]);
   });
 
-  test("keeps dear blocks within the budget", async () => {
-    const even = await sizesOfTheBatches((blocks) => 40 * blocks);
-    expect(even.slice(0, 11)).toEqual([8, 3, 1, 3, 3, 3, 3, 3, 3, 3, 3]);
-    expect(Math.max(...even.slice(1))).toBe(3);
+  test("counts a large block for what it holds", async () => {
+    const short = Array.from({ length: 80 }, (_, at) => `Short ${at}`);
+    const long = Array.from({ length: 40 }, (_, at) => `Long ${at} ${"word ".repeat(200)}`);
+    const sizes = await sizesOfTheBatches([...short, ...long].join("\n\n"), () => 10_000);
 
-    const dearer = await sizesOfTheBatches((blocks, _, built) => (built === 0 ? 40 : 120) * blocks);
-    expect(dearer.slice(0, 4)).toEqual([8, 3, 1, 1]);
-    expect(Math.max(...dearer.slice(1))).toBe(3);
+    let built = 0;
+    const amongLong = sizes.filter((size) => {
+      built += size;
+      return built - size >= short.length && built - size < short.length + 10;
+    });
+    expect(new Set(amongLong)).toEqual(new Set([1]));
   });
 
-  test("shrinks with each batch where the blocks become dear", async () => {
-    const sizes = await sizesOfTheBatches((blocks, _, built) => (built < 40 ? 2 : 60) * blocks);
-
-    expect(sizes.slice(0, 7)).toEqual([8, 32, 16, 4, 2, 2, 2]);
-  });
-
-  test("gives the blocks as long as the whole document's work", async () => {
-    const sizes = await sizesOfTheBatches((blocks) => 200 + 40 * blocks);
-
-    expect(sizes.slice(0, 11)).toEqual([8, 2, 1, 4, 5, 5, 5, 5, 5, 5, 5]);
-    expect(Math.max(...sizes.slice(1))).toBe(5);
-  });
-
-  test("shrinks as the whole document's work grows", async () => {
-    const sizes = await sizesOfTheBatches((blocks, batch) => 10 * blocks + 4 * batch);
-
-    expect(sizes.slice(0, 11)).toEqual([8, 4, 11, 11, 11, 10, 10, 10, 9, 9, 4]);
-    expect(Math.max(...sizes)).toBe(11);
+  test("grows up to four times where the computer is fast", async () => {
+    expect((await sizesOfTheBatches(paragraphs(BLOCKS), () => 1)).slice(0, 2)).toEqual([8, 32]);
   });
 });
 

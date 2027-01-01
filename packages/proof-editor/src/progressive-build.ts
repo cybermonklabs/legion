@@ -39,7 +39,7 @@ const MAX_BATCH_BLOCKS = 512;
 
 const MAX_BATCH_GROWTH = 4;
 
-const RECENT_BATCHES = 8;
+const SMALLEST_BATCH_SHARE = 1 / 16;
 
 function windowOnto(fragment: Y.XmlFragment, blocks: readonly Block[]): Y.XmlFragment {
   const window: Y.XmlFragment = Object.create(fragment);
@@ -68,42 +68,27 @@ function idsOf(blocks: readonly Block[]): string[] {
   return ids;
 }
 
-interface Placed {
-  readonly blocks: number;
-  readonly ms: number;
+function nextBatch(blocks: number, costMs: number): number {
+  const scaled = costMs <= 0 ? blocks * MAX_BATCH_GROWTH : (blocks * BATCH_BUDGET_MS) / costMs;
+  return Math.max(1, Math.min(Math.round(scaled), blocks * MAX_BATCH_GROWTH, MAX_BATCH_BLOCKS));
 }
 
-function nextBatch(placed: readonly Placed[]): number {
-  const last = placed.at(-1);
-  if (last === undefined || last.blocks === 0) return FIRST_BATCH_BLOCKS;
-  const { blocks, ms } = last;
-  const within = (size: number): number =>
-    Math.max(
-      1,
-      Math.round(blocks / MAX_BATCH_GROWTH),
-      Math.min(Math.round(size), blocks * MAX_BATCH_GROWTH, MAX_BATCH_BLOCKS)
-    );
-  const apart = (size: number): number => Math.max(size / blocks, blocks / size);
-  const tellsApart = (size: number): boolean => apart(size) >= 2;
-  const byMean = within((BATCH_BUDGET_MS * blocks) / ms);
-  const other = placed
-    .slice(1)
-    .slice(-RECENT_BATCHES)
-    .filter((batch) => tellsApart(batch.blocks))
-    .reduce<Placed | undefined>(
-      (most, batch) =>
-        most === undefined || apart(batch.blocks) >= apart(most.blocks) ? batch : most,
-      undefined
-    );
-  if (other === undefined) {
-    if (tellsApart(byMean)) return byMean;
-    return blocks === 1 ? 2 : Math.floor(blocks / 2);
+function sizeOf(block: Block): number {
+  if ("toArray" in block) {
+    return block.toArray().reduce((size, child) => size + sizeOf(child), 2);
   }
-  const slope = (ms - other.ms) / (blocks - other.blocks);
-  if (slope < 0) return byMean;
-  const perBlock = Math.max(0, Math.min(ms / blocks, slope));
-  const standing = ms - perBlock * blocks;
-  return within(Math.max(BATCH_BUDGET_MS - standing, standing) / perBlock);
+  return "length" in block ? block.length : 1;
+}
+
+function blocksOfABatch(rest: readonly Block[], count: number, leastSize: number): Block[] {
+  const batch: Block[] = [];
+  let size = 0;
+  for (const block of rest) {
+    if (batch.length >= count && size >= leastSize) break;
+    batch.push(block);
+    size += sizeOf(block);
+  }
+  return batch;
 }
 
 export function endOfTask(): Promise<void> {
@@ -464,13 +449,17 @@ export async function buildTheDocumentInBatches({
   building.set(view, { doc: ydoc, mapping: meta.mapping, type: fragment });
   fragment.observeDeep(applyTheirChange);
   try {
-    const placed: Placed[] = [];
+    let take = FIRST_BATCH_BLOCKS;
     let open = false;
     let batchesDone = 0;
     const batchOfBlocks = (): void => {
       readThePage(view);
       const began = performance.now();
-      const batch = fragment.slice(built, built + nextBatch(placed)) as Block[];
+      const batch = blocksOfABatch(
+        fragment.slice(built) as Block[],
+        take,
+        view.state.doc.content.size * SMALLEST_BATCH_SHARE
+      );
       const landed = onBatch?.(idsOf(batch));
       const content = convert(batch);
       built += content.childCount;
@@ -482,7 +471,7 @@ export async function buildTheDocumentInBatches({
         live();
       }
       landed?.();
-      placed.push({ blocks: batch.length, ms: performance.now() - began });
+      take = nextBatch(batch.length, performance.now() - began);
     };
     do {
       if (view.composing && !view.isDestroyed) await afterTheComposition(view);
