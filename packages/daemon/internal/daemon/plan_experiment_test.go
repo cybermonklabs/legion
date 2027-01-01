@@ -33,7 +33,7 @@ import (
 
 func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	t.Parallel()
-	issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "a")})
+	issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "b")})
 	for _, issue := range issues {
 		if !issue.drawn || issue.variant != "a" || issue.plan != string(config.PlanGroupOwner) {
 			t.Fatalf("%s holds the row %+v of the experiment planning; want the arm a, whose plan is owner", issue.key, issue)
