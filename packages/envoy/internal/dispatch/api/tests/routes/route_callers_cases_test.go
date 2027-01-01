@@ -51,8 +51,8 @@ func (mount callerMount) servedBy(routes []core.ApiRouteForTest) (callerMount, b
 	for _, route := range routes {
 		for _, served := range callerMountsOf(route) {
 			if served.Name() == mount.Name() {
-				mount.route, mount.at = served.route, served.at
-				return mount, true
+				served.hook = mount.hook
+				return served, true
 			}
 		}
 	}
