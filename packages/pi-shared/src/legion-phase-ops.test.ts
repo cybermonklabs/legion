@@ -1383,6 +1383,61 @@ test("a bound merger reports the exact completed pull to Dispatch and replays it
 
 test.each([40, 64])("a merger reports %i-character GitHub commits", assertProtectedMergerReplay);
 
+test.each([
+  ["implementer", "implementing"],
+  ["merger", "step"],
+] as const)("a bound %s reports an explicitly unchanged result without a commit or pull", async (role, phase) => {
+  const { ops, routes, lookups } = runtime({ ...implementer, role });
+  const run = "00000000-0000-4000-8000-000000000184";
+  const binding = "00000000-0000-4000-8000-000000000185";
+  const summary = "The assigned work requires no changes.";
+  const body = JSON.stringify({ unchanged: true });
+  const input = {
+    op: "handoff_complete",
+    summary,
+    report: body,
+    task_report: { run, launch: 1, binding_id: binding, phase, report_write_route: "reports" },
+  };
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000186",
+    issue: ops.claim.issue,
+    run,
+    launch: 1,
+    session: ops.claim.sessionID,
+    status: "accepted",
+    summary,
+    body,
+  };
+  const sent: unknown[] = [];
+  const fetchReport = (async (url, init) => {
+    expect(new URL(url.toString()).pathname).toBe(
+      `/api/v2/issues/${ops.claim.issue}/runs/${run}/reports`
+    );
+    sent.push(JSON.parse(String(init?.body)));
+    return Response.json(receipt);
+  }) as typeof fetch;
+  const bound = {
+    ...ops,
+    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+  };
+
+  for (const conflicting of [
+    { head: "a".repeat(40) },
+    { pull_request: { repository: "acme/widgets", number: 70 } },
+  ]) {
+    await expect(
+      executePhaseOp(bound, { ...input, report: JSON.stringify({ unchanged: true, ...conflicting }) })
+    ).rejects.toThrow("An unchanged task report cannot name a head, pull request, verdict or return.");
+  }
+  expect(sent).toEqual([]);
+  await expect(executePhaseOp(bound, input)).resolves.toEqual(receipt);
+  expect(sent).toEqual([{ launch: 1, binding_id: binding, summary, body }]);
+  expect(lookups).toEqual([]);
+  expect(routes).toEqual([]);
+});
+
 test("a bound report cannot be submitted as a production check, retro or merge", async () => {
   const { ops, routes } = runtime({ ...implementer, role: "tester" });
   const task = {

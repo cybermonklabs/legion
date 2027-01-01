@@ -76,6 +76,9 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside, replayMerg
 		return false
 	}
 	dependencies, ready := w.DependencyInputs(*task)
+	if retained, ok := w.retainedDependencies[a.ID]; ok && task.ChildIssue == "" {
+		dependencies, ready = retained.inputs, retained.ready
+	}
 	if !ready || !slices.Equal(dependencies, a.Definition.DependencyInputs) {
 		return false
 	}
@@ -98,6 +101,9 @@ func (w *TaskWorkflow) MatchesCurrentInputs(a *TaskAttempt) bool {
 }
 
 func (w *TaskWorkflow) taskInputs(task PlanTask, replayMerger bool) ([]AttemptInput, bool) {
+	if duty, merge := w.explicitMergeDuty(task); merge {
+		return w.generatedInputs(duty, replayMerger)
+	}
 	if duty, generated := generatedTaskOf(task.TaskKey()); generated {
 		return w.generatedInputs(duty, replayMerger)
 	}
@@ -125,10 +131,15 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 		return false
 	}
 	if a.Report == nil {
-		return (latest == nil || latest.Retired) &&
-			(!sameAttemptInputs(inputs, a.Inputs) || !slices.Equal(w.dependencies[slot.Key].inputs, a.Definition.DependencyInputs))
+		dependencies := w.dependencies[slot.Key].inputs
+		retained, kept := w.retainedDependencies[a.ID]
+		if kept {
+			dependencies = retained.inputs
+		}
+		return (latest == nil || latest.Retired) && (kept && !retained.ready ||
+			!sameAttemptInputs(inputs, a.Inputs) || !slices.Equal(dependencies, a.Definition.DependencyInputs))
 	}
-	if a.PassStands {
+	if a.PassStands || w.authoredFailureStands(a) {
 		return false
 	}
 	if definition := w.TaskForAttempt(a); slot.Attempt == "" && slot.ReleaseID != "" && (latest == nil || latest.Retired) &&
@@ -149,6 +160,19 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 		return slices.Contains(round.Members, a.ID) && !slices.Contains(round.Released, a.ID)
 	})
 	return !a.Delivered && (a.Decision != report.TaskWaiting || w.changedCheckAwaitsRun(a) || !w.InputsCurrent(a) && !member)
+}
+
+func (w *TaskWorkflow) authoredFailureStands(a *TaskAttempt) bool {
+	if a == nil || a.Definition.Check == nil || a.Report == nil || a.Decision != report.TaskFail {
+		return false
+	}
+	task := w.Plan.TaskByKey(a.TaskKey)
+	if task == nil || task.Check == nil {
+		return false
+	}
+	before, selected := a.Definition.Check, task.Check
+	return before.Issue == selected.Issue && before.Artifact == selected.Artifact && before.Block == selected.Block &&
+		(before.BlockVersion == selected.BlockVersion || before.Words == selected.Words) && w.InputsCurrent(a)
 }
 
 func sameAttemptInputs(expected, saved []AttemptInput) bool {

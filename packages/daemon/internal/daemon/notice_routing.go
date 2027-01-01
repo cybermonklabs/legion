@@ -21,8 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func (r *outbox) readVerificationCloseState(ctx context.Context, issue, result string) (dispatch.CloseState, error) {
-	client, ok := r.dispatch.(interface {
+func readVerificationCloseState(ctx context.Context, source dispatch.Client, issue, result string) (dispatch.CloseState, error) {
+	client, ok := source.(interface {
 		ReadVerificationCloseState(context.Context, string, string) (dispatch.CloseState, error)
 	})
 	if !ok {
@@ -36,7 +36,7 @@ func (r *outbox) readVerificationCloseState(ctx context.Context, issue, result s
 }
 
 func (r *outbox) readOutstandingDeliveryChecks(ctx context.Context, issue string, trigger record.OutstandingDeliveryCheckRead) error {
-	state, err := r.readVerificationCloseState(ctx, issue, trigger.Result)
+	state, err := readVerificationCloseState(ctx, r.dispatch, issue, trigger.Result)
 	if err != nil {
 		return err
 	}
@@ -75,7 +75,7 @@ func (r *outbox) readOutstandingDeliveryChecks(ctx context.Context, issue string
 }
 
 func (r *outbox) verificationNoticeCurrent(ctx context.Context, issue, reason string) (bool, error) {
-	state, err := r.readVerificationCloseState(ctx, issue, "")
+	state, err := readVerificationCloseState(ctx, r.dispatch, issue, "")
 	if err != nil {
 		return false, err
 	}
@@ -87,23 +87,8 @@ func (r *outbox) verificationNoticeCurrent(ctx context.Context, issue, reason st
 	}), nil
 }
 
-func (w *workflowRuntime) tellOutstandingDeliveryChecks(ctx context.Context, state dispatch.CloseState, repository string, pullRequest int, mergeCommit string) error {
-	delivery := dispatch.CloseVerificationDelivery{Repository: repository, PullRequest: pullRequest, MergeCommit: mergeCommit}
-	for _, blocker := range state.Blockers {
-		if blocker.Rule != "CLOSE_CHECK_PENDING" && blocker.Rule != "CLOSE_CHECK_FAILED" {
-			continue
-		}
-		for _, check := range blocker.Checks {
-			if check.MergeCommit == mergeCommit && check.PullRequest == pullRequest && strings.EqualFold(check.Repository, repository) {
-				delivery.Checks = append(delivery.Checks, dispatch.CloseOutstandingCheck{Check: check.Check, ResultID: check.ResultID})
-			}
-		}
-	}
-	return queueOutstandingDeliveryChecks(ctx, w.pool, w.records, state, delivery, w.clockNow(), w.wakeOutbox)
-}
-
 func outstandingDeliveryNoticeReason(delivery dispatch.CloseVerificationDelivery) string {
-	if delivery.Repository == "" || delivery.MergeCommit == "" || len(delivery.Checks) == 0 {
+	if delivery.AssignedChecksPending || delivery.Repository == "" || delivery.MergeCommit == "" || len(delivery.Checks) == 0 {
 		return ""
 	}
 	names := make([]string, 0, len(delivery.Checks))

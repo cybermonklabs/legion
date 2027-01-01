@@ -3,6 +3,7 @@ package issues
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -77,17 +78,25 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if err != nil {
 		return nil, err
 	}
-	task, _ := workflowstore.TaskForLaunch(a, input.RoleType)
+	task, ambiguous := workflowstore.TaskForLaunch(a, input.RoleType)
 	if !workflow.CheckInputRevisionMatches(a, placement, task) {
 		return nil, core.ErrReportStale
 	}
+	agent := workflowstore.TaskLaunchAgent(input, a.Definition)
 	if input.Session != "" {
-		if err := requireTaskArchitect(ctx, write.tx, write.Issue, input.Session, a); err != nil {
+		if a.Definition.Check != nil && !workflow.AuthoredCheckAgentIndependent(a, input.Session, agent) {
+			return nil, core.Errorf(apicode.RunReportConflict, "task %s needs a checker independent of the delivery's authors", a.Task)
+		}
+		if err := requireTaskArchitect(ctx, write.tx, workflow, input.Session, a); err != nil {
 			return nil, err
 		}
 	}
+	firstPlacement := a.LatestLaunch() == nil && placement.Repository != ""
+	attests := firstPlacement && task.Role != workflowstore.RoleAcceptance &&
+		slices.ContainsFunc(a.Inputs, func(input workflowstore.AttemptInput) bool { return input.Attests })
+	attester := attests && !ambiguous && (task.Testing() || task.ReviewsWork())
 	mergePull := placement.PullRequest > 0 && task.Merges != nil && *task.Merges
-	if a.LatestLaunch() == nil && placement.Repository != "" && (task.ProducesWork() || mergePull) {
+	if firstPlacement && (task.ProducesWork() || mergePull || attester && task.Testing() && placement.PullRequest > 0) {
 		if err := write.anchorTaskPlacement(placement); err != nil {
 			return nil, err
 		}
@@ -96,7 +105,13 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if err != nil {
 		return nil, err
 	}
-	if workflowstore.GeneratedMerger(a.TaskKey) && mayTakeNewTaskPlace(a, turn) {
+	untypedReservation := attests && input.Session == "" && input.RoleType == "" && placement.Revision != ""
+	if placement.PullRequest == 0 && (attester || untypedReservation) {
+		if err := write.anchorTaskPlacement(placement); err != nil {
+			return nil, err
+		}
+	}
+	if (workflowstore.GeneratedMerger(a.TaskKey) || a.Definition.MergeOf != "") && mayTakeNewTaskPlace(workflow, a, turn) {
 		identity, ok := workflow.MergerLaunchPullIdentity(a, placement)
 		if !ok {
 			return nil, core.ErrReportStale
@@ -118,7 +133,9 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 			placement.RepositoryID, placement.PullID = identity.RepositoryID, identity.PullID
 		}
 	}
-	agent := workflowstore.TaskLaunchAgent(input, a.Definition)
+	if err := requireBoundNamedMergerPlacement(workflow, a, placement); err != nil {
+		return nil, err
+	}
 	launch := workflowstore.RunLaunch{Run: a.ID, Number: number, BindingID: binding, Session: input.Session, AgentKey: agent,
 		Placement: placement, ReadinessRevision: slot.ReadinessRevision,
 		DurableReports: core.V2Query[runLaunchBindingQuery](write.request).ReportWriteRoute != nil}

@@ -367,7 +367,7 @@ func importedTaskDefinitions(input TaskImportPlan) []PlanTask {
 		tasks[i] = PlanTask{
 			ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs, Attesters: task.Attesters,
 			Role: task.Role, Type: task.Type, Agent: task.Agent, Model: task.Model, Attests: task.Attests,
-			Workspace: task.Workspace, Merges: task.Merges, Repository: task.Repository, PullRequest: task.PullRequest,
+			Workspace: task.Workspace, Merges: task.Merges, MergeOf: task.MergeOf, Repository: task.Repository, PullRequest: task.PullRequest,
 			ChildIssue: task.ChildIssue, QualifiedNeeds: task.QualifiedNeeds, DependencyInputs: task.DependencyInputs,
 			FixesDefect: task.FixesDefect, Text: task.Text, Guidance: task.Guidance, RolePrompt: task.RolePrompt,
 		}
@@ -377,7 +377,7 @@ func importedTaskDefinitions(input TaskImportPlan) []PlanTask {
 
 // ImportedPlan is the plan of issue that input selects, before any write stores it.
 func ImportedPlan(issue string, input TaskImportPlan) Plan {
-	plan := Plan{Issue: issue, Tasks: importedTaskDefinitions(input)}
+	plan := Plan{Issue: issue, Tasks: importedTaskDefinitions(input), MergeMode: input.MergeMode}
 	if input.ArtifactID != nil && input.Version != nil {
 		plan.Document = &PlanDocument{ArtifactID: *input.ArtifactID, Version: *input.Version}
 	}
@@ -396,6 +396,7 @@ func putImportedPlan(ctx context.Context, tx pgx.Tx, w *TaskWorkflow, input Task
 	written, changed, err := PutPlan(ctx, tx, PlanWrite{
 		ID: input.ID, Issue: w.Issue, Group: input.PlanGroup, Generation: &input.Generation,
 		Project: &w.Project, Source: &input.Source, Document: document, Tasks: plan.Tasks,
+		MergeMode: input.MergeMode,
 	}, actor, at)
 	if err != nil {
 		return Plan{}, err
@@ -719,7 +720,8 @@ func (w *TaskWorkflow) ContinueImport(ctx context.Context, tx pgx.Tx, input Task
 }
 
 func (w *TaskWorkflow) sameImportedPlan(p TaskImportPlan) bool {
-	if p.ID != w.Plan.ID || p.Source != w.Plan.Source || p.Generation != w.Plan.Generation || p.PlanGroup != w.Plan.Group || len(p.Tasks) != len(w.Plan.Tasks) {
+	if p.ID != w.Plan.ID || p.Source != w.Plan.Source || p.Generation != w.Plan.Generation ||
+		p.PlanGroup != w.Plan.Group || p.MergeMode != w.Plan.MergeMode || len(p.Tasks) != len(w.Plan.Tasks) {
 		return false
 	}
 	if w.Plan.Document == nil {
