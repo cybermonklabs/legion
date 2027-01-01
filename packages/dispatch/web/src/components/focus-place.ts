@@ -1545,6 +1545,40 @@ function keepThroughRedraw(onSettled: () => void) {
   };
 }
 
+let frameLeft: HTMLElement | null = null;
+let newActs = 0;
+const framesYielding = new WeakMap<HTMLElement, object>();
+
+function frameTakesWhatIsLeft(): void {
+  afterComponents(() => {
+    const frame = frameLeft;
+    if (frame === null || armed !== null) return;
+    frameLeft = null;
+    if (frame.isConnected && focusLost()) focusNoScroll(frame);
+  });
+}
+
+function frameYieldsToLandings(frame: HTMLElement): void {
+  const turn = {};
+  const acts = newActs;
+  framesYielding.set(frame, turn);
+  frame.focus = (options) => {
+    if (options !== undefined || newActs !== acts) {
+      HTMLElement.prototype.focus.call(frame, options);
+      return;
+    }
+    if (frameLeft === null || !frame.contains(frameLeft)) frameLeft = frame;
+    frameTakesWhatIsLeft();
+  };
+  window.requestAnimationFrame(() => {
+    window.requestAnimationFrame(() => {
+      if (framesYielding.get(frame) !== turn) return;
+      framesYielding.delete(frame);
+      Reflect.deleteProperty(frame, "focus");
+    });
+  });
+}
+
 export function endPressOnLeaving(): void {
   armed?.end();
   dropFocusGiven();
@@ -1613,7 +1647,16 @@ if (typeof window !== "undefined") {
   }
   document.addEventListener(
     "focusout",
-    () => {
+    ({ relatedTarget, target }) => {
+      if (relatedTarget === null && target instanceof Element) {
+        for (
+          let frame = target.closest<HTMLElement>(DIALOG);
+          frame !== null;
+          frame = frame.parentElement?.closest<HTMLElement>(DIALOG) ?? null
+        ) {
+          frameYieldsToLandings(frame);
+        }
+      }
       queueMicrotask(() => {
         if (focusLost() && lastFocusedStands()) lastFocused = null;
       });
@@ -1623,6 +1666,7 @@ if (typeof window !== "undefined") {
   document.addEventListener(
     "pointerdown",
     () => {
+      newActs += 1;
       if (focusLost()) lastFocused = null;
     },
     listen
@@ -1634,6 +1678,7 @@ if (typeof window !== "undefined") {
       const place = placeOf(event);
       const holds = HOLDING_KEYS.includes(event.key);
       if (!event.repeat) {
+        newActs += 1;
         if (holds) pressedOn.set(place, target);
         else pressedOn.delete(place);
       } else if (
@@ -1872,6 +1917,7 @@ function armPress(
     document.removeEventListener("focusin", onFocus, true);
     held.stop();
     if (armed === press) armed = null;
+    if (frameLeft !== null) frameTakesWhatIsLeft();
   };
   let endedAt: number | null = null;
   let followed: Element | null = null;
