@@ -51,11 +51,12 @@ func (w *workflowRuntime) wakeTaskSlotSoon(c supervise.Claim) {
 // (record.LingerRetroAgents). Only a launch of the slot's current attempt counts: an ended launch of an earlier
 // attempt names no process that a release of the slot would end. Nor does the claim of a launch that failed or
 // ran out of tries (supervise.IsGone), or one that is over (supervise.ClaimOver: queued on the done issue while its
-// role holds no open production check, as a stop of the agent, its own exit or another end of its process leaves
-// it): it runs no process for the retro to use, and a claim that holds a task launch applies no ClaimFailed fact
-// (taskClaimObservation), so its retro may never end. A stop, an own exit or an end of the process reports the
-// claim's durable state where it leaves the claim over (supervise's endReportsOver, and the task process's end), and
-// the claim's task observation of that state wakes this reconcile, which then releases the task. A stop of the issue
+// role holds no open production check, as a stop of the agent, its own exit, the death of its process or the
+// daemon's end of its session leaves it): it runs no process for the retro to use, and a claim that holds a task
+// launch applies no ClaimFailed fact (taskClaimObservation), so its retro may never end. A stop or an own exit
+// (supervise's endReportsOver) and the death of the process report the claim's durable state where it leaves the
+// claim over, and the claim's task observation of that state wakes this reconcile, which then releases the task; the
+// daemon's end of the session does not, so the next reconcile of the issue releases it. A stop of the issue
 // keeps none. The keep is
 // narrower than workflow's: stopMembers spares the retro's agent and the grant route still keeps it under a stop,
 // but a person's stop ends the issue's work, so the reconcile releases the task and ends the session that retro

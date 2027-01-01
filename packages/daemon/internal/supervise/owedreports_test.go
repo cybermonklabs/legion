@@ -98,7 +98,7 @@ func TestAnAskedStopOfAChildsOwnArchitectIsReportedOnceItsRowHoldsIt(t *testing.
 }
 
 // TestAStopOrExitIsReportedWhereItLeavesTheClaimOver: a stop of a worker or an architect, asked or the daemon's own,
-// and a worker's own exit leave the claim queued with no process. On an issue that left the workflow (a done issue)
+// and its own exit leave the claim queued with no process. On an issue that left the workflow (a done issue)
 // the store marks that claim over, and the end reports the queued state with the mark, so the daemon's task
 // observation can wake the issue's task reconcile: a worker's claim, or an architect's that holds an owner's task,
 // may hold the done issue's task. On an open issue the end reports nothing, as before. The daemon's end of the
@@ -127,6 +127,9 @@ func TestAStopOrExitIsReportedWhereItLeavesTheClaimOver(t *testing.T) {
 		}},
 		{"the daemon's own stop of the root's architect", rootClaim(), true, func(*harness) Event {
 			return RequestStop{Claim: rootClaim().Token, By: AskedByDaemon}
+		}},
+		{"the root's architect's own exit", rootClaim(), true, func(h *harness) Event {
+			return RequestExit{Claim: rootClaim().Token, Generation: h.generation(), Session: h.claim().Session, Reason: "tree waiting"}
 		}},
 	}
 	for _, tc := range ends {
