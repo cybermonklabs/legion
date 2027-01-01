@@ -243,6 +243,7 @@ _PARTS = {
         "one_list_kind_scan_ends",
         "one_list_kind_scans",
         "one_list_long_texts",
+        "one_list_lookup",
         "one_list_main_asks",
         "one_list_main_comments",
         "one_list_main_documents",

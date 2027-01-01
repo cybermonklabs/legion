@@ -81,6 +81,7 @@ import {
   acceptedAttemptFailure,
   acceptedTurnText,
   answeredTurnText,
+  deliveryCapabilities,
   failedMentions,
   noDeliveryLine,
 } from "../conversation/delivery";
@@ -1093,7 +1094,7 @@ function AgentThreadBody({
     );
   };
   const turns = read === undefined ? [] : rowPosts(read).map(turn);
-  const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
+  const noDelivery = noDeliveryLine(agent === undefined ? [] : deliveryCapabilities(agent));
   return (
     <>
       <QuotableText

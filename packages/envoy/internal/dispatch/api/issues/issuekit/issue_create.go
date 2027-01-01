@@ -680,12 +680,7 @@ func ReadCreateParent(ctx context.Context, q core.Queryer, caller core.ProjectTi
 	var project string
 	var assignee *string
 	var private bool
-	err := q.QueryRow(ctx, `
-		select i.project_key, i.assignee, p.visibility = 'private'
-		from issues i
-		join projects p on p.key = i.project_key
-		where i.key = $1
-	`, parent).Scan(&project, &assignee, &private)
+	err := q.QueryRow(ctx, access.IssueProjectQuery, parent).Scan(&project, &private, &assignee)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil, parentNotFound(parent)
 	}
@@ -811,13 +806,7 @@ func (outcome nearCopyOutcome) unrecorded() nearCopyOutcome {
 // externalIssueForImport finds an existing import and checks that it belongs to the destination
 // project before its key can be returned to the caller.
 func externalIssueForImport(ctx context.Context, q core.Queryer, ref, project, repo, number string) (string, error) {
-	rows, err := q.Query(ctx, `
-		select distinct issue_key from issue_external_links where lower(url) = any($1) order by issue_key
-	`, externalURLs(repo, number))
-	if err != nil {
-		return "", fmt.Errorf("read the issues that hold %s: %w", ref, err)
-	}
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	keys, err := externalLinkHolders(ctx, q, repo, number)
 	if err != nil {
 		return "", fmt.Errorf("read the issues that hold %s: %w", ref, err)
 	}

@@ -78,6 +78,7 @@ import { listedReplies } from "../conversation/conversation-model";
 import {
   attemptsToSession,
   capabilitiesForTarget,
+  deliveryCapabilities,
   deliveryModesOf,
   MODE_LABELS,
 } from "../conversation/delivery";
@@ -971,9 +972,9 @@ function AgentRowDetails({
 }): ReactNode {
   const sendKey = useMemo(() => agentSendKey(agent.session_id), [agent.session_id]);
   const hold = useSending(sendKey);
-  // The delivery modes the session lists, and only those: a capability that is no mode carries no
-  // message, so a list of those alone takes none, as an empty one does.
-  const modes = deliveryModesOf(agent.capabilities ?? []);
+  // A capability that is no mode carries no message, so a list of those alone takes none, as the
+  // empty list of a registered session does.
+  const modes = deliveryModesOf(deliveryCapabilities(agent));
   // The session's conversation as the row's list reads it (`AgentMessageList`), the same read,
   // whatever a fold or a Clear shows of it: a draft the composer keeps for one of its messages
   // goes back by that message's Reply, and one kept for a message the read no longer holds is

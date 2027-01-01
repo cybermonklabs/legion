@@ -49,7 +49,12 @@ import {
 } from "../../theme/shell-classes";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { useMarkRepliesRead } from "../agents/unread";
-import { deliveryModesOf, MODE_LABELS, noDeliveryLine } from "../conversation/delivery";
+import {
+  deliveryCapabilities,
+  deliveryModesOf,
+  MODE_LABELS,
+  noDeliveryLine,
+} from "../conversation/delivery";
 import { useSessionSendLandings } from "../conversation/held-sends";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
@@ -290,9 +295,10 @@ export function AgentConversationPage({
   const shown = livePresence(status, listFact);
   const texts = silenceTexts(responding === false, conversation.messages.length > 0, listFact);
   const settings = sessionSettingsView(conversation, responding, replays);
+  const taken = useMemo(() => (agent === undefined ? [] : deliveryCapabilities(agent)), [agent]);
   const modes = useMemo(
-    () => deliveryModes(current ? (agent?.capabilities ?? []) : DELIVERY_CAPABILITIES),
-    [agent?.capabilities, current]
+    () => deliveryModes(current ? taken : DELIVERY_CAPABILITIES),
+    [current, taken]
   );
   const [picked, setPicked] = useState<MessageDeliveryMode | null>(null);
   const mode = picked !== null && modes.includes(picked) ? picked : (modes[0] ?? "aside");
@@ -449,7 +455,7 @@ export function AgentConversationPage({
     sessionSwitch.pending ||
     (switchWrite.isPending && switchWrite.variables?.session === sessionId);
   const presence = shown === undefined ? undefined : STATUS[shown];
-  const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
+  const noDelivery = noDeliveryLine(taken);
   const footerRef = useRef<HTMLDivElement>(null);
   const footerRow = useRef<HTMLDivElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);

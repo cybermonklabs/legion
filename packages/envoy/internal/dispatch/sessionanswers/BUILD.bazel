@@ -7,8 +7,13 @@ MEASUREMENTS = ["TestStatementTimings"]
 go_library(
     name = "sessionanswers",
     srcs = [
+        "answer_attempts.go",
+        "answer_items.go",
+        "answer_queries.go",
+        "answer_sources.go",
         "changes.go",
         "commands.go",
+        "session_sight.go",
         "sessionanswers.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/sessionanswers",
