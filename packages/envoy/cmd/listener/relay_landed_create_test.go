@@ -92,7 +92,7 @@ func (r *landedCreateRig) info(t *testing.T) *jetstream.ConsumerInfo {
 
 func (r *landedCreateRig) pullNow(t *testing.T) *bus.SessionPull {
 	t.Helper()
-	pull, err := r.deps.consumers.consumers.Pull(testwait.Context(t), landedCreateSession, r.info(t).Name)
+	pull, err := r.deps.consumers.consumers.Pull(testwait.Context(t), landedCreateSession, r.info(t).Name, nil)
 	if err != nil {
 		t.Fatalf("pull the session's consumer: %v", err)
 	}

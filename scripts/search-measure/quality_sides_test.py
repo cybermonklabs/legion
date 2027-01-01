@@ -16,7 +16,7 @@ from collections import Counter, namedtuple
 from concurrent.futures import Future
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import HTTPServer
 from itertools import pairwise
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -26,14 +26,13 @@ from dispatch_read import DispatchRefused, DispatchUnanswered
 from measure_test import FakeClock
 from quality_dispatch import ItemReads
 from quality_gate import DRY_RECORD, GATE_RECORD
-from quality_gate_test import CHANGE, DRY_ISSUE, DispatchFixture
-from quality_judge_test import IN_PROCESS_RESAMPLES
+from quality_gate_test import CHANGE, DRY_ISSUE, DispatchFixture, GateRun
 from quality_outcome import date_exclusions
 from quality_run import (MISSING_RECORD, MODES, NOT_EVERY_PROJECT, SavedRun, _kept_record, mark_state, parse_mark,
-                         read_saved_run, write_saved_run)
+                         parse_time, read_saved_run, write_saved_run)
 from quality_set_test import ISSUE, ITEM, agent, held_out
 from score_set import main
-from stand_in_dispatch import file_path, problem, refusal
+from stand_in_dispatch import QuietHandler, file_path, problem, records_page, refusal, serving
 
 ARMS, RERANK = "Dispatch-Meaning-Vector-Arms", "Dispatch-Reranker"
 ARMS_MARK, RERANK_MARK = "full:shape-ends=+vectors", "full:step=rerank"
@@ -55,10 +54,6 @@ Search = namedtuple("Search", "text arms rerank keywords start")
 
 def stamp(at):
     return at.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-
-
-def parse(text):
-    return datetime.fromisoformat(text.replace("Z", "+00:00"))
 
 
 def hit(key):
@@ -166,19 +161,10 @@ class Site:
         return body
 
     def page(self, query):
-        start, end = parse(query["from"]), parse(query["to"])
-        rows = sorted((row for visible, row in self.records if visible <= self.clock.now
-                       and start <= parse(row["searched_at"]) < end
-                       and row["client"].startswith(query.get("client_prefix", ""))),
-                      key=lambda row: (row["searched_at"], row["id"]))
-        if "after" in query:
-            at, _, last = query["after"].partition(",")
-            rows = [row for row in rows if (row["searched_at"], row["id"]) > (at, last)]
-        limit = int(query.get("limit", 100))
-        return {"items": rows[:limit], "total": len(rows), "limit": limit, "offset": 0}
+        return records_page([row for visible, row in self.records if visible <= self.clock.now], query)
 
 
-class StandIn(BaseHTTPRequestHandler):
+class StandIn(QuietHandler):
     def do_GET(self):
         url = urlsplit(self.path)
         query = {name: values[0] for name, values in parse_qs(url.query).items()}
@@ -187,15 +173,7 @@ class StandIn(BaseHTTPRequestHandler):
         refused = None if url.path == "/healthz" else refusal(self.path)
         status, body = ((fault and fault(url.path, query)) or refused
                         or self.server.site.answer(url.path, query, self.headers))
-        payload = json.dumps(body).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
-
-    def log_message(self, *_args):
-        pass
+        self.respond(status, body)
 
 
 class GateFixture(DispatchFixture):
@@ -209,7 +187,7 @@ class GateFixture(DispatchFixture):
                 "updated_at": "2026-11-01T00:00:00Z"}
 
 
-class SidesTest(unittest.TestCase):
+class SidesTest(GateRun, unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.clock = Clock()
@@ -228,13 +206,9 @@ class SidesTest(unittest.TestCase):
         self.enterContext(patch("quality_run._wall", self.clock.wall))
 
     def serve(self, site):
-        server = self.enterContext(HTTPServer(("127.0.0.1", 0), StandIn))
+        server = HTTPServer(("127.0.0.1", 0), StandIn)
         server.site, server.route = site, "server"
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(server.shutdown)
-        return f"http://127.0.0.1:{server.server_port}"
+        return f"http://127.0.0.1:{serving(self, server).server_port}"
 
     def text(self, qid):
         return f"parcel label {qid}"
@@ -269,25 +243,11 @@ class SidesTest(unittest.TestCase):
         return paths
 
     def gate(self, paths, *extras, status=0):
-        def write_artifact(issue, name, path, **_):
-            self.records.setdefault((issue, name), []).append(Path(path).read_bytes())
-
-        args = ["gate", "--issue", CHANGE, "--commit", AFTER, "--set-issue", ISSUE,
-                "--cache", str(self.root / "cache"), "--model-under-test", "none", "--aim", "short", "--no-judge",
-                *(item for (side, mode), path in paths.items()
-                  for item in (f"--{side}-{'full' if mode == 'full' else 'keywords'}", str(path))), *extras]
-        stdout, stderr = io.StringIO(), io.StringIO()
+        runs = (item for (side, mode), path in paths.items()
+                for item in (f"--{side}-{'full' if mode == 'full' else 'keywords'}", str(path)))
         with ExitStack() as stack:
-            stack.enter_context(patch("quality_score.BOOTSTRAP_RESAMPLES", IN_PROCESS_RESAMPLES))
-            for target in ("score_set.ReadOnlyDispatch", "quality_gate.ReadOnlyDispatch"):
-                stack.enter_context(patch(target, return_value=self.client))
-            for target in ("quality_gate.write_artifact", "score_set.write_artifact", "quality_judge.write_artifact"):
-                stack.enter_context(patch(target, side_effect=write_artifact))
-            stack.enter_context(redirect_stdout(stdout))
-            stack.enter_context(redirect_stderr(stderr))
-            result = main(args)
-        self.assertEqual(result, status, stderr.getvalue() + stdout.getvalue())
-        return stdout.getvalue(), stderr.getvalue()
+            self.patch_gate(stack.enter_context)
+            return self.run_gate(AFTER, "--no-judge", *runs, *extras, status=status)
 
     def record(self, name=GATE_RECORD, issue=CHANGE):
         return json.loads(self.records[issue, name][-1])
@@ -351,12 +311,9 @@ class PairedRunTest(SidesTest):
 
     def proxy(self):
         socket_path = str(self.root / "proxy.socket")
-        proxy = self.enterContext(socketserver.ThreadingUnixStreamServer(socket_path, StandIn))
+        proxy = socketserver.ThreadingUnixStreamServer(socket_path, StandIn)
         proxy.site, proxy.route = self.site, "proxy"
-        thread = threading.Thread(target=proxy.serve_forever, kwargs={"poll_interval": 0.02})
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(proxy.shutdown)
+        serving(self, proxy)
         return patch.dict(os.environ, {"DISPATCH_URL": self.url + "/", "DISPATCH_PROXY_SOCKET": socket_path})
 
     def test_a_fault_of_dispatch_proxy_stops_the_run_and_a_503_of_dispatch_through_it_is_a_failed_search(self):
@@ -424,7 +381,7 @@ class PairedRunTest(SidesTest):
         n = len(self.ids)
         self.assertIn(f"Searches with a search record: {n} of {n}\n", out)
         header = read_saved_run(self.root / "plain-full.gz").header
-        waited = (parse(header["coverage"]["read_at"]) - parse(header["ended_at"])).total_seconds()
+        waited = (parse_time(header["coverage"]["read_at"]) - parse_time(header["ended_at"])).total_seconds()
         self.assertTrue(29.5 <= waited <= 31, waited)
 
     def test_a_record_still_missing_30_s_after_the_last_search_refuses_the_run_and_names_the_query(self):
