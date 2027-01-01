@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
@@ -180,9 +181,9 @@ func goingStep(routes []core.ApiRoute, entry core.GoingAction, call requestkit.C
 
 func stepBodyMembers(route *core.ApiRoute, path core.PathValues, data []byte) (map[string]struct{}, bool) {
 	switch route.Body.Kind {
-	case requestkit.BodyNone:
+	case routing.BodyNone:
 		return nil, true
-	case core.BodyJSONForAPI, core.BodyUploadForAPI:
+	case routing.BodyJSON, routing.BodyUpload:
 		return core.MembersDeclaredBy(reflect.TypeOf(route.Body.Type)), true
 	}
 	typ, err := MustV2Decoder(*route).armOf(path, data)

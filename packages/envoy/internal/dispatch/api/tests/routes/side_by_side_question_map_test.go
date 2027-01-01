@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
@@ -87,7 +88,7 @@ func (captured *sideBySideQuestionMaps) Serve(w http.ResponseWriter, tag string)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, found)
+	routing.WriteJSON(w, http.StatusOK, found)
 }
 
 func (captured *sideBySideQuestionMaps) Answer(header http.Header) ([]byte, error) {

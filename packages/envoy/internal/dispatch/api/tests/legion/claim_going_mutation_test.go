@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 // An approved agent write of an issue's claim that finds the issue moved since its plan read it is
@@ -50,7 +50,7 @@ func TestAPlannedClaimOfAnIssueThatMovedAnswersItsDeclaredIssueChanged(t *testin
 			handler.ServeHTTP(response, request)
 			code, _ := testserver.RefusalOf(t, response)
 			if response.Code != http.StatusConflict || code != apicode.IssueChanged.Name() ||
-				response.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+				response.Header().Get("Content-Type") != refusalform.ProblemContentType {
 				t.Fatalf("%s /api/v2/issues/%s/claim under a stale plan answered %d %s under %q, want 409 ISSUE_CHANGED as a problem",
 					method, key, response.Code, response.Body.String(), response.Header().Get("Content-Type"))
 			}

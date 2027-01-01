@@ -7,13 +7,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/issues/_test/task-progress-worker",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightDeploymentForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightDeployment,
 	Description: "Test hook: what this process's task progress worker has done since it started: {boot_done, pause (running, pausing, paused), rounds, last_round: {number, cause (boot, owed), drift_left} or null}." +
 		"\n\n" +
 		"boot_done is whether its boot round has ended, and pause is pausing while a pause is asked and its round has not " +
@@ -25,6 +26,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).readTaskProgressWorker(arg0, arg1)
 	},
 	TestHook: true,
-	Read:     core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Read:     routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	Shape:    core.RouteShape{Status: http.StatusOK, Response: docs.TaskProgressWorkerState{}},
 })

@@ -23,9 +23,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -292,7 +293,7 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 			if request.As.Token != own.Token {
 				bound, scoped := request, row
 				bound.As, scoped.status, scoped.code = own, http.StatusForbidden, "PROJECT_SCOPE"
-				if route.Scope == core.ScopeNoWriteForAPI {
+				if route.Scope == routing.ScopeNoWrite {
 					scoped.status, scoped.code = http.StatusNotFound, "ISSUE_NOT_FOUND"
 				}
 				issues.Run(t, issues.tour.Served, scoped, route, bound, unborn)
@@ -431,7 +432,7 @@ func (u *unbornIssues) reachingCaller(t *testing.T, caller testserver.TourCaller
 	if caller.Token == "" || !told || len(answer.Projects) == 0 {
 		return caller
 	}
-	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+	answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, nil
 	twin := caller
 	twin.Token = caller.Token + "-person"
 	u.tour.BrokerSays(twin.Token, answer)

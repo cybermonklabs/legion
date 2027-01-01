@@ -3,10 +3,13 @@
 package routes_test
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -14,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // callersOnPrivate are the callers every mount is sent on a server whose projects are private, with
@@ -27,8 +31,56 @@ var (
 	callersOnPublic = []string{"shared", "personal-person", "job", "account-entry", "restricted"}
 )
 
-// callerWholeMounts are sent every caller, as the first mount of each kind of rule is
-// (deployedCallerMounts): on each a caller outside the lists above is answered as none of theirs is.
+var callerKindMounts = map[string]string{
+	"callerAccessAccount":           "GET /api/v2/access/person",
+	"callerAdmin":                   "GET /api/v2/members",
+	"callerAdminApprove":            "PUT /api/v2/members/{email}",
+	"callerAuthor":                  "POST /api/v2/going-requests",
+	"callerBearer":                  "PUT /api/v2/messages/{id}/deliveries/{attempt}/state",
+	"callerBoxSession":              "POST /api/v2/session-moves",
+	"callerBrowser":                 "DELETE /api/v2/me/github-account",
+	"callerBrowserSignIn":           "POST /api/v2/me/push-subscriptions",
+	"callerExclusionRosterReader":   "GET /api/v2/projects/{key}/exclusion-roster",
+	"callerFenceRaiser":             "PUT /api/v2/projects/{key}/legion/fence",
+	"callerFollower":                "DELETE /api/v2/asks/{id}/followers/{session_id}",
+	"callerIssueCloser":             "POST /api/v2/issues/{key}/close",
+	"callerIssueCreator":            "POST /api/v2/issues",
+	"callerIssuePlan":               "PUT /api/v2/issues/{key}/plans/{id}",
+	"callerLegionDaemon":            "PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
+	"callerNamedSession":            "GET /api/v2/agents/{session_id}/unsubscribe-requests",
+	"callerNone":                    "GET /api/v2",
+	"callerNoticeDaemon":            "POST /api/v2/issues/{key}/notice-comments",
+	"callerOwnSession":              "POST /api/v2/agents/{session_id}/artifacts",
+	"callerPageOrBrokerToken":       "GET /ws/doc/{room}",
+	"callerPerson":                  "PATCH /api/v2/me/marks",
+	"callerPersonApprove":           "PUT /api/v2/projects/{key}/access",
+	"callerPersonalCredential":      "POST /api/v2/going-runs",
+	"callerPrivacyStore":            "GET /api/v2/projects/{key}/privacy-state",
+	"callerProjectController":       "PUT /api/v2/projects/{key}/controller",
+	"callerProjectDaemon":           "POST /api/v2/projects/{key}/legion-outages",
+	"callerProjectRepositoryReader": "GET /api/v2/access/projects/{key}/repositories",
+	"callerProvenSession":           "POST /api/v2/issues/{key}/parent-approvals",
+	"callerReportDaemon":            "DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}",
+	"callerReportSession":           "GET /api/v2/issues/{key}/runs/{run}/launches/{number}",
+	"callerResultSupersession":      "PUT /api/v2/results/{id}/supersession",
+	"callerResultsToken":            "POST /api/v2/projects/{key}/spec-check-results",
+	"callerRoleHolderDaemon":        "PUT /api/v2/issues/{key}/role-holder-session-set",
+	"callerServiceAlone":            "GET /api/v2/covered-repositories",
+	"callerSessionMoveConsumer":     "POST /api/v2/session-moves/assign",
+	"callerSettings":                "DELETE /api/v2/projects/{key}/legion/daemon",
+	"callerSettingsOrController":    "DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}",
+	"callerSignInApprove":           "PUT /api/v2/going-runs/{id}/plan-review",
+	"callerSignInPerson":            "PUT /api/v2/going-runs/{id}/reversal",
+	"callerSignedIn":                "GET /api/v2/agents/{session_id}/answers",
+	"callerStepWriter":              "PUT /api/v2/issues/{key}/steps/{id}",
+	"callerSubscriptionRemover":     "DELETE /api/v2/artifacts/{id}/subscribers/{session_id}",
+	"callerTaskExecutionDaemon":     "PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution",
+	"callerTaskRelease":             "POST /api/v2/issues/{key}/tasks/{task}/release/close",
+	"callerThePerson":               "POST /api/v1/asks/{id}/answer",
+	"callerUnscoped":                "GET /api/v2/legion/admission-blocks",
+	"callerWorkflowWaitSession":     "PUT /api/v2/issues/{key}/workflow/waits/{id}",
+}
+
 var callerWholeMounts = []string{
 	// Another full member of the deployment is no owner of the project.
 	"PUT /api/v1/projects/{key}/access",
@@ -49,12 +101,14 @@ var callerWholeMounts = []string{
 	"PATCH /api/v2/me/marks",
 	"POST /api/v2/going-runs",
 	// They admit the session that the request names, on its own token, and no other caller.
+	"POST /api/v1/agents/{session_id}/artifacts",
 	"POST /api/v2/agents/{session_id}/artifacts",
 	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report",
 	"POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text",
 	"PUT /api/v2/issues/{key}/runs/{run}/reports",
 	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement",
 	// It admits a token that reports results, and no other caller.
+	"POST /api/v1/projects/{key}/results",
 	"POST /api/v2/projects/{key}/spec-check-results",
 	// The project's daemon sees the item only after the item's session has proven the project with its
 	// own token.
@@ -64,6 +118,7 @@ var callerWholeMounts = []string{
 	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state",
 	"POST /api/v2/messages/{id}/replies",
 	// A person who is no administrator approves.
+	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep",
 	"POST /api/v1/artifacts/{id}/reviews",
 	"POST /api/v2/artifacts/{id}/reviews",
 	"POST /api/v1/artifacts/{id}/versions/{number}/reviews",
@@ -79,17 +134,67 @@ var callerWholeMounts = []string{
 	"GET /api/v1/search/results",
 }
 
-// deployedCallerMounts are the mounts that the matrix sends, each marked whole where it is sent every
-// caller. Only a build for tests mounts the others, so no caller of a deployment reaches them.
 func deployedCallerMounts(mounts []callerMount) []callerMount {
 	deployed := slices.DeleteFunc(slices.Clone(mounts), func(mount callerMount) bool { return mount.hook })
-	kinds := map[core.CallerKindForTest]bool{}
 	for at, mount := range deployed {
-		kind := mount.rule().Kind
-		deployed[at].whole = !kinds[kind] || mount.socket || slices.Contains(callerWholeMounts, mount.Name())
-		kinds[kind] = true
+		deployed[at].whole = mount.socket || mount.chosen() || slices.Contains(callerWholeMounts, mount.Name())
 	}
 	return deployed
+}
+
+func (mount callerMount) kind() string {
+	return requestkit.CallerKindNameForTest(mount.rule().Kind)
+}
+
+func (mount callerMount) chosen() bool { return callerKindMounts[mount.kind()] == mount.Name() }
+
+func callerKindProblems(chosen map[string]string, mounts []callerMount, final []string) []string {
+	byKind := map[string][]callerMount{}
+	for _, mount := range mounts {
+		byKind[mount.kind()] = append(byKind[mount.kind()], mount)
+	}
+	rank := func(mount callerMount) int {
+		switch {
+		case slices.Contains(final, mount.Name()):
+			return 0
+		case strings.HasPrefix(mount.pattern, "/api/v2"):
+			return 1
+		}
+		return 2
+	}
+	var problems []string
+	for _, kind := range slices.Sorted(maps.Keys(byKind)) {
+		held, named := chosen[kind]
+		if slices.ContainsFunc(byKind[kind], func(mount callerMount) bool { return mount.Name() == held }) {
+			continue
+		}
+		next := slices.MinFunc(byKind[kind], func(one, other callerMount) int {
+			if of := cmp.Compare(rank(one), rank(other)); of != 0 {
+				return of
+			}
+			if one.whole != other.whole {
+				if one.whole {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(one.Name(), other.Name())
+		})
+		problem := fmt.Sprintf("callerKindMounts names no mount for the kind %s: name %s", kind, next.Name())
+		if named {
+			problem = fmt.Sprintf("callerKindMounts names %s for the kind %s, and no deployed route has that name and that kind: name %s in its place", held, kind, next.Name())
+		}
+		if !next.whole {
+			problem += callerRowsCommand([]string{next.Name()})
+		}
+		problems = append(problems, problem)
+	}
+	for _, kind := range slices.Sorted(maps.Keys(chosen)) {
+		if _, held := byKind[kind]; !held {
+			problems = append(problems, fmt.Sprintf("callerKindMounts names %s for the kind %s, which no deployed route has: take its line out", chosen[kind], kind))
+		}
+	}
+	return problems
 }
 
 // sentTo says whether the server sends the mount this caller.
@@ -109,14 +214,13 @@ func (kind capturedCaller) sentTo(server callerServer, mount callerMount) bool {
 
 const passTold = "pass (f): a route given another kind's rule answers a caller it is sent otherwise, where it answers any caller otherwise"
 
-type callerKinds struct{ own, other core.CallerKindForTest }
+type callerKinds struct{ own, other routing.CallerKind }
 
-func callerRulesOf(mounts []callerMount) []core.CallerRuleForTest {
-	var rules []core.CallerRuleForTest
+func callerRulesOf(mounts []callerMount) []routing.Caller {
+	var rules []routing.Caller
 	for _, mount := range mounts {
-		rule := mount.rule()
-		if !slices.ContainsFunc(rules, func(held core.CallerRuleForTest) bool { return held.Kind == rule.Kind }) {
-			rules = append(rules, rule)
+		if mount.chosen() {
+			rules = append(rules, mount.rule())
 		}
 	}
 	return rules
@@ -130,7 +234,7 @@ func callerRulesOf(mounts []callerMount) []core.CallerRuleForTest {
 func (run *callerRun) tellsTheRule(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) {
 	t.Helper()
 	own := mount.rule()
-	others := slices.DeleteFunc(slices.Clone(run.rules), func(rule core.CallerRuleForTest) bool {
+	others := slices.DeleteFunc(slices.Clone(run.rules), func(rule routing.Caller) bool {
 		route := mount.route
 		route.Caller = rule
 		return rule.Kind == own.Kind || len(usecases.CallerRuleRefusalsForTest([]core.ApiRouteForTest{route}, nil)) > 0
@@ -144,7 +248,7 @@ func (run *callerRun) tellsTheRule(t *testing.T, w *callerWorld, mount callerMou
 			return kind.only != nil && !slices.Contains(kind.only, mount.Name()) || kind.sentTo(callerServer{public: asked.public}, mount) != asked.sent
 		})
 		answers := map[string]string{}
-		others = slices.DeleteFunc(others, func(rule core.CallerRuleForTest) bool {
+		others = slices.DeleteFunc(others, func(rule routing.Caller) bool {
 			kinds := callerKinds{own.Kind, rule.Kind}
 			// The caller that told these two kinds apart on the last mount mostly does on this one.
 			if at := slices.IndexFunc(callers, func(kind capturedCaller) bool { return kind.id == run.told[kinds] }); at > 0 {
@@ -177,7 +281,7 @@ func (run *callerRun) tellsTheRule(t *testing.T, w *callerWorld, mount callerMou
 	}
 }
 
-func (w *callerWorld) answersUnder(t *testing.T, mount callerMount, rule core.CallerRuleForTest, kind capturedCaller, built callerBuilt) (answer string) {
+func (w *callerWorld) answersUnder(t *testing.T, mount callerMount, rule routing.Caller, kind capturedCaller, built callerBuilt) (answer string) {
 	t.Helper()
 	selected, bound := w.forCaller(t, mount, kind)
 	bound.route.Caller = rule

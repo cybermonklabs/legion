@@ -14,9 +14,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -25,9 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 const (
@@ -50,8 +50,8 @@ func requireDeploysTokenRefusal(t *testing.T, method, path string, response *htt
 		}
 		return
 	}
-	if got := response.Header().Get("Content-Type"); got != apirefusal.ProblemContentType {
-		t.Errorf("%s refusal Content-Type = %q, want %s", path, got, apirefusal.ProblemContentType)
+	if got := response.Header().Get("Content-Type"); got != refusalform.ProblemContentType {
+		t.Errorf("%s refusal Content-Type = %q, want %s", path, got, refusalform.ProblemContentType)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(response.Body.Bytes()))
 	decoder.DisallowUnknownFields()
@@ -75,7 +75,7 @@ func TestDeploysOnlyWriteWithoutLimitedTokenGate(t *testing.T) {
 	} {
 		req := httptest.NewRequest(route.Method, "/api/v2/probe", nil)
 		req = core.AdmitCallerForTest(req, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{
-			Actor: model.Actor{Credential: &model.Credential{DeploysOnly: true, ProjectScope: ciphertoken.ProjectScopeDeploys}},
+			Actor: model.Actor{Credential: &model.Credential{DeploysOnly: true, ProjectScope: cipheroauth.ProjectScopeDeploys}},
 		}))
 		res := httptest.NewRecorder()
 		api.ServerWriteNeedsASignedInPersonForTest(s, route, func(w http.ResponseWriter, _ *http.Request) {
@@ -451,7 +451,7 @@ func TestADeploysTokenRecordsADeployAndWritesNothingElse(t *testing.T) {
 	const token, public = "the-deploy-records-token", "the-job-token-it-replaces"
 	rig.Broker.Says(token, apitest.DeploysOnlyToken(caller.Jkt))
 	publicAnswer := apitest.DeploysOnlyToken(caller.Jkt)
-	publicAnswer.ProjectScope, publicAnswer.Scope = ciphertoken.ProjectScopePublic, ""
+	publicAnswer.ProjectScope, publicAnswer.Scope = cipheroauth.ProjectScopePublic, ""
 	rig.Broker.Says(public, publicAnswer)
 
 	issue := apitest.CreateInteractionIssue(t, rig.Handler, "DEPL", "A public project's issue", "A document to approve.\n")

@@ -13,14 +13,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -170,7 +171,7 @@ func TestSessionMoveReservationRequiresCurrentRegistrationProof(t *testing.T) {
 				if !row.keyless {
 					info["key_thumbprint"] = box.Jkt
 				}
-				core.WriteJSON(w, http.StatusOK, info)
+				routing.WriteJSON(w, http.StatusOK, info)
 			}))
 			testcleanup.Add(t, listener.Close)
 			issuer := apitest.NewServiceTokenIssuer(t)
@@ -250,7 +251,7 @@ func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 						http.NotFound(w, r)
 						return
 					}
-					core.WriteJSON(w, http.StatusOK, map[string]any{
+					routing.WriteJSON(w, http.StatusOK, map[string]any{
 						"session_id": apitest.BrokerTestSession, "person": tc.stoppedPerson, "non_person": tc.stoppedNonPerson,
 						"unsupported": tc.stoppedUnsupported,
 					})
@@ -269,7 +270,7 @@ func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 					http.NotFound(w, r)
 					return
 				}
-				core.WriteJSON(w, http.StatusOK, map[string]string{
+				routing.WriteJSON(w, http.StatusOK, map[string]string{
 					"session_id": apitest.BrokerTestSession, "registration_principal": tc.principal,
 				})
 			}))
@@ -359,7 +360,7 @@ func TestSessionMoveAssignmentRechecksOwnerAfterListenerLookup(t *testing.T) {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, map[string]string{
+		routing.WriteJSON(w, http.StatusOK, map[string]string{
 			"session_id": apitest.BrokerTestSession, "registration_principal": "person:marin@example.com",
 		})
 	})
@@ -596,7 +597,7 @@ func TestSessionMoveReservationRequiresConfiguredConsumers(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, map[string]string{
+		routing.WriteJSON(w, http.StatusOK, map[string]string{
 			"session_id": apitest.BrokerTestSession, "registration_principal": "person:" + apitest.BrokerTestPerson, "key_thumbprint": caller.Jkt,
 		})
 	}))
@@ -643,7 +644,7 @@ func TestASessionMoveReservationIsBoundToTheLiveRegistrationsKey(t *testing.T) {
 					http.NotFound(w, r)
 					return
 				}
-				core.WriteJSON(w, http.StatusOK, map[string]string{
+				routing.WriteJSON(w, http.StatusOK, map[string]string{
 					"session_id": apitest.BrokerTestSession, "registration_principal": "person:" + apitest.BrokerTestPerson, "key_thumbprint": row.registered,
 					"proof_hash": apitest.MoveProofHash(proof),
 				})
@@ -713,7 +714,7 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 			answer["registration_principal"] = "person:" + apitest.BrokerTestPerson
 			answer["key_thumbprint"], answer["proof_hash"] = thumbprint, apitest.MoveProofHash(proof)
 		}
-		core.WriteJSON(w, http.StatusOK, answer)
+		routing.WriteJSON(w, http.StatusOK, answer)
 	}))
 	testcleanup.Add(t, listener.Close)
 	issuer := apitest.NewServiceTokenIssuer(t)
@@ -865,7 +866,7 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 			token := row.name + "-read-token"
 			answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
 			answer.Session, answer.Person, answer.PersonPod, answer.SandboxUID = sourceID, "alice", true, row.sandboxUID
-			answer.ProjectScope, answer.Scope = oauthwire.ProjectScopeReadPerson, oauthwire.ScopeRead+" "+oauthwire.ScopePerson
+			answer.ProjectScope, answer.Scope = cipheroauth.ProjectScopeReadPerson, cipheroauth.ScopeRead+" "+cipheroauth.ScopePerson
 			rig.Broker.Says(token, answer)
 			hit := func(method, path string, body any) *httptest.ResponseRecorder {
 				return rig.Serve(caller.Presenting(t, method, path, token, body))

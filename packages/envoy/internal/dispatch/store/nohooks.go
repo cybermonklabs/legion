@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 )
 
 func observerStatements() []string { return nil }
@@ -71,7 +73,7 @@ type dbSamplerHooks struct{}
 
 func (*dbSamplerHooks) afterLoad() {}
 
-func afterUndeclaredRule(context.Context, string, OwnerRule) {}
+func afterUndeclaredRule(context.Context, string, ownerrule.Rule) {}
 
 func sessionStepRows(_ context.Context, rows int) int { return rows }
 

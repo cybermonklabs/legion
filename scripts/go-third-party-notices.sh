@@ -128,7 +128,7 @@ multipart_dir="$(embedded_license_dir github.com/sjawhar/envoy/internal/dispatch
       "github.com/nats-io/k8s@f8d578086c4c44d011a5ff5a5285749e8f05f301"
   fi
   if [ -n "$multipart_dir" ]; then
-    section "Go mime/multipart and net/textproto, derived in internal/dispatch/api for discarded uploads" \
+    section "Go mime/multipart and net/textproto, derived in internal/dispatch/api/documents for discarded uploads" \
       "BSD-3-Clause" "$multipart_dir/artifact_upload_multipart_LICENSE" "go1.27.3"
   fi
   while IFS="$tab" read -r name version licenses path replaced; do

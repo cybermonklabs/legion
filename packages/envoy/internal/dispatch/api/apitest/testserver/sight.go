@@ -13,15 +13,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func RefusedByTheGate(route core.ApiRouteForTest, response *httptest.ResponseRecorder) bool {
 	refusal := apitest.GateRefusalOf(response)
 	restricted, forbidden, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), apicode.RestrictedMember)
-	if route.Sight == core.SightProjectSettingsForTest && response.Code == forbidden && refusal.Code == restricted {
+	if route.Sight == routing.SightProjectSettings && response.Code == forbidden && refusal.Code == restricted {
 		return true
 	}
-	if route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest {
+	if route.Sight == routing.SightPath || route.Sight == routing.SightProjectSettings {
 		notFound, message := access.SightNotFoundForTest(route.ProjectOf, route.IDs)
 		name, status, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), notFound)
 		return response.Code == status && refusal.Code == name && refusal.Error == message

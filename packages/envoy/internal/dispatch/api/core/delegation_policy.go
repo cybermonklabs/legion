@@ -6,17 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-type DelegationWrite string
-
-const (
-	DelegationIssueComment    DelegationWrite = "issue-comment"
-	DelegationDocumentComment DelegationWrite = "document-comment"
-	DelegationCommentReply    DelegationWrite = "comment-reply"
-	DelegationIssueMessage    DelegationWrite = "issue-message"
-	DelegationMessageReply    DelegationWrite = "message-reply"
-	DelegationResolve         DelegationWrite = "resolve"
-)
-
 func DelegatedCaller(r *http.Request) (bool, error) {
 	caller, _, ok := AdmittedCallerOf(r)
 	if !ok {

@@ -23,9 +23,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
@@ -1055,7 +1056,7 @@ func TestARemovalActsOnWhatEachReadAnswers(t *testing.T) {
 							return
 						}
 						answer := row.answers[answered-1]
-						core.WriteJSON(w, answer.status, map[string]any{"session_id": session, "topics": answer.topics})
+						routing.WriteJSON(w, answer.status, map[string]any{"session_id": session, "topics": answer.topics})
 					})
 					pressed := rig.press(t, place, session)
 					rig.answerInterest(nil)
@@ -1319,7 +1320,7 @@ func TestAnUnsubscribeFromAPageThatPredatesRequestsIsRefused(t *testing.T) {
 			capabilities: contracts.WebCapabilityDocumentDelete + ", " + webcaps.UnsubscribeRequest,
 		},
 		{name: "a caller that names no page"},
-		{name: "a caller that names no page and prefers the recipients", prefer: core.RecipientPreference},
+		{name: "a caller that names no page and prefers the recipients", prefer: routing.RecipientPreference},
 	} {
 		for index, place := range rig.places {
 			t.Run(sender.name+"/"+place.name, func(t *testing.T) {

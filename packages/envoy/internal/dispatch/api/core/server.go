@@ -45,6 +45,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 
@@ -79,7 +80,7 @@ type ServiceTokenVerifier interface {
 }
 
 // AgentPublisher is what a person's targeted message is queued through when no store of the
-// listener's holds its session (queueForUnknownSession, message_queue_publish.go): the bus client
+// listener's holds its session (QueueForUnknownSession, api/conversations/message_queue_publish.go): the bus client
 // (*bus.Client) where the deployment has NATS, and in dispatchd-test, the testhooks build, an
 // AgentPublishRecorder in a process that has none.
 type AgentPublisher interface {
@@ -124,7 +125,7 @@ type Deps struct {
 	PushCanonicalOrigin string   `json:"-" dispatch:"private"`
 	PushFormerOrigins   []string `json:"-" dispatch:"private"`
 	Routes              []Route
-	Reads               func(name string) Read
+	Reads               func(name string) routing.Read
 	BoundHandlers       map[HandlerKey]http.HandlerFunc
 	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
 	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
@@ -1043,7 +1044,7 @@ func (s *Server) WriteAuthenticationError(w http.ResponseWriter, r *http.Request
 
 // WriteSignInRefusal answers a request whose signed-in person could not be read, in form. A failure of the server is
 // logged with its cause, unless the request's own client left.
-func WriteSignInRefusal(w http.ResponseWriter, r *http.Request, form apirefusal.Form, err error) {
+func WriteSignInRefusal(w http.ResponseWriter, r *http.Request, form refusalform.Form, err error) {
 	if !accesslog.ClosedByClient(w, err) {
 		if code, _ := identity.Refusal(err); code.V1Status() >= http.StatusInternalServerError {
 			slog.Warn("dispatch: caller lookup failed", append([]any{"route", accesslog.RouteOf(r.Context()), "code", code.V1Name()}, apirefusal.LogFields(err)...)...)
@@ -1112,7 +1113,7 @@ func MissingScopeError(scope, message string) *apicode.Refused {
 	return &apicode.Refused{Code: apicode.OAuthScopeRequired, Message: message, Scope: scope}
 }
 
-func RouteScopeRefusal(credential *model.Credential, scopes RouteScopeSet) error {
+func RouteScopeRefusal(credential *model.Credential, scopes routing.Scopes) error {
 	for _, scope := range scopes {
 		if !credential.Holds(scope) {
 			return MissingScopeError(scope, fmt.Sprintf(
@@ -1180,7 +1181,7 @@ const LegionPublisherService = "legion-full-suite-publisher"
 
 type limitedTokenFacts struct {
 	name                                                        string
-	judge                                                       *JudgeAdmission
+	judge                                                       *routing.JudgeAdmission
 	read, refusesACut, refuseReadOnly, publisherReads           bool
 	resultsScope, approveOnly, createsCredential, introspection bool
 	delegationAdmitted, deploysScope                            bool
@@ -1193,8 +1194,8 @@ func LimitedTokenFactsOf(route *ApiRoute) limitedTokenFacts {
 	return facts
 }
 
-func PolicyTokenFacts(p Policy, method string) limitedTokenFacts {
-	read := p.Read.Writes == ReadWritesNothingForAPI
+func PolicyTokenFacts(p routing.Policy, method string) limitedTokenFacts {
+	read := p.Read.Writes == routing.ReadWritesNothing
 	return limitedTokenFacts{
 		judge: p.Judge, publisherReads: p.PublisherReads,
 		read: read, refuseReadOnly: p.Read.RefuseReadOnly,
@@ -1202,7 +1203,7 @@ func PolicyTokenFacts(p Policy, method string) limitedTokenFacts {
 		// history (asOfNoHistory). whoami and GET /api/v2/me (asOfCaller) name the cut, and a row of
 		// kind answers answers at it. The reads of several records (asOfMemberReads) leave each single
 		// read to answer that token.
-		refusesACut:  p.RefusesCut || (read && p.Read.AsOf == AsOfNoHistoryForAPI),
+		refusesACut:  p.RefusesCut || (read && p.Read.AsOf == routing.AsOfNoHistory),
 		resultsScope: p.ResultsScope, approveOnly: p.ApproveOnly, deploysScope: p.DeploysScope,
 		createsCredential: p.CreatesCredential, introspection: p.CallerIntrospection,
 		delegationAdmitted: AdmitsDelegation(p, method),
@@ -1371,7 +1372,7 @@ func (s *Server) PersonOf(r *http.Request) (model.Actor, error) {
 	if !ok {
 		return model.Actor{}, ErrNoAdmittedCaller
 	}
-	if err := RouteScopeRefusal(actor.Credential, RouteScopeSet{model.ScopePerson}); err != nil {
+	if err := RouteScopeRefusal(actor.Credential, routing.Scopes{model.ScopePerson}); err != nil {
 		return model.Actor{}, err
 	}
 	return s.ActingPersonFrom(r, actor)
@@ -1631,26 +1632,13 @@ func InvalidJSONBody(err error) error {
 	return Errorf(apicode.InvalidJSON, "invalid JSON body: %s", JSONFaultText(err))
 }
 
-// WriteJSON writes body as the JSON response with the given status.
-func WriteJSON(w http.ResponseWriter, status int, body any) {
-	if writer, ok := w.(interface{ WriteJSON(status int, body any) }); ok {
-		writer.WriteJSON(status, body)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(body); err != nil {
-		slog.Warn("dispatch: write json failed", "error", err)
-	}
-}
-
 // WriteTreesJSON answers r with body, a list whose texts carry display trees where r asked for them.
 // With trees the body goes out as it is encoded, since one text can repeat its tree in every row and
 // the whole answer is then many times the size of what the server read. It goes out under a 200 that
 // is already sent, so a body that fails on the way ends the connection instead of passing for whole.
 func WriteTreesJSON(w http.ResponseWriter, r *http.Request, body any) {
 	if !texttrees.Wanted(r) {
-		WriteJSON(w, http.StatusOK, body)
+		routing.WriteJSON(w, http.StatusOK, body)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -1676,7 +1664,7 @@ func encodeJSONLine(out io.Writer, body any) error {
 	return nil
 }
 
-type ErrorBody = apirefusal.ErrorBody
+type ErrorBody = refusalform.ErrorBody
 
 // writeError is the error writer of both API versions: it answers code in the refusal form of the
 // request's route (requestRefusalForm), with its v1 name and status on a /api/v1 route and its v2
@@ -1940,7 +1928,7 @@ func IssueStatus(ctx context.Context, key string, read OwnerRead) (string, bool,
 // refuse on their own: a claim (issue_claim.go), a PATCH outside a closed issue's allow-list
 // (issue_patch.go), a check result, which a closed issue takes for an after_merge or
 // default_branch check (results.go), and a document rebuild with supplied markdown
-// (artifact_rebuild.go), which the document service refuses with docs.ErrIssueClosed
+// (api/documents/artifact_rebuild.go), which the document service refuses with docs.ErrIssueClosed
 // (docs/rebuild.go; writeHandlerError turns it into the same 409 ISSUE_CLOSED).
 type ClosedWrite bool
 

@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/comments/{id}/followers", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/comments/{id}/followers", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Sight: routing.SightPath,
 		Read:  core.ReadNoHistory,
 		Description: "List the sessions a person's later reply in a comment's thread reaches: " +
 			"each session that follows it (how explicit), wrote a comment in it (how writer), or wrote its document " +
@@ -30,7 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"/api/v1/asks/{id}/followers lists; 409 THREAD_ROOTLESS (INVALID_COMMENT under /api/v1) for a thread " +
 			"that reaches no first comment.",
 		Handler:  (&Server{Server: s}).listCommentThreadFollowers,
-		Resource: "followers", Kind: core.KindReportForAPI,
+		Resource: "followers", Kind: routing.KindReport,
 		Shape: core.RouteShape{Status: http.StatusOK, Response: commentThreadFollowers{}},
 		IDs:   V2CommentIDs(),
 		Refusals: []apicode.Refusal{

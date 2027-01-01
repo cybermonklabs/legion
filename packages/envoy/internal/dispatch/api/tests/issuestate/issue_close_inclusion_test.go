@@ -13,13 +13,14 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -199,7 +200,7 @@ func TestAVerifiedClosesFailedComparisonLogsItsFieldsAndNotItsText(t *testing.T)
 	rig := newInclusionCloseRigWithCompare(t, nil, apitest.GitHubRoute{
 		Pattern: "GET /repos/" + apitest.CloseRepo + "/compare/{basehead}",
 		Handler: func(w http.ResponseWriter, _ *http.Request) {
-			core.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"message": canary})
+			routing.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"message": canary})
 		},
 	})
 	attempt := rig.Setup(t, apitest.CloseRepo, apitest.NearHeadCommit, apitest.MergeCommit, inclusionPull)

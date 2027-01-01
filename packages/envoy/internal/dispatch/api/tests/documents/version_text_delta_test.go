@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -493,7 +494,7 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	for _, read := range present {
 		route := deltaRouteOf(mux, read.target)
 		switch {
-		case answers[route].AsOf == core.AsOfAnswersForTest:
+		case answers[route].AsOf == routing.AsOfAnswers:
 			atCut := read
 			atCut.atCut = true
 			switch {

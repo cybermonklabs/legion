@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var (
@@ -22,7 +23,7 @@ type goingActionsV2Query struct {
 }
 
 func (s *Server) listGoingActionsV2(w http.ResponseWriter, r *http.Request) {
-	core.WriteJSON(w, http.StatusOK, core.PageOf(s.GoingV2.ActionsV2, core.V2Query[goingActionsV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(s.GoingV2.ActionsV2, core.V2Query[goingActionsV2Query](r).PageQuery))
 }
 
 func (s *Server) CreateGoingRequestV2(w http.ResponseWriter, r *http.Request) {

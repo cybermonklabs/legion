@@ -1854,6 +1854,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         case "changes-answered":
           return note(changesAnsweredWords(notice.topics));
         case "no-rights":
+        case "path-unknown":
         case "presence-refused":
           return tellRefusal("refusal", notice);
         case "sign-in-refused":

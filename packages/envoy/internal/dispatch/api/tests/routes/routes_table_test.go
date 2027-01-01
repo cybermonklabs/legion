@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func TestWholeDurationUnits(t *testing.T) {
@@ -106,8 +107,8 @@ func requireRouteNames(t *testing.T, what string, got map[string]bool, want []st
 // states an ID with no id to name, and fails on each.
 func TestEveryIDRouteIsNamed(t *testing.T) {
 	t.Parallel()
-	withID := func(pattern string, entry *core.IdRouteForTest) core.ApiRouteForTest {
-		return *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: pattern, Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, IDs: entry}})
+	withID := func(pattern string, entry *routing.IDRoute) core.ApiRouteForTest {
+		return *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: pattern, Caller: routing.Caller{Kind: routing.CallerSignedIn}, IDs: entry}})
 	}
 
 	t.Run("a route that states no ID fails this walk", func(t *testing.T) {
@@ -118,7 +119,7 @@ func TestEveryIDRouteIsNamed(t *testing.T) {
 	})
 
 	t.Run("a row that resolves nothing and gives no reason fails it too", func(t *testing.T) {
-		undecided := api.UndecidedIDRoutesForTest([]core.ApiRouteForTest{withID("/api/v1/widgets/{block_id}", &core.IdRouteForTest{})})
+		undecided := api.UndecidedIDRoutesForTest([]core.ApiRouteForTest{withID("/api/v1/widgets/{block_id}", &routing.IDRoute{})})
 		if len(undecided) != 1 || !strings.Contains(undecided[0], "gives no reason") {
 			t.Fatalf("the walk answered %q, want the reasonless row named", undecided)
 		}
@@ -126,7 +127,7 @@ func TestEveryIDRouteIsNamed(t *testing.T) {
 
 	t.Run("a row that resolves a kind and gives a reason fails it too", func(t *testing.T) {
 		undecided := api.UndecidedIDRoutesForTest([]core.ApiRouteForTest{
-			withID("/api/v1/widgets/{id}", &core.IdRouteForTest{Kind: "ask", NotFound: apicode.NotFound, Reason: "and also not"}),
+			withID("/api/v1/widgets/{id}", &routing.IDRoute{Kind: "ask", NotFound: apicode.NotFound, Reason: "and also not"}),
 		})
 		if len(undecided) != 1 || !strings.Contains(undecided[0], "a reason not to") {
 			t.Fatalf("the walk answered %q, want the contradictory row named", undecided)
@@ -134,7 +135,7 @@ func TestEveryIDRouteIsNamed(t *testing.T) {
 	})
 
 	t.Run("a row that resolves an id and names no 404 of its own fails it too", func(t *testing.T) {
-		undecided := api.UndecidedIDRoutesForTest([]core.ApiRouteForTest{withID("/api/v1/widgets/{id}", &core.IdRouteForTest{Kind: "ask"})})
+		undecided := api.UndecidedIDRoutesForTest([]core.ApiRouteForTest{withID("/api/v1/widgets/{id}", &routing.IDRoute{Kind: "ask"})})
 		if len(undecided) != 1 || !strings.Contains(undecided[0], "what 404 the route answers") {
 			t.Fatalf("the walk answered %q, want the row with no not-found answer named", undecided)
 		}
@@ -142,7 +143,7 @@ func TestEveryIDRouteIsNamed(t *testing.T) {
 
 	t.Run("a row that resolves a block and names no 404 for it fails it too", func(t *testing.T) {
 		undecided := api.UndecidedIDRoutesForTest([]core.ApiRouteForTest{
-			withID("/api/v1/widgets/{id}/blocks/{block_id}", &core.IdRouteForTest{Kind: "artifact", NotFound: apicode.ArtifactNotFound, Blocks: true}),
+			withID("/api/v1/widgets/{id}/blocks/{block_id}", &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound, Blocks: true}),
 		})
 		if len(undecided) != 1 || !strings.Contains(undecided[0], "the document does not hold") {
 			t.Fatalf("the walk answered %q, want the row with no block not-found answer named", undecided)
@@ -150,7 +151,7 @@ func TestEveryIDRouteIsNamed(t *testing.T) {
 	})
 
 	t.Run("a route with no id that states an ID fails it too", func(t *testing.T) {
-		undecided := api.UndecidedIDRoutesForTest([]core.ApiRouteForTest{withID("/api/v1/widgets", &core.IdRouteForTest{Reason: "a widget id"})})
+		undecided := api.UndecidedIDRoutesForTest([]core.ApiRouteForTest{withID("/api/v1/widgets", &routing.IDRoute{Reason: "a widget id"})})
 		if len(undecided) != 1 || !strings.Contains(undecided[0], "its pattern carries no id") {
 			t.Fatalf("the walk answered %q, want the route with no id to name named", undecided)
 		}

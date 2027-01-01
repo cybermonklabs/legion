@@ -19,7 +19,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/generate"
 )
@@ -74,9 +76,9 @@ var sideBySideCallers = sync.OnceValue(func() []capturedCaller {
 		{id: "broker-other-key", what: "the broker token of the request's session, bound to another key than the one that signs its proof",
 			present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
 				return w.says(ciphertoken.Introspection{
-					Active: true, Session: cmp.Or(target.session, w.session), Person: "alice", ProjectScope: ciphertoken.ProjectScopeNamed,
+					Active: true, Session: cmp.Or(target.session, w.session), Person: "alice", ProjectScope: cipheroauth.ProjectScopeNamed,
 					Projects: []string{target.project}, Scope: "dispatch.write", ExpiresAt: time.Now().Add(apitest.PastTheRun).Unix(),
-					ClientID: ciphertoken.ExchangeClientID, Thumbprint: strings.Repeat("A", 43),
+					ClientID: cipheroauth.ExchangeClientID, Thumbprint: strings.Repeat("A", 43),
 				})
 			})},
 		{id: "broker-unknown", what: "a broker token the broker does not know",
@@ -283,7 +285,7 @@ func sideBySideDeclared(mount callerMount, target callerTarget, cut string, vali
 		declared.NoItemReason = "getTaskLaunch checks one exact launch and returns TaskLaunchEligibility; authorizeTaskLaunch uses task to select its slot and returns errReportMissing when it does not match, never an empty list"
 	}
 	declared.Session = !route.NoSession
-	declared.AnswersAsOf = mount.method == http.MethodGet && route.Read.AsOf == core.AsOfAnswersForTest
+	declared.AnswersAsOf = mount.method == http.MethodGet && route.Read.AsOf == routing.AsOfAnswers
 	if shape.Params != nil {
 		declared.Query = generate.QueryKeys(reflect.TypeOf(shape.Params))
 	}
@@ -309,7 +311,7 @@ func unionArm(route core.ApiRouteForTest, valid generate.Template) any {
 	if json.Unmarshal(valid.Body, &head) != nil {
 		return nil
 	}
-	if route.Body.Kind == core.BodyStateUnionForTest {
+	if route.Body.Kind == routing.BodyStateUnion {
 		return route.Body.Arms[head.State]
 	}
 	kind := head.Kind

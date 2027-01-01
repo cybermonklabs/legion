@@ -14,6 +14,7 @@ import (
 	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var (
@@ -107,7 +108,7 @@ func judgeUploadReplacing(ctx context.Context, q core.Queryer, writer core.Issue
 }
 
 // oneFileOfEachKind holds a file of each kind an upload stores (artifactKind).
-var oneFileOfEachKind = []core.UploadFile{
+var oneFileOfEachKind = []routing.UploadFile{
 	{ContentType: "text/markdown"},
 	{ContentType: "image/png", Content: []byte("\x89PNG\r\n\x1a\n")},
 	{ContentType: "application/octet-stream"},
