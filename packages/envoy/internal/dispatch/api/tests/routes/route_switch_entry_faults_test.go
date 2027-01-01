@@ -48,10 +48,6 @@ func picks(fields []string, names ...string) core.CaseChoice {
 		}}
 }
 
-func readsWords(fields []string, names ...string) core.CaseChoice {
-	return core.CaseChoice{Fields: fields, Names: names, Words: func(*core.CaseFields) (string, error) { return names[0], nil }}
-}
-
 func ofEntry(name string, change func(*core.RouteRow)) func(*core.RouteRowForTest) {
 	return func(row *core.RouteRowForTest) {
 		changeCase(row, name, func(stated *core.Case) { change(&stated.Entry) })
@@ -90,17 +86,9 @@ func TestTheServerStartsWithNoRouteWhoseEntriesReadAnotherRequest(t *testing.T) 
 		{name: "a pick that never reads the value beside it", row: faultPosts, change: func(row *core.RouteRowForTest) {
 			row.By = picks([]string{"kind"}, "note", "vote")
 			row.By.Value = "kind"
-		}, words: []string{"its By states a Pick or Words of its own beside Value or Sent"}},
+		}, words: []string{"its By states a Pick of its own beside Value or Sent"}},
 		{name: "fields that no pick reads", row: faultPosts, change: func(row *core.RouteRowForTest) { row.By = core.CaseChoice{Value: "kind", Fields: []string{"colour"}} },
 			words: []string{"its By states Fields, Names or Finds, and no Pick"}},
-		{name: "a choice that looks up and reads words alone", row: faultList, change: func(row *core.RouteRowForTest) {
-			row.By = picks([]string{"issue"}, "all", "issue")
-			row.By.Words = readsWords([]string{"issue"}, "all", "issue").Words
-		}, words: []string{"its By states both Pick and Words"}},
-		{name: "a choice by words alone that finds a value", row: faultList, change: func(row *core.RouteRowForTest) {
-			row.By = readsWords([]string{"issue"}, "all", "issue")
-			row.By.Finds = []string{"issue"}
-		}, words: []string{"its By states Finds beside Words"}},
 		{name: "a case for a request that sends nothing, and no field to send", row: faultPosts, change: func(row *core.RouteRowForTest) { row.By = core.CaseChoice{Value: "kind", None: "note"} },
 			words: []string{"its By states None without Sent"}},
 		{name: "a case that no value names", row: faultPosts, change: func(row *core.RouteRowForTest) {
@@ -137,10 +125,6 @@ func TestTheServerStartsWithNoRouteWhoseEntriesReadAnotherRequest(t *testing.T) 
 			row.By = picks([]string{"issue"}, "all", "issue")
 			changeCase(row, "issue", func(stated *core.Case) { stated.Entry.Read.AsOf = core.AsOfAnswersForAPI })
 		}, words: []string{"its By looks a thing up", "the entry of issue answers at a past time and the entry of all does not"}},
-		{name: "a choice by words alone between a past and a present answer", row: faultList, change: func(row *core.RouteRowForTest) {
-			row.By = readsWords([]string{"issue"}, "all", "issue")
-			changeCase(row, "issue", func(stated *core.Case) { stated.Entry.Read.AsOf = core.AsOfAnswersForAPI })
-		}},
 
 		{name: "a query that no decoder reads", row: faultList, change: func(row *core.RouteRowForTest) {
 			row.Query = struct {

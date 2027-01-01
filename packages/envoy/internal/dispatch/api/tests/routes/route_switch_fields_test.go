@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -98,7 +99,7 @@ func holdersRow() core.RouteRowForTest {
 		Method: http.MethodPost, Pattern: "/made-up-holders/{key}", Versions: core.OnlyV2ForAPI, Shape: held.Shape,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: holderPost{}},
 		By: core.CaseChoice{Fields: []string{"claim", "colour"}, Names: []string{"held", "freed"},
-			Words: func(sent *core.CaseFields) (string, error) {
+			Pick: func(_ *http.Request, sent *core.CaseFields, _ func() (model.Viewer, error)) (string, error) {
 				switch {
 				case sent.Null("claim"):
 					return "freed", nil

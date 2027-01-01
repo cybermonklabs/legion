@@ -29,22 +29,20 @@ type Case struct {
 	Takes []string          `json:"-" dispatch:"private"`
 }
 
-// CaseChoice says which case of its route a request is, in one of four ways. Value is the field
+// CaseChoice says which case of its route a request is, in one of three ways. Value is the field
 // whose value names the case. Sent are the fields of which a request sends one, which names its case;
 // None is the case of a request that sends none of them, such as a list without its filter. Or a
 // Pick of the route's own reads Fields, which are members of the body, parameters of the query and
 // wildcards of the path, and answers one of Names; Finds are the path values that it looks up itself
-// instead of reading them (CaseFields.Find). Words is such a choice that looks nothing up: it gets the
-// fields alone, so cases that answer at a past time may stand beside cases that don't.
+// instead of reading them (CaseFields.Find).
 type CaseChoice struct {
-	Value  string                                 `json:"-" dispatch:"private"`
-	Sent   []string                               `json:"-" dispatch:"private"`
-	None   string                                 `json:"-" dispatch:"private"`
-	Fields []string                               `json:"-" dispatch:"private"`
-	Names  []string                               `json:"-" dispatch:"private"`
-	Finds  []string                               `json:"-" dispatch:"private"`
-	Pick   PickCase                               `json:"-" dispatch:"private"`
-	Words  func(sent *CaseFields) (string, error) `json:"-" dispatch:"private"`
+	Value  string   `json:"-" dispatch:"private"`
+	Sent   []string `json:"-" dispatch:"private"`
+	None   string   `json:"-" dispatch:"private"`
+	Fields []string `json:"-" dispatch:"private"`
+	Names  []string `json:"-" dispatch:"private"`
+	Finds  []string `json:"-" dispatch:"private"`
+	Pick   PickCase `json:"-" dispatch:"private"`
 	read   bool
 	faults []string
 }
@@ -67,17 +65,11 @@ func (by CaseChoice) contradictions() []string {
 			faults = append(faults, "its By states "+field+" twice in Sent, and a request sends each field once")
 		}
 	}
-	if words && (by.Pick != nil || by.Words != nil) {
-		faults = append(faults, "its By states a Pick or Words of its own beside Value or Sent, which that choice would never read")
+	if words && by.Pick != nil {
+		faults = append(faults, "its By states a Pick of its own beside Value or Sent, which that Pick would never read")
 	}
-	if by.Pick != nil && by.Words != nil {
-		faults = append(faults, "its By states both Pick and Words: a choice looks a thing up, or reads the words of the request alone")
-	}
-	if by.Words != nil && len(by.Finds) > 0 {
-		faults = append(faults, "its By states Finds beside Words, which looks nothing up")
-	}
-	if by.Pick == nil && by.Words == nil && len(by.Fields)+len(by.Names)+len(by.Finds) > 0 {
-		faults = append(faults, "its By states Fields, Names or Finds, and no Pick or Words of its own that reads them")
+	if by.Pick == nil && len(by.Fields)+len(by.Names)+len(by.Finds) > 0 {
+		faults = append(faults, "its By states Fields, Names or Finds, and no Pick of its own that reads them")
 	}
 	if by.None != "" && len(by.Sent) == 0 {
 		faults = append(faults, "its By states None without Sent: None is the case of a request that sends none of the fields in Sent")
@@ -87,7 +79,7 @@ func (by CaseChoice) contradictions() []string {
 
 // Stated reports whether the row states a choice at all.
 func (by CaseChoice) Stated() bool {
-	return by.Pick != nil || by.Words != nil || by.Value != "" || by.None != "" || len(by.Sent) > 0
+	return by.Pick != nil || by.Value != "" || by.None != "" || len(by.Sent) > 0
 }
 
 // PickCase answers the name of the case that an admitted request is for. viewer reads what the
@@ -104,8 +96,6 @@ func (by CaseChoice) mounted() CaseChoice {
 	by.faults = by.contradictions()
 	switch {
 	case by.Pick != nil:
-	case by.Words != nil:
-		by.read, by.Pick = true, by.pickByWords
 	case by.Value != "":
 		by.read, by.Fields, by.Pick = true, []string{by.Value}, by.pickByValue
 	case len(by.Sent) > 0:
@@ -115,10 +105,6 @@ func (by CaseChoice) mounted() CaseChoice {
 		}
 	}
 	return by
-}
-
-func (by CaseChoice) pickByWords(_ *http.Request, sent *CaseFields, _ func() (model.Viewer, error)) (string, error) {
-	return by.Words(sent)
 }
 
 func (by CaseChoice) pickByValue(_ *http.Request, sent *CaseFields, _ func() (model.Viewer, error)) (string, error) {
