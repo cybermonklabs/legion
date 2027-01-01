@@ -63,6 +63,9 @@ func (d Deps) PaceIntervalForTest() time.Duration {
 }
 
 func ProcessBatch(ctx context.Context, deps Deps) (succeeded, failed int, blocked, throttled bool, err error) {
+	if may, err := deps.mayRun(ctx); err != nil || !may {
+		return 0, 0, false, false, err
+	}
 	if deps.unrecorded == nil {
 		deps.unrecorded = newUnrecordedFailures()
 	}
@@ -74,7 +77,18 @@ func ProcessBatch(ctx context.Context, deps Deps) (succeeded, failed int, blocke
 	return batch.settled + succeeded, failed, blocked, throttled, err
 }
 
+func (d Deps) mayRun(ctx context.Context) (bool, error) {
+	err := d.askMayRun(ctx, d.Store.Pool)
+	if inactive(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func Cover(ctx context.Context, deps Deps) error {
+	if may, err := deps.mayRun(ctx); err != nil || !may {
+		return err
+	}
 	_, err := coverPass(ctx, deps)
 	return err
 }

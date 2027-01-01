@@ -87,7 +87,7 @@ func (d Deps) checkActive(ctx context.Context, db upkeep.Leases) error {
 }
 
 func (d Deps) forHold() Deps {
-	d.proven, d.ready, d.unrecorded = newProof(), &readiness{}, newUnrecordedFailures()
+	d.proven, d.unrecorded = newProof(), newUnrecordedFailures()
 	if d.enqueued == nil {
 		d.enqueued = make(chan struct{}, 1)
 	}
@@ -108,7 +108,7 @@ func (d Deps) watchActive(ctx context.Context) error {
 		case <-ticker.C:
 		}
 		read, done := d.clock().WithDeadline(ctx, passed.Add(holdTTL))
-		err := d.askReady(read, d.Leases)
+		err := d.askMayRun(read, d.Leases)
 		done()
 		switch {
 		case err == nil:
