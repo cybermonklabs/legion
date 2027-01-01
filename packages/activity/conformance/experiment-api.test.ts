@@ -715,6 +715,32 @@ test("a page run whose version is not the answer's record source's fails", async
   expect(version.report).toContain("DIFFERENT    record.runs.version");
 });
 
+test("a page run's version compares as an instant with the answer's, and a version on one side only fails", async () => {
+  const pageVersion = (version: string | null) => (answer: Experiment) => ({
+    ...answer,
+    record: {
+      ...answer.record,
+      runs: answer.record.runs.map((run) => ({ ...run, version })),
+    },
+  });
+  const answerVersion = (version: string | null) => (answer: Json) => {
+    if (typeof answer !== "object" || answer === null || Array.isArray(answer)) return answer;
+    return { ...answer, sources: withMember(answer.sources as Json, "record", { version }) };
+  };
+  // One instant written another way, on each side, is the same version.
+  for (const written of ["2026-12-26T06:00:00.000Z", "2026-12-26T07:00:00+01:00"]) {
+    expect([written, (await report({ page: pageVersion(written) })).ok]).toEqual([written, true]);
+    expect([written, (await report({ item: answerVersion(written) })).ok]).toEqual([written, true]);
+  }
+  // A version on one side only fails at the run's version. With no version in the answer, beside
+  // its source reason, the walk finds sources.record.version unknown, not different.
+  for (const options of [{ page: pageVersion(null) }, { item: answerVersion(null) }]) {
+    const { ok, report: text } = await report(options);
+    expect(ok).toBe(false);
+    expect(text).toContain("DIFFERENT    record.runs.version");
+  }
+});
+
 test("a value the page's reading shows and the answer's reading leaves out fails", async () => {
   const dropped = await report({
     item: (answer) => {
@@ -762,6 +788,62 @@ test("two readings at one time compare each by its own step", async () => {
   });
   expect(both.report).toContain("Result: PASSED");
   expect(both.ok).toBe(true);
+});
+
+test("a reading the page shows at another reading's time fails where the answer lacks it or one of its values", async () => {
+  // The page shows a second reading at the first reading's time, of another step, same values.
+  const page = (answer: Experiment): Experiment => ({
+    ...answer,
+    record: {
+      ...answer.record,
+      runs: answer.record.runs.map((run) => ({
+        ...run,
+        readings: [
+          ...run.readings,
+          ...run.readings.slice(0, 1).map((reading) => ({ ...reading, step: reading.step + 100 })),
+        ],
+      })),
+    },
+  });
+  const lacking = await report({ page });
+  expect(lacking.ok).toBe(false);
+  expect(lacking.report).toContain("the page shows the reading and the answer's record does not");
+  // The answer holds the second reading too, but without one of the values the page shows.
+  const partial = await report({
+    page,
+    item: (answer) => {
+      const record = (
+        answer as { record: { readings: { step: number; values: Record<string, number> }[] } }
+      ).record;
+      const [first, ...rest] = record.readings;
+      if (first === undefined) throw new Error("The fake answer has no reading.");
+      const { "total.points": _total, ...values } = first.values;
+      return withMember(answer, "record", {
+        readings: [first, ...rest, { ...first, step: first.step + 100, values }] as Json,
+      });
+    },
+  });
+  expect(partial.ok).toBe(false);
+  expect(partial.report).toContain("the page shows the value and the answer's reading does not");
+  expect(partial.report).toContain(".values.total.points");
+});
+
+test("an answer record that holds one reading twice fails, whichever copy is whole", async () => {
+  const twice = (order: "partial first" | "whole first" | "same") => (answer: Json) => {
+    const record = (answer as { record: { readings: { values: Record<string, number> }[] } })
+      .record;
+    const [first, ...rest] = record.readings;
+    if (first === undefined) throw new Error("The fake answer has no reading.");
+    const { "total.points": _total, ...values } = first.values;
+    const copy = order === "same" ? first : { ...first, values };
+    const readings = order === "partial first" ? [copy, first] : [first, copy];
+    return withMember(answer, "record", { readings: [...readings, ...rest] as Json });
+  };
+  for (const order of ["partial first", "whole first", "same"] as const) {
+    const { ok, report: text } = await report({ item: twice(order) });
+    expect([order, ok]).toEqual([order, false]);
+    expect(text).toContain("the answer's record holds the reading twice");
+  }
 });
 
 test("an unknown record on both sides is equal, and a null record publication needs the answer's source reason", async () => {
