@@ -1,3 +1,4 @@
+"""The tests that a rule of the selector names for a change, and a change that removes, renames or shrinks one of them."""
 import json
 import unittest
 

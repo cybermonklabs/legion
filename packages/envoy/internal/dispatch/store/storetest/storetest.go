@@ -2114,6 +2114,7 @@ func postgresConfig(server url.URL, application, what string, end time.Time, bou
 	}
 	config.RuntimeParams["application_name"] = application
 	advisorystore.TraceConn(config)
+	advisorystore.RefreshLiftedPrepares(config)
 	return config, nil
 }
 
@@ -2122,6 +2123,7 @@ func closeWithin(conn *pgx.Conn) {
 	closing, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	_ = conn.Close(closing)
+	advisorystore.ReportClosed(conn)
 }
 
 func databaseURL(server url.URL, database string) string {

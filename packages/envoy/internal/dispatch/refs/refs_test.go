@@ -387,6 +387,20 @@ func readProvenance(t *testing.T, database *store.Store, fromKind, fromID string
 	return got
 }
 
+func replaceRefs(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, insertedAt *time.Time, whole bool) ([]Target, error) {
+	replacement, err := PlanReplace(ctx, tx, fromKind, fromID, found, insertedAt)
+	if err != nil {
+		return nil, err
+	}
+	if whole {
+		replacement = replacement.SettlingForms()
+	}
+	if err := writeReplacement(ctx, tx, replacement); err != nil {
+		return nil, err
+	}
+	return replacement.Changed(), nil
+}
+
 func replaceAndStamp(t *testing.T, database *store.Store, fromKind, fromID, body string, eventID int64, insertedAt *time.Time) {
 	t.Helper()
 	ctx := context.Background()
