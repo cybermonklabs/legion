@@ -163,6 +163,11 @@ func CutWriters(step natslayout.Step) Grants {
 // the ones that reviewed writes for it. The input also holds the writer sets each planned cut leaves at l's
 // step. It names no static user's kind, which the render sets.
 func InputFor(l natslayout.Layout, grants Grants) Input {
+	declared := map[string]topology.Store{}
+	for _, s := range topology.Declared() {
+		declared[s.Name()] = s
+	}
+	intake := intakeCaptures()
 	in := Input{
 		Layout:     l,
 		Grants:     Grants{},
@@ -173,19 +178,6 @@ func InputFor(l natslayout.Layout, grants Grants) Input {
 	for o, grant := range grants {
 		in.Grants[o] = grant
 	}
-	if l.Step == natslayout.StepNative {
-		for _, a := range reviewed.Native().Accounts {
-			for _, store := range a.Stores {
-				in.Captures[store.Stream] = store.Subjects
-			}
-		}
-		return in
-	}
-	declared := map[string]topology.Store{}
-	for _, s := range topology.Declared() {
-		declared[s.Name()] = s
-	}
-	intake := intakeCaptures()
 	for _, a := range l.Accounts {
 		if a.JetStream == nil {
 			continue
@@ -202,6 +194,13 @@ func InputFor(l natslayout.Layout, grants Grants) Input {
 				in.Captures[stream] = slices.Clone(intake[stream])
 			case stream == topology.ControlStream:
 				in.Captures[stream] = controlCaptures()
+			}
+		}
+	}
+	if l.Step == natslayout.StepNative {
+		for _, a := range reviewed.Native().Accounts {
+			for _, store := range a.Stores {
+				in.Captures[store.Stream] = store.Subjects
 			}
 		}
 	}

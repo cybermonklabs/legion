@@ -63,7 +63,6 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 		"HeldAPI(StepDown())": HeldAPI(StepDown()),
 
 		"HeldClientsOperator()":              HeldClientsOperator(),
-		"NativeOperator()":                   NativeOperator(),
 		"OperatorHeldIn(" + bus.Stream + ")": OperatorHeldIn([]string{bus.Stream}),
 		"WithFlowControlDeny(HoldProbe())":   WithFlowControlDeny(HoldProbe()),
 		"WithRoleLeaseKeyDeny(HoldProbe())":  WithRoleLeaseKeyDeny(HoldProbe()),
