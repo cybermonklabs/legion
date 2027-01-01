@@ -38,7 +38,7 @@ func TaskProcessEnded(ctx context.Context, pool *Pool, launch SavedTaskLaunch) (
 		var ended bool
 		err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches l join claims c on c.token = l.claim_token
 			where l.issue = $1 and l.task_key = $2 and l.attempt::text = $3 and l.launch = $4 and l.process_generation > 0
-			and (c.generation > l.process_generation or c.locator is null and l.process_locator is not null
+			and (c.generation > l.process_generation
 				or c.process_ended_at is not null
 				and c.process_ended_generation = l.process_generation
 				and c.process_ended_incarnation = l.process_locator->>'incarnation'))`,
