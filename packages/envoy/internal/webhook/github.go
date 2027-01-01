@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/verify"
 )
@@ -115,7 +116,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		defer release()
 		if err != nil {
 			log.Printf("github body read failed delivery=%s event=%s content_length=%d read=%d elapsed=%s: %v",
-				r.Header.Get("X-GitHub-Delivery"), r.Header.Get("X-GitHub-Event"), r.ContentLength,
+				githubLogBodyField(r.Header.Get("X-GitHub-Delivery")), githubLogBodyField(r.Header.Get("X-GitHub-Event")), r.ContentLength,
 				counted.n, time.Since(start).Round(time.Millisecond), err)
 			return
 		}
@@ -388,6 +389,12 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					if err == nil {
 						slim, err = githubbody.ProjectSlim(event, body)
 					}
+					// A body that lacks a field ctx-memory needs goes as the marker, whose readers read the
+					// delivery's object from GitHub, rather than as a body they would take for whole.
+					if errors.Is(err, githubbody.ErrIncomplete) {
+						input.BodyOmitted, input.BodyBytes, err = err.Error(), len(body), nil
+						projection, slim = "", ""
+					}
 					if err != nil {
 						failures.deliveryFailed(w, githubPublishAction, fmt.Errorf("project GitHub body: %w", err), failedOn{delivery: delivery, event: event})
 						return
@@ -654,9 +661,7 @@ func (c *countingReader) Read(p []byte) (int, error) {
 }
 
 func githubLogBodyField(value string) string {
-	if len(value) > 256 {
-		return value[:256]
-	}
+	value, _ = credentialform.MaskCut(value, 256)
 	return value
 }
 
@@ -893,8 +898,8 @@ func githubPayloadDigest(raw []byte) (digest, members string) {
 	return fmt.Sprintf("%x", hasher.Sum(nil)), named.String()
 }
 
-// splitBodyCopy takes the body copy, the last of a delivery's envelopes where they carry GitHub's
-// body (contracts.GithubEnvelopes), from the others.
+// splitBodyCopy takes the body copy, the last of a delivery's envelopes where a pull request, a
+// review or a push carries GitHub's body (contracts.GithubEnvelopes), from the others.
 func splitBodyCopy(items []contracts.Envelope) (*contracts.Envelope, []contracts.Envelope) {
 	n := len(items)
 	if n < 2 || !contracts.IsGithubBodySubject(items[n-1].Topic) {

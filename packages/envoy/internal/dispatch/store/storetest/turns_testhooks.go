@@ -5,6 +5,7 @@ package storetest
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,6 +20,9 @@ var watchTurns = sync.OnceFunc(func() {
 		outside[opener] = true
 	}
 	store.WatchOwnerLocksForTest(func(seen store.TurnSighting) {
+		if see, asked := turnReaders.Load(seen.Database); asked {
+			see.(func(store.TurnSighting))(seen)
+		}
 		if outside[seen.Opener] != seen.InTurn {
 			return
 		}
@@ -63,36 +67,59 @@ func RequireWaitWithoutConnection(t testing.TB, database *store.Store, owner sto
 }
 
 // RequireOneTimeToGiveWay runs pass while two writes of database's own process hold first and second,
-// for which pass runs one step after another. It fails t when the step for first takes no place in the
-// order after a while, when the step for second does not take its place at once, or when pass fails.
+// for which pass runs one step after another, in either order. It fails t when the step for the one that
+// pass takes first gets no place in the order after a while, when the step for the other does not take
+// its place at once, or when pass fails.
 func RequireOneTimeToGiveWay(t testing.TB, database *store.Store, first, second store.Owner, pass func(ctx context.Context) error) {
 	t.Helper()
 	limits := database.Pool.TurnLimits()
 	limits.GiveWay = 500 * time.Millisecond
 	database.Pool.SetTurnLimitsForTest(limits)
-	releaseFirst, releaseSecond := HoldInTurn(t, database, first), HoldInTurn(t, database, second)
+	owners := [2]store.Owner{first, second}
+	releases := [2]func(){HoldInTurn(t, database, first), HoldInTurn(t, database, second)}
 	ended := make(chan error, 1)
 	go func() { ended <- pass(context.Background()) }()
-	awaitStep := func(owner store.Owner, what string, is func(givingWay, placed int) bool) (givingWay int) {
+	awaitStep := func(what string, is func(index, givingWay, placed int) bool) (step, givingWay int) {
 		testwait.Until(t, what, func() (string, bool) {
 			select {
 			case err := <-ended:
-				t.Fatalf("the pass ended while a write held %s: %v", owner.LockKey(), err)
+				t.Fatalf("the pass ended with %v before %s", err, what)
 			default:
 			}
-			var placed int
-			givingWay, placed = database.Pool.StepsWaitingForOwnerForTest(owner)
-			return fmt.Sprintf("%d steps let the writes go first, %d have their place", givingWay, placed), is(givingWay, placed)
+			seen := make([]string, 0, len(owners))
+			for index, owner := range owners {
+				waiting, placed := database.Pool.StepsWaitingForOwnerForTest(owner)
+				if is(index, waiting, placed) {
+					step, givingWay = index, waiting
+					return "", true
+				}
+				seen = append(seen, fmt.Sprintf("%s: %d steps let the writes go first, %d have their place", owner.LockKey(), waiting, placed))
+			}
+			return strings.Join(seen, "; "), false
 		})
-		return givingWay
+		return step, givingWay
 	}
-	awaitStep(first, "the step for "+first.LockKey()+" to take its place", func(_, placed int) bool { return placed == 1 })
-	releaseFirst()
-	if awaitStep(second, "the step for "+second.LockKey()+" to wait", func(givingWay, placed int) bool { return givingWay+placed == 1 }) != 0 {
-		t.Errorf("the pass lets the writes of %s go first after it did so for those of %s, want one time for the whole pass", second.LockKey(), first.LockKey())
+	taken, _ := awaitStep("a step took its place at "+first.LockKey()+" or "+second.LockKey(),
+		func(_, _, placed int) bool { return placed == 1 })
+	other := 1 - taken
+	releases[taken]()
+	if _, givingWay := awaitStep("the step for "+owners[other].LockKey()+" waited",
+		func(index, givingWay, placed int) bool { return index == other && givingWay+placed == 1 }); givingWay != 0 {
+		t.Errorf("the pass lets the writes of %s go first after it did so for those of %s, want one time for the whole pass",
+			owners[other].LockKey(), owners[taken].LockKey())
 	}
-	releaseSecond()
+	releases[other]()
 	if err := testwait.Receive(t, "the pass to end once both are free", ended); err != nil {
 		t.Errorf("the pass: %v", err)
 	}
+}
+
+var turnReaders sync.Map
+
+// SeeTurns gives see each sighting of database until t ends, also those of the functions that
+// outside_turn.txt lists. A sighting can come on any goroutine.
+func SeeTurns(t testing.TB, database *store.Store, see func(store.TurnSighting)) {
+	name := database.Pool.Config().ConnConfig.Database
+	turnReaders.Store(name, see)
+	t.Cleanup(func() { turnReaders.Delete(name) })
 }

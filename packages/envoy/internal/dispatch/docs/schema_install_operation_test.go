@@ -36,13 +36,15 @@ func installRespellingSchema(t *testing.T) {
 	}
 }
 
-func installAtFirstWriteCheck(t *testing.T, service *Service) {
+func installAtFirstWriteCheck(t *testing.T, service *Service, schema pmdoc.BlockSchema) {
 	t.Helper()
 	installed := false
 	service.OnWriteSchemaCheckForTest(func() {
 		if !installed {
 			installed = true
-			installRespellingSchema(t)
+			if err := pmdoc.Install(schema); err != nil {
+				t.Errorf("install the schema that overtakes the write: %v", err)
+			}
 		}
 	})
 	testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
@@ -131,7 +133,7 @@ func TestAnInstallDuringAnEditStoresAsTheBaseStoresOneVersion(t *testing.T) {
 	versions, _ := documentRowCounts(t, service, id)
 	met := liveTree(t, service, id)
 	op := model.EditOp{Op: "replace", Find: "Last paragraph.", With: "Last paragraph, edited by an agent."}
-	installAtFirstWriteCheck(t, service)
+	installAtFirstWriteCheck(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
 	if err := joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
 		if _, err := service.ApplyOps(ctx, id, []model.EditOp{op}, reuseAgent, nil); err != nil {
 			return err
@@ -378,7 +380,7 @@ func TestANamedVersionAcrossAnInstallStoresTheServedSchemasWholeRender(t *testin
 	useCalloutKindUncreatable(t)
 	service, id := newResidentReadService(t, calloutsDocument+"\n:::ask{#ttl urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n")
 	versions, _ := documentRowCounts(t, service, id)
-	installAtFirstWriteCheck(t, service)
+	installAtFirstWriteCheck(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
 	if err := joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
 		_, err := service.NamedVersion(ctx, id, "Named during an install", model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
 		return err
@@ -424,7 +426,7 @@ func TestAnInstallDuringAWriteThatDropsItsImageLinksAnswersWhatItStores(t *testi
 			service := newTestServiceOnTo(t, database, logger)
 			service.settle = time.Hour
 			seedServiceText(t, service, id, test.before)
-			installAtFirstWriteCheck(t, service)
+			installAtFirstWriteCheck(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
 			var answer string
 			if err := joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) (err error) {
 				if answer, err = test.write(ctx, service, id); err != nil {
@@ -518,7 +520,7 @@ func TestAnApprovalMoveAcrossAnInstallMovesOnce(t *testing.T) {
 	service, id := newTestService(t)
 	askID := openStoredApprovalAsk(t, service.store, id, 1)
 	const moved = "# First\n\nA second paragraph.\n"
-	installAtFirstWriteCheck(t, service)
+	installAtFirstWriteCheck(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
 	if err := joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
 			insert into artifact_versions (artifact_id, number, markdown, authors)
@@ -629,7 +631,7 @@ func TestAnApprovalCarryAcrossAnInstallCarriesOnce(t *testing.T) {
 	approved := storedVersionMarkdown(t, service.store, id, 1)
 	approveStoredVersion(t, service.store, id, 1, "alice")
 	reviews, _ := carriedReviews(t, service.store, id)
-	installAtFirstWriteCheck(t, service)
+	installAtFirstWriteCheck(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
 	if err := joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
 			insert into artifact_versions (artifact_id, number, markdown, authors)

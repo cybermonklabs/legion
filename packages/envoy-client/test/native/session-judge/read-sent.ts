@@ -8,6 +8,9 @@ import type { Host } from "./host";
 import { NONE } from "./nothing";
 import { readingOf } from "./reading";
 
+const isGiven = ({ link, store, taken }: Facts, id: string): boolean =>
+  taken.get(id)?.link === link && taken.get(id)?.store === store;
+
 /** @internal Judges the numbers that a read names, and gives what it changes. The next try of a read from the start begins no other
  * reading: the page of either sets the number. */
 export function readSent(
@@ -37,6 +40,7 @@ export function readSent(
     highest !== undefined &&
     ([facts.completed, facts.settled].some((done) => done.has(highest.copy.message_id)) ||
       host.open.some(({ name }) => name === highest.copy.message_id) ||
+      isGiven(facts, highest.copy.message_id) ||
       [...facts.refusing.values()].some(
         ({ store, seq }) => store === facts.store && seq === highest.copy.seq
       ));

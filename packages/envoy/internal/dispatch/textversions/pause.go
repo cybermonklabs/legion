@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-const DefaultPauseBackends = 2
+const DefaultPauseBackends = 12
 
 const pauseAskEvery = time.Second
 

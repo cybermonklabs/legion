@@ -25,6 +25,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -49,7 +50,8 @@ import (
 const (
 	maxArtifactBlobSize      = files.MaxObjectSize
 	MaxDocumentMarkdownBytes = pmdoc.MaxDocumentBytes // A Markdown document, and what a write may grow one to (docs' refuseGrowth); maxJSONRequestBytes bounds an issue's spec and every edit the same way (LEGION-465).
-	MaxNewArtifactKeyBytes   = 2692
+	MaxNewArtifactKeyBytes   = 512
+	MaxNewArtifactNameBytes  = 2692
 )
 
 func IncludeDeletedQuery(w http.ResponseWriter, r *http.Request) (includeDeleted, ok bool) {
@@ -116,8 +118,7 @@ func (target ArtifactTarget) AtSlug(slug string) (where string, args []any) {
 }
 
 type JsonArtifactUpload struct {
-	Name         string                  `json:"name" required:"true"`
-	Content      *string                 `json:"content"`
+	documents.ArtifactUpload
 	Primary      json.RawMessage         `json:"primary"`
 	Summary      string                  `json:"summary"`
 	Actor        *model.Actor            `json:"actor"`
@@ -1185,7 +1186,7 @@ func (s *Server) describedTexts(ctx context.Context, artifactIDs []string, texts
 			return err
 		})
 	}
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1383,7 +1384,7 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	var q Queryer = pool
 	if artifact.Kind == "doc" && options.Blocks && options.TaskIdentities && !options.Download && number > 1 {
 		var err error
-		snapshot, err = pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		snapshot, err = pool.Snapshot(ctx)
 		if err != nil {
 			refuse(err)
 			return
@@ -1727,6 +1728,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	}
 	s.PauseContentWrite(r.Context(), artifact.ID)
 	onLine := accesslog.StartEdit(r.Context())
+	onLine.AskOperations(len(input.Ops))
 	eventOwner := OwnerForArtifact(artifact)
 	begin := s.BeginInTurn
 	if len(input.Ops) != 0 || input.Precondition != nil {
@@ -2823,12 +2825,12 @@ func fileUnderRoleNameRefusal(target ArtifactTarget, kind, name string, found *m
 }
 
 func NewArtifactNameRefusal(name string) error {
-	if len(name) <= MaxNewArtifactKeyBytes {
+	if len(name) <= MaxNewArtifactNameBytes {
 		return nil
 	}
 	return Errorf(apicode.InvalidArtifact,
 		"artifact name is %d bytes, past the %d bytes a new artifact's name may hold; give it a shorter name",
-		len(name), MaxNewArtifactKeyBytes)
+		len(name), MaxNewArtifactNameBytes)
 }
 
 func newArtifactKeyRefusal(target ArtifactTarget, slug string) error {

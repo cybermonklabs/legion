@@ -64,7 +64,7 @@ func TestAFirstRequestCarriesNoEarlierApproval(t *testing.T) {
 	t.Parallel()
 	handler := testserver.ApprovalCarryHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Approve me", "A spec")
-	requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
+	requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
 	if requested.Code != http.StatusCreated {
 		t.Fatalf("request approval: status=%d body=%s", requested.Code, requested.Body.String())
 	}
@@ -328,7 +328,7 @@ func TestAForgedServerAttributeOnADecidedBlockCarriesNothing(t *testing.T) {
 
 			apitest.AnswerDecisionBlock(t, handler, asks["wave"], "alice", []string{"Two"}, "", nil)
 			apitest.SetLiveBlockAttributes(t, documents, issue.PrimaryArtifactID, "region", map[string]any{tc.attribute: tc.forged})
-			named := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]any{"summary": "Name the forged " + tc.attribute, "actor": apitest.SessionActor()})
+			named := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]any{"summary": "Name the forged " + tc.attribute, "actor": apitest.SessionActor()})
 			if named.Code != http.StatusCreated {
 				t.Fatalf("name the version holding the forged %s: status=%d body=%s", tc.attribute, named.Code, named.Body.String())
 			}
@@ -442,22 +442,23 @@ func TestADeletedAndRestoredAnsweredBlockIsApprovedOnceItsTextIsTheApprovedText(
 	answered := testserver.RequireStateVersionsPast(t, handler, database, issue.PrimaryArtifactID, 1, 1)
 	apitest.ApproveVersion(t, handler, issue.PrimaryArtifactID, "alice", answered)
 	deleteRegion := map[string]any{
-		"actor": apitest.SessionActor(),
-		"ops":   []map[string]string{{"op": "delete", "block": "region"}},
+		"actor":        apitest.SessionActor(),
+		"ops":          []map[string]string{{"op": "delete", "block": "region"}},
+		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 	}
-	if refused := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", deleteRegion); refused.Code != http.StatusConflict ||
-		apitest.DecodeBody[core.ErrorBodyForTest](t, refused).Code != apicode.AnsweredAskKept.V1Name() {
-		t.Fatalf("the agent deletes the answered block: status=%d body=%s, want 409 %s", refused.Code, refused.Body.String(), apicode.AnsweredAskKept.V1Name())
+	if refused := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", deleteRegion); refused.Code != http.StatusConflict ||
+		apitest.DecodeBody[core.ErrorBodyForTest](t, refused).Code != apicode.AnsweredAskKept.Name() {
+		t.Fatalf("the agent deletes the answered block: status=%d body=%s, want 409 %s", refused.Code, refused.Body.String(), apicode.AnsweredAskKept.Name())
 	}
 	requireNoVersionPast(t, handler, database, issue.PrimaryArtifactID, answered)
-	deleted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", deleteRegion, "alice")
+	deleted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", deleteRegion, "alice")
 	if deleted.Code != http.StatusOK {
 		t.Fatalf("delete the answered block: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 	apitest.WaitForArtifactVersion(t, handler, issue.PrimaryArtifactID, answered+1)
 	apitest.RequireNoCarry(t, handler, issue.PrimaryArtifactID, 1, "stale")
 
-	restored := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	restored := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": apitest.SessionActor(),
 		"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": regionAsk}},
 	})
@@ -489,7 +490,7 @@ func TestAnAnswerThroughACopysSourceWritesOneStateVersionOfEachDocumentAndCarrie
 	handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Copied block", "Context\n\n"+apitest.WaveAsk)
 	asks := apitest.IndexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"wave": "How many regions take the first wave?"})
-	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"actor": apitest.SessionActor(), "name": "spec-record.md", "content": testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID),
 	})
 	if uploaded.Code != http.StatusCreated {

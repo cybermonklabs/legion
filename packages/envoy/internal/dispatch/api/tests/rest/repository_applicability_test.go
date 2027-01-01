@@ -142,7 +142,7 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 		sideResult := testserver.RecordStored(t, handler, issue.Key, "after", applicabilityMerge)
 		read := apitest.ReadResults(t, handler, issue.Key)
 		apitest.ComparedNothing(t, read, "after", model.ReasonNotMerged, model.PassStandsNo)
-		apitest.StandsAt(t, read, "after", sideResult.ID, "a source result at a side merge", model.CommitOtherCommit, false)
+		apitest.StandsAt(t, read, "after", sideResult.ID, "a source result at a side merge", model.CommitAtBasis, false)
 		apitest.WriteKnownMergeOnBase(t, database, applicabilitySource, 10, applicabilityLive, "", "main", applicabilityOther)
 		if _, err := database.Pool.Exec(context.Background(), `update pull_request_heads set head_ref = 'source-release' where repo = $1 and number = 10`, applicabilitySource); err != nil {
 			t.Fatal(err)
@@ -184,7 +184,9 @@ func TestRepositoryScopedAfterMergeRequiresItsSourceMerge(t *testing.T) {
 	}
 	read := apitest.ReadResults(t, handler, issue.Key)
 	apitest.ComparedNothing(t, read, "after", model.ReasonNotMerged, model.PassStandsNo)
-	apitest.StandsAt(t, read, "after", afterResult.ID, "a source-owned pass before any merge", model.CommitOtherCommit, false)
+	if stands := apitest.StandsAt(t, read, "after", afterResult.ID, "a source-owned pass before any merge", model.CommitOtherCommit, false); stands.Repo != applicabilitySource {
+		t.Fatalf("a source-owned pass before any merge stands %+v, want other_commit decided in %s", stands, applicabilitySource)
+	}
 	check := apitest.CheckOf(t, read, "default")
 	if check.PassStands.Answer != model.PassStandsYes || len(check.ComparedWith) != 1 || check.ComparedWith[0].Repo != applicabilitySource || check.ComparedWith[0].Branch != "main" || check.ComparedWith[0].MergeCommit != "" {
 		t.Fatalf("default_branch lost its pre-merge source-owned pass: %+v", check)

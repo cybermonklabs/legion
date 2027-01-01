@@ -180,7 +180,7 @@ func (s *server) appendTesterWaitNotices(ctx context.Context, tx pgx.Tx, issue s
 }
 
 func testerWaitNoticeBody(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement) string {
-	wait := workflow.TestingWaitOf(a, placement, a.Report.Commit)
+	wait := workflow.TestingWaitOf(a, placement)
 	var missing []string
 	switch {
 	case wait.Head == "":

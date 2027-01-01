@@ -192,7 +192,7 @@ func gatePullRequest(issue, head string, number int) mergewindow.PullRequest {
 	priority := 1
 	own := deliveryrank.Base{Issue: issue, Project: "GATE", Board: "a"}
 	return mergewindow.PullRequest{Number: number, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b70", BaseRef: "main",
-		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, PassedChecks: []string{mergebot.CIOKCheck}, SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"},
+		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, PassedChecks: []string{mergebot.CIOKCheck}, SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title"},
 		Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: issue,
 			Project: "GATE", Priority: &priority, BoardRank: "a", Ranked: deliveryrank.Ranked{Own: own, Effective: own}}}
 }
@@ -204,7 +204,10 @@ func gatePullRequest(issue, head string, number int) mergewindow.PullRequest {
 // check of the issue names branches, a check that names no branch and whose answer at the head is
 // no result, with no CI side or a CI run absent there, keeps the pull request out of no group (the
 // owner's interim, dispatch://INFRA-7964/ask/391ff4e2-f5a7-436a-9c24-4e4908ffad5d), and the gate
-// still fails it. A fail of such a check at the head, a pass and a fail of it there, a run of it
+// still fails it. With DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, that interim ends for a check
+// that CI does not run: such a check with no result at the head leaves the pull request out, while
+// a CI check whose ci-ok run at the head proves no check keeps out none, as with the setting off.
+// A fail of such a check at the head, a pass and a fail of it there, a run of it
 // there that has not finished, a head whose CI record the gate cannot decide (record_undecided), a
 // name with no run in the head's whole record (absent, but no ci-ok run that proves nothing), a
 // head the gate reads no run at (not_derived_at, after a push; no_head, an issue with no pull
@@ -221,6 +224,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 	for _, row := range []struct {
 		name, verification, head string
 		number                   int
+		manualResults            bool
 		arrange                  func(t *testing.T, r gateRig)
 		want                     mergebot.Readiness
 		failing                  []string
@@ -269,6 +273,15 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			}},
 		{name: "a check that names no branch, with no result at the head", verification: gateCheck, head: apitest.HeadCommit,
 			want: ready, failing: []string{"k1"}, arrange: func(*testing.T, gateRig) {}},
+		{name: "a check that names no branch, with no result at the head, with DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on", verification: gateCheck,
+			head: apitest.HeadCommit, manualResults: true, want: resultsNotPassed, failing: []string{"k1"}, arrange: func(*testing.T, gateRig) {}},
+		{name: "a check whose ci_check names ci-ok, whose ci-ok run at the head proves no check, with DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on",
+			verification: gateCIJobCheck, head: apitest.HeadCommit, manualResults: true, want: ready, failing: []string{"k1"},
+			arrange: func(t *testing.T, r gateRig) {
+				r.holdCIOKCheck(t)
+				r.github.Deliver(t, "acme/widgets", apitest.HeadCommit,
+					ciOKRunStarted(83, mergebot.CIOKCheck, "success", contracts.CIOKEvidenceEnd.Add(time.Hour)))
+			}},
 		{name: "a check that names no branch, whose result at the head is a fail", verification: gateCheck, head: apitest.HeadCommit,
 			want: resultsNotPassed, failing: []string{"k1"},
 			arrange: func(t *testing.T, r gateRig) {
@@ -369,6 +382,11 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r := newGateRig(t, row.verification)
+			if row.manualResults {
+				deps := *api.ServerDepsForTest(r.served)
+				deps.ForwardMergeManualResults = true
+				r.gate = apiMoveDelivery.NewGateReader(deps, nil)
+			}
 			row.arrange(t, r)
 			number := cmp.Or(row.number, 70)
 			if row.errorNames != "" {

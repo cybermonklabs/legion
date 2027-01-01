@@ -298,6 +298,9 @@ func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine 
 	} else if busy := w.queue.busiest(w.turn); busy != (turnLock{}) {
 		w.step.busy = busy
 	}
+	if w.queue.hasNoNumber(w.turn) {
+		w.step.waited = true
+	}
 	if left, ends := w.roundLeft(); ends && left <= 0 {
 		if w.hasOneOwner() {
 			w.queue.endRound(w.turn)
@@ -310,7 +313,6 @@ func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine 
 	if w.queue.hasNoNumber(w.turn) {
 		left := w.step.gives - time.Since(w.step.began)
 		if left > 0 {
-			w.step.waited = true
 			return false, w.pauseStep(ctx, elsewhere, left)
 		}
 		w.endGivingWay()

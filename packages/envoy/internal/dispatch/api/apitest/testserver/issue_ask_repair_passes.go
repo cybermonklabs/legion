@@ -34,6 +34,7 @@ type RepairFixture struct {
 	Handler   http.Handler
 	Database  *store.Store
 	Documents *docs.Service
+	Rooms     *docstest.SignalWire
 	Deps      core.Deps
 	Served    *api.ServerForTest
 }
@@ -44,7 +45,9 @@ func NewRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 	if tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
 	}
-	documentDeps := docs.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Settle: settle, RoomIdleTimeout: apitest.RepairRoomsNeverIdleOut, TestHooks: true, Rooms: roombus.None()}
+	rooms := docstest.NewSignalWire()
+	rooms.Transport = roombus.None()
+	documentDeps := docs.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Settle: settle, RoomIdleTimeout: apitest.RepairRoomsNeverIdleOut, Rooms: rooms, TestHooks: true}
 	if documentClock != nil {
 		if settle != 0 {
 			t.Fatalf("newRepairFixtureWith sets settle %s beside a fake document clock: a fixture on a fake settle clock runs production's settle, so leave settle zero", settle)
@@ -60,6 +63,7 @@ func NewRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 		_ = docstest.Shutdown(t, context.Background(), documents)
 	})
 	apitest.RunDocumentRoomSync(t, database, documents)
+	rooms.AwaitReceiver(t, documents.ProcessID())
 	apitest.SeedPeople(t, database, "alice", "bob")
 	deps, err := api.NewDeps(api.DepsInput{
 		Store:       database,
@@ -67,7 +71,7 @@ func NewRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 		AgentTokens: apitest.SharedAgentTokens(t, "agent-token"),
 		Docs:        documents,
 		ServerURL:   "https://dispatch.example",
-		SpecForm:    specFormOn(t, specRoots, apitest.TestOrigins, documents),
+		SpecForm:    SpecFormOn(t, specRoots, apitest.TestOrigins, documents),
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
@@ -76,7 +80,7 @@ func NewRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 	served := api.RegisterForTest(mux, t.Context(), deps)
 	registerQuietServerUntil(apitest.CleanupsOf(t), database, served, documents, documentClock, nil, false)
 	testcleanup.Add(t, api.ServerWaitBackgroundFuncForTest(served))
-	return RepairFixture{Handler: mux, Database: database, Documents: documents, Deps: deps, Served: served}
+	return RepairFixture{Handler: mux, Database: database, Documents: documents, Rooms: rooms, Deps: deps, Served: served}
 }
 
 func RepairNow(t *testing.T, f RepairFixture) core.IssueAskRepair {

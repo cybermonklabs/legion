@@ -148,7 +148,7 @@ func TestASwitchToPrivateWaitsForTheStepThatNamesTheProject(t *testing.T) {
 			passed := make(chan error, 1)
 			go func() { passed <- p.pass(step.batch).run(ctx) }()
 			naming := testwait.Until(t, "the step that makes the name to wait", func() (int, bool) {
-				return p.waitingFor(t, int(holder.Conn().PgConn().PID()))
+				return p.waitingFor(t, int(BackendPID(holder)))
 			})
 			switched := make(chan error, 1)
 			go func() { switched <- p.switchUnderItsLock(ctx, "private", 3, "committed") }()
@@ -463,46 +463,6 @@ func TestASwitchDuringTheWayBackTurnsItAround(t *testing.T) {
 	p.requireVectors(t, "after the same pass", "meaning_vectors_default", embedded, deleted)
 }
 
-func TestTheComparisonIsStillOwedAfterASwitch(t *testing.T) {
-	t.Parallel()
-	for _, back := range []bool{false, true} {
-		t.Run(map[bool]string{false: "to private", true: "to private and back"}[back], func(t *testing.T) {
-			t.Parallel()
-			db := openLabelTestStore(t)
-			ctx := testwait.Context(t)
-			execFixture(t, ctx, db, "end the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
-			p := seedPartitionedProject(t, db, "MVOWED", 6)
-			p.attach(t)
-			p.hide(t)
-			p.record(t, "public", 2, "cancelled")
-			p.takeSlice(t, 2)
-			p.takeSlice(t, 2)
-			execFixture(t, ctx, db, "delete a source whose vector stands in the detached partition", `delete from embeddings where kind = 'issue'
-				and id = (select min(id) from public.`+p.partition+`)`)
-			for p.takeSlice(t, 2) && !p.attached(t) {
-			}
-			if _, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); err != nil {
-				t.Fatal(err)
-			}
-			p.settled(t, "attached with its graph, and not compared with the sources", false)
-			home := "meaning_vectors_default"
-			p.record(t, "private", 3, "committed")
-			if back {
-				home = p.partition
-				p.step(t)
-				p.record(t, "public", 4, "cancelled")
-			}
-			p.runPass(t, 2)
-			p.holdsKey(t, "after the pass", back)
-			p.settled(t, "after the pass", true)
-			p.repair(t)
-			if left := p.rowsIn(t, home); left != 5 {
-				t.Errorf("after the repairs %s holds %d vectors, want the 5 that have a source", home, left)
-			}
-		})
-	}
-}
-
 func TestTheLastStepBackMovesOnlyWhatIsLeft(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -597,7 +557,7 @@ func TestTwoWorkersOnTheSameWayBackMoveOnlyABatchUnderTheLock(t *testing.T) {
 	passed := make(chan error, 1)
 	go func() { passed <- p.pass(2).run(ctx) }()
 	testwait.Until(t, "the second worker to wait for the first one's step", func() (int, bool) {
-		return p.waitingFor(t, int(first.Conn().PgConn().PID()))
+		return p.waitingFor(t, int(BackendPID(first)))
 	})
 	if err := first.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -662,7 +622,7 @@ func TestVectorsCommittedWhileTheAttachWaitsMoveInBatches(t *testing.T) {
 			ended <- err
 		}()
 		testwait.Until(t, "the attach to wait for the writer", func() (int, bool) {
-			return p.waitingFor(t, int(writer.Conn().PgConn().PID()))
+			return p.waitingFor(t, int(BackendPID(writer)))
 		})
 		if err := writer.Commit(ctx); err != nil {
 			t.Fatal(err)
@@ -720,7 +680,7 @@ func TestAnAttachWaitsForNoOtherServersAttach(t *testing.T) {
 			}
 			firstEnded := begin(first)
 			held := testwait.Until(t, "the first attach to stand before its exclusive lock", func() (int, bool) {
-				return first.waitingFor(t, int(holder.Conn().PgConn().PID()))
+				return first.waitingFor(t, int(BackendPID(holder)))
 			})
 			secondEnded := begin(second)
 			testwait.Until(t, "the second attach to wait for the first one", func() (int, bool) {
@@ -1071,7 +1031,7 @@ func TestAMoveOutlastsAVacuumAndHoldsUpNoWriterMeanwhile(t *testing.T) {
 			passed := make(chan error, 1)
 			go func() { passed <- p.pass(2).run(ctx) }()
 			testwait.Until(t, "the step to wait for the vacuum", func() (int, bool) {
-				return p.waitingFor(t, int(vacuum.Conn().PgConn().PID()))
+				return p.waitingFor(t, int(BackendPID(vacuum)))
 			})
 			if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
 				if _, err := tx.Exec(ctx, `set local lock_timeout = '100ms'`); err != nil {

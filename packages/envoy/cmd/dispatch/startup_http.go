@@ -103,7 +103,7 @@ func (state *startupState) registerBeforeLoops() bool {
 }
 
 func (state *startupState) joinProcessRegistry() (*processes.Registration, error) {
-	return joinRegistry(state.ctx, state.database, processes.Instance{
+	registration, err := joinRegistry(state.ctx, state.database, processes.Instance{
 		Commit:             buildCommit,
 		DashboardBuild:     state.release.DashboardBuild,
 		SigningKeys:        state.signingKey.Fingerprints(),
@@ -113,6 +113,10 @@ func (state *startupState) joinProcessRegistry() (*processes.Registration, error
 		FileStore:          state.fileStore != nil,
 		MergeableReadSince: state.mergeableReadSince,
 	}, state.release.DashboardAssets, state.gate, state.boot.BootProbe)
+	if err == nil {
+		registrationTestHooks(registration)
+	}
+	return registration, err
 }
 
 const slashRequeueLine = "dispatch: queued the search items named with a '/' again, for the worker to write as this build names them"
@@ -287,7 +291,8 @@ func (state *startupState) serve() {
 	if state.replyPath != nil {
 		outbox = state.replyPath
 	}
-	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, natsHealth{client: natsClient, outbox: outbox, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
+	health := natsHealth{client: natsClient, outbox: outbox, presence: state.presence, roleDelivery: boot.RoleDelivery, access: state.natsAccess}
+	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, health, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
 		issuerHealth, reads)

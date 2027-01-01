@@ -72,6 +72,7 @@ go_test(
         "added_build_test.go",
         "allocation_isolation_test.go",
         "audit_record_test.go",
+        "background_pass_test.go",
         "base_observation_test.go",
         "bot_outcomes_test.go",
         "bot_scope_test.go",
@@ -145,6 +146,7 @@ go_test(
         "stack_build_test.go",
         "stack_land_test.go",
         "stack_red_group_test.go",
+        "stacks_setting_test.go",
         "stacks_test.go",
         "stage_era_test.go",
         "staging_acceptance_test.go",
@@ -187,6 +189,7 @@ go_test(
         "unknown_member_test.go",
         "whole_tree_test.go",
         "window_checks_parity_test.go",
+        "window_evaluation_hooks_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/mergebot_test.tsv",
     data = glob(["testdata/**"]) + ["//:workflows"],  # keep
