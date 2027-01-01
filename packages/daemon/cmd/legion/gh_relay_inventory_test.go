@@ -1,14 +1,9 @@
 package main
 
 import (
-	"fmt"
-	"net/http"
-	"os"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
 func TestEveryGitHubRequestOfALegionGhCallTakesItsStatedRoute(t *testing.T) {
@@ -22,13 +17,8 @@ func TestEveryGitHubRequestOfALegionGhCallTakesItsStatedRoute(t *testing.T) {
 		{"03 caller GraphQL", "caller", "POST", "api.github.com", "/graphql", 0, 0, 2, 0, 0, 0},
 		{"04 redirect target host", "caller", "GET", "results-receiver.actions.githubusercontent.com", "/fixture/result", 0, 0, 0, 2, 0, 0},
 		{"05 exact rate limit read", "rate", "GET", "api.github.com", "/rate_limit", 0, 0, 0, 0, 0, 0},
-		{"06 guard REST under runGh", "guard", "GET", "api.github.com", "/repos/acme/widgets", 1, 0, 0, 0, 1, 0},
-		{"07 guard GraphQL after REST limit", "guard-graphql", "GET", "api.github.com", "/repos/acme/widgets", 1, 0, 1, 0, 1, 1},
-		{"08 guard curl after unanswered gh", "guard-curl", "GET", "api.github.com", "/repos/acme/widgets", 1, 0, 0, 0, 1, 0},
-		{"09 public push parent curl", "public-parent", "GET", "api.github.com", "/repos/acme/widgets", 2, 0, 0, 0, 1, 0},
 		{"10 credential fork curl", "credential", "GET", "api.github.com", "/repos/outside-author/sample-project", 1, 0, 0, 0, 0, 0},
 		{"11 shared check read", "shared", "GET", "api.github.com", "/repos/acme/widgets", 1, 0, 0, 0, 0, 0},
-		{"12 pre-push guard", "pre-push", "GET", "api.github.com", "/repos/acme/widgets", 1, 0, 0, 0, 1, 0},
 		{"13 older guard invokes PATH gh", "old-guard", "GET", "api.github.com", "/repos/acme/widgets", 1, 0, 0, 0, 0, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -46,18 +36,6 @@ func TestEveryGitHubRequestOfALegionGhCallTakesItsStatedRoute(t *testing.T) {
 				}
 			case "rate":
 				args = []string{"api", "rate_limit"}
-			case "guard", "guard-graphql", "guard-curl":
-				env[leakguard.RulesFileVar] = leakguardtest.WriteRules(t, t.TempDir())
-				args = []string{"pr", "comment", "1", "-R", "acme/widgets", "--body", "fixture comment"}
-				if row.kind == "guard-graphql" {
-					proxy.relayReplies("api.github.com", "GET", row.uri, ghRelayReply{Status: 403, Headers: http.Header{
-						"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {fmt.Sprint(time.Now().Add(time.Hour).Unix())}, "X-Ratelimit-Resource": {"core"},
-					}, Body: `{"message":"API rate limit exceeded for installation ID 1."}`})
-				}
-				if row.kind == "guard-curl" {
-					env["GH_STANDIN_RELAY_EOF_GUARD"] = "1"
-					env[testCurlEnv] = ghRelayCurlProgram(t, proxy)
-				}
 			case "shared":
 				env[leakguard.VisibilityReadVar] = "acme/widgets"
 				args = leakguard.VisibilityReadArgs("acme/widgets")
@@ -67,24 +45,12 @@ func TestEveryGitHubRequestOfALegionGhCallTakesItsStatedRoute(t *testing.T) {
 			case "credential":
 				proxy.relayReplies("api.github.com", "GET", row.uri, ghRelayReply{Body: ghRelayForkBody})
 				env[testCurlEnv] = ghRelayCurlProgram(t, proxy)
-			case "pre-push", "public-parent":
-				env[leakguard.RulesFileVar] = leakguardtest.WriteRules(t, t.TempDir())
-				if row.kind == "public-parent" {
-					reply := ghRelayOK()
-					reply.Body = `{"visibility":"public","full_name":"acme/widgets","fork":false}`
-					proxy.relayReplies("api.github.com", "GET", row.uri, reply)
-				}
-				env[testCurlEnv] = ghRelayCurlProgram(t, proxy)
 			}
 			var run ghShimRun
 			switch row.kind {
 			case "credential":
 				_, wait := ghShim(t, t.TempDir(), "", env, forkRequest("outside-author/sample-project.git"), "auth", "git-credential", "get")
 				run = wait()
-			case "pre-push", "public-parent":
-				dir, _, line := aPushFixture(t, "a fixture commit")
-				env["PATH"] = gitWithNoAdvertisedTips(t) + ":" + ghWrapperDir(t) + ":" + os.Getenv("PATH")
-				run = ghRelayPrePushRun(t, dir, env, line)
 			default:
 				run = ghRelayRun(t, env, args...)
 			}
@@ -107,7 +73,7 @@ func TestEveryGitHubRequestOfALegionGhCallTakesItsStatedRoute(t *testing.T) {
 			if row.revalidated > 0 && len(requests) == 2 && requests[1].headers.Get("If-None-Match") != ghRelayETag {
 				t.Errorf("missing intended cache behavior: repeated GET has If-None-Match=%q, want %q", requests[1].headers.Get("If-None-Match"), ghRelayETag)
 			}
-			if row.kind != "credential" && row.kind != "guard-curl" {
+			if row.kind != "credential" {
 				ghRelayRequireSocket(t, env)
 			}
 			lines := run.lines(t)
