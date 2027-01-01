@@ -1,5 +1,5 @@
+import type { UnloadRow } from "./pending-rows";
 import type { SaveOutcome, UnsavedEntry } from "./pending-sync";
-import type { UnloadRow } from "./unload-fallback";
 
 export type { UnsavedEntry };
 

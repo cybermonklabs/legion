@@ -11,7 +11,7 @@ import {
 } from "./api";
 import { apiPath } from "./api-path";
 import { expectTimeout } from "./expect-timeout";
-import { questionMapOf } from "./question-documents";
+import { questionMapOf, type SourceKind } from "./question-documents";
 import { expect, type Locator, type Page, type Request } from "./test";
 
 export interface Shape {
@@ -159,8 +159,6 @@ function documentOf(
 export function field(value: unknown, key: string): unknown {
   return typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
 }
-
-export type SourceKind = "comment" | "ask" | "message";
 
 function askIdOf(reference: string): string {
   return reference.slice(reference.lastIndexOf("/") + 1);

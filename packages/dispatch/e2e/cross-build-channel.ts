@@ -1,11 +1,17 @@
-import type { Stack } from "./harness-pool";
-
 export const privateStackRequest = "dispatch-cross-build-stack";
 export const privateStackAccepted = "dispatch-cross-build-stack-accepted";
 export const previousPgTemplateVariable = "DISPATCH_E2E_PREVIOUS_PG_TEMPLATE";
 export const previousPgKeyVariable = "DISPATCH_E2E_PREVIOUS_PG_KEY";
 export const previousPgDigestVariable = "DISPATCH_E2E_PREVIOUS_PG_DIGEST";
 export const supervisedStackVariable = "DISPATCH_E2E_SUPERVISED_STACK";
+
+// A stack of the pool (harness-pool.ts), as the supervisor sends it to the browser runner. It is
+// declared here, not in harness-pool.ts, because harness-pool.ts reaches this module through
+// harness-postgres.ts, and an import back would close a cycle.
+export interface Stack {
+  readonly index: number;
+  readonly env: Readonly<Record<string, string>>;
+}
 
 export async function receivePrivateStack(ports: readonly string[]): Promise<Stack> {
   const send = process.send?.bind(process);

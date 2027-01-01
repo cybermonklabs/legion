@@ -845,8 +845,11 @@ bun_script_test(
     tools = ["node"],
 )
 
-# The import rules of web/src and the proof editor (.dependency-cruiser.json), held to the two
-# known lists at the root, which only shrink against the change base (web/scripts/check-modules.ts).
+# The import rules of web/src, the e2e code and the proof editor (.dependency-cruiser.json), held to
+# the two known lists at the root, which only shrink against the change base
+# (web/scripts/check-modules.ts). @dispatch_ratchets_base holds, as files.tar, the lists, the three
+# roots and tools/moves/registry/ at the base: the check tells the files a change touches, and a
+# move, from it.
 bun_script_test(
     name = "check_modules",
     size = "small",
@@ -858,8 +861,11 @@ bun_script_test(
     data = [
         "tsconfig.base.json",
         "tsconfig.json",
+        "web/scripts/census/git.ts",
         "web/scripts/change-base.ts",
         "web/scripts/check-modules.ts",
+        "web/scripts/moves.ts",
+        "web/scripts/tree-files.ts",
         "web/tsconfig.app.json",
         "web/tsconfig.scripts.json",
         "web/tsconfig.test.json",
@@ -868,15 +874,15 @@ bun_script_test(
         "//:.dependency-cruiser-known-feature-cycles.json",
         "//:.dependency-cruiser-known-violations.json",
         "//packages/proof-editor:design_lint_sources",
-        "@design_lint_base//:base",
-        "@dispatch_modules_base//:base",
-    ],
+        "//tools/moves/registry:entries",
+        "@dispatch_ratchets_base//:base",
+    ] + glob(["e2e/**"]),
     directory = "",
-    env = {
-        "CHANGE_BASE_STATE": "$(rlocationpath @dispatch_modules_base//:base)",
-        "TREE_BASE_STATE": "$(rlocationpath @design_lint_base//:base)",
-    },
-    tools = ["node"],
+    env = {"CHANGE_BASE_STATE": "$(rlocationpath @dispatch_ratchets_base//:base)"},
+    tools = [
+        "node",
+        "tar",
+    ],
 )
 
 bun_test(
@@ -885,8 +891,11 @@ bun_test(
     srcs = ["scripts/check-modules.test.ts"],
     bun_args = ["scripts/check-modules.test.ts"],
     data = [
+        "web/scripts/census/git.ts",
         "web/scripts/change-base.ts",
         "web/scripts/check-modules.ts",
+        "web/scripts/moves.ts",
+        "web/scripts/tree-files.ts",
     ],
     script = "test:harness",
 )

@@ -27,7 +27,7 @@ import { signInScopesText } from "../settings/dispatch-scope-choices";
 import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { CredentialSessionLines } from "./CredentialSessionLines";
-import { brokerPage } from "./logic/brokerPage";
+import { brokerApprovalUrl } from "./logic/brokerApprovalUrl";
 import { useMachineCodePage } from "./logic/capabilities";
 
 const rowLineClass = "flex flex-wrap items-center gap-2 text-sm";
@@ -76,7 +76,7 @@ function PendingRowLine({ row }: { row: CredentialPendingRow }): ReactNode {
       </Link>
     );
   }
-  const page = brokerPage(row.approve_url);
+  const page = brokerApprovalUrl(row.approve_url);
   if (page === null) {
     return <div className={rowLineClass}>{summary}</div>;
   }

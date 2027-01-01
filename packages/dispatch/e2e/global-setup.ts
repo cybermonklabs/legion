@@ -11,10 +11,10 @@ import {
   previousPgKeyVariable,
   previousPgTemplateVariable,
   receivePrivateStack,
+  type Stack,
   supervisedStackVariable,
 } from "./cross-build-channel";
 import { githubEventsRun } from "./harness-github-events";
-import type { Stack } from "./harness-pool";
 import {
   baseUrlOf,
   harnessPorts,

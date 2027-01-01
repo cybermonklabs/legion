@@ -10,6 +10,7 @@ import { text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import type { Stack } from "./cross-build-channel";
 import { type StackBus, stackBus } from "./harness-bus";
 import { githubEventsRun, webhookSecretVariable } from "./harness-github-events";
 import { type HarnessListener, harnessSigningKey } from "./harness-listeners";
@@ -73,11 +74,6 @@ function templateMigration(env: NodeJS.ProcessEnv): ((url: string) => Promise<vo
       );
     }
   };
-}
-
-export interface Stack {
-  readonly index: number;
-  readonly env: Readonly<Record<string, string>>;
 }
 
 export interface StackPoolOptions {

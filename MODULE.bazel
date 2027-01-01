@@ -522,16 +522,10 @@ change_base(
     ],
 )
 
-change_base(
-    name = "dispatch_modules_base",
-    paths = [
-        ".dependency-cruiser-known-feature-cycles.json",
-        ".dependency-cruiser-known-violations.json",
-    ],
-)
-
-# Every file the readers of packages/dispatch/web/scripts/ratchets/readers/ read at the base. An
-# archive, since packages/dispatch, packages/proof-editor and tools/moves/registry hold BUILD files.
+# Every file the readers of packages/dispatch/web/scripts/ratchets/readers/ read at the base, and
+# what //packages/dispatch:check_modules compares with it: both known lists, its roots (web/src, e2e,
+# the proof editor's src) and tools/moves/registry/. An archive, since packages/dispatch,
+# packages/proof-editor and tools/moves/registry hold BUILD files.
 change_base(
     name = "dispatch_ratchets_base",
     archive = True,
