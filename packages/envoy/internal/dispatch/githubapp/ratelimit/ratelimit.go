@@ -321,11 +321,6 @@ func (s *Store) RecordRESTPrimary(ctx context.Context, scope string, wait time.D
 		returning `+columns, scope, wait.Seconds(), cause, s.SetBy)
 }
 
-// record runs statement, one write of a limit that returns its row, for Record,
-// RecordRESTPrimary and Strike. The rate limit is no part of the request's own change, so its transaction takes
-// neither the check of the request's writes nor the step that marks the request's key committed
-// (store.AsideFromRequest): a repeat under a marked key is told that the write landed, though the
-// limit stopped it. A repeat that meets the limit again records it again, and never shortens it.
 func (s *Store) record(ctx context.Context, scope, statement string, args ...any) (Limit, error) {
 	ctx = store.AsideFromRequest(ctx)
 	tx, err := s.pool.Begin(ctx)
