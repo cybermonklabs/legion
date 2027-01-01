@@ -5,6 +5,8 @@ package pmdoc
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -49,6 +51,74 @@ func TestAMarkedQuoteInARepeatedTextIsNotCheckedRuneByRune(t *testing.T) {
 			}
 			if words, most := findWork.Load()-before, (runes/2+1)*row.words; words > most {
 				t.Errorf("the marks took %d words of the text, want at most %d for each of %d places", words, row.words, runes/2+1)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it reads what the whole process allocates, which a parallel test would add to.
+func TestAQuoteWithALongSpaceIsReadOnceForAllItsPlaces(t *testing.T) {
+	const paragraphs, spaces = 1_024, 16_384
+	finder := validOf(t, parseFixture(t, strings.Repeat("x y\n\n", paragraphs))).EditQuoteFinder()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := finder.Find("x"+strings.Repeat(" ", spaces)+"y", nil, nil)
+	runtime.ReadMemStats(&after)
+	var ambiguous *ErrTargetAmbiguous
+	if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != paragraphs {
+		t.Fatalf("a quote that %d paragraphs hold answers %v, want each place", paragraphs, err)
+	}
+	if allocated, most := after.TotalAlloc-before.TotalAlloc, uint64(paragraphs*spaces); allocated > most {
+		t.Errorf("the search allocated %d bytes, want at most %d: a byte for each space of the quote at each place", allocated, most)
+	}
+}
+
+//nolint:paralleltest // it reads the process total of treeWork, which a parallel test's documents would add to.
+func TestTheFinderOfManyCommentsPassesOverTheDocumentOnce(t *testing.T) {
+	const comments = 50
+	inBlocks := func(name string) string {
+		var text strings.Builder
+		for index := range comments {
+			fmt.Fprintf(&text, "%s %d.\n\n", name, index)
+		}
+		return text.String()
+	}
+	for _, row := range []struct {
+		name, text string
+		most       int
+	}{
+		{"on paragraphs beside a table and a divider", inBlocks("Words") + "---\n\n| Key | Value |\n| --- | --- |\n| one | two |\n", 1},
+		{"in one typed block", ":::requirement{#r1}\n" + inBlocks("Words") + ":::\n", 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			doc, err := Parse(row.text)
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			var rows []PlaceRow
+			Walk(doc, func(node *Node) bool {
+				if node.Type == "paragraph" && len(rows) < comments {
+					mark, block := MarkRef{Type: "proofComment", ID: fmt.Sprintf("c%d", len(rows))}, fmt.Sprintf("b%d", len(rows))
+					node.Attrs.BlockID = Some(block)
+					node.Children[0].Marks = []Mark{{Type: mark.Type, Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some(mark.ID)}}}}
+					rows = append(rows, PlaceRow{Mark: mark, Quote: node.Children[0].Text, BlockID: block})
+				}
+				return true
+			})
+			reached := 0
+			defer CountTreeWorkForTest(func(nodes int) { reached += nodes })()
+			walk(doc, func(*Node, []int, int, int) bool { return true })
+			once := reached
+			reached = 0
+
+			finder := NewPlaceFinder(NewQuoteFinder(doc), rows)
+			for _, comment := range rows {
+				if place, found, err := finder.Find(comment); err != nil || !found || place.Torn || place.Quote != comment.Quote {
+					t.Fatalf("the place of %q reads %+v, found %t, error %v", comment.Quote, place, found, err)
+				}
+			}
+			if len(rows) != comments || reached > row.most*once {
+				t.Errorf("the finder of %d comments reaches %d nodes, want at most %d passes over the document's %d", len(rows), reached, row.most, once)
 			}
 		})
 	}

@@ -5,6 +5,7 @@ package natscallout
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -117,12 +118,8 @@ func startChangedRoleHub(t *testing.T, change func(natsgrant.Permissions) natsgr
 	settings := serviceSettings(t, url, keys).withReplica(replicaBudget(patientTimeout(t)))
 	settings.Services = roleServices(t)
 	deps := Deps{Introspect: introspector(sessions...), ServiceToken: readUnsignedToken}
-	if at := slices.IndexFunc(sessions, func(s *session) bool { return s.answer.Path.Path == string(sessionpath.Native) }); at >= 0 {
-		contextID := roleContextID(t, sessions[at])
-		deps.Paths, deps.Lists = onPath(sessionpath.Native), listAnswer("a-list", nil, nil)
-		deps.NativeGrant = func(session string) (natsgrant.Permissions, error) {
-			return natsgrant.NativeSession(session, contextID)
-		}
+	if slices.ContainsFunc(sessions, func(s *session) bool { return s.answer.Path.Path == string(sessionpath.Native) }) {
+		deps.Paths, deps.Lists, deps.NativeGrant = onPath(sessionpath.Native), listAnswer("a-list", nil, nil), natsgrant.NativeSession
 	}
 	startServiceWith(t, settings, deps,
 		func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
@@ -250,6 +247,31 @@ func TestASessionPublishesItsOwnRoleSendAndNoOthers(t *testing.T) {
 		moved.answer.Path.Path = string(sessionpath.Native)
 		publishesItsOwnSendAlone(t, &moved, func(t *testing.T, hub roleHub) *nats.Conn { return hub.session(t, &moved) }, own, targets)
 	})
+}
+
+func TestASessionGetsInWithTheRoleSendOfItsOwnWord(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		by   func(testing.TB) *session
+	}{
+		{"person", func(t testing.TB) *session { return newSession(t, "ses_a", 15*time.Minute) }},
+		{"program", func(t testing.TB) *session { return newJobSession(t, "ses_a", 15*time.Minute, "named", "INFRA") }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			sends := map[string]string{}
+			for _, word := range []string{native.TokenMemberFull, native.TokenMemberLimited, ""} {
+				s := row.by(t).saysMember(t, word)
+				decision, err := Decide(t.Context(), Deps{Introspect: introspector(s)}, nil, s.request(t, "nonce"))
+				require.NoError(t, err, "the word %q", word)
+				require.Equal(t, sessionAnswer(t, s), decision.Grant, "the word %q", word)
+				own, _ := roleSubjects(t, s)
+				require.NotContains(t, sends, own, "two words have one role send")
+				sends[own] = word
+			}
+		})
+	}
 }
 
 func TestDispatchPublishesItsOwnRoleSendAndNoOthers(t *testing.T) {
@@ -454,6 +476,55 @@ func TestTheRoleServiceReachesNoStoreAndNoNotification(t *testing.T) {
 				}
 				require.Equal(t, row.reaches, hub.receives(t, conn, subject, "", probe), "a plain subscription to %s", subject)
 			}
+		})
+	}
+}
+
+// TestAPushReachesTheSessionFromTheLoginForCallsAlone runs on a hub of one account, and on one that names each
+// step of the account layout, where the stores' login has an account of its own and nothing crosses out of it.
+func TestAPushReachesTheSessionFromTheLoginForCallsAlone(t *testing.T) {
+	t.Parallel()
+	a := newJobSession(t, "ses_a", time.Hour, "named", "INFRA")
+	live, err := native.SessionLiveSubject(a.id, roleContextID(t, a))
+	require.NoError(t, err)
+	services, err := config.ParseNATSServices("role-service/-/*="+roleServiceAccount+" role-storage/-/*="+roleServiceAccount, boot.Settings{})
+	require.NoError(t, err)
+	for _, row := range []struct{ name, tag, clients, stores string }{
+		{"one-account", "", config.GlobalNATSAccount, config.GlobalNATSAccount},
+		{"first-hold", firstHoldTag, "CLIENTS", natslayout.RoleAccount},
+		{"containment", containmentTag, "CLIENTS", natslayout.RoleAccount},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			keys := testnats.NewCalloutKeys(t)
+			hub := testnats.CalloutConfig(keys)
+			if row.tag != "" {
+				hub = fmt.Sprintf("server_tags: [%q]\n", row.tag) + testnats.CalloutAccountsConfig(keys, testnats.CalloutAccounts{JetStream: row.stores, Clients: row.clients})
+			}
+			_, url := testnats.StartConfig(t, withHubTimeout(t, hub, patientTimeout(t)), []string{"-js"}, false, testnats.AwaitSeed(keys.ServiceSeed))
+			settings := serviceSettings(t, url, keys)
+			settings.Services, settings.Account = services, config.GlobalNATSAccount
+			startServiceWith(t, settings, Deps{Introspect: introspector(a), ServiceToken: readUnsignedToken}, Decide)
+
+			callsLogin, _ := natscred.RoleService(hourLong(roleServiceAccount))
+			calls := connectWith(t, url, callsLogin, natsgrant.RoleServiceInbox).Conn
+			storesLogin, _ := natscred.RoleStorage(hourLong(roleServiceAccount))
+			stores := connectWith(t, url, storesLogin, natsgrant.RoleStorageInbox).Conn
+			session, err := connectSession(t, url, a, nil)
+			require.NoError(t, err)
+			require.Equal(t, []string{row.clients, row.stores, row.clients},
+				[]string{testnats.ConnAccount(t, calls), testnats.ConnAccount(t, stores), testnats.ConnAccount(t, session)})
+
+			heard, err := session.SubscribeSync(live)
+			require.NoError(t, err)
+			flushed(t, session)
+			require.NoError(t, stores.Publish(live, []byte("from the stores")))
+			flushed(t, stores)
+			require.ErrorContains(t, stores.LastError(), `Permissions Violation for Publish to "`+live+`"`)
+			require.NoError(t, calls.Publish(live, []byte("from the calls")))
+			push, err := heard.NextMsgWithContext(testnats.Context(t))
+			require.NoError(t, err)
+			require.Equal(t, "from the calls", string(push.Data))
 		})
 	}
 }

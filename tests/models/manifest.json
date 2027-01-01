@@ -792,6 +792,7 @@
         "packages/daemon/internal/intake/giveup.go",
         "packages/daemon/internal/workflow/engine_dispatch.go",
         "packages/envoy/internal/dispatch/api/core/status_change.go",
+        "packages/envoy/internal/dispatch/api/issues/issuekit/status_change.go",
         "packages/envoy/internal/dispatch/api/issues/status_change.go"
       ],
       "quint": {
@@ -977,7 +978,7 @@
     {
       "id": "role-service",
       "kind": "quint",
-      "protocol": "This model covers how Envoy's role service gives a role one holder with a rising epoch, keeps the role's messages until the holder confirms them, tells the sender of each message that ends unread, and keeps a suspended session's role, also after one of its stores is lost.",
+      "protocol": "This model covers how Envoy's role service gives a role one holder with a rising epoch, keeps the role's messages until the holder confirms them, and tells the sender of each message that ends unread, also after one of its stores is lost.",
       "owner": "INFRA-8535",
       "dir": "tests/models/role-service",
       "code": ["packages/envoy/rolelease"],
@@ -990,11 +991,9 @@
         { "name": "noMessageEndsUntold", "kind": "hold" },
         { "name": "noEffectOfAFormerHolder", "kind": "hold" },
         { "name": "noActOfAFormerHolder", "kind": "hold" },
-        { "name": "noSuspendedRoleLost", "kind": "hold" },
         { "name": "noAgentShutOut", "kind": "hold" },
         { "name": "delivered", "kind": "witness" },
         { "name": "endedByAge", "kind": "witness" },
-        { "name": "keptThroughALoss", "kind": "witness" },
         { "name": "changedHands", "kind": "witness" }
       ],
       "faults": [
@@ -1032,42 +1031,6 @@
           "name": "outcome-before-the-copy",
           "patch": "tests/models/role-service/faults/outcome-before-the-copy.patch",
           "violates": "noMessageEndsUntold"
-        },
-        {
-          "name": "soft-claim-ignores-the-key",
-          "patch": "tests/models/role-service/faults/soft-claim-ignores-the-key.patch",
-          "violates": "noSuspendedRoleLost",
-          "tests": ["softClaimAfterALossTest"]
-        },
-        {
-          "name": "none-waits-before-the-key",
-          "patch": "tests/models/role-service/faults/none-waits-before-the-key.patch",
-          "violates": "noSuspendedRoleLost",
-          "tests": ["softClaimAfterALossTest"]
-        },
-        {
-          "name": "pass-takes-a-lost-lease-as-released",
-          "patch": "tests/models/role-service/faults/pass-takes-a-lost-lease-as-released.patch",
-          "violates": "noSuspendedRoleLost",
-          "tests": ["passAfterALossTest"]
-        },
-        {
-          "name": "key-deleted-before-the-lease",
-          "patch": "tests/models/role-service/faults/key-deleted-before-the-lease.patch",
-          "violates": "noSuspendedRoleLost",
-          "tests": ["crashOfAHardClaimTest"]
-        },
-        {
-          "name": "own-claim-deletes-its-key",
-          "patch": "tests/models/role-service/faults/own-claim-deletes-its-key.patch",
-          "violates": "noSuspendedRoleLost",
-          "tests": ["ownClaimUnderWayTest"]
-        },
-        {
-          "name": "release-leaves-the-key",
-          "patch": "tests/models/role-service/faults/release-leaves-the-key.patch",
-          "violates": "noAgentShutOut",
-          "tests": ["releaseOfAMarkedSessionTest"]
         },
         {
           "name": "delete-of-a-newer-copy",
@@ -1358,8 +1321,16 @@
         { "name": "WalkBackComplete", "kind": "hold" }
       ],
       "faults": [
-        { "name": "no-condition", "patch": "tests/models/way-a/faults/no-condition.patch", "violates": "NoRepeat" },
-        { "name": "raw-header", "patch": "tests/models/way-a/faults/raw-header.patch", "violates": "NoRepeat" }
+        {
+          "name": "no-condition",
+          "patch": "tests/models/way-a/faults/no-condition.patch",
+          "violates": "NoRepeat"
+        },
+        {
+          "name": "raw-header",
+          "patch": "tests/models/way-a/faults/raw-header.patch",
+          "violates": "NoRepeat"
+        }
       ],
       "depths": {
         "ci": {
@@ -3220,7 +3191,11 @@
           "patch": "tests/models/way-a/faults/bid-without-gap.patch",
           "violates": "AtLeastOnce"
         },
-        { "name": "no-place-last", "patch": "tests/models/way-a/faults/no-place-last.patch", "violates": "AtLeastOnce" }
+        {
+          "name": "no-place-last",
+          "patch": "tests/models/way-a/faults/no-place-last.patch",
+          "violates": "AtLeastOnce"
+        }
       ],
       "depths": {
         "ci": {
@@ -4411,7 +4386,11 @@
           "patch": "tests/models/way-a/faults/word-copies-at-signin.patch",
           "violates": "VP1R"
         },
-        { "name": "word-own-only", "patch": "tests/models/way-a/faults/word-own-only.patch", "violates": "VP1R" }
+        {
+          "name": "word-own-only",
+          "patch": "tests/models/way-a/faults/word-own-only.patch",
+          "violates": "VP1R"
+        }
       ],
       "depths": {
         "ci": {
@@ -4545,7 +4524,11 @@
           "name": "no-pass-on-return",
           "patch": "tests/models/way-a/faults/no-pass-on-return.patch",
           "violates": "VP3L",
-          "tests": ["gone1BackBNoPassFaultTest", "gone1BackDNoPassFaultTest", "gone2BackDNoPassFaultTest"]
+          "tests": [
+            "gone1BackBNoPassFaultTest",
+            "gone1BackDNoPassFaultTest",
+            "gone2BackDNoPassFaultTest"
+          ]
         },
         {
           "name": "out-over-hand",
@@ -4755,10 +4738,7 @@
         "module": "way_a_list_found_checks",
         "tests": []
       },
-      "properties": [
-        { "name": "VP1R", "kind": "hold" },
-        { "name": "NoTakeLive", "kind": "hold" }
-      ],
+      "properties": [{ "name": "VP1R", "kind": "hold" }, { "name": "NoTakeLive", "kind": "hold" }],
       "faults": [
         {
           "name": "write-without-condition",
@@ -4770,7 +4750,11 @@
           "patch": "tests/models/way-a/faults/word-copies-at-signin.patch",
           "violates": "VP1R"
         },
-        { "name": "word-own-only", "patch": "tests/models/way-a/faults/word-own-only.patch", "violates": "VP1R" }
+        {
+          "name": "word-own-only",
+          "patch": "tests/models/way-a/faults/word-own-only.patch",
+          "violates": "VP1R"
+        }
       ],
       "depths": {
         "ci": {
@@ -4978,10 +4962,7 @@
         "module": "way_a_moves_shown_checks",
         "tests": ["way_a_moves_shown_1_test.qnt"]
       },
-      "properties": [
-        { "name": "VAllShown", "kind": "hold" },
-        { "name": "VOrder", "kind": "hold" }
-      ],
+      "properties": [{ "name": "VAllShown", "kind": "hold" }, { "name": "VOrder", "kind": "hold" }],
       "faults": [
         {
           "name": "copies-past-end",
@@ -5037,10 +5018,7 @@
         "module": "way_a_moves_shown_checks",
         "tests": ["way_a_moves_shown_2_test.qnt"]
       },
-      "properties": [
-        { "name": "VAllShown", "kind": "hold" },
-        { "name": "VOrder", "kind": "hold" }
-      ],
+      "properties": [{ "name": "VAllShown", "kind": "hold" }, { "name": "VOrder", "kind": "hold" }],
       "faults": [
         {
           "name": "came-with-ignored",

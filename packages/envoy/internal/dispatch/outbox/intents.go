@@ -19,14 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// intentSubjectPrefix prefixes the destination subject of a delivery intent inside an event's
-// destinations list, keeping each intent distinct from the session's other copies in
-// destinations.seen and in events.published_destinations.
 const intentSubjectPrefix = "intent:"
 
 // intentClaimRenewEvery is both the holder's renewal period for the claims of pending delivery
@@ -247,10 +245,17 @@ func intervalOf(bound time.Duration) string {
 // An event's intents map is populated for every event_id that has at least one delivery_intents
 // row (pending or settled), so an event with none is one of a build that wrote no intents, or one
 // that names nobody.
-func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, found *lookups) error {
+//
+// It also reads which intents had a try whose answer nobody knows (eventIntent.answerLost). One that a
+// stopped process left looks in its row as one that is on its way. So the batch reads this before
+// its own tries, and an intent that relaying holds, which the intent pass sends now, counts as it was
+// before that send.
+func loadEventIntents(ctx context.Context, db store.Queryer, relaying *relayingIntents, eventIDs []int64, found *lookups) error {
 	if len(eventIDs) == 0 {
 		return nil
 	}
+	sending := map[string]model.DeliveryIntent{}
+	relaying.addTo(sending)
 	rows, err := db.Query(ctx, `
 		select `+intentSelectColumns+`,
 		       (`+newerPendingIntentSQL+` or `+overtakenIntentOf("d")+`) as left_to_later, `+intentPastBoundOf("d")+` as past_bound,
@@ -280,7 +285,21 @@ func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, f
 			laterRelease: laterRelease,
 		})
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	relaying.addTo(sending)
+	for _, id := range eventIDs {
+		for index := range found.eventIntents[id] {
+			one := &found.eventIntents[id][index]
+			before, sent := sending[one.intent.ID]
+			if !sent {
+				before = one.intent
+			}
+			one.answerLost = before.State == model.IntentPending && rolesend.EarlierCause(before) == rolesend.UnconfirmedCause
+		}
+	}
+	return nil
 }
 
 // eventIntent is one delivery_intents row loaded for an event in a batch, with whether a later
@@ -289,6 +308,9 @@ type eventIntent struct {
 	intent       model.DeliveryIntent
 	leftToLater  bool
 	laterRelease bool
+	// answerLost is whether a try before this read may have arrived: its answer was lost, or the
+	// process stopped before it recorded one.
+	answerLost bool
 }
 
 // intentPassWorkers bounds how many lanes the intent pass relays side by side: concurrentBatches,
@@ -556,25 +578,11 @@ func (o *Outbox) relayLaneIntent(ctx context.Context, deps Deps, intent model.De
 	return answer
 }
 
-// intentPassEligibleOf keeps the pass off the intents an event's own batch sends, over the
-// delivery_intents row named row: it takes a Retry's intent (attempt > 1) whatever its event's
-// state, an adopted one (no event), and one whose event is published or gone. An attempt-1 intent
-// of an unpublished message or comment is its batch's to send, on the chain that keeps its owner's
-// order. A task notice's intent names the event of the report behind it, whose batch sends no intent
-// (destinations), so the notice waits until that event is published. The
-// pass asks it of each intent it reads (intentPassEligibleSQL), and of the earlier pending intents
-// of that intent's lane: an earlier one the rule keeps the pass off leaves the later one unread
-// too (earlierUnreadIntentSQL).
-//
-// The event's state is read as a scalar subquery, one probe of events_pkey per row asked: no
-// event row (gone) reads null, which counts as published. A not-exists test in its place, inside
-// the or, is one the planner may answer from a hashed set of every unpublished event, which it
-// builds by reading the whole events table (a parallel seq scan of 300k events in the pass's read).
 func intentPassEligibleOf(row string) string {
 	return `(
 		      ` + row + `.attempt > 1
 		      or ` + row + `.event_id is null
-		      or coalesce((select e.published_at is not null from events e where e.id = ` + row + `.event_id), true)
+		      or coalesce((select e.published_at is not null from event_delivery e where e.id = ` + row + `.event_id), true)
 		  )`
 }
 

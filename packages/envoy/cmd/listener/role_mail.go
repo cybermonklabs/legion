@@ -21,68 +21,26 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/rolecaller"
 )
 
 const edgeRoleMailRead = 5 * time.Second
 
-type roleServiceCalls struct {
-	client                       *bus.Client
-	listener, contextID, replies string
-	ceiling                      native.CanonicalScope
+type roleMailCalls struct{ *roleService }
+
+func (c roleMailCalls) Holders(ctx context.Context, ask native.RoleHoldersRequest) (native.RoleHoldersAnswer, error) {
+	return c.holders(ctx, ask.After)
 }
 
-func newRoleServiceCalls(client *bus.Client, machineID string, projects []string) (*roleServiceCalls, error) {
-	calls := &roleServiceCalls{client: client, listener: bus.ListenerSpelling(machineID)}
-	var err error
-	if calls.ceiling, err = natsgrant.RoleListenerScope(machineID, len(projects) == 0, projects); err != nil {
-		return nil, err
-	}
-	if calls.contextID, err = native.ListenerContextID(calls.listener, calls.ceiling); err != nil {
-		return nil, err
-	}
-	calls.replies, err = native.RoleServiceReplyPrefix(native.RoleCallerListener, calls.listener, calls.contextID)
-	return calls, err
+func (c roleMailCalls) Catchup(ctx context.Context, by native.VerifiedDelegatedCaller, ask native.RoleCatchupRequest) (native.RoleCatchupAnswer, error) {
+	return askRoleService(ctx, c.roleService, native.RoleCallVerbCatchup, &by, ask, native.EncodeRoleCatchupRequest, native.DecodeRoleCatchupAnswer)
 }
 
-func askRoleService[Q, A any](ctx context.Context, c *roleServiceCalls, verb string, by *native.VerifiedDelegatedCaller, ask Q, encode func(Q) ([]byte, error), decode func([]byte) (A, error)) (answer A, err error) {
-	subject, err := native.RoleServiceSubject(verb, native.RoleCallerListener, c.listener, c.contextID)
-	if err != nil {
-		return answer, err
-	}
-	authority, err := native.EncodeRoleRequestAuthority(native.RoleRequestAuthority{Ceiling: &c.ceiling, Delegated: by})
-	if err != nil {
-		return answer, err
-	}
-	body, err := encode(ask)
-	if err != nil {
-		return answer, err
-	}
-	reply, err := c.client.RequestCore(ctx, &nats.Msg{
-		Subject: subject, Reply: c.replies + "." + id.New(), Data: body,
-		Header: nats.Header{rolecaller.AuthorityHeader: {string(authority)}},
-	})
-	if err != nil {
-		return answer, err
-	}
-	return decode(reply.Data)
+func (c roleMailCalls) Receipt(ctx context.Context, by native.VerifiedDelegatedCaller, ask native.RoleReceiptRequest) (native.RoleEndAnswer, error) {
+	return askRoleService(ctx, c.roleService, native.RoleCallVerbReceipt, &by, ask, native.EncodeRoleReceiptRequest, native.DecodeRoleEndAnswer)
 }
 
-func (c *roleServiceCalls) Holders(ctx context.Context, ask native.RoleHoldersRequest) (native.RoleHoldersAnswer, error) {
-	return askRoleService(ctx, c, native.RoleHoldersVerb, nil, ask, native.EncodeRoleHoldersRequest, native.DecodeRoleHoldersAnswer)
-}
-
-func (c *roleServiceCalls) Catchup(ctx context.Context, by native.VerifiedDelegatedCaller, ask native.RoleCatchupRequest) (native.RoleCatchupAnswer, error) {
-	return askRoleService(ctx, c, native.RoleCallVerbCatchup, &by, ask, native.EncodeRoleCatchupRequest, native.DecodeRoleCatchupAnswer)
-}
-
-func (c *roleServiceCalls) Receipt(ctx context.Context, by native.VerifiedDelegatedCaller, ask native.RoleReceiptRequest) (native.RoleEndAnswer, error) {
-	return askRoleService(ctx, c, native.RoleCallVerbReceipt, &by, ask, native.EncodeRoleReceiptRequest, native.DecodeRoleEndAnswer)
-}
-
-func (c *roleServiceCalls) Refuse(ctx context.Context, by native.VerifiedDelegatedCaller, ask native.RoleRefuseRequest) (native.RoleEndAnswer, error) {
-	return askRoleService(ctx, c, native.RoleCallVerbRefuse, &by, ask, native.EncodeRoleRefuseRequest, native.DecodeRoleEndAnswer)
+func (c roleMailCalls) Refuse(ctx context.Context, by native.VerifiedDelegatedCaller, ask native.RoleRefuseRequest) (native.RoleEndAnswer, error) {
+	return askRoleService(ctx, c.roleService, native.RoleCallVerbRefuse, &by, ask, native.EncodeRoleRefuseRequest, native.DecodeRoleEndAnswer)
 }
 
 type holderMail struct {
@@ -98,12 +56,12 @@ type roleMailHost struct {
 }
 
 func newRoleMail(cfg listenerDeliveryHandlerConfig, projects []string, met *metrics.Registry) *holderMail {
-	calls, err := newRoleServiceCalls(cfg.client, cfg.machineID, projects)
+	service, err := newRoleService(cfg.client.Connection, cfg.machineID, projects)
 	if err != nil {
 		cfg.logger.Error("role mail not taken: this listener's machine id names no caller of the role service, so its sessions get no mail from there", slog.String("error", err.Error()))
 		return nil
 	}
-	return newRoleMailWith(cfg, calls, projects, met)
+	return newRoleMailWith(cfg, roleMailCalls{service}, projects, met)
 }
 
 func newRoleMailWith(cfg listenerDeliveryHandlerConfig, service holdermail.Service, projects []string, met *metrics.Registry) *holderMail {
@@ -232,6 +190,12 @@ func (m *holderMail) done(ctx context.Context, sessionID string, copied roleCopy
 	return m != nil && m.reader.Done(ctx, sessionID, copied.held, copied.id)
 }
 
+func (m *holderMail) claimed(sessionID string, held native.HeldRole) {
+	if m != nil {
+		m.reader.Push(native.RolePassMail{HeldRole: held, Session: sessionID})
+	}
+}
+
 func newRoleMailPush(deps *listenerDeps, mail *holderMail, requests *metrics.Counter, logger *logging.Logger) *rolePass {
 	pass := newRolePass(deps, mail.stands, requests, logger)
 	pass.subject, pass.name, pass.everyListener = native.RolePassMailSubject, "role mail", true
@@ -303,23 +267,18 @@ func (m *sessionRelays) judgeRoleCopy(ctx context.Context, sessionID, streamID s
 	return roleFrameResult{handled: true, ended: true}
 }
 
-func (m *sessionRelays) tellRoleCopyTaken(sessionID string, copied roleCopy) {
-	if !m.cfg.roleMail.done(context.Background(), sessionID, copied) {
-		m.logger.Warn("listener could not tell the role service that a session has taken a role's message that a socket had withheld; the message stays in the role's mailbox",
-			slog.String("session_id", sessionID), slog.String("role", copied.held.Role), slog.String("copy", copied.id))
+func (m *sessionRelays) sendRoleCopyReceipt(ctx context.Context, sessionID string, record *relayRecord, identity *relayIdentity, copied roleCopy, frame *relayFrame) (answer string, comesAgain time.Time) {
+	result := roleReceiptStored
+	if !m.cfg.roleMail.done(ctx, sessionID, copied) {
+		result = roleReceiptNotStored
 	}
-}
-
-func (m *sessionRelays) sendRoleCopyReceipt(parent context.Context, frame *relayFrame) (comesAgain time.Time) {
-	if m.cfg.roleMail.done(parent, frame.run.sessionID, frame.roleCopy) {
-		return time.Time{}
+	counted, answer := m.receiptResult(sessionID, record, identity, frame, result)
+	attrs := []slog.Attr{slog.String("session_id", sessionID), slog.String("role", copied.held.Role), slog.String("copy", copied.id)}
+	switch counted {
+	case roleReceiptAgain:
+		m.logger.Info("listener could not tell the role service that a session has taken a role's message; it tells it again and does not send the message again", attrs...)
+	case roleReceiptNotStored:
+		m.logger.Warn("listener could not tell the role service that a session has taken a role's message; it tells it again when it next reads the role's mailbox", attrs...)
 	}
-	m.framesMu.Lock()
-	m.dropHeldAnswerLocked(frame.run.sessionID, frame.expiryKey())
-	m.framesMu.Unlock()
-	delay := relayNakDelayFor(m.nakDelay, frame.delivered)
-	m.logger.Info("listener could not tell the role service that a session has taken a role's message; it tells it again and does not send the message again",
-		slog.String("session_id", frame.run.sessionID), slog.String("role", frame.roleCopy.held.Role), slog.String("copy", frame.roleCopy.id))
-	m.answerConsumer(frame, bus.RelayReplyNak, frame.acker.NakWithDelay(delay))
-	return m.clk().Now().Add(delay)
+	return answer, m.nakForReceipt(frame, answer)
 }

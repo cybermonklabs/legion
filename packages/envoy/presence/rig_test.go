@@ -473,6 +473,7 @@ func infoPageIn(state streamState, total, offset, limit int, leader string, keys
 		"total":   total,
 		"offset":  offset,
 		"limit":   limit,
+		"config":  map[string]any{"name": presenceStream},
 		"cluster": map[string]any{"leader": leader},
 		"state":   map[string]any{"subjects": subjects, "messages": state.Messages, "last_seq": state.LastSeq},
 	})

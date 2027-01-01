@@ -105,6 +105,10 @@ Missing or invalid validity reports the broker unavailable. Zero is expired, wit
 A passed not-held deadline remains a separate unavailable outcome, and a live held token remains held.
 The absolute `exp` and `not_held_until` fields describe the answer but set no local admission timer.
 NATS still uses those fields to bound its user's protocol expiry.
+`session_held_by_another` says that another person holds the token's session name now: a token keeps its person when the broker gives the name on, by a declared handover or once the name ran out.
+The person is the one that the holder acts for, so an account counts as the person that its exchange entry names.
+The field is absent where the holder acts for no person, and where it is the token's own principal or the machine on which the token's person signed in.
+Dispatch reads it before it gives a session to another person.
 The NATS auth service also ends every user it admits, a session's or a service's, at most 900 seconds after the hub's own time of its request.
 It ends each user of the role service and of the read service at most 600 seconds after that time (`natsgrant.MailLoginLife`).
 The auth service works out the time that is left by its own clock and adds it to the hub's time, since the hub ends the user by the hub's clock.
@@ -315,9 +319,9 @@ the machine login that made it. From the moment the lease lapses, its next renew
 The broker's sweep, which runs every `BROKER_SWEEP_SECONDS`, then ends the enrollment on its first
 run after the lapse.
 What an end does to what the enrollment still holds depends on who ended it.
-An end a person makes, revoking the machine login or their sign-in on a box, revokes every grant
-the enrollment held and cancels every request it still had pending, so those leave the approver's
-Inbox and an approval can never land on a session that is gone.
+An end that a person or the broker's operator makes, revoking the machine login or the person's sign-in
+on a box, revokes every grant the enrollment held and cancels every request it still had pending, so those
+leave the approver's Inbox and an approval can never land on a session that is gone.
 An end of the box leaves both where they are: when the enrollment names a session, records the
 principal that session belongs to, and still holds a live grant or a pending request, the
 launcher's own revoke and a lapsed lease mark the row revoked and **dormant**, revoking nothing
@@ -674,9 +678,10 @@ bound to no pod. A device-code login that names a service is refused
 
 A person's launcher credential lapses `BROKER_LAUNCHER_CREDENTIAL_SECONDS` after its approval or
 its last refresh, so a machine whose helper keeps reaching the broker stays logged in. It may be
-revoked from Dispatch's machine-login page by the person who approved it and no one else, or from
-any of their machines under its machine login (`agent-secrets machine revoke`), before or after it
-expires, which also ends every session it enrolled and every refresh token it holds
+revoked from Dispatch's machine-login page by the person who approved it, from any of their machines
+under its machine login (`agent-secrets machine revoke`), or by
+[the broker's operator](/legion/broker/operate/#end-a-persons-access-while-dispatch-is-away), and by no
+one else, before or after it expires, which also ends every session it enrolled and every refresh token it holds
 ([end a machine's login](/legion/broker/guides/revoke-a-session/#end-a-machines-login)). Its
 sessions outlive its expiry: a session renews its lease with its own key, and the broker reads no
 credential to renew one a person's machine login enrolled, so a box keeps working after the
@@ -718,10 +723,9 @@ logins. Their revoke or dismissal of anything else, and their deny of a service'
 older broker opened, is refused `403 NOT_APPROVER`, saying why, and their revoke of a service's
 machine login `404 NOT_FOUND`. Their own machine logins and the grants of their own sessions stay
 theirs. The broker keeps the member kind Dispatch last answered for each person, so a person
-Dispatch last answered a full member is served as one while Dispatch does not answer, for at most
-an hour (`projectaccess.KeptAnswerTTL`), on every
-route of this section, and "cannot say" below means a person it last answered a restricted member,
-or of whom it keeps no kind ([Asking Dispatch](/legion/broker/operate/#what-it-depends-on)).
+Dispatch last answered a full member is served as one on every route of this section while Dispatch
+does not answer. Here, "cannot say" includes a person whose kept kind is restricted, missing or
+unreadable ([Asking Dispatch](/legion/broker/operate/#what-it-depends-on)).
 While Dispatch cannot say what kind of member a person is, those lists leave such rows
 out, the machine-login page and its revoke hold the person to their own logins, so a lost
 machine's login can still be ended there, while a service's login is out of reach there until
@@ -1340,6 +1344,7 @@ A broker pod checks a binding, an App and a key version, when the binding become
 While the binding stays current, the pod reuses that check, and the token while it is under eight minutes old; a value that names another key version starts a new binding, which is checked again, even when it names a key version checked before, and two releases that start a binding at once can each check it.
 Where GitHub answers another App than `app_id`, the pod refuses the secret `value-malformed`, naming the App GitHub answered.
 Where Cloud KMS or GitHub cannot be asked, the pod logs that the value could not be read and checks again at its next load; the release checks the binding itself before its first call meanwhile.
+After three such checks in a row of one binding, the pod parks its check: it checks again at most once an hour and at each new policy version for a day, then on a staged pod's load, a new policy version or a reread of the secret, once at activation, and as soon as another check of the binding passes in the pod ([The value read](/legion/broker/operate/#the-value-read)).
 The check that passes logs `broker: GitHub answers the App a github-app-kms secret names for the JSON Web Token its Cloud KMS key version signs`, with the secret, the App and the key version, and its token is the one the first release carries.
 Beside the release, so that the release does not wait on it, the pod then reads the key version's public key and logs one `github app kms binding` line with the same keys and `public_key_fingerprint`: `SHA256:` and a base64 SHA-256 digest, as the App's settings page shows its keys, so the key version can be matched to one of them. The line carries no key material, and a pod writes it at its boot and at each binding change.
 Where Cloud KMS does not give the public key within ten seconds, the pod logs `broker: the public key of a github-app-kms secret's Cloud KMS key version could not be read, so no fingerprint names it` at WARN instead, with the key version and the error, and serves the secret all the same: `GET /app` is what proves the key version is the App's.
@@ -1426,7 +1431,11 @@ it decides a request, a release or an approval of a tagged secret, and never whi
 database lock. It keeps an answer for 30 seconds, and decides nothing on an answer older than that:
 it asks one question at a time, so when the later questions take long enough for an earlier answer
 to pass 30 seconds before the decision, it asks every question again, and a decision whose answers
-pass 30 seconds a second time is refused as though Dispatch could not be reached. A live grant of
+pass 30 seconds a second time is refused as though Dispatch could not be reached. Within the 30
+seconds, an answer that lets a person in no longer counts once Dispatch has told the broker that the
+person lost a project or became a limited member, or that the project turned private: every copy of
+the broker then asks Dispatch again. When that happens while the broker decides, it decides once more,
+and when it happens a second time, it refuses as though Dispatch could not be reached. A live grant of
 a tagged secret is checked again on every release: once the project turns private and the session
 does not name it, or its person leaves the access list, the grant ends for good, and making the
 project public again does not bring it back. The airlock is held to the same rule: a connection of
@@ -1481,7 +1490,7 @@ its page, and cannot decide it ([Approve a request](/legion/broker/guides/approv
 tell, a broker with `BROKER_PROJECT_ACCESS_URL` asks Dispatch, for the person reading, about each
 project a request touches, the project of each issue key its reason names included, even in a
 deployment that tags nothing: the reason `INFRA-12: rotate the deploy key` costs one read of
-`INFRA` for that person, kept 30 seconds, and `SHA-256` in a reason reads as a key too. Such a
+`INFRA` for that person, kept for up to 30 seconds, and `SHA-256` in a reason reads as a key too. Such a
 broker refuses a new request whose reason names the issue keys of more than 16 projects when it
 is made (`400 REQUEST_INVALID`, naming the bound), so the reads one request costs are bounded; a
 broker without `BROKER_PROJECT_ACCESS_URL` reads no reason's projects and takes any reason. A
@@ -1619,8 +1628,8 @@ a session of the person only where the cluster proves that the pod runs that ses
 (`BROKER_PERSON_POD_ATTESTED_AFTER`). The routes that list and revoke the person's machine logins and
 grants refuse the login `PERSON_POD_LOGIN`, so the pod lists and revokes none of them. The routes a
 service calls as itself refuse the pod's account `PERSON_ACCOUNT`. Dispatch's machine-login page
-lists the login to the person alone, and only that person may revoke it, also while a roster
-refuses them. The pod logs in again with its own token under a new credential, so a revoke ends
+lists the login to the person alone, and only that person and the broker's operator may revoke
+it, also while a roster refuses them. The pod logs in again with its own token under a new credential, so a revoke ends
 what the login enrolled and does not keep the pod out.
 
 The broker reads `BROKER_POD_OPERATORS` at each decision about a pod it maps, not only when the pod
@@ -1728,6 +1737,13 @@ nobody: no member's session gets its agent-tier secret at once, no member may de
 no Inbox lists them, and its `requesters` entry admits no session. The broker reads as a reader
 account the deployment names (`BROKER_DIRECTORY_ACCOUNT`); with none, it reads no group, and every
 group admits nobody ([Operate](/legion/broker/operate/#what-to-run)).
+
+A sync outside the broker may also send it every group's members, the whole set at once, at
+`PUT /v1/groups`, as the caller `BROKER_API_ACCOUNTS` names `group-sync`
+([Operate](/legion/broker/operate/#what-to-run)). The broker keeps that set in its database
+(`groups.Directory` in `packages/envoy/internal/cipher/groups`). Each broker process loads the set
+at start, follows every write and exports the set's age, but no decision reads it yet: everything
+this section says of who is a member is still the Workspace read above.
 
 Who is a member is no part of the policy's version, so the broker checks every grant of a group's
 secret again at each release and at each reuse, whatever the version, as it checks every grant of
@@ -1965,10 +1981,10 @@ The broker evaluates every name
   leaves each at least 50, so three of its runs in a row may fail before a release is refused. The
   margin does not bound the grant: GitHub fixes a token's life at one hour, so a token can outlive
   its grant by up to an hour, and the broker adds no revocation. A stored token with 20 minutes or
-  less left is refused `502 MINT_FAILED` (`class=upstream`), and the airlock's proxy, which reads
-  the grant again five minutes before a token comes within the margin, answers a call it cannot
-  carry `503` until the minter stores a newer token. The broker gives no such token back to
-  GitHub: it is the stored one, which every other release of the secret hands over too. Where a
+  less left is refused `502 MINT_FAILED` (`class=upstream`), and the airlock's proxy, whose next
+  request reads the grant again five minutes before a token comes within the margin, answers a
+  call it cannot carry `503` until the minter stores a newer token. The broker gives no such token
+  back to GitHub: it is the stored one, which every other release of the secret hands over too. Where a
   person must approve a request for such a profile, the broker makes the same checks on the
   stored token before it asks anybody.
   The exec form puts a profile's release in the command's environment as the broker hands it
@@ -2015,9 +2031,10 @@ The broker evaluates every name
   whatever seconds its `judge` tag gives the judge ([The model judge](#the-model-judge)).
   The federation rule's `token_lifetime_seconds` must be 3600 or less, since a grant of the secret
   lasts an hour at most; the broker refuses a longer token, naming that setting. The minted value
-  expires at the token's own end, which the airlock's proxy reads to mint again five minutes before
-  it, as it does for every minted value; the release's `expires_at` is the grant's end. A Google
-  session value names the Cloud KMS key version that signs, what Google's provider expects
+  expires at the token's own end, and the airlock's proxy mints it again for the first request that
+  uses it within five minutes of that end, as it does for every minted value; the release's
+  `expires_at` is the grant's end. A Google session value names the Cloud KMS key version that
+  signs, what Google's provider expects
   (`issuer`, `audience` and `kid`), and the accounts each registered service may assert,
   `{"kms_key_version": "projects/…", "issuer": "https://…", "audience": "https://iam.googleapis.com/…", "kid": "…", "accounts": {"<service>": ["dev-box-<project>", "legion-<project>-worker"]}}`,
   and its release returns one signed JSON Web Token, which names the session and the account its
@@ -2356,7 +2373,7 @@ All this keeps the name only for as long as its binding stands, which is until 9
 token minted under the name has expired; then the next claim takes the name, also while the person is
 held.
 Dispatch reads no hold on any broker token yet, so a token minted before the hold can still read
-Dispatch as the session until it expires, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default), as a
+Dispatch as the session until it expires, `BROKER_ACCESS_TOKEN_SECONDS` (540 s by default), as a
 person's own token minted before a hold can; it writes nothing there.
 The holder's enrollment renews as every session's does, through a hold and an outage of Dispatch
 alike, so a hold that ends finds the box still enrolled; what the key admits is held at each use
@@ -2368,7 +2385,7 @@ holder by such a trade, not taken by the trader, unless Dispatch holds the perso
 deletes the lapsed row (`oauthstore/store.go`); after that the name is unheld, and its next claim
 takes it.
 Ending the enrollment refuses the next such trade; a token already minted lives out its own
-lifetime, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default).
+lifetime, `BROKER_ACCESS_TOKEN_SECONDS` (540 s by default).
 Nothing ties such a token to a sign-in either: a revoke of the person's sign-in, which ends
 everything that sign-in gave, ends none of these tokens, since the sign-in gave none of them.
 The broker logs each such trade at INFO once it has committed:
@@ -2404,8 +2421,8 @@ cancels those pending requests for good, with an `enrollment.carry_expired` audi
 Those 12 hours are the longest lifetime a request naming none gets (one naming a human-tier secret
 gets 15 minutes), so the default carry is never longer than the longest grant given by default; 0
 turns the carry off, and the broker refuses a window longer than a day.
-And it ends at once when a person revokes the grant itself, the machine login behind it, or their
-sign-in on a box.
+And it ends at once when a person revokes the grant itself, or when a person or the broker's operator
+revokes the machine login behind it or the person's sign-in on a box.
 The two login revokes reach the dormant enrollments that login made as well as its live ones, so a
 grant a person has just taken back never waits on the session's next box
 (`enroll.go`, `endCredential`).
@@ -2724,7 +2741,7 @@ with what narrows it and how its credential goes in:
 | `elevenlabs` | an API key | swaps it in | `api.elevenlabs.io` | `xi-api-key` | 12 hours |
 | `anthropic` | an Anthropic organization's token by workload identity federation (`anthropic-federation`) | mints the token at Anthropic's token exchange and swaps it in; the kind's `allow` is `GET`, `POST` and `DELETE` under `/v1/organizations/` | `api.anthropic.com` | `Authorization` | 1 hour |
 | `evals` | a ClickHouse login's password | swaps it in, at a private destination | `transcript-store.<tailnet>.ts.net` | `X-ClickHouse-Key` | 12 hours |
-| `dispatch` | a CI run's results token, or a person's approve token, which the broker mints and holds | swaps it in with a DPoP proof, at a private destination | `dispatch.<tailnet>.ts.net` | `Authorization` | 15 minutes |
+| `dispatch` | a CI run's results token, or a person's approve token, which the broker mints and holds | swaps it in with a DPoP proof, at a private destination | `dispatch.<tailnet>.ts.net` | `Authorization` | the lesser of `BROKER_ACCESS_TOKEN_SECONDS` and 15 minutes |
 
 An `anthropic-federation` secret is minted as its type says ([Requests and grants](#requests-and-grants)):
 the broker reads the Google identity token of the account `BROKER_SERVICE_ACCOUNT_SECRETS` binds to
@@ -2869,7 +2886,8 @@ at start (`broker: the approve capability`, with the host and the grant digest, 
 A session on such a box trades the person's sign-in, asking for
 `requested_token_type=urn:envoy:params:oauth:token-type:proxy-placeholder`, and is answered a
 placeholder (`agent-secrets-placeholder-approve-…`) of a grant of that person and session that
-lasts 15 minutes, with the proxy's URL, its authority and the one host under `proxy`. Nobody
+lasts the lesser of `BROKER_ACCESS_TOKEN_SECONDS` and 15 minutes, with the proxy's URL, its
+authority and the one host under `proxy`. Nobody
 approves the grant: the sign-in is its authority, and revoking the sign-in ends it. Only a person's
 sign-in is granted the placeholder. The proxy mints a token for the grant on each broker pod, of
 the scope `approve` and the project scope person and bound to that pod's key, at the grant's first
@@ -2919,8 +2937,9 @@ entry's own URL or `remote.<name>.proxyAuthMethod` sets a method, since git matc
 each of the three git still sends only the run's placeholder, never a value. An inherited `git -c`
 (`GIT_CONFIG_PARAMETERS`) still wins over the run's helper pairs, as git reads it after them.
 Before it writes git's pairs, the run asks git, in the environment and directory the command
-inherits, without anything the run adds, where `https://github.com/a` goes
-(`git ls-remote --get-url`, held to 10 seconds). Where the answer is an `https` URL on a host
+inherits, without anything the run adds, where `https://github.com/` itself goes
+(`git ls-remote --get-url`, held to 10 seconds). Only a rewrite of `https://github.com/`, or of a
+shorter prefix such as `https://`, moves that answer. Where the answer is an `https` URL on a host
 other than `github.com`, such as the catch-all of a pod's git cache, and the run binds
 `github.com` or writes the trust bundle below,
 it appends `url.https://github.com/C.insteadOf` `https://github.com/C` for each letter and digit
@@ -2929,11 +2948,22 @@ it appends `url.https://github.com/C.insteadOf` `https://github.com/C` for each 
 over that route. Without them, git under the run would go to the cache, which is outside the
 run's proxy, so nothing puts the value in place of a placeholder git sends there; and
 `GIT_SSL_CAINFO`, which names the run's trust bundle, takes the place of the CA file the cache's
-configuration names. The run appends none where git keeps the URL on `github.com`, rewrites it
-to ssh or to a URL that carries a token on `github.com`, is missing, or fails to answer; it then
-goes on as before. A rewrite of a longer prefix, such as `https://github.com/OWNER/`, still wins
-over the appended ones, and they do not cover a URL whose path starts with another character,
-such as `%`. The
+configuration names. The run appends none where git keeps `https://github.com/` on `github.com`,
+rewrites it to ssh or to a URL that carries a token on `github.com`, is missing, or fails to
+answer; it then goes on as before. A rewrite of a longer prefix, such as
+`https://github.com/OWNER/`, still wins over the appended ones. Two rewrites of the same
+`https://github.com/C` tie, and git keeps the one whose target URL it read first, in the order it
+first read each target. So a person's rewrite of `https://github.com/C` to ssh wins only where
+git reads its target before it reads `https://github.com/C` as a target. Where the person's
+configuration names `https://github.com/C` as a target before the target of their rewrite, for
+example of an alias such as `url.https://github.com/a.insteadOf gh-a:` that git reads first, the
+appended rewrite joins that earlier target and wins; an alias of the ssh target read before it,
+such as `url.git@github.com:a.insteadOf gh-ssh-a:`, keeps the ssh rewrite ahead. The appended
+rewrite wins too where the target of the person's rewrite first appears in an inherited `git -c`,
+which git reads after the appended pairs. A route of a longer prefix alone, such as
+`https://github.com/OWNER/`, leaves the answer on `github.com`, so the run appends nothing and URLs
+under that prefix still follow the route. The appended ones do not cover a URL whose path starts
+with another character, such as `%`. The
 client writes a trust bundle (every trust file the command's own environment named, and the system
 roots where it named none, plus every root the release carries) and a wgetrc naming
 it. It sets `NO_PROXY` so the grant's bound hosts reach the proxy while
@@ -3514,6 +3544,9 @@ broker lists as a caller (`BROKER_API_ACCOUNTS`), with that person's email from 
 session, and the broker takes that name on Dispatch's word. A listed account's token can therefore
 approve a machine login and revoke in any person's name, though never approve a secret request:
 list Dispatch's own account and nothing else.
+The operator of `BROKER_NATS_SERVICES` may [end a person's sign-ins and machine
+logins](/legion/broker/operate/#end-a-persons-access-while-dispatch-is-away) too, which is recorded
+under its own account, and it approves nothing.
 
 ### The model judge
 
@@ -3664,12 +3697,13 @@ bound, and the ask read has a 5-second bound of its own, both inside the run's 3
 slow Dispatch leaves the model call and the row's write their time. On a
 broker with `BROKER_PROJECT_ACCESS_URL` set, the policy check asks what kind of member the
 session's person is and reads the state of a tagged secret's
-project, and the project check asks with the broker's account token whether a project the request
+project, and the project check asks with the broker's account token, read again from its file once
+the copy it holds is 30 seconds old or 10 seconds from its expiry, whether a project the request
 names is private: each key's `dispatch-project` tag, the projects of the credential that asked,
 and the project of each issue key in the signed reason. The reads of what the reason points at are
-the issue it names and the text of its spec document, and the ask it cites, with the broker's own
-projected ServiceAccount token, read again from its file once the copy it holds is 30 seconds old
-or 10 seconds from its expiry.
+the issue it names and the text of its spec document, and the ask it cites, with a token that the
+broker's own exchange issues for the pod token that `BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE`
+names.
 A read its bound cuts short fails its check, and the request goes to its person. Another read,
 with the same token, is one GET of the issue a Legion worker pod's claim names, for its assignee
 alone ([Approvals](#approvals)); the reads of a person's project access and member kind at
@@ -3756,7 +3790,8 @@ token's `subject`, the `pod_uid` the token is bound to when it is, the URL of th
 signed a Kubernetes token, the login's `key_thumbprint`, the credential's `expires_at` and the
 token's own `token_expires_at`). Each row names its actor:
 `human:<email>` for a decision a person made on the broker's approval page or a change Dispatch
-made for its signed-in person, `session:<enrollment id>` for
+made for its signed-in person, `operator:<account>` for a person's sign-in or machine login that
+[the broker's operator ended](/legion/broker/operate/#end-a-persons-access-while-dispatch-is-away), `session:<enrollment id>` for
 a session's own, `launcher:<credential id>` for one
 a machine login made under its own credential, a person's revoke from their machine and a
 service's token login included, `judge:<model id>` for one the model judge made, or `broker`. No

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -17,10 +18,12 @@ import (
 
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/rolecaller"
+	"github.com/sjawhar/envoy/topology"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -55,13 +58,14 @@ func newRealServiceRigFor(t *testing.T, project string, broker *ciphertest.Rig, 
 		t.Fatal(err)
 	}
 	row = []byte(strings.NewReplacer(signInProject, project, signInToken, strings.ToLower(project)).Replace(string(row)))
+	binary := testbuild.EnvoyBinary(t, "./cmd/role-service")
 	free, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("find a free port for the role service: %v", err)
 	}
 	address := free.Addr().String()
 	_ = free.Close()
-	service := exec.CommandContext(t.Context(), testbuild.EnvoyBinary(t, "./cmd/role-service"))
+	service := exec.CommandContext(t.Context(), binary)
 	logs := &syncBuffer{}
 	service.Stdout, service.Stderr = logs, logs
 	service.Env = []string{
@@ -93,13 +97,14 @@ func newRealServiceRigFor(t *testing.T, project string, broker *ciphertest.Rig, 
 	if broker != nil {
 		r.listener.bearer = signInShared
 	}
+	client := &http.Client{Timeout: 5 * time.Second}
 	testwait.Eventually(t, "the role service to be ready", func() bool {
 		select {
 		case <-ended:
 			t.Fatalf("the role service ended before it was ready: %v", service.ProcessState)
 		default:
 		}
-		response, err := http.Get("http://" + address + "/readyz")
+		response, err := client.Get("http://" + address + "/readyz")
 		if err != nil {
 			return false
 		}
@@ -111,13 +116,22 @@ func newRealServiceRigFor(t *testing.T, project string, broker *ciphertest.Rig, 
 
 func (r *realServiceRig) holds(t *testing.T, role string) string {
 	t.Helper()
+	session, _ := r.claimsAtTheListener(t, role)
+	return session
+}
+
+func (r *realServiceRig) claimsAtTheListener(t *testing.T, role string) (session string, epoch uint64) {
+	t.Helper()
 	r.holders++
-	session := "ses_holder_" + strconv.Itoa(r.holders)
+	session = "ses_holder_" + strconv.Itoa(r.holders)
 	if _, err := r.admin.Subscribe(idleRigDeliverSubjectPrefix+session, func(msg *nats.Msg) { _ = msg.Respond([]byte(idleRigRelayDone)) }); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.admin.Flush(); err != nil {
 		t.Fatal(err)
+	}
+	var claimed struct {
+		HolderEpoch uint64 `json:"holder_epoch"`
 	}
 	for _, call := range []struct {
 		path string
@@ -126,11 +140,15 @@ func (r *realServiceRig) holds(t *testing.T, role string) string {
 		{"/v1/interests/subscribe", map[string]any{"session_id": session, "topics": []string{}, "self_subscribed": true, "delivery": map[string]any{"consumer": true, "epoch": "epoch-1"}}},
 		{"/v1/roles/set", map[string]any{"session_id": session, "role": role}},
 	} {
-		if status, body := r.listener.call(call.path, call.body); status != http.StatusOK {
-			t.Fatalf("%s of %s = %d %s", call.path, session, status, body)
+		status, body := r.listener.call(call.path, call.body)
+		if err := json.Unmarshal([]byte(body), &claimed); status != http.StatusOK || err != nil {
+			t.Fatalf("%s of %s = %d %s, %v", call.path, session, status, body, err)
 		}
 	}
-	return session
+	if claimed.HolderEpoch == 0 {
+		t.Fatalf("the claim of %s for %s names no epoch", session, role)
+	}
+	return session, claimed.HolderEpoch
 }
 
 func (r *realServiceRig) callerOf(t *testing.T, session string) (scope native.CanonicalScope, contextID string) {
@@ -205,26 +223,11 @@ func (r *realServiceRig) claims(t *testing.T, role string) (session string, epoc
 
 func (r *realServiceRig) silences(t *testing.T, role, session string) {
 	t.Helper()
-	sessions, err := r.stream.KeyValue(t.Context(), "envoy_sessions")
+	stores, err := r.admin.JetStream()
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry, err := sessions.Get(t.Context(), session)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var registration map[string]json.RawMessage
-	if err := json.Unmarshal(entry.Value(), &registration); err != nil {
-		t.Fatal(err)
-	}
-	registration["updated_at"] = json.RawMessage(strconv.FormatInt(time.Now().Add(-10*time.Minute).UnixMilli(), 10))
-	aged, err := json.Marshal(registration)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := sessions.Update(t.Context(), session, aged, entry.Revision()); err != nil {
-		t.Fatal(err)
-	}
+	envoybustest.AgeRegistration(t, stores, session, 10*time.Minute)
 	listener := notify.New(r.listener.url, r.listener.bearer)
 	testwait.Eventually(t, "the listener to call "+session+" unresponsive", func() bool {
 		holder, err := listener.RoleHolder(t.Context(), role)
@@ -235,10 +238,47 @@ func (r *realServiceRig) silences(t *testing.T, role, session string) {
 	})
 }
 
+func (r *realServiceRig) daemonCalls(t *testing.T, verb string) (heard func() []*nats.Msg) {
+	t.Helper()
+	subject, err := native.RoleServiceSubject(verb, native.RoleCallerDaemon, strings.ToLower(r.project), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls, err := r.admin.SubscribeSync(subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = calls.Unsubscribe() })
+	if err := r.admin.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	return func() []*nats.Msg {
+		t.Helper()
+		if err := r.admin.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		waiting, _, err := calls.Pending()
+		if err != nil {
+			t.Fatal(err)
+		}
+		messages := make([]*nats.Msg, waiting)
+		for i := range messages {
+			if messages[i], err = calls.NextMsg(time.Second); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return messages
+	}
+}
+
 func (r *realServiceRig) wantStored(t *testing.T, when, text string, listener, mailbox int) {
 	t.Helper()
-	if l, m := r.stored(t, text), r.storedIn(t, native.RoleMailboxStream, text); l != listener || m != mailbox {
-		t.Fatalf("%s the listener's stream holds the message %d times and the role mailboxes %d times, want %d and %d", when, l, m, listener, mailbox)
+	inMailboxes := 0
+	for n := range topology.RoleMailStreams {
+		inMailboxes += r.storedIn(t, n.Name(), text)
+	}
+	if l := r.stored(t, text); l != listener || inMailboxes != mailbox {
+		t.Fatalf("%s the listener's stream holds the message %d times and the role mailboxes %d times, want %d and %d", when, l, inMailboxes, listener, mailbox)
 	}
 }
 
@@ -275,6 +315,15 @@ func TestAMessageSentAgainTheOtherWayReachesItsHolderOnce(t *testing.T) {
 			key := fmt.Sprintf("legion-outbox:%d:1", issue)
 			t.Run(fmt.Sprintf("%s at the listener, first to the role service: %t", token, serviceFirst), func(t *testing.T) {
 				session, text := r.holds(t, role), "words for "+role
+				sends := r.daemonCalls(t, native.RoleSendVerb)
+				hears, err := r.admin.SubscribeSync(idleRigDeliverSubjectPrefix + session)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = hears.Unsubscribe() })
+				if err := r.admin.Flush(); err != nil {
+					t.Fatal(err)
+				}
 				ways := []plan{{listener: credential, roleService: service}, {listener: credential}}
 				if !serviceFirst {
 					slices.Reverse(ways)
@@ -285,6 +334,29 @@ func TestAMessageSentAgainTheOtherWayReachesItsHolderOnce(t *testing.T) {
 						t.Fatalf("attempt %d = %+v, %v; want the message with %s", attempt+1, taken, err, session)
 					}
 					r.wantStored(t, fmt.Sprintf("after attempt %d", attempt+1), text, 1, 0)
+					want := 0
+					if way.roleService != nil {
+						want = 1
+					}
+					if sent := len(sends()); sent != want {
+						t.Fatalf("attempt %d sent the role service %d messages, want %d", attempt+1, sent, want)
+					}
+				}
+				const last = "words that come after both attempts"
+				if taken, err := ways[1].roles(r.listener.url, pool, quietLogger()).Publish(t.Context(), notify.RoleTopicPrefix+role, last, map[string]string{"kind": "example"}, key+":last"); err != nil || taken.Holder != session {
+					t.Fatalf("the last message = %+v, %v; want it with %s", taken, err, session)
+				}
+				copies, message := 0, &nats.Msg{}
+				for !strings.Contains(string(message.Data), last) {
+					if message, err = hears.NextMsg(30 * time.Second); err != nil {
+						t.Fatalf("%s hears the message %d times, and not the last one: %v", session, copies, err)
+					}
+					if strings.Contains(string(message.Data), text) {
+						copies++
+					}
+				}
+				if copies != 1 {
+					t.Fatalf("%s hears the message %d times, want once", session, copies)
 				}
 			})
 		}
@@ -303,6 +375,35 @@ func TestADaemonSignsInWithTheRightsOfItsOwnProjectAlone(t *testing.T) {
 	send := func(t *testing.T, service *notify.RoleServiceClient, role string) (notify.Published, error) {
 		t.Helper()
 		return service.Publish(t.Context(), notify.RoleTopicPrefix+role, "words for "+role, map[string]string{"kind": "example"}, "legion-outbox:"+role)
+	}
+	asks := func(t *testing.T, role string) (holder notify.Holder) {
+		t.Helper()
+		testwait.Eventually(t, "the role service to say who holds "+role, func() bool {
+			var err error
+			var undecided *notify.UndecidedError
+			if holder, err = service.RoleHolder(t.Context(), role); err != nil && !errors.As(err, &undecided) {
+				t.Fatal(err)
+			}
+			return err == nil
+		})
+		return holder
+	}
+	controller := string(claim.ControllerToken(signInToken))
+	starts := func(t *testing.T) string {
+		t.Helper()
+		p, logs := plan{project: signInToken, roleService: service}, &syncBuffer{}
+		questions := r.daemonCalls(t, native.RoleCallVerbRead)
+		if err := p.askRoleService(t.Context(), "", isolatedOutboxPool(t), slog.New(slog.NewJSONHandler(logs, nil))); err != nil {
+			t.Fatalf("the start check = %v, want it passed", err)
+		}
+		asked := questions()
+		if len(asked) != 1 {
+			t.Fatalf("the start check asked the role service %d questions, want one", len(asked))
+		}
+		if question, err := native.DecodeRoleLeaseReadRequest(asked[0].Data); err != nil || question.Role != controller {
+			t.Fatalf("the start check asks %s, which reads as %+v, %v; want the controller's role", asked[0].Data, question, err)
+		}
+		return logs.String()
 	}
 
 	t.Run("a role with a live holder", func(t *testing.T) {
@@ -325,19 +426,7 @@ func TestADaemonSignsInWithTheRightsOfItsOwnProjectAlone(t *testing.T) {
 		r.wantStored(t, "after the refusal", "words for "+role("reviewer"), 0, 0)
 	})
 	t.Run("a role that the service serves, from the question to the receipt", func(t *testing.T) {
-		asks := func() (holder notify.Holder) {
-			t.Helper()
-			testwait.Eventually(t, "the role service to say who holds "+signInServed, func() bool {
-				var err error
-				var undecided *notify.UndecidedError
-				if holder, err = service.RoleHolder(t.Context(), signInServed); err != nil && !errors.As(err, &undecided) {
-					t.Fatal(err)
-				}
-				return err == nil
-			})
-			return holder
-		}
-		if nobody := asks(); nobody.Session != "" || nobody.Epoch != 0 {
+		if nobody := asks(t, signInServed); nobody.Session != "" || nobody.Epoch != 0 {
 			t.Fatalf("before any claim the holder = %+v, want nobody", nobody)
 		}
 		const first = "legion-outbox:1:1"
@@ -349,7 +438,7 @@ func TestADaemonSignsInWithTheRightsOfItsOwnProjectAlone(t *testing.T) {
 		wantNobodyHolds(t, taken, err)
 		r.wantStored(t, "after the refusal before any claim", text, 0, 0)
 		session, epoch := r.claims(t, signInServed)
-		if holder := asks(); holder.Session != session || holder.Epoch != epoch || epoch == 0 || holder.State != notify.StateLive {
+		if holder := asks(t, signInServed); holder.Session != session || holder.Epoch != epoch || epoch == 0 || holder.State != notify.StateLive {
 			t.Fatalf("the holder = %+v; want %s live with the epoch %d of its claim", holder, session, epoch)
 		}
 		_, contextID := r.callerOf(t, session)
@@ -396,18 +485,30 @@ func TestADaemonSignsInWithTheRightsOfItsOwnProjectAlone(t *testing.T) {
 		r.wantStored(t, "after the receipt", text, 0, 0)
 	})
 	t.Run("the question who holds a role that the listener serves", func(t *testing.T) {
-		for _, asked := range []string{role("implementer"), string(claim.ControllerToken(signInToken))} {
-			var undecided *notify.UndecidedError
-			if holder, err := service.RoleHolder(t.Context(), asked); !errors.As(err, &undecided) ||
-				undecided.Answer != string(native.LeaseResultUnavailable) || undecided.AfterMS != 5000 {
-				t.Fatalf("the holder of %s = %+v, %v; want unavailable for 5 seconds, and not the 60 seconds of a question that the service cannot read", asked, holder, err)
-			}
+		if nobody := asks(t, controller); nobody.Session != "" || nobody.Epoch != 0 {
+			t.Fatalf("before any claim the holder = %+v, want nobody", nobody)
 		}
-		p := plan{project: signInToken, roleService: service}
-		if err := p.askRoleService(t.Context(), "", isolatedOutboxPool(t), quietLogger()); err != nil {
-			t.Fatalf("the start check = %v, want it passed", err)
+		session, epoch := r.claimsAtTheListener(t, controller)
+		want := notify.Holder{Session: session, State: notify.StateLive, Epoch: epoch, Side: notify.RoleService}
+		if holder := asks(t, controller); holder != want {
+			t.Fatalf("the holder = %+v, want %+v as the listener has it", holder, want)
+		}
+		if said := starts(t); !strings.Contains(said, `"role service: it said who holds the controller's role","holder":"`+session+`"`) {
+			t.Fatalf("the start logged %q, want the line that names %s as the holder of the controller's role", said, session)
 		}
 	})
 
 	r.givesTheRoleRightsOfItsOwnProjectAlone(t)
+
+	t.Run("the question who holds a role of a listener that does not run", func(t *testing.T) {
+		r.listener.stop()
+		var undecided *notify.UndecidedError
+		if holder, err := service.RoleHolder(t.Context(), controller); !errors.As(err, &undecided) ||
+			undecided.Answer != string(native.LeaseResultUnavailable) || undecided.AfterMS != 5000 {
+			t.Fatalf("the holder = %+v, %v; want unavailable for 5 seconds, and not the 60 seconds of a question that the service cannot read", holder, err)
+		}
+		if said := starts(t); !strings.Contains(said, "role service: it answers, and does not say who holds the controller's role") {
+			t.Fatalf("the start logged %q, want the line that the service does not say who holds the controller's role", said)
+		}
+	})
 }

@@ -84,7 +84,11 @@ func TestTheReadPassesOnADeniedStack(t *testing.T) {
 		denies          bool
 	}{
 		{"release-render", func(t *testing.T) string { return releaseRender(t) }, mainRender, true},
-		{"step-render", func(t *testing.T) string { return stepRender(t) }, func(t *testing.T) string { return releaseRender(t) }, false},
+		{"step-render", func(t *testing.T) string { return stepRender(t) }, func(t *testing.T) string {
+			a := hubAuthorization(t)
+			a.StaticPublishDeny = fanoutDenies()
+			return render(t, a)
+		}, false},
 		{"held-render", heldRender, func(t *testing.T) string { return stepRender(t) }, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -108,7 +112,7 @@ func TestTheReadRefusesAStaticUserThatCanPublishABarrier(t *testing.T) {
 	s := newStack(t, releaseRender(t, writer), mainRender(t))
 	result, err := s.read()
 	requireRefused(t, result, err, Refusal{Rule: RuleUserAdmitsRequiredDeny, Object: hubConfigMap,
-		Users: []AdmittingUser{{Name: "example-writer", Subjects: []string{holdBarrier, mailboxBarrier}}}})
+		Users: []AdmittingUser{{Name: "example-writer", Subjects: barriers()}}})
 }
 
 func handWritten(publish string) string {
@@ -161,7 +165,7 @@ func TestAHandWrittenUserWhoseRulesOverlapADeniedSubjectFails(t *testing.T) {
 		name, publish string
 		admitted      []string
 	}{
-		{"barrier", `{ allow: ["notifications.envoy.>"] }`, []string{holdBarrier, mailboxBarrier}},
+		{"barrier", `{ allow: ["notifications.envoy.>"] }`, barriers()},
 		{"flow-control-form", `{ allow: ["$JS.FC.>"], deny: ["` + holdBarrier + `", "` + mailboxBarrier + `"] }`, []string{firstForm, secondForm}},
 		{"one-consumer", `{ allow: ["$JS.FC.KV_envoy_context_records.example-consumer.>"] }`, []string{firstForm}},
 	} {
@@ -174,7 +178,7 @@ func TestAHandWrittenUserWhoseRulesOverlapADeniedSubjectFails(t *testing.T) {
 }
 
 func TestABroadCustomAllowPassesOnlyWithCompleteDenies(t *testing.T) {
-	t.Run("all-four-denies", func(t *testing.T) {
+	t.Run("every-deny", func(t *testing.T) {
 		s := newStack(t, releaseRender(t, operator(requiredSubjects()...)), mainRender(t))
 		result, err := s.read()
 		requirePassed(t, result, err)
@@ -443,7 +447,7 @@ func TestTheStepReadChecksTheExpectedRender(t *testing.T) {
 		t.Helper()
 		require.NoError(t, os.WriteFile(s.in.ExpectedRender, []byte(text), 0600))
 	}
-	t.Run("all-four-denies", func(t *testing.T) {
+	t.Run("every-deny", func(t *testing.T) {
 		s := releaseStack(t)
 		expected(s, stepRender(t, operator(append(requiredSubjects(), bus.CatchupSessionSubjects)...)))
 		result, err := s.stepRead()
@@ -481,7 +485,7 @@ func TestTheStepReadChecksTheExpectedRender(t *testing.T) {
 		level *int
 		pass  bool
 	}{
-		{"at-the-needed-level", new(1), true}, {"below-the-needed-level", new(0), false}, {"without-a-level", nil, false},
+		{"at-the-needed-level", new(hubLevel), true}, {"below-the-needed-level", new(hubLevel - 1), false}, {"without-a-level", nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := releaseStack(t)

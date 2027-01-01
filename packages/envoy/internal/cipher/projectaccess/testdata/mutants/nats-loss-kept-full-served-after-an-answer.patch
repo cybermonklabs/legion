@@ -1,0 +1,15 @@
+# nats-loss-kept-full-served-after-an-answer: a member who is kept as full is served after a failed read that something answered.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestAnAnswerThatIsNoneRefusesTheKeptRestrictedAndServesNobody
+--- a/packages/envoy/internal/cipher/projectaccess/kept.go
++++ b/packages/envoy/internal/cipher/projectaccess/kept.go
+@@ -164,9 +164,6 @@
+ 	if kept == keptUnreadable {
+ 		cause = fmt.Errorf("%w: %w", ErrKeptUnread, cause)
+ 	}
+-	if kept != keptRestricted && !Unanswered(cause) {
+-		return "", cause
+-	}
+ 	if kept == keptFull && member.AsOf.IsZero() {
+ 		kept = keptUnreadable
+ 	}

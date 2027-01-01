@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
@@ -33,6 +33,7 @@ func openRequestProbe(t *testing.T) (*Store, *Pool) {
 	} {
 		execFixture(t, ctx, system, "seed request probe", statement)
 	}
+	turnRowSecurityOnForTest(t, system)
 	request, err := openRequestPoolAtItsShare(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
@@ -50,8 +51,7 @@ func readProbe(t *testing.T, ctx context.Context, q Queryer) []int {
 }
 
 func refusedByPolicy(err error) bool {
-	var refused *pgconn.PgError
-	return errors.As(err, &refused) && refused.Code == "42501"
+	return ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege)
 }
 
 func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
@@ -169,7 +169,9 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 			t.Fatal(got)
 		}
 		for name, ask := range map[string]func() error{
-			"Acquire": func() error { _, err := request.Acquire(limited); return err },
+			"Acquire":          func() error { _, err := request.Acquire(limited); return err },
+			"AcquireJudged":    func() error { _, err := request.AcquireJudged(limited); return err },
+			"TakeReadSnapshot": func() error { _, err := request.TakeReadSnapshot(limited, time.Second); return err },
 			"CopyFrom": func() error {
 				_, err := request.CopyFrom(limited, pgx.Identifier{"rls_probe"}, []string{"id"}, pgx.CopyFromRows(nil))
 				return err
@@ -227,7 +229,7 @@ func TestTheServerRefusesARequestRoleThatRowSecurityDoesNotHold(t *testing.T) {
 			if _, err := tx.Exec(ctx, `set local role `+role); err != nil {
 				t.Fatal(err)
 			}
-			if err := checkRequestRole(ctx, tx); err == nil || !strings.Contains(err.Error(), row.want) {
+			if err := checkRequestRole(ctx, tx, RequestRole); err == nil || !strings.Contains(err.Error(), row.want) {
 				t.Fatalf("startup check: %v, want %s", err, row.want)
 			}
 		})

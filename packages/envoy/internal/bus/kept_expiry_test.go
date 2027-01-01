@@ -144,6 +144,11 @@ func TestAKeptCopyIsOfOneKindByOneRule(t *testing.T) {
 		{"the same, naming a session", contracts.Envelope{Source: "dispatch", SourceSession: "ses_a", SourceEventID: postID, DedupeKey: "dispatch-42"}, KeptCopySession},
 		{"a dispatch copy under the route's key that names no post", contracts.Envelope{Source: "dispatch", SourceEventID: "42", DedupeKey: PublishDedupePrefix + "k2"}, KeptCopyUnanswered},
 		{"the same, naming a session", contracts.Envelope{Source: "dispatch", SourceSession: "ses_a", SourceEventID: "42", DedupeKey: PublishDedupePrefix + "k2"}, KeptCopySession},
+		{"an event's copy that a takeover moved from under a mention's key", contracts.Envelope{Source: "dispatch", SourceEventID: "42", DedupeKey: "publish.takeover.0123456789abcdef0123456789abcdef"}, KeptCopyOutbox},
+		{"the same, of an event that a session wrote", contracts.Envelope{Source: "dispatch", SourceSession: "ses_author", SourceEventID: "42", DedupeKey: "publish.takeover.0123456789abcdef0123456789abcdef"}, KeptCopyOutbox},
+		{"a takeover's copy whose source event id is no number", contracts.Envelope{Source: "dispatch", SourceEventID: "not-a-number", DedupeKey: "publish.takeover.0123456789abcdef0123456789abcdef"}, KeptCopyUnanswered},
+		{"a takeover's copy with no source event id", contracts.Envelope{Source: "dispatch", DedupeKey: "publish.takeover.0123456789abcdef0123456789abcdef"}, KeptCopyUnanswered},
+		{"a takeover's copy of a delivery", contracts.Envelope{Source: "dispatch", SourceEventID: postID, DedupeKey: "publish.takeover.0123456789abcdef0123456789abcdef"}, KeptCopyDispatchDelivery},
 		{"a send Dispatch marked with a role, under the outbox's key", contracts.Envelope{Source: "dispatch", Role: "reviewer", SourceEventID: "42", DedupeKey: "dispatch-42"}, KeptCopyUnanswered},
 		{"a marked delivery's copy that names a session", contracts.Envelope{Source: "dispatch", Role: "reviewer", SourceSession: "ses_a", SourceEventID: postID, DedupeKey: PublishDedupePrefix + "k3"}, KeptCopySession},
 		{"an agent's message that names a session", contracts.Envelope{Source: "agent", SourceSession: "ses_a", SourceEventID: postID, DedupeKey: PublishDedupePrefix + "k4"}, KeptCopySession},
@@ -158,7 +163,7 @@ func TestAKeptCopyIsOfOneKindByOneRule(t *testing.T) {
 func TestACopyAndItsNoticeNeverReadAsTwoKindsOfDispatchCopy(t *testing.T) {
 	t.Parallel()
 	postID := DispatchPostEventID(listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: "0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d"})
-	keys := []string{"", "dispatch-42", "42", PublishDedupePrefix, PublishDedupePrefix + "k1", "forward.publish.k1", id.New()}
+	keys := []string{"", "dispatch-42", "42", PublishDedupePrefix, PublishDedupePrefix + "k1", "publish.takeover.0123456789abcdef0123456789abcdef", "forward.publish.k1", id.New()}
 	sourceEventIDs := []string{"", "42", "not-a-number", postID, postID + ":again", id.New()}
 	for _, key := range keys {
 		for _, sourceEventID := range sourceEventIDs {

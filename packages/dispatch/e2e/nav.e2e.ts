@@ -52,7 +52,7 @@ test("sidebar shows Inbox, Pinned, one row per project with its open-ask badge, 
     }
     const navigation = page.getByRole("navigation", { name: "Navigation" });
     await expect(navigation.getByRole("link", { name: "Inbox" })).toContainText("3");
-    await expect(navigation.getByRole("heading", { name: "Pinned" })).toHaveCount(0);
+    await expect(navigation.getByRole("heading", { name: "Pinned", exact: true })).toHaveCount(0);
     await expect(navigation.locator('a[href="/projects/CORE"]')).toContainText("2");
     await expect(navigation.locator('a[href="/projects/OPS"]')).toContainText("1");
     await expect(navigation.getByRole("link", { name: "Settings" })).toBeVisible();

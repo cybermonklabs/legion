@@ -23,7 +23,7 @@ import (
 )
 
 var updateListenerFixtures = flag.Bool("update", false,
-	"rewrite the listener's fixture these tests write, packages/envoy/cmd/listener/testdata/dispatch-frames.json, rather than compare with it")
+	"rewrite the listener's fixtures these tests write, dispatch-frames.json and dispatch-role-sends.json in packages/envoy/cmd/listener/testdata, rather than compare with them")
 
 const listenerFramesFixture = "packages/envoy/cmd/listener/testdata/dispatch-frames.json"
 
@@ -380,6 +380,14 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 		parent := frameParent
 		payload.InReplyTo, payload.ReplyBody, payload.ThreadTarget = &parent, "Can you look?", target
 	}
+	agentWithLogin := framePerson
+	agentWithLogin.Act = &model.ActorAct{Session: "ses_w"}
+	agentsMessage, agentsComment := frameMessagePayload("", "Look at the build.", target), frameCommentPayload("PRIV-1", "PRIV's comment")
+	agentsMessage.Author, agentsComment.Author = agentWithLogin, agentWithLogin
+	byAgent := func(event model.Event) model.Event {
+		event.Actor = agentWithLogin
+		return event
+	}
 	documentMention := func(project string) string {
 		event := frameAPIEvent("", "comment.created", frameCommentPayload("", "@ses_v please look"))
 		artifact := frameDocument
@@ -388,9 +396,14 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 	}
 	for name, frame := range map[string]string{
 		"a person's message in the session's own conversation": conversation(nil),
+		"a message that an agent wrote with a person's login": sentFrame(t,
+			byAgent(frameAPIEvent("", "message.created", agentsMessage)), targeted, "m-1:steer", ""),
+		"a comment that an agent wrote with a person's login": sentFrame(t,
+			byAgent(frameAPIEvent("PRIV-1", "comment.created", agentsComment)), mention, mentionKey, ""),
 		"a person's message in the session's own conversation" + textLeftOut: withTextLeftOut(t, conversation(func(payload *model.MessageEventPayload) {
 			payload.Body = tooLongToKeep
 		})),
+		"the small copy of a person's short message, which keeps its text": withTextLeftOut(t, conversation(nil)),
 		"a BTW in the session's own conversation": sentFrame(t, frameAPIEvent("", "message.created", frameMessagePayload("", "fyi", target)),
 			map[string]any{"attempt": 2, "mode": "btw"}, "m-1:btw", ""),
 		"a reply in the session's own conversation": conversation(reply),
@@ -442,6 +455,7 @@ func privateActorFrames(t *testing.T) map[string]string {
 	taken := frameIssueEvent("ALPHA", "workflow.task.changed", map[string]string{"task": "default/work"})
 	taken.Actor = model.Actor{Kind: "session", ID: daemon, Project: new("PRIV"), Proven: true,
 		Act: &model.ActorAct{Session: daemon, SessionProven: true}}
+	taken.Notify = false
 	frames := map[string]string{
 		"workflow.task.changed on ALPHA-1, by PRIV's daemon": routedFrame(t, taken,
 			contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", taken.Type), "", ""),
@@ -487,9 +501,6 @@ func privateActorFrames(t *testing.T) map[string]string {
 	return frames
 }
 
-// directPostFrames are the frames of a post to one session, which a later release of Dispatch writes
-// as a comment on no issue and no document. No type here has its direct_session_id, so the payload is
-// written out, with this build's types for the event, the mention and the attempts.
 func directPostFrames(t *testing.T) map[string]string {
 	t.Helper()
 	target, session := "session:"+frameSession, frameSession
@@ -549,13 +560,19 @@ func directPostFrames(t *testing.T) map[string]string {
 		frames["a direct post: "+name] = post(edit)
 		frames["a direct post: "+name+textLeftOut] = withTextLeftOut(t, post(edit, longBody))
 	}
-	frames["a direct post: the post that starts another session's conversation"+textLeftOut] = withTextLeftOut(t, post(func(_ *model.Event, payload, delivery map[string]any) {
-		other, theirs := "ses_w", attempt(1, "steer", "sent")
-		theirs.Target, theirs.SessionID = "session:"+other, &other
-		payload["direct_session_id"], delivery["target"] = other, theirs.Target
-		payload["mentions"] = []model.Mention{{Target: theirs.Target, Delivery: "steer", SessionID: &other}}
-		payload["deliveries"] = []model.CommentDelivery{theirs}
-	}, longBody))
+	for name, whole := range map[string]string{
+		"a long post to the session": post(longBody),
+		"a long post to another session": post(longBody, func(_ *model.Event, payload, delivery map[string]any) {
+			other, theirs := "ses_w", attempt(1, "steer", "sent")
+			theirs.Target, theirs.SessionID = "session:"+other, &other
+			payload["direct_session_id"], delivery["target"] = other, theirs.Target
+			payload["mentions"] = []model.Mention{{Target: theirs.Target, Delivery: "steer", SessionID: &other}}
+			payload["deliveries"] = []model.CommentDelivery{theirs}
+		}),
+	} {
+		frames["a direct post: "+name] = whole
+		frames["a direct post: "+name+textLeftOut] = withTextLeftOut(t, whole)
+	}
 	return frames
 }
 

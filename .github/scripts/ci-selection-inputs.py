@@ -63,6 +63,7 @@ SHARED_FILES = {
     '.github/scripts/ci-selection-inputs.py',
     CI_TOOLS_READER,
     '.github/scripts/main-cache-parts.py',
+    '.github/scripts/main-cache-base.sh',
     '.github/scripts/ci-larger-parts.py',
     'bazel/sh/platform-identity.sh',
     'bazel/tools/test-docker.sh',

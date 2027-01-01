@@ -3,6 +3,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -238,6 +240,17 @@ func (p pathSession) tokenWithAnotherList(t *testing.T, broker *brokerProcess, d
 		t.Errorf("the token of %s names the path %v, the problem %v and the parts %v, want native, another_list and %s", p.name,
 			answer["envoy_path"], answer["envoy_path_problem"], answer["envoy_list_differs"], differs)
 	}
+	own := p.listOfToken(t, token)
+	authority, err := json.Marshal(answer[oauthwire.ExtraAuthority])
+	if err != nil || !bytes.Contains(authority, []byte(`"projects"`)) {
+		t.Fatalf("the authority of %s is read as %s (%v), want the projects of its token", p.name, authority, err)
+	}
+	for _, key := range []string{project, otherProject} {
+		if bytes.Contains(authority, []byte(key)) && !slices.Contains(own.Projects, key) {
+			t.Errorf("the authority of %s names %s, which its token does not carry: %s", p.name, key, authority)
+		}
+	}
+	p.keepContext(t, token, answer)
 	delete(answer, "access_token")
 	delete(answer, oauthwire.ExtraAuthority)
 	for _, told := range []string{project, otherProject, person, p.account} {
@@ -345,7 +358,7 @@ func TestASessionHasOneListOfProjectsAtATime(t *testing.T) {
 				t.Fatal(err)
 			}
 			testwait.Receive(t, "the next login of the first program", back)
-			if got, err := pathOf(first, p.name); err != nil || got != "native" {
+			if got, err := p.pathOf(first); err != nil || got != "native" {
 				t.Errorf("the next login of the first program has the rights of %q (%v), want native", got, err)
 			}
 
@@ -512,6 +525,7 @@ func TestARenewedCredentialKeepsItsSessionsList(t *testing.T) {
 			t.Fatalf("the sign-in that asks for approve = %d with a token %t, the scope %v and the request %v, want 200 with a token, no scope and a code",
 				status, firstToken != "", answer["scope"], pending["state"])
 		}
+		p.keepContext(t, firstToken, answer)
 		first := p.admitted(t, firstToken, "native")
 
 		live, apiToken := newLiveBroker(s.brokers[1].Addr, p.proof), accountToken(t, s.cluster, s.key, apiAccount)

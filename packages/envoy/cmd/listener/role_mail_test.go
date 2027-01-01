@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -24,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/rolecaller"
 )
 
 const (
@@ -59,7 +59,7 @@ func newIdleHolderRig(t *testing.T) *holderRig {
 func newHolderRig(t *testing.T) *holderRig {
 	t.Helper()
 	rig := newIdleHolderRig(t)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	return rig
 }
 
@@ -73,7 +73,7 @@ func newHolderRigToldOfALoss(t *testing.T) *holderRig {
 	expiry.requireLoss(t, "after the loss", expiryReturn{resume: &expiry.resume}, lost)
 	rig := &holderRig{relayRig: expiry.relayRig, service: holdermailtest.New(mailHolder, 7)}
 	rig.mail = rig.reads(t, rig.relays)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	return rig
 }
 
@@ -165,7 +165,7 @@ func TestAStoredCopyIsJudgedBeforeItsHolderGetsIt(t *testing.T) {
 			rig.service.Does(func() { row.change(rig.service) })
 
 			standIn := rig.attach(t, answerDone)
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			marker := rig.noneThroughMarker(t, standIn, mailHolder)
 			if row.settles == nil {
 				awaitAcked(t, rig.consumers, mailHolder, marker.seq)
@@ -190,7 +190,7 @@ func TestAListenerThatKnowsNoCopyGivesOutWhatAnEarlierOneStored(t *testing.T) {
 
 	next := startUnownedRelayRig(t, rig.sessionConsumerRig, rig.url, nil)
 	rig.reads(t, next.relays)
-	next.relays.setOwned(true)
+	next.relays.setOwned(endlessTerm())
 	again := standIn.receive(t, 1)
 	requireFrames(t, again, item)
 	standIn.reply(again[0], bus.RelayReplyDone)
@@ -336,7 +336,7 @@ func TestAnEdgeListenerReadsWithNoWordThatMailWaits(t *testing.T) {
 	rig.mail = rig.reads(t, rig.relays, "ACME")
 	rig.onAnEdge(t)
 	rig.subscribe(t, consumerRegistration(mailHolder, "e1"))
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	standIn := rig.attach(t, answerDone)
 	first := rig.keeps(t, 1, "a", "")
 	rig.service.Does(func() {
@@ -529,20 +529,20 @@ func TestAListenerAsksTheServiceInItsOwnNameForItsSession(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
 	client := relayRigClient(t, url)
-	calls, err := newRoleServiceCalls(client, "example.host", nil)
+	service, err := newRoleService(client.Connection, "example.host", nil)
 	require.NoError(t, err)
-	edge, err := newRoleServiceCalls(client, "example.host", []string{"ACME"})
+	edge, err := newRoleService(client.Connection, "example.host", []string{"ACME"})
 	require.NoError(t, err)
-	require.NotEqual(t, calls.contextID, edge.contextID)
-	service := testnats.Connect(t, url)
+	require.NotEqual(t, service.contextID, edge.contextID)
+	calls, answering := roleMailCalls{service}, testnats.Connect(t, url)
 	asked := make(chan *natsgo.Msg, 8)
-	_, err = service.Subscribe(native.RoleServicePrefix+">", func(msg *natsgo.Msg) {
+	_, err = answering.Subscribe(native.RoleServicePrefix+">", func(msg *natsgo.Msg) {
 		asked <- msg
 		_ = msg.Respond([]byte(`{}`))
 	})
 	require.NoError(t, err)
-	require.NoError(t, service.FlushWithContext(testwait.Context(t)))
-	by := roleCallerOf(mailHolder, session.SessionEntry{ClientInstanceID: "client-1", BrokerToken: true, Projects: []string{"ACME"}}, nil, calls.listener)
+	require.NoError(t, answering.FlushWithContext(testwait.Context(t)))
+	by := roleCallerOf(mailHolder, session.SessionEntry{ClientInstanceID: "client-1", BrokerToken: true, Projects: []string{"ACME"}}, nil, calls.identity)
 	held := native.HeldRole{Project: "ACME", Role: "reviewer", HolderEpoch: 7}
 	ended := native.RoleReceiptRequest{HeldRole: held, Copy: strings.Repeat("ab", 32), Seq: 1}
 	ctx := testwait.Context(t)
@@ -559,20 +559,20 @@ func TestAListenerAsksTheServiceInItsOwnNameForItsSession(t *testing.T) {
 		},
 	}
 	require.Len(t, asks, reflect.TypeOf(calls).NumMethod(), "a call to the role service has no row")
-	ownName := native.RoleServiceOnBehalfOf(native.RoleCallerListener, calls.listener)
+	ownName := native.RoleServiceOnBehalfOf(native.RoleCallerListener, calls.identity)
 	mayBearIt := []string{native.RoleCallVerbCatchup, native.RoleCallVerbReceipt, native.RoleCallVerbRefuse}
 	for verb, ask := range asks {
 		refused := ask()
 		require.Error(t, refused, "an answer that says nothing")
 		require.Len(t, asked, 1, "%s: %v", verb, refused)
 		msg := <-asked
-		want, err := native.RoleServiceSubject(verb, native.RoleCallerListener, calls.listener, calls.contextID)
+		want, err := native.RoleServiceSubject(verb, native.RoleCallerListener, calls.identity, calls.contextID)
 		require.NoError(t, err)
 		require.Equal(t, want, msg.Subject)
 		require.True(t, strings.HasPrefix(msg.Reply, calls.replies+"."), msg.Reply)
-		authority, err := native.DecodeRoleRequestAuthority([]byte(msg.Header.Get(rolecaller.AuthorityHeader)))
+		authority, err := native.DecodeRoleRequestAuthority([]byte(msg.Header.Get(native.RoleAuthorityHeader)))
 		require.NoError(t, err)
-		require.Equal(t, &calls.ceiling, authority.Ceiling)
+		require.Equal(t, &calls.scope, authority.Ceiling)
 		if verb == native.RoleHoldersVerb {
 			require.Nil(t, authority.Delegated)
 		} else {
@@ -581,4 +581,22 @@ func TestAListenerAsksTheServiceInItsOwnNameForItsSession(t *testing.T) {
 		bearsIt := authority.Delegated != nil && authority.Delegated.Scope.OnBehalfOf == ownName
 		require.False(t, bearsIt && !slices.Contains(mayBearIt, verb), "%s: the service takes the listener for the holder of a claim or the sender of a message", verb)
 	}
+}
+
+func TestAClaimThatIsPassedOnBringsTheMailThatWaits(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	mail := newRoleMail(*rig.deps.delivery, nil, metrics.New())
+	t.Cleanup(mail.reader.Stop)
+	rig.deps.delivery.roleMail = mail
+	sender := rig.register(t, sidesOther, "epoch-1", "INFRA")
+	requireStatus(t, rig.publish(t, sender, sidesOther, sidesRole, "waits"), http.StatusAccepted, "a send to a role that nobody holds")
+	rig.takes(t, rig.register(t, sidesHolder, "epoch-1", "INFRA"), sidesHolder, sidesRole)
+	testwait.Until(t, "the message on the subject of the session that claimed the role", func() (string, bool) {
+		stored, err := rig.harness.client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(sidesHolder))
+		if err != nil {
+			return err.Error(), false
+		}
+		return string(stored.Data), stored.Header.Get(bus.RoleCopyHeader) != ""
+	})
 }

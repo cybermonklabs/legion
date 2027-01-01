@@ -184,7 +184,7 @@ func TestSequencePresenceReadsExactSequences(t *testing.T) {
 	}
 	presence, err := consumers.StreamPresence(testwait.Context(t))
 	if err != nil || presence.StreamID == "" || presence.FirstSeq != stored[0] || presence.NumDeleted != 1 {
-		t.Fatalf("StreamPresence after the delete = %+v, %v; want the stream's identity, its first sequence %d and one message deleted from inside it", presence, err, stored[0])
+		t.Fatalf("StreamPresence after the delete = %+v, %v; want the stream's identity, its first sequence %d, and one message deleted from inside it", presence, err, stored[0])
 	}
 	ctx := testwait.Context(t)
 	for _, read := range []struct {
@@ -385,48 +385,6 @@ func requestCoreClient(t *testing.T) (*Client, *nats.Conn) {
 	return client, responder
 }
 
-func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
-	t.Parallel()
-	client, responder := requestCoreClient(t)
-	heard := make(chan *nats.Msg, 1)
-	if _, err := responder.Subscribe(DeliverSubject("ses_answers"), func(msg *nats.Msg) {
-		heard <- msg
-		_ = msg.Respond(nil)
-	}); err != nil {
-		t.Fatalf("subscribe the answering subject: %v", err)
-	}
-	if _, err := responder.SubscribeSync(DeliverSubject("ses_silent")); err != nil {
-		t.Fatalf("subscribe the silent subject: %v", err)
-	}
-	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the subscriptions: %v", err)
-	}
-
-	ctx := testwait.Context(t)
-	reply := SessionReplySubject(nats.NewInbox(), "ses_answers")
-	if _, err := client.RequestCore(ctx, &nats.Msg{Subject: DeliverSubject("ses_answers"), Reply: reply, Header: probeHeader}); err != nil {
-		t.Fatalf("request to a subscriber that answers = %v, want its reply", err)
-	}
-	select {
-	case msg := <-heard:
-		if msg.Header.Get("Envoy-Probe") != "1" || len(msg.Data) != 0 || msg.Reply != reply {
-			t.Fatalf("the subscriber heard header %v, %d body bytes and reply %q, want Envoy-Probe: 1, no body and reply %q", msg.Header, len(msg.Data), msg.Reply, reply)
-		}
-	default:
-		t.Fatal("the request was answered without reaching the subscriber")
-	}
-
-	if _, err := client.RequestCore(ctx, &nats.Msg{Subject: DeliverSubject("ses_nobody"), Reply: SessionReplySubject(nats.NewInbox(), "ses_nobody"), Header: probeHeader}); !errors.Is(err, nats.ErrNoResponders) {
-		t.Fatalf("request to a subject nobody subscribes = %v, want nats.ErrNoResponders", err)
-	}
-
-	silentCtx, silentCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer silentCancel()
-	if _, err := client.RequestCore(silentCtx, &nats.Msg{Subject: DeliverSubject("ses_silent"), Reply: SessionReplySubject(nats.NewInbox(), "ses_silent"), Header: probeHeader}); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("request to a subscriber that keeps silent = %v, want context.DeadlineExceeded", err)
-	}
-}
-
 //nolint:paralleltest // it counts the bytes the process allocated per request (runtime.ReadMemStats around them), which a test beside it would be counted into.
 func TestARequestCoreAllocatesNoSubscriptionChannelOfTheDefaultSize(t *testing.T) {
 	client, responder := requestCoreClient(t)
@@ -456,7 +414,7 @@ func TestARequestCoreAllocatesNoSubscriptionChannelOfTheDefaultSize(t *testing.T
 		return (after.TotalAlloc - before.TotalAlloc) / requests
 	}
 	probe := perRequest(func(ctx context.Context) error {
-		_, err := client.RequestCore(ctx, &nats.Msg{Subject: subject, Reply: SessionReplySubject(nats.NewInbox(), "ses_allocation"), Header: probeHeader})
+		_, err := client.RequestCore(ctx, subject, SessionReplySubject(nats.NewInbox(), "ses_allocation"), probeHeader)
 		return err
 	})
 	confirmed := perRequest(func(ctx context.Context) error {

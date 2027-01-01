@@ -304,7 +304,7 @@ func New(opts Options) (*Runtime, error) {
 	r.environ = daemonClientEnvironment(paneEnv, environ)
 	r.run = r.runTmux
 	if r.takeOver != "" {
-		r.log.Warn("tmux runtime: runtime.tmux.take_over is set, so this runtime resumes the other runtime's claims without waiting out their processes; remove the key once the move is done (docs/deployment.md, \"Moving a project onto tmux\", step 5)",
+		r.log.Warn("tmux runtime: runtime.tmux.take_over is set, so this runtime resumes the other runtime's claims without waiting out their processes; remove the key once the move is done",
 			"takeOver", opts.TakeOver, "takesOver", r.takeOver)
 	}
 	return r, nil

@@ -535,11 +535,16 @@ func (j namedRequests) GetMsg(stream string, seq uint64, opts ...nats.JSOpt) (*n
 	})
 }
 
+const noPointer = "runtime error: invalid memory address or nil pointer dereference"
+
 func messageOrError(read func() (*nats.RawStreamMsg, error)) (message *nats.RawStreamMsg, err error) {
 	defer func() {
 		switch failure := recover().(type) {
 		case nil:
 		case runtime.Error:
+			if failure.Error() != noPointer {
+				panic(failure)
+			}
 			message, err = nil, fmt.Errorf("%w: nats.go took a message from an answer that holds none: %w", jetstream.ErrInvalidJetStreamResponse, failure)
 		default:
 			panic(failure)

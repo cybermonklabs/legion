@@ -141,7 +141,7 @@ function resized(entries: readonly ResizeObserverEntry[]): void {
     const lines = readerOf.get(target);
     if (lines === undefined || !lines.live || !(target instanceof HTMLTableElement)) continue;
     if (!target.isConnected) {
-      forget(lines, target);
+      waitForPage(lines, target);
     } else if (lines.pending.has(target) || lines.fonts.get(target) !== fontOf(target)) {
       waitForTable(lines, target);
     }
@@ -160,6 +160,11 @@ function forget(lines: CellLines, table: HTMLTableElement): void {
   sizes?.unobserve(table);
   readerOf.delete(table);
   lines.tables.delete(table);
+}
+
+function waitForPage(lines: CellLines, table: HTMLTableElement): void {
+  if (lines.root.contains(table)) lines.pending.add(table);
+  else forget(lines, table);
 }
 
 interface CellRead {
@@ -235,7 +240,7 @@ function readWaitingCells(): void {
       continue;
     }
     if (!table.isConnected) {
-      forget(lines, table);
+      waitForPage(lines, table);
       continue;
     }
     lines.pending.delete(table);

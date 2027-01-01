@@ -21,6 +21,8 @@ func TestTheRoleServicesGrantIsItsSendsItsHandOverAndItsReplies(t *testing.T) {
 			"_INBOX_envoy.dispatch.*.roles.>",
 			"_INBOX_envoy.daemon.*.roles.>",
 			"_INBOX_envoy.operator.*.roles.>",
+			"envoy.live.session.*.*",
+			"envoy.roles.v1.pass.mail",
 			"$SYS.REQ.USER.INFO",
 		},
 		Subscribe: []string{
@@ -251,7 +253,7 @@ func TestOnlyRolePassListenerTakesTheHandOverAndOnlyInItsQueue(t *testing.T) {
 		Publish:   []string{"_INBOX_envoy.role-service.>"},
 		Subscribe: []string{"envoy.roles.v1.pass.send envoy-role-pass", "envoy.roles.v1.pass.read envoy-role-pass", "envoy.roles.v1.pass.mail"},
 	}, natsgrant.RolePassListener())
-	publishers := map[string]string{"envoy.roles.v1.pass.send": "RoleService()", "envoy.roles.v1.pass.read": "RoleService()", "envoy.roles.v1.pass.mail": "RoleStorage()"}
+	publishers := map[string]string{"envoy.roles.v1.pass.send": "RoleService()", "envoy.roles.v1.pass.read": "RoleService()", "envoy.roles.v1.pass.mail": "RoleService()"}
 	for name, grant := range grantTable(t) {
 		if name == "RolePassListener()" {
 			continue

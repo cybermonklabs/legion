@@ -145,23 +145,9 @@ func (r *Reader) Stop() {
 	r.reads.Wait()
 }
 
-// Held says that by's session holds a role, as the answer to its claim says. It reads the mailbox from
-// the start for a new epoch, and for other rights, with which the session may see copies that the
-// service passed over before.
-func (r *Reader) Held(by native.VerifiedDelegatedCaller, held native.HeldRole) {
-	if _, ours := r.host.Caller(by.Session); !ours {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if b := r.boxLocked(by, held); b != nil {
-		b.act(by)
-		r.readLocked(b)
-	}
-}
-
-// Push says that mail waits for a role. It is how a listener hears of a role that was claimed before the
-// listener started, or through another one.
+// Push says that mail can wait for the session that holds a role: the service said so, or the session has
+// just claimed the role. It reads the mailbox from the start for a new epoch, and for other rights of the
+// session, with which it may see copies that the service passed over before.
 func (r *Reader) Push(mail native.RolePassMail) {
 	by, ours := r.host.Caller(mail.Session)
 	if !ours {

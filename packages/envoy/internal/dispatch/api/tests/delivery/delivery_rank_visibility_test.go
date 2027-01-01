@@ -10,11 +10,12 @@ import (
 	"strings"
 	"testing"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -84,7 +85,7 @@ func TestDeliveryRankRoutesUseTheCallersVisibleProjects(t *testing.T) {
 		body       any
 	}{
 		{"across", "/delivery-rank", issues.DeliveryRankOrderRequestForTest{Issues: []string{a1, b1, b2}}},
-		{"project", "/projects/" + apitest.BrokerTestProject + "/delivery-rank", issues.DeliveryRankRequestForTest{Returned: []string{}, Starting: []string{b2, b1}}},
+		{"project", "/projects/" + apitest.BrokerTestProject + "/delivery-rank", issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{b2, b1}}},
 	}
 	absent := make(map[string]map[string]any, len(routes))
 	for _, route := range routes {
@@ -95,7 +96,7 @@ func TestDeliveryRankRoutesUseTheCallersVisibleProjects(t *testing.T) {
 				t.Fatalf("baseline order = %+v, want %+v", got.Order, want)
 			}
 		} else {
-			testserver.RequireDeliveryRank(t, response, apitest.BrokerTestProject, []deliveryrank.BandEntries{{Band: deliveryrank.All, Returned: []string{}, Starting: []string{b1, b2}}})
+			testserver.RequireDeliveryRank(t, response, apitest.BrokerTestProject, []issueswire.RankBand{{Band: deliveryrank.All, Returned: []string{}, Starting: []string{b1, b2}}})
 		}
 		absent[route.name] = deliveryRankBodyWithoutTime(t, response)
 	}
@@ -160,7 +161,7 @@ func TestDeliveryRankRoutesUseTheCallersVisibleProjects(t *testing.T) {
 									t.Fatalf("readable lender: order %+v, want %+v", got.Order, want)
 								}
 							} else {
-								got := testserver.RequireDeliveryRank(t, response, apitest.BrokerTestProject, []deliveryrank.BandEntries{{Band: deliveryrank.All, Returned: []string{}, Starting: []string{b2, b1}}})
+								got := testserver.RequireDeliveryRank(t, response, apitest.BrokerTestProject, []issueswire.RankBand{{Band: deliveryrank.All, Returned: []string{}, Starting: []string{b2, b1}}})
 								if got.HiddenInputs || len(got.ReadSet.Issues) != 3 || got.ReadSet.Issues[h] != 800008123 || got.ReadSet.Projects[apitest.PrivateTestProject] != 800009123 {
 									t.Fatalf("readable lender: read set %+v, hidden %t", got.ReadSet, got.HiddenInputs)
 								}
@@ -170,7 +171,7 @@ func TestDeliveryRankRoutesUseTheCallersVisibleProjects(t *testing.T) {
 				})
 			}
 			for _, project := range []string{apitest.PrivateTestProject, apitest.MissingProject} {
-				response := browser(stranger)(t, "/api/"+version+"/projects/"+project+"/delivery-rank", issues.DeliveryRankRequestForTest{Returned: []string{}, Starting: []string{}})
+				response := browser(stranger)(t, "/api/"+version+"/projects/"+project+"/delivery-rank", issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{}})
 				apitest.AssertRankRouteRefusal(t, response, http.StatusNotFound, "PROJECT_NOT_FOUND")
 				if got := deliveryRankBodyWithoutTime(t, response); project == apitest.PrivateTestProject {
 					absent["missing_project"] = got
@@ -178,7 +179,7 @@ func TestDeliveryRankRoutesUseTheCallersVisibleProjects(t *testing.T) {
 					t.Errorf("missing project answer differs: %+v, want %+v", got, absent["missing_project"])
 				}
 			}
-			var missing deliveryrank.Unread
+			var missing issueswire.RankUnread
 			for _, key := range []string{apitest.MissingIssue, h} {
 				response := browser(stranger)(t, "/api/"+version+"/delivery-rank", issues.DeliveryRankOrderRequestForTest{Issues: []string{key}})
 				if response.Code != http.StatusOK {
@@ -228,14 +229,14 @@ func TestDeliveryRankRoutesRestrictPublicInputsToTheCredentialList(t *testing.T)
 			})
 			t.Run("project", func(t *testing.T) {
 				path := "/api/" + version + "/projects/" + apitest.BrokerTestProject + "/delivery-rank"
-				body := issues.DeliveryRankRequestForTest{Returned: []string{}, Starting: []string{b2, b1}}
+				body := issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{b2, b1}}
 				got := testserver.RequireDeliveryRank(t, rig.Send(t, apitest.ScopedToken, http.MethodPost, path, body), apitest.BrokerTestProject,
-					[]deliveryrank.BandEntries{{Band: deliveryrank.All, Returned: []string{}, Starting: []string{b1, b2}}})
+					[]issueswire.RankBand{{Band: deliveryrank.All, Returned: []string{}, Starting: []string{b1, b2}}})
 				if got.HiddenInputs || len(got.ReadSet.Issues) != 2 || len(got.ReadSet.Projects) != 1 {
 					t.Fatalf("unreadable public input was included: %+v", got)
 				}
 				testserver.RequireDeliveryRank(t, rig.AsPerson(t, http.MethodPost, path, body), apitest.BrokerTestProject,
-					[]deliveryrank.BandEntries{{Band: deliveryrank.All, Returned: []string{}, Starting: []string{b2, b1}}})
+					[]issueswire.RankBand{{Band: deliveryrank.All, Returned: []string{}, Starting: []string{b2, b1}}})
 			})
 		})
 	}

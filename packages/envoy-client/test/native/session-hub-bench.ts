@@ -6,7 +6,7 @@ import {
 } from "@legion/contracts/envoy-native";
 import { until } from "@legion/test-fixtures/wait";
 import { JetStreamApiError, jetstreamManager } from "@nats-io/jetstream";
-import type { NatsConnection } from "@nats-io/nats-core";
+import { type NatsConnection, TimeoutError } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import grants from "../../../contracts/fixtures/native-session-grant.json";
 import type {
@@ -33,6 +33,8 @@ const STREAM = "ENVOY_MAILBOXES";
 const STREAM_LEADER = "server-1";
 const ANSWER_MS = 1_000;
 const NO_PEERS_TO_PLACE_ON = 10_005;
+const NO_LEADER = 10_008;
+const NO_SUCH_STREAM = 10_059;
 const PAGE_LATE_MS = 300;
 const EVERYTHING = { publish: [">"], subscribe: [">"] };
 
@@ -43,7 +45,6 @@ ${userOf("operator", EVERYTHING)}
 ${userOf("reads", SERVICE_GRANTS.reads)}
 ${userOf("fanout", SERVICE_GRANTS.fanout)}
 ${userOf("roles", services.role_service)}
-${userOf("role-storage", services.role_storage)}
 ${[FIRST, LATER]
   .map(contextOf)
   .map((context) => userOf(context, grants, { session: SESSION, context }))
@@ -69,6 +70,20 @@ export function expectBegins(first: readonly Verb[], calls: readonly Call[]): vo
   expect(receipts.filter(({ at }) => at < cameAt)).toEqual([]);
 }
 
+function isNotReady(error: unknown): boolean {
+  if (error instanceof TimeoutError) return true;
+  const codes = [NO_PEERS_TO_PLACE_ON, NO_LEADER, NO_SUCH_STREAM];
+  return error instanceof JetStreamApiError && codes.includes(error.code);
+}
+
+const onceReady = <T>(what: string, ask: () => Promise<T>) =>
+  until(what, () =>
+    ask().catch((error: unknown) => {
+      if (isNotReady(error)) return undefined;
+      throw error;
+    })
+  );
+
 export class SessionHub {
   readonly startedAt = Date.now();
   readonly stored: string[] = [];
@@ -88,6 +103,7 @@ export class SessionHub {
   #changed = () => {};
   readonly #connections: NatsConnection[] = [];
   readonly #refusedBefore: number;
+  #isQuiet = false;
 
   constructor(readonly cluster: NatsCluster) {
     this.#refusedBefore = cluster.refusals().length;
@@ -98,6 +114,7 @@ export class SessionHub {
   }
 
   expectQuiet(): void {
+    this.#isQuiet = true;
     expect(this.refusals()).toEqual([]);
     expect(this.service.faults).toEqual([]);
     expect(this.logged.filter((line) => !line.startsWith("info"))).toEqual([]);
@@ -105,22 +122,15 @@ export class SessionHub {
 
   async start(): Promise<void> {
     this.operator = await this.dial(1, "operator");
-    const manager = await jetstreamManager(this.operator, { timeout: ANSWER_MS });
-    if (
-      await manager.streams
-        .names()
-        .next()
-        .then((names) => names.includes(STREAM))
-    )
-      await manager.streams.delete(STREAM);
-    await until("the leader to have heard from each server that a copy goes to", () =>
-      manager.streams
-        .add({ name: STREAM, num_replicas: 3, ...MAILBOX_STREAM })
-        .catch((error: unknown) => {
-          if (error instanceof JetStreamApiError && error.code === NO_PEERS_TO_PLACE_ON)
-            return undefined;
-          throw error;
-        })
+    const manager = await onceReady("the servers to have a leader", () =>
+      jetstreamManager(this.operator, { timeout: ANSWER_MS })
+    );
+    await onceReady("the stream of the test before to be gone", async () => {
+      const names = await manager.streams.names().next();
+      return !names.includes(STREAM) || (await manager.streams.delete(STREAM));
+    });
+    await onceReady("the leader to have heard from each server that a copy goes to", () =>
+      manager.streams.add({ name: STREAM, num_replicas: 3, ...MAILBOX_STREAM })
     );
     const whole = () =>
       until("the stream to have a leader and two copies", async () => {
@@ -129,9 +139,11 @@ export class SessionHub {
         return isWhole && info?.cluster?.leader;
       });
     if ((await whole()) !== STREAM_LEADER) {
-      await this.operator.request(
-        `$JS.API.STREAM.LEADER.STEPDOWN.${STREAM}`,
-        JSON.stringify({ placement: { preferred: STREAM_LEADER } })
+      await onceReady("the stream's leader to step down", () =>
+        this.operator.request(
+          `$JS.API.STREAM.LEADER.STEPDOWN.${STREAM}`,
+          JSON.stringify({ placement: { preferred: STREAM_LEADER } })
+        )
       );
       await until("the leader away from the session's server", async () => {
         return (await whole()) === STREAM_LEADER;
@@ -147,6 +159,8 @@ export class SessionHub {
   async stop(): Promise<void> {
     await this.#mail?.close(0);
     await Promise.all(this.#connections.map((connection) => connection.close()));
+    await this.cluster.emptied();
+    if (this.#isQuiet) expect(this.refusals()).toEqual([]);
   }
 
   async dial(server: ServerIndex, name: string, inboxPrefix?: string): Promise<NatsConnection> {

@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -54,7 +53,7 @@ func (r heldRoles) Holder(context.Context, string) (roleresolution.SessionEntry,
 	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: r.Now().UnixMilli()}, nil
 }
 
-func (heldRoles) LastSeen(string) int64 { return 0 }
+func (heldRoles) LastSeen(context.Context, string) int64 { return 0 }
 
 // withHeldRoles is deps whose role routes resolve to roleHolder (heldRoles).
 func withHeldRoles(deps Deps) Deps {
@@ -210,8 +209,6 @@ func (r *roleRig) registeredAt(t *testing.T, holder string, age time.Duration) {
 	}
 }
 
-// registerThenClaim registers holder before it claims role, as a session's plugin does, so a reader
-// that the claim wakes finds holder live. It reports what failed, as claimUnder does.
 func (r *roleRig) registerThenClaim(holder, role string) error {
 	if err := r.sessions.Put(holder, roleresolution.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		return fmt.Errorf("register %s: %w", holder, err)
@@ -262,7 +259,7 @@ func (r *roleRig) roleClaim(t *testing.T, role string) roleresolution.RoleClaim 
 
 func (r *roleRig) release(t *testing.T, role, holder string) {
 	t.Helper()
-	if _, err := r.registry.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, envoystore.RoleReleaseAuthority{Force: true}, nil); err != nil {
+	if _, err := r.registry.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, roleresolutiontest.RoleReleaseAuthority{Force: true}, nil); err != nil {
 		t.Fatalf("release %s's claim of %s: %v", holder, role, err)
 	}
 }
@@ -866,6 +863,7 @@ func TestARoleRouteWhoseHolderSessionKeyExpiredKeepsTheClaimAndStaysPending(t *t
 // echo: the route counts as reached and the event is published. The broker marks a session's own
 // event as one that notifies nobody (events.Broker.Notify), which leaves it no route at all, so the
 // row is marked to notify here: the echo is what keeps such a row from reaching its own actor.
+// Unmark it so the batch reads the injected notify value rather than committed recipients.
 func TestARoleRouteWhoseHolderIsTheActorIsPublishedWithoutAForward(t *testing.T) {
 	t.Parallel()
 	t.Run("at listener", func(t *testing.T) {
@@ -894,6 +892,7 @@ func requireNoForwardToTheActor(t *testing.T, sender rolesend.Sender) {
 	if _, err := rig.database.Pool.Exec(context.Background(), `update events set notify = true where id = $1`, event.ID); err != nil {
 		t.Fatalf("mark the event to notify: %v", err)
 	}
+	unmark(t, rig.database, event.ID)
 
 	deps := rig.deps()
 	deps.RoleSender = sender

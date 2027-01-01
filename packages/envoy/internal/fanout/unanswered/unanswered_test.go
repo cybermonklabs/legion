@@ -45,7 +45,7 @@ func TestAnAnswerToAnotherWriteIsAMissingAnswer(t *testing.T) {
 		seq    uint64
 		own    bool
 	}{{"LOG", 8, true}, {"LOG", 7, false}, {"LOG", 6, false}, {"OTHER", 8, false}} {
-		if err := Acked(&jetstream.PubAck{Stream: tc.stream, Sequence: tc.seq}, "LOG", 7); (err == nil) != tc.own || Is(err) == tc.own {
+		if err := bus.RefuseCrossedAck(&jetstream.PubAck{Stream: tc.stream, Sequence: tc.seq}, "LOG", 7); (err == nil) != tc.own || Is(err) == tc.own {
 			t.Errorf("number %d of %s for a write to LOG above 7: %v, want its own answer %t", tc.seq, tc.stream, err, tc.own)
 		}
 	}

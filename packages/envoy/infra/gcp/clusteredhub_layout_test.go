@@ -18,7 +18,7 @@ func accountLayoutArgs() *gcp.ClusteredNatsHubArgs {
 	args.Users = append(args.Users, authServiceUser())
 	args.AuthCallout = authCallout()
 	operator := args.Users[1].Permissions
-	operator.Publish.Deny = append(operator.Publish.Deny, bus.CatchupSessionSubjects)
+	operator.Publish.Deny = append(append(operator.Publish.Deny, bus.CatchupSessionSubjects), fanoutDenies()...)
 	return args
 }
 
@@ -77,28 +77,6 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 	}
 }
 
-func TestTheWaitingItemsCollectorCountsTheAccountThatTheLayoutDeclares(t *testing.T) {
-	t.Parallel()
-	for step, account := range map[natslayout.Step]string{
-		natslayout.StepNone:        "$G",
-		natslayout.StepFirstHold:   "JETSTREAM",
-		natslayout.StepContainment: "STORE",
-	} {
-		t.Run("step="+string(step), func(t *testing.T) {
-			t.Parallel()
-			args := accountLayoutArgs()
-			args.AccountLayout = string(step)
-			args.WaitingItemsMetricsImage = "example.invalid/envoy@sha256:" + strings.Repeat("3", 64)
-			if step == natslayout.StepContainment {
-				args.Users = slices.DeleteFunc(args.Users, func(u gcp.NATSUserArgs) bool { return u.Name == "example-operator" })
-			}
-			values := chartValues(t, runClusteredHub(t, args))
-			require.Equal(t, []any{"waiting-items-metrics", "--monitor", "http://127.0.0.1:8222", "--account", account, "--listen", ":7778"},
-				dig(t, values, "podTemplate", "patch", 0, "value", "args"))
-		})
-	}
-}
-
 // staticPublishDeny reaches every static user the held render writes at each layout step, whatever
 // account holds the user: the clustered hub hands the input to core's render, which adds it after
 // the held grants. At the containment cut the hub leaves out the hand-written user that publishes
@@ -127,9 +105,9 @@ func TestStaticPublishDenyReachesEveryStaticUserOfTheHeldRenderAtEachStep(t *tes
 	}
 }
 
-// A static user that publishes `>` passes the protected-subject refusal when its four required
-// denies come only through staticPublishDeny, and is refused, naming the subject left admitted,
-// when one of the four is missing from it. An entry that is no subject pattern is refused naming
+// A static user that publishes `>` passes the protected-subject refusal when its required denies
+// come only through staticPublishDeny, and is refused, naming the subject left admitted, when one
+// of them is missing from it. An entry that is no subject pattern is refused naming
 // staticPublishDeny.
 func TestStaticPublishDenyCountsForTheProtectedSubjectsRefusal(t *testing.T) {
 	t.Parallel()

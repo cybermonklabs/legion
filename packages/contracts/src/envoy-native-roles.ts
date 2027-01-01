@@ -42,7 +42,8 @@ export interface RoleLeaseHolder {
 }
 
 /** A lease read's answer. A release leaves a lease with no holder and with its epoch as it is; the
- *  next holder gets a higher epoch. */
+ *  next holder gets a higher epoch. An `unavailable` carries the epoch where the role has a holder
+ *  that the calling session sees and only that holder's state is unknown. */
 export type RoleLeaseRead =
   | {
       readonly result: "lease";
@@ -51,7 +52,11 @@ export type RoleLeaseRead =
     }
   | { readonly result: "no_lease" }
   | { readonly result: "not_allowed" }
-  | { readonly result: "unavailable"; readonly retry_after_ms: number };
+  | {
+      readonly result: "unavailable";
+      readonly retry_after_ms: number;
+      readonly holder_epoch?: bigint;
+    };
 
 const ROLE_LEASE_READ_REQUEST = "role lease read request";
 const ROLE_LEASE_READ = "role lease read";
@@ -85,8 +90,10 @@ function writeRoleLeaseRead(read: RoleLeaseRead): string {
       const holder = read.holder === null ? "null" : roleLeaseHolderText(read.holder);
       return `${head},"holder":${holder},"holder_epoch":${read.holder_epoch}}`;
     }
-    case "unavailable":
-      return `${head},"retry_after_ms":${read.retry_after_ms}}`;
+    case "unavailable": {
+      const epoch = read.holder_epoch === undefined ? "" : `,"holder_epoch":${read.holder_epoch}`;
+      return `${head},"retry_after_ms":${read.retry_after_ms}${epoch}}`;
+    }
     default:
       return `${head}}`;
   }
@@ -158,6 +165,10 @@ export function readRoleLeaseHolder(reader: RecordReader): RoleLeaseHolder {
   };
 }
 
+function readEpoch(reader: RecordReader): bigint {
+  return BigInt(reader.integer("holder_epoch", JSON_SEQUENCE_MAX, 1));
+}
+
 function readRoleLeaseRead(reader: RecordReader): RoleLeaseRead {
   reader.protocol(ROLE_LEASE_READ_PROTOCOL);
   const result = reader.oneOf("result", ROLE_LEASE_RESULTS);
@@ -167,15 +178,19 @@ function readRoleLeaseRead(reader: RecordReader): RoleLeaseRead {
       return {
         result,
         holder: reader.isNull("holder") ? null : readRoleLeaseHolder(reader.object("holder")),
-        holder_epoch: BigInt(reader.integer("holder_epoch", JSON_SEQUENCE_MAX, 1)),
+        holder_epoch: readEpoch(reader),
       };
     case "no_lease":
     case "not_allowed":
       reader.keys(RESULT_ONLY_FIELDS);
       return { result };
     case "unavailable":
-      reader.keys(UNAVAILABLE_FIELDS);
-      return { result, retry_after_ms: reader.integer("retry_after_ms", JSON_SEQUENCE_MAX, 1) };
+      reader.keys(UNAVAILABLE_FIELDS, ["holder_epoch"]);
+      return {
+        result,
+        retry_after_ms: reader.integer("retry_after_ms", JSON_SEQUENCE_MAX, 1),
+        ...(reader.has("holder_epoch") ? { holder_epoch: readEpoch(reader) } : {}),
+      };
   }
 }
 

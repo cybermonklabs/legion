@@ -62,6 +62,12 @@ func newHost(sessions ...string) *host {
 	return h
 }
 
+func (h *host) names(projects ...string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.sessions[holder] = projects
+}
+
 func callerOf(session string, projects ...string) native.VerifiedDelegatedCaller {
 	return native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: session, Session: session,
 		Scope: native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: append([]string{"ACME"}, projects...), OnBehalfOf: native.RoleUnverified}}
@@ -153,23 +159,18 @@ func TestAPushBringsEachWaitingMessageToTheHolderOnce(t *testing.T) {
 	})
 }
 
-func TestAClaimReadsFromTheStartWhenItsRightsChange(t *testing.T) {
+func TestAReadStartsAgainWhenTheRightsOfTheSessionChange(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		service, h := newService(), newHost(holder)
 		keep(service, 1, "a", bodyOf("a", ""))
 		r := startReader(t, service, h)
 		for _, projects := range [][]string{nil, nil, {"OTHER"}} {
-			r.Held(callerOf(holder, projects...), reviewer)
+			h.names(projects...)
+			r.Push(push(7))
 			synctest.Wait()
 		}
 		require.Equal(t, []uint64{0, 1, 0}, service.Asked())
 		require.Equal(t, stored(7, "a"), h.heard(), "a copy that is stored and not acknowledged is stored once more")
-
-		named := callerOf(holder, "OTHER")
-		named.Scope.OnBehalfOf = "person:somebody@example.com"
-		r.Held(named, reviewer)
-		synctest.Wait()
-		require.Equal(t, []uint64{0, 1, 0, 1}, service.Asked(), "who stands behind the session changes nothing that it sees")
 	})
 }
 
@@ -179,19 +180,13 @@ func TestRightsThatChangeDuringAReadSkipNoCopy(t *testing.T) {
 		service.Hidden = "a"
 		keep(service, 1, "a", bodyOf("a", ""))
 		r := startReader(t, service, h)
-		service.During = func() { r.Held(callerOf(holder, "OTHER"), reviewer) }
-		r.Held(callerOf(holder), reviewer)
-		synctest.Wait()
-		require.Equal(t, stored(7, "a"), h.heard())
-
-		service.Hidden = "b"
-		keep(service, 2, "b", bodyOf("b", ""))
-		r.Held(callerOf(holder), reviewer)
-		synctest.Wait()
-		h.sessions[holder] = []string{"OTHER"}
+		service.During = func() {
+			h.names("OTHER")
+			r.Push(push(7))
+		}
 		r.Push(push(7))
 		synctest.Wait()
-		require.Equal(t, stored(7, "a", "b"), h.heard(), "a push that comes with other rights skips a copy")
+		require.Equal(t, stored(7, "a"), h.heard(), "a push that comes with other rights skips a copy")
 	})
 }
 

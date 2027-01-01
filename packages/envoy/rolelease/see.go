@@ -14,7 +14,7 @@ func MaySee(m Mentions, by Caller, public Public) Answer {
 
 // LiveSees says whether a holder that runs may see a copy.
 func (h Held) LiveSees(m Mentions, public Public) Answer {
-	if h.Holds != Yes || h.State != native.HolderLive {
+	if !h.Holds || h.State != native.HolderLive {
 		return No
 	}
 	return holderSees(m, *h.Holder, public)
@@ -24,5 +24,5 @@ func holderSees(m Mentions, h Holder, public Public) Answer {
 	if m.Placed && !h.Sees.Known {
 		return Yes
 	}
-	return MaySee(m, Caller{Projects: h.Sees.Projects}, public)
+	return MaySee(m, Caller{Projects: h.Sees.Projects, Limited: h.Sees.Limited}, public)
 }

@@ -10,13 +10,13 @@ export function MarkCheckbox({
   marked,
   name,
   onMark,
-  pressSquare = false,
+  pressLabel = false,
 }: {
   id: string;
   marked: boolean;
   name: string;
   onMark: (id: string, range: boolean) => void;
-  pressSquare?: boolean;
+  pressLabel?: boolean;
 }): ReactNode {
   const inputId = useId();
   const box = (
@@ -32,7 +32,7 @@ export function MarkCheckbox({
       }}
     />
   );
-  if (!pressSquare) return box;
+  if (!pressLabel) return box;
   return (
     <label
       // biome-ignore lint/plugin/literal-style: a press area of 44 px around the box, not a gap; in a row that is the first item of its list, with no group's heading over it, it goes down instead of up, since the press areas of a bar over the list end where that row begins
@@ -47,13 +47,13 @@ export function MarkCheckbox({
 export function ThreadMarkCheckbox({
   marked,
   onMark,
-  pressSquare,
+  pressLabel,
   row,
   thread,
 }: {
   marked: boolean;
   onMark: (id: string, range: boolean) => void;
-  pressSquare?: boolean;
+  pressLabel?: boolean;
   row: InboxListRow;
   thread: MyReplyRow;
 }): ReactNode {
@@ -65,7 +65,7 @@ export function ThreadMarkCheckbox({
           marked={marked}
           name={line ?? ""}
           onMark={onMark}
-          pressSquare={pressSquare}
+          pressLabel={pressLabel}
         />
       )}
     </ThreadLine>

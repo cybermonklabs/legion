@@ -54,7 +54,7 @@ func cpuStack(n int64, frames ...string) cpStack {
 var httpRoot = []string{
 	"runtime.goexit", "net/http.(*conn).serve", "net/http.serverHandler.ServeHTTP", "net/http.(*ServeMux).ServeHTTP",
 	"net/http.HandlerFunc.ServeHTTP", dispatchPkg + "accesslog.HandlerFunc.func1", apiPkg + "routeContext.func1",
-	apiPkg + "(*server).refuseUnstorableParameters.func1",
+	dispatchPkg + "api/access.(*Server).RefuseUnstorableParameters.func1",
 }
 
 func request(frames ...string) []string { return append(slices.Clone(httpRoot), frames...) }
@@ -64,7 +64,7 @@ func TestCodepathsFindsHandlersInAPIPackages(t *testing.T) {
 		symbol string
 		want   string
 	}{
-		{"api/core.(*Server).GetArtifactText", "GetArtifactText"},
+		{"api/documents.(*Server).GetArtifactText", "GetArtifactText"},
 		{"api/github.(*Server).getGitHubAccount-fm", "getGitHubAccount"},
 		{"api/issues.(*Server).getIssueReferences-fm", "getIssueReferences"},
 		{"api/usecases.(*Server).closeParent-fm", "closeParent"},
@@ -86,7 +86,7 @@ func TestCodepathsFindsHandlersInAPIPackages(t *testing.T) {
 
 func TestCodepathsCountsSplitAPISubsystemFrames(t *testing.T) {
 	p := cpProfile(cpuTypes,
-		cpuStack(1, dispatchPkg+"api/core.(*Server).GetArtifactText"),
+		cpuStack(1, dispatchPkg+"api/documents.(*Server).GetArtifactText"),
 		cpuStack(2, dispatchPkg+"api/github.(*Server).getGitHubAccount"),
 		cpuStack(4, dispatchPkg+"api.(*server).getArtifactText"),
 		cpuStack(8, dispatchPkg+"api/apitest.DispatchRequest"),
@@ -146,7 +146,7 @@ func cpuFixture() (*profile.Profile, map[string]int64) {
 		cpuStack(4, "runtime.goexit", dispatchPkg+"events.(*EventStreamRelay).run"),
 		cpuStack(6, "runtime.mcall", "runtime.park_m", "runtime.schedule", "runtime.findRunnable", "runtime.netpoll"),
 		cpuStack(1, "runtime.goexit", "example.com/mystery.run", "example.com/mystery.spin"),
-		cpuStack(9, request(dispatchPkg+"api/core.(*Server).GetArtifactText", docsPkg+"(*Service).coldRead", docsPkg+"(*Service).foldDocument",
+		cpuStack(9, request(dispatchPkg+"api/documents.(*Server).GetArtifactText", docsPkg+"(*Service).coldRead", docsPkg+"(*Service).foldDocument",
 			dispatchPkg+"pmdoc.walkNode", dispatchPkg+"pmdoc.len16")...),
 	)
 	return p, map[string]int64{
@@ -212,7 +212,7 @@ func TestCodepathsPrecedence(t *testing.T) {
 		stack []string
 		want  string
 	}{
-		{"a handler frame above a fold frame", request(dispatchPkg+"api/core.(*Server).GetArtifactText", docsPkg+"(*Service).coldRead", docsPkg+"(*Service).foldDocument"), "HTTP GetArtifactText"},
+		{"a handler frame above a fold frame", request(dispatchPkg+"api/documents.(*Server).GetArtifactText", docsPkg+"(*Service).coldRead", docsPkg+"(*Service).foldDocument"), "HTTP GetArtifactText"},
 		{"a handler loading a room", request(dispatchPkg+"api/documents.(*Server).uploadArtifact", docsPkg+"(*Service).publishLiveWrite", ygoWebsocketPkg+"(*Server).loadRoom", docsPkg+"(*roomRendering).observe"), "HTTP uploadArtifact"},
 		{"the document websocket", request(docsPkg+"(*Service).ServeHTTP", ygoWebsocketPkg+"(*Server).ServeHTTP", docsPkg+"(*roomRendering).observe"), "HTTP " + docWebsocketHandler},
 		{"an API function outside a request", []string{"runtime.goexit", dispatchPkg + "api/core.(*DeliveryHub).work", "encoding/json.Marshal"}, entryOther},

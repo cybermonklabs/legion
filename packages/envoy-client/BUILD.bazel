@@ -151,6 +151,7 @@ _CONNECTION_TESTS = glob(
 ) + ["src/token-file-credential.test.ts"]
 
 _DELIVERY_TESTS = [
+    "src/__tests__/consumer-delivery-admission.test.ts",
     "src/__tests__/consumer-delivery-follows.test.ts",
     "src/__tests__/consumer-delivery-gap.test.ts",
     "src/__tests__/consumer-delivery.test.ts",
@@ -208,6 +209,8 @@ _NATIVE_ROLES = glob(
 )
 
 _TRANSPORT_PATH = [
+    "src/host/session-outage.test.ts",
+    "src/host/session-transport.test.ts",
     "src/host/transport-path-lifetime.test.ts",
     "src/host/transport-path-orders.test.ts",
     "src/host/transport-path.test.ts",
@@ -464,7 +467,6 @@ bun_test(
     srcs = _PACKAGE_EXPORTS,
     bun_args = _PACKAGE_EXPORTS,
     data = [
-        ":native_srcs",
         ":srcs",
         "//packages/test-fixtures:srcs",
     ],
@@ -515,10 +517,7 @@ bun_script_test(
 bun_script_test(
     name = "build",
     size = "small",
-    data = [
-        ":native_srcs",
-        ":srcs",
-    ],
+    data = [":srcs"],
 )
 
 _STACK_BUNDLE = "//packages/envoy:envoy_stack_binaries"
@@ -727,7 +726,6 @@ filegroup(
         exclude = [
             "**/*.test.ts",
             "src/__tests__/**",
-            "src/native/**",
         ],
     ) + [
         "bunfig.toml",
@@ -740,11 +738,6 @@ filegroup(
 )
 
 filegroup(
-    name = "native_srcs",
-    srcs = glob(["src/native/**"]),
-)
-
-filegroup(
     name = "docs_reference_inputs",
     srcs = [
         "src/dispatch-command.ts",
@@ -753,6 +746,7 @@ filegroup(
         "src/dispatch-file-text.ts",
         "src/dispatch-login-command.ts",
         "src/dispatch-proxy-command.ts",
+        "src/dispatch-retired-commands.ts",
         "src/errors.ts",
         "src/go-space.ts",
         "src/shell-quote.ts",
@@ -762,17 +756,22 @@ filegroup(
 )
 
 filegroup(
-    name = "test_support",
+    name = "test_sources",
     srcs = glob(
-        [
-            "src/native/**",
-            "test/**",
-        ],
+        ["test/**"],
         exclude = ["**/*.test.ts"],
     ) + [
         ":srcs",
-        "//packages/contracts:api_documents",
         "//packages/test-fixtures:srcs",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "test_support",
+    srcs = [
+        ":test_sources",
+        "//packages/contracts:api_documents",
     ],
     visibility = ["//visibility:public"],
 )

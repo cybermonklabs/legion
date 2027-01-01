@@ -7,7 +7,10 @@ import type {
   ReferenceInsertion,
   ReferencePickerCaret,
 } from "@legion/proof-editor";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+
+import { placeWaiting } from "../../components/waiting-place";
+import type { PopSide } from "../../lib/pop-place";
 import { dateInsertion, savedDateMention } from "../refs/date-mention";
 import { LazyDateMentionPicker, type OpenDateMention } from "../refs/LazyDateMentionPicker";
 import { RefPickerList } from "../refs/RefPickerList";
@@ -34,6 +37,48 @@ function opensDoor(caret: ReferencePickerCaret | undefined): boolean {
 function focusEditor(editor: EditorHandle | undefined): void {
   const view = editor?.view;
   if (view !== undefined && !view.isDestroyed) view.focus();
+}
+
+function AtCaret({
+  caret,
+  children,
+}: {
+  caret: ReferencePickerCaret;
+  children: ReactNode;
+}): ReactNode {
+  const ref = useRef<HTMLDivElement>(null);
+  const side = useRef<PopSide>("below");
+  useLayoutEffect(() => {
+    const box = ref.current;
+    const list = box?.firstElementChild;
+    if (box === null || list == null) return;
+    const { scrollTop } = list;
+    const { style } = box;
+    const placeUnderCaret = () => {
+      style.removeProperty("--available-height");
+      style.removeProperty("--available-width");
+      style.bottom = "auto";
+      style.left = `${caret.left}px`;
+      style.top = `${caret.bottom + LIST_GAP_PX}px`;
+      const { bottom, right } = box.getBoundingClientRect();
+      return bottom <= window.innerHeight && right <= window.innerWidth;
+    };
+    const fits = placeUnderCaret();
+    if (!fits || side.current === "above") {
+      const line = new DOMRect(caret.left, caret.top, 0, caret.bottom - caret.top);
+      side.current = placeWaiting(box, line, { gap: LIST_GAP_PX, kept: side.current });
+      if (fits && side.current === "below") placeUnderCaret();
+    }
+    if (list.scrollTop !== scrollTop) list.scrollTop = scrollTop;
+  });
+  return (
+    <div
+      className="fixed z-(--layer-popup) flex max-h-(--available-height) w-80 max-w-(--available-width) flex-col"
+      ref={ref}
+    >
+      {children}
+    </div>
+  );
 }
 
 export function DocumentRefPicker({
@@ -132,15 +177,12 @@ export function DocumentRefPicker({
   return (
     <>
       {caret === undefined || !picker.open ? null : (
-        <div
-          className="fixed z-(--layer-popup) w-80"
-          style={{ left: `${caret.left}px`, top: `${caret.bottom + LIST_GAP_PX}px` }}
-        >
+        <AtCaret caret={caret}>
           <RefPickerList
             onTake={(insertion) => editor?.insertReference(documentInsertion(insertion))}
             picker={picker}
           />
-        </div>
+        </AtCaret>
       )}
       {dateRequest === undefined ? null : (
         <LazyDateMentionPicker request={dateRequest} onClose={() => setDateRequest(undefined)} />

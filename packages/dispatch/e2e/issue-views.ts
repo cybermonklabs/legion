@@ -38,3 +38,14 @@ export async function openView(page: Page, view: IssueView): Promise<void> {
   const button = viewButton(page, view);
   if ((await button.getAttribute("aria-pressed")) !== "true") await button.click();
 }
+
+export function planRows(page: Page): Locator {
+  return page.locator('[data-tree-view="plan"] [data-view-requirement]');
+}
+
+export function writtenPlanStep(page: Page, words: string): Locator {
+  return viewPanel(page, "Plan")
+    .getByTestId("plan-tab")
+    .getByRole("textbox", { name: "Document editor" })
+    .getByText(words, { exact: true });
+}

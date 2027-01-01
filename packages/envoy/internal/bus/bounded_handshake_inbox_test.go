@@ -57,7 +57,7 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 	answers := make(chan answer, 3)
 	ctx := testwait.Context(t)
 	go func() {
-		reply, err := client.RequestCore(ctx, &nats.Msg{Subject: subject, Reply: conn.NewInbox(), Header: nats.Header{"Envoy-Probe": []string{"held-handshake"}}})
+		reply, err := client.RequestCore(ctx, subject, conn.NewInbox(), nats.Header{"Envoy-Probe": []string{"held-handshake"}})
 		answers <- answer{what: "RequestCore", reply: reply, err: err}
 	}()
 	go func() {

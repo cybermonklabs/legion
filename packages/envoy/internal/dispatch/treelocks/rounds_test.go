@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -139,7 +140,7 @@ type writer struct {
 func (g graph) writer() writer {
 	g.t.Helper()
 	tx := g.begin()
-	return writer{g, tx, tx.Conn().PgConn().PID(), make(chan locked, 1)}
+	return writer{g, tx, store.BackendPID(tx), make(chan locked, 1)}
 }
 
 func (w writer) lock(write Write) {
@@ -456,7 +457,7 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 			g.execOn(w.tx, `set local lock_timeout = '1ms'`)
 			w.lock(Write{Exclusive: []string{"LEG-1"}, Shared: []string{"LEG-2"}})
 			got := testwait.Receive(t, "the write's answer", w.answered)
-			if ended, ok := errors.AsType[*pgconn.PgError](got.err); !ok || ended.Code != "55P03" {
+			if !store.ReadSQLState(got.err).Is(pgerrcode.LockNotAvailable) {
 				t.Fatalf("answer = %+v, %v, want 55P03", got.trees, got.err)
 			}
 			if failed, ok := errors.AsType[*FailedError](got.err); !ok || failed.Rounds != 1 || failed.Trees != 2 {

@@ -13,7 +13,7 @@ ISOLATED = {
 _DOWN_FILES = ["TestEveryDownFileRestoresTheSchemaBeforeItsUp"]
 
 # keep
-_DOWN_FILE_PARTS = 6
+_DOWN_FILE_PARTS = 10
 
 # keep
 _BY_SERVICE = {
@@ -36,10 +36,15 @@ _BY_SERVICE = {
 }
 
 # keep
+_OWN_SERVER = ["TestContentSchemaProducersGrantOnlyNamedReaderColumns"]
+
+# keep
 _READS_REST_ON = ["TestNoTwoDocumentsHoldOneAddress"]
 
 # keep
 _TABLE_CLASSES = [
+    "TestACommentBlockTakesTheProjectThatCommitsWhileItsStampWaits",
+    "TestACommentBlockWithoutItsStampLockKeepsTheFormerProject",
     "TestAForeignKeyHoldsTheItemOfEachEntryThatSaysSo",
     "TestARestampTakesRowsInTheOrderOfTheServersStatements",
     "TestEveryTableIsClassedForRowSecurity",
@@ -48,6 +53,21 @@ _TABLE_CLASSES = [
     "TestEveryTriggerThatSeesAKeyAloneIsJudged",
     "TestTheKeyOfEveryTableCanBeReadFromItsParents",
     "TestTheRegistryKnowsEveryTableThatStoresSecondProjects",
+    "TestTheTwoListsOfClassesAgree",
+]
+
+# keep
+_ONE_SOURCE = [
+    "TestEachCopiedColumn",
+    "TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges",
+    "TestOneSourceFactsHoldWhereTheNodeIsReplacedOrNotCommittedYet",
+    "TestOneSourceFactsLetTheSecondOfTwoWritersSeeTheFirst",
+    "TestOneSourceFactsPassWhereBothSidesAgree",
+    "TestOneSourceFactsRefuseAFixedSnapshot",
+    "TestOneSourceFactsRefusedWhereOneSideChangesAlone",
+    "TestOneSourceFactsStartNoFunctionForAnotherItem",
+    "TestOneSourceFactsStopTheMigrationAtARowThatDiffers",
+    "TestOneSourceFactsWaitForNoWriterOfTheNodeOrTheRow",
 ]
 
 # keep
@@ -56,7 +76,18 @@ _GENERATED_SQL = [
     "TestEveryFixedKeyTableHasNoMutableProtectionSource",
     "TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey",
     "TestFunctionsThatHoldOneTextHaveItsClass",
+    "TestInstalledStampAndPredecessorAgreeWithQuery",
     "TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte",
+    "TestNoLaterFileTakesTheSettingsOfAKeyFunction",
+    "TestPrimaryKeyStampReadsKeepTheirLockAndKeySelection",
+    "TestPrimaryKeyStampReadsPreservePredecessorLocks",
+    "TestStampAndQueryAgreeOnSourceExistence",
+    "TestStampAndQueryAgreeOnTargetsAndCopies",
+    "TestStampAndQueryAgreeOnTheDirectKey",
+    "TestStampAndQueryFillOldRowsOnUnrelatedWrites",
+    "TestStampAndQueryKeepRetainedSourceProtection",
+    "TestStampAndQueryKeepWriterPlacement",
+    "TestStampAndQueryPreferEveryProjectInScalarTargets",
     "TestTheDatabaseHoldsWhatTheGeneratorRenders",
     "TestTheFunctionListIsTheMigratedDatabases",
     "TestTheMigrationsFunctionListIsTheMigrations",
@@ -76,21 +107,20 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/commitid",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/contracts/keyshape",
         "//packages/envoy/internal/dispatch/accesslog",
-        "//packages/envoy/internal/dispatch/apirefusal",
-        "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/filetext",
-        "//packages/envoy/internal/dispatch/githubauthority",
-        "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/internal/sqlclass",
         "//packages/envoy/internal/dispatch/store/sqlstate",
+        "//packages/envoy/internal/dispatch/subjectnames",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pgmigrate",
@@ -118,14 +148,15 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _GENERATED_SQL + _CALIBRATION + [
+        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _GENERATED_SQL + _CALIBRATION + _ONE_SOURCE + [
             test
             for _, tests in _BY_SERVICE.values()
             for test in tests
-        ]),
+        ] + _OWN_SERVER),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
+        "README.md",  # keep
         "sqlfunctions_generated.go",  # keep
         ":files_migrations_any",  # keep
         ":table_classes.txt",  # keep
@@ -147,11 +178,13 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire/events",
+        "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/asof",
-        "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
@@ -160,8 +193,6 @@ go_test(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/files/filestest",
-        "//packages/envoy/internal/dispatch/githubauthority",
-        "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -193,6 +224,7 @@ go_test(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
@@ -238,6 +270,23 @@ go_test(
 
 # keep
 go_test_part(
+    name = "store_reader_grants_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_OWN_SERVER),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+    tools = ["postgresql_server"],
+)
+
+# keep
+go_test_part(
     name = "store_reads_rest_on_test",
     size = "small",
     timeout = "short",
@@ -261,6 +310,22 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_TABLE_CLASSES),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+)
+
+# keep
+go_test_part(
+    name = "store_one_source_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_ONE_SOURCE),
     ],
     deadline = 60,
     services = ["postgres"],
@@ -351,6 +416,7 @@ filegroup(
         "//packages/envoy:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch-seed:__pkg__",
+        "//packages/envoy/cmd/dispatch-write-counts-test:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/asof:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
@@ -369,8 +435,19 @@ filegroup(
 
 # keep
 filegroup(
+    name = "reads_cmd_dispatch_write_counts_test",
+    srcs = [
+        "embeddings_write_counts.go",
+        "embeddings_write_counts_triggers.go",
+    ],
+    visibility = ["//packages/envoy/cmd/dispatch-write-counts-test:__pkg__"],
+)
+
+# keep
+filegroup(
     name = "reads_scripts_search_measure",
     srcs = [
+        "keyset_step.go",
         "migrations/20261222010748_artifact_versions_text_form.up.sql",
         "migrations/20261222010749_artifact_version_text_functions.up.sql",
     ],

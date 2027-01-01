@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The secrets broker follows no redirect when it asks Dispatch who may see a project or which
+  repositories a project has. Before, an address that Dispatch redirected to could answer in its
+  place. If `BROKER_PROJECT_ACCESS_URL` or `BROKER_PROJECT_REPOSITORIES_URL` names an address that
+  answers with a redirect, such as `http://` for a server that sends you to `https://`, set the
+  address that it leads to before you update. Otherwise the broker refuses each sign-in that names
+  a project, or, with the second setting, each question about a project's repositories.
+time: 2026-12-31T09:00:00Z
+custom:
+  Issue: INFRA-9351

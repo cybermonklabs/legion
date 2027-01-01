@@ -4,7 +4,7 @@
  			return w.js.PublishMsg(ctx, msg, jetstream.WithRetryAttempts(0))
  		})
  		if err == nil {
--			err = unanswered.Acked(ack, w.cfg.Stream, pos.seq)
+-			err = bus.RefuseCrossedAck(ack, w.cfg.Stream, pos.seq)
 -		}
 -		if err == nil {
  			r.Answer = Answer{Outcome: Stored, Seq: ack.Sequence}
