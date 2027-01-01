@@ -1123,8 +1123,8 @@ What each part is for:
   Give it a command such as `cat /path/to/key`.
   Claude Code runs the helper when it needs to refresh the credential.
   Leave `ANTHROPIC_AUTH_TOKEN` unset in the role's environment when using `model_key_command`: Legion does not remove one that the deployment supplies.
-  For a role in `acp_roles`, the pod's launcher supplies the helper: it checks the command as the role, and never holds the credential itself.
-  That check runs before `runtime.kubernetes.setup` and in a home without the role's own files, so for such a role the command must work without a file that the setup makes or that the role wrote into its home.
+  For a role in `acp_roles`, the agent's launcher supplies the helper: it checks the command as the role, and never holds the credential itself.
+  In a pod that check runs before `runtime.kubernetes.setup` and in a home without the role's own files, so for such a role the command must work without a file that the setup makes or that the role wrote into its home.
 - **`runtime.kubernetes.pod.env`** (and **`runtime.tmux.pane_env`** under the tmux runtime) holds
   your own variables for every agent, and `OTEL_RESOURCE_ATTRIBUTES` is composed rather than
   refused.
@@ -1413,6 +1413,13 @@ What each part is for:
   or does not verify fails that launch, and the pod needs to reach the npm registry.
   Give the role its model route through `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`.
   Use `model_key_command` for a rotating credential or `provider_keys` for `ANTHROPIC_API_KEY`.
+  A role in `acp_roles` has only the pane of its launcher on the daemon's tmux server.
+  When its agent runs plain `tmux`, a server of the agent's own starts below the launcher, and it ends with the agent.
+  To see those sessions, list the sockets on that machine with `ls "${TMPDIR:-/tmp}"/legion-launcher-*/tmux-*/default`, and attach with `tmux -S <socket> attach`.
+  `tmux -S <socket> list-panes -a -F '#{pane_current_path}'` prints the working directory of each pane, which most often is the issue's workspace.
+  With `pane_user`, run these commands as that user.
+  A role that you put into `acp_roles` goes on in its conversation.
+  When you take the role out again, its agent starts a new conversation, and the daemon reports once that the old one is lost, as in a pod.
 - **`role_config_files`** (optional) gives one role Oh My Pi settings overlays no other role gets,
   for example a model fallback chain for the roles whose output a machine checks:
 
