@@ -55,6 +55,7 @@ export abstract class Actor<State, Event, Act> {
     if (this.#ended || this.#state === "acting") return;
     this.#state = "acting";
     for (;;) {
+      (globalThis as { spin?: (n: string, d?: () => unknown) => void }).spin?.("act", () => ({ name: this.constructor.name, at: this.#at, now: this.#clock.now(), acts: this.#acts.length, known: this.#known }));
       const act = this.#acts.shift();
       if (act !== undefined) this.carryOut(act);
       else if (this.#dropsOne()) continue;

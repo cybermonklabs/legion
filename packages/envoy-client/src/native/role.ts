@@ -692,6 +692,7 @@ class Step {
     const { up, inputs } = this.#role;
     const besideLease = beside(this.#role);
     for (;;) {
+      (globalThis as { spin?: (n: string, d?: () => unknown) => void }).spin?.("callLease", () => ({ now: this.#now, lease: this.#role.lease }));
       const { call, at, due } = nextCall(this.#role.lease, this.#now, besideLease);
       const lease = awaited(this.#role.lease, due, this.#now);
       this.#set({ lease });

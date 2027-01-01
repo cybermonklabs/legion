@@ -145,6 +145,7 @@ export class MailLinks implements SessionMailWire {
 
   async #refresh(signal: AbortSignal): Promise<void> {
     for (;;) {
+(globalThis as { spin?: (n: string, d?: () => unknown) => void }).spin?.("mail-links");
       if (this.#connecting) await this.#nextConnection(signal);
       const current = this.#current;
       if (current?.refresh === undefined) return;
@@ -188,6 +189,7 @@ export class MailLinks implements SessionMailWire {
     if (this.#current !== undefined && this.#clock.now() - since >= STOOD_MS) this.#dial.stood();
     else if (isLost) await this.#dial.pause();
     while (this.#changed && !this.#isOver) {
+(globalThis as { spin?: (n: string, d?: () => unknown) => void }).spin?.("mail-links while");
       this.#changed = false;
       let signedIn: SignedIn | undefined;
       try {

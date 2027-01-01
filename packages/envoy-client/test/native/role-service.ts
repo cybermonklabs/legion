@@ -189,6 +189,7 @@ export class CaseService {
   }
 
   send(caller: Caller, request: RoleRequest, answer: (answer: RoleAnswer) => void): () => void {
+    (globalThis as { spin?: (n: string, d?: () => unknown) => void }).spin?.("send", () => ({ who: caller.session, request }));
     const { verb, request: body } = request;
     const words = [
       "mode" in body ? body.mode : undefined,

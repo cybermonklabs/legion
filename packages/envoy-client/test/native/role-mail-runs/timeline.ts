@@ -22,6 +22,7 @@ export class Timeline implements NativeClock {
   }
 
   now(): number {
+    (globalThis as { spin?: (n: string, d?: () => unknown) => void }).spin?.("now", () => ({ now: this.#now }));
     return this.#now;
   }
 
@@ -30,6 +31,7 @@ export class Timeline implements NativeClock {
   }
 
   setTimer(ms: number, run: () => void): () => void {
+    (globalThis as { spin?: (n: string, d?: () => unknown) => void }).spin?.("setTimer", () => ({ now: this.#now, ms, run: String(run).slice(0, 300) }));
     this.#order += 1;
     const due = { at: this.#now + Math.max(ms, 0), order: this.#order, run, cancelled: false };
     this.#push(due);
@@ -45,6 +47,7 @@ export class Timeline implements NativeClock {
       const first = this.#heap[0];
       if (first === undefined || this.#size === 0 || first.at > end) break;
       this.#pop();
+      (globalThis as { spin?: (n: string, d?: () => unknown) => void }).spin?.("runUntil", () => ({ now: this.#now, end, at: first.at, size: this.#size, run: String(first.run).slice(0, 300), next: this.#heap.slice(0, 6).map((d) => [d.at, d.cancelled, String(d.run).slice(0, 120)]) }));
       if (first.cancelled) continue;
       atOnce = first.at > this.#now ? 0 : atOnce + 1;
       if (atOnce > MOST_AT_ONCE) throw new Error(`the time stands still at ${first.at}`);

@@ -109,6 +109,7 @@ export function brokerSignIn(
       return { connection, rights: undefined, current: () => true };
     }
     for (;;) {
+(globalThis as { spin?: (n: string, d?: () => unknown) => void }).spin?.("broker-sign-in");
       signal?.throwIfAborted();
       let isOpen = false;
       const own = tokensOfOneRights(shared, sessionName(session), clock, need, (token) => {

@@ -34,6 +34,7 @@ export class SignInRequests {
       const active = this.#waiting.splice(0);
       let tries = 0;
       for (;;) {
+(globalThis as { spin?: (n: string, d?: () => unknown) => void }).spin?.("mail-sign-in");
         try {
           await this.run(this.#life.signal);
           if (!this.#closed)

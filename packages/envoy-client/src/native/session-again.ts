@@ -17,6 +17,7 @@ export const allEntries = ({
  * A copy that this host cannot be shown is finished without it. */
 export function giveAgain(turn: Turn): void {
   for (;;) {
+    (globalThis as { spin?: (n: string, d?: () => unknown) => void }).spin?.("giveAgain");
     const { again, capabilities, name, row } = turn.state;
     const { next, at } = nextGiven(again, turn.now);
     later(turn, at);
