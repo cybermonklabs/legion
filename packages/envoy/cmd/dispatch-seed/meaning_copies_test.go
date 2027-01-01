@@ -349,18 +349,32 @@ var unownedVectors = []struct{ kind, id string }{
 
 func TestTheBatchCopyQueuesTheRepairsThePerRowCopyQueues(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	for _, form := range []struct {
+		name    string
+		present bool
+	}{{"rows that the batch inserts", false}, {"rows that the batch updates", true}} {
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			requireSameOwnerRepairs(t, storetest.Open(t), form.present)
+		})
+	}
+}
+
+func requireSameOwnerRepairs(t *testing.T, database *store.Store, present bool) {
+	t.Helper()
 	ctx := context.Background()
 	kinds := make([]string, len(unownedVectors))
 	ids := make([]string, len(unownedVectors))
 	for i, vector := range unownedVectors {
 		kinds[i], ids[i] = vector.kind, vector.id
 	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into embeddings (kind, id, text_snapshot, content_hash)
-		select kind, id, 'a vector of no owner', md5(id) from unnest($1::text[], $2::text[]) as v (kind, id)`,
-		kinds, ids); err != nil {
-		t.Fatalf("write the rows of the vectors of no owner: %v", err)
+	if present {
+		if _, err := database.Pool.Exec(ctx, `
+			insert into embeddings (kind, id, text_snapshot, content_hash)
+			select kind, id, 'a vector of no owner', md5(id) from unnest($1::text[], $2::text[]) as v (kind, id)`,
+			kinds, ids); err != nil {
+			t.Fatalf("write the rows of the vectors of no owner: %v", err)
+		}
 	}
 	write := func(batched bool) (repairs []string, copies int) {
 		t.Helper()
@@ -370,21 +384,22 @@ func TestTheBatchCopyQueuesTheRepairsThePerRowCopyQueues(t *testing.T) {
 		}
 		defer tx.Rollback(context.WithoutCancel(ctx))
 		if batched {
-			if _, err := tx.Exec(ctx, `alter table public.embeddings disable trigger meaning_vectors_update`); err != nil {
+			if _, err := tx.Exec(ctx, `alter table public.embeddings disable trigger meaning_vectors_insert, disable trigger meaning_vectors_update`); err != nil {
 				t.Fatal(err)
 			}
 		}
 		if _, err := tx.Exec(ctx, `
-			update embeddings e set embedding = array_fill(0.01::real, array[1536])::vector, model = 'seed-test'
+			insert into embeddings (kind, id, text_snapshot, content_hash, model, embedding)
+			select kind, id, 'a vector of no owner', md5(id), 'seed-test', array_fill(0.01::real, array[1536])::vector
 			  from unnest($1::text[], $2::text[]) as v (kind, id)
-			 where e.kind = v.kind and e.id = v.id`, kinds, ids); err != nil {
+			on conflict (kind, id) do update set model = excluded.model, embedding = excluded.embedding`, kinds, ids); err != nil {
 			t.Fatalf("write the vectors of no owner: %v", err)
 		}
 		if batched {
 			if _, err := tx.Exec(ctx, meaningVectorCopies, kinds, ids); err != nil {
 				t.Fatalf("copy the vectors of no owner as the seed does: %v", err)
 			}
-			if _, err := tx.Exec(ctx, `alter table public.embeddings enable trigger meaning_vectors_update`); err != nil {
+			if _, err := tx.Exec(ctx, `alter table public.embeddings enable trigger meaning_vectors_insert, enable trigger meaning_vectors_update`); err != nil {
 				t.Fatal(err)
 			}
 		}
