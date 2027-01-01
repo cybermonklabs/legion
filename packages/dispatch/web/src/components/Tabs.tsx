@@ -1,4 +1,4 @@
-import { Tab, TabList, Tabs as TabRoot } from "@legion/design/ui";
+import { MD_CLEARANCE_FOR_28, Tab, TabList, Tabs as TabRoot } from "@legion/design/ui";
 import { type KeyboardEvent, type ReactNode, useRef } from "react";
 
 import { Pill } from "./Pill";
@@ -70,7 +70,7 @@ export function Tabs<Id extends string>({
 
   return (
     <TabRoot
-      className={`${compact ? "mb-0" : "mb-3"} flex flex-wrap items-end gap-1 border-b border-border [overflow-anchor:none] md:any-pointer-coarse:gap-y-4`}
+      className={`${compact ? "mb-0" : "mb-3"} flex flex-wrap items-end gap-1 border-b border-border [overflow-anchor:none] ${MD_CLEARANCE_FOR_28}`}
       value={activeTab}
     >
       <TabList aria-label={ariaLabel} lineBelow={false}>

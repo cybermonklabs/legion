@@ -170,11 +170,10 @@ test("a document's page of an old version reviews nothing and says how to review
     await user.click(button);
     expect(button).toHaveFocus();
     await user.keyboard("{Enter}");
+    act(() => button.blur());
+    fireEvent.click(button, { detail: 1 });
+    expect(button, `${name}: a press in Safari, which gives a button no focus`).toHaveFocus();
   }
-  const requestChanges = screen.getByRole("button", { name: "Request changes" });
-  act(() => requestChanges.blur());
-  fireEvent.click(requestChanges, { detail: 1 });
-  expect(requestChanges, "a press in Safari, which gives a button no focus").toHaveFocus();
   expect(screen.getByText(reason)).toBeVisible();
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(review).not.toHaveBeenCalled();

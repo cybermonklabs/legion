@@ -1,4 +1,4 @@
-import { ChipText, PaletteScope, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Artifact, Ask } from "../../api/types";
@@ -10,8 +10,9 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import {
-  APPROVAL_NOT_REQUESTED_LABEL,
   ApprovalChip,
+  ApprovalText,
+  approvalRequested,
   approvalVersion,
   documentVersion,
 } from "../doc/ApprovalChip";
@@ -31,7 +32,7 @@ export interface ApprovalVersions {
 
 function approvalLinkVersion(document: Artifact, asks: readonly Ask[]): number | undefined {
   const approval = document.approval;
-  if (approval === undefined || approval.state === "draft") return undefined;
+  if (!approvalRequested(approval)) return undefined;
   if (approval.state !== "awaiting") return approvalVersion(approval);
   let named: number | undefined;
   for (const ask of asks) {
@@ -97,18 +98,8 @@ function StepState({
 }): ReactNode {
   const page = usePageWords();
   const { document } = entry;
-  if (document?.approval === undefined || document.approval.state === "draft") {
-    return (
-      <span className="flex min-w-0" {...page?.pageChrome}>
-        <PaletteScope name={page === null ? null : "page"}>
-          <ChipText
-            label={page?.CONTROL_LABELS.not_requested ?? APPROVAL_NOT_REQUESTED_LABEL}
-            tone="draft"
-            wrap
-          />
-        </PaletteScope>
-      </span>
-    );
+  if (document === undefined || !approvalRequested(document.approval)) {
+    return <ApprovalText size="page" wrap />;
   }
   const version =
     page === null || versions === undefined

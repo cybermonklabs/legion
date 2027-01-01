@@ -498,19 +498,6 @@ export const statusPill = {
 
 registerText("issue-status pill", STATUS_PILL_TEXT, STATUS_PILL_BG);
 
-export const approvalPill = {
-  approved: "border-success text-success",
-  awaiting: "border-warning-line text-warning-ink",
-  changes_requested: "border-danger text-danger",
-  draft: "border-dashed border-line-strong text-ink-secondary",
-  stale: "border-warning-line text-warning-ink",
-} as const;
-
-registerText("approved approval pill", SUCCESS_TEXT, SURFACE);
-registerText("awaiting approval pill", BADGE_HIGH_TEXT, SURFACE);
-registerText("changes-requested approval pill", DANGER_TEXT, SURFACE);
-registerText("stale approval pill", BADGE_HIGH_TEXT, SURFACE);
-
 registerText("urgency:blocking badge", BADGE_BLOCKING_TEXT, BADGE_BLOCKING_BG);
 registerText("urgency:high badge", BADGE_HIGH_TEXT, BADGE_HIGH_BG);
 registerText("urgency:med badge", BADGE_MED_TEXT, BADGE_MED_BG);

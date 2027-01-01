@@ -76,8 +76,10 @@ test("a token declared only in the dark block is no light token", () => {
   expect(planted.dark).toContain("--color-canvas");
 });
 
-test("collectClassTokens visits nested class records like askBlockPill.blocking.text and skips CONTRAST_CHECKS, ColorPair, PAGE_COLORS, THEME_COLORS, and THEME_TINTS", () => {
-  expect(classes.askBlockPill.blocking.text).toBe("text-badge-danger-ink");
+test("collectClassTokens visits class records inside class records and skips CONTRAST_CHECKS, ColorPair, PAGE_COLORS, THEME_COLORS, and THEME_TINTS", () => {
+  const planted = { pill: { blocking: { text: "text-planted bg-planted" } } };
+  expect(collectClassTokens([planted])).toEqual(new Set(["text-planted", "bg-planted"]));
+
   expect(classes.CONTRAST_CHECKS.map(({ description }) => description)).toContain(
     "urgency:blocking badge"
   );
@@ -87,7 +89,6 @@ test("collectClassTokens visits nested class records like askBlockPill.blocking.
   expect(classes.THEME_TINTS).toContain("details-scrim");
 
   const tokens = collectClassTokens(...DISPATCH_CLASS_MODULES);
-  expect(tokens).toContain("text-badge-danger-ink");
   expect(tokens).toContain("bg-details-scrim");
   for (const skipped of ["urgency:blocking", "badge", "slate-50", "page-paper", "details-scrim"]) {
     expect(tokens).not.toContain(skipped);

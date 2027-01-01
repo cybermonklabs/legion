@@ -36,7 +36,7 @@ const PAGE_CHOICE: Readonly<Record<ChoiceTone, { chosen: string; resting: string
     resting: "border-page-question bg-surface text-page-question",
   },
 };
-const PAGE_STATED: Readonly<Record<TextTone, string>> = {
+const PAGE_STATED: Readonly<Partial<Record<Look["tone"], string>>> = {
   danger: "border-border bg-surface-hover text-danger",
   draft: "border-dashed border-border-strong bg-transparent text-text-muted",
   muted: RESTING,
@@ -44,11 +44,14 @@ const PAGE_STATED: Readonly<Record<TextTone, string>> = {
   refused: "border-danger bg-transparent text-danger",
   success: "border-success bg-transparent text-success",
   waiting: "border-warning-line bg-attention-tint text-attention-text",
-};
+} satisfies Record<TextTone, string>;
 
-const SHAPE = "inline-flex max-w-full items-center justify-center gap-1 rounded-full border";
+const BOX = "inline-flex max-w-full items-center justify-center gap-1 border";
+const SHAPE = `${BOX} rounded-full`;
 const ONE_LINE = "shrink-0 whitespace-nowrap";
-const WRAPPED = "min-h-9 min-w-0 py-1 text-left wrap-anywhere md:min-h-7";
+const WRAPPING = "min-w-0 text-left wrap-anywhere";
+const WRAPPED = `min-h-9 py-1 md:min-h-7 ${WRAPPING}`;
+const IN_LINE = "rounded-xl px-[calc(0.5rem-1px)] py-[calc(0.25rem-1px)]";
 const CHOICE_WORDS = "px-3 text-sm";
 const SMALL_ON_PHONE = "px-2 text-xs md:px-3 md:text-sm";
 
@@ -66,7 +69,7 @@ function lookOf({ selected, size, smallOnPhone = false, tone, wrap }: Look): str
     return `${ONE_LINE} ${BAR_FACE[size]} text-xs font-medium ${edge} ${selected ? SELECTED[tone] : RESTING}`;
   }
   const face = wrap ? WRAPPED : `${ONE_LINE} ${CONTROL_FACE}`;
-  if (selected === undefined && tone !== "question") {
+  if (selected === undefined) {
     return `${face} px-2 text-xs font-medium ${PAGE_STATED[tone]}`;
   }
   const words = smallOnPhone ? SMALL_ON_PHONE : CHOICE_WORDS;
@@ -100,15 +103,25 @@ function Words({ label, title, value, wrap }: WordsProps) {
 
 export interface ChipTextProps {
   readonly label: string;
+  readonly size?: "line" | "page";
   readonly tone?: TextTone;
   readonly value?: MarkedValue | undefined;
   readonly wrap?: boolean;
 }
 
-export function ChipText({ label, tone = "neutral", value, wrap = false }: ChipTextProps) {
-  const look = lookOf({ selected: undefined, size: "page", tone, wrap });
+export function ChipText({
+  label,
+  size = "line",
+  tone = "neutral",
+  value,
+  wrap = false,
+}: ChipTextProps) {
+  const look =
+    size === "page"
+      ? `${SHAPE} ${lookOf({ selected: undefined, size, tone, wrap })}`
+      : `${BOX} ${IN_LINE} ${wrap ? WRAPPING : ONE_LINE} text-xs font-medium ${PAGE_STATED[tone]}`;
   return (
-    <span {...usePaletteMark()} className={`${SHAPE} ${look}`}>
+    <span {...usePaletteMark()} className={look}>
       <Words label={label} value={value} wrap={wrap} />
     </span>
   );

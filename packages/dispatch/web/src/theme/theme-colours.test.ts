@@ -348,17 +348,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "shell-classes.ts › unknownDotBorder": ["border=slate-400/slate-500"],
   "classes.ts › activeTabIndicatorBorder": ["border=sky-600/sky-400"],
   "classes.ts › activeTabIndicatorText": ["text=sky-700/sky-400"],
-  "classes.ts › approvalPill.approved": [
-    "border=emerald-700/emerald-400",
-    "text=emerald-700/emerald-400",
-  ],
-  "classes.ts › approvalPill.awaiting": ["border=amber-700/amber-400", "text=amber-800/amber-300"],
-  "classes.ts › approvalPill.changes_requested": [
-    "border=rose-700/rose-400",
-    "text=rose-700/rose-400",
-  ],
-  "classes.ts › approvalPill.draft": ["border=slate-300/slate-700", "text=slate-700/slate-300"],
-  "classes.ts › approvalPill.stale": ["border=amber-700/amber-400", "text=amber-800/amber-300"],
   "classes.ts › askBlockPill.blocking.bg": ["bg=rose-100/rose-900"],
   "classes.ts › askBlockPill.blocking.text": ["text=rose-800/rose-300"],
   "classes.ts › askBlockPill.high.bg": ["bg=slate-100/slate-800"],

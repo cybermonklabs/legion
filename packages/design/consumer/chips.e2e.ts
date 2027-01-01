@@ -197,6 +197,31 @@ for (const [width, small] of [
   });
 }
 
+for (const width of [390, 1440]) {
+  test(`text in a line is 24 px high at ${width} px, and wraps or is cut inside its room`, async ({
+    page,
+  }) => {
+    await open(page, width);
+    const drawn = await page
+      .getByRole("region", { exact: true, name: "page" })
+      .locator('[data-row="lines"] > span')
+      .evaluateAll((faces) =>
+        faces.map((face) => {
+          const words = face.querySelector("span");
+          const room = face.parentElement?.clientWidth ?? 0;
+          const { height, width: across } = face.getBoundingClientRect();
+          return {
+            cut: words !== null && words.scrollWidth > words.clientWidth,
+            height,
+            inRoom: across <= room,
+          };
+        })
+      );
+    const whole = { cut: false, height: 24, inRoom: true };
+    expect(drawn).toEqual([whole, whole, { ...whole, cut: true }, { ...whole, height: 40 }]);
+  });
+}
+
 test("the words of a chip that is wider than they are stand in its middle", async ({ page }) => {
   await open(page, 1440);
   const room = await row(page, "page", "wide").evaluate((chip) => {

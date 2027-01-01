@@ -1,4 +1,4 @@
-import { Chip, GrowingTextarea, PaletteScope, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { Chip, GrowingTextarea, MD_CLEARANCE_FOR_28, PaletteScope } from "@legion/design/ui";
 import {
   createContext,
   type KeyboardEvent,
@@ -122,7 +122,7 @@ export function RewriteInstructionsBox({
           ref={field}
           value={text}
         />
-        <div className={`flex flex-wrap items-center gap-2 ${XL_CLEARANCE_FOR_28}`}>
+        <div className={`flex flex-wrap items-center gap-2 ${MD_CLEARANCE_FOR_28}`}>
           {REWRITE_INSTRUCTIONS_WORDS.choices.map((choice) => (
             <Chip
               data-control={CONTROL.chip}

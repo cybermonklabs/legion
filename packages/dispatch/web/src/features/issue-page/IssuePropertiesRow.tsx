@@ -1,4 +1,4 @@
-import { ChipText, MD_CLEARANCE_FOR_28, PaletteScope, TextButton } from "@legion/design/ui";
+import { MD_CLEARANCE_FOR_28, PaletteScope, TextButton } from "@legion/design/ui";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
@@ -20,7 +20,7 @@ import {
   pageSegmentDoneBg,
 } from "../../theme/shell-classes";
 import { requestedDocument, useWaitingItems } from "../dashboard/useWaitingItems";
-import { ApprovalChip } from "../doc/ApprovalChip";
+import { ApprovalChip, ApprovalText, approvalRequested } from "../doc/ApprovalChip";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
@@ -62,7 +62,6 @@ export function IssuePropertiesRow({
   const stepHoldsPrimaryDocument = entries.some(
     (entry) => entry.document?.id === issue.primary_artifact_id
   );
-  const approval = documentArtifact?.approval;
 
   return (
     <div
@@ -108,13 +107,10 @@ export function IssuePropertiesRow({
         </span>
       ) : null}
       {}
-      {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : approval === undefined ||
-        approval.state === "draft" ? (
-        <span className="flex min-w-0" {...pageChrome}>
-          <PaletteScope name="page">
-            <ChipText label={CONTROL_LABELS.not_requested} tone="draft" wrap />
-          </PaletteScope>
-        </span>
+      {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : !approvalRequested(
+          documentArtifact.approval
+        ) ? (
+        <ApprovalText size="page" wrap />
       ) : (
         <ApprovalChip
           artifact={documentArtifact}

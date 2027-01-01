@@ -1,10 +1,11 @@
-import { Button, Chip } from "@legion/design/ui";
+import { Button, Chip, PaletteScope } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import type { AskUrgency } from "../../api/types";
 import { CONTROL } from "../../components/control-names";
 import { refusedFor } from "../../components/held-press";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../../components/list/urgency-words";
+import { useTooltips } from "../../components/tooltips";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { ComposerAllowMultiple } from "./ComposerAllowMultiple";
 
@@ -27,21 +28,24 @@ export function ComposerAskSettings({
   readonly sending: boolean;
   readonly urgency: AskUrgency;
 }): ReactNode {
+  const tooltips = useTooltips();
   return (
     <div className="min-w-0 space-y-3">
       <fieldset disabled={refusal !== undefined}>
         <legend className={`text-sm font-medium ${textSecondaryOnSurface}`}>Urgency</legend>
         <div className="mt-1 flex flex-wrap gap-1">
-          {ASK_URGENCIES_ASCENDING.map((value) => (
-            <Chip
-              data-control={CONTROL.chip}
-              key={value}
-              label={URGENCY_LABELS[value]}
-              onClick={() => onUrgencyChange(value)}
-              selected={urgency === value}
-              tone={value === "blocking" ? "danger" : "muted"}
-            />
-          ))}
+          <PaletteScope name={tooltips ? null : "page"}>
+            {ASK_URGENCIES_ASCENDING.map((value) => (
+              <Chip
+                data-control={CONTROL.chip}
+                key={value}
+                label={URGENCY_LABELS[value]}
+                onClick={() => onUrgencyChange(value)}
+                selected={urgency === value}
+                tone={value === "blocking" ? "danger" : "muted"}
+              />
+            ))}
+          </PaletteScope>
         </div>
       </fieldset>
       <ComposerAllowMultiple

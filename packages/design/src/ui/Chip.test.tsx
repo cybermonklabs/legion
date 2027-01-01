@@ -81,8 +81,12 @@ test("a question's colour is for a choice alone, and a draft's dashed edge for t
     <Chip key="1" label="Question" size="page" tone="question" />,
     // @ts-expect-error a draft has nothing to press
     <Chip key="2" label="Not requested" size="page" tone="draft" />,
+    // @ts-expect-error a choice is never a draft
+    <Chip key="3" label="Not requested" selected={false} size="page" tone="draft" />,
+    // @ts-expect-error text that nobody may press asks nothing
+    <ChipText key="4" label="Question" tone="question" />,
   ];
-  expect(wrong).toHaveLength(2);
+  expect(wrong).toHaveLength(4);
 });
 
 test("a chip takes the palette and the tooltips of the page around it", () => {
