@@ -27,7 +27,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"repository holds no such commit, and 409 DEPLOY_NOT_NEWEST for a deploy older than the program's " +
 			"current one, a new generation among them, or a generation below the program's newest. A repeat, the " +
 			"program's current commit again or a stored generation at its own commit, is answered from the stored " +
-			"row with no GitHub read, even where GitHub no longer holds the commit. A deploy is a " +
+			"row with no GitHub read, even where GitHub no longer holds the commit. A new deploy (201) appends one " +
+			"deploy.written, whose payload is the deploy, in the same transaction on each project that names the " +
+			"repository as its default or as one of its issues' own, and that event notifies nobody. After the commit, " +
+			"Dispatch appends one deploy.recorded, {repo, program, commit, deployed_at, source}, on each open issue of " +
+			"the repository that recorded, or whose check has, an unretracted result of a production or graph check " +
+			"that names this program or none, and publishes it on the issue's topic. A 200 appends neither. A deploy is a " +
 			"deployment-wide fact, so a credential scoped to one project is refused it.",
 		Handler:  (&Server{Server: s}).createDeployV2,
 		Resource: "deploys", Kind: core.KindCollectionForAPI,
