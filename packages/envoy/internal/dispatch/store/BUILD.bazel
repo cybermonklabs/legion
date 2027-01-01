@@ -100,7 +100,7 @@ _GENERATED_SQL = [
 # keep
 _CALIBRATION = ["TestTheNewestBaselineHasACalibrationOfItsOwn"]
 
-# keep: each reads every file of migrations/ and no database, so a new migration must run them in the required ci
+# keep: each checks the set of migrations and needs no database, so a new migration must run them in the required ci
 _MIGRATION_FILES = [
     "TestMigrationSetTakesNumbersThenTimestamps",
     "TestNoMigrationWritesAgainWhatAnotherWrote",

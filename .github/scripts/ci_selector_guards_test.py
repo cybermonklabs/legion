@@ -986,7 +986,7 @@ class KeptGraphTest(RequiredFixture):
         selected, queries = self.read('before.txt')
         self.assertEqual((['packages'], {self.reader, self.other}), (queries, selected('config/mode.txt')))
 
-    def test_a_change_that_a_route_census_reads_selects_it_at_any_size(self):
+    def test_a_change_that_a_route_census_reads_selects_it_small_or_medium(self):
         """A route census walks every route of Dispatch and judges what each answers, so a change in a package that an
         answer comes from reaches it, though the change touches no file of its package. #15158 turned both of these red
         at its head 0c6cf6fa, and main went red in the first once it landed."""
@@ -1034,38 +1034,55 @@ class KeptGraphTest(RequiredFixture):
 
 class ReachedGraphTestsTest(unittest.TestCase):
     """The required selection takes a medium test of GRAPH_TESTS that a change reaches, also where the change selects
-    each package of the graph's tests and so reads no graph, and asks the head for no package that it deleted."""
+    each package of the graph's tests and so reads no graph. It refuses a change after which the required job would no
+    longer run a test of GRAPH_TESTS, and asks the head for no package that it deleted."""
     medium = '//packages/envoy/internal/dispatch/api/tests/access:hidden_targets_test'
+    small = '//packages/envoy/internal/dispatch/api/tests/access:no_database_test'
+    other = '//packages/envoy/internal/dispatch/api/tests/access:other_medium_test'
+    access, store = 'packages/envoy/internal/dispatch/api/tests/access', 'packages/envoy/internal/dispatch/store'
 
-    def select(self, changed, head, *, reads_graph, reached=()):
-        selector = runpy.run_path(str(SCRIPT), run_name='ci_required_reached')
-        graphed = {selector['DISPATCH_WEB'], *(label[2:].partition(':')[0] for label in selector['GRAPH_TESTS'])}
-        old_tree, new_tree = {package: '040000' for package in graphed}, {package: '040000' for package in head}
-        inputs = (changed, changed & head, set(), set(), {}, old_tree, new_tree, [], False, False, (), {('x',)}, set())
+    def setUp(self):
+        self.selector = runpy.run_path(str(SCRIPT), run_name='ci_required_reached')
+        graph_tests = self.selector['GRAPH_TESTS']
+        self.assertIn(self.medium, graph_tests)
+        self.assertIn(self.small, graph_tests)
+        self.packages = {self.selector['DISPATCH_WEB'], self.store,
+                         *(label[2:].partition(':')[0] for label in graph_tests)}
+        # A tree's tests, each with its size and tags.
+        self.base = {label: ('medium' if label == self.medium else 'small', []) for label in graph_tests}
+        self.base.update({f'//{package}:small_test': ('small', []) for package in self.packages})
+        self.base[self.other] = ('medium', [])
+
+    def select(self, changed, head_packages, *, head=None, reads_graph=False, reached=(), macros=False):
+        head = self.base if head is None else head
+        old_tree = {package: '100644' for package in self.packages}
+        new_tree = {package: '100644' for package in head_packages}
+        inputs = (changed, changed & new_tree.keys(), set(), set(), {}, old_tree, new_tree, [], False, False, (),
+                  {('x',)}, set())
         queries = []
 
         def rows(query, cwd=None, **_):
+            tests = self.base if cwd else head
             if cwd is None:
                 queries.append(query)
+            sizes = re.search(r'attr\(size, "\^\(?([a-z|]+)\)?\$"', query)
             found = []
             for package in re.findall(r'//([^\s:]+):\*', query):
                 found.append({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:BUILD.bazel'}})
-                tests = [f'//{package}:small_test'] if '"^small$"' in query else []
-                if '"^medium$"' in query and package == self.medium[2:].partition(':')[0]:
-                    tests += [self.medium, '//packages/envoy/internal/dispatch/api/tests/access:other_medium_test']
-                found += [{'type': 'RULE', 'rule': {'name': label, 'ruleClass': 'go_test', 'attribute': []}}
-                          for label in tests]
+                found += [{'type': 'RULE', 'rule': {'name': label, 'ruleClass': 'go_test', 'attribute': [
+                    {'name': 'tags', 'stringListValue': tags}]}} for label, (size, tags) in sorted(tests.items())
+                          if label[2:].partition(':')[0] == package and (not sizes or size in sizes[1].split('|'))]
             return [(str(row), row) for row in found]
 
         answers = {
             'changed_inputs': inputs, 'vet_status_pipe': None, 'census_inputs': None, 'census_wanted': False,
             'routes_removed': False, 'mutants_changed': False, 'related_targets': set(), 'path_targets': set(),
             'reads_dispatch_graph': reads_graph, 'dispatch_graph': ({}, set()), 'broken_dispatch_rows': '',
-            'dispatch_readers': set(reached), 'macros_changed': False, 'go_imports_changed': False,
+            'dispatch_readers': set(reached), 'macros_changed': macros, 'go_imports_changed': False,
             'workspace_changed': False, 'comparison_workspace': 'base', 'gazelle_changed': False,
             'vet_native_modules': None, 'build_service': False, 'quarantined': set(), 'check_kept': None,
         }
-        select = selector['select']
+        select = self.selector['select']
         patched = {name: mock.Mock(return_value=value) for name, value in answers.items()}
         out = io.StringIO()
         with mock.patch.dict(select.__globals__, {**patched, 'query_rows': rows, 'ALWAYS_REQUIRED': set()}), \
@@ -1074,21 +1091,39 @@ class ReachedGraphTestsTest(unittest.TestCase):
         return set(out.getvalue().split()), queries
 
     def test_a_reached_medium_test_runs(self):
-        store, package = 'packages/envoy/internal/dispatch/store', self.medium[2:].partition(':')[0]
-        selected, _ = self.select({store}, {store, package}, reads_graph=True, reached={self.medium})
-        self.assertEqual({f'//{store}:small_test', self.medium}, selected)
+        selected, _ = self.select({self.store}, self.packages, reads_graph=True, reached={self.medium})
+        self.assertEqual({f'//{self.store}:small_test', self.medium}, selected)
 
     def test_a_change_of_each_graphed_package_runs_the_medium_tests(self):
-        selector = runpy.run_path(str(SCRIPT))
-        graphed = {selector['DISPATCH_WEB'], *(label[2:].partition(':')[0] for label in selector['GRAPH_TESTS'])}
-        selected, _ = self.select(graphed, graphed, reads_graph=False)
+        selected, _ = self.select(self.packages, self.packages)
         self.assertIn(self.medium, selected)
-        self.assertNotIn('//packages/envoy/internal/dispatch/api/tests/access:other_medium_test', selected)
+        self.assertNotIn(self.other, selected)
+
+    def test_a_change_that_keeps_each_test_of_the_graph_passes(self):
+        selected, _ = self.select({self.access}, self.packages, reads_graph=True)
+        self.assertEqual({f'//{self.access}:small_test', self.small}, selected)
+
+    def test_a_change_after_which_the_required_job_would_not_run_a_test_of_the_graph_is_refused(self):
+        for label, change in ((self.medium, None), (self.medium, ('medium', ['manual'])),
+                              (self.medium, ('large', [])), (self.small, None), (self.small, ('small', ['manual']))):
+            for macros in (False, True):
+                with self.subTest(label=label, change=change, macros=macros):
+                    head = {name: value for name, value in self.base.items() if name != label}
+                    if change:
+                        head[label] = change
+                    with self.assertRaises(SystemExit) as refusal:
+                        self.select({self.store} if macros else {self.access}, self.packages, head=head,
+                                    reads_graph=True, macros=macros)
+                    self.assertIn(f'GRAPH_TESTS names {label},', str(refusal.exception))
+
+    def test_a_change_that_deletes_the_package_of_a_test_of_the_graph_is_refused(self):
+        with self.assertRaises(SystemExit) as refusal:
+            self.select({self.store, self.access}, self.packages - {self.access}, reads_graph=True)
+        self.assertIn(f'The change removes the package of {self.medium}', str(refusal.exception))
 
     def test_a_reached_test_whose_package_the_head_deleted_is_not_asked_of_the_head(self):
-        package = self.medium[2:].partition(':')[0]
-        selected, queries = self.select({'packages/envoy/internal/dispatch/store'},
-                                        {'packages/envoy/internal/dispatch/store'}, reads_graph=True,
-                                        reached={self.medium})
-        self.assertNotIn(self.medium, selected)
-        self.assertEqual([], [query for query in queries if f'//{package}:' in query])
+        web = self.selector['DISPATCH_WEB']
+        selected, queries = self.select({self.store, web}, self.packages - {web}, reads_graph=True,
+                                        reached={f'//{web}:small_test'})
+        self.assertEqual({f'//{self.store}:small_test'}, selected)
+        self.assertEqual([], [query for query in queries if f'//{web}:' in query])

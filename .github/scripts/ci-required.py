@@ -123,12 +123,13 @@ DISPATCH_TEST_INPUTS = {
 # the daemon's go.mod and go.sum, which it reads through //:go_work, and it builds the daemon's packages, so a change in
 # any of them must select it.
 LEGIOND_TEST = '//packages/daemon/cmd/legiond:legiond_test'
-# A route census walks every route of Dispatch's server and judges what each takes or answers, so a change in any package
-# that a route's handler or answer comes from can turn it red, though the change touches no file of the census's package.
-# #15158 turned the first two red at its head 0c6cf6fa through changes in other packages, and main went red in the first
-# once it landed. The graph selects each, of any size: a medium one runs in the required job, which runs small and medium
-# tests. The parts of api/tests/routes that walk the routes against a database are not here: their 41 targets ran for
-# 851 s in all, and no timed required run shows yet what they would add to it.
+# A route census walks every route of Dispatch's server and judges what each takes or answers, so a change in any
+# package that a route's handler or answer comes from can turn it red, though the change touches no file of the
+# census's package. #15158 turned the first two red at its head 0c6cf6fa through changes in other packages, and main
+# went red in the first once it landed. The graph selects each that a change reaches, small or medium: the required
+# job runs both sizes. A change must keep each a test that the required job runs (check_graph_tests). The parts of
+# api/tests/routes that walk the routes against a database are not here: their 41 targets ran for 851 s in all, and
+# no timed required run shows yet what they would add to it.
 ROUTE_CENSUSES = {
     f'//{DISPATCH_API}/tests/issues:no_database_test',  # TestEachTextOfAReadHasATreeOrAReason
     f'//{DISPATCH_API}/tests/access:hidden_targets_test',  # TestEvery*V2*AnswersAHiddenTargetAsOneThatNobodyHas*
@@ -1327,6 +1328,17 @@ def check_kept(omitted, packages):
                  'request.')
 
 
+def check_graph_tests(unselected):
+    """Refuse the change where a test of GRAPH_TESTS that it could change is no longer a small or medium nonmanual test
+    of the head. The graph's query names each, so the graph of the next base would fail to load without it, or the
+    required job would no longer run it."""
+    present = (query_labels(set(), 'required', related=unselected) |
+               query_labels(set(), 'required medium', related=unselected))
+    if gone := sorted(unselected - present):
+        sys.exit(f'GRAPH_TESTS names {", ".join(gone)}, which the change removes or renames, tags manual or makes '
+                 'large. First merge a selector that no longer names it.')
+
+
 WORKSPACE_GUARDS = ('//bazel/go:check_go_modules_listed', '//bazel/go:check_go_pins', '//bazel/go:check_go_work_sum')
 
 
@@ -1414,7 +1426,7 @@ def select(base, head, mode='required'):
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
      notes_changed, path_patterns, dispatch_inputs, script_tests) = changed_inputs(
          base, head, exclude_docs=mode == 'medium')
-    related, previous, guarded, whole, reached = set(), set(), set(), set(), set()
+    related, previous, guarded, whole, reached, watched = set(), set(), set(), set(), set(), set()
     order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
     extra_tests = set()
     if mode == 'required':
@@ -1426,7 +1438,8 @@ def select(base, head, mode='required'):
         mutants = MUTANT_READERS if mutants_changed(base, head, paths) else {}
         compared = (related_targets(changed, old_tree, script_tests, census) | path_targets(path_patterns, old_tree) |
                     labels_in(removed, old_tree) | labels_in(mutants, old_tree))
-        gone = sorted(label for label in compared
+        graphed = {label for label in GRAPH_TESTS if label_package(label) in old_tree}
+        gone = sorted(label for label in compared | graphed
                       if label[2:].partition(':')[0] not in new_tree and label not in DEMOTION_EXCEPTIONS)
         if gone:
             sys.exit(f'The change removes the package of {", ".join(gone)}')
@@ -1450,7 +1463,11 @@ def select(base, head, mode='required'):
             reached = set(GRAPH_TESTS)
         # A test that the head deleted with its package runs nowhere.
         reached = {label for label in reached if label_package(label) in new_tree}
-        if macros_changed(base, head):
+        macros = macros_changed(base, head)
+        # The graph's query names each test of GRAPH_TESTS, so a change that could remove or rename one of the base's,
+        # tag it manual or make it large must keep it a test that the required job runs (check_graph_tests).
+        watched = graphed if macros else {label for label in graphed if label_package(label) in changed}
+        if macros:
             compared |= labels_in(RELATED_TESTS, old_tree)
             guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related - reached
                        if label[2:].partition(':')[0] not in packages | whole}
@@ -1467,6 +1484,8 @@ def select(base, head, mode='required'):
     # test_sizes): take each that the graph reached, and its shards, as that query takes a related test.
     if mode == 'required' and (larger := reached & GRAPH_TESTS - labels):
         labels |= query_labels(set(), 'required medium', related=larger)
+    if watched - labels:
+        check_graph_tests(watched - labels)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
