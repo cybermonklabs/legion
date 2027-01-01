@@ -205,6 +205,7 @@ A cut request still has one access-log line, its own.
 A `GET` or `HEAD` whose answer's header has not reached net/http 20 s after the answer boundary received it ends there.
 Its request's context ends with the deadline as its cause, so a database call it started returns at once and Postgres cancels the statement.
 The client gets `503` with `Retry-After: 1`, `Cache-Control: no-store` and the server's error body, whose `code` is `REQUEST_TIMEOUT` and whose `error` names the bound that ended the read.
+It carries the headers that Dispatch puts on every answer to that request, as the fixed 500 below does.
 Dispatch's TypeScript clients send the `GET` again after that answer.
 
 The deadline does not reach these answers:
@@ -261,7 +262,10 @@ The deadline ends with its request and does not reach the next request on a reus
 ## Handler panics
 
 Every mount has recovery for unexpected panics on its request's handler goroutine.
-Before the header reaches net/http, recovery discards stale headers, keeping a `Connection: close` the server set, and sends one 500 with this fixed JSON body:
+Before the header reaches net/http, recovery discards the headers the handler set and sends one 500 with the fixed JSON body below.
+The 500 keeps the headers that Dispatch puts on every answer to the request: the `Link` to the API document or to the `/api/v2` route, `Deprecation`, `Dispatch-Token-Expires`, `Dispatch-Caller` and a `Connection: close` the server set.
+A `Link` to a next page goes, since the page before it was not sent.
+Its `Cache-Control` is `no-store` for a `GET` or `HEAD`, and `private, no-cache` for any other method.
 
 ```json
 {"code":"INTERNAL","error":"internal server error"}

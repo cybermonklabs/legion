@@ -24,6 +24,12 @@
 // answers or declares, but a recovered panic keeps its fixed 500. Once the 503 has taken the
 // answer's place, an http.ErrAbortHandler counts as the handler's return: a layer aborts where its
 // write is refused, and the 503 still goes out whole.
+//
+// Both fixed answers drop what the handler set and keep what Dispatch's layers put on every answer
+// to the request: the Link to the API document or to the successor route, Deprecation,
+// Dispatch-Token-Expires, Dispatch-Caller and Connection: close. A Link to a next page goes, since
+// the page before it was not sent. The 500 says no-store to a read alone: a browser can lose the body
+// of a refused write that carries it.
 package httpanswer
 
 import (
@@ -34,6 +40,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -386,7 +393,7 @@ func (w *writer) answerPanic(r *http.Request, recovered any, panics *metrics.Cou
 	if answered {
 		label = "500"
 		w.observation.Record(accesslog.Panic500)
-		w.answerInternal()
+		w.answerInternal(r.Method)
 	} else {
 		w.observation.Record(accesslog.PanicAborted)
 	}
@@ -396,8 +403,12 @@ func (w *writer) answerPanic(r *http.Request, recovered any, panics *metrics.Cou
 	return answered
 }
 
-func (w *writer) answerInternal() {
-	w.answerFixed(http.StatusInternalServerError, internalBody)
+func (w *writer) answerInternal(method string) {
+	policy := "private, no-cache"
+	if method == http.MethodGet || method == http.MethodHead {
+		policy = "no-store"
+	}
+	w.answerFixed(http.StatusInternalServerError, internalBody, [2]string{"Cache-Control", policy})
 }
 
 func (w *writer) answerReadDeadline(cause readDeadlineCause) {
@@ -410,11 +421,9 @@ func (w *writer) answerFixed(status int, body string, headers ...[2]string) {
 	w.status, w.heldLen = 0, 0
 	w.setKind(Whole)
 	header := w.Header()
-	closing := httpguts.HeaderValuesContainsToken(header.Values("Connection"), "close")
+	kept := layerHeaders(header)
 	clear(header)
-	if closing {
-		header.Set("Connection", "close")
-	}
+	maps.Copy(header, kept)
 	header.Set("Content-Type", "application/json")
 	header.Set("X-Content-Type-Options", "nosniff")
 	for _, pair := range headers {
@@ -424,6 +433,24 @@ func (w *writer) answerFixed(status int, body string, headers ...[2]string) {
 	w.WriteHeader(status)
 	written, _ := io.WriteString(w, body)
 	w.observation.FixedBody = int64(written)
+}
+
+func layerHeaders(header http.Header) http.Header {
+	kept := http.Header{}
+	for _, name := range [...]string{"Deprecation", "Dispatch-Caller", "Dispatch-Token-Expires"} {
+		if values := header.Values(name); len(values) > 0 {
+			kept[name] = values
+		}
+	}
+	for _, link := range header.Values("Link") {
+		if strings.Contains(link, `rel="service-desc"`) || strings.Contains(link, `rel="successor-version"`) {
+			kept.Add("Link", link)
+		}
+	}
+	if httpguts.HeaderValuesContainsToken(header.Values("Connection"), "close") {
+		kept.Set("Connection", "close")
+	}
+	return kept
 }
 
 func (w *writer) flushLast(head bool) {

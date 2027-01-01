@@ -210,7 +210,7 @@ func takeGraphBeforeStoreClass(t *testing.T, database *Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	for _, file := range []string{kindsRestatement + ".down.sql", probeRestatement + ".down.sql", beforeStoreClass + ".up.sql"} {
 		if _, err := tx.Exec(ctx, readMigrationText(t, file)); err != nil {
 			t.Fatalf("run %s: %v", file, err)

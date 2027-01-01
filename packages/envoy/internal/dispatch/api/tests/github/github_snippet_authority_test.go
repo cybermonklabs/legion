@@ -406,6 +406,7 @@ func TestASnippetReadWhoseTokenRefreshOutlivesTheDefaultSendsItsLines(t *testing
 	requireLines(t, answer, apitest.SnippetCommit, 10, 12)
 }
 
+//nolint:paralleltest // logtest.SetDefault replaces the process's logger.
 func TestASnippetReadThatTheReadDeadlineEndsWritesNoWarnLine(t *testing.T) {
 	rig := newSnippetAuthorityRig(t, "PRIVATE")
 	rig.Connect(t, "alice", 10)

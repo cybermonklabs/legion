@@ -19,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -948,7 +949,7 @@ func TestAnAgentViewIsCountedUntilItsReplayRetryReturned(t *testing.T) {
 	fake.Set(retryAt)
 	testwait.Receive(t, "the view to ask for its replay again", source.retrying)
 
-	client.Send(t, access.LiveUnsubscribe{Type: "unsubscribe", Sub: "agent"})
+	client.Send(t, live.LiveUnsubscribe{Type: "unsubscribe", Sub: "agent"})
 	testwait.Receive(t, "the ended view to cancel its retry", source.cancelled)
 	uncounted := make(chan struct{})
 	go func() {

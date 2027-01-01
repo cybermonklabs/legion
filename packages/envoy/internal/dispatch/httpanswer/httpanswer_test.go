@@ -609,16 +609,28 @@ func TestProductionAnswerBounds(t *testing.T) {
 
 func TestInvalidAnswerKindReturnsFixedInternalError(t *testing.T) {
 	t.Parallel()
-	server := httptest.NewServer(Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { Declare(w, Kind(255)) }), Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}))
+	server := httptest.NewServer(Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=31536000")
+		Declare(w, Kind(255))
+	}), Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}))
 	defer server.Close()
-	response, err := server.Client().Get(server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = response.Body.Close() }()
-	body, err := io.ReadAll(response.Body)
-	if err != nil || response.StatusCode != 500 || string(body) != "{\"code\":\"INTERNAL\",\"error\":\"internal server error\"}\n" {
-		t.Fatalf("invalid kind = %d %q %v", response.StatusCode, body, err)
+	for method, policy := range map[string]string{http.MethodGet: "no-store", http.MethodPost: "private, no-cache"} {
+		request, err := http.NewRequestWithContext(t.Context(), method, server.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := server.Client().Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil || response.StatusCode != 500 || string(body) != "{\"code\":\"INTERNAL\",\"error\":\"internal server error\"}\n" {
+			t.Errorf("%s of an invalid kind = %d %q %v", method, response.StatusCode, body, err)
+		}
+		if got := response.Header.Get("Cache-Control"); got != policy {
+			t.Errorf("the fixed 500 of a %s carries Cache-Control %q, want %q", method, got, policy)
+		}
 	}
 }
 

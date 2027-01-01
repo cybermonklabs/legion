@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func TestAStreamedListingOutlivesTheDefaultFromItsStart(t *testing.T) {
@@ -115,6 +117,38 @@ func TestThePersonLookupOfAPinnedListingTakesNoneOfTheStreamsBound(t *testing.T)
 	response := statements.Read(t, handler, request, map[string]time.Duration{access.SessionOfAnotherPersonSQL("$1", "$2"): bound})
 	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != "[]" {
 		t.Fatalf("a pinned listing whose person lookup and first fetch take %s each answered %d %s, want 200 with no issue", bound, response.Code, response.Body.String())
+	}
+}
+
+func TestAPageCutAfterItsNextLinkNamesNoNextPage(t *testing.T) {
+	t.Parallel()
+	statements := &apitest.SlowStatements{Clock: clocktest.New(time.Now())}
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: statements})
+	for _, created := range []struct {
+		path string
+		body map[string]any
+	}{
+		{"/api/v1/projects", map[string]any{"key": "RDN", "name": "Read bounds"}},
+		{"/api/v1/issues", map[string]any{"project": "RDN", "title": "The first changed issue", "force": true}},
+		{"/api/v1/issues", map[string]any{"project": "RDN", "title": "The second changed issue", "force": true}},
+	} {
+		if answer := apitest.DispatchRequest(t, handler, http.MethodPost, created.path, created.body, "alice"); answer.Code != http.StatusCreated {
+			t.Fatalf("POST %s answered %d %s, want 201", created.path, answer.Code, answer.Body.String())
+		}
+	}
+	apitest.SeedExec(t, database, "give each issue a text whose display tree the page reads after its link", `
+		insert into issue_components (issue_key, mode, reason) select key, 'none', 'no component of ' || key from issues where project_key = 'RDN'
+		on conflict (issue_key) do update set mode = excluded.mode, reason = excluded.reason`)
+	page := func(slow map[string]time.Duration) *httptest.ResponseRecorder {
+		request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/issues?project=RDN&changed_after=0&limit=1", nil, "alice")
+		request.Header.Set(texttrees.Header, "1")
+		return statements.Read(t, handler, request, slow)
+	}
+	if cut := page(map[string]time.Duration{texttrees.ReadStatement: time.Minute}); cut.Code != http.StatusServiceUnavailable || len(cut.Header().Values("Link")) != 0 {
+		t.Errorf("a page cut after its link answered %d with Link %q, want 503 and no link to a next page", cut.Code, cut.Header().Values("Link"))
+	}
+	if whole := page(nil); whole.Code != http.StatusOK || !strings.Contains(whole.Header().Get("Link"), `rel="next"`) {
+		t.Errorf("the same page in time answered %d with Link %q, want 200 and the next page", whole.Code, whole.Header().Values("Link"))
 	}
 }
 
