@@ -28,6 +28,8 @@ export const FORM_MEMBER = "envoy_member";
 
 export const FORM_REPLACES = "envoy_replaces";
 
+export const ANSWER_PROJECTS_REQUIRED = "projects_required";
+
 export const PATH_TRY_AGAIN = "try_again";
 
 export const PATH_ANOTHER_LIST = "another_list";

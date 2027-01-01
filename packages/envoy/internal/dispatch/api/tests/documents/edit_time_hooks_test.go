@@ -305,7 +305,7 @@ func TestAnEditKeepsWhatAPageTypedSinceItsLoad(t *testing.T) {
 			if err := rig.documents.ReleaseRoomPersistenceHold(document.id); err != nil {
 				t.Errorf("release the held room's persistence: %v", err)
 			}
-			if err := rig.documents.IdleForTest(testwait.Context(t)); err != nil {
+			if err := rig.documents.IdleForTest(testwait.GiveUpContext(t)); err != nil {
 				t.Errorf("drain the held room before closing its page: %v", err)
 			}
 			page.CloseAndWait(t)
@@ -652,7 +652,7 @@ func TestAnEditKeepsItsCopyOfARoomThatCloses(t *testing.T) {
 					_, open := rig.documents.ResidentRoomHead(document.id)
 					return document.id, !open
 				})
-				if err := rig.documents.IdleForTest(testwait.Context(t)); err != nil {
+				if err := rig.documents.IdleForTest(testwait.GiveUpContext(t)); err != nil {
 					t.Fatalf("await the end of the failed room's close: %v", err)
 				}
 			},
