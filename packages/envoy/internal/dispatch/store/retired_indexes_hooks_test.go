@@ -116,7 +116,7 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 		store := openTestStore(t)
 		ctx := t.Context()
 		wantDropped := withNarrowIndexes(retiredGraph)
-		covering := []string{"public.user_threads_unread_covering", "public.user_threads_dismissed_covering", "public.issues_rank_list_order"}
+		covering := []string{"public.user_threads_unread_covering", "public.user_threads_dismissed_covering", "public.issues_rank_list_order", "public.comments_artifact_created"}
 		checkNarrowIndexes := func(wantNarrow bool) {
 			t.Helper()
 			for _, name := range narrowIndexes {
@@ -169,9 +169,11 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 		{"unread", "user_threads", "thread_id", "public.user_threads_unread", "user_threads_unread_covering", "public.user_threads_dismissed", "public.user_threads_dismissed_covering",
 			[]string{retiredGraph}, narrowIndexes},
 		{"dismissed", "user_threads", "thread_id", "public.user_threads_dismissed", "user_threads_dismissed_covering", "public.user_threads_unread", "public.user_threads_unread_covering",
-			[]string{retiredGraph, "public.user_threads_unread"}, []string{"public.user_threads_dismissed", "public.issues_rank_order"}},
+			[]string{retiredGraph, "public.user_threads_unread"}, []string{"public.user_threads_dismissed", "public.issues_rank_order", "public.comments_artifact_id"}},
 		{"rank", "issues", "key", "public.issues_rank_order", "issues_rank_list_order", "public.user_threads_dismissed", "public.user_threads_dismissed_covering",
-			[]string{retiredGraph, "public.user_threads_unread", "public.user_threads_dismissed"}, []string{"public.issues_rank_order"}},
+			[]string{retiredGraph, "public.user_threads_unread", "public.user_threads_dismissed"}, []string{"public.issues_rank_order", "public.comments_artifact_id"}},
+		{"comments of a document", "comments", "created_at", "public.comments_artifact_id", "comments_artifact_created", "public.issues_rank_order", "public.issues_rank_list_order",
+			[]string{retiredGraph, "public.user_threads_unread", "public.user_threads_dismissed", "public.issues_rank_order"}, []string{"public.comments_artifact_id"}},
 	} {
 		t.Run(pair.name, func(t *testing.T) {
 			for _, failure := range []struct {
