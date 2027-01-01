@@ -47,8 +47,11 @@ export function TriggerList(
     "asChild" | "className" | "ref" | "render"
   >
 ): ReactNode {
+  const { children, ...rest } = props;
   return (
-    <ComposerPrimitive.Unstable_TriggerPopover {...props} ref={keepInSight} render={SURFACE} />
+    <ComposerPrimitive.Unstable_TriggerPopover {...rest} asChild ref={keepInSight}>
+      <Listbox {...SURFACE.props}>{children}</Listbox>
+    </ComposerPrimitive.Unstable_TriggerPopover>
   );
 }
 
