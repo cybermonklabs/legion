@@ -8,13 +8,14 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPut,
 	Pattern: "/api/v1/issues/{key}/steps/{id}",
-	Caller:  core.CallerRule{Kind: core.CallerStepWriterForAPI, Record: "a step record"},
-	Sight:   core.SightPathForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerStepWriter, Record: "a step record"},
+	Sight:   routing.SightPath,
 	Description: fmt.Sprintf("Write one run of one step of the issue's workflow {actor, task?, step?, kind?, role?, type?, agent?, session?, model?, set_model?, answers?, profile?, generation?, started_at?, ended_at?, result?, returned_to?, report?, repo?, pull_request?, end_commit?}: the Legion daemon writes it at the run's start and at its end under one id, the uuid it derives for the run. Each field the record does not hold yet is set and every field it holds is left, but returned_to, which only the write that sets the result sets, so a start and an end land in either order and a write sent again changes nothing; a field left out or null states nothing, and so does an empty text, while returned_to 0 names place 0, the retro's. The first write of a run names its task, step, kind, role and generation. set_model names the model the role set its agent to. answers lists each model that answered the agent's calls during the run, each {model, calls}. It holds at most %d entries, each model once with 1 call or more, or the write is 400 STEP_INPUT. answers [] states a run whose agent made no call. profile names the role profile the launch of the run's agent ran (Legion's legacy or rebuilt), in the form of an agent's text. repo and pull_request name the pull request the run worked on, its repository as owner/name and its number from 1, stated together or not at all, or the write is 400 STEP_INPUT. end_commit is the head an acceptance a person records accepts ("+commitid.Words+"), which it names here; the daemon's write takes none, and PUT /issues/{key}/steps/{id}/commit-set sets a run's commits. "+
 		"A daemon writes as session legion-daemon:<PROJECT> using a broker token that proves that session and holds legion-status, even if the request changes nothing. If PROJECT is not the issue's project, the token must also name PROJECT. Among writers that the route's earlier checks admit, Dispatch refuses an unauthorized writer with 403 STEP_WRITER. "+
 		"Only a credential proving the same daemon session can add or change repo or pull_request on a run made by a proven daemon session (403 STEP_WRITER otherwise). "+
@@ -24,8 +25,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	},
 	GoingExempt: goingWriteLegionRecord,
 	Successor:   core.SuccessorIs(http.MethodPut, "/issues/{key}/steps/{id}"),
-	WriteClass:  core.ScopeProjectForAPI,
-	ID:          &core.IdRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
+	WriteClass:  routing.ScopeProject,
+	ID:          &routing.IDRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: model.StepRecord{}, Request: stepWriteInput{},
 	},
