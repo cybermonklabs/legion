@@ -54,6 +54,11 @@ func (s *Service) takePreload(room string) (guardedLoadResult, admissionRenderin
 	return loaded, rendered, true
 }
 
+const (
+	admissionBound    = 20 * time.Second
+	boundWithLoadWait = loadWait + admissionBound
+)
+
 const documentSchemaCloseCode = contracts.DocumentSchemaCloseCode
 
 const documentNewerContentCloseCode = contracts.DocumentNewerContentCloseCode
@@ -216,7 +221,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.refuseBusy(w, r, room, unreadCharge)
 		return
 	}
-	httpanswer.DeclareReadBound(w, loadWait+admissionBound)
+	httpanswer.DeclareReadBound(w, boundWithLoadWait)
 	charge, fits, err := s.reserveRoom(r.Context(), room)
 	if !fits {
 		s.releaseConnection()

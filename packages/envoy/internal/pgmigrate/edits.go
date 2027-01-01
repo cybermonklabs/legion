@@ -12,6 +12,7 @@ type EditCheck struct {
 	Compared  int
 	Unchanged int
 	Declared  int
+	Covered   int
 	Withdrawn []Identity
 	Refusals  []error
 }
@@ -23,10 +24,19 @@ type Withdrawn struct {
 	Identity Identity
 }
 
+// CheckEdits compares each migration of base with head's file of its version. Head may leave out a
+// file whose identity and text its newest baseline covers, and an older baseline of which that one
+// keeps every record.
 func CheckEdits(store string, base, head []Migration, withdrawn ...Withdrawn) *EditCheck {
 	byVersion := make(map[int]Migration, len(head))
 	for _, migration := range head {
 		byVersion[migration.Version] = migration
+	}
+	covered := map[int]Covered{}
+	if newest, ok := NewestBaseline(head); ok {
+		for _, c := range newest.Baseline.Covers {
+			covered[c.Version] = c
+		}
 	}
 	check := &EditCheck{Store: store, Compared: len(base)}
 	taken := make(map[int]Identity, len(withdrawn))
@@ -47,6 +57,8 @@ func CheckEdits(store string, base, head []Migration, withdrawn ...Withdrawn) *E
 		case isWithdrawn && ok:
 		case isWithdrawn && file.Identity() == gone:
 			check.Withdrawn = append(check.Withdrawn, gone)
+		case !ok && covers(covered, file):
+			check.Covered++
 		case !ok:
 			check.Refusals = append(check.Refusals, fmt.Errorf(
 				"the base holds %s and this head has no migration of version %d: every database that ran it keeps a version no file of this head names; keep the file",
@@ -91,6 +103,14 @@ func CheckEdits(store string, base, head []Migration, withdrawn ...Withdrawn) *E
 	return check
 }
 
+func covers(covered map[int]Covered, file Migration) bool {
+	if file.Baseline == nil {
+		c, ok := covered[file.Version]
+		return ok && c.Identity == file.RecordedIdentity() && file.acceptsText(c.Applied)
+	}
+	return !slices.ContainsFunc(file.Baseline.Covers, func(c Covered) bool { return covered[c.Version] != c })
+}
+
 func chainLine(base Migration, i int) Identity {
 	if i < len(base.Replaces) {
 		return base.Replaces[i]
@@ -122,6 +142,9 @@ func (c *EditCheck) Write(w io.Writer) {
 	}
 	_, _ = fmt.Fprintf(w, "edited-migrations: %s: compared the %d migrations the base holds: %d unchanged, %d edited accepting what the base records, %d refused\n",
 		c.Store, c.Compared, c.Unchanged, c.Declared, len(c.Refusals))
+	if c.Covered > 0 {
+		_, _ = fmt.Fprintf(w, "edited-migrations: %s: COVERED: this head holds %d of them no longer, and its baseline covers them\n", c.Store, c.Covered)
+	}
 	for _, gone := range c.Withdrawn {
 		_, _ = fmt.Fprintf(w, "edited-migrations: %s: WITHDRAWN %s: this head does not hold it, and its number stays taken\n", c.Store, gone)
 	}
