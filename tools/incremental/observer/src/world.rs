@@ -5173,7 +5173,7 @@ mod tests {
                 let root = std::env::temp_dir().join(format!("observer-before-{}-{at}-{n}", std::process::id()));
                 std::fs::create_dir_all(&root).unwrap();
                 let root = root.canonicalize().unwrap();
-                let settings = Settings { root: root.clone(), way: way.clone(), ..Settings::default() };
+                let settings = Settings { root: root.clone(), way: *way, ..Settings::default() };
                 let line = format!("read x; ({line}) > said 2> /dev/null");
                 let env = [("PATH".to_owned(), "/usr/bin:/bin".into())];
                 let mut watched =
@@ -5439,7 +5439,8 @@ mod tests {
                 from.read_line(&mut String::new()).unwrap();
                 assert_eq!(has_come.load(SeqCst), before.is_some(), "{way:?}, {does}: this shows nothing");
                 let seen = watched.seen(&format!("u{n}"), &[], &[]);
-                let twice = watched.world.twice.load(Relaxed) - had;
+                // Its one `mkdir` stops too: somebody else could have made that directory first.
+                let twice = watched.world.twice.load(Relaxed) - had - u64::from(*does == own);
                 // All is as it was before the unit, so what the unit was the only one to change has to be kept.
                 may_write(&dir, true);
                 std::fs::read_dir(&dir).unwrap().for_each(|one| takes(&one.unwrap().path()));

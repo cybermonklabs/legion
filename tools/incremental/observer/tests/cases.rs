@@ -658,7 +658,7 @@ fn cases() -> Vec<Case> {
     for call in ["mount", "umount2", "pivot_root", "move_mount", "fsmount"] {
         all.push(odd("a try to change where a path leads", &["try", call], gap("namespace: ")));
     }
-    all.push(odd("a try to record under the recorder", &["try", "seccomp"], gap("a second recorder")));
+    all.push(odd("a try to record under the recorder", &["try", "seccomp"], gap("call: seccomp: ")));
     for call in ["sendmsg", "sendmmsg"] {
         all.push(odd("a datagram in a list", &[call, &udp], gap(&format!("network: {udp}"))));
     }
