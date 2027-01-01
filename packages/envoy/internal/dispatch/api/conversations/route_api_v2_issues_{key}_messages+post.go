@@ -24,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler: (&Server{Server: s}).createIssueMessageV2,
 		Going: goingapi.Declared{Records: map[string]string{"in_reply_to": "GET /issues/{key}/messages", "target": "GET /agents"},
 			Prefix: map[string]string{"target": "session:"}, Fills: []string{"target"}, Choices: goingDelivery, Row: "Post a message on",
-			Heading: "Message to {target} on {key} · as {delivery}", Count: "Send message", Words: goingMessageWords, Example: "tell whoever works on this to rebase on main"},
+			Heading: "Message to {target} on {key} · as {delivery}", Count: "Send message", Words: goingMessageWords, Lead: "Ask or tell an agent session something, such as to review, test or look again", Example: "tell whoever works on this to rebase on main"},
 		Resource: "messages", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CreateMessageInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: displaymodel.WriteAdvice{}},

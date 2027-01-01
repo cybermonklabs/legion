@@ -34,7 +34,9 @@ import (
 // noun by which a plan's title counts its rows ("Send message", for "Send 2 messages"); Words names,
 // in a person's words, what a member
 // or a path value of the write holds ("body": "comment") where its name is not that word; Example,
-// on a write, is words a person might type to ask for it ("comment that it shipped on Monday"); Same,
+// on a write, is words a person might type to ask for it ("comment that it shipped on Monday"); Lead,
+// on a write, is the first words by which the bar offers it to the decision model where its row's
+// words would mislead ("Give your own verdict on a document"); Same,
 // on a write, names another write of the catalogue, as its method and pattern, that makes the change
 // this one makes as a person asks for it ("PATCH /issues/{key}"), so the bar offers that one alone,
 // and this one where the catalogue holds no such write; Beyond, beside Same, names the body members
@@ -65,6 +67,7 @@ type Declared struct {
 	Count         string
 	Words         map[string]string
 	Example       string
+	Lead          string
 	Same          string
 	Beyond        []string
 	Edits         Edits
@@ -238,7 +241,7 @@ type Parameter struct {
 // Idempotency-Key, so a request repeated under the key it was first sent with replays that answer
 // rather than writing again; a route that chooses per request whether it keys counts as unkeyed.
 // Records, Prefix, Fills, Choices, People, Label, Of, Noun, Row, Heading, Count, Words, Example,
-// Same, Beyond, Edits, Evented and Copied are as the route declares them, Records naming each
+// Lead, Same, Beyond, Edits, Evented and Copied are as the route declares them, Records naming each
 // read, Copied its read and Same a write by the name of its operation in the catalogue, and Of a
 // served pattern; Needs holds the arm's.
 type Operation struct {
@@ -273,6 +276,7 @@ type Operation struct {
 	Count         string
 	Words         map[string]string
 	Example       string
+	Lead          string
 	Same          string
 	Beyond        []string
 	Edits         Edits

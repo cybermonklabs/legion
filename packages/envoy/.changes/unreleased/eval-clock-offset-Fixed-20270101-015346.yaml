@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'going-eval starts each try''s server at the seed''s now through DISPATCH_TEST_CLOCK_OFFSET, a setting of the build with test hooks that moves the server''s clock and its command bar agent''s now; going-eval lines exits 1 under its floors (95% right, p95 under 500 ms) and takes --control all-ask'
+time: 2027-01-01T01:53:46.000000000Z
+custom:
+  Issue: INFRA-1588

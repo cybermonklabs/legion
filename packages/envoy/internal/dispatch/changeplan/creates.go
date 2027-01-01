@@ -194,7 +194,7 @@ func (p *planner) knownChild(children map[string][]Issue, parent, title string) 
 		children[parent] = under
 	}
 	for _, child := range children[parent] {
-		if strings.EqualFold(strings.TrimSpace(child.Title), strings.TrimSpace(title)) {
+		if child.Status != "done" && strings.EqualFold(strings.TrimSpace(child.Title), strings.TrimSpace(title)) {
 			return child.Key, nil
 		}
 	}

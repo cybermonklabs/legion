@@ -1081,6 +1081,11 @@ function PlanRowItem({
           {changedWords(view)}
         </span>
       ) : null}
+      {row.outcome_unknown === true && row.state === "waiting" ? (
+        <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
+          {MARKS.unknown.words}
+        </span>
+      ) : null}
       {row.review?.outcome === "passed" && row.state === "done" ? (
         <span className={`ml-2 ${QUIET_CHIP}`} data-plan-review="passed">
           Ran · passed review
@@ -1239,6 +1244,13 @@ function PlanRowItem({
         {row.reason === undefined || row.state === "waiting" ? null : (
           <p className={`text-xs ${failed ? dangerText : textMutedOnSurfaceMuted}`}>{row.reason}</p>
         )}
+        {failed && row.retry !== true && model.replaced !== true ? (
+          <span>
+            <Button data-plan-instead="" onClick={model.toBox} variant="link">
+              Say what to do instead
+            </Button>
+          </span>
+        ) : null}
         {undoneInPart.map((message) => (
           <p className={`text-xs ${textMutedOnSurface}`} key={message}>
             {message}
@@ -1351,16 +1363,23 @@ function PlanFoot({
       break;
     default: {
       const { undo } = model;
+      const result = resultWords(plan);
+      const saidAbove =
+        undo === undefined &&
+        plan.state !== "rejected" &&
+        model.failure?.text.includes(result) === true;
       body = (
         <>
           <span className="flex min-w-0 flex-1 flex-col gap-1">
-            <span className={textPrimaryOnSurface}>
-              {undo !== undefined
-                ? undoneWords(rows, plan, undo)
-                : plan.state === "rejected"
-                  ? `${resultWords(plan)}. You discarded the rest.`
-                  : resultWords(plan)}
-            </span>
+            {saidAbove ? null : (
+              <span className={textPrimaryOnSurface}>
+                {undo !== undefined
+                  ? undoneWords(rows, plan, undo)
+                  : plan.state === "rejected"
+                    ? `${result}. You discarded the rest.`
+                    : result}
+              </span>
+            )}
             {notMade === undefined || undo !== undefined ? null : (
               <span className={`text-xs ${dangerText}`} data-plan-not-made="">
                 {notMade}
