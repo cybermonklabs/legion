@@ -10,14 +10,11 @@
  */
 import { readFile, writeFile } from "node:fs/promises";
 import { issueRowsSchema } from "../../../shared/issue-rows";
-import { readTreeTexts } from "./answers";
-import { dispatchCli, githubCli, githubRestCli, readTree } from "./collect";
-import type { IssueRecord } from "./dispatch";
-import type { PullRecord } from "./github";
-import { type Deploy, productionPrograms, readDeploys } from "./installs";
-import { milestonesOf, noteSource, readNotes } from "./notes";
-import { planTasks, readPlanTasks } from "./plan";
-import { issueRows, type RowsInput } from "./rows";
+import { dispatchCli, githubCli, githubRestCli } from "./collect";
+import { noteSource } from "./notes";
+import { planTasks } from "./plan";
+import { readRecords, type SavedRecords } from "./read";
+import { issueRows } from "./rows";
 
 const args = process.argv.slice(2);
 const flag = (name: string) => {
@@ -45,55 +42,19 @@ if (!root || !out) {
 const say = (words: string) => console.error(`${new Date().toISOString()} ${words}`);
 
 /** Every record the rows are built from, as `--save` writes it and `--from` reads it. */
-type Inputs = Omit<RowsInput, "issues" | "pulls" | "sessionLink"> & {
-  issues: [string, IssueRecord][];
-  pulls: [string, PullRecord][];
-};
+type Inputs = SavedRecords;
 
-async function read(key: string): Promise<Inputs> {
-  const records = await readTree(key, {
+const read = (key: string) =>
+  readRecords(key, {
     dispatch,
     github: githubCli(gh),
     rest: githubRestCli(gh),
     cacheDir,
     origin,
     savedPulls: saved,
+    milestones: noteSource(milestoneFile),
     onProgress: say,
   });
-  const repository = records.issues.get(key)?.repository ?? null;
-  const { texts, unread } = await readTreeTexts(records, dispatch, origin, undefined, say);
-  const plan = await readPlanTasks(dispatch, key, repository);
-  say(`Read ${plan.tasks.length} plan tasks from ${plan.versions} versions of the plan`);
-  const notes = await readNotes(key, dispatch, noteSource(milestoneFile), origin);
-  let deploys: Deploy[] | null = null;
-  const deployUnknowns: { what: string; reason: string }[] = [];
-  if (repository)
-    try {
-      deploys = await readDeploys(dispatch, repository, productionPrograms);
-    } catch (error) {
-      deployUnknowns.push({
-        what: "Production deploys",
-        reason: error instanceof Error ? (error.message.split("\n")[0] ?? "") : String(error),
-      });
-    }
-  return {
-    root: key,
-    now: Date.now(),
-    issues: [...records.issues],
-    pulls: [...records.pulls],
-    texts: texts.length > 0 || unread.size === 0 ? texts : null,
-    tasks: plan.tasks,
-    milestones: notes.milestones ? milestonesOf(notes.milestones, origin) : null,
-    deploys,
-    unknowns: [
-      ...records.unknowns,
-      ...[...unread].map(([issue, reason]) => ({ what: `The comments of ${issue}`, reason })),
-      ...(plan.unknown ? [plan.unknown] : []),
-      ...(milestoneFile ? notes.unknowns : []),
-      ...deployUnknowns,
-    ],
-  };
-}
 
 const inputs: Inputs = from ? JSON.parse(await readFile(from, "utf8")) : await read(root);
 if (saveTo) await writeFile(saveTo, JSON.stringify(inputs));

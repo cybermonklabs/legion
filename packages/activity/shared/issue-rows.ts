@@ -83,6 +83,17 @@ export const issueRowsSchema = z.object({
   }),
   /** What the rows leave out, and why. */
   missing: z.array(z.object({ what: z.string(), reason: z.string() })),
+  /**
+   * Present when the rows come from an older read: when a newer read started (null when none
+   * runs), and when and why the last read failed (null when it did not).
+   */
+  refresh: z
+    .object({
+      startedAt: time.nullable(),
+      failedAt: time.nullable(),
+      error: z.string().nullable(),
+    })
+    .optional(),
 });
 
 export type IssueRow = z.infer<typeof issueRowSchema>;
