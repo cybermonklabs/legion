@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/dispatch/docs/BUILD.bazel b/packages/envoy/internal/dispatch/docs/BUILD.bazel
+index 96a2c49ef2176b647e27abd86407a664de383e7c..a0d6d93d564298a3c5ea0334b1cbb45adc4a847f 100644
+--- a/packages/envoy/internal/dispatch/docs/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/docs/BUILD.bazel
+@@ -61,7 +61,11 @@ go_library(
+         "decision_blocks.go",
+         "deleted_room_close.go",
+         "deleted_socket.go",
++        "edit_batch.go",
+         "edit_notices.go",
++        "edit_preconditions.go",
++        "edit_refusals.go",
++        "edit_table_anchors.go",
+         "edits.go",
+         "flush.go",
+         "fold.go",
