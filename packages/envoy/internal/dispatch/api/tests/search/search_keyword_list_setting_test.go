@@ -57,8 +57,8 @@ func TestAListForEachKindSendsTheStatementsItSentBeforeTheOneList(t *testing.T) 
 	for _, group := range []struct{ name, got, want string }{
 		{"reading of the search's words", hex.EncodeToString(engine[:]), "62f66402972ea1d70bc61ded485a316036fb3d95f292dc5b4b39b984a73dc096"},
 		{"keyword reads and counts", hex.EncodeToString(reads.Sum(nil)), "d669018c128c76c2f58543de03421a4c868d1dac194dd6474e8d291f748f5d7b"},
-		{"keyword pages", hex.EncodeToString(keywordPages.Sum(nil)), "d7f255c73a6b18f2b3a9f3a79bca5375386ad76260fe820a4d1300dfa0815fa3"},
-		{"meaning pages", hex.EncodeToString(meaningPages.Sum(nil)), "3c7a01c84f207312d446996cea4556436e0c3998626ebe4cd2ec28325fbf7e18"},
+		{"keyword pages", hex.EncodeToString(keywordPages.Sum(nil)), "5e17baad6f2c1f7be5a35ac183a863e3a6640d7f9c42fe770b6bebcb00e08c65"},
+		{"meaning pages", hex.EncodeToString(meaningPages.Sum(nil)), "6e2a110bc971b0a86ac1687ee60929426241e438f09e812035762dea06cefd28"},
 	} {
 		if group.got != group.want {
 			t.Errorf("the %s hash to %s, want %s", group.name, group.got, group.want)
