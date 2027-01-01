@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/sets.go b/packages/envoy/internal/fanout/fanouttest/sets.go
+--- a/packages/envoy/internal/fanout/fanouttest/sets.go
++++ b/packages/envoy/internal/fanout/fanouttest/sets.go
+@@ -15,7 +15,7 @@
+ // the same rig where the log has no servers of its own.
+ type Sets struct{ Log, Mailboxes *Rig }
+ 
+-func onLogServers(stream string) bool { return stream == bus.Stream }
++func onLogServers(stream string) bool { return stream == "" && stream == bus.Stream }
+ 
+ // Of is the rig on whose servers stream stands.
+ func (s *Sets) Of(stream string) *Rig {
