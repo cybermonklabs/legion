@@ -93,6 +93,7 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/search-coverage":                              "the number of searchable items of every project: whoever may not read every project is refused 404 before anything is read",
 	"GET /api/v1/search/coverage":                              "the number of searchable items of every project: whoever may not read every project is refused 404 before anything is read",
 	"GET /api/v2/server-processes":                             "the processes that serve Dispatch, no project's row",
+	"GET /api/internal/server-processes":                       "the processes that serve Dispatch and the build of the page of each, no project's row",
 	"GET /api/v2/settings/credential-broker":                   "the server's own setup, the same for every caller: no project's row",
 	"GET /api/v1/settings/delivery": "the delivery settings, whose last error can name an issue and whose last writer can be an agent, both of which the walk's server leaves empty; " +
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds the error and " +
@@ -137,8 +138,9 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 //     for SEEN, their agent whose token lists no project and their personal token; the shared
 //     token, which has no person; and the outsider's agent whose token names HIDDEN, although its
 //     person does not see it. No answer holds a planted word, an id or a key of HIDDEN beyond what
-//     the call itself sent, none is an error where the member gets an answer, and none differs from
-//     the answer at names that nobody holds;
+//     the call itself sent, none is an error where the member gets an answer, but the 404 of a
+//     search coverage, which counts every project, and none differs from the answer at names that
+//     nobody holds;
 //   - a GET row proves this only where the member gets a planted word or a planted id from it.
 //     Every other row stands in sightBlindExempt with its reason: it reads no row of a project, or
 //     the test named there covers it. sightKinds names the kinds of hidden entry that a list gives
