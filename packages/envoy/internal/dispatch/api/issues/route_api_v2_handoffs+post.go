@@ -7,7 +7,11 @@ import (
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
-	entry := issueHandoffWriteRow(s)
+	entry := core.ZZFault(s, "s", issueHandoffWriteRow(s))
+	if core.ZZOwnName() {
+		entry.Pattern = "/issues/{key}/handoff-record"
+		entry = core.ZZFault(s, "w", entry)
+	}
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/handoffs", Versions: core.OnlyV2ForAPI,
 		Description: "Record a handoff of the issue that the member issue names, by the rules of that issue's own " +

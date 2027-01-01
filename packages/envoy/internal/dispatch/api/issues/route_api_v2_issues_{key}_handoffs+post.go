@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-var _ = core.DeclareRow(issueHandoffWriteRow)
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow { return core.ZZFault(s, "q", issueHandoffWriteRow(s)) })
 
 func issueHandoffWriteRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{

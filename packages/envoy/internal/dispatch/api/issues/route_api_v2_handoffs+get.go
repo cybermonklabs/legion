@@ -11,7 +11,7 @@ import (
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
-	entry := issueHandoffListRow(s)
+	entry := core.ZZFault(s, "c", issueHandoffListRow(s))
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/handoffs", Versions: core.OnlyV2ForAPI,
 		Description: fmt.Sprintf("List the handoffs of the issue that issue names, a closed issue's too. "+
