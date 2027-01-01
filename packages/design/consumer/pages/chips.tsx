@@ -139,6 +139,12 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
         <ChipText label="Owner" size="page" value={{ value: "Ada" }} wrap />
         <ChipText label="Not requested" size="page" tone="draft" wrap />
       </div>
+      <div className={CONTROL_WRAP} data-row="labels">
+        <ChipText label="api" tone="muted" />
+        <ChipText label="2 unread replies" wrap />
+        <ChipText tone="status">In progress</ChipText>
+        <ChipText label="Read" tight tone="muted" />
+      </div>
       <div className="flex w-48 flex-col items-start gap-2" data-row="lines">
         <ChipText label="Approved v1" tone="success" />
         <ChipText label="Not requested" tone="draft" wrap />

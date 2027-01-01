@@ -1,4 +1,4 @@
-import { Button, TextButton } from "@legion/design/ui";
+import { Button, ChipText, PaletteScope, TextButton } from "@legion/design/ui";
 import { hashKey, type MutationKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefCallback, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -7,8 +7,8 @@ import type { Actor } from "../../api/types";
 import { ownStopOf } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
+import { useTooltips } from "../../components/tooltips";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -398,6 +398,7 @@ export function ThreadCard({
   onEditingChange: setEditingId,
 }: ThreadCardProps): ReactNode {
   const { focusBlock } = useMargin();
+  const tooltips = useTooltips();
   const active = expanded || selected;
   const root = thread.root.comment;
   const rootDeleted = postDeletion(root);
@@ -701,7 +702,9 @@ export function ThreadCard({
       >
         {rootSuggestion === null ? null : (
           <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <Pill>Suggestion</Pill>
+            <PaletteScope name={tooltips ? null : "page"}>
+              <ChipText label="Suggestion" tone="muted" />
+            </PaletteScope>
             {offered.includes("reject") ? (
               <span className="flex items-center gap-2">
                 {offered.includes("accept") ? (
