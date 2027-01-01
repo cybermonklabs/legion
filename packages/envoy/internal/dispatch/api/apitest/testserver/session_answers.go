@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type AnswersFixture struct {
@@ -51,10 +52,12 @@ func NewAnswersFixtureWith(t *testing.T, c clock.Clock, publisher outbox.Publish
 }
 
 // NewAnswersFixtureStoringUpTo is NewAnswersFixtureThrough whose controller delivery admission
-// stores no automatic copy past maxPayload bytes (ControllerDeliveryAdmissionUpTo).
+// stores no first copy of Dispatch's on a session's subject past maxPayload bytes: such a copy leaves
+// native.OriginHeaderRoomBytes free under the server's max_payload for a later copy's headers, so the
+// admission's server (ControllerDeliveryAdmissionUpTo) takes maxPayload and that room.
 func NewAnswersFixtureStoringUpTo(t *testing.T, publisher outbox.Publisher, maxPayload int) *AnswersFixture {
 	t.Helper()
-	return newAnswersFixture(t, TestServerOptions{OutboxPublisher: publisher, AdmissionMaxPayload: maxPayload})
+	return newAnswersFixture(t, TestServerOptions{OutboxPublisher: publisher, AdmissionMaxPayload: maxPayload + native.OriginHeaderRoomBytes})
 }
 
 func newAnswersFixture(t *testing.T, options TestServerOptions, intercepts ...func(http.ResponseWriter, *http.Request) bool) *AnswersFixture {
