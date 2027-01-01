@@ -269,7 +269,7 @@ func (s *Server) RunRelatedCheck(
 	stagesStarted := clk.Now()
 	pick := &RelatedPick{ready: make(chan struct{}), matched: make(chan struct{})}
 	keyword := make(chan RelatedStage, 1)
-	if !s.GoReadWorker(func() {
+	if !s.GoReadWorker(ctx, func() {
 		var stage RelatedStage
 		if stage.err = s.DrainSearchItemsBeforeSearch(keywordCtx); stage.err != nil {
 			pick.chose(RelatedTerms{}, stage.err)
@@ -320,7 +320,7 @@ func (s *Server) RunRelatedCheck(
 			crossRead = read
 		}
 		meaning = make(chan RelatedStage, 1)
-		if !s.GoReadWorker(func() {
+		if !s.GoReadWorker(ctx, func() {
 			stage := s.RelatedMeaningStage(meaningRead, crossRead, project, input.Text, input.Embedding, viewer, pick, excluded, input.Trees)
 			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage
