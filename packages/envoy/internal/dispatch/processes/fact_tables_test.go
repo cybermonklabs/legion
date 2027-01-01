@@ -286,6 +286,27 @@ func TestTheDatabaseKeepsTheFactTablesOfAProcessForOlderBuilds(t *testing.T) {
 	requireFactTables(t, database.Pool, kept.ID, "after a prune, of a process silent for less than PruneAge", true, &since)
 }
 
+// The migration 20270101033000 copies the cutoff of each process that already runs into its column,
+// so this build's merge bot reads it before that process registers again.
+//
+// Negative control: without the migration's last update, the running process's column holds no
+// cutoff.
+func TestTheFactsMigrationCopiesTheCutoffOfAProcessThatAlreadyRuns(t *testing.T) {
+	t.Parallel()
+	const serverProcessFacts = 20270101033000
+	database := storetest.OpenThrough(t, storetest.MigrationBefore(t, serverProcessFacts))
+	since := readClock(t, database)
+	withABot, without := uuid.NewString(), uuid.NewString()
+	registerOlder(t, database, withABot, &since)
+	registerOlder(t, database, without, nil)
+	if err := storetest.MigrateThrough(context.Background(), database, serverProcessFacts); err != nil {
+		t.Fatalf("migrate beside two processes that run: %v", err)
+	}
+	requireFactTables(t, database.Pool, withABot, "after the migration", true, &since)
+	requireFactTables(t, database.Pool, without, "after the migration of a process with no merge bot", true, nil)
+	requireNoOlderQuestionNamesAProcess(t, database, "after the migration beside two older processes")
+}
+
 // A process of an older build keeps its own rows of the fact tables, and the database copies its
 // cutoff into server_processes, where this build reads it (migration 20270101033000). Each build's
 // deregistration and prune leave no row of a process of the other.

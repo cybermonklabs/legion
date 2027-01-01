@@ -4,8 +4,9 @@
 -- The queue fed the refresh of search_term_stats and search_term_totals, which this release
 -- removes: a search reads search_word_counts and search_word_projects. No build from v65.6.0
 -- (14607803) on reads the two tables for an answer. Such a build that serves beside this release,
--- or after a return to it, still runs its refresh, finds nothing queued and leaves its counts as
--- they stand.
+-- or after a return to it, still runs its refresh. For a project that it has counted before, the
+-- refresh takes what the queue still holds, and from then on leaves the counts as they stand. For a
+-- project with no row in search_term_totals yet, it counts the whole project once.
 --
 -- Each trigger stays and calls a function that does nothing, because a function body takes no lock
 -- on the trigger's table. drop trigger takes ACCESS EXCLUSIVE on it, and waits for every write in
