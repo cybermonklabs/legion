@@ -177,6 +177,7 @@ type edit struct {
 // It answers false when the text cannot be made so, and when a sentence would lose an address
 // that it names, which leaves a hole in it: whole takes such a sentence out.
 func (l *linker) clean(text string) (string, bool) {
+	text = l.marked(text)
 	for range cleanPasses {
 		l.readBytes += len(text)
 		doc, source, found := readAnswer(text)
@@ -190,6 +191,42 @@ func (l *linker) clean(text string) (string, bool) {
 		text = applyEdits(text, edits)
 	}
 	return "", false
+}
+
+var (
+	bareMarks  = regexp.MustCompile(`(?:\[\d+\])+`)
+	markNumber = regexp.MustCompile(`\d+`)
+)
+
+// marked is text with each source mark that stands alone, such as [2], written as the link [2](2),
+// so that the reader gets the item and not its number. A number that no item has stays as it is,
+// and so does a mark in a quote, in code or in a link, or right after a word, such as rows[2].
+func (l *linker) marked(text string) string {
+	found := bareMarks.FindAllStringIndex(text, -1)
+	if len(found) == 0 {
+		return text
+	}
+	marks := shielded(bareMarks.ReplaceAllStringFunc(text, func(mark string) string { return strings.Repeat("x", len(mark)) }))
+	var edits []edit
+	for _, at := range found {
+		from, to := at[0], at[1]
+		if to < len(text) && text[to] == '(' {
+			to = from + strings.LastIndexByte(text[from:to], '[')
+		}
+		if from == to || marks[from] || from > 0 && (isWordByte(text[from-1]) || text[from-1] == ']' || text[from-1] == '\\') {
+			continue
+		}
+		var links []string
+		for _, number := range markNumber.FindAllString(text[from:to], -1) {
+			if l.refs[number] != "" {
+				links = append(links, "["+number+"]("+number+")")
+			}
+		}
+		if len(links) == strings.Count(text[from:to], "[") {
+			edits = append(edits, edit{from: from, to: to, with: strings.Join(links, ", ")})
+		}
+	}
+	return applyEdits(text, edits)
 }
 
 // whole is text as clean answers it, with each sentence left out whole that names an address
