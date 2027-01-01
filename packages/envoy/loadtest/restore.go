@@ -986,7 +986,7 @@ func restoredLine(src copySource) (string, error) {
 }
 
 func runRestore(args []string) error {
-	flags := newCommandFlagSet("restore", "(-dump <dir> | -dump-bucket <bucket> (-dump-key-secret <version> | -dump-key-file <file>) -dump-manifest-sha256 <hex>) -dump-prefix <prefix> [-manifest-sha256 <hex>] [-accept-dump <snapshot time> -accept-dump-reason <text>] [-accept-private-projects <file> -accept-private-reason <text>] -dsn-file <file> [-jobs <n>] | -seed-manifest <replay manifest> -seed-issue <key> -seed-dir <dir> -dsn-file <file> [-seed-wait <d>] [-jobs <n>]",
+	flags := newCommandFlagSet("restore", "(-dump <dir> | -dump-bucket <bucket> (-dump-key-secret <version> | -dump-key-file <file>) -dump-manifest-sha256 <hex>) -dump-prefix <prefix> [-manifest-sha256 <hex>] [-accept-dump <snapshot time> -accept-dump-reason <text>] [-accept-private-projects <file> -accept-private-reason <text>] -dsn-file <file> [-jobs <n>] | -seed-manifest <replay manifest> -seed-issue <key> -seed-dir <dir> -dsn-file <file> [-seed-wait <d>] [-jobs <n>] | -rights-only -dsn-file <file>",
 		`Restores a dump of production's dispatch database into an empty database, and records the dump
 as the copy's source (copy.json's source), with the restore's start as the start of the copy's
 build (its build_started_at). The dump is one prefix of the dump's bucket, mounted or copied: its
@@ -1053,7 +1053,14 @@ manifest's and joined parts whose SHA-256 is not seed.dump_sha256, removing each
 -seed-dir once it is joined. It then loads the dump as a dump's custom-format part, and records
 the seed as the copy's source: kind seed, its dump's SHA-256 (seed_dump_sha256), the manifest's
 file name (seed_manifest) and SHA-256, the issue (seed_issue), the end of the manifest's replay
-window as its snapshot, and the restore's start as the copy's build's start. It keeps no projects.`)
+window as its snapshot, and the restore's start as the copy's build's start. It keeps no projects.
+
+A dump carries no access rights. So the last step of each restore runs the statements about rights of
+each migration that the database counts as applied, in their order, and records how many ran and how
+many named something that is gone (the source's rights). It runs once the rows are loaded and the
+source is recorded: where it fails, the restored database stays, and -rights-only runs this step
+alone. A newer server's migrate needs the rights, and so does a server whose requests work as
+dispatch_app.`)
 	dir := flags.String("dump", "", "the directory that holds the dump's manifest.json and parts (required but with -dump-bucket or -seed-manifest)")
 	prefix := flags.String("dump-prefix", "", "the bucket prefix the directory holds, dumps/<snapshot time>/, or a sealed dump's prefix in -dump-bucket, recorded as the source's dump_prefix (required with -dump and -dump-bucket)")
 	var manifestSHA256 string
@@ -1070,6 +1077,7 @@ window as its snapshot, and the restore's start as the copy's build's start. It 
 	seedWait := flags.Duration("seed-wait", time.Hour, "the most the restore waits for the carrier's ready in -seed-dir")
 	dsnFile := flags.String("dsn-file", "", "file holding the target database's DSN; the database must hold no table in public (required)")
 	jobs := flags.Int("jobs", 4, "pg_restore's parallel jobs for each custom-format section")
+	rightsOnly := flags.Bool(rightsOnlyFlag, false, "give back the access rights alone, in a database that an earlier restore loaded")
 	acceptDumpFlags(flags)
 	acceptPrivateFlags(flags)
 	sealed := sealedFlags(flags)
@@ -1080,6 +1088,16 @@ window as its snapshot, and the restore's start as the copy's build's start. It 
 	switch {
 	case flags.NArg() > 0:
 		return fmt.Errorf("unexpected arguments, which are not printed: %d", flags.NArg())
+	case *rightsOnly:
+		if flags.NFlag() != 2 || *dsnFile == "" {
+			return fmt.Errorf("-%s takes -dsn-file and no other flag", rightsOnlyFlag)
+		}
+		dsn, err := readDSNFile(*dsnFile)
+		if err != nil {
+			return err
+		}
+		_, err = giveBackRights(context.Background(), dsn, newLogger("restore"))
+		return err
 	case dumped == (*seedManifestPath != "") || (*dir != "" && sealed.Bucket != ""):
 		return errors.New("one of -dump (a masked dump's directory), -dump-bucket (a sealed dump's bucket) and -seed-manifest (a replay manifest's seed) is required, never two")
 	case manifestSHA256 != "" && *dir == "":
@@ -1137,5 +1155,8 @@ window as its snapshot, and the restore's start as the copy's build's start. It 
 		return err
 	}
 	logger.Print(line)
+	if _, err := giveBackRights(ctx, dsn, logger); err != nil {
+		return fmt.Errorf("%w; the rows are restored and the source is recorded, so run loadgen restore -%s -dsn-file again once this is repaired", err, rightsOnlyFlag)
+	}
 	return nil
 }
