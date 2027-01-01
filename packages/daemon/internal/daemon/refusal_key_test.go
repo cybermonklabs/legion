@@ -63,6 +63,7 @@ var (
 		body: `{"error":"envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to \"notifications.agent.ses_denied\": nats: permissions violation"}`}
 	refusedMessage  = listenerAnswer{name: "400 a field it requires", status: http.StatusBadRequest, body: listenerFieldRequired, refusal: true}
 	refusedTooLarge = listenerAnswer{name: "413 past the max payload", status: http.StatusRequestEntityTooLarge, body: listenerTooLarge, refusal: true}
+	answeredEnded   = listenerAnswer{name: "410 ended unread", status: http.StatusGone, body: listenerEndedUnread}
 	answeredBusDown = listenerAnswer{name: "503", status: http.StatusServiceUnavailable, body: listenerBusDown}
 	answeredMaybe   = listenerAnswer{name: "503 maybe_stored", status: http.StatusServiceUnavailable,
 		body: `{"code":"maybe_stored","error":"envoy: an earlier attempt of this message is still being stored: nats: duplicate message id is in process"}`}

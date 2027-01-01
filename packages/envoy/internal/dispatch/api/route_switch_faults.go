@@ -30,7 +30,7 @@ func (s *server) caseFaults(routes []core.ApiRoute) []string {
 
 func (s *server) caseFaultsOf(route core.ApiRoute) []string {
 	if !route.HasCases() {
-		if route.By.Pick != nil || len(route.DryRun) > 0 {
+		if route.By.Stated() || len(route.DryRun) > 0 {
 			return []string{"it states By or DryRun, and no Cases that either is for"}
 		}
 		return nil
@@ -40,8 +40,14 @@ func (s *server) caseFaultsOf(route core.ApiRoute) []string {
 	for _, column := range columnsOfEntries(route.RouteRow) {
 		refuse("it states Cases and %s, which only an entry reads, so there it would hold nobody", column)
 	}
+	for _, fault := range route.By.Faults() {
+		refuse("%s", fault)
+	}
 	if route.Shape.NoETag != "" && !slices.ContainsFunc(route.Entries, func(entry core.CaseEntry) bool { return entry.Route.Shape.NoETag != "" }) {
 		refuse("it states Shape.NoETag, and no entry of it does")
+	}
+	if !slices.Contains([]string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}, route.Method) {
+		refuse("its method is %s, and a route with cases is a GET, POST, PUT, PATCH or DELETE: the checks of an entry go by those", route.Method)
 	}
 	if route.BodyLimit != largestLimit(route) {
 		refuse("it states Cases and BodyLimit, which each entry states for itself")
@@ -111,6 +117,9 @@ func entryFaults(route core.ApiRoute, held core.Case) []string {
 	if (entry.Method == http.MethodGet) != (route.Method == http.MethodGet) {
 		faults = append(faults, fmt.Sprintf("its entry %s %s and the route are not both reads or both writes", entry.Method, entry.Pattern))
 	}
+	if entry.Versions == core.OnlyInternal {
+		faults = append(faults, fmt.Sprintf("its entry %s %s is served under %s alone, and a case would keep its answers under another address", entry.Method, entry.Pattern, core.InternalPrefix))
+	}
 	wildcards := core.PatternWildcards(entry.Pattern)
 	for _, wildcard := range slices.Sorted(maps.Keys(held.Path)) {
 		if !slices.Contains(wildcards, wildcard) {
@@ -149,12 +158,17 @@ func unlikeTheRoute(route, entry core.RouteRow) []string {
 		{"Shape.NoETag", route.Shape.NoETag == "" && entry.Shape.NoETag != ""},
 		{"List", route.List != entry.List},
 		{"NoSession", route.NoSession != entry.NoSession},
+		{"Body.Optional", entry.Body.Optional && readsJSON(route.Body) && !route.Body.Optional && !inBody(route, route.By.Value)},
 	} {
 		if column.unlike {
 			columns = append(columns, column.name)
 		}
 	}
 	return columns
+}
+
+func inBody(route core.RouteRow, field string) bool {
+	return field != "" && !core.PatternNames(route.Pattern, field) && len(bodyMembersNamed(route.Body, field)) > 0
 }
 
 func choiceFaults(served *routeSwitch, names []string) []string {
@@ -340,17 +354,19 @@ func ownerFaults(served *routeSwitch) []string {
 		if held.entry.Scope == core.ScopeProjectInBodyForAPI {
 			continue
 		}
-		for _, target := range []string{"agent", "artifact", "document", "issue", "project"} {
+		for _, target := range []string{"agent", "artifact", "asked_of", "document", "ids", "issue", "project"} {
 			ofAnotherCase := target != name && served.cases[target] != nil && slices.Contains(served.route.By.Fields, target)
 			if ofAnotherCase || slices.Contains(slices.Collect(maps.Values(held.path)), target) {
 				continue
 			}
-			if core.DeclaresMember(held.members, target) {
+			filters := slices.Contains([]string{"agent", "asked_of", "ids"}, target)
+			if core.DeclaresMember(held.members, target) && (target == "agent" || !filters) {
 				refuse(held, target, "body")
 			}
 			parameter, declared := held.query.Field(target)
-			several := parameter.Comma || parameter.Kind == core.QueryList || target == "agent"
-			if sighted := held.entry.Sight == core.SightFilteredForAPI || held.entry.Sight == core.SightOpenOnlyForAPI; declared && (!several || !sighted) {
+			several := parameter.Comma || parameter.Kind == core.QueryList || filters
+			sighted := held.entry.Sight == core.SightFilteredForAPI || held.entry.Sight == core.SightOpenOnlyForAPI || filters && held.entry.Sight == core.SightPathForAPI
+			if declared && (!several || !sighted) {
 				refuse(held, target, "query")
 			}
 		}

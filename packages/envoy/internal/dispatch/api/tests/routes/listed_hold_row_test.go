@@ -18,7 +18,7 @@ type listedHoldQuery struct {
 func listedHoldRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodDelete, Pattern: "/made-up-holds", Versions: core.OnlyV2ForAPI, Description: "End one of two holds.",
-		Resource: "made-up-holds", Kind: core.KindSingletonForAPI, Query: listedHoldQuery{}, By: core.CaseBy("hold"),
+		Resource: "made-up-holds", Kind: core.KindSingletonForAPI, Query: listedHoldQuery{}, By: core.CaseChoice{Value: "hold"},
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
 		Cases: core.Cases{
 			"claim": {Entry: testserver.RegisteredRow(s, http.MethodDelete, "/issues/{key}/claim"), Path: map[string]string{"key": "issue"}},

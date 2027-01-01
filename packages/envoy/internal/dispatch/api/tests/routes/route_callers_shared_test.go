@@ -44,6 +44,7 @@ type callerMount struct {
 	route           core.ApiRouteForTest
 	socket          bool
 	hook            bool
+	whole           bool
 	at              *mountedCase
 }
 

@@ -295,8 +295,8 @@ func withFields(query any, tags []reflect.StructTag) any {
 			}
 		}
 	}
-	for index, tag := range tags {
-		fields = append(fields, reflect.StructField{Name: "Switched" + strconv.Itoa(index), Type: reflect.TypeFor[*string](), Tag: tag})
+	for _, tag := range tags {
+		fields = append(fields, reflect.StructField{Name: "Switched" + strconv.Itoa(len(fields)), Type: reflect.TypeFor[*string](), Tag: tag})
 	}
 	return reflect.New(reflect.StructOf(fields)).Elem().Interface()
 }

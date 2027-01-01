@@ -85,7 +85,7 @@ func madeUpReadings(s *core.Server) core.RouteRow {
 		Resource:    "made-up-readings", Kind: core.KindReportForAPI,
 		Query: madeUpReadingsQuery{}, Shape: answer, RefusalForm: core.RefusalProblem,
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal},
-		By:       core.CaseBySentOr("mine", "issue"),
+		By:       core.CaseChoice{Sent: []string{"issue"}, None: "mine"},
 		Cases: core.Cases{
 			"mine": {Entry: core.RouteRow{
 				Method: http.MethodGet, Pattern: "/_test/me/made-up-readings", Versions: core.OnlyV2ForAPI,
@@ -147,7 +147,7 @@ func madeUpWritings(*core.Server) core.RouteRow {
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: madeUpWritingsInput{}},
 		Shape: answer, RefusalForm: core.RefusalProblem,
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal},
-		By:       core.CaseBy("kind"),
+		By:       core.CaseChoice{Value: "kind"},
 		Cases: core.Cases{
 			"note": {Path: map[string]string{"key": "issue"}, Entry: core.RouteRow{
 				Method: http.MethodPost, Pattern: "/_test/issues/{key}/made-up-writings", Versions: core.OnlyV2ForAPI,

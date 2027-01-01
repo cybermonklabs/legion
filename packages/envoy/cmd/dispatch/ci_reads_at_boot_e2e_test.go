@@ -43,7 +43,7 @@ var bootReadsActivationReasons = []string{cievents.GapBeforeActivation, cievents
 
 const bootReadsGapReadsLine = "dispatch ci repair: the reads after a gap "
 const bootReadsGapCounter = "envoy_dispatch_ci_intake_gap_messages_total"
-const bootReadsDeliveryInterval = time.Second
+const bootReadsDeliveryInterval = 500 * time.Millisecond
 
 var (
 	bootReadsGapLine          = logLine("dispatch ci intake: messages left the stream before Dispatch read them")
@@ -252,7 +252,7 @@ func (s *bootReadsServer) seed() {
 func (s *bootReadsServer) start(label string) *dispatchProcess {
 	s.t.Helper()
 	process := startDispatchProcessWith(s.t, s.databaseURL, dispatchOptions{NATSURL: s.natsURL, SkipProvision: true, Env: s.env,
-		Binary: s.binary, Without: append(hookSettingNames(), "DISPATCH_TEST_HOOKS")})
+		Binary: s.binary, Without: hookSettingNames()})
 	if process.budget > 0 {
 		s.t.Fatalf("this Postgres cannot serve production's pool sizes (the harness's budget is %d); run it on a full-size server", process.budget)
 	}

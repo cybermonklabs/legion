@@ -33,9 +33,8 @@ import (
 var cutTokenRoutes = []string{"GET /api/v1/issues/{key}/comments", "GET /api/v2/me/inbox", testserver.MadeUpReadingOfAnIssue}
 
 // aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends sends a cut token with seven forms of as_of to
-// cutTokenRoutes, a case at the address of its route. A route with cases reads the whole query to
-// choose, so there a query that does not decode is 400 INVALID_QUERY. It holds every other route of
-// kind answers to a read in the harness, whose test reads each with a cut token.
+// cutTokenRoutes, a case at the address of its route. It holds every other route of kind answers to
+// a read in the harness, whose test reads each with a cut token.
 func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []core.ApiRouteForTest) {
 	rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
@@ -78,32 +77,20 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 		sent++
 		t.Run(name, func(t *testing.T) {
 			for _, read := range row.ReadsAt(t, routes, world) {
-				chosen := name == testserver.MadeUpReadingOfAnIssue
 				want := rig.Read(t, reference, testserver.WithAsOf(t, read.Target, cut), false)
 				if problem := answeredAsOfTheCut(read, want, cut); problem != "" {
 					t.Fatalf("%s as %s, %s with as_of at the cut: %s", name, reference.Name, read.Target, problem)
 				}
-				for _, form := range []struct {
-					name, target string
-					undecodable  bool
-				}{
-					{"no as_of", read.Target, false},
-					{"an as_of before the cut", testserver.WithAsOf(t, read.Target, earlier), false},
-					{"an as_of after the cut", testserver.WithAsOf(t, read.Target, later), false},
-					{"an as_of that is no time", testserver.WithAsOfValue(t, read.Target, apitest.MalformedAsOf), false},
-					{"an as_of sent twice", withRawPair(read.Target, "as_of=now&as%5Fof=then"), false},
-					{"an as_of that does not decode", withRawPair(read.Target, "as_of=%zz"), true},
-					{"an as_of that holds a semicolon", withRawPair(read.Target, "as_of="+later.String()+";x"), true},
+				for _, form := range []struct{ name, target string }{
+					{"no as_of", read.Target},
+					{"an as_of before the cut", testserver.WithAsOf(t, read.Target, earlier)},
+					{"an as_of after the cut", testserver.WithAsOf(t, read.Target, later)},
+					{"an as_of that is no time", testserver.WithAsOfValue(t, read.Target, apitest.MalformedAsOf)},
+					{"an as_of sent twice", withRawPair(read.Target, "as_of=now&as%5Fof=then")},
+					{"an as_of that does not decode", withRawPair(read.Target, "as_of=%zz")},
+					{"an as_of that holds a semicolon", withRawPair(read.Target, "as_of="+later.String()+";x")},
 				} {
 					got := rig.Read(t, token, form.target, false)
-					if chosen && form.undecodable {
-						var refusal apitest.RefusalAnswer
-						_ = json.Unmarshal(got.Body, &refusal)
-						if got.Status != http.StatusBadRequest || refusal.Code != apicode.InvalidQuery.Name() {
-							t.Errorf("%s as %s with %s (%s) answered %d %s, want 400 %s", name, token.Name, form.name, form.target, got.Status, apitest.AbbreviateAnswer(got.Body), apicode.InvalidQuery)
-						}
-						continue
-					}
 					if difference := cutTokenAnswerDifference(want, got); difference != "" {
 						t.Errorf("%s as %s with %s (%s): %s", name, token.Name, form.name, form.target, difference)
 					}

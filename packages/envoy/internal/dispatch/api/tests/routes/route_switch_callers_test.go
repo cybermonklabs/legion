@@ -67,7 +67,7 @@ func resultsRowOf(entry func(pattern string) core.RouteRowForTest) core.RouteRow
 		Method: http.MethodPost, Pattern: "/results", Versions: core.OnlyV2ForAPI,
 		Description: "Record one result of one check.",
 		Resource:    "results", Kind: core.KindCollectionForAPI, Key: "{id}",
-		By: core.CaseBy("kind"), Cases: core.Cases{}, DryRun: core.Cases{},
+		By: core.CaseChoice{Value: "kind"}, Cases: core.Cases{}, DryRun: core.Cases{},
 		Query: switchedQuery{},
 		Body: core.RequestBodyForAPI{Kind: core.BodyKindUnionForAPI, Arms: map[string]reflect.Type{
 			"check": reflect.TypeFor[switchedCheckResult](), "carry": reflect.TypeFor[switchedCarry](), "spec_check": reflect.TypeFor[switchedSpecResult](),

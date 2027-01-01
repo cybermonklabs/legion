@@ -24,7 +24,7 @@ import (
 // A route with cases takes as_of for a case that answers a past time, whose handler then runs under
 // the cut, and which refuses a value that is no time. For another case the route refuses as_of and
 // names the cases that take it, and where no case answers a past time as_of is a key that it does
-// not declare. It reads the whole query to choose, so it refuses one that does not decode itself.
+// not declare. An as_of that does not decode is refused as a time that is none.
 func TestARouteWithCasesTakesAsOfForTheCasesThatAnswerAPastTime(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules, TestHooks: true})
@@ -62,19 +62,12 @@ func TestARouteWithCasesTakesAsOfForTheCasesThatAnswerAPastTime(t *testing.T) {
 					t.Errorf("%s answers as_of, and answered %d %s with its handler's runs seeing the cuts %q, want one run under the cut %s",
 						name, response.Code, strings.TrimSpace(response.Body.String()), recorder.Runs, wantCut)
 				}
-				for _, malformed := range []struct {
-					query string
-					code  apicode.Code
-				}{
-					{core.AsOfParameterForTest + "=yesterday", apicode.InvalidAsOf},
-					{core.AsOfParameterForTest + "=%zz", apicode.InvalidQuery},
-					{core.AsOfParameterForTest + "=" + asOf + ";x", apicode.InvalidQuery},
-				} {
-					response := send(malformed.query)
-					code, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), malformed.code, 0)
+				for _, malformed := range []string{"yesterday", "%zz", asOf + ";x"} {
+					response := send(core.AsOfParameterForTest + "=" + malformed)
+					code, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), apicode.InvalidAsOf, 0)
 					if refusal := apitest.GateRefusalOf(response); response.Code != http.StatusBadRequest || refusal.Code != code || len(recorder.Runs) != 0 {
-						t.Errorf("%s answers as_of, and answered the query %q %d %s with %d handler runs, want 400 %s and none",
-							name, malformed.query, response.Code, strings.TrimSpace(response.Body.String()), len(recorder.Runs), code)
+						t.Errorf("%s answers as_of, and answered the as_of %q %d %s with %d handler runs, want 400 %s and none",
+							name, malformed, response.Code, strings.TrimSpace(response.Body.String()), len(recorder.Runs), code)
 					}
 				}
 				taken++

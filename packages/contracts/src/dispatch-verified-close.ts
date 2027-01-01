@@ -112,6 +112,16 @@ const blocker = /* @__PURE__ */ lazySchema("verifiedCloseBlocker", () =>
     rule: refusalCode.exclude(["CLOSE_REVISION_STALE"]),
     keys: z.array(key),
     count: z.number().int().nonnegative(),
+    checks: z
+      .array(
+        z.object({
+          check: key,
+          repository: key,
+          pull_request: z.number().int().positive().optional(),
+          merge_commit: key,
+        })
+      )
+      .optional(),
   })
 );
 
@@ -212,7 +222,7 @@ export const PlanCancellationsSchema = /* @__PURE__ */ lazySchema("PlanCancellat
   z.object({ cancellations: z.array(PlanTaskCancellationSchema).optional() })
 );
 
-/** A task slot's stored cancellation reason; null while the task is not cancelled or was cancelled without one. */
+/** A restored task keeps its latest cancellation reason. Null means no reason is stored. */
 export const TaskSlotCancelReasonSchema = /* @__PURE__ */ lazySchema(
   "TaskSlotCancelReasonSchema",
   () => z.object({ cancel_reason: z.string().nullable() })

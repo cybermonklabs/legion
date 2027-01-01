@@ -44,6 +44,9 @@ func TiedTo(project string) ProjectTie { return ProjectTie{project: project} }
 // Tied reports whether the credential is bound at all.
 func (tie ProjectTie) Tied() bool { return tie.gone || tie.project != "" }
 
+// Lost reports whether the credential is bound to a project that it lost.
+func (tie ProjectTie) Lost() bool { return tie.gone }
+
 // Is reports whether the credential is bound to exactly this project. One that is bound to none
 // meets the empty project of a record that names none, and one that lost its project meets no
 // record at all.
@@ -74,10 +77,14 @@ func (tie ProjectTie) Credential(reader model.Viewer, token *model.Credential) a
 	return access.CredentialOf(token, reader, tie.project)
 }
 
-// TieOf is the project that an admitted caller's credential is bound to. Of the tokens that lost
-// their projects a named one and a results one are, since no other was bound to its list.
+func boundToItsList(projectScope string, resultsOnly bool) bool {
+	return projectScope == cipheroauth.ProjectScopeNamed || resultsOnly
+}
+
+// TieOf is the project that an admitted caller's credential is bound to. A token that lost its
+// project stays bound if its kind was.
 func TieOf(actor model.Actor) ProjectTie {
-	if token := actor.Credential; token != nil && token.LostProjects && (token.ProjectScope == cipheroauth.ProjectScopeNamed || token.ResultsOnly) {
+	if token := actor.Credential; token.LostEveryProject() && boundToItsList(token.ProjectScope, token.ResultsOnly) {
 		return ProjectTie{gone: true}
 	}
 	return TiedTo(Deref(actor.Project))
@@ -86,11 +93,20 @@ func TieOf(actor model.Actor) ProjectTie {
 // CallerProject is the project that the request's broker token is bound to. Every other
 // credential is bound to none.
 func (s *Server) CallerProject(r *http.Request) (ProjectTie, error) {
-	actor, broker, err := s.BrokerCredentialActor(r)
-	if err != nil || !broker {
-		return ProjectTie{}, err
+	actor, _, ok := AdmittedCallerOf(r)
+	if !ok {
+		return ProjectTie{}, ErrNoAdmittedCaller
 	}
-	return TieOf(actor), nil
+	return ProjectOfCaller(r, actor), nil
+}
+
+// ProjectOfCaller is CallerProject for a caller whom the request resolves and no gate has admitted
+// yet.
+func ProjectOfCaller(r *http.Request, actor model.Actor) ProjectTie {
+	if _, presented := ciphertoken.Presented(r); !presented {
+		return ProjectTie{}
+	}
+	return TieOf(actor)
 }
 
 func (s *Server) CallerSession(r *http.Request) (string, bool, error) {

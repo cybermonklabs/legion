@@ -1,3 +1,4 @@
+import { CONTROL_TARGET } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { usePageWords, useTooltips } from "../../components/tooltips";
@@ -37,7 +38,7 @@ export function PriorityChip({
       className={
         titled
           ? "group flex min-w-0 items-baseline gap-2"
-          : "group inline-flex shrink-0 items-center max-md:relative max-md:min-w-0! max-md:after:absolute max-md:after:inset-y-0 max-md:after:left-1/2 max-md:after:w-11 max-md:after:-translate-x-1/2"
+          : `${CONTROL_TARGET} group inline-flex shrink-0 items-center min-w-0!`
       }
       title={tooltips ? (inherited ? `${whole}, inherited from an issue above` : whole) : undefined}
       to={priorityPath(id)}

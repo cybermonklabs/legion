@@ -35,13 +35,15 @@ func (at *mountedCase) name() string {
 	return at.entry.Name
 }
 
+// callerMountsOf are the mounts of route: itself, or each of its cases. A case is sent every caller,
+// because a caller that the choice lets through to the wrong case may be one that no list names.
 func callerMountsOf(route core.ApiRouteForTest) []callerMount {
 	if !route.HasCases() {
 		return []callerMount{{method: route.Method, pattern: route.Pattern, route: route}}
 	}
 	var mounts []callerMount
 	for _, entry := range route.Entries {
-		mounts = append(mounts, callerMount{method: entry.Route.Method, pattern: entry.Route.Pattern, route: entry.Route, at: &mountedCase{route, entry}})
+		mounts = append(mounts, callerMount{method: entry.Route.Method, pattern: entry.Route.Pattern, route: entry.Route, whole: true, at: &mountedCase{route, entry}})
 	}
 	return mounts
 }
@@ -324,7 +326,7 @@ func TestEachCallerIsSentTheRequestOfTheCase(t *testing.T) {
 	if *captureCallerAnswers {
 		t.Skip("a capture is the walk of the test that captures")
 	}
-	_, requests, recorded := sharedCallerParts(t)
+	listed, requests, recorded := sharedCallerParts(t)
 	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
 	run := &callerRun{want: map[callerRow]callerAnswer{}, held: map[callerRow]bool{},
 		failures: map[string][]string{}, counts: map[string]map[string]int{}, reached: map[callerReach]bool{}}
@@ -341,6 +343,7 @@ func TestEachCallerIsSentTheRequestOfTheCase(t *testing.T) {
 			route := requestkit.MountRowForTest(row)[0]
 			mounts := callerMountsOf(route)
 			mount := mounts[slices.IndexFunc(mounts, func(mount callerMount) bool { return mount.at.name() == asked.name })]
+			mount.whole = listed[slices.IndexFunc(listed, func(mount callerMount) bool { return mount.Name() == own.Name() })].whole
 			world.beside = []core.ApiRouteForTest{route}
 			mux := http.NewServeMux()
 			mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(world.served, route))
@@ -369,8 +372,8 @@ func TestEachCallerIsSentTheRequestOfTheCase(t *testing.T) {
 	if !run.held[restricted] || run.want[restricted].Status < http.StatusBadRequest {
 		t.Errorf("a restricted member at an entry with a new name was held to %+v, want the refusal of the address that it takes the place of", run.want[restricted])
 	}
-	if len(run.want) < 60 || len(run.held) != len(run.want) {
-		t.Errorf("%d answers of callers were held to the %d of the table, want each and at least 60", len(run.held), len(run.want))
+	if least := 3 * len(callersOnPrivate); len(run.want) < least || len(run.held) != len(run.want) {
+		t.Errorf("%d answers of callers were held to the %d of the table, want each and at least %d", len(run.held), len(run.want), least)
 	}
 	for _, pass := range slices.Sorted(maps.Keys(run.failures)) {
 		for _, failure := range slices.Sorted(slices.Values(run.failures[pass])) {
