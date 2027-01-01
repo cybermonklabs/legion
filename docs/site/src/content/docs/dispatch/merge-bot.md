@@ -713,19 +713,23 @@ window's lease, and its fenced writes need both generations. If the connection t
 dies, PostgreSQL frees the lease while the step still runs, and another process can take the lease
 and step the repository. Each fenced write of the first step is then refused, and the first step
 stops. If no process takes the lease, the first step's next keep that the database answers finds
-that no session holds it, and the step stops. While the database answers, that is within an eighth
-of the claim interval; a keep that fails is tried again at the next eighth. A landing unit that is
-under way runs on under a context of its own: the unit, the handling of its failed merge and the
-revoke of its success each take a new 30-second context, so a unit that fails late runs on for
-longer than 30 seconds. Once another process holds the lease, each fenced write of the unit is
-refused. Where a step stops because its keep found that the claim no longer holds the time the
-step last kept, no process may hold the lease, so such a unit's fenced writes still commit. The
-step checks its fence just before it pushes a staging ref, and records the fenced intent of a build
-Job just before it creates the Job.
+that no session holds it, and the step stops. The keeps run one at a time, one at each eighth of the
+claim interval, so a slow keep delays the next one, and a keep that fails is tried again at the next
+one. A landing unit that is under way runs on under a context of its own: the unit, the handling of
+its failed merge and the revoke of its success each take a new 30-second context, so a unit that
+fails late runs on for longer than 30 seconds. Once another process holds the lease, each fenced
+write of the unit is refused. Where a step stops because its keep found that the claim no longer
+holds the time the step last kept, no process may hold the lease, so such a unit's fenced writes
+still commit. The step checks its fence just before it pushes a staging ref, and records the fenced
+intent of a build Job just before it creates the Job.
 
 These writes and effects of a staging step are not fenced. Each is safe when it lands late, except
-a late success post of the `merge-bot` check, which can stand on a head that did not merge until
-the sweep at the next start of a process takes it back ([Landing a passed group](#landing-a-passed-group)):
+two effects of a landing. A late merge call can merge a pull request onto a default branch that
+moved after the test: the landing that sent it reads that GitHub merged it on another commit,
+records the merge and stops (`ConfirmMergeAndStop`), and the default branch then holds a tree that
+no staging tested. A late success post of the `merge-bot` check can stand on a head that did not
+merge until the sweep at the next start of a process takes it back
+([Landing a passed group](#landing-a-passed-group)):
 
 - The notice that tells an issue why a member left a staging. It is told once for each staging and
   head.
@@ -737,7 +741,7 @@ the sweep at the next start of a process takes it back ([Landing a passed group]
   (`RecordStackMerge`), that a merge call never reached GitHub, and a confirmed merge together with
   the stop of its landing and the intent of its main build (`ConfirmMergeAndStop`).
 - The reservation of each check write that a landing sends to GitHub
-  (`mergewindow.ReserveCheckWrite`).
+  (`mergewindow.ReserveCheckWrite`), and the release of a reservation whose post was not sent.
 - Effects outside the database: a staging push, a build Job create, the target reports that the
   build tester publishes before it records the result, the deletion of staging refs and build
   Jobs, and a landing's merge calls and its posts of the `merge-bot` check. An effect that was

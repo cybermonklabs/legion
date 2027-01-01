@@ -11,12 +11,14 @@ body: |-
   lease; in another mode such a bot steps under the claim alone and logs that once.
   The writes of a staging step are fenced by the lease's generation, the claim's too. The merge
   bot's page of the docs site lists the writes and effects that are not fenced, and why each is
-  safe when it lands late, except a late success post of the `merge-bot` check, which can stand
-  until the sweep at the next start of a process takes it back. If the lease's connection dies
-  and another process takes the lease, each later fenced write of the first step is refused and
-  that step stops. If no process takes the lease, the step's next keep that the database answers
-  finds that no session holds it, and the step stops. The keeps come at each eighth of the claim
-  interval, and a keep that fails is tried again at the next one.
+  safe when it lands late, except two effects of a landing: a late merge call can merge a pull
+  request onto a default branch that moved after the test, and a late success post of the
+  `merge-bot` check can stand until the sweep at the next start of a process takes it back. If the
+  lease's connection dies and another process takes the lease, each later fenced write of the first
+  step is refused and that step stops. If no process takes the lease, the step's next keep that the
+  database answers finds that no session holds it, and the step stops. The keeps run one at a time,
+  one at each eighth of the claim interval, so a slow keep delays the next one, and a keep that
+  fails is tried again at the next one.
   The build tester now records one result for each run. A step that reads a result after another
   step recorded one acts on the recorded result, and the cause of a failed result is the first cause
   recorded after the run's first result. Before, the cause of a second result could be bound to the
