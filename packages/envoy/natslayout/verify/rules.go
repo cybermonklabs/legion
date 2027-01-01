@@ -51,6 +51,7 @@ var rules = []func(*judge){
 	catchupSessionImport,
 	catchupSessionPublish,
 	catchupOperatorPublish,
+	catchupMoveEndPublish,
 	catchupLiveExport,
 	fanoutCrossing,
 	fanoutStaticUser,
@@ -934,6 +935,14 @@ func catchupOperatorPublish(j *judge) {
 			if publishes(o.grant, call) {
 				j.refuse(RuleCatchupOperatorPublish, o.account, occupantName(o.Occupant), "it publishes %s, on which only the operator asks the read service", call)
 			}
+		}
+	}
+}
+
+func catchupMoveEndPublish(j *judge) {
+	for _, o := range j.placed(natslayout.ClientsAccount) {
+		if publishes(o.grant, native.CatchupMoveEndPrefix+">") {
+			j.refuse(RuleCatchupMoveEndPublish, o.account, occupantName(o.Occupant), "it publishes %s>, by which only the move tool ends a session's list", native.CatchupMoveEndPrefix)
 		}
 	}
 }

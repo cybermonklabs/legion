@@ -1,0 +1,246 @@
+//go:build testhooks
+
+package pmdoc
+
+import (
+	"fmt"
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"testing"
+)
+
+type textRead struct{ whole, parts []int }
+
+func (r textRead) bytes() int {
+	read := 0
+	for _, bytes := range slices.Concat(r.whole, r.parts) {
+		read += bytes
+	}
+	return read
+}
+
+type editStep struct {
+	change          func(*Node)
+	settles, judged bool
+}
+
+func (s editStep) after(before *Node, kept *WrittenReadBack) *Node {
+	after := &Node{Type: before.Type, Attrs: before.Attrs, Children: slices.Clone(before.Children)}
+	s.change(after)
+	if !s.settles {
+		return after
+	}
+	first, last := 0, len(after.Children)-1
+	for first < last && first < len(before.Children) && before.Children[first] == after.Children[first] {
+		first++
+	}
+	for moved := len(before.Children) - len(after.Children); last > first && last+moved >= 0 && before.Children[last+moved] == after.Children[last]; last-- {
+	}
+	return AgreeWithReadBack(before, after, first, last, false, kept)
+}
+
+func readByAnEdit(t *testing.T, start *RenderedDocument, steps []editStep, kept *WrittenReadBack) (*Node, textRead) {
+	t.Helper()
+	var read textRead
+	stopWhole := CountReadBacksForTest(func(bytes int) { read.whole = append(read.whole, bytes) })
+	stopParts := CountPartReadsForTest(func(bytes int) { read.parts = append(read.parts, bytes) })
+	defer stopWhole()
+	defer stopParts()
+	edited := start.Tree
+	for index, step := range steps {
+		before := edited
+		edited = step.after(before, kept)
+		if !step.judged {
+			continue
+		}
+		if err := RefuseMisreadWrite(before, edited, kept); err != nil {
+			t.Fatalf("operation %d: %v", index, err)
+		}
+	}
+	edited = SettleDerived(start.Tree, edited, ReadBackBlock)
+	markdown, _, layout, err := RenderWithLayout(edited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := kept
+	if kept.proven == nil {
+		last = nil
+	}
+	if start.ReadChanges(edited, markdown, layout, start.RunsTo(edited), last).Known() {
+		return edited, read
+	}
+	if verdict, err := RefuseMisreadStored(start.Tree, start.Markdown, edited, markdown, kept); err != nil || verdict.Refusal != nil {
+		t.Fatalf("the edit is refused: %+v, %v", verdict.Refusal, err)
+	}
+	return edited, read
+}
+
+func compareReads(t *testing.T, name string, start *RenderedDocument, steps []editStep) (read, unknowing textRead) {
+	t.Helper()
+	edited, read := readByAnEdit(t, start, steps, ReadBacksOf(start.Tree, start))
+	want, unknowing := readByAnEdit(t, start, steps, &WrittenReadBack{})
+	if !edited.Equal(want) {
+		t.Errorf("%s: the edit that reads its blocks stores\n%s\nwant\n%s", name, renderedMarkdown(t, edited), renderedMarkdown(t, want))
+	}
+	if read.bytes() > unknowing.bytes() {
+		t.Errorf("%s: the edit read %+v, %d bytes; one that knows nothing reads %+v, %d bytes, where it makes\n%s\nto\n%s", name, read, read.bytes(), unknowing, unknowing.bytes(), start.Markdown, renderedMarkdown(t, edited))
+	}
+	return read, unknowing
+}
+
+//nolint:paralleltest // it counts the read-backs of the whole process (CountReadBacksForTest, CountPartReadsForTest).
+func TestAnEditReadsNoMoreTextThanOneThatKnowsNothing(t *testing.T) {
+	paragraphs := func(count int) string {
+		return strings.Repeat("A paragraph that no operation names.\n\n", count)
+	}
+	items := func(marker string, count int) string {
+		return strings.Repeat(marker+" An item of the list.\n", count) + "\n"
+	}
+	rows := func(count int) string {
+		return "| Entry | Notes |\n| --- | --- |\n" + strings.Repeat("| An entry | of the table |\n", count) + "\n"
+	}
+	insert := func(at int, markdown string) editStep {
+		return editStep{change: func(doc *Node) { doc.Children = slices.Insert(doc.Children, at, parsedDoc(t, markdown).Children...) }, judged: true}
+	}
+	remove := func(at int) editStep {
+		return editStep{change: func(doc *Node) { doc.Children = slices.Delete(doc.Children, at, at+1) }, judged: true}
+	}
+	word := func(at int) editStep {
+		return editStep{change: func(doc *Node) {
+			paragraph := *doc.Children[at]
+			paragraph.Children = append([]*Node{{Type: "text", Text: "Changed. "}}, paragraph.Children...)
+			doc.Children[at] = &paragraph
+		}}
+	}
+	grow := func(at int, markdown string) editStep {
+		return editStep{change: func(doc *Node) {
+			block, added := *doc.Children[at], parsedDoc(t, markdown).Children[0].Children
+			block.Children = append(slices.Clone(block.Children), added[len(added)-1])
+			doc.Children[at] = &block
+		}, judged: true}
+	}
+	item := func(at int) editStep {
+		step := grow(at, "- Added.\n")
+		step.settles = true
+		return step
+	}
+	row := func(at int) editStep { return grow(at, rows(1)) }
+	cutSecondParagraph := editStep{change: func(doc *Node) {
+		list := *doc.Children[1]
+		first := *list.Children[0]
+		first.Children = first.Children[:1]
+		list.Children = slices.Replace(slices.Clone(list.Children), 0, 1, &first)
+		doc.Children[1] = &list
+	}}
+	lineBreak := func(at int) editStep {
+		return editStep{change: func(doc *Node) {
+			doc.Children = slices.Insert(doc.Children, at, &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some("line-break")}, Children: []*Node{{Type: "hardbreak"}}})
+		}}
+	}
+	insertedEach := func(step int) (steps []editStep) {
+		for at := 39; at > 0; at -= step {
+			steps = append(steps, insert(at, "Added.\n"))
+		}
+		return steps
+	}
+	long := strings.Repeat("A long paragraph. ", 40) + "\n\n"
+	for _, test := range []struct {
+		name, before string
+		steps        []editStep
+		whole        int
+		byBlocks     bool
+	}{
+		{"a small change", paragraphs(40), []editStep{insert(20, "Added.\n")}, 0, true},
+		{"a list that turns the marker of the next one", "Intro.\n\n" + items("-", 5) + paragraphs(36), []editStep{insert(1, "- z\n")}, 1, false},
+		{"a long list that turns the marker of a short one", "Intro.\n\n" + items("-", 2) + paragraphs(3), []editStep{insert(1, items("-", 190))}, 1, false},
+		{"a long list that turns it and a long paragraph before it", "Intro.\n\n" + items("-", 2) + paragraphs(3), []editStep{insert(1, items("-", 190)), insert(1, paragraphs(100))}, 2, false},
+		{"a paragraph between two lists of one kind", items("-", 2) + items("*", 2) + paragraphs(36), []editStep{insert(1, "Added.\n")}, 1, false},
+		{"a paragraph deleted between them", items("-", 2) + "Between.\n\n" + items("-", 2) + paragraphs(36), []editStep{remove(1)}, 1, false},
+		{"a paragraph beside a long address", "[link](https://example.com/" + strings.Repeat("a", 1024) + ")\n\nEnd.\n", []editStep{insert(1, "New.\n")}, 1, false},
+		{"a row of a table that is most of the document", "Before.\n\n" + rows(400) + "After.\n", []editStep{row(1)}, 1, false},
+		{"a paragraph beside that table", "Before.\n\n" + rows(400) + "After.\n", []editStep{insert(2, "Added.\n")}, 1, false},
+		{"a row of a small table", paragraphs(40) + rows(5), []editStep{row(40)}, 0, true},
+		{"a long text in a short document", paragraphs(10), []editStep{insert(5, paragraphs(90))}, 0, true},
+		{"two long texts side by side", paragraphs(10), []editStep{insert(5, paragraphs(90)), insert(5, paragraphs(90))}, 0, true},
+		{"small changes and a large one", "Before.\n\n" + rows(40) + paragraphs(20), []editStep{insert(22, "Added.\n"), insert(12, "Added.\n"), row(1)}, 1, true},
+		{"small changes that grow past half of the document", paragraphs(40), insertedEach(3), 3, true},
+		{"a large change and a small one", "Before.\n\n" + rows(40) + paragraphs(20), []editStep{row(1), insert(12, "Added.\n")}, 2, false},
+		{"a word in a large paragraph, then an item in a large list", "Before.\n\n" + long + paragraphs(5) + items("-", 32) + paragraphs(18), []editStep{word(1), item(7)}, 1, false},
+		{"a word in a paragraph, then an item in a list", paragraphs(40) + items("-", 5) + paragraphs(5), []editStep{word(3), item(40)}, 0, true},
+		{"an item in each of two lists", items("-", 31) + long + items("-", 65) + "End.\n", []editStep{item(0), item(2)}, 1, true},
+		{"an item behind a paragraph of a line break", paragraphs(40) + items("-", 5) + paragraphs(5), []editStep{lineBreak(3), item(41)}, 1, false},
+		{"an item beside one that has lost its second paragraph", "Before.\n\n- One.\n\n  Two.\n- Three.\n- Four.\n\n" + paragraphs(30), []editStep{cutSecondParagraph, item(1)}, 3, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			start, ok := readWhole(t, test.name, parsedDoc(t, test.before))
+			if !ok || !start.Layout.reading.Known() {
+				t.Fatal("the document does not read back as written")
+			}
+
+			read, _ := compareReads(t, test.name, start, test.steps)
+
+			if len(read.whole) != test.whole || (len(read.parts) > 0) != test.byBlocks {
+				t.Errorf("the edit read whole documents of %v bytes and parts of %v, want %d documents, and parts: %t", read.whole, read.parts, test.whole, test.byBlocks)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it counts the read-backs of the whole process (CountReadBacksForTest, CountPartReadsForTest).
+func TestADrawnEditReadsNoMoreTextThanOneThatKnowsNothing(t *testing.T) {
+	editor := &blockEditor{t: t, random: rand.New(rand.NewPCG(7430, 5))}
+	edits, byBlocks, whole, settled, spared := 0, 0, 0, 0, 0
+	for index, source := range joinedCorpora(t, editor.mint) {
+		start, ok := readWhole(t, fmt.Sprintf("corpus %d", index), source)
+		if !ok || !start.Layout.reading.Known() {
+			continue
+		}
+		for draw := range 4 {
+			var steps []editStep
+			var made []string
+			for before, written := start.Tree, start.Markdown; len(steps) <= draw; {
+				edited, kinds := editor.edit(before, 1)
+				edited = sharingUnchangedBlocks(before, edited)
+				from := slices.Clone(before.Children)
+				step := editStep{change: func(doc *Node) {
+					made := slices.Clone(edited.Children)
+					for at, block := range made {
+						if held := slices.Index(from, block); held >= 0 {
+							made[at] = doc.Children[held]
+						}
+					}
+					doc.Children = made
+				}, settles: editor.random.IntN(3) == 0, judged: editor.random.IntN(4) != 0}
+				after := step.after(before, nil)
+				if after.Validate() != nil || RefuseMisreadWrite(before, after, nil) != nil {
+					break
+				}
+				text, err := Render(after)
+				if err != nil || text == written {
+					break
+				}
+				if step.settles {
+					settled++
+				}
+				steps, made, before, written = append(steps, step), append(made, fmt.Sprintf("%v, settled %t, judged %t", kinds, step.settles, step.judged)), after, text
+			}
+			if len(steps) == 0 {
+				continue
+			}
+			edits++
+			read, unknowing := compareReads(t, fmt.Sprintf("corpus %d, %v", index, made), start, steps)
+			if len(read.whole) < len(unknowing.whole) {
+				byBlocks++
+			}
+			if len(read.whole) > 0 {
+				whole++
+			}
+			spared += unknowing.bytes() - read.bytes()
+		}
+	}
+	t.Logf("%d edits with %d settled operations: %d read fewer whole documents, %d read one or more, and they spared %d bytes", edits, settled, byBlocks, whole, spared)
+	if edits < 400 || settled < 100 || byBlocks*3 < edits || whole*20 < edits {
+		t.Errorf("%d edits with %d settled operations, %d of which read fewer whole documents and %d one or more; want 400, 100, a third and a twentieth", edits, settled, byBlocks, whole)
+	}
+}

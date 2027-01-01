@@ -37,6 +37,7 @@ exports_files(
         exclude = ["testdata/authorization-login-level-*.golden"],
     ),
     visibility = [
+        "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/natslayout:__pkg__",
         "//packages/envoy/scripts:__pkg__",
     ],
@@ -176,6 +177,7 @@ go_test(
     deadline = 60,  # keep
     embed = [":core"],
     race = "on",  # keep
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/infra/aws/rendering",
@@ -387,6 +389,7 @@ go_test(
         },
     ])},  # keep
     race = "on",  # keep
+    shards = 1,  # keep
     shared_inner = True,
     tags = ["cpu:2"],
     deps = [

@@ -1015,7 +1015,7 @@ func TestTheIntakeReceiverCrossesExactlyItsCalls(t *testing.T) {
 }
 
 // The move tool sits alone in MOVETOOL at each step, an account with no JetStream, which imports
-// exactly the tool's own calls, each same-name from the account that holds the store it names, with
+// exactly the tool's own calls of a store, each same-name from the account that holds that store, with
 // $JS.API.INFO from JETSTREAM. A put of a record of a move crosses into it and into no other
 // account, CLIENTS among them. CLIENTS takes the two leader reads of the records: at the first hold
 // through its whole-API import, and at the containment cut as two same-name imports from STORE, the
@@ -1683,18 +1683,18 @@ func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T)
 		})
 	}
 
-	for _, row := range []CatchupStorageCall{
-		{Call: "layout.catchup.requests.r1", Target: "ENVOY_MAILBOXES", Response: single},
-		{Call: "notifications.envoy.mailbox.session.s1", Target: "ENVOY_MAILBOXES", Response: single},
-		{Call: "notifications.envoy.catchup.unplanned", Target: "ENVOY_NOTIFICATIONS", Response: single},
+	for name, call := range map[string]CatchupStorageCall{
+		"ENVOY_MAILBOXES":     {Call: "layout.catchup.requests.r1", Target: "ENVOY_MAILBOXES", Response: single},
+		"a-session-mailbox":   {Call: "notifications.envoy.mailbox.session.s1", Target: "ENVOY_MAILBOXES", Response: single},
+		"ENVOY_NOTIFICATIONS": {Call: "notifications.envoy.catchup.unplanned", Target: "ENVOY_NOTIFICATIONS", Response: single},
 	} {
-		t.Run("no-captures-added/"+row.Target, func(t *testing.T) {
+		t.Run("no-captures-added/"+name, func(t *testing.T) {
 			t.Parallel()
 			for _, step := range declaredSteps {
-				_, err := Declared(step, Inputs{CatchupStorageCalls: []CatchupStorageCall{row}})
-				require.Error(t, err, "%s declares %s with no captures added", step, row.Call)
-				require.ErrorContains(t, err, row.Call)
-				require.ErrorContains(t, err, row.Target)
+				_, err := Declared(step, Inputs{CatchupStorageCalls: []CatchupStorageCall{call}})
+				require.Error(t, err, "%s declares %s with no captures added", step, call.Call)
+				require.ErrorContains(t, err, call.Call)
+				require.ErrorContains(t, err, call.Target)
 			}
 		})
 	}
