@@ -2515,8 +2515,9 @@ func TestAReleaseOfMainNamesThePreviousReleaseItChecked(t *testing.T) {
 }
 
 // TestTheRecordsCommandTakesThePreviousReleaseBeforeTheCandidate runs the checker's command line,
-// --records --release PREVIOUS_RELEASE CANDIDATE, in a child process that holds no record: it exits 0
-// and names each commit in its role.
+// --records --release PREVIOUS_RELEASE CANDIDATE, in a child process that holds no record, with the
+// previous release as a commit and as an annotated tag under refs/tags/, as the release job passes it:
+// it exits 0 and names each commit in its role.
 func TestTheRecordsCommandTakesThePreviousReleaseBeforeTheCandidate(t *testing.T) {
 	const child = "MIGRATION_ROLLBACK_CHECK_RECORDS_ARGS"
 	if args := os.Getenv(child); args != "" {
@@ -2528,20 +2529,32 @@ func TestTheRecordsCommandTakesThePreviousReleaseBeforeTheCandidate(t *testing.T
 		return
 	}
 	dir := gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL})
+	const release = "refs/tags/legion-v1.0.0"
+	tag := exec.Command("git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "tag.gpgSign=false",
+		"tag", "-a", "-m", "release", "legion-v1.0.0", "HEAD~1")
+	tag.Dir = dir
+	if out, err := tag.CombinedOutput(); err != nil {
+		t.Fatalf("git tag -a legion-v1.0.0 HEAD~1: %v\n%s", err, out)
+	}
+	if kind, err := git("cat-file", "-t", release); err != nil || strings.TrimSpace(string(kind)) != "tag" {
+		t.Fatalf("git cat-file -t %s = %q (%v), want an annotated tag object", release, kind, err)
+	}
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(self, "-test.run=^TestTheRecordsCommandTakesThePreviousReleaseBeforeTheCandidate$")
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), child+"=--records --release HEAD~1 HEAD", "TEST_TOTAL_SHARDS=", "TEST_SHARD_INDEX=", "TEST_SHARD_STATUS_FILE=")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("migration-rollback-check --records --release HEAD~1 HEAD: %v\n%s", err, out)
-	}
-	for _, want := range []string{"release candidate " + commitAt(t, "HEAD") + " ", "previous release HEAD~1 (" + commitAt(t, "HEAD~1") + ")"} {
-		if !strings.Contains(string(out), want) {
-			t.Errorf("output = %q, want it to hold %q", out, want)
+	for _, previous := range []string{"HEAD~1", release} {
+		cmd := exec.Command(self, "-test.run=^TestTheRecordsCommandTakesThePreviousReleaseBeforeTheCandidate$")
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), child+"=--records --release "+previous+" HEAD", "TEST_TOTAL_SHARDS=", "TEST_SHARD_INDEX=", "TEST_SHARD_STATUS_FILE=")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("migration-rollback-check --records --release %s HEAD: %v\n%s", previous, err, out)
+		}
+		for _, want := range []string{"release candidate " + commitAt(t, "HEAD") + " ", "previous release " + previous + " (" + commitAt(t, "HEAD~1") + ")"} {
+			if !strings.Contains(string(out), want) {
+				t.Errorf("--records --release %s HEAD: output = %q, want it to hold %q", previous, out, want)
+			}
 		}
 	}
 }
