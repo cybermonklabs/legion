@@ -37,7 +37,10 @@ go_test(
         "rollback_test.go",
     ],
     embed = [":migration-rollback-check_lib"],
-    tools = ["go_stdlib"],  # keep
+    tools = [
+        "go_stdlib",
+        "jj",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/store/migrations",
