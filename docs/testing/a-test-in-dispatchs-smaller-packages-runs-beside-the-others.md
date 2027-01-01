@@ -4,6 +4,7 @@ These packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-
 
 - `internal/dispatch/architecture`, `internal/dispatch/architecture/notes`,
   `internal/dispatch/duty`, `internal/dispatch/events`, `internal/dispatch/files`,
+  `internal/dispatch/github`,
   `internal/dispatch/mergebot/mergebotstore`,
   `internal/dispatch/processes`, `internal/dispatch/redeliver`,
   `internal/dispatch/routes`, `internal/dispatch/sessionanswers`, `internal/dispatch/startup`,
@@ -16,7 +17,7 @@ These packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-
 
 - `natsversion`, `natsversion/cmd/natsfloor`.
 
-Those whose tests open a database (architecture, duty, events, files, mergebotstore, processes, redeliver, routes, sessionanswers, startup, dpopreplay, peoplestore, projectowners, textversions and pglisten) run 4 at once:
+Those whose tests open a database (architecture, duty, events, files, github, mergebotstore, processes, redeliver, routes, sessionanswers, startup, dpopreplay, peoplestore, projectowners, textversions and pglisten) run 4 at once:
 each `TestMain` calls `storetest.SetDefaultParallel` before `storetest.Main`, `storetest.MainEager`, `storetest.MainEagerBuilt`, `storetest.Run`, `storetest.RunEager` or `storetest.RunEagerBuilt`, and `storetest.DefaultParallel` says why it is 4.
 Each test has a database of its own (`storetest.Open`), a NATS server of its own (`testnats`, in redeliver), or nothing it shares.
 In textversions, the startup and idle tests run beside the others.
@@ -45,7 +46,7 @@ A target that lists its own tags reserves what they say.
 The four built-server tests over the issue list's corpus (`issueListTemplate`, `templates_test.go`) run in `dispatch_issue_list_test`, side by side and with no serial test before them: its `TestMain` writes the corpus once, and each test opens a copy.
 That target reserves four CPUs (`cpu:4`), since the four tests run their built Dispatch servers at the same time.
 The wall-clock and transaction-ID checks run in `dispatch_alone_test`, `dispatch_autovacuum_test`, `dispatch_event_wakes_test`, `dispatch_event_wakes_load_test`, `dispatch_process_bounds_test`, `dispatch_silent_nats_start_test`, `dispatch_step_without_dashboard_test`, `dispatch_nats_down_start_test`, `dispatch_waiting_write_stop_test`, and `dispatch_migrate_bounds_test`.
-`dispatch_waiting_write_stop_test` runs one test alone: it holds a write for 27 s after SIGTERM, and after another slow test the shared deadline can leave it too little time for that.
+`dispatch_waiting_write_stop_test` runs one test alone: it holds a write for 17 s after SIGTERM, and after another slow test the shared deadline can leave it too little time for that.
 A test there that starts Dispatch processes holds one process slot for each (`dispatchSlots`, at most `testlimits.MaxProcessesAtOnce`), and a parallel test that runs several at once reserves them before its first start (`dispatchSlots.reserve`).
 `TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget` (`connection_budget_test.go`) stays serial and reserves all `testlimits.MaxProcessesAtOnce` slots before its shared `cmdtest.Build`, so no start sets `requireRunsAlone`'s environment marker and every start's memo lookup sees the environment of that build.
 The held-lines stop tests of `log_exit_hooks_test.go` run beside no other test, each in a part of its own (`dispatch_signalled_stop_test`, `dispatch_failed_serve_stop_test`), since their ordered stop must end before the Log's drain deadline, which another Dispatch's work beside them can push it past.
