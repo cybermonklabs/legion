@@ -59,6 +59,7 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		"first-run-part-with-no-cache-beside-an-unread-test-xml": {2, "the unread test.xml reads UNKNOWN beside the part's missing remote cache"},
 		"train-bep-at-another-commit-beside-an-unread-log":       {2, "the unread test.log reads UNKNOWN beside the commit its BEP names"},
 		"github-tester-group-with-a-merge-and-a-post":            {3, "the tester, the merge call and its post each FAIL"},
+		"both-groups-tested-by-github":                           {3, "each tester FAILs, and the build service's run rules judged no staging"},
 	}
 	mergeCall := func(w *shadowWorld) {
 		w.journal = append(w.journal, dispatchJournalEntry{ID: 3, Staging: g, Action: mergebot.MergeIntended, MainBefore: sha("c0c0"), Layers: []dispatchJournalLayer{},
@@ -81,6 +82,7 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		w.parts["mbm-0000-1-p1"] = part
 	}
 	also := map[string]string{
+		"both-groups-tested-by-github": "UNKNOWN: no selected staging was tested by the build service, so its run rules judged nothing",
 		"first-run-part-with-no-cache-beside-an-unread-test-xml": "UNKNOWN: run " + g + "/1: test.xml: //a:a_test[0] is unreadable: part mbb-0001-1-p1's object " +
 			"testlogs/a/a_test/test.xml at " + stubObjects + "rk-mbb-0001-1-p1/testlogs/a/a_test/test.xml#",
 		"train-bep-at-another-commit-beside-an-unread-log": "UNKNOWN: train run " + shadowTrainRun + " was not read: its archive " +
@@ -678,6 +680,13 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 			"staging " + g + " ended with verdict not_ready, which gives its group no pass or fail verdict"},
 		{"planted-group-ends-cancelled-three-times", nil, func(w *shadowWorld) { w.staging(shadowPlantedStaging).Verdict = "cancelled_three_times" }, 1,
 			"staging " + shadowPlantedStaging + " ended with verdict cancelled_three_times, which gives its group no pass or fail verdict"},
+		{"both-groups-tested-by-github", nil, func(w *shadowWorld) {
+			githubTester(w)
+			w.resetPushes(p)
+			s := w.staging(p)
+			s.Tester = "github"
+			s.Pushes = []buildPush{{N: 1, Ref: "checks/staged/" + p + "/1", Reason: "first", IntendedAt: s.StartedAt}}
+		}, 1, "staging " + p + " was tested by github, not the build service"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
