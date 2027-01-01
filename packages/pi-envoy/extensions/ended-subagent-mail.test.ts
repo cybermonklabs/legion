@@ -14,7 +14,7 @@ import {
 } from "@legion/pi-shared/test/host-registry";
 import { decode } from "@toon-format/toon";
 import { z } from "zod";
-import { CHILD_STOPPED_UNANSWERED, LISTENER_LONGEST_WAIT_MS } from "../src/ended-subagent-mail";
+import { type ChildRefusal, LISTENER_LONGEST_WAIT_MS } from "../src/ended-subagent-mail";
 import type { EnvoyModule } from "../test/envoy-module";
 import type { WorkerTask } from "../test/envoy-session-worker";
 import {
@@ -158,13 +158,13 @@ function mailListener(window: number) {
     events,
     stored,
     registered: () => topics.has(TOPIC),
-    send: (sender: string, text: string, delivered = 0, eventId?: string): number => {
+    send: (sender: string, text: string, delivered = 0, changed: object = {}): number => {
       const seq = stored.length + 1;
       const line = text.split("\n")[0] ?? "";
       stored.push({
         seq,
         data: JSON.stringify({
-          event_id: eventId ?? `evt-${seq}`,
+          event_id: `evt-${seq}`,
           source: "agent",
           source_event_id: `source-${seq}`,
           source_session: sender,
@@ -174,6 +174,7 @@ function mailListener(window: number) {
           payload_summary: line.length > 160 ? `${line.slice(0, 159)}…` : line,
           payload: text === line && line.length <= 160 ? "" : text,
           trace_id: `trace-${seq}`,
+          ...changed,
         }),
         storedAt: new Date().toISOString(),
         delivered,
@@ -476,9 +477,14 @@ async function startParent(
           discovery.close();
           link.close();
         },
-        end: (how: "parked" | "finished", refusal?: string) => {
-          if (refusal !== undefined) {
-            link.postMessage({ kind: "direct-written", requestID: writing, error: refusal });
+        end: (how: "parked" | "finished", childRefusal?: ChildRefusal) => {
+          if (childRefusal !== undefined) {
+            link.postMessage({
+              kind: "direct-written",
+              requestID: writing,
+              error: "the task subagent refused the message",
+              childRefusal,
+            });
           }
           const roster = testAgentRoster();
           const status = how === "parked" ? "parked" : "aborted";
@@ -891,6 +897,28 @@ describe("mail for a task subagent that has ended", () => {
     })
   );
 
+  test(
+    "a message with no source that names a publisher as its session does not reach the subagent",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await parkedSubagent(clock, listener, files);
+      let woken: Awaited<ReturnType<typeof parent.startChild>> | undefined;
+      parent.state.wake = async () => {
+        woken ??= await parent.startChild();
+      };
+      listener.send("slack", "no source says who sent this", 0, {
+        source: undefined,
+      });
+      listener.send("ses_peer", "are you there?");
+
+      await clock.steps(8_000, 500);
+      await clock.wait("both messages' answers", () => settledSeqs(listener).length === 2);
+      expect(woken?.got).toHaveLength(1);
+      expect(woken?.got[0]).toContain("are you there?");
+      expect(parent.cards).toEqual([]);
+    })
+  );
+
   for (const restarted of [false, true]) {
     const parentWas = restarted ? "its parent restarted" : "its parent ran on";
 
@@ -1215,7 +1243,9 @@ describe("mail for a task subagent that has ended", () => {
       const session: unknown[] = [];
       const child = await first.startChild({ session });
       expect(await child.address()).toBe(ADDRESS);
-      oldListener.send("ses_first_peer", "the old question", 0, "same-restored-event");
+      oldListener.send("ses_first_peer", "the old question", 0, {
+        event_id: "same-restored-event",
+      });
       await clock.steps(1_000, 100);
       expect(child.got).toHaveLength(1);
       session.push(reply("stop"));
@@ -1227,7 +1257,7 @@ describe("mail for a task subagent that has ended", () => {
       const second = await startParent(clock, listener, files, before);
       const back = await second.startChild({ session });
       expect(await back.address()).toBe(ADDRESS);
-      listener.send("ses_second_peer", "the new question", 0, "same-restored-event");
+      listener.send("ses_second_peer", "the new question", 0, { event_id: "same-restored-event" });
       await clock.steps(2_000, 100);
       expect(back.got).toHaveLength(1);
       expect(back.got[0]).toContain("the new question");
@@ -1487,11 +1517,11 @@ describe("mail for a task subagent that has ended", () => {
       const left = await first.end("killed");
       testAgentRoster().splice(0);
       const second = await startParent(clock, listener, files, left);
-      listener.send("ses_other", "a later question", 0, "evt-1");
+      listener.send("ses_other", "a later question", 0, { event_id: "evt-1" });
       await clock.steps(35_000, 500);
       expect(second.texts()).toEqual(["a later question"]);
       expect(settledSeqs(listener)).toEqual([1, 2]);
-      listener.send("ses_third", "a third sender's question", 0, "evt-1");
+      listener.send("ses_third", "a third sender's question", 0, { event_id: "evt-1" });
       await clock.steps(180_000, 1_000);
       expect(second.texts()).toEqual(["a later question", "a third sender's question"]);
       expect(settledSeqs(listener)).toEqual([1, 2, 3]);
@@ -1943,8 +1973,8 @@ describe("mail for a task subagent that has ended", () => {
   }
 
   for (const [seconds, refusal, says] of [
-    [2, CHILD_STOPPED_UNANSWERED, "refused"],
-    [8, CHILD_STOPPED_UNANSWERED, "refused"],
+    [2, "stopped-unanswered", "refused"],
+    [8, "stopped-unanswered", "refused"],
     [8, undefined, "said nothing of"],
   ] as const) {
     test(

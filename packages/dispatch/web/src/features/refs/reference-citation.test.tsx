@@ -355,6 +355,7 @@ test("a #id reads as its question's own words, and an address of the same ask as
     })
   );
   const source: TextSource = {
+    authorKind: PLANNER.kind,
     document: "artifact-spec",
     id: MESSAGE_ID,
     issue: "CORE-1",

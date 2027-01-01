@@ -1,6 +1,7 @@
 # nats-loss-remembered-person-from-before: a trade takes a remembered answer about its person whose counts are older than its own.
 # package: ./internal/cipher/oauth/
 # must fail: TestAnAnswerFromBeforeTheLossGivesNothingBack
+# must fail: TestNoTokenAfterALossSaysThatItsPersonIsFull
 --- a/packages/envoy/internal/cipher/projectaccess/person.go
 +++ b/packages/envoy/internal/cipher/projectaccess/person.go
 @@ -135,7 +135,7 @@

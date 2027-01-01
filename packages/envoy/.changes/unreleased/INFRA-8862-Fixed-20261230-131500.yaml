@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch keeps the event store's list of private repositories current while a schema migration
+  waits for a ClickHouse server that does not answer. Before, a repository that a private project
+  had just named stayed readable for every reader of the store until all migrations had applied.
+  Dispatch now also logs one error once that list has been behind for five minutes.
+time: 2026-12-30T13:15:00Z
+custom:
+    Issue: INFRA-8862

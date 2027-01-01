@@ -338,8 +338,10 @@ func StartCalloutHubProcess(t testing.TB, binary string, keys CalloutKeys, stati
 
 // StartCalloutHubProcesses starts a hub of three servers, n1 to n3, each a process of its own that also
 // takes WebSocket clients. Each server dials those after it, at the address that through makes of the
-// one where the other listens for its routes, so a relay there carries every route of n3. Each also has
-// a route to itself, which it drops: JetStream starts in no cluster whose server has none.
+// one where the other listens for its routes, so a relay there carries every route of n3. A server also
+// tells the others of each new route, and they dial the address that it gives: each gives one where
+// nothing listens, since a route made that way would pass by the relay. Each also has a route to itself,
+// which it drops: JetStream starts in no cluster whose server has none.
 func StartCalloutHubProcesses(t testing.TB, binary string, keys CalloutKeys, through func(server, address string) string, static ...StaticUser) []*HubProcess {
 	t.Helper()
 	hubs := make([]*HubProcess, 3)
@@ -351,7 +353,7 @@ func StartCalloutHubProcesses(t testing.TB, binary string, keys CalloutKeys, thr
 		routes[i] = fmt.Sprintf("%q", "nats-route://"+through(hubs[i].name, listens[i]))
 	}
 	for i, h := range hubs {
-		h.launch(t, fmt.Sprintf("server_name: %q\ndebug: true\ncluster { name: \"envoy-test\", listen: %q, no_advertise: true, routes: [ %s ] }\nwebsocket { listen: %q, no_tls: true }\n%s",
+		h.launch(t, fmt.Sprintf("server_name: %q\ndebug: true\ncluster { name: \"envoy-test\", listen: %q, no_advertise: true, advertise: \"127.0.0.1:1\", routes: [ %s ] }\nwebsocket { listen: %q, no_tls: true }\n%s",
 			h.name, listens[i], strings.Join(routes[i:], ", "), strings.TrimPrefix(h.webSocketURL, "ws://"), CalloutConfig(keys, static...)))
 	}
 	for _, h := range hubs {
@@ -407,7 +409,8 @@ func (h *HubProcess) readMonitor(t testing.TB, path string, into any) {
 }
 
 // Freeze stops the process where it is, with its connections open, until the caller calls goOn or the
-// test ends.
+// test ends. It returns once every thread of the process stands still, since one that still runs could
+// answer a question that comes right after the signal.
 func (h *HubProcess) Freeze(t testing.TB) (goOn func()) {
 	t.Helper()
 	h.mu.Lock()
@@ -415,6 +418,14 @@ func (h *HubProcess) Freeze(t testing.TB) (goOn func()) {
 	h.mu.Unlock()
 	if err := process.Signal(syscall.SIGSTOP); err != nil {
 		t.Fatalf("stop %s where it is: %v", h.name, err)
+	}
+	var state syscall.WaitStatus
+	_, err := syscall.Wait4(process.Pid, &state, syscall.WUNTRACED, nil)
+	for errors.Is(err, syscall.EINTR) {
+		_, err = syscall.Wait4(process.Pid, &state, syscall.WUNTRACED, nil)
+	}
+	if err != nil || !state.Stopped() {
+		t.Fatalf("%s does not stand still: status %#x, %v", h.name, uint32(state), err)
 	}
 	goOn = sync.OnceFunc(func() {
 		if err := process.Signal(syscall.SIGCONT); err != nil {

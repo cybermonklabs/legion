@@ -20,7 +20,7 @@ The tests beside it hold the same tables, OIDs and lock keys in databases cloned
 
 A test beside seven others shares the runner's four cores with them, so a test that proves two calls run at once, or that a request does not wait on something, by how many milliseconds it took, fails on a correct product whenever the machine is busy.
 Prove it by the order of events instead, with the shared wait as the only bound (`testwait.Receive`: the test binary's deadline less its margin, and in the daemon's `internal/intake` the end of its span where that comes first): hold each call at the stand-in until all of them have arrived, or hold the thing the request must not wait on until after its response (`comment_delivery_sender_test.go`, `TestMentionLookupsOfOneCommentRunAtOnce`).
-A product bound the test does not mean to race takes a value past any run through a field of the server that only a test sets, as `TestServerOptions.DuplicateBound` sets the server's `duplicateBound`; a package variable would change it for the parallel tests beside it (`NearCopyVerdictOptions`, `packages/envoy/internal/dispatch/api/apitest/testserver/duplicates.go`).
+A product bound the test does not mean to race takes a value past any run through a field of the server that only a test sets, as `TestServerOptions.DuplicateBound` sets the server's `DuplicateBound`; a package variable would change it for the parallel tests beside it (`NearCopyVerdictOptions`, `packages/envoy/internal/dispatch/api/apitest/testserver/duplicates.go`).
 
 The shared wait ends before the test binary's deadline, by a quarter of the binary's time limit and at most 30 s (`testwait.Margin`).
 So in a small target, with its limit of 60 s, a wait must end within about 43 s of the binary's start.

@@ -3,20 +3,12 @@
 package apitest
 
 import (
+	"cmp"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-)
-
-// WitnessRule names the locks that the dependency witness wants of each write of the wait graph.
-type WitnessRule string
-
-const (
-	// WitnessDeployment wants the deployment's dependency lock, in any mode.
-	WitnessDeployment WitnessRule = "deployment"
-	// WitnessTrees wants that lock and the lock of each issue tree that the write changes.
-	WitnessTrees WitnessRule = "trees"
 )
 
 var dependencyWitness = []string{
@@ -41,7 +33,7 @@ var dependencyWitness = []string{
 		if not dependency_witness_holds(hashtext('dispatch-issue-dependencies-deployment'), 0, false) then
 			raise exception 'dependency witness: % changed without dispatch-issue-dependencies-deployment', changed;
 		end if;
-		if dependency_witness_rule() = 'trees' and not dependency_witness_holds(x'54524545'::integer, hashtext(root), exclusive) then
+		if not dependency_witness_holds(x'54524545'::integer, hashtext(root), exclusive) then
 			raise exception 'dependency witness: % changed without the % dependency-tree lock of %',
 				changed, case when exclusive then 'exclusive' else 'shared' end, root;
 		end if;
@@ -66,7 +58,7 @@ var dependencyWitness = []string{
 	$$`,
 	`create or replace function dependency_witness_issue_inserted() returns trigger language plpgsql volatile as $$
 	begin
-		if dependency_witness_rule() = 'off' then
+		if not dependency_witness_watches() then
 			return null;
 		end if;
 		perform set_config('dependency_witness.inserted', coalesce(current_setting('dependency_witness.inserted', true), '') || ' ' || NEW.key || ' ', true);
@@ -80,7 +72,7 @@ var dependencyWitness = []string{
 	declare
 		root text;
 	begin
-		if dependency_witness_rule() = 'off' then
+		if not dependency_witness_watches() then
 			return null;
 		end if;
 		foreach root in array array[
@@ -99,7 +91,7 @@ var dependencyWitness = []string{
 		link issue_links%rowtype;
 		root text;
 	begin
-		if dependency_witness_rule() = 'off' then
+		if not dependency_witness_watches() then
 			return null;
 		end if;
 		if TG_OP = 'DELETE' then
@@ -124,7 +116,7 @@ var dependencyWitness = []string{
 		before jsonb;
 		issue text := coalesce(NEW.attributes->>'issue', NEW.id);
 	begin
-		if dependency_witness_rule() = 'off' then
+		if not dependency_witness_watches() then
 			return null;
 		end if;
 		if TG_OP = 'UPDATE' then
@@ -148,16 +140,37 @@ var dependencyWitness = []string{
 		when (NEW.kind = 'plan') execute function dependency_witness_plan_changed()`,
 }
 
-// InstallDependencyWitness makes database refuse each write of the wait graph whose transaction does
-// not hold the locks that rule wants, until t ends.
-func InstallDependencyWitness(t testing.TB, database *store.Store, rule WitnessRule) {
+// InstallDependencyWitness makes database refuse each write of the wait graph whose transaction does not
+// hold the deployment's dependency lock, in any mode, and the lock of each issue tree that the write
+// changes, until t ends.
+func InstallDependencyWitness(t testing.TB, database *store.Store) {
 	t.Helper()
-	follow := func(rule WitnessRule) {
-		SeedExec(t, database, "the dependency witness's rule", `create or replace function dependency_witness_rule() returns text language sql stable as $$ select '`+string(rule)+`' $$`)
+	watch := func(watches string) {
+		SeedExec(t, database, "whether the dependency witness watches", `create or replace function dependency_witness_watches() returns boolean language sql stable as 'select `+watches+`'`)
 	}
-	follow(rule)
-	testcleanup.Add(t, func() { follow("off") })
+	watch("true")
+	testcleanup.Add(t, func() { watch("false") })
 	for _, part := range dependencyWitness {
 		SeedExec(t, database, "the dependency witness", part)
 	}
+}
+
+// RingAmong returns a ring of waits that database stores and that one of issues reaches, or nothing.
+func RingAmong(t testing.TB, database *store.Store, issues []string) []workflowstore.DependencyNode {
+	t.Helper()
+	plans, err := workflowstore.NewestPlans(t.Context(), database.Pool, issues)
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph := workflowstore.NewDependencyGraph(database.Pool, nil)
+	for _, issue := range issues {
+		ring, err := graph.PlanCycle(t.Context(), cmp.Or(plans[issue], &workflowstore.Plan{Issue: issue}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ring) != 0 {
+			return ring
+		}
+	}
+	return nil
 }

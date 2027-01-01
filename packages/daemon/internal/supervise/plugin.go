@@ -11,6 +11,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
+// refreshPlugin relaunches a process on another plugin contract onto the current one. The
+// stale-plugin lane asks it only for a claim that owes work its process has not taken
+// (PluginWorkOwed), and a process in a turn, a controller's too, moves only once that turn ends.
 func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *RefreshCredit) error {
 	if credit != nil {
 		if m.refreshCredit != nil {
@@ -28,10 +31,10 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *Ref
 	if !HoldsCapability(m.claim.State) {
 		return nil
 	}
-	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
-	if m.claim.State == StateWorking && !controller {
+	if m.claim.State == StateWorking {
 		return m.holdStaleRelaunch(ctx, trigger)
 	}
+	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
 	if !controller && m.refreshCredit == nil {
 		c := m.admitRefresh()
 		if c == nil {
@@ -42,6 +45,13 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *Ref
 		m.holdCredit(c)
 	}
 	return m.relaunchStale(ctx, WakePluginRefresh, trigger)
+}
+
+// PluginWorkOwed says whether c holds work its process has not taken yet. Only such work moves a
+// process on another plugin contract to the current one: a new contract alone, the end of a turn
+// or a declared wait leaves the process running.
+func PluginWorkOwed(c Claim) bool {
+	return HoldsTask(c.Pending) && c.Pending.ConfirmedAt.IsZero()
 }
 
 type heldPluginRefresh struct {

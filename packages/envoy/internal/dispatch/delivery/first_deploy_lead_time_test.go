@@ -2,6 +2,7 @@ package delivery_test
 
 import (
 	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
@@ -89,7 +90,7 @@ func TestAPullRequestMergedBeforeItsRepositorysFirstDeployCountsNoLeadTime(t *te
 		if status := delivery.ComputeDeployedStatus(pr, repo, deployedRepos); status != delivery.DeployedStatusDeployed {
 			t.Errorf("#%d is %q, want deployed", pr.Number, status)
 		}
-		measured[i] = measures.PROf(pr)
+		measured[i] = measuredPR(pr)
 		for b, builder := range builders {
 			cell := measures.FoldLeadTime(builder.build(day, measured[i:i+1]))
 			switch {
@@ -113,4 +114,16 @@ func leadTimeOf(cell measures.LeadTimeCell) string {
 		return "no sample"
 	}
 	return fmt.Sprintf("%d samples, median %v and at most %v minutes", cell.N, *cell.MedianMinutes, *cell.MaxMinutes)
+}
+
+func measuredPR(pr delivery.DeliveryPullRequest) measures.PR {
+	measured := measures.PR{
+		ID: pr.Repo + "#" + strconv.Itoa(pr.Number), CreatedAt: *pr.CreatedAt, MergedAt: *pr.MergedAt,
+		FirstCommitAt: pr.FirstCommitAt, Rework: pr.Rework,
+	}
+	if pr.Deploy != nil {
+		deployedAt := pr.Deploy.DeployedAt
+		measured.DeployRunID, measured.DeployedAt, measured.LeadTimed = pr.Deploy.RunID, &deployedAt, pr.Deploy.LeadTimed
+	}
+	return measured
 }

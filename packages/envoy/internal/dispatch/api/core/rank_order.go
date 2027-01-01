@@ -31,7 +31,7 @@ func rankOrderProjects(ctx context.Context, q Queryer, seeds []string) ([]string
 func rankOrderOwners(projects []string, actor model.Actor) []model.Event {
 	owners := make([]model.Event, len(projects))
 	for index, project := range projects {
-		owners[index] = ProjectOwner(project).Event("", actor, nil)
+		owners[index] = ProjectOwner(project).Event(actor)
 	}
 	return owners
 }
@@ -74,7 +74,7 @@ func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, 
 		}
 		projects = held
 	}
-	return rankOrders{}, s.writeConflict(ctx, "the projects whose delivery order it moves changed at each attempt",
+	return rankOrders{}, s.WriteConflict(ctx, "the projects whose delivery order it moves changed at each attempt",
 		"projects", projects, "attempts", ParentLockAttempts)
 }
 

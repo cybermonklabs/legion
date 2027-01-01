@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When Dispatch tells the secrets broker that a person lost a project or became a limited member, or that a project turned private, no copy of the broker lets anybody in on an answer that it remembers from before.
+  Before this, the tokens ended at once, but a copy of the broker could go on for up to 30 seconds to release a tagged secret, to show or decide a request, to carry an airlock's connection, or to enroll a machine login on its older answer.
+  A person who lost nothing sees no difference.
+time: 2026-12-31T15:00:00.000000000Z
+custom:
+    Issue: INFRA-9351

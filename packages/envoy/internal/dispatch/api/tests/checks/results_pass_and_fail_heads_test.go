@@ -66,6 +66,22 @@ func TestTheCheckReasonIsTheSameWhateverTheOrderOfItsHeads(t *testing.T) {
 	}
 }
 
+func TestAResultAtTheHeadOfAnOpenAndAMergedPullRequestStandsAtTheOpenOne(t *testing.T) {
+	t.Parallel()
+	for _, order := range [][2]int{{70, 71}, {71, 70}} {
+		rig := testserver.NewHeadRuleRig(t)
+		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, reasonOrderBoth, "open", rig.Issue)
+		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, reasonOrderBoth, "merged", rig.Issue)
+		learnedInOrder(t, rig.Database, apitest.CiJobRepository, order[0], order[1])
+		failed := testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "tester", "fail", reasonOrderBoth)
+		basis := apitest.StandsAt(t, apitest.ReadResults(t, rig.Handler, rig.Issue), "k1", failed,
+			"a fail at the head of the open #70 and the merged #71", model.CommitAtBasis, false).Basis
+		if basis == nil || basis.PullRequest == nil || *basis.PullRequest != 70 || basis.Merged {
+			t.Errorf("with #%d learned last, a fail at the head of the open #70 and the merged #71 stands at %+v, want #70", order[0], basis)
+		}
+	}
+}
+
 func TestTheReasonOfAnUnknownCheckNamesAPassAndAFailAtAnyOfItsHeads(t *testing.T) {
 	t.Parallel()
 	const unread, both = "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1", "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"

@@ -155,6 +155,11 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 			record.accept(w, handedOffSendResponse(*item, request.ExpectsReply, handed, duplicate))
 			return
 		}
+		if !roleKeepable(item.Role, result) {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
+				"no session holds the role, and no session can claim it: "+roles.ClaimRefusal(item.Role), "role")
+			return
+		}
 		if bus.ClassifyKeptCopyFor(*item, keep.For) == bus.KeptCopyUnanswered {
 			reportRoleWake(d, d.delivery.logger, item.Role, false)
 			charge.woke()
@@ -170,11 +175,16 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 		record.refuseBusUnavailable(w, refusal)
 		return
 	}
-	charge.woke()
 	keepRoleSend(w, d, record, charge, item, sender, target, result.Holder, request.ExpectsReply, keep)
 }
 
 func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder string, expectsReply json.RawMessage, keep bus.Keep) {
+	if err := keptRoleAdmissionTooLarge(d.client, item.Role, *item, keep); err != nil {
+		charge.keepFailed(err)
+		record.refuseBusUnavailable(w, err)
+		return
+	}
+	charge.woke()
 	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, keep)
 	reportRoleWake(d, d.delivery.logger, item.Role, err == nil)
 	if err != nil {
