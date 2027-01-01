@@ -106,7 +106,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 					}
 				}
 				standing = append(standing, fact)
-				if !boot && w.taskIssues != nil && recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
+				if w.taskIssues != nil && recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
 					unseen = append(unseen, fact)
 				}
 			}
