@@ -145,6 +145,7 @@
       "no_command": "program-only:run-report"
     },
     "x-programs": [
+      "the plugins' legion tool",
       "the worker's dispatch command",
       "the worker's launcher",
       "the Legion daemon"
