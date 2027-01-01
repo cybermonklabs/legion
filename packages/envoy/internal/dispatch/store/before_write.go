@@ -15,13 +15,13 @@ func writeCheckOf(ctx context.Context) writeCheck {
 }
 
 // BeforeWrite checks a request before its storing transaction takes a connection.
-// The function it returns, which may be nil, runs once that transaction has committed.
+// The function it returns, which may be nil, runs once that transaction has committed a write.
 // It never runs after a rollback, or after a begin, a before-commit step or a COMMIT that failed.
 type BeforeWrite func(ctx context.Context) (committed func(), err error)
 
-// WithBeforeWrite runs check before each storing transaction opened under ctx, and step on that
-// transaction's own connection before it commits (BeforeCommit); a read-only transaction runs
-// neither. A write can wait for a lock after check has run, and only step sees what ended during
+// WithBeforeWrite runs check before each transaction opened under ctx that does not begin read-only,
+// and step on that transaction's own connection before it commits (BeforeCommit), where its record
+// holds a write. A write can wait for a lock after check has run, and only step sees what ended during
 // that wait. One call installs both, so a later one replaces both. A request's change is stored in
 // a transaction of the pool, since nothing checks a statement that the pool commits by itself.
 // A write that takes its turn (Pool.BeginInTurn) runs check once, before it waits: check can ask

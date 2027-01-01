@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  When Dispatch gets no answer about a comment or a message to a role, sends it again, and Envoy then
+  keeps it until its time runs out, the comment about it says that Dispatch does not know whether it
+  arrived, and to check before the work is asked for again. Until now it said that Dispatch did not
+  deliver it, although a session could have it from the first try. The delivery line says the same.
+time: 2026-12-29T03:00:00Z
+custom:
+  Issue: INFRA-9354

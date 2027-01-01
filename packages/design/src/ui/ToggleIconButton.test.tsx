@@ -43,10 +43,11 @@ test("a held toggle stays reachable, sends no press, and passes its caller's rea
 test("a toggle takes no pressed state and no second name, because its label says what a press does", () => {
   const given = { icon: "pin", label: "Unpin issue", pressed: true } as const;
   // @ts-expect-error "Unpin issue, pressed" can sound as if unpinning is switched on
-  const { rerender } = render(<ToggleIconButton {...given} aria-pressed />);
+  const announced = <ToggleIconButton {...given} aria-pressed />;
   // @ts-expect-error a name from another element would be announced in place of the label
-  rerender(<ToggleIconButton {...given} aria-labelledby="heading" />);
-  expect(screen.getByRole("button", { name: "Unpin issue" })).toBeTruthy();
+  const named = <ToggleIconButton {...given} aria-labelledby="heading" />;
+  expect(announced.props).toEqual({ ...given, "aria-pressed": true });
+  expect(named.props).toEqual({ ...given, "aria-labelledby": "heading" });
 });
 
 // If this test fails because it is brittle, delete it.

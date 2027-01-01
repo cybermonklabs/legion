@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -15,22 +16,29 @@ import (
 
 const stopReportAfter = time.Second
 
+const (
+	requestsInFlight = "requests in flight"
+	editsNotStored   = "document edits not stored yet"
+)
+
 type stopProgress struct {
 	clock        clock.Clock
 	registration *processes.Registration
 
-	mu    sync.Mutex
-	name  func() string
-	began time.Time
-	late  clock.Timer
+	mu       sync.Mutex
+	waitsFor func() (name string, began time.Time)
+	late     clock.Timer
 }
 
-func (p *stopProgress) begin(name string) { p.beginNamed(func() string { return name }) }
+func (p *stopProgress) begin(name string) {
+	began := p.clock.Now()
+	p.follow(func() (string, time.Time) { return name, began })
+}
 
-func (p *stopProgress) beginNamed(name func() string) {
+func (p *stopProgress) follow(waitsFor func() (name string, began time.Time)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.name, p.began = name, p.clock.Now()
+	p.waitsFor = waitsFor
 }
 
 func (p *stopProgress) wait(name string, wait func()) {
@@ -54,33 +62,37 @@ func (p *stopProgress) end() {
 
 func (p *stopProgress) report(exitDeadline time.Time, pool *store.Pool) {
 	p.mu.Lock()
-	name, began := p.name, p.began
+	waitsFor := p.waitsFor
 	p.mu.Unlock()
+	name, began := waitsFor()
 	var inUse []string
 	for _, stats := range collectPoolStats(pool, p.registration) {
 		if n := stats.Stat.AcquiredConns(); n > 0 && stats.Name != store.HealthPoolName {
 			inUse = append(inUse, fmt.Sprintf("%s=%d", stats.Name, n))
 		}
 	}
-	slog.Warn("dispatch: the stop still waits after its exit deadline", "waits_for", name(), "waited", p.clock.Now().Sub(began).String(),
+	slog.Warn("dispatch: the stop still waits after its exit deadline", "waits_for", name, "waited", p.clock.Now().Sub(began).String(),
 		"connections_in_use", strings.Join(inUse, " "), "deadline", exitDeadline)
 }
 
-func stillOpen(drained <-chan struct{}, documentService *docs.Service, pool *store.Pool) string {
-	var open []string
-	select {
-	case <-drained:
-	default:
-		open = append(open, "requests in flight")
+func (j *shutdownJoins) waitsFor(documents *docs.Service, pool *store.Pool) (name string, began time.Time) {
+	open := stillOpen(j.drained, documents, pool)
+	if step := j.step.Load(); step != nil && !j.passed.Load() {
+		return strings.Join(append([]string{step.name}, open...), ", "), step.began
 	}
-	if documentService.StoringEdits() {
-		open = append(open, "document edits not stored yet")
+	return cmp.Or(strings.Join(open, ", "), "the next look at requests, document edits and connections"), j.began
+}
+
+func stillOpen(drained <-chan struct{}, documents *docs.Service, pool *store.Pool) []string {
+	var open []string
+	if !isClosed(drained) {
+		open = append(open, requestsInFlight)
+	}
+	if documents.StoringEdits() {
+		open = append(open, editsNotStored)
 	}
 	if pool.Use().InUse > 0 {
 		open = append(open, "connections in use")
 	}
-	if len(open) == 0 {
-		return "the next look at requests, document edits and connections"
-	}
-	return strings.Join(open, ", ")
+	return open
 }

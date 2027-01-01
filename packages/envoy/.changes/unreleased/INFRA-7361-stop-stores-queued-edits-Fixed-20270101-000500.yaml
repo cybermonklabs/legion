@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  A server that stops now stores every edit that a page has sent it, as long as the database takes the writes.
+  A server that stops now stores every edit that a page has sent it, as long as the database takes the writes before the server's exit deadline, which is 25 seconds after the stop begins.
   Until now it could exit between two writes of one document, when the first of them had waited longer than the stop gives open documents.
   The edits behind that write then reached the document only once the page that sent them was connected again, or the document was opened again in the same browser; where the browser keeps no storage for the site, closing the page lost them.
 time: 2027-01-01T00:05:00Z

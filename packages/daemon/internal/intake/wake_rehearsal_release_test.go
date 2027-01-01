@@ -34,7 +34,8 @@ func TestReleaseBuildIgnoresOwnerFaultsFile(t *testing.T) {
 		t.Fatal("release build set up a hold from an explicit fault file")
 	}
 	delivery := newDelivery(t, name, legionWakeSubject, nil, 1, time.Now())
-	if !acknowledged(delivery, &delivery.metadata, consumerRun{spec: spec}, false) {
+	run := consumerRun{spec: spec}
+	if !acknowledged(delivery, &delivery.metadata, run, run.position(&delivery.metadata, false)) {
 		t.Fatal("release build did not acknowledge the wake immediately")
 	}
 	if acks, terms, naks := delivery.asked(); acks != 1 || terms != 0 || len(naks) != 0 {
