@@ -89,7 +89,7 @@ func TestAReviewIsOfferedAsThePersonsOwnVerdictAndAMessageAsWhatAsksAnotherToRev
 	}
 	for name, first := range map[string]string{
 		"POST /api/v2/artifacts/{id}/reviews": "Give your own verdict on a document (approve it, or ask for changes). ",
-		"POST /api/v2/issues/{key}/messages":  "Ask or tell the agent of one issue something, for words that name the agent with its issue, such as the agent on OPS-5, the maintainer of DEMO-3, whoever works on this or a role alone on an issue's page",
+		"POST /api/v2/issues/{key}/messages":  "Ask or tell the agent of one issue something, for words that name the agent with its issue, such as the agent on OPS-5, the maintainer of DEMO-3 or whoever works on this, or that place the message on the issue",
 	} {
 		if !strings.HasPrefix(options[name], first) {
 			t.Errorf("the option %s reads %q; want it to begin %q", name, options[name], first)

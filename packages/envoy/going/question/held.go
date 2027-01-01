@@ -88,7 +88,7 @@ func (a *answer) hitsHold(ctx context.Context) bool {
 func (a *answer) ownHits() []hit {
 	earlier := map[string]bool{}
 	for _, turn := range a.request.Earlier {
-		for _, key := range issueKey.FindAllString(turn.Words+" "+turn.Answer, -1) {
+		for _, key := range issueKey.FindAllString(turn.Words, -1) {
 			earlier[strings.ToUpper(key)] = true
 		}
 	}

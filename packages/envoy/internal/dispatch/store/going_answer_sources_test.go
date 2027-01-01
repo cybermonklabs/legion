@@ -63,7 +63,8 @@ func TestWhatARunStoresWaitsUntilItsSourcesAreNoted(t *testing.T) {
 		}
 	}
 	require("a run that notes its sources", store(GoingRunShapeWithSources), []string{"HOME", "READ"})
-	require("an Auto-review run, of shape goingrun.AutoReviewShape", store(GoingRunShapeWithSources+1), []string{"HOME", "READ"})
+	require("an Ask run of the dispatch tool, of shape goingrun.AskShape", store(GoingRunShapeWithSources+1), []string{"HOME", "READ"})
+	require("an Auto-review run, of shape goingrun.AutoReviewShape", store(GoingRunShapeWithSources+2), []string{"HOME", "READ"})
 	earlier := store(GoingRunShapeWithSources - 1)
 	require("an earlier run", earlier, nil)
 	beginFillsOf(t, database, "going_plan_rows", "going_plan_landings")
