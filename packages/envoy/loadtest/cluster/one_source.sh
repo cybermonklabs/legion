@@ -26,5 +26,6 @@ cmd_one_source_lists() {
     die "one-source-lists: --cluster-file is not JSON"
   ! grep -qF '{file:' "$dir/cluster.json" ||
     die "one-source-lists: --cluster-file names a file that no flag gives: $(grep -oE '\{file:[a-z-]+\}' "$dir/cluster.json" | sort -u | tr '\n' ' ')"
+  export LOADTEST_LOG_RUN=${LOADTEST_LOG_RUN:-}
   "${LOADTEST_CLUSTER_LOADGEN:-$INCLUSTER_LOADGEN}" one-source-lists -cluster-file "$dir/cluster.json" -dir "$dir" "$@"
 }
