@@ -588,8 +588,8 @@ func (w *callerWorld) SendForBody(t *testing.T, mount callerMount, request *http
 //
 // For each kind of rule, callerKindMounts chooses one mount that is sent every caller. The choice is
 // written down, so a route that comes or goes asks for no row of another one. Only when the chosen
-// mount goes is another one named, a route of routes/v2/final where the kind has one, and the failure
-// says which (callerKindProblems). No test judges the rows of a route that is gone.
+// mount goes is another one named, a route of /api/v2 that is not in routes/v2/going where the kind has
+// one, and the failure says which (callerKindProblems). No test judges the rows of a route that is gone.
 //
 // Such a tree also holds each request to one observation (passObserved). A route that takes no
 // credential still resolves the tokens it may have to refuse there, a personal, a broker-issued and
