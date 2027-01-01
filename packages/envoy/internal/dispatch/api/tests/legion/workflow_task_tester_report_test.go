@@ -75,6 +75,7 @@ func TestTaskTesterReportRequiresAnApplicableCheckSet(t *testing.T) {
 }
 
 func TestTaskTesterWithoutPullUsesTheAttestedProducersChecks(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "work", "role": "implementer"},
 		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}})
@@ -253,6 +254,7 @@ func TestTaskTesterReportEndsWhenItsPullClosesWithoutAMerge(t *testing.T) {
 // R34: the report of a retired launch is history only. A failure at a merged input records no
 // defect, the same as a failure at an unmerged one.
 func TestTaskTesterHistoricalReportTakesOnlyItsBoundRevisionOnce(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                  string
 		state, reason, ci     string
@@ -268,6 +270,7 @@ func TestTaskTesterHistoricalReportTakesOnlyItsBoundRevisionOnce(t *testing.T) {
 		{name: "missing check set", merged: true, tell: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(),
 				map[string]any{"id": "late", "role": "tester", "attests": []string{"join"}},
 				map[string]any{"id": "current", "role": "tester"})
@@ -562,6 +565,7 @@ func TestTaskTesterReportReturnsOnlyItsNamedInputAfterFailure(t *testing.T) {
 // request holds the failed check, also when the checks fail after the report. Control: require
 // failed_tasks at every failure of several targets, and the report stays undecided.
 func TestTaskTesterFailureReturnsTheInputWhosePullHoldsTheFailedCheck(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "left", "role": "implementer", "merges": false},
 		map[string]any{"id": "right", "role": "implementer", "merges": false},
@@ -662,6 +666,7 @@ func TestTaskTesterFailureOnASharedPullFailsEachInputOnIt(t *testing.T) {
 // refuse the waiting report, fail every input on the untraced failure, or tell the architect at
 // each failure, and the test fails.
 func TestTaskTesterReportWithUntracedChecksMustNameItsFailedTasks(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t)
 	f.SetPlan(t,
 		map[string]any{"id": "left", "role": "implementer", "merges": false},
@@ -747,6 +752,7 @@ func requireInputsReturned(t *testing.T, f testserver.TaskSettlementFixture, inp
 // Control: obey a tester's fail without reading the checks, and the fail against passing checks fails
 // the task; drop the sentence from the answer, and the tester is not told.
 func TestTaskTesterVerdictDoesNotDecideAgainstTheChecks(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, verdict, state, reason, want string
 	}{
@@ -755,6 +761,7 @@ func TestTaskTesterVerdictDoesNotDecideAgainstTheChecks(t *testing.T) {
 		{name: "no verdict", state: "yes", want: "pass"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"},
 				map[string]any{"id": "next", "role": "reviewer", "needs": []string{"test"}})
 			attempt := f.Take(t, "test", f.Team)
@@ -793,6 +800,7 @@ func TestTaskTesterVerdictDoesNotDecideAgainstTheChecks(t *testing.T) {
 // names the authorized commit stays at that commit. Control: judge an omitted commit at the launch
 // revision, or at the head after a later push, and the decision follows the wrong head's checks.
 func TestTaskTesterReportIsJudgedAtTheCommitItNamesOrThePullHeadAtCompletion(t *testing.T) {
+	t.Parallel()
 	const later = apitest.NewHeadCommit
 	for _, tc := range []struct {
 		name, commit, want, tested string
@@ -801,6 +809,7 @@ func TestTaskTesterReportIsJudgedAtTheCommitItNamesOrThePullHeadAtCompletion(t *
 		{name: "authorized launch commit", commit: apitest.TaskWorkflowHead, want: "fail", tested: apitest.TaskWorkflowHead},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"},
 				map[string]any{"id": "next", "role": "reviewer", "needs": []string{"test"}})
 			attempt := f.Take(t, "test", f.Team)
@@ -931,6 +940,7 @@ func testerAttemptView(t *testing.T, f testserver.TaskSettlementFixture, attempt
 // unmerged input c and gives no commit. Dispatch records one defect for each merged input, whose own
 // protected merge stays on main, and returns c alone to its implementer.
 func TestTaskTesterFailureOfMergedAndUnmergedInputsReturnsOnlyTheUnmerged(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t)
 	// The tester is bound to c's pull request, whose head repository Dispatch reads before the plan binds it.
 	f.ServeTaskPullIdentity(apitest.SettlementRepo, apitest.SettlementPull+2)
@@ -1014,6 +1024,7 @@ func TestTaskTesterFailureOfMergedAndUnmergedInputsReturnsOnlyTheUnmerged(t *tes
 // one defect of K and tells the architect; K does not return, the tester's pass of F stands, and F's
 // own merge task completes its protected merge.
 func TestTaskTesterFailureOfAnOutsideMergeLeavesItAndTheTestedWorkMerges(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t)
 	f.SetPlan(t,
 		map[string]any{"id": "k", "role": "implementer", "merges": false},

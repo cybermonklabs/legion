@@ -3042,7 +3042,6 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/workflowstore' is"}
       - {linters: [depguard], path: "internal/dispatch/processes/processes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
       - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
-      - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/platform' is"}
       - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
       - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
       - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs/docstest' is"}
