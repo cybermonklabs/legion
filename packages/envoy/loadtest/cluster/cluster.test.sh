@@ -11975,7 +11975,7 @@ in_order "create=$(head -n1 "$fake/scratch-sql-calls" | cut -d' ' -f1)" "up=$(kl
   "largest-graph=$(kline 'cat /work/copy/hnsw-m10.json')" "graph-builds=$(kline 'exec dispatch-5d9c -c envoy-dispatch -- /opt/loadgen/loadgen server-log-read')" \
   "databases=$(kline 'select datname from pg_database order by 1')" "neighbour-seed=$(kline '/work/loadgen neighbour-seed')" \
   "vacuum=$(kline 'VACUUM (FREEZE, ANALYZE)')" "checkpoint=$(kline 'CHECKPOINT')" "frozen-at=$(kline "select to_char(now() at time zone 'UTC'")" \
-  "workers-back=$(awk '/ --no-flag max_worker_processes/ { print $1; exit }' "$fake/scratch-sql-calls")" "workers-8=$(kline '-check-target -max-worker-processes 8' last)" \
+  "workers-back=$(awk '/ --no-flag max_worker_processes/ { print $1; exit }' "$fake/scratch-sql-calls")" "workers-8=$(kline '-max-worker-processes 8' last)" \
   "mark-ready=$(kline '/work/loadgen copy -mark-ready ')" "job-files=$(kline 'sh -c cd /work/copy ')" \
   "down=$(kline 'delete jobs -l dispatch-loadtest/run=' last)"
 grep -qF "the migrate step left the 2 functions of the dump's ended fill as they were" "$tmp/out" || fail "prepare does not say that the fill's functions are as they were"

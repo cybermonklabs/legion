@@ -1456,7 +1456,7 @@ prepare_m1_job() {
   if { [ "$rc" = timeout ] && ((bound == left)); } || (($(now) >= end - PREPARE_M1_MARGIN_SECONDS)); then
     die "prepare: --m1-life reached five minutes before the 1x clone $PREPARE_M1's delete time $PREPARE_M1_DELETE_AFTER while $while"
   fi
-  found=$(grep -o 'rows updated in place: .*' "$RUN_DIR/logs/$name.log" | tail -n 1)
+  found=$(grep -o 'rows updated in place: .*' "$RUN_DIR/logs/$name.log" | tail -n 1) || found=""
   die "prepare: the 1x clone $PREPARE_M1's $what ended with $rc${found:+, since the clone shows $found}; see $RUN_DIR/logs/$name.log"
 }
 

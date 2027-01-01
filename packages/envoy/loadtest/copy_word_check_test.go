@@ -74,8 +74,12 @@ func TestCopyFillsBuildNoIndexOverARowUpdatedInPlace(t *testing.T) {
 	if err := json.Unmarshal(raw, &record); err != nil {
 		t.Fatal(err)
 	}
-	if found := record.RowsInPlace; found == nil || found.UpdatedInPlace != 0 || found.Redirects != 0 || found.Rows != 10 {
-		t.Errorf("copy-fills.json says of the rows in place %+v, want none among 10 rows", found)
+	var rows int64
+	if err := db.Pool.QueryRow(t.Context(), `select count(*) from public.search_items`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if found := record.RowsInPlace; found == nil || found.UpdatedInPlace != 0 || found.Redirects != 0 || found.Rows != rows {
+		t.Errorf("copy-fills.json says of the rows in place %+v, want none among the table's %d rows", found, rows)
 	}
 	var extensions int
 	if err := db.Pool.QueryRow(t.Context(), `select count(*) from pg_extension where extname = 'pageinspect'`).Scan(&extensions); err != nil {
