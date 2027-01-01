@@ -147,14 +147,17 @@ func (s askServer) Mention(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, 
 	return queuePersonMentions(ctx, tx, ledger, write, people, nil, named)
 }
 
-func (s askServer) KeepOpened(ctx context.Context, b *store.WriteBatch, opened asking.Written) error {
-	point := core.AskRecovery{AskID: opened.Ask.ID, Under: opened.Under, People: opened.People, Advice: opened.Advice, Actor: opened.Sent}
-	if key := opened.Ask.IssueKey; key != nil {
-		point.Issue = &core.PointIssue{Key: *key}
-	} else {
-		point.ArtifactID = opened.Ask.ArtifactID
+// KeepOpenedAsk keeps an opened ask as the recovery point of the request whose handle it has.
+func KeepOpenedAsk(recovery core.RecoveryHandle[core.AskRecovery]) asking.KeepOpened {
+	return func(ctx context.Context, b *store.WriteBatch, opened asking.Written) error {
+		point := core.AskRecovery{AskID: opened.Ask.ID, Under: opened.Under, People: opened.People, Advice: opened.Advice, Actor: opened.Sent}
+		if key := opened.Ask.IssueKey; key != nil {
+			point.Issue = &core.PointIssue{Key: *key}
+		} else {
+			point.ArtifactID = opened.Ask.ArtifactID
+		}
+		return recovery.Queue(ctx, b, point)
 	}
-	return core.QueueRequestKeyRecovery(ctx, b, point)
 }
 
 func (s askServer) ReviewRequested(

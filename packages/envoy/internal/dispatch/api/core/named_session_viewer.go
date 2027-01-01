@@ -16,6 +16,11 @@ func (s *Server) NamedSessionViewer(ctx context.Context, caller model.Actor, ses
 	if err != nil {
 		return model.Viewer{}, false, err
 	}
+	if NamesDaemonSession(session) {
+		if err := s.RefuseNamedConversationSession(ctx, pool, caller, session); err != nil {
+			return model.Viewer{}, false, err
+		}
+	}
 	viewer, err = s.ViewerAt(ctx, caller)
 	if err != nil || access.SeesEveryRow(viewer) {
 		return viewer, false, err

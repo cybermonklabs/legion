@@ -358,7 +358,7 @@ function movesInto(
     const px = to - from;
     const canFollowHeight = measure === "height" || measure === "answer" || measure === "options";
     const step =
-      measureTransition && canFollowHeight && after.heightMotion !== undefined
+      px !== 0 && measureTransition && canFollowHeight && after.heightMotion !== undefined
         ? movementWithHeightTransition(px, after.heightMotion)
         : px;
     return [{ at, measure, px: Math.round(step * 10) / 10 }];
@@ -525,7 +525,8 @@ async function holdDraftAt(page: Page, askId: string, marker: string): Promise<v
         const response = await networkFetch(...request);
         if (
           response.body === null ||
-          new URL(response.url, location.href).pathname !== `/api/v2/asks/${id}/rewrites/stream`
+          response.headers.get("content-type") !== "text/event-stream" ||
+          new URL(response.url, location.href).pathname !== `/api/v2/asks/${id}/rewrite`
         ) {
           return response;
         }
@@ -560,8 +561,8 @@ async function holdDraftAt(page: Page, askId: string, marker: string): Promise<v
 async function pressRewrite(page: Page, askId: string): Promise<string> {
   const answered = page.waitForResponse(
     (response) =>
-      response.request().method() === "POST" &&
-      new URL(response.url()).pathname === `/api/v2/asks/${askId}/rewrites`
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname === `/api/v2/asks/${askId}/rewrite`
   );
   await page.keyboard.press("r");
   const response = await answered;
@@ -824,6 +825,13 @@ test("the placement check distinguishes jumps from easing across a gap", () => {
   );
   expect(() => expectNoJump(cancelled, 500, still)).toThrow(/largest movement/);
   expect(() => expectNoJump(transition, 500, still)).not.toThrow();
+
+  const stationaryAnswer = transition.map((sample) => ({ ...sample, answer: 600 }));
+  const jumpedAnswer = stationaryAnswer.map((sample, index) =>
+    index < 200 ? sample : { ...sample, answer: 633 }
+  );
+  expect(() => expectNoJump(jumpedAnswer, 500, still)).toThrow(/largest movement.*answer/);
+  expect(() => expectNoJump(stationaryAnswer, 500, still)).not.toThrow();
 });
 
 const PLAIN_BACKGROUND = PARAGRAPHS[0];
@@ -1027,7 +1035,8 @@ async function allowNullDraft(page: Page, askId: string): Promise<void> {
       const response = await networkFetch(...request);
       if (
         response.body === null ||
-        new URL(response.url, location.href).pathname !== `/api/v2/asks/${id}/rewrites/stream`
+        response.headers.get("content-type") !== "text/event-stream" ||
+        new URL(response.url, location.href).pathname !== `/api/v2/asks/${id}/rewrite`
       ) {
         return response;
       }
@@ -1148,8 +1157,9 @@ for (const scenario of [
       let requestedStream = false;
       if (noDraft) {
         await page.route(
-          (url) => url.pathname === `/api/v2/asks/${seeded.askId}/rewrites/stream`,
+          (url) => url.pathname === `/api/v2/asks/${seeded.askId}/rewrite`,
           async (route) => {
+            if (route.request().method() !== "GET") return route.fallback();
             requestedStream = true;
             await resumeStream.promise;
             await route.continue().catch(() => undefined);
@@ -1587,8 +1597,9 @@ test("a mounted decision holds saved geometry through question DOM batches", asy
     const room = await holdEditorMessages(page, seeded.artifactId);
     let requestedStream = false;
     await page.route(
-      (url) => url.pathname === `/api/v2/asks/${seeded.askId}/rewrites/stream`,
+      (url) => url.pathname === `/api/v2/asks/${seeded.askId}/rewrite`,
       async (route) => {
+        if (route.request().method() !== "GET") return route.fallback();
         requestedStream = true;
         await resumeStream.promise;
         await route.continue().catch(() => undefined);
@@ -2002,7 +2013,8 @@ for (const refused of [false, true]) {
       const stale = await page.evaluate(
         async ({ askId, at }) => {
           const response = await fetch(
-            `/api/v2/asks/${askId}/rewrites/stream?at=${encodeURIComponent(at)}`
+            `/api/v2/asks/${askId}/rewrite?at=${encodeURIComponent(at)}`,
+            { headers: { Accept: "text/event-stream" } }
           );
           const reader = response.body?.getReader();
           if (!reader) throw new Error("the Rewrite stream has no body");
