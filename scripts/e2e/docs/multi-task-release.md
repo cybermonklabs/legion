@@ -92,6 +92,7 @@ Each `needs` and `attests` names each task as Dispatch's block reference to it i
   - `checks`: a `joiner` that needs `left` and `right`, with `merges="true"`: it joins their work on one branch and merges it.
     `checks-test` (`tester`) and `checks-review` (`reviewer`) each need `checks` and attest `left`, `right` and `checks`, so they judge the joined head at one time; `checks-accept`, an `acceptance` task with `agent="owner"`, needs both.
     On the proxy route both roles act as the implement App, and GitHub refuses that App's approval of its own pull request, so there the daemon's `legion.yaml` sets `review_on_github: comment` for the project: `checks-review` posts a `COMMENT` review and gives its pass or fail to Dispatch.
+    A release that refuses the key with `comment is refused by this release` (those from #9843 until #13801, such as c53f728e) runs the project without it, and the rig notes that; such a release refuses M's plan too, so its reviewers never come to GitHub ([`lib/tmux-proof.sh`](./lib/tmux-proof.md#libtmux-proofsh)'s `write_legion_config`).
 
 - P, the parent, whose own plan is `own` (`implementer`), `own-test` (`tester`, needs and attests `own`) and `own-accept` (`acceptance`, `agent="owner"`, needs `own-test`), and its two children, C1 and C2, each an issue of the same three tasks under the names `child`, `child-test` and `child-accept`, which the person files under P in `backlog`.
   Each of those issues has a tester because a merge needs a test or review that attests each task it holds.

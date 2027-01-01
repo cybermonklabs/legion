@@ -157,8 +157,23 @@ trap 'exit 143' TERM
 
 
 write_legion_config() {
-  local project_settings='{}'
-  [ "$github_route" != proxy ] || project_settings='{review_on_github: comment}'
+  local said line reason=
+  local refusal='^legion config check: projects\[[0-9]+\]\.review_on_github: comment is refused by this release: (.+)$'
+  if [ "$github_route" != proxy ]; then
+    write_legion_yaml '{}'
+    return
+  fi
+  write_legion_yaml '{review_on_github: comment}'
+  said=$(timeout -k 5 60 "$work/legion" config check --config "$work/legion.yaml" 2>&1) && return
+  while IFS= read -r line; do
+    if [[ $line =~ $refusal ]]; then reason=${BASH_REMATCH[1]}; fi
+  done <<<"$said"
+  [ -n "$reason" ] || return 0
+  note "the release under test refuses review_on_github: comment ($reason), so its project runs without the key; on the proxy route GitHub refuses the implement App's approval of its own pull request, so no review of this release's plans can pass here"
+  write_legion_yaml '{}'
+}
+
+write_legion_yaml() {
   cat >"$work/legion.yaml" <<EOF
 project: $project
 port: $port_daemon
@@ -174,7 +189,7 @@ dispatch_url: http://127.0.0.1:$port_dispatch
 dispatch_token_broker: true
 dispatch_token_file: $work/dispatch-token
 projects:
-  $project: $project_settings
+  $project: $1
 gates:
   design: off
 admission_cap: 6
