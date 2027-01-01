@@ -1000,11 +1000,11 @@
   "GET /api/v1/search [at a cut] trees": {
     "cold": {
       "statements": 31,
-      "round_trips": 27
+      "round_trips": 29
     },
     "warm": {
       "statements": 31,
-      "round_trips": 20
+      "round_trips": 21
     }
   },
   "GET /api/v1/search trees": {
@@ -1020,11 +1020,11 @@
   "GET /api/v1/search/results [at a cut] trees": {
     "cold": {
       "statements": 31,
-      "round_trips": 27
+      "round_trips": 29
     },
     "warm": {
       "statements": 31,
-      "round_trips": 20
+      "round_trips": 21
     }
   },
   "GET /api/v1/search/results [one kind] trees": {
