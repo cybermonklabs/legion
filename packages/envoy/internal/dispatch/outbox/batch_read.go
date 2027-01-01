@@ -40,6 +40,7 @@ type pendingEvent struct {
 	anyPrivate     bool
 	private        bool
 	somebodyMisses bool
+	protected      access.ProtectedProjects
 }
 
 func (e *pendingEvent) project() string {
@@ -128,7 +129,7 @@ var readBatchSQL = `
 		           over (order by id) as sendable,
 		       count(*) over (partition by first) as window_size
 		from chosen
-	)
+	), ` + access.HiddenProjectsCTE + `
 	select e.id, coalesce(i.last_seq, ar.last_seq, p.last_seq, 0),
 	       e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''),
 	       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload, e.attempt_count,
@@ -136,7 +137,8 @@ var readBatchSQL = `
 	       ` + recipients.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
 	       r.window_size, ri.key, ri.project_key, ` + eventRecipientsSQL + `,
-	       ` + access.AnyPrivateProjectSQL + `, ` + access.PrivateProjectSQL(batchProjectSQL) + `, ` + access.SomebodyMissesSQL(batchProjectSQL) + `
+	       ` + access.AnyPrivateProjectSQL + `, ` + access.PrivateProjectSQL(batchProjectSQL) + `, ` + access.SomebodyMissesSQL(batchProjectSQL) + `,
+	       ` + access.ProtectedProjectsSQL("e.subject_project", "e.owner", "e.target_project_keys", "e.copied_project_keys") + `
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
@@ -226,6 +228,8 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 			&item.anyPrivate,
 			&item.private,
 			&item.somebodyMisses,
+			&item.protected.Keys,
+			&item.protected.Undecided,
 		); err != nil {
 			item.failure = fmt.Errorf("read event: %w", err)
 			item.failureLog = "dispatch outbox: read event"

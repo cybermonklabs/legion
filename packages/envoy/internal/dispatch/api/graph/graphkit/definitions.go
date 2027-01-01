@@ -160,8 +160,9 @@ func defineFailure(failed *reviewer.ModelError) string {
 type systemFrame struct {
 	id, body, writer, key, mode, project string
 	// private is that project is private now.
-	private bool
-	expects contracts.ExpectsReply
+	private   bool
+	expects   contracts.ExpectsReply
+	protected access.ProtectedProjects
 }
 
 func (s *Server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
@@ -179,6 +180,9 @@ func (s *Server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 	encoded, err := json.Marshal(model.DeliveryFrame{Event: event, Delivery: model.FrameDelivery{Attempt: 1, Mode: frame.mode}})
 	if err != nil {
 		return fmt.Errorf("encode the frame: %w", err)
+	}
+	if encoded, err = core.WithProtectedProjects(encoded, frame.protected); err != nil {
+		return err
 	}
 	carried, _ := model.EventBody(frame.body)
 	_, err = s.Deps.Envoy.Send(ctx, dispatchenvoy.SendInput{

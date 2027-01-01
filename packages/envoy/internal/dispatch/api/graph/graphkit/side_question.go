@@ -32,12 +32,13 @@ type SideQuestionClaim struct {
 	id, writer, question, project string
 	private, waits                bool
 	at                            time.Time
+	protected                     access.ProtectedProjects
 }
 
 func sideQuestionFrame(claim SideQuestionClaim) systemFrame {
 	return systemFrame{
 		id: claim.id, body: claim.question, writer: claim.writer, key: "definition:" + claim.id, mode: "btw",
-		project: claim.project, private: claim.private, expects: contracts.ExpectsReplyRequired,
+		project: claim.project, private: claim.private, protected: claim.protected, expects: contracts.ExpectsReplyRequired,
 	}
 }
 
@@ -45,18 +46,20 @@ func (s *Server) ClaimSideQuestion(ctx context.Context, id string) (SideQuestion
 	claim := SideQuestionClaim{id: id}
 	var at *time.Time
 	err := s.Deps.Store.Pool.QueryRow(ctx, `
-		with claimed as (
+		with `+access.HiddenProjectsCTE+`, claimed as (
 			update definitions set question_owed = false, side_question_claimed_at = clock_timestamp()
 			where id = $1::uuid and agent_answer is null and created_at + $2::interval > now()
 			  and `+SideQuestionClaimable+`
 			returning side_question_claimed_at as at
 		)
 		select coalesce(d.writer, ''), coalesce(d.agent_question, ''), coalesce(d.project, ''), `+access.PrivateProjectSQL("d.project")+`,
-			claimed.at, d.agent_answer is null and (d.question_owed or d.side_question_claimed_at is not null)
+			claimed.at, d.agent_answer is null and (d.question_owed or d.side_question_claimed_at is not null),
+			`+access.ProtectedProjectsSQL("d.subject_project", "d.owner", "d.target_project_keys", "d.copied_project_keys")+`
 		from definitions d left join claimed on true
 		where d.id = $1::uuid`,
 		id, conversationkit.IntervalOf(core.SideQuestionWait), conversationkit.IntervalOf(SideQuestionClaimBound)).
-		Scan(&claim.writer, &claim.question, &claim.project, &claim.private, &at, &claim.waits)
+		Scan(&claim.writer, &claim.question, &claim.project, &claim.private, &at, &claim.waits,
+			&claim.protected.Keys, &claim.protected.Undecided)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return claim, nil
 	}

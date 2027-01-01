@@ -350,6 +350,7 @@ type relayAttemptState struct {
 	firstTried    *time.Time
 	connectedOnly bool
 	anyPrivate    bool
+	protected     access.ProtectedProjects
 }
 
 // mayHaveArrived is whether a session may have intent's post by a try before this one.
