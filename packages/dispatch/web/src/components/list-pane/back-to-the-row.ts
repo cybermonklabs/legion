@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 
-import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../../features/doc/readers-place";
+import { moveTheBox, whatScrolls } from "../../features/doc/readers-place";
 import { ROW_ATTRIBUTE, ROW_SELECTOR } from "../../features/inbox/inbox-row";
 import { isEditableTarget } from "../../features/shell/keymap";
 import { watchPageMainLandings } from "../../features/shell/roving";
@@ -101,17 +101,34 @@ export function useBackToTheRow(list: () => HTMLElement | null, shown: boolean):
       .find((each) => each !== undefined);
     if (row === undefined) return;
     left.current = idOf(row);
-    const moved = Math.round(row.getBoundingClientRect().top) - kept.top;
-    const scroller = whatScrolls(row);
-    if (moved !== 0) putTheBoxAt(scroller, whereTheReaderIs(scroller) + moved);
+    const place = () => {
+      if (!row.isConnected || row.getClientRects().length === 0) return;
+      for (let scroller = whatScrolls(row); ; scroller = whatScrolls(scroller)) {
+        moveTheBox(scroller, Math.round(row.getBoundingClientRect().top) - kept.top);
+        if (scroller === null) return;
+      }
+    };
+    place();
     row.focus({ preventScroll: true });
     landing.current?.abort();
-    const listening = new AbortController();
-    landing.current = listening;
+    const holding = new AbortController();
+    landing.current = holding;
     watchPageMainLandings(() => {
-      listening.abort();
       if (row.isConnected) row.focus({ preventScroll: true });
-    }, listening.signal);
-    window.setTimeout(() => listening.abort(), 1_000);
+    }, holding.signal);
+    const settle = () => {
+      if (holding.signal.aborted) return;
+      place();
+      requestAnimationFrame(settle);
+    };
+    requestAnimationFrame(settle);
+    for (const reader of ["keydown", "pointerdown", "wheel", "touchstart"]) {
+      document.addEventListener(reader, () => holding.abort(), {
+        capture: true,
+        passive: true,
+        signal: holding.signal,
+      });
+    }
+    window.setTimeout(() => holding.abort(), 1_000);
   });
 }

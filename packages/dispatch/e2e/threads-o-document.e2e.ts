@@ -5,6 +5,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
+import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -17,10 +18,11 @@ import {
 import { documentEditor, indexedBlockAsk, markSpan } from "./editor";
 import { nextFrames } from "./frames";
 import { holdRequests } from "./held-press";
-import { selectedRow } from "./inbox-pane";
+import { inboxList, selectedRow } from "./inbox-pane";
 import { inboxAt } from "./inbox-pane-scroll";
 import { decisionBlock } from "./inbox-reading-pane";
 import { asSession, replyRowId, seedMessageThread, THREAD_SESSION } from "./inbox-threads";
+import { issueDetailsButton, openIssueDetails } from "./issue-details";
 import { expect, type Locator, type Page, test } from "./test";
 
 interface PageUnderTest {
@@ -49,6 +51,7 @@ const QUESTION = "Should the rollout pause over the weekend?";
 const MESSAGE = "The staging run finished clean.";
 const PLAN_WORDS = "Paragraph 12 of the plan";
 const DRAFT = "Half a reply";
+const JOURNEY_WIDTHS = [1440, 1024, 1023] as const;
 
 function paragraphs(document: string, from: number, count: number): string[] {
   return Array.from({ length: count }, (_, index) => [
@@ -180,7 +183,10 @@ async function expectLandedAt(page: Page, place: string, why: string): Promise<v
 }
 
 async function focusOn(page: Page, rowId: string): Promise<void> {
-  const row = threadsRow(page, rowId);
+  await stepTo(page, threadsRow(page, rowId), `the row ${rowId}`);
+}
+
+async function stepTo(page: Page, row: Locator, name: string): Promise<void> {
   await expect(row).toBeVisible();
   for (const step of ["j", "k"]) {
     for (let press = 0; press < 30; press += 1) {
@@ -189,7 +195,7 @@ async function focusOn(page: Page, rowId: string): Promise<void> {
       await nextFrames(page);
     }
   }
-  await expect(row, `j and k never reached the row ${rowId}`).toBeFocused();
+  await expect(row, `j and k never reached ${name}`).toBeFocused();
 }
 
 async function whereIs(target: Locator): Promise<string> {
@@ -267,49 +273,51 @@ async function helpOffersO(page: Page): Promise<boolean> {
   return offered === "true";
 }
 
-async function seedMany(): Promise<Seeded> {
-  const seeded = await seed();
-  for (let index = 1; index <= 14; index += 1) {
-    await seedMessageThread(seeded.key, `Filler thread ${index} of the rollout.`, "Noted.");
-  }
-  return seeded;
+interface SeededMany extends Seeded {
+  readonly newest: { readonly id: string; readonly words: string };
 }
 
-async function expectBackAtTheRow(page: Page, seeded: Seeded, rowId: string): Promise<void> {
-  const row = threadsRow(page, rowId);
+async function seedMany(): Promise<SeededMany> {
+  const seeded = await seed();
+  let newest = { id: "", words: "" };
+  for (let index = 1; index <= 14; index += 1) {
+    const words = `Filler thread ${index} of the rollout.`;
+    newest = { id: await seedMessageThread(seeded.key, words, "Noted."), words };
+  }
+  return { ...seeded, newest };
+}
+
+function readMarksOf(page: Page): readonly string[] {
+  const marks: string[] = [];
+  page.on("request", (request) => {
+    const mark = /\/api\/v1\/me\/threads\/([^/]+)\/read$/.exec(new URL(request.url()).pathname);
+    if (request.method() === "PUT" && mark?.[1] !== undefined) marks.push(mark[1]);
+  });
+  return marks;
+}
+
+async function expectBackAtTheRow(
+  page: Page,
+  list: string,
+  row: Locator,
+  landed: () => Promise<void>
+): Promise<string> {
+  const rowId = (await row.getAttribute("data-inbox-row")) ?? "";
   const at = addressOf(page);
   const top = await topOf(row);
-  const next = await rowAfter(page, LIST, rowId);
+  const next = await rowAfter(page, list, rowId);
   await page.keyboard.press("o");
-  await expectCommentLanded(page, seeded);
+  await landed();
   await page.goBack();
   await expectAt(page, at, "Back returned to the list");
+  await expectInView(row, "the row the reader left");
   await expect(row, "Back put the focus on the row").toBeFocused();
   const back = await topOf(row);
   expect(
     Math.abs(back - top),
     `the row stood at ${top} px and is back at ${back} px`
   ).toBeLessThanOrEqual(4);
-  await page.keyboard.press("j");
-  await expect(threadsRow(page, next), "j went on from the row").toBeFocused();
-}
-
-async function expectInboxBackAtTheRow(page: Page, seeded: Seeded, address: string): Promise<void> {
-  const spec = buildIssuePath({ key: seeded.key, kind: "spec" });
-  await page.goto(address);
-  const row = page.locator(`[data-inbox-row="${seeded.far}"]`).first();
-  await expect(row).toBeVisible();
-  await row.focus();
-  const top = await topOf(row);
-  await page.keyboard.press("o");
-  await expectLandedAt(page, `${spec}#b-${FAR}`, "the Inbox's o on the far decision");
-  await page.goBack();
-  await expect(row, "Back put the focus on the Inbox's row").toBeFocused();
-  const back = await topOf(row);
-  expect(
-    Math.abs(back - top),
-    `the Inbox's row stood at ${top} px and is back at ${back} px`
-  ).toBeLessThanOrEqual(4);
+  return next;
 }
 
 async function rowAfter(page: Page, list: string, rowId: string): Promise<string> {
@@ -564,43 +572,94 @@ for (const under of PAGES) {
     ).toBeLessThanOrEqual(2);
   });
 
-  // SLOW(>=2s): it seeds two documents and twenty threads, and follows o out of two lists.
-  test(`on ${under.name} and in the Inbox, Back after o puts the row the reader left where it stood, with the focus on it and the unsent words in its reply box, and j goes on from it`, async ({
+  // SLOW(>=2s): it seeds two documents and twenty threads, waits out a read mark's dwell, and follows o out of two lists at three widths.
+  test(`on ${under.name} with Details open from the first paint at ${JOURNEY_WIDTHS.join(", ")} px, and in the Inbox, Back after o puts the row the reader left where it stood with the focus on it and the words in its reply box, and j goes on from it`, async ({
     page,
   }) => {
+    test.slow();
+    const seeded = await seedMany();
+    const marks = readMarksOf(page);
+    const threads = under.threads(seeded.key);
     await page.setViewportSize({ height: 900, width: 1440 });
-    const seeded = await seedMany();
-    await page.goto(under.threads(seeded.key));
-    const later = replyRowId(seeded.later);
-    await focusOn(page, later);
-    await expect(threadsPane(page)).toContainText(SECOND_COMMENT);
-    const reply = threadsPane(page).locator(REPLY_BOX).first();
-    await reply.click();
-    await page.keyboard.type(DRAFT);
-    await threadsPane(page).getByText(SECOND_COMMENT).first().click();
-    await expect(reply, "a click on the thread's words left the reply box").not.toBeFocused();
-    await expectBackAtTheRow(page, seeded, later);
-    await expect(reply, "the unsent words stayed in the reply box").toHaveValue(DRAFT);
-    await expectInboxBackAtTheRow(page, seeded, inboxAt(seeded.far));
-  });
-
-  // SLOW(>=2s): it seeds two documents and twenty threads, and follows o out of two lists.
-  test(`on ${under.name} and in the Inbox in the single layout, Back after o puts the row the reader left where it stood, with the focus on it, and j goes on from it @phone`, async ({
-    page,
-  }) => {
-    if ((page.viewportSize()?.width ?? 0) >= 1024) {
-      await page.setViewportSize({ height: 900, width: 800 });
+    await page.goto(threads);
+    await openIssueDetails(page);
+    for (const width of JOURNEY_WIDTHS) {
+      await page.setViewportSize({ height: 900, width });
+      await page.goto(threads);
+      await expect(
+        issueDetailsButton(page),
+        `Details open from the first paint at ${width} px`
+      ).toHaveAttribute("aria-expanded", "true");
+      const layout = await page.locator("[data-issue-threads]").getAttribute("data-issue-threads");
+      console.log(`at ${width} px with Details open the Threads tab draws ${layout}`);
+      const later = replyRowId(seeded.later);
+      const words = `${DRAFT} at ${width} px`;
+      if (layout === "columns") {
+        await expect(threadsPane(page), "the first visible thread is open").toContainText(
+          seeded.newest.words
+        );
+        await expect
+          .poll(() => marks.includes(seeded.newest.id), {
+            message: "the first thread's read mark went out",
+            timeout: DWELL_MS + 10_000,
+          })
+          .toBe(true);
+        await focusOn(page, later);
+        await expect(threadsPane(page)).toContainText(SECOND_COMMENT);
+        const reply = threadsPane(page).locator(REPLY_BOX).first();
+        await reply.fill(words);
+        await page.keyboard.press("Escape");
+        await expect(
+          threadsRow(page, later),
+          "Escape from the words gave the row the focus"
+        ).toBeFocused();
+        const next = await expectBackAtTheRow(page, LIST, threadsRow(page, later), async () => {
+          await expectCommentLanded(page, seeded);
+        });
+        await expect(reply, "the words stayed in the reply box").toHaveValue(words);
+        expect(next).toBe(replyRowId(seeded.first));
+        await page.keyboard.press("j");
+        await expect(threadsRow(page, next), "j went on from the row").toBeFocused();
+        await expect(threadsPane(page), "j opened the next thread").toContainText(FIRST_COMMENT);
+      } else {
+        expect(layout, `the Threads tab at ${width} px`).toBe("single");
+        await expect(threadsPane(page), "the single layout opens no thread by itself").toHaveCount(
+          0
+        );
+        await focusOn(page, later);
+        const next = await expectBackAtTheRow(page, LIST, threadsRow(page, later), async () => {
+          await expectCommentLanded(page, seeded);
+        });
+        await page.keyboard.press("j");
+        await expect(threadsRow(page, next), "j went on from the row").toBeFocused();
+      }
     }
-    const seeded = await seedMany();
-    await page.goto(under.threads(seeded.key));
-    await expect(page.locator("[data-issue-threads]")).toHaveAttribute(
-      "data-issue-threads",
-      "single"
+
+    const spec = buildIssuePath({ key: seeded.key, kind: "spec" });
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto("/");
+    const far = inboxList(page).locator(`[data-inbox-row="${seeded.far}"]`);
+    await stepTo(page, far, "the far decision's row");
+    await expect(selectedRow(page), "j opened the far decision").toHaveAttribute(
+      "data-inbox-row",
+      seeded.far
     );
-    const later = replyRowId(seeded.later);
-    await focusOn(page, later);
-    await expect(threadsPane(page)).toHaveCount(0);
-    await expectBackAtTheRow(page, seeded, later);
-    await expectInboxBackAtTheRow(page, seeded, "/?assignee=everyone");
+    const reply = page.getByTestId("inbox-pane").locator("textarea").first();
+    await reply.fill(DRAFT);
+    await page.keyboard.press("Escape");
+    await expect(far, "Escape from the words gave the Inbox's row the focus").toBeFocused();
+    const next = await expectBackAtTheRow(page, "[data-testid='inbox-list']", far, async () => {
+      await expectLandedAt(page, `${spec}#b-${FAR}`, "the Inbox's o on the far decision");
+    });
+    await expect(reply, "the words stayed in the Inbox's reply box").toHaveValue(DRAFT);
+    await page.keyboard.press("j");
+    await expect(
+      inboxList(page).locator(`[data-inbox-row="${next}"]`),
+      "j went on from the Inbox's row"
+    ).toBeFocused();
+    await expect(selectedRow(page), "j opened the next item").toHaveAttribute(
+      "data-inbox-row",
+      next
+    );
   });
 }
