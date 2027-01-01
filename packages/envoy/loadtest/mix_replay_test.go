@@ -25,8 +25,11 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -34,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func mixTestPath() string {
@@ -1826,8 +1830,18 @@ func TestTheReplayOpensDocumentSocketsInTheWindow(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // its window is one second, which the load of tests running beside it would take from the opens
-func TestARunOfTheMixOpensDocumentSocketsInItsWindow(t *testing.T) {
+type mixRunSummary struct {
+	Mix          mixRecord         `json:"mix"`
+	BusConsumers []consumerBacklog `json:"bus_consumers"`
+}
+
+const (
+	mixRunDocSockets     = 3
+	mixRunOpensPerSecond = 20
+)
+
+func runMixOfDocumentSockets(t *testing.T, onBus func(natsURL string)) mixRunSummary {
+	t.Helper()
 	database := storetest.Open(t)
 	for _, sql := range []string{commitTriggerSQL, `insert into artifacts (session_id, created_by, kind, name, slug)
 		select 'session', '{}', 'doc', 'Room ' || n, 'room-' || n from generate_series(1, 4) n`} {
@@ -1860,13 +1874,13 @@ func TestARunOfTheMixOpensDocumentSocketsInItsWindow(t *testing.T) {
 	}))
 	t.Cleanup(listener.Close)
 	hub, natsURL := testnats.Start(t)
-	const standing, opensPerSecond = 3, 20
-	route := readRoute(http.MethodGet, mixDocSocketRoute, opensPerSecond*mixDay.Seconds())
+	onBus(natsURL)
+	route := readRoute(http.MethodGet, mixDocSocketRoute, mixRunOpensPerSecond*mixDay.Seconds())
 	for hour := range route.RequestsPerHour {
-		route.RequestsPerHour[hour] = opensPerSecond * time.Hour.Seconds()
+		route.RequestsPerHour[hour] = mixRunOpensPerSecond * time.Hour.Seconds()
 	}
 	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Routes: []mixRoute{route},
-		Sockets: []mixSocket{{Route: mixDocSocketRoute, MeanConcurrent: standing}}, Sessions: mixSessions{Day: mixSessionStat{Mean: 2, Peak: 2}}}
+		Sockets: []mixSocket{{Route: mixDocSocketRoute, MeanConcurrent: mixRunDocSockets}}, Sessions: mixSessions{Day: mixSessionStat{Mean: 2, Peak: 2}}}
 	plan, err := planMixSetup(mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 1}, doc, "", copyRecord{Multiple: 1}, "", mixPools{})
 	if err != nil {
 		t.Fatal(err)
@@ -1882,14 +1896,18 @@ func TestARunOfTheMixOpensDocumentSocketsInItsWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var sum struct {
-		Mix mixRecord `json:"mix"`
-	}
+	var sum mixRunSummary
 	if err := json.Unmarshal(text, &sum); err != nil {
 		t.Fatal(err)
 	}
-	if d := sum.Mix.DocSockets; d.Registered != standing || d.WindowOpened == 0 {
-		t.Errorf("the run's record holds %+v, want its %d standing document sockets and some opened in the window, at %d a second", d, standing, opensPerSecond)
+	return sum
+}
+
+//nolint:paralleltest // its window is one second, which the load of tests running beside it would take from the opens
+func TestARunOfTheMixOpensDocumentSocketsInItsWindow(t *testing.T) {
+	sum := runMixOfDocumentSockets(t, func(string) {})
+	if d := sum.Mix.DocSockets; d.Registered != mixRunDocSockets || d.WindowOpened == 0 {
+		t.Errorf("the run's record holds %+v, want its %d standing document sockets and some opened in the window, at %d a second", d, mixRunDocSockets, mixRunOpensPerSecond)
 	}
 	i := slices.IndexFunc(sum.Mix.Entries, func(e mixEntryRecord) bool { return e.Route == mixDocSocketRoute })
 	if i < 0 {
@@ -1897,5 +1915,58 @@ func TestARunOfTheMixOpensDocumentSocketsInItsWindow(t *testing.T) {
 	}
 	if e := sum.Mix.Entries[i]; e.OK == 0 {
 		t.Errorf("the run's record of GET %s is %+v, want opens answered 101 in the window", mixDocSocketRoute, e)
+	}
+}
+
+//nolint:paralleltest // its window is one second, which the load of tests running beside it would lengthen
+func TestARunOfTheMixRecordsWhatTheBusConsumersHadNotTakenInItsWindow(t *testing.T) {
+	sum := runMixOfDocumentSockets(t, func(natsURL string) {
+		stream := bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+		nc, err := natsgo.Connect(natsURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(nc.Close)
+		js, err := nc.JetStream()
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := strings.NewReplacer(".>", "", ".*", "").Replace(stream.Subjects[0])
+		for durable, messages := range map[string]int{bus.DispatchDeliveryDurable: 3, bus.DispatchLegionStateDurable: 4} {
+			subject := base + ".loadtest." + durable
+			if _, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: durable, AckPolicy: natsgo.AckExplicitPolicy, AckWait: time.Hour, FilterSubject: subject}); err != nil {
+				t.Fatal(err)
+			}
+			for range messages {
+				if _, err := js.Publish(subject, []byte("{}")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if durable != bus.DispatchDeliveryDurable {
+				continue
+			}
+			sub, err := js.PullSubscribe(subject, durable, natsgo.Bind(bus.Stream, durable))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sub.Fetch(1, natsgo.MaxWait(10*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	want := map[string][2]int64{bus.DispatchDeliveryDurable: {2, 1}, bus.DispatchLegionStateDurable: {4, 0}}
+	if len(sum.BusConsumers) != len(want) {
+		t.Fatalf("the run records %+v, want the consumers %v", sum.BusConsumers, want)
+	}
+	for _, b := range sum.BusConsumers {
+		if b.Start == nil || b.End == nil || b.Largest == nil || b.FailedReads != 0 || len(b.Readings) < 2 {
+			t.Errorf("consumer %s is recorded as %+v, want a reading at each edge of the window and none failed", b.Consumer, b)
+			continue
+		}
+		for edge, r := range map[string]*backlogReading{"start": b.Start, "end": b.End, "largest": b.Largest} {
+			if got := [2]int64{r.Undelivered, r.Unacknowledged}; got != want[b.Consumer] {
+				t.Errorf("consumer %s had %v undelivered and unacknowledged at its %s, want %v", b.Consumer, got, edge, want[b.Consumer])
+			}
+		}
 	}
 }

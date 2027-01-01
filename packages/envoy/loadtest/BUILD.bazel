@@ -346,6 +346,7 @@ go_library(
         "conditionalreads.go",
         "connection_memory.go",
         "connection_memory_states.go",
+        "consumer_backlog.go",
         "continuation.go",
         "continuation_checkpoints.go",
         "continuation_client.go",
@@ -2947,6 +2948,7 @@ go_test(
     shared_inner = True,
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cmdtest",

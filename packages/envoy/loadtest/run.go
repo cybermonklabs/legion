@@ -1053,6 +1053,7 @@ type summary struct {
 	XIDHolds        *xactSummary         `json:"xid_holds"`
 	UngrantedLocks  ungrantedSummary     `json:"ungranted_locks"`
 	Sessions        sessionsSummary      `json:"sessions"`
+	BusConsumers    []consumerBacklog    `json:"bus_consumers,omitempty"`
 	BoxBusyBefore   *float64             `json:"box_busy_before"`
 	BoxBusyGate     *float64             `json:"box_busy_gate"`
 	LoopSessions    *loopSessionsSummary `json:"loop_sessions,omitempty"`
@@ -2528,11 +2529,13 @@ func (st *step) startWindowProbes(ctx, winCtx context.Context, p *probes) {
 		if !sleepUntil(ctx, st.winStart) {
 			return
 		}
+		p.smp.backlogs.read(ctx, p.smp.pulls, p.smp.backlogs.start)
 		p.throttleStart = readCPUThrottle(cgroupCPURoot)
 		p.roomsStart = readWindow(ctx, st.cfg.ep)
 		if !st.windowEnd.waitUntil(ctx, st.winEnd) {
 			return
 		}
+		p.smp.backlogs.read(ctx, p.smp.pulls, p.smp.backlogs.end)
 		p.throttleEnd = readCPUThrottle(cgroupCPURoot)
 		p.roomsEnd = readWindow(ctx, st.cfg.ep)
 	})
@@ -2679,6 +2682,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		editorsSent = sum.Editors.Sent
 	}
 	sum.Rooms = summarizeRooms(pr.roomsStart, pr.roomsEnd, pr.rs, editorsSent)
+	sum.BusConsumers = pr.smp.backlogs.summary(st.winStart, st.winEnd, st.lg)
 	ss := pr.smp.all()
 	writeJSONFile(filepath.Join(cfg.out, "samples.json"), ss, 0o644, st.lg)
 	arrivals := st.arrivals()
