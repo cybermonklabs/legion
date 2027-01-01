@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -247,7 +249,7 @@ func callerWrites() map[string]callerRequest {
 			Address string `json:"address"`
 		}](t, constrained).Address
 		return callerSend{target: "/api/v1/issues/" + made.Key + apitest.NodePath(requirement, "pointers"), body: map[string]any{
-			"kind": graphstore.TupleConstrainedBy, "action": core.PointerAppendForTest, "to": constraint,
+			"kind": graphstore.TupleConstrainedBy, "action": issuekit.PointerAppendForTest, "to": constraint,
 		}}
 	})
 
@@ -326,6 +328,7 @@ func callerWrites() map[string]callerRequest {
 	})
 	passingResult := func(t *testing.T, tour *testserver.RouteTour, key string) any {
 		testserver.SetDefaultRepository(t, tour.Handler, key, callerResultsRepo)
+		cieventstest.New(t, tour.Database.Pool).Runs(apitest.SpecResultCheckRun(apitest.SpecResultsCheckRun, "go-checks", apitest.SpecResultsCommit))
 		return apitest.PassOf(apitest.ProbeCheck)
 	}
 	add("POST /api/v1/projects/{key}/results", project("/results", passingResult))
@@ -444,6 +447,7 @@ func callerWrites() map[string]callerRequest {
 	plain("PUT /api/v1/artifacts/_test/create-staged", map[string]any{"on": false})
 	plain("PUT /api/v1/artifacts/_test/safe-delete", map[string]any{})
 	plain("PUT /api/v1/artifacts/_test/room-faults", map[string]any{})
+	plain("PUT /api/v1/artifacts/_test/room-limit", map[string]any{"full": false})
 	hook("POST /api/v1/issues/{key}/_test/events", func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {
 		return callerSend{target: strings.ReplaceAll(pattern, "{key}", tour.Issue(t).Key),
 			body: map[string]any{"type": "artifact.restored", "payload": map[string]any{}}}

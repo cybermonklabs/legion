@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -919,7 +920,7 @@ func newApprovalCommitRigOf(t *testing.T, manualResults bool, branch string, che
 
 	r.owner = f.Worker(t, "session-approval-architect")
 	apitest.WantStatus(t, "the daemon names the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: r.owner.Token}}}), http.StatusOK)
+		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: r.owner.Token}}}), http.StatusOK)
 	r.join = f.Take(t, "join", f.Team)
 	r.receipt = r.Run(t, r.join, f.Worker(t, "session-approval-joiner"), r.reported, true, "").ID
 	r.review = f.Take(t, "review", f.Team)

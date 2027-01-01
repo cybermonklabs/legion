@@ -99,7 +99,7 @@ func (s *SessionConsumers) sendStreamRead(read *streamRead) {
 	defer cancel()
 	read.state, read.err = s.client.readStreamState(ctx)
 	if read.err == nil {
-		read.state = s.trailed(read.state)
+		read.state = s.afterStreamReadForTest(read.state)
 		read.state.stored = &storedTimes{}
 	}
 	close(read.done)
@@ -143,17 +143,6 @@ func (s *SessionConsumers) readStoredTime(read *storedTime, seq uint64) {
 	defer cancel()
 	read.at, read.err = s.client.MessageStoredAt(ctx, seq)
 	close(read.done)
-}
-
-func (s *SessionConsumers) trailed(state sessionStreamState) sessionStreamState {
-	s.streamMu.Lock()
-	until, by := s.trailUntil, s.trailBy
-	s.streamMu.Unlock()
-	if until.IsZero() || !s.client.ownClock().Now().Before(until) {
-		return state
-	}
-	state.lastSeq -= min(by, state.lastSeq)
-	return state
 }
 
 func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error) {

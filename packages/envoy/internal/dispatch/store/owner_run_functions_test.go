@@ -53,6 +53,7 @@ var ownerRunFunctions = []string{
 	"merge_bot_mirror_marker",
 	"merge_bot_mirror_queue_read",
 	"merge_window_mirror_queue",
+	"note_search_items_unwritten",
 	"priority_members_recompute",
 	"refs_grammar_owe_ask_scope",
 	"search_upkeep_artifact_versions_mark",
@@ -184,7 +185,7 @@ func TestALateReplacementLeavesAFunctionToItsOwner(t *testing.T) {
 	before := publicFunctionRights(t, database, replaced)
 	runLate := func(name string) string {
 		t.Helper()
-		execFixture(t, t.Context(), database, "run "+name+" after every migration", readMigrationText(t, name))
+		execScript(t, t.Context(), database, "run "+name+" after every migration", readMigrationText(t, name))
 		return publicFunctionRights(t, database, replaced)
 	}
 	const up, down = "20261222230008_meaning_vectors_hides_queue_no_repair.up.sql", "20261222230008_meaning_vectors_hides_queue_no_repair.down.sql"
@@ -217,7 +218,7 @@ func TestTheFreshnessMigrationKeepsHowItsFunctionRuns(t *testing.T) {
 			{"down", "left(new.last_error, 1000)"},
 			{"up", "The last delivery reconcile failed."},
 		} {
-			execFixture(t, t.Context(), database, "run the "+file.direction+" file", readMigrationText(t, "20261230134816_delivery_freshness_error_text."+file.direction+".sql"))
+			execScript(t, t.Context(), database, "run the "+file.direction+" file", readMigrationText(t, "20261230134816_delivery_freshness_error_text."+file.direction+".sql"))
 			var asOwner, public bool
 			var settings []string
 			var text string
@@ -269,14 +270,14 @@ func TestTheFreshnessMigrationReplacesOnlyTheTextItKnows(t *testing.T) {
 			t.Fatalf("the body that the %s file replaces holds no return to put a line before:\n%s", direction, known)
 		}
 		replace("have another change add a line to the body", changed)
-		if _, err := database.Pool.Exec(ctx, file); err == nil || !strings.Contains(err.Error(), "the body of delivery_settings_changed() is not the one that") {
+		if err := runScript(ctx, database, file); err == nil || !strings.Contains(err.Error(), "the body of delivery_settings_changed() is not the one that") {
 			t.Errorf("the %s file on a body with one more line: %v, want it to say that the body is not the one it replaces", direction, err)
 		}
 		if after := body(); after != changed {
 			t.Errorf("the %s file wrote over a body with one more line:\n%s", direction, after)
 		}
 		replace("take the line out again", known)
-		execFixture(t, ctx, database, "run the "+direction+" file on the body it knows", file)
+		execScript(t, ctx, database, "run the "+direction+" file on the body it knows", file)
 	}
 }
 

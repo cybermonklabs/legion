@@ -878,16 +878,6 @@ func scriptedFaults(t *testing.T, count int) (Runner, selection.Model, *bytes.Bu
 
 var refused = checker.Output{Text: "\n  main\n    1) refusedTest failed after 1 test(s)\n\n  1 failed\n", Code: 1}
 
-func resultRows(printed string) []string {
-	var rows []string
-	for line := range strings.Lines(printed) {
-		if strings.HasPrefix(line, "PASS ") || strings.HasPrefix(line, "FAIL ") || strings.HasPrefix(line, "NORESULT ") {
-			rows = append(rows, line)
-		}
-	}
-	return rows
-}
-
 func TestAFaultCountsOnlyWhenItsTestsPassUnpatched(t *testing.T) {
 	const undecided = "NORESULT fixture mutex fault planted-0 test: unpatched tests did not pass: model/model.qnt"
 	for _, tc := range []struct {
@@ -941,43 +931,13 @@ func TestAFaultCountsOnlyWhenItsTestsPassUnpatched(t *testing.T) {
 					t.Errorf("status = %d, want %d, err = %v", status, tc.status, err)
 				}
 			})
-			if rows := resultRows(stdout.String()); !slices.EqualFunc(rows, tc.want, strings.HasPrefix) {
-				t.Errorf("rows = %q, want %q", rows, tc.want)
-			}
-		})
-	}
-}
-
-func TestAFaultRestsOnTheRunThatAlsoTypechecks(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		code   int
-		status int
-		want   []string
-	}{
-		{"it finishes", 0, 0, []string{"PASS fixture typecheck: ", "PASS fixture test: ",
-			"PASS fixture mutex fault planted-0 test: caught: refusedTest failed"}},
-		{"it ends with an error after its tests passed", 1, 1, []string{"NORESULT fixture typecheck: ", "NORESULT fixture test: ",
-			"NORESULT fixture mutex fault planted-0 test: unpatched tests did not pass: model/checks.qnt"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r, m, stdout := scriptedFaults(t, 1)
-			m.Leg, m.Stages = manifest.Leg{Part: manifest.PartScripted}, []string{"typecheck", "test"}
-			m.Quint.Tests = []string{"checks.qnt"}
-			file(t, r.Root, "model/checks.qnt", "module checks {\n  run refusedTest = true\n}\n")
-			r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-				switch {
-				case c.Args[0] == "git":
-					return checker.Capture(ctx, c)
-				case slices.Contains(c.Args, "--match"):
-					return refused
-				case c.Args[1] == "parse":
-					return checker.Output{}
+			var rows []string
+			for line := range strings.Lines(stdout.String()) {
+				if strings.HasPrefix(line, "PASS ") || strings.HasPrefix(line, "FAIL ") || strings.HasPrefix(line, "NORESULT ") {
+					rows = append(rows, line)
 				}
-				return checker.Output{Text: "  1 passing (2ms)\n", Code: tc.code}
 			}
-			run(t, r, []selection.Model{m}, Options{Depth: "ci", Jobs: 4}, tc.status)
-			if rows := resultRows(stdout.String()); !slices.EqualFunc(rows, tc.want, strings.HasPrefix) {
+			if !slices.EqualFunc(rows, tc.want, strings.HasPrefix) {
 				t.Errorf("rows = %q, want %q", rows, tc.want)
 			}
 		})

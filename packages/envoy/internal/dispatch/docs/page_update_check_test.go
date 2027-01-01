@@ -285,6 +285,54 @@ func TestAPageUpdateThatInsertsWhatTheSchemaNeverAdmitsHasNoEffect(t *testing.T)
 	}
 }
 
+func TestAPageWritesOnlyItsDocumentsTextAndMarks(t *testing.T) {
+	t.Parallel()
+	const other = "neither the text nor the marks"
+	s, room, page, _, _ := pageCheckRoom(t, "The document's text.")
+	live := s.srv.GetDoc(room)
+	if err := s.srv.Apply(withOwnerVerified(context.Background()), room, func(_ *crdt.Doc, transact func(func(*crdt.Transaction))) {
+		transact(func(txn *crdt.Transaction) { txn.GetText(other).Insert(txn, 0, "The server's own text.", nil) })
+	}); err != nil {
+		t.Fatalf("write the server's own text: %v", err)
+	}
+	page.readUntil("the server's own text", func() bool { return page.doc.GetText(other).Len() > 0 })
+	whole := crdt.EncodeStateAsUpdateV1(live, nil)
+	writeAs := func(write func(*crdt.Transaction)) func() []byte {
+		return func() []byte { return docspeer.Transact(copyPageDocument(t, whole, 847), write) }
+	}
+	for _, update := range []struct {
+		name  string
+		bytes func() []byte
+		taken bool
+	}{
+		{"text under another name", func() []byte {
+			doc := crdt.New()
+			return docspeer.Transact(doc, func(txn *crdt.Transaction) { txn.GetText("a page's own text").Insert(txn, 0, "x", nil) })
+		}, false},
+		{"more of the server's own text", writeAs(func(txn *crdt.Transaction) { txn.GetText(other).Insert(txn, 0, "x", nil) }), false},
+		{"a deletion in the server's own text", writeAs(func(txn *crdt.Transaction) { txn.GetText(other).Delete(txn, 0, 1) }), false},
+		{"a mark", writeAs(func(txn *crdt.Transaction) { txn.GetMap(marksMapName).Set(txn, "mark", true) }), true},
+		{"a paragraph, with the whole document as the page holds it", func() []byte {
+			doc := copyPageDocument(t, whole, 848)
+			doc.Transact(limitParagraph("The page's paragraph."))
+			return crdt.EncodeStateAsUpdateV1(doc, nil)
+		}, true},
+	} {
+		before, answered := crdt.EncodeStateAsUpdateV1(live, nil), len(page.statuses)
+		page.sendSync(ygsync.EncodeUpdate(update.bytes()))
+		page.readUntil("the answer to "+update.name, func() bool { return len(page.statuses) > answered })
+		if taken := page.statuses[answered] == 1; taken != update.taken {
+			t.Errorf("the room answered %s with %d, want it taken: %t", update.name, page.statuses[answered], update.taken)
+		}
+		if changed := !bytes.Equal(before, crdt.EncodeStateAsUpdateV1(live, nil)); changed != update.taken {
+			t.Errorf("%s changed the room: %t, want %t", update.name, changed, update.taken)
+		}
+	}
+	if got := live.GetText(other).ToString(); got != "The server's own text." {
+		t.Errorf("the server's own text reads %q after the page's updates, want it as the server wrote it", got)
+	}
+}
+
 func TestAPageUpdateThatOnlyBreaksACountOrOrderRuleApplies(t *testing.T) {
 	t.Parallel()
 	rows := []pageCheckRow{

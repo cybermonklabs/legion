@@ -474,7 +474,7 @@ func (s *Service) overtaken(owner string, schema pmdoc.Schema) bool {
 }
 
 func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, error) {
-	source, err := s.lockWindowSource(ctx, artifactID, pgx.TxOptions{})
+	source, err := s.lockWindowSource(ctx, artifactID, "")
 	if errors.Is(err, ErrSchemaChangedDuringRead) {
 		return false, nil
 	}
@@ -768,7 +768,7 @@ func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDoc
 		return false, false, err
 	}
 
-	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
+	tx, err := s.store.Pool.BeginSet(ctx, pgx.TxOptions{}, store.StatementTimeoutSetting(wholeVersionStatementTimeout))
 	if err != nil {
 		return false, false, err
 	}
