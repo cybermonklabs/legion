@@ -472,9 +472,9 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 			if !strings.Contains(out.String(), equivalent) || !strings.Contains(out.String(), "private database is upgraded only through the old catalog") {
 				t.Errorf("output did not explain the exact schema comparison exclusion: %q", out.String())
 			}
-			const census = "TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement not covered: asserts that no integer column exists"
-			if !strings.Contains(out.String(), census) {
-				t.Errorf("output did not explain the exclusion of the claim columns' census: %q", out.String())
+			// The census of claim columns runs: only its subtests named for a column the candidate adds are left out.
+			if census := "TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement not covered"; strings.Contains(out.String(), census) {
+				t.Errorf("output leaves out the whole census of claim columns: %q", out.String())
 			}
 			if tc.wantError == "" && err != nil || tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)) {
 				t.Errorf("result = %v, want %q", err, tc.wantError)
@@ -1582,13 +1582,13 @@ func TestGapAFailureStillComparesLinesTheRuleDoesNotName(t *testing.T) {
 	}
 }
 
-func TestReplayExcludesOnlyTheThreeOldCatalogAssertions(t *testing.T) {
+func TestReplayExcludesOnlyTheTwoOldCatalogAssertions(t *testing.T) {
 	t.Parallel()
 	pattern := regexp.MustCompile(replayTestSkip)
 	for name, want := range map[string]bool{
 		"TestMigrateAppliesNothingASecondTime":                           true,
 		"TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase":       true,
-		"TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement": true,
+		"TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement": false,
 		"TestMigrateAppliesNothingASecondTimeAfterRollback":              false,
 		"TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabaseReads":  false,
 		"TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask":    false,
