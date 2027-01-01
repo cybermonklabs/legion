@@ -195,13 +195,14 @@ func openFour(t *testing.T, r *rig, streams *lineStreams, who, holder string) []
 
 // newLossRig is the proxy over m, whose client of Dispatch hears of losses from then on, with the
 // services of openFour behind it.
-func newLossRig(t *testing.T, grants GrantSource, m *slackMachine) (*rig, *lineStreams, *metrics.Registry) {
+func newLossRig(t *testing.T, grants GrantSource, m *slackMachine, options Options) (*rig, *lineStreams, *metrics.Registry) {
 	t.Helper()
 	m.Projects.(*projectaccess.Client).Keep(m.Store, slog.New(slog.DiscardHandler), nil)
 	registry := metrics.New()
-	r := newServedRig(t, []string{slackAPIHost, slackFileHost}, proxyrules.Rules{}, Options{
-		Grants: grants, Clock: m.clock, CarriedCalls: NewCarriedCalls(registry), CarriedGrants: NewCarriedGrants(registry),
-	})
+	options.Grants = grants
+	options.CarriedCalls = NewCarriedCalls(registry)
+	options.CarriedGrants = NewCarriedGrants(registry)
+	r := newServedRig(t, []string{slackAPIHost, slackFileHost}, proxyrules.Rules{}, options)
 	streams, sockets := &lineStreams{}, &socketStand{ended: make(chan error, 4)}
 	r.answerWith(func(w http.ResponseWriter, request *http.Request, seen proxyrulestest.Request) bool {
 		return streams.serve(w, request) || sockets.Answer(w, request, seen)
@@ -211,6 +212,83 @@ func newLossRig(t *testing.T, grants GrantSource, m *slackMachine) (*rig, *lineS
 	r.addresses[plainHost] = []netip.Addr{netip.MustParseAddr("93.184.216.37")}
 	r.dialTo[net.JoinHostPort(plainHost, "80")] = plain.Listener.Addr().String()
 	return r, streams, registry
+}
+
+// TestANotedHoldEndsOpenAirlockCallsWithinTenSeconds applies a hold note while the person's
+// carried stream, WebSocket, tunnel and plain forward are open. The same four calls of another
+// person stay open. The store still serves the held person's original grant to the proxy's hold
+// gate. The control skips saving the held standing, so all four of that person's calls stay open.
+func TestANotedHoldEndsOpenAirlockCallsWithinTenSeconds(t *testing.T) {
+	const bound = 10 * time.Second
+	m := newSlackMachine(t, slackName, nil, nil)
+	m.dispatch.SetMemberKind(slackPerson, projectaccess.MemberFull)
+	m.dispatch.SetMemberKind(slackInsider, projectaccess.MemberFull)
+	access := m.Projects.(*projectaccess.Client)
+	access.UseClock(time.Now)
+	gate := hold.New(hold.Config{Access: access, Log: slog.New(slog.DiscardHandler), Now: time.Now})
+	r, streams, registry := newLossRig(t, m, m, Options{Hold: gate})
+	holder, other := m.session(t, slackPerson, slackName), m.session(t, slackInsider, slackName)
+	grant, err := m.AirlockConnection(t.Context(), holder)
+	if err != nil {
+		t.Fatalf("read the grant before the note: %v", err)
+	}
+	lost := openFour(t, r, streams, "held person", holder)
+	kept := openFour(t, r, streams, "other person", other)
+	awaitCalls(t, registry, len(lost)+len(kept))
+	carries(t, "before the hold note", lost)
+	carries(t, "before the hold note", kept)
+	if err := access.AwaitKept(testwait.Context(t)); err != nil {
+		t.Fatalf("save the answers from before the note: %v", err)
+	}
+	m.dispatch.SetDown(true)
+
+	told := time.Now()
+	m.lose(t, wire.AccessLoss{Person: slackPerson, Held: true})
+
+	type closedCall struct {
+		what string
+		at   time.Time
+	}
+	closed := make(chan closedCall, len(lost))
+	stillOpen := make(map[string]bool, len(lost))
+	for _, call := range lost {
+		stillOpen[call.what] = true
+		go func() {
+			_ = call.rest()
+			closed <- closedCall{what: call.what, at: time.Now()}
+		}()
+	}
+	deadline := time.NewTimer(time.Until(told.Add(bound)))
+	defer deadline.Stop()
+	for range lost {
+		select {
+		case end := <-closed:
+			delete(stillOpen, end.what)
+			if elapsed := end.at.Sub(told); elapsed > bound {
+				t.Errorf("%s closed %s after the note, want at most %s", end.what, elapsed, bound)
+			} else {
+				t.Logf("%s closed %s after the note", end.what, elapsed)
+			}
+		case <-deadline.C:
+			t.Fatalf("calls still open %s after the hold note: %v", bound, stillOpen)
+		}
+	}
+	awaitCalls(t, registry, len(kept))
+	for _, message := range []string{cutMessage, joinMessage, tunnelCutMessage, plainCutMessage} {
+		lines := r.logs.lines(message)
+		if len(lines) != 1 {
+			t.Errorf("%q was logged %d times, want one cut for the held person", message, len(lines))
+			continue
+		}
+		reason, _ := lines[0].fields["reason"].(string)
+		if lines[0].fields["status"] != int64(http.StatusForbidden) || !strings.Contains(reason, "credentials are held") {
+			t.Errorf("%q logged status %v and reason %q, want a hold refusal", message, lines[0].fields["status"], reason)
+		}
+	}
+	carries(t, "after the other person's hold note", kept)
+	if current, err := m.AirlockConnection(t.Context(), holder); err != nil || current.GrantID != grant.GrantID {
+		t.Errorf("read the original grant after the note: grant %q, err %v, want %q", current.GrantID, err, grant.GrantID)
+	}
 }
 
 // countedMachine is the real machine with a count of the proxy's reads of a grant's values, and of its
@@ -333,7 +411,7 @@ func TestOpenCallsAfterALossEndWithinTenSeconds(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			m := newSlackMachine(t, slackName, nil, map[string]projectaccesstest.Row{privKey: row.before})
 			counted := &countedMachine{Machine: m.Machine}
-			r, streams, registry := newLossRig(t, counted, m)
+			r, streams, registry := newLossRig(t, counted, m, Options{Clock: m.clock})
 			loser, insider := m.session(t, who, privToken, privKey), m.session(t, slackInsider, privToken, privKey)
 			lost, kept := openFour(t, r, streams, "loser", loser), openFour(t, r, streams, "insider", insider)
 			awaitCalls(t, registry, len(lost)+len(kept))
@@ -409,7 +487,7 @@ func TestOpenCallsAfterALossEndWithinTenSeconds(t *testing.T) {
 			)
 			m := newSlackMachine(t, slackName, nil, map[string]projectaccesstest.Row{privKey: privateRow(nil, who, slackInsider)})
 			grants := &gatedMachine{Machine: m.Machine}
-			r, streams, registry := newLossRig(t, grants, m)
+			r, streams, registry := newLossRig(t, grants, m, Options{Clock: m.clock})
 			holders := []string{m.session(t, who, privToken, privKey), m.session(t, slackInsider, privToken, privKey)}
 			ended, standing := make(chan *cutCall, 1), 0
 			if row.beside {
@@ -581,7 +659,7 @@ func TestSlackPostsFollowALossWithinTenSeconds(t *testing.T) {
 
 	t.Run("the session's person loses the project", func(t *testing.T) {
 		m := newSlackMachine(t, slackName, nil, onPRIV())
-		r, _, _ := newLossRig(t, m, m)
+		r, _, _ := newLossRig(t, m, m, Options{Clock: m.clock})
 		lost, kept := m.session(t, slackPerson, slackName, privKey), m.session(t, slackInsider, slackName, privKey)
 		for _, holder := range []string{lost, kept} {
 			post(t, r, holder, toA).served(t, "a post to "+channelA+" before the loss", toA, slackValue)
@@ -594,7 +672,7 @@ func TestSlackPostsFollowALossWithinTenSeconds(t *testing.T) {
 
 	t.Run("the project turns private", func(t *testing.T) {
 		m := newSlackMachine(t, slackName, nil, map[string]projectaccesstest.Row{privKey: public, teamKey: public})
-		r, _, _ := newLossRig(t, m, m)
+		r, _, _ := newLossRig(t, m, m, Options{Clock: m.clock})
 		turned, kept := m.session(t, slackPerson, slackName, privKey), m.session(t, slackInsider, slackName, teamKey)
 		for _, holder := range []string{turned, kept} {
 			post(t, r, holder, toUnlisted).served(t, "a post to "+unlisted+" while both projects are public", toUnlisted, slackValue)
@@ -607,7 +685,7 @@ func TestSlackPostsFollowALossWithinTenSeconds(t *testing.T) {
 
 	t.Run("a post whose body is held when the loss comes", func(t *testing.T) {
 		m := newSlackMachine(t, slackName, nil, onPRIV())
-		r, _, registry := newLossRig(t, m, m)
+		r, _, registry := newLossRig(t, m, m, Options{Clock: m.clock})
 		held := func(holder string) (func(), <-chan heldBodyAnswer) {
 			request := heldRequest(t, http.MethodPost, "https://"+slackAPIHost+slackPostPath, "Authorization", "Bearer "+holder, "Content-Type", slackJSON)
 			half := len(toA.body) / 2
@@ -634,7 +712,7 @@ func TestSlackPostsFollowALossWithinTenSeconds(t *testing.T) {
 
 	t.Run("a limited post that waits for its connection to Slack when the loss comes", func(t *testing.T) {
 		m := newSlackMachine(t, slackName, nil, onPRIV())
-		r, _, registry := newLossRig(t, m, m)
+		r, _, registry := newLossRig(t, m, m, Options{Clock: m.clock})
 		dialing, open := make(chan struct{}, 4), make(chan struct{})
 		r.holdDial = func(ctx context.Context) context.Context {
 			dialing <- struct{}{}
@@ -663,7 +741,7 @@ func TestSlackPostsFollowALossWithinTenSeconds(t *testing.T) {
 	t.Run("a request that waits for its values while the project turns private", func(t *testing.T) {
 		m := newSlackMachine(t, slackName, nil, map[string]projectaccesstest.Row{privKey: public, teamKey: public})
 		grants := &heldMachine{Machine: m.Machine, arrived: make(chan string, 2), release: make(chan struct{})}
-		r, _, _ := newLossRig(t, grants, m)
+		r, _, _ := newLossRig(t, grants, m, Options{Clock: m.clock})
 		turnedHolder := m.session(t, slackPerson, slackName, privKey)
 		grants.hold.Store(true)
 		turned := posting(t, r, turnedHolder, toUnlisted)
@@ -684,7 +762,7 @@ func TestSlackPostsFollowALossWithinTenSeconds(t *testing.T) {
 
 	t.Run("a stream that began without a limit, when its name gets one", func(t *testing.T) {
 		m := newSlackMachine(t, slackName, nil, map[string]projectaccesstest.Row{privKey: public, teamKey: public})
-		r, streams, registry := newLossRig(t, m, m)
+		r, streams, registry := newLossRig(t, m, m, Options{Clock: m.clock})
 		open := func(who, person, project string) openCall {
 			holder := m.session(t, person, slackName, project)
 			return openStream(t, r.client(holder), streams, who, "https://"+boundHost+streamPrefix+project, "Authorization", "Bearer "+holder)
