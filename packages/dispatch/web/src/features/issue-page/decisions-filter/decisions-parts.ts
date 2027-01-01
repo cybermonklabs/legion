@@ -66,7 +66,7 @@ export interface DecisionChange {
   readonly tree?: DisplayTree;
 }
 
-export interface DecisionEntry extends EntryBase {
+interface DecisionEntry extends EntryBase {
   readonly change?: DecisionChange;
   readonly keptBy?: Actor;
   readonly kind: "decision";

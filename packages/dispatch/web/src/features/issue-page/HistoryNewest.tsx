@@ -19,7 +19,7 @@ export const HISTORY_NEWEST = 3;
 
 const NO_CONVERSATIONS: ReadonlySet<string> = new Set();
 
-export function historyNewestKey(issueKey: string): readonly unknown[] {
+function historyNewestKey(issueKey: string): readonly unknown[] {
   return ["events", issueKey, "history-newest"];
 }
 
