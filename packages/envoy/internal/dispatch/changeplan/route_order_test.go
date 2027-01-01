@@ -96,3 +96,82 @@ func TestAReviewIsOfferedAsThePersonsOwnVerdictAndAMessageAsWhatAsksAnotherToRev
 		}
 	}
 }
+
+type recordedSource struct {
+	changeplan.Source
+	answers map[string]agentloop.Decision
+	asked   []map[string]agentloop.Question
+}
+
+func (s *recordedSource) Decide(_ context.Context, _ json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+	s.asked = append(s.asked, questions)
+	answers := map[string]agentloop.Decision{}
+	for id, question := range questions {
+		answer, recorded := s.answers[id]
+		switch {
+		case recorded:
+		case question.Type == "noul":
+			answer = agentloop.Decision{Type: "noul", Noul: 0.1}
+		default:
+			answer = agentloop.Decision{Type: question.Type, Choice: "none", Confidence: 1, Probabilities: map[string]float64{"none": 1}}
+		}
+		answers[id] = answer
+	}
+	return answers, nil
+}
+
+func recordedChoice(probabilities map[string]float64) agentloop.Decision {
+	best := ""
+	for name, p := range probabilities {
+		if best == "" || p > probabilities[best] {
+			best = name
+		}
+	}
+	return agentloop.Decision{Type: "choice", Choice: best, Confidence: probabilities[best], Probabilities: probabilities}
+}
+
+func TestAnUnsureJudgmentOfSeveralWritesStillAsksForTheNextWrite(t *testing.T) {
+	t.Parallel()
+	const issueMessage = "POST /api/v2/issues/{key}/messages"
+	request := changeplan.Request{Words: "suggest moving the back-link to the top of this spec and ask the architect to review the suggestion",
+		Page: going.Page{Issue: "DEMO-3", Project: "DEMO"}}
+	route := recordedChoice(map[string]float64{"text of a document": 0.82, issueMessage: 0.05, "POST /api/v2/artifacts/{id}/comments": 0.03, "none": 0.02})
+	later := map[string]agentloop.Decision{
+		"change:2": recordedChoice(map[string]float64{issueMessage: 0.39, "POST /api/v2/issues/{key}/comments": 0.13, "none": 0.11}),
+		"change:3": recordedChoice(map[string]float64{"none": 0.56, issueMessage: 0.18, "POST /api/v2/issues/{key}/comments": 0.07}),
+		"change:4": recordedChoice(map[string]float64{"none": 0.73, issueMessage: 0.09, "POST /api/v2/issues/{key}/comments": 0.04}),
+	}
+	for name, c := range map[string]struct {
+		several float64
+		calls   int
+		message bool
+	}{
+		"unsure, as handoff-03 was judged in its second try at d2cf28a88e8b": {several: 0.47, calls: 2, message: true},
+		"clearly one write": {several: 0.2, calls: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			answers := map[string]agentloop.Decision{"route": route, "several": {Type: "noul", Noul: c.several}}
+			for id, answer := range later {
+				answers[id] = answer
+			}
+			source := &recordedSource{answers: answers}
+			chosen, err := changeplan.ChooseOperations(t.Context(), source, request, realCatalogue(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			laterCalls := 0
+			for _, questions := range source.asked {
+				if _, held := questions["change:2"]; held {
+					laterCalls++
+				}
+			}
+			if got := 1 + laterCalls; got != c.calls {
+				t.Errorf("several at %.2f makes %d calls for the writes; want %d", c.several, got, c.calls)
+			}
+			if slices.Contains(chosen, issueMessage) != c.message {
+				t.Errorf("several at %.2f chooses %v; want the message on the issue chosen: %v", c.several, chosen, c.message)
+			}
+		})
+	}
+}

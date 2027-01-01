@@ -290,6 +290,11 @@ func Unnamed(says string, values []Value) string {
 	if len(values) == 0 || !found {
 		return says
 	}
+	for _, value := range values {
+		if value.Head && value.In == "path" && value.Shown != "" {
+			head = strings.ReplaceAll(head, value.Shown, valueWords(value.Value))
+		}
+	}
 	return head + strings.Join(plain, "; ")
 }
 
@@ -339,11 +344,7 @@ func headed(operation Operation, values []Value) (string, bool) {
 	}
 	head := operation.Heading
 	for _, value := range values {
-		words := valueWords(value.Value)
-		if value.In != "path" && value.Shown != "" {
-			words = value.Shown
-		}
-		head = strings.ReplaceAll(head, "{"+value.Name+"}", words)
+		head = strings.ReplaceAll(head, "{"+value.Name+"}", cmp.Or(value.Shown, valueWords(value.Value)))
 	}
 	if strings.ContainsAny(head, "{}") {
 		return operation.Head(), false

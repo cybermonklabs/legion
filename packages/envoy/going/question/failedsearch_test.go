@@ -14,9 +14,11 @@ import (
 )
 
 // TestAGeneralQuestionWhoseSearchDidNotAnswerInFullReadsTheRecordsAndSaysSo: a question that the
-// first decision reads as one of general knowledge alone, and whose search of Dispatch failed or did
-// not search in full, is answered on the records' path, and the writer is told of the search, so
-// that the answer says what it could not read. A whole search with no hit leaves it general.
+// first decision reads as one of general knowledge alone, and whose search of Dispatch failed or
+// answered degraded, is answered on the records' path, and the writer is told of the search, so that
+// the answer says what it could not read. A whole search with no hit leaves it general, as does one
+// that left words out of its keyword half, such as a long text pasted to rewrite: that answer says
+// nothing of Dispatch.
 func TestAGeneralQuestionWhoseSearchDidNotAnswerInFullReadsTheRecordsAndSaysSo(t *testing.T) {
 	const words = "what makes a winter ferry crossing rough"
 	label := fmt.Sprintf("Searched Dispatch for “%s”", words)
@@ -28,7 +30,7 @@ func TestAGeneralQuestionWhoseSearchDidNotAnswerInFullReadsTheRecordsAndSaysSo(t
 	}{
 		{name: "the search failed", status: http.StatusInternalServerError, body: `{"code":"INTERNAL"}`, unsure: true},
 		{name: "the search was degraded", status: http.StatusOK, body: `{"items":[],"total":0,"degraded":"meaning_timeout"}`, unsure: true},
-		{name: "the search left words out", status: http.StatusOK, body: `{"items":[],"total":0,"query":{"words_left_out":3}}`, unsure: true},
+		{name: "the search left words out, though its meaning half read every word", status: http.StatusOK, body: `{"items":[],"total":0,"query":{"words_left_out":3}}`},
 		{name: "control: a whole search with no hit", status: http.StatusOK, body: `{"items":[],"total":0}`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
