@@ -2258,13 +2258,13 @@ func tenfoldLoad() judgeInput {
 	return withPlan(judgeInput{
 		Window: windowSeries{Delta: map[string]float64{}},
 		Copy:   &copyFacts{Multiple: 10, SourceKind: "dump", SnapshotTime: &snapshot, BuildStartedAt: &built, ReadyAt: &ready},
-		Load: &loadFacts{RunStart: winStart, Offered: 12_000_000, Sent: 11_520_000, WindowSeconds: 3600,
+		Load: &loadFacts{RunStart: winStart, WarmupS: 1800, Offered: 12_000_000, Sent: 11_520_000, WindowSeconds: 3600,
 			BusiestHour: 22, SessionsHeld: new(int64(22_890)), SessionsScheduled: 23_000},
 		Floors: floorsTenfold,
 	})
 }
 
-var loadLines = []string{measureCopySnapshotToBuild, measureRunReadyToStart, measureLoadPlan, measureLoadRateMultiple, measureLoadShare, measureLoadPeakHour, busyLine, liveLine, docLine, measureLoadSentOverOffered, measureLoadLiveSessions, measureLoadSessionsScheduled}
+var loadLines = []string{measureCopySnapshotToBuild, measureRunReadyToStart, measureRunWarmup, measureLoadPlan, measureLoadRateMultiple, measureLoadShare, measureLoadPeakHour, busyLine, liveLine, docLine, measureLoadSentOverOffered, measureLoadLiveSessions, measureLoadSessionsScheduled}
 
 // -floors tenfold holds the load lines to the root's ten-times load: a run at it passes each; the
 // same run at about a twelfth of the rates and sessions fails the floors; 94% sent fails the sent
@@ -2295,6 +2295,13 @@ func TestTheTenfoldFloorsGateTheLoadLines(t *testing.T) {
 	short.Load = &sent
 	if s := measureStateOf(t, runJudgeMeasures(short), measureLoadSentOverOffered); s != measureFail {
 		t.Errorf("94%% sent: %s is %s, want a fail", measureLoadSentOverOffered, s)
+	}
+	cold := tenfoldLoad()
+	warmed := *cold.Load
+	warmed.WarmupS = 29 * 60
+	cold.Load = &warmed
+	if s := measureStateOf(t, runJudgeMeasures(cold), measureRunWarmup); s != measureFail {
+		t.Errorf("29 minutes of load before the window: %s is %s, want a fail", measureRunWarmup, s)
 	}
 	reported := twelfth
 	reported.Floors = ""

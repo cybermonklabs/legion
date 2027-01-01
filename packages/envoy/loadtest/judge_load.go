@@ -11,6 +11,7 @@ import (
 const (
 	measureCopySnapshotToBuild   = "copy.snapshot_to_build_hours"
 	measureRunReadyToStart       = "run.ready_to_start_hours"
+	measureRunWarmup             = "run.warmup_minutes"
 	measureLoadRateMultiple      = "load.rate_multiple"
 	measureLoadShare             = "load.share"
 	measureLoadOneProject        = "load.one_project"
@@ -30,7 +31,9 @@ const (
 	tenfoldRegisteredSessions    = 2289
 	tenfoldSessionsOffSchedule   = 0.05
 	tenfoldSessionsOverScheduled = 0.95
+	tenfoldWarmupMinutes         = 30
 	unitHours                    = "h"
+	unitMinutes                  = "min"
 	unitSessions                 = "sessions"
 	unitMultiple                 = "multiple"
 	floorsReportedReason         = "reported; held to its limit under loadgen judge -floors tenfold"
@@ -38,6 +41,7 @@ const (
 
 type loadFacts struct {
 	RunStart            time.Time          `json:"run_start"`
+	WarmupS             float64            `json:"warmup_s"`
 	Offered             int64              `json:"offered"`
 	Sent                int64              `json:"sent"`
 	WindowSeconds       float64            `json:"window_s"`
@@ -206,6 +210,8 @@ func loadMeasures(in judgeInput) []measure {
 	out = append(out, acceptDumpAge(line(measureCopySnapshotToBuild, unitHours, compareAtMost, tenfoldBoundHours, built, builtReason), in.Copy))
 	ready, readyReason := readyToStartHours(in.Copy, f.RunStart)
 	out = append(out, acceptCopyAge(line(measureRunReadyToStart, unitHours, compareAtMost, tenfoldBoundHours, ready, readyReason), in.Copy, in.AcceptCopyAge))
+	warm := f.WarmupS / 60
+	out = append(out, line(measureRunWarmup, unitMinutes, compareAtLeast, tenfoldWarmupMinutes, &warm, "the same load before the window"))
 	out = append(out, in.shareMeasures(line)...)
 	out = append(out, in.oneProjectMeasures(line)...)
 	out = append(out, planMeasures(in, line)...)

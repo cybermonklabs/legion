@@ -1066,7 +1066,7 @@ func loadFactsOf(meta metaFile, sum summary, ws, we time.Time) *loadFacts {
 		return nil
 	}
 	f := &loadFacts{
-		RunStart: meta.Start, WindowSeconds: we.Sub(ws).Seconds(), RateMultiple: sum.Mix.RateMultiple, Share: sum.Mix.Share,
+		RunStart: meta.Start, WarmupS: sum.Config.WarmupS, WindowSeconds: we.Sub(ws).Seconds(), RateMultiple: sum.Mix.RateMultiple, Share: sum.Mix.Share,
 		SessionMultiple: sum.Mix.SessionMultiple, MixSHA256: sum.Mix.MixSHA256, LeftOut: sum.Mix.LeftOut, BusiestHour: sum.Mix.Tenfold.Hour,
 		MixHour: sum.Mix.MixHour, SessionsScheduled: sum.Mix.Sessions,
 		SocketsMean: map[string]float64{accesslog.LiveSocketRoute: sum.Mix.LiveSockets.MeanOpen, mixDocSocketRoute: sum.Mix.DocSockets.MeanOpen},

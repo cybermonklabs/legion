@@ -1064,6 +1064,7 @@ Each `replay-mix`/`tenfold --report-note TEXT` (repeatable, deciding nothing) an
 | `github.<installation>.<core\|graphql>.calls_per_hour`, `.busiest_hour`, `.f349`; `github.app.calls_per_hour` | At most 50% of the installation's hourly limit; the busiest hour at most 80%; at most 40% (f349); the App's own calls an hour, with no limit. Reported. |
 | `github.fake.unhandled` | At most 0 requests the counted fake process answered 501 since it started, reported; unmeasured without both snapshots of the same process. |
 | `copy.snapshot_to_build_hours`, `run.ready_to_start_hours` | At most 24 h from snapshot to build start and from copy ready to run start, gated under `-floors tenfold`; over it, `accepted_exception` (neither a pass nor a fail) for a dump taken with `-accept-dump`, or for the copy `loadgen judge -accept-copy-age <copy id> -accept-copy-age-reason <text>` names. |
+| `run.warmup_minutes` | At least 30 min of the same load before the window, gated under `-floors tenfold`. |
 | `copy.migrate_job.<deployment>.duration`, `.task_run_starts_fill` | The copy's migrate and rank Jobs (*migrate-jobs.json*): start to end, and the pass's time and rows from the log; reported. |
 | `copy.events.check_state_changed` | `check.state_changed`'s count and share of all events in *copy.json*'s census at the dump and the copy's multiple; reported. |
 | `production.at_snapshot` | Under *REPORT.md*'s run line: issues, events and live sessions (an event in the 24 h before) at the snapshot beside the copy's, and each multiple; reported. |
