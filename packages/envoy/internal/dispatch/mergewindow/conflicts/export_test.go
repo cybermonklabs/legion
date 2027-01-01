@@ -159,13 +159,13 @@ func HoldFetch(t testing.TB, h http.Handler, repo string) func() {
 func HoldSlots(t testing.TB, h http.Handler) func() {
 	t.Helper()
 	wh := h.(*handler)
-	for range wh.parallel {
+	for range cap(wh.slots) {
 		wh.slots <- struct{}{}
 	}
 	var once sync.Once
 	release := func() {
 		once.Do(func() {
-			for range wh.parallel {
+			for range cap(wh.slots) {
 				<-wh.slots
 			}
 		})
