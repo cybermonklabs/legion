@@ -153,6 +153,7 @@ func (m *Machine) chargeLaunch(o runtime.Outcome) bool {
 	if !Charges(o) {
 		return false
 	}
+	m.forgiveLaunchFailures()
 	m.claim.Budgets.LaunchFailures++
 	m.recordLaunchFailure()
 	return m.launchBudgetSpent()

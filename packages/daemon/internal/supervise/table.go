@@ -2072,7 +2072,11 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 		a.ReadyNamed = true
 		m.log.Info(freshSessionReadyLine, "oldSession", a.Session, "newSession", m.claim.Session, "reason", a.Why)
 	}
-	m.claim.Budgets.LaunchFailures, m.claim.PendingCause = 0, ""
+	if !m.claim.treeRoot() {
+		// A tree root architect keeps its launch failures through ready (forgiveLaunchFailures).
+		m.claim.Budgets.LaunchFailures = 0
+	}
+	m.claim.PendingCause = ""
 	m.clearLaunchFailures()
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
 	if !m.launchMet() {
@@ -2162,6 +2166,9 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 				"failed", m.claim.Budgets, "budgets", budgets, "cause", m.claim.FailureCause)
 		} else if counted {
 			budgets.LaunchFailures = launchFailures + 1
+			// The failure is the start's failure until the start reaches ready, so the run this start begins did not
+			// stay up (stayedUp) until then.
+			m.claim.LastStartFailure, m.claim.LastStartFailureAt = m.claim.Failure, m.deps.Clock.Now()
 			m.log.Info("supervise: the start of a root architect whose claim failed for a cause no failure budget counts counts toward its launch budget",
 				"launchFailures", budgets.LaunchFailures, "limit", m.deps.Limits.LaunchFailures, "failure", m.claim.Failure)
 		}
