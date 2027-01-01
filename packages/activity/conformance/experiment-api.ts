@@ -1,5 +1,5 @@
 /*
- * The driver of check `c-api` (verification v38, dispatch://INFRA-9398): for the Experiment page it
+ * The driver of check `c-api` (verification v38, INFRA-9398): for the Experiment page it
  * reads every number the page's reader gives and the same number from the version 2 route, at one
  * cutoff, and it checks the rules of INFRA-2946 that the API design lists for each route.
  *

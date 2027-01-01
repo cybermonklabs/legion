@@ -6,7 +6,7 @@ import { listSchema } from "./list";
 
 /*
  * The answers of the experiment routes under `/api/v2`, as the API design's section "The
- * experiment routes: the agreed contract" lists them (dispatch://INFRA-9398, artifact
+ * experiment routes: the agreed contract" lists them (INFRA-9398, artifact
  * activity-api-design-md). Dispatch serves the label routes with the same members, and T5b's parity
  * driver compares the two servers, so a member here changes only with that section.
  * A number that is not known is null with its reason beside it (INFRA-2946 R8), never 0 and never
