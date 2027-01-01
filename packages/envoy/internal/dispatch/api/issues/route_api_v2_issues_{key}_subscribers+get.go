@@ -20,12 +20,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"removable false where only a broader topic matches and no such request is open, and via the first " +
 			"broader topic that matches, also beside one of the issue's own. A session the caller may not see is not " +
 			"listed. " + core.SessionOrderText +
-			"limit 1 to 200 (default 50) and offset; {items, total, limit, offset}. 503 ENVOY_UNAVAILABLE or ENVOY_REFILLING when the listener cannot answer; 404 ISSUE_NOT_FOUND " +
+			"limit 1 to 200 (default 50) and offset; {items, total, limit, offset, incomplete}. " + conversationkit.SubscriberListText +
+			"503 ENVOY_UNAVAILABLE or ENVOY_REFILLING when Envoy cannot answer; 404 ISSUE_NOT_FOUND " +
 			"for an issue that does not exist or is of a project the caller does not see.",
 		Handler:  (&Server{Server: s}).listIssueSubscribersV2,
 		Resource: "subscribers", Kind: routing.KindCollection, Key: "{session_id}",
 		Query:       issueSubscribersV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[conversationkit.Subscriber]{}},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: conversationkit.SubscriberPage{}},
 		Refusals:    core.ListRefusals(core.EnvoyListenerRefusals(documentkit.IssueMissingRefusal, core.SessionPositionRefusal)...),
 		RefusalForm: routing.RefusalProblem,
 	}

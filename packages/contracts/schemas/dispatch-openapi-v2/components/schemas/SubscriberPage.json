@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "incomplete": {
+      "type": "boolean"
+    },
     "items": {
       "items": {
         "$ref": "#/components/schemas/Subscriber"

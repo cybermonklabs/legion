@@ -37,7 +37,7 @@ import (
 var (
 	DatabaseUnavailable = both("DATABASE_UNAVAILABLE", http.StatusServiceUnavailable, "The server runs without its database, so it cannot serve a route that needs it; on a credential route, the secrets broker could not read its own store.")
 	EnvoyRefilling      = both("ENVOY_REFILLING", http.StatusServiceUnavailable, "The agent list is refilling. Try again in a moment.")
-	EnvoyUnavailable    = both("ENVOY_UNAVAILABLE", http.StatusServiceUnavailable, "The Envoy listener is not configured on this server, could not be reached, or has not yet confirmed what the request needs, such as a role holder or a delivery handover, so the request is not served now.")
+	EnvoyUnavailable    = both("ENVOY_UNAVAILABLE", http.StatusServiceUnavailable, "The Envoy listener is not configured on this server, or Envoy could not be reached or has not yet said what the request needs, such as a role holder, a delivery handover or who follows a topic, so the request is not served now.")
 	FeatureOff          = both("FEATURE_OFF", http.StatusNotFound, "The feature the route serves is not configured on this server, such as agent secrets or the merge bot's records.")
 	// InternalError names INTERNAL without making a Go selector look like an internal hostname.
 	InternalError = both("INTERNAL", http.StatusInternalServerError, "A failure of the server's own, not of the request: a store, a service it calls or its own code failed. Its message names no cause, and the server logs it.")
