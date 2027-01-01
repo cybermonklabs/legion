@@ -863,7 +863,7 @@ again only for a start someone decided, in a new session. This release holds no 
 migration `20261205174728_release_cyber_policy_holds` clears `claims.held_for`, so each claim that
 daemon held reads as failed under `provider_error`, with its session and its failure sentence, and
 every start retries it on that session: a role's next phase start, a child architect's next phase
-start, the starts a re-admission gives the tree's members, a production check's look, the
+start, the starts a re-admission gives the tree's members, the
 operator's `legion claims retry`, and the keeper of the daemon's own controller. Its `worker-died`
 notices promise the same start as any
 failure's. The same migration takes the outbox key `decided`, which that daemon wrote on a start
