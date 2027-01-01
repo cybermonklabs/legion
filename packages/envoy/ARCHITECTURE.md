@@ -854,7 +854,6 @@ The four share one module, which pins their dependency versions, and one image; 
   A reader who may not see that other agent gets `the delivery failed` for its words, in the attempt, in its event and in the kept answer of one more attempt, and a null `reply_id` in the attempt and that kept answer.
   On an issue the reason goes by the agent that was asked alone, since what another agent says there goes by the issue.
   The answers of a session are the exception: they close for a session that `session_projects`, `session_reached_projects` or a credential that it used (`agent_sessions`) places in a private project hidden from the reader, and never for the session itself.
-  For a limited member each other project that they don't see counts too, unless the session also works in a project of theirs (`access.HiddenSessionClause`).
   A personal token proves a person and not a session, so a stricter rule would take its own answers from an agent that works with one.
   The same rule leaves a post on a file of such a session's conversation out of the answers of another session that the post was delivered to.
   Where the request's person may not name the session because it is a Legion daemon's, the refusal comes before that rule: the session's name holds a project's key, so every such name gets one refusal (`core.NamesDaemonSession`).
@@ -862,6 +861,10 @@ The four share one module, which pins their dependency versions, and one image; 
   For the same callers the list of any other session leaves out a request about an issue or a document of a project that is hidden from them.
   Each direct message in the answers goes by its parties (`access.DirectMessageClause`), as in the conversation itself.
   While a project is private, the answers of a session of which Dispatch has no record close as well, to every caller but the session itself and a personal token (`sessionanswers.Unfound`).
+
+- Of somebody else's agent, a limited member sees its id, its kind and whom it works for, and no more, while every project is public too (`access.SessionClause`, `access.HiddenSessionClause`).
+  So the answers of that agent close to them.
+  The settings for new issues name such an agent to them where a login of it names a project of theirs (`access.AddressedSessionClause`).
 
 - `internal/dispatch/github` alone writes and reads a person's linked GitHub account and its pending links, what GitHub answered of a repository and of who may read it, and the cache of source lines.
   Every other package calls its functions.
@@ -895,6 +898,14 @@ The four share one module, which pins their dependency versions, and one image; 
   Where that read fails or takes too long, the document is armed again, because a settlement outside its issue's line would bring the connections back.
   Settlements that no timer starts run outside the line: those of a close that settles what is owed first, the one before an accept or a reject of a suggestion, the one after the last browser leaves a document, and those of a shutdown.
   A shutdown does not open a document that still waits in the line: it refuses the write into the room that most of them need, so opening them would only use up the time of the other documents, and the next process settles them.
+
+- A settlement that gets nowhere stops and runs again, so that it cannot keep its issue's lock (`docs/settlement_limit.go`).
+  Until its first change of the open document or its last write, it has 60 s, which grow with the document, and 5 s from the time it got the lock.
+  A stop there changes nothing, so the document stays open and the stop counts as no failure.
+  The row in `doc_settlements_pending` holds the number of stops and the time of the next try, a minute later, so that each process gives that try twice the time, and edits neither bring it forward nor hold it off.
+  After its first change it has 30 s, and its last write has a limit of its own, which grows with the document.
+  Only a database that does not answer reaches these two, and the document then closes and loads again, because the open document holds a change that is not stored.
+  The settlement before an accept, before the close of an issue, before a page's first edit and in a shutdown does not wait for the next try.
 
 - Before an accept or a reject of a suggestion opens its transaction, the API runs the settlement that the document owes (`Service.SettleDocument`).
   It does so before the step that a block schema install repeats, because a repeat keeps its place in the line of writers, and an edit that the settlement waits for would stand behind that place.
@@ -1419,9 +1430,10 @@ The four share one module, which pins their dependency versions, and one image; 
   Its one line says what takes the route's place: one or more routes of `/api/v2`, each with the query that it needs, or `for programs:` and a route below `/api/internal`, or `none`.
   The folder gets emptier until the last of these routes is gone, and a new route needs no file there.
   The file of a route that goes moves to `ended/` beside it, and the route then answers `410 API_ROUTE_ENDED`, which names what took its place, or says that nothing did where the line is `none`.
-  There the line can also name `GET /assets/{chunk}.js.map`, the source map of a script and the only address outside `/api/` that a line can name.
+  In `ended/` the line can also name `GET /assets/{chunk}.js.map`, the source map of a script and the only address outside `/api/` that a line can name.
   `internal/dispatch/routes/v2/going-allowed.txt` names each route that has had a file there or in `testdata/v1-routes/`.
-  Once such a route is served no more, a test asks for its file in `ended/` or `testdata/v1-ended/`: without one, its callers would get a bare `404`.
+  Once such a route is served no more, a test asks for its file in `ended/` or `testdata/v1-ended/`.
+  Without it, the callers of a route of `/api/v2` would get a bare `404`; the file of a route of `/api/v1` changes no answer, and only keeps the route from coming back unseen.
   A test also refuses a route that is served and has a file in one of these two, and a new route of `/api/v1`, which is ending.
   A route that goes leaves its line in that list.
   A route that is to stay after all leaves the list with its file.
@@ -1434,10 +1446,10 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - `/api/internal` holds the calls that only Dispatch's own programs make, such as the Legion daemon, the plugins' `legion` tool and the web page.
   An internal address is a second address of a row (`RouteRow.Internal`), or the only one of a row whose `Versions` is `OnlyInternal`, and never a copy of a row.
-  The read of one report is a row of its own, since its receipt `latest` and the refusal `RUN_HAS_NO_REPORT` stay out of the public call.
   `POST /api/internal/rum/forward` alone is no row: `internal/dispatch/routes/mounted_paths.go` mounts it, as it mounts its public address, since no caller rule of a row answers an agent's token with the forward's `401 NO_IDENTITY`.
   `internal/dispatch/api/internal_mounts.go` states its programs, its callers and its refusals, from which the document describes it.
   The same handler stands at each address, so the caller rule, the sight class, the project, the Legion fence, the request key, the types and the refusals are one.
+  A call that takes or refuses more than the public one is a row of its own: the read of one report also takes the receipt `latest`, and answers it with `RUN_HAS_NO_REPORT` where the run has no report.
   The internal address can have another method and other words than the row, and a rule that finds a route by its method or its path asks `ApiRoute.RowAddress`, which is the same at each address.
   One rule compares the public address instead: whoever removed a document gets its kept answer again at `DELETE /api/v2/artifacts/{id}` alone (`ownRemovalFirst`), so that row takes no internal address while the rule stands so.
   The digest of a keyed write covers the public address at both (`ApiRoute.KeyedAddress`), so a write sent again at the row's other address gets its first answer.
@@ -1446,7 +1458,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The index `GET /api/v2`, the public OpenAPI documents and the going catalogue leave these addresses out, and `GET /api/internal/openapi` describes them alone, each of them: `TestTheInternalCallsStandInTheirOwnDocumentAlone` compares it with every address that is served there.
   They change together with the program that calls them, so they carry no promise to another client.
   A refusal code that only such a call answers is declared with `internalOnly` in `apicode`, and the public documents leave it out too.
-  `internal/dispatch/api/testdata/internal-routes/` holds one empty file for each of these addresses, and `TestTheInternalCallsAreListed` compares the files with what is served.
+  `internal/dispatch/api/testdata/internal-routes/` holds one empty file for each of these addresses (`TestTheInternalCallsAreListed`), so two pull requests that add different calls change different files.
   A call that a person or an agent needs for their work has a public route, and a program that makes the same call uses that route.
   A call that only these programs make gets an address here, also where a public route still answers it.
   The server does not start with a row whose internal address names no program, or has other path values than the row.
@@ -1519,7 +1531,7 @@ The four share one module, which pins their dependency versions, and one image; 
   For a daemon's write with a borrowed token, the layers outside the fence read before that record, and what they answer goes to the daemon.
   A personal token that names a private project and reads without naming the agent that it serves marks no agent.
   An id longer than `store.MaxSessionIDBytes` stays hidden, because it has no row that could name what it used.
-  The rules for a limited member do not read `agent_sessions`, so when one loses a project, each agent tied to them keeps it as reached; an agent tied to a full member keeps it only where its row names it (`accessrule.RecordReachedProjects`).
+  The rule for the content of a session does not read `agent_sessions` (`session_content_visible`), so when a limited member loses a project, each agent tied to them keeps it as reached; an agent tied to a full member keeps it only where its row names it (`accessrule.RecordReachedProjects`).
   A person's own pod that no record names yet is shown to a full member only at their own sign-in, because a token is held to its list, and nothing says yet which project the pod works for.
 
 - A stamp locks its parent-key sources before a separate read, so a wait for a change of keys cannot retain the snapshot from before that change.
@@ -3467,17 +3479,35 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where the request to the leader fails otherwise, the webhook answers 503 without CI-record writes, and tells no session; redelivery can apply it.
   The scan of the webhook marks goes on past each message that the leader lists and cannot read, and reports their revisions (`kvwatch.ScanWritesSince`).
   A record that is written again during the scan moves behind the scan's place, so the scan goes on until the leader holds nothing newer; three watches past the newest write at its start it ends all the same, so writes that never pause do not keep it going, and the next read starts after its last one.
-  Every other scan of a bucket leaves an unread key that its watch went past out with no error (`kvwatch.ScanExistingKeys`, `kvwatch.ScanFilteredKeys`), because it reads many rows for one answer: the role claims that a starting listener scans, and each list of agents, merge states and redelivery records.
-  A watch does not go past a block that the server cannot open, so beside one such a scan fails once its watch has delivered nothing for its time limit (`kvwatch.ErrScanTimedOut`), a starting listener's among them.
-  The other servers can still hold such a message whole, and a purge deletes their copies too, so the pass that purges old interest markers purges nothing beside an unread row (`kvwatch.ScanFailOnUnread`).
-  A read of a listener's copy waits for each key that the leader lists, and asks the leader once for the record of a key that its watch did not deliver.
+  Every other scan of a bucket leaves an unread key out with no error (`kvwatch.ScanExistingKeys`, `kvwatch.ScanFilteredKeys`), because it reads many rows for one answer: the role claims that a starting listener scans, and each list of agents, merge states and redelivery records.
+  In a quiet bucket the watch never says that it has delivered everything beside such a key.
+  So once it has delivered nothing for the scan's time limit, the scan asks the stream's leader for a later record, and for each listed key that did not come.
+  Where the leader reads none of these and at least one of the keys is unread, the scan ends with what was delivered.
+  A record that the leader does read is still on its way, and then the scan fails (`kvwatch.ErrScanTimedOut`).
+  So it also fails where a healthy record lies behind a block that the server cannot open, since a watch does not go past one.
+  A caller whose own time ends by that limit fails too: the route that lists an issue's Legion agents, which gives the whole read the two seconds that are also its scan's limit, and a request that releases a session's role claims by a scan, whose budget is shorter than the scan's ten seconds.
+  Two scans fail beside an unread row (`kvwatch.ScanFailOnUnread`): the one before the purge of old interest markers, because another server can still hold the row whole and a purge deletes its copy too, and the one of `envoy-listener raise-holder-epochs`, because that command exits 0 only when every claim has a new epoch.
+
+- A read of a listener's copy waits for each key that the leader lists, and asks the leader once for the record of a key that its watch did not deliver.
   Where the leader cannot read that record, the read waits for the key no longer, and one WARN names the bucket and the key.
   The copy then keeps a row that it already holds for the key, and else follows its bucket without one (`kvwatch.Watcher.Unread`).
+  A read also waits for the newest record of its keys, and where the leader cannot read that one, for the newest that it can read.
+  It asks the leader for the first record after the last one delivered, which the server finds past a damaged record, so a large bucket costs no read of each key.
+  The server answers alike where it cannot open a block there, and then a healthy record behind the block holds the read open by its own key, which was listed and did not come.
+  So a copy of a bucket whose every record is damaged is complete and empty, with one WARN for each key.
   A webhook that names no pull request passes over a CI record that the copy lacks for that cause.
   A session whose record the copy lacks for that cause is not taken for an ended one, so a role stays with it (`session.SessionRegistry.RefreshNewestFromLeader`).
   A role whose claim the copy lacks for that cause is not granted to another process of its holder's session by the claim's age (`store.Registry.RoleClaimUnread`).
+  A registration is refused with 503 while the leader cannot read the session's interest row, and it still renews the session's entry, so the session stays live and keeps its roles (`edgeTopicHold.renewThroughOutage`).
+  A known-session row that the copy keeps for such a record can be older than the record, so it shows the session to no caller from whom a session may be hidden: a lookup of the session answers 503, and a list leaves it out (`session.KnownLook.Unread`).
+  A caller who may see every session gets the old row.
+  Beside an interest row whose record the leader cannot read, every CI delivery counts as followed, so its receipt and its reference are published (`store.Registry.CaughtUpInterest`).
   No chunks are collected beside such a record, since another server can still hold it whole, and the copy of the role leases names its role with a value that nobody can decode.
-  A copy that starts beside an unread newest record of its keys, or beside a block that the server cannot open, is not complete, and is not served until the leader reads the message again or holds it no more.
+  A copy that starts while a healthy record lies behind a block that the server cannot open is not complete, and is not served until it has that record or the leader holds it no more.
+  Where nothing healthy lies behind such a block yet, the copy is complete, and its watch brings no later record.
+  So each probe of the stream asks the leader for a newer record of the copy's keys while the copy is without an unread key and the stream is ahead of it.
+  Where the copy still lacks that record at the next probe, two seconds later, it stops following and is read again, and that read is not complete without the record.
+  Such a copy is served for its stale bound of two minutes, as after a lost connection, and then no more until a read of its bucket completes.
 
 - After its scan, a read of a listener's copy of a bucket waits for the newest record of its keys, as the stream's leader names it.
   After a gap past its scan's end, or at its scan's end when that newest record is older than the last one in the leader's stream state, when a record newer than the read's start ended the scan, or when that state came from another server, the read lists the keys that the leader holds (`bus.KeyValue.StoredKeys`).
@@ -3889,9 +3919,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   One statement reads the credential's access and judges the document by it (`socketProjectAccessSQL`, `internal/dispatch/api/documents/document_socket.go`), because no row policy holds the pool that it runs on.
   The socket goes by `access.DocumentClause`, as the document's `GET` does, when it opens, at each check and at each stored edit.
 
-- Each of the merge bot's pages judges each pull request by `core.PullRequestSights` and by the rank that the merge bot recorded for it (`internal/dispatch/api/delivery/merge_bot_sight.go`).
+- Each of the merge bot's pages judges pull requests by `core.PullRequestSights` and by the rank that the merge bot recorded for them (`internal/dispatch/api/delivery/merge_bot_sight.go`).
   A link to a comment, a review or the files of a pull request counts as a link to it, there as in the GitHub proxy.
   A hidden one keeps its number, head, reason and state, and loses its issue key, its checks and its tests.
+  `shadow` judges the pull requests of the day's recorded groups alone.
+  It also shows others, from a queue read, an outcome or a group of an earlier day, and may show of them only what a hidden one keeps.
   What the merge bot records once for a whole batch, such as the tests that ran again, tells of each of its pull requests, so it goes where the batch holds a hidden one, also beside a visible one.
   A departure keeps its words where they speak of the departed one alone: its own failure, its conflict, or the layer below it.
   An entry with number 0 is a pull request that GitHub did not name: it counts as hidden for a reader who does not see every project.
@@ -4767,7 +4799,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The answer to its token's request alone says on which path a session of `nativeclient` is, and in Go the host's own `Dial` makes that request.
   So `ErrOldPath` from it ends the session's connections.
-  `ErrPathUnknown` stands for an answer that names no path and says why: the session asks again after 5, 10, 20 and from then on 30 seconds, each up to a quarter longer.
+  `ErrPathUnknown` stands for an answer that names no path and says why, and a `PathUnknownError` carries that reason: the session asks again after 5, 10, 20 and from then on 30 seconds, each up to a quarter longer, and tells the host each reason once.
   `ListHeldError` stands for a session that is not let in beside an older connection of its own under another list of projects, as after its program started again with one project more: the session asks again after the same pauses, and tells the host once what kind of thing differs, and no project's name.
   After any other error it asks again with the shorter pauses of a lost connection.
   A connection that stands goes on in each of these cases, since the service serves it until it ends.
