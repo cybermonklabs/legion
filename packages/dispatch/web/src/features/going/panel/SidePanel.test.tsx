@@ -676,8 +676,8 @@ test("a question from the panel carries the text selected on the page and its bl
     await askAtTheSide();
     await answered(shell, "run-1", "Two are open: DEMO-7 and DEMO-10.");
     selectOnThePage(["The ferry leaves at noon.", "It returns at dusk."], 4, 10);
-    expect(within(panel()).getByTestId("going-panel-chip").textContent).toMatch(
-      /^the selection “ferry leaves at noon\. ?It returns”$/u
+    expect(within(panel()).getByTestId("search-scope").textContent).toMatch(
+      /^Acting on the selection “ferry leaves at noon\. ?It returns”$/u
     );
     const selected = await askFromThePanel(shell, "file this");
     expect(selected.blocks).toEqual(["dispatch://DEMO-1/spec#b-r1", "dispatch://DEMO-1/spec#b-r2"]);
