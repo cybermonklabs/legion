@@ -207,36 +207,60 @@ func (m *mailCall) pick(ctx context.Context, at lists.State) (picked []replaced,
 	if err != nil {
 		return nil, 0, err
 	}
-	onlyAsked := map[string]bool{}
-	for len(names) != 0 && len(picked)-len(onlyAsked) < replacedMax {
-		next := names[:min(len(names), replacedMax-len(picked)+len(onlyAsked))]
+	return chooses(names, func(names []string) ([]candidate[replaced], error) {
+		read, err := m.settleReplaced(ctx, m.store, at, names)
+		if err != nil {
+			return nil, err
+		}
+		m.here = append(m.here, leadingHere(read)...)
+		found := make([]candidate[replaced], len(read))
+		for i, each := range read {
+			found[i].mailbox = each
+			if found[i].finished, found[i].onlyAsked, err = each.finished(m.settings.Clock.Now().UnixMilli()); err != nil {
+				return nil, err
+			}
+		}
+		return found, nil
+	})
+}
+
+type candidate[T any] struct {
+	mailbox   T
+	finished  bool
+	onlyAsked bool
+}
+
+func chooses[T any](names []string, read func(names []string) ([]candidate[T], error)) (chosen []T, left uint64, err error) {
+	var open []candidate[T]
+	onlyAsked := 0
+	for len(names) != 0 && len(open)-onlyAsked < replacedMax {
+		next := names[:min(len(names), replacedMax-len(open)+onlyAsked)]
 		names = names[len(next):]
-		read, err := m.settleReplaced(ctx, m.store, at, next)
+		found, err := read(next)
 		if err != nil {
 			return nil, 0, err
 		}
-		m.here = append(m.here, leadingHere(read)...)
-		for _, each := range read {
-			finished, butForQuestions, err := each.finished(m.settings.Clock.Now().UnixMilli())
-			if err != nil {
-				return nil, 0, err
-			}
-			if finished {
+		for _, each := range found {
+			if each.finished {
 				continue
 			}
-			picked = append(picked, each)
-			if butForQuestions {
-				onlyAsked[each.Session] = true
+			open = append(open, each)
+			if each.onlyAsked {
+				onlyAsked++
 			}
 		}
 	}
-	for i := len(picked) - 1; len(picked) > replacedMax; i-- {
-		if onlyAsked[picked[i].Session] {
-			picked = slices.Delete(picked, i, i+1)
-			more++
+	left = uint64(len(names))
+	for i := len(open) - 1; len(open) > replacedMax; i-- {
+		if open[i].onlyAsked {
+			open = slices.Delete(open, i, i+1)
+			left++
 		}
 	}
-	return picked, more + uint64(len(names)), nil
+	for _, each := range open {
+		chosen = append(chosen, each.mailbox)
+	}
+	return chosen, left, nil
 }
 
 func (m *mailCall) replacedNames(ctx context.Context) (lists.Names, error) {

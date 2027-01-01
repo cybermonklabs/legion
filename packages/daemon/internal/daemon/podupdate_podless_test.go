@@ -398,9 +398,11 @@ func TestALaunchUnderARoundWithNoProcessIsLaunchedOnce(t *testing.T) {
 			lost: []claim.Role{launching}, answered: []claim.Role{claim.RoleImplementer},
 		},
 		{
-			name:     "the bound is read when the launch runs",
+			// A due pod update asks no role, so a launching member's unanswered ask holds nothing: the sweep
+			// replaces the pod by issue while the launch waits for its turn, as in the case above.
+			name:     "a launching member's unanswered ask holds nothing while the launch waits for its turn",
 			members:  []podUpdateRole{heldAsk},
-			resumeAt: podUpdateStart, pace: pastTheBound, bounded: true,
+			resumeAt: podUpdateStart, pace: pastTheBound, byIssue: true,
 			lost: []claim.Role{claim.RoleImplementer, launching},
 		},
 		{
@@ -438,15 +440,7 @@ func TestALaunchUnderARoundWithNoProcessIsLaunchedOnce(t *testing.T) {
 			}
 			if tc.pace != nil {
 				rig.wantLaunchParked(launching, launchTurn)
-				if tc.byIssue {
-					rig.awaitIssueReplacement("while the launch waits for its turn")
-				} else {
-					rig.tick()
-					rig.settleAll()
-					if asked := rig.byIssueAsks(); len(asked) != 0 {
-						t.Fatalf("the runtime was asked to replace the pod by issue %+v before the bound while a member holds its ask, want nothing", asked)
-					}
-				}
+				rig.awaitIssueReplacement("while the launch waits for its turn")
 				rig.runParkedLaunch(launching, tc.resumeAt, launchTurn)
 			}
 			byIssue := len(rig.issueReplacements())

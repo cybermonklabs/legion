@@ -11,6 +11,7 @@ const (
 	oldMailVerb       = "old_mail"
 	readServiceKey    = "_read_service"
 	catchupReplyToken = "catchup"
+	catchupMoveEnds   = native.CatchupMoveEndPrefix + "*"
 )
 
 const (
@@ -29,6 +30,8 @@ const (
 	CatchupAnswerInbox = ReplyRoot + "._catchup_answer"
 	// CatchupOperatorInbox is the inbox prefix of the operator's requests to the read service, which answers nowhere else.
 	CatchupOperatorInbox = OperatorInbox + "." + catchupReplyToken
+	// CatchupSessionMoveInbox is the inbox prefix of the move tool's requests to the read service, which answers it nowhere else.
+	CatchupSessionMoveInbox = SessionMoveInbox + "." + catchupReplyToken
 )
 
 // CatchupOperatorCalls are the subjects on which the operator asks the read service.
@@ -64,8 +67,8 @@ func CatchupStore() Permissions {
 	})
 }
 
-// CatchupAnswer cannot publish into a store. It answers sessions and the operator on their dedicated prefixes alone, and
-// its own replicas ask each other for old mail.
+// CatchupAnswer cannot publish into a store. It answers sessions, the operator and the move tool on their dedicated
+// prefixes alone, and its own replicas ask each other for old mail.
 // It holds LoginSubject because a session's mail goes out only while the service knows when this login ends.
 func CatchupAnswer() Permissions {
 	subscribe := []string{CatchupHeartbeats, CatchupHeartbeats + " " + CatchupQueue, CatchupOldMail}
@@ -75,8 +78,9 @@ func CatchupAnswer() Permissions {
 	for _, call := range CatchupOperatorCalls() {
 		subscribe = append(subscribe, call+" "+CatchupQueue)
 	}
+	subscribe = append(subscribe, catchupMoveEnds+" "+CatchupQueue)
 	return built(Permissions{
-		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", CatchupOperatorInbox + ".>", LoginSubject, CatchupOldMail, CatchupAnswerInbox + ".>"},
+		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", CatchupOperatorInbox + ".>", CatchupSessionMoveInbox + ".>", LoginSubject, CatchupOldMail, CatchupAnswerInbox + ".>"},
 		Subscribe: append(subscribe, CatchupAnswerInbox+".>"),
 	})
 }

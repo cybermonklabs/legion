@@ -38,6 +38,7 @@ const DOCS_LAYOUT = {
     "func servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }",
     "func keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }",
     "func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error { return nil }",
+    "func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence *int, spec MarkSpec) (pmdoc.Range, error) { return pmdoc.Range{}, nil }",
   ],
   "internal/dispatch/pmdoc/attrs.go": ["package pmdoc", "type Attrs map[string]any"],
 };

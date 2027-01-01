@@ -304,6 +304,7 @@ export function codexCardNotifier(
       ...(dispatchMessageId === undefined ? {} : { cardDispatchMessageId: dispatchMessageId }),
       ...(identity === undefined ? {} : { cardIdentity: identity }),
       ...(status === true ? { status } : {}),
+      ...(notification.githubWithheld === true ? { githubWithheld: true } : {}),
       ...(line === undefined ? {} : { line }),
       ...(cameBy === undefined ? {} : { cameBy }),
     }
@@ -2401,6 +2402,7 @@ function startCodexThreadRuntime(
           ? {}
           : { reportOutagesTo: dialled.reportOutagesTo }),
         notifier,
+        githubWithheldViaNotifier: true,
         pluginVersion: installedPluginVersion(build.installedBundle) ?? "source",
         pluginName: CODEX_PACKAGE_NAME,
         hostRecords: {

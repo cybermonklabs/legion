@@ -14,6 +14,7 @@ import {
   onPassClock,
   rowLogSink,
   rowProbe,
+  sessionContext,
   settle,
   useExtensionHarness,
   useListenerRetryDelay,
@@ -32,7 +33,7 @@ describe("consumer delivery", () => {
     { status: 413, reason: "too_large" },
   ] as const) {
     test(
-      `a registration refused ${refusal.status} ${refusal.reason} leaves the session running with a notice naming it, the next heartbeat asks again, and the accepted registration is told once`,
+      `a registration refused ${refusal.status} ${refusal.reason} leaves the session running without a notice, the next heartbeat asks again, and the accepted registration produces no restored card`,
       inRow(async () => {
         await onPassClock(async (clock) => {
           const session = await bootConsumer(`consumer-refused-${refusal.reason}`, {
@@ -40,17 +41,13 @@ describe("consumer delivery", () => {
             clock,
           });
 
-          const told = session.fixture.deliveries.filter((delivery) =>
-            delivery.content.includes("Envoy inbound unavailable")
-          );
-          expect(told).toHaveLength(1);
-          expect(told[0]?.content).toContain(refusal.reason);
+          expect(session.cards("Envoy inbound unavailable")).toEqual([]);
           expect(session.fixture.tools.map((tool) => tool.name)).toContain("envoy_send");
           expect(session.subscriptions()).toEqual([`agentstream.${SESSION}.control`, RELAY]);
 
           session.accept();
           await session.tick(clock);
-          expect(session.cards("Envoy inbound restored")).toHaveLength(1);
+          expect(session.cards("Envoy inbound restored")).toEqual([]);
           const inbox = session.relay(3, peer(`after-${refusal.reason}`));
           const answered = () => session.replies(inbox).includes("done");
           await clock.hold(
@@ -60,7 +57,7 @@ describe("consumer delivery", () => {
 
           expect(session.cards(`evt-after-${refusal.reason}`)).toHaveLength(1);
           await session.tick(clock);
-          expect(session.cards("Envoy inbound restored")).toHaveLength(1);
+          expect(session.cards("Envoy inbound restored")).toEqual([]);
         });
       })
     );
@@ -71,7 +68,9 @@ describe("consumer delivery", () => {
     "a session whose NATS connection opens a few seconds after its start shows no inbound-unavailable notice and receives a message sent to it",
     inRow(async () => {
       natsState.failConnects = 99;
-      const session = await bootConsumer("consumer-start-race", { withoutRelay: true });
+      const session = await bootConsumer("consumer-start-race", {
+        withoutRelay: true,
+      });
       const start = Date.now();
       try {
         setSystemTime(new Date(start + 15_000));
@@ -102,34 +101,34 @@ describe("consumer delivery", () => {
 
   // If this test fails because it is brittle, delete it.
   test(
-    "a session whose relay open still fails past the bound is told once, then told once that its inbound is back, and the message stored meanwhile arrives",
+    "a session whose relay open still fails past the bound is logged but not told, and the message stored meanwhile arrives once back",
     inRow(async () => {
       natsState.failConnects = 99;
-      const session = await bootConsumer("consumer-start-outage", { withoutRelay: true });
+      const session = await bootConsumer("consumer-start-outage", {
+        withoutRelay: true,
+      });
       const start = Date.now();
       const pastBound = start + INBOUND_FIRST_OPEN_BOUND_MS + 1_000;
       try {
         setSystemTime(new Date(pastBound));
         await session.tickWithoutNats();
-        expect(session.cards("Envoy inbound unavailable")).toHaveLength(1);
+        expect(session.cards("Envoy inbound unavailable")).toEqual([]);
         setSystemTime(new Date(pastBound + 15_000));
         await session.tickWithoutNats();
-        expect(session.cards("Envoy inbound unavailable")).toHaveLength(1);
+        expect(session.cards("Envoy inbound unavailable")).toEqual([]);
         expect(
           session.notifications.filter((message) =>
             message.includes("inbound messages are unavailable")
           )
-        ).toHaveLength(1);
+        ).toEqual([]);
 
         natsState.failConnects = 0;
         setSystemTime(new Date(pastBound + 30_000));
         await session.tick();
-        const restored = session.cards("Envoy inbound restored");
-        expect(restored).toHaveLength(1);
-        expect(restored[0]?.content).toMatch(RECEIVED_NOTHING);
+        expect(session.cards("Envoy inbound restored")).toEqual([]);
         expect(
           session.notifications.filter((message) => message.includes("inbound messages are back"))
-        ).toHaveLength(1);
+        ).toEqual([]);
         const inbox = session.relay(4, peer("stored-meanwhile"), {
           storedAt: new Date(pastBound + 5_000),
         });
@@ -140,8 +139,8 @@ describe("consumer delivery", () => {
         expect(session.cards("evt-stored-meanwhile")).toHaveLength(1);
 
         await session.tick();
-        expect(session.cards("Envoy inbound restored")).toHaveLength(1);
-        expect(session.cards("Envoy inbound unavailable")).toHaveLength(1);
+        expect(session.cards("Envoy inbound restored")).toEqual([]);
+        expect(session.cards("Envoy inbound unavailable")).toEqual([]);
       } finally {
         setSystemTime();
         await session.stop();
@@ -151,16 +150,23 @@ describe("consumer delivery", () => {
 
   // If this test fails because it is brittle, delete it.
   test(
-    "the first registration that finds no relay subject is logged at once at warn, a later one of the same outage logs nothing more, and the notice, its card and its pane note wait for the bound",
+    "the first registration that finds no relay subject is logged at once at warn, and no notice, card or pane note is sent even past the bound",
     inRow(async () => {
       const logged: string[] = [];
       const stopSink = rowLogSink((entry) => {
         if (entry.message.startsWith("envoy: ")) logged.push(`${entry.level} ${entry.message}`);
       });
       natsState.failConnects = 99;
-      const session = await bootConsumer("consumer-start-race-logged", { withoutRelay: true });
+      const session = await bootConsumer("consumer-start-race-logged", {
+        withoutRelay: true,
+      });
       const start = Date.now();
-      const found = () => logged.filter((line) => line.includes("holds no relay subject"));
+      const found = () =>
+        logged.filter((line) =>
+          line.startsWith(
+            "warn envoy: a registration found that this session holds no relay subject"
+          )
+        );
       const told = () => ({
         cards: session.cards("Envoy inbound unavailable").length,
         notes: session.notifications.filter((message) =>
@@ -185,7 +191,7 @@ describe("consumer delivery", () => {
 
         setSystemTime(new Date(start + INBOUND_FIRST_OPEN_BOUND_MS + 1_000));
         await session.tickWithoutNats();
-        expect(told()).toEqual({ cards: 1, notes: 1 });
+        expect(told()).toEqual({ cards: 0, notes: 0 });
         expect(
           logged.filter((line) => line.startsWith("warn envoy: this session receives nothing: "))
         ).toHaveLength(1);
@@ -201,29 +207,157 @@ describe("consumer delivery", () => {
   );
 
   test(
-    "a registration the listener refuses is told at once",
+    "a registration the listener refuses is logged but produces no card or pane notice",
     inRow(async () => {
       const session = await bootConsumer("consumer-refused-at-once", {
         refuse: { status: 503, reason: "no_grant" },
       });
 
       expect(session.registrations[0]?.relaySubscribed).toBe(true);
-      const told = session.cards("Envoy inbound unavailable");
-      expect(told).toHaveLength(1);
-      expect(told[0]?.content).toContain("no_grant");
-      expect(told[0]?.content).toContain("no durable consumer");
-      expect(told[0]?.content).toContain("receives none");
+      expect(session.cards("Envoy inbound unavailable")).toEqual([]);
       expect(
         session.notifications.filter((message) =>
           message.includes("inbound messages are unavailable (")
         )
-      ).toHaveLength(1);
+      ).toEqual([]);
+    })
+  );
+
+  test(
+    "a listener that refuses the session again and again logs each outage and restore, but writes no card and no pane notice",
+    inRow(async () => {
+      const logged: string[] = [];
+      rowLogSink((entry) => {
+        if (entry.message.startsWith("envoy: this session receives ")) logged.push(entry.message);
+      });
+      const refusal = { status: 503, reason: "consumer_error" } as const;
+      await onPassClock(async (clock) => {
+        const session = await bootConsumer("consumer-refused-flapping", {
+          refuse: refusal,
+          clock,
+        });
+        const flapOnce = async () => {
+          const before = logged.length;
+          session.refuse(refusal);
+          await session.tick(clock);
+          await clock.steppingUntil(
+            "the refusal logged",
+            () => logged.length > before,
+            60_000,
+            100
+          );
+          session.accept();
+          await session.tick(clock);
+        };
+        session.accept();
+        await session.tick(clock);
+        await flapOnce();
+        await flapOnce();
+        expect(session.cards("Envoy inbound unavailable")).toEqual([]);
+        expect(session.cards("Envoy inbound restored")).toEqual([]);
+        expect(
+          session.notifications.filter((message) =>
+            message.includes("inbound messages are unavailable")
+          )
+        ).toEqual([]);
+        expect(
+          session.notifications.filter((message) => message.includes("inbound messages are back"))
+        ).toEqual([]);
+        expect(logged.filter((line) => line.includes("receives nothing"))).toHaveLength(3);
+        expect(logged.filter((line) => line.includes("receives again"))).toHaveLength(3);
+        await session.stop();
+      });
+    })
+  );
+
+  test(
+    "a session switched to starts a new outage episode; neither session's non-github_withheld outage produces cards or pane notices",
+    inRow(async () => {
+      const logged: string[] = [];
+      const stopSink = rowLogSink((entry) => {
+        if (entry.message.startsWith("envoy: this session receives ")) logged.push(entry.message);
+      });
+      const refusal = { status: 503, reason: "consumer_error" } as const;
+      await onPassClock(async (clock) => {
+        let host = SESSION;
+        const session = await bootConsumer("consumer-refused-new-session", {
+          clock,
+          hostSessionID: () => host,
+        });
+        const start = clock.now();
+        const at = (minute: number) => clock.advance(start + minute * 60_000 - clock.now());
+        await at(5);
+        const logBefore = logged.length;
+        session.refuse(refusal);
+        await session.tick(clock);
+        await clock.steppingUntil(
+          "the first session's outage logged",
+          () => logged.length > logBefore,
+          60_000,
+          100
+        );
+        session.accept();
+        await session.tick(clock);
+        expect(session.cards("Envoy inbound unavailable")).toEqual([]);
+
+        await at(10);
+        host = "ses_second";
+        const base = sessionContext(host);
+        const notes: string[] = [];
+        const second = {
+          ...base,
+          sessionManager: {
+            ...base.sessionManager,
+            getBranch: () => [],
+            getEntries: () => [],
+          },
+          setInterval: () => undefined,
+          isIdle: () => true,
+          hasPendingMessages: () => false,
+          ui: { ...base.ui, notify: (message: string) => notes.push(message) },
+        };
+        const registered = session.registrations.length;
+        await clock.stepping(
+          "the switch",
+          Promise.resolve(
+            session.fixture.handlers.get("session_switch")?.({ reason: "new" }, second)
+          ),
+          60_000,
+          100
+        );
+        await clock.steppingUntil(
+          "the new session's registration",
+          () => session.registrations.length > registered,
+          60_000,
+          100
+        );
+        await at(20);
+        const logBefore2 = logged.length;
+        session.refuse(refusal);
+        await session.tick(clock);
+        await clock.steppingUntil(
+          "the new session's outage logged",
+          () => logged.length > logBefore2,
+          60_000,
+          100
+        );
+
+        expect(session.cards("Envoy inbound unavailable")).toEqual([]);
+        expect(session.cards("Envoy inbound restored")).toEqual([]);
+        expect(
+          [...session.notifications, ...notes].filter((message) =>
+            message.includes("inbound messages are")
+          )
+        ).toEqual([]);
+        await session.stop();
+        stopSink();
+      });
     })
   );
 
   // If this test fails because it is brittle, delete it.
   test(
-    "a 503 repositories_unknown is told at once as GitHub topics withheld in the card, the pane and the log, each with what the session receives where the listener held its registration and where it held none, and the accepted registration after it as GitHub topics followed again",
+    "a 503 repositories_unknown sends one github_withheld notice via sendNotice with no restored card, and the accepted registration logs the restore",
     inRow(async () => {
       const logged: string[] = [];
       const stopSink = logger.registerLogSink((entry) => {
@@ -247,22 +381,14 @@ describe("consumer delivery", () => {
           "If the listener held no registration of this session, the session receives nothing until a registration is accepted."
         );
         expect(session.cards("Envoy inbound unavailable")).toEqual([]);
-        expect(session.notifications).toContain(
-          `envoy: GitHub messages are withheld (${why}); other messages still arrive if the listener already held this session's registration, and none arrive until a registration is accepted if it held none; registering again every heartbeat`
-        );
         expect(logged).toContain(
           `warn envoy: the listener follows none of this session's GitHub topics now; the session's other messages still reach it if the listener already held its registration, and none reach it until a registration is accepted if it held none: ${why}`
         );
 
         session.accept();
         await session.tick();
-        const restored = session.cards("Envoy GitHub topics followed again");
-        expect(restored).toHaveLength(1);
-        expect(restored[0]?.content).toContain("it follows this session's GitHub topics again");
+        expect(session.cards("Envoy GitHub topics followed again")).toEqual([]);
         expect(session.cards("Envoy inbound restored")).toEqual([]);
-        expect(session.notifications).toContain(
-          "envoy: the listener follows this session's GitHub topics again"
-        );
         expect(logged).toContain(
           "info envoy: the listener follows this session's GitHub topics again: a registration was accepted"
         );
@@ -272,6 +398,332 @@ describe("consumer delivery", () => {
         await session.stop();
         stopSink();
       }
+    })
+  );
+
+  test(
+    "two separate github_withheld episodes produce exactly two warnings, one per interruption",
+    inRow(async () => {
+      const error =
+        "the repositories of PRIV's issues could not be read, so no GitHub topic is followed now; register again shortly";
+      const logged: string[] = [];
+      rowLogSink((entry) => {
+        if (entry.message.startsWith("envoy: ")) logged.push(entry.message);
+      });
+      await onPassClock(async (clock) => {
+        const session = await bootConsumer("consumer-github-withheld-two-episodes", {
+          refuse: { status: 503, reason: "repositories_unknown", error },
+          clock,
+        });
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(1);
+        session.accept();
+        await session.tick(clock);
+        expect(session.cards("Envoy GitHub topics followed again")).toEqual([]);
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(1);
+
+        const logBefore = logged.length;
+        session.refuse({ status: 503, reason: "repositories_unknown", error });
+        await session.tick(clock);
+        await clock.steppingUntil(
+          "the second refusal logged",
+          () => logged.length > logBefore,
+          60_000,
+          100
+        );
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(2);
+        session.accept();
+        await session.tick(clock);
+        expect(session.cards("Envoy GitHub topics followed again")).toEqual([]);
+        await session.stop();
+      });
+    })
+  );
+
+  test(
+    "a github_withheld display failure is retried by the queue at the next heartbeat and the session receives exactly one warning",
+    inRow(async () => {
+      const error = "repositories could not be read; register again shortly";
+      let refuseNext = true;
+      await onPassClock(async (clock) => {
+        const session = await bootConsumer("consumer-github-withheld-display-failure", {
+          refuse: { status: 503, reason: "repositories_unknown", error },
+          clock,
+          refuseCard: () => {
+            if (refuseNext) {
+              refuseNext = false;
+              return true;
+            }
+            return false;
+          },
+        });
+        expect(session.cards("Envoy GitHub topics withheld")).toEqual([]);
+
+        session.accept();
+        await session.tick(clock);
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(1);
+        expect(session.cards("Envoy GitHub topics followed again")).toEqual([]);
+        await session.stop();
+      });
+    })
+  );
+
+  test(
+    "a late display failure after recovery does not duplicate the warning on the next episode",
+    inRow(async () => {
+      const error = "repositories could not be read; register again shortly";
+      const logged: string[] = [];
+      rowLogSink((entry) => {
+        if (entry.message.startsWith("envoy: ")) logged.push(entry.message);
+      });
+      await onPassClock(async (clock) => {
+        const session = await bootConsumer("consumer-github-withheld-no-dup-after-late-fail", {
+          refuse: { status: 503, reason: "repositories_unknown", error },
+          clock,
+        });
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(1);
+
+        session.accept();
+        await session.tick(clock);
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(1);
+        expect(session.cards("Envoy GitHub topics followed again")).toEqual([]);
+
+        const logBefore = logged.length;
+        session.refuse({ status: 503, reason: "repositories_unknown", error });
+        await session.tick(clock);
+        await clock.steppingUntil(
+          "the second refusal logged",
+          () => logged.length > logBefore,
+          60_000,
+          100
+        );
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(2);
+
+        session.accept();
+        await session.tick(clock);
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(2);
+        expect(session.cards("Envoy GitHub topics followed again")).toEqual([]);
+        await session.stop();
+      });
+    })
+  );
+
+  test(
+    "session A's github_withheld does not suppress session B's github_withheld warning after a switch with no recovery",
+    inRow(async () => {
+      const error =
+        "the repositories of PRIV's issues could not be read, so no GitHub topic is followed now; register again shortly";
+      const logged: string[] = [];
+      rowLogSink((entry) => {
+        if (entry.message.startsWith("envoy: ")) logged.push(entry.message);
+      });
+      await onPassClock(async (clock) => {
+        let host = SESSION;
+        const session = await bootConsumer("consumer-github-withheld-switch-ab", {
+          refuse: { status: 503, reason: "repositories_unknown", error },
+          clock,
+          hostSessionID: () => host,
+        });
+        const start = clock.now();
+        const at = (minute: number) => clock.advance(start + minute * 60_000 - clock.now());
+
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(1);
+
+        await at(5);
+        host = "ses_second";
+        const base = sessionContext(host);
+        const second = {
+          ...base,
+          sessionManager: {
+            ...base.sessionManager,
+            getBranch: () => [],
+            getEntries: () => [],
+          },
+          setInterval: () => undefined,
+          isIdle: () => true,
+          hasPendingMessages: () => false,
+        };
+        const registered = session.registrations.length;
+        const logBefore = logged.length;
+        await clock.stepping(
+          "the switch",
+          Promise.resolve(
+            session.fixture.handlers.get("session_switch")?.({ reason: "new" }, second)
+          ),
+          60_000,
+          100
+        );
+        await clock.steppingUntil(
+          "session B's refused registration",
+          () => session.registrations.length > registered && logged.length > logBefore,
+          60_000,
+          100
+        );
+
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(2);
+        expect(session.cards("Envoy GitHub topics followed again")).toEqual([]);
+        await session.stop();
+      });
+    })
+  );
+
+  test(
+    "GitHub loss is reported after a consumer failure and reported again only after recovery",
+    inRow(async () => {
+      const error = "the repositories of PRIV's issues could not be read";
+      const logged: string[] = [];
+      rowLogSink((entry) => {
+        if (entry.message.startsWith("envoy: ")) logged.push(entry.message);
+      });
+      await onPassClock(async (clock) => {
+        const session = await bootConsumer("consumer-deep-first-ordering", {
+          clock,
+        });
+
+        let logBefore = logged.length;
+        session.refuse({ status: 503, reason: "consumer_error" });
+        await session.tick(clock);
+        await clock.steppingUntil(
+          "the consumer_error refusal logged",
+          () => logged.length > logBefore,
+          60_000,
+          100
+        );
+        expect(session.cards("Envoy GitHub topics withheld")).toEqual([]);
+
+        logBefore = logged.length;
+        session.refuse({ status: 503, reason: "repositories_unknown", error });
+        await session.tick(clock);
+        await clock.steppingUntil(
+          "the github_withheld refusal logged",
+          () => logged.length > logBefore,
+          60_000,
+          100
+        );
+        const first = session.cards("Envoy GitHub topics withheld");
+        expect(first).toHaveLength(1);
+        expect(first[0]?.content).toContain("Check GitHub");
+        session.accept();
+        await session.tick(clock);
+        expect(session.cards("Envoy GitHub topics followed again")).toEqual([]);
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(1);
+
+        logBefore = logged.length;
+        session.refuse({ status: 503, reason: "repositories_unknown", error });
+        await session.tick(clock);
+        await clock.steppingUntil(
+          "the second refusal logged",
+          () => logged.length > logBefore,
+          60_000,
+          100
+        );
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(2);
+        await session.stop();
+      });
+    })
+  );
+
+  test(
+    "shallow-first: github_withheld then refused — recovery resets the flag for the next episode",
+    inRow(async () => {
+      const error = "the repositories of PRIV's issues could not be read";
+      const logged: string[] = [];
+      rowLogSink((entry) => {
+        if (entry.message.startsWith("envoy: ")) logged.push(entry.message);
+      });
+      await onPassClock(async (clock) => {
+        const session = await bootConsumer("consumer-shallow-first-ordering", {
+          clock,
+        });
+
+        let logBefore = logged.length;
+        session.refuse({ status: 503, reason: "repositories_unknown", error });
+        await session.tick(clock);
+        await clock.steppingUntil(
+          "the github_withheld refusal logged",
+          () => logged.length > logBefore,
+          60_000,
+          100
+        );
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(1);
+
+        logBefore = logged.length;
+        session.refuse({ status: 503, reason: "consumer_error" });
+        await session.tick(clock);
+        await clock.steppingUntil(
+          "the deeper refusal logged",
+          () => logged.length > logBefore,
+          60_000,
+          100
+        );
+
+        session.accept();
+        await session.tick(clock);
+
+        logBefore = logged.length;
+        session.refuse({ status: 503, reason: "repositories_unknown", error });
+        await session.tick(clock);
+        await clock.steppingUntil(
+          "the second github_withheld refusal logged",
+          () => logged.length > logBefore,
+          60_000,
+          100
+        );
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(2);
+        await session.stop();
+      });
+    })
+  );
+
+  test(
+    "a missing grant before withheld GitHub topics still gives one warning per interruption",
+    inRow(async () => {
+      const error = "the repositories of PRIV's issues could not be read";
+      const logged: string[] = [];
+      rowLogSink((entry) => {
+        if (entry.message.startsWith("envoy: ")) logged.push(entry.message);
+      });
+      await onPassClock(async (clock) => {
+        const session = await bootConsumer("consumer-no-grant-before-github", {
+          clock,
+        });
+
+        let logBefore = logged.length;
+        session.refuse({ status: 503, reason: "no_grant" });
+        await session.tick(clock);
+        await clock.steppingUntil(
+          "the missing grant logged",
+          () => logged.length > logBefore,
+          60_000,
+          100
+        );
+
+        logBefore = logged.length;
+        session.refuse({ status: 503, reason: "repositories_unknown", error });
+        await session.tick(clock);
+        await clock.steppingUntil(
+          "the github_withheld refusal logged",
+          () => logged.length > logBefore,
+          60_000,
+          100
+        );
+
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(1);
+        session.accept();
+        await session.tick(clock);
+        expect(session.cards("Envoy GitHub topics followed again")).toEqual([]);
+
+        logBefore = logged.length;
+        session.refuse({ status: 503, reason: "repositories_unknown", error });
+        await session.tick(clock);
+        await clock.steppingUntil(
+          "the second refusal logged",
+          () => logged.length > logBefore,
+          60_000,
+          100
+        );
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(2);
+        await session.stop();
+      });
     })
   );
 
@@ -332,7 +784,7 @@ describe("consumer delivery", () => {
   );
 
   test(
-    "(e) past the bound a bus-outage 503 is told once, as a registration not recorded for certain, and the accepted registration after it says inbound is back",
+    "(e) past the bound a bus-outage 503 is logged as a registration not recorded for certain, but produces no card or pane notice",
     inRow(async () => {
       const session = await bootConsumer("consumer-unrecorded-past-bound", {
         refuse: { status: 503, error: UNRECORDED },
@@ -348,17 +800,12 @@ describe("consumer delivery", () => {
         await refusedTick(session);
         setSystemTime(new Date(start + INBOUND_FIRST_OPEN_BOUND_MS + 16_000));
         await refusedTick(session);
-        const told = session.cards("Envoy inbound unavailable");
-        expect(told).toHaveLength(1);
-        expect(told[0]?.content).toContain("write the known-session record");
-        expect(told[0]?.content).toMatch(/not record/i);
-        expect(told[0]?.content).not.toContain("no durable consumer");
-        expect(told[0]?.content).not.toContain("receives none");
+        expect(session.cards("Envoy inbound unavailable")).toEqual([]);
 
         session.accept();
         setSystemTime(new Date(start + INBOUND_FIRST_OPEN_BOUND_MS + 31_000));
         await session.tick();
-        expect(session.cards("Envoy inbound restored")).toHaveLength(1);
+        expect(session.cards("Envoy inbound restored")).toEqual([]);
       } finally {
         setSystemTime();
         await session.stop();
@@ -368,7 +815,7 @@ describe("consumer delivery", () => {
 
   // If this test fails because it is brittle, delete it.
   test(
-    "(e) the pane and the log tell a bus-outage 503 past the bound as a registration not recorded for certain, and the accepted registration after it as one the listener recorded",
+    "(e) the log tells a bus-outage 503 past the bound as a registration not recorded for certain, and the accepted registration is logged, but no pane or card is produced",
     inRow(async () => {
       const logged: string[] = [];
       const stopSink = rowLogSink((entry) => {
@@ -387,9 +834,11 @@ describe("consumer delivery", () => {
         await settle();
         setSystemTime(new Date(start + INBOUND_FIRST_OPEN_BOUND_MS + 1_000));
         await refusedTick(session);
-        expect(session.notifications).toContain(
-          `envoy: this session's registration is not recorded for certain (${UNRECORDED}), and the session registers again at every heartbeat`
-        );
+        expect(
+          session.notifications.filter((message) =>
+            message.includes("registration is not recorded")
+          )
+        ).toEqual([]);
         expect(logged).toContain(
           `warn envoy: this session's registration is not recorded for certain: ${UNRECORDED}`
         );
@@ -397,15 +846,7 @@ describe("consumer delivery", () => {
         session.accept();
         setSystemTime(new Date(start + INBOUND_FIRST_OPEN_BOUND_MS + 16_000));
         await session.tick();
-        const restored = session.cards("Envoy inbound restored");
-        expect(restored).toHaveLength(1);
-        expect(restored[0]?.content).toContain(
-          "The listener recorded a registration of this session"
-        );
-        expect(restored[0]?.content).not.toMatch(RECEIVED_NOTHING);
-        expect(session.notifications).toContain(
-          "envoy: the listener recorded a registration of this session"
-        );
+        expect(session.cards("Envoy inbound restored")).toEqual([]);
         expect(logged).toContain(
           "info envoy: the listener recorded a registration of this session"
         );
@@ -509,14 +950,14 @@ describe("consumer delivery", () => {
   );
 
   test(
-    "control: a refusal told while the host is not settled holds its notice",
+    "control: a refusal while the host is not settled holds no notice for non-github_withheld outages",
     inRow(async () => {
       const session = await bootConsumer("consumer-refused-unsettled", {
         refuse: { status: 409, reason: "not_requested" },
         turn: "streaming",
       });
       try {
-        expect(session.heldNotices("Envoy inbound unavailable")).toHaveLength(1);
+        expect(session.heldNotices("Envoy inbound unavailable")).toEqual([]);
         expect(session.cards("Envoy inbound unavailable")).toEqual([]);
       } finally {
         await session.stop();

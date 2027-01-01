@@ -95,13 +95,14 @@ The server records a take in the session's own host-record file, `codex-host-rec
 It does so once the message's complete row is in one of the session's rollouts and is synced to disk, and Envoy gets `done` only after that record is saved.
 For 72 hours after the session took a message on a release without host records, a Retry of it does not show, and the plugin answers that attempt with the reason.
 The inbox's `taken/` rename is only a reservation. Neither the PostToolUse hook's output nor a successful return of `codex queue` is a take: that return means stored, not consumed.
-A status line (an Envoy inbound outage, or its end) never goes to `codex queue`: it waits in its thread's own inbox for the hook of the next prompt or the next tool call there, whichever comes first, so it starts no turn.
-The prompt hook takes status lines alone, and no message.
-A line about the session's records goes away again if they answer before a hook has shown it.
-Of the lines that waited while the session was left, only the end of an outage that it has read about is shown when a person goes back to it, and what is still true is told again.
-A line shows only in the session that it is about, also while a person changes sessions.
-One longer than a hook context is cut in its middle.
-No take is recorded for it, and a line that still waits when the server starts again is dropped.
+Automatic connection and registration retries and their recovery go to the log.
+If Envoy withheld GitHub messages that it cannot replay, a warning waits in that thread's inbox.
+The next prompt or tool hook shows it without a call to `codex queue`.
+An unread GitHub warning survives a session switch or server restart.
+The prompt hook takes only status items.
+A warning about record storage goes away if storage recovers before the hook shows it.
+The hook shows the end of a storage outage only if the thread saw its start.
+A status item longer than the hook context is cut in the middle.
 During a turn, the row is the hook context that Codex writes. The same text quoted by a person or printed by a tool takes nothing.
 A card has a mark of its own, and its row takes the card with that mark. A card pasted at the terminal takes nothing.
 A person's words have no mark, so before each `codex queue` run of them the server records the message with a digest of the exact input.

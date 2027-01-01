@@ -36,7 +36,7 @@ func TestAnOlderAttemptListingCannotReplaceANewerFinalListing(t *testing.T) {
 				return err
 			}
 			jobs := RunJobs("acme/widgets", runID, listedJobs, Production{})
-			return UpsertRunJobs(ctx, pool, "acme/widgets", runID, run.RunAttempt, jobs, ListedAfterEnd(run.RunAttempt))
+			return UpsertRunJobs(ctx, pool, "acme/widgets", runID, run.RunAttempt, jobs, listedAfterEndNaming(run.RunAttempt))
 		}()
 	})
 

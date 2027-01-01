@@ -9,11 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const issuesNeverAppendedVersion = 20261224163837
-
 // TestIssuesNeverAppendedHoldEveryIssueAtLastSeqZeroThroughEachWrite holds issues_never_appended
-// to the keys of the issues whose last_seq is 0, after the migration's fill over issues at 0 and
-// above, and after each write kind: an insert at 0 and one above it, the first append of an issue
+// to the keys of the issues whose last_seq is 0, after a copy of issues at 0 and above, and
+// after each write kind: an insert at 0 and one above it, the first append of an issue
 // at 0, a later append, a write that sets last_seq back to 0, several appends in one statement, a
 // delete at 0 and above it, then, under session_replication_role = replica, an insert, a change of
 // key at 0 and above it and a write back to 0, and a truncate. An append from one value above 0 to another leaves the table's row versions as they
@@ -21,7 +19,7 @@ const issuesNeverAppendedVersion = 20261224163837
 func TestIssuesNeverAppendedHoldEveryIssueAtLastSeqZeroThroughEachWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openMigratedTestStore(t, migrationBefore(t, issuesNeverAppendedVersion))
+	store := openTestStore(t)
 	exec := func(statement string, args ...any) {
 		t.Helper()
 		if _, err := store.Pool.Exec(ctx, statement, args...); err != nil {
@@ -35,9 +33,6 @@ func TestIssuesNeverAppendedHoldEveryIssueAtLastSeqZeroThroughEachWrite(t *testi
 	}
 	if _, err := store.Pool.CopyFrom(ctx, pgx.Identifier{"issues"}, []string{"key", "project_key", "number", "title", "status", "created_by", "rank", "last_seq"}, pgx.CopyFromRows(rows)); err != nil {
 		t.Fatalf("copy the issues: %v", err)
-	}
-	if err := store.migrate(ctx, migrationsThrough(t, issuesNeverAppendedVersion)); err != nil {
-		t.Fatalf("apply %d: %v", issuesNeverAppendedVersion, err)
 	}
 
 	exact := func(after string, want ...string) {
@@ -56,7 +51,7 @@ func TestIssuesNeverAppendedHoldEveryIssueAtLastSeqZeroThroughEachWrite(t *testi
 			t.Fatalf("after %s, issues_never_appended holds %v, want %v", after, held, want)
 		}
 	}
-	exact("the migration's fill", "NEVR-2", "NEVR-4", "NEVR-6")
+	exact("a copy of several issues", "NEVR-2", "NEVR-4", "NEVR-6")
 
 	rowVersion := func(key string) string {
 		t.Helper()
