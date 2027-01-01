@@ -2,6 +2,7 @@ package mergebotstore
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -35,6 +36,26 @@ func StagingStartedTx(ctx context.Context, tx pgx.Tx, repo string, staging uuid.
 	var started time.Time
 	err := tx.QueryRow(ctx, `select coalesce((select started_at from merge_bot_stagings where repo=$1 and id=$2),'epoch'::timestamptz)`, repo, staging).Scan(&started)
 	return started, err
+}
+
+// LayerCauseTx reads, for left, a stack layer that left because the layer below it left, the
+// departure of the lowest layer below it that left for a cause of its own. It reports false where the
+// staging holds no such departure.
+func LayerCauseTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (mergebot.StagingLeft, bool, error) {
+	cause := mergebot.StagingLeft{Repo: left.Repo, Staging: left.Staging}
+	err := tx.QueryRow(ctx, `with recursive below(number,reason,test,unproven_check,named,depth) as (
+		select l.number,l.reason,l.test,l.unproven_check,l.named_pull_requests,0 from merge_bot_staging_left l
+		where l.repo=$1 and l.staging=$2 and l.number=$3 and l.head=$4
+		union all
+		select l.number,l.reason,l.test,l.unproven_check,l.named_pull_requests,b.depth+1 from below b
+		join merge_bot_staging_left l on l.repo=$1 and l.staging=$2 and l.number=b.named[1]
+		where b.reason=$5 and b.depth<64)
+		select number,reason,test,unproven_check from below where depth>0 and reason<>$5 order by depth limit 1`,
+		left.Repo, left.Staging, left.Number, left.Head, mergebot.LeftLayerBelow).Scan(&cause.Number, &cause.Reason, &cause.Test, &cause.UnprovenCheck)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return mergebot.StagingLeft{}, false, nil
+	}
+	return cause, err == nil, err
 }
 
 // TellMergeTx takes the notice that merge n.Merge owes #n.Number, and reports false where another
