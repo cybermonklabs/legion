@@ -344,9 +344,12 @@ func TestHubFileOnKubernetes(t *testing.T) {
 		flat.deploy(t, "first", 0, flatHub())
 		first := flat.servers(t, "first", "first", "first")
 		flat.deploy(t, "flat", 0, flatHub("example.more"))
-		after := flat.settled(t, "flat", "flat", "flat")
+		var after [3]kindServer
+		testwait.WithinPolling(t, kindRoll, time.Second, "each server to reload the file", func() bool {
+			after = flat.settled(t, "flat", "flat", "flat")
+			return after[0].Loaded != first[0].Loaded && after[1].Loaded != first[1].Loaded && after[2].Loaded != first[2].Loaded
+		})
 		for i := range after {
-			require.NotEqual(t, first[i].Loaded, after[i].Loaded, "server %d reloads the file", i)
 			require.Equal(t, first[i].Pod, after[i].Pod)
 			require.Equal(t, first[i].Started, after[i].Started)
 		}

@@ -108,8 +108,6 @@ on an old store can land in the new one.
 A hub can hold a stream `KV_envoy_waiting_items`, which the declared table does not name and which no program reads or writes.
 `envoy-infra topology apply` and `check` neither report nor change it, so an operator deletes it.
 Until then its limit of 4 GiB counts toward each server's `maxFileStoreGb`, and `fileStore` in the output of `envoy-infra topology list --json` leaves it out.
-Delete it before the hub takes its first layout step ([The account layout](#the-account-layout)).
-No step moves a stream that the table does not declare, so it would stay in the account `$G`, where a step places no user.
 
 The operator that [Purging the CI copy stream](#purging-the-ci-copy-stream) describes may list the streams and delete this one only while the hold row reads `held`, and only on a hub with no layout step.
 On a hub whose step moved the stream, only the operator user of the account that holds it may (`natsgrant.OperatorHeldIn`).
@@ -2537,6 +2535,7 @@ A change of the input restarts the hub's pods one at a time ([A reload, not a re
 ### The account layout
 
 `accountLayout` names the layout step the hub's `auth.conf` declares.
+A hub has a step from its first start or never: no deploy gives a running hub its first step or takes the last one away ([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
 Unset, the hub renders one account's users with no step tag, and the auth service places every client in the account `BROKER_NATS_ACCOUNT` names; only two users sit apart, in `$SYS`: the hold census's, only while the writer hold is held, and `connection-cut`, only while it is not.
 `first-hold` and `containment` each render that step's accounts block, in place of the users' block, from the step's declaration in `packages/envoy/natslayout`: each account under a comment saying why it stands apart, with its JetStream, its exports and its imports, the hub's static users in the callout's account `CLIENTS`, the `auth_callout` block naming `account: "CLIENTS"`, and after the ping lines the server tag `envoy-layout-<step>`, in one `server_tags` line beside `envoy-private-projects` with `privateProjects`.
 nats-server copies the tag into each authorization request, and the auth service places each client where that server's step places it, so while a hub rolls from one step to the next, each server's connections follow its own step (the broker's settings, "The Envoy hub's NATS auth service").
@@ -2545,7 +2544,7 @@ A step needs `authCallout`, since it places every client the callout admits.
 A step refuses the hub's own session listener, given by `listener` or `tailnet` ([The comparison in a deploy](#the-comparison-in-a-deploy)).
 A step refuses a `clickHouse` user, naming `accountLayout`, the step and the user's index (`users[<i>]`), never its name: the step would write it into `CLIENTS`, where its subscription of every reply inbox would receive every other client's replies, so at a step the event store's reader connects through the auth service, which places it.
 A step also refuses, naming the user, a static user whose publish rules admit catch-up's session subjects, `envoy.catchup.v1.*.session.>`, which only a session's own native user, outside `CLIENTS`, may publish on.
-So before the first hold, a `permissions` user that publishes `>` needs a deny of these subjects beside the four denies every hub requires; a hub with no step asks for no such deny.
+So on a hub with a step, a `permissions` user that publishes `>` needs a deny of these subjects beside the four denies every hub requires; a hub with no step asks for no such deny.
 A step also refuses a static user whose publish rules, less their denies, admit a call that changes what fan-out keeps or takes a message from it.
 What fan-out keeps is its two stores, `envoy_fanout` and `envoy_fanout_liveness`, and its 24 readers: `fanout-rows-<slice>` on `KV_envoy_fanout`, and `fanout-log-<slice>` and `fanout-oldlog-<slice>` on `ENVOY_NOTIFICATIONS`, with the slices 0 to 7.
 The calls are the write of a key, each `$JS.API.STREAM` call that changes a store, each `$JS.API.CONSUMER` call that changes a reader, the pull of a reader, and an acknowledgement for it (`natsgrant.FanoutCalls`).
@@ -2642,7 +2641,7 @@ With a step, an id that is empty or holds a wildcard, a space or a control chara
 
 Before it writes a step's text, the renderer runs the layout's verifier (`packages/envoy/natslayout/verify`) on that step's declaration with the grants of the hub's static users, and then its own check of the text, read back with nats-server's parser: its imports, and a name of its accounts, exports or imports that nats-server would read as a wildcard; a refusal of either names `accountLayout` with each rule and subject it refuses, and the hub renders nothing.
 At the containment step the verifier judges `natslayout/reviewed`'s cut writer sets, the grants each cut leaves its writers, not the rendered listener grants, which hold more; a static user that the hub renders is judged by its rendered grant.
-From the first step on, each change of the file rolls the pods ([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
+With a step, each change of the file rolls the pods ([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
 `envoy-infra step-read` runs first in each step's apply (`envoy-infra barrier-read` and `step-read`).
 A `gcp:NatsHub` has no `accountLayout`: no layout step and no barrier capture runs on a VM hub.
 
@@ -2882,9 +2881,10 @@ Where it gives `gkeCluster`, the hook runs `gke-gcloud-auth-plugin`, as they do.
 A Pulumi CLI without resource hooks fails the update before the write.
 So does an account that may not `get` the ConfigMap, and one that may not `update` it while the key stands or once a comparison has begun on that hub, which leaves the key `layout-run`.
 
-**A transform of your stack that touches the StatefulSet passes `args.Opts` on.**
+**A transform of your stack that touches the StatefulSet or `<name>-config` passes `args.Opts` on.**
 It may change properties, and options in a copy of `args.Opts`.
-One that returns options of its own drops the hook, and the key then stands while the servers change.
+One that returns options of its own drops each hook of the component on that object.
+Without the hooks on the StatefulSet, the key stands while the servers change.
 In its next update, `AccountGate` says that the key still stood beside a changed StatefulSet.
 A change from outside the deploy, such as a restart by hand, gives the same line.
 It compares in both cases.
@@ -2950,8 +2950,15 @@ A running server without accounts reads `auth.conf` in `<name>-config`, and coul
 The component reads which of the two a hub is in Pulumi's record of `<name>-config` and of the StatefulSet, so this needs no right in the cluster.
 It needs version 3.183.0 or later of the Pulumi CLI, the first that runs a hook which a transform sets.
 
+A preview that does not know the `kubeconfig`, or a value of `gkeCluster`, yet shows nothing of the chart's objects and runs no hook, so only the update refuses then.
 An update that no preview came before can write the new `<name>-config-<hash>` before it is refused.
 No server reads that object.
+
+A transform of your stack that returns options of its own for the StatefulSet or for `<name>-config` drops the refusal there ("A transform of your stack" in [The comparison in a deploy](#the-comparison-in-a-deploy)).
+On `<name>-config` that is worse: the deploy then takes `auth.conf` out of it before the StatefulSet's hook can refuse.
+
+The first start counts from the moment that Pulumi has recorded `<name>-config`, also where the first deploy was cut off after that and no server ran.
+Finish such a deploy in the same form, or destroy the hub and begin again in the other one.
 
 Where the record itself is wrong, the error names the object in it that decides.
 Somebody can have deleted `auth.conf` from `<name>-config` by hand, for example, and a refresh then recorded that.
@@ -3025,6 +3032,10 @@ In a held roll, a server below the partition still needs the earlier file, and o
 
 **After a destroy,** each `<name>-config-<hash>` stays too.
 A new hub of the same name in that namespace takes over the one that holds its text.
+
+`<name>-config` goes with the hub, unless a release that has the input `dropSharedAuthConf`, 22.2.0 or later, made the last deploy, on a hub without accounts too.
+Pulumi then keeps that ConfigMap, and a new hub of the same name in that namespace fails on it.
+So deploy once with a release without that input before you destroy such a hub, or delete `<name>-config` by hand after the destroy.
 
 **A file by hand,** in a repair: use `kubectl apply --server-side`.
 Without `--server-side`, `kubectl` writes the whole text into an annotation too, and Kubernetes refuses more than 256 KiB of annotations.

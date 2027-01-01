@@ -15,6 +15,10 @@ body: |-
   gone: take it out of your program. A program that reads `auth.conf` in `<name>-config` by
   name must read the ConfigMap that the StatefulSet names, on a hub with accounts.
 
+  A release with that input keeps `<name>-config` in the cluster after a destroy, with or without
+  `accountLayout`, and this one does not. So deploy once with this release before you destroy a hub, or
+  delete that ConfigMap by hand before you make a new hub of the same name in that namespace.
+
   `envoy-infra routes record` and `routes check` refuse a hub with `accountLayout`, with exit 2: each
   stage of `routeAuthorization` restarts its servers, so no log reaches back to `env`. Give such a hub
   the stage `authorization` in its first deploy.
