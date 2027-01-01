@@ -2704,6 +2704,111 @@ test("a child's row link whose tree read fails, and a child's plain Conversation
   }
 });
 
+const specOfSize = (number: number, size: number) =>
+  issue.artifacts.map((spec) => ({
+    ...spec,
+    versions: [{ ...documentVersion(number, null), size }],
+  }));
+
+for (const [name, opened, read] of [
+  [
+    "a written Spec that a person emptied",
+    { ...issue, artifacts: specOfSize(1, 12) },
+    { artifacts: specOfSize(2, 0) },
+  ],
+  [
+    "a written Spec when the first row is written in the conversation",
+    { ...issue, artifacts: specOfSize(1, 12) },
+    { conversation_nodes: true },
+  ],
+  [
+    "the empty Spec of a child when the first row is written in the conversation",
+    { ...issue, artifacts: specOfSize(1, 0), parent: "CORE-9" },
+    { conversation_nodes: true },
+  ],
+] as const satisfies readonly (readonly [string, IssueDetails, Partial<IssueDetails>])[]) {
+  test(`a later read leaves the open editor of ${name} where it stands, at the bare address`, async () => {
+    window.localStorage.removeItem("dispatch.conversation.page:alice");
+    const tree = Promise.withResolvers<Response>();
+    answerRequests(http.get("/api/v2/issues/:key/tree", () => tree.promise));
+    const restore = stubIssuePage(opened);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    const view = renderIssuePage("/issues/CORE-1", undefined, "The words", queryClient);
+    const stands = (when: string) => {
+      expect(screen.getByTestId("current-route").textContent, when).toBe("/issues/CORE-1");
+      expect(editor.isConnected, `${when}, the editor is on the page`).toBe(true);
+      expect(specPanel(view.container).contains(editor), when).toBe(true);
+    };
+    const editor = await within(await waitFor(() => specPanel(view.container))).findByRole(
+      "article",
+      { name: "Document" }
+    );
+    try {
+      act(() => {
+        queryClient.setQueryData(issueQuery("CORE-1").queryKey, { ...opened, ...read });
+      });
+      await afterFrameAndTasks();
+      stands("while the tree is read");
+      await act(async () => tree.resolve(Response.json(conversationPage([]))));
+      await afterFrameAndTasks();
+      stands("once the tree is read");
+    } finally {
+      tree.resolve(Response.json(conversationPage([])));
+      view.unmount();
+      restore();
+    }
+  });
+}
+
+test("a later read leaves the open editor of an unwritten Verification document where it stands", async () => {
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
+  const tree = Promise.withResolvers<Response>();
+  answerRequests(
+    http.get("/api/v2/issues/:key/tree", () => tree.promise),
+    http.get(`/api/v1/issues/${issue.key}/results`, () =>
+      Response.json({
+        checks: [],
+        issue: issue.key,
+        verification_artifact_id: "artifact-verification",
+      } satisfies IssueCheckResults)
+    )
+  );
+  const opened = {
+    ...issue,
+    artifacts: [...issue.artifacts, artifact("artifact-verification", VERIFICATION_SLUG)],
+    verification_artifact_id: "artifact-verification",
+  };
+  const restore = stubIssuePage(opened);
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage("/issues/CORE-1/verification", undefined, "A check", queryClient);
+  const panel = await waitFor(() => {
+    const drawn = document.getElementById("issue-verification-panel");
+    if (drawn === null) throw new Error("the page draws no Verification panel");
+    return drawn;
+  });
+  await waitFor(() => expect(view.runtime.connections).toHaveLength(1));
+  act(() => view.syncOpenedDocuments());
+  const editor = await within(panel).findByRole("article", { name: "Document" });
+  try {
+    act(() => {
+      queryClient.setQueryData(issueQuery("CORE-1").queryKey, {
+        ...opened,
+        conversation_nodes: true,
+      });
+    });
+    await afterFrameAndTasks();
+    expect(panel.contains(editor)).toBe(true);
+  } finally {
+    tree.resolve(Response.json(conversationPage([])));
+    view.unmount();
+    restore();
+  }
+});
+
 test("IssuePage keeps the Spec mounted across tabs", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);

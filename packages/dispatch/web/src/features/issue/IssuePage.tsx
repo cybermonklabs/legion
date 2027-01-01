@@ -67,6 +67,7 @@ import { CollaboratorsTab } from "./CollaboratorsTab";
 import {
   keptConversationSwitch,
   useConversationPage,
+  useDocumentKept,
   useThreadsRuledOut,
 } from "./conversation-switch";
 import { DecisionsPanel } from "./DecisionsPanel";
@@ -510,6 +511,20 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   if (!activatedTabs[activeTab]) {
     setActivatedTabs({ ...activatedTabs, [activeTab]: true });
   }
+  const besideTree = treeViews === "both";
+  const documentDrawn = (artifact: Artifact | undefined) =>
+    treeViews === "today" || (besideTree && holdsSpecDocument(artifact));
+  const verificationWithoutTree = treeViews === "tree" && !conversationPage.works;
+  const specDrawn = useDocumentKept(
+    conversationPage.asked,
+    drawn.spec,
+    activatedTabs.spec && documentDrawn(drawn.spec)
+  );
+  const verificationDrawn = useDocumentKept(
+    conversationPage.asked,
+    drawn.verification,
+    activatedTabs.verification && (verificationWithoutTree || documentDrawn(drawn.verification))
+  );
   const documentAddresses = useQuery({
     ...issueQuery(route.key),
     select: documentAddressesOf,
@@ -558,6 +573,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     route.kind === "issue" &&
     conversationTree === true &&
     !conversationPage.written &&
+    !specDrawn &&
     askId === undefined &&
     commentId === undefined &&
     hash === ""
@@ -591,10 +607,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const issueKey = issue.data.key;
   const selectDocumentVersion = (artifact: Artifact, version: number | null) =>
     navigate(buildReferencePath(documentRoute(artifact, version ?? undefined)));
-  const besideTree = treeViews === "both";
-  const documentDrawn = (artifact: Artifact | undefined) =>
-    treeViews === "today" || (besideTree && holdsSpecDocument(artifact));
-  const verificationWithoutTree = treeViews === "tree" && !conversationPage.works;
+  const treeShown = treeViews === "tree" || besideTree;
   const treeRowHref = (rowId: string) => treeRowPath(issueKey, rowId);
   const planStepHref = (stepId: string) =>
     `${buildIssuePath({ key: issueKey, kind: "plan" })}${keptConversationSwitch(search)}${blockFragment(stepId)}`;
@@ -603,7 +616,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     planEditor.current?.focusBlock(stepId);
   };
   const treeView = (view: TreeViewName, plan?: ViewPlan, onDrawn?: () => void) =>
-    activatedTabs[view] && (treeViews === "tree" || besideTree) ? (
+    activatedTabs[view] && treeShown ? (
       <React.Suspense fallback={null}>
         <TreeViewTab
           hrefOf={treeRowHref}
@@ -710,13 +723,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           />
         ) : null}
         {treeView("spec")}
-        {activatedTabs.spec &&
-        documentDrawn(spec) &&
-        !(artifactRoute !== undefined && !isPrimaryArtifactRoute) ? (
+        {specDrawn && !(artifactRoute !== undefined && !isPrimaryArtifactRoute) ? (
           <SpecDocument
             artifact={spec}
             askId={askId}
-            besideTree={besideTree}
+            besideTree={treeShown}
             commentId={commentId}
             highlightTerm={highlightTerm}
             isClosed={isClosed}
@@ -735,10 +746,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       </KeptPanel>
       <RoleDocumentPanel
         Tab={VerificationTab}
-        activated={
-          activatedTabs.verification &&
-          (verificationWithoutTree || documentDrawn(drawn.verification))
-        }
+        activated={verificationDrawn}
         active={activeTab === "verification"}
         artifact={drawn.verification}
         isClosed={isClosed}
