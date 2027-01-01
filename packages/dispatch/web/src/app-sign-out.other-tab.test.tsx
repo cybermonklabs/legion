@@ -369,3 +369,65 @@ test("a tab holding writes for another tab's sign-out resumes them once its leas
     app.teardown();
   }
 });
+
+const ANSWERS_AT_MOST = 5;
+
+function signedOutTabThatAnswers() {
+  const channel = new BroadcastChannel("dispatch-sign-in");
+  let heard = 0;
+  const say = () => channel.postMessage(null);
+  channel.addEventListener("message", ({ data }: MessageEvent) => {
+    if (data !== null && typeof data !== "string") return;
+    heard += 1;
+    if (heard <= ANSWERS_AT_MOST) say();
+  });
+  return {
+    close: () => channel.close(),
+    get heard() {
+      return heard;
+    },
+    say,
+  };
+}
+
+for (const [page, loadedFor, now] of [
+  ["a page that loaded with nobody signed in", undefined, undefined],
+  ["guard: a page whose session has ended", "alice", undefined],
+  ["guard: a page with a person signed in", "alice", "alice"],
+] as const) {
+  test(`${page} asks who is signed in once for the news of a signed-out tab, and sends it no news back`, async () => {
+    let person: "alice" | undefined = loadedFor;
+    let asked = 0;
+    const app = renderApp({
+      whoAmI: async () => {
+        asked += 1;
+        if (person === undefined) {
+          throw new ApiError(401, { code: "NO_IDENTITY", error: "unauthorized" });
+        }
+        return { event_head: "0", kind: "user", login: person };
+      },
+    });
+    let tab: ReturnType<typeof signedOutTabThatAnswers> | undefined;
+    try {
+      if (loadedFor !== undefined) {
+        await screen.findByText(wholeText(`Signed in as ${loadedFor}`));
+        person = now;
+        await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+      }
+      if (now === undefined) await screen.findByRole("link", { name: "Sign in with Google" });
+      tab = signedOutTabThatAnswers();
+      const before = asked;
+      tab.say();
+      await onRealTurns(() => asked > before, "the page to ask who is signed in");
+      let turns = 0;
+      await onRealTurns(() => {
+        turns += 1;
+        return turns > 200;
+      }, "200 turns for the two tabs to answer each other");
+      expect({ asked: asked - before, toldBack: tab.heard }).toEqual({ asked: 1, toldBack: 0 });
+    } finally {
+      tab?.close();
+      app.teardown();
+    }
+  });
+}
