@@ -111,7 +111,7 @@ func runMeaningItem(t *testing.T, database *store.Store, item explaintest.Statem
 
 func residentProjects(t *testing.T, database *store.Store) []string {
 	t.Helper()
-	indexes, err := store.ReadMeaningVectorIndexes(context.Background(), database.Pool, nil)
+	indexes, err := store.ReadMeaningVectorIndexes(context.Background(), database.Pool)
 	if err != nil {
 		t.Fatalf("read the meaning vector graphs: %v", err)
 	}

@@ -128,6 +128,27 @@ func (s *RequestStatements) judge(t testing.TB, rows []string) indexReport {
 // of an outer query under a policy (CVE-2026-116327). An older server keeps the condition and so hides the loss.
 const firstJudgedServer = 180007
 
+func serverTooOld(ctx context.Context, q store.Queryer) (server string, tooOld bool, err error) {
+	if err := q.QueryRow(ctx, `select current_setting('server_version'), current_setting('server_version_num')::int < $1`,
+		firstJudgedServer).Scan(&server, &tooOld); err != nil {
+		return "", false, fmt.Errorf("read the server's version: %w", err)
+	}
+	return server, tooOld, nil
+}
+
+// ServerLosesLeakyIndexConditions answers the version of q's server and whether it is PostgreSQL 18.7 or later. Only
+// there does a statement under a policy lose an index condition that applies a leaky function to a value of an outer
+// query, as production does. An older server keeps the condition, so LostIndexes finds no such loss there, and a
+// control that wants that loss cannot pass. It fails t where it cannot read the version.
+func ServerLosesLeakyIndexConditions(t testing.TB, q store.Queryer) (server string, loses bool) {
+	t.Helper()
+	server, tooOld, err := serverTooOld(t.Context(), q)
+	if err != nil {
+		t.Fatalf("storetest: %v", err)
+	}
+	return server, !tooOld
+}
+
 type indexReport struct {
 	server        string
 	tooOld        bool
@@ -211,6 +232,7 @@ var indexExceptions = append([]indexException{
 	{table: "projects", function: "dispatch_direct_message_keys", reason: "asks dispatch_projects_cover_all whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_message_search_keys", reason: "asks dispatch_projects_cover_all whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_search_condition_words", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
+	{table: "projects", function: "session_addressed_visible", reason: "finds whether the person of a limited reader sees a project that the reader does not, among every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "session_content_visible", reason: "a server of an earlier build asks it whether a session's person sees a project that the reader does not, among every project", sizeBound: "one row per project, created by a person"},
 	{table: "artifact_versions", function: "document_version_words_may_wait", reason: "reads every version that still lacks its search words, by the index of those alone, and each version of the check's database lacks them", sizeBound: "a save leaves its words out only while less than 3 MB of text waits"},
 }, eventKeyExceptions()...)
@@ -232,6 +254,7 @@ var statementsBeforeTheOwnerReads = map[string][]string{
 	"internal/dispatch/api/access.(*Server).agentOpenAskCounts":    {"asks"},
 	"internal/dispatch/api/issues.(*Server).ReadIssueParts":        {"artifacts", "events", "projects", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/api/issues/lists.scanIssuePageV2":           {"events", "workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/api/search.(*Server).readSearchRecordItems": {"search_records"},
 	"internal/dispatch/asks.(*Reads).SaidBy":                       {"artifacts", "asks", "issues", "projects"},
 	"internal/dispatch/asks.FactsUnchecked":                        {"artifacts", "events"},
 	"internal/dispatch/deliveryrank.(*Loaded).readInputs":          {"events", "workflow_run_launches", "workflow_run_reports"},
@@ -345,9 +368,8 @@ func judgeProcessStatements(statements []requestStatement, bound time.Time) (ind
 	ctx, cancel := context.WithDeadline(context.Background(), bound)
 	defer cancel()
 	var report indexReport
-	if err := shared.admin.QueryRow(ctx, `select current_setting('server_version'), current_setting('server_version_num')::int < $1`,
-		firstJudgedServer).Scan(&report.server, &report.tooOld); err != nil {
-		return indexReport{}, fmt.Errorf("read the server's version: %w", err)
+	if report.server, report.tooOld, err = serverTooOld(ctx, shared.admin); err != nil {
+		return indexReport{}, err
 	}
 	if report.tooOld {
 		return report, nil

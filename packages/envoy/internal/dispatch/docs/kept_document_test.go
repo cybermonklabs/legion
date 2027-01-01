@@ -63,6 +63,7 @@ func TestAPersonsEditDoesNotKeepItsDocumentOpen(t *testing.T) {
 			openByRead(t, service, id)
 			head := storedHead(t, database, id)
 			write.run(t, service, id)
+			awaitIdle(t, service, id)
 			if after := storedHead(t, database, id); after == head {
 				t.Fatalf("the write stored nothing after version %d, so nothing here is tested", head)
 			}

@@ -2,43 +2,14 @@
 
 package core
 
-import (
-	"container/list"
-	"sync"
-)
-
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
 const AskReadersForTest = askReaders
 
-const AuthHeaderForTest = authHeader
-
-var AuthTimeNameForTest = (*AuthTime).Name
-
-var AuthTimeObserveForTest = (*AuthTime).Observe
-
-var AuthTimeSpanForTest = (*AuthTime).Span
-
-var AuthTimeStartForTest = (*AuthTime).Start
-
-var AuthTimeStopForTest = (*AuthTime).Stop
-
 const BlockedByMemberForTest = BlockedByMember
 
-type BrokerSocketKeptForTest = BrokerSocketKept
-
-var BrokerSocketKeptGetForTest = (*BrokerSocketKept).Get
-
-type BrokerSocketKeptKeyForTest = BrokerSocketKeptKey
-
 func CallerKindFactsBrowserLateOfForTest(v CallerKindFacts) bool { return v.BrowserLate }
-
-const CredentialBrokerTokenForTest = CredentialBrokerToken
-
-const CredentialPersonalTokenForTest = CredentialPersonalToken
-
-const CredentialSharedTokenForTest = credentialSharedToken
 
 var ErrCredentialExpiredForTest = ErrCredentialExpired
 
@@ -59,8 +30,6 @@ type LegionIssueStateForTest = legionIssueState
 type LegionIssueWaitingLineForTest = legionIssueWaitingLine
 
 type LegionIssueWaitingOnForTest = legionIssueWaitingOn
-
-var ListAnswerSightForTest = ListAnswerSight
 
 var LiveRefusalForTest = LiveRefusal
 
@@ -87,10 +56,6 @@ func NewParentStatusConflictIssueForTest(f ParentStatusConflictIssueFieldsForTes
 	return &ParentStatusConflictIssue{Key: f.Key, Relation: f.Relation, Status: f.Status, Title: f.Title, Of: f.Of, Reason: f.Reason}
 }
 
-func NewRefusedBatchForTest(f RefusedBatchFieldsForTest) *RefusedBatch {
-	return &RefusedBatch{Err: f.Err}
-}
-
 type ParentStatusConflictBodyForTest = ParentStatusConflictBody
 
 var ParentStatusConflictBodyForTest2 = (*ParentStatusConflict).Body
@@ -112,49 +77,17 @@ type ParentStatusConflictIssueForTest = ParentStatusConflictIssue
 
 var ProjectKeptIssueKeysForTest = ProjectKeptIssueKeys
 
-type RefusedBatchFieldsForTest struct {
-	Err error
-}
-
 const RelationParentForTest = RelationParent
 
 func RuleCallerSessionForTest(v *RuleCaller) string { return v.Session }
 
 var ServiceTokenClaimsTokenIDForTest = serviceTokenClaims.tokenID
 
-func SessionMoveCurrentSandboxForTest(v *sessionMoveCurrent) string { return v.Sandbox }
-
-type SessionRecordForTest = sessionRecord
-
-func SessionRecordPersonForTest(v *sessionRecord) string { return v.person }
-
-type SessionRecordsForTest = sessionRecords
-
 var ServerLookUpPersonalTokenForTest = (*Server).lookUpPersonalToken
 
 var ServerRecordSessionTokenForTest = (*Server).recordSessionToken
 
-func SessionRecordsItemsForTest(v *sessionRecords) map[string]*list.Element { return v.items }
-
-const SessionRecordsLimitForTest = sessionRecordsLimit
-
-var SessionRecordsMissForTest = (*sessionRecords).miss
-
-const SessionUseTimeoutForTest = sessionUseTimeout
-
-var MissedRecordReasonForTest = missedRecordReason
-
 var ServerRecordNamedSessionForTest = (*Server).recordNamedSession
-
-func SessionRecordsMuForTest(v *sessionRecords) *sync.Mutex { return &v.mu }
-
-func SessionRecordsOrderForTest(v *sessionRecords) *list.List { return &v.order }
-
-var SessionRecordsRememberForTest = (*sessionRecords).remember
-
-func SightRowNounForTest(v *sightRow) string { return v.Noun }
-
-func SightRowValueForTest(v *sightRow) string { return v.value }
 
 var SpecFormAnswerForForTest = SpecFormAnswerFor
 
@@ -165,8 +98,6 @@ var SpecFormRefusalHeldToForTest = (*specFormRefusal).heldTo
 var SpecFormResultSummaryForForTest = specFormResult.SummaryFor
 
 var VerifyServiceTokenForTest = verifyServiceToken
-
-var WithoutAuthTimeForTest = WithoutAuthTime
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.

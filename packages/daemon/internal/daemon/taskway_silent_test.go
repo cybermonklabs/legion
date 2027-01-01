@@ -8,7 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -102,6 +105,88 @@ func TestTheArchitectHearsOnceForEachLaunchOfASilentAgent(t *testing.T) {
 		if got := len(noticesOfKind(t, st.Pool(), startTaskIssue, "message-refused")); got != step.hears {
 			t.Errorf("after %s about launch %d the architect has %d notices, want %d", step.turn, step.launch, got, step.hears)
 		}
+	}
+}
+
+func TestAReplayedSilentTurnTellsOnlyTheExecutingTeamsArchitect(t *testing.T) {
+	t.Parallel()
+	const executing, source = "LEGION-1", "LEGION-2"
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	records := record.NewStore()
+	putOutboxIssue(t, st.Pool(), records, record.Issue{
+		Key: executing, Tree: executing, Project: "LEGION", Phase: phase.Implementing, Status: "in_progress", Generation: 1,
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "Executing team",
+	})
+	putOutboxIssue(t, st.Pool(), records, record.Issue{
+		Key: source, Tree: source, Project: "LEGION", Phase: phase.Implementing, Status: "backlog", Generation: 1,
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "Stopped source team",
+	})
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaimOn(t, sup, executing, supervise.StateIdle, "ses-current-architect")
+	architectClaimOn(t, sup, source, supervise.StateQueued, "")
+	publisher := &holderPublisher{}
+	publisher.setAbsent(architectTopic(t, source))
+	at := silentEnd(nil).End.At
+	now := func() time.Time { return at }
+	lane := &outbox{pool: st.Pool(), records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup,
+		notices: publisher, log: quietLogger(), now: now, coreNow: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+	token := mustClaimToken(t, executing, claim.RoleImplementer)
+	if _, err := st.PutClaim(ctx, supervise.Claim{
+		Token: token, Project: "legion", Issue: executing, Tree: executing, Role: claim.RoleImplementer,
+		Generation: startTaskGeneration, Session: startTaskSession, State: supervise.StateIdle,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	launch := startTaskLaunchRow(token, startTaskSession, startTaskGeneration)
+	launch.Issue = source
+	send := func(ended shimwire.LauncherTurnEnded) {
+		t.Helper()
+		runs := newTaskwayRuns()
+		registry := taskway.NewRegistry()
+		registry.Ordered(token, taskway.Run{Generation: startTaskGeneration, PodUID: "pod-8"})
+		runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true }, st, now, quietLogger())
+		runs.decide(startTaskLaunches{rows: []store.SavedTaskLaunch{launch}})
+		runs.refusals.tell = func(ctx context.Context, issue, key, reason string) error {
+			return api.KeepReportNotice(ctx, st.Pool(), records, issue, key, reason, now())
+		}
+		if err := runs.TurnEnded(ctx, token, "pod-8", ended); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := turnEnd(startTaskGeneration, startTaskSession, "turn-1", 1)
+	send(first)
+	if got := noticesOfKind(t, st.Pool(), executing, "message-refused"); len(got) != 0 {
+		t.Fatalf("the first turn gave the architect %+v, want no notice before the worker is asked", got)
+	}
+	prompted := silentEnd(&launch.TaskLaunch)
+	send(prompted)
+	send(prompted)
+	third := turnEnd(startTaskGeneration, startTaskSession, "turn-3", 3)
+	third.End.Silent = &launch.TaskLaunch
+	send(third)
+	if got := noticesOfKind(t, st.Pool(), source, "message-refused"); len(got) != 0 {
+		t.Fatalf("the stopped source team received %+v, want no notice", got)
+	}
+	if got := noticesOfKind(t, st.Pool(), executing, "message-refused"); len(got) != 1 {
+		t.Fatalf("after the prompted turn, its replay and a third turn, the executing team received %+v, want one notice", got)
+	}
+	var ends int
+	if err := st.Pool().QueryRow(ctx, `select count(*) from taskway_turn_ends where session = $1`, startTaskSession).Scan(&ends); err != nil || ends != 3 {
+		t.Fatalf("saved %d turn ends, %v, want three with the replay counted once", ends, err)
+	}
+	row := claimedRow(t, lane, noticeRowID(t, st.Pool()))
+	if err := lane.execute(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	tries, heard := publisher.snapshot()
+	topic := architectTopic(t, executing)
+	if tries != 1 || len(heard) != 1 || heard[0].topic != topic || heard[0].key == "" {
+		t.Fatalf("published %d times, delivered %+v, want one keyed notice only at %s", tries, heard, topic)
+	}
+	notice, ok := heard[0].payload.(record.Notice)
+	if !ok || notice.Kind != "message-refused" || !strings.Contains(notice.Reason, source) {
+		t.Fatalf("the architect received %+v, want a silence notice about the task from %s", heard[0].payload, source)
 	}
 }
 
