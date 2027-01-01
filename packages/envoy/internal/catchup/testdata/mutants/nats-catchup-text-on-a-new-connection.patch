@@ -7,8 +7,8 @@
  }
  
  func (s *Service) sendText(p *logins, reply string, text []byte, judged judgedOn) bool {
--	if judged.answer == 0 || judged.store == 0 || p.connections() != judged {
-+	if judged.answer == 0 || judged.store == 0 {
+-	if judged.answer == 0 || judged.store == 0 || judged.nativeStore == 0 || p.connections() != judged {
++	if judged.answer == 0 || judged.store == 0 || judged.nativeStore == 0 {
  		return false
  	}
  	return p.answer.Publish(reply, text) == nil

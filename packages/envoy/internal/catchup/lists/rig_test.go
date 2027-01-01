@@ -125,7 +125,7 @@ func (r *rig) replica(url string) service {
 	conn, err := testnats.AwaitConnectSeed(r.t, url, "", nats.UserInfo("store", "store"), nats.CustomInboxPrefix(natsgrant.CatchupStoreInbox), nats.ReconnectBufSize(-1))
 	require.NoError(r.t, err)
 	r.t.Cleanup(conn.Close)
-	store, err := stores.New(conn, stores.NewPlaces(), stores.SignIn, new(bus.LeaderAsks))
+	store, err := stores.New(stores.Conns{Log: conn, Native: conn}, stores.NewPlaces(), stores.SignIn, new(bus.LeaderAsks))
 	require.NoError(r.t, err)
 	h := new(heard)
 	return service{store: store, heard: h, Keeper: NewKeeper(Settings{

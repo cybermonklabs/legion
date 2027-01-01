@@ -21,9 +21,10 @@ func TestARefusalTakesOnlyAConfirmationOfTheLog(t *testing.T) {
 		t.Run(stream, func(t *testing.T) {
 			t.Parallel()
 			_, url := testnats.Start(t)
-			s := &Store{places: NewPlaces(), conn: testnats.Connect(t, url)}
+			conn := testnats.Connect(t, url)
+			s := &Store{places: NewPlaces(), conns: oneSet(conn)}
 			for _, prefix := range []string{native.DeadLetterPrefix, native.NoticePrefix} {
-				testnats.RespondOn(t, s.conn, prefix+">", fmt.Sprintf(`{"stream":%q,"seq":12}`, stream))
+				testnats.RespondOn(t, conn, prefix+">", fmt.Sprintf(`{"stream":%q,"seq":12}`, stream))
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()

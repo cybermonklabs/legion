@@ -29,12 +29,12 @@ const (
 )
 
 type sessionCalls interface {
-	Queue(ctx context.Context, conn *nats.Conn, session string) (awaitGroup func(context.Context) error, err error)
-	List(ctx context.Context, conn *nats.Conn, caller calls.Caller, request native.SessionListRequest, writePresence func(context.Context) error) (native.SessionListResult, error)
-	Mail(ctx context.Context, conn *nats.Conn, caller calls.Caller, request native.SessionMailRequest) (native.SessionMailPage, error)
-	Receipt(ctx context.Context, conn *nats.Conn, caller calls.Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error)
-	Refuse(ctx context.Context, conn *nats.Conn, caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error)
-	MailStands(ctx context.Context, conn *nats.Conn, session string) (native.HeartbeatMail, error)
+	Queue(ctx context.Context, conns stores.Conns, session string) (awaitGroup func(context.Context) error, err error)
+	List(ctx context.Context, conns stores.Conns, caller calls.Caller, request native.SessionListRequest, writePresence func(context.Context) error) (native.SessionListResult, error)
+	Mail(ctx context.Context, conns stores.Conns, caller calls.Caller, request native.SessionMailRequest) (native.SessionMailPage, error)
+	Receipt(ctx context.Context, conns stores.Conns, caller calls.Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error)
+	Refuse(ctx context.Context, conns stores.Conns, caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error)
+	MailStands(ctx context.Context, conns stores.Conns, session string) (native.HeartbeatMail, error)
 }
 
 type servedCall struct {
@@ -217,7 +217,7 @@ func (s *Service) serveList(ctx, waiting context.Context, p *logins, msg *nats.M
 		},
 		carryOut: func(ctx context.Context, caller calls.Caller, request native.SessionListRequest) (native.SessionListResult, error) {
 			carryOut := func() (native.SessionListResult, error) {
-				return s.calls.List(ctx, p.store.Conn, caller, request, func(ctx context.Context) error {
+				return s.calls.List(ctx, p.conns(), caller, request, func(ctx context.Context) error {
 					return s.writeSignIn(ctx, p, caller.Session, *request.Presence)
 				})
 			}

@@ -20,7 +20,8 @@ const PrivateFor = 60 * time.Second
 
 const readFor = 5 * time.Second
 
-// Private holds the last reading of the private projects. It counts only on the connection that made it.
+// Private holds the last reading of the private projects. It counts only on the connection that made it, the one to the
+// servers of the log. A loss of the other storage connection says nothing about it.
 type Private struct {
 	clock  clock.Clock
 	logger *slog.Logger
@@ -52,8 +53,8 @@ func NewPrivate(c clock.Clock, logger *slog.Logger) *Private {
 //
 // List waits for at most half of the time that ctx has left, so that a store that does not answer holds up only the
 // topics that need it, and not the whole call.
-func (p *Private) List(ctx context.Context, conn *nats.Conn, store *stores.Store) visible.PrivateList {
-	r := p.reading(ctx, conn, store)
+func (p *Private) List(ctx context.Context, conns stores.Conns, store *stores.Store) visible.PrivateList {
+	r := p.reading(ctx, conns.Log, store)
 	select {
 	case <-r.ended:
 		return r.list

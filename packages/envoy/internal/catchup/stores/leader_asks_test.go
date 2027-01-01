@@ -111,14 +111,14 @@ func dial(t *testing.T, member besideTheLeader) *nats.Conn {
 
 func newCall(t *testing.T, conn *nats.Conn, places *Places, kind Kind) *Store {
 	t.Helper()
-	store, err := New(conn, places, kind, new(bus.LeaderAsks))
+	store, err := New(oneSet(conn), places, kind, new(bus.LeaderAsks))
 	require.NoError(t, err)
 	return store
 }
 
 func TestAStoreWithoutTheLeaderAsksOfItsCallIsRefused(t *testing.T) {
 	t.Parallel()
-	_, err := New(dial(t, playStream(t)), NewPlaces(), SignIn, nil)
+	_, err := New(oneSet(dial(t, playStream(t))), NewPlaces(), SignIn, nil)
 	require.ErrorContains(t, err, "LeaderAsks")
 }
 

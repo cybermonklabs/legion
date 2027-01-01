@@ -14,7 +14,8 @@ The program creates no store.
 While one of the two is missing, `/readyz` answers 503, and its body and one line of the log say which.
 Without the bucket every heartbeat is `unavailable`; without `allow_direct` heartbeats are written, but not the service's own record.
 
-The mail needs five more stores, and each has to carry its `envoy_stream_id`:
+The mail needs five more stores, and each has to carry its `envoy_stream_id`.
+With [two sets of NATS servers](#two-sets-of-nats-servers), each store stands on one of them.
 
 | Store | What the service does there |
 | --- | --- |
@@ -35,17 +36,28 @@ While a store that a call needs is missing or cannot be read, the call is `unava
 
 ## The first start on a stack
 
-The topology Jobs of a release make `envoy_session_records` before the accounts have their login level.
+The topology Jobs of a release can make `envoy_session_records` before the accounts have their login level.
 Until then the keys of the store are not closed to other logins, and the service trusts what it finds there.
+It also goes by the sessions' lists of topics, which stand in the log below `notifications.envoy.list.`.
 So keep this order on each stack:
 
-1. Give the accounts [the login level](../../infra/docs/nats-hub.md#the-login-level) that closes the keys of `envoy_session_records` to other logins.
+1. Give the servers that hold `envoy_session_records` [the login level](../../infra/docs/nats-hub.md#the-login-level) that closes its keys to other logins.
+   With [two sets of NATS servers](#two-sets-of-nats-servers), these are the mail's servers, and the level stands there from the start.
+   The log's servers then need no level as long as only test sessions call the service.
 
 2. Look that the store is empty: `state.last_seq` in the stream info of `KV_envoy_session_records` is 0.
    If it is not, delete the stream and make it again with `envoy-infra topology apply`.
 
 3. Start the service for the first time.
    It writes keys of its own as soon as it runs, so a later look does not show whether the store was empty.
+
+4. Before the first real agent uses the service, give the log's servers the level that closes `notifications.envoy.list.>` to every login but `catchup-store`.
+   With one set of servers, the level of step 1 closes these subjects too.
+
+5. Then look once, before that agent starts, that the log holds lists of test sessions alone.
+   The stream info of `ENVOY_NOTIFICATIONS` with the subjects filter `notifications.envoy.list.>` names each list, and its subject ends with the session.
+   The list of any other session comes from a login that had no business there, and the service would go by it.
+   Find out who wrote it before the agent starts.
 
 ## Settings
 
@@ -54,7 +66,8 @@ A wrong value ends the start and names the setting.
 
 | Setting | Default | Rule |
 | --- | --- | --- |
-| `ENVOY_CATCHUP_NATS_URLS` | Required | Comma-separated NATS server URLs. One that holds a credential is refused, since the NATS client would sign both logins in with it. |
+| `ENVOY_CATCHUP_NATS_URLS` | Required | Comma-separated NATS server URLs. One that holds a credential is refused, since the NATS client would sign every login in with it. |
+| `ENVOY_CATCHUP_NATIVE_NATS_URLS` | Empty | Comma-separated URLs of the second of [two sets of NATS servers](#two-sets-of-nats-servers), by the same rule. Empty means that one set holds every store. |
 | `ENVOY_CATCHUP_NATS_TOKEN_FILE` | Required | Readable file that holds the service token. It is read again at each sign-in. A token of any life will do that is replaced at least four minutes before it ends. |
 | `ENVOY_CATCHUP_HEALTH_PORT` | `8080` | Decimal port, from 1 to 65535, of `/healthz`, `/readyz` and `/metrics`. |
 | `ENVOY_CATCHUP_RECORD_NEEDS_HEARTBEATS` | `off` | `on` or `off`. With `on`, a replica that has stored no presence in the last 55 seconds does not write [the service's own record](#the-services-own-record). It may be `on` only where `envoy-probe` runs and at least one agent does. |
@@ -71,8 +84,8 @@ The [bounds of 64 MiB and 16 MiB](#what-a-session-follows) count only the messag
 
 ## The two logins
 
-The program holds two connections.
-Both present the same token, and the user name says which grant each asks for (`natsgrant/catchup.go`).
+The program holds two connections, and [a third one](#two-sets-of-nats-servers) where two sets of NATS servers hold the stores.
+All present the same token, and the user name says which grant each asks for (`natsgrant/catchup.go`).
 
 | User | What it does | What it may do |
 | --- | --- | --- |
@@ -81,18 +94,18 @@ Both present the same token, and the user name says which grant each asks for (`
 
 So an answer can never become a write: the server refuses it.
 
-`BROKER_NATS_SERVICES` of the auth service (`envoy-broker`) needs an entry for each, for the one account whose token both present: `catchup-store/-/*=<account>` and `catchup-answer/-/*=<account>`.
+`BROKER_NATS_SERVICES` of the auth service (`envoy-broker`) needs an entry for each of the two users, for the one account whose token both present: `catchup-store/-/*=<account>` and `catchup-answer/-/*=<account>`.
 An auth service of a release from before the read service refuses to start on either entry.
 So bring the auth service to the new release first, and then add the entries.
 To go back, stop the read service and take both entries out before the auth service goes back.
 
 The hub ends each login after at most 10 minutes, and earlier where the token ends.
 The auth service draws the length anew for each login, down to 70 percent of that, and does not tell the replica: the hub can end a login after 7 minutes.
-So the replica renews both together, at a random moment 6 to 8 minutes before the latest end, which is before the earliest one too:
+So the replica renews all of them together, at a random moment 6 to 8 minutes before the latest end, which is before the earliest one too:
 
-1. Two new connections sign in with the token that the file holds then, and the server confirms the new subscription.
-2. From then on the new pair counts. The old one takes heartbeats for 1 more second, since the other servers of a cluster hear of the new subscription a moment later.
-3. The old one ends its subscription, answers everything that the server had sent it, within 10 seconds, or 15 where a server hangs, and closes. A heartbeat that is still unanswered then gets no answer, and its session asks again after its own wait.
+1. New connections sign in with the token that the file holds then, and the server confirms the new subscription.
+2. From then on the new ones count. The old answering one takes heartbeats for 1 more second, since the other servers of a cluster hear of the new subscription a moment later.
+3. The old answering one ends its subscription and answers everything that the server had sent it, within 10 seconds, or 15 where a server hangs. Then all the old ones close. A heartbeat that is still unanswered then gets no answer, and its session asks again after its own wait.
 
 So no heartbeat is lost.
 While the token in the file would not outlast the login that stands, the replica looks again every 5 seconds.
@@ -112,6 +125,47 @@ The next `mail` makes the replica ask again, but for a refusal: that one holds u
 Heartbeats and the other calls go on.
 
 Deploy the auth service with the right to ask before this program, since no mail goes out without it.
+
+## Two sets of NATS servers
+
+The stores can stand on two sets of NATS servers, each a cluster of its own.
+`ENVOY_CATCHUP_NATS_URLS` then names the log's servers, and `ENVOY_CATCHUP_NATIVE_NATS_URLS` the mail's servers.
+`topology.ServersOf` says for each store where it stands:
+
+| The log's servers | The mail's servers |
+| --- | --- |
+| The log, `ENVOY_NOTIFICATIONS` | The mailboxes, `ENVOY_MAILBOXES` |
+| `envoy_presence`, with the service's own record | `envoy_session_records` |
+| `envoy_private_projects` | `envoy_fanout` |
+| `envoy_transfers` | Every heartbeat and every call, with its answer |
+
+`catchup-answer` signs in on the mail's servers alone, so a session needs no other address.
+`catchup-store` signs in once on each set, with the same rights.
+`/readyz` and the program's own lines call its sign-in on the mail's servers `catchup-store-native`.
+Both sets have to let `catchup-store` in, and the mail's servers `catchup-answer` too.
+
+A presence needs both sets, since the heartbeat comes in on the mail's servers and is stored on the log's.
+So does mail: a page goes by the state of the log and by the list of private projects, also where the copies themselves can be read.
+
+| What is away | What happens |
+| --- | --- |
+| The log's servers | Each heartbeat and each call is `unavailable`, and nothing is written for the session |
+| The mail's servers | No heartbeat and no call arrives, so nobody gets an answer, and nothing is written |
+| Only the sign-in of `catchup-store` on the mail's servers | Each presence is stored, the mail of a heartbeat is `unknown`, and each call is `unavailable` |
+
+In the first two cases the service's own record does not go on either, so no reader takes an old presence for a session that is gone.
+In the third it goes on.
+Once all is back, each session gets what it is owed.
+
+Change the setting in this order:
+
+1. Decide before a stack's first agent uses the service.
+   The setting moves no store: mailboxes, records and copies of lists that stand on the log's servers stay there, and the service no longer reads them.
+2. Give the setting to every replica, and only then let a session sign in on the mail's servers.
+   A replica hears only the servers on which it answers, and a session that no replica hears looks gone after 300 seconds, although it works.
+3. Set `ENVOY_CATCHUP_RECORD_NEEDS_HEARTBEATS` to `on` with the first agent there.
+   If its heartbeats then reach no replica, its absence is unknown, and it does not look gone.
+4. Take the sessions off the mail's servers before you empty the setting.
 
 ## Who takes a heartbeat
 
@@ -204,8 +258,8 @@ A replica reads each call of `list` as it comes, and only then lets it wait for 
   it gets the answer of that one under its own `request_id`, also where it comes under another context.
   A try whose own rights cannot be read gets no such answer.
 
-Before each call and each mail part the replica asks whether the NATS server of both its connections has a build that is known to be right (`natsversion`).
-On any other build the call is `unavailable`, the mail is `unknown`, nothing is written but the presence, and `/readyz` answers 503.
+Before each call and each mail part the replica asks whether the NATS server of each of its connections has a build that is known to be right (`natsversion`).
+If one of them has any other build, the call is `unavailable`, the mail is `unknown`, nothing is written but the presence, and `/readyz` answers 503.
 
 Where the auth service does not grant one of the calls yet, the replica writes the error `the NATS server refuses catch-up the calls of` with its name for each connection, and goes on with the heartbeats and the other calls.
 
@@ -223,8 +277,8 @@ Three calls stand beside `list`, on `envoy.catchup.v1.<call>.session.<session>.<
 Each call has its own bound, so reads of mail that hang hold up no receipt.
 
 A page of `mail` says `more` where the session can read on at once, or names a wait: 1 to 2 seconds where only fan-out's note of the newest copy is behind, else 5 to 30.
-Its texts are judged on two connections, the one that reads the stores and the one that answers.
-If either of them is lost or made anew before the page is sent, the page does not go out: the call gets no answer, is counted as `not_sent`, and the session asks again.
+Its texts are judged on the connections that read the stores and on the one that answers.
+If any of them is lost or made anew before the page is sent, the page does not go out: the call gets no answer, is counted as `not_sent`, and the session asks again.
 Nothing is lost by that, since only a receipt moves a place.
 
 Where the hub has no `envoy_session_records` yet, the replica starts all the same and serves the presences alone: the mail is `unknown`, each `list`, `mail`, `receipt` and `refuse` is `unavailable`, nothing goes into the log, and `/readyz` stays at 200.
@@ -399,7 +453,7 @@ The metrics count every finding and every message that was dropped.
 
 ## Start and stop
 
-A start waits for both connections, for as long as it takes.
+A start waits for all its connections, for as long as it takes.
 A login that the server refuses is tried again.
 Where the server refuses the answering login the queue, or confirms no subscription within 5 seconds, the program ends with an error, since that replica can take no heartbeat.
 
@@ -408,7 +462,7 @@ So a rollout has to keep an old replica until the new one is 45 seconds old (`mi
 
 A stop, at SIGINT or SIGTERM, lasts at most 10 seconds from the signal, whatever the servers do, and `/readyz` answers 503 at once.
 The replica first writes its own record no more, leaves behind a sign-in that is under way, and ends its subscriptions, so that the server gives every later heartbeat to another replica.
-Then it answers what it has taken and closes both connections.
+Then it answers what it has taken and closes its connections.
 It exits 0 when it has sent an answer to each heartbeat and each call that it took, and 1 otherwise. An answer that the server refused counts as sent.
 Where the answering connection is lost at that moment, it waits the 10 seconds and exits 1, since nobody can say what the server had still sent it.
-A stop that comes while a new pair of logins has just subscribed, at the start or in a renewal, closes that pair at once. A heartbeat that it had taken by then stays without an answer although the program exits 0, and the session asks again.
+A stop that comes while new logins have just subscribed, at the start or in a renewal, closes their connections at once. A heartbeat that they had taken by then stays without an answer although the program exits 0, and the session asks again.

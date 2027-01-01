@@ -15,7 +15,7 @@ func (s *Service) serveReceipt(ctx context.Context, p *logins, msg *nats.Msg) (o
 		decode: native.DecodeSessionReceiptRequest,
 		id:     func(request native.SessionReceiptRequest) string { return request.RequestID },
 		carryOut: func(ctx context.Context, caller calls.Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error) {
-			return s.calls.Receipt(ctx, p.store.Conn, caller, request)
+			return s.calls.Receipt(ctx, p.conns(), caller, request)
 		},
 		encode:  native.EncodeSessionReceiptAnswer,
 		outcome: func(native.SessionPlaces) string { return outcomeStored },
@@ -28,7 +28,7 @@ func (s *Service) serveRefuse(ctx context.Context, p *logins, msg *nats.Msg) (ou
 		decode: native.DecodeSessionRefuseRequest,
 		id:     func(request native.SessionRefuseRequest) string { return request.RequestID },
 		carryOut: func(ctx context.Context, caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error) {
-			return s.calls.Refuse(ctx, p.store.Conn, caller, request)
+			return s.calls.Refuse(ctx, p.conns(), caller, request)
 		},
 		encode:  native.EncodeSessionRefuseAnswer,
 		outcome: func(result native.SessionRefuseResult) string { return result.Status },

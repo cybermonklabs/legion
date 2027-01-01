@@ -6,8 +6,6 @@ import (
 	"reflect"
 	"slices"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/forms"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
@@ -26,17 +24,17 @@ import (
 // The record of a move names the log by its own id alone, so the first list after the move takes the rest of the log's
 // name from the time of the move: the earlier of its opening and its change. A restore of the sign-in service renews the
 // time of a change, and a later move that was given up has an opening of its own.
-func (c *Calls) List(ctx context.Context, conn *nats.Conn, caller Caller, request native.SessionListRequest, writePresence func(context.Context) error) (native.SessionListResult, error) {
+func (c *Calls) List(ctx context.Context, conns stores.Conns, caller Caller, request native.SessionListRequest, writePresence func(context.Context) error) (native.SessionListResult, error) {
 	share := stores.Change
 	if request.Start {
 		share = stores.SignIn
 	}
-	store, err := stores.New(conn, c.settings.Places, share, new(bus.LeaderAsks))
+	store, err := stores.New(conns, c.settings.Places, share, new(bus.LeaderAsks))
 	if err != nil {
 		return native.SessionListResult{}, err
 	}
 	call := &listCall{
-		Calls: c, store: store, conn: conn, caller: caller, request: request, change: changeOf(request), listID: newID(),
+		Calls: c, store: store, conns: conns, caller: caller, request: request, change: changeOf(request), listID: newID(),
 		names: slices.DeleteFunc(slices.Clone(request.Replaces), tooLongForAKey), writePresence: writePresence,
 	}
 	if code := mailrules.CheckListRequestSize(call.change); code != "" {
@@ -67,8 +65,8 @@ func (c *Calls) List(ctx context.Context, conn *nats.Conn, caller Caller, reques
 // Queue comes before the List of a sign-in. It finds the group of the log's numbers in which the session's list lies, and
 // returns the wait for it, or nil where the server has those numbers in memory. The wait can be long and reads nothing for
 // this session alone, so the caller gives its place back meanwhile. ctx ends when the sign-in may wait no longer.
-func (c *Calls) Queue(ctx context.Context, conn *nats.Conn, session string) (awaitGroup func(context.Context) error, err error) {
-	store, err := stores.New(conn, c.settings.Places, stores.SignIn, new(bus.LeaderAsks))
+func (c *Calls) Queue(ctx context.Context, conns stores.Conns, session string) (awaitGroup func(context.Context) error, err error) {
+	store, err := stores.New(conns, c.settings.Places, stores.SignIn, new(bus.LeaderAsks))
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +90,7 @@ func tooLongForAKey(session string) bool { return len(session) > exchange.MaxSes
 type listCall struct {
 	*Calls
 	store   *stores.Store
-	conn    *nats.Conn
+	conns   stores.Conns
 	caller  Caller
 	request native.SessionListRequest
 	change  mailrules.ListChange
@@ -150,7 +148,7 @@ func (c *listCall) decide(ctx context.Context, at lists.State, came stay, stated
 	change.Base, change.BaseWrite = at.Base, at.BaseWrite
 	var verdicts []mailrules.TopicVerdict
 	if named := slices.Concat(change.Add, came.old); len(named) != 0 {
-		private := c.settings.Private.List(ctx, c.conn, c.store)
+		private := c.settings.Private.List(ctx, c.conns, c.store)
 		verdicts = topics.Judge(at.Session, c.caller.Scope, c.settings.MayFollow, private, named)
 	}
 	return mailrules.ChangeList(mailrules.ListFacts{

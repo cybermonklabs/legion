@@ -63,15 +63,27 @@ func (h hub) finishList(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func (h hub) connect(t *testing.T, url string) (*nats.Conn, *stores.Store) {
+func (h hub) connect(t *testing.T, url string) (stores.Conns, *stores.Store) {
 	t.Helper()
-	conn, err := testnats.AwaitConnectSeed(t, url, "", nats.ReconnectBufSize(-1), nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond),
-		func(options *nats.Options) error { options.AllowReconnect = true; return nil })
+	dial := func(url string) *nats.Conn {
+		conn, err := testnats.AwaitConnectSeed(t, url, "", nats.ReconnectBufSize(-1), nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond),
+			func(options *nats.Options) error { options.AllowReconnect = true; return nil })
+		require.NoError(t, err)
+		t.Cleanup(conn.Close)
+		return conn
+	}
+	conns := stores.Conns{Log: dial(url), Native: dial(h.cluster.URL())}
+	store, err := stores.New(conns, h.places, stores.SignIn, new(bus.LeaderAsks))
 	require.NoError(t, err)
-	t.Cleanup(conn.Close)
-	store, err := stores.New(conn, h.places, stores.SignIn, new(bus.LeaderAsks))
-	require.NoError(t, err)
-	return conn, store
+	return conns, store
+}
+
+func awaitReconnect(t *testing.T, conn *nats.Conn) {
+	t.Helper()
+	testwait.Until(t, "the storage connection to stand again", func() (uint64, bool) {
+		reconnects := conn.Stats().Reconnects
+		return reconnects, reconnects > 0 && conn.IsConnected()
+	})
 }
 
 func TestAReadingCountsForAMinuteAndForItsConnection(t *testing.T) {
@@ -84,7 +96,7 @@ func TestAReadingCountsForAMinuteAndForItsConnection(t *testing.T) {
 	conn, store := h.connect(t, relay.URL())
 	now := clocktest.New(time.Date(2026, 12, 30, 5, 0, 0, 0, time.UTC))
 	private := NewPrivate(now, slog.New(slog.DiscardHandler))
-	list := func(conn *nats.Conn, store *stores.Store) visible.PrivateList {
+	list := func(conn stores.Conns, store *stores.Store) visible.PrivateList {
 		return private.List(testnats.Context(t), conn, store)
 	}
 	require.Equal(t, whole("AA"), list(conn, store))
@@ -102,11 +114,11 @@ func TestAReadingCountsForAMinuteAndForItsConnection(t *testing.T) {
 	require.Equal(t, whole("AA", "BB", "CC"), list(conn, store))
 	h.hide(t, "DD")
 	require.Equal(t, whole("AA", "BB", "CC"), list(conn, store), "a reading of this moment")
+	require.NoError(t, conn.Native.ForceReconnect())
+	awaitReconnect(t, conn.Native)
+	require.Equal(t, whole("AA", "BB", "CC"), list(conn, store), "a reading that the other connection's loss does not touch")
 	relay.Drop()
-	testwait.Until(t, "the storage connection to stand again", func() (uint64, bool) {
-		reconnects := conn.Stats().Reconnects
-		return reconnects, reconnects > 0 && conn.IsConnected()
-	})
+	awaitReconnect(t, conn.Log)
 	require.Equal(t, whole("AA", "BB", "CC", "DD"), list(conn, store), "the first reading after a reconnect")
 }
 

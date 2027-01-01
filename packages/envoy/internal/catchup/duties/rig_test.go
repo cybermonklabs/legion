@@ -61,7 +61,7 @@ func startHub(t *testing.T) *hub {
 	require.NoError(t, err)
 	h.create(t, topology.SessionRecords().Config(), "records-a")
 	h.conn = h.connect(t, cluster.URL())
-	h.store, err = stores.New(h.conn, stores.NewPlaces(), stores.SignIn, new(bus.LeaderAsks))
+	h.store, err = stores.New(oneSet(h.conn), stores.NewPlaces(), stores.SignIn, new(bus.LeaderAsks))
 	require.NoError(t, err)
 	return h
 }
@@ -283,14 +283,16 @@ func (h *hub) replica(t *testing.T, digit string) *replica {
 	return replicaOn(h.connect(t, h.cluster.URL()), digit)
 }
 
+func oneSet(conn *nats.Conn) stores.Conns { return stores.Conns{Log: conn, Native: conn} }
+
 func replicaOn(conn *nats.Conn, digit string) *replica {
 	r := &replica{clock: clocktest.New(time.Now()), logs: &logtest.Buffer{}, conn: conn}
 	r.settings = Settings{
 		Clock: r.clock, Logger: slog.New(slog.NewTextHandler(r.logs, nil)), Places: stores.NewPlaces(), Holder: strings.Repeat(digit, 32),
-		Hold: func() (*nats.Conn, func()) {
+		Hold: func() (stores.Conns, func()) {
 			r.mu.Lock()
 			defer r.mu.Unlock()
-			return r.conn, func() {}
+			return oneSet(r.conn), func() {}
 		},
 		Holds: func(_ string, held bool) {
 			r.mu.Lock()

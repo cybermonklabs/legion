@@ -5,7 +5,7 @@
 --- a/packages/envoy/internal/catchup/list_turns.go
 +++ b/packages/envoy/internal/catchup/list_turns.go
 @@ -121,7 +121,6 @@
- 		return s.calls.Queue(waiting, p.store.Conn, session)
+ 		return s.calls.Queue(waiting, p.conns(), session)
  	}, nil)
  	if err != nil {
 -		release()

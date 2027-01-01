@@ -45,32 +45,33 @@ const (
 
 var followerScope = native.CanonicalScope{Scope: native.RoleScopePublic, Projects: []string{"ALPHA"}, Owner: "legion", BindingGeneration: 1, OnBehalfOf: "person:alex@example.com"}
 
-func mailStores(t *testing.T, h *hub) {
+func mailStores(t *testing.T, log, mail *hub) {
 	t.Helper()
 	files := func(name string, perSubject int64, subjects ...string) natsgo.StreamConfig {
 		return natsgo.StreamConfig{Name: name, Subjects: subjects, Storage: natsgo.FileStorage, Replicas: 3, MaxMsgsPerSubject: perSubject}
 	}
 	for _, made := range []struct {
+		on       *hub
 		identity string
 		config   natsgo.StreamConfig
 	}{
-		{"log-a", files(bus.Stream, 0, append(bus.StreamSubjects(), native.SessionListPrefix+">", native.DeadLetterPrefix+">")...)},
-		{"mail-a", files(native.MailboxStream, 0, native.SessionMailboxPrefix+">")},
-		{recordsID, topology.SessionRecords().Config()},
-		{fanoutID, files("KV_"+native.FanoutBucket, 1, fanoutKey+">")},
-		{"private-a", files("KV_"+bus.PrivateProjectsBucket, 1, "$KV."+bus.PrivateProjectsBucket+".>")},
-		{"transfers-a", files("KV_"+native.TransfersBucket, 1, "$KV."+native.TransfersBucket+".>")},
+		{log, "log-a", files(bus.Stream, 0, append(bus.StreamSubjects(), native.SessionListPrefix+">", native.DeadLetterPrefix+">")...)},
+		{mail, "mail-a", files(native.MailboxStream, 0, native.SessionMailboxPrefix+">")},
+		{mail, recordsID, topology.SessionRecords().Config()},
+		{mail, fanoutID, files("KV_"+native.FanoutBucket, 1, fanoutKey+">")},
+		{log, "private-a", files("KV_"+bus.PrivateProjectsBucket, 1, "$KV."+bus.PrivateProjectsBucket+".>")},
+		{log, "transfers-a", files("KV_"+native.TransfersBucket, 1, "$KV."+native.TransfersBucket+".>")},
 	} {
 		made.config.Metadata = map[string]string{bus.StreamIDMetadataKey: made.identity}
-		testnats.CreateStreamOn(t, h.admin, made.config)
-		h.store.AwaitStreamApplied(t, "$G", made.config.Name)
-		h.store.AwaitInterest(t, strings.TrimSuffix(made.config.Subjects[0], ">")+"settled")
+		testnats.CreateStreamOn(t, made.on.admin, made.config)
+		made.on.store.AwaitStreamApplied(t, "$G", made.config.Name)
+		made.on.store.AwaitInterest(t, strings.TrimSuffix(made.config.Subjects[0], ">")+"settled")
 	}
 	for store, stream := range map[string]string{native.FanoutLossStoreLog: "log-a", native.FanoutLossStoreMailboxes: "mail-a"} {
-		h.putFanout(t, lossKey(t, store), native.FanoutLoss{Value: lossValue, At: 1, StreamID: stream}.Encode)
+		mail.putFanout(t, lossKey(t, store), native.FanoutLoss{Value: lossValue, At: 1, StreamID: stream}.Encode)
 	}
-	h.fanoutPasses(t, 0)
-	_, err := kvpublish.Update(testnats.Context(t), h.admin, "$KV."+bus.PrivateProjectsBucket+"."+bus.PrivateProjectsSyncedKey, []byte("2026-12-30T00:00:00Z"), 0)
+	mail.fanoutPasses(t, 0)
+	_, err := kvpublish.Update(testnats.Context(t), log.admin, "$KV."+bus.PrivateProjectsBucket+"."+bus.PrivateProjectsSyncedKey, []byte("2026-12-30T00:00:00Z"), 0)
 	require.NoError(t, err)
 }
 
@@ -227,7 +228,7 @@ func ofFanout(values []string) (kept []string) {
 func TestAHeartbeatReadsOnlyWhatItNeeds(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
-	mailStores(t, h)
+	mailStores(t, h, h)
 	const alone, successor = string(sessionA), string(sessionB)
 	replaced := []string{"ses_c", "ses_d", "ses_e"}
 	h.follow(t, alone, "", 4)

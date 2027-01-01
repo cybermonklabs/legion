@@ -3,15 +3,15 @@
 # must fail: TestAReceiptMovesThePlaceOnceAndForward/the_older_one_lands_last
 --- a/packages/envoy/internal/catchup/stores/records.go
 +++ b/packages/envoy/internal/catchup/stores/records.go
-@@ -93,9 +93,9 @@
+@@ -94,9 +94,9 @@
  			return RecordWrite{}, err
  		}
  	}
 -	return s.changeRecord(ctx, publishTimeout, at, value, false, priorUnanswered, func(ctx context.Context, revision uint64) (uint64, error) {
 +	return s.changeRecord(ctx, publishTimeout, at, value, false, priorUnanswered, func(ctx context.Context, _ uint64) (uint64, error) {
- 		return s.publish(ctx, func() (uint64, error) {
--			return kvpublish.Update(ctx, s.conn, recordsSubject+at.Key, value, revision)
-+			return kvpublish.Put(ctx, s.conn, recordsSubject+at.Key, value)
+ 		return s.publish(ctx, recordsStream, func(conn *nats.Conn) (uint64, error) {
+-			return kvpublish.Update(ctx, conn, recordsSubject+at.Key, value, revision)
++			return kvpublish.Put(ctx, conn, recordsSubject+at.Key, value)
  		})
  	})
  }

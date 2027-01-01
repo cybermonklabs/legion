@@ -59,8 +59,8 @@ var fullScope = native.CanonicalScope{
 
 type mailHub struct {
 	*hub
+	log     *hub
 	t       *testing.T
-	stored  natsgo.JetStreamContext
 	members []*natsgo.Conn
 	ids     map[string]string
 	losses  map[string]native.FanoutLoss
@@ -89,18 +89,20 @@ func mailUsers(store natsgrant.Permissions, users []string, sessions ...string) 
 
 func mailHubOn(t *testing.T, started *hub) *mailHub {
 	t.Helper()
+	return mailHubOver(t, started, started)
+}
+
+func mailHubOver(t *testing.T, log, mail *hub) *mailHub {
+	t.Helper()
 	h := &mailHub{
-		hub: started, t: t,
+		hub: mail, log: log, t: t,
 		ids:    map[string]string{bus.Stream: "log-a", native.MailboxStream: "mail-a", recordsStream: recordsID, fanoutStream: fanoutID},
 		losses: map[string]native.FanoutLoss{}, rows: map[string]native.FanoutRow{}, box: &mailboxes{kept: map[string][]boxed{}},
 	}
-	var err error
-	h.stored, err = h.admin.JetStream(testnats.MaxWait(t))
-	require.NoError(t, err)
 	for _, url := range h.store.URLs() {
 		h.members = append(h.members, testnats.Connect(t, url))
 	}
-	mailStores(t, h.hub)
+	mailStores(t, log, mail)
 	for store, stream := range lossStores {
 		h.losses[store] = native.FanoutLoss{Value: lossValue, At: 1, StreamID: h.ids[stream]}
 	}
@@ -112,9 +114,7 @@ func (h *mailHub) staysOn(i int) {
 	h.t.Helper()
 	h.hub = hubOf(h.t, h.store, h.members[i])
 	h.url = h.store.URLs()[i]
-	var err error
-	h.stored, err = h.admin.JetStream(testnats.MaxWait(h.t))
-	require.NoError(h.t, err)
+	h.log = h.hub
 }
 
 var lossStores = map[string]string{native.FanoutLossStoreLog: bus.Stream, native.FanoutLossStoreMailboxes: native.MailboxStream}
@@ -152,6 +152,7 @@ func (h *mailHub) compared() {
 
 type runsAs struct {
 	url       string
+	logURL    string
 	mayFollow []string
 	duties    bool
 	prepare   func(*catchup.Service)
@@ -175,6 +176,9 @@ func (h *mailHub) run(with runsAs) *replica {
 		with.mayFollow = []string{topics.EveryTopic}
 	}
 	settings := catchup.Values{NATSURLs: strings.Split(cmp.Or(with.url, h.url), ","), TokenFile: r.token}
+	if h.log != h.hub {
+		settings.NATSURLs, settings.NativeNATSURLs = strings.Split(cmp.Or(with.logURL, h.log.url), ","), settings.NATSURLs
+	}
 	r.service = catchup.NewFollowing(settings, slog.New(slog.NewJSONHandler(r.logs, nil)), r.waits, with.mayFollow)
 	r.service.EndsBy(func() (time.Duration, error) { return natsgrant.MailLoginLife, nil })
 	if with.old != nil {
@@ -213,12 +217,17 @@ func (h *mailHub) run(with runsAs) *replica {
 	if !with.unready {
 		r.awaitReady(t, http.StatusOK)
 	}
+	h.awaitCallsHeard()
+	return r
+}
+
+func (h *mailHub) awaitCallsHeard() {
+	h.t.Helper()
 	for _, verb := range servedVerbs {
 		subject, err := native.SessionServiceSubject(verb, "ses_any", sessionContext)
-		require.NoError(t, err)
-		h.store.AwaitInterest(t, subject)
+		require.NoError(h.t, err)
+		h.store.AwaitInterest(h.t, subject)
 	}
-	return r
 }
 
 func (r *replica) keepsItsLogins(t *testing.T) {
@@ -480,6 +489,21 @@ func (s *mailSession) sendBeatWith(id string, body []byte) (answer func() native
 	}
 }
 
+func (s *mailSession) posts() (id string, answer <-chan []byte) {
+	t := s.h.t
+	t.Helper()
+	id = newRequestID()
+	record := presenceOf(sessionID(s.id), "instance-"+s.id)
+	record.Title = id
+	body, err := native.EncodeHeartbeatRequest(native.HeartbeatRequest{RequestID: id, Presence: &record, Mail: &native.HeartbeatMailRequest{}})
+	require.NoError(t, err)
+	subject, err := native.SessionServiceSubject(native.HeartbeatVerb, s.id, s.context)
+	require.NoError(t, err)
+	answer = s.inbox.await(id)
+	require.NoError(t, s.conn.Publish(subject, body))
+	return id, answer
+}
+
 func (s *mailSession) stands() native.HeartbeatMail {
 	s.h.t.Helper()
 	asked := time.Now()
@@ -507,14 +531,14 @@ func (s *mailSession) comesToStand(replicas ...*replica) native.HeartbeatMail {
 
 func (h *mailHub) lastNumber() uint64 {
 	h.t.Helper()
-	info, err := h.stored.StreamInfo(bus.Stream)
+	info, err := h.log.stored.StreamInfo(bus.Stream)
 	require.NoError(h.t, err)
 	return info.State.LastSeq
 }
 
 func (h *mailHub) says(subject string) uint64 {
 	h.t.Helper()
-	ack, err := h.stored.Publish(subject, []byte("{}"))
+	ack, err := h.log.stored.Publish(subject, []byte("{}"))
 	require.NoError(h.t, err)
 	return ack.Sequence
 }
@@ -526,7 +550,7 @@ type logged struct {
 
 func (h *mailHub) entries(session string) (entries []logged) {
 	h.t.Helper()
-	messages, err := testnats.StoredMessages(h.stored, bus.Stream)
+	messages, err := testnats.StoredMessages(h.log.stored, bus.Stream)
 	require.NoError(h.t, err)
 	for _, message := range messages {
 		if message.Subject != native.SessionListPrefix+session {
@@ -548,7 +572,7 @@ func (h *mailHub) lastEntry(session string) logged {
 
 func (h *mailHub) delivers(session string) (copies []uint64) {
 	h.t.Helper()
-	messages, err := testnats.StoredMessages(h.stored, bus.Stream)
+	messages, err := testnats.StoredMessages(h.log.stored, bus.Stream)
 	require.NoError(h.t, err)
 	var topics []string
 	for _, message := range messages {
@@ -690,7 +714,7 @@ func (h *mailHub) plants(session string, list listentry.List) {
 	entry := listentry.Entry{Write: newRequestID(), Count: before.Count + 1, Before: before.Seq, WriteBefore: before.Write, List: list}
 	header, body, err := listentry.Encode(entry)
 	require.NoError(h.t, err)
-	ack, err := h.stored.PublishMsg(&natsgo.Msg{Subject: native.SessionListPrefix + session, Header: header, Data: body})
+	ack, err := h.log.stored.PublishMsg(&natsgo.Msg{Subject: native.SessionListPrefix + session, Header: header, Data: body})
 	require.NoError(h.t, err)
 	copied.Before = before
 	copied.Newest = &stores.FinishedList{Seq: ack.Sequence, FirstSeq: ack.Sequence, Write: entry.Write, FirstWrite: entry.Write, Count: entry.Count, List: body}
@@ -702,11 +726,11 @@ func (h *mailHub) plants(session string, list listentry.List) {
 func (h *mailHub) private(projects ...string) {
 	h.t.Helper()
 	for _, project := range projects {
-		h.put(h.t, "$KV."+bus.PrivateProjectsBucket+"."+project, []byte("123 committed"))
+		h.log.put(h.t, "$KV."+bus.PrivateProjectsBucket+"."+project, []byte("123 committed"))
 	}
 	synced := "$KV." + bus.PrivateProjectsBucket + "." + bus.PrivateProjectsSyncedKey
-	last := testnats.LastSequence(h.t, h.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)
-	_, err := kvpublish.Update(testnats.Context(h.t), h.admin, synced, []byte("2026-12-30T00:00:00Z"), last)
+	last := testnats.LastSequence(h.t, h.log.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)
+	_, err := kvpublish.Update(testnats.Context(h.t), h.log.admin, synced, []byte("2026-12-30T00:00:00Z"), last)
 	require.NoError(h.t, err)
 }
 

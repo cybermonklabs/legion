@@ -153,41 +153,95 @@ func reconnect(t *testing.T, conn *natsgo.Conn) {
 	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 }
 
+var (
+	answeringLogin     = (*catchup.Service).AnsweringLogin
+	storageLogin       = (*catchup.Service).StorageLogin
+	nativeStorageLogin = (*catchup.Service).NativeStorageLogin
+)
+
 func TestATextGoesOutOnlyOnItsConnection(t *testing.T) {
 	t.Parallel()
-	judging, judged := make(chan struct{}), make(chan struct{})
-	with := givesMail()
-	with.mail = func(calls.Caller, native.SessionMailRequest) (native.SessionMailPage, error) {
-		judging <- struct{}{}
-		<-judged
-		return benchPage, nil
-	}
-	b := startBench(t, benchWith{calls: with})
-	pages, notSent := 0.0, 0.0
-	for _, row := range []struct {
+	ends := func(_ *testing.T, conn *natsgo.Conn) { conn.Close() }
+	staysAway := func(t *testing.T, conn *natsgo.Conn) { require.False(t, conn.IsConnected()) }
+	type row struct {
 		what  string
-		meets func()
+		login func(*catchup.Service) *natsgo.Conn
+		meets func(*testing.T, *natsgo.Conn)
+	}
+	for name, servers := range map[string]struct {
+		twoSets bool
+		rows    []row
 	}{
-		{"nothing", nil},
-		{"a reconnect of the answering login", func() { reconnect(t, b.service.AnsweringLogin()) }},
-		{"a reconnect of the storage login", func() { reconnect(t, b.service.StorageLogin()) }},
-		{"nothing after both", nil},
-		{"the end of the storage login", func() { b.service.StorageLogin().Close() }},
+		"one set": {false, []row{
+			{what: "nothing"},
+			{"a reconnect of the answering login", answeringLogin, reconnect},
+			{"a reconnect of the storage login", storageLogin, reconnect},
+			{what: "nothing after both"},
+			{"the end of the storage login", storageLogin, ends},
+			{"a storage login that stays away", storageLogin, staysAway},
+		}},
+		"two sets": {true, []row{
+			{what: "nothing"},
+			{"a reconnect of the answering login", answeringLogin, reconnect},
+			{"a reconnect of the storage login", storageLogin, reconnect},
+			{"a reconnect of the native storage login", nativeStorageLogin, reconnect},
+			{what: "nothing after all three"},
+			{"the end of the storage login", storageLogin, ends},
+			{"a storage login that stays away", storageLogin, staysAway},
+		}},
+		"two sets without the native storage login": {true, []row{
+			{what: "nothing"},
+			{"the end of the native storage login", nativeStorageLogin, ends},
+			{"a native storage login that stays away", nativeStorageLogin, staysAway},
+		}},
 	} {
-		id := b.call(t, native.SessionCallVerbMail, benchSession)
-		testwait.Receive(t, "the page to be judged beside "+row.what, judging)
-		if row.meets == nil {
-			judged <- struct{}{}
-			requireText(t, hear(t, b, id, native.DecodeSessionMailAnswer))
-			pages++
-		} else {
-			row.meets()
-			judged <- struct{}{}
-			notSent++
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			judging, judged := make(chan struct{}), make(chan struct{})
+			with := givesMail()
+			with.mail = func(calls.Caller, native.SessionMailRequest) (native.SessionMailPage, error) {
+				judging <- struct{}{}
+				<-judged
+				return benchPage, nil
+			}
+			b := startBench(t, benchWith{calls: with, twoSets: servers.twoSets})
+			pages, notSent := 0.0, 0.0
+			for _, row := range servers.rows {
+				id := b.call(t, native.SessionCallVerbMail, benchSession)
+				testwait.Receive(t, "the page to be judged beside "+row.what, judging)
+				if row.meets == nil {
+					judged <- struct{}{}
+					requireText(t, hear(t, b, id, native.DecodeSessionMailAnswer))
+					pages++
+				} else {
+					row.meets(t, row.login(b.service))
+					judged <- struct{}{}
+					notSent++
+				}
+				b.awaitMetric(t, calledWith(native.SessionCallVerbMail, "page"), pages)
+				b.awaitMetric(t, calledWith(native.SessionCallVerbMail, "not_sent"), notSent)
+				require.NotNil(t, b.receipt(t).Result, "the receipt after "+row.what)
+			}
+		})
+	}
+}
+
+func TestTheLoginThatEndsFirstSetsTheRenewalOfAllThree(t *testing.T) {
+	t.Parallel()
+	const later = 30 * time.Second
+	b := startBench(t, benchWith{twoSets: true})
+	logins := []func(*catchup.Service) *natsgo.Conn{answeringLogin, storageLogin, nativeStorageLogin}
+	for oldest := range logins {
+		renewsAt := b.service.RenewsAt()
+		b.clock.Advance(later)
+		for i, login := range logins {
+			if i != oldest {
+				reconnect(t, login(b.service))
+			}
 		}
-		b.awaitMetric(t, calledWith(native.SessionCallVerbMail, "page"), pages)
-		b.awaitMetric(t, calledWith(native.SessionCallVerbMail, "not_sent"), notSent)
-		require.NotNil(t, b.receipt(t).Result, "the receipt after "+row.what)
+		require.Equal(t, renewsAt, b.service.RenewsAt(), "login %d is the oldest", oldest)
+		reconnect(t, logins[oldest](b.service))
+		require.Equal(t, renewsAt.Add(later), b.service.RenewsAt(), "login %d has signed in again", oldest)
 	}
 }
 

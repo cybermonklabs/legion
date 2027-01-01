@@ -3,10 +3,10 @@
 # must fail: TestAnEndReadsBesideTheSignIns
 --- a/packages/envoy/internal/catchup/calls/list.go
 +++ b/packages/envoy/internal/catchup/calls/list.go
-@@ -27,7 +27,7 @@
+@@ -25,7 +25,7 @@
  // name from the time of the move: the earlier of its opening and its change. A restore of the sign-in service renews the
  // time of a change, and a later move that was given up has an opening of its own.
- func (c *Calls) List(ctx context.Context, conn *nats.Conn, caller Caller, request native.SessionListRequest, writePresence func(context.Context) error) (native.SessionListResult, error) {
+ func (c *Calls) List(ctx context.Context, conns stores.Conns, caller Caller, request native.SessionListRequest, writePresence func(context.Context) error) (native.SessionListResult, error) {
 -	share := stores.Change
 +	share := stores.SignIn
  	if request.Start {

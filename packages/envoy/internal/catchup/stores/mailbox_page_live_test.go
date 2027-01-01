@@ -85,7 +85,7 @@ func TestAPageOfCopiesCountsOnlyBetweenTwoReadings(t *testing.T) {
 		func(options *nats.Options) error { options.AllowReconnect = true; return nil })
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
-	store, err := New(conn, NewPlaces(), Mail, new(bus.LeaderAsks))
+	store, err := New(oneSet(conn), NewPlaces(), Mail, new(bus.LeaderAsks))
 	require.NoError(t, err)
 
 	page := opened(t, store)

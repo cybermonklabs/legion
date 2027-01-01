@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -45,7 +46,9 @@ func (s *Store) writeOnce(ctx context.Context, timeout time.Duration, subject, i
 		return WriteOutcome{}, err
 	}
 	defer cancel()
-	_, err = s.publish(publishing, func() (uint64, error) { return kvpublish.Once(publishing, s.conn, bus.Stream, subject, id, value) })
+	_, err = s.publish(publishing, bus.Stream, func(conn *nats.Conn) (uint64, error) {
+		return kvpublish.Once(publishing, conn, bus.Stream, subject, id, value)
+	})
 	var refused *jetstream.APIError
 	underWay := errors.As(err, &refused) && refused.ErrorCode == bus.StreamDuplicateInProcess
 	return writeOutcome(err, false, prior || underWay), err

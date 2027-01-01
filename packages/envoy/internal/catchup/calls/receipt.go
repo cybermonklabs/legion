@@ -7,8 +7,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/forms"
@@ -42,8 +40,8 @@ func readAnew[T any](try func() (T, error)) (T, error) {
 //
 // The rest goes by the last finished list, so it waits for none. A replaced session's mailbox whose place it does not
 // name keeps the places that stand.
-func (c *Calls) Receipt(ctx context.Context, conn *nats.Conn, caller Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error) {
-	store, err := stores.New(conn, c.settings.Places, stores.Receipt, new(bus.LeaderAsks))
+func (c *Calls) Receipt(ctx context.Context, conns stores.Conns, caller Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error) {
+	store, err := stores.New(conns, c.settings.Places, stores.Receipt, new(bus.LeaderAsks))
 	if err != nil {
 		return native.SessionPlaces{}, err
 	}

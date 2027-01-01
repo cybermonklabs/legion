@@ -258,7 +258,7 @@ func TestALookThatFailsOnOneConnectionIsTakenAgainOnAnother(t *testing.T) {
 		api := newSnapshotAPI()
 		places := NewPlaces()
 		lost, stands := snapshotStore(api, places), snapshotStore(api, places)
-		lost.conn, stands.conn = new(nats.Conn), new(nats.Conn)
+		lost.conns, stands.conns = oneSet(new(nats.Conn)), oneSet(new(nats.Conn))
 		failed := make(chan error, 1)
 		go func() {
 			_, err := lost.afterInfo(t.Context(), "ENVOY_MAILBOXES")

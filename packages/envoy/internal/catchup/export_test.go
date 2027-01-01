@@ -323,6 +323,8 @@ func (s *Service) AnsweringLogin() *nats.Conn { return s.standing().answer.Conn 
 
 func (s *Service) StorageLogin() *nats.Conn { return s.standing().store.Conn }
 
+func (s *Service) NativeStorageLogin() *nats.Conn { return s.standing().nativeStore.Conn }
+
 func (s *Service) HoldRequests() (release func()) {
 	for range cap(s.inside) {
 		s.inside <- struct{}{}

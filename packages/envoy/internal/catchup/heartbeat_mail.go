@@ -60,7 +60,7 @@ func (s *Service) mailStands(p *logins, sid string, request native.HeartbeatRequ
 		if err := s.askGate(ctx, p); err != nil {
 			return native.HeartbeatMail{}, err
 		}
-		return s.calls.MailStands(ctx, p.store.Conn, sid)
+		return s.calls.MailStands(ctx, p.conns(), sid)
 	}, nil)
 	if err != nil {
 		return mailAgain(err), native.HeartbeatMailStateUnknown

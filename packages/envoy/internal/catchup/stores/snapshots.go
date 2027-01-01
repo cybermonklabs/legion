@@ -40,7 +40,7 @@ type snapshotFlight struct {
 	waiters    int
 }
 
-func (f *snapshotFlight) sharesConnectionWith(s *Store) bool { return f.store.conn == s.conn }
+func (f *snapshotFlight) sharesConnectionWith(s *Store) bool { return f.store.conns == s.conns }
 
 func (p *Places) snapshotsFor(stream string) *storeSnapshots {
 	if p.snapshots == nil {
@@ -180,24 +180,28 @@ type infoRequests struct {
 }
 
 func (r infoRequests) RequestWithContext(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
+	conn, err := r.store.conns.toStreamOf(subject)
+	if err != nil {
+		return nil, err
+	}
 	place, err := r.store.places.Take(ctx, r.store.kind)
 	if err != nil {
 		return nil, err
 	}
 	defer place.Release()
-	return r.store.requestInfo(ctx, subject, body)
+	return r.store.requestInfo(ctx, conn, subject, body)
 }
 
 const infoRequest = ".STREAM.INFO."
 
-func (s *Store) request(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
+func (s *Store) request(ctx context.Context, conn *nats.Conn, subject string, body []byte) (*nats.Msg, error) {
 	if !strings.Contains(subject, infoRequest) {
 		return s.asks.Request(ctx, "STREAM.MSG.GET", func(ctx context.Context) (*nats.Msg, error) {
-			return bus.RequestConfirmedOnConn(ctx, s.conn, subject, body)
+			return bus.RequestConfirmedOnConn(ctx, conn, subject, body)
 		})
 	}
 	return askInfo(ctx, func(question context.Context) (*nats.Msg, error) {
-		return s.requestInfo(question, subject, body)
+		return s.requestInfo(question, conn, subject, body)
 	})
 }
 
@@ -219,7 +223,7 @@ func silent(err error, deadline time.Time) bool {
 	return err != nil && !time.Now().Before(deadline)
 }
 
-func (s *Store) requestInfo(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
+func (s *Store) requestInfo(ctx context.Context, conn *nats.Conn, subject string, body []byte) (*nats.Msg, error) {
 	_, stream, _ := strings.Cut(subject, infoRequest)
 	s.places.snapshotMu.Lock()
 	state := s.places.snapshotsFor(stream)
@@ -232,7 +236,7 @@ func (s *Store) requestInfo(ctx context.Context, subject string, body []byte) (*
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		return bus.RequestConfirmedOnConn(ctx, s.conn, subject, body)
+		return bus.RequestConfirmedOnConn(ctx, conn, subject, body)
 	})
 	if err == nil {
 		state.asks.LeaderAnswered()

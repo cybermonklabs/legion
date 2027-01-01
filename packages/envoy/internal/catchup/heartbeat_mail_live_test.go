@@ -23,21 +23,6 @@ import (
 	"github.com/sjawhar/envoy/presence"
 )
 
-func (s *mailSession) posts() (id string, answer <-chan []byte) {
-	t := s.h.t
-	t.Helper()
-	id = newRequestID()
-	record := presenceOf(sessionID(s.id), "instance-"+s.id)
-	record.Title = id
-	body, err := native.EncodeHeartbeatRequest(native.HeartbeatRequest{RequestID: id, Presence: &record, Mail: &native.HeartbeatMailRequest{}})
-	require.NoError(t, err)
-	subject, err := native.SessionServiceSubject(native.HeartbeatVerb, s.id, s.context)
-	require.NoError(t, err)
-	answer = s.inbox.await(id)
-	require.NoError(t, s.conn.Publish(subject, body))
-	return id, answer
-}
-
 func TestAFaultOfTheMailPartLeavesThePresence(t *testing.T) {
 	t.Parallel()
 	for _, stream := range []string{bus.Stream, native.MailboxStream, recordsStream, fanoutStream} {
