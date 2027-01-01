@@ -97,6 +97,7 @@ export function IssueClaimControl({
         }}
         pending={releaseClaim.isPending}
         ref={releaseControl}
+        wrap
       >
         {releaseClaim.isPending ? ANSWER_LINES.saving_release : CONTROL_LABELS.release_claim}
       </PageButton>

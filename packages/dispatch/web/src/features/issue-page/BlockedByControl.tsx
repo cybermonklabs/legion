@@ -88,6 +88,7 @@ export function BlockedByControl({
             aria-label={blockedByControlName(issue.key, blockers.length)}
             onClick={open}
             ref={control}
+            wrap
           >
             {blockers.length === 0 ? CONTROL_LABELS.add : CONTROL_LABELS.edit}
           </PageButton>

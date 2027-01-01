@@ -121,6 +121,7 @@ export function NodeReferences({
         aria-expanded={open}
         onClick={() => setOpenedOn(open ? undefined : node.id)}
         ref={toggle}
+        wrap
       >
         {NODE_REFERENCES_WORDS.what_references}
       </PageButton>

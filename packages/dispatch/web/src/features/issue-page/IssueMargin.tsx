@@ -414,6 +414,7 @@ export function IssueMarginPanel({
             <PageButton
               onClick={() => onEditingField("parent")}
               ref={parentControl}
+              wrap
               {...detailsOpener}
             >
               {issue.parent === null ? CONTROL_LABELS.set_parent : CONTROL_LABELS.edit_parent}
