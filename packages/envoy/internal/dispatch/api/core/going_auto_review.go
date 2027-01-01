@@ -971,19 +971,7 @@ const (
 )
 
 func (a *AgentListener) autoReviewWaitsAgain(ctx context.Context, req agentwire.CallRequest, plan goingplan.Plan, index int, reason string) *apirefusal.AgentRefusal {
-	tx, err := a.S.Begin(ctx)
-	if err != nil {
-		return a.S.GoingWorkerError(agentwire.CallCall, req.Run, err)
-	}
-	defer tx.Rollback(ctx)
-	if err := goingrun.LockLease(ctx, tx, req.Run, req.LeaseToken); err != nil {
-		return a.S.GoingWorkerError(agentwire.CallCall, req.Run, err)
-	}
-	if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
-		return refusal
-	}
-	plan.State = agentwire.StateWaiting
-	plan.Rows = append([]goingplan.Row(nil), plan.Rows...)
+	plan.Rows = slices.Clone(plan.Rows)
 	for i := range plan.Rows {
 		if plan.Rows[i].State == goingRowApproved {
 			plan.Rows[i].State = agentwire.StateWaiting
@@ -991,29 +979,14 @@ func (a *AgentListener) autoReviewWaitsAgain(ctx context.Context, req agentwire.
 	}
 	waits := reviewWaits(reason)
 	plan.Rows[index].Review = &waits
-	plan.Version, err = goingplan.Version(plan)
-	if err == nil {
-		err = goingplan.UpdateReview(ctx, tx, plan)
-	}
-	if err == nil {
-		err = goingrun.PlanFrame(ctx, tx, req.Run, plan.Number, plan.State)
-	}
-	if err == nil {
-		err = goingrun.ResumePlan(ctx, tx, req.Run, agentwire.StateWaiting)
-	}
-	if err == nil {
-		err = tx.Commit(ctx)
-	}
-	if err != nil {
-		return a.S.GoingWorkerError(agentwire.CallCall, req.Run, err)
-	}
+	words := "an agent session now holds the change's item or would be told of it; review the plan"
 	switch reason {
 	case reviewOtherHolder:
-		return GoingAgentRefusal(apicode.AgentRowWaits, "another holder now has the issue's claim; review the plan")
+		words = "another holder now has the issue's claim; review the plan"
 	case reviewUnsure:
-		return GoingAgentRefusal(apicode.AgentRowWaits, "the change waits for the person's review")
+		words = "the change waits for the person's review"
 	}
-	return GoingAgentRefusal(apicode.AgentRowWaits, "an agent session now holds the change's item or would be told of it; review the plan")
+	return a.planWaitsAgain(ctx, req, plan, words)
 }
 
 func errAutoReviewWaits() error {

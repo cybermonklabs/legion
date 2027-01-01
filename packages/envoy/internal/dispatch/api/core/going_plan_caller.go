@@ -658,6 +658,12 @@ func (a *AgentListener) keepEndedRunLanding(ctx context.Context, tx pgx.Tx, req 
 }
 
 func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallRequest, plan goingplan.Plan, index int, before goingplan.Observation) *apirefusal.AgentRefusal {
+	plan.Rows = slices.Clone(plan.Rows)
+	plan.Rows[index].State, plan.Rows[index].Observation = agentwire.StateWaiting, before
+	return a.planWaitsAgain(ctx, req, plan, "the target changed after approval; review the updated plan")
+}
+
+func (a *AgentListener) planWaitsAgain(ctx context.Context, req agentwire.CallRequest, plan goingplan.Plan, words string) *apirefusal.AgentRefusal {
 	tx, err := a.S.Begin(ctx)
 	if err != nil {
 		return a.S.GoingWorkerError(agentwire.CallCall, req.Run, err)
@@ -669,8 +675,7 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 	if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
 		return refusal
 	}
-	plan.State = "waiting"
-	plan.Rows[index].State, plan.Rows[index].Observation = "waiting", before
+	plan.State = agentwire.StateWaiting
 	plan.Version, err = goingplan.Version(plan)
 	if err == nil {
 		err = goingplan.UpdateReview(ctx, tx, plan)
@@ -679,10 +684,7 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 		err = goingrun.PlanFrame(ctx, tx, req.Run, plan.Number, plan.State)
 	}
 	if err == nil {
-		if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
-			return refusal
-		}
-		err = goingrun.ResumePlan(ctx, tx, req.Run, "waiting")
+		err = goingrun.ResumePlan(ctx, tx, req.Run, agentwire.StateWaiting)
 	}
 	if err == nil {
 		err = tx.Commit(ctx)
@@ -690,7 +692,7 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 	if err != nil {
 		return a.S.GoingWorkerError(agentwire.CallCall, req.Run, err)
 	}
-	return GoingAgentRefusal(apicode.AgentRowWaits, "the target changed after approval; review the updated plan")
+	return GoingAgentRefusal(apicode.AgentRowWaits, "%s", words)
 }
 
 func (s *Server) confirmGoingApproval(ctx context.Context, q Queryer, run string, plan int, login string) error {
