@@ -48,7 +48,7 @@ func TestAMoveFinishesOverAnExpiryOnlyWriteWhetherAdmittedOnceOrAgain(t *testing
 				if tc.resume {
 					admission = admit()
 				}
-				read := func() knownPrior {
+				read := func() knownHeld {
 					t.Helper()
 					kv := known.watch().KV()
 					head, err := kv.ReadFromLeader(ctx, old.SessionID)
@@ -98,7 +98,7 @@ func TestAMoveFinishesOverAnExpiryOnlyWriteWhetherAdmittedOnceOrAgain(t *testing
 					}
 				}
 				if err := known.RecordRegistrationWithin(ctx, admission, destination, nil); err != nil {
-					t.Fatalf("move should finish, has admitted prior=%t: %v", admission.prior != nil, err)
+					t.Fatalf("move should finish, has admitted prior=%t: %v", admission.admitted.full, err)
 				}
 				after := read()
 				if after.record.PendingMove != nil || !after.record.PrincipalRecorded || after.record.Principal != destination.Principal || after.record.KeyThumbprint != destination.KeyThumbprint {

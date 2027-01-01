@@ -426,7 +426,7 @@ func TestAnAdvancedSavedStartKeepsTheBinderButANewSubjectHolderOrSubscriberDoesN
 
 func requireOneHoldPerDurable(t *testing.T, pair *dispatchPair) {
 	t.Helper()
-	want := slices.Sorted(slices.Values(intakeHoldsOf(jobDuties())))
+	want := slices.Sorted(slices.Values(intakeHoldsOf(withAReader(jobDuties()))))
 	reading := testwait.ReadingContext(t)
 	testwait.Until(t, fmt.Sprintf("one hold for each durable %v", want), func() (withOutput[string], bool) {
 		rows, err := pair.database.Pool.Query(reading,

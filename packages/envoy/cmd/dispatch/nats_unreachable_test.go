@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -548,7 +549,12 @@ func readStreamMessagesFrom(t *testing.T, js natsgo.JetStreamContext, head uint6
 	return messages
 }
 
-var deliveryDurables = heldDurablesOf(delivery.IntakeDuties())
+var deliveryDurables = heldDurablesOf(withAReader(delivery.IntakeDuties()))
+
+func withAReader(duties []string) []string {
+	pull := delivery.DurableDuties(bus.DispatchPullRequestDurable)
+	return slices.DeleteFunc(slices.Clone(duties), func(duty string) bool { return slices.Contains(pull, duty) })
+}
 
 func intakeHoldsOf(duties []string) []string {
 	var holds []string

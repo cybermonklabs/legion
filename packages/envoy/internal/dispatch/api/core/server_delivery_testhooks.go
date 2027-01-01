@@ -6,7 +6,7 @@ type deliveryTestHooks struct {
 	BeforeTreeStore func() `json:"-" dispatch:"private"`
 }
 
-func (h *deliveryTestHooks) beforeTreeStore() (hold func()) {
+func (h *deliveryTestHooks) BeforeTreeStoreForAPI() (hold func()) {
 	if h.BeforeTreeStore == nil {
 		return func() {}
 	}

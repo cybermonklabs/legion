@@ -922,7 +922,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     queues and one pass of each active queue per tick.
 //   - search-term-stats: the term-statistics refresh.
 //   - issue-ask-repair: the repair of closed and reopened issues' asks (api.RunIssueAskRepair).
-//   - suggestion-outcomes: the keyed writes' maintenance sweep (api.RunMaintenanceSweep).
+//   - suggestion-outcomes: the keyed writes' maintenance sweep (usecases.RunMaintenanceSweep).
 //   - delivery-resume: the resume of owed deliveries (api.RunDeliveryResume), apart from the
 //     maintenance sweep's lease.
 //   - settlement-resumption: the document settlement resumption
@@ -945,13 +945,13 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - delivery-consumer-delivery-events and delivery-consumer-legion-state-events: one per
 //     durable for its intake's take-over (delivery.consumerLease), the delivery intake's and the
 //     Legion state intake's.
-//   - key-fill: the fill of the rows' keys (api.RunKeyFill).
+//   - key-fill: the fill of the rows' keys (search.RunKeyFill).
 //   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
-//   - search-items-fill: the BM25 counts fill (api.RunSearchCounts).
-//   - search-word-counts-fill: the search word counts' walk (api.RunSearchCounts), which
+//   - search-items-fill: the BM25 counts fill (search.RunSearchCounts).
+//   - search-word-counts-fill: the search word counts' walk (search.RunSearchCounts), which
 //     goes before the BM25 counts fill in one job on one caller.
 //   - anchor-artifact-spelling-fill: the anchor artifact spelling fill
-//     (api.RunAnchorArtifactSpellingFill).
+//     (documents.RunAnchorArtifactSpellingFill).
 //   - parent-status-repair-once-ready, retire-plain-refresh-tokens and
 //     fill-review-content-hashes: the three sequential boot repairs (bootRepairJobs in
 //     cmd/dispatch), which share one caller.
@@ -975,7 +975,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // search-index-compaction in the same way (CompactSearchIndex). Nor is the suggestion
 // outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
-// (api/suggestion_outcomes.go).
+// (api/asks/suggestion_outcomes.go).
 //
 // The check states settler (api's runCheckStates) is one caller too, with leases of a name per
 // issue rather than one name: each settle of an issue holds that issue's lease
@@ -992,6 +992,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // inside the take-over beside its lease's connection. That is four more callers. The CI copy,
 // receipt, and repair holds each have two callers: renewal and the intake goroutine, with no
 // take-over (delivery.ReserveCIIntakeLeases).
+// The pull request intake runs in place of the delivery intake when there is no GitHub
+// reader. Its standalone CI record watch adds two callers, for its own hold and renewal.
 //
 // The keyword fill (textversions.Run) holds a hold of its own, search-text-versions-fill, for as
 // long as its process fills the keyword table. Its own goroutine takes and releases the hold and
@@ -1022,7 +1024,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
 // The merge window readiness repair and sweep reserve two more leases.
-// A process running all roles at the default sizes opens at most 141 connections
+// A process running all roles at the default sizes opens at most 143 connections
 // (ConnectionsPerProcess, including healthRetirementAllowance). Count serving, surge and terminating
 // pods and other clients together, and read SHOW max_connections before changing replica or roll
 // limits.
@@ -1038,7 +1040,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 50
+const LeasePoolSize = 52
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

@@ -108,7 +108,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	processes[0] = start(0, app)
 	phase = time.Now()
 	processes[0].waitHealthy(t)
-	for _, durable := range heldDurablesOf(jobDuties()) {
+	for _, durable := range heldDurablesOf(withAReader(jobDuties())) {
 		processes[0].awaitLoggedLine(t, logLine(bound, "name", durable))
 	}
 	t.Logf("process 0 became healthy and bound its initial durables in %v after start", time.Since(phase).Round(time.Millisecond))
@@ -211,7 +211,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	}
 	<-processes[0].Exited
 	holderExited := time.Now()
-	holds := intakeHoldsOf(delivery.IntakeDuties())
+	holds := intakeHoldsOf(withAReader(delivery.IntakeDuties()))
 	if _, err := database.Pool.Exec(ctx, `update duty_holds set expires_at = statement_timestamp() + make_interval(secs => $2)
 		where name = any($1)`, holds, budgetHoldLapse.Seconds()); err != nil {
 		t.Fatalf("set process 0's intake holds to lapse %v after its exit: %v", budgetHoldLapse, err)

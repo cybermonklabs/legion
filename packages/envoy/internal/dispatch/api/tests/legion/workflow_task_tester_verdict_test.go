@@ -23,8 +23,10 @@ import (
 // Control: discard failed_tasks (both inputs return), replace it with the other input (the wrong one
 // returns), or accept the unattested task (its refusal is missing).
 func TestTaskTesterNamedFailedTaskChoosesWhichInputReturns(t *testing.T) {
+	t.Parallel()
 	for _, named := range []string{"left", "right"} {
 		t.Run(named, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t)
 			const outsidePull = apitest.SettlementPull + 1
 			apitest.WriteHead(t, f.Database, apitest.SettlementRepo, outsidePull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
@@ -105,6 +107,7 @@ func TestTaskTesterNamedFailedTaskChoosesWhichInputReturns(t *testing.T) {
 // did not use the verdict; when the states arrive, they decide. Control: obey a submitted fail, or
 // pass a waiting receipt, and the dependent or the return follows the verdict instead of the checks.
 func TestTaskTesterContraryVerdictWaitsForDelayedChecks(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, verdict, state, reason, want string
 	}{
@@ -112,6 +115,7 @@ func TestTaskTesterContraryVerdictWaitsForDelayedChecks(t *testing.T) {
 		{name: "pass before checks that fail", verdict: "pass", state: "no", reason: "fail", want: "fail"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"},
 				map[string]any{"id": "next", "role": "reviewer", "needs": []string{"test"}})
 			attempt := f.Take(t, "test", f.Team)
@@ -157,6 +161,7 @@ const testerVerdictNotice = "Dispatch did not use your verdict; the recorded che
 // attempt's own report decides. Control: let check evidence bypass a refusal, or let the stale
 // report write the current attempt, and a receipt, decision or dependent start appears.
 func TestTaskTesterRefusedAndStaleReportsChangeNothingWithPassingChecks(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"},
 		map[string]any{"id": "next", "role": "reviewer", "needs": []string{"test"}})
 	stale := f.Take(t, "test", f.Team)
@@ -236,6 +241,7 @@ func TestTaskTesterRefusedAndStaleReportsChangeNothingWithPassingChecks(t *testi
 // pass on the replaced input stale. Control: let the tester read CI rows, and a test-declared result
 // holds or fails the report, or is named.
 func TestTaskTesterTestDeclaredResultsKeepTheirSeparateFix(t *testing.T) {
+	t.Parallel()
 	for _, declared := range []struct {
 		name, state, reason, ci string
 		fix                     bool
@@ -250,6 +256,7 @@ func TestTaskTesterTestDeclaredResultsKeepTheirSeparateFix(t *testing.T) {
 				name = declared.name + " beside a genuine failure"
 			}
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				f := testserver.NewTaskSettlementFixture(t,
 					map[string]any{"id": "work", "role": "implementer", "merges": false},
 					map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}})
