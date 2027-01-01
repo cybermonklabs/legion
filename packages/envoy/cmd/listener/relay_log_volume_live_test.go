@@ -91,9 +91,9 @@ func openVolumeWindow(listeners ...*listenertest.Listener) volumeWindow {
 	return w
 }
 
-// volumeRestartsAgain is the line that a restart which keeps its consumer writes for each second that
-// the unconfirmed message it had put back does not come, so its count says how long the server took.
-const volumeRestartsAgain = "session relay restarts again: none of the unconfirmed messages its restart had the server put back came"
+// volumeRestartsAgain is the line that a restart which keeps its consumer writes each time that an
+// unconfirmed message it had put back did not come in time, so its count says how long the server took.
+const volumeRestartsAgain = "session relay restarts again: not all of the unconfirmed messages its restart had the server put back came"
 
 // close counts the window's lines, but for late's of volumeRestartsAgain at each listener.
 func (w volumeWindow) close(t *testing.T) volumeCounts {
