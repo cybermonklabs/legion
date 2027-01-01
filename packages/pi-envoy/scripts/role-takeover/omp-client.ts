@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { appendFileSync } from "node:fs";
 import type { PiApi } from "@legion/pi-shared/pi-types";
+import { plainTimers } from "../../src/session-timers";
 import { type BranchEntry, createStandInHost, type EventHandler } from "../../test/stand-in-host";
 
 const ROLE_CLAIM_ENTRY = "envoy-role-claim";
@@ -27,7 +28,29 @@ const heartbeatMs = Number(ENVOY_HEARTBEAT_MS);
 
 let sessionID = "";
 let heartbeatPass: (() => void) | undefined;
+let heartbeatTimer: Timer | undefined;
 let ticking: Timer | undefined;
+
+// The registry heartbeat runs on a plain timer (src/session-timers.ts) of the plugin this tree
+// holds. The driver holds it and runs it only when asked, as it did the host's timer; the host's
+// timers here run nothing, and the hand-back's one shares the heartbeat's cadence.
+const runPlainInterval = plainTimers.setInterval;
+const stopPlainInterval = plainTimers.clearInterval;
+plainTimers.setInterval = (run: () => void, delayMs: number): Timer => {
+  if (delayMs !== heartbeatMs) return runPlainInterval(run, delayMs);
+  heartbeatPass = () => {
+    run();
+  };
+  heartbeatTimer = runPlainInterval(() => undefined, delayMs);
+  return heartbeatTimer;
+};
+plainTimers.clearInterval = (handle: Timer): void => {
+  if (handle === heartbeatTimer) {
+    heartbeatPass = undefined;
+    heartbeatTimer = undefined;
+  }
+  stopPlainInterval(handle);
+};
 const { entries, handlers, messages, pi, tools, userMessages } = createStandInHost();
 const journal: object[] = [];
 const appendEntry = pi.appendEntry;
@@ -59,9 +82,7 @@ const context = {
   sessionManager,
   isIdle: () => true,
   hasPendingMessages: () => false,
-  setInterval: (callback: () => void, intervalMs: number) => {
-    if (intervalMs === heartbeatMs) heartbeatPass = callback;
-  },
+  setInterval: () => undefined,
   setTimeout: (callback: () => void) => {
     setTimeout(callback, 0);
   },

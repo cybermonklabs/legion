@@ -1,6 +1,7 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 
 import { ApiError, api, commentBodyRequest, isPreconditionFailed } from "../../api/client";
+import { draftParties } from "../refs/draft-party-markdown";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendExpiredError, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import { keptRefusal, refusalFrom } from "../writes/write-storage";
@@ -262,6 +263,31 @@ test("an explicit comment mode leaves a delivery command in the body", async () 
     expect(createComment.mock.calls).toStrictEqual([
       ["CORE-1", { anchor: undefined, body, delivery: "aside" }, { key: "send-1" }],
     ]);
+  } finally {
+    createComment.mockRestore();
+  }
+});
+
+test("an address quoted on the line of /btw is no recipient, and the comment asks for a delivery only if its own words name one", async () => {
+  const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
+  try {
+    const quote = "> dispatch://agent/quoted-session asked for this.\n\n";
+    const unaddressed = `${quote}Any objection?`;
+    const addressed = `${quote}[@Planner](dispatch://agent/planner-session) any objection?`;
+    for (const body of [unaddressed, addressed]) {
+      await sendAttempt({
+        ...refused,
+        draft: { body: `/btw ${body}`, replacement: "" },
+        owner: { issueKey: "CORE-1", kind: "issue" },
+        pickedDelivery: undefined,
+      })({ key: "send-1" });
+    }
+    expect(createComment.mock.calls.map(([, input]) => input)).toStrictEqual([
+      { anchor: undefined, body: unaddressed },
+      { anchor: undefined, body: addressed, delivery: "btw" },
+    ]);
+    expect(draftParties(`/btw ${unaddressed}`).targets).toEqual([]);
+    expect(draftParties(`/btw ${addressed}`).targets).toEqual(["session:planner-session"]);
   } finally {
     createComment.mockRestore();
   }

@@ -161,7 +161,7 @@ func (s *Server) StandingDecisionsDocument(ctx context.Context, key string) (*st
 }
 
 func (s *Server) IssueSpecDocument(ctx context.Context, key string) (model.Artifact, bool, error) {
-	artifact, err := documentkit.Of(s.Server).LoadArtifactRow(ctx, s.Deps.Store.Pool, s.Deps.Store.Pool.QueryRow(ctx, `
+	artifact, err := core.ScanArtifactOrNotFound(s.Deps.Store.Pool.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`
 		from artifacts`+docs.ArtifactDeletionJoin+` where issue_key = $1 and is_primary and kind = 'doc'
 	`, key))

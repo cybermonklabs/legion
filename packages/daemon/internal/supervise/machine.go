@@ -969,6 +969,20 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		return ErrEvicted
 	}
 	defer m.unlock()
+	switch request := ev.(type) {
+	case RequestRegister:
+		if request.Launcher {
+			defer func() {
+				err = errors.Join(err, m.keepUnopened(ctx, request.Generation, "register", request.Session, err))
+			}()
+		}
+	case RequestReady:
+		if request.Launcher {
+			defer func() {
+				err = errors.Join(err, m.keepUnopened(ctx, request.Generation, "make ready", request.Session, err))
+			}()
+		}
+	}
 	if read != nil {
 		defer read()
 	}
@@ -1100,10 +1114,34 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	err = errors.Join(err, m.outsideRow(r, from))
 	m.reparkWake(ctx, dropped)
-	if ready, ok := ev.(RequestReady); ok && err == nil && ready.Accepted != nil {
-		ready.Accepted(ctx, m.claim)
+	if err != nil {
+		return err
 	}
-	return err
+	switch request := ev.(type) {
+	case RequestRegister:
+		if request.Accepted != nil {
+			request.Accepted(ctx, m.claim)
+		}
+	case RequestReady:
+		if request.Accepted != nil {
+			request.Accepted(ctx, m.claim)
+		}
+	}
+	return nil
+}
+
+// keepUnopened makes the refusal of a session that the agent's launcher opened the claim's last start failure,
+// which the daemon's state shows until the session is ready. The same refusal is written once.
+func (m *Machine) keepUnopened(ctx context.Context, generation uint64, what, session string, refused error) error {
+	if refused == nil || generation != m.claim.Generation || !slices.Contains(live, m.claim.State) {
+		return nil
+	}
+	why := storetext.FarSideError(fmt.Sprintf("the daemon did not %s the session %s that the agent's launcher opened: %v", what, session, refused))
+	if m.claim.LastStartFailure == why {
+		return nil
+	}
+	m.claim.LastStartFailure, m.claim.LastStartFailureAt = why, m.deps.Clock.Now()
+	return m.persist(ctx)
 }
 
 func (m *Machine) outsideRow(r rule, from ClaimState) error {
@@ -2348,7 +2386,13 @@ func (m *Machine) fenceRequest(request string, generation uint64, session string
 
 func (m *Machine) fenceAgentRequest(ev Event) (bool, error) {
 	switch request := ev.(type) {
+	case RequestRegister:
+		opened := request.Generation == m.claim.Generation && m.claim.HoldsSession(request.Session) && HoldsCapability(m.claim.State)
+		return !request.Launcher || !opened, nil
 	case RequestReady:
+		if request.Launcher && (m.claim.State != StateRegistered || request.Generation != m.claim.Generation || !m.claim.HoldsSession(request.Session)) {
+			return false, nil
+		}
 		return m.fenceRequest("ready", request.Generation, request.Session)
 	case RequestExit:
 		return m.fenceRequest("exit", request.Generation, request.Session)
@@ -3625,8 +3669,13 @@ func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseK
 	if !m.claim.DeathCharged {
 		m.claim.DeathCharged = true
 		o := m.endOutcome(runtime.OutcomeProcessDied, "died")
+		if Charges(o) && slices.Contains(unready, m.claim.State) {
+			// Its start failed, so it counts, and the next one waits, as after each other failed start.
+			m.claim.PendingCause = ""
+			return m.finishTaskLaunchFailure(ctx, o)
+		}
 		spent := m.chargeDeath(o)
-		m.taskProcessEnded(o)
+		m.processLost(o)
 		if spent {
 			return m.persistEndedClaim(ctx, StateExhausted, CauseDied, "deaths with work outstanding ran out")
 		}

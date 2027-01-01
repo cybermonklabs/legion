@@ -64,6 +64,7 @@ type Result struct {
 	ExitCode    int
 	TimedOut    bool
 	stdoutBytes []byte
+	trace       *gitTrace
 }
 
 var errCommandStdoutTooLarge = errors.New("workspace command stdout limit exceeded")
@@ -228,6 +229,8 @@ func (r execRunner) runOnce(ctx context.Context, command Command, env []string) 
 	if err != nil {
 		return Result{}, err
 	}
+	traced := traceTransfer(child, command.Argv)
+	defer traced.close()
 	if command.Stdin != "" {
 		child.Stdin = strings.NewReader(command.Stdin)
 	}
@@ -244,7 +247,7 @@ func (r execRunner) runOnce(ctx context.Context, command Command, env []string) 
 	if hook := exitedHook.Load(); hook != nil && child.ProcessState != nil {
 		(*hook)(command, child.ProcessState)
 	}
-	result := Result{Stderr: stderr.String()}
+	result := Result{Stderr: stderr.String(), trace: traced.trace()}
 	if limited != nil {
 		if limited.tooLarge {
 			return result, errCommandStdoutTooLarge
@@ -688,8 +691,16 @@ func gitsAccessReport(stderr string) (curl string, ok bool) {
 	return "", false
 }
 
-func unreachedEndpointIn(stderr string) (unreachedEndpoint, bool) {
-	curl, ok := gitsAccessReport(stderr)
+func gitsAccess(result Result) (curl string, ok bool) {
+	if result.trace != nil {
+		report := result.trace.report(result.Stderr)
+		return report.cause, report.accessed
+	}
+	return gitsAccessReport(result.Stderr)
+}
+
+func unreachedEndpointIn(result Result) (unreachedEndpoint, bool) {
+	curl, ok := gitsAccess(result)
 	match := unreachedReport.FindStringSubmatch(curl)
 	if !ok || match == nil {
 		return unreachedEndpoint{}, false
@@ -765,7 +776,7 @@ func pastUnreachedRoute(argv []string, result Result, env []string, ask func(arg
 	if !isTransfer || result.TimedOut || result.ExitCode == 0 {
 		return "", nil, false
 	}
-	unreached, found := unreachedEndpointIn(result.Stderr)
+	unreached, found := unreachedEndpointIn(result)
 	if !found || namesUnreached(sourceOperand(transfer, args), unreached) {
 		return "", nil, false
 	}

@@ -58,9 +58,9 @@ class SearchHandler(QuietHandler):
         self.respond(status, body, location="/unexpected" if status == 302 else None)
 
 
-def search_server(test, answers):
-    """Serve SearchHandler on 127.0.0.1 with answers until test ends."""
-    server = HTTPServer(("127.0.0.1", 0), SearchHandler)
+def search_server(test, answers, handler=SearchHandler):
+    """Serve handler, SearchHandler unless named, on 127.0.0.1 with answers until test ends."""
+    server = HTTPServer(("127.0.0.1", 0), handler)
     server.requests, server.answers = [], answers
     return serving(test, server)
 
@@ -74,11 +74,8 @@ class HeaderHandler(SearchHandler):
 class RunnerTest(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.server = HTTPServer(("127.0.0.1", 0), HeaderHandler)
+        self.server = search_server(self, [], HeaderHandler)
         self.server.arms = []
-        self.server.requests = []
-        self.server.answers = []
-        serving(self, self.server)
         self.url = f"http://127.0.0.1:{self.server.server_port}"
         self.set_path, self.out = self.directory / "set.gz", self.directory / "run.gz"
         self.bearer = self.directory / "bearer"
@@ -98,15 +95,9 @@ class RunnerTest(unittest.TestCase):
                     "rerank_fallback": "timed_out"}),
             (200, {"items": [], "took_ms": 9}),
         ]
-        clock = FakeClock()
-        origin = datetime.fromisoformat("2026-01-01T00:00:00+00:00")
-
-        def now():
-            return (origin + timedelta(seconds=clock.now)).isoformat().replace("+00:00", "Z")
-
-        with patch("quality_run.time", clock), patch("quality_run._now", now):
-            live = run_set(self.set_path, self.url, self.bearer, "full", 0.04, "trial", self.out,
-                           commit="a" * 40, settings={"rerank": False}, limit=12, retry_wait_s=0.07)
+        self.fake_time()
+        live = run_set(self.set_path, self.url, self.bearer, "full", 0.04, "trial", self.out,
+                       commit="a" * 40, settings={"rerank": False}, limit=12, retry_wait_s=0.07)
         self.assertEqual(read_saved_run(self.out), live)
         with gzip.open(self.out, "rt", encoding="utf-8") as stream:
             raw = stream.read()
