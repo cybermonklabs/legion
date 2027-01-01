@@ -314,6 +314,7 @@ func externalAccountFailure(fields credentialFields, answered *oauthrefusal.Reco
 		service = "Google's security token service"
 	case host == "iamcredentials.googleapis.com":
 		service = "IAM Credentials"
+		body = nil
 	case tokenURL != nil && host == tokenURL.Host:
 		service = "the token service the credential names"
 	}
