@@ -153,7 +153,22 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 3)]
+    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 3)] + [
+        "branch_discovery",
+        "carried_results",
+        "defined_terms",
+        "gate_answers",
+        "listener_results",
+        "open_head_states",
+        "published_states",
+        "read_only_results",
+        "settle_stops",
+        "settler_ci_record",
+        "spec_form_carries",
+        "spec_form_documents",
+        "spec_form_versions",
+        "state_marks",
+    ]
 } | {
     "failed_discovery_%d_test" % part: _part(
         ["failed_discovery_%d" % part],
