@@ -257,7 +257,7 @@ func readItemUses(ctx context.Context, q store.Queryer, pulls []PullRequestKey, 
 	rows, err := q.Query(ctx, `with recursive repository_identities as materialized (`+github.RepositoryIdentitiesSQLForNobody+`
 		), repository_names as materialized (
 			select asked.name as asked, other.name,
-				coalesce(other.name = (select lower(last.repository) from (`+github.RepositoryNameNowSQLForNobody("other.repository_id")+`) last), true) as present
+				coalesce(other.name = (select lower(last.repository) from (`+github.RepositoryNameNowSQLForNobody+`) last), true) as present
 			from repository_identities asked
 			join repository_identities other on other.repository_id = asked.repository_id and other.name <> asked.name
 		), item_listed as materialized (

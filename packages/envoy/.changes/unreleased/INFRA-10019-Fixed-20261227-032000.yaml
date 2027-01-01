@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A write suggestion made from an ask that is reserved for its author keeps no keys until the ask has its own, so no other full member can read it in between. The fill of a table commits `started_at` in `key_fills` and waits for the transactions that were open then before it reads the first block, and it waits again after a restart.
-time: 2026-12-27T03:20:00Z
-custom:
-  Issue: INFRA-10019

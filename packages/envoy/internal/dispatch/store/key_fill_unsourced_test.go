@@ -147,6 +147,15 @@ func rolledBack(t *testing.T, on txBeginner, step func(tx pgx.Tx) error) error {
 	return step(tx)
 }
 
+func (c oldCatalog) takeEveryKey() (statements []string) {
+	for _, name := range c.tables {
+		if statement := c.unkey[name]; statement != "" {
+			statements = append(statements, statement)
+		}
+	}
+	return statements
+}
+
 // TestNoRowIsClosedWhileItsSourceIsThere takes every key from the catalog, as every row was stored before the release, and
 // then fills or saves the rows of one table before their sources have a key. The pull request of the catalog has its claims
 // read. While they are unread its rows ask for every project, and the fill counts them.
@@ -154,14 +163,8 @@ func TestNoRowIsClosedWhileItsSourceIsThere(t *testing.T) {
 	t.Parallel()
 	catalog := openOldCatalog(t)
 	changeRow(t, catalog.database, `create schema kept`)
-	var unkeyed []string
-	for _, name := range catalog.tables {
-		if statement := catalog.unkey[name]; statement != "" {
-			unkeyed = append(unkeyed, statement)
-		}
-	}
 	if err := rolledBack(t, catalog.database.Pool, func(old pgx.Tx) error {
-		if err := inReplicaRole(t.Context(), old, unkeyed...); err != nil {
+		if err := inReplicaRole(t.Context(), old, catalog.takeEveryKey()...); err != nil {
 			return err
 		}
 		for _, name := range catalog.tables {
@@ -191,9 +194,15 @@ func TestNoRowIsClosedWhileItsSourceIsThere(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
 
+// TestTheWholeFillFindsTheSourceOfEveryOldRow takes every key from the catalog as TestNoRowIsClosedWhileItsSourceIsThere
+// does, and then fills all tables.
+func TestTheWholeFillFindsTheSourceOfEveryOldRow(t *testing.T) {
+	t.Parallel()
+	catalog := openOldCatalog(t)
 	if err := pgx.BeginFunc(t.Context(), catalog.database.Pool, func(tx pgx.Tx) error {
-		return inReplicaRole(t.Context(), tx, append(unkeyed, `delete from public.key_fills`)...)
+		return inReplicaRole(t.Context(), tx, append(catalog.takeEveryKey(), `delete from public.key_fills`)...)
 	}); err != nil {
 		t.Fatal(err)
 	}
