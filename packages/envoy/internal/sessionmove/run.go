@@ -122,7 +122,7 @@ func (r *run) begin(ctx context.Context, path Path, entry Entry) Result {
 	agree := newest == nil && change == nil ||
 		newest != nil && change != nil && newest.TransferID == change.TransferID && newest.Place == change.Place && newest.Side == change.Side
 	switch {
-	case path.Path == string(native.SideNative) && (change == nil || agree && change.Side == native.SideLegacy):
+	case path.Path == string(native.SideNative) && agree && (change == nil || change.Side == native.SideLegacy):
 		return r.refuse(ctx, Reason{"no_recorded_move", "it is on native, and no recorded move brought it there"})
 	case path.Path == string(native.SideNative) && agree:
 		return handedOver(entry.Record, nil)

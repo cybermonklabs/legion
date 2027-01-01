@@ -87,7 +87,7 @@ func TestARefusalWritesNothing(t *testing.T) {
 		{"the record is not returned", func(w *world) { w.unreadable = sessionmove.ErrNotReturned }, sessionmove.Command{}, unread("record_not_returned: the store lists the record and does not return it. That is damage in the store: recover the store first")},
 		{"the record is not returned, to be written anew", func(w *world) { bare(w); w.unreadable = sessionmove.ErrNotReturned }, rewrite, unread("record_not_returned: the store lists the record and does not return it. That is damage in the store: recover the store first")},
 		{"it is on native and has no record", func(w *world) { w.onNative(0) }, sessionmove.Command{}, "refused: native serves ses_moved. Nothing was written.\n  no_recorded_move: it is on native, and no recorded move brought it there\n"},
-		{"it has moved to native, and the record is missing", func(w *world) { w.onNative(1) }, sessionmove.Command{}, "refused: native serves ses_moved. Nothing was written.\n  no_recorded_move: it is on native, and no recorded move brought it there\n"},
+		{"it has moved to native, and the record is missing", func(w *world) { w.onNative(1) }, sessionmove.Command{}, "refused: the sign-in service says native, the record of ses_moved is missing. Nothing was written.\n  record_disagrees: the sign-in service names change 1 to native, and the record no change\n"},
 		{"it has moved back, and has begun anew on native", func(w *world) {
 			w.movedBefore(morning.Add(-oldLogins))
 			w.onNative(0)

@@ -139,7 +139,7 @@ func (r *run) recordWords() string {
 		return unreadRecord
 	case entry.Record.State == native.TransferUnknown:
 		return saysUnknown
-	case entry.Revision == 0 && (r.revision > 0 || r.newest != nil && r.path != string(native.SideNative)):
+	case entry.Revision == 0 && (r.revision > 0 || r.newest != nil):
 		return noRecord
 	}
 	side := sideOf(entry.Record, r.path)
