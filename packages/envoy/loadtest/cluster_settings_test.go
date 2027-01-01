@@ -16,7 +16,7 @@ import (
 
 var copySettingExceptions = map[string]string{
 	"DISPATCH_IDENTITY":                   "production's render sets it only for an IAP door (iap), which production's stack (" + agentInfra + "dispatch/Pulumi.prod.yaml: entrance tailnet, signIn) has not: unset is cookie identity, production's, which the copy runs too",
-	"DISPATCH_SIGNIN_WORKSPACE_DOMAINS":   "production's stack sets no signInWorkspaceDomains, so production renders none",
+	"DISPATCH_SIGNIN_WORKSPACE_DOMAINS":   "a stated difference: production's dispatch and dispatch-worker held it on 2026-12-31 (value at source), from infra/gcp's input signInWorkspaceDomains; the server accepts the setting and reads none of it (cmd/dispatch/settings_identity.go), so the copy boots the same without it",
 	"DISPATCH_IAP_AUDIENCE":               "a stated difference: production's stack has no IAP door, so no request of its day carries an IAP assertion, and one Dispatch takes one identity mode, cookie in production and the copy; IAP's key set is at a fixed address no setting moves (oidc.IAPKeySetURL), and TestTheServersIAPCheckVerifiesAnAssertionOfTheStandInsKey shows the server's IAP check verifying a stand-in key's assertion",
 	"DISPATCH_SERVED_ORIGINS":             "the copy's callers reach it at its Service alone, from no browser origin",
 	"DISPATCH_FORMER_ORIGINS":             "the copy's callers reach it at its Service alone, from no browser origin",
@@ -782,7 +782,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_OUTBOX_LANE_WINDOW":                   {"", whyNamedNowhere},
 	"DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE": {"", whyNamedNowhere + "; the server refuses it without the broker-backed GitHub reader, which neither runs"},
 	"DISPATCH_INVOCATIONS":                          {"", whyNamedNowhere + "; off, its default, the served OpenAPI document of /api/v2 declares no invocations, and the server handles a request that names one as it does when on"},
-	"DISPATCH_TEXT_FILL_PAUSE_BACKENDS":             {"", whyNamedNowhere + "; its default, 2, pauses the keyword fill before a batch while two or more other clients of the database are in a transaction, so on the copy the load itself holds the fill back, as production's requests do there"},
+	"DISPATCH_TEXT_FILL_PAUSE_BACKENDS":             {"", "infra/gcp's render has no input for it, and production's dispatch-worker held 12 on 2026-12-31 and its dispatch none; no manifest of the copy renders it: a run sets production's value at run time, with --dispatch-env or a shape's table dispatch_env, on every Dispatch Deployment, and only the worker role reads it, for the keyword fill and the BM25 counts fill (cmd/dispatch/startup_store_loops.go's fillPause); unset, the default, 2, pauses both before a batch while two or more other clients of the database are in a transaction, so the copy's load holds them back sooner than production's requests do there"},
 	"DISPATCH_CONVERSATION_TREE":                    {"", "production sets none: infra/gcp's render has no input for it, and theorem-labs/agent-infra@19068fd1 dispatch names it nowhere, so the server's default, on, applies; off adds one field to GET /auth/whoami's answer, by which the page draws its Conversation tab"},
 	"DISPATCH_NATIVE_REMOVAL_STEP":                  {"", "production's infra/gcp render gives it no more, and the server takes any value and reads none of it (cmd/dispatch/settings_storage.go)"},
 
