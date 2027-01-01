@@ -109,6 +109,49 @@ func TestAMessageRowsResultSaysWhatBecameOfItsDeliveryByEveryAttemptOfIt(t *test
 	}
 }
 
+func TestAMessageRowTheServerRefusesSaysSoWithItsReasonStoresNothingAndTheOtherRowStands(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+	thread := "/api/v2/issues/" + issue + "/messages"
+	posted := apitest.DispatchRequest(t, w.Alice, http.MethodPost, thread, map[string]any{"body": "The winter times start on Monday."}, "")
+	apitest.RequireCommandStatus(t, "post the message the reply answers", posted, http.StatusCreated)
+	answered := apitest.DecodeBody[struct{ ID string }](t, posted).ID
+	const replied, told = "Keep the winter times until March.", "Keep the summer times on the board."
+	reply := map[string]any{"body": replied, "in_reply_to": answered}
+	path, _ := w.Propose(t, "Answer the winter times on the issue and tell the ferry session about the board",
+		apitest.CommandCall(t, http.MethodPost, thread, reply),
+		apitest.CommandCall(t, http.MethodPost, "/api/v2/agents/legion-ferry-1/messages", map[string]any{"body": told, "delivery": "aside"}))
+	apitest.RequireCommandStatus(t, "approve both messages", w.Review(t, path, w.ReadPlan(t, path),
+		apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+	apitest.DeleteIssueMessage(t, w.Alice, answered, apitest.CommandWitnessAlice)
+	direct := apitest.DispatchRequest(t, w.Alice, http.MethodPost, thread, reply, "")
+	refused := apitest.DecodeBody[struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}](t, direct)
+	if direct.Code < http.StatusBadRequest || refused.Code == "" || refused.Error == "" {
+		t.Fatalf("control: a reply to the deleted message answers %d %s, want the route's refusal", direct.Code, direct.Body)
+	}
+	w.PlannerCarriesOut(t, lastTryAtOnce)
+	rows := w.Reaches(t, path, "done").Plan.Rows
+	if rows[0].State != "failed" || rows[0].Reason != refused.Error || len(rows[0].Delivered) != 0 {
+		t.Errorf("the refused message's row reads %s %q, delivered %q; want failed with the server's words %q and nothing delivered",
+			rows[0].State, rows[0].Reason, deliveredText(rows[0].Delivered), refused.Error)
+	}
+	if rows[1].State != "done" || len(rows[1].Delivered) != 1 {
+		t.Errorf("the other message's row reads %s %q, delivered %q; want it done with its one message", rows[1].State, rows[1].Reason, deliveredText(rows[1].Delivered))
+	}
+	var replies, kept int
+	if err := w.Db.Pool.QueryRow(t.Context(), `select count(*) filter (where in_reply_to = $1::uuid or body = $2), count(*) filter (where body = $3)
+		from messages`, answered, replied, told).Scan(&replies, &kept); err != nil {
+		t.Fatal(err)
+	}
+	if replies != 0 || kept != 1 {
+		t.Errorf("the store holds %d messages of the refused row and %d of the other, want 0 and 1", replies, kept)
+	}
+}
+
 func TestAPostOnAnIssuesThreadSaysItIsPostedAndUndoLeavesIt(t *testing.T) {
 	t.Parallel()
 	w := newHeaderCommandWitness(t)
