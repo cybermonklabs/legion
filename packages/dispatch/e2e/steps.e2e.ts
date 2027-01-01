@@ -502,6 +502,7 @@ test("a visible run loses its conversation link when the private grant is revoke
     await (await stale).finished();
     await page.clock.runFor(MIN_REFETCH_INTERVAL_MS + 50);
     await refreshed;
+    await page.clock.resume();
     expect(feed).toEqual(["events_start", "ended", "events_start"]);
     await expect(table.getByText(name, { exact: true })).toBeVisible();
     await expect(table.getByRole("link", { name })).toHaveCount(0);

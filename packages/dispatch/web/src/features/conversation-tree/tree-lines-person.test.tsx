@@ -24,6 +24,8 @@ import {
   RETRY_MS,
   resetTreeLineStores,
   treeLineStore,
+  WATCHER_MARGIN_MS,
+  WATCHER_SETTLE_MS,
 } from "./tree-line-store";
 import { keepLines, type Line, type LineKind, readLines, rowLine } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
@@ -171,6 +173,19 @@ const rest = (ms: number) => act(() => Bun.sleep(ms));
 const SHORT_WAIT_MS = 500;
 
 const onShortRetry = (body: () => Promise<void>) => onShortWait(RETRY_MS[0], SHORT_WAIT_MS, body);
+
+const SHORT_WATCH_MS = 100;
+
+const onShortWatch = async (body: () => Promise<void>) => {
+  const noSpread = spyOn(Math, "random").mockReturnValue(0);
+  try {
+    await onShortWait(WATCHER_MARGIN_MS, SHORT_WATCH_MS, () =>
+      onShortWait(WATCHER_SETTLE_MS, SHORT_WATCH_MS, body)
+    );
+  } finally {
+    noSpread.mockRestore();
+  }
+};
 
 test("a line whose send got no answer and a draft never sent are shown to their own person alone: bob sees and sends neither, and alice finds both and sends the first again as herself under its first key", async () => {
   const { restore, sent, state } = server(lost);
@@ -506,7 +521,7 @@ test("a refused edit is not sent again when the page opens, and other words go o
   }
 });
 
-test("words written after an edit that got no answer take its place, also when they are the saved ones", async () => {
+test("words written after an edit that got no answer go out after that edit is sent again under its first key, also when they are the saved ones, so the edit arriving late writes over nothing", async () => {
   const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
   try {
     const alice = open("alice");
@@ -517,11 +532,12 @@ test("words written after an edit that got no answer take its place, also when t
     await rest(20);
     state.answer = () => Promise.resolve({ id: "c1" });
     rewrite(alice.view, key, "The line.");
-    await waitFor(() => expect(sent).toHaveLength(3));
-    expect(sent[2]?.words).toBe("The line.");
-    expect(sent[2]?.key).not.toBe(sent[1]?.key as string);
+    await waitFor(() => expect(sent).toHaveLength(4));
+    expect(sent[2]).toEqual(sent[1] as Sent);
+    expect(sent[3]?.words).toBe("The line.");
+    expect(sent[3]?.key).not.toBe(sent[1]?.key as string);
     await rest(50);
-    expect(sent).toHaveLength(3);
+    expect(sent).toHaveLength(4);
     alice.view.unmount();
   } finally {
     restore();
@@ -1024,46 +1040,47 @@ test("an edit whose page is left and opened again while its send is out is not s
 });
 
 for (const when of ["while that tab's edit is out", "after that tab's edit is saved"] as const) {
-  test(`an answer to an edit that a second tab of the same person has since replaced, ${when}, changes nothing there and sends nothing`, async () => {
-    const replay = Promise.withResolvers<unknown>();
-    const newer = Promise.withResolvers<unknown>();
-    const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
-    try {
-      const oldTab = open("alice");
-      const { first } = await editInFlight(oldTab.view, state, sent);
-      forgetTreeLineStores();
-      state.answer = () => replay.promise;
-      const newTab = open("alice");
-      await waitFor(() => expect(sent).toHaveLength(3));
-      expect(sent[2]).toEqual(sent[1] as Sent);
-      state.answer = () => newer.promise;
-      await act(async () => replay.resolve({ id: "c1" }));
-      await waitFor(() => expect(sent).toHaveLength(4));
-      expect(sent[3]?.words).toBe("Latest edit");
-      const newerKey = sent[3]?.key;
+  test(`an answer to an edit that a second tab of the same person has since replaced, ${when}, changes nothing there and sends nothing`, () =>
+    onShortWatch(async () => {
+      const replay = Promise.withResolvers<unknown>();
+      const newer = Promise.withResolvers<unknown>();
+      const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
+      try {
+        const oldTab = open("alice");
+        const { first } = await editInFlight(oldTab.view, state, sent);
+        forgetTreeLineStores();
+        state.answer = () => replay.promise;
+        const newTab = open("alice");
+        await waitFor(() => expect(sent).toHaveLength(3));
+        expect(sent[2]).toEqual(sent[1] as Sent);
+        state.answer = () => newer.promise;
+        await act(async () => replay.resolve({ id: "c1" }));
+        await waitFor(() => expect(sent).toHaveLength(4));
+        expect(sent[3]?.words).toBe("Latest edit");
+        const newerKey = sent[3]?.key;
 
-      if (when.startsWith("after")) {
-        act(() =>
-          newTab.view.result.current.reopen(newTab.view.result.current.lines[0]?.key ?? "")
-        );
-        await act(async () => newer.resolve({ id: "c1" }));
-        await waitFor(() =>
-          expect(newTab.view.result.current.lines[0]?.savedText).toBe("Latest edit")
-        );
+        if (when.startsWith("after")) {
+          act(() =>
+            newTab.view.result.current.reopen(newTab.view.result.current.lines[0]?.key ?? "")
+          );
+          await act(async () => newer.resolve({ id: "c1" }));
+          await waitFor(() =>
+            expect(newTab.view.result.current.lines[0]?.savedText).toBe("Latest edit")
+          );
+        }
+        await act(async () => first.resolve({ id: "c1" }));
+        await rest(50);
+        const kept = JSON.parse(
+          window.localStorage.getItem(`dispatch.tree-lines.v2:alice:${KEY}`) ?? "[]"
+        ) as { edit?: { key: string } }[];
+        expect(sent).toHaveLength(4);
+        expect(kept[0]?.edit?.key).toBe(when.startsWith("after") ? undefined : newerKey);
+        oldTab.view.unmount();
+        newTab.view.unmount();
+      } finally {
+        restore();
       }
-      await act(async () => first.resolve({ id: "c1" }));
-      await rest(50);
-      const kept = JSON.parse(
-        window.localStorage.getItem(`dispatch.tree-lines.v2:alice:${KEY}`) ?? "[]"
-      ) as { edit?: { key: string } }[];
-      expect(sent).toHaveLength(4);
-      expect(kept[0]?.edit?.key).toBe(when.startsWith("after") ? undefined : newerKey);
-      oldTab.view.unmount();
-      newTab.view.unmount();
-    } finally {
-      restore();
-    }
-  });
+    }));
 }
 
 test("the answer of an edit the person emptied changes nothing once a second tab has saved newer words", async () => {
@@ -1325,32 +1342,33 @@ for (const kind of ["post", "question"] as const) {
     }
   });
 
-  test(`later words of a ${kind} written over an edit that has no answer when the page closes go out once when the tree opens and the row holds that edit`, async () => {
-    const { restore, sent, state } = server(made(kind));
-    try {
-      const alice = open("alice");
-      const key = await storedLine(alice.view, `The ${kind}.`, kind);
-      state.answer = () => new Promise<unknown>(() => undefined);
-      rewrite(alice.view, key, "The first edit.");
-      await waitFor(() => expect(sent).toHaveLength(2));
-      rewrite(alice.view, key, "The later words.");
-      alice.view.unmount();
-      forgetTreeLineStores();
-      state.answer = made(kind);
+  test(`later words of a ${kind} written over an edit that has no answer when the page closes go out once when the tree opens and the row holds that edit`, () =>
+    onShortWatch(async () => {
+      const { restore, sent, state } = server(made(kind));
+      try {
+        const alice = open("alice");
+        const key = await storedLine(alice.view, `The ${kind}.`, kind);
+        state.answer = () => new Promise<unknown>(() => undefined);
+        rewrite(alice.view, key, "The first edit.");
+        await waitFor(() => expect(sent).toHaveLength(2));
+        rewrite(alice.view, key, "The later words.");
+        alice.view.unmount();
+        forgetTreeLineStores();
+        state.answer = made(kind);
 
-      const again = open("alice", { nodes: [madeRow(kind, "The first edit.", "c1")] });
-      await waitFor(() => expect(sent).toHaveLength(3));
-      expect(sent[2]?.words).toBe("The later words.");
-      await waitFor(() =>
-        expect(again.view.result.current.lines[0]?.savedText).toBe("The later words.")
-      );
-      await rest(50);
-      expect(sent).toHaveLength(3);
-      again.view.unmount();
-    } finally {
-      restore();
-    }
-  });
+        const again = open("alice", { nodes: [madeRow(kind, "The first edit.", "c1")] });
+        await waitFor(() => expect(sent).toHaveLength(3));
+        expect(sent[2]?.words).toBe("The later words.");
+        await waitFor(() =>
+          expect(again.view.result.current.lines[0]?.savedText).toBe("The later words.")
+        );
+        await rest(50);
+        expect(sent).toHaveLength(3);
+        again.view.unmount();
+      } finally {
+        restore();
+      }
+    }));
 
   test(`an edit of a ${kind} that got no answer and whose own words the row holds has landed: when the tree opens it is dropped with nothing said and nothing sent`, async () => {
     const { restore, sent, state } = server(made(kind));

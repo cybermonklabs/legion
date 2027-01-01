@@ -47,6 +47,14 @@ const WRITES: readonly {
   },
   {
     again: false,
+    label: "Save the words",
+    request: nodeOperationsRequest("ACME-1", [
+      { node: "dispatch://check/k1", op: "text", revision: "4", text: "Old words." },
+    ]),
+    what: "the words of a check",
+  },
+  {
+    again: false,
     label: "Undo",
     request: { body: { body: "Words before." }, method: "PATCH", path: "/api/v1/comments/c1" },
     what: "the undo of the words of a post",
@@ -105,6 +113,7 @@ for (const { again, label, request, what } of WRITES) {
 
 const ROWS: Readonly<Record<string, { readonly row: string; readonly kind: Line["kind"] }>> = {
   "the undo of the words of a post": { kind: "post", row: "comment/c1" },
+  "the words of a check": { kind: "check", row: "check/k1" },
   "the words of a post": { kind: "post", row: "comment/c1" },
   "the words of a question": { kind: "question", row: "ask/a1" },
   "the words of a requirement": { kind: "requirement", row: "requirement/r1" },

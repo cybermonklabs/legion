@@ -51,6 +51,7 @@ export interface UndoStep {
   readonly addresses: readonly string[];
   readonly text?: string;
   readonly wrote?: string;
+  readonly opening?: symbol;
   readonly created?: StoredNode & { readonly line: string };
   readonly place?: NodePlace;
   readonly request?: WriteRequest;
@@ -70,13 +71,15 @@ interface Press {
 
 type PressAnswer = { readonly nodes: NodeOperationsAnswer } | { readonly made: unknown };
 
+export type Opening = symbol | null;
+
 export interface NodeActs {
   readonly notes: ReadonlyMap<string, string>;
   readonly pending: ReadonlySet<string>;
   readonly undoSteps: readonly UndoStep[];
   accept(row: TreeRow): void;
   drop(row: TreeRow, gone: WriteRequest | undefined, again: WriteRequest | undefined): void;
-  edited(stored: StoredNode, edit: FrozenEdit, remember: boolean, answer: unknown): void;
+  edited(stored: StoredNode, edit: FrozenEdit, opening: Opening, answer: unknown): void;
   move(row: TreeRow, address: string, to: NodePlace, back: NodePlace): void;
   reject(row: TreeRow): void;
   reopen(row: TreeRow): void;
@@ -122,17 +125,20 @@ function applyAnswer(
     new Map(
       results.map((result) => {
         const text = texts.get(result.address);
-        const patch: NodePatch = (node) => ({
-          ...node,
-          revision: result.revision,
-          state:
-            result.state === "gone"
-              ? isRemoved(node.state)
-                ? node.state
-                : "rejected"
-              : result.state,
-          ...(text === undefined ? {} : { text, text_tree: undefined }),
-        });
+        const patch: NodePatch = (node) =>
+          Number(node.revision) > Number(result.revision)
+            ? node
+            : {
+                ...node,
+                revision: result.revision,
+                state:
+                  result.state === "gone"
+                    ? isRemoved(node.state)
+                      ? node.state
+                      : "rejected"
+                    : result.state,
+                ...(text === undefined ? {} : { text, text_tree: undefined }),
+              };
         return [result.address, patch];
       })
     )
@@ -389,29 +395,32 @@ export function useNodeActs({
   );
 
   const edited = useCallback(
-    (stored: StoredNode, edit: FrozenEdit, remember: boolean, answer: unknown) => {
+    (stored: StoredNode, edit: FrozenEdit, opening: Opening, answer: unknown) => {
       const rows = [storedRowId(stored)];
       const address = nodeAddress(stored);
       const text = edit.text.trim();
       const results = resultsOf(answer);
       if (results.length > 0) applyAnswer(client, issueKey, results, new Map([[address, text]]));
       else {
-        const written: NodePatch = (node) => ({ ...node, text, text_tree: undefined });
+        const replaced = new Set([...edit.over.map((words) => words.text.trim()), text]);
+        const written: NodePatch = (node) =>
+          replaced.has(node.text.trim()) ? { ...node, text, text_tree: undefined } : node;
         patchRead(client, issueKey, new Map([[address, written]]));
       }
       note(rows, undefined);
-      if (!remember) return;
-      const was = edit.over[0]?.text ?? "";
-      setUndoSteps((before) => [
-        stamp({
-          addresses: [storedAddress(issueKey, stored)],
-          kind: "text",
-          rows,
-          text: was,
-          wrote: text,
-        }),
-        ...before,
-      ]);
+      if (opening === null) return;
+      const over = edit.over[0]?.text ?? "";
+      setUndoSteps((before) => {
+        const held = before.find((each) => each.opening === opening && each.wrote === over.trim());
+        const others = held === undefined ? before : before.filter((each) => each !== held);
+        const was = held?.text ?? over;
+        if (was.trim() === text) return others;
+        const addresses = [storedAddress(issueKey, stored)];
+        return [
+          stamp({ addresses, kind: "text", opening, rows, text: was, wrote: text }),
+          ...others,
+        ];
+      });
     },
     [client, issueKey, note, stamp]
   );
