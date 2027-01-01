@@ -24,12 +24,11 @@ func planTaskIDs(tasks []PlanTask) []string {
 	return ids
 }
 
-// The plan of INFRA-9590's review of #17431: the join merges api and reaches runner by attests
-// alone, next merges after the join, and accept needs runner's review and next. The join's merge
-// holds runner's work, so it waits for accept, which waits for next, which waits for the join's
-// delivery (INFRA-3570 R24). Dispatch refuses the plan and names the cycle. Controls: the join
-// that needs runner, which Dispatch refused before, and accept without its need of next, which
-// has no cycle.
+// The join merges api and reaches runner by attests alone, next merges after the join, and accept
+// needs runner's review and next. The join's merge holds runner's work, so it waits for accept,
+// which waits for next, which waits for the join's delivery. Dispatch refuses the plan and names
+// the cycle. Controls: the join that needs runner, and accept without its need of next, which has
+// no cycle.
 func TestAPlanRefusesAnAcceptanceThatWaitsForTheDeliveryOfAJoinThatAttestsItsInput(t *testing.T) {
 	t.Parallel()
 	const cycle = "cycle of task dependencies through merge delivery: " +
@@ -56,7 +55,7 @@ func TestAPlanRefusesAnAcceptanceThatWaitsForTheDeliveryOfAJoinThatAttestsItsInp
 				mergePlanTask("next", "implementer", new(true), []string{"join"}),
 				mergePlanTask("accept", RoleAcceptance, nil, tc.acceptNeeds),
 			}
-			err := validateTaskPlan(tasks)
+			err := validateTaskPlan("LEG-1", tasks)
 			switch {
 			case tc.want == "" && err != nil:
 				t.Fatalf("validateTaskPlan = %v, want no refusal", err)
@@ -135,6 +134,53 @@ func TestAnAcceptanceThatNeedsAReviewByItsFullReferenceChecksTheMerge(t *testing
 			_, checks := mergePlanTasks(plan, work)
 			if got := planTaskIDs(checks); !slices.Equal(got, tc.wantChecks) {
 				t.Fatalf("the merge of work has checks %v, want %v", got, tc.wantChecks)
+			}
+		})
+	}
+}
+
+// The plan check follows a full reference to a task of the same issue as it follows the task's id.
+// accept checks the merge of work, as it needs work's review, and needs next, which waits for the
+// delivery of work, so Dispatch refuses the plan by either name. Controls: accept that needs only
+// the review, and full references to another issue, which are no wait inside the plan.
+func TestAPlanRefusesAnAcceptanceThatWaitsForTheMergeItChecksByFullReferences(t *testing.T) {
+	t.Parallel()
+	const cycle = "cycle of task dependencies through merge delivery: " +
+		"next (ready) needs work (delivered) needs accept (ready) needs next (ready)"
+	for _, tc := range []struct {
+		name      string
+		needIssue string
+		needs     []string
+		want      string
+	}{
+		{name: "accept names its needs by full reference", needIssue: "LEG-1", needs: []string{"review", "next"}, want: cycle},
+		{name: "control: accept names its needs by id", needs: []string{"review", "next"}, want: cycle},
+		{name: "control: accept needs only the review", needIssue: "LEG-1", needs: []string{"review"}},
+		{name: "control: the full references name another issue", needIssue: "LEG-2", needs: []string{"review", "next"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			accept := mergePlanTask("accept", RoleAcceptance, nil, tc.needs)
+			if tc.needIssue != "" {
+				references := make([]string, 0, len(tc.needs))
+				for _, id := range tc.needs {
+					need := report.TaskNeed{Reference: "dispatch://" + tc.needIssue + "/spec#b-" + id, Issue: tc.needIssue, TaskKey: "default/" + id}
+					references = append(references, need.Reference)
+					accept.QualifiedNeeds = append(accept.QualifiedNeeds, need)
+				}
+				accept.Needs = &references
+			}
+			err := validateTaskPlan("LEG-1", []PlanTask{
+				mergePlanTask("work", "implementer", new(true), nil),
+				mergePlanTask("review", "reviewer", nil, nil, "work"),
+				mergePlanTask("next", "implementer", new(true), []string{"work"}),
+				accept,
+			})
+			switch {
+			case tc.want == "" && err != nil:
+				t.Fatalf("validateTaskPlan = %v, want no refusal", err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Fatalf("validateTaskPlan = %v, want a refusal naming %q", err, tc.want)
 			}
 		})
 	}

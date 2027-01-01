@@ -1823,6 +1823,106 @@ func TestPlanDependencyRefusesMergeThatItsAttesterWaitsOn(t *testing.T) {
 	producer.AssertSelected(t, prior)
 }
 
+// Dispatch refuses a plan whose check of a merge waits for that merge when the check names its waits
+// by full reference and when the wait runs through a task of another issue. In one issue, accept
+// needs work's review and next, which needs work, by their full references. Across two issues, the
+// join reaches runner by attests or by needs, and runner's review, or an acceptance that needs it,
+// needs the task of another issue that needs the join. Controls: the acceptance that needs only the
+// review, and a review of runner that is no check of the join's merge.
+func TestPlanDependencyRefusesAMergeThatItsCheckWaitsOnByAFullReference(t *testing.T) {
+	apitest.UseQualifiedPlanWriter(t)
+	tour := testserver.NewRouteTour(t)
+	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
+	implementer := func(id string, merges bool, needs ...string) map[string]any {
+		return map[string]any{"id": id, "role": "implementer", "merges": merges, "needs": needs}
+	}
+	check := func(id, role string, attests []string, needs ...string) map[string]any {
+		task := map[string]any{"id": id, "role": role, "needs": needs}
+		if attests != nil {
+			task["attests"] = attests
+		}
+		return task
+	}
+	t.Run("one issue", func(t *testing.T) {
+		for _, waitsOnNext := range []bool{true, false} {
+			name := "accept needs the review and next"
+			if !waitsOnNext {
+				name = "control: accept needs the review alone"
+			}
+			t.Run(name, func(t *testing.T) {
+				rig := testserver.NewDependencyPlanIssue(t, tour, "work", "review", "next", "accept")
+				needs := []string{rig.Need("review")}
+				if waitsOnNext {
+					needs = append(needs, rig.Need("next"))
+				}
+				plan := uuid.NewString()
+				got := tour.Serve(rig.Selection(t, plan, 2, implementer("work", true), check("review", "reviewer", []string{"work"}),
+					implementer("next", true, "work"), check("accept", "acceptance", nil, needs...)))
+				if !waitsOnNext {
+					apitest.WantStatus(t, "select the acceptance of the review", got, http.StatusOK)
+					rig.AssertSelected(t, plan)
+					return
+				}
+				apitest.AssertPlanDependencyRefusal(t, got, "cycle")
+				rig.AssertSelected(t, rig.Plan)
+			})
+		}
+	})
+	t.Run("two issues", func(t *testing.T) {
+		for _, tc := range []struct {
+			name              string
+			joinNeedsRunner   bool
+			joinAttestsRunner bool
+			runnerMerges      bool
+			reviewWaits       bool
+			acceptWaits       bool
+			refused           bool
+		}{
+			{name: "runner's review waits, and the join attests runner", joinAttestsRunner: true, reviewWaits: true, refused: true},
+			{name: "control: runner's review waits, and the join needs runner", joinNeedsRunner: true, reviewWaits: true, refused: true},
+			{name: "the acceptance waits, and the join attests runner", joinAttestsRunner: true, acceptWaits: true, refused: true},
+			{name: "the acceptance waits, and the join needs runner", joinNeedsRunner: true, acceptWaits: true, refused: true},
+			{name: "control: runner's review waits, and runner merges apart from the join", runnerMerges: true, reviewWaits: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				producer := testserver.NewDependencyPlanIssue(t, tour, "api", "runner", "join", "runner-review", "accept")
+				consumer := testserver.NewDependencyPlanIssue(t, tour, "next")
+				tasks := func(waiting bool) []map[string]any {
+					join := check("join", "joiner", nil, "api")
+					join["merges"] = true
+					if tc.joinNeedsRunner {
+						join["needs"] = []string{"api", "runner"}
+					}
+					if tc.joinAttestsRunner {
+						join["attests"] = []string{"runner"}
+					}
+					review, accept := check("runner-review", "reviewer", []string{"runner"}), check("accept", "acceptance", nil, "runner-review")
+					if waiting && tc.reviewWaits {
+						review["needs"] = []string{consumer.Need("next")}
+					}
+					if waiting && tc.acceptWaits {
+						accept["needs"] = []string{"runner-review", consumer.Need("next")}
+					}
+					return []map[string]any{implementer("api", false), implementer("runner", tc.runnerMerges), join, review, accept}
+				}
+				prior := uuid.NewString()
+				apitest.WantStatus(t, "select the join and the checks of runner", tour.Serve(producer.Selection(t, prior, 2, tasks(false)...)), http.StatusOK)
+				apitest.WantStatus(t, "select a task of another issue that needs the join", tour.Serve(consumer.Selection(t, uuid.NewString(), 2,
+					apitest.GraphTask("next", producer.Need("join")))), http.StatusOK)
+				plan := uuid.NewString()
+				got := tour.Serve(producer.Selection(t, plan, 3, tasks(true)...))
+				if !tc.refused {
+					apitest.WantStatus(t, "select the review of runner that waits on the other issue", got, http.StatusOK)
+					producer.AssertSelected(t, plan)
+					return
+				}
+				apitest.AssertPlanDependencyRefusal(t, got, "cycle")
+				producer.AssertSelected(t, prior)
+			})
+		}
+	})
+}
+
 func TestSameBlockPlanSelectionsKeepOriginalChildExecution(t *testing.T) {
 	tour := testserver.NewRouteTour(t)
 	child := testserver.NewDependencyPlanIssue(t, tour, "work")

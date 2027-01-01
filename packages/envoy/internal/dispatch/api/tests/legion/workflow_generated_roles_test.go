@@ -769,17 +769,6 @@ func TestTaskPlanRefusesTransitiveMergeWaitCycles(t *testing.T) {
 				{"id": "second-review", "role": "reviewer", "attests": []string{"second"}, "needs": []string{"first-consumer"}},
 			},
 		},
-		{
-			name: "acceptance waits through the delivery of a join that attests its input",
-			tasks: []map[string]any{
-				{"id": "api", "role": "implementer", "merges": false},
-				{"id": "runner", "role": "implementer", "merges": false},
-				{"id": "runner-review", "role": "reviewer", "attests": []string{"runner"}},
-				{"id": "join", "role": "joiner", "merges": true, "needs": []string{"api"}, "attests": []string{"runner"}},
-				{"id": "next", "role": "implementer", "merges": true, "needs": []string{"join"}},
-				{"id": "accept", "role": "acceptance", "needs": []string{"runner-review", "next"}},
-			},
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1120,6 +1109,124 @@ func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
 	h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, ordinary, repo)
 	if after := f.Workflow(t); apitest.TaskSlotIn(t, after, merger.ID).LaunchReady {
 		t.Fatal("the merger kept its proof after the repository's recorded default-base revision changed")
+	}
+}
+
+const inputPull = apitest.SettlementPull + 1
+
+func joinedInputFixture(t *testing.T, tasks ...map[string]any) testserver.TaskSettlementFixture {
+	t.Helper()
+	f := testserver.NewTaskSettlementFixture(t, tasks...)
+	f.ServeTaskPullIdentity(apitest.SettlementRepo, inputPull)
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, inputPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, inputPull)
+	apitest.SeedExec(t, f.Database, "complete the attribution of the fixture's heads",
+		`update pull_request_heads set attribution_complete = true where repo = $1 and issue_key = $2`, apitest.SettlementRepo, f.Issue.Key)
+	return f
+}
+
+func passJoinedInputTasks(t *testing.T, f testserver.TaskSettlementFixture, tasks ...string) {
+	t.Helper()
+	for _, task := range tasks {
+		pull := apitest.SettlementPull
+		if strings.HasPrefix(task, "runner") {
+			pull = inputPull
+		}
+		_, pass := f.StartOn(t, task, apitest.SettlementRepo, pull, apitest.TaskWorkflowHead)
+		pass()
+	}
+}
+
+func readyGeneratedRoles(t *testing.T, f testserver.TaskSettlementFixture, authored ...string) []string {
+	t.Helper()
+	var ready []string
+	for _, slot := range generatedRoleSlots(f.Workflow(t), authored...) {
+		if slot.Ready {
+			ready = append(ready, slot.Role)
+		}
+	}
+	slices.Sort(ready)
+	return ready
+}
+
+// A join that attests its input checks that input itself, and the gate counts the join's pass as
+// the input's independent pass. Once the review of the join passes, the merger and the retro of the
+// join are ready. Control: the join that needs its input, whose review attests both.
+func TestTheMergeOfAJoinThatChecksItsInputStartsAfterTheReviewOfTheJoin(t *testing.T) {
+	t.Parallel()
+	for _, edge := range []string{"attests", "needs"} {
+		t.Run(edge, func(t *testing.T) {
+			t.Parallel()
+			review := map[string]any{"id": "join-review", "role": "reviewer", "attests": []string{"join"}}
+			if edge == "needs" {
+				review["attests"] = []string{"join", "runner"}
+			}
+			f := joinedInputFixture(t, map[string]any{"id": "runner", "role": "implementer", "merges": false},
+				map[string]any{"id": "join", "role": "joiner", "merges": true, edge: []string{"runner"}}, review)
+			authored := []string{"runner", "join", "join-review"}
+			passJoinedInputTasks(t, f, "runner", "join")
+			if ready := readyGeneratedRoles(t, f, authored...); len(ready) != 0 {
+				t.Fatalf("before the review of the join, the generated tasks %v are ready, want none", ready)
+			}
+			passJoinedInputTasks(t, f, "join-review")
+			if ready := readyGeneratedRoles(t, f, authored...); !slices.Equal(ready, []string{"merger", "retro"}) {
+				t.Fatalf("after the review of the join, the ready generated tasks are %v, want the merger and the retro", ready)
+			}
+		})
+	}
+}
+
+// After runner, its review, the join and the review of the join passed, a plan version adds accept,
+// which needs runner's review, and gives runner a new id through transfers or keeps its id. The
+// gate then asks for accept, which has not started, whether the join reaches runner by attests or
+// by needs.
+func TestAnAcceptanceAddedBesideARenameOfTheJoinsInputHoldsTheMerge(t *testing.T) {
+	t.Parallel()
+	for _, edge := range []string{"attests", "needs"} {
+		for _, rename := range []bool{false, true} {
+			name := edge
+			if rename {
+				name += "_renamed"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				plan := func(runner string, accept bool) []map[string]any {
+					tasks := []map[string]any{
+						{"id": runner, "role": "implementer", "merges": false},
+						{"id": "runner-review", "role": "reviewer", "attests": []string{runner}},
+						{"id": "join", "role": "joiner", "merges": true, edge: []string{runner}},
+						{"id": "join-review", "role": "reviewer", "attests": []string{"join"}},
+					}
+					if accept {
+						tasks = append(tasks, map[string]any{"id": "accept", "role": "acceptance", "needs": []string{"runner-review"}})
+					}
+					return tasks
+				}
+				f := joinedInputFixture(t, plan("runner", false)...)
+				passJoinedInputTasks(t, f, "runner", "runner-review", "join", "join-review")
+				gate := apidelivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
+				accepted := func(when string) bool {
+					t.Helper()
+					result, err := gate.ResultsAt(t.Context(), f.Issue.Key, apitest.TaskWorkflowHead, apitest.SettlementRepo, "", apitest.SettlementPull)
+					if err != nil || !result.Read {
+						t.Fatalf("%s: the gate read %+v, err=%v", when, result, err)
+					}
+					return result.AcceptancePassed
+				}
+				if !accepted("before the version with accept") {
+					t.Fatal("before the version with accept, the gate asks for an acceptance, want none")
+				}
+				body := map[string]any{"source": "default", "generation": 2, "tasks": plan("runner", true)}
+				if rename {
+					body["tasks"] = plan("runner-new", true)
+					body["transfers"] = []map[string]string{{"task": "runner", "binding": "runner-new"}}
+				}
+				apitest.WantStatus(t, "select the version with accept", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, body), http.StatusOK)
+				if accepted("with accept not started") {
+					t.Fatal("with accept not started, the gate says that the planned acceptance passed")
+				}
+			})
+		}
 	}
 }
 

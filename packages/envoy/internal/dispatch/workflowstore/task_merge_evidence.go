@@ -551,7 +551,11 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 	passed := make(map[string]bool, len(contributors))
 	unproved := make(map[string]string)
 	var missing []MissingEvidence
-	plannedChecks := w.MergePlanChecks(PlanTask(producer.Definition))
+	planned := PlanTask(producer.Definition)
+	if task := w.Plan.TaskByKey(producer.TaskKey); task != nil {
+		planned = *task
+	}
+	plannedChecks := w.MergePlanChecks(planned)
 	for _, task := range w.Plan.Tasks {
 		if !task.Checking() {
 			continue
