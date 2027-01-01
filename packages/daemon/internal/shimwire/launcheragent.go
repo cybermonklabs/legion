@@ -113,6 +113,8 @@ type LauncherAgent struct {
 	Turn         string               `json:"turn,omitempty"`
 	WantsTask    bool                 `json:"wantsTask,omitempty"`
 	Overdue      *LauncherOverdueCall `json:"overdue,omitempty"`
+
+	Unsaved *LauncherUnsaved `json:"unsaved,omitempty"`
 }
 
 // LauncherModelCall is the ID and the name of a LauncherOverdueCall that is a call of the model.
@@ -124,6 +126,11 @@ type LauncherOverdueCall struct {
 	Title        string    `json:"title,omitempty"`
 	Since        time.Time `json:"since"`
 	LimitSeconds int       `json:"limitSeconds"`
+}
+
+type LauncherUnsaved struct {
+	Since time.Time `json:"since"`
+	Error string    `json:"error"`
 }
 
 type LauncherTaskLaunch struct {
