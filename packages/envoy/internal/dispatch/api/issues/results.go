@@ -127,6 +127,7 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		issuekit.Of(s.Server).SettleCheckDefectsOf(r.Context(), request.check.IssueKey)
 	}
 	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
+	written.result.NotCounted = s.declaredNotCounted(r.Context(), written.check, written.result.CommitSHA)
 	notice, notTaken := s.answerRole(request.issueKey, request.input.Role, written.role, written.result.Session)
 	core.WriteJSON(w, http.StatusCreated, checkResultRecorded{
 		Line:         checkResultLine(written.check, written.result, request.words),

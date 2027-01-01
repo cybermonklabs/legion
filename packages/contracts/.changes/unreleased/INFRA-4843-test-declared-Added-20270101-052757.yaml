@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `CHECK_DECLARED_BY_TEST` (409) is a refusal code of `/issues/{key}/result-carries` and its dry
+  run: a test declares the check, so CI's test reports decide it at each commit. The results reads'
+  check blocks gain an optional `report` (`CheckReport`) for a check that a test declares.
+time: 2027-01-01T05:27:57Z
+custom:
+  Issue: INFRA-4843

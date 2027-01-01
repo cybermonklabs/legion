@@ -3,6 +3,7 @@ package issues
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -170,18 +171,42 @@ func refuseCarryOfTestDeclaredCheck(ctx context.Context, q core.Queryer, check R
 	}
 	reports := checkkit.NewTestReports(q)
 	for _, commit := range commits {
-		head := checkkit.TestReportHead{Repo: pull.RowRepo(), Number: pull.Number, Commit: commit, Current: commit == pull.HeadSHA}
-		list, err := reports.Declarations(ctx, check.IssueKey, head)
+		tests, err := declaringTests(ctx, reports, check, pull, commit)
 		if err != nil {
 			return err
 		}
-		if tests := list[check.BlockID]; len(tests) > 0 {
+		if len(tests) > 0 {
 			return core.Errorf(apicode.CheckDeclaredByTest,
 				"check %s is declared at %s by %s, so CI's test reports decide it at each commit and its pass does not carry",
 				check.BlockID, commit, strings.Join(tests, ", "))
 		}
 	}
 	return nil
+}
+
+func (s *Server) declaredNotCounted(ctx context.Context, check ResolvedCheck, commit string) string {
+	if !checkkit.TestReportsDecide(check.Attributes) || s.Deps.Store == nil || s.Deps.Attributor == nil {
+		return ""
+	}
+	pool := s.Deps.Store.Pool
+	heads, err := s.Deps.Attributor.HeadsAttributedTo(ctx, pool, check.IssueKey, delivery.HeadAnswers{}, nil, &[2]string{commit, commit})
+	if err == nil && len(heads) > 0 {
+		var tests []string
+		if tests, err = declaringTests(ctx, checkkit.NewTestReports(pool), check, heads[0], commit); err == nil && len(tests) > 0 {
+			return checkkit.TestReportEvidence{Declared: tests}.NotCounted()
+		}
+	}
+	if err != nil {
+		slog.Warn("dispatch: read the test declarations of a recorded result's check",
+			"issue", check.IssueKey, "check", check.BlockID, "commit", commit, "error", err)
+	}
+	return ""
+}
+
+func declaringTests(ctx context.Context, reports *checkkit.TestReports, check ResolvedCheck, pull delivery.AttributedHead, commit string) ([]string, error) {
+	head := checkkit.TestReportHead{Repo: pull.RowRepo(), Number: pull.Number, Commit: commit, Current: commit == pull.HeadSHA}
+	list, err := reports.Declarations(ctx, check.IssueKey, head)
+	return list[check.BlockID], err
 }
 
 // refuseCarryByItsImplementer refuses a carry from from when the carrying session filed the accepted

@@ -42,7 +42,9 @@ Use a server that offers it, or run the check and record a fresh result.
 - `CHECK_PROVED_BY_CI`: A check that names a continuous integration (CI) job needs a new result at the new commit.
 
 - `CHECK_CANNOT_BE_CARRIED`: A check that reads production or another live system needs a new result.
-  Results from tests that declare the check also do not carry to another commit.
+
+- `CHECK_DECLARED_BY_TEST`: A test declares the check at the earlier or the new commit, so CI's test reports decide it at each commit.
+  A test report's result does not carry, and Dispatch does not count an agent's result of such a check.
 
 - `CARRY_BY_IMPLEMENTER`: The session that filed the accepted report delivering the earlier commit to its pull request does not carry that commit's pass.
   An implementer does not authorize reuse for its own merge: the tester decides, or the reviewer where there is no tester, or the merger for its merge of the base.
