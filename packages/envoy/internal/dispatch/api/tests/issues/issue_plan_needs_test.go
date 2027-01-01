@@ -3,12 +3,18 @@
 package issues_test
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -108,7 +114,7 @@ func namesIssue(body, key string) bool {
 
 func TestHistoricalIssueNamesItsCurrentPlanNeedsAsAbsent(t *testing.T) {
 	apitest.UseQualifiedPlanWriter(t)
-	tour := testserver.NewRouteTour(t)
+	tour := testserver.NewRouteTourTracing(t, historicalIssueBatchError{t: t})
 	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
 	waiter, _, outgoing := storedQualifiedNeed(t, tour)
 	private := testserver.NewDependencyPlanIssue(t, tour, "private-work")
@@ -179,7 +185,7 @@ func TestHistoricalIssueNamesItsCurrentPlanNeedsAsAbsent(t *testing.T) {
 
 func TestIssueReadsLeaveOutABlockedIssueTheReaderCannotSee(t *testing.T) {
 	t.Parallel()
-	tour := testserver.NewRouteTour(t)
+	tour := testserver.NewRouteTourTracing(t, historicalIssueBatchError{t: t})
 	blocker, visible, hidden := testserver.NewDependencyPlanIssue(t, tour, "work"), testserver.NewDependencyPlanIssue(t, tour, "work"), testserver.NewDependencyPlanIssue(t, tour, "work")
 	for _, waiter := range []testserver.DependencyPlanIssue{visible, hidden} {
 		apitest.WantStatus(t, "block "+waiter.Issue.Key, waiter.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
@@ -421,4 +427,24 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 			t.Errorf("GET %s as bob exposed the private waiter or lost blocker evidence: %s", path, body)
 		}
 	})
+}
+
+type historicalIssueBatchError struct {
+	apitest.RequestTracer
+	t *testing.T
+}
+
+func (probe historicalIssueBatchError) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	probe.RequestTracer.TraceBatchQuery(ctx, conn, data)
+	var pgErr *pgconn.PgError
+	if !errors.As(data.Err, &pgErr) || pgErr.Code != "22P02" {
+		return
+	}
+	var types []string
+	for _, arg := range data.Args {
+		types = append(types, fmt.Sprintf("%T", arg))
+	}
+	sql := strings.Join(strings.Fields(data.SQL), " ")
+	probe.t.Logf("historical one-trip PostgreSQL error: SQLSTATE=%s message=%q detail=%q where=%q type=%q args=%v\n%s",
+		pgErr.Code, pgErr.Message, pgErr.Detail, pgErr.Where, pgErr.DataTypeName, types, sql)
 }
