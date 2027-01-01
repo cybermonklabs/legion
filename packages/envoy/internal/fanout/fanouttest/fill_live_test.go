@@ -78,21 +78,58 @@ func onLists(t *testing.T, ctx context.Context, conn *nats.Conn, w *Window, fill
 	return err
 }
 
+// filledRig fills new servers where a lead moved by itself. It ends such a filling at once: an answer that the
+// move lost would hold it for a minute.
+func filledRig(t *testing.T, ctx context.Context, w *Window, f *Filling) (*Rig, *nats.Conn, *Filled, *FillRecord) {
+	t.Helper()
+	for try := 1; ; try++ {
+		rig, conn, made := startedRig(t, ctx, t.TempDir())
+		rec := f.Record()
+		filling, void := context.WithCancelCause(ctx)
+		done, watched := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(watched)
+			for {
+				select {
+				case <-done:
+					return
+				case <-time.After(250 * time.Millisecond):
+				}
+				if leads, err := rig.ReadLeads(ctx); err == nil && leads.MovedSince(made) != "" {
+					void(fmt.Errorf("%w: %s", ErrVoid, leads.MovedSince(made)))
+					return
+				}
+			}
+		}()
+		var filled *Filled
+		err := onLists(t, ctx, conn, w, func() (err error) { filled, _, err = f.Write(filling, rig, "n2", made, rec); return err })
+		close(done)
+		<-watched
+		if err == nil {
+			void(nil)
+			return rig, conn, filled, rec
+		}
+		err = errors.Join(err, context.Cause(filling))
+		if !errors.Is(err, ErrVoid) || try == 3 {
+			t.Fatalf("the filling: %v", err)
+		}
+		t.Logf("filling new servers, since a lead moved by itself: %v", err)
+		if err := rig.Stop(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestAFillingGivesTheStoresThatItPlanned(t *testing.T) {
 	t.Parallel()
-	ctx, dir := testnats.Context(t), t.TempDir()
-	drops := kernelDrops(t, dir)
-	rig, conn, made := startedRig(t, ctx, dir)
+	ctx := testnats.Context(t)
+	drops := kernelDrops(t, t.TempDir())
 	w, day := fillWindow(t)
 	f, err := PlanFilling(w, day, smallFill)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := f.Record()
-	var filled *Filled
-	if err := onLists(t, ctx, conn, w, func() (err error) { filled, _, err = f.Write(ctx, rig, "n2", made, rec); return err }); err != nil {
-		t.Fatalf("the filling: %v", err)
-	}
+	rig, conn, filled, rec := filledRig(t, ctx, w, f)
 	if len(filled.Rows) != 40 || filled.LastCopy != uint64(len(f.Copies)) || rec.LargestRow < 2000 || rec.RowBytes < 500 || rec.MailboxBytes < 13*8<<20 {
 		t.Fatalf("the filling: %d rows up to copy %d, %+v", len(filled.Rows), filled.LastCopy, rec)
 	}
