@@ -1,0 +1,14 @@
+# nats-catchup-answer-cannot-ask-its-end: the answering login may not ask when its own connection ends, so the read service never knows it and gives no session its mail.
+# package: ./natsgrant/
+# must fail: TestTheReadServicesGrantsAreExactly
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -53,7 +53,7 @@
+ 		subscribe = append(subscribe, native.CatchupPrefix+verb+".session.*.* "+CatchupQueue)
+ 	}
+ 	return built(Permissions{
+-		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", LoginSubject},
++		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>"},
+ 		Subscribe: append(subscribe, CatchupAnswerInbox+".>"),
+ 	})
+ }

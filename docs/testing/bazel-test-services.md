@@ -1,6 +1,6 @@
 # Optional servers for a target
 
-`go_test`, `harness_test` and `deadline_test` (and so `with_tools_test`, which passes it on) accept `services = ["postgres"]`, `["postgres17"]`, `["postgres_bun"]`, `["postgres_large"]`, `["postgres_pg_stat"]`, `["seaweedfs"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations.
+`go_test`, `harness_test` and `deadline_test` (and so `with_tools_test`, which passes it on) accept `services = ["postgres"]`, `["postgres17"]`, `["postgres_bun"]`, `["postgres_large"]`, `["seaweedfs"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations.
 `bun_test` uses the same wrapper.
 `bazel/go/services.bzl` maps each name to its server and the environment variables its tests read.
 The macros wrap an opted-in target in a `rules_itest` `service_test`.
@@ -13,7 +13,7 @@ A `go_test_part` inherits its base's services unless it selects its own.
 A `go_test_part` with `shared = True` runs its base's inner Go test, compiled and linked once, under a deadline wrapper of its own, and takes `tools`, `images` and `check` as other parts do.
 `bazel/tools/with-tools.sh` puts declared tools first on `PATH` and loads images before the binary runs; for a part with services, `<name>_run` does this after the services start.
 With a check, `bazel/go/wrapper.sh` runs the binary and then the check over its log.
-That deadline is the part's own, else its base's: a shared part of a base whose wrapper has no deadline names one, and `shared_deadline_refusal` in `bazel/go/defs.bzl` gives the refusal, which `bazel/go/testdata/wrapped/contract.bzl` holds.
+That deadline is the part's own, else its base's: a shared part of a base whose wrapper has no deadline names one, and `shared_deadline_refusal` in `bazel/go/defs.bzl` gives the refusal.
 For a Bun target, the service wrapper runs `<name>_inner`, the manual sh_test of `bazel/bun/runner.sh` (of `bazel/tools/with-tools.sh` around it when the target names tools); the wrapper carries the runner's args and env, as a `harness_test`'s does, and both are built by `bazel/sh/defs.bzl`'s `service_runner_test`.
 `bun_test` also takes `tools` (`bazel/tools/defs.bzl`): `with_tools_test` runs the runner under `bazel/tools/with-tools.sh`, so the declared tools are first on `PATH` and in their variables before the runner copies anything.
 PostgreSQL services require SCRAM password authentication over TCP and use PostgreSQL's supported password-hashing defaults.
@@ -129,18 +129,23 @@ They restore nothing else outside `events`, so a check of what a migration makes
 Its build fails where the base holds no schema file at all, as after a move of the directory.
 The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
 `clickhouse_claims`, `clickhouse_migrated`, `clickhouse_volume_migrated`, `clickhouse_volume_timeline` and `clickhouse_volume_timeline_held` use `//bazel/clickhouse:state_migrated`.
+`clickhouse_replicas_first_migrated` restores that state on the first of two replicas only, and its test joins the second one to the store.
 `clickhouse_migrated_in_memory` uses `state_change_base`: despite its name, its store always lacks at least one migration.
-`clickhouse_before_phase_session_end`, `clickhouse_before_starting_state`, `clickhouse_before_unknown_intervals` and `clickhouse_volume_before_check_attempts` each use the cutoff fixture of their name.
+`clickhouse_before_phase_session_end`, `clickhouse_before_public_views_events_quota`, `clickhouse_before_starting_state`, `clickhouse_before_unknown_intervals` and `clickhouse_volume_before_check_attempts` each use the cutoff fixture of their name.
+The tests of the migration runner (`TestTheRunnerRecordsWhenItAppliedEachVersion`, `TestTheMigrationsApplyBeforeTheCIStreamExists`, `TestTwoRunnersApplyEachVersionOnceUnderTheKey` and `TestARunnerThatLostItsKeySendsNoFurtherStatement`) start from `clickhouse_before_public_views_events_quota`, one test to a target, and apply the migrations that its store lacks, the two newest when it was set.
+Each new migration adds its own time to theirs: when they apply more than about five, move their cutoff forward, and leave at least two to apply, so that the two runners race over more than one version and the runner that loses its key after its first version leaves at least one to the other.
 `clickhouse_claims` caps the server at 3.2 GiB of memory, the services with `volume` in their name at 1.6 GiB, and the others at 819 MiB.
 Each service that restores a state sets `TELEMETRY_CLICKHOUSE_STATE` so the first `telemetrytest.Start` keeps the restored store and `Migrate` skips migrations already applied.
 A later `Start` in the same binary, for example under `-test.count` or in a second top-level test, clears the store, and the test applies the migrations that it needs again, unless it sets `KeepSchema`, or its service also names the state in `TELEMETRY_CLICKHOUSE_BACKUP_RUNFILE` (with the state in the service's `data`).
 Then a later `Start` on one server clears the store and restores the same backup and startup file (`telemetrytest.RestoreStore`), so each test of the target starts from the store the first one got; `clickhouse_volume_timeline` and `clickhouse_volume_timeline_held` do this.
-A store on two replicas is always cleared and migrated again.
+A later `Start` on two replicas always clears the store, and the test applies the migrations again.
 The two tests of the later migrations fail at a later `Start` instead, because they need the prepared store: repeat them with `--runs_per_test`.
 So a test saves that time where it is the first of its target to start the store, where the tests of the target share one store, or where its service names its backup.
 Before the first restore, the launcher reads the ClickHouse executable in 16 parts at once.
 On a busy disk, a server that reads the executable one page at a time for its integrity check can spend most of the test waiting for it.
-After eight seconds the launcher tells the readers to stop and gives them one second to exit before it kills them.
+After eight seconds, the timeout sends a stop signal to the shell that started the readers.
+That shell kills its readers and waits for them to exit.
+The timeout kills the whole group if the shell is still running one second later.
 The server starts even if a reader fails or the launcher cannot write the warning.
 The server still checks its executable, and the read and restore count against the test's time limit.
 The `clickhouse` service starts empty and each test applies its migrations.

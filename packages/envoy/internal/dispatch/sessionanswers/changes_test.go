@@ -126,7 +126,7 @@ func (f *answersFixture) askNamed(t *testing.T, question string) *fixtureAsk {
 func (f *answersFixture) retract(ask *fixtureAsk, at time.Time, topics ...string) {
 	ask.State, ask.Answer = "resolved", nil
 	ask.Resolution = &model.AskResolution{Kind: "retracted", Reason: "removed from the document in version 3", Actor: settlement, At: at}
-	f.exec(`update asks set state = 'resolved', answer = null, resolution = $2 where id = $1`, ask.ID, f.encode(ask.Resolution))
+	f.exec(`select by_hand.settle($1, 'resolved', null, $2)`, ask.ID, f.encode(ask.Resolution))
 	f.event(ask.owner, "ask.resolved", settlement, model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}, ""), at, topics...)
 }
 

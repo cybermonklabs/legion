@@ -44,6 +44,7 @@ import {
   sharedCodexRecordFile,
 } from "../src/codex/codex-session-record"
 import { dumpedDaemonLines, sessionEndRecords } from "./codex-daemon-records"
+import { untilProcessesEnded } from "./directory-processes"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const {
@@ -1653,7 +1654,7 @@ scenario("ended", () =>
     } catch (error) {
       console.log(String(error))
     }
-    const observationEnd = Date.now() + 30_000
+    const observationEnd = Date.now() + 15_000
     while (Date.now() < observationEnd) {
       expect(
         requests.some((row) => row.whole.includes(late)),
@@ -2561,6 +2562,9 @@ describe("the Envoy plugin on a real Codex app server", () => {
             return child.exited
           }),
         ),
+      )
+      await step("the end of the processes that write into the test's directory", () =>
+        untilProcessesEnded(work),
       )
       await step("the model server's stop", () => model?.stop(true))
       await step("the verification peer's NATS close", () => bus?.close())

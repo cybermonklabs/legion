@@ -74,7 +74,7 @@ func writeAskAnswer(t *testing.T, tx pgx.Tx, ask *model.Ask, user string, select
 		t.Fatalf("encode the ask's answer: %v", err)
 	}
 	if _, err := tx.Exec(context.Background(), `
-		update asks set answer = $2, state = 'answered' where id = $1::uuid
+		select by_hand.settle($1::uuid, 'answered', $2)
 	`, ask.ID, encoded); err != nil {
 		t.Fatalf("write the ask's answer: %v", err)
 	}
@@ -465,7 +465,7 @@ func TestTheReconciliationIndexesAnAskOwedItsParts(t *testing.T) {
 	if want := []OwedItemBlock{{Kind: ItemAsk, ID: askID}}; !slices.Equal(owed, want) {
 		t.Fatalf("the items owed a block index = %v, want %v", owed, want)
 	}
-	indexed, err := IndexOwedItemBlocks(ctx, database.Pool, owed[0], testOrigins)
+	indexed, err := IndexOwedItemBlocks(ctx, database.Pool.Begin, owed[0], testOrigins)
 	if err != nil || !indexed {
 		t.Fatalf("index the owed ask = %v, %v; want it indexed", indexed, err)
 	}
@@ -476,7 +476,7 @@ func TestTheReconciliationIndexesAnAskOwedItsParts(t *testing.T) {
 	if again, err := OwedItemBlocks(ctx, database.Pool, 10); err != nil || len(again) != 0 {
 		t.Fatalf("the items owed after the index = %v, %v; want none", again, err)
 	}
-	if indexed, err := IndexOwedItemBlocks(ctx, database.Pool, owed[0], testOrigins); err != nil || indexed {
+	if indexed, err := IndexOwedItemBlocks(ctx, database.Pool.Begin, owed[0], testOrigins); err != nil || indexed {
 		t.Fatalf("index the ask again = %v, %v; want nothing indexed", indexed, err)
 	}
 }

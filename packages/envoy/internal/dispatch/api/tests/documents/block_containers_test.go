@@ -541,7 +541,7 @@ func TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes(t *t
 		if content != number+"\\\nb" {
 			t.Fatalf("paragraph %d, %q, with %q taken off is %q, want %q", index, text, prefix, content, number+"\\\nb")
 		}
-		want := pmdoc.DisplayJSON(content, pmdoc.DisplayLatest)
+		want := pmdoc.DisplayJSONWithout(content, pmdoc.DisplayLatest, nil)
 		var root apitest.FootnotedTreeNode
 		if err := json.Unmarshal(want, &root); err != nil {
 			t.Fatalf("decode the tree %s: %v", want, err)

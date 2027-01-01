@@ -150,8 +150,7 @@ func (l *cutLooks) writeLost(ctx context.Context) error {
 		}
 	}
 	err = logindb.InTx(ctx, l.ends.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
-		_, err := l.ends.WriteAll(ctx, tx, ended)
-		return err == nil, err
+		return true, l.ends.WriteAll(ctx, tx, ended)
 	})
 	if err != nil {
 		return err

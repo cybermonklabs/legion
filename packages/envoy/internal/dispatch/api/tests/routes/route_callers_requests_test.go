@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -26,15 +27,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type callerRequest func(t *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt
+
+func (built *callerBuilt) nameNewSession() string {
+	session := "ses_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	built.send.target = strings.Replace(built.send.target, built.target.session, session, 1)
+	built.target.session = session
+	return session
+}
 
 func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest {
 	t.Helper()
@@ -99,7 +110,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 					t.Fatal(err)
 				}
 				defer tx.Rollback(ctx)
-				stored, err := goingrun.Read(ctx, tx, run, "alice")
+				stored, err := goingrun.Read(ctx, tx, run, person)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -124,15 +135,18 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				}
 				send := callerSend{method: http.MethodPut, target: "/api/v2/going-runs/" + run}
 				if reversal {
-					stopped := w.tour.Send(t, w.tour.RequireMounted(t, http.MethodPut, "/going-runs/{id}/state"),
-						testserver.TourRequest{Path: map[string]string{"id": run}, Body: map[string]string{"state": "stopped"}, As: testserver.TourBearer(w.tour.PersonToken)}, "")
+					stop := callerSend{method: http.MethodPut, target: send.target + "/state", body: map[string]string{"state": "stopped"},
+						header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}.Request(t, "", "")
+					stop.Header.Set(identity.IAPAssertionHeader, signed.iapAssertion)
+					stopped := httptest.NewRecorder()
+					signed.handler.ServeHTTP(stopped, stop)
 					if stopped.Code != http.StatusOK {
 						t.Fatalf("finish the reversal's run: %d %s", stopped.Code, stopped.Body)
 					}
 					send.target += "/reversal"
 				} else {
 					send.target += "/plan-review"
-					send.body = api.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version,
+					send.body = apiMoveGoing.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version,
 						Rows: []goingplan.Tick{{Row: 0, Tick: new(true)}}}
 				}
 				return send
@@ -147,7 +161,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		add(name, request)
 		written[name] = nil
 	}
-	for name, step := range callerTourWrites() {
+	for name, step := range callerTourWrites(testserver.TourSteps()) {
 		if _, ok := written[name]; !ok {
 			add(name, callerTourWrite(step, name))
 		}
@@ -166,7 +180,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		requests["GET "+version+"/request-keys/{key}/received"] = func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 			return w.readsBuild(m, func(t *testing.T) callerSend {
-				return callerSend{method: http.MethodGet, target: version + "/request-keys/" + testserver.ReceivingRequestKey(t, w.served, "caller-") + "/received"}
+				return callerSend{method: http.MethodGet, target: version + "/request-keys/" + apitest.ReceivingRequestKey(t, w.Set, "caller-") + "/received"}
 			})
 		}
 	}
@@ -194,6 +208,34 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 			}
 		}
 	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		name := http.MethodPost + " " + version + "/broadcasts"
+		if build, ok := requests[name]; ok {
+			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+				made := build(t, w, m)
+				testcleanup.Add(t, w.sessionPlace(t, apitest.TourRecipient))
+				return func(t *testing.T) callerBuilt {
+					w.tour.Project(t)
+					built := made(t)
+					w.placeSession(t, apitest.TourRecipient, built.target.project)
+					return built
+				}
+			}
+		}
+	}
+	if build, ok := requests[callerAgentMark]; ok {
+		requests[callerAgentMark] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+			made := build(t, w, m)
+			takeBackFilledPairs(t, w)
+			return func(t *testing.T) callerBuilt {
+				w.tour.Project(t)
+				built := made(t)
+				session := built.nameNewSession()
+				w.placeSession(t, session, built.target.project)
+				return built
+			}
+		}
+	}
 	for _, name := range callerIssueCreateMounts {
 		if build, ok := requests[name]; ok {
 			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
@@ -212,9 +254,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				made := build(t, w, m)
 				return func(t *testing.T) callerBuilt {
 					built := made(t)
-					session := "ses_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
-					built.send.target = strings.Replace(built.send.target, built.target.session, session, 1)
-					built.target.session = session
+					session := built.nameNewSession()
 					if err := access.TieSession(t.Context(), w.database.Pool, session, apitest.DrivePerson); err != nil {
 						t.Fatalf("tie %s to a person who is no caller's: %v", session, err)
 					}
@@ -405,7 +445,7 @@ func callerWorkflowWait(_ *testing.T, w *callerWorld, mount callerMount) func(*t
 			f.Answer(t, ask, f.Person, "Ship the release branch.", nil)
 			answer := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.answered")
 			return callerSend{method: mount.method, target: f.Path + "/workflow/waits/" + wait + "/acknowledgement",
-				body: api.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"}}
+				body: legion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"}}
 		}
 		ask := f.Open(t)
 		opened := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.opened")
@@ -487,7 +527,7 @@ func callerGET(drive apitest.RowDrive) callerRequest {
 		return w.readsBuild(mount, func(t *testing.T) callerSend {
 			target := cmp.Or(drive.StepReportTarget, drive.Target)
 			if (strings.Contains(target, "$workflow") || strings.Contains(target, "$liveLaunch")) && w.drive.Values["workflowIssue"] == "" {
-				w.drive.SeedWorkflowReads(t)
+				w.seedWorkflowReads(t)
 			}
 			if strings.Contains(target, "$outsideExecutor") && w.drive.Values["outsideExecutor"] == "" {
 				w.drive.SeedOutsideGrantRead(t)
@@ -511,6 +551,24 @@ func callerGET(drive apitest.RowDrive) callerRequest {
 	}
 }
 
+func (w *callerWorld) seedWorkflowReads(t *testing.T) {
+	t.Helper()
+	private := slices.Contains(w.strings(t, `select key from projects where visibility = $1`, model.ProjectPrivate), apitest.DriveProject)
+	show := func(visibility string) {
+		apitest.AccessWrite(t, w.database, "make "+apitest.DriveProject+" "+visibility, func(tx pgx.Tx) error {
+			_, _, err := access.SetVisibility(t.Context(), tx, w.deps.Events, apitest.DriveProject, visibility, model.Actor{Kind: "user", ID: "alice"})
+			return err
+		})
+	}
+	if private {
+		show(model.ProjectPublic)
+	}
+	w.drive.SeedWorkflowReads(t)
+	if private {
+		show(model.ProjectPrivate)
+	}
+}
+
 func callerNamesOf(text string) []string {
 	var names []string
 	os.Expand(text, func(name string) string {
@@ -524,7 +582,7 @@ func (w *callerWorld) freshGETValue(t *testing.T, name string) string {
 	t.Helper()
 	ctx := context.Background()
 	if name == "going" {
-		alice, _, err := api.ServerOptionalActorForTest(w.served, callerCookie("alice")(t, w, callerSend{method: http.MethodGet, target: "/api/v1/whoami"}, callerTarget{}))
+		alice, _, err := api.ServerOptionalActorForTest(w.served, callerCookie("alice")(t, w, callerSend{method: http.MethodGet, target: "/api/v2/me"}, callerTarget{}))
 		if err != nil {
 			t.Fatalf("resolve alice's browser: %v", err)
 		}
@@ -546,9 +604,9 @@ func (w *callerWorld) freshGETValue(t *testing.T, name string) string {
 	return ""
 }
 
-func callerTourWrites() map[string]testserver.TourStep {
+func callerTourWrites(tour []testserver.TourStep) map[string]testserver.TourStep {
 	chosen := map[string]testserver.TourStep{}
-	for _, step := range testserver.TourSteps() {
+	for _, step := range tour {
 		if step.Method == http.MethodGet {
 			continue
 		}
