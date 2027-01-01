@@ -478,7 +478,8 @@ func runReplayPackage(out io.Writer, tree, buildDir, binary, migrationsDir, pkg 
 	// alternative that starts with / must come after replayTestSkip, or the two old catalog assertions
 	// would run; it skips each subtest one level down whose own name its second element matches, with
 	// every subtest below it. go test rewrites each element as it rewrites a subtest name, so skip holds
-	// go test's names, with the literal text \a for a control character and not a regexp escape.
+	// go test's names: a raw non-printing rune would become an escape such as \a, which matches the rune
+	// and not the text \a in the name, or \u00ad, which regexp refuses, so the test binary exits.
 	pattern := replayTestSkip
 	if len(skip) > 0 {
 		pattern += "|/^(" + strings.Join(replayQuoted(skip), "|") + ")$"
