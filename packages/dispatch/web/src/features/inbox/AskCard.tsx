@@ -45,6 +45,7 @@ import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
 import { PANE_FILL, usePaneScroll } from "./pane-scroll";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
+import type { RequestHold, VersionsRead } from "./version-hold";
 
 interface DecisionQuestionPlaceProps {
   readonly slot: HTMLElement | null;
@@ -111,9 +112,8 @@ interface AskCardParts {
   documents?: ReactNode;
   // biome-ignore lint/plugin/free-element-prop: Approve and Request changes, which the Inbox draws and the card holds at its foot
   approvalFoot?: (foot: ApprovalFootPress) => ReactNode;
-  approvalHold?: string | null;
-  approvalHoldQuiet?: boolean;
-  approvalVersionHeld?: boolean;
+  approvalHold?: RequestHold | null;
+  approvalRead?: VersionsRead | undefined;
   changesHold?: string | null;
   getAskThread?: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
@@ -155,8 +155,7 @@ export const AskCard = memo(function AskCard({
   documents,
   approvalFoot,
   approvalHold = null,
-  approvalHoldQuiet = false,
-  approvalVersionHeld = false,
+  approvalRead,
   changesHold = null,
   getAskThread: getThread = getAskThread,
   initialThread,
@@ -189,7 +188,8 @@ export const AskCard = memo(function AskCard({
     onChangeEnd,
     readThread: nearScreen && !documentLoading,
     takeInitialChangeFocus,
-    versionHeld: approvalVersionHeld,
+    approvalHold: approvalFoot === undefined ? null : approvalHold,
+    versionsRead: approvalFoot === undefined ? undefined : approvalRead,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
   const [referencesOpen, setReferencesOpen] = useState(false);
@@ -328,8 +328,6 @@ export const AskCard = memo(function AskCard({
       documentPanel={documentPanel}
       documents={documents}
       approvalFoot={approvalFoot}
-      approvalHold={approvalHold}
-      approvalHoldQuiet={approvalHoldQuiet}
       changesHold={changesHold}
       holdsFoot={paneHoldsFoot && head !== undefined && completed === null}
       documentLink={documentLink}

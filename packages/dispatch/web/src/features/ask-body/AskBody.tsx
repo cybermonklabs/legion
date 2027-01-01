@@ -130,10 +130,12 @@ type AnswerRefusalName = "answer" | "anyway" | "approve" | "askBack" | "changes"
 
 export interface ApprovalFootPress {
   readonly held: boolean;
+  readonly hold: string | null;
   readonly note: () => string;
   readonly onRefusedPress: () => void;
   readonly refusal: string | null;
   readonly refusalShownBy: string | undefined;
+  readonly versionHeld: boolean;
 }
 
 const OUTLINE_FIELD = `min-w-0 text-page-ink ${lineBoxFlush} forced-colors:outline-1 forced-colors:outline-solid forced-colors:has-[textarea:focus-visible]:outline-none`;
@@ -274,8 +276,6 @@ export interface AskBodyProps {
   documents?: ReactNode;
   // biome-ignore lint/plugin/free-element-prop: Approve and Request changes, which the Inbox draws and the card holds at its foot
   approvalFoot?: (foot: ApprovalFootPress) => ReactNode;
-  approvalHold?: string | null;
-  approvalHoldQuiet?: boolean;
   changesHold?: string | null;
   holdsFoot?: boolean;
   framed?: boolean;
@@ -306,8 +306,6 @@ export function AskBody({
   documentPanel,
   documents,
   approvalFoot,
-  approvalHold = null,
-  approvalHoldQuiet = false,
   changesHold = null,
   holdsFoot = false,
 
@@ -333,6 +331,7 @@ export function AskBody({
     answerOut,
     answerPlaceholder,
     answerRefusal,
+    approveRefusal,
     answers,
     askChanged,
     askedBack,
@@ -356,7 +355,6 @@ export function AskBody({
     onFormAttached,
     otherSelected,
     questionBackOut,
-    questionBackRefusal,
     questionLabel,
     reasonFieldShownBefore,
     reasonRequired: changesPicked,
@@ -377,12 +375,15 @@ export function AskBody({
     toggleOther,
     submitGuard,
     threadQuery,
+    unsentAfterAnswer,
     unsentAnswer,
     upload,
+    versionHeldNow,
+    versionHold,
+    versionHoldQuiet,
     words,
   } = form;
   const reasonRequired = changesPicked && approvalAwaits;
-  const versionHold = approvalFoot === undefined ? null : approvalHold;
   const ownChangesHold = approvalFoot === undefined || versionHold !== null ? null : changesHold;
   const answerHold = versionHold ?? (reasonRequired ? ownChangesHold : null);
   const resendHold = versionHold ?? (resendsChanges ? ownChangesHold : null) ?? documentRefusal;
@@ -795,10 +796,12 @@ export function AskBody({
               {menu.splitButton({ look: "card", menuOnly: true })}
               {approvalFoot({
                 held: questionBackOut || uploading,
+                hold: versionHold,
                 note: words.read,
                 onRefusedPress: refusedPress.approve,
-                refusal: versionHold ?? questionBackRefusal,
+                refusal: approveRefusal,
                 refusalShownBy: reasonId.approve,
+                versionHeld: versionHeldNow,
               })}
               {changesOption === undefined ? null : (
                 <RefusableButton
@@ -875,10 +878,7 @@ export function AskBody({
                 : {
                     answer: menu.asksBack ? null : (answerHold ?? answerRefusal),
                     anyway: null,
-                    approve:
-                      approvalFoot === undefined || reasonRequired
-                        ? null
-                        : (versionHold ?? questionBackRefusal),
+                    approve: approvalFoot === undefined || reasonRequired ? null : approveRefusal,
                     askBack: clarificationRefusal,
                     changes: reasonRequired ? null : ownChangesHold,
                   }
@@ -886,7 +886,7 @@ export function AskBody({
           shownAtOnce={
             (reasonRequired || documentRefusal !== null) && !menu.asksBack
               ? ["answer"]
-              : versionHold === null || approvalHoldQuiet
+              : versionHold === null || versionHoldQuiet
                 ? ["changes"]
                 : ["approve"]
           }
@@ -983,7 +983,9 @@ export function AskBody({
             className="mt-3"
             testId="ask-unsent-answer"
             text={unsentAnswer}
-            why={ASK_CARD_WORDS.unsent_answer}
+            why={
+              unsentAfterAnswer ? ASK_CARD_WORDS.unsent_after_answer : ASK_CARD_WORDS.unsent_answer
+            }
           />
         )}
         {answerFailure !== null ? (

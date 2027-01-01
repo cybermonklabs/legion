@@ -17,11 +17,29 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 		return err
 	}
 	for _, launch := range launches {
+		if err := w.markSettledTask(ctx, snapshot, launch); err != nil {
+			return err
+		}
 		if err := w.settleTaskDelivery(ctx, snapshot, launch); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// markSettledTask stores whether the agent of a launch is done with its task, for the readers of the record that must not
+// disturb one that is (record.LiveTaskWorkers). A report that Dispatch accepted settles its task: Dispatch returns no
+// report of a task.
+func (w *workflowRuntime) markSettledTask(ctx context.Context, snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch) error {
+	a, found := taskAttemptOf(snapshot, launch.Attempt)
+	if !found {
+		return nil
+	}
+	settled := !a.Current || taskReportReceipted(a, launch)
+	if settled == launch.Settled {
+		return nil
+	}
+	return w.bootStore.MarkTaskLaunchSettled(ctx, launch, settled)
 }
 
 func (w *workflowRuntime) settleTaskDelivery(ctx context.Context, snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch) error {
