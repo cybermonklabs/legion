@@ -707,11 +707,11 @@ def holds(path, packages, modules, closure):
         if above in closure.reads:
             return True
         above = posixpath.dirname(above)
+    if any(pattern_holds(path, *pattern) for pattern in closure.patterns):
+        return True
     name = posixpath.basename(path)
     if name in ("BUILD.bazel", "BUILD") or name.endswith(".bzl"):
         return False
-    if any(pattern_holds(path, *pattern) for pattern in closure.patterns):
-        return True
     above = posixpath.dirname(path)
     while above:
         if above in closure.tested:
