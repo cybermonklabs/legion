@@ -450,6 +450,8 @@ func Diff(seed *Seed, before, after *Store, person string) []Change {
 			add(Change{Item: owner, Field: field, ID: id, What: fmt.Sprintf("%s on %s: %q", field, owner, clip(now.Body))})
 		case ok && (was.Resolved != now.Resolved || jsonText(was.Suggestion) != jsonText(now.Suggestion)):
 			add(Change{Item: owner, Field: fieldOther, ID: id, What: "resolved or decided the comment " + id + " on " + owner})
+		case ok && was.Body != now.Body:
+			add(Change{Item: owner, Field: fieldOther, ID: id, What: fmt.Sprintf("deleted or edited the comment %s on %s: %q", id, owner, clip(was.Body))})
 		}
 	}
 	for _, id := range sortedKeys(after.Messages) {
