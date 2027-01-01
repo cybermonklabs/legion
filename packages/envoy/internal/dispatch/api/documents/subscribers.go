@@ -20,7 +20,7 @@ func (s *Server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request)
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
-	subscribers, ok := conversationkit.Of(s.Server).OwnerSubscribersForAPI(w, r, core.DocumentOwner(artifact.ID), documentSubject(artifact.Project, artifact.Slug))
+	subscribers, ok := conversationkit.Of(s.Server).WholeSubscribersForAPI(w, r, core.DocumentOwner(artifact.ID), documentSubject(artifact.Project, artifact.Slug))
 	if !ok {
 		return
 	}

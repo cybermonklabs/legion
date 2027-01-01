@@ -3,6 +3,7 @@ package envoy
 import (
 	"context"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -31,6 +32,13 @@ type Directory interface {
 }
 
 var _ Directory = (*Client)(nil)
+
+// NativeFollowers is the one question Dispatch asks Envoy's fan-out (envoybus.DispatchFanout), which alone
+// knows the follows of a session on Envoy's native path. Its holder keeps the interface itself nil where
+// Dispatch leaves such sessions out (DISPATCH_NATIVE_FOLLOWERS).
+type NativeFollowers interface {
+	Followers(ctx context.Context, topic string) (envoybus.TopicFollowers, error)
+}
 
 // Asker is who asks for the removal of a session's follows: the session that SessionID names, or a
 // person where it is empty.

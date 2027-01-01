@@ -144,6 +144,7 @@ type Deps struct {
 	// DISPATCH_REWRITE_DEFINE_MODEL_*), whose Rewrite and Define routes answer 503.
 	RewriteDefine            *RewriteDefine
 	Envoy                    envoy.Directory
+	NativeFollowers          envoy.NativeFollowers
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
