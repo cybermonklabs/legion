@@ -922,6 +922,7 @@ var RowSecurityClasses = RowSecurityList{
 	"user_agent_reply_read":          {Class: RowSecurityOwned, Unfound: ownSessionMark, Parents: from{sessionOf("session_id")}, Owner: `'session:' || t.session_id`, Unkeyed: true},
 	"user_agent_state":               {Class: RowSecurityOwned, Unfound: ownSessionMark, Parents: from{sessionOf("session_id")}, Owner: `'session:' || t.session_id`, Unkeyed: true},
 	"user_agent_thread_dismissed":    {Class: RowSecurityOwned, Parents: from{lateOf(messageOf("message_id"))}, Unkeyed: true, MeetsInOneRow: "the statement takes one person's threads, and a message gives its keys to one row of each person"},
+	"text_editions":                  {Class: RowSecurityProject, Parents: from{commentOf("comment_id"), askOf("ask_id")}, Unkeyed: true},
 	"user_ask_snooze":                {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Unkeyed: true},
 	"user_document_reads":            {Class: RowSecurityOwned, Unfound: heldByForeignKey, Parents: from{projectDocumentOf("artifact_id")}, Owner: `'person:' || t.login`, Writer: true, Unkeyed: true},
 	"workflow_nodes":                 {Class: RowSecurityOwned, Unfound: "the write that makes a node also states its issue, and that tuple's insert stamps the node again", Parents: from{rowOf("issues", `p.key = (select newest.to_id from public.workflow_tuples newest where newest.from_kind = t.kind and newest.from_id = t.id and newest.kind = 'part_of' and newest.to_kind = 'issue' order by newest.seq desc limit 1)`)}, Owner: actorOwner("made_by"), Writer: true, WriterActor: "t.made_by", Unkeyed: true, KeyOrder: []string{"kind", "id"}, LockOrder: 9000, GenericPlanStamp: true, GenericPlanPropagation: true},
@@ -1189,7 +1190,6 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_window_current_file_lists":    {Class: RowSecurityLink, View: true},
 	"pull_request_serving_window_checks": {Class: RowSecurityLink, View: true},
 
-	// Whose rows these hold has to be decided before a project can be private.
 	"check_result_supersessions":             {Class: RowSecurityOpen},
 	"delivery_rank_order_wakes":              {Class: RowSecurityOpen},
 	"issue_close_requests":                   {Class: RowSecurityOpen},

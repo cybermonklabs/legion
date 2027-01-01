@@ -87,7 +87,7 @@ var contentRelations = []string{
 	"design_gate_changes", "design_gate_publications", "design_gates", "core_outage_effects", "core_outage_items",
 	"user_issue_state",
 	"issue_sessions", "spec_sources", "near_copy_checks", "related_checks",
-	"session_moves", "text_tree_rebuild", "text_trees", "text_trees_legacy",
+	"session_moves", "text_editions", "text_tree_rebuild", "text_trees", "text_trees_legacy",
 	"word_records_cursor", "writing_check_events",
 	"session_projects", "session_reached_projects", "route_roster_session_projects",
 }
@@ -296,7 +296,7 @@ func init() {
 	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes)
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
-	contentMigrationRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(RowSecurityClasses)))
+	contentMigrationRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(beforeMadeLater(RowSecurityClasses, ""))))
 	contentMigrationRegistry[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
 	contentMigrationRegistry[roleHolderRevisions] = RowSecurityTable{Class: RowSecurityOpen}
 	documentRevisionSources(RowSecurityClasses)
@@ -305,7 +305,7 @@ func init() {
 		table.ParentGuard = true
 		RowSecurityClasses[name] = table
 	}
-	contentInstalledRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(RowSecurityClasses)))
+	contentInstalledRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(beforeMadeLater(RowSecurityClasses, ""))))
 	markOnePlan(RowSecurityClasses, true)
 	markPrimaryKeyRead(RowSecurityClasses, true)
 }
@@ -330,7 +330,7 @@ func beforeJoinedStage(source RowSecurityList) RowSecurityList {
 
 func contentSQLTables() []string {
 	return slices.DeleteFunc(slices.Clone(contentRelations), func(name string) bool {
-		return len(RowSecurityClasses[name].CustomKeyColumns) != 0
+		return len(RowSecurityClasses[name].CustomKeyColumns) != 0 || slices.Contains(contentMadeLater, name)
 	})
 }
 

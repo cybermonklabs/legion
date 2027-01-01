@@ -1,0 +1,185 @@
+package refs
+
+import (
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+// TestTextEditionsFollowAComment has each state of a comment that text_editions_follow_comment tells
+// apart.
+func TestTextEditionsFollowAComment(t *testing.T) {
+	t.Parallel()
+	w := newEditionsWorld(t)
+	var id string
+	created := func(body string) int {
+		w.save(func(s *editionsSave) { id = s.post(body); s.index(id) })
+		return w.saves
+	}
+	edit := func(body string) {
+		w.save(func(s *editionsSave) { s.reword(id, body); s.index(id) })
+	}
+	at := func(line string, seconds ...any) string {
+		for _, second := range seconds {
+			line = strings.Replace(line, "#", strconv.Itoa(second.(int)), 1)
+		}
+		return line
+	}
+
+	first := created("A\n\nB 🙂 b\n")
+	one := at(`1 e1 item b1:1/1="A" b2:1/1="B 🙂 b" @#`, first)
+	w.expect("the first index", "comment", id, one)
+
+	w.save(func(s *editionsSave) { s.reword(id, "A\n\nC") })
+	if stands := w.read(`select concat_ws(' ', e.number, e.words_in, o.why) from text_editions e left join table_copy_open o on o.id = e.comment_id::text where e.comment_id = $1`, id); !slices.Equal(stands, []string{"1 item"}) {
+		t.Errorf("an edit before its index leaves %q, want the one row as it was", stands)
+	}
+	w.save(func(s *editionsSave) { s.index(id) })
+	w.expect("the index of the edit", "comment", id,
+		at(`1 e1 here b1:1/1="A" b2:1/1="B 🙂 b" until bob @#`, first), at(`2 e2 item b1:1/1="A" b2:1/2="C" @#`, first+2))
+
+	first = created("A\n\nB")
+	edit("A\n\nB")
+	w.expect("an edit that changes nothing", "comment", id, `1 - next "A\n\nB" until bob`, at(`2 e1 item b1:1/1="A" b2:1/1="B" @#`, first))
+	edit("A")
+	edit("A  ")
+	w.expect("an edit of white space alone, after one that removed a part", "comment", id,
+		`1 - next "A\n\nB" until bob`, at(`2 e1 here b1:1/1="A" b2:1/1="B" until bob @#`, first),
+		at(`3 e2 here b1:1/1="A" until bob @#`, first+2), at(`4 e3 item b1:1/1="A" @#`, first+3))
+
+	w.save(func(s *editionsSave) { id = s.post("A") })
+	w.save(func(s *editionsSave) { s.reword(id, "B") })
+	w.save(func(s *editionsSave) { s.reword(id, "B") })
+	w.save(func(s *editionsSave) { s.reword(id, "C") })
+	w.expect("a comment that no index has read", "comment", id)
+	w.save(func(s *editionsSave) { s.index(id) })
+	w.expect("edits before the first index", "comment", id,
+		`1 - here "A" until bob`, `2 - next "B" until bob`, `3 - here "B" until bob`, at(`4 e1 item b1:0/1="C" @#`, w.saves))
+
+	first = created("A")
+	w.save(func(s *editionsSave) { s.reword(id, "B") })
+	w.save(func(s *editionsSave) { s.reword(id, "C"); s.index(id) })
+	w.expect("two edits under one index", "comment", id,
+		at(`1 e1 here b1:1/1="A" until bob @#`, first), `2 - here "B" until bob`, at(`3 e2 item b1:1/2="C" @#`, first+2))
+
+	first = created("A")
+	w.save(func(s *editionsSave) { s.reword(id, "B") })
+	w.save(func(s *editionsSave) { s.reword(id, "A"); s.index(id) })
+	w.expect("an edit there and back under one index", "comment", id,
+		`1 - here "A" until bob`, `2 - here "B" until bob`, at(`3 e1 item b1:1/1="A" @#`, first))
+
+	first = created("A\n\nB")
+	w.save(func(s *editionsSave) {
+		s.exec(`update comment_block_state set revision = 2, next_block = 4 where comment_id = $1`, id)
+		s.exec(`update comment_blocks set type = 'text' where comment_id = $1 and block_id = 'b1'`, id)
+	})
+	w.expect("another reading of the same words", "comment", id,
+		at(`1 e1 next b1:1/1="A" b2:1/1="B" @#`, first), at(`2 e2 item b1:1/1:text="A" b2:1/1="B" @#`, first))
+	w.exec(`update comment_block_state set next_block = 9 where comment_id = $1`, id)
+	w.expect("another next part alone", "comment", id,
+		at(`1 e1 next b1:1/1="A" b2:1/1="B" @#`, first), at(`2 e2 item b1:1/1:text="A" b2:1/1="B" @#`, first))
+	if next := w.read(`select next_part::text from text_editions where comment_id = $1 and words_in = 'item'`, id); next[0] != "9" {
+		t.Errorf("the next part is %s, want 9", next)
+	}
+
+	first = created("A")
+	w.save(func(s *editionsSave) { s.reword(id, "B"); s.index(id); s.reword(id, "C"); s.index(id) })
+	w.expect("two editions in one commit, whose first row stays as it was beside the new words", "comment", id, at(`1 e1 item b1:1/1="C" @#`, first), "to_build revision")
+
+	w.before(func() { created("A"); edit("B") })
+	edit("C")
+	w.expect("the third edition of a comment without a row", "comment", id, "to_build revision")
+
+	first = created("x\ny")
+	edit("x\r\ny")
+	w.expect("a part whose stored text is shorter than its words", "comment", id, at(`1 e1 item b1:1/1="x\r\n" @#`, first), "to_build text_sha256")
+	first = created("x\r\ny\r\n\r\nz")
+	edit("x\ny\n\nz")
+	w.expect("a part whose stored text is longer than its words", "comment", id,
+		at(`1 e1 here b1:1/1="x\r\ny" b2:1/1="z" until bob @#`, first), at(`2 e2 item b1:1/1="x\ny" b2:1/1="z" @#`, first+1))
+
+	first = created("A\n\nB")
+	w.save(func(s *editionsSave) { s.remove(id) })
+	w.expect("a deleted comment", "comment", id, at(`1 e1 here b1:1/1="A" b2:1/1="B" until bob @#`, first), at(`2 e2 item @#`, first+1))
+	w.exec(`delete from comments where id = $1`, id)
+	w.expect("a comment that is gone", "comment", id)
+
+	first = created("  " + longWord + "\n\n- " + longWord + "x\n- b\n\n" + longWord + "y" + strings.Repeat("\n", 9000))
+	w.expect("parts longer than a piece of the body", "comment", id,
+		at(`1 e1 item b1:1/1="  é…" b2:1/1:bullet_list="- é…x\n- b" b3:1/1="é…y" @#`, first))
+}
+
+// TestTextEditionsFollowAQuestion has each state of a question that text_editions_follow_ask tells apart,
+// and the edits whose edition no text of a part shows.
+func TestTextEditionsFollowAQuestion(t *testing.T) {
+	t.Parallel()
+	w := newEditionsWorld(t)
+	var ask *model.Ask
+	save := func(write func(s *editionsSave)) int { w.save(write); return w.saves }
+
+	save(func(s *editionsSave) { ask = s.open("Which?", "a — long", "b") })
+	w.expect("a new question", "ask", ask.ID, `1 e1 item b1:1/1 b2:1/1 b3:1/1 @1`)
+	save(func(s *editionsSave) { s.rewordAsk(ask, "Which?", "b", "a — long") })
+	save(func(s *editionsSave) { s.rewordAsk(ask, "Which?", "b") })
+	save(func(s *editionsSave) { s.rewordAsk(ask, "Which?", "b", "a — long") })
+	save(func(s *editionsSave) { s.answer(ask, "bob", "yes", "b") })
+	w.expect("another order of the options, an option that goes and comes back, and an answer", "ask", ask.ID,
+		`1 e1 event ask.opened b1:1/1 b2:1/1 b3:1/1 @1`,
+		`2 e2 event ask.edited b1:1/1 b3:1/1 b2:1/1 @2`,
+		`3 e3 event ask.edited b1:1/1 b3:1/1 @3`,
+		`4 e4 event ask.edited b1:1/1 b3:1/1 b2:1/4 @4`,
+		`5 e5 item b1:1/1 b3:1/1 b2:1/4 b4:5/5 @5`)
+	save(func(s *editionsSave) {
+		s.event("ask.resolved", model.NewAskEventPayload(*ask, model.ReferenceChanges{}, ""))
+	})
+	save(func(s *editionsSave) { s.answer(ask, "carol", "yes", "b") })
+	w.expect("the same answer from another person, after an event that made no edition", "ask", ask.ID,
+		`1 e1 event ask.opened b1:1/1 b2:1/1 b3:1/1 @1`,
+		`2 e2 event ask.edited b1:1/1 b3:1/1 b2:1/1 @2`,
+		`3 e3 event ask.edited b1:1/1 b3:1/1 @3`,
+		`4 e4 event ask.edited b1:1/1 b3:1/1 b2:1/4 @4`,
+		`5 e5 event ask.answered b1:1/1 b3:1/1 b2:1/4 b4:5/5 by bob @5`,
+		`6 e6 item b1:1/1 b3:1/1 b2:1/4 b5:6/6 @7`)
+
+	first := save(func(s *editionsSave) { ask = s.open("Approve version 1?", "yes", "yes") })
+	save(func(s *editionsSave) {
+		s.rewordAsk(ask, "Approve version 2?", "yes", "yes")
+		s.answer(ask, "bob", "", "yes")
+	})
+	w.expect("a renewed and an answered request in one commit", "ask", ask.ID,
+		`1 e1 event ask.opened b1:1/1 b2:1/1 b3:1/1 @`+strconv.Itoa(first),
+		`2 e2 event ask.edited b1:1/2 b2:1/1 b3:1/1 @`+strconv.Itoa(first+1),
+		`3 e3 item b1:1/2 b2:1/1 b3:1/1 b4:3/3 @`+strconv.Itoa(first+1))
+
+	w.before(func() {
+		first = save(func(s *editionsSave) { ask = s.open("Q", "a") })
+		save(func(s *editionsSave) { s.rewordAsk(ask, "Q2", "a") })
+		save(func(s *editionsSave) { s.rewordAsk(ask, "Q3", "a") })
+	})
+	w.exec(`update events set payload = jsonb_set(payload, '{question}', '"other"') where payload ->> 'question' = 'Q2'`)
+	w.expect("a question from before the triggers", "ask", ask.ID)
+	w.save(func(s *editionsSave) { s.rewordAsk(ask, "Q", "a") })
+	w.save(func(s *editionsSave) {
+		s.exec(`delete from events where type = 'ask.edited' and payload ->> 'id' = $1 and id = (select max(id) from events)`, ask.ID)
+	})
+	save(func(s *editionsSave) { s.rewordAsk(ask, "Q5", "a") })
+	w.expect("an edition without an event, and one that only an earlier event has", "ask", ask.ID,
+		`1 e1 event ask.opened b1:1/1 b2:1/1 @`+strconv.Itoa(first),
+		`2 e2 here b1:1/2="Q2" b2:1/1="a"`,
+		`3 e3 event ask.edited b1:1/3 b2:1/1 @`+strconv.Itoa(first+2),
+		`4 e4 event ask.opened b1:1/4 b2:1/1 @`+strconv.Itoa(first+3),
+		`5 e5 item b1:1/5 b2:1/1 @`+strconv.Itoa(first+5))
+
+	w.exec(`update ask_block_state set revision = 4, next_block = 7 where ask_id = $1`, ask.ID)
+	w.exec(`delete from ask_block_texts where ask_id = $1 and revision = 5`, ask.ID)
+	w.expect("a question whose newest row is ahead of its state", "ask", ask.ID,
+		`1 e1 event ask.opened b1:1/1 b2:1/1 @`+strconv.Itoa(first),
+		`2 e2 here b1:1/2="Q2" b2:1/1="a"`,
+		`3 e3 event ask.edited b1:1/3 b2:1/1 @`+strconv.Itoa(first+2),
+		`4 e4 item b1:1/4 b2:1/1 @`+strconv.Itoa(first+5))
+	w.exec(`delete from asks where id = $1`, ask.ID)
+	w.expect("a question that is gone", "ask", ask.ID)
+}

@@ -48,6 +48,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		{"20261231060000_one_plan", RowSecurityOnePlanSQL, RowSecurityOnePlanDownSQL},
 		{"20261231093547_role_failed_event_keys", RowSecurityRoleFailedSQL, RowSecurityRoleFailedDownSQL},
 		{"20261231231143_primary_key_stamp_read", RowSecurityPrimaryKeyReadSQL, RowSecurityPrimaryKeyReadDownSQL},
+		{"20270101090001_text_editions_keys", RowSecurityTextEditionsSQL, RowSecurityTextEditionsDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up

@@ -12,15 +12,8 @@ const (
 	searchIndexSetting = "set enable_seqscan = off"
 )
 
-// onePlanSettings has a function plan each statement once in a connection. PL/pgSQL plans it anew at each of its first five
-// runs otherwise, which costs a save more than the statements themselves.
-//
-// PostgreSQL keeps the one plan until a table is analyzed. Made on a table of a few rows it would read the whole table, also
-// when the table has grown, so the function also searches an index where there is one.
 const onePlanSettings = " " + planOnceSetting + " " + searchIndexSetting
 
-// firstOnePlanFunctions is the list of 20261231060000_one_plan alone. A deployed database does not run that file again, so a
-// later function stands in onePlanFunctions and not here.
 var firstOnePlanFunctions = []string{
 	"agent_sessions_row_security_stamp()",
 	"answer_agreements_row_security_stamp()",
@@ -150,18 +143,10 @@ var firstOnePlanFunctions = []string{
 	"write_suggestions_row_security_stamp()",
 }
 
-// onePlanFunctions are all functions with onePlanSettings: those of 20261231060000_one_plan, and each later one, which names them
-// in its own text.
-//
-// Only a function that writes nothing may stand here. A setting of a function also holds for the triggers that its writes
-// fire, and a trigger of others would keep a plan made under it.
-var onePlanFunctions = slices.Concat(firstOnePlanFunctions, []string{})
+var onePlanFunctions = slices.Concat(firstOnePlanFunctions, []string{"text_editions_row_security_stamp()"})
 
-// plannedOnceBefore are the functions whose first file has them plan once already.
 var plannedOnceBefore = []string{"comments_row_security_stamp()", "embeddings_row_security_stamp()", "events_row_security_stamp()"}
 
-// droppedWhileServing are the stamps of the two tables that a running server drops once nothing reads them. No migration drops
-// them, so a deployed database can lack a stamp that every fresh one has.
 var droppedWhileServing = []string{"embedding_issue_sources_row_security_stamp()", "search_coverage_issues_row_security_stamp()"}
 
 const onePlanHead = `-- 20261231060000_one_plan.up.sql: the functions that give a row its keys plan each statement once in a connection.
@@ -204,7 +189,6 @@ func markPrimaryKeyRead(classes RowSecurityList, marked bool) {
 	}
 }
 
-// beforeOnePlan is the registry that renders the files older than 20261231060000_one_plan.
 func beforeOnePlan(source RowSecurityList) RowSecurityList {
 	classes := maps.Clone(source)
 	markOnePlan(classes, false)

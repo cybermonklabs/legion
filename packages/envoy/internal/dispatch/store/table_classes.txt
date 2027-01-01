@@ -430,6 +430,7 @@ table_copies server repositories
 table_copy_open server repositories
 task_progress_owed server issues
 task_run_starts_fill_unreadable server content
+text_editions project content
 text_tree_builds none content
 text_tree_rebuild server content
 text_trees server content
