@@ -266,7 +266,10 @@
 ["TestPprofServesTheIndexOnLoopbackAndStopsWithTheContext"]	120
 ["TestPprofUnsetStartsNoListener"]	120
 ["TestProjectOwnerCommandGivesTheProject"]	120
+["TestRateReadingIdleGraphQLCounterHasNoConflict"]	120
 ["TestRateReadingIsOneJSONLine"]	120
+["TestRateReadingLogsConflictingAnswer"]	120
+["TestRateReadingRejectsConflictingWindows"]	120
 ["TestReadyzAnswersWhileEveryPooledConnectionIsHeld"]	120
 ["TestReadyzAnswersWithinASecondWhileTheFileStoreProbeIsHeld"]	120
 ["TestReadyzIsReadyOverADatabaseANewerBuildMigratedFurther"]	120
