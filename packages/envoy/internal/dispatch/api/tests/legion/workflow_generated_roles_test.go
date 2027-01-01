@@ -769,6 +769,17 @@ func TestTaskPlanRefusesTransitiveMergeWaitCycles(t *testing.T) {
 				{"id": "second-review", "role": "reviewer", "attests": []string{"second"}, "needs": []string{"first-consumer"}},
 			},
 		},
+		{
+			name: "acceptance waits through the delivery of a join that attests its input",
+			tasks: []map[string]any{
+				{"id": "api", "role": "implementer", "merges": false},
+				{"id": "runner", "role": "implementer", "merges": false},
+				{"id": "runner-review", "role": "reviewer", "attests": []string{"runner"}},
+				{"id": "join", "role": "joiner", "merges": true, "needs": []string{"api"}, "attests": []string{"runner"}},
+				{"id": "next", "role": "implementer", "merges": true, "needs": []string{"join"}},
+				{"id": "accept", "role": "acceptance", "needs": []string{"runner-review", "next"}},
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

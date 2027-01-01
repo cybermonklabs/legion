@@ -1,0 +1,141 @@
+package workflowstore
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+)
+
+func mergePlanTask(id, role string, merges *bool, needs []string, attests ...string) PlanTask {
+	task := PlanTask{ID: id, Role: role, Merges: merges, Attests: attests}
+	if needs != nil {
+		task.Needs = &needs
+	}
+	return task
+}
+
+func planTaskIDs(tasks []PlanTask) []string {
+	ids := make([]string, 0, len(tasks))
+	for _, task := range tasks {
+		ids = append(ids, task.ID)
+	}
+	return ids
+}
+
+// The plan of INFRA-9590's review of #17431: the join merges api and reaches runner by attests
+// alone, next merges after the join, and accept needs runner's review and next. The join's merge
+// holds runner's work, so it waits for accept, which waits for next, which waits for the join's
+// delivery (INFRA-3570 R24). Dispatch refuses the plan and names the cycle. Controls: the join
+// that needs runner, which Dispatch refused before, and accept without its need of next, which
+// has no cycle.
+func TestAPlanRefusesAnAcceptanceThatWaitsForTheDeliveryOfAJoinThatAttestsItsInput(t *testing.T) {
+	t.Parallel()
+	const cycle = "cycle of task dependencies through merge delivery: " +
+		"next (ready) needs join (delivered) needs accept (ready) needs next (ready)"
+	attestsRunner := mergePlanTask("join", "joiner", new(true), []string{"api"}, "runner")
+	needsRunner := mergePlanTask("join", "joiner", new(true), []string{"api", "runner"})
+	for _, tc := range []struct {
+		name        string
+		join        PlanTask
+		acceptNeeds []string
+		want        string
+	}{
+		{name: "the join reaches runner by attests alone", join: attestsRunner, acceptNeeds: []string{"runner-review", "next"}, want: cycle},
+		{name: "control: the join needs runner", join: needsRunner, acceptNeeds: []string{"runner-review", "next"}, want: cycle},
+		{name: "control: accept needs only runner's review", join: attestsRunner, acceptNeeds: []string{"runner-review"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tasks := []PlanTask{
+				mergePlanTask("api", "implementer", new(false), nil),
+				mergePlanTask("runner", "implementer", new(false), nil),
+				mergePlanTask("runner-review", "reviewer", nil, nil, "runner"),
+				tc.join,
+				mergePlanTask("next", "implementer", new(true), []string{"join"}),
+				mergePlanTask("accept", RoleAcceptance, nil, tc.acceptNeeds),
+			}
+			err := validateTaskPlan(tasks)
+			switch {
+			case tc.want == "" && err != nil:
+				t.Fatalf("validateTaskPlan = %v, want no refusal", err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Fatalf("validateTaskPlan = %v, want a refusal naming %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// The merge of a join holds the work the join reaches by attests alone, as MergeContributors holds
+// the attempts, and so the checks of that work: its review and an acceptance that needs the review.
+// Controls: work that merges separately stays out of the join's merge, and a merging review holds
+// no work, though it attests work.
+func TestTheMergeOfAJoinHoldsTheWorkItAttestsAndTheChecksOfThatWork(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		runner     *bool
+		source     PlanTask
+		wantWork   []string
+		wantChecks []string
+	}{
+		{name: "the join attests runner", runner: new(false), source: mergePlanTask("join", "joiner", new(true), []string{"api"}, "runner"), wantWork: []string{"api", "runner", "join"}, wantChecks: []string{"runner-review", "accept"}},
+		{name: "control: runner merges separately", runner: new(true), source: mergePlanTask("join", "joiner", new(true), []string{"api"}, "runner"), wantWork: []string{"api", "join"}},
+		{name: "control: a merging review of runner", runner: new(false), source: mergePlanTask("runner-review", "reviewer", new(true), nil, "runner"), wantWork: []string{"runner-review"}, wantChecks: []string{"accept"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			review := mergePlanTask("runner-review", "reviewer", nil, nil, "runner")
+			join := mergePlanTask("join", "joiner", new(true), []string{"api"}, "runner")
+			if tc.source.ID == review.ID {
+				review = tc.source
+			} else {
+				join = tc.source
+			}
+			plan := &Plan{Issue: "LEG-1", Tasks: []PlanTask{
+				mergePlanTask("api", "implementer", new(false), nil),
+				mergePlanTask("runner", "implementer", tc.runner, nil),
+				review,
+				join,
+				mergePlanTask("accept", RoleAcceptance, nil, []string{"runner-review"}),
+			}}
+			work, checks := mergePlanTasks(plan, tc.source)
+			if got := planTaskIDs(work); !slices.Equal(got, tc.wantWork) {
+				t.Errorf("the merge of %s holds work %v, want %v", tc.source.ID, got, tc.wantWork)
+			}
+			if got := planTaskIDs(checks); !slices.Equal(got, tc.wantChecks) {
+				t.Errorf("the merge of %s has checks %v, want %v", tc.source.ID, got, tc.wantChecks)
+			}
+		})
+	}
+}
+
+// An acceptance that needs the review of the merged work by the review's full reference, as a plan
+// written straight to Dispatch can name it, checks the merge as one that names the review's id
+// does. Control: a full reference to a task of another issue is no check of this merge.
+func TestAnAcceptanceThatNeedsAReviewByItsFullReferenceChecksTheMerge(t *testing.T) {
+	t.Parallel()
+	const issue = "LEG-1"
+	work := mergePlanTask("work", "implementer", new(true), nil)
+	review := mergePlanTask("review", "reviewer", nil, nil, "work")
+	for _, tc := range []struct {
+		name       string
+		needIssue  string
+		wantChecks []string
+	}{
+		{name: "the acceptance needs the review of this issue", needIssue: issue, wantChecks: []string{"review", "accept"}},
+		{name: "control: the acceptance needs a task of another issue", needIssue: "LEG-2", wantChecks: []string{"review"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			accept := mergePlanTask("accept", RoleAcceptance, nil, []string{})
+			accept.QualifiedNeeds = []report.TaskNeed{{Reference: "dispatch://" + tc.needIssue + "/plan#review", Issue: tc.needIssue, TaskKey: review.TaskKey()}}
+			plan := &Plan{Issue: issue, Tasks: []PlanTask{work, review, accept}}
+			_, checks := mergePlanTasks(plan, work)
+			if got := planTaskIDs(checks); !slices.Equal(got, tc.wantChecks) {
+				t.Fatalf("the merge of work has checks %v, want %v", got, tc.wantChecks)
+			}
+		})
+	}
+}
