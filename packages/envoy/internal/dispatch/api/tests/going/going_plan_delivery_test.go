@@ -32,7 +32,7 @@ func TestAMessageRowsResultSaysTheStateOfItsDelivery(t *testing.T) {
 	if row := w.ReadPlan(t, path).Rows[0]; row.State != "done" || row.Delivery != stored {
 		t.Fatalf("after approval the row is %s and says its delivery is %q, want done and %q, the state of its attempt", row.State, row.Delivery, stored)
 	}
-	for _, state := range model.DeliveryStates {
+	for _, state := range []string{model.DeliveryStatePending, model.DeliveryStateSent, model.DeliveryStateQueued, model.DeliveryStateFailed} {
 		apitest.SeedExec(t, w.Db, "the attempt is "+state, `update message_deliveries set state = $3 where message_id = $1::uuid and attempt = $2`, message, attempt, state)
 		if row := w.ReadPlan(t, path).Rows[0]; row.Delivery != state {
 			t.Errorf("with its attempt %s the row says its delivery is %q", state, row.Delivery)
