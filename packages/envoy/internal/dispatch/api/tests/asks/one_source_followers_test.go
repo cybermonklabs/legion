@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -156,6 +158,46 @@ func TestAFollowOfAFollowerWritesItsRowAgainAndNoEvent(t *testing.T) {
 	}
 	if after := written(); after != before {
 		t.Errorf("the follows of a follower wrote %d events and facts, want none", after-before)
+	}
+}
+
+func TestFollowersAtAPastTime(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "CORE", "Who followed", "# Spec")
+	const asker, reader = "session-asker", "session-reader"
+	ask := testserver.OpenAskAs(t, handler, issue.Key, asker, "Ship it?")
+	change := func(method string) {
+		t.Helper()
+		if changed := apitest.DispatchRequest(t, handler, method, "/api/v2/asks/"+ask+"/followers/"+reader, nil, "alice"); changed.Code/100 != 2 {
+			t.Fatalf("%s of a follow: status=%d body=%s", method, changed.Code, changed.Body.String())
+		}
+	}
+	change(http.MethodPut)
+	var cut time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&cut); err != nil {
+		t.Fatal(err)
+	}
+	change(http.MethodDelete)
+	apitest.SeedExec(t, database, "no follower row", `delete from ask_followers`)
+
+	for _, path := range []string{
+		"/api/v1/asks/" + ask + "?", "/api/v1/issues/" + issue.Key + "/asks?thread=1&",
+		"/api/v1/inbox?", "/api/v2/me/inbox?",
+	} {
+		for query, want := range map[string][]string{
+			"as_of=" + url.QueryEscape(cut.UTC().Format(time.RFC3339Nano)): {asker, reader}, "": {asker},
+		} {
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, path+query, nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Errorf("GET %s%s: status=%d body=%.400s", path, query, response.Code, response.Body.String())
+				continue
+			}
+			lists := followerLists(t, response.Body.Bytes())
+			if len(lists) != 1 || !slices.Equal(lists[0], want) {
+				t.Errorf("GET %s%s lists the followers %q, want %q", path, query, lists, want)
+			}
+		}
 	}
 }
 

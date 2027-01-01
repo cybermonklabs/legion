@@ -37,6 +37,7 @@ var shadows = [...]shadow{
 	{Table: "projects", Definition: projectsShadow},
 	{Table: "asks", Definition: asksShadow},
 	{Table: "ask_followers", Definition: askFollowersShadow},
+	{Table: "ask_follows", Definition: askFollowsShadow},
 	{Table: "comments", Definition: commentsShadow},
 	{Table: "messages", Definition: messagesShadow},
 	{Table: "comment_deliveries", Definition: commentDeliveriesShadow},
