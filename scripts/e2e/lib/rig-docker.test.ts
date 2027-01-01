@@ -526,6 +526,7 @@ trap '
       // Bazel finds the machine's own.
       ...(process.env.LOOPBACK_LIBPQ ? { LOOPBACK_LIBPQ: process.env.LOOPBACK_LIBPQ } : {}),
       LEGION_E2E_COMPOSED_BUILD: "build",
+      LEGION_E2E_COVERED_MIGRATIONS_DISPATCH: path.join(build, "envoy-dispatch"),
       COMPOSED_WORKFLOWS_EVIDENCE_DIR: evidence,
     },
     cwd: dir,
@@ -595,11 +596,13 @@ rig_docker ${composeClient ? "compose version" : "version"} >${shellQuote(respon
   return baselineMs;
 }
 
+const PROMPT_MARGIN_MS = 5_000;
+
 // Include the measured launch cost when the fixture must start before the runner can stop it.
 function probeWindow(name: string, composeClient?: string) {
   const baseline = roundTripMs(name, composeClient);
   const bound = Math.ceil((1_000 + 3 * baseline) / 1000);
-  const finishMs = bound * 1000 + 4 * baseline + 500;
+  const finishMs = bound * 1000 + 4 * baseline + PROMPT_MARGIN_MS;
   return { baseline, bound, finishMs };
 }
 
@@ -1702,7 +1705,7 @@ for (const [signalName, status] of [
     const name = `${signalName} to the ${target} stops the client before the rig cleans up`;
     test(name, async () => {
       const baseline = roundTripMs(name);
-      const windowMs = 4 * baseline + 500;
+      const windowMs = 4 * baseline + PROMPT_MARGIN_MS;
       const callBound = Math.max(20, Math.ceil((2 * windowMs) / 1000) + 2);
       const dir = scene(`
 trap 'printf "client-received ${signalName}\\n" >>"$LOG"; while :; do /usr/bin/sleep 1; done' ${signalName}

@@ -72,8 +72,8 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 		return false, err
 	}
 	if found {
-		if held.RefusedForChecks() {
-			return s.judgeCheckRefusalAgain(ctx, tx, before, c, read, held)
+		if held.RecheckableRefusal() {
+			return s.judgeRefusalAgain(ctx, tx, before, c, read, held)
 		}
 		c.Record = &held
 		return true, nil
@@ -116,11 +116,7 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 	return true, nil
 }
 
-// judgeCheckRefusalAgain answers a repeat of a request that was refused for the issue's checks. When
-// the issue is still open at the revision the request expected and nothing blocks the close now, it
-// deletes the refusal and lets the close go ahead, and the close's own record replaces the refusal in
-// the same transaction. Otherwise the first answer stands.
-func (s *Server) judgeCheckRefusalAgain(ctx context.Context, tx pgx.Tx, before model.Issue, c *core.IssueCloseRequest,
+func (s *Server) judgeRefusalAgain(ctx context.Context, tx pgx.Tx, before model.Issue, c *core.IssueCloseRequest,
 	read *verifiedCloseCheckRead, held core.IssueCloseRecord,
 ) (bool, error) {
 	if before.Status != "done" && c.Expected == int64(before.LastSeq) {
