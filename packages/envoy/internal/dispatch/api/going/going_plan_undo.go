@@ -545,7 +545,7 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			case core.GoingUndoMayPassLater(answer.Status, nil):
 				why = core.GoingKeptRefusedWords + ": " + core.GoingAnswerMessage(code, answer)
 			default:
-				why, lasting = core.GoingKeptRefusedWords+": "+core.GoingAnswerMessage(code, answer), true
+				why = core.GoingKeptRefusedWords + ": " + core.GoingAnswerMessage(code, answer)
 			}
 		}
 		l.Reversal, err = receipt(ctx, pool)
