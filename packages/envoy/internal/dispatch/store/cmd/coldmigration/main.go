@@ -2,8 +2,9 @@
 // empty database on the Postgres server --database-url names (testdb.CreateScratch: a copy of
 // template1's files with JIT off, as each template the store's tests migrate is made), opens a
 // store on it, runs Store.Migrate, counts the shared-buffer blocks the database's backends hit or
-// read (pg_stat_database's blks_hit and blks_read), prints that count against --bound, and drops
-// the database.
+// read (pg_stat_database's blks_hit and blks_read), prints that count against the bound of the
+// calibration in force (package calibration), and drops the database. A calibration of another
+// baseline than the set's newest gives no bound.
 //
 // Why it is measured, and how: the store's tests build their templates from one cold migration
 // (storetest's Open, and the store package's own templates), so each of their runs pays the
@@ -14,19 +15,21 @@
 // test runs beside other tests, and its result is reused until the migrations or the store change.
 //
 // It prints two lines on stdout: the count of migrations the migration applies
-// (store.MigrationCount: the set's baseline as one and each file it does not cover), the blocks
-// and the bound, then "cold migration: ok" or "cold migration: OVER THE BOUND: <blocks> blocks is
-// above <bound>". It exits 0 at or under the bound and 1 above it. It exits 2 when it cannot take
-// the measurement (a flag missing or wrong, a server it cannot reach, a migration refused or
-// failed) or cannot drop the database it made, with a line on stderr that names the cause. No line
-// names the URL, which carries the server's password.
+// (the set's baseline as one and each file it does not cover), the blocks,
+// the count at which a new baseline is due and the bound, then "cold migration: ok" or "cold migration: OVER THE BOUND: <blocks> blocks is
+// above <bound>" with the command that makes a new baseline. It exits 0 at or under the bound and 1
+// above it. It exits 2 when it cannot take the measurement (a flag missing or wrong, no calibration
+// of the newest baseline, a server it cannot reach, a migration refused or failed) or cannot drop
+// the database it made, with a line on stderr that names the cause. No line names the URL, which
+// carries the server's password.
 //
-// With --calibrate in place of --bound, it takes the calibration a bound is set from (calibrate):
-// the time and the blocks of a cold migration of the set as built, and of a replay of the whole
-// set without its baselines, on two empty databases, and the figures they give. The workflow
-// calibration.workflow.yaml beside this file runs it on ubuntu-24.04-arm runners, race-built as
-// the store's tests are. It exits 0 measured and 2 unmeasured. Only a calibration prints a time:
-// coldmigration_test's result is reused from a cache, and a time in a reused log describes no run.
+// With --calibrate it takes a calibration and writes its record to the file the flag names: the
+// time and the blocks of a cold migration of the set as built, and of a replay of the whole set
+// without its baselines, on two empty databases. The workflow calibration.workflow.yaml beside this
+// file runs it on CI runners, race-built as the store's tests are, and gives the commit, the job and
+// the runner class that the record names. It exits 0 measured and 2 unmeasured. Only a
+// calibration prints a time: coldmigration_test's result is reused from a cache, and a time in a
+// reused log describes no run.
 package main
 
 import (
@@ -34,10 +37,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -47,11 +53,8 @@ const (
 	exitUnmeasured = 2
 )
 
-// urlFlag is the flag that names the server, as a refusal of its value names it.
 const urlFlag = "--database-url"
 
-// detachWait is how long blocksOf waits for the migration's backends to leave the database: each
-// adds its counts to pg_stat_database as it exits.
 const detachWait = 10 * time.Second
 
 func main() {
@@ -62,37 +65,45 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 	flags := flag.NewFlagSet("coldmigration", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	serverURL := flags.String("database-url", "", "the URL of the Postgres server to make the empty database on (required)")
-	bound := flags.Int64("bound", 0, "the most shared-buffer blocks the migration may hit or read, a count above zero such as 900000 (required without --calibrate)")
-	calibrating := flags.Bool("calibrate", false, "measure the figures a bound is set from, on two empty databases, in place of a migration against --bound")
+	record := flags.String("calibrate", "", "the file to write a calibration's record to: measure the figures a bound is set from, on two empty databases, in place of a migration against the bound in force")
+	commit := flags.String("commit", "", "the commit that this binary was built from, which the record names (required with --calibrate)")
+	job := flags.String("job", "", "the job or run that takes the calibration, which the record names (required with --calibrate)")
+	runner := flags.String("runner", "", "the class of the machines that the calibration runs on, which the record names (required with --calibrate)")
 	if err := flags.Parse(args); err != nil {
 		return exitUnmeasured
 	}
-	bounded := false
-	flags.Visit(func(f *flag.Flag) { bounded = bounded || f.Name == "bound" })
 	switch {
 	case flags.NArg() > 0:
-		// The arguments are not printed: a URL given without its flag would be one of them.
 		_, _ = fmt.Fprintf(stderr, "cold migration: it takes no argument but its flags, and was given %d\n", flags.NArg())
 		return exitUnmeasured
 	case *serverURL == "":
 		_, _ = fmt.Fprintf(stderr, "cold migration: %s is required: the URL of the Postgres server to make the empty database on\n", urlFlag)
 		return exitUnmeasured
-	case *calibrating && bounded:
-		_, _ = fmt.Fprintln(stderr, "cold migration: --calibrate takes no --bound: a calibration measures the figures a bound is set from")
+	case *record != "" && (*commit == "" || *job == "" || *runner == ""):
+		_, _ = fmt.Fprintln(stderr, "cold migration: --calibrate needs --commit, --job and --runner, which its record names")
 		return exitUnmeasured
-	case !*calibrating && *bound <= 0:
-		_, _ = fmt.Fprintln(stderr, "cold migration: --bound is required: the most shared-buffer blocks the migration may hit or read, a count above zero such as 900000; or --calibrate, which measures the figures a bound is set from")
+	case *record == "" && (*commit != "" || *job != "" || *runner != ""):
+		_, _ = fmt.Fprintln(stderr, "cold migration: --commit, --job and --runner go with --calibrate, the file to write the calibration's record to")
 		return exitUnmeasured
 	}
 	if _, err := testdb.ServerOf(urlFlag, *serverURL); err != nil {
 		_, _ = fmt.Fprintf(stderr, "cold migration: no measurement: %v\n", err)
 		return exitUnmeasured
 	}
-	if *calibrating {
-		return calibrate(context.Background(), *serverURL, stdout, stderr)
+	if *record != "" {
+		return calibrate(context.Background(), *serverURL, *record, *commit, *job, *runner, stdout, stderr)
 	}
-	migrations, err := store.MigrationCount()
+	set, err := store.EmbeddedMigrations()
 	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "cold migration: no measurement: migrations refused: %v\n", err)
+		return exitUnmeasured
+	}
+	inForce, err := calibration.InForce()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "cold migration: no measurement: %v\n", err)
+		return exitUnmeasured
+	}
+	if err := inForce.Measures(set); err != nil {
 		_, _ = fmt.Fprintf(stderr, "cold migration: no measurement: %v\n", err)
 		return exitUnmeasured
 	}
@@ -117,7 +128,7 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 		_, _ = fmt.Fprintf(stderr, "cold migration: no measurement: %v\n", err)
 		return exitUnmeasured
 	}
-	within, lines := verdict(migrations, blocks, *bound)
+	within, lines := verdict(migrationCount(set), blocks, inForce.Figure(calibration.Mark), inForce.Bound())
 	for _, line := range lines {
 		_, _ = fmt.Fprintln(stdout, line)
 	}
@@ -127,16 +138,17 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 	return exitWithin
 }
 
-// verdict is the two lines the command prints for a cold migration of migrations files that hit
-// or read blocks blocks, against bound, and whether it passes: a migration of exactly the bound
-// passes.
-func verdict(migrations int, blocks, bound int64) (bool, [2]string) {
-	measured := fmt.Sprintf("cold migration: %d migrations of Dispatch's set hit or read %d blocks on an empty database; the bound is %d",
-		migrations, blocks, bound)
+func migrationCount(set []pgmigrate.Migration) int {
+	return pgmigrate.PlanRun(set, nil, pgmigrate.Through(math.MaxInt)).Len()
+}
+
+func verdict(migrations int, blocks, due, bound int64) (bool, [2]string) {
+	measured := fmt.Sprintf("cold migration: %d migrations of Dispatch's set hit or read %d blocks on an empty database; a new baseline is due at %d, the %d s figure, and the bound is %d",
+		migrations, blocks, due, calibration.Mark, bound)
 	if blocks <= bound {
 		return true, [2]string{measured, "cold migration: ok"}
 	}
-	return false, [2]string{measured, fmt.Sprintf("cold migration: OVER THE BOUND: %d blocks is above %d", blocks, bound)}
+	return false, [2]string{measured, fmt.Sprintf("cold migration: OVER THE BOUND: %d blocks is above %d. A new baseline makes room: %s", blocks, bound, calibration.HowToCut)}
 }
 
 func migrate(ctx context.Context, databaseURL string, apply func(*store.Store) error) (time.Duration, error) {

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -543,7 +544,7 @@ func TestAProcessWhoseOnlyUnreadHeadIsCarriedAndWaitsOnAnEndReadsItInItsFirstPas
 // repository's name.
 func (h *harness) settlerReader() *cirecord.Reader {
 	h.t.Helper()
-	reader, err := cirecord.OpenReader(h.bus.Connection(), h.bus.JS(), cirecord.WithSettlerLookup(), cirecord.WithReaderClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)))
+	reader, err := cirecord.OpenReader(h.t.Context(), h.bus.Connection(), h.bus.JS(), cirecord.WithSettlerLookup(), cirecord.WithReaderClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)))
 	if err != nil {
 		h.t.Fatalf("open a settler's reader of the CI bucket: %v", err)
 	}
@@ -676,7 +677,7 @@ func TestARollupReadGitHubIsSlowToAnswerEndsWithinItsShareOfTheFirstPass(t *test
 			h.pacedBound()
 			paced := h.bound.Now()
 			h.reconciler.now = func() time.Time { return restarted.Add(Interval + h.bound.Now().Sub(paced)) }
-			h.reconciler.GitHub = h.github.client(h.reconciler.Limits, githubapp.WithRateLimitClock(h.bound))
+			h.reconciler.GitHub = h.github.client(h.reconciler.Limits, githubapptest.WithRateLimitClock(h.bound))
 			h.github.atGraphQL(func() { h.bound.Advance(row.took) })
 			if row.status != 0 {
 				h.github.answerStatus(graphQLPath, row.status)

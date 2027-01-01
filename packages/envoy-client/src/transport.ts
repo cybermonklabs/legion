@@ -1,6 +1,7 @@
 import { TradeUnansweredError } from "@legion/cipher-client/token-errors";
 import {
   BUS_UNANSWERED_PREFIX,
+  canonicalRole,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
   type ENVELOPE_URGENCIES,
   type Envelope,
@@ -13,8 +14,11 @@ import {
   MESSAGE_NOT_SENT_PREFIX,
   MINTED_DEDUPE_KEY_PATTERN,
   normalizeSubscriptionTopic,
+  roleClaimKey,
+  SESSION_LIVE_WINDOW_MS,
   type TranscriptSources,
 } from "@legion/contracts";
+import { goTrimSpace } from "@legion/contracts/go-blank";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { lazySchema } from "@legion/contracts/lazy-schema";
@@ -24,6 +28,7 @@ import { z } from "zod";
 import { credentialDeadline, type RequestCredential } from "./bearer";
 import { messageFor, reachedNothing } from "./errors";
 import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt";
+import { inInterestTurn } from "./interest-turns";
 import { machineID, machineLabel } from "./machine";
 import { taskSubagentOwner } from "./task-subagent-address";
 import type { TmuxPlace } from "./tmux-place";
@@ -79,7 +84,10 @@ const StringListWireSchema = z
   .nullish()
   .transform((list) => list ?? []);
 
-const RoleSetWireSchema = InterestWireSchema.extend({ warnings: StringListWireSchema });
+const RoleSetWireSchema = InterestWireSchema.extend({
+  warnings: StringListWireSchema,
+  holder_epoch: z.number().int().positive().optional(),
+});
 
 const SessionWireSchema = /* @__PURE__ */ lazySchema("SessionWireSchema", () =>
   z.object({
@@ -117,7 +125,7 @@ const RoleHeldWireSchema = /* @__PURE__ */ lazySchema("RoleHeldWireSchema", () =
   z.object({
     error: z.string(),
     role: z.string(),
-    holder: z.string(),
+    holder: z.string().optional(),
   })
 );
 
@@ -402,6 +410,15 @@ export function mayActOnRoleRecord(
   return !holdsRole;
 }
 
+export function listenerRoleName(role: string): string {
+  return goTrimSpace(role);
+}
+
+export function listenerRoleKey(role: string): string {
+  const { project, name } = canonicalRole(listenerRoleName(role));
+  return roleClaimKey(project, name);
+}
+
 export type SubscribeInput = {
   readonly sessionID: string;
   readonly directory: string;
@@ -419,6 +436,7 @@ export type SubscribeInput = {
   readonly transcriptSources: TranscriptSources;
   readonly place?: TmuxPlace;
   readonly fenced?: () => boolean;
+  readonly onUnanswered?: () => void;
 };
 
 export function newClientInstanceID(): string {
@@ -434,6 +452,7 @@ export type UnsubscribeInput = {
   readonly shortRegistryKeys?: ReadonlyMap<string, string> | undefined;
   readonly exactShortKeys?: Iterable<string> | undefined;
   readonly clientInstanceID?: string;
+  readonly holderEpochs?: Readonly<Record<string, number>>;
 };
 
 export function expandSubscriptionTopics(
@@ -501,6 +520,7 @@ export type PublishInput = (AgentSourceInput | HumanSourceInput) &
 export type RoleClaimRetryState = {
   conditioned: boolean;
   legacy: boolean;
+  unanswered?: true;
   previousSessionID?: string;
 };
 
@@ -516,11 +536,14 @@ export type SetRoleInput = {
   readonly signal?: AbortSignal | undefined;
 };
 
+export const UNNAMED_HOLDER = "another session";
+
 export type SetRoleResult =
   | {
       readonly claimed: true;
       readonly interest: Interest;
       readonly warnings: readonly string[];
+      readonly holderEpoch?: number;
     }
   | { readonly claimed: false; readonly holder: string; readonly conditioned?: true };
 
@@ -589,6 +612,7 @@ export class EnvoyApiError extends Error {
   readonly retryAfterSeconds: number | undefined;
   readonly refused: readonly string[] | undefined;
   readonly notSent: boolean;
+  readonly afterUnanswered: boolean;
 
   constructor(
     readonly details: {
@@ -637,7 +661,8 @@ export class EnvoyApiError extends Error {
     this.claimReleased = parsed?.claim_released;
     this.retryAfterSeconds = parsed?.retry_after_seconds;
     this.refused = parsed?.refused;
-    this.notSent = notSentAnswer && shown.afterUnanswered !== true;
+    this.afterUnanswered = shown.afterUnanswered === true;
+    this.notSent = notSentAnswer && !this.afterUnanswered;
   }
 }
 
@@ -700,6 +725,25 @@ export type EnvoyClient = {
   readonly listSessions: (input?: ListSessionsInput) => Promise<readonly SessionInfo[]>;
 };
 
+export type TransportSessionList = {
+  readonly sessions: readonly SessionInfo[];
+  readonly notice?: string;
+};
+
+export async function listTransportSessions(
+  listener: Pick<EnvoyClient, "listSessions">,
+  isNativeSession: (session: SessionInfo) => boolean,
+  input?: ListSessionsInput
+): Promise<TransportSessionList> {
+  const sessions = await listener.listSessions(input);
+  return sessions.some(isNativeSession)
+    ? { sessions }
+    : {
+        sessions,
+        notice: "A session missing from this list can still be live on native delivery.",
+      };
+}
+
 export type EnvoyCall = keyof EnvoyClient | "handBack";
 
 const STOP_GATE: { readonly [Call in EnvoyCall]: "refused" | "sent" } = {
@@ -734,12 +778,29 @@ export class EnvoyUnreachedError extends Error {
 }
 
 export class EnvoyUnansweredError extends Error {
-  override readonly name = "EnvoyUnansweredError";
+  override readonly name: string = "EnvoyUnansweredError";
+}
+
+export class EnvoyCredentialError extends EnvoyUnansweredError {
+  override readonly name = "EnvoyCredentialError";
+}
+
+export class EnvoyNoAnswerError extends Error {
+  override readonly name = "EnvoyNoAnswerError";
 }
 
 export function mayHaveReachedListener(error: unknown): boolean {
   if (error instanceof EnvoyApiError) return mayHaveReachedServer(error.details.status);
   return error instanceof EnvoyUnansweredError;
+}
+
+export const LATE_ROLE_CLAIM_MS = SESSION_LIVE_WINDOW_MS;
+
+export function roleClaimMayLand(error: unknown): boolean {
+  if (error instanceof EnvoyApiError) {
+    return error.afterUnanswered || (!error.notSent && mayHaveReachedListener(error));
+  }
+  return mayHaveReachedListener(error);
 }
 
 export function lastAnswerOf(error: unknown): EnvoyApiError | undefined {
@@ -757,9 +818,14 @@ function outlasting(earlier: unknown, retry: RetryEnd, error: unknown): unknown 
   return earlier;
 }
 
-const handBacks = new WeakMap<EnvoyClient, (input: UnsubscribeInput) => Promise<void>>();
+const handBacks = new WeakMap<
+  Pick<EnvoyClient, "unsubscribe">,
+  (input: UnsubscribeInput) => Promise<void>
+>();
 
-export function stopHandBack(client: EnvoyClient): (input: UnsubscribeInput) => Promise<void> {
+export function stopHandBack(
+  client: Pick<EnvoyClient, "unsubscribe">
+): (input: UnsubscribeInput) => Promise<void> {
   return handBacks.get(client) ?? ((input) => client.unsubscribe(input));
 }
 
@@ -805,6 +871,7 @@ export function resolveCallTiming(
 export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   const baseUrl = holdUrlUserinfo(withoutTrailingSlashes(config.baseUrl));
   const { timeoutMs, attempts, retryDelayMs } = resolveCallTiming(config);
+  const interestWaitMs = (attempts + 1) * timeoutMs + (attempts - 1) * retryDelayMs;
   const retryDraw = config.retryDraw ?? Math.random;
 
   const credential = config.credential;
@@ -951,7 +1018,11 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             init.method,
             url,
             outcome.reachedNothing,
-            unanswered ? EnvoyUnansweredError : reachedNothingOnly ? EnvoyUnreachedError : Error
+            unanswered
+              ? EnvoyUnansweredError
+              : reachedNothingOnly
+                ? EnvoyUnreachedError
+                : EnvoyNoAnswerError
           );
         };
       } else if ("notSent" in outcome) {
@@ -960,7 +1031,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           if (busUnanswered !== undefined) return busUnanswered;
           const notSent = outcome.notSent;
           return unanswered
-            ? new EnvoyUnansweredError(messageFor(notSent), { cause: notSent })
+            ? new EnvoyCredentialError(messageFor(notSent), { cause: notSent })
             : notSent;
         };
       } else {
@@ -1009,21 +1080,43 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     throw new Error("Envoy request exhausted retries");
   };
 
+  const postInit = (body: object, options?: RequestOptions): RequestInit => ({
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(options?.readsKeyTaken === true ? { [READS_HEADER]: READS_KEY_TAKEN } : {}),
+    },
+    body: JSON.stringify(body),
+    ...(options?.signal === undefined ? {} : { signal: options.signal }),
+  });
+
   const post = (call: EnvoyCall, path: string, body: object, options?: RequestOptions) =>
-    request(
-      call,
-      path,
+    request(call, path, postInit(body, options), options);
+
+  const postInTurn = (
+    call: "subscribe" | "unsubscribe",
+    sessionID: string,
+    body: object,
+    options: RequestOptions
+  ): Promise<string> => {
+    const path = `/v1/interests/${call}`;
+    const init = postInit(body, options);
+    const send = () => request(call, path, init, options);
+    if (config.stopping?.() === true) return send();
+    return inInterestTurn(
       {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(options?.readsKeyTaken === true ? { [READS_HEADER]: READS_KEY_TAKEN } : {}),
-        },
-        body: JSON.stringify(body),
-        ...(options?.signal === undefined ? {} : { signal: options.signal }),
+        call,
+        fetch: config.fetch,
+        sessionID,
+        waitMs: interestWaitMs,
+        waitedOut: () =>
+          new EnvoyUnreachedError(
+            `POST ${shown(`${baseUrl}${path}`)} was not sent: this session's earlier calls to the listener were not over after ${interestWaitMs} ms`
+          ),
       },
-      options
+      send
     );
+  };
 
   const subscribeBody = (input: SubscribeInput) => ({
     session_id: input.sessionID,
@@ -1063,27 +1156,27 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         }
       }
     }
-    await post(
-      call,
-      "/v1/interests/unsubscribe",
-      {
-        session_id: input.sessionID,
-        topics: shortKeys === undefined ? topics : [...topics, ...shortKeys],
-        ...(input.clientInstanceID === undefined
-          ? {}
-          : { client_instance_id: input.clientInstanceID }),
-      },
-      { actingSession: input.sessionID, busUnansweredStands: true }
-    );
+    const body = {
+      session_id: input.sessionID,
+      topics: shortKeys === undefined ? topics : [...topics, ...shortKeys],
+      ...(input.clientInstanceID === undefined
+        ? {}
+        : { client_instance_id: input.clientInstanceID }),
+      ...(input.holderEpochs === undefined ? {} : { holder_epochs: input.holderEpochs }),
+    };
+    const options = { actingSession: input.sessionID, busUnansweredStands: true };
+    if (call === "handBack") await post(call, "/v1/interests/unsubscribe", body, options);
+    else await postInTurn(call, input.sessionID, body, options);
   };
 
   const client: EnvoyClient = {
     subscribe: async (input) => {
       const body = answerJson(
-        await post("subscribe", "/v1/interests/subscribe", subscribeBody(input), {
+        await postInTurn("subscribe", input.sessionID, subscribeBody(input), {
           actingSession: input.sessionID,
           busUnansweredStands: true,
           ...(input.fenced === undefined ? {} : { fenced: input.fenced }),
+          ...(input.onUnanswered === undefined ? {} : { onUnanswered: input.onUnanswered }),
           ...(input.registrationProof !== undefined && {
             registrationProof: input.registrationProof,
           }),
@@ -1274,7 +1367,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           const deadline = performance.now() + 30_000;
           let wait = 250;
           let afterReached = false;
-          let afterUnanswered = conditioned;
+          let afterUnanswered = retryState.unanswered === true;
           for (;;) {
             let unanswered = false;
             let notSent = false;
@@ -1304,6 +1397,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             } catch (error) {
               afterReached ||= !(error instanceof EnvoyUnreachedError);
               afterUnanswered ||= unanswered;
+              if (unanswered) {
+                retryState.conditioned = true;
+                retryState.unanswered = true;
+              }
               if (conditioned && error instanceof EnvoyApiError && error.details.status === 405) {
                 retryState.legacy = true;
                 retryState.conditioned = false;
@@ -1319,10 +1416,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
               if (conditioned && error instanceof EnvoyApiError && error.details.status === 503) {
                 throw error;
               }
-              if (!conditioned && unanswered) {
-                conditioned = true;
-                retryState.conditioned = true;
-              }
+              conditioned ||= unanswered;
               const notWritten = error instanceof EnvoyApiError && error.notSent;
               if ((!unanswered && !notSent && !notWritten) || error instanceof EnvoyStoppingError) {
                 throw error;
@@ -1347,17 +1441,24 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           if (held.success) {
             return {
               claimed: false,
-              holder: held.data.holder,
+              holder: held.data.holder ?? UNNAMED_HOLDER,
               ...(conditioned ? { conditioned: true } : {}),
             };
           }
         }
         throw error;
       }
-      const { warnings, ...interest } = RoleSetWireSchema.parse(
-        answerJson(raw, "POST", "/v1/roles/set")
-      );
-      return { claimed: true, interest, warnings };
+      const {
+        warnings,
+        holder_epoch: holderEpoch,
+        ...interest
+      } = RoleSetWireSchema.parse(answerJson(raw, "POST", "/v1/roles/set"));
+      return {
+        claimed: true,
+        interest,
+        warnings,
+        ...(holderEpoch === undefined ? {} : { holderEpoch }),
+      };
     },
     getRole: async (role) =>
       RoleWireSchema.parse(

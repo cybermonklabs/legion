@@ -8,6 +8,7 @@ import { usePanelParts } from "../../components/panel-parts-store";
 import { QueryError, type QueryErrorProps } from "../../components/QueryError";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
+import { AppDialogActions } from "../shell/AppDialog";
 import { ModalForm } from "../shell/ModalForm";
 import {
   DEFAULT_EXPIRY,
@@ -35,13 +36,25 @@ export function tokenPrefix(token: AgentToken): string {
   return `dsp_${token.prefix}`;
 }
 
+export function revokerOf(
+  token: AgentToken,
+  person: string | undefined
+): { readonly another: boolean; readonly words: string } {
+  const by = token.revoked_by ?? undefined;
+  if (by === undefined) return { another: false, words: "" };
+  const own = by === person;
+  return { another: person !== undefined && !own, words: ` by ${own ? "you" : by}` };
+}
+
 export function EditTokenDialog({
   live,
   now,
   offered,
   onCancel,
   onSave,
+  person,
   refusal,
+  restoreFocusTo,
   saving,
   token,
 }: {
@@ -50,8 +63,10 @@ export function EditTokenDialog({
   offered: readonly DispatchScopeChoice<WritingTokenScope>[];
   onCancel: () => void;
   onSave: (scopes: WritingTokenScope[]) => void;
+  person: string | undefined;
   // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   refusal: ReactNode;
+  restoreFocusTo: () => HTMLElement | undefined;
   saving: boolean;
   token: AgentToken;
 }): ReactNode {
@@ -62,7 +77,7 @@ export function EditTokenDialog({
   const expiry = readExpiry(token.expires_at);
   const standing =
     token.revoked_at !== null
-      ? "revoked"
+      ? `revoked ${new Date(token.revoked_at).toLocaleString()}${revokerOf(token, person).words}`
       : expiry === undefined
         ? undefined
         : live
@@ -79,9 +94,10 @@ export function EditTokenDialog({
     <ModalForm
       onCancel={onCancel}
       onSubmit={submit}
+      restoreFocusTo={restoreFocusTo}
       title={live ? `Edit ${token.name}` : token.name}
     >
-      <p className={`text-xs ${textMutedOnSurface}`}>
+      <p className={`text-xs [overflow-wrap:anywhere] ${textMutedOnSurface}`}>
         {tokenPrefix(token)}
         {standing === undefined ? null : ` · ${standing}`}
       </p>
@@ -100,7 +116,7 @@ export function EditTokenDialog({
         )}
       </fieldset>
       {refusal}
-      <div className="flex items-center justify-end gap-2">
+      <AppDialogActions>
         {editable ? (
           <>
             <Button onClick={onCancel}>Cancel</Button>
@@ -111,7 +127,7 @@ export function EditTokenDialog({
         ) : (
           <Button onClick={onCancel}>Close</Button>
         )}
-      </div>
+      </AppDialogActions>
     </ModalForm>
   );
 }
@@ -290,7 +306,7 @@ export function NewTokenDialog({
         </div>
       </div>
       {refused === undefined ? null : <QueryError {...refused} />}
-      <div className="flex flex-wrap items-center justify-end gap-2">
+      <AppDialogActions>
         <Button onClick={onCancel}>Cancel</Button>
         <Button
           pending={minting}
@@ -308,7 +324,7 @@ export function NewTokenDialog({
         >
           {minting ? "Creating token…" : "Create token"}
         </Button>
-      </div>
+      </AppDialogActions>
     </ModalForm>
   );
 }

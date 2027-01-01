@@ -33,19 +33,19 @@ func TestRecordBatchTakesAPrefixOfTheStoreLockOrder(t *testing.T) {
 		RoleClaims: claim, Sessions: claim}
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f20", IssueKey: new(key), Body: "for the role"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f20", IssueKey: new(key), Body: "for the role"}},
 	})
 	outbox := holding(t, deps)
 
 	at := fixtureTime
 	page := graphstore.PageNode(graphstore.RolePageID(role), graphWriter, at, event.ID)
 	roleNode := graphstore.RoleNode(role, graphWriter, at, event.ID)
-	if page.Kind >= roleNode.Kind {
+	if page.Type.Kind() >= roleNode.Type.Kind() {
 		t.Fatalf("the page node %s/%s does not sort below the role node %s/%s; the test needs the batch's input order and ascending order to disagree",
-			page.Kind, page.ID, roleNode.Kind, roleNode.ID)
+			page.Type.Kind(), page.ID, roleNode.Type.Kind(), roleNode.ID)
 	}
 	heldBy := graphstore.Tuple{
-		FromKind: graphstore.KindRole, FromID: role, Kind: graphstore.TupleHeldBy,
+		FromKind: graphstore.KindRole, FromID: role, Kind: graphstore.LinkHeldBy,
 		ToKind: graphstore.KindSession, ToID: holder,
 		At: at, Who: graphWriter, SourceEvent: event.ID, Asserted: true,
 	}
@@ -101,7 +101,7 @@ func TestRecordBatchTakesAPrefixOfTheStoreLockOrder(t *testing.T) {
 	}
 	var published bool
 	if err := database.Pool.QueryRow(ctx,
-		`select published_at is not null from events where id = $1`, event.ID).Scan(&published); err != nil {
+		`select published_at is not null from event_delivery where id = $1`, event.ID).Scan(&published); err != nil {
 		t.Fatalf("read event %d: %v", event.ID, err)
 	}
 	if !published {

@@ -1,3 +1,4 @@
+import type { Artifact } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -8,15 +9,13 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { whoAmIQuery } from "../../api/queries";
-import type { Artifact } from "../../api/types";
 import { KEPT_SCROLLER, overflows } from "../../components/scroll-box-names";
 import { STAGED_DOCUMENT_LABEL } from "../../components/scroller-labels";
-import { HOST_WRITES_ATTRIBUTE } from "../conversation/textarea-edit";
+import { HOST_WRITES_ATTRIBUTE } from "../../lib/textarea-edit";
 import type { EditorHandle } from "../doc/editor";
 import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { useReportAdmission } from "./document-admission";
 import { DocumentStage } from "./document-stage";
 import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
@@ -115,7 +114,7 @@ export function EditorBox({
   return (
     <div className="min-w-0 [overflow-anchor:none]">
       <div
-        className="dispatch-edit-cue max-h-[calc(100dvh-var(--issue-identity-height,0px)-var(--issue-composer-height,0px))] overflow-y-auto overscroll-contain [&_.ProseMirror]:[overflow-wrap:anywhere]!"
+        className="dispatch-edit-cue -mx-1 -mb-1 [--document-line-top:0px] max-h-[calc(100dvh-var(--issue-identity-height,0px)-var(--issue-composer-height,0px))] overflow-y-auto overscroll-contain px-1 pb-1 [&_.ProseMirror]:[overflow-wrap:anywhere]!"
         ref={box}
         {...(takesTyping ? KEPT_OUT : NAMED_REGION)}
         {...{ [EDITOR_BOX_ATTRIBUTE]: "", [HOST_WRITES_ATTRIBUTE]: "" }}

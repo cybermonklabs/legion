@@ -37,9 +37,9 @@ func TestAgentV2CreatesUnassignedIssueAndNamedAsk(t *testing.T) {
 	invalid := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "V2 unknown recipient?", "asked_of": "unknown@example.com", "actor": apitest.SessionActor(),
 	}, "agent-token")
-	apitest.ExpectRefusal(t, "v2 unknown recipient", invalid, http.StatusBadRequest, "ASSIGNEE_NOT_ALLOWED")
+	apitest.RequireRefused(t, invalid, http.StatusBadRequest, "ASSIGNEE_NOT_ALLOWED")
 	conflict := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": "CORE", "title": "V2 conflict", "unassigned": true, "assignee": "bob@example.com", "actor": apitest.SessionActor(),
 	}, "agent-token")
-	apitest.ExpectRefusal(t, "v2 unassigned with assignee", conflict, http.StatusBadRequest, "INVALID_ISSUE")
+	apitest.RequireRefused(t, conflict, http.StatusBadRequest, "INVALID_ISSUE")
 }

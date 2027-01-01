@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -55,12 +56,25 @@ type deployStop struct {
 	triggers map[string]bool
 }
 
+var appendMigrations = []int{20261223090100, 20261229085819, 20270101082900}
+
 func openDeployStop(t *testing.T, stop int) deployStop {
 	t.Helper()
 	ctx := context.Background()
 	database := openBefore(t, firstPriorityMembersDeployMigration)
-	if err := database.MigrateThrough(ctx, stop); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, stop); err != nil {
 		t.Fatalf("migrate through %d: %v", stop, err)
+	}
+	// The broker's append writes the recipient tables, the delivery state and who stands behind an event; the migrations
+	// that make them change none of this stop's constraint triggers and, of its tables, events alone.
+	for _, version := range appendMigrations {
+		text, err := store.MigrationText(version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := storetest.RunScript(ctx, database.Pool, text); err != nil {
+			t.Fatalf("apply %d at the stop %d: %v", version, stop, err)
+		}
 	}
 	rows, err := database.Pool.Query(ctx, `
 		select t.tgname
@@ -102,7 +116,7 @@ func (s deployStop) fireBehind(t *testing.T, ctx context.Context, holder, waiter
 func moveAppendAssert(t *testing.T, ctx context.Context, tx pgx.Tx, moved, asserted, priority string) {
 	t.Helper()
 	lockOrderExec(t, ctx, tx, "move the status of "+moved, `update issues set status = 'in_progress', updated_at = now() where key = $1`, moved)
-	appendTitled(t, ctx, tx, moved, "issue.updated")
+	appendTitled(t, ctx, tx, moved, "comment.created")
 	if err := prioritystore.Advance(ctx, tx, asserted, priority, priorityMembersActor, time.Now().UTC()); err != nil {
 		t.Fatalf("assert %s on %s: %v", priority, asserted, err)
 	}
@@ -111,7 +125,7 @@ func moveAppendAssert(t *testing.T, ctx context.Context, tx pgx.Tx, moved, asser
 func moveAppendAttach(t *testing.T, ctx context.Context, tx pgx.Tx, moved, attached string) {
 	t.Helper()
 	lockOrderExec(t, ctx, tx, "move the status of "+moved, `update issues set status = 'in_progress', updated_at = now() where key = $1`, moved)
-	appendTitled(t, ctx, tx, moved, "issue.updated")
+	appendTitled(t, ctx, tx, moved, "comment.created")
 	lockOrderExec(t, ctx, tx, "attach "+attached, `insert into issue_components (issue_key, mode, reason) values ($1, 'none', 'Not architectural')`, attached)
 }
 
@@ -128,7 +142,7 @@ func TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy(t *testin
 			commented := lockOrderMember(t, stop.database, project, 2, priority)
 			made := beginLockOrder(t, ctx, stop.database)
 			child := insertIssue(t, ctx, made, project, 3, &parent)
-			appendTitled(t, ctx, made, child, "issue.created")
+			appendTitled(t, ctx, made, child, "comment.created")
 			comment := beginLockOrder(t, ctx, stop.database)
 			appendTitled(t, ctx, comment, commented, "comment.created")
 
@@ -162,7 +176,7 @@ func TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy(t *testin
 			moveAppendAssert(t, ctx, first, moved, asserted, priority)
 			patch := beginLockOrder(t, ctx, stop.database)
 			lockOrderExec(t, ctx, patch, "move the status of "+patched, `update issues set status = 'in_progress', updated_at = now() where key = $1`, patched)
-			appendTitled(t, ctx, patch, patched, "issue.updated")
+			appendTitled(t, ctx, patch, patched, "comment.created")
 
 			stop.fireNow(t, ctx, first, "issues_priority_members_fields")
 			stop.fireNow(t, ctx, first, "events_session_title")

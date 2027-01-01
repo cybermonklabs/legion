@@ -1,11 +1,14 @@
+// Dispatch's first load reads this file, so it takes only types from ProseMirror.
+
+import { uuidV4 } from "@legion/contracts/ids";
 import type {
   DOMOutputSpec,
+  NodeType,
   Node as ProseMirrorNode,
   TagParseRule,
 } from "@milkdown/kit/prose/model";
 import type { NodeSchema } from "@milkdown/kit/transformer";
 import { withDomAttributes } from "./dom-attributes";
-import { uuidV4 } from "./uuid";
 
 export const BLOCK_ID_ATTR = "blockId";
 export const BLOCK_ID_DOM_ATTR = "data-block-id";
@@ -23,13 +26,32 @@ export function mintBlockId(): string {
   return generator();
 }
 
+export function isIdentifiedBlockType(type: NodeType): boolean {
+  const { attrs } = type.spec;
+  return type.isBlock && type.name !== "doc" && attrs !== undefined && BLOCK_ID_ATTR in attrs;
+}
+
 export function isIdentifiedBlock(node: ProseMirrorNode): boolean {
-  return node.isBlock && node.type.name !== "doc" && BLOCK_ID_ATTR in node.type.spec.attrs!;
+  return isIdentifiedBlockType(node.type);
+}
+
+export function blockIdOfAttrs(
+  type: NodeType,
+  attrs: Readonly<Record<string, unknown>> | undefined
+): string | null {
+  if (!isIdentifiedBlockType(type)) return null;
+  const value = attrs?.[BLOCK_ID_ATTR];
+  return typeof value === "string" && value !== "" ? value : null;
 }
 
 export function blockIdOf(node: ProseMirrorNode): string | null {
+  return blockIdOfAttrs(node.type, node.attrs);
+}
+
+export function holdsStrayBlockId(node: ProseMirrorNode): boolean {
+  if (isIdentifiedBlock(node)) return false;
   const value = node.attrs[BLOCK_ID_ATTR];
-  return typeof value === "string" && value !== "" ? value : null;
+  return typeof value === "string" && value !== "";
 }
 
 function readBlockId(dom: unknown): string | null {
@@ -67,7 +89,7 @@ export function withBlockIdSpec(spec: NodeSchema): NodeSchema {
   return {
     ...spec,
     attrs: { ...(spec.attrs ?? {}), [BLOCK_ID_ATTR]: { default: null } },
-    parseDOM: spec.parseDOM?.map(withParsedBlockId),
+    parseDOM: spec.inline === true ? spec.parseDOM : spec.parseDOM?.map(withParsedBlockId),
     toDOM: toDOM ? (node) => withDomBlockId(toDOM(node), blockIdOf(node)) : undefined,
   };
 }

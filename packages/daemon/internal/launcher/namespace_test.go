@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -24,6 +25,27 @@ const (
 	namespaceHelperEnv = "LEGION_LAUNCHER_NAMESPACE_HELPER"
 	namespaceBesideEnv = "LEGION_LAUNCHER_NAMESPACE_BESIDE"
 )
+
+const heldChangedSuffix = ".hold"
+
+type heldDaemon struct {
+	agentrun.Daemon
+	hold string
+}
+
+func (d heldDaemon) Changed(state agentrun.State) {
+	for {
+		if _, err := os.Stat(d.hold); err != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	d.Daemon.Changed(state)
+}
+
+func runHeld(ctx context.Context, settings agentrun.Settings, program agentrun.Program, host agentrun.Host, daemon agentrun.Daemon, to agentrun.Dispatch) error {
+	return agentrun.Run(ctx, settings, program, host, heldDaemon{Daemon: daemon, hold: settings.Journal + heldChangedSuffix}, to)
+}
 
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestLauncherPIDOneHelper(t *testing.T) {
@@ -43,7 +65,7 @@ func TestLauncherPIDOneHelper(t *testing.T) {
 	err = Run(ctx, Config{
 		Connect: os.Getenv("LEGION_LAUNCHER_TEST_ADDRESS"), PrivateDir: os.Getenv("LEGION_LAUNCHER_TEST_PRIVATE"),
 		Token: os.Getenv("LEGION_LAUNCHER_TEST_TOKEN"), Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", Stderr: os.Stderr,
-		StopGrace: grace, ReapOrphans: os.Getpid() != 1, roleFixedRoot: os.Getenv("LEGION_LAUNCHER_TEST_ROOT"),
+		StopGrace: grace, ReapOrphans: os.Getpid() != 1, roleFixedRoot: os.Getenv("LEGION_LAUNCHER_TEST_ROOT"), runAgent: runHeld,
 	})
 	if err != nil && ctx.Err() == nil {
 		t.Fatal(err)
@@ -135,7 +157,7 @@ func processRig(t *testing.T, prefix []string, grace time.Duration, ack shimwire
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := append(slices.Clone(prefix), "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "GOMAXPROCS=1", "GORACE="+os.Getenv("GORACE"),
+	args := append(slices.Clone(prefix), "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "GOMAXPROCS=2", "GORACE="+os.Getenv("GORACE"),
 		namespaceHelperEnv+"=1", "LEGION_LAUNCHER_TEST_ADDRESS=tcp://"+listener.Addr().String(), "LEGION_LAUNCHER_TEST_TOKEN="+token,
 		"LEGION_LAUNCHER_TEST_PRIVATE="+g.private, "LEGION_LAUNCHER_TEST_ROOT="+g.root, "LEGION_LAUNCHER_TEST_GRACE="+grace.String(), namespaceBesideEnv+"="+map[bool]string{true: "1"}[beside], self)
 	args = append(args, reentry(t, "TestLauncherPIDOneHelper")...)

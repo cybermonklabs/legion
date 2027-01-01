@@ -48,6 +48,7 @@ const (
 	KeyDirVar                     = internal.KeyDirVar
 	RoleKeyFile                   = internal.RoleKeyFile
 	IdentityKubernetes            = internal.IdentityKubernetes
+	IdentityOIDC                  = internal.IdentityOIDC
 	IdentityMetadata              = internal.IdentityMetadata
 	IdentityPool                  = internal.IdentityPool
 	IdentityGitHubActions         = internal.IdentityGitHubActions
@@ -110,6 +111,10 @@ func NewGitHubRepositoryTarget(repository string) (GitHubRepositoryTarget, error
 func IsPolicyStale(status int, code string) bool { return internal.IsPolicyStale(status, code) }
 
 func NewPolicyRetry() PolicyRetry { return internal.NewPolicyRetry() }
+
+// Unanswered reports a failed call in which nobody decided: no answer came, or one with the status
+// of an outage. A refusal is none, and neither is a certificate that the caller does not trust.
+func Unanswered(err error) bool { return internal.Unanswered(err) }
 
 func NewProjectedToken(path string) *ProjectedToken { return internal.NewProjectedToken(path) }
 

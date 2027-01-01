@@ -66,7 +66,6 @@ callout_after_first_broker() {
   export DEV_STACK_NATS_SERVICE_TOKEN_FILE=$(printf %q "$callout_listener_token")
   export DEV_STACK_EXCHANGE_SESSION=$EXCHANGE_SESSION
   export DEV_STACK_BROKER_PIDS=\"$BROKER_PID $BROKER2_PID\"
-  export DEV_STACK_DISPATCH_MACHINE_ID=$DISPATCH_MACHINE_ID
   export DEV_STACK_NATS_MONITOR_URL=$callout_monitor_url
   export DEV_STACK_NATS_WSS_URL=$callout_wss_url
   export DEV_STACK_NATS_WSS_CA=$(printf %q "$callout_dir/wss-cert.pem")"

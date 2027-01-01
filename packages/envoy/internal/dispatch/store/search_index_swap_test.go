@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -162,9 +164,12 @@ func TestTheWordIndexTakesItsNewDefinitionUnderItsOwnName(t *testing.T) {
 			t.Fatalf("the build over production's indexes: %v", err)
 		}
 		requireWordIndexReady(t, store, reader, "after the build over production's indexes")
-		want := []SearchIndexBuildResult{{Name: wordIndex, Outcome: SearchIndexBuilt}}
+		want := []SearchIndexBuildResult{{Name: SearchAuthorIndex, Outcome: SearchIndexBuilt}, {Name: wordIndex, Outcome: SearchIndexBuilt}}
+		for _, index := range searchFilteredPassIndexes {
+			want = append(want, SearchIndexBuildResult{Name: index.Name, Outcome: SearchIndexBuilt})
+		}
 		if !slices.Equal(built, want) {
-			t.Fatalf("the build over production's indexes returned %+v; want the word index alone built under its new definition: %+v", built, want)
+			t.Fatalf("the build over production's indexes returned %+v; want the author's and the word index built under their new definitions, then the filtered pass's indexes, which production's indexes do not include: %+v", built, want)
 		}
 	})
 

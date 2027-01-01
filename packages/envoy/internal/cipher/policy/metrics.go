@@ -3,8 +3,10 @@ package policy
 import (
 	"context"
 	"math"
+	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -28,7 +30,7 @@ var (
 // are counted too. NewUnservableSecrets is the other half, registered once that Current exists.
 func NewStoreReads(r *metrics.Registry) *metrics.Counter {
 	return r.NewCounter("broker_policy_store_reads_total",
-		"Calls the policy made to the secret store, by read: list for a whole-namespace load, describe for one secret's reread, value for one type secret's value read at a version or type the pod had not decoded.")
+		"Calls the policy made to the secret store, by read: list for a whole-namespace load, describe for one secret's reread, value for a typed value read to validate the payload or confirm its version.")
 }
 
 // NewUnservableSecrets registers broker_unservable_secrets on r, read from c's live policy
@@ -41,14 +43,29 @@ func NewStoreReads(r *metrics.Registry) *metrics.Counter {
 // the store does not hold adds none. It takes the Current NewCurrent answered, so it is
 // registered once NewCurrent has, after NewStoreReads, whose counter the first load already
 // counts through. The labels are store metadata the owners write, never a caller's text, and
-// never a value.
-func NewUnservableSecrets(r *metrics.Registry, c *Current) {
+// never a value. A store id in private is the broker's own credential, which the policy never
+// serves to a caller (the ordinary grades' GitHub App secret). Its expected shape carries no
+// owner tag and no tier tag (BrokerCredentialFault), so the policy refuses it ReasonOwnerTagMissing
+// at its owner check and weighs nothing after it. The gauge leaves it out while it is refused so
+// and the load's observation of it has that shape, so the expected refusal does not read as a
+// fault to fix. It counts it, under that same reason and its RefusedMessage line's labels, when
+// the observation shows anything else wrong: a tier tag, a type that is no GitHub App type, or no
+// current value. It counts it under its own reason, as it counts every secret, when the policy
+// refuses it for anything before the owner check (a malformed name, a name two secrets hold) or
+// for an owner tag that names nobody. Two faults it cannot see: the load asks the store whether
+// a secret is on the agent-secrets key only after the owner and tier checks, so it never asks for
+// this one, and the policy reads and decodes the values of served secrets alone, never a refused
+// one's. A refusal with no observation of its secret is counted.
+func NewUnservableSecrets(r *metrics.Registry, c *Current, private ...string) {
 	r.NewGaugeSetFunc("broker_unservable_secrets",
-		"Secrets under the namespace the policy refuses to serve, one series of value 1 each, by the secret's store id, the reason and its owner tag (empty when that tag is missing or malformed).",
+		"Secrets under the namespace the policy refuses to serve, one series of value 1 each, by the secret's store id, the reason and its owner tag (empty when that tag is missing or malformed). The broker's own credentials are left out while they carry no owner or tier tag, a GitHub App type and a current value, the shape the broker reads them in.",
 		func() []metrics.GaugeSample {
-			refused := c.Get().Refused
-			samples := make([]metrics.GaugeSample, 0, len(refused))
-			for id, refusal := range refused {
+			set := c.Get()
+			samples := make([]metrics.GaugeSample, 0, len(set.Refused))
+			for id, refusal := range set.Refused {
+				if refusal.Reason == ReasonOwnerTagMissing && slices.Contains(private, id) && brokerCredentialShaped(set.observed[id]) {
+					continue
+				}
 				samples = append(samples, metrics.GaugeSample{
 					Labels: [][2]string{{"secret", id}, {"reason", refusal.Reason}, {"owner", refusal.Owner}},
 					Value:  1,
@@ -56,6 +73,13 @@ func NewUnservableSecrets(r *metrics.Registry, c *Current) {
 			}
 			return samples
 		})
+}
+
+// brokerCredentialShaped reports whether the load's observation o of a secret has the shape of
+// the broker's own credential (BrokerCredentialFault), from the metadata the load observed and no
+// call to the store, and is false where the set holds no observation of the secret.
+func brokerCredentialShaped(o *sourceMetadata) bool {
+	return o != nil && BrokerCredentialFault(secretstore.Listing{Source: o.Source, Tags: o.Tags, HasCurrentValue: o.HasCurrentValue, Duplicates: o.Duplicates}) == ""
 }
 
 // NewPolicyGauges registers the two policy gauges on r, read from c at each scrape:

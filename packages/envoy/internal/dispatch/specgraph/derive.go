@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type State struct {
@@ -96,14 +98,14 @@ func uncitedFault(uncited map[string]map[string]string) string {
 	for _, commit := range slices.Sorted(maps.Keys(uncited)) {
 		checks := uncited[commit]
 		switch {
-		case !hasWord(commit):
+		case !text.HasWordRune(commit):
 			return fmt.Sprintf("commit %s: a commit of no letter and no digit names no commit", quoted(commit))
 		case checks == nil:
 			return fmt.Sprintf("commit %s: it sets no map of the checks that CI refused there, and a commit where CI refused no check has an empty map or no key", quoted(commit))
 		}
 		for _, check := range slices.Sorted(maps.Keys(checks)) {
 			switch {
-			case !hasWord(check):
+			case !text.HasWordRune(check):
 				return fmt.Sprintf("commit %s: check %s: a check of no letter and no digit names no check", quoted(commit), quoted(check))
 			case checks[check] == "":
 				return fmt.Sprintf("commit %s: check %s: its rule is empty, and a refusal of CI names the rule that refused the check", quoted(commit), quoted(check))

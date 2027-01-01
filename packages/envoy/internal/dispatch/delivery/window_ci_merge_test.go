@@ -9,14 +9,11 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cirecord"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -116,7 +113,7 @@ func TestAnEventModeWindowSettlementReadsNoLegacyRecords(t *testing.T) {
 			}
 			source := windowSource{repo: repo, number: 7, p: p, fields: fields}
 			since := journalLastID(t, ctx, pool)
-			err = applyWindowSourceTx(ctx, pool, runs, mergewindow.ApprovalCheck{}, source, nil)
+			err = applyWindowSourceTx(ctx, pool, runs, source, nil)
 			if stopsServing {
 				if !errors.Is(err, errWindowLegacyUnread) || !errors.Is(err, errWindowNotRecorded) {
 					t.Fatalf("the write after event CI stopped serving = %v, want it handed back", err)
@@ -140,7 +137,7 @@ func TestAMalformedWindowSettlementReadsNoLegacyRecords(t *testing.T) {
 	p := map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head}
 	fields := map[string]json.RawMessage{"check_runs": json.RawMessage(`"not a list"`)}
 	since := journalLastID(t, ctx, pool)
-	err := applyWindowSource(ctx, pool, unreadCIRecords{t}, mergewindow.ApprovalCheck{}, slog.Default(), windowSource{repo: repo, p: p, fields: fields}, nil)
+	err := applyWindowSource(ctx, pool, unreadCIRecords{t}, slog.Default(), windowSource{repo: repo, p: p, fields: fields}, nil)
 	if !errors.Is(err, errWindowMalformed) {
 		t.Fatalf("the malformed settlement answered %v, want malformed without reading legacy CI", err)
 	}
@@ -227,12 +224,12 @@ func TestAnIneligibleWindowSettlementReadsNoLegacyRecords(t *testing.T) {
 			}
 			ctx = withDeliveryID(ctx, "ineligible-settlement")
 			completes := row != "a bad number"
-			_, err = in.route(ctx, nil, &contracts.Envelope{SourceEventID: "ineligible-settlement", Payload: string(raw)})
-			if completes && err != nil {
-				t.Fatalf("the ineligible settlement answered %v, want ordinary completion", err)
+			_, failures := in.route(ctx, nil, &contracts.Envelope{SourceEventID: "ineligible-settlement", Payload: string(raw)})
+			if completes && len(failures) != 0 {
+				t.Fatalf("the ineligible settlement answered %v, want ordinary completion", failures)
 			}
-			if !completes && (!errors.Is(err, errWindowMalformed) || errors.Is(err, errWindowNotRecorded)) {
-				t.Fatalf("the bad number answered %v, want it malformed and no failed write named", err)
+			if !completes && (len(failures) != 1 || !errors.Is(failures[0].err, errWindowMalformed) || errors.Is(failures[0].err, errWindowNotRecorded)) {
+				t.Fatalf("the bad number answered %v, want it malformed and no failed write named", failures)
 			}
 			if recorded, err := effectClaimed(ctx, pool, effectMergeWindow); err != nil || recorded != completes {
 				t.Errorf("the ineligible settlement's delivery recorded = %t, error %v, want %t", recorded, err, completes)
@@ -274,16 +271,14 @@ func TestAWindowSettlementThatBecomesEligibleWaitsForItsLegacyRead(t *testing.T)
 			ctx = withDeliveryID(ctx, "newly-eligible-settlement")
 			source := windowSource{repo: repo, p: p, fields: fields}
 			since := journalLastID(t, ctx, pool)
-			err = applyWindowSourceTx(ctx, pool, runs, mergewindow.ApprovalCheck{}, source, nil)
+			err = applyWindowSourceTx(ctx, pool, runs, source, nil)
 			if !errors.Is(err, errWindowLegacyUnread) || !errors.Is(err, errWindowNotRecorded) {
 				t.Fatalf("the newly eligible settlement answered %v, want hand-back for unread CI", err)
 			}
 			in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{repo},
 				heldDurable: heldDurable{tuning: tuningFor(t)}}
-			msg := &natsgo.Msg{Subject: contracts.GithubTopicPrefix + "acme.widgets.pr.7", Sub: &natsgo.Subscription{},
-				Reply: fmt.Sprintf("$JS.ACK.%s.%s.%d.1.1.1767225600000000000.0", bus.Stream, bus.DispatchDeliveryDurable, in.tuning.headWriteMaxDeliveries)}
-			if end := in.windowNotRecorded(msg, err); end != deliverHandBack {
-				t.Fatalf("the newly eligible settlement ended with %v, want hand-back", end)
+			if got := fateOf(partFailure{partMergeWindow, err}, true); got != handBack {
+				t.Fatalf("the newly eligible settlement at the limit is to %v, want it handed back", got)
 			}
 			if recorded, err := effectClaimed(ctx, pool, effectMergeWindow); err != nil || recorded {
 				t.Errorf("the handed-back delivery recorded = %t, error %v, want unrecorded", recorded, err)
@@ -373,18 +368,6 @@ func (p *transactionProbe) Head(ctx context.Context, owner, repo, number, sha st
 		p.t.Errorf("open transactions while the CI records are read = %d, want 0", open)
 	}
 	return p.records.Head(ctx, owner, repo, number, sha)
-}
-
-func TestAServingModeMoveIsHandedBackPastItsDeliveries(t *testing.T) {
-	t.Parallel()
-	tuning := tuningFor(t)
-	in := &Intake{heldDurable: heldDurable{tuning: tuning}}
-	msg := &natsgo.Msg{Subject: contracts.GithubTopicPrefix + "acme.widgets.pr.7", Sub: &natsgo.Subscription{},
-		Reply: fmt.Sprintf("$JS.ACK.%s.%s.%d.1.1.1767225600000000000.0", bus.Stream, bus.DispatchDeliveryDurable, tuning.headWriteMaxDeliveries)}
-	moved := fmt.Errorf("%w: %w", errWindowNotRecorded, errWindowLegacyUnread)
-	if end := in.windowNotRecorded(msg, moved); end != deliverHandBack {
-		t.Errorf("the serving-mode move ended its last delivery with %v, want it handed back (%v)", end, deliverHandBack)
-	}
 }
 
 type unreadCIRecords struct{ t *testing.T }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -70,10 +71,10 @@ func redeliveryHook(env settingValues) (string, error) {
 }
 
 func redeliveryClient(environment func(string) (string, bool)) []bus.ConnectOption {
-	return []bus.ConnectOption{bus.WithEnvironment(environment), bus.WithPromptReconnect()}
+	return []bus.ConnectOption{bus.WithEnvironment(environment), bus.WithName("dispatch-redeliver-webhooks"), bus.WithPromptReconnect()}
 }
 
-func redeliverWebhooks(ctx context.Context, args []string, env settingValues, out io.Writer) int {
+func redeliverWebhooks(ctx context.Context, args []string, env settingValues, out io.Writer, natsLog *slog.Logger) int {
 	flags := flag.NewFlagSet("redeliver-webhooks", flag.ContinueOnError)
 	flags.SetOutput(out)
 	flags.Usage = func() {
@@ -107,7 +108,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintln(out, "redeliver-webhooks: --since is required, for example --since 72h")
 		return 2
 	}
-	if err := refuseBlankFileSettings(env); err != nil {
+	if err := refuseBlankFileSettings(env, settings()); err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 2
 	}
@@ -149,7 +150,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
 	}
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, append(redeliveryClient(env.lookup), credential)...)
+	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, append(redeliveryClient(env.lookup), credential, bus.WithLogger(natsLog))...)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: connect NATS: %v\n", err)
 		return 1
@@ -178,7 +179,6 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
 	}
-	sweeper.Logger = slog.New(slog.NewTextHandler(out, nil))
 	if *continuous {
 		if err := redeliverUntilComplete(ctx, sweeper, database, natsClient.Conn); err != nil {
 			fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
@@ -214,7 +214,7 @@ func redeliverUntilComplete(ctx context.Context, sweeper *redeliver.Sweeper, dat
 	ctx, end := untilClosed(ctx, conn)
 	defer end()
 	if err := sweeper.RunUntilComplete(ctx, leases); err != nil {
-		return context.Cause(ctx)
+		return cmp.Or(context.Cause(ctx), err)
 	}
 	return nil
 }

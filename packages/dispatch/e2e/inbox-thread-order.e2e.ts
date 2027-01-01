@@ -13,7 +13,7 @@ import {
   listIssueMessages,
   markThreadRead,
 } from "./api";
-import { displayChoice, displayTrigger } from "./filters";
+import { displayChoice, displayField, displayTrigger } from "./filters";
 import { settledScrollTop } from "./frames";
 import { showPhoneOptions } from "./inbox-filter";
 import {
@@ -123,14 +123,15 @@ async function seedThreads(): Promise<Seeded> {
 
 function parts(thread: Drawn): Record<string, Locator> {
   const named: Record<string, Locator> = {};
-  if (thread.root !== undefined) named.root = thread.scope.getByText(thread.root).first();
+  if (thread.root !== undefined) {
+    named.root = thread.scope.getByText(thread.root).filter({ visible: true }).first();
+  }
   thread.choices?.forEach((label, index) => {
     named[`option-${index + 1}`] = thread.scope.getByRole("radio", { exact: true, name: label });
   });
   thread.replies.forEach((line, index) => {
     named[`reply-${index + 1}`] = thread.scope.getByText(line).first();
   });
-  named.box = thread.box;
   return named;
 }
 
@@ -138,15 +139,18 @@ function placesIn(thread: Drawn, order: Order): string[] {
   const root = thread.root === undefined ? [] : ["root"];
   const choices = thread.choices?.map((_, index) => `option-${index + 1}`) ?? [];
   const replies = thread.replies.map((_, index) => `reply-${index + 1}`);
-  return order === "oldest"
-    ? [...root, ...choices, ...replies, "box"]
-    : [...root, ...choices, "box", ...replies.reverse()];
+  return [...root, ...choices, ...(order === "oldest" ? replies : replies.reverse())];
 }
 
 async function expectOrder(thread: Drawn, order: Order): Promise<void> {
   await expect
     .poll(() => verticalOrder(parts(thread)), { message: `${thread.name}, ${order}` })
     .toEqual(placesIn(thread, order));
+  await expect(thread.box, `${thread.name}, ${order}: its box`).toBeVisible();
+  expect(
+    await thread.box.evaluate((box) => box.closest("[data-held-foot]") !== null),
+    `${thread.name}, ${order}: its box stands in the foot held at the column's bottom`
+  ).toBe(true);
 }
 
 async function expectFoldOpen(thread: Drawn): Promise<void> {
@@ -201,12 +205,14 @@ async function switchBothWays(
   await expect(trigger, "the View menu before it opens").toHaveAttribute("aria-expanded", "false");
   await scriptClick(trigger);
   await expect(menu).toHaveCount(1);
+  const row = displayField(menu, "Thread order");
   for (const order of orders) {
-    const choice = displayChoice(menu, "Thread order", order);
-    await scriptClick(choice);
+    await expect(row).toHaveAttribute("aria-expanded", "false");
+    await scriptClick(row);
+    await scriptClick(displayChoice(menu, "Thread order", order));
     await expectAfterSwitch(order);
     await expect(menu, `the View menu after ${order}`).toBeVisible();
-    await expect(choice).toBeChecked();
+    await expect(row).toHaveText(`Thread order${order === "newest" ? "Newest" : "Oldest"} first`);
   }
   await scriptClick(trigger);
   await expect(menu).toHaveCount(0);
@@ -307,14 +313,15 @@ test("the thread order switch reorders the open thread with no reload", async ({
     await test.step("read Thread order inside Inbox options on the phone list", async () => {
       await showPhoneOptions(page);
       const options = page.getByRole("dialog", { name: "Inbox options" });
-      const view = options.getByRole("button", { exact: true, name: "View" });
-      await expect(view).toHaveText("View");
-      await view.click();
-      const order = page
-        .getByRole("dialog", { exact: true, name: "View" })
-        .getByRole("radiogroup", { exact: true, name: "Thread order" });
-      await expect(order.getByRole("radio", { name: "Oldest first" })).toBeChecked();
-      await expect(order.getByRole("radio", { name: "Newest first" })).toBeVisible();
+      const order = options.getByRole("button", { exact: true, name: "Thread order" });
+      await expect(order).toHaveText("Thread orderOldest first");
+      await order.click();
+      const choices = options.getByRole("listbox", { exact: true, name: "Thread order options" });
+      await expect(choices.getByRole("option", { name: "Oldest first" })).toHaveAttribute(
+        "aria-selected",
+        "true"
+      );
+      await expect(choices.getByRole("option", { name: "Newest first" })).toBeVisible();
       await expect(options).toBeVisible();
     });
   } finally {

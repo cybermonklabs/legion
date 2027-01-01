@@ -5,15 +5,13 @@ import (
 	"fmt"
 	"net/http"
 
+	githubwire "github.com/sjawhar/envoy/dispatchwire/github"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 )
-
-type appInstallationResponse struct {
-	Installed bool `json:"installed"`
-}
 
 func (s *Server) getAppInstallation(w http.ResponseWriter, r *http.Request) {
 	owner, name, err := reponame.Path(r.PathValue("owner"), r.PathValue("repo"))
@@ -26,10 +24,12 @@ func (s *Server) getAppInstallation(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, githubapp.ErrNoAppKey):
 		core.WriteError(w, r, apicode.GitHubAppUnconfigured, err.Error())
 	case errors.Is(err, githubapp.ErrInstallationSuspended):
-		core.WriteJSON(w, http.StatusOK, appInstallationResponse{Installed: false})
+		routing.WriteJSON(w, http.StatusOK, githubwire.AppInstallationResponse{Installed: false})
 	case err != nil:
-		core.WriteError(w, r, apicode.GitHubUnreadable, fmt.Sprintf("read the GitHub App's installation on %s/%s: %s", owner, name, githubapp.Reason(err)))
+		s.Log().WarnContext(r.Context(), "dispatch: GitHub could not be read for the App's installation on a repository",
+			append([]any{"repository", owner + "/" + name}, core.RefusalConversionFields(r, err, apicode.GitHubUnreadable.Name(), apicode.GitHubUnreadable.Status())...)...)
+		core.WriteError(w, r, apicode.GitHubUnreadable, fmt.Sprintf("GitHub could not be read for the GitHub App installation on %s/%s", owner, name))
 	default:
-		core.WriteJSON(w, http.StatusOK, appInstallationResponse{Installed: installed})
+		routing.WriteJSON(w, http.StatusOK, githubwire.AppInstallationResponse{Installed: installed})
 	}
 }

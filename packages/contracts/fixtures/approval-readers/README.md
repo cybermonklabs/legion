@@ -11,12 +11,12 @@ requires each file to be this build's answer byte for byte. Run it from `package
 test database in `DISPATCH_TEST_DATABASE_URL`, then once more without `-update`:
 
 ```bash
-go test -tags testhooks -count=1 -run '^TestTheApprovalReaderFixturesAreThisBuildsAnswers$' ./internal/dispatch/api/tests/documents -update
+go test $(scripts/nats-server-stamp.sh) -tags testhooks -count=1 -run '^TestTheApprovalReaderFixturesAreThisBuildsAnswers$' ./internal/dispatch/api/tests/documents -update
 ```
 
 `TestBaselineApprovalReadReplaysTheCapturedAnswers`
 (`packages/daemon/internal/dispatch/approval_readers_test.go`) writes `daemon-approval-reads.json`
-from `v1-artifact.json`: the request the daemon's `HTTPClient.Approval` sends, and what it decodes
+from `v2-artifact.json`: the request the daemon's `HTTPClient.Approval` sends, and what it decodes
 from each answer. Run it from `packages/daemon` with `-update` after the route files, and only
 where the change is this client's own.
 
@@ -45,9 +45,9 @@ Each route file is one JSON object of the answers by scenario, in the order the 
 
 | File | Route | Scenarios |
 | --- | --- | --- |
-| `v1-artifact.json` | `GET /api/v1/artifacts/{id}`, no query and no header that asks for another shape: the read `HTTPClient.Approval` makes | `stale`, `own`, `carried`, `plan_review`, `changes_requested`, `awaiting`, `draft` |
+| `v1-artifact.json` | `GET /api/v1/artifacts/{id}`, no query and no header that asks for another shape | `stale`, `own`, `carried`, `plan_review`, `changes_requested`, `awaiting`, `draft` |
 | `v1-artifact-trees.json` | the same read with `Dispatch-Trees: 1`, as the dashboard asks | as above |
-| `v2-artifact.json` | `GET /api/v2/artifacts/{id}` | as above |
+| `v2-artifact.json` | `GET /api/v2/artifacts/{id}`: the read `HTTPClient.Approval` makes | as above |
 | `v1-reviews.json` | `GET /api/v1/artifacts/{id}/reviews` | `own`, `carried`, `plan_review`, `changes_requested` |
 | `v1-reviews-trees.json` | the same read with `Dispatch-Trees: 1` | as above |
 | `v2-reviews.json` | `GET /api/v2/artifacts/{id}/reviews`, a page | as above |
@@ -76,7 +76,7 @@ bearer, its daemon contract and the client's unstamped `User-Agent` among the he
 Each test below replays the files it names.
 
 - `packages/contracts/src/approval-readers.test.ts`: the contract parsers over `v1-artifact.json`,
-  `v1-artifact-trees.json`, `v2-artifact.json` and `events.json`.
+  `v2-artifact.json` and `events.json`.
 - `packages/envoy/internal/contracts/approval_frame_test.go`: the edge listener's frame check, over
   `events.json`.
 - `packages/daemon/internal/dispatch/approval_readers_test.go`: the daemon's approval read over
@@ -90,10 +90,7 @@ Each test below replays the files it names.
   `v2-artifact.json`, `v2-reviews.json`, `events.json` and the review routes' answers in
   `write-answers.json`.
 - `packages/envoy-client/src/__tests__/dispatch-write-rows.test.ts`: the keyed write rows over the
-  `v1_version_reviews`, `v1_plan_reviews`, `v1_approval_requests_open` and
+  `v2_reviews`, `v2_plan_reviews`, `v1_approval_requests_open` and
   `v1_approval_requests_standing` answers of `write-answers.json`.
 - `packages/envoy-client/src/__tests__/delivery.test.ts`: the inbound renderer over the
   `own_approved`, `carried_approved` and `changes_requested` events of `events.json`.
-- `packages/dispatch/web/src/api/approval-readers.test.ts`: the web app's client over
-  `v1-artifact-trees.json`, `v1-reviews-trees.json` and the `v1_reviews` answer of
-  `write-answers.json`.

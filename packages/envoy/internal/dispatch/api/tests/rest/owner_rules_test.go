@@ -3,10 +3,10 @@
 package rest_test
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -15,13 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 	t.Parallel()
-	t.Run("in a capability check", aJudgedRouteRunsUnderItsOwnOwnerRules)
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	requests := storetest.Request(t, database).Pool
 	const rule store.OwnerRule = "a rule of this test"
@@ -34,11 +34,12 @@ func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 		{"/owner-rule-declared", []store.OwnerRule{rule}, nil},
 	} {
 		var got error
+		var heard atomic.Int64
 		var roles []string
 		made := testserver.MadeUpRow()
 		made.Versions, made.Pattern, made.OwnerRules = core.OnlyV2ForTest, row.pattern, row.rules
 		made.Handler = func(w http.ResponseWriter, r *http.Request) {
-			ctx := store.WithViewer(r.Context(), store.Viewer{})
+			ctx := testserver.ExpectUndeclaredRules(store.WithViewer(r.Context(), store.Viewer{}), &heard)
 			readRole := func(tx pgx.Tx) error {
 				var role string
 				err := tx.QueryRow(ctx, `select current_user::text`).Scan(&role)
@@ -57,7 +58,7 @@ func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		}
 		mux := http.NewServeMux()
-		for _, route := range api.MountRowForTest(made) {
+		for _, route := range requestkit.MountRowForTest(made) {
 			mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(served, route))
 		}
 		if response := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v2"+row.pattern, nil, "alice"); response.Code != http.StatusNoContent {
@@ -66,6 +67,9 @@ func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 		if !errors.Is(got, row.want) {
 			t.Errorf("%s: the owner read answered %v, want %v", row.pattern, got, row.want)
 		}
+		if refused := heard.Load(); refused != 0 != (row.want != nil) {
+			t.Errorf("%s: the run's guard heard of %d refusals, want one: %t", row.pattern, refused, row.want != nil)
+		}
 		switch {
 		case len(roles) == 0 || roles[0] != store.RequestRole:
 			t.Errorf("%s: the transaction began as %v, want %s", row.pattern, roles, store.RequestRole)
@@ -73,38 +77,6 @@ func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 			t.Errorf("%s: the refused rule ran as %v", row.pattern, roles[1:])
 		case row.want == nil && (len(roles) != 3 || roles[1] == store.RequestRole || roles[2] != store.RequestRole):
 			t.Errorf("%s: the transaction ran as %v, want the tables' owner for the rule alone", row.pattern, roles)
-		}
-	}
-}
-
-func aJudgedRouteRunsUnderItsOwnOwnerRules(t *testing.T) {
-	const judgedRule, askingRule store.OwnerRule = "a rule of the judged route", "a rule of the asking route"
-	made := testserver.MadeUpRow()
-	made.Versions, made.Pattern, made.OwnerRules = core.OnlyV2ForTest, "/owner-rule-judged", []store.OwnerRule{judgedRule}
-	route := api.MountRowForTest(made)[0]
-	table := api.RouteLayerTableForTest()
-	for name, ctx := range map[string]context.Context{
-		"no rules held":            t.Context(),
-		"the asking route's rules": store.WithOwnerRules(t.Context(), "POST /asking-route", []store.OwnerRule{askingRule}),
-	} {
-		run := func(ctx context.Context, rule store.OwnerRule) error {
-			return store.AsOwner(ctx, nil, rule, func(pgx.Tx) error { return nil })
-		}
-		judged := false
-		judge := func(_ *core.Server, ctx context.Context, _ core.QueryerForTest, _ core.RuleCallerForTest, _ core.RuleStepForTest) (*core.RuleAtCallForTest, error) {
-			judged = true
-			if err := run(ctx, judgedRule); err != nil {
-				t.Errorf("%s: the judged route's own rule is refused: %v", name, err)
-			}
-			if err := run(ctx, askingRule); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
-				t.Errorf("%s: the asking route's rule answered %v, want %v", name, err, store.ErrOwnerRuleNotDeclared)
-			}
-			return nil, nil
-		}
-		verdict, err := api.ServerJudgeRulesForTest(&api.ServerForTest{Server: &core.Server{}}, ctx, nil, nil, core.RuleCallerForTest{},
-			core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route, Path: core.StepPathForTest{}}), judge, table[len(table)-1:])
-		if err != nil || verdict != api.AllowedStepForTest() || !judged {
-			t.Errorf("%s: judgeRules answered %+v, %v and ran the route's judge: %t; want it allowed by that judge", name, verdict, err, judged)
 		}
 	}
 }

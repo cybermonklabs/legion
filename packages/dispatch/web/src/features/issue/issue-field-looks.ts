@@ -1,7 +1,7 @@
 import type { IssueListPageV2 } from "@legion/contracts/dispatch-api-v2";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
-import { isPages } from "../../api/corrected-post";
-import { inboxKey, projectDefaultAssigneesQuery } from "../../api/queries";
+import { isPages } from "../../api/corrected-post-marks";
+import { heldIssueQuery, inboxKey, projectDefaultAssigneesQuery } from "../../api/queries";
 import type {
   InboxRow,
   Issue,
@@ -103,7 +103,7 @@ const answerNames: readonly string[] = [
 
 type IssueAnswer = Pick<Issue, "key"> &
   Omit<IssueFields, "due_date"> &
-  Partial<Pick<IssueFields, "due_date">>;
+  Partial<Pick<IssueFields, "due_date"> & Pick<Issue, "updated_at">>;
 
 export function issueAnswer(answer: unknown): IssueAnswer | undefined {
   if (typeof answer !== "object" || answer === null) return undefined;
@@ -168,12 +168,34 @@ export function cachedLook(
   { field, issueKey }: IssueFieldPick
 ): Look | undefined {
   const issue =
-    client.getQueryData<IssueDetails>(["issue", issueKey]) ?? listedIssue(client, issueKey);
+    client.getQueryData<IssueDetails>(heldIssueQuery(client, issueKey).queryKey) ??
+    listedIssue(client, issueKey);
   return lookOf(
     field,
     issue,
     inboxRows(client).filter((row) => row.issue_key === issueKey)
   );
+}
+
+export function answeredMoments(queryKey: QueryKey, data: unknown): Map<string, string> {
+  const moments = new Map<string, string>();
+  const cache = cacheOf(queryKey);
+  const [, detailOf] = queryKey;
+  if (cache === "detail") {
+    const answer = data as { updated_at?: unknown } | null;
+    if (typeof detailOf === "string" && typeof answer?.updated_at === "string") {
+      moments.set(detailOf, answer.updated_at);
+    }
+    return moments;
+  }
+  if (cache === "list") {
+    for (const row of listRows(data)) {
+      const at = (row as { updated_at?: unknown }).updated_at;
+      if (typeof at === "string" && !moments.has(row.key)) moments.set(row.key, at);
+    }
+    return moments;
+  }
+  return moments;
 }
 
 export function answeredLooks(queryKey: QueryKey, data: unknown): Map<string, Look> {
@@ -258,7 +280,7 @@ function defaultAssignee(client: QueryClient, issueKey: string): string | undefi
 
 export function cacheOf(queryKey: QueryKey): "detail" | "inbox" | "list" | undefined {
   const [head, second] = queryKey;
-  if (head === "issue" && queryKey.length === 2) return "detail";
+  if (head === "issue" && (queryKey.length === 2 || queryKey[2] === "full")) return "detail";
   if (head === "issues" && issueLists.includes(second)) return "list";
   return head === inboxKey[0] ? "inbox" : undefined;
 }

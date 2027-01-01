@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package readiness_test
 
 import (
@@ -11,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -19,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -85,7 +89,8 @@ func TestNativeAttemptKeysUpgrade(t *testing.T) {
 			attemptKeyWrite(t, ctx, old.Pool, insertOldAttempt, row.args()...)
 		}
 		requireAttemptKeyRows(t, ctx, old.Pool, attemptKeysSource, first, historical, later)
-		requireAttemptKeyReadiness(t, ctx, old, "migration "+attemptKeysDDL, attemptKeysPass)
+		_, upgrade := attemptKeysMigrations(t)
+		requireAttemptKeyReadiness(t, ctx, old, append(upgrade, attemptKeysPass)...)
 		migrateAttemptKeysDDL(t, ctx, migrator)
 		requireAttemptKeyProgress(t, ctx, old, "", "", "", "", false)
 		requireAttemptKeyReadiness(t, ctx, old, attemptKeysPass)
@@ -137,14 +142,16 @@ func TestNativeAttemptKeysUpgrade(t *testing.T) {
 			t.Fatalf("fill with origin-only triggers = %v, want ENABLE ALWAYS refusal", err)
 		}
 
-		exec(t, old, `begin;
+		if err := storetest.RunScript(ctx, old.Pool, `begin;
 			set local lock_timeout = '500ms';
 			alter table public.workflow_task_attempts enable always trigger workflow_task_attempt_keys_insert;
 			alter table public.workflow_task_attempts enable always trigger workflow_task_attempt_keys_update;
 			alter table public.workflow_task_attempts enable always trigger workflow_task_attempt_keys_delete;
 			truncate public.workflow_task_attempt_keys, public.workflow_task_attempt_keys_fill;
 			insert into public.workflow_task_attempt_keys_fill default values;
-			commit;`)
+			commit;`); err != nil {
+			t.Fatalf("enable the triggers and empty the projection: %v", err)
+		}
 		requireAttemptKeyProgress(t, ctx, old, "", "", "", "", false)
 		requireAttemptKeyRows(t, ctx, old.Pool, attemptKeysProjection)
 		requireAttemptKeyReadiness(t, ctx, old, attemptKeysPass)
@@ -209,7 +216,7 @@ func TestNativeAttemptKeysUpgrade(t *testing.T) {
 				config.ConnConfig.Tracer = trace
 			})
 			filled := startAttemptKeyCall(t, ctx, traced.FillWorkflowTaskAttemptKeys)
-			writerPID := writer.Conn().PgConn().PID()
+			writerPID := store.BackendPID(writer)
 			refusal := testwait.UntilBeforeAnswer(t, "the busy batch to roll back", "the fill", filled, func() (*pgconn.PgError, bool) {
 				var blocked bool
 				if err := old.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
@@ -229,7 +236,7 @@ func TestNativeAttemptKeysUpgrade(t *testing.T) {
 					return nil, false
 				}
 			})
-			if refusal.Code != "55P03" || !strings.HasPrefix(refusal.Message, "could not obtain lock") {
+			if !store.ReadSQLState(refusal).Is(pgerrcode.LockNotAvailable) || !strings.HasPrefix(refusal.Message, "could not obtain lock") {
 				t.Fatalf("the batch rolled back after %s: %s, want immediate 55P03 refusal", refusal.Code, refusal.Message)
 			}
 			t.Logf("fill rolled back after %s: %s", refusal.Code, refusal.Message)
@@ -240,7 +247,7 @@ func TestNativeAttemptKeysUpgrade(t *testing.T) {
 			commitAttemptKeyTx(t, ctx, writer)
 			t.Logf("legacy writer %d committed", writerPID)
 			awaitAttemptKeyCall(t, ctx, "backfill", filled)
-			if slices.Contains(trace.states, "40P01") {
+			if slices.Contains(trace.states, pgerrcode.DeadlockDetected) {
 				t.Fatalf("unexpected 40P01 from the fill: SQLSTATEs %v", trace.states)
 			}
 			if test.remaining {
@@ -273,7 +280,7 @@ func TestNativeAttemptKeysUpgrade(t *testing.T) {
 					return null;
 				end if;
 				if nextval('public.attempt_keys_injected_deadlocks') = 1 then
-					raise exception 'fixture rejected the first projection write' using errcode = '40P01';
+					raise exception 'fixture rejected the first projection write' using errcode = 'deadlock_detected';
 				end if;
 				return null;
 			end $$;
@@ -292,7 +299,7 @@ func TestNativeAttemptKeysUpgrade(t *testing.T) {
 			config.ConnConfig.Tracer = trace
 		})
 		fillAttemptKeys(t, ctx, traced)
-		if !rekeyed || !slices.Equal(trace.states, []string{"40001", "40P01"}) {
+		if !rekeyed || !slices.Equal(trace.states, []string{pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected}) {
 			t.Fatalf("rekeyed=%t, fill SQLSTATEs=%v, want the snapshot retry followed by the injected deadlock retry", rekeyed, trace.states)
 		}
 		t.Logf("fill retried after SQLSTATEs %v", trace.states)
@@ -461,8 +468,7 @@ func (r *attemptKeyRefusals) TraceQueryStart(ctx context.Context, conn *pgx.Conn
 }
 
 func (r *attemptKeyRefusals) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
-	var pgErr *pgconn.PgError
-	if errors.As(data.Err, &pgErr) {
+	if pgErr := store.ReadSQLState(data.Err).PgError(); pgErr != nil {
 		r.states = append(r.states, pgErr.Code)
 		r.last = pgErr
 	}
@@ -475,18 +481,25 @@ func (r *attemptKeyRefusals) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data 
 	}
 }
 
-func openAttemptKeysUpgrade(t *testing.T) (admin, old, migrator *store.Store) {
+func attemptKeysMigrations(t *testing.T) (before []int, upgrade []string) {
 	t.Helper()
-	versions, err := store.EmbeddedVersions()
+	migrations, err := store.EmbeddedVersions()
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherVersions := make([]int, 0, len(versions)-1)
-	for _, migration := range versions {
-		if migration.Version != attemptKeysDDLVersion {
-			otherVersions = append(otherVersions, migration.Version)
+	for _, migration := range migrations {
+		if migration.Version == attemptKeysDDLVersion || migration.Baseline != nil && slices.ContainsFunc(migration.Baseline.Covers, func(covered pgmigrate.Covered) bool { return covered.Version == attemptKeysDDLVersion }) {
+			upgrade = append(upgrade, "migration "+strings.TrimSuffix(migration.Name, ".up.sql"))
+		} else {
+			before = append(before, migration.Version)
 		}
 	}
+	return before, upgrade
+}
+
+func openAttemptKeysUpgrade(t *testing.T) (admin, old, migrator *store.Store) {
+	t.Helper()
+	otherVersions, _ := attemptKeysMigrations(t)
 	admin = storetest.OpenFrom(t, "before native attempt keys", func(dsn string) error {
 		ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 		defer cancel()
@@ -495,7 +508,7 @@ func openAttemptKeysUpgrade(t *testing.T) (admin, old, migrator *store.Store) {
 			return err
 		}
 		defer database.Pool.Close()
-		_, err = database.MigrateVersions(ctx, nil, otherVersions)
+		_, err = storetest.MigrateVersions(ctx, database, otherVersions)
 		return err
 	})
 	login := admin.Pool.Config().ConnConfig.Database
@@ -514,13 +527,16 @@ func openAttemptKeysUpgrade(t *testing.T) (admin, old, migrator *store.Store) {
 		alter schema public owner to %[1]s;
 		alter table public.schema_migrations owner to %[1]s;
 		alter table public.workflow_task_attempts owner to %[1]s;
-		grant select on public.projects, public.release_pass_receipts, public.workflow_step_fill to %[1]s`, role))
+		grant select on public.projects, public.release_pass_receipts, public.workflow_step_fill, public.key_fills to %[1]s;
+		grant execute on function public.dispatch_equal_request_roles(), public.dispatch_rule_is_false(pg_node_tree, boolean) to %[1]s`, role))
 	exec(t, admin, `
 		insert into public.projects (key, name, default_assignee) values ('SYN', 'Synthetic', 'owner');
 		insert into public.issues (key, project_key, number, title, created_by, rank)
 			values ('SYN-1', 'SYN', 1, 'First issue', '{"kind":"session","id":"older"}', 'U'),
 			       ('SYN-2', 'SYN', 2, 'Second issue', '{"kind":"session","id":"older"}', 'V')`)
-	recordBuildPassReceipts(t, admin, attemptKeysRelease)
+	if err := readiness.RecordPassReceipt(t.Context(), admin.Pool, readiness.PassMovedPostWritersCopy, attemptKeysRelease); err != nil {
+		t.Fatal(err)
+	}
 	if err := admin.FillWorkflowStepOrder(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -571,7 +587,7 @@ func seedAttemptKeySlots(t *testing.T, ctx context.Context, admin *store.Store, 
 
 func migrateAttemptKeysDDL(t *testing.T, ctx context.Context, migrator *store.Store) {
 	t.Helper()
-	if err := migrator.MigrateThrough(ctx, attemptKeysDDLVersion); err != nil {
+	if err := migrator.Migrate(ctx); err != nil {
 		t.Fatalf("install attempt key projection: %v", err)
 	}
 }
@@ -682,7 +698,7 @@ func waitForAttemptKeyFill(t *testing.T, ctx context.Context, database *store.St
 		var pid uint32
 		if err := database.Pool.QueryRow(ctx, `select coalesce((select pid from pg_stat_activity
 			where datname = current_database() and application_name = $1 and $2::integer = any(pg_blocking_pids(pid))), 0)`,
-			attemptKeysMigrator, holder.Conn().PgConn().PID()).Scan(&pid); err != nil {
+			attemptKeysMigrator, store.BackendPID(holder)).Scan(&pid); err != nil {
 			t.Fatalf("read the backfill's blocker: %v", err)
 		}
 		return pid, pid != 0
@@ -692,7 +708,7 @@ func waitForAttemptKeyFill(t *testing.T, ctx context.Context, database *store.St
 func requireAttemptKeyWait(t *testing.T, holder pgx.Tx, migratorPID uint32, filled <-chan error) {
 	t.Helper()
 	if err, early := storetest.WaitForQueuedBehind(t, holder, migratorPID, filled); early {
-		t.Fatalf("backfill finished before waiting for backend %d: %v", holder.Conn().PgConn().PID(), err)
+		t.Fatalf("backfill finished before waiting for backend %d: %v", store.BackendPID(holder), err)
 	}
 }
 

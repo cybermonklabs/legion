@@ -198,8 +198,9 @@ func (r *Reads) rewordingOf(row rewordingRow) (*model.TextRewrite, error) {
 			}
 			rewritten = &model.TextRewrite{
 				State: model.RewriteRewritten, By: record.By, At: row.editedAt.UTC(), Instructions: record.Reason,
-				Reason:   r.Kept(record.Kept),
-				Original: model.TextWording{Body: previous.Question, Options: previous.Options, Multiple: previous.Multiple},
+				Reason:       r.Kept(record.Kept),
+				Original:     model.TextWording{Body: previous.Question, Options: previous.Options, Multiple: previous.Multiple},
+				BlockReceipt: record.BlockReceipt,
 			}
 			if record.Original != nil {
 				rewritten.Original = *record.Original

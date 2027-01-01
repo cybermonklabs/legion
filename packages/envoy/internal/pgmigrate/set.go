@@ -57,15 +57,16 @@ type Migration struct {
 //     alone on its line with 64 lower-case hex digits, names a file of another version, or stands
 //     where Postgres reads it as part of a literal rather than as a comment (readReplaces);
 //   - a baseline's header is not its first line's marker, then `-- pgmigrate:from <commit>` and
-//     `-- pgmigrate:release <commit>`, each 40 lower-case hex digits, then one or more
+//     `-- pgmigrate:release <commit>`, each a whole SHA-1 commit id, then one or more
 //     `-- pgmigrate:covers <version>_<name>.up.sql sha256:<hex> applied sha256:<hex>` lines in
 //     version order, or any of those directives stands on another line of any file (readBaseline,
 //     misplacedMarker);
-//   - a baseline covers a version the set holds no ordinary file of, pins an identity the file
-//     neither is nor names in a replaces line or an applied text the file does not accept, covers a
-//     version at or above its own, or, where an older baseline stands, does not cover each file that
-//     one covers with the same pinned record (checkBaselines). A file merged later with a version
-//     below a baseline's stays an ordinary file the baseline does not cover;
+//   - a baseline covers a baseline, pins an identity the file neither is nor names in a replaces
+//     line or an applied text the file does not accept, covers a version at or above its own, or,
+//     where an older baseline stands, does not cover each file that one covers with the same pinned
+//     record (checkBaselines). A covered file may be missing: CheckEdits alone refuses its removal.
+//     A file merged later with a version below a baseline's stays an ordinary file the baseline
+//     does not cover;
 //   - a forward migration or a rollback script cannot be read.
 //
 // It reports every problem it finds and returns no migration when it finds one, so a runner that

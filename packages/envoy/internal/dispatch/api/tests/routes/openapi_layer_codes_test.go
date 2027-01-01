@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -22,6 +22,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 type layerRefusal struct {
@@ -61,7 +63,7 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 	daemonWrite := func(t *testing.T, issue apitest.TourIssue, epoch string) *http.Request {
 		t.Helper()
 		project := tour.ProjectOf(t, issue)
-		caller, token := brokerToken(t, func(jkt string) ciphertoken.Introspection { return testserver.FenceDaemonToken(jkt, project) })
+		caller, token := brokerToken(t, func(jkt string) ciphertoken.Introspection { return testserver.LiveDaemonTokenOf(jkt, project) })
 		request := caller.Presenting(t, http.MethodPatch, "/api/v2/issues/"+issue.Key, token, map[string]any{"title": "Retitled"})
 		request.Header.Set(contracts.LegionEpochHeader, epoch)
 		return request
@@ -73,6 +75,18 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			request: func(t *testing.T) *http.Request {
 				caller, token := brokerToken(t, apitest.ReadOnlyToken)
 				return caller.Presenting(t, http.MethodPatch, "/api/v2/issues/"+tour.Issue(t).Key, token, map[string]any{"title": "Retitled"})
+			},
+		},
+		{
+			layer: "the limited-token gate, the Legion publisher's credential on a read other than its own", method: http.MethodGet,
+			pattern: "/issues/{key}", code: "READ_ONLY_TOKEN",
+			request: func(t *testing.T) *http.Request {
+				caller, token := brokerToken(t, func(jkt string) ciphertoken.Introspection {
+					publisher := apitest.ReadOnlyToken(jkt)
+					publisher.Service = "legion-full-suite-publisher"
+					return publisher
+				})
+				return caller.Presenting(t, http.MethodGet, "/api/v2/issues/"+tour.Issue(t).Key, token, nil)
 			},
 		},
 		{
@@ -176,6 +190,24 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			},
 		},
 		{
+			layer: "the writer check, a bearer that names no session", method: http.MethodPut, pattern: "/issues/{key}/state", code: "ACTOR_KIND",
+			request: func(t *testing.T) *http.Request {
+				request := jsonRequest(http.MethodPut, "/api/v2/issues/"+tour.Issue(t).Key+"/state", []byte(`{"state":"backlog"}`))
+				request.Header.Set("Authorization", "Bearer agent-token")
+				return request
+			},
+		},
+		{
+			layer: "the writer check, a session's token that names another", method: http.MethodPut, pattern: "/issues/{key}/state",
+			code: "ACTOR_SESSION_MISMATCH",
+			request: func(t *testing.T) *http.Request {
+				caller, token := brokerToken(t, apitest.PersonScopedTokenAnswer)
+				return caller.Presenting(t, http.MethodPut, "/api/v2/issues/"+tour.Issue(t).Key+"/state", token, map[string]any{
+					"state": "backlog", "actor": map[string]string{"kind": "session", "id": "session-someone-else"},
+				})
+			},
+		},
+		{
 			layer: "the Legion fence's first check, an epoch below the fence", method: http.MethodPatch, pattern: "/issues/{key}",
 			code: contracts.StaleEpochCode,
 			request: func(t *testing.T) *http.Request {
@@ -214,7 +246,7 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			code: apicode.FenceInput.Name(),
 			request: func(t *testing.T) *http.Request {
 				project := tour.Project(t)
-				caller, token := brokerToken(t, func(jkt string) ciphertoken.Introspection { return testserver.FenceDaemonToken(jkt, project) })
+				caller, token := brokerToken(t, func(jkt string) ciphertoken.Introspection { return testserver.LiveDaemonTokenOf(jkt, project) })
 				return caller.Presenting(t, http.MethodPut, "/api/v2/projects/"+project+"/legion/fence", token, map[string]any{"epoch": 0})
 			},
 		},
@@ -279,6 +311,13 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			code, text := testserver.RefusalOf(t, response)
 			if code != refusal.code {
 				t.Fatalf("%s %s answered %d %s %q, want the layer's %s", refusal.method, refusal.pattern, response.Code, code, text, refusal.code)
+			}
+			want := "application/json"
+			if testserver.RefusesInProblems(apptest.ReadOnlyTable(), refusal.method, "/api/v2"+refusal.pattern) {
+				want = apirefusal.ProblemContentType
+			}
+			if media := response.Header().Get("Content-Type"); media != want {
+				t.Errorf("%s /api/v2%s answers %s as %q, want %s, its route's form", refusal.method, refusal.pattern, code, media, want)
 			}
 			if _, listed := operation.RefusalCodes[code]; !listed {
 				t.Errorf("%s /api/v2%s answers %s, which its x-refusal-codes does not list", refusal.method, refusal.pattern, code)

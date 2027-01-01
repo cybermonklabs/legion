@@ -23,7 +23,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -61,7 +60,14 @@ func (p Publish) Messages() ([]Message, error) {
 		if err := json.Unmarshal(p.Event, &event); err != nil {
 			return nil, fmt.Errorf("dispatch-outbox: read the event: %w", err)
 		}
-		item, subjects, err := outbox.Envelope(event, p.Slug)
+		payload, err := json.Marshal(event.Payload)
+		if err != nil {
+			return nil, err
+		}
+		if event.Payload, err = model.DecodeEventPayload(event.Type, payload); err != nil {
+			return nil, fmt.Errorf("dispatch-outbox: read the payload: %w", err)
+		}
+		item, subjects, err := OutboxEnvelope(event, p.Slug)
 		if err != nil {
 			return nil, fmt.Errorf("dispatch-outbox: %w", err)
 		}

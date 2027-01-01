@@ -324,9 +324,13 @@ func render(ctx context.Context, in Inputs, rows stateRows, showIssue func(strin
 		part record.LinePart
 	}
 	parts := make(map[bandPart]int)
+	returnsAhead := make(map[string]int)
 	for _, entry := range line {
 		if entry.Band != "" {
 			parts[bandPart{entry.Band, entry.Part}]++
+			if entry.Part == record.PartReturned && parts[bandPart{entry.Band, record.PartStarting}] == 0 {
+				returnsAhead[entry.Band]++
+			}
 		}
 	}
 	for i, entry := range line {
@@ -359,14 +363,15 @@ func render(ctx context.Context, in Inputs, rows stateRows, showIssue func(strin
 			since := entry.Since
 			view.WaitingLine.Since = &since
 		}
-		returned := bandPart{entry.Band, record.PartReturned}
 		switch {
 		case facts.RankFallback:
 			view.WaitingLine.Reason = fallbackLineReason(entry)
 		case entry.Band == "" && facts.RankRanked > 0:
 			view.WaitingLine.Reason = unrankedLineReason(facts.RankRanked)
+		case entry.ReadyTaskWork && entry.Band != "":
+			view.WaitingLine.Reason = readyTaskLineReason(view.WaitingLine.Place, view.WaitingLine.Length)
 		default:
-			view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, parts[returned])
+			view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, returnsAhead[entry.Band])
 		}
 		view.WaitingLine.Reason = operatorHeldReason(view.WaitingLine.Reason, entry, facts.Lifecycles)
 		projected.Issues[key] = view
@@ -498,6 +503,23 @@ func byIssue[R any](runs []R, issue func(R) string) map[string][]R {
 	return grouped
 }
 
+func tasksByIssue(tasks []record.PlanTask) map[string][]record.PlanTask {
+	split := make(map[string][]record.PlanTask)
+	for start := 0; start < len(tasks); {
+		key, end := tasks[start].Issue, start+1
+		for end < len(tasks) && tasks[end].Issue == key {
+			end++
+		}
+		group := tasks[start:end:end]
+		if earlier := split[key]; earlier != nil {
+			group = append(earlier, group...)
+		}
+		split[key] = group
+		start = end
+	}
+	return split
+}
+
 func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entryRuns map[string][]record.ProjectedRun, slots []record.Slot, claims []supervise.Claim, projectToken string, fullClaimViews map[claim.Token]api.ClaimView, showIssue func(string) bool) (map[string]listedIssue, []string) {
 	claimsByIssue := make(map[string][]*supervise.Claim)
 	for i := range claims {
@@ -524,7 +546,7 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entr
 			continue
 		}
 		entry, known := listed[current.Issue]
-		if !known {
+		if ShowsUnrecorded(known, claimsByIssue[current.Issue]) {
 			unrecorded = append(unrecorded, current.Issue)
 			entry = selectIssueClaims(current.Issue, nil, nil, claimsByIssue[current.Issue], projectToken)
 			entry.observed = record.IssueObservation{Phase: api.Unrecorded}

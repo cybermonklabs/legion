@@ -9,9 +9,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -22,21 +22,22 @@ type ReasoningRig struct {
 	Database                                         *store.Store
 	Deps                                             core.Deps
 	Issue                                            string
+	Routes                                           apitest.NodeRoutes
 	Spec, Requirement, Paragraph, Check, SecondCheck string
 	RequirementNode                                  string
 }
 
 func NewReasoningRig(t *testing.T) ReasoningRig {
 	t.Helper()
-	return newReasoningRigOn(t, TestServerOptions{})
+	return NewReasoningRigOn(t, TestServerOptions{})
 }
 
-func newReasoningRigOn(t *testing.T, options TestServerOptions) ReasoningRig {
+func NewReasoningRigOn(t *testing.T, options TestServerOptions) ReasoningRig {
 	t.Helper()
 	handler, database, deps := NewTestServer(t, options)
 	issue := apitest.CreateInteractionIssue(t, handler, "RSN", "Reasoned work",
 		"An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n")
-	rig := ReasoningRig{t: t, Handler: handler, Database: database, Deps: deps, Issue: issue.Key}
+	rig := ReasoningRig{t: t, Handler: handler, Database: database, Deps: deps, Issue: issue.Key, Routes: apitest.NodeRoutes{Version: "v1"}}
 	rig.Spec = "dispatch://" + issue.Key + "/spec"
 	rig.Requirement = refs.BlockRef(rig.Spec, "r1")
 	rig.Paragraph = refs.BlockRef(rig.Spec, FirstBlockOf(t, handler, issue.PrimaryArtifactID))
@@ -53,7 +54,12 @@ func newReasoningRigOn(t *testing.T, options TestServerOptions) ReasoningRig {
 
 func (r ReasoningRig) Post(path string, body map[string]any, login string) *httptest.ResponseRecorder {
 	r.t.Helper()
-	return apitest.DispatchRequest(r.t, r.Handler, http.MethodPost, "/api/v1/issues/"+r.Issue+path, body, login)
+	return apitest.DispatchRequest(r.t, r.Handler, http.MethodPost, r.Routes.Under(r.Issue, path), body, login)
+}
+
+func (r ReasoningRig) PostLens(body map[string]any, login string) *httptest.ResponseRecorder {
+	r.t.Helper()
+	return apitest.DispatchRequest(r.t, r.Handler, http.MethodPost, r.Routes.Lenses(r.Issue), body, login)
 }
 
 func (r ReasoningRig) As() apitest.Sender {
@@ -62,17 +68,17 @@ func (r ReasoningRig) As() apitest.Sender {
 	}
 }
 
-func (r ReasoningRig) Invoke(on, kind, login string, extra map[string]any) api.LensInvokedForTest {
+func (r ReasoningRig) Invoke(on, kind, login string, extra map[string]any) issues.LensInvokedForTest {
 	r.t.Helper()
 	body := map[string]any{"on": on, "kind": kind}
 	for key, value := range extra {
 		body[key] = value
 	}
-	response := r.Post("/lenses", body, login)
+	response := r.PostLens(body, login)
 	if response.Code != http.StatusCreated {
 		r.t.Fatalf("invoke a %s lens on %s as %s: status=%d body=%s", kind, on, login, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[api.LensInvokedForTest](r.t, response)
+	return apitest.DecodeBody[issues.LensInvokedForTest](r.t, response)
 }
 
 func (r ReasoningRig) Counts(kind, tupleKind string) (nodes, tuples int) {

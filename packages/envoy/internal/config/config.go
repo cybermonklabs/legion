@@ -34,6 +34,7 @@ type Service struct {
 	EdgeProjects             []string
 	ProfileAddress           string
 	RelayLog                 bool
+	SourceCheck              bool
 }
 
 func (s Service) ListenAddress() string {
@@ -169,6 +170,10 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 	if err != nil {
 		return Service{}, err
 	}
+	sourceCheck, err := parseSourceCheck(getenv(SourceCheckEnvVar))
+	if err != nil {
+		return Service{}, err
+	}
 	service := Service{
 		AllowedHosts:             allowedHosts,
 		MachineID:                machine,
@@ -187,6 +192,7 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 		EdgeProjects:             edgeProjects,
 		ProfileAddress:           profileAddress,
 		RelayLog:                 relayLog,
+		SourceCheck:              sourceCheck,
 	}
 	if setting := service.NoSelectionRead(); setting != "" && consumerNames == consumernames.ModeFresh {
 		return Service{}, fmt.Errorf("%s with %s=%s: the listener's NATS user holds no selection bucket and no fresh name, so the listener runs fixed names for good",
@@ -230,6 +236,9 @@ func HostName(host string) string {
 }
 
 // ProfilePortEnvVar names the port of the listener's profile server (Service.ProfileAddress).
+// The server answers 404 to /debug/pprof/symbol, which the index page still names: that handler reads a request of any size and holds its whole answer in memory.
+// Without that route, go tool pprof reads each profile in its default format, which carries the function names; a profile in the text format (?debug=1) shows no function names where go tool pprof has no copy of the program.
+// The server limits a request's body to 1 KiB, which no route needs: the other handlers read a request's form, and without the limit they hold tens of megabytes of it in memory, and a larger file in the temporary directory, for as long as the profile runs.
 const ProfilePortEnvVar = "ENVOY_PROFILE_PORT"
 
 func parseProfilePort(raw, host string) (string, error) {
@@ -269,4 +278,18 @@ func parseEdgeProjects(raw string) ([]string, error) {
 		return nil, fmt.Errorf("%s=%q names no project: set it to the project keys the edge listener serves, or to the empty string for a listener that is no edge", EdgeProjectsEnvVar, raw)
 	}
 	return projects, nil
+}
+
+// SourceCheckEnvVar turns on the listener's publisher-source and stored-topic checks.
+const SourceCheckEnvVar = "ENVOY_LISTENER_SOURCE_CHECK"
+
+func parseSourceCheck(raw string) (bool, error) {
+	switch raw {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("invalid %s %q: want true, false, or unset", SourceCheckEnvVar, raw)
+	}
 }

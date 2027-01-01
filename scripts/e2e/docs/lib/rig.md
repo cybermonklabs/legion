@@ -6,12 +6,17 @@ Some call sites that [`lib/loopback-dsn.py`](./loopback-dsn.md#libloopback-dsnpy
 [`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh) says which call sites have those helpers through this file, which source them on their own, and which have them through [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh).
 
 ```sh
-. "$root/scripts/e2e/lib/rig.sh"     # sourced, never run
+case ${BASH_SOURCE[0]} in */*) e2e_script_dir=${BASH_SOURCE[0]%/*} ;; *) e2e_script_dir=. ;; esac
+. "$e2e_script_dir/lib/rig.sh" # from a driver in scripts/e2e
 ```
 
 The caller sets `root` (the checkout), `work` (the run's scratch directory), `evidence` (each service started by `start_process` logs to `$evidence/logs/<name>.log`) and `timeout_hook` (empty, or a function a timed-out wait runs before it fails), and defines `note` and `fail`, which exits.
 A caller that sweeps, or checks that no process of its run remains, also exports `LEGION_E2E_RUN=$work` once its transcript runs, names it in every start that gives its program exactly the settings it names (`env -i`, a `--setting` list, `start_with_settings`), and gives it to every pane of a tmux daemon it starts (`runtime.tmux.pane_env`, since a pane inherits no `LEGION_*` name of the daemon's): the processes that carry that mark are the run's ([`marked_processes`](./process-tree.md#libprocess-treesh)), and no process that only works under `$work` or names it on its command line is.
 Stage 1 calls `real_bin_path`, `keep_port`, `start_kept` and `held_only_by`.
+
+The rigs' [Docker check](./rig-services.md#librig-servicessh) sees only commands that execute with the refusal program first on their search path and visible in their mount namespace.
+Run the rig branch you change.
+Use `rig_docker` to run a Docker command after choosing that backend.
 
 Each item below names a function, then what it does.
 
@@ -21,6 +26,15 @@ Each item below names a function, then what it does.
   After SECONDS of wall time, each poll's own run included, it runs `timeout_hook` and fails naming WHAT.
   It says what it waits for on entry and every 60 s.
   A poll that never returns would hold the wait, so callers bound their remote calls.
+  A poll that knows waiting cannot help can set `until_true_stop` to the reason in the wait's shell.
+  Each Docker wait keeps a private journal.
+  Before a bounded call starts, it registers an identifier that belongs to its poll.
+  The wait closes registration before it checks the results.
+  A poll's context survives an ordinary child shell that sources the same adapter.
+  A caller that deliberately clears its environment, for example with `env -i`, is outside what the wait can see.
+  The wait accepts success or retries only if each registered call has exactly one valid, complete result and there are no other results.
+  A poll with no registered calls and no results can still retry.
+  The wait removes its journal before it returns or reports failure.
   A guard that writes `$evidence/pane-endpoint-violation.txt` makes the next wait abort, naming the violation
 
 - `start_process NAME CMD…`
@@ -44,7 +58,7 @@ Each item below names a function, then what it does.
 
 - `read_entry_fields`
 
-  sets `entry_fields`, the jq definitions of Dispatch's lines in `packages/dispatch/e2e/acceptance/dispatch-lines.jq`, once: `line_fields` reads a line in either form a build writes, and `json_line_fields` reads a line of this tree's own server in each form it takes, with a `message` and a `severity` for each.
+  sets `entry_fields`, the jq definitions of Dispatch's lines in `packages/dispatch/e2e/acceptance/dispatch-lines.jq`, once: `line_fields` reads a line in any form a build writes, and `json_line_fields` reads the one JSON form this tree's own server writes, with a `message` and a `severity` for each.
   It reads that file, and sources nothing of the acceptance drivers.
   The readers below call it at their first read, not when the rig is sourced, so a caller from a tree of scripts/e2e alone still has every other helper.
   A caller whose first read is a poll calls it first, as `plan-pointer-drive.sh` does: `await_start` and `until_true` discard a poll's output, the failure that names `dispatch-lines.jq` among it
@@ -86,13 +100,13 @@ Each item below names a function, then what it does.
 
 - `dispatch_listening_port LOG`
 
-  prints the port of Dispatch's listening line in LOG, whose `addr` is `127.0.0.1:<port>`, read through `line_fields` in either form a Dispatch server writes it: slog's text line, as this tree's server writes it, or one JSON object of a build that `DISPATCH_E2E_SERVER_BIN` or another checkout runs.
+  prints the port of Dispatch's listening line in LOG, whose `addr` is `127.0.0.1:<port>`, read through `line_fields` in any form a Dispatch server writes it: the JSON object this tree's server writes, or slog's text line or JSON object of an older build that `DISPATCH_E2E_SERVER_BIN` or another checkout runs.
   It fails while no line matches, so it is also the poll that waits for one; a JSON line still being written gives no fields
 
 - `dispatch_log_lines LOG MESSAGE [KEY=VALUE]…` and `dispatch_log_level_lines LOG LEVEL [KEY=VALUE]…`
 
-  print each line of Dispatch's log LOG whose `message` is MESSAGE, or whose `severity` is LEVEL (DEBUG, INFO, WARNING or ERROR, slog's `WARN` read as `WARNING`), and whose field KEY holds VALUE for each KEY=VALUE, a string field as its text and any other as its JSON.
-  A drive that reads them runs this checkout's own Dispatch, so they read its lines through `json_line_fields`, which takes each form a line of this tree's takes, and pass any other line over
+  print each line of Dispatch's log LOG whose `message` is MESSAGE, or whose `severity` is LEVEL (DEBUG, INFO, WARNING or ERROR), and whose field KEY holds VALUE for each KEY=VALUE, a string field as its text and any other as its JSON.
+  A drive that reads them runs this checkout's own Dispatch, so they read its lines through `json_line_fields` and pass any other line over, a line of slog's text or JSON among them
 
 - `report_address LOG PATTERN`
 
@@ -127,6 +141,10 @@ Each item below names a function, then what it does.
 - `await_start NAME PID SECONDS WHAT CMD…`
 
   waits, bounded, for CMD to succeed while PID lives, and fails naming NAME's log the moment PID exits
+
+- `start_event_bus NATSD STORE`
+
+  starts NATSD (`packages/envoy/internal/testnats/cmd/natsd`) as the service `nats` on a port of its own choice, with its JetStream store in STORE, waits until it has provisioned `ENVOY_NOTIFICATIONS`, and sets `nats_url`
 
 - `stop_pid PID` (in [`lib/process-tree.sh`](./process-tree.md#libprocess-treesh), which this rig sources)
 

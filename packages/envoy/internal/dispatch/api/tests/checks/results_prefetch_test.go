@@ -6,8 +6,10 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -18,19 +20,25 @@ import (
 
 func TestParallelResultsFetchesKeepReadOnlyParity(t *testing.T) {
 	t.Parallel()
-	for _, branch := range []bool{false, true} {
-		t.Run(fmt.Sprintf("branch=%t", branch), func(t *testing.T) {
+	branchChecks := apitest.ParityDefaultBranchCheck + "\n" +
+		strings.ReplaceAll(apitest.ParityDefaultBranchCheck, "#d1", "#d2") + "\n" +
+		strings.ReplaceAll(apitest.ParityDefaultBranchCheck, "#d1", "#d3")
+	for _, row := range []struct {
+		name, verification string
+		checks             [3][]string
+		branch             bool
+	}{
+		{"pull requests of commits", siblingChecks, [3][]string{{"k1", "k3"}, {"k1", "k3"}, {"k1", "k3"}}, false},
+		{"branch comparisons of one check", apitest.ParityDefaultBranchCheck, [3][]string{{"d1"}, {"d1"}, {"d1"}}, true},
+		{"branch comparisons of three checks", branchChecks, [3][]string{{"d1"}, {"d2"}, {"d3"}}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			pair := newParityPair(t, apitest.FixtureAppPEM(t))
-			verification, check := siblingChecks, "k1"
-			if branch {
-				verification, check = apitest.ParityDefaultBranchCheck, "d1"
-			}
-			issue := pair.Issue(t, "PFP", verification)
-			for _, sha := range []string{behindHeadCommit, apitest.StrayCommit, apitest.IntegrationCommit} {
-				pair.Record(t, issue, check, sha)
-				if !branch {
-					pair.Record(t, issue, "k3", sha)
+			issue := pair.Issue(t, "PFP", row.verification)
+			for index, sha := range []string{behindHeadCommit, apitest.StrayCommit, apitest.IntegrationCommit} {
+				for _, check := range row.checks[index] {
+					pair.Record(t, issue, check, sha)
 				}
 			}
 			pair.each(func(stack *parityStack) {
@@ -49,20 +57,22 @@ func TestParallelResultsFetchesKeepReadOnlyParity(t *testing.T) {
 					case <-t.Context().Done():
 					}
 				}
-				if branch {
+				if row.branch {
 					stack.github.answersCompare(func(_, sha string) (int, string) { arrive(sha); return http.StatusOK, "diverged" })
 				} else {
 					stack.github.answersPulls(func(sha string) string { arrive(sha); return parityOpenPull(61, apitest.HeadCommit, issue) })
 				}
 			})
 			read := pair.Read(t, issue, "three independent historical fetches")
-			if branch {
+			if row.branch {
 				read.Calls(t, parityCompare, 3)
 			} else {
 				read.Calls(t, parityPulls, 3)
 			}
-			for _, result := range apitest.CheckOf(t, read.writer, check).Results {
-				apitest.StandsAt(t, read.writer, check, result.ID, "the historical result", model.CommitOtherCommit, false)
+			for _, checks := range row.checks {
+				for _, result := range apitest.CheckOf(t, read.writer, checks[0]).Results {
+					apitest.StandsAt(t, read.writer, checks[0], result.ID, "the historical result", model.CommitOtherCommit, false)
+				}
 			}
 		})
 	}
@@ -99,6 +109,31 @@ func TestSpeculativeCommitAnswersAreAppliedInDocumentOrder(t *testing.T) {
 	}
 }
 
+// A pull request that nobody holds waits for a repository id recorded after its read, so a read of
+// GitHub that took long is stored under the time at which it began, not the time of its write.
+func TestAFetchedCommitAnswerIsStoredUnderTheTimeOfItsRead(t *testing.T) {
+	t.Parallel()
+	pair := newParityPair(t, apitest.FixtureAppPEM(t))
+	issue := pair.Issue(t, "PFT", siblingChecks)
+	pair.Record(t, issue, "k1", apitest.HeadCommit)
+	began := pair.clock.Now()
+	pair.each(func(stack *parityStack) {
+		stack.github.answersPulls(func(string) string {
+			pair.clock.advance(20 * time.Second)
+			return parityOpenPull(61, apitest.HeadCommit, issue)
+		})
+	})
+	pair.writersRead(t, issue, "a read that GitHub answers twenty seconds later").Calls(t, parityPulls, 1)
+	var checkedAt time.Time
+	if err := pair.writer.rig.Database.Pool.QueryRow(t.Context(),
+		`select checked_at from pull_request_heads where repo = $1 and number = 61`, parityRepo).Scan(&checkedAt); err != nil {
+		t.Fatal(err)
+	}
+	if !checkedAt.Equal(began) {
+		t.Errorf("the pull request is stored as read at %s, want %s, when its read began", checkedAt, began)
+	}
+}
+
 func TestReadOnlyBranchApplicationStoresNoAnswer(t *testing.T) {
 	t.Parallel()
 	_, database, served := testserver.ResultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main",
@@ -113,7 +148,7 @@ func TestReadOnlyBranchApplicationStoresNoAnswer(t *testing.T) {
 	if fetched == nil {
 		t.Fatal("the cold default-branch comparison was not fetched")
 	}
-	answer := api.ServerBranchesForTest(served).ApplyCommitOnBranch(t.Context(), database.Pool, api.ServerDepsForTest(served).GitHub,
+	answer, _ := api.ServerBranchesForTest(served).ObserveCommitOnBranch(t.Context(), nil, database.Pool, api.ServerDepsForTest(served).GitHub,
 		delivery.HeadAnswers{}, &carry, parityRepo, "main", apitest.HeadCommit, now, fetched)
 	if answer != delivery.BranchDoesNotCarry {
 		t.Fatalf("read-only branch answer = %v, want no", answer)
@@ -141,7 +176,7 @@ func TestCancelledBranchApplicationDiscardsACompletedFetch(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	answer := api.ServerBranchesForTest(served).ApplyCommitOnBranch(ctx, database.Pool, api.ServerDepsForTest(served).GitHub,
+	answer, _ := api.ServerBranchesForTest(served).ObserveCommitOnBranch(ctx, nil, database.Pool, api.ServerDepsForTest(served).GitHub,
 		delivery.HeadAnswers{}, nil, parityRepo, "main", apitest.HeadCommit, now, fetched)
 	if answer != delivery.BranchUnknown {
 		t.Errorf("cancelled branch application = %v, want unknown", answer)

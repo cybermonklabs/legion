@@ -14,27 +14,27 @@ import (
 )
 
 var anonymousCensus = map[string]int{
-	"GET /auth/start":            http.StatusServiceUnavailable,
-	"GET /auth/callback":         http.StatusServiceUnavailable,
-	"POST /auth/logout":          http.StatusUnauthorized,
-	"GET /auth/whoami":           http.StatusUnauthorized,
-	"POST /auth/github/start":    http.StatusUnauthorized,
-	"GET /auth/github/callback":  http.StatusBadRequest,
-	"GET /auth/github/complete":  http.StatusOK,
-	"POST /auth/github/complete": http.StatusServiceUnavailable,
-	"POST /api/csp-reports":      http.StatusUnsupportedMediaType,
-	"POST /api/v2/rum/forward":   http.StatusUnauthorized,
-	"GET /api/github/rest/":      http.StatusUnauthorized,
-	"GET /":                      http.StatusNotFound,
-	"GET /auth/_dev/signin":      http.StatusNotFound,
-	"GET /ws/doc/x":              http.StatusUnauthorized,
-	"GET /ws/live":               http.StatusUnauthorized,
-	"GET /api/v1":                http.StatusOK,
-	"GET /api/v1/schema/blocks":  http.StatusOK,
-	"GET /api/v2":                http.StatusOK,
-	"GET /api/v2/block-schema":   http.StatusOK,
-	"GET /api/v2/lens-kinds":     http.StatusOK,
-	"GET /api/v2/openapi":        http.StatusOK,
+	"GET /auth/start":                http.StatusServiceUnavailable,
+	"GET /auth/callback":             http.StatusServiceUnavailable,
+	"POST /auth/logout":              http.StatusUnauthorized,
+	"GET /auth/whoami":               http.StatusUnauthorized,
+	"POST /auth/github/start":        http.StatusUnauthorized,
+	"GET /auth/github/callback":      http.StatusBadRequest,
+	"GET /auth/github/complete":      http.StatusOK,
+	"POST /auth/github/complete":     http.StatusServiceUnavailable,
+	"POST /api/csp-reports":          http.StatusUnsupportedMediaType,
+	"POST /api/v2/rum/forward":       http.StatusUnauthorized,
+	"POST /api/internal/rum/forward": http.StatusUnauthorized,
+	"GET /api/github/rest/":          http.StatusUnauthorized,
+	"GET /":                          http.StatusNotFound,
+	"GET /auth/_dev/signin":          http.StatusNotFound,
+	"GET /ws/doc/x":                  http.StatusUnauthorized,
+	"GET /ws/live":                   http.StatusUnauthorized,
+	"GET /api/v1":                    http.StatusOK,
+	"GET /api/v2":                    http.StatusOK,
+	"GET /api/v2/block-schema":       http.StatusOK,
+	"GET /api/v2/lens-kinds":         http.StatusOK,
+	"GET /api/v2/openapi":            http.StatusOK,
 }
 
 func TestEveryMountOutsideTheTableSaysWhatItAnswersWithoutACredential(t *testing.T) {
@@ -98,48 +98,4 @@ func TestEveryMountOutsideTheTableSaysWhatItAnswersWithoutACredential(t *testing
 		t.Fatal("no route was asked: an empty census proves nothing")
 	}
 	t.Logf("asked %d routes with no credential", len(asked))
-}
-
-func TestEachPackageMountsOnTheRouterExactlyItsRows(t *testing.T) {
-	t.Parallel()
-	devPattern := devSignInPath.Pattern()
-	compare := func(t *testing.T, mux *routing.RecordingMux, devSignIn bool) []string {
-		t.Helper()
-		table := servedRoutePatterns(t, mux)
-		var recorded []routing.RecordedMount
-		for _, mount := range mux.Mounts {
-			if mount.Row.Package != "" || !table[mount.Pattern] {
-				recorded = append(recorded, mount)
-			}
-		}
-		var declared []routing.Row
-		for _, row := range routing.All() {
-			if !devSignIn && row.Package == "internal/dispatch/routes" && row.Method == http.MethodGet && row.Pattern == devPattern {
-				continue
-			}
-			declared = append(declared, row)
-		}
-		return routing.CompareMounts(recorded, declared, routing.RouterMux)
-	}
-
-	t.Run("default", func(t *testing.T) {
-		if faults := compare(t, mounted(t, false), false); len(faults) != 0 {
-			t.Fatalf("router mount faults: %q", faults)
-		}
-	})
-	t.Run("with dev sign-in", func(t *testing.T) {
-		mux := mounted(t, true)
-		if faults := compare(t, mux, true); len(faults) != 0 {
-			t.Fatalf("router mount faults with dev sign-in: %q", faults)
-		}
-	})
-
-	t.Run("control", func(t *testing.T) {
-		mux := mounted(t, false)
-		const planted = "GET /planted-beside-the-rows"
-		mux.HandleFunc(planted, func(http.ResponseWriter, *http.Request) {})
-		if faults := compare(t, mux, false); len(faults) != 1 || !strings.Contains(faults[0], planted) {
-			t.Fatalf("router mount faults = %q, want only the undeclared %s", faults, planted)
-		}
-	})
 }

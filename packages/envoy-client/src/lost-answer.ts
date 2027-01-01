@@ -33,21 +33,30 @@ const OUTCOME: LostWords = {
   again: "send it again",
 };
 
+const STOP_END: LostWords = {
+  what: "what a Stop did to this message",
+  held: "The text was",
+  again: "send it yourself",
+};
+
 function lostWords(
   delivery: DispatchDelivery,
   result: DeliveryReplyArgs,
   error: unknown,
-  commandStart: RegExp
+  commandStart: RegExp,
+  isStopEnd = false
 ): LostWords | undefined {
   if (result.body === undefined) {
-    return delivery.mode === "btw" && !(error instanceof DispatchWriteLandedError)
-      ? NO_ANSWER
-      : undefined;
+    if (error instanceof DispatchWriteLandedError) return undefined;
+    if (isStopEnd) return STOP_END;
+    return delivery.mode === "btw" ? NO_ANSWER : undefined;
   }
   if (delivery.mode === "btw") return ANSWER;
-  return result.command_outcome !== undefined || commandStart.test(delivery.body)
-    ? OUTCOME
-    : undefined;
+  const isOfCommand =
+    result.command_outcome !== undefined ||
+    result.followUp === true ||
+    commandStart.test(delivery.body);
+  return isOfCommand ? OUTCOME : undefined;
 }
 
 interface PostCommands {
@@ -132,9 +141,10 @@ export function lostAnswerNotice(
 export function unstoredAnswerNotice(
   delivery: DispatchDelivery,
   result: DeliveryReplyArgs,
-  error: unknown
+  error: unknown,
+  isStopEnd = false
 ): string | undefined {
-  const words = lostWords(delivery, result, error, /^[/!]/);
+  const words = lostWords(delivery, result, error, /^[/!]/, isStopEnd);
   if (words === undefined) return undefined;
   return noticeOf(commandsOfEach(delivery), words, delivery, result, error);
 }
@@ -146,9 +156,10 @@ export type AnswerWaitCause =
 export function waitingAnswerNotice(
   delivery: DispatchDelivery,
   result: DeliveryReplyArgs,
-  cause: AnswerWaitCause
+  cause: AnswerWaitCause,
+  isStopEnd = false
 ): string | undefined {
-  const words = lostWords(delivery, result, undefined, /^[/!]/);
+  const words = lostWords(delivery, result, undefined, /^[/!]/, isStopEnd);
   if (words === undefined) return undefined;
   const post = postNamed(commandsOfEach(delivery), delivery);
   const reason =
@@ -161,7 +172,7 @@ export function waitingAnswerNotice(
   return [
     ...reason,
     quotedAnswer(words.held, result),
-    "This session sends the same text again until Dispatch stores it. Do not send it yourself.",
+    "While this session runs, it sends the same text again until Dispatch stores it. Do not send it yourself.",
   ].join("\n");
 }
 

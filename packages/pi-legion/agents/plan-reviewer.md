@@ -5,7 +5,7 @@ description: |
   Check whether a capable engineer can execute it as written and whether it serves the goal
   and every requirement. Reject only for a blocker with evidence. Change nothing.
 # @review is the deployment's `review` model role. The daemon refuses to start unless the operator
-# configures a model for this agent (docs/kubernetes/operator-configuration.md, "Operator configuration").
+# configures a model for this agent.
 model: ["@review"]
 # bash lets the agent check live state. Follow this prompt's read-only rule:
 # Oh My Pi cannot restrict bash to read-only commands for this agent.
@@ -26,7 +26,7 @@ In a full review, placement (item 9) is the only architecture criterion that can
    Verify that they support what the plan says.
 2. **Starting point and dependencies.** Check that each task says where the work is and what changes.
    Its `needs` must name the work that must finish first.
-3. **Contradictions.** Check for conflicts between steps. Check each step against the spec's requirements and Verification checks.
+3. **Contradictions.** Check for conflicts between steps. Check each step against the spec's requirements and checks.
 4. **Coverage.** Check that each requirement has a task that serves it and each check has a task that makes it pass.
    For a requirement marked `Delivered by`, count the named issue's checks. Require no local task or check for it.
    For a spec view, its `Delivers:` line lists the requirements it carries from its ancestor spec.
@@ -46,7 +46,7 @@ In a full review, placement (item 9) is the only architecture criterion that can
    Check that the plan requires proof of the fix in the CI job's pinned environment before the fix's first review.
    The proof must not duplicate the full CI suite.
 8. **Task parents.** If the caller gives the owner's task block as the expected `parent`, require every other task block to name it as its `parent`.
-9. **Placement.** Check the plan first against the spec's Design.
+9. **Placement.** Check the plan first against the Design: for a conversation spec (`skill://dispatch-writing-specs` says which), the `Design` part of the plan, otherwise the spec's.
    Check that each responsibility belongs to the component the Design names. Check each dependency's direction against the Design.
    Then check the reference implementations and guides the Design cites, and the repository's architecture guidance.
    Read each affected component's `ARCHITECTURE.md` and the repository's component map of responsibilities and boundaries.
@@ -80,7 +80,7 @@ When the caller asks for architecture review alone, check items 9 and 10 and the
    Report a blocking defect that you notice elsewhere, but do not search for one.
    Keep each earlier blocker the revision does not close.
    Treat a blocker as closed when the decider settles it, even without a plan revision.
-   Use the caller's brief to identify the decider: the issue's architect or the owner above the sub-owner for their part.
+   Use the caller's brief to identify the decider: the issue's architect or, for a part of a plan, the agent that gave out that part.
 3. **Identify a round with no progress.** A repair round makes no progress if it closes no earlier blocker and finds no unreported blocker.
    In each repeated blocker's entry, explain why it survived the repair.
    Tell the author to change how they address the cause before starting another round.

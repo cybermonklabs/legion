@@ -22,6 +22,7 @@ import {
   publishPullRequestEnvelope,
   publishRoleHolders,
   reportCase,
+  repositoryIdOf,
   runDispatchCommand,
 } from "./lib/dispatch-results-rig";
 
@@ -161,9 +162,8 @@ async function awaitCommitStands(
 }
 
 async function record(key: string, input: Json): Promise<CheckResultRecorded> {
-  return (await asSession("POST", issuePath(key, "/results"), {
+  return (await asSession("POST", `/api/v2/issues/${encodeURIComponent(key)}/results`, {
     negative_control: "Broke what the check proves and the run failed.",
-    role: "tester",
     verdict: "pass",
     ...input,
   })) as CheckResultRecorded;
@@ -182,18 +182,13 @@ function baseCommitOf(repository: string, ref: string): string {
   return commit;
 }
 
-function repositoryId(repository: string): number {
-  const id = repositoryIds[repository];
-  if (id === undefined) throw new Error(`the fixture names no GitHub id for ${repository}`);
-  return id;
-}
-
-function pullRequestEnvelope(payload: Record<string, string>): Record<string, string> {
-  const repository = payload.repo ?? repo;
-  const number = payload.number;
+function pullRequestEnvelope(
+  payload: Record<string, string> & { repo: string }
+): Record<string, string> {
+  const { number, repo: repository } = payload;
   if (number === undefined || !/^[1-9][0-9]*$/.test(number))
     throw new Error(`the fixture names no pull request number: ${JSON.stringify(number)}`);
-  const id = repositoryId(repository);
+  const id = repositoryIdOf(repositoryIds, repository);
   return {
     base_sha: payload.base_sha ?? baseCommitOf(repository, payload.base_ref ?? "main"),
     ...payload,
@@ -202,14 +197,19 @@ function pullRequestEnvelope(payload: Record<string, string>): Record<string, st
   };
 }
 
-async function publishPullRequest(payload: Record<string, string>): Promise<string> {
+async function publishPullRequest(
+  payload: Record<string, string> & { repo: string },
+  eventID?: string
+): Promise<Record<string, string>> {
   const envelope = pullRequestEnvelope(payload);
-  return publishPullRequestEnvelope(
+  await publishPullRequestEnvelope(
     nats,
-    envelope.repo ?? repo,
+    payload.repo,
     envelope,
-    "verification-results-pr"
+    "verification-results-pr",
+    eventID
   );
+  return envelope;
 }
 
 function basisOf(basis: CheckBasis): string {
@@ -418,7 +418,7 @@ async function seedRepositories(
         commits: Object.values(heldCommits),
         commit_pulls: githubCommitPulls,
         contents: "read",
-        database_id: repositoryId(repo),
+        database_id: repositoryIdOf(repositoryIds, repo),
         default_branch: "main",
         installation_id: 256,
         pull_requests: "read",
@@ -426,7 +426,7 @@ async function seedRepositories(
       },
       [hiddenRepo]: {
         contents: "read",
-        database_id: repositoryId(hiddenRepo),
+        database_id: repositoryIdOf(repositoryIds, hiddenRepo),
         installation_id: 257,
         installation_missing: true,
       },
@@ -434,7 +434,7 @@ async function seedRepositories(
         actions: "read",
         branch_commits: { main: [commits.sweepMainHead] },
         contents: "read",
-        database_id: repositoryId(sweepRepo),
+        database_id: repositoryIdOf(repositoryIds, sweepRepo),
         default_branch: "main",
         installation_id: 258,
         pull_requests: "read",
@@ -455,11 +455,11 @@ for (const [key, name, defaultRepo] of [
   ["VRH", "Verification results, unreadable repository", hiddenRepo],
   ["VRS", "Verification results, separate repository", sweepRepo],
 ] as const) {
-  await asPerson("POST", "/api/v1/projects", { key, name }).catch((error: unknown) =>
+  await asPerson("POST", "/api/v2/projects", { key, name }).catch((error: unknown) =>
     setupFailed(`project ${key}`, error)
   );
-  await asPerson("PUT", `/api/v1/projects/${key}/default-repository`, {
-    repo: defaultRepo,
+  await asPerson("PATCH", `/api/v2/projects/${key}`, {
+    default_repository: defaultRepo,
   }).catch((error: unknown) => setupFailed(`default repository ${defaultRepo} of ${key}`, error));
 }
 
@@ -473,7 +473,7 @@ async function seedIssue(
   checks: string,
   parent?: string
 ): Promise<string> {
-  const issue = (await asPerson("POST", "/api/v1/issues", {
+  const issue = (await asPerson("POST", "/api/v2/issues", {
     force: true,
     parent,
     project,
@@ -874,7 +874,7 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
     [linkedOverBranch, 43],
     [linkedOverTitle, 44],
   ] as const) {
-    await asPerson("PATCH", issuePath(issue), {
+    await asPerson("PATCH", `/api/v2/issues/${issue}`, {
       external_links: [{ url: `https://github.com/${repo}/pull/${number}` }],
     });
     note(`a person linked ${issue} to ${repo}#${number}`);
@@ -998,7 +998,10 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
   const comparison = await fetch(
     new URL(`/repos/${repo}/compare/main...${liveHead.base_sha}`, githubUrl)
   );
-  requireProof(comparison.ok, `${repo} did not compare the stored base to main: ${comparison.status}`);
+  requireProof(
+    comparison.ok,
+    `${repo} did not compare the stored base to main: ${comparison.status}`
+  );
   const { status } = (await comparison.json()) as { status?: string };
   requireProof(
     status === "identical" || status === "behind",
@@ -1279,7 +1282,7 @@ function proofEnvelope(
   pull: FakePullRequest,
   action = "edited",
   repository = repo
-): Record<string, string> {
+): Record<string, string> & { repo: string } {
   return {
     action,
     author: pull.author ?? "octocat",
@@ -1310,9 +1313,8 @@ async function deliverProof(
   action = "edited",
   repository = repo
 ): Promise<void> {
-  const envelope = pullRequestEnvelope(proofEnvelope(number, pull, action, repository));
+  const envelope = await publishPullRequest(proofEnvelope(number, pull, action, repository), id);
   note(`envelope ${id}: ${JSON.stringify(envelope)}`);
-  await publishPullRequestEnvelope(nats, repository, envelope, "verification-results-pr", id);
   await awaitSQL(
     `select count(*) from applied_deliveries where delivery_id = ${sqlText(id)} and effect = 'pull_request_head'`,
     (value) => value === "1"
@@ -1765,7 +1767,7 @@ await runCase("k-quoted-evidence-moves-nothing", async () => {
     merge_commit_sha: proofSHA(p0Number),
   };
   const own = { ...proofPull(ownNumber, `Dispatch: ${sweep}`), head_repo: sweepRepo };
-  await asPerson("PATCH", issuePath(sweep), {
+  await asPerson("PATCH", `/api/v2/issues/${sweep}`, {
     external_links: [
       { url: `https://github.com/${sweepRepo}/pull/${ownNumber}` },
       { url: "https://example.com/sweep-evidence" },
@@ -1782,7 +1784,7 @@ await runCase("k-quoted-evidence-moves-nothing", async () => {
     `${sweepRepo}#499 stored base ${ownHead.base_ref}@${ownHead.base_sha}, want its main base`
   );
   await recordProof(quoted[0] as string, "p0", p0.head_sha);
-  await asPerson("PATCH", issuePath(quoted[0] as string), { status: "done" });
+  await asPerson("PATCH", `/api/v2/issues/${quoted[0]}`, { status: "done" });
   const sweepBefore = (await asSession("GET", issuePath(sweep))) as Json;
   const quotedBefore = (await asSession("GET", issuePath(quoted[0] as string))) as Json;
   note(`sweep before ${JSON.stringify(sweepBefore)}`);

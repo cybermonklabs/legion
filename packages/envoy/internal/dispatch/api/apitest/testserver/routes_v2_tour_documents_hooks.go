@@ -3,7 +3,6 @@
 package testserver
 
 import (
-	"context"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -12,10 +11,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 func init() { addTourSteps("documents", documentsTourSteps) }
@@ -54,15 +53,15 @@ func documentsTourSteps() []TourStep {
 	}
 	return []TourStep{
 		{
-			Method: http.MethodGet, Pattern: "/agents/{session_id}/artifacts", Status: http.StatusOK,
+			Method: http.MethodGet, Pattern: "/agents/{session_id}/artifacts", Status: http.StatusOK, Unowned: true,
 			Setup: agentFiles(func(string) url.Values { return nil }),
 		},
 		{
-			Method: http.MethodGet, Pattern: "/agents/{session_id}/artifacts", Name: "one file by its slug", Status: http.StatusOK,
+			Method: http.MethodGet, Pattern: "/agents/{session_id}/artifacts", Name: "one file by its slug", Status: http.StatusOK, Unowned: true,
 			Setup: agentFiles(func(slug string) url.Values { return url.Values{"slug": {slug}} }),
 		},
 		{
-			Method: http.MethodPost, Pattern: "/agents/{session_id}/artifacts", Status: http.StatusCreated,
+			Method: http.MethodPost, Pattern: "/agents/{session_id}/artifacts", Status: http.StatusCreated, Unowned: true,
 			Setup: func(*testing.T, *RouteTour) TourRequest {
 				return TourRequest{
 					Path: map[string]string{"session_id": "session-tour-files-" + uuid.NewString()[:8]},
@@ -107,7 +106,7 @@ func documentsTourSteps() []TourStep {
 			Setup: onSpec(url.Values{"include": {"text,blocks"}}, nil), Missing: documentMissing,
 		},
 		{
-			Method: http.MethodGet, Pattern: "/artifacts/{id}", Name: "a file of an agent's conversation", Status: http.StatusOK,
+			Method: http.MethodGet, Pattern: "/artifacts/{id}", Name: "a file of an agent's conversation", Status: http.StatusOK, Unowned: true,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				file := tour.AgentFile(t, "session-tour-files-"+uuid.NewString()[:8])
 				return TourRequest{Path: map[string]string{"id": file.ID}, Query: url.Values{"include": {"text"}}, As: alice}
@@ -167,7 +166,8 @@ func documentsTourSteps() []TourStep {
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				key, name := tour.Issue(t).Key, "Tour changes "+uuid.NewString()[:8]+".md"
 				document := tour.IssueDocument(t, key, name, "# Changes\n\n## Scope\n\nWhat the tour wrote first.\n")
-				tour.IssueDocument(t, key, name, "# Changes\n\n## Scope\n\nWhat the tour wrote next.\n")
+				apitest.UploadDocument(t, tour.Handler, "/api/v1/issues/"+key, name, "# Changes\n\n## Scope\n\nWhat the tour wrote next.\n")
+				AwaitSettled(t, tour.Database, document.ID)
 				return TourRequest{
 					Path: map[string]string{"id": document.ID}, Query: url.Values{"version_from": {"1"}, "version_to": {"2"}}, As: alice,
 				}
@@ -237,6 +237,10 @@ func documentsTourSteps() []TourStep {
 				return map[string]any{"state": "changes_requested", "reason": "The tour wants more.", "version": tour.latestVersion(t, issue.Document)}
 			}),
 			Missing: documentMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/artifacts/{id}/spec-form", Status: http.StatusOK,
+			Setup: onSpec(url.Values{"version": {"1"}}, nil), Missing: documentMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/artifacts/{id}/subscribers", Status: http.StatusOK,
@@ -466,25 +470,14 @@ func (tour *RouteTour) SubscribeToDocument(t *testing.T, document string) string
 	if err := tour.Database.Pool.QueryRow(t.Context(), `select project_key, slug from artifacts where id = $1`, document).Scan(&project, &slug); err != nil {
 		t.Fatalf("read the document %s: %v", document, err)
 	}
-	session := "session-tour-subscriber-" + uuid.NewString()[:8]
-	tour.Listener.Mu.Lock()
-	tour.Listener.Interests[session] = []string{contracts.DispatchDocumentSubject(project, slug, ">")}
-	tour.Listener.Mu.Unlock()
-	return session
+	return tour.subscriber(t, project, contracts.DispatchDocumentSubject(project, slug, ">"))
 }
 
 func (tour *RouteTour) UnloadableDocument(t *testing.T) string {
 	t.Helper()
 	document := tour.Document(t)
 	AwaitSettled(t, tour.Database, document)
-	ctx := context.Background()
-	if err := api.ServerDepsForTest(tour.Served).Docs.Evict(ctx, document); err != nil {
-		t.Fatalf("close the document's room: %v", err)
-	}
-	apitest.SeedExec(t, tour.Database, "the document's owed settlement cleared", `delete from doc_settlements_pending where artifact_id = $1`, document)
-	corrupted, err := tour.Database.Pool.Exec(ctx, `update doc_updates set update = '\xff'::bytea where artifact_id = $1`, document)
-	if err != nil || corrupted.RowsAffected() == 0 {
-		t.Fatalf("corrupt the document's history: %d rows, %v", corrupted.RowsAffected(), err)
-	}
+	tour.Set(t, sidebyside.State{Evicted: document})
+	apitest.BreakHistory(t, tour.Database, document)
 	return document
 }

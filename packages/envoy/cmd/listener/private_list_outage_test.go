@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -245,11 +246,11 @@ func newPrivateOutageRig(t *testing.T, sessionOptions ...session.SessionRegistry
 
 func requirePrivateListOutage(t *testing.T, answer *httptest.ResponseRecorder, what string) {
 	t.Helper()
-	var refusal edgeAnswer
-	_ = json.Unmarshal(answer.Body.Bytes(), &refusal)
-	if answer.Code != http.StatusServiceUnavailable || refusal.Reason != privateProjectsUnknown || answer.Header().Get("Retry-After") != "1" {
+	var refused edgeAnswer
+	_ = json.Unmarshal(answer.Body.Bytes(), &refused)
+	if answer.Code != http.StatusServiceUnavailable || refused.Reason != refusal.PrivateProjectsUnknown.String() || answer.Header().Get("Retry-After") != "1" {
 		t.Fatalf("%s answered %d %s with Retry-After %q, want 503 %s with Retry-After: 1",
-			what, answer.Code, strings.TrimSpace(answer.Body.String()), answer.Header().Get("Retry-After"), privateProjectsUnknown)
+			what, answer.Code, strings.TrimSpace(answer.Body.String()), answer.Header().Get("Retry-After"), refusal.PrivateProjectsUnknown.String())
 	}
 }
 
@@ -443,7 +444,7 @@ func (h outageHolder) lapse(t *testing.T, roles ...string) {
 
 func requireSecondProcessRefused(t *testing.T, rig *privateRig, role string) {
 	t.Helper()
-	answer := rig.callShared(t, http.MethodPost, "/v1/roles/set", string(mustJSON(t, map[string]any{"session_id": privIntruder, "role": role, "client_instance_id": "another-process", "soft": true})))
+	answer := rig.call(t, http.MethodPost, rig.namedToken(privIntruder, "INFRA"), "/v1/roles/set", string(mustJSON(t, map[string]any{"session_id": privIntruder, "role": role, "client_instance_id": "another-process", "soft": true})))
 	requireStatus(t, answer, http.StatusConflict, "the second process's claim of "+role)
 }
 

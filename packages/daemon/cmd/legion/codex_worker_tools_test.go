@@ -34,6 +34,7 @@ func TestCodexWorkerRunsOnlyApprovedEnvoyTools(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	root, write := codexFixtureRoot(t)
+	requireCodexSandbox(t, ctx, binary, []string{"HOME=" + root, "PATH=/usr/bin:/bin", "TMPDIR=/tmp"})
 	manifest, err := os.ReadFile(filepath.Join(testcheckout.RepositoryRoot(t), "packages/claude-envoy/codex/.codex-plugin/plugin.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -91,6 +92,9 @@ func TestCodexWorkerRunsOnlyApprovedEnvoyTools(t *testing.T) {
 	stopCodexFixtureWorker(t, rig)
 
 	body := <-answered
+	if names := body.toolNames(); strings.Contains(names, "request_user_input") {
+		t.Errorf("Codex offers the worker its own question tool among: %s", names)
+	}
 	for _, call := range calls {
 		if output := body.output("call_" + call.tool); !strings.Contains(output, call.answer) {
 			t.Errorf("%s answered %.1024s, want %q", call.tool, output, call.answer)

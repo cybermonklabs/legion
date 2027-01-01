@@ -34,17 +34,19 @@ func renderedConfigMap(t *testing.T, manifests []map[string]any, release string)
 	return found[0]
 }
 
-func closedLimitCheck(t *testing.T, release string, configMap map[string]any) error {
+func closedLimitCheck(t *testing.T, args *gcp.ClusteredNatsHubArgs, release string, configMap map[string]any) error {
 	t.Helper()
+	transform, err := gcp.ClusteredHubChartTransformOf(args)
+	require.NoError(t, err)
 	data := pulumi.Map{}
 	for key, value := range configMap["data"].(map[string]any) {
 		data[key] = pulumi.String(value.(string))
 	}
 	var checked error
 	require.NoError(t, newMocks().Run(func(ctx *pulumi.Context) error {
-		got := gcp.ClusteredHubChartTransform(release)(context.Background(), &pulumi.ResourceTransformArgs{
-			Custom: true, Type: configMapType, Name: release + "-config",
-			Props: pulumi.Map{"metadata": pulumi.Map{"name": pulumi.String(release + "-config")}, "data": data},
+		got := transform(context.Background(), &pulumi.ResourceTransformArgs{
+			Custom: true, Type: configMapType, Name: release + ":" + args.Namespace + "/" + release + "-config",
+			Props: pulumi.Map{"data": data},
 		})
 		require.NotNil(t, got)
 		_, checked = internals.UnsafeAwaitOutput(ctx.Context(), pulumi.ToOutput(got.Props["data"]))
@@ -111,9 +113,9 @@ func TestClusteredHubChartPassesTheClosedLimitCheck(t *testing.T) {
 	} {
 		t.Run(variant.name, func(t *testing.T) {
 			r := renderClusteredHubArgs(t, keys, variant.args())
-			require.NoError(t, closedLimitCheck(t, r.release, r.one(t, "ConfigMap", r.release+"-config")), "nats.conf:\n%s\nauth.conf:\n%s", r.natsConf, r.authConf)
+			require.NoError(t, closedLimitCheck(t, variant.args(), r.release, r.one(t, "ConfigMap", r.release+"-config")), "nats.conf:\n%s\nauth.conf:\n%s", r.natsConf, r.authConf)
 			entry, _ := natslayout.FileEntryOf([]byte(r.authConf))
-			require.Equal(t, strings.Contains(r.authConf, "accounts {\n"), strings.HasPrefix(entry, r.release+"-config "), "%q", entry)
+			require.Equal(t, strings.Contains(r.authConf, "accounts {\n"), strings.HasPrefix(entry, r.configMap+" "), "%q", entry)
 
 			values := chartValues(t, runClusteredHub(t, variant.args()))
 			values["config"].(map[string]any)["merge"].(map[string]any)["max_closed_clients"] = 9999
@@ -121,7 +123,7 @@ func TestClusteredHubChartPassesTheClosedLimitCheck(t *testing.T) {
 			unsafeConf := dig(t, unsafe, "data", "nats.conf").(string)
 			requireServerDrainBounds(t, r.natsConf, r.authConf)
 			require.Contains(t, strings.Join(strings.Fields(unsafeConf), ""), `"max_closed_clients":9999`, "the merge reaches nats.conf:\n%s", unsafeConf)
-			err := closedLimitCheck(t, r.release, unsafe)
+			err := closedLimitCheck(t, variant.args(), r.release, unsafe)
 			var fault *core.RenderedHubConfigError
 			require.ErrorAs(t, err, &fault)
 			require.Equal(t, "9999", fault.Value, "%v", err)

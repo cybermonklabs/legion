@@ -69,7 +69,7 @@ func (h *timeline) seen() ([]string, bool) {
 func TestANotificationBeforeTheEndIsStillGiven(t *testing.T) {
 	t.Parallel()
 	h := &timeline{recorder: newRecorder(), inFirst: make(chan struct{}), release: make(chan struct{}), came: make(chan struct{}, 16)}
-	c, a := connect(t, resumeAndLoad, nil, h)
+	c, a := connect(t, loads, nil, h)
 	a.update(fmt.Sprintf(chunk, "one"))
 	a.send(`{"jsonrpc":"2.0","method":"_omp/turn/end","params":{"sessionId":"ses-1","turnId":"t1"}}`)
 	_ = a.conn.Close()
@@ -77,6 +77,12 @@ func TestANotificationBeforeTheEndIsStillGiven(t *testing.T) {
 	case <-c.Done():
 	case <-time.After(wait):
 		t.Fatalf("Done did not close within %s of the agent's end", wait)
+	}
+	<-h.inFirst
+	select {
+	case <-c.Drained():
+		t.Error("Drained closed while the handler was in the first of two notifications")
+	default:
 	}
 	close(h.release)
 	for range 2 {
@@ -86,6 +92,11 @@ func TestANotificationBeforeTheEndIsStillGiven(t *testing.T) {
 			given, _ := h.seen()
 			t.Fatalf("the handler had only %v within %s", given, wait)
 		}
+	}
+	select {
+	case <-c.Drained():
+	case <-time.After(wait):
+		t.Fatalf("Drained did not close within %s of the last notification", wait)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -101,7 +112,7 @@ func TestANotificationBeforeTheEndIsStillGiven(t *testing.T) {
 func TestUpdatesAndExtensionNotificationsKeepTheirOrder(t *testing.T) {
 	t.Parallel()
 	h := &timeline{recorder: newRecorder(), inFirst: make(chan struct{}), release: make(chan struct{}), came: make(chan struct{}, 16)}
-	c, a := connect(t, resumeAndLoad, nil, h)
+	c, a := connect(t, loads, nil, h)
 
 	a.update(fmt.Sprintf(chunk, "one"))
 	select {

@@ -87,6 +87,19 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 	if s.refusedWhilePaused(w, r, "fresh session", c) {
 		return 0, "", freshStarted, false
 	}
+	if c.State == supervise.StateQueued {
+		_, _, taskHeld, err := s.taskHeldRetry(r, c)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read the task custody of a worker to start in a fresh session", "claim", token)
+			s.refuse(w, r, http.StatusInternalServerError,
+				fmt.Sprintf("could not read the task custody of %s before its fresh session: %v", token, err))
+			return 0, "", freshStarted, false
+		}
+		if taskHeld {
+			status, notRestarted, started, ok := s.retryStart(w, r, m, token, true, by)
+			return status, notRestarted, outcomeOf(started), ok
+		}
+	}
 	view := m.View()
 	switch {
 	case storedWorking(c.State):
@@ -199,9 +212,13 @@ func (s *server) refuseWorkingClaim(w http.ResponseWriter, r *http.Request, m *s
 	case supervise.ProcessUnanswered:
 		s.refuseUnreadableProcess(w, r, token, op)
 	case supervise.ProcessRuns:
-		if state := m.View().State; state != supervise.StateWorking {
+		switch state := m.View().State; {
+		case state != supervise.StateWorking:
 			s.refuseNoLongerWorking(w, r, token, op, state)
-		} else {
+		case s.agentRun != nil && s.agentRun(token, m.Claim().Generation):
+			s.writeFailure(w, r, http.StatusConflict, claimInATurn, fmt.Sprintf(
+				"%s is in a turn, and %s. %s", token, op.cutsTheTurn, s.waysOutOfTheTurn(token)))
+		default:
 			s.refuseInATurn(w, r, token, op)
 		}
 	case supervise.ProcessReplacedByLaunch:

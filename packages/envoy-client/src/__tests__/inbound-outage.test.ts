@@ -52,6 +52,7 @@ describe("one registration", () => {
       }
     );
     return {
+      outage,
       told,
       outages,
       restored,
@@ -199,6 +200,37 @@ describe("one registration", () => {
     expect([report.told, report.restored]).toEqual([[NO_RELAY], [BOUND + 15_000]]);
   });
 
+  test.each([
+    ["is refused too hears of the outage, and once of its end", [NO_RELAY], [BOUND]],
+    ["is accepted hears nothing of the outage", [], []],
+  ])("the next session of the process, whose registration %s", (_, told, restored) => {
+    const report = reportOnClock();
+    report.outage.noRelay(new Error(NO_RELAY));
+    report.at(BOUND);
+    report.outage.noRelay(new Error(NO_RELAY));
+    expect(report.told.splice(0)).toEqual([NO_RELAY]);
+
+    report.outage.sessionChanged();
+    if (told.length > 0) report.outage.noRelay(new Error(NO_RELAY));
+    report.outage.accepted();
+    report.outage.accepted();
+    expect([report.told, report.restored]).toEqual([told, restored]);
+  });
+
+  test("the next session of the process, whose registration is refused at a deeper depth than the previous session's withheld topics, hears of that outage and once of its end", () => {
+    const report = reportOnClock();
+    report.outage.refused(repositoriesUnknown());
+    report.at(BOUND);
+    report.outage.refused(repositoriesUnknown());
+    expect(report.told.splice(0).length).toBe(1);
+
+    report.outage.sessionChanged();
+    report.outage.refused(new Error("no_grant"));
+    expect(report.told.splice(0).length).toBe(1);
+    report.outage.accepted();
+    expect(report.restored).toHaveLength(1);
+  });
+
   test("a registration refused while the start race is held is told at once", async () => {
     const report = reportOnClock();
 
@@ -313,7 +345,10 @@ describe("one registration", () => {
     expect(report.told).toEqual([UNRECORDED]);
 
     expect(report.outages).toEqual([{ kind: "unrecorded", why: UNRECORDED }]);
-    const notice = inboundUnavailableNoticeText({ kind: "unrecorded", why: UNRECORDED });
+    const notice = inboundUnavailableNoticeText({
+      kind: "unrecorded",
+      why: UNRECORDED,
+    });
     expect(notice).toMatch(/not record/i);
     expect(notice).not.toContain("no durable consumer");
     expect(notice).not.toContain("receives none");
@@ -453,7 +488,10 @@ describe("one registration", () => {
       method: "POST",
       url: "http://listener/v1/interests/subscribe",
       status: 503,
-      responseBody: JSON.stringify({ error: WITHHELD_ERROR, reason: "repositories_unknown" }),
+      responseBody: JSON.stringify({
+        error: WITHHELD_ERROR,
+        reason: "repositories_unknown",
+      }),
     });
   const NO_GRANT_ERROR =
     "this listener may not manage session consumers, so it can give ses_a none";
@@ -463,7 +501,10 @@ describe("one registration", () => {
       method: "POST",
       url: "http://listener/v1/interests/subscribe",
       status: 503,
-      responseBody: JSON.stringify({ error: NO_GRANT_ERROR, reason: "no_grant" }),
+      responseBody: JSON.stringify({
+        error: NO_GRANT_ERROR,
+        reason: "no_grant",
+      }),
     });
 
   const noticeName = (text: string) => /notice: (.*)/.exec(text)?.[1];
@@ -520,10 +561,12 @@ describe("one registration", () => {
     const notice = report.notices[0] ?? "";
     expect(noticeName(notice)).toBe("Envoy GitHub topics withheld");
     expect(notice).toContain(WITHHELD);
-    expect(notice).toContain(
-      "The listener could not read the repositories of this session's projects. So it follows none of this session's GitHub topics now, and it withholds their messages. It refused this registration. If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it; a topic the session began to follow after its last accepted registration is followed only once a registration is accepted. If the listener held no registration of this session, the session receives nothing until a registration is accepted. The session registers again at every heartbeat."
-    );
+    expect(notice).toContain("GitHub messages may be missing");
+    expect(notice).toContain("Check GitHub");
     expect(notice).not.toContain("Envoy inbound unavailable");
+    expect(notice).toContain("kept that registration and the session's consumer");
+    expect(notice).toContain("receives the messages of every other topic");
+    expect(notice).toContain("If the listener held no registration");
     expect(notice).not.toContain("no durable consumer");
     expect(notice).not.toContain("receives none");
     expect(report.kinds).toEqual(["github_withheld"]);
@@ -755,5 +798,173 @@ describe("one registration", () => {
       });
       expect(report.notices[0]).toContain("so it receives none");
     }
+  });
+});
+
+describe("display failure re-arm", () => {
+  function repositoriesUnknown(): EnvoyApiError {
+    return new EnvoyApiError({
+      method: "POST",
+      url: "/v1/interests/subscribe",
+      status: 503,
+      responseBody: JSON.stringify({
+        error: "repositories unknown",
+        reason: "repositories_unknown",
+      }),
+    });
+  }
+
+  test("a consumer that calls rearm after a failed display receives tell again on the next same-depth refusal", () => {
+    let clock = 0;
+    const told: InboundOutageKind[] = [];
+    let lastRearm: (() => void) | undefined;
+    const outage = inboundUnavailable(
+      (o, telling) => {
+        told.push(o.kind);
+        lastRearm = telling.rearm;
+      },
+      { now: () => clock, firstOpenBoundMs: 0 }
+    );
+
+    outage.refused(repositoriesUnknown());
+    expect(told).toHaveLength(1);
+
+    const rearm = lastRearm!;
+    expect(rearm).toBeFunction();
+
+    rearm();
+
+    clock += 1;
+    outage.refused(repositoriesUnknown());
+    expect(told).toHaveLength(2);
+  });
+
+  test("rearm after recovery has no effect: the outage was already cleared", () => {
+    let clock = 0;
+    const told: InboundOutageKind[] = [];
+    let lastRearm: (() => void) | undefined;
+    const restored: InboundOutageKind[] = [];
+    const outage = inboundUnavailable(
+      (o, telling) => {
+        told.push(o.kind);
+        lastRearm = telling.rearm;
+      },
+      {
+        now: () => clock,
+        firstOpenBoundMs: 0,
+        restored: (o) => restored.push(o.kind),
+      }
+    );
+
+    outage.refused(repositoriesUnknown());
+    expect(told).toHaveLength(1);
+    const rearm = lastRearm!;
+
+    outage.accepted();
+    expect(restored).toEqual(["github_withheld"]);
+
+    rearm();
+
+    clock += 60 * 60_000 + 1;
+    outage.refused(repositoriesUnknown());
+    expect(told).toHaveLength(2);
+  });
+
+  test("red control: without rearm, repeated same-depth refusal does not call tell again", () => {
+    let clock = 0;
+    const told: InboundOutageKind[] = [];
+    const outage = inboundUnavailable((o) => told.push(o.kind), {
+      now: () => clock,
+      firstOpenBoundMs: 0,
+    });
+
+    outage.refused(repositoriesUnknown());
+    expect(told).toEqual(["github_withheld"]);
+
+    clock += 1;
+    outage.refused(repositoriesUnknown());
+    expect(told).toEqual(["github_withheld"]);
+  });
+
+  test("stale rearm from pre-escalation telling does not corrupt the escalated episode", () => {
+    let clock = 0;
+    const told: InboundOutageKind[] = [];
+    const rearms: (() => void)[] = [];
+    const outage = inboundUnavailable(
+      (o, telling) => {
+        told.push(o.kind);
+        rearms.push(telling.rearm);
+      },
+      { now: () => clock, firstOpenBoundMs: 0 }
+    );
+
+    outage.refused(repositoriesUnknown());
+    expect(told).toHaveLength(1);
+    expect(told[0]).toBe("github_withheld");
+
+    const preEscalationRearm = rearms[0]!;
+
+    clock += 1;
+    outage.refused(
+      new EnvoyApiError({
+        method: "POST",
+        url: "/v1/interests/subscribe",
+        status: 503,
+        responseBody: JSON.stringify({
+          error: "consumer_error",
+          reason: "consumer_error",
+        }),
+      })
+    );
+    expect(told).toHaveLength(2);
+    expect(told[1]).toBe("refused");
+
+    preEscalationRearm();
+
+    clock += 2;
+    outage.refused(
+      new EnvoyApiError({
+        method: "POST",
+        url: "/v1/interests/subscribe",
+        status: 503,
+        responseBody: JSON.stringify({
+          error: "consumer_error",
+          reason: "consumer_error",
+        }),
+      })
+    );
+    expect(told).toHaveLength(2);
+  });
+
+  test("failed display during continued idle outage is retried on next same-depth refusal without unrelated message", () => {
+    let clock = 0;
+    const toldHistory: InboundOutageKind[] = [];
+    let currentRearm: (() => void) | undefined;
+    const outage = inboundUnavailable(
+      (o, telling) => {
+        toldHistory.push(o.kind);
+        currentRearm = telling.rearm;
+      },
+      { now: () => clock, firstOpenBoundMs: 0 }
+    );
+
+    outage.refused(repositoriesUnknown());
+    expect(toldHistory).toHaveLength(1);
+
+    currentRearm!();
+
+    clock += 1;
+    outage.refused(repositoriesUnknown());
+    expect(toldHistory).toHaveLength(2);
+
+    clock += 2;
+    outage.refused(repositoriesUnknown());
+    expect(toldHistory).toHaveLength(2);
+
+    currentRearm!();
+
+    clock += 3;
+    outage.refused(repositoriesUnknown());
+    expect(toldHistory).toHaveLength(3);
   });
 });

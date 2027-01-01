@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The sessions subscribed to a project document's topics, and each session with an open unsubscribe request on the document that Envoy still knows, newest heartbeat first, for every authenticated caller that sees the document's project: unsubscribe_requested true only for a session with such a request, removable false where only a broader topic matches and no such request is open, and via the first broader topic that matches, also beside one of the document's own. A session the caller may not see has no title and no state, is not live, and has as last_seen the time of its newest such request, else 0. limit 1 to 200 (default 50) and offset. An issue's document is 400 ARTIFACT_LINKED, a conversation's file 400 ARTIFACT_AGENT_OWNED; 503 ENVOY_UNAVAILABLE or ENVOY_REFILLING when the listener cannot answer; 404 ARTIFACT_NOT_FOUND for a document that does not exist or is of a project the caller does not see.",
+    "description": "The sessions subscribed to a project document's topics, and each session with an open unsubscribe request on the document that Envoy still knows, for every authenticated caller that sees the document's project: unsubscribe_requested true only for a session with such a request, removable false where only a broader topic matches and no such request is open, and via the first broader topic that matches, also beside one of the document's own. A session the caller may not see is not listed. sort=-last_seen (the default) lists the newest heartbeat first, then by session_id; sort=session_id lists by session_id in byte order; sort=last_seen and sort=-session_id reverse every term of those. A heartbeat moves a session in the order of last_seen, so a reader of several pages in that order can miss a session. Such a reader sends sort=session_id, and for each next page after=\u003cthe last session_id it was answered\u003e. after keeps the sessions whose session_id is above it in byte order; it may name a session that has left or never was, and the page then starts at the first session_id above it. total is the number of sessions in the list, also with after, so the last page is the one with fewer items than its limit, and after a full last page the next one is empty. A reader sends either after or offset: after with an offset above 0, with no sort or with another one, sort=-session_id included, is 400 INVALID_QUERY. limit 1 to 200 (default 50) and offset. An issue's document is 400 ARTIFACT_LINKED, a conversation's file 400 ARTIFACT_AGENT_OWNED; 503 ENVOY_UNAVAILABLE or ENVOY_REFILLING when the listener cannot answer; 404 ARTIFACT_NOT_FOUND for a document that does not exist or is of a project the caller does not see.",
     "operationId": "getApiV2ArtifactsByIdSubscribers",
     "parameters": [
       {
@@ -31,6 +31,27 @@
         }
       },
       {
+        "name": "sort",
+        "in": "query",
+        "schema": {
+          "default": "-last_seen",
+          "enum": [
+            "last_seen",
+            "-last_seen",
+            "session_id",
+            "-session_id"
+          ],
+          "type": "string"
+        }
+      },
+      {
+        "name": "after",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
         "name": "session",
         "in": "query",
         "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
@@ -41,7 +62,7 @@
     ],
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -52,9 +73,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -102,14 +123,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/Problem"
                 }
               ]
             }
@@ -128,14 +149,40 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/AmbiguousIDError"
+                  "$ref": "#/components/schemas/AmbiguousIDErrorProblem"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "410": {
+        "description": "Gone",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ArtifactDeletedBodyProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
                 }
               ]
             }
@@ -178,10 +225,13 @@
       "OIDC_TOKEN_INVALID": 401,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_TIMEOUT": 503,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     }
   }

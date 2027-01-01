@@ -1,0 +1,13 @@
+kind: Fixed
+body: >-
+  A claim's ask for its pod's update round now wakes the orphan sweep only after the claim's
+  decision that asks for it has ended and the claim's lock is released. Before, the wake came from
+  inside that decision, so the sweep's walk could read the claim as still deciding and leave the
+  pod unreplaced until the next sweep, the wait the wake exists to remove. This held for a start
+  that waits for its pod's round, a round that opens and a worker's answer to a round. The ask
+  also waits for that decision's claim write. When that write fails, or its outcome stays unknown,
+  the wake stays owed and goes out when a later write of the claim lands. Until then no wake goes
+  out, and the sweep's pass each minute reads the claim again from what it has stored or published.
+time: 2026-12-31T19:48:04Z
+custom:
+    Issue: INFRA-6469

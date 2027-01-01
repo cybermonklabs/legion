@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
+	"github.com/moby/moby/api/types/container"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/testcontainers/testcontainers-go"
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
 	"github.com/testcontainers/testcontainers-go/network"
@@ -75,13 +76,12 @@ func TestSmoke(t *testing.T) {
 	baseURL, readImageFile, labels := startSmoke(t)
 
 	t.Run("login levels", func(t *testing.T) {
-		const released = `{"levels":[{"level":0,"settings":{}},{"level":1,"settings":{}}]}`
 		offered, err := natscallout.LoginLevelsLabel()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := labels[natscallout.LoginLevelsLabelName]; got != released || got != offered {
-			t.Errorf("the image's label %s is %q, want %q; its login service offers %q", natscallout.LoginLevelsLabelName, got, released, offered)
+		if got := labels[natscallout.LoginLevelsLabelName]; got != offered {
+			t.Errorf("the image's label %s is %q, but its login service offers %q", natscallout.LoginLevelsLabelName, got, offered)
 		}
 	})
 
@@ -435,10 +435,6 @@ func awaitHealthy(ctx context.Context, direct http.RoundTripper, address func(co
 	}
 }
 
-type answers func(*http.Request) (*http.Response, error)
-
-func (a answers) RoundTrip(request *http.Request) (*http.Response, error) { return a(request) }
-
 func TestTheListenersReadinessWaitIsBounded(t *testing.T) {
 	answer := func(code int, status string) (*http.Response, error) {
 		return &http.Response{StatusCode: code, Status: http.StatusText(code), Body: io.NopCloser(strings.NewReader(`{"status":"` + status + `"}`))}, nil
@@ -474,7 +470,7 @@ func TestTheListenersReadinessWaitIsBounded(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			testwait.Bubble(t, func(t testing.TB) {
 				asked, began := 0, time.Now()
-				baseURL, err := awaitHealthy(t.Context(), answers(func(request *http.Request) (*http.Response, error) {
+				baseURL, err := awaitHealthy(t.Context(), roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 					asked++
 					return c.answer(asked, request)
 				}), c.address, func(context.Context) (*container.State, error) {

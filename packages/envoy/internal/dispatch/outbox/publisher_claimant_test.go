@@ -50,7 +50,7 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 	writer := model.Actor{Kind: "session", ID: "session-writer"}
 	messenger := model.Actor{Kind: "session", ID: "session-messenger"}
 	const (
-		issueTopic     = "notifications.dispatch.issue.T-1."
+		issueTopic     = "notifications.dispatch.issue.TT.T-1."
 		claimantTopic  = "notifications.agent.session-claimant"
 		askerTopic     = "notifications.agent.session-asker"
 		writerTopic    = "notifications.agent.session-writer"
@@ -60,9 +60,11 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 	)
 	issue := new("T-1")
 	askEvent := func(eventType string, actor model.Actor, askID string) model.Event {
-		return model.Event{IssueKey: issue, Type: eventType, Actor: actor, Payload: model.Ask{
-			ID: askID, IssueKey: issue, Question: "Ship it?", State: "answered",
-		}}
+		ask := answeredPayload(model.Ask{ID: askID, IssueKey: issue, Question: "Ship it?", State: "answered"})
+		if eventType == model.AskAnswered.Type() {
+			return model.AskAnswered.New(model.Event{IssueKey: issue}, actor, ask)
+		}
+		return model.Event{IssueKey: issue, Type: eventType, Actor: actor, Payload: ask.AskEventPayload}
 	}
 	commentEvent := func(eventType string, actor model.Actor, comment model.Comment) model.Event {
 		comment.IssueKey = issue
@@ -343,9 +345,7 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			claim: &claimant,
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, issue, "spec", claimant, []model.Actor{claimant})
-				return model.Event{IssueKey: issue, Type: "comment.created", Actor: alice, Payload: map[string]any{
-					"id": commentID, "anchor": anchorOn(doc),
-				}}, ""
+				return model.Event{IssueKey: issue, Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID, Anchor: anchorOn(doc)}}}, ""
 			},
 			want: []string{issueTopic + "comment.created", claimantTopic},
 		},
@@ -503,7 +503,7 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			name:  "a person's issue update does not reach the claimant",
 			claim: &claimant,
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
-				return model.Event{IssueKey: issue, Type: "issue.updated", Actor: alice, Payload: map[string]any{"title": "Renamed"}}, ""
+				return model.Event{IssueKey: issue, Type: "issue.updated", Actor: alice, Payload: model.IssueEventPayload{Issue: model.Issue{Title: "Renamed"}}}, ""
 			},
 			want: []string{issueTopic + "issue.updated"},
 		},
@@ -511,8 +511,8 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			name:  "a person's named version of the issue's document does not reach the claimant",
 			claim: &claimant,
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
-				return model.Event{IssueKey: issue, Type: "artifact.version", Actor: alice, Payload: map[string]any{
-					"version": map[string]any{"named": true},
+				return model.Event{IssueKey: issue, Type: "artifact.version", Actor: alice, Payload: model.ArtifactVersionEventPayload{
+					Version: model.Version{Named: true},
 				}}, ""
 			},
 			want: []string{issueTopic + "artifact.version"},
@@ -522,9 +522,7 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			claim: &claimant,
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, nil, "plan", writer, []model.Actor{writer})
-				return model.Event{ArtifactID: new(doc), Project: "TT", Type: "comment.created", Actor: alice, Payload: map[string]any{
-					"id": commentID,
-				}}, "plan"
+				return model.Event{ArtifactID: new(doc), Project: "TT", Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID}}}, "plan"
 			},
 			want: []string{"notifications.dispatch.document.TT.plan.comment.created", writerTopic},
 		},
@@ -537,22 +535,24 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 				claimIssue(t, database, "T-1", *tc.claim)
 			}
 			event, slug := tc.arrange(t, database)
+			written := event
 			event.ID = 100
+			event.Project = "TT"
 			event.CreatedAt = fixtureTime
 			event.Notify = tc.forceNotify || events.NewBroker().Notify(event)
 			raw, err := json.Marshal(event.Payload)
 			if err != nil {
 				t.Fatalf("encode payload: %v", err)
 			}
-			event.Payload = nil
-			if err := json.Unmarshal(raw, &event.Payload); err != nil {
+			if event.Payload, err = model.DecodeEventPayload(event.Type, raw); err != nil {
 				t.Fatalf("decode payload: %v", err)
 			}
+			comment, _ := commentOf(event)
 			for sessionID, outcome := range tc.deliveries {
-				seedMentionDelivery(t, database, payloadString(event.Payload, "id"), sessionID, outcome)
+				seedMentionDelivery(t, database, comment.ID, sessionID, outcome)
 			}
 			if event.Type == "comment.created" {
-				seedIntents(t, database, event, payloadString(event.Payload, "id"))
+				seedIntents(t, database, event, comment.ID)
 			}
 			var holder string
 			if tc.claim != nil && tc.claim.Kind == "session" {
@@ -569,6 +569,7 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("topics = %#v, want %#v", got, tc.want)
 			}
+			requireRecordedAsLookedUp(t, database, written, tc.want)
 		})
 	}
 }
@@ -576,8 +577,7 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 func TestRunRecordsTheClaimantRouteSoARetryDoesNotRepublishIt(t *testing.T) {
 	t.Parallel()
 	const (
-		issueTopic    = "notifications.dispatch.issue.T-1.ask.answered"
-		projectTopic  = "notifications.dispatch.issue.TT.T-1.ask.answered"
+		issueTopic    = "notifications.dispatch.issue.TT.T-1.ask.answered"
 		claimantTopic = "notifications.agent.session-claimant"
 		askerTopic    = "notifications.agent.session-asker"
 	)
@@ -588,7 +588,7 @@ func TestRunRecordsTheClaimantRouteSoARetryDoesNotRepublishIt(t *testing.T) {
 	askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: "session-asker"}, "Ship it?")
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"},
+		Payload: answeredPayload(model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"}),
 	})
 	publisher := &recordingPublisher{failTopic: askerTopic}
 	stop, retryNow := startRetryTest(t, outboxOn(database, publisher, broker))
@@ -598,18 +598,18 @@ func TestRunRecordsTheClaimantRouteSoARetryDoesNotRepublishIt(t *testing.T) {
 		destinations, attempts := publishedDestinations(t, database, event.ID)
 		return attempts > 0 && slices.Contains(destinations, claimantTopic)
 	})
-	if destinations, _ := publishedDestinations(t, database, event.ID); !reflect.DeepEqual(destinations, []string{issueTopic, projectTopic, claimantTopic}) {
-		t.Fatalf("published_destinations after the first attempt = %#v, want the issue subjects and the claimant", destinations)
+	if destinations, _ := publishedDestinations(t, database, event.ID); !reflect.DeepEqual(destinations, []string{issueTopic, claimantTopic}) {
+		t.Fatalf("published_destinations after the first attempt = %#v, want the issue subject and the claimant", destinations)
 	}
 	publisher.setFailTopic("")
 	retryNow(event.ID)
 	waitFor(t, "the retry published the event", func() bool {
 		return publishedAt(t, database, event.ID) != nil
 	})
-	if got, want := topicsOf(publisher.all()), []string{issueTopic, claimantTopic, projectTopic, askerTopic}; !reflect.DeepEqual(got, want) {
+	if got, want := topicsOf(publisher.all()), []string{issueTopic, claimantTopic, askerTopic}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("topics across both attempts = %#v, want each once: %#v", got, want)
 	}
-	if destinations, _ := publishedDestinations(t, database, event.ID); !reflect.DeepEqual(destinations, []string{issueTopic, projectTopic, claimantTopic, askerTopic}) {
+	if destinations, _ := publishedDestinations(t, database, event.ID); !reflect.DeepEqual(destinations, []string{issueTopic, claimantTopic, askerTopic}) {
 		t.Fatalf("published_destinations after the retry = %#v", destinations)
 	}
 }

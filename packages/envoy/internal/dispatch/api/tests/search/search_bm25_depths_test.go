@@ -12,7 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -35,19 +36,19 @@ func TestAConditionThatNegatesReadsItsRequiredWordsFirst(t *testing.T) {
 	ctx := context.Background()
 	parameters := conditionSearch("lantern keeper -harbour")
 	apitest.DrainSearchItems(t, ctx, w.database)
-	engine, err := core.ReadSearchEngineForTest(ctx, w.database.Pool, (*core.SearchParametersTextForTest(&parameters)))
+	engine, err := searchkit.ReadSearchEngineForTest(ctx, w.database.Pool, (*searchkit.SearchParametersTextForTest(&parameters)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(core.SearchEngineConditionsForTest(&engine), "!") {
-		t.Fatalf("the search's condition %q negates nothing, so this test checks nothing of a negation", core.SearchEngineConditionsForTest(&engine))
+	if !strings.Contains(searchkit.SearchEngineConditionsForTest(&engine), "!") {
+		t.Fatalf("the search's condition %q negates nothing, so this test checks nothing of a negation", searchkit.SearchEngineConditionsForTest(&engine))
 	}
-	kinds := core.SearchKindsCandidateKindsForTest((*core.SearchParametersKindsForTest(&parameters)))
-	read := testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest)
+	kinds := searchkit.SearchKindsCandidateKindsForTest((*searchkit.SearchParametersKindsForTest(&parameters)))
+	read := testserver.Bm25ReadOn(parameters, searchkit.SearchBM25NarrowForTest)
 	answer := func(read string) []string {
-		return bm25BodyList(bm25ReadAnswerOf(t, ctx, w.database, read, core.SearchBM25NarrowForTest, parameters))
+		return bm25BodyList(bm25ReadAnswerOf(t, ctx, w.database, read, searchkit.SearchBM25NarrowForTest, parameters))
 	}
-	want := answer(bm25ReadWithoutConditionFirst(t, kinds, core.SearchBM25ProductionDepthsForTest))
+	want := answer(bm25ReadWithoutConditionFirst(t, kinds, searchkit.SearchBM25ProductionDepthsForTest))
 	if len(want) < 23 {
 		t.Fatalf("the read without condition-first rows answers %d rows, want the 23 comments that hold the words and not harbour: %v", len(want), want)
 	}
@@ -59,7 +60,7 @@ func TestAConditionThatNegatesReadsItsRequiredWordsFirst(t *testing.T) {
 	if err := w.database.Pool.QueryRow(ctx, `select count(*) from search_items where search @@ 'lantern & keeper'::tsquery`).Scan(&bound); err != nil {
 		t.Fatal(err)
 	}
-	plan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", read, core.SearchBM25NarrowForTest, parameters)
+	plan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", read, searchkit.SearchBM25NarrowForTest, parameters)
 	requireWordsReadByTheFunction(t, "the read of a negation", plan)
 	requireConditionFirstByCtid(t, "the read of a negation", plan, kinds)
 	if got := bm25ConditionCandidatesRead(t, plan); got != float64(bound) {
@@ -75,12 +76,12 @@ func TestAConditionThatNegatesReadsItsRequiredWordsFirst(t *testing.T) {
 		"an answer that keeps the excluded comments out from one that holds one", json.RawMessage(strings.Join(planted, "\n")),
 		func(tb testing.TB) { requireExcluded(tb, "the control", planted) })
 
-	must := core.SearchParamForTest(core.SearchBM25ParamsMustOfForTest(core.SearchBM25ReadParamsForTest(core.SearchSinceForTest)))
-	control := strings.ReplaceAll(read, core.SearchBM25ConditionBoundedForTest(must), fmt.Sprintf(`%[1]s <> '' and strpos(%[1]s, '!') = 0`, must))
+	must := searchkit.SearchParamForTest(searchkit.SearchBM25ParamsMustOfForTest(searchkit.SearchBM25ReadParamsForTest(searchkit.SearchSinceForTest)))
+	control := strings.ReplaceAll(read, searchkit.SearchBM25ConditionBoundedForTest(must), fmt.Sprintf(`%[1]s <> '' and strpos(%[1]s, '!') = 0`, must))
 	if control == read {
-		t.Fatalf("the read holds no bound %q to plant the control in:\n%s", core.SearchBM25ConditionBoundedForTest(must), read)
+		t.Fatalf("the read holds no bound %q to plant the control in:\n%s", searchkit.SearchBM25ConditionBoundedForTest(must), read)
 	}
-	controlPlan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", control, core.SearchBM25NarrowForTest, parameters)
+	controlPlan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", control, searchkit.SearchBM25NarrowForTest, parameters)
 	explaintest.RequireControlFails(t, "the read whose bound lets no negation through", "the control",
 		"a read that reads a negation's required words first from one that never reads them", controlPlan,
 		func(tb testing.TB) { requireWordsReadByTheFunction(tb, "the control", controlPlan) })
@@ -90,12 +91,12 @@ func TestAConditionWithNoRequiredWordRunsNoWordsScan(t *testing.T) {
 	_, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	ctx := context.Background()
 	must := store.QuoteLiteral(`'lantern' | !'harbour'`)
-	statement := "with " + core.SearchBM25ConditionCandidatesForTest(must, 10) + "\nselect count(*) from " + core.SearchBM25ConditionCandidatesNameForTest
+	statement := "with " + searchkit.SearchBM25ConditionCandidatesForTest(must, 10) + "\nselect count(*) from " + searchkit.SearchBM25ConditionCandidatesNameForTest
 	requireNoWordsScan(t, "the bound of a condition with no required word",
 		explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement, nil))
-	control := strings.Replace(statement, core.SearchBM25ConditionBoundedForTest(must), must+" <> ''", 1)
+	control := strings.Replace(statement, searchkit.SearchBM25ConditionBoundedForTest(must), must+" <> ''", 1)
 	if control == statement {
-		t.Fatalf("the candidates hold no bound %q to plant the control in:\n%s", core.SearchBM25ConditionBoundedForTest(must), statement)
+		t.Fatalf("the candidates hold no bound %q to plant the control in:\n%s", searchkit.SearchBM25ConditionBoundedForTest(must), statement)
 	}
 	controlPlan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, control, nil)
 	explaintest.RequireControlFails(t, "the bound without its querytree test", "the control",
@@ -106,8 +107,8 @@ func TestAConditionWithNoRequiredWordRunsNoWordsScan(t *testing.T) {
 func requireNoWordsScan(tb testing.TB, name string, plan json.RawMessage) {
 	tb.Helper()
 	for _, node := range explaintest.Nodes(tb, plan) {
-		if node.Type == "Function Scan" && node.FunctionName == core.SearchConditionWordsFunctionForTest && node.Loops > 0 {
-			tb.Errorf("%s runs %s %v times, want never: its bound is a literal Postgres folds to false", name, core.SearchConditionWordsFunctionForTest, node.Loops)
+		if node.Type == "Function Scan" && node.FunctionName == searchkit.SearchConditionWordsFunctionForTest && node.Loops > 0 {
+			tb.Errorf("%s runs %s %v times, want never: its bound is a literal Postgres folds to false", name, searchkit.SearchConditionWordsFunctionForTest, node.Loops)
 		}
 	}
 }

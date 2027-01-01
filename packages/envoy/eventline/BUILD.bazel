@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags envoy_observation_test
 # gazelle:build_tags testhooks
 
 go_library(
@@ -11,10 +12,12 @@ go_library(
         "hold.go",
         "lines.go",
         "stop.go",
+        "testlog.go",
     ],
     importpath = "github.com/sjawhar/envoy/eventline",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/internal/logging",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -33,6 +36,8 @@ go_test(
     deps = [
         ":eventline",
         "//packages/envoy/eventline/eventlinetest",
+        "//packages/envoy/internal/credentialform",
+        "//packages/envoy/internal/credentialform/credentialformtest",
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",

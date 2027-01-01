@@ -1,10 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
+import type { Ask, InboxRow, MyRepliesResponse, MyReplyThreadRow } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
-import type { Ask, InboxRow, MyRepliesResponse, MyReplyThreadRow } from "../../api/types";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import { openAsk } from "../inbox/ask-card-fixture";
 import { IssueTabs } from "../issue/IssueTabs";
@@ -100,6 +99,7 @@ function drawTabs(client: QueryClient, path: string) {
           artifactCount={0}
           issueKey="CORE-1"
           onBeforeTabChange={() => {}}
+          onSelect={() => {}}
           threads={threadsTabOn(search)}
         />
       </QueryClientProvider>
