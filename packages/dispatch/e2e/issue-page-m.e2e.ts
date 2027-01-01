@@ -372,10 +372,11 @@ test("the conversation is the outline and the history is in the panel", async ({
       await expect(page.getByRole("radio", { exact: true, name })).toHaveCount(0);
     }
     await openDetails(page);
-    await expect(await newestHistoryEntry(page)).toHaveAttribute(
-      "data-history-entry",
-      `thread:${seeded.daemonThread.root}`
-    );
+    await newestHistoryEntry(page);
+    await expect(
+      historyPanel(page).locator(`[data-history-entry="thread:${seeded.daemonThread.root}"]`),
+      "Details does not draw the daemon's thread in the history"
+    ).toHaveCount(1);
     await expect(
       marginShell(page).getByText("Thread 1 opens here.", { exact: false }),
       "Details draws a comment a person took part in, which is the outline's"
@@ -411,29 +412,44 @@ test("the conversation is the outline and the history is in the panel", async ({
     expect(seqs, "the history is not newest first").toEqual([...seqs].sort((a, b) => b - a));
     const drawn = new Set(seqs);
     const outlined = new Set(turns);
+    const newestAnswers = new Map<string, number>();
+    for (const event of events) {
+      if (event.type === "ask.answered" && event.payload.kind === "question") {
+        newestAnswers.set(
+          event.payload.id,
+          Math.max(newestAnswers.get(event.payload.id) ?? 0, event.seq)
+        );
+      }
+    }
     const ofNodes = events.filter(
       (event) =>
-        ((event.type === "ask.opened" ||
-          event.type === "ask.answered" ||
-          event.type === "ask.resolved") &&
-          event.payload.kind === "question") ||
-        event.type === "result.recorded" ||
-        event.type === "child.status" ||
-        (event.type === "artifact.version" &&
-          event.payload.artifact_id === seeded.specArtifactId) ||
+        (event.type === "ask.opened" && event.payload.kind === "question") ||
+        (event.type === "ask.answered" &&
+          event.payload.kind === "question" &&
+          newestAnswers.get(event.payload.id) === event.seq) ||
         ((event.type === "comment.created" || event.type === "message.created") &&
           outlined.has(event.payload.id))
     );
-    for (const type of ["ask.resolved", "result.recorded", "artifact.version"]) {
-      expect(
-        ofNodes.some((event) => event.type === type),
-        `the seed recorded no ${type}`
-      ).toBe(true);
-    }
+    expect(
+      ofNodes.some((event) => event.type === "ask.opened"),
+      "the seed recorded no question asked"
+    ).toBe(true);
     expect(
       ofNodes.filter((event) => drawn.has(event.seq)).map((event) => event.type),
-      "the history draws an event of a node, a document's version, a result or a child's move"
+      "the history draws a question asked, its newest answer or a post of the outline"
     ).toEqual([]);
+    for (const type of ["ask.resolved", "result.recorded", "artifact.version"]) {
+      const listed = events.filter(
+        (event) =>
+          event.type === type &&
+          (event.type !== "artifact.version" || event.payload.artifact_id === seeded.specArtifactId)
+      );
+      expect(listed.length, `the seed recorded no ${type}`).toBeGreaterThan(0);
+      expect(
+        listed.filter((event) => !drawn.has(event.seq)).map((event) => event.seq),
+        `the history does not list each ${type}, as Activity does`
+      ).toEqual([]);
+    }
 
     const once = async (seq: number | undefined, what: string) => {
       expect(seq, `the seed recorded no ${what}`).toBeDefined();
@@ -605,11 +621,8 @@ test("the history lists a child added, a follower removed and a question handed 
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Every event in the history" });
-  const child = await createIssue({
-    parent: issue.key,
-    project: "CORE",
-    title: "A child of the issue",
-  });
+  const child = await createIssue({ project: "CORE", title: "A child of the issue" });
+  await patchIssue(child.key, { parent: issue.key });
   const question = await createAsk(issue.key, { question: "Who reviews the plan?" }, activityAgent);
   await followAsk(question.id, activityAgent.actor.id, activityAgent.actor);
   await unfollowAsk(question.id, activityAgent.actor.id);
