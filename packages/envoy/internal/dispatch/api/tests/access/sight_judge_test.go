@@ -66,6 +66,7 @@ type sightJudge struct {
 	decided   []sightDecided
 	let       map[sightDecided]map[string]bool
 	forms     []string
+	unmarked  string
 }
 
 func newSightJudge(t *testing.T, f *testserver.SightFixture, world sightWorld) *sightJudge {
@@ -212,10 +213,17 @@ func (j *sightJudge) answer(route core.ApiRouteForTest, reader string, call apit
 			}
 		}
 	}
+	whole := response.Body.String()
+	if whole == j.unmarked {
+		return
+	}
 	body := j.pastDescribed(route, j.pastOwnSearches(route, reader, pastSentProject(j.t, sightRouteName(route), call, response)))
 	body = j.pastDecided(route, reader, call, j.pastEchoes(route, reader, call, response, body))
 	leaks := apitest.SightLeaks(body, j.markers, call)
 	if len(leaks) == 0 {
+		if body == whole && len(call.Sent) == 0 {
+			j.unmarked = whole
+		}
 		return
 	}
 	written := call
@@ -403,7 +411,7 @@ func sightFlat(body string) map[string]string {
 
 func (j *sightJudge) witness(route core.ApiRouteForTest, reader string, call apitest.SightCall, response *httptest.ResponseRecorder) {
 	j.t.Helper()
-	if call.Short {
+	if call.Short || response.Body.String() == j.unmarked {
 		return
 	}
 	name := sightRouteName(route)

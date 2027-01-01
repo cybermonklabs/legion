@@ -685,6 +685,34 @@ func TestADecidedFieldLetsThroughItsKindAlone(t *testing.T) {
 // TestWhatALimitedMemberMayGetPassesByItsValueAlone holds the passes of the world where no project is
 // private to what stands beside them: another hidden word in the field of an agent's title or id, the
 // 403 at something hidden that is no agent, and the same answers in the private world.
+func TestTheWalkSkipsAnAnswerItReadOnceOnlyWhereItHoldsNothingHidden(t *testing.T) {
+	t.Parallel()
+	const comment, agents = "/api/v2/comments/{id}", "/api/v2/agents"
+	const author, key, open = `{"author":{"id":"` + apitest.SightHiddenSession + `"}}`, `{"title":"HIDDEN-2"}`, `{"title":"a visible issue"}`
+	for _, row := range []struct {
+		name, first, second, answer string
+		sent                        []string
+		skips                       bool
+		want                        []string
+	}{
+		{"nothing hidden", comment, agents, open, nil, true, nil},
+		{"what the first request sent", comment, comment, key, []string{"HIDDEN-2"}, false, []string{"title"}},
+		{"what the first route may show", comment, agents, author, nil, false, []string{"author.id"}},
+	} {
+		j := sightJudgeWithoutServer(t)
+		j.decided = []sightDecided{{"agent", "GET " + comment, "author.id"}}
+		if got := j.fieldsOf(http.MethodGet, row.first, "bob", apitest.SightCall{Target: row.first, Sent: row.sent}, sightAnswerOf(http.StatusOK, row.answer)); len(got) > 0 {
+			t.Errorf("%s: the first answer %s names %q, want none", row.name, row.answer, got)
+		}
+		if skips := j.unmarked == row.answer; skips != row.skips {
+			t.Errorf("%s: the walk skips %s from now on: %t, want %t", row.name, row.answer, skips, row.skips)
+		}
+		if got := j.fieldsOf(http.MethodGet, row.second, "bob", apitest.SightCall{Target: row.second}, sightAnswerOf(http.StatusOK, row.answer)); !slices.Equal(got, row.want) {
+			t.Errorf("%s: the same answer to a request that may not get it names %q, want %q", row.name, got, row.want)
+		}
+	}
+}
+
 func TestWhatALimitedMemberMayGetPassesByItsValueAlone(t *testing.T) {
 	t.Parallel()
 	const events, claim, comments, comment = "/api/v2/issues/{key}/events", "/api/v2/issues/{key}/claim", "/api/v2/issues/{key}/comments", "/api/v2/comments/{id}"
