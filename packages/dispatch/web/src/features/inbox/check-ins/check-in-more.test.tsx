@@ -8,7 +8,7 @@ import { issueCheckInQuery } from "../../../api/check-ins";
 import { whoAmIQuery } from "../../../api/queries";
 import { DispatchQueryClient } from "../../../api/query-client";
 import { issue } from "../../margin/margin-fixture";
-import { writesOf } from "../../writes/write-store";
+import { writesOf } from "../../writes/useWrites";
 import { HeadMenuSectionContext } from "../head-acts";
 import { AskMoreMenu } from "../head-more";
 import { CheckInMoreSection } from "./CheckInMoreSection";

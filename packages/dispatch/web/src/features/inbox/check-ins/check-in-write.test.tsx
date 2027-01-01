@@ -10,7 +10,7 @@ import type { IssueCheckInPart } from "../../../api/client";
 import { issueQuery } from "../../../api/queries";
 import { DispatchQueryClient } from "../../../api/query-client";
 import { issue } from "../../margin/margin-fixture";
-import { writesOf } from "../../writes/write-store";
+import { writesOf } from "../../writes/useWrites";
 import { useCheckInWrite } from "./check-in-write";
 
 const checkIn = {
