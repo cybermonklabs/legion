@@ -260,7 +260,7 @@ func TestTheMigrationRefusesAStartedFill(t *testing.T) {
 				return migrations[slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version == version })]
 			}
 			refusal := "have not ended: " + test.open + ". "
-			_, early := database.Pool.Exec(t.Context(), shipped(agreementsWaitVersion).SQL)
+			early := runScript(t.Context(), database, shipped(agreementsWaitVersion).SQL)
 			if refused := early != nil && strings.Contains(early.Error(), refusal) && strings.Contains(early.Error(), "run migrate again"); refused != (test.open != "") || early != nil && !refused {
 				t.Fatalf("the check ahead of the direct posts answers %v, want a refusal %t with the open steps %q and what to do", early, test.open != "", test.open)
 			}
