@@ -4120,6 +4120,11 @@ case $file in
     echo "psql:$file:11: ERROR:  refusing: not the marked copy" >&2
     exit 3
     ;;
+  */copy-check.sql)
+    printf '%s\n' "${FAKE_COPY_CHECK:-comments|author|12|0}"
+    [ -z "${FAKE_COPY_CHECK_FAIL:-}" ] || { echo "psql:$file:9: ERROR:  57014" >&2; exit 3; }
+    exit 0
+    ;;
   # The index swap's putting main's index back: its three statements timed by \timing, then its read,
   # main's definition, valid.
   */swap-index.sql)
@@ -4268,7 +4273,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
   FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_TIER_FAIL FAKE_SCRATCH_TIER_KEPT FAKE_WRITTEN_FAIL FAKE_MULTIPLY_NO_STEPS FAKE_SCRATCH_CLONES_LOST FAKE_SCRATCH_LOG_LOST FAKE_EXEC_DROPPED FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
-  FAKE_NEIGHBOUR_DBS FAKE_DROP_HELD FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_GRAPH_UNMEASURED FAKE_FILL_STATE FAKE_FILL_RULES FAKE_FILL_RULES_AFTER FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX FAKE_SEARCH_LEFT \
+  FAKE_NEIGHBOUR_DBS FAKE_DROP_HELD FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_GRAPH_UNMEASURED FAKE_FILL_STATE FAKE_FILL_RULES FAKE_FILL_RULES_AFTER FAKE_COPY_CHECK FAKE_COPY_CHECK_FAIL FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX FAKE_SEARCH_LEFT \
   FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_LOG_FLAG_GONE FAKE_LOG_SETTINGS FAKE_LOG_SETTINGS_DB FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
@@ -12111,13 +12116,20 @@ pass "a 1x clone whose log can hold statements gets no server and is deleted"
 part_prepare_ready_tier() {
 
 local answer bad
+local check=(--copy-check-sql "$tmp/copy-check.sql" --copy-check-percent 100 --copy-check-sha256)
+printf 'the check\n' >"$tmp/copy-check.sql"
+check+=("$(sha256sum <"$tmp/copy-check.sql" | cut -d' ' -f1)")
 prepare_stop_setup "$tmp/root-prepare-ready-tier"
 for bad in "2-7680|--tier '2-7680' is not a Cloud SQL tier" "|--ready-tier '' names no tier"; do
   run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --ready-tier "${bad%%|*}"
   { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out" && no_create; } || fail "prepare took the ready tier '${bad%%|*}', or made something before it refused it (exit $RC): $(tail -n 3 "$tmp/out")"
 done
-run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --ready-tier db-custom-2-7680
+FAKE_COPY_CHECK=$'comments|author|12|0\nquestions|state|4|0' run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --ready-tier db-custom-2-7680 \
+  "${check[@]}"
 ((RC == 0)) || fail "prepare with --ready-tier exited $RC: $(tail -n 5 "$tmp/out")"
+grep -qF "prepare --copy-check-sql: each of the 2 lines is 0" "$tmp/out" && grep -F -- '-f /work/copy-check.sql' "$fake/kubectl.log" | grep -qF -- '-v percent=100 ' &&
+  jq -e '.copy_check | .result == "all_zero" and .percent == 100' "$fake/runner/work/copy/prepare.json" >/dev/null ||
+  fail "prepare does not say that every line of the copy's check is 0, or did not read all of it at --copy-check-percent 100: $(grep 'copy-check' "$tmp/out")"
 [ "$(scratch_verbs | tail -n 1)" = "set $inst --tier db-custom-2-7680" ] && grep -qF "the copy $inst waits for its clones at db-custom-2-7680" "$tmp/out" ||
   fail "prepare did not set its finished copy to the ready tier with its last call of the tool, or did not say so: $(scratch_verbs)"
 in_order "freeze=$(kline 'VACUUM (FREEZE, ANALYZE)')" "job-files=$(kline 'sh -c cd /work/copy ')" \
@@ -12131,9 +12143,12 @@ FAKE_SCRATCH_TIER_FAIL=db-custom-2-7680 run_cluster prepare "${up_args[@]}" --di
   fail "a finished copy that could not be made smaller failed its prepare (exit $RC), or nothing says so: $(tail -n 5 "$tmp/out")"
 
 prepare_stop_setup "$tmp/root-prepare-ready-tier-kept"
-FAKE_MULTIPLY_NO_STEPS=1 FAKE_WRITTEN_FAIL=1 FAKE_SCRATCH_TIER_KEPT=db-custom-32-212992 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --ready-tier db-custom-2-7680
+FAKE_MULTIPLY_NO_STEPS=1 FAKE_WRITTEN_FAIL=1 FAKE_SCRATCH_TIER_KEPT=db-custom-32-212992 FAKE_COPY_CHECK_FAIL=1 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --ready-tier db-custom-2-7680 "${check[@]}"
 ((RC == 0)) && grep -qF "the finished copy $inst was not brought to db-custom-2-7680" "$tmp/out" && ! grep -qF "waits for its clones at" "$tmp/out" ||
   fail "a finished copy that the tool answers at its old tier is said to be small, or failed its prepare (exit $RC): $(tail -n 5 "$tmp/out")"
+grep -qF "psql ended with 3 (psql:$fake/restore/work/copy-check.sql:9: ERROR:  57014), so the copy is NOT CHECKED TO THE END" "$tmp/out" &&
+  ! grep -qF 'prepare --copy-check-sql: each of' "$tmp/out" && jq -e '.copy_check | .result == "unchecked" and .exit == 3 and (.lines | length) == 1' "$fake/runner/work/copy/prepare.json" >/dev/null ||
+  fail "a check of the copy that ended with an error does not say so, or its record does not: $(grep 'copy-check' "$tmp/out")"
 grep -qE 'CHECKPOINT took [0-9]+ s; what the server wrote could not be read$' "$tmp/out" || fail "a freeze whose bytes cannot be read does not say so: $(grep ' took ' "$tmp/out")"
 [ "$(grep -c "copy: the multiply's log holds no line 'step ... ended in ... s', so its program is older than that form: only whole sets are said here$" "$tmp/out")" = 1 ] ||
   fail "prepare does not say that the multiply's log has no step's seconds: $(grep 'copy: ' "$tmp/out")"
@@ -12163,6 +12178,39 @@ migrated=$(awk '$1 == "create" && $2 == "migrate-dispatch"' "$fake/job-events.lo
 ((RC == 1)) && grep -qF "reading the functions of the meaning_vectors fill on dispatch ended with" "$tmp/out" && [ -z "$migrated" ] ||
   fail "functions of the fill that cannot be read did not stop prepare before the migrate step (exit $RC): $(tail -n 5 "$tmp/out")"
 pass "a migrate step that changes a function which the dump's ended fill ran stops prepare by that function's name, one that opens the fill again does not, and functions that cannot be read stop it before the step"
+}
+
+part_prepare_copy_check() {
+
+local check=$tmp/copy-check.sql sum other bad args
+printf 'the check\n' >"$check"
+sum=$(sha256sum <"$check" | cut -d' ' -f1)
+other=$(printf %064d 7)
+prepare_stop_setup "$tmp/root-prepare-copy-check"
+for bad in "--copy-check-sql '$tmp/no-check.sql' is not a file|--copy-check-sql $tmp/no-check.sql --copy-check-sha256 $sum" \
+  "--copy-check-sql '' is not a file|--copy-check-percent 100" \
+  "--copy-check-sha256 '' is not a SHA-256|--copy-check-sql $check" \
+  "'$check' has the SHA-256 $sum, not $other|--copy-check-sql $check --copy-check-sha256 $other" \
+  "--copy-check-percent '' is not a whole number from 1 to 100|--copy-check-sql $check --copy-check-sha256 $sum" \
+  "--copy-check-percent '0' is not a whole number from 1 to 100|--copy-check-sql $check --copy-check-sha256 $sum --copy-check-percent 0"; do
+  read -ra args <<<"${bad#*|}"
+  run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" "${args[@]}"
+  { ((RC != 0)) && grep -qF -- "${bad%%|*}" "$tmp/out" && no_create; } || fail "prepare took '${bad#*|}', or made something before it refused it (exit $RC): $(tail -n 3 "$tmp/out")"
+done
+FAKE_COPY_CHECK=$'comments|author|12|0\ncomments|has no node|12|3\na row of the copy\nquestions|answer: at, as text|4|1' \
+  run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --copy-check-sql "$check" --copy-check-sha256 "$sum" --copy-check-percent 10
+((RC == 0)) && grep -qF "prepare --copy-check-sql: 2 of 3 lines are NOT 0: comments: has no node (3 of 12); questions: answer: at, as text (1 of 4); prepare goes on" "$tmp/out" ||
+  fail "lines of the copy's check that are not 0 stopped prepare, or it does not name them (exit $RC): $(grep 'copy-check' "$tmp/out")"
+grep -qF "prepare --copy-check-sql: comments: author: 0 of 12" "$tmp/out" && grep -qF "1 of its lines is not ITEM|WHAT|OF|DIFFER and is not repeated here" "$tmp/out" &&
+  ! grep -qF 'a row of the copy' "$tmp/out" || fail "the log lacks a line of the copy's check, or repeats one that may hold a value: $(grep 'copy' "$tmp/out")"
+jq -e --arg s "$sum" '.copy_check | .result == "not_zero" and .sha256 == $s and .percent == 10 and .exit == 0 and .other_lines == 1 and .lines == [
+  {item: "comments", what: "author", of: 12, differ: 0}, {item: "comments", what: "has no node", of: 12, differ: 3}, {item: "questions", what: "answer: at, as text", of: 4, differ: 1}]' \
+  "$fake/runner/work/copy/prepare.json" >/dev/null || fail "prepare.json does not hold the lines of the copy's check: $(jq -c .copy_check "$fake/runner/work/copy/prepare.json")"
+cmp -s "$check" "$fake/restore/work/copy-check.sql" && grep -F -- '-f /work/copy-check.sql' "$fake/kubectl.log" | grep -F 'default_transaction_read_only = on' | grep -F "transaction_timeout = '4h'" | grep -qF -- '-v percent=10 ' ||
+  fail "the copy's check did not run from its file, not read only and for 4 hours at most, or not at --copy-check-percent: $(grep -F 'copy-check.sql' "$fake/kubectl.log")"
+jq -e '[.steps[].name] | index("copy-check") == index("freeze") - 1' "$fake/runner/work/copy/prepare.json" >/dev/null || fail "the copy's check is not a step of its own right before the freeze: $(jq -c '[.steps[].name]' "$fake/runner/work/copy/prepare.json")"
+in_order "visibility=$(kline '-check-visibility public')" "copy-check=$(kline '-f /work/copy-check.sql')" "vacuum=$(kline 'VACUUM (FREEZE, ANALYZE)')"
+pass "prepare --copy-check-sql runs the file once on the finished copy, read only, puts its counts into the log and prepare.json, names each line that is not 0 and goes on"
 }
 
 part_prepare_copy_stops() {
@@ -14928,13 +14976,14 @@ files[neighbour-profile]=$tmp/rj-neighbour.json.gz
 printf 'the neighbour-profile file\n' | gzip -n >"${files[neighbour-profile]}"
 printf 'the mark\n' >"$tmp/rj-mark.sql"
 printf 'the guard\n' >"$tmp/rj-guard.sql"
+printf 'the check\n' >"$tmp/rj-copy-check.sql"
 run_cluster run-job --name lt-20261222t010101-ab12 --namespace dispatch-scratch --image "$image" --active-deadline-seconds 14400 -- \
   prepare --before-multiply-sql "$before1" --before-multiply-sql "$before2" --neighbour-profile "${files[neighbour-profile]}" --neighbour-schema "$tmp/rj-schema.json.gz" \
-  --mark-sql "$tmp/rj-mark.sql" --guard-sql "$tmp/rj-guard.sql" --public-projects "$public_projects"
+  --mark-sql "$tmp/rj-mark.sql" --guard-sql "$tmp/rj-guard.sql" --copy-check-sql "$tmp/rj-copy-check.sql" --public-projects "$public_projects"
 ((RC == 0)) || fail "run-job -- prepare exited $RC: $(cat "$tmp/out")"
 run_job_doc
 jq -e '(.data["before-multiply-sql"] | rtrimstr("\n")) == "the first SQL" and (.data["before-multiply-sql-2"] | rtrimstr("\n")) == "the second SQL"
-  and .data["mark-sql"] == "the mark\n" and .data["guard-sql"] == "the guard\n"' <<<"$cm" >/dev/null ||
+  and .data["mark-sql"] == "the mark\n" and .data["guard-sql"] == "the guard\n" and .data["copy-check-sql"] == "the check\n"' <<<"$cm" >/dev/null ||
   fail "the Job's ConfigMap does not carry each --before-multiply-sql under a key of its own, the neighbour files and the mark and guard: $(jq -c .data <<<"$cm")"
 if jq -e '.binaryData | has("neighbour-schema")' <<<"$cm" >/dev/null; then
   jq -er '.binaryData["neighbour-schema"]' <<<"$cm" | base64 -d >"$tmp/rj-schema-mounted.json.gz" ||
@@ -14948,7 +14997,7 @@ cmp -s "$tmp/rj-schema.json.gz" "$tmp/rj-schema-mounted.json.gz" ||
 [ "$(jq -r '.binaryData["neighbour-profile"] // ""' <<<"$cm" | base64 -d | cksum)" = "$(cksum <"${files[neighbour-profile]}")" ] ||
   fail "the Job's ConfigMap does not carry the gzip bytes of --neighbour-profile: $(jq -c '{data, binaryData}' <<<"$cm")"
 jq -e --arg d "$mountdir" '[.spec.template.spec.containers[0].args[] | select(startswith($d))] == [($d + "/before-multiply-sql/rj-before-1.sql"), ($d + "/before-multiply-sql-2/rj-before-2.sql"),
-  ($d + "/neighbour-profile/rj-neighbour.json.gz"), ($d + "/neighbour-schema/rj-schema.json.gz"), ($d + "/mark-sql/rj-mark.sql"), ($d + "/guard-sql/rj-guard.sql"), ($d + "/public-projects/public-projects.json")]' <<<"$job" >/dev/null ||
+  ($d + "/neighbour-profile/rj-neighbour.json.gz"), ($d + "/neighbour-schema/rj-schema.json.gz"), ($d + "/mark-sql/rj-mark.sql"), ($d + "/guard-sql/rj-guard.sql"), ($d + "/copy-check-sql/rj-copy-check.sql"), ($d + "/public-projects/public-projects.json")]' <<<"$job" >/dev/null ||
   fail "the Job's --before-multiply-sql, neighbour, mark, guard and public projects args are not each its own mounted path, in order: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
 printf '{"name": "example-scratch-r1"}\n' >"$tmp/rj-instance.json"
 mkdir -p "$tmp/rj-check" "$tmp/rj-inputs"
