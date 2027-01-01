@@ -4,6 +4,7 @@ package main
 
 import (
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 )
 
 // TestTesterStockGHAcrossGrantEnd runs the stock gh CLI (GH_TESTER_BIN) through a real
@@ -70,6 +72,46 @@ func TestTesterStockGHAcrossGrantEnd(t *testing.T) {
 			testerGH(t, gh, dir, stand, ledger, "after-end-of-revoked-grant", false)
 		}
 		_ = stop.Close()
+		select {
+		case <-exited:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the session did not stop")
+		}
+	})
+	t.Run("successor refused because the broker ended the grant first", func(t *testing.T) {
+		t.Parallel()
+		// The broker ends the replaced grant as the successor request reaches it, as a broker
+		// whose clock runs ahead of the session's does in the last moments of the grant.
+		hold := func(rig *ciphertest.Rig, r *http.Request, replaces string) {
+			if replaces == "" {
+				return
+			}
+			if _, err := rig.Store.Pool.Exec(r.Context(), `update grants set expires_at = now() - interval '1 second' where id = $1`, replaces); err != nil {
+				t.Errorf("end the replaced grant: %v", err)
+			}
+		}
+		stand, ledger, dir, exited, stop, diagnostics := startTesterSessionHold(t, 6*time.Second, hold)
+		first := ledger.released(0)
+		testerGH(t, gh, dir, stand, ledger, "before-half-life", true)
+		sleepUntil(first.pastHalfLife())
+		testerGH(t, gh, dir, stand, ledger, "after-half-life-broker-ended", false)
+		running := true
+		select {
+		case <-exited:
+			running = false
+		case <-time.After(3 * time.Second):
+		}
+		t.Logf("TESTER-E1-SKEW running_3s_after_successor=%t diagnostics=%q", running, diagnostics.String())
+		if running {
+			sleepUntil(first.expires.Add(500 * time.Millisecond))
+			testerGH(t, gh, dir, stand, ledger, "after-end-broker-ended", false)
+			_ = stop.Close()
+			select {
+			case <-exited:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the session did not stop")
+			}
+		}
 	})
 }
 
@@ -84,7 +126,17 @@ type testerLedger struct {
 // the session's stdin closer and its diagnostics.
 func startTesterSession(t *testing.T, life time.Duration) (*githubSessionStand, testerLedger, string, chan struct{}, *os.File, interface{ String() string }) {
 	t.Helper()
+	return startTesterSessionHold(t, life, nil)
+}
+
+// startTesterSessionHold is startTesterSession with hold run on each grant request, given the
+// broker's rig, before the broker handles it.
+func startTesterSessionHold(t *testing.T, life time.Duration, hold func(*ciphertest.Rig, *http.Request, string)) (*githubSessionStand, testerLedger, string, chan struct{}, *os.File, interface{ String() string }) {
+	t.Helper()
 	ledger := &githubSessionLedger{t: t, life: life}
+	if hold != nil {
+		ledger.hold = func(r *http.Request, replaces string) { hold(ledger.rig.Load(), r, replaces) }
+	}
 	stand := newGitHubSessionStand(t, ledger.observe)
 	ledger.rig.Store(stand.rig)
 	id, key := stand.rig.NewSession(t, stand.rig.Operator)
