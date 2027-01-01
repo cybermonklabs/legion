@@ -738,6 +738,31 @@ BROWSER_REAL_GROUPS = [
             "e2e/issue-threads-first-thread.e2e.ts",
         ],
     },
+    {
+        "seconds": 300,
+        "size": "large",
+        "specs": ["e2e/zz-listpane-0.e2e.ts"],
+    },
+    {
+        "seconds": 300,
+        "size": "large",
+        "specs": ["e2e/zz-listpane-1.e2e.ts"],
+    },
+    {
+        "seconds": 300,
+        "size": "large",
+        "specs": ["e2e/zz-listpane-2.e2e.ts"],
+    },
+    {
+        "seconds": 300,
+        "size": "large",
+        "specs": ["e2e/zz-listpane-3.e2e.ts"],
+    },
+    {
+        "seconds": 300,
+        "size": "large",
+        "specs": ["e2e/zz-listpane-4.e2e.ts"],
+    },
 ]
 
 BROWSER_STUB_GROUPS = [
