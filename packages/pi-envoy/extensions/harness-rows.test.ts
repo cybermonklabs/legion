@@ -1620,6 +1620,80 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
     }
   });
 
+  const ISSUE = "notifications.dispatch.issue.INFRA.INFRA-81";
+
+  test.each(
+    [
+      ["", ISSUE],
+      [" of the wide form", `${ISSUE}.>`],
+    ].flatMap(([form, held]) =>
+      (["is stopped", "goes with its session", "runs"] as const).map(
+        (end) => [form, end, held] as [string, typeof end, string]
+      )
+    )
+  )(
+    "a person's request%s ends a topic, though a newer follow of it waits, which then %s",
+    async (form, end, held) => {
+      const sessionID = `ses_rows_relied_${form.length}_${end.length}`;
+      const listener = createListenerModel();
+      const processes = useSimProcesses(listener, entry, { seed: 171 });
+      const { scheduler } = processes;
+      const entries: unknown[] = [];
+      const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+        sessionID,
+        entries,
+      });
+      try {
+        await acted(scheduler, host, "follow", () =>
+          host.tool("envoy_subscribe", { topics: [held] })
+        );
+        const opening = listener.holdNext(
+          ({ op, topics }) => op === "subscribe" && topics.includes(FIRST),
+          "before-apply"
+        );
+        const { pending: first } = await subscribe(scheduler, host, "first", [FIRST]);
+        await opening.reached;
+        const askedAt = host.process.now();
+        await scheduler.advance(3_000);
+        const stop = new AbortController();
+        const { pending: newer } = await act(scheduler, host, "newer-follow", () =>
+          host.tool("envoy_subscribe", { topics: [FIRST, ISSUE] }, stop.signal)
+        );
+        await scheduler.inject("p1:request", () =>
+          dispatchRemoval(host, "rows-relied", 9, askedAt, [held])
+        );
+        await takeFrame(scheduler, host);
+        const followed = await scheduler.settled("the followed topics", host.followed());
+        if (end === "is stopped") stop.abort(new Error("stopped by the person"));
+        let leaving: Promise<unknown> = Promise.resolve();
+        if (end === "goes with its session") {
+          ({ pending: leaving } = await act(scheduler, host, "leave", () =>
+            host.visit(`${sessionID}_other`, "new")
+          ));
+        }
+        opening.release();
+        await scheduler.settled("p1's calls", Promise.allSettled([first, leaving]));
+        const { details } = await scheduler.settled("the newer follow", newer);
+        if (end === "goes with its session") {
+          await acted(scheduler, host, "return", () => host.visit(sessionID, "resume"));
+        }
+        const after = await seenOf(processes, listener, host, entries, [ISSUE, `${ISSUE}.>`]);
+
+        expect({
+          whileItWaits: followed.includes(ISSUE),
+          added: details.added,
+          after,
+        }).toEqual({
+          whileItWaits: false,
+          added: { "is stopped": undefined, "goes with its session": [], runs: [ISSUE] }[end],
+          after: { [ISSUE]: end === "runs" ? STAYS : GONE, [`${ISSUE}.>`]: GONE },
+        });
+      } finally {
+        await scheduler.settled("p1's shutdown", host.shutdown());
+      }
+    }
+  );
+
   test("a removal that the listener confirmed leaves no debt, though a newer follow waited then and was unfollowed before its turn", async () => {
     const sessionID = "ses_rows_paid_debt";
     const issue = "notifications.dispatch.issue.INFRA.INFRA-79";
@@ -1969,21 +2043,7 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
 });
 
 describe("a topic that a session and its task subagent both follow", () => {
-  test.each([
-    [
-      "a removal ends the parent's follow from before it, not the subagent's later one",
-      "parent",
-      1,
-    ],
-    ["a removal ends the subagent's follow from before it, not the parent's later one", "child", 1],
-    ["a second removal of the same minute leaves the subagent's later follow", "parent", 2],
-    ["a second removal of the same minute leaves the parent's later follow", "child", 2],
-    ["a removal leaves a topic that the subagent asked for again after it", "again", 1],
-  ] as const)("%s", async (_, earlier, removals) => {
-    const sessionID = `ses_rows_${earlier}_first_${removals}`;
-    const topic = "notifications.dispatch.issue.INFRA-93";
-    const listener = createListenerModel();
-    const processes = useSimProcesses(listener, entry, { seed: 83 });
+  const bootedPair = async (processes: SimProcesses, sessionID: string) => {
     const { scheduler } = processes;
     const process = processes.start("p1", { offset: 1_000 });
     const sessionFile = join(scratch(), `2026-09-23T00-00-00-000Z_${sessionID}.jsonl`);
@@ -2003,6 +2063,26 @@ describe("a topic that a session and its task subagent both follow", () => {
       const { pending } = await act(scheduler, host, what, work);
       await onItsClock(scheduler, host, what, pending);
     };
+    return { process, parent, child, entries, did };
+  };
+
+  test.each([
+    [
+      "a removal ends the parent's follow from before it, not the subagent's later one",
+      "parent",
+      1,
+    ],
+    ["a removal ends the subagent's follow from before it, not the parent's later one", "child", 1],
+    ["a second removal of the same minute leaves the subagent's later follow", "parent", 2],
+    ["a second removal of the same minute leaves the parent's later follow", "child", 2],
+    ["a removal leaves a topic that the subagent asked for again after it", "again", 1],
+  ] as const)("%s", async (_, earlier, removals) => {
+    const sessionID = `ses_rows_${earlier}_first_${removals}`;
+    const topic = "notifications.dispatch.issue.INFRA-93";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 83 });
+    const { scheduler } = processes;
+    const { process, parent, child, entries, did } = await bootedPair(processes, sessionID);
     const first = earlier === "parent" ? parent : child;
     const second = earlier === "child" ? parent : child;
     const follow = (host: PiHost) => host.tool("envoy_subscribe", { topics: [topic] });
@@ -2048,6 +2128,86 @@ describe("a topic that a session and its task subagent both follow", () => {
       await scheduler.settled("the parent's shutdown", parent.shutdown());
     }
   });
+
+  test.each(["is stopped", "runs", "is on its way to the listener"] as const)(
+    "a person's request ends a subagent's follow, unless a newer one is carried out: one that waits then, which %s",
+    async (end) => {
+      const sessionID = `ses_rows_subagent_waits_${end.length}`;
+      const topic = "notifications.dispatch.issue.INFRA-94";
+      const other = "notifications.team.rows-subagent-first";
+      const listener = createListenerModel();
+      const processes = useSimProcesses(listener, entry, { seed: 84 });
+      const { scheduler } = processes;
+      const { parent, child, did } = await bootedPair(processes, sessionID);
+      const held = (named: string) =>
+        listener.holdNext(
+          ({ op, topics }) => op === "subscribe" && topics.includes(named),
+          "before-apply"
+        );
+      try {
+        await did(parent, "start", () => parent.handle("session_start"));
+        await did(child, "child-start", () => child.handle("session_start"));
+        await did(child, "follow", () => child.tool("envoy_subscribe", { topics: [topic] }));
+        const opening = held(other);
+        const { pending: first } = await act(scheduler, child, "first", () =>
+          child.tool("envoy_subscribe", { topics: [other] })
+        );
+        await opening.reached;
+        const askedAt = child.process.now();
+        await scheduler.advance(3_000);
+        const stop = new AbortController();
+        const named = end === "is on its way to the listener" ? [topic] : [other, topic];
+        const { pending: newer } = await act(scheduler, child, "newer", () =>
+          child.tool("envoy_subscribe", { topics: named }, stop.signal)
+        );
+        await scheduler.inject("p1:request", () =>
+          dispatchRemoval(parent, "rows-subagent-waits", 9, askedAt, [topic])
+        );
+        await takeFrame(scheduler, parent);
+        const told = child.fixture.deliveries.filter((delivery) =>
+          JSON.stringify(delivery).includes(`ended your subscription to ${topic}`)
+        ).length;
+        if (end === "is stopped") stop.abort(new Error("stopped by the person"));
+        opening.release();
+        const [{ details }] = await scheduler.settled("the follows", Promise.all([newer, first]));
+        await scheduler.settle();
+        const row = registered(listener, sessionID, topic);
+        const { pending: leaving } = await act(scheduler, child, "unfollow", () =>
+          child.tool("envoy_unsubscribe", { topics: [topic] })
+        );
+        const left = await scheduler.settled("the subagent's unfollow", leaving);
+
+        expect({
+          told,
+          added: details.added,
+          already: details.already,
+          row,
+          removed: left.details.removed,
+        }).toEqual(
+          {
+            "is stopped": {
+              told: 1,
+              added: undefined,
+              already: undefined,
+              row: false,
+              removed: [],
+            },
+            runs: { told: 1, added: [topic], already: [other], row: true, removed: [topic] },
+            "is on its way to the listener": {
+              told: 0,
+              added: [],
+              already: [topic],
+              row: true,
+              removed: [topic],
+            },
+          }[end]
+        );
+      } finally {
+        await scheduler.settled("the child's shutdown", child.shutdown());
+        await scheduler.settled("the parent's shutdown", parent.shutdown());
+      }
+    }
+  );
 });
 
 describe("a topic that Legion's plugin follows for a role", () => {

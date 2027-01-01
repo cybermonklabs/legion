@@ -3,7 +3,6 @@ import { isMainThread } from "node:worker_threads";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { RenderInboundResult } from "@legion/envoy-client/delivery";
 import { type HandledIdentity, HandledIdentitySchema } from "@legion/envoy-client/host/identity";
-import type { TopicTurns } from "@legion/envoy-client/host/removals";
 import type { SubscribeResult } from "@legion/envoy-client/transport";
 import {
   ChildRefusedError,
@@ -22,12 +21,12 @@ type SubagentDirectRender = RenderInboundResult & {
 
 interface SubagentFollow {
   readonly since: number;
+  askedAt: number;
   isAsked: boolean;
 }
 
 export interface SubagentTopicTarget {
   readonly topics: Map<string, SubagentFollow>;
-  readonly turns?: Pick<TopicTurns, "isAwaitedByName" | "isFollowedAfter">;
   readonly open: () => boolean;
   /** `writtenLate` is called when the message is written after the returned promise rejected. */
   readonly deliver: (
@@ -42,7 +41,8 @@ export interface SubagentTopicRelay {
   subscribe(
     target: SubagentTopicTarget,
     named: readonly string[],
-    saves?: FollowSaves
+    saves?: FollowSaves,
+    askedAt?: number
   ): Promise<{
     readonly answer: SubscribeResult;
     readonly added: string[];

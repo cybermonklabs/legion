@@ -200,7 +200,11 @@ export interface PiHost {
   readonly pi: TestPi;
   readonly context: SessionContext;
   readonly handle: (event: string, payload?: unknown) => Promise<unknown>;
-  readonly tool: (name: string, params: Record<string, unknown>) => Promise<ToolResult>;
+  readonly tool: (
+    name: string,
+    params: Record<string, unknown>,
+    signal?: AbortSignal
+  ) => Promise<ToolResult>;
   readonly followed: () => Promise<readonly string[]>;
   readonly session: () => string;
   readonly visit: (sessionID: string, reason: "new" | "resume") => Promise<unknown>;
@@ -383,11 +387,11 @@ export function useSimProcesses(
       pi,
       context: contextOf(sessionID),
       handle,
-      tool: (name, params) =>
+      tool: (name, params, signal) =>
         process.run(() => {
           const found = fixture.tools.find((tool) => tool.name === name);
           if (found === undefined) throw new Error(`${process.name} registered no tool ${name}`);
-          return found.execute("", params, undefined, undefined, contextOf(current));
+          return found.execute("", params, signal, undefined, contextOf(current));
         }),
       session: () => current,
       followed: () => process.run(() => followedTopics(fixture.tools, contextOf(current))),

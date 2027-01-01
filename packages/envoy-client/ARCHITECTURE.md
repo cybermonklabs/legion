@@ -175,6 +175,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A session that continues another one, such as a fork, starts with the numbers of that one.
   A removal keeps that number through each retry.
   While a person's removal waits for its save, it overtakes each follow that was asked for before it, and changes nothing else (`waitToRemove`).
+  Two follows that still wait are left alone: one that the agent asked for after the person's request, and, where the request names `X.>`, one that names `X` itself.
+  Neither keeps the topic: the request ends the follow that stands, and the one that waits follows the topic anew at its turn.
+  It may never have that turn, since the call can be stopped or the session left, and then the topic stays gone.
   Once the save stands, only the topics that it ended count as removed, so a topic that it left keeps the time of its follow.
   A removal that nobody asks for at that moment takes no number for a topic that a waiting follow asks for, and leaves it at the listener (`removeUnawaited`).
   Such removals are the end of a role or of a task subagent, what a start takes out of the row, and a request that goes on after a kill.
@@ -321,11 +324,11 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A relay position holds only the follow times that its own process knows, so a topic that is still followed keeps its earlier time where a later position does not name it, and a topic that was left keeps its time until the next position, since a start finds by it a topic whose end was never saved.
 
 - A topic that the agent asked for by its own name stays when the agent removes `<topic>.>`, until the agent names the topic itself (`src/host/followed-topics.ts`).
-  A follow that still waits for its turn counts with the names it was asked for, so an unfollow of `<topic>.>` leaves its `<topic>` too.
-  The same function decides what a person's removal ends, since Dispatch lists only the topics that match an event of the page and so names `<topic>.>` alone.
+  A follow that still waits for its turn counts here with the names it was asked for, so the agent's unfollow of `<topic>.>` leaves its `<topic>` too.
+  The same function decides what a person's removal ends, but there only follows that were carried out count, since Dispatch lists only the topics that match an event of the page and so names `<topic>.>` alone.
   The step that saves the request asks it with the names in the records at that moment (`claimIn` in `src/host/removals.ts`), so a name that another process of the session saved or dropped counts, and a restart or a second process ends the saved topics and no others.
   A name that the own process has not saved yet counts too: the host first hands its list over, and the claim adds what a failed save left open.
-  No list holds a follow that still waits for its turn, or that the agent asked for after the request, so `createRemovals` names those topics to the claim, and it leaves them out.
+  No list says which follows the agent asked for after the request, so `createRemovals` names the topics of those that were carried out to the claim, and it leaves them out.
   The follow changes keep those names in `asked`, so the rule holds through a restart and in a fork.
   An older build passes over the names, and one that saves the removal of a topic says nothing about its name, so the reader ends the name with the topic.
   A host without records keeps the names only while its process runs, so after a restart `<topic>.>` takes both.
