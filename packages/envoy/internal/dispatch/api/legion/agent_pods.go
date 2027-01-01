@@ -74,7 +74,7 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, visibility, err := s.AgentRosterVisibility(r.Context(), w, ids, ids)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.writePodsUndecided(w, r, err)
 		return
 	}
 	rows, waited, unread := s.PodsOf(ctx, w, visibility, ids)
@@ -84,7 +84,7 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 			visibility, err = s.RosterVisibilityAfterWait(ctx, ids, visibility)
 		}
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
+			s.writePodsUndecided(w, r, err)
 			return
 		}
 	}
@@ -105,6 +105,16 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	routing.WriteJSON(w, http.StatusOK, core.PageOf(rows, query.PageQuery))
+}
+
+// writePodsUndecided answers a request whose caller's projects could not be read. A caller who left ended the read of the
+// pods too, so that is no fault of this server.
+func (s *Server) writePodsUndecided(w http.ResponseWriter, r *http.Request, err error) {
+	if accesslog.ClosedByClient(w, err) {
+		core.WriteError(w, r, apicode.PodViewUnavailable, podSeriesUnavailable)
+		return
+	}
+	s.WriteHandlerError(w, r, err)
 }
 
 // PodsOf answers the pod of each session of ids that the caller sees and that runs in one, ordered by
