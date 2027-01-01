@@ -126,10 +126,11 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 // transaction's end.
 // For a granted scalar try after a failed callback, reading depends on how the callback used
 // its result and on the query mode. With QueryExecModeExec, QueryExecModeSimpleProtocol or
-// QueryExecModeCacheStatement, returning without calling a BatchResults reader leaves the
-// try timed; a QueryRow callback that returns without Scan leaves it untimed. A Scan error
-// decoding text into an int leaves the try timed in Exec and SimpleProtocol, but untimed
-// in CacheStatement.
+// QueryExecModeCacheStatement, a callback that returns without calling a BatchResults reader, or
+// without scanning the row that QueryRow gave it, leaves the try timed: Send reads that result to
+// its end before the try's. A Scan error decoding text into an int leaves the try timed in Exec and
+// SimpleProtocol, but untimed in CacheStatement, where pgx hands that failure on to the reads
+// after it.
 func (b *Batch) Send(ctx context.Context, sender BatchSender, batch *pgx.Batch) pgx.BatchResults {
 	if len(b.takes) == 0 && len(b.keys) == 0 {
 		return sender.SendBatch(ctx, batch)

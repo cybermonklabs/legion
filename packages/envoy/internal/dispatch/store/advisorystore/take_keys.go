@@ -422,37 +422,43 @@ func (a *KeyAnswer) grants(member string) bool {
 // and Track the callback of a take: one that fails on the client after it read its result cleanly,
 // such as one that answers pgx.ErrNoRows, does not keep s from being read, and the results answer
 // the first failure. Once such a callback returns, the registry closes the rows it opened through
-// Query or QueryRow and left open, since in QueryExecModeExec a result left open makes the reads
-// after it, the probe's and s's among them, read the results before their own. The context of each
-// part of b that Send sends carries s, so the part whose context ends before s answers counts s as
-// cancelled, in envoy_dispatch_advisory_lock_cancelled_total, also where s is in a later part that
-// never goes out. The registry adds no lift and no save or restore of the statement_timeout around
-// s.
+// Query or QueryRow and left open: in QueryExecModeExec a result left open makes the reads after
+// it, the probe's and s's among them, fail where rows are left in it, and read the results before
+// their own where only its end is left. The context of each part of b that Send sends carries s, so
+// the part whose context ends before s answers counts s as cancelled, in
+// envoy_dispatch_advisory_lock_cancelled_total, also where s is in a later part that never goes out.
+// The registry adds no lift and no save or restore of the statement_timeout around s.
 //
 // Send places one probe of the registry's own right before s: the part's clock statement, select
 // clock_timestamp(), in a part with takes, and select 1 elsewhere. It goes out in the same pipeline
-// as s, so it costs no round trip, and it takes no lock and waits for none; it runs under the
+// as s, so it costs no round trip of its own, save in pgx's default mode where the connection's
+// statement cache lacks the probe and nothing else in the part needs preparing: pgx then prepares it
+// in a round trip first. It takes no lock and waits for none, and it runs under the
 // statement_timeout in force. pgx hands a failure of a batch on to every read after it, so s's own
 // read cannot tell a statement that Postgres skipped from one that ran; the answer to a statement
 // in front of s in its pgx batch can. To a sender that keeps Send's rule, s answers as follows, and
 // a statement that answers ErrNotRun or ErrNotRead lists and was granted nothing:
 //   - The probe answers no failure: s ran, and its answer is its own, a failure of the server's
 //     included. If pgx then does not read s, s answers ErrNotRead.
-//   - The probe answers a failure of the server's (*pgconn.PgError), and no callback of the
-//     caller's before it in the part answered a failure or left one in the rows it opened through
-//     Query or QueryRow: Postgres skipped s behind a failure of the server's, or the failure ended
-//     the session, and s answers ErrNotRun. A statement_timeout that ends during the probe leaves
-//     its SQLSTATE 57014 to the results alone.
+//   - The probe answers a failure of the server's (*pgconn.PgError), its own or an earlier
+//     statement's that pgx hands on to it, and no callback of the caller's before it in the part
+//     answered a failure or left one in the rows it opened through Query or QueryRow: Postgres
+//     skipped s behind a failure of the server's, or the failure ended the session, and s answers
+//     ErrNotRun. A statement_timeout that ends during the probe then leaves its SQLSTATE 57014 to
+//     the results alone.
 //   - The probe answers a failure on a connection that pgx has closed: the session ended, and s
 //     answers ErrNotRun.
 //   - The probe answers any other failure, such as one that a caller's callback met on the client,
 //     of whatever type, which pgx in its default mode hands on to the reads after it, or the part's
 //     ended context while pgx still reads results it holds: Postgres may have run s, and s answers
-//     ErrNotRead.
-//   - pgx's reading of the batch stops before the probe: where no callback of the part ran in the
-//     pgx batch that carries s, pgx never sent it, as where it cannot encode an argument, or a
-//     statement of it with no callback failed first, and s answers ErrNotRun; elsewhere s answers
-//     by the failure that stopped the reading, as the probe would have.
+//     ErrNotRead. So does s where, in QueryExecModeExec, the part's context ended before pgx sent
+//     the pgx batch that carries s: pgx sends nothing but still runs the callbacks of that pgx
+//     batch, the probe's among them, which read the ended context.
+//   - pgx's reading of the batch stops before the probe: where pgx ran no callback of the pgx batch
+//     that carries s, it never sent that pgx batch, as where it cannot encode an argument or, in its
+//     default mode, where the part's context ended before the send, or a statement of it with no
+//     callback failed first, and s answers ErrNotRun; elsewhere s answers by the failure that
+//     stopped the reading, as the probe would have.
 //   - A sender that sends the part as several pgx batches can put the probe in an earlier one than
 //     s. s is then the first statement of its own pgx batch, which pgx hands no earlier failure, and
 //     its own result is its answer, a failure of the server's that is not fatal and leaves the
