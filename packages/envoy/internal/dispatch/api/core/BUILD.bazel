@@ -684,6 +684,7 @@ go_test(
         "actor_origins_test.go",
         "dependency_locks_test.go",
         "event_trees_test.go",
+        "going_agent_call_kinds_test.go",
         "going_line_answers_test.go",
         "going_plan_refusal_test.go",
         "issue_answer_replay_test.go",
@@ -699,6 +700,7 @@ go_test(
         "write_recipients_test.go",
     ],
     embed = [":core"],
+    embedsrcs = ["going_agent_call.go"],
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/clock/clocktest",
