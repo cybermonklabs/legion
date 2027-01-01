@@ -423,8 +423,8 @@ func checkerCopyRefusal() error {
 
 // TestTheCheckerExitsAsTheWrapperReadsIt runs main() as a process on commits. The wrapper reads only
 // its exit status and output: a static refusal must exit 1, a static run that leaves an index to the
-// replay must exit 0, --replay with --static is a usage error, and a run with neither mode refuses
-// the index that a static run leaves to the replay.
+// replay must exit 0, --replay with --static and --records with either are usage errors, and a run
+// with neither mode refuses the index that a static run leaves to the replay.
 func TestTheCheckerExitsAsTheWrapperReadsIt(t *testing.T) {
 	const migration = daemon + "/internal/store/migrations/20990101000001_probe.up.sql"
 	const index = "create index claims_probe on claims (token);\n"
@@ -442,6 +442,8 @@ func TestTheCheckerExitsAsTheWrapperReadsIt(t *testing.T) {
 			[]string{"--static"}, 1, migration + ": adds a CHECK constraint to public.claims"},
 		{"a static run leaves an index to the replay", index, []string{"--static"}, 0, "Left to the replay, which must pass: 1 index checks"},
 		{"--replay with --static is a usage error", index, []string{"--replay", "--static"}, 2, "usage: migration-rollback-check"},
+		{"--records with --static is a usage error", index, []string{"--records", "--static"}, 2, "usage: migration-rollback-check"},
+		{"--records with --replay is a usage error", index, []string{"--records", "--replay"}, 2, "usage: migration-rollback-check"},
 		{"a run with neither mode refuses the index", index, nil, 1,
 			"B-tree index claims_probe on public.claims requires PostgreSQL replay to prove column bounds in the previous release"},
 	} {
