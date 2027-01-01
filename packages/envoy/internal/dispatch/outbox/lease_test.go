@@ -282,7 +282,7 @@ func startProcess(t *testing.T, name string, database *store.Store, url string, 
 // can be nil.
 func startProcessWith(t *testing.T, name string, database *store.Store, url string, counter *sendCounter, with func(*envoybustest.Client, *Deps), set func(*Outbox), options ...envoybustest.ConnectOption) *process {
 	t.Helper()
-	client, err := envoybustest.Connect([]string{url}, options...)
+	client, err := envoybustest.Connect([]string{url}, append([]envoybustest.ConnectOption{envoybustest.WithLogger(envoybustest.Logger(t))}, options...)...)
 	if err != nil {
 		t.Fatalf("connect %s's NATS client: %v", name, err)
 	}
@@ -487,7 +487,7 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	holdClock := clocktest.New(time.Time{})
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := envoybustest.Connect([]string{url}, envoybustest.WithWindowClock(holdClock))
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithWindowClock(holdClock), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}
@@ -1170,7 +1170,7 @@ func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 	waitFor(t, "the holder taking the publisher hold", holder.outbox.Publishing)
 	stagePublisherHold(t, database, holder.outbox.instance)
 
-	client, err := envoybustest.Connect([]string{url})
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the standby's NATS client: %v", err)
 	}
@@ -1486,7 +1486,7 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	renewals := steppingClock{clocktest.New(time.Time{})}
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := envoybustest.Connect([]string{url}, envoybustest.WithWindowClock(renewals))
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithWindowClock(renewals), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}

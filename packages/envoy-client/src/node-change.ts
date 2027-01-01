@@ -105,7 +105,6 @@ function answerLines(issue: string, node: ChangedNodeFields, address: string): s
 }
 
 function marksAnAnswer(node: ChangedNodeFields): boolean {
-  // biome-ignore lint/complexity/useLiteralKeys: packages/claude-envoy compiles this file with noPropertyAccessFromIndexSignature, which refuses `.of`.
   return node.fields?.["of"] === "answer";
 }
 
