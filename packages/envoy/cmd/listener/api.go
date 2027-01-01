@@ -52,11 +52,11 @@ func optedOutOfHandoff(body listenerwire.MessageBody) bool {
 	return body.Handoff != nil && !*body.Handoff
 }
 
-func noLiveSession(sessions *session.SessionRegistry, hold *privateHold, sessionID string, entry session.SessionEntry, state session.State) listenerwire.NoLiveSessionRefusal {
+func noLiveSession(ctx context.Context, sessions *session.SessionRegistry, hold *privateHold, sessionID string, entry session.SessionEntry, state session.State) listenerwire.NoLiveSessionRefusal {
 	refusal := listenerwire.NoLiveSessionRefusal{
 		Error:    contracts.NoLiveSession + " " + sessionID,
 		State:    state,
-		LastSeen: lastSeenOf(sessions, hold, sessionID, entry),
+		LastSeen: lastSeenOf(ctx, sessions, hold, sessionID, entry),
 	}
 	if refusal.LastSeen == 0 {
 		refusal.Error += "; this listener does not know when it last registered"
@@ -64,9 +64,9 @@ func noLiveSession(sessions *session.SessionRegistry, hold *privateHold, session
 	return refusal
 }
 
-func lastSeenOf(sessions *session.SessionRegistry, hold *privateHold, sessionID string, entry session.SessionEntry) int64 {
+func lastSeenOf(ctx context.Context, sessions *session.SessionRegistry, hold *privateHold, sessionID string, entry session.SessionEntry) int64 {
 	if !answersFromEntry(entry) {
-		entry = sessions.LastSeenEntry(sessionID)
+		entry = sessions.LastSeenEntry(ctx, sessionID)
 	}
 	if !answersFromEntry(entry) {
 		return 0
@@ -775,7 +775,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		case listenerwire.DispatchOutcomeUnknown:
 			wake()
-			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, target.refusal(d.sessions, targetSession, hold))
+			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, target.refusal(ctx, d.sessions, targetSession, hold))
 			return
 		case listenerwire.DispatchOutcomeRefused:
 			wake()
@@ -1569,7 +1569,7 @@ func writeSessionRegistration(ctx context.Context, w http.ResponseWriter, r *htt
 	case errors.Is(err, nats.ErrKeyNotFound) && needsList:
 		privateProjectsUnknownRefusal().write(w)
 	case errors.Is(err, nats.ErrKeyNotFound):
-		writeJSON(w, http.StatusNotFound, sought.refusal(d.sessions, sessionID, hold))
+		writeJSON(w, http.StatusNotFound, sought.refusal(ctx, d.sessions, sessionID, hold))
 	case err != nil:
 		writeBusUnavailable(w, err)
 	default:
@@ -1603,8 +1603,8 @@ func missingMoveRead(text string) *moveReadMissing {
 	return &moveReadMissing{text: text, body: listenerwire.APIError{Error: text}}
 }
 
-func missingLiveSession(d *listenerDeps, hold *privateHold, sessionID string, entry session.SessionEntry, state session.State) *moveReadMissing {
-	refusal := noLiveSession(d.sessions, hold, sessionID, entry, state)
+func missingLiveSession(ctx context.Context, d *listenerDeps, hold *privateHold, sessionID string, entry session.SessionEntry, state session.State) *moveReadMissing {
+	refusal := noLiveSession(ctx, d.sessions, hold, sessionID, entry, state)
 	return &moveReadMissing{text: refusal.Error, body: refusal}
 }
 
@@ -1628,12 +1628,12 @@ func liveMoveRegistration(ctx context.Context, d *listenerDeps, hold *privateHol
 	case errors.Is(err, bus.ErrRefused):
 		return none, nil, err
 	case errors.Is(err, nats.ErrKeyNotFound):
-		return none, missingLiveSession(d, hold, sessionID, entry, session.Gone), nil
+		return none, missingLiveSession(ctx, d, hold, sessionID, entry, session.Gone), nil
 	case err != nil:
 		return none, nil, err
 	}
 	if state := d.sessions.EntryState(entry); state != session.Live {
-		return none, missingLiveSession(d, hold, sessionID, entry, state), nil
+		return none, missingLiveSession(ctx, d, hold, sessionID, entry, state), nil
 	}
 	known, found, err := d.known.Read(ctx, sessionID)
 	if err != nil {
@@ -1848,7 +1848,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			if scope == nil && asked && !recordFirst && writeRecordedSession(ctx, w, d, hold, sessionID, sought.entry, sought.known, sought.recorded, stopped) {
 				return
 			}
-			refusal := sought.refusal(d.sessions, sessionID, hold)
+			refusal := sought.refusal(ctx, d.sessions, sessionID, hold)
 			refusal.Handoff = handsOff
 			writeJSON(w, http.StatusNotFound, refusal)
 		case err != nil:
@@ -1883,10 +1883,10 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 	}
 }
 
-func interestRowFor(sessions *session.SessionRegistry, item store.Interest) listenerwire.InterestRow {
+func interestRowFor(ctx context.Context, sessions *session.SessionRegistry, item store.Interest) listenerwire.InterestRow {
 	row := listenerwire.InterestRow{Interest: item.Wire()}
 	entry, _ := sessions.Get(item.SessionID)
-	row.LastSeen = lastSeenOf(sessions, nil, item.SessionID, entry)
+	row.LastSeen = lastSeenOf(ctx, sessions, nil, item.SessionID, entry)
 	return row
 }
 
@@ -1896,7 +1896,7 @@ func (e interestsUnshown) Error() string { return e.err.Error() }
 
 func (e interestsUnshown) Unwrap() error { return e.err }
 
-func listedInterests(registry *store.Registry, sessions *session.SessionRegistry, known *session.KnownSessions, hold *privateHold, subject string) ([]listenerwire.InterestRow, error) {
+func listedInterests(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, known *session.KnownSessions, hold *privateHold, subject string) ([]listenerwire.InterestRow, error) {
 	items, err := registry.ListMatching(subject)
 	if err != nil {
 		return nil, err
@@ -1919,7 +1919,7 @@ func listedInterests(registry *store.Registry, sessions *session.SessionRegistry
 				continue
 			}
 		}
-		rows = append(rows, interestRowFor(sessions, item))
+		rows = append(rows, interestRowFor(ctx, sessions, item))
 	}
 	return rows, nil
 }
@@ -1941,7 +1941,9 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 				return
 			}
-			rows, err := listedInterests(registry, sessions, known, private.holdOf(r), subject)
+			ctx, cancel := clock.WithShownTimeout(clk, r.Context(), listenerSendRequestBudget)
+			defer cancel()
+			rows, err := listedInterests(ctx, registry, sessions, known, private.holdOf(r), subject)
 			var unshown interestsUnshown
 			switch {
 			case errors.Is(err, kvwatch.ErrRefilling):
@@ -1990,7 +1992,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 			if subject != "" {
 				item.Topics = store.MatchingTopics(item.Topics, subject)
 			}
-			writeJSON(w, http.StatusOK, interestRowFor(sessions, item))
+			writeJSON(w, http.StatusOK, interestRowFor(ctx, sessions, item))
 		case http.MethodDelete:
 			if refusal := sessionNotBound(r, logger, sessionID); refusal != "" {
 				writeJSONError(w, http.StatusForbidden, refusal, "session_id")
