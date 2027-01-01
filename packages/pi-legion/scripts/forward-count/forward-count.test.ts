@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -160,66 +159,6 @@ test("a return with no handoff to read takes the pull request's commits", async 
   expect(await headAtReturn({})).toBe(PULL_HEAD);
 });
 
-function failedRetro(task: string) {
-  return {
-    task,
-    steps: [
-      {
-        kind: "retro",
-        role: "retro",
-        attempt: 1,
-        session: "",
-        result: "failed",
-        started_at: "2026-12-10T10:00:00Z",
-        ended_at: "2026-12-10T11:00:00Z",
-        report: null,
-      },
-    ],
-  };
-}
-
-test("a return is collected with the issue's coverage", async () => {
-  const asked: string[] = [];
-  using server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
-    fetch(request) {
-      const { pathname } = new URL(request.url);
-      asked.push(pathname);
-      if (pathname === "/api/v1/issues") return Response.json([{ key: "DEMO-1" }]);
-      if (pathname === "/api/v1/issues/DEMO-1/events") return Response.json([]);
-      if (pathname === "/api/v1/issues/DEMO-1/steps")
-        return Response.json({ issue: "DEMO-1", tasks: [failedRetro("default")] });
-      if (pathname === "/api/v2/issues/DEMO-1/coverage")
-        return Response.json({ issue: "DEMO-1", requirements: [], gaps: [] });
-      return Response.json({ code: "NO_ROUTE", error: "no such route" }, { status: 404 });
-    },
-  });
-  const out = mkdtempSync(path.join(tmpdir(), "forward-count-test-"));
-  try {
-    await collect({
-      dispatchUrl: server.url.href,
-      token: "token",
-      githubApiUrl: server.url.href,
-      githubToken: "token",
-      projects: ["DEMO"],
-      from: "2026-12-10",
-      to: "2026-12-10",
-      transcripts: { kind: "none" },
-      reasons: "none",
-      out,
-      sleep: async () => {},
-    });
-    const lines = readFileSync(path.join(out, "returns.jsonl"), "utf8").trimEnd().split("\n");
-    expect(lines.map((line) => JSON.parse(line))).toMatchObject([
-      { issue: "DEMO-1", task: "default", sources: { coverage: "read" } },
-    ]);
-    expect(asked).toContain("/api/v2/issues/DEMO-1/coverage");
-  } finally {
-    rmSync(out, { recursive: true });
-  }
-});
-
 describe("collect and resolve with local readers", () => {
   const scratch = temporaryDirectories("forward-count");
   const ISSUE = "ACME-9";
@@ -308,8 +247,8 @@ describe("collect and resolve with local readers", () => {
         if (url.searchParams.get("project") === "BLIND")
           return Response.json({ code: "FORBIDDEN", error: "records refused" }, { status: 403 });
         return Response.json([{ key: ISSUE }]);
-      case `/api/v1/issues/${ISSUE}/steps`:
-        return Response.json({ issue: ISSUE, tasks });
+      case `/api/v2/issues/${ISSUE}/step-tasks`:
+        return Response.json({ items: tasks, total: tasks.length, limit: 200, offset: 0 });
       case `/api/v1/issues/${ISSUE}/events`:
       case `/api/v1/issues/${ISSUE}/messages`:
         return Response.json([]);
@@ -455,4 +394,100 @@ describe("collect and resolve with local readers", () => {
       expect.arrayContaining(["against R23: 2", "mixed: 1", `unknown: BLIND ${day}`])
     );
   });
+});
+
+function taskWithFailedRetro(task: string) {
+  return {
+    task,
+    needs: null,
+    document: null,
+    steps: [
+      {
+        id: `retro-of-${task}`,
+        task,
+        kind: "retro",
+        session: "",
+        started_at: "2026-12-10T10:00:00Z",
+        ended_at: "2026-12-10T11:00:00Z",
+        result: "failed",
+        report: null,
+      },
+    ],
+  };
+}
+
+const outDirectory = temporaryDirectories("forward-count");
+
+async function collected(tasksOfRead: (read: number) => readonly object[]) {
+  const stepReads: string[] = [];
+  using server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(request) {
+      const { pathname, search, searchParams } = new URL(request.url);
+      if (pathname === "/api/v1/issues") return Response.json([{ key: "DEMO-1" }]);
+      if (pathname === "/api/v1/issues/DEMO-1/events") return Response.json([]);
+      if (pathname === "/api/v2/issues/DEMO-1/coverage")
+        return Response.json({ issue: "DEMO-1", requirements: [], gaps: [] });
+      if (pathname === "/api/v2/issues/DEMO-1/step-tasks") {
+        const tasks = tasksOfRead(stepReads.length);
+        stepReads.push(search);
+        const limit = Number(searchParams.get("limit"));
+        const offset = Number(searchParams.get("offset"));
+        const items = tasks.slice(offset, offset + limit);
+        return Response.json({ items, total: tasks.length, limit, offset });
+      }
+      return Response.json({ code: "NO_ROUTE", error: "no such route" }, { status: 404 });
+    },
+  });
+  const out = outDirectory();
+  await collect({
+    dispatchUrl: server.url.origin,
+    token: "stand-in",
+    githubApiUrl: server.url.origin,
+    githubToken: "stand-in",
+    projects: ["DEMO"],
+    from: "2026-12-10",
+    to: "2026-12-10",
+    now: new Date("2026-12-12T00:00:00Z"),
+    transcripts: { kind: "none" },
+    reasons: "none",
+    out,
+    sleep: async () => {},
+  });
+  const read = (name: string) => readFileSync(path.join(out, name), "utf8");
+  const lines = read("returns.jsonl")
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line) as { task: string; sources: { coverage: string } });
+  return {
+    stepReads,
+    returns: lines.map(({ task }) => task),
+    coverage: lines.map(({ sources }) => sources.coverage),
+    unknown: (JSON.parse(read("batch.json")) as { unknown: unknown }).unknown,
+  };
+}
+
+const RETURNED = Array.from({ length: 201 }, (_, index) => taskWithFailedRetro(`t${index + 1}`));
+
+test("a return of a task past the first page of an issue's tasks is counted, with the issue's coverage", async () => {
+  const quiet = RETURNED.slice(0, 200).map((task) => ({ ...task, steps: [] }));
+
+  expect(await collected(() => [...quiet, taskWithFailedRetro("t201")])).toEqual({
+    stepReads: ["?limit=200&offset=0", "?limit=200&offset=199"],
+    returns: ["t201"],
+    coverage: ["read"],
+    unknown: [],
+  });
+});
+
+test("an issue whose tasks change during every reading leaves its project's day unknown", async () => {
+  const changing = (read: number) =>
+    read % 2 === 0 ? RETURNED : [...RETURNED.slice(1), taskWithFailedRetro("t1")];
+
+  const { stepReads, returns, unknown } = await collected(changing);
+
+  expect(stepReads).toHaveLength(6);
+  expect(returns).toEqual([]);
+  expect(unknown).toEqual([{ project: "DEMO", day: "2026-12-10" }]);
 });

@@ -1347,7 +1347,7 @@ func TestAPassInItsRepackHoldsNoQuestionOff(t *testing.T) {
 	if st, _ := conflicts.Stats(changed, "o/r"); len(st.Maintenance) != 0 {
 		t.Fatalf("Stats lists %+v before the stopped pass ends", st.Maintenance)
 	}
-	time.Sleep(time.Second - time.Since(stopped))
+	testwait.Span(t, time.Second-time.Since(stopped), "the stop's length is what the pass must count in the time it ran and not in the time it held")
 	blocked := time.Since(stopped)
 	release()
 	conflicts.WaitMaintenance(changed)
