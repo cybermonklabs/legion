@@ -445,12 +445,12 @@ GITHUB_REPOSITORY=example/fork RELEASE_REPOSITORY=example/fork walk legion-envoy
 expect 'GITHUB_REPOSITORY: names the repository asked' "$status $out" '0 legion-envoy-v92.0.0'
 
 long=() first=graphql second=graphql
-for ((minor = 119; minor >= 0; minor--)); do long+=("legion-envoy-v69.$minor.0"); done
-for ((minor = 119; minor >= 20; minor--)); do first+=" legion-envoy-v69.$minor.0"; done
-for ((minor = 19; minor >= 0; minor--)); do second+=" legion-envoy-v69.$minor.0"; done
+for ((minor = 119; minor >= 0; minor--)); do long+=("legion-envoy-v95.$minor.0"); done
+for ((minor = 119; minor >= 20; minor--)); do first+=" legion-envoy-v95.$minor.0"; done
+for ((minor = 19; minor >= 0; minor--)); do second+=" legion-envoy-v95.$minor.0"; done
 second+=' legion-envoy-v92.0.0'
 {
-  for ((minor = 118; minor >= 0; minor -= 3)); do printf 'legion-envoy-v69.%s.0 prerelease\n' "$minor"; done
+  for ((minor = 118; minor >= 0; minor -= 3)); do printf 'legion-envoy-v95.%s.0 prerelease\n' "$minor"; done
   printf 'legion-envoy-v92.0.0 public\n'
 } | releases
 walk "${long[@]}" legion-envoy-v92.0.0

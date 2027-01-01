@@ -123,7 +123,10 @@ func TestWindowMembershipRepairResumesAllKindsAndKeepsHeldOwnerDebt(t *testing.T
 	}
 }
 
-const eventsCausedByMigration = 20270101082900
+const (
+	eventsCausedByMigration         = 20270101082900
+	graphTuplesLeftOutRowsMigration = 20270101153000
+)
 
 // TestWindowMembershipRepairEndsAfterTheOlderTriggersStop: a deployment may stop the older triggers while
 // owners still wait for the repair, and while one of its calls runs. The repair then finds texts that
@@ -134,15 +137,14 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.OpenThrough(t, 20261230225300)
-	if _, err := storetest.MigrateVersions(ctx, database, []int{eventsCausedByMigration}); err != nil {
-		t.Fatalf("add the column that this build's append of an event writes: %v", err)
+	if _, err := storetest.MigrateVersions(ctx, database, []int{eventsCausedByMigration, graphTuplesLeftOutRowsMigration}); err != nil {
+		t.Fatalf("add what this build's append of an event and its writers of graph_tuples ask for: %v", err)
 	}
 	totals, err := store.MigrationText(20270101132051)
 	if err != nil {
 		t.Fatal(err)
 	}
 	membershipExec(t, database, totals)
-	takeBack := storetest.LendWhatTheTupleWriterAsks(t, database)
 	service := blockIndexServiceOn(t, database)
 	embedding := embedqueue.DevDepsForTest(database)
 	membershipExec(t, database, `update search_upkeep_state set marking = true, activated_at = now(), ages_filled_at = now() where id`)
@@ -225,7 +227,6 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	if err := testwait.Receive(t, "the repair's call that was open when the triggers stopped", spanning); err != nil {
 		t.Fatal(err)
 	}
-	takeBack()
 	membershipExec(t, database, `drop table document_version_totals`)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("run the migrations after the one that stops the triggers: %v", err)

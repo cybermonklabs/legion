@@ -2,8 +2,6 @@ package storetest
 
 import (
 	"context"
-	"maps"
-	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -171,43 +169,6 @@ func StatedValues(t testing.TB, database *store.Store, kind, id, attribute strin
 		t.Fatalf("read the %s of %s %s: %v", attribute, kind, id, err)
 	}
 	return values
-}
-
-// LendWhatTheTupleWriterAsks lets today's writers of graph_tuples work on a schema from before the migration
-// graph_tuples_left_out_rows. Only a test runs them there: the migration comes before the servers that hold them. It lends
-// the columns of events and the function that they ask for, which answer nothing there, and lets a row hold no who. So
-// the writers store the state and the join of each block, and they store who where events has lent columns. What it
-// answers takes the loan back, and runs before a migration that adds a part of it.
-func LendWhatTheTupleWriterAsks(t testing.TB, database *store.Store) (takeBack func()) {
-	t.Helper()
-	ctx := context.Background()
-	run := func(statement string) {
-		t.Helper()
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("lend the schema what the writers of graph_tuples ask for, or take it back, with %s: %v", statement, err)
-		}
-	}
-	columns := map[string]string{"subject_project": "text", "target_project_keys": "text[]", "target_owner_required": "boolean"}
-	returns := []string{`drop function public.dispatch_block_live_placement(text)`}
-	for _, column := range slices.Sorted(maps.Keys(columns)) {
-		var held bool
-		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_attribute
-			where attrelid = 'public.events'::regclass and attname = $1 and not attisdropped)`, column).Scan(&held); err != nil {
-			t.Fatalf("look for the column %s of the events: %v", column, err)
-		}
-		if !held {
-			run(`alter table public.events add column ` + column + ` ` + columns[column])
-			returns = append(returns, `alter table public.events drop column `+column)
-		}
-	}
-	run(`alter table public.graph_tuples alter column who drop not null`)
-	run(`create function public.dispatch_block_live_placement(block text) returns bigint language sql stable as 'select null::bigint'`)
-	return func() {
-		t.Helper()
-		for _, statement := range returns {
-			run(statement)
-		}
-	}
 }
 
 // StoreRowsWhole writes each row of graph_tuples in full, as a build before the shorter rows stored it: who in each row

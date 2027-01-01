@@ -1063,6 +1063,7 @@ The four share one module, which pins their dependency versions, and one image; 
   So read a row's writer through `store.TupleWriterSQL`, never from `who` alone.
   The event is then the only record of that writer, so no change may delete or rewrite an event that such a row names.
   An operator's reset of the event log (`truncate events restart identity`) takes those writers away, because `graph_tuples` outlives it.
+  The numbers of the events then start again, so once a new event has the number that such a row names, the row names that event's actor as its writer.
   The first write of a block leaves out its first `live` state where it also writes the block's first `part_of` and its `in_document` row under one event.
   It leaves out that `in_document` row too where it has the time and the writer of the `part_of`.
   The `part_of` row then gives both.

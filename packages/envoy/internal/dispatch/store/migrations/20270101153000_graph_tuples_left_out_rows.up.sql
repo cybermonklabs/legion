@@ -10,8 +10,9 @@
 -- statement that calls it must have checked that the reader sees the block. It is closed to PUBLIC and open to the request
 -- role alone.
 --
--- The file changes no stored row. The release before reads a row without a writer and writes each row with one, so it
--- serves beside this schema, and a rollback is an image rollback to it. An earlier release fails on such a row.
+-- The file changes no stored row. legion-envoy-v91.0.0 is the first release that reads a row without a writer, and an
+-- earlier one fails on such a row. A release from that one on that writes each row with its writer serves beside this
+-- schema, and a rollback is an image rollback to it.
 --
 -- Dropping the constraint writes the catalog alone, but it waits for the open reads and writes of graph_tuples, and later
 -- ones wait behind it. So a try gives up after half a second, with nothing applied, and the runner tries again. The
@@ -49,6 +50,7 @@ as $$ select public.dispatch_visible_block_live_placement(block) $$;
 revoke execute on function public.dispatch_block_live_placement(text) from public;
 grant execute on function public.dispatch_block_live_placement(text) to dispatch_app;
 
--- A build that reads who from this table alone fails on a row without one; it reads the writer from the event since #20100.
+-- A build that reads who from this table alone fails on a row without one. legion-envoy-v91.0.0 is the first release that
+-- reads the writer from the event everywhere.
 -- squawk-ignore ban-drop-not-null
 alter table public.graph_tuples alter column who drop not null;
