@@ -479,6 +479,7 @@ function issueRead(read: Read): Json {
   return picked(
     {
       comment_count: 0,
+      conversation_nodes: STAND_INS.conversationNodesOfIssue,
       ...issue,
       ...eligibility(read, issue),
       artifacts:
