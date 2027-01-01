@@ -1758,8 +1758,8 @@ The four share one module, which pins their dependency versions, and one image; 
   The place also decides which needs can stand at a commit, and a pull request that opens or closes moves no generation, so a look keeps the place in two columns.
   The needs 1 to 8 stand at the heads of pull requests alone (`askable`).
   Need 9 (an object of a quiet head) also stands at merge queue groups and at pushes to the default branch, and not at a commit that an open pull request has left behind (`quiet`).
-  Need 9 has no other reader at merge queue groups and at pushes to the default branch.
-  They stay in the scope for three days, longer than the 24 hours after which a need that was read gives up.
+  At merge queue groups and at pushes to the default branch, need 9 has one reader beside this search: `WorkflowRunsAt` (`internal/dispatch/cievents/workflow_runs_at.go`) asks whether one gave up, and reads the view at its own commit.
+  These commits stay in the scope for three days, longer than the 24 hours after which a need that was read gives up.
   The look reads the generation and the needs in one statement, so a write that comes in between leads to another look.
   Need 10 can stand at a commit outside the repair's scope and need 12 comes from a gap of the lane, so no commit's generation shows them, and a pass reads both for all commits.
   The hash of the rules follows the functions by name, because PostgreSQL records what a view calls and not what a function calls.

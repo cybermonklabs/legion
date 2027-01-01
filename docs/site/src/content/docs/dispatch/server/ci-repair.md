@@ -372,6 +372,9 @@ A secondary limit that a query sent with an installation token meets also holds 
 Each further strike within an hour of the last doubles that minute, up to 64 minutes, and a strike never shortens a hold already recorded.
 A status query GitHub answers with its data while asking for a wait before the next query, as it answers the query that spends the last point, is read, and the wait holds the next query.
 
+A rollback to a release without `ci_repair_looks` runs `envoy-dispatch ci-lane legacy` first if the lane serves.
+That release searches the whole view, and on a full record the search ends at its limit, so nothing would complete the record that Dispatch still answers from.
+
 A rollback of Dispatch to a release without `ci_repair_outbox` runs the down files of three migrations, in this order, once no process of the newer release serves:
 
 - `20261230123000_ci_repair_gap_reads`: the view `ci_repair_needs` stops reading the columns that the next file drops.

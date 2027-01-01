@@ -14,8 +14,11 @@ body: |-
   and `group` in place of `due` and `gave_up`.
   A renamed repository is known by its id from its first suite under the new name on. Before, that took a
   check run.
-  To go back to the release before, roll the image back. The table can stay. To remove it, run the down
-  file of the migration `20270101070000` once no process of this release serves.
+  To go back to the release before, roll the image back. Once `ci-lane serve` has run, run
+  `ci-lane legacy` first: the release before searches the whole view, on a full record that search ends
+  at its limit, and nothing then completes the record that Dispatch would still answer from.
+  The table can stay. To remove it, run the down file of the migration `20270101070000` once no process
+  of this release serves.
 time: 2027-01-01T07:00:00Z
 custom:
   Issue: needs-by-changed-commits
