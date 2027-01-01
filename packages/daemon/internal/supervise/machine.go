@@ -1277,9 +1277,13 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 		m.recordCutStartWithoutProcess(starting, err)
 		return err
 	}
+	if errors.Is(err, runtime.ErrPodFailed) {
+		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+	}
 	// A start that waits for its pod's update round failed at nothing: it is held, as a start the pod holds
-	// is, and charges no launch, or an issue with several new task agents runs out of launches.
-	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) ||
+	// is, and charges no launch, or an issue with several new task agents runs out of launches. A failure of
+	// the pod is counted for the pod.
+	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, runtime.ErrPodFailed) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) ||
 		errors.Is(err, runtime.ErrAwaitingPodRound) {
 		m.claim.State = StateQueued
 		if freshPodWait {
@@ -2609,6 +2613,8 @@ func (e *AssignedHeadMoved) Error() string { return e.Refusal }
 
 const launchWaitsLine = "supervise: the launch waits for what its spec reads; trying it again after retryAfter, charging nothing"
 
+const podFailedLine = "supervise: the pod of the issue failed this launch; the failure counts for the pod and is charged to no agent, and the launch is tried again after retryAfter"
+
 type podGrant struct {
 	token string
 	hold  *podHold
@@ -2756,6 +2762,15 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		var tooLarge *runtime.PromptTooLarge
 		if errors.As(err, &tooLarge) {
 			return m.promptRefused(ctx, starting, err)
+		}
+		if errors.Is(err, runtime.ErrPodFailed) {
+			m.recordStartFailure(starting, err)
+			m.stopLetGo(starting, "the next try of its issue's pod")
+			m.endCauseFailedStart(m.claim.LastStartFailure)
+			m.credentialSince = time.Time{}
+			m.logFarSideError(ctx, slog.LevelWarn, podFailedLine, err, "generation", m.claim.Generation, "retryAfter", m.deps.Timeouts.Probe)
+			m.relaunchAtProbe(l)
+			return m.persist(starting)
 		}
 		if !errors.Is(err, wait.ErrWaiting) {
 			m.recordStartFailure(starting, err)
@@ -3559,7 +3574,7 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	if ended, err := m.endWhileChildrenWait(ctx); ended {
 		return err
 	}
-	o := m.endOutcome(runtime.OutcomeProcessDied, "died")
+	o := m.deathOutcome(observation.Cause.Kind)
 	if m.claim.DeathCharged {
 		return m.relaunchDeath(func() error { return m.relaunchAfterFailure(ctx, o, ended, nil) })
 	}
@@ -3585,7 +3600,7 @@ func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseK
 	}
 	if !m.claim.DeathCharged {
 		m.claim.DeathCharged = true
-		o := m.endOutcome(runtime.OutcomeProcessDied, "died")
+		o := m.deathOutcome(cause)
 		spent := m.chargeDeath(o)
 		m.taskProcessEnded(o)
 		if spent {
@@ -3636,8 +3651,16 @@ func relaunchRecordedDeath(m *Machine, ctx context.Context, ev Event) error {
 		return m.launchAfter(ctx, false, false, false, recorded.Place, endFromOutside)
 	}
 	return m.relaunchDeath(func() error {
-		return m.relaunchAfterFailure(ctx, m.endOutcome(runtime.OutcomeProcessDied, "died"), noEnd, recorded.Place)
+		return m.relaunchAfterFailure(ctx, m.deathOutcome(m.claim.EndedWork.Death), noEnd, recorded.Place)
 	})
+}
+
+// deathOutcome charges no agent for the end of a pod that did not answer: the daemon counts it for the pod.
+func (m *Machine) deathOutcome(cause runtime.DeathCauseKind) runtime.Outcome {
+	if cause == runtime.DeathPodFroze {
+		return runtime.OutcomePodFailed
+	}
+	return m.endOutcome(runtime.OutcomeProcessDied, "died")
 }
 
 func (m *Machine) endOutcome(named runtime.Outcome, ended string) runtime.Outcome {
@@ -3763,6 +3786,7 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 	c.TurnOutcomes = nil
 	c.ProviderErrorRun = 0
 	c.SessionRun = SessionRun{
+		TurnFinishedAt:       c.SessionRun.TurnFinishedAt,
 		CodexFreshGeneration: c.SessionRun.CodexFreshGeneration,
 		CodexHomeGeneration:  c.SessionRun.CodexHomeGeneration,
 	}

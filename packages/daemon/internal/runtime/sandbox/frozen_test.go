@@ -139,7 +139,7 @@ func TestALookEndsAFrozenPodAndItsAgentDiedAlsoWhileThePodStays(t *testing.T) {
 	g.eventually("the agent of the frozen pod to be seen as gone", func() bool { return g.observed(loc).Kind == runtime.Gone })
 
 	obs := g.observed(loc)
-	if obs.Displaced || obs.EndReading == runtime.PodEndNotOurs || !strings.Contains(obs.PodEnd, "did not answer") {
+	if obs.Displaced || obs.EndReading == runtime.PodEndNotOurs || !strings.Contains(obs.PodEnd, "did not answer") || obs.Cause.Kind != runtime.DeathPodFroze {
 		t.Errorf("observed %+v, want an agent that died in a pod that the daemon ended because its launcher did not answer", obs)
 	}
 	if !g.endedAsFrozen(name) || g.pod(name) == nil {
@@ -380,8 +380,8 @@ func TestAStartWaitsForAFrozenPodToGoAndTellsOfItsFailure(t *testing.T) {
 
 	_, err := g.r.Spawn(g.ctx, spec)
 
-	if err == nil {
-		t.Fatal("a start went on while the frozen pod was there")
+	if !errors.Is(err, runtime.ErrPodFailed) {
+		t.Fatalf("a start answered %v while the frozen pod was there, want a failure of the pod", err)
 	}
 	if pod := g.pod(name); pod == nil || string(pod.UID) != recorded {
 		t.Errorf("the pod is %v, want the frozen one and no second", pod)
@@ -390,8 +390,27 @@ func TestAStartWaitsForAFrozenPodToGoAndTellsOfItsFailure(t *testing.T) {
 		t.Errorf("the daemon was told %+v first, want the frozen pod", f)
 	}
 	f := testwait.Receive(t, "the word of the failed start", told)
-	if f.Frozen || f.Issue != testTree || f.Claim != spec.Claim || f.PodUID != recorded || f.Node != "node-of-the-frozen-pod" || f.Cause == "" {
+	if f.Frozen || f.WaitedIn != "" || f.Issue != testTree || f.Claim != spec.Claim || f.PodUID != recorded || f.Node != "node-of-the-frozen-pod" || f.Cause == "" {
 		t.Errorf("the daemon was told %+v, want the failed start of %s, which waited for pod %s on its node", f, spec.Claim, recorded)
+	}
+}
+
+func TestAnUpdateWhoseOldPodDoesNotGoIsTold(t *testing.T) {
+	t.Parallel()
+	told := make(chan runtime.PodFailure, 4)
+	g := newRig(t, nil, withPodFailures(told))
+	g.suspendDelay.Store(int64(time.Hour))
+	loc := g.spawn(workerSpec(t))
+	ctx, cancel := context.WithTimeout(g.ctx, time.Second)
+	defer cancel()
+
+	err := g.r.ReplacePod(ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}, stillDue)
+
+	if err == nil {
+		t.Fatal("the update ended while the old pod was there")
+	}
+	if f := testwait.Receive(t, "the word of the update", told); !f.Update || f.Frozen || f.Issue != testTree || f.PodUID != loc.Sandbox.PodUID || f.Cause == "" {
+		t.Errorf("the daemon was told %+v, want the update that waited for pod %s", f, loc.Sandbox.PodUID)
 	}
 }
 
@@ -451,8 +470,8 @@ func TestAPodWhoseLauncherNeverAnswersIsEndedWhenItsStartRunsOut(t *testing.T) {
 				p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: started}}
 			})
 
-			if err := testwait.Receive(t, "the start", failed); err == nil {
-				t.Fatal("the start of a pod whose launcher never connects succeeded")
+			if err := testwait.Receive(t, "the start", failed); err == nil || errors.Is(err, runtime.ErrPodFailed) != tc.podsFailed {
+				t.Fatalf("the start answered %v, want the failure of the pod: %t", err, tc.podsFailed)
 			}
 
 			if got := g.endedAsFrozen(name); got != tc.ended {
@@ -460,8 +479,12 @@ func TestAPodWhoseLauncherNeverAnswersIsEndedWhenItsStartRunsOut(t *testing.T) {
 			}
 			starts := 0
 			for len(told) > 0 {
-				if f := <-told; !f.Frozen {
+				f := <-told
+				if !f.Frozen {
 					starts++
+				}
+				if want := string(g.pod(name).UID); !f.Frozen && f.WaitedIn != want {
+					t.Errorf("the start says that it waited in pod %q, want %s", f.WaitedIn, want)
 				}
 			}
 			if (starts == 1) != tc.podsFailed || starts > 1 {

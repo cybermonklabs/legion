@@ -2,8 +2,11 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,12 +43,28 @@ func newFailedPodRig(t *testing.T) *failedPodRig {
 	return r
 }
 
+func (r *failedPodRig) exec(sql string, args ...any) {
+	r.t.Helper()
+	if _, err := r.pool.Exec(r.t.Context(), sql, args...); err != nil {
+		r.t.Fatalf("%s: %v", sql, err)
+	}
+}
+
 func (r *failedPodRig) ready(role claim.Role) {
 	r.t.Helper()
 	r.now = r.now.Add(time.Minute)
-	if _, err := r.pool.Exec(r.t.Context(), `update claims set last_ready = $1 where token = $2`, r.now, string(mustClaimToken(r.t, "LEGION-1", role))); err != nil {
+	r.exec(`update claims set last_ready = $1 where token = $2`, r.now, string(mustClaimToken(r.t, "LEGION-1", role)))
+}
+
+func (r *failedPodRig) finishesATurn(role claim.Role) {
+	r.t.Helper()
+	r.ready(role)
+	r.now = r.now.Add(time.Minute)
+	run, err := json.Marshal(supervise.SessionRun{TurnFinishedAt: r.now})
+	if err != nil {
 		r.t.Fatal(err)
 	}
+	r.exec(`update claims set session_run = $1 where token = $2`, string(run), string(mustClaimToken(r.t, "LEGION-1", role)))
 }
 
 func (r *failedPodRig) fails(f runtime.PodFailure) runtime.PodFailure {
@@ -64,8 +83,67 @@ func (r *failedPodRig) record(f runtime.PodFailure) {
 }
 
 func (r *failedPodRig) startFails(role claim.Role) runtime.PodFailure {
+	return r.startFailsIn("uid-stuck", role)
+}
+
+func (r *failedPodRig) startFailsIn(pod string, role claim.Role) runtime.PodFailure {
 	r.t.Helper()
-	return r.fails(runtime.PodFailure{Claim: mustClaimToken(r.t, "LEGION-1", role), PodUID: "uid-stuck", Node: "node-7"})
+	return r.fails(runtime.PodFailure{Claim: mustClaimToken(r.t, "LEGION-1", role), PodUID: pod, WaitedIn: pod, Node: "node-7"})
+}
+
+// freezes records that the pod, which was made a minute ago, stopped answering.
+func (r *failedPodRig) freezes(pod string) runtime.PodFailure {
+	r.t.Helper()
+	return r.fails(runtime.PodFailure{PodUID: pod, Node: "node-7", Frozen: true, Created: r.now})
+}
+
+func (r *failedPodRig) updateFails() {
+	r.t.Helper()
+	r.fails(runtime.PodFailure{Claim: mustClaimToken(r.t, "LEGION-1", claim.RoleTester), PodUID: "uid-old", Node: "node-7", Update: true})
+}
+
+func (r *failedPodRig) notice() string {
+	r.t.Helper()
+	var reason, kind string
+	if err := r.pool.QueryRow(r.t.Context(), `select payload->>'reason', payload->>'kind' from outbox where kind = $1
+		order by id desc limit 1`, string(record.OutboxKindControllerNotice)).Scan(&reason, &kind); err != nil {
+		r.t.Fatal(err)
+	}
+	if kind != "worker-died" {
+		r.t.Errorf("the notice has the kind %q, want worker-died", kind)
+	}
+	return reason
+}
+
+type letsLaunch struct{ supervise.Store }
+
+func (letsLaunch) CheckLaunch(context.Context, supervise.Claim) error { return nil }
+
+// stopped says whether the daemon starts nothing of an issue. It asks a workflow of its own, as a daemon does
+// after a restart, and wants both kinds of start held alike.
+func (r *failedPodRig) stopped(issue string) bool {
+	r.t.Helper()
+	w := &workflowRuntime{log: quietLogger(), pool: r.pool, records: record.NewStore(), limits: r.w.limits}
+	c := supervise.Claim{Issue: issue, Role: claim.RoleTester, Token: mustClaimToken(r.t, issue, claim.RoleTester)}
+	launch := launchGatedStore{Store: letsLaunch{}, release: &projectRelease{}, podTries: w.podTriesStopped}.CheckLaunch(r.t.Context(), c)
+	task := w.checkProcessStart(r.t.Context(), c)
+	if launch == nil {
+		return false
+	}
+	for _, err := range []error{launch, task} {
+		if !errors.Is(err, errPodTriesStopped) || !errors.Is(err, supervise.ErrLaunchWaits) {
+			r.t.Fatalf("a start of %s answered %v, want it held because its pod failed too often", issue, err)
+		}
+	}
+	return true
+}
+
+func (r *failedPodRig) want(told int, stopped bool, when string) {
+	r.t.Helper()
+	r.told(told, when)
+	if got := r.stopped("LEGION-1"); got != stopped {
+		r.t.Fatalf("%s the starts of LEGION-1 are stopped: %t, want %t", when, got, stopped)
+	}
 }
 
 func (r *failedPodRig) told(want int, when string) {
@@ -75,47 +153,171 @@ func (r *failedPodRig) told(want int, when string) {
 	}
 }
 
-func TestTheControllerIsToldOnceOfAPodThatCannotStart(t *testing.T) {
+func TestThreeFailuresOfAPodInARowStopItsIssueAndTellTheController(t *testing.T) {
+	t.Parallel()
+	const architect, implementer, tester = claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester
+	for _, tc := range []struct {
+		name  string
+		fails func(*failedPodRig)
+		stops bool
+	}{
+		{"three failed starts of one agent", func(r *failedPodRig) { r.startFails(tester); r.startFails(tester); r.startFails(tester) }, true},
+		{"two failed starts of each of three agents", func(r *failedPodRig) {
+			for range 2 {
+				r.startFails(architect)
+				r.startFails(implementer)
+				r.startFails(tester)
+			}
+		}, false},
+		{"a failed start, a pod that froze before a turn ended, and a failed start", func(r *failedPodRig) {
+			r.startFailsIn("uid-1", tester)
+			r.freezes("uid-2")
+			r.startFailsIn("uid-3", tester)
+		}, true},
+		{"three pods that froze before a turn ended, each with a ready agent", func(r *failedPodRig) {
+			r.freezes("uid-1")
+			r.ready(tester)
+			r.freezes("uid-2")
+			r.ready(tester)
+			r.freezes("uid-3")
+		}, true},
+		{"one frozen pod that is told three times", func(r *failedPodRig) {
+			f := r.freezes("uid-1")
+			r.record(f)
+			f.At = f.At.Add(time.Minute)
+			r.record(f)
+		}, false},
+		{"one failed start that is told three times", func(r *failedPodRig) {
+			f := r.startFails(tester)
+			r.record(f)
+			r.record(f)
+		}, false},
+		{"two failed starts in a pod that froze too", func(r *failedPodRig) {
+			r.startFailsIn("uid-1", tester)
+			r.freezes("uid-1")
+			r.startFailsIn("uid-1", tester)
+		}, false},
+		{"a finished turn between the second and the third failed start", func(r *failedPodRig) {
+			r.startFails(tester)
+			r.startFails(tester)
+			r.finishesATurn(implementer)
+			r.startFails(tester)
+			r.startFails(tester)
+		}, false},
+		{"three failed starts after a finished turn", func(r *failedPodRig) {
+			r.startFails(tester)
+			r.startFails(tester)
+			r.finishesATurn(implementer)
+			r.startFails(tester)
+			r.startFails(tester)
+			r.startFails(tester)
+		}, true},
+		{"two failed starts after a pod that froze after a finished turn", func(r *failedPodRig) {
+			made := r.now
+			r.finishesATurn(implementer)
+			r.fails(runtime.PodFailure{PodUID: "uid-1", Frozen: true, Created: made})
+			r.startFails(tester)
+			r.startFails(tester)
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newFailedPodRig(t)
+			tc.fails(r)
+			told := 0
+			if tc.stops {
+				told = 1
+			}
+			r.want(told, tc.stops, "after "+tc.name)
+		})
+	}
+}
+
+func TestTheNoticeOfAStoppedPodNamesWhatFailedAndTheCommandThatLetsItGoOn(t *testing.T) {
 	t.Parallel()
 	r := newFailedPodRig(t)
-	for range 2 {
-		for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
-			r.startFails(role)
+	for range 3 {
+		r.startFails(claim.RoleTester)
+	}
+	notice := r.notice()
+	for _, want := range []string{"LEGION-1", "3 times in a row", "agents/legion-1", "uid-stuck", "node-7", "timed out waiting for the pod",
+		"You may delete that pod", "`legion controller retry --issue LEGION-1`", "`legion controller retry --all`"} {
+		if !strings.Contains(notice, want) {
+			t.Errorf("the notice %q does not say %q", notice, want)
 		}
 	}
-	r.told(0, "after two failed starts of each of three agents")
-
-	last := r.startFails(claim.RoleArchitect)
-	r.told(1, "after the third failed start of one agent")
-	r.record(last)
-	r.startFails(claim.RoleImplementer)
-	r.startFails(claim.RoleTester)
 	for range 4 {
+		r.startFails(claim.RoleTester)
 		r.startFails(claim.RoleArchitect)
 	}
-	r.told(1, "after a replay, the third failed start of the two others and four more")
+	r.want(1, true, "after eight more failures of the stopped issue")
+}
 
-	var reason, kind string
-	if err := r.pool.QueryRow(t.Context(), `select payload->>'reason', payload->>'kind' from outbox where kind = $1`,
-		string(record.OutboxKindControllerNotice)).Scan(&reason, &kind); err != nil {
-		t.Fatal(err)
-	}
-	if kind != "worker-died" {
-		t.Errorf("the notice has the kind %q, want worker-died", kind)
-	}
-	for _, want := range []string{"LEGION-1", "3 starts", "agents/legion-1", "uid-stuck", "node-7", "timed out waiting for the pod", "You may delete that pod"} {
-		if !strings.Contains(reason, want) {
-			t.Errorf("the notice %q does not say %q", reason, want)
+func TestAStoppedPodGoesOnWhenSomebodyLetsItOrAnAgentIsReady(t *testing.T) {
+	t.Parallel()
+	change := func(r *failedPodRig, do func(context.Context, pgx.Tx) error) {
+		r.t.Helper()
+		if err := store.Transact(r.t.Context(), r.pool, do); err != nil {
+			r.t.Fatal(err)
 		}
 	}
+	for _, tc := range []struct {
+		name string
+		ends func(*failedPodRig)
+	}{
+		{"the controller or a person names the issue", func(r *failedPodRig) {
+			change(r, func(ctx context.Context, tx pgx.Tx) error {
+				if issues, err := record.LetPodTriesGoOn(ctx, tx, "another", ""); err != nil || len(issues) != 0 {
+					return fmt.Errorf("another project let %v go on (%w), want nothing", issues, err)
+				}
+				issues, err := record.LetPodTriesGoOn(ctx, tx, "LEGION", "LEGION-1")
+				if !slices.Equal(issues, []string{"LEGION-1"}) {
+					return fmt.Errorf("let %v go on (%w), want LEGION-1", issues, err)
+				}
+				return err
+			})
+		}},
+		{"the controller names all issues", func(r *failedPodRig) {
+			change(r, func(ctx context.Context, tx pgx.Tx) error {
+				issues, err := record.LetPodTriesGoOn(ctx, tx, "LEGION", "")
+				if !slices.Equal(issues, []string{"LEGION-1"}) {
+					return fmt.Errorf("let %v go on (%w), want LEGION-1 alone", issues, err)
+				}
+				return err
+			})
+		}},
+		{"an agent of the issue was ready", func(r *failedPodRig) { r.ready(claim.RoleArchitect) }},
+		{"a person stops the issue", func(r *failedPodRig) {
+			change(r, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := r.w.records.MarkStoppedBy(ctx, tx, []string{"LEGION-1"}, "LEGION-1", "")
+				return err
+			})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newFailedPodRig(t)
+			r.exec(`insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+				values ('LEGION-1', 'LEGION', 'LEGION-1', 'a stopped pod', 'implementing', 1, 'in_progress', '1', 0),
+					('LEGION-2', 'LEGION', 'LEGION-2', 'a healthy pod', 'implementing', 1, 'in_progress', '2', 0)`)
+			for range 3 {
+				r.startFails(claim.RoleTester)
+			}
+			r.want(1, true, "after three failed starts")
+			if r.stopped("LEGION-2") {
+				t.Fatal("the starts of LEGION-2 are stopped too")
+			}
 
-	r.ready(claim.RoleTester)
-	for range 2 {
-		r.startFails(claim.RoleArchitect)
+			tc.ends(r)
+
+			r.want(1, false, "once "+tc.name)
+			r.startFails(claim.RoleTester)
+			r.startFails(claim.RoleTester)
+			r.want(1, false, "after two more failed starts")
+			r.startFails(claim.RoleTester)
+			r.want(2, true, "after a third more failed start")
+		})
 	}
-	r.told(1, "after an agent was ready and two more starts failed")
-	r.startFails(claim.RoleArchitect)
-	r.told(2, "after an agent was ready and a third start failed")
 }
 
 func TestAFailedStartThatTheStoreRefusesIsCountedLater(t *testing.T) {
@@ -151,33 +353,49 @@ func TestAFailedStartThatTheStoreRefusesIsCountedLater(t *testing.T) {
 	testwait.Eventually(t, "the notice of the third failed start", func() bool { return controllerNoticesOf(t, r.pool, "LEGION-1") == 1 })
 }
 
-func TestThreePodsThatFreezeWithinADayAreToldToTheController(t *testing.T) {
+func TestThreePodsThatFreezeWithinADayAreToldAndStopNothing(t *testing.T) {
 	t.Parallel()
 	r := newFailedPodRig(t)
 	freeze := func(n int) {
-		r.fails(runtime.PodFailure{PodUID: fmt.Sprintf("uid-%d", n), Node: "node-7", Frozen: true})
+		r.freezes(fmt.Sprintf("uid-%d", n))
+		r.finishesATurn(claim.RoleImplementer)
 	}
 	freeze(1)
-	freeze(1)
-	freeze(1)
-	r.told(0, "after one frozen pod that was told three times")
-	r.ready(claim.RoleImplementer)
 	freeze(2)
 	r.now = r.now.Add(podFreezesCountFor)
 	freeze(3)
-	r.told(0, "after a third frozen pod more than a day after the two others")
-	r.ready(claim.RoleImplementer)
+	r.want(0, false, "after a third frozen pod more than a day after the two others")
 	freeze(4)
 	freeze(5)
-	r.told(1, "after three frozen pods within a day, with an agent ready between them")
-	freeze(5)
-	r.ready(claim.RoleImplementer)
+	r.want(1, false, "after three frozen pods within a day, with a finished turn between them")
+	if notice := r.notice(); !strings.Contains(notice, "3 pods of LEGION-1 within a day") || strings.Contains(notice, "legion controller retry") {
+		t.Errorf("the notice is %q, want the three frozen pods and no command, because nothing is stopped", notice)
+	}
 	freeze(5)
 	freeze(6)
 	freeze(7)
-	r.told(1, "after an agent was ready, a replay of the last pod and two more frozen pods")
+	r.want(1, false, "after a replay of the last pod and two more frozen pods")
 	freeze(8)
-	r.told(2, "after an agent was ready and three more frozen pods")
+	r.want(2, false, "after three more frozen pods")
+}
+
+func TestAnUpdateWhoseOldPodDoesNotGoIsToldOnceAndStopsNothing(t *testing.T) {
+	t.Parallel()
+	r := newFailedPodRig(t)
+	r.startFails(claim.RoleTester)
+	r.updateFails()
+	r.updateFails()
+	r.want(0, false, "after one failed start and two failed tries of an update")
+	for range 5 {
+		r.updateFails()
+	}
+	r.want(1, false, "after seven failed tries of an update")
+	if notice := r.notice(); !strings.Contains(notice, "update of the pod of LEGION-1 failed 3 times in a row") || !strings.Contains(notice, "uid-old") {
+		t.Errorf("the notice is %q, want the update and its old pod", notice)
+	}
+	r.startFails(claim.RoleTester)
+	r.startFails(claim.RoleTester)
+	r.want(2, true, "after the third failed start, although the controller heard of the update")
 }
 
 func TestAPodFailureOfNoIssueOrBeforeTheWorkflowIsToldToNobody(t *testing.T) {

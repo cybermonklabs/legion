@@ -195,6 +195,9 @@ func withEndedPod(obs observation, s *sandbox, loc runtime.Locator) observation 
 	if end := endedPod(s, loc); end != "" {
 		obs.PodEnd = end
 		obs.Detail += fmt.Sprintf("; pod %s had ended before a launch replaced it: %s", loc.Sandbox.PodUID, end)
+		if s.Annotations[frozenPodAnnotation] == loc.Sandbox.PodUID {
+			obs.Cause.Kind = runtime.DeathPodFroze
+		}
 	}
 	return obs
 }

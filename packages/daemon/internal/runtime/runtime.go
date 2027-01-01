@@ -177,18 +177,27 @@ type ActRead func(ctx context.Context, act RecordedAct) (ActState, error)
 
 var ErrPodGone = errors.New("the pod the locator records is not there")
 
-// PodFailure is one failed start of an issue's pod, or one pod that the daemon ended because its launcher
-// did not answer (Frozen). A failure of one agent in a pod that runs is none.
+// PodFailure is one failed start of an issue's pod, one try of an update whose old pod did not go (Update), or
+// one pod that the daemon ended because its launcher did not answer (Frozen). A failure of one agent in a pod
+// that runs is none.
 type PodFailure struct {
 	Issue string
-	// Claim is the agent whose start waited for the pod, and empty for a frozen pod and an update round.
+	// Claim is the agent whose start failed, and empty for a frozen pod and an update.
 	Claim claim.Token
-	// Pod is the namespace and name. PodUID and Node are empty when there is no pod.
+	// Pod is the namespace and name. PodUID, Node and Created are empty when there is no pod.
 	Pod, PodUID, Node string
-	Frozen            bool
-	At                time.Time
-	Cause             string
+	Created           time.Time
+	// WaitedIn is the UID of the pod in which the start waited for its launcher, and empty when it got no pod.
+	// When that pod is found frozen too, both are one failure.
+	WaitedIn       string
+	Frozen, Update bool
+	At             time.Time
+	Cause          string
 }
+
+// ErrPodFailed is a start that failed because of the issue's pod. The daemon counts it for the pod, so the
+// agent is not charged for it.
+var ErrPodFailed = errors.New("the pod of the issue failed")
 
 type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
@@ -868,6 +877,8 @@ const (
 	DeathDiskLimit       DeathCauseKind = "disk_limit"
 	DeathDiskRequest     DeathCauseKind = "disk_request"
 	DeathMissingCheckout DeathCauseKind = "checkout_mismatch"
+	// DeathPodFroze is the end of a pod whose launcher did not answer. The daemon counts it for the pod.
+	DeathPodFroze DeathCauseKind = "pod_froze"
 )
 
 type DeathCause struct {

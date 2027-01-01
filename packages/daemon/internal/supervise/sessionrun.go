@@ -37,6 +37,9 @@ type SessionRun struct {
 	Ends          int             `json:"ends,omitempty"`
 	Endings       []string        `json:"endings,omitempty"`
 	TurnFinished  bool            `json:"turnFinished,omitempty"`
+	// TurnFinishedAt is when the agent last finished a turn, in any session. It sets the count of the failures of
+	// its issue's pod to zero.
+	TurnFinishedAt time.Time `json:"turnFinishedAt,omitzero"`
 
 	CodexFreshGeneration uint64 `json:"codexFreshGeneration,omitempty"`
 	CodexHomeGeneration  uint64 `json:"codexHomeGeneration,omitempty"`

@@ -285,6 +285,11 @@ func (s *Postgres) MarkStoppedBy(ctx context.Context, tx pgx.Tx, keys []string, 
 		return nil, fmt.Errorf("read the issues %s's stop marked: %w", by, err)
 	}
 	noteRowsWritten(ctx, rows.CommandTag())
+	for _, key := range changed {
+		if err := ForgetPodFailures(ctx, tx, key); err != nil {
+			return nil, err
+		}
+	}
 	held := actor
 	if SessionStop(actor) {
 		held = StopActorDispatch
