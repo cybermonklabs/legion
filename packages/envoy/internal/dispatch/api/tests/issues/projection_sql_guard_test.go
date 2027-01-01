@@ -677,14 +677,21 @@ func inspectEachSQL(t *testing.T, texts []string) func(sql string) (sqlProjectio
 	}
 }
 
-var migrationsReadByHand = map[string]string{
-	"20261230134816_delivery_freshness_error_text.down.sql": "daa0dbd41f8c520e3b9e5183c256734920733da3a4e4f1c76786a39b07dbc6b2",
-	"20261230134816_delivery_freshness_error_text.up.sql":   "079a78b33f7a18ecc487371c3a029d916da28edcb154aaaca128f1b1eb85781a",
+// migrationReadByHand is the SHA-256 of the text that was read, and how many statements of it the guard leaves unresolved.
+type migrationReadByHand struct {
+	text       string
+	unresolved int
+}
+
+var migrationsReadByHand = map[string]migrationReadByHand{
+	"20261230080000_search_items_unwritten.up.sql":          {"1af389aec8c233972fba23dc157218eba0856b0cb5f36d4164937b49ddf2d45a", 3},
+	"20261230134816_delivery_freshness_error_text.down.sql": {"daa0dbd41f8c520e3b9e5183c256734920733da3a4e4f1c76786a39b07dbc6b2", 1},
+	"20261230134816_delivery_freshness_error_text.up.sql":   {"079a78b33f7a18ecc487371c3a029d916da28edcb154aaaca128f1b1eb85781a", 1},
 }
 
 func unresolvedDynamicSQL(name, sql string, report sqlProjectionReport) []string {
 	sum := sha256.Sum256([]byte(sql))
-	if migrationsReadByHand[name] == hex.EncodeToString(sum[:]) {
+	if migrationsReadByHand[name].text == hex.EncodeToString(sum[:]) {
 		return nil
 	}
 	return report.unresolved
@@ -1263,12 +1270,14 @@ func TestSQLProjectionGuardAccountsForDynamicOperands(t *testing.T) {
 	}
 }
 
-// TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone: both files run the definition that
-// delivery_settings_changed() has in the catalog, with a body that stands in the file, and that body writes no projected
-// table. The guard can't read a definition from the catalog, so it holds each file to the text that was read.
+// TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone: both files of the delivery freshness run the
+// definition that delivery_settings_changed() has in the catalog, with a body that stands in the file, and that body
+// writes no projected table. The file of the unwritten search items sets and resets one option of each bm25 index of
+// search_items, whose names it reads from the catalog. The guard can't read the catalog, so it holds each file to the
+// text that was read.
 func TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone(t *testing.T) {
 	t.Parallel()
-	for name := range migrationsReadByHand {
+	for name, byHand := range migrationsReadByHand {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			body, err := fs.ReadFile(store.Migrations(), "migrations/"+name)
@@ -1283,7 +1292,7 @@ func TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone(t *testi
 			for _, text := range []struct {
 				sql        string
 				unresolved int
-			}{{read, 0}, {changed, 1}} {
+			}{{read, 0}, {changed, byHand.unresolved}} {
 				report, err := inspectSQLForProjectionWrites(text.sql)
 				if err != nil {
 					t.Fatal(err)
