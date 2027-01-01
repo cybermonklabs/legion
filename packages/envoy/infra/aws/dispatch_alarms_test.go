@@ -120,8 +120,10 @@ func TestDispatchLogFiltersHoldAtMostTwoRegularExpressions(t *testing.T) {
 // t-landing-wait (6) has the standstill of one member page "through the same per-repository alert".
 // Each filter of their lines counts the line under the dimension Repository, which it reads from the
 // line's repo in either form, and each alarm is a Metrics Insights query grouped by that dimension, so
-// each repository is a contributor of the alarm and pages alone. A transformation with dimensions
-// takes no default value (CloudWatch Logs refuses both).
+// each repository is a contributor of the alarm and pages alone. A query of such an alarm, one of
+// several time series, needs an ORDER BY clause beside its GROUP BY ("When creating multi-time series
+// alarms, you must include two key clauses in your query", CloudWatch's Alarm data queries, Metrics
+// Insights). A transformation with dimensions takes no default value (CloudWatch Logs refuses both).
 func TestMergeBotAlarmsPageForEachRepository(t *testing.T) {
 	children, err := runDefaultDispatch(t, minimalDispatchArgs())
 	require.NoError(t, err)
@@ -169,7 +171,7 @@ func TestMergeBotAlarmsPageForEachRepository(t *testing.T) {
 		queries := a.Inputs["metricQueries"]
 		require.True(t, queries.IsArray() && len(queries.ArrayValue()) == 1, "%s reads no Metrics Insights query: %v", alarm, a.Inputs)
 		query := queries.ArrayValue()[0].ObjectValue()
-		require.Equal(t, fmt.Sprintf(`SELECT SUM(%s) FROM SCHEMA("%s", Repository) GROUP BY Repository`, metric, namespace), query["expression"].StringValue())
+		require.Equal(t, fmt.Sprintf(`SELECT SUM(%s) FROM SCHEMA("%s", Repository) GROUP BY Repository ORDER BY SUM() DESC`, metric, namespace), query["expression"].StringValue(), "the query of %s", alarm)
 		require.True(t, query["returnData"].BoolValue(), "%s returns no data from its query", alarm)
 		require.Equal(t, 300.0, query["period"].NumberValue())
 	}
