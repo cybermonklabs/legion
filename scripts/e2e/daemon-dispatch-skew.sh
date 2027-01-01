@@ -3,7 +3,7 @@ set -euo pipefail
 set +x
 
 daemon_ref='' dispatch_ref='' pattern='' group='' count=1 out='' job=false test_binary='' prebuilt_envoy='' prebuilt_trees='' test2json=''
-root='' work='' daemon_tree='' dispatch_tree='' pg='' password='' verdict_printed=false
+root='' work='' daemon_tree='' dispatch_tree='' pg='' password='' verdict_printed=false unpacking=''
 skew_postgres='' pg_evidence='' pg_private=''
 refuse() { echo "daemon-dispatch-skew: $*" >&2; exit 2; }
 die() { echo "daemon-dispatch-skew: $*" >&2; exit 3; }
@@ -14,16 +14,21 @@ step() {
 }
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() {
-  local status=$? tree listed leaked scan
+  local status=$? tree listed leaked scan removed=false
   trap - EXIT
   trap '' INT TERM HUP
   step cleanup-start
+  if [ -n "$unpacking" ]; then
+    kill "$unpacking" 2>/dev/null
+    wait "$unpacking" 2>/dev/null
+  fi
   if [ -n "$pg" ]; then
     TESTCONTAINERS_RYUK_DISABLED=true timeout --foreground -k 5 90 "$skew_postgres" remove --name "$pg" \
       --evidence "$pg_evidence" --private "$pg_private" || {
       echo "daemon-dispatch-skew: could not remove the container $pg" >&2
       [ "$status" -ne 0 ] || status=3
     }
+    step pg-removed
   fi
   for tree in "$daemon_tree" "$dispatch_tree"; do
     [ -n "$tree" ] || continue
@@ -31,6 +36,7 @@ cleanup() {
       echo "daemon-dispatch-skew: UNKNOWN: could not read the worktree registry of $root, so cannot tell whether $tree is still registered" >&2
       [ "$status" -ne 0 ] || status=3
     elif grep -Fxq "worktree $tree" <<<"$listed"; then
+      removed=true
       git -C "$root" worktree remove --force "$tree" || {
         echo "daemon-dispatch-skew: could not remove the worktree $tree" >&2
         [ "$status" -ne 0 ] || status=3
@@ -40,6 +46,7 @@ cleanup() {
       [ "$status" -ne 0 ] || status=3
     fi
   done
+  [ "$removed" = false ] || step worktrees-removed
   if [ -n "$password" ] && [ -n "$out" ] && [ -d "$out" ]; then
     scan=0
     leaked=$(grep -rlF -f "$work/password" -- "$out" 2>/dev/null) || scan=$?
@@ -136,8 +143,19 @@ add_worktree() {
     return
   fi
   git -C "$root" -c core.hooksPath=/dev/null worktree add --quiet --no-checkout --detach "$1" "$2" || die "could not make a worktree of $2 at $1"
-  TAR_OPTIONS='' tar -xmf "$prebuilt_trees/$2.tar" -C "$1" || die "could not unpack $prebuilt_trees/$2.tar into the worktree $1"
-  git -C "$1" read-tree HEAD || die "could not read the tree of $2 into the index of the worktree $1"
+}
+
+unpack_trees() {
+  local status=0
+  TAR_OPTIONS='' tar -xmf "$prebuilt_trees/$daemon_commit.tar" -C "$daemon_tree" &
+  unpacking=$!
+  TAR_OPTIONS='' tar -xmf "$prebuilt_trees/$dispatch_commit.tar" -C "$dispatch_tree" ||
+    die "could not unpack $prebuilt_trees/$dispatch_commit.tar into the worktree $dispatch_tree"
+  wait "$unpacking" || status=$?
+  unpacking=''
+  [ "$status" = 0 ] || die "could not unpack $prebuilt_trees/$daemon_commit.tar into the worktree $daemon_tree"
+  git -C "$daemon_tree" read-tree HEAD || die "could not read the tree of $daemon_commit into the index of the worktree $daemon_tree"
+  git -C "$dispatch_tree" read-tree HEAD || die "could not read the tree of $dispatch_commit into the index of the worktree $dispatch_tree"
 }
 
 stamp_flags() {
@@ -263,6 +281,7 @@ fi
 step worktrees-start
 add_worktree "$daemon_tree" "$daemon_commit"
 add_worktree "$dispatch_tree" "$dispatch_commit"
+[ -z "$prebuilt_trees" ] || unpack_trees
 step worktrees-done
 
 omp=${LEGION_TEST_OMP:-}

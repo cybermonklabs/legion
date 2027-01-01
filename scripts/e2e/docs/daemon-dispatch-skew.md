@@ -101,7 +101,8 @@ This is the test binary's result under test2json, not a go test verdict.
 
 `--prebuilt-trees <directory>` goes with `--test-binary` and `--prebuilt-envoy`.
 `<directory>` holds `<commit>.tar` for the daemon commit and for the Dispatch commit, each a checkout of that commit without its `.git` file, as [`make-daemon-dispatch-skew-repo.sh`](make-daemon-dispatch-skew-repo.md) writes it; the script refuses a directory that lacks either.
-The script then makes each worktree with `git worktree add --no-checkout --detach`, unpacks the commit's archive into it with `tar -xmf`, and runs `git read-tree HEAD` in it, which fills the worktree's index from the commit's tree without reading the files.
+The script then makes each worktree with `git worktree add --no-checkout --detach`, unpacks the two commits' archives into them with `tar -xmf`, both at once, and then runs `git read-tree HEAD` in each, which fills the worktree's index from the commit's tree without reading the files.
+A signal during the unpack stops the `tar` that runs in the background before the cleanup removes the worktrees.
 So no checkout writes the files from Git objects, and the check of the `.sum` files [below](#output-and-exit-status) compares the unpacked files with the commit.
 
 ## A run in a build Job
@@ -191,10 +192,11 @@ The labels, in order, are `local-start`, once the arguments are checked;
 `pg-started`, once `skew-postgres start` has returned;
 `wal-before-done`, after the connection check and the first WAL reading;
 `tests-done`, once the tests have ended;
-and `cleanup-start` and `cleanup-done`, around the cleanup at exit, before its last `SKEW FAIL (exit <n>)` line.
-A run in a build Job, and a run that refuses its arguments, prints only the two cleanup lines.
+`cleanup-start` and `cleanup-done`, around the cleanup at exit, before its last `SKEW FAIL (exit <n>)` line;
+and inside the cleanup, `pg-removed`, once `skew-postgres remove` has returned, when the run started a container, and `worktrees-removed`, once the worktrees that git lists are removed, when it lists any.
+A run in a build Job, and a run that refuses its arguments, prints only `cleanup-start` and `cleanup-done`.
 [The launcher](daemon-dispatch-skew-live.md#step-times) passes each of these lines on to its test log and its `timing.txt` as the script prints it.
-`//scripts:daemon_dispatch_skew_test` checks that a passing group run prints the nine lines in that order, with times in order.
+`//scripts:daemon_dispatch_skew_test` checks that a passing group run prints the eleven lines in that order, with times in order.
 
 ## Selector regression fixture
 
