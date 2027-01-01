@@ -37,7 +37,9 @@ func TestALoginThatReadsTheDatabaseKeepsEveryRowWhileNothingIsPrivate(t *testing
 		if err != nil {
 			t.Fatal(err)
 		}
-		rankReadersExec(t, tx, string(file))
+		if _, err := pgxConnOf(tx).Exec(t.Context(), string(file)); err != nil {
+			t.Fatalf("run the %s file of dispatch_privacy_active: %v", direction, err)
+		}
 	}
 	const reader, limited, dump = "dispatch_reader", "dispatch_row_limited", "dispatch_dump_reader"
 	logins := map[string][]string{

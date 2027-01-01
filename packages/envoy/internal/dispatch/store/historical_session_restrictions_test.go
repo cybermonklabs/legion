@@ -362,7 +362,7 @@ func TestTheHistoricalMigrationsLocksDoNotGrowWithTheSessions(t *testing.T) {
 		}
 		defer tx.Rollback(context.Background())
 		var locks, rows int
-		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+		if _, err := pgxConnOf(tx).Exec(ctx, migration.SQL); err != nil {
 			t.Fatalf("apply the historical session restrictions: %v", err)
 		}
 		if err := tx.QueryRow(ctx, `select (select count(*) from pg_locks where pid = pg_backend_pid() and locktype <> 'relation'), (select count(*) from agent_sessions)`).Scan(&locks, &rows); err != nil {

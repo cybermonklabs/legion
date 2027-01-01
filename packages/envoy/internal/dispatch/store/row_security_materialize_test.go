@@ -265,7 +265,7 @@ func TestContentMigrationSkipsOnlyRetirableRelations(t *testing.T) {
 		if name == "required_content" {
 			changeRow(t, database, "drop table public.required_content")
 		}
-		_, err = database.Pool.Exec(ctx, sql)
+		err = runScript(ctx, database, sql)
 		if name == "retired_content" && err != nil {
 			t.Fatalf("retired partition prevents rollout: %v", err)
 		}
