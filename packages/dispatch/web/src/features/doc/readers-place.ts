@@ -62,7 +62,6 @@ export function whatScrolls(element: HTMLElement): HTMLElement | null {
   return null;
 }
 
-/** The box that scrolls at `element`: the element itself when it scrolls, else the box around it. */
 export function whatScrollsAt(element: HTMLElement): HTMLElement | null {
   return scrollsItself(element) ? element : whatScrolls(element);
 }

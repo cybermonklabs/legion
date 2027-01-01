@@ -32,13 +32,11 @@ export interface RowStep {
 /** Fewer frames than this say nothing about the row, so a reading over them is a fault. */
 export const FEWEST_STILL_FRAMES = 5;
 
-/** A row of the tree in one painted frame: its top, from the top of the tree, and its height. */
 export interface TreeRowBox {
   readonly top: number;
   readonly height: number;
 }
 
-/** One painted frame of the whole tree: when it was read, and each drawn row by its id. */
 export interface TreeFrame {
   readonly at: number;
   readonly rows: Readonly<Record<string, TreeRowBox>>;
@@ -171,17 +169,12 @@ export function takeFrames(page: Page, name = "row"): Promise<StillFrame[]> {
   return page.evaluate((name) => window.stillFrames?.[name]?.splice(0) ?? [], name);
 }
 
-/** A change of this much or more is one a reader sees, as in the readings above. */
 const SEEN_PX = 1;
 
 function sizeOf(change: number): number {
   return Math.round(change * 10) / 10;
 }
 
-/** The faults in a reading of the tree from the page's first frame on, one line each, naming the
- *  frame; none means that from the first frame that drew a row, each later frame drew the same rows,
- *  each less than 1 px from its place in that first paint and less than 1 px taller or shorter. A
- *  reading with no frame that drew a row, or with fewer than `fewest` frames from it on, is a fault. */
 export function firstPaintFaults(
   frames: readonly TreeFrame[],
   fewest = FEWEST_STILL_FRAMES
@@ -222,9 +215,6 @@ export function firstPaintFaults(
   return faults;
 }
 
-/** From the page's first script on, reads after each frame the page paints each row of the
- *  Conversation tree: its top, from the top of the tree, so that nothing above the tree counts, and
- *  its height. A frame before the tree is drawn reads no row. Call it before the page loads. */
 export async function watchTreeFromLoad(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const frames: TreeFrame[] = [];
@@ -244,7 +234,6 @@ export async function watchTreeFromLoad(page: Page): Promise<void> {
   });
 }
 
-/** The frames of the tree read since the page loaded or since the last call; the reading goes on. */
 export function takeTreeFrames(page: Page): Promise<TreeFrame[]> {
   return page.evaluate(() => window.treeFrames?.splice(0) ?? []);
 }

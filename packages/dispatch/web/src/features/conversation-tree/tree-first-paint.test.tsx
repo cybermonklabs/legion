@@ -38,13 +38,9 @@ afterEach(() => {
 const Q2 = `ask/${IDS.q2}`;
 const POST = `comment/${IDS.post}`;
 const R3 = `requirement/${IDS.r3}`;
-/** An option of the open question Q2, which only the questions' read holds. */
 const Q2_OPTION = "A narrow column";
-/** Longer than any case here runs: a wait of this length is a wait that never ends. */
 const NEVER_MS = 60_000;
 const SHORT_MS = 150;
-/** Testing Library's own wait is 1 s, the length of ASKS_WAIT_MS, which the cases stretch and
- *  shorten; every wait here names its own, longer one, which neither change touches. */
 const SEEN = { timeout: 3_000 } as const;
 
 interface Reads {
@@ -67,7 +63,6 @@ function reads(nodes: ConversationNode[] = sampleNodes()): Reads {
   };
 }
 
-/** The post, its reply, its requirement and check, and the constraint: a tree without a question. */
 function nodesWithoutQuestion(): ConversationNode[] {
   const kept = new Set<string>([IDS.post, IDS.reply2, IDS.r3, IDS.c2, IDS.constraint]);
   return sampleNodes().filter((node) => kept.has(node.id));
@@ -88,11 +83,8 @@ function treeClient(): QueryClient {
 interface Tab {
   readonly drawn: () => boolean;
   readonly row: (id: string) => HTMLElement;
-  /** The words of the row Q2 in the first commit that drew the tree, or undefined before it. */
   readonly firstQ2: () => string | undefined;
-  /** Draws the tab again with another address, as a link in the page does. */
   readonly retarget: (id: string) => void;
-  /** The box the tab is drawn in. */
   readonly box: HTMLElement;
 }
 
@@ -169,8 +161,6 @@ function openTab(given: Reads, client: QueryClient, target: string | null = null
 
 const rest = (ms: number) => act(() => Bun.sleep(ms));
 
-/** Runs the body with the wait for the questions made endless, so that a tree drawn in it was drawn
- *  without that wait. */
 const withoutTheWait = (body: () => Promise<void>) => withShortWait(ASKS_WAIT_MS, NEVER_MS, body);
 
 test("a tree that holds a question is first drawn when the questions' read answers, with the question's options in that first paint", async () => {
@@ -327,7 +317,6 @@ test("an address lands on its row once the tree is drawn after its questions' re
   });
 });
 
-/** A control of the page beside the tab, where the reader can be busy while the tree waits. */
 function pageControl(html: string, focused: string): HTMLElement {
   const box = document.body.appendChild(document.createElement("div"));
   box.innerHTML = html;
@@ -340,8 +329,6 @@ function pageControl(html: string, focused: string): HTMLElement {
 const QUESTION_AND_POST = () =>
   sampleNodes().filter((node) => node.id === IDS.q2 || node.id === IDS.post);
 
-/** Opens the tab with its questions' read held, lets `meanwhile` act while the tree waits, then
- *  answers the read and rests past the frame of the first focus. */
 async function drawAfter(target: string | null, meanwhile: (tab: Tab) => void): Promise<Tab> {
   const given = reads(target === null ? QUESTION_AND_POST() : sampleNodes());
   const asks = Promise.withResolvers<void>();
@@ -401,7 +388,6 @@ test("an address leaves the reader in the text field that took the focus while t
   });
 });
 
-/** Records each element scrolled into view, and tells whether one is in the tree. */
 function watchScrollsIntoView(): () => boolean {
   const scrolled: Element[] = [];
   const spy = spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function (
@@ -413,7 +399,6 @@ function watchScrollsIntoView(): () => boolean {
   return () => scrolled.some((element) => element.closest("[role=tree]") !== null);
 }
 
-/** Puts `value` on `target` for this test alone. */
 function stub(target: object, key: string, value: unknown): void {
   const was = Object.getOwnPropertyDescriptor(target, key);
   Object.defineProperty(target, key, { configurable: true, value, writable: true });
@@ -424,7 +409,6 @@ function stub(target: object, key: string, value: unknown): void {
   );
 }
 
-/** Makes `box` a box that scrolls, at a place the test sets. */
 function scrolls(box: HTMLElement): void {
   box.style.overflowY = "auto";
   stub(box, "scrollHeight", 2_000);
@@ -432,7 +416,6 @@ function scrolls(box: HTMLElement): void {
   stub(box, "scrollTop", 0);
 }
 
-/** Makes the page the box that scrolls the tree, as on a phone. */
 function thePageScrolls(): void {
   stub(document.documentElement, "scrollHeight", 3_000);
   stub(document.documentElement, "clientHeight", 800);
@@ -443,14 +426,9 @@ function thePageScrolls(): void {
 }
 
 interface Boxes {
-  /** The box that holds the tree: a pane on a wide screen, the page on a phone. */
   readonly tree: HTMLElement;
-  /** Where an act in the tree's box lands: the pane itself on a wide screen, the tab on a phone. */
   readonly inTree: HTMLElement;
-  /** A box beside the tree that scrolls on its own: the sidebar on a wide screen, and a box such
-   *  as a long code block on a phone. */
   readonly sidebar: HTMLElement;
-  /** A link in that box. */
   readonly link: HTMLElement;
   readonly field: HTMLElement;
 }
@@ -463,7 +441,6 @@ const pressKey = (target: EventTarget, key: string): void => {
   target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key }));
 };
 
-/** `box` moves to `top`, and the browser tells of the scroll. */
 function moves(box: HTMLElement, top: number): void {
   if (box === document.documentElement) {
     (window as { scrollY: number }).scrollY = top;
@@ -474,7 +451,6 @@ function moves(box: HTMLElement, top: number): void {
   box.dispatchEvent(new Event("scroll"));
 }
 
-/** The page moves `box` by its own scroll, which readers-place records. */
 function thePageMoves(box: HTMLElement): void {
   const page = box === document.documentElement;
   moveTheBox(page ? null : box, 120);
@@ -497,9 +473,6 @@ const LANDS = {
 
 type Cells = Partial<Record<keyof typeof MOVERS, keyof typeof LANDS>>;
 
-/** An act in the tree's box: the reader's scroll of that box counts, and the page's own scroll
- *  does not. A scroll the page did not make with its own scroll cannot be told from the reader's,
- *  so it counts as the reader's. */
 const IN_THE_TREES_BOX: Cells = {
   both: "scroll",
   nothing: "shows",
@@ -507,15 +480,12 @@ const IN_THE_TREES_BOX: Cells = {
   program: "scroll",
   reader: "scroll",
 };
-/** An act in another box: no scroll of the tree's box after it is the reader's. */
 const ELSEWHERE: Cells = { nothing: "shows", page: "shows", program: "shows" };
-/** A control the reader chose keeps the focus, whatever moves the tree's box. */
 const IN_A_CONTROL: Cells = { page: "focus", program: "focus" };
 
 interface ReadersAct {
   readonly act: string;
   readonly does: (boxes: Boxes, key: string) => void;
-  /** The act is a key, and a row runs for each key that scrolls. */
   readonly keys?: true;
   readonly phone?: true;
   readonly cells: Cells;
@@ -523,11 +493,6 @@ interface ReadersAct {
 
 const SCROLLING_KEYS = [" ", "ArrowDown", "ArrowUp", "End", "Home", "PageDown", "PageUp"];
 
-/** Each act of the reader in each box, with the landing after each thing that can move the tree's
- *  box. Cells that cannot occur are left out: a key with the focus in the tree (the tree draws
- *  nothing while it waits), a press that moves a box alone (that is a drag), the reader moving the
- *  tree's box by an act in the sidebar, a wheel on a phone, and the sidebar on a phone (a closed
- *  drawer, and a dialog when open). */
 const READERS_ACTS: readonly ReadersAct[] = [
   {
     act: "a wheel on the tree's box",
@@ -680,7 +645,6 @@ const READERS_ACTS: readonly ReadersAct[] = [
   },
 ];
 
-/** Lays out the boxes of the page around the tab while the tree waits. */
 function layOut(box: HTMLElement, phone: boolean): Boxes {
   const sidebar = pageControl('<nav><a href="#entry">An entry</a></nav>', "nav");
   scrolls(sidebar);

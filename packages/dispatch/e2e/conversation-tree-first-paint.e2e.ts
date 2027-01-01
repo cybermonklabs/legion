@@ -25,12 +25,8 @@ const POSTS = [
   "Nothing on the page moves while the conversation loads.",
 ] as const;
 
-/** How long after the tree's read has answered the questions' read is let go, when the page has
- *  drawn no row by then: well under the tab's own wait for the questions, so that its first paint
- *  can hold them. A page that draws a row first gets the questions only after that row. */
 const ASKS_AFTER_TREE_MS = 300;
 
-/** How long the reading goes on after the options are drawn. */
 const READ_AFTER_MS = 600;
 
 const FAULTS_SHOWN = 12;
@@ -138,17 +134,12 @@ test("with the questions' read answering after the tree's, the tree's first pain
   }
 });
 
-/** The letters typed into the title's editor across the tree's first paint, one at a time. */
 const TYPED = "ZZZZZZZZZZZZZZZZ";
 
-/** The letter after which the questions' read is let go, so the tree draws while the reader types. */
 const LET_GO_AFTER = 3;
 
-/** How many posts stand above the waiting question, so that the first focus has to scroll to it. */
 const POSTS_ABOVE = 15;
 
-/** Scrolls, as a program does, a box beside the tree: the sidebar where it can scroll, and a box
- *  added for it, which can scroll at every width. */
 function scrollBesideTheTree(): void {
   const beside = document.createElement("div");
   beside.style.cssText =
@@ -161,7 +152,6 @@ function scrollBesideTheTree(): void {
   }
 }
 
-/** Adds a box beside the tree that the reader's wheel can scroll, and returns its centre. */
 function boxForTheReadersWheel(): { x: number; y: number } {
   const beside = document.createElement("div");
   beside.id = "beside-the-tree";
@@ -173,9 +163,6 @@ function boxForTheReadersWheel(): { x: number; y: number } {
   return { x: place.left + place.width / 2, y: place.top + place.height / 2 };
 }
 
-/** Scrolls, as the page does, the box that will hold the tree once it is drawn: the nearest box
- *  around the tab that can scroll, given room below the tab, else the page. Returns how far it
- *  moved. */
 function scrollTheTreesBox(): number {
   const panel = document.getElementById("issue-conversation-panel");
   if (panel === null) return 0;
@@ -204,7 +191,6 @@ interface TreeRowScrolls {
   treeRowsScrolled: string[];
 }
 
-/** From the page's first script on, records each tree row that is asked to scroll into view. */
 function recordTreeRowScrolls(): void {
   const page = window as unknown as TreeRowScrolls;
   page.treeRowsScrolled = [];

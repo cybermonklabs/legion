@@ -98,7 +98,6 @@ test("a mark's step is the first frame that draws it, by its room, or the first 
   expect(markStep(marked([null, null, null]), "gone")).toBeUndefined();
 });
 
-/** Frames of a whole tree, 16 ms apart: each a map of row to its top and height, or none drawn. */
 function treeFrames(boxes: readonly Record<string, readonly [number, number]>[]): TreeFrame[] {
   return boxes.map((rows, index) => ({
     at: index * 16,

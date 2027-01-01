@@ -7,27 +7,14 @@ import { movesTheReader, thePageMovedIt } from "../doc/readers-scroll";
 import type { ConversationNode } from "./conversation-wire";
 import { type ConversationTreeRead, useConversationTree } from "./useConversationTree";
 
-/** How long the first paint of a tree that holds a question waits for the questions' read, from the
- *  moment the tree's own read answered. The two reads leave together and answer within a few hundred
- *  ms of each other; a wait past a second would hold the tree's words back, so after it the words are
- *  drawn and the options come when their read does. */
 export const ASKS_WAIT_MS = 1_000;
 
 const NO_NODES: readonly ConversationNode[] = [];
 
-/** A question draws its options, and an open one its body, from the questions' read: every question
- *  but one closed without an answer (TreeRow). */
 function drawsFromAsks(node: ConversationNode): boolean {
   return node.kind === "ask" && (node.answer !== undefined || node.resolution === undefined);
 }
 
-/**
- * The tree's read as the Conversation tab draws it. A tree that holds a question reads as not yet
- * answered until the questions' read has, so the first paint holds each question's options and each
- * open question's body, and no row grows under the reader's eyes. The tree is drawn at once when the
- * questions are in the cache, when their read has failed once or waits for the network, and after
- * ASKS_WAIT_MS. Only the first paint waits: once the tree is drawn, no later read of either hides it.
- */
 export function useTreeAfterAsks(issueKey: string, visible: boolean): ConversationTreeRead {
   const read = useConversationTree(issueKey, visible);
   const asks = useQuery(issueAsksQuery(issueKey));
@@ -52,7 +39,6 @@ const READERS_CONTROL =
 
 const OPEN_LAYER = '[role="menu"], [role="dialog"], [role="alertdialog"], dialog';
 
-/** The keys that scroll the box they act in, when `movesTheReader` says the key moves the reader. */
 const SCROLLING_KEYS: Record<string, true> = {
   " ": true,
   ArrowDown: true,
@@ -64,38 +50,18 @@ const SCROLLING_KEYS: Record<string, true> = {
 };
 
 export interface ReaderFirst {
-  /** The reader holds the focus in a control of the page or in an open menu or dialog. */
   readonly chose: () => boolean;
-  /** The reader scrolled the box that holds `row` while the tree waited. */
   readonly scrolled: (row: HTMLElement | null) => boolean;
-  /** Gives the first focus in the next frame, unless the reader chose a control by then; it scrolls
-   *  the row `rowId` names only when the reader did not scroll its box. */
   readonly focusSoon: (rowId: string, focus: (scroll: boolean) => void) => void;
 }
 
 interface Seen {
-  /** The boxes the reader's wheels, touches, presses and scrolling keys acted in. */
   readonly actedIn: Set<Element>;
-  /** The boxes the reader scrolled: a box they acted in moved, and not by the page's own scroll. */
   readonly scrolled: Set<Element>;
-  /** The box of the last press, which a key pressed with nothing focused scrolls. */
   pressedIn?: Element | null;
   over: boolean;
 }
 
-/**
- * What the reader did while the tree waited for its first paint. The first focus and the landing on
- * an address take no focus from a control the reader chose after the tab opened, and pull back no
- * reader who scrolled. The focus stands nowhere on the body, where it stood when the tab opened, or
- * on a place the page focused out of the tab order.
- *
- * An act of the reader counts only for the box it acts in: `boxOf` its target, the target itself
- * included, so a press on a box's scroll bar acts in that box. A key pressed with nothing focused
- * goes to the body, and the browser scrolls the box last pressed, or the page. A scroll is the
- * reader's when it moves a box they acted in and `thePageMovedIt` does not claim it as the page's
- * own. From the second frame after the first paint on, both read nothing, so each later move of the
- * focus acts as before.
- */
 export function useReaderFirst(
   drawn: boolean,
   boxOf: (element: HTMLElement) => Element | null
@@ -149,8 +115,6 @@ export function useReaderFirst(
     document.addEventListener("scroll", moved, options);
     return () => listening.abort();
   }, [drawn, first, boxOf]);
-  // The tab's first focus asks for its frame in an effect after this one, so it comes before the
-  // second frame that ends the reading.
   useEffect(() => {
     if (!drawn) return;
     let frame = requestAnimationFrame(() => {
