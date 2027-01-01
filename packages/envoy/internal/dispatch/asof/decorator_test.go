@@ -1069,6 +1069,19 @@ func TestColdHistoricalReadStaysColdAcrossInterleavedBatches(t *testing.T) {
 
 	read(requestAt(later), later)
 	inventory("the next eligible request can admit the later cutoff", 0, 1, 0)
+
+	olderWarm := requestAt(later)
+	read(olderWarm, later)
+	read(requestAt(earlier), earlier)
+	read(requestAt(earlier), earlier)
+	inventory("the earlier cutoff replaced the later cutoff", 1, 0, 0)
+	read(requestAt(later), later)
+	inventory("the first new read of the later cutoff is still cold", 1, 0, 0)
+	read(olderWarm, later)
+	inventory("a previously warm request replaced the active cutoff on its second batch", 1, 0, 0)
+
+	read(requestAt(later), later)
+	inventory("a new repeated request can replace the active cutoff", 0, 1, 0)
 }
 
 func TestRetainedHistoricalReadTracesFailedPreparation(t *testing.T) {
