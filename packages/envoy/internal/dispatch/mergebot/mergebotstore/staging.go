@@ -3,6 +3,7 @@ package mergebotstore
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"time"
 
@@ -346,10 +347,13 @@ func (s *Store) RecordStagingRun(ctx context.Context, repo string, id uuid.UUID,
 // push is its recovery: a call with other works, names or reason, as from a pod that read the push
 // before that store, stores nothing and answers false, so the caller reads the stored recovery.
 // The reason and names are the push's own, stored once with that first lost work, as is checkWait,
-// the wait for a listed check that the bot was under (mergebot.Bot.CheckWait, above zero): a call
-// that resumes the recovery keeps the first wait, whatever wait it passes. Lost work that an
-// earlier build stored has none of the three: its reason reads as an outside cancel's, its names as
-// not known, and its wait as none.
+// the check wait configured then (mergebot.Bot.CheckWait), whatever the reason the work was lost: a
+// call that resumes the recovery keeps the first wait, whatever wait it passes. The wait is stored
+// rounded up to a whole microsecond, PostgreSQL's interval precision, so the stored wait is never
+// shorter than the bot's. Lost work that an earlier build stored has none of the three: its reason
+// reads as an outside cancel's, its names as not known, and its wait as none, a nil
+// StagingPush.CancelCheckWait. A call that names no work, or whose wait is not above zero or rounds
+// up past the largest duration, is refused before it changes anything.
 // A push with a stored timeout has a result, so a call for it stores nothing and answers false,
 // unless a pod of an earlier build, which reads no timeout, stored lost work for it: the caller then
 // goes on with that lost work, which a stop before the next push would otherwise leave standing.
@@ -357,7 +361,16 @@ func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n
 	if checkWait <= 0 {
 		return nil, false, errors.New("lost work needs the check wait it was given up under")
 	}
+	if r := checkWait % time.Microsecond; r != 0 {
+		if checkWait > math.MaxInt64-(time.Microsecond-r) {
+			return nil, false, errors.New("the check wait rounds up past the largest duration")
+		}
+		checkWait += time.Microsecond - r
+	}
 	works = slices.Compact(slices.Sorted(slices.Values(works)))
+	if len(works) == 0 {
+		return nil, false, errors.New("lost work names no work")
+	}
 	var counts map[string]int
 	ok, err := s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
 		var stored []string
