@@ -312,8 +312,9 @@ then one every `controller_wake_interval_seconds`, an hour by default.
 On the task path, a phase worker's declared wait does not give the issue's slot back, and a task's start does not wait
 for another task's declared wait to end.
 Two daemon paths do not keep the R58 rule yet and can give the slot back: outside the task path, a phase worker's
-declared wait once no step of the issue that takes work is outside a wait, or a wait on another issue; and a parent that
-an open child of its own holds in `awaiting_children`.
+declared wait once no step of the issue that takes work is outside a wait, or a wait on another issue; and a parent whose
+plan names no role, or whose workflow route Dispatch does not serve, while an open child of its own holds it in
+`awaiting_children`.
 The first path gives no slot back while the issue waits on a person (`awaiting_person`), or while it is an admitted
 root whose design gate has never opened.
 Outside the task path, an issue keeps its slot through a declared wait while another of its steps has work.

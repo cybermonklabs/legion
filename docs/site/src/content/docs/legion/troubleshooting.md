@@ -458,8 +458,8 @@ Check, in order:
    `admission_cap` (which counts only holders that are not P0), `p0Holders` counts the holders
    that are P0 outside `cap`, and `p0Bound` gives the P0 bound in force.
    A P0 issue needs no free regular slot and starts outside `cap` while below any P0 bound.
-   Under a plan that names no role, a parent whose own first phase waits for its open children is in `blocked`, with each child it
-   waits for.
+   Under a plan that names no role, or when Dispatch does not serve the parent's workflow route, a parent whose own first
+   phase waits for its open children is in `blocked`, with each child it waits for.
    So is a parent in phase `awaiting_children`, whose phases had started: it holds no slot, `held`
    names it `awaiting_children`, and it goes on by itself once no child under it is open
    ([Concepts](/legion/legion/concepts/#trees-and-the-architect)).
