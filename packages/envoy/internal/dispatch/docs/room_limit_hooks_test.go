@@ -3,17 +3,21 @@
 package docs
 
 import (
+	"context"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAnAgentsWriteThatWaitsForAMissingRowIsChargedOnce(t *testing.T) {
 	t.Parallel()
 	pair := newResidentProcessPair(t)
 	service, id := pair.taskA, pair.artifactID
+	closeDocumentRoom(t, service, id)
+	loaded := loadBeforeLock(testwait.Context(t), t, service, id)
 	pair.leaveTaskABehind(t, 2, model.Actor{Kind: "user", ID: "bob"}, "Bob's paragraph.\n")
 	live, opened := service.srv.GetDoc(id), chargeOf(service, id)
 	var waiting atomic.Int64
@@ -25,8 +29,11 @@ func TestAnAgentsWriteThatWaitsForAMissingRowIsChargedOnce(t *testing.T) {
 
 	const size = 16 << 10
 	text := strings.Repeat("a", size)
-	if _, err := joinedApplyOps(service, id, []model.EditOp{{Op: "insert", After: "Bob's paragraph.", Markdown: text}}, limitAgent, nil); err != nil {
-		t.Fatalf("an agent's write after a paragraph that this process does not hold: %v", err)
+	if err := joinedWriteContext(loaded, service, func(ctx context.Context) error {
+		_, err := service.ApplyOps(ctx, id, []model.EditOp{{Op: "insert", After: "Bob's paragraph.", Markdown: text}}, limitAgent, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("an agent's write after a paragraph that its open document does not hold: %v", err)
 	}
 	least := opened + size*roomHeapPerStoredByte
 	past := least + size*roomHeapPerStoredByte

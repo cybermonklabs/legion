@@ -258,33 +258,45 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 }
 
 type OutboxRow struct {
-	ID             int64
-	Kind           OutboxKind
-	Issue          string
-	Payload        json.RawMessage
-	Attempts       int
-	NextAt         time.Time
-	LastError      string
-	CreatedAt      time.Time
-	LeaseToken     string
-	LeaseUntil     *time.Time
-	HeldByPause    int64
-	AwaitsPodSince *time.Time
-	Refusals       int
-	StateSeq       int64
-	StateAt        time.Time
-	StateTx        int64
-	FirstPublish   *FirstPublish
+	ID               int64
+	Kind             OutboxKind
+	Issue            string
+	Payload          json.RawMessage
+	Attempts         int
+	NextAt           time.Time
+	LastError        string
+	CreatedAt        time.Time
+	LeaseToken       string
+	LeaseUntil       *time.Time
+	HeldByPause      int64
+	AwaitsPodSince   *time.Time
+	Refusals         int
+	StateSeq         int64
+	StateAt          time.Time
+	StateTx          int64
+	FirstPublish     *FirstPublish
+	TaskCheckFailure *TaskCheckFailure
 }
 
 // FirstPublish is a row's first publication, which each later attempt sends again. Launch is the launch of the role
 // that it is meant for, or 0 where any holder may take it.
 type FirstPublish struct {
-	Message   string `json:"message"`
-	Payload   string `json:"payload"`
-	DedupeKey string `json:"dedupe_key"`
-	Launch    uint64 `json:"launch,omitempty"`
-	Topic     string `json:"topic,omitempty"`
+	Message          string           `json:"message"`
+	Payload          string           `json:"payload"`
+	DedupeKey        string           `json:"dedupe_key"`
+	Launch           uint64           `json:"launch,omitempty"`
+	Topic            string           `json:"topic,omitempty"`
+	QueuedRole       string           `json:"queued_role,omitempty"`
+	TaskNoticeTarget TaskNoticeTarget `json:"task_notice_target,omitzero"`
+}
+
+// TaskNoticeTarget keeps an uncertain send tied to the process it addressed.
+type TaskNoticeTarget struct {
+	claim.TaskLaunch
+	BindingID         string `json:"binding_id"`
+	Session           string `json:"session"`
+	Role              string `json:"role"`
+	WaitingForFailure bool   `json:"waiting_for_failure,omitempty"`
 }
 
 func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (OutboxRow, error) {
