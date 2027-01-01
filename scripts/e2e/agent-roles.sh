@@ -502,9 +502,8 @@ self_test() {
     for i in "${!asked[@]}"; do [ "${got[i]:-}" = "${gave[i]}" ] || amiss "${asked[i]}: want ${gave[i]}, got ${got[i]:-}"; done
   }
 
-  test_commands() {
-    local cases got who what wanted with verbs
-    cases=$(jq -Rnc '[inputs | split("|") | {what: .[0], want: .[1], update: ({sessionUpdate: "tool_call", kind: "execute", status: "completed"} + (.[2] | fromjson))}]' <<'EOF'
+  tool_calls() {
+    cat <<'EOF'
 a command|envoy session list --json|{"name": "Bash", "rawInput": {"command": "envoy session list --json"}}
 a command that Codex wraps|envoy session list|{"name": "exec_command", "rawInput": {"command": "/bin/bash -lc 'envoy session list'"}}
 a command of a tool without a name|envoy session list|{"rawInput": {"command": "envoy session list"}}
@@ -523,9 +522,13 @@ the command of a tool of a plugin||{"name": "mcp__envoy__run", "rawInput": {"com
 a tool of another kind with a command||{"kind": "other", "rawInput": {"command": "envoy session list"}}
 a tool of a plugin that names the command||{"name": "mcp__envoy__list", "kind": "other", "rawInput": {"reason": "envoy session list"}}
 EOF
-    )
+  }
+  test_commands() {
+    local cases got who what wanted with verbs
+    cases=$(tool_calls | jq -Rnc '[inputs | split("|") | {what: .[0], want: .[1], update: ({sessionUpdate: "tool_call", kind: "execute", status: "completed"} + (.[2] | fromjson))}]')
     got=$(jq -c 'to_entries | map({update: (.value.update + {toolCallId: "\(.key)"})})' <<<"$cases" | bun "$client" lines) || got='[]'
-    gives 'the calls of tools' "[$cases, .] | transpose | map({key: .[0].what, value: ([.[1]] | commands(\"envoy\"; \"session list\"))}) | from_entries" \
+    got=$(jq -sc 'transpose | map({key: .[0].what, value: [.[1]]})' <<<"$cases"$'\n'"$got") || got='[]'
+    gives 'the calls of tools' 'map(.value |= commands("envoy"; "session list")) | from_entries' \
       "$got" "$(jq -c 'map({key: .what, value: .want}) | from_entries' <<<"$cases")"
     got=$(jq -nc '[{kind: "execute", name: "Bash", sessionUpdate: "tool_call", rawInput: {}, status: "pending"},
       {rawInput: {command: "dispatch report --body \"$(cat <<'\''X'\''\n{\"summary\": \"a; dispatch plan-register\"}\nX\n)\""}}, {status: "completed"}]
