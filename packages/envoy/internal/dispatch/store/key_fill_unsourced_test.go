@@ -401,6 +401,11 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 				if err := fillAlone(t.Context(), tx, name); err != nil {
 					return unlessForeignKeyHolds(err)
 				}
+				if name == "delivery_intents" {
+					if err := inReplicaRole(t.Context(), tx, unkeyed...); err != nil {
+						return err
+					}
+				}
 				requireClosed("the fill", tx)
 				if err := saveSources(tx); err != nil {
 					return err
