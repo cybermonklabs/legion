@@ -10,8 +10,10 @@ It drives the tester and reviewer through the scripted worker runtime.
   The replacement acknowledges the exact stream sequence that holds the accepted report's subject and bytes.
   One reviewer starts and reads the original handoff with its registered session, and replaying the original report returns the same receipt.
 
-- `excluded-subject-control` observes a consumer with a filter that excludes the report subject.
-  It acknowledges a later stream sequence, so its acknowledgement floor passes the report sequence without acknowledging the report.
+- `excluded-subject-control` starts both consumers at the report's replay sequence.
+  The same observer recognizes the unfiltered consumer's acknowledgement of the report.
+  The filtered consumer acknowledges a later marker.
+  The observer recognizes the marker's acknowledgement and rejects it as an acknowledgement of the report.
 
 The managed job supplies `DATABASE_URL` for an isolated loopback PostgreSQL database.
 A local run can supply `LEGION_TEST_PG_DSN` as for [handoff-records.sh](handoff-records.md).

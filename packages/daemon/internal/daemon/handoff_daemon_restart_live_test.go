@@ -178,7 +178,7 @@ func TestHandoffRecordsAcrossDaemonRestart(t *testing.T) {
 	if err != nil || stored.Sequence != duplicate.Sequence || !bytes.Equal(stored.Data, event.Data) {
 		t.Fatalf("read back the exact republished stream sequence %d: %+v, %v", duplicate.Sequence, stored, err)
 	}
-	checkRestartSubjectExcluded(t, r, stream, stored)
+	checkRestartSubjectExcluded(t, r, stream, stored, acks)
 	var ack map[string]any
 	testwait.Eventually(t, "the replacement daemon to acknowledge this exact stream message", func() bool {
 		info, err := consumer.Info(ctx)
@@ -245,37 +245,70 @@ func restartHandoffAck(entries []map[string]any, consumer, subject string, msg *
 	return entries[at]
 }
 
-func checkRestartSubjectExcluded(t *testing.T, r *handoffRecordsLive, stream jetstream.Stream, target *jetstream.RawStreamMsg) {
+func checkRestartSubjectExcluded(t *testing.T, r *handoffRecordsLive, stream jetstream.Stream, target *jetstream.RawStreamMsg, acks *eventlinetest.Lines) {
 	t.Helper()
 	ctx := t.Context()
-	const name = "handoff-restart-excluded-subject"
-	const subject = "notifications.team.handoff_restart_control"
-	control, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
-		Durable: name, FilterSubject: subject, AckPolicy: jetstream.AckExplicitPolicy, DeliverPolicy: jetstream.DeliverNewPolicy,
-	})
+	const markerSubject = "notifications.team.handoff_restart_control"
+	controls := []struct {
+		name, filter string
+		consumer     jetstream.Consumer
+	}{
+		{name: "handoff-restart-unfiltered"},
+		{name: "handoff-restart-excluded-subject", filter: markerSubject},
+	}
+	for i := range controls {
+		control := &controls[i]
+		consumer, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
+			Durable: control.name, FilterSubject: control.filter, AckPolicy: jetstream.AckExplicitPolicy,
+			DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: target.Sequence,
+		})
+		if err != nil {
+			t.Fatalf("create %s: %v", control.name, err)
+		}
+		control.consumer = consumer
+	}
+	published, err := r.js.Publish(ctx, markerSubject, []byte("acknowledgement floor control"))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("publish the control marker on %s: %v", markerSubject, err)
 	}
-	marker, err := r.js.Publish(ctx, subject, []byte("acknowledgement floor control"))
-	if err != nil {
-		t.Fatalf("publish the control marker on %s: %v", subject, err)
+	marker, err := stream.GetMsg(ctx, published.Sequence)
+	if err != nil || marker.Subject != markerSubject || marker.Sequence <= target.Sequence {
+		t.Fatalf("read the control marker after the report at %d: %+v, %v", target.Sequence, marker, err)
 	}
-	msg, err := control.Next(jetstream.FetchMaxWait(5 * time.Second))
-	if err != nil {
-		t.Fatal(err)
+	for _, control := range controls {
+		want := target
+		if control.filter != "" {
+			want = marker
+		}
+		msg, err := control.consumer.Next(jetstream.FetchMaxWait(5 * time.Second))
+		if err != nil {
+			t.Fatalf("%s did not receive %s at %d: %v", control.name, want.Subject, want.Sequence, err)
+		}
+		meta, err := msg.Metadata()
+		if err != nil {
+			t.Fatalf("read %s delivery metadata: %v", control.name, err)
+		}
+		if err := msg.DoubleAck(ctx); err != nil {
+			t.Fatalf("acknowledge %s at %d: %v", control.name, meta.Sequence.Stream, err)
+		}
+		eventline.NewDurableAck(control.name, msg.Subject(), meta, eventline.AckAck).Write()
+		entries := acks.Entries(t)
+		sawReport := restartHandoffAck(entries, control.name, target.Subject, target) != nil
+		if sawReport != (want == target) {
+			t.Errorf("%s acknowledged %s at %d, report observer matched=%t, want %t for report %s at %d",
+				control.name, msg.Subject(), meta.Sequence.Stream, sawReport, want == target, target.Subject, target.Sequence)
+		}
+		info, err := control.consumer.Info(ctx)
+		if err != nil || info.Config.DeliverPolicy != jetstream.DeliverByStartSequencePolicy ||
+			info.Config.OptStartSeq != target.Sequence || info.Config.FilterSubject != control.filter ||
+			info.AckFloor.Stream != want.Sequence || msg.Subject() != want.Subject ||
+			meta.Sequence.Stream != want.Sequence || !bytes.Equal(msg.Data(), want.Data) ||
+			restartHandoffAck(entries, control.name, want.Subject, want) == nil {
+			t.Errorf("%s received %s at %d and has consumer info %+v, want the exact %s at %d: %v",
+				control.name, msg.Subject(), meta.Sequence.Stream, info, want.Subject, want.Sequence, err)
+		}
+		r.note("%s acknowledged %s at stream sequence %d, report observer matched=%t", control.name, msg.Subject(), meta.Sequence.Stream, sawReport)
 	}
-	meta, err := msg.Metadata()
-	if err != nil || msg.Subject() != subject || meta.Sequence.Stream != marker.Sequence || marker.Sequence <= target.Sequence {
-		t.Fatalf("control received %s at %+v, want %s after the report's sequence %d: %v", msg.Subject(), meta, subject, target.Sequence, err)
-	}
-	if err := msg.DoubleAck(ctx); err != nil {
-		t.Fatal(err)
-	}
-	info, err := control.Info(ctx)
-	if err != nil || info.AckFloor.Stream != marker.Sequence || info.Config.FilterSubject != subject {
-		t.Fatalf("the consumer that excludes %s did not acknowledge the later sequence: %+v, %v", target.Subject, info, err)
-	}
-	r.note("excluded-subject control: %s acknowledged %s at stream sequence %d, above excluded %s at %d", name, subject, marker.Sequence, target.Subject, target.Sequence)
 }
 
 func observeRestartHandoff(items []handoffRecord, receipt report.Receipt) error {
