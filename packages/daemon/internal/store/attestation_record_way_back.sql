@@ -7,3 +7,5 @@ update outbox set payload = jsonb_set(payload, '{tasks}',
   where kind = 'plan_record' and project = '<PROJECT>' and jsonb_path_exists(payload, '$.tasks[*].attesters');
 
 commit;
+
+-- tester19718 edit
