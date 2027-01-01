@@ -10,6 +10,7 @@ mod unchanged;
 
 use incremental::ability::Ability;
 use incremental::clock::Clock;
+use incremental::decide::{self, Decision, Failure, decide, holds};
 use incremental::drive::{End, Now, drive, status_from};
 use incremental::engine::{AllUnits, Engine, OwnNames};
 use incremental::foreseen::{Entry, StartPut};
@@ -1574,42 +1575,66 @@ struct Held {
 }
 
 /// Which of these results holds today, by the engine's rule ([`incremental::decide`]): the first of `held` with which nothing
-/// is wrong. `today` has the host's own questions with the answers of now, all of them: one that only the result or only
-/// today has is another answer. The engine answers each question about the world itself. Gives JSON: `{"use": place}`, or
-/// `{"excluded": why}` or `{"changed": [[question, then, now], ...]}` for the first result, each change in order, or `{}`
-/// where there is none.
+/// is wrong. `today` has the answers of now that the host gives: to all of its own questions, so that one that only the
+/// result or only today has is another answer, and to any other that it knows in its own form, such as a file that it has
+/// hashed. The engine answers the rest. Gives JSON: `{"use": place}`, or for the first result `{"excluded": why}` or
+/// `{"changed": [[question, then, now], ...]}` with each change in the order of its questions, or `{}` where there is none.
 #[pyfunction]
 #[pyo3(signature = (root, held, today, *, key = None, plain = Vec::new()))]
-fn holds_now(py: Python, root: PathBuf, held: &str, today: &str, key: Option<Vec<u8>>, plain: Vec<String>) -> PyResult<String> {
-    use incremental::decide::{Decision, Entry, Failure, decide, holds};
+fn holds_now(
+    py: Python,
+    root: PathBuf,
+    held: &str,
+    today: &str,
+    key: Option<Vec<u8>>,
+    plain: Vec<String>,
+) -> PyResult<String> {
     let key = key_of(key)?;
     let wrong = |error: serde_json::Error| PyValueError::new_err(error.to_string());
     let held: Vec<Held> = serde_json::from_str(held).map_err(wrong)?;
     let today: Vec<(Question, Answer)> = serde_json::from_str(today).map_err(wrong)?;
-    py.detach(|| {
+    let said = py.detach(|| {
         let world = World::new(root).hiding(key, plain);
-        let own: HashMap<&Question, &Answer> = today.iter().map(|(question, answer)| (question, answer)).collect();
-        let now = |question: &Question| match question {
-            Question::Own(..) => own.get(question).map_or(Answer::Absent, |answer| (*answer).clone()),
-            _ => world.answer(question).unwrap_or(Answer::Unknown),
-        };
-        let changes = |of: &Held| {
-            let then: HashSet<&Question> = of.asked.iter().map(|(question, _)| question).collect();
-            let mut found: Vec<(Question, Answer, Answer)> = of.asked.iter().filter_map(|(question, then)| {
-                let now = now(question);
-                (!holds(then, &now)).then(|| (question.clone(), then.clone(), now))
-            }).collect();
-            found.extend(today.iter().filter(|(question, _)| !then.contains(question)).map(|(question, now)| (question.clone(), Answer::Absent, now.clone())));
-            found
-        };
-        let said = match decide(held.iter().map(|of| Entry { excluded: of.excluded.clone(), changed: move || Some(changes(of)).filter(|all| !all.is_empty()) })) {
+        match decide(held.iter().map(|one| decide::Entry {
+            excluded: one.excluded.clone(),
+            changed: || Some(changed_answers(one, &today, &world)).filter(|all| !all.is_empty()),
+        })) {
             Decision::Reuse(place) => serde_json::json!({ "use": place }),
             Decision::Run(None) => serde_json::json!({}),
             Decision::Run(Some(Failure::Excluded(why))) => serde_json::json!({ "excluded": why }),
             Decision::Run(Some(Failure::Changed(all))) => serde_json::json!({ "changed": all }),
-        };
-        Ok(said.to_string())
-    })
+        }
+    });
+    Ok(said.to_string())
+}
+
+/// Each question with another answer now than in `held`, and both answers.
+fn changed_answers(
+    held: &Held,
+    today: &[(Question, Answer)],
+    world: &World,
+) -> Vec<(Question, Answer, Answer)> {
+    let given: HashMap<&Question, &Answer> =
+        today.iter().map(|(asked, now)| (asked, now)).collect();
+    let then: HashSet<&Question> = held.asked.iter().map(|(asked, _)| asked).collect();
+    let now = |asked: &Question| match (given.get(asked), asked) {
+        (Some(now), _) => (*now).clone(),
+        (None, Question::Own(..)) => Answer::Absent,
+        (None, _) => world.answer(asked).unwrap_or(Answer::Unknown),
+    };
+    let of_then = held
+        .asked
+        .iter()
+        .map(|(asked, then)| (asked, then.clone(), now(asked)));
+    let of_now = today
+        .iter()
+        .filter(|(asked, _)| matches!(asked, Question::Own(..)) && !then.contains(asked))
+        .map(|(asked, now)| (asked, Answer::Absent, now.clone()));
+    of_then
+        .chain(of_now)
+        .filter(|(_, then, now)| !holds(then, now))
+        .map(|(asked, then, now)| (asked.clone(), then, now))
+        .collect()
 }
 
 /// When the user gave the result of each of these units, in milliseconds since 1970, where its newest record is of no run

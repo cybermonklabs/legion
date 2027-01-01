@@ -86,6 +86,13 @@ def test_file_that_is_not_there_is_an_answer(module: Any, root: pathlib.Path) ->
     assert said(module, root, [{"asked": [[gone, False]]}], []) == {"changed": [[gone, False, digest("x")]]}
 
 
+def test_answer_that_the_host_gives_for_a_file_takes_the_place_of_the_engines(module: Any, root: pathlib.Path) -> None:
+    held = [{"asked": [[READ, "the host's own hash"]]}]
+    assert said(module, root, held, [[READ, "the host's own hash"]]) == {"use": 0}
+    assert said(module, root, held, []) == {"changed": [[READ, "the host's own hash", digest("1")]]}
+    assert said(module, root, [{"asked": []}], [[READ, "a"], [{"file": "gone"}, "b"]]) == {"use": 0}, "what the result never used"
+
+
 def test_variable_is_compared_without_its_value_being_told(module: Any, root: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
     asked, key = {"variable": "A_PASSWORD"}, bytes(range(32))
     monkeypatch.setenv("A_PASSWORD", "first-password")
