@@ -70,7 +70,10 @@ func (c *coverage) isChanged(answer uint64, list native.SessionListBase, lacks *
 func (c *coverage) isStored(answer, call uint64, list native.SessionListBase, held heldProjects, now time.Time) {
 	a := coverageAnswer{answer: answer, held: held, ownRights: true, at: now}
 	if call > c.signedBy && len(c.signed) > 0 {
-		a.settles, c.freshAt = slices.Clone(c.signed), listNumber{list.LogID, list.ListSeq}
+		a.settles = slices.Clone(c.signed)
+		if c.isFirst {
+			c.freshAt, c.isFirst = listNumber{list.LogID, list.ListSeq}, false
+		}
 	}
 	c.adopts(list, a)
 }
@@ -97,11 +100,8 @@ func (c *coverage) hears(a coverageAnswer) {
 func (c *coverage) waits() bool { return len(c.answers) > 0 }
 
 func (c *coverage) gives(answer uint64, now time.Time) (record string, words []coverageWord) {
-	through := 0
-	for through < len(c.answers) && c.answers[through].answer <= answer {
-		through++
-	}
-	for _, a := range c.answers[:through] {
+	for len(c.answers) > 0 && c.answers[0].answer <= answer {
+		a := c.answers[0]
 		c.misses(a)
 		if a.ownRights {
 			c.last = a.held.names
@@ -111,8 +111,9 @@ func (c *coverage) gives(answer uint64, now time.Time) (record string, words []c
 		for _, l := range a.losses {
 			c.isLost(l.project, l.since)
 		}
+		c.answers = c.answers[1:]
 	}
-	c.answers, c.isUnsaved = c.answers[through:], false
+	c.isUnsaved = false
 	c.forgetsRemovals(now)
 	saved := coverageRecord{Open: map[string]int64{}, Gone: slices.Sorted(maps.Keys(c.gone)), Projects: c.last, Removals: c.removals}
 	for project, since := range c.open {

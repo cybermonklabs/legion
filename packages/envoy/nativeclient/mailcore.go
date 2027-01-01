@@ -119,6 +119,7 @@ func (c *mailCore) settles() {
 		c.box.shuts()
 	}
 	c.list.recordIsRead(c.box.isReadToTheEnd())
+	c.list.unsettled = len(c.lost.signed) > 0
 	c.hearsRemovals()
 }
 
@@ -242,6 +243,9 @@ func (c *mailCore) next(now time.Time) mailDue {
 	if n := due.list.news; n != nil {
 		due.list.news = nil
 		if c.saving == nil || c.saving.number != n.number {
+			if c.saving != nil {
+				c.lost.words = slices.Concat(c.saving.missing, c.lost.words)
+			}
 			record, missing := c.lost.gives(n.answer, now)
 			c.saving = &mailSave{followNews: n, projectRecord: record, missing: missing, removals: c.lost.unrecorded()}
 		}

@@ -195,6 +195,7 @@ type follows struct {
 	reconcile followNeed
 	differs   native.SessionListBase
 	restate   followNeed
+	unsettled bool
 
 	asksHost     bool
 	asked        bool
