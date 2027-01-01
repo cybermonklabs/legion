@@ -41,21 +41,21 @@ type PullRequestCloses interface {
 
 // Reconcile wires the reconcile ticker (five minutes unless TickEvery shortens it) to the
 // database, the GitHub App client and the event broker the issue.deployed events go through
-// (RecordDeployedEvents). A nil GitHub client (no App credentials) leaves it idle, exactly like
-// architecture.Importer and Intake, unless ReadWithoutApp gives it the reader of the intake.
+// (RecordDeployedEvents). A worker without an App can replay kept events through its reader,
+// or replay only the pull request heads it can store without one.
 type Reconcile struct {
 	pool              *store.Pool
 	github            *githubapp.Client
 	withoutApp        *githubapp.Client
+	replayPulls       bool
+	pullReplayAfter   owedPullPosition
 	events            *events.Broker
 	attributor        *Attributor
 	branches          *Branches
 	prCloses          PullRequestCloses
 	ciRepair          *cievents.RepairStep
+	appCoverage       ProjectAppCoverage
 	interval          time.Duration
-	ciResults         *CIResultsRepair
-	PassTimeout       time.Duration
-	PassDeadline      clock.Deadline
 	gitHubReads       githubreads.Recorder
 	mergedHeadRecords CIRecords
 	pushes            PushImports
@@ -85,6 +85,12 @@ func NewReconcile(pool *store.Pool, github *githubapp.Client, broker *events.Bro
 // from GitHub.
 func (r *Reconcile) ReadWithoutApp(reader *githubapp.Client) *Reconcile {
 	r.withoutApp = reader
+	return r
+}
+
+// ReplayPullRequestsWithoutReader runs the kept pull request pass for a worker with a pull request intake.
+func (r *Reconcile) ReplayPullRequestsWithoutReader(enabled bool) *Reconcile {
+	r.replayPulls = enabled
 	return r
 }
 
@@ -154,19 +160,26 @@ func (r *Reconcile) tickInterval() time.Duration {
 	return ReconcileInterval
 }
 
-// HasApp reports whether a GitHub App key is configured. Without one, a pass only does the work of
-// the kept events, and needs the reader of ReadWithoutApp for it.
+// HasApp reports whether a GitHub App key is configured.
 func (r *Reconcile) HasApp() bool {
 	return r != nil && r.github != nil
 }
 
 const deliveryReconcileLease = "delivery-reconcile"
 
+const PullReplayLease = "delivery-pull-replay"
+
+func (r *Reconcile) pullReplayOnly() bool {
+	return r.replayPulls && r.withoutApp == nil && !r.HasApp()
+}
+
 func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
-	idle := !r.HasApp() && r.withoutApp == nil
+	idle := !r.HasApp() && r.withoutApp == nil && !r.replayPulls
 	switch {
 	case idle:
 		slog.Info("dispatch delivery: no GitHub App key — the reconcile is idle")
+	case r.replayPulls && r.withoutApp == nil && !r.HasApp():
+		slog.Info("dispatch delivery: the reconcile replays kept pull request events without a GitHub reader")
 	case !r.HasApp():
 		slog.Info("dispatch delivery: no GitHub App key — the reconcile only does the work of the kept events")
 	}
@@ -174,7 +187,11 @@ func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 }
 
 func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time.Time) {
-	duty.ExclusiveFenced(ctx, nil, leases, deliveryReconcileLease, due, duty.LeasePeriod(r.tickInterval()), r.runOnce)
+	name := deliveryReconcileLease
+	if r.pullReplayOnly() {
+		name = PullReplayLease
+	}
+	duty.ExclusiveFenced(ctx, nil, leases, name, due, duty.LeasePeriod(r.tickInterval()), r.runOnce)
 }
 
 func (r *Reconcile) runOnce(ctx context.Context) {
@@ -193,10 +210,13 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if r.prCloses != nil {
 		closeErr = r.prCloses.ClosePass(ctx, now)
 	}
-	r.repairCIResults(ctx, now)
 	r.runCIRepair(caller)
 	r.retireJobConsumer(ctx)
 	r.pruneReceipts(ctx, now)
+	coverageCtx, cancelCoverage := context.WithTimeout(ctx, time.Minute)
+	r.appCoverage.Check(coverageCtx, now, r.pool, r.github, r.logger(), "dispatch delivery")
+	cancelCoverage()
+	r.pruneChangeLog(ctx)
 	_, replayErr := r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsUnused), now, false, nil)
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
@@ -293,17 +313,14 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if err := RecordReconcileSuccess(ctx, r.pool, now); err != nil {
 		slog.Error("dispatch delivery: record reconcile success", "error", err)
 	}
-	if _, err := PruneChanges(ctx, r.pool); err != nil {
-		slog.Error("dispatch: delivery prune changes failed", "error", err)
-	}
 }
 
 func (r *Reconcile) pruneDeliveries(ctx context.Context, now time.Time) {
 	if _, err := PruneAppliedDeliveries(ctx, r.pool, now.Add(-AppliedDeliveriesKept)); err != nil {
 		slog.Error("dispatch delivery: prune the applied deliveries", "error", err)
 	}
-	if err := r.expireOwedDeliveries(ctx, now.Add(-BackfillWindow)); err != nil {
-		slog.Error("dispatch delivery: expire owed deliveries", "error", err)
+	if err := r.expireOwedDeliveries(ctx, now.Add(-owedEnvelopeLifetime)); err != nil {
+		r.logger().Error("dispatch delivery: expire owed deliveries", "error", err)
 	}
 }
 
@@ -313,11 +330,37 @@ func (r *Reconcile) pruneReceipts(ctx context.Context, now time.Time) {
 	}
 }
 
+func (r *Reconcile) pruneChangeLog(ctx context.Context) {
+	if _, err := PruneChanges(ctx, r.pool); err != nil {
+		slog.Error("dispatch delivery: prune the change log", "error", err)
+	}
+}
+
 func (r *Reconcile) passWithoutApp(ctx context.Context, now time.Time) {
 	ctx = githubrate.WithCaller(ctx, string(githubreads.DeliveryReconcile))
+	if r.withoutApp == nil {
+		if !r.replayPulls {
+			return
+		}
+		if _, err := duty.ExecFenced(ctx, r.pool, `
+			delete from applied_deliveries a
+			where a.effect = $1 and a.applied_at < $2 and not exists (
+				select from delivery_owed_envelopes o where o.delivery_guid = a.delivery_id
+			)`, effectPullRequestEvent, now.Add(-AppliedDeliveriesKept)); err != nil {
+			r.logger().Error("dispatch delivery: prune applied pull request events", "error", err)
+		}
+		if err := r.expireOwedDeliveries(ctx, now.Add(-BackfillWindow)); err != nil {
+			r.logger().Error("dispatch delivery: expire owed pull request events", "error", err)
+		}
+		if err := r.replayOwedPullHeads(ctx, now); err != nil {
+			r.logger().Error("dispatch delivery: replay owed pull request heads", "error", err)
+		}
+		return
+	}
 	r.pruneDeliveries(ctx, now)
 	r.retireJobConsumer(ctx)
 	r.pruneReceipts(ctx, now)
+	r.pruneChangeLog(ctx)
 	_, replayErr := r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsUnused), now, false, nil)
 	settings, err := GetSettings(ctx, r.pool)
 	switch {
@@ -403,11 +446,15 @@ func boundedFanOut[T any](ctx context.Context, concurrency int, items []T, fn fu
 const reconcilePartialConcurrency = 8
 
 func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
-	partials, err := ListPartialPullRequests(ctx, r.pool)
+	now := r.clock.Now()
+	partials, err := ListPartialPullRequests(ctx, r.pool, now)
 	if err != nil {
 		return fmt.Errorf("list partial pull requests: %w", err)
 	}
-	if err := boundedFanOut(ctx, reconcilePartialConcurrency, partials, r.completePartialPullRequest); err != nil {
+	complete := func(ctx context.Context, pr DeliveryPullRequest) error {
+		return r.completePartialPullRequest(ctx, pr, now)
+	}
+	if err := boundedFanOut(ctx, reconcilePartialConcurrency, partials, complete); err != nil {
 		return fmt.Errorf("rate-limited completing partial pull requests: %w", err)
 	}
 	return nil
@@ -549,7 +596,7 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 	return nil
 }
 
-func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryPullRequest) error {
+func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryPullRequest, now time.Time) error {
 	owner, repo, err := refs.SplitGitHubRepo(pr.Repo)
 	if err != nil {
 		slog.Warn("dispatch delivery: partial pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
@@ -569,9 +616,11 @@ func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryP
 		}
 		slog.Warn("dispatch delivery: complete partial pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
 		githubreads.NoteFailuref(ctx, "complete partial pull request %s #%d: %w", pr.Repo, pr.Number, err)
+		r.backOffPartial(ctx, pr, now)
 		return nil
 	}
 	if fetched.MergedAt == nil {
+		r.backOffPartial(ctx, pr, now)
 		return nil
 	}
 	if _, err := r.attributor.completePullRequest(ctx, r.clock, r.pool, r.github, owner, repo, pr.Repo, pr.Number, fetched, nil, nil); err != nil {
@@ -579,10 +628,20 @@ func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryP
 			slog.Warn("dispatch delivery: stopped completing partial pull requests: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
 			return limited
 		}
-		slog.Warn("dispatch delivery: complete partial pull request; it stays partial for the next pass", "repo", pr.Repo, "number", pr.Number, "error", err)
+		slog.Warn("dispatch delivery: complete partial pull request; it stays partial, read again after a back-off", "repo", pr.Repo, "number", pr.Number, "error", err)
 		githubreads.NoteFailuref(ctx, "complete partial pull request %s #%d: %w", pr.Repo, pr.Number, err)
+		r.backOffPartial(ctx, pr, now)
 	}
 	return nil
+}
+
+func (r *Reconcile) backOffPartial(ctx context.Context, pr DeliveryPullRequest, now time.Time) {
+	if ctx.Err() != nil {
+		return
+	}
+	if err := backOffPartialPullRequest(ctx, r.pool, pr.Repo, pr.Number, now); err != nil {
+		slog.Warn("dispatch delivery: back off a partial pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
+	}
 }
 
 const runsWindow = 100

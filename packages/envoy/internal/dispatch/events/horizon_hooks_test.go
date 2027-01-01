@@ -281,16 +281,7 @@ func TestHorizonACallerWhoseObservationsStarterLeftBeforeItHadAConnectionStartsA
 	t.Parallel()
 	ctx := t.Context()
 	db, batches := holdingScriptedHorizonDB(nil, scriptedObservation{newest: 8, xid: 101, selfProves: true})
-	waiting := make(chan struct{})
-	var acquires atomic.Int32
-	db.acquiring = func(ctx context.Context) error {
-		if acquires.Add(1) > 1 {
-			return nil
-		}
-		close(waiting)
-		<-ctx.Done()
-		return ctx.Err()
-	}
+	waiting := holdFirstConnection(db)
 	horizon := newHeldHorizon(db)
 	parked := make(chan struct{}, 1)
 	horizon.afterObservationParked = func() { parked <- struct{}{} }
@@ -308,6 +299,53 @@ func TestHorizonACallerWhoseObservationsStarterLeftBeforeItHadAConnectionStartsA
 	}
 	if got := batches.Load(); got != 1 {
 		t.Fatalf("sent %d batches, want 1: the second observation's, and none of the first, whose starter left before it had a connection", got)
+	}
+}
+
+func holdFirstConnection(db *scriptedHorizonDB) (waiting <-chan struct{}) {
+	held := make(chan struct{})
+	var acquires atomic.Int32
+	db.acquiring = func(ctx context.Context) error {
+		if acquires.Add(1) > 1 {
+			return nil
+		}
+		close(held)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return held
+}
+
+func TestHorizonAStarterThatLeftTakesNoAnswerOfAnotherCaller(t *testing.T) {
+	t.Parallel()
+	for range 20 { // a starter that finds both its end and its observation's end picks either
+		db, _ := holdingScriptedHorizonDB(nil, scriptedObservation{newest: 8, xid: 101, selfProves: true})
+		waiting, held, released := holdFirstConnection(db), make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(released) })
+		t.Cleanup(release)
+		var starts atomic.Int32
+		horizon := newHeldHorizon(db)
+		horizon.afterObservationStarted = func() {
+			if starts.Add(1) == 1 {
+				close(held)
+				<-released
+			}
+		}
+		leaving, leave := context.WithCancel(t.Context())
+		left, other := make(chan observeAnswer, 1), make(chan observeAnswer, 1)
+		go observeInto(leaving, horizon, 0, left)
+		testwait.Receive(t, "the starter to have started its observation", held)
+		testwait.Receive(t, "the starter's observation to wait for a connection", waiting)
+		leave()
+		go observeInto(t.Context(), horizon, 0, other)
+		got := testwait.Receive(t, "the other caller's observe to return", other)
+		release()
+		if got.err != nil {
+			t.Fatalf("observe of the other caller = %v, want its own observation's answer", got.err)
+		}
+		if got := testwait.Receive(t, "the starter's observe to return", left); !errors.Is(got.err, context.Canceled) {
+			t.Fatalf("observe of a starter that left = observation %d, %v; want its own cancellation", got.number, got.err)
+		}
 	}
 }
 
@@ -681,8 +719,9 @@ func TestHorizonAnObservationOnTheDatabaseRunsPastItsCallersCancellation(t *test
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := testwait.Context(t)
+	observation := storetest.NewRunningStatements(pausedObservationStatement)
+	db := &pausedHorizonDB{Pool: storetest.Traced(t, database.Pool, observation, nil)}
 	gate := holdObservationGate(ctx, t, database)
-	db := &pausedHorizonDB{Pool: database.Pool}
 	db.armed.Store(true)
 	horizon := newHeldHorizon(db)
 	parked := make(chan struct{}, 1)
@@ -691,7 +730,7 @@ func TestHorizonAnObservationOnTheDatabaseRunsPastItsCallersCancellation(t *test
 		_, _, err := horizon.observe(ctx, 0, &ownRuns{})
 		return err
 	})
-	awaitObservationAtGate(ctx, t, database, "between its two reads")
+	awaitObservationAtGate(t, gate, observation, nil, "between its two reads")
 	joined := make(chan observeAnswer, 1)
 	go observeInto(ctx, horizon, 0, joined)
 	testwait.Receive(t, "the other caller to park on the observation at the gate", parked)
@@ -881,6 +920,7 @@ type overdueStarter struct {
 	persistHeldHorizon
 	answers chan observeAnswer
 	release func()
+	first   *horizonFlight
 }
 
 func startOverdueStarter(ctx context.Context, t *testing.T, script ...scriptedObservation) overdueStarter {
@@ -905,12 +945,12 @@ func startOverdueStarter(ctx context.Context, t *testing.T, script ...scriptedOb
 	testwait.Receive(t, "observation 1's statement to reach the database", hold.entered)
 	testwait.Receive(t, "the caller that started observation 1 to enter afterObservationStarted", entered)
 	rig.horizon.mu.Lock()
-	first := rig.horizon.inFlight
+	rig.first = rig.horizon.inFlight
 	rig.horizon.mu.Unlock()
 	bound := horizonTestStart.Add(horizonObservationBound)
 	rig.fake.AwaitArmedAt(t, "observation 1's bound", bound)
 	rig.fake.Set(bound)
-	testwait.Receive(t, "observation 1 to go overdue at its bound", first.overdue)
+	testwait.Receive(t, "observation 1 to go overdue at its bound", rig.first.overdue)
 	close(hold.release)
 	testwait.Receive(t, "observation 1's run to reach its persist write", rig.persistEntered)
 	return rig
@@ -952,6 +992,29 @@ func TestHorizonAStarterWokenByItsObservationsBoundWaitsForItsPersistWriteWhenAN
 	rig.releasePersist()
 	if got := testwait.Receive(t, "the caller that started observation 1 to return once its run has ended", rig.answers); got.err != nil || got.number != 2 {
 		t.Fatalf("observe of the caller that started observation 1 = observation %d, %v; want observation 2, the newest ended", got.number, got.err)
+	}
+}
+
+func TestHorizonAStarterThatLeftItsOverdueObservationTakesNoNewerAnswer(t *testing.T) {
+	t.Parallel()
+	for range 20 { // a starter that finds its end, its observation's end and its bound picks any of them
+		starting, leave := context.WithCancel(t.Context())
+		rig := startOverdueStarter(starting, t,
+			scriptedObservation{newest: 8, xid: 102, selfProves: true},
+			scriptedObservation{newest: 9, xid: 103, selfProves: true},
+		)
+		newer := make(chan observeAnswer, 1)
+		go observeInto(t.Context(), rig.horizon, 1, newer)
+		if got := testwait.Receive(t, "the caller that needs an observation above 1 to return", newer); got.err != nil || got.number != 2 {
+			t.Fatalf("observe after observation 1 = observation %d, %v; want observation 2", got.number, got.err)
+		}
+		rig.releasePersist()
+		testwait.Receive(t, "observation 1's run to end", rig.first.finished)
+		leave()
+		rig.release()
+		if got := testwait.Receive(t, "the caller that started observation 1 to return", rig.answers); !errors.Is(got.err, context.Canceled) {
+			t.Fatalf("observe of a starter that left its overdue observation = observation %d, %v; want its own cancellation", got.number, got.err)
+		}
 	}
 }
 

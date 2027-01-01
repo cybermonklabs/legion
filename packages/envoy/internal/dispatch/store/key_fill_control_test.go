@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -89,7 +90,7 @@ func TestAnotherMigrateKeepsWhatTheOperatorChose(t *testing.T) {
 func TestKeyFillsAreNotDoneWhilePausedOrWithAStepLeftOrWithoutTheirControl(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatalf("fill the keys: %v", err)
 	}
 	for _, step := range []struct {
@@ -159,7 +160,7 @@ func TestABackgroundBatchIsPacedWhetherOrNotItFailed(t *testing.T) {
 func TestNoRequestReadsOrChangesThePauseOfTheKeyFill(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	request, err := OpenRequestPool(t.Context(), database.Pool)
+	request, err := openRequestPoolAtItsShare(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatalf("open the request pool: %v", err)
 	}
@@ -170,7 +171,7 @@ func TestNoRequestReadsOrChangesThePauseOfTheKeyFill(t *testing.T) {
 		`update public.key_fill_control set paused = false`,
 		`delete from public.key_fill_control`,
 	} {
-		if _, err := request.Exec(ctx, statement); !ReadSQLState(err).Is("42501") {
+		if _, err := request.Exec(ctx, statement); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 			t.Errorf("%s in a request: %v, want SQLSTATE 42501", statement, err)
 		}
 	}
@@ -199,10 +200,10 @@ func TestTheKeyFillHasOnePause(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	for _, row := range []struct{ statement, state string }{
-		{`insert into key_fill_control (paused) values (true)`, "23505"},
-		{`insert into key_fill_control (singleton, paused) values (false, true)`, "23514"},
-		{`update key_fill_control set paused = null`, "23502"},
-		{`update key_fill_control set go_on = null`, "23502"},
+		{`insert into key_fill_control (paused) values (true)`, pgerrcode.UniqueViolation},
+		{`insert into key_fill_control (singleton, paused) values (false, true)`, pgerrcode.CheckViolation},
+		{`update key_fill_control set paused = null`, pgerrcode.NotNullViolation},
+		{`update key_fill_control set go_on = null`, pgerrcode.NotNullViolation},
 	} {
 		if _, err := database.Pool.Exec(t.Context(), row.statement); !ReadSQLState(err).Is(row.state) {
 			t.Errorf("%s: %v, want SQLSTATE %s", row.statement, err, row.state)
@@ -214,13 +215,13 @@ func TestTheKeyFillTakesOnlyAPaceInBounds(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	for _, row := range []struct{ pace, state string }{
-		{`duty = 0`, "23514"},
-		{`duty = 0.0009`, "23514"},
-		{`duty = 1.5`, "23514"},
-		{`duty = 'NaN'`, "23514"},
-		{`duty = null`, "23502"},
-		{`wal_bytes_per_second = 0`, "23514"},
-		{`wal_bytes_per_second = null`, "23502"},
+		{`duty = 0`, pgerrcode.CheckViolation},
+		{`duty = 0.0009`, pgerrcode.CheckViolation},
+		{`duty = 1.5`, pgerrcode.CheckViolation},
+		{`duty = 'NaN'`, pgerrcode.CheckViolation},
+		{`duty = null`, pgerrcode.NotNullViolation},
+		{`wal_bytes_per_second = 0`, pgerrcode.CheckViolation},
+		{`wal_bytes_per_second = null`, pgerrcode.NotNullViolation},
 	} {
 		if _, err := database.Pool.Exec(t.Context(), `update key_fill_control set `+row.pace); !ReadSQLState(err).Is(row.state) {
 			t.Errorf("a pace of %s: %v, want SQLSTATE %s", row.pace, err, row.state)

@@ -23,6 +23,7 @@ import (
 )
 
 func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T) {
+	t.Parallel()
 	const (
 		repo = "acme/widgets"
 		pull = 70
@@ -40,6 +41,7 @@ func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T
 		{name: "report without a pull request", pullHead: apitest.TaskWorkflowHead, attributed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
 			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 			if _, err := rig.Database.Pool.Exec(t.Context(), `
@@ -128,6 +130,7 @@ func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T
 }
 
 func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) {
+	t.Parallel()
 	const repo, number, repositoryID = "acme/widgets", 70, int64(31)
 	pullID := apitest.TestPullID(repositoryID, number)
 	for _, tc := range []struct {
@@ -142,6 +145,7 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 		{name: "missing original identity", unidentified: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
 			f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
 			rig.ServeRepositoryRead(repo)
@@ -459,6 +463,7 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 }
 
 func TestAPlacementReportChecksTheIdentityRecordedAtLaunch(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		atLaunch bool
@@ -474,6 +479,7 @@ func TestAPlacementReportChecksTheIdentityRecordedAtLaunch(t *testing.T) {
 		{name: "original pull observed under a renamed repository", atLaunch: true, rename: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "source", "role": "implementer", "merges": true},
 				map[string]any{"id": "dependent", "role": "implementer", "needs": []string{"source"}})
 			apitest.SeedExec(t, f.Database, "record the protected default branch", `insert into merge_window_repositories

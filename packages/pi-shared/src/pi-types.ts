@@ -63,12 +63,12 @@ export interface SessionContext {
     readonly getSessionFile: () => string | undefined;
     readonly ensureOnDisk: () => Promise<void>;
     readonly getBranch?: () => readonly unknown[];
+    readonly getBranchView?: () => readonly unknown[];
     readonly getLeafId?: () => string | null;
     readonly getEntry?: (id: string) => unknown;
     readonly getEntries: () => readonly unknown[];
+    readonly getEntriesView?: () => readonly unknown[];
     readonly loadedMalformedRecords?: number;
-    readonly loadHistory?: () => Promise<void>;
-    readonly isHistoryLoaded?: () => boolean;
     readonly flushSyncThenConfirm?: () => Promise<void> | undefined;
     readonly getJournalBinding?: () => JournalBinding;
     readonly getEntryReference?: (binding: JournalBinding, entryId: string) => EntryReference;

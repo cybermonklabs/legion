@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 
@@ -27,6 +28,7 @@ import (
 )
 
 func TestWorkflowSnapshotReadsIssueStatusLabelsRankAndActiveBlockers(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	key := rig.Issue.Key
 	blocker := testserver.NewRule7Issue(t, rig, "Actual blocker")
@@ -159,8 +161,10 @@ func TestACheckedAdmissionIsJudgedAsItsCall(t *testing.T) {
 }
 
 func TestCheckedAdmissionStatusWriteRefusesAReopenedBlockerAndReplaysItsReceipt(t *testing.T) {
+	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
+			t.Parallel()
 			checkAdmissionStatusReplay(t, version)
 		})
 	}
@@ -387,27 +391,29 @@ func TestWorkflowSnapshotRetainsRoleOfNeverLaunchedCancelledTask(t *testing.T) {
 }
 
 func TestWorkflowSnapshotKeepsTheSelectedCIFailureLogLink(t *testing.T) {
+	t.Parallel()
 	const firstURL = "https://github.com/acme/widgets/actions/runs/101/job/200"
 	const otherURL = "https://github.com/acme/widgets/actions/runs/102/job/201"
 	const firstJob = "Linux / verify (Go 1.27)"
 	const otherJob = "Linux / rerun"
-	jsonStringOrNull := func(value string) string {
-		t.Helper()
-		if value == "" {
-			return "null"
-		}
-		encoded, err := json.Marshal(value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(encoded)
-	}
 	for _, item := range []struct{ name, logURL, job string }{
 		{"selected job and URL", firstURL, firstJob},
 		{"selected job without a URL", "", firstJob},
 		{"unavailable job and URL", "", ""},
 	} {
 		t.Run(item.name, func(t *testing.T) {
+			t.Parallel()
+			jsonStringOrNull := func(value string) string {
+				t.Helper()
+				if value == "" {
+					return "null"
+				}
+				encoded, err := json.Marshal(value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(encoded)
+			}
 			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask())
 			join := f.Take(t, "join", f.Team)
 			f.ReportJoin(t, join, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
@@ -415,9 +421,9 @@ func TestWorkflowSnapshotKeepsTheSelectedCIFailureLogLink(t *testing.T) {
 				t.Helper()
 				result := apitest.PlacedResult("build", "ci", "fail", head)
 				result.ID = resultID
-				state := delivery.StateAtSubjectForTest(apitest.StateCheckBlock("build", apitest.CheckStatesJob), *core.NewCheckStateSubjectForTest(core.CheckStateSubjectFieldsForTest{
-					Repo: apitest.SettlementRepo, Head: head, PullRequests: []core.CheckStatePullRequestForTest{*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: apitest.SettlementPull})},
-				}), *core.NewCheckStateCIForTest(core.CheckStateCIFieldsForTest{Ci: &model.CheckCI{Run: job, Result: result.ID, State: "fail", Case: "failure", URL: logURL}, Result: &result}),
+				state := delivery.StateAtSubjectForTest(apitest.StateCheckBlock("build", apitest.CheckStatesJob), *checkkit.NewCheckStateSubjectForTest(checkkit.CheckStateSubjectFieldsForTest{
+					Repo: apitest.SettlementRepo, Head: head, PullRequests: []checkkit.CheckStatePullRequestForTest{*checkkit.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: apitest.SettlementPull})},
+				}), *checkkit.NewCheckStateCIForTest(core.CheckStateCIFieldsForTest{Ci: &model.CheckCI{Run: job, Result: result.ID, State: "fail", Case: "failure", URL: logURL}, Result: &result}),
 					true, []displaymodel.CheckResult{result})
 				if (*delivery.CheckStateAtStateForTest(&state)) != "no" || (*delivery.CheckStateAtReasonForTest(&state)) != "fail" || delivery.CheckStateAtCiCaseForTest(&state) != "failure" {
 					t.Fatalf("the CI fixture did not derive a failed selected check: %+v", state)

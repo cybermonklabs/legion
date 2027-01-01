@@ -42,7 +42,7 @@ func TestAKeylessReaderConfirmsAKeyedDirectSendAndPreservesItsFirstHandling(t *t
 		t.Fatal(err)
 	}
 	raw, err := reader.JS().GetMsg(Stream, ack.Sequence, nats.Context(ctx))
-	if err != nil || !canonicalStorageID(raw.Header.Get(nats.MsgIdHdr)) {
+	if err != nil || !KeyedMessageID(raw.Header.Get(nats.MsgIdHdr)) {
 		t.Fatalf("direct send did not use keyed storage: %v", err)
 	}
 	streamID, err := reader.StreamID(ctx)
@@ -69,7 +69,7 @@ func TestAKeylessReaderConfirmsAKeyedDirectSendAndPreservesItsFirstHandling(t *t
 	}
 	for _, subject := range []string{DirectSendReceiptPrefix + "origin." + attempt.suffix(), DirectSendReceiptPrefix + "handled." + attempt.suffix() + "." + pub.suffix()} {
 		stored, err := reader.LastStoredMessage(ctx, subject)
-		if err != nil || !canonicalStorageID(stored.MsgID) || stored.MsgID == subject {
+		if err != nil || !KeyedMessageID(stored.MsgID) || stored.MsgID == subject {
 			t.Fatalf("clear direct record ID %q: %v", stored.MsgID, err)
 		}
 	}

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A daemon boot that runs another release than the project's last boot again repairs the open production checks, as it did before scheduling moved to Dispatch tasks.
+  It gives an open look that has no look id an id of its own and queues that look's start, so the first look of a check that an upgrade made from a saved wait of a done issue runs.
+time: 2026-12-31T04:09:01Z
+custom:
+  Issue: INFRA-10405

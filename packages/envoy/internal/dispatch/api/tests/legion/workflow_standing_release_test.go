@@ -19,6 +19,7 @@ import (
 )
 
 func TestTaskStopKeepsItsSelectedPassButRefusesItsLaunchUntilRelease(t *testing.T) {
+	t.Parallel()
 	work := map[string]any{"id": "work", "role": "implementer", "merges": false}
 	join := apitest.JoinedTask()
 	join["needs"] = []string{"work"}
@@ -102,6 +103,7 @@ func TestTaskStopKeepsItsSelectedPassButRefusesItsLaunchUntilRelease(t *testing.
 }
 
 func TestTaskStoppedPassLosesStandingWhenItsInputChanges(t *testing.T) {
+	t.Parallel()
 	work := map[string]any{"id": "work", "role": "implementer", "merges": false}
 	join := apitest.JoinedTask()
 	join["needs"] = []string{"work"}

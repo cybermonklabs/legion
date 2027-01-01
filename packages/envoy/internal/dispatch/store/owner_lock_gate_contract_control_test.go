@@ -2,14 +2,13 @@ package store
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -59,11 +58,11 @@ func TestTheOwnerLockGateContractDrainBypassBreaksTheStagedOldBody(t *testing.T)
 		t.Fatal(err)
 	}
 	err := call.finish(t)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || (pgErr.Code != "42P01" && pgErr.Code != "42883") {
+	state := ReadSQLState(err)
+	if !state.Is(pgerrcode.UndefinedTable, pgerrcode.UndefinedFunction) {
 		t.Fatalf("the resumed old body answered %v, want a missing helper or relation", err)
 	}
-	t.Logf("drain-bypass control: SQLSTATE=%s where=%s error=%v", pgErr.Code, pgErr.Where, err)
+	t.Logf("drain-bypass control: SQLSTATE=%s where=%s error=%v", state.PgError().Code, state.PgError().Where, err)
 }
 
 func TestTheOwnerLockGateContractHarnessDetectsTheFleetTableDeadlock(t *testing.T) {
@@ -95,7 +94,7 @@ func TestTheOwnerLockGateContractHarnessDetectsTheFleetTableDeadlock(t *testing.
 		_, err := runner.applyMigrationOnce(ctx, runner.locking, migrations, migration, nil)
 		finished <- err
 	}()
-	if err, early := awaitBlockedBy(t, database, reader.Conn().PgConn().PID(), pid, finished); early {
+	if err, early := awaitBlockedBy(t, database, BackendPID(reader), pid, finished); early {
 		t.Fatalf("the planted contraction did not wait on dashboard_builds: %v", err)
 	}
 	var held bool
@@ -108,10 +107,9 @@ func TestTheOwnerLockGateContractHarnessDetectsTheFleetTableDeadlock(t *testing.
 	migrationErr := testwait.Receive(t, "the planted contraction to finish", finished)
 	deadlocked := false
 	for _, err := range []error{readErr, migrationErr} {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) {
-			t.Logf("fleet-table-deadlock control: SQLSTATE=%s detail=%s", pgErr.Code, pgErr.Detail)
-			deadlocked = deadlocked || pgErr.Code == "40P01"
+		if state := ReadSQLState(err); state.PgError() != nil {
+			t.Logf("fleet-table-deadlock control: SQLSTATE=%s detail=%s", state.PgError().Code, state.PgError().Detail)
+			deadlocked = deadlocked || state.Is(pgerrcode.DeadlockDetected)
 		} else if err != nil {
 			t.Fatal(err)
 		}
@@ -160,7 +158,7 @@ func TestTheOwnerLockGateContractSQLGuardsOlderMigrationTools(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				_, applyErr = tx.Exec(ctx, string(private[contract].Data))
+				_, applyErr = pgxConnOf(tx).Exec(ctx, string(private[contract].Data))
 				if err := tx.Rollback(ctx); err != nil {
 					t.Fatal(err)
 				}
@@ -178,7 +176,7 @@ func TestTheOwnerLockGateContractSQLGuardsOlderMigrationTools(t *testing.T) {
 				}
 				return
 			}
-			if !ReadSQLState(applyErr).Is("55000") {
+			if !ReadSQLState(applyErr).Is(pgerrcode.ObjectNotInPrerequisiteState) {
 				t.Fatalf("the SQL guard answered %v, want SQLSTATE 55000 before any drop", applyErr)
 			}
 			if after := ownerLockGateContractSnapshot(t, database); after != before {

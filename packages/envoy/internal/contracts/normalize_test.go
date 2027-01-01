@@ -1695,7 +1695,7 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunWithAPullRequestIsRelayed(t *tes
 	}
 }
 
-func TestGithubEnvelopesCIResultsWorkflowRunWithAPullRequestIsRelayed(t *testing.T) {
+func TestRetiredResultsWorkflowsFollowTheOrdinaryWorkflowRelayRules(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, fixture, path, event, branch string
@@ -1703,7 +1703,7 @@ func TestGithubEnvelopesCIResultsWorkflowRunWithAPullRequestIsRelayed(t *testing
 	}{
 		{
 			name: "a scheduled run of ci-results.yaml on main", fixture: "workflow-run-default-branch-schedule",
-			path: CIResultsPath, event: "schedule", branch: "main",
+			path: ".github/workflows/ci-results.yaml", event: "schedule", branch: "main",
 			topics: []string{
 				"notifications.github.cybermonklabs.legion.default_branch.workflow.ci-results_yaml.completed.schedule",
 				"notifications.github.cybermonklabs.legion.workflow.ci-results_yaml.completed",
@@ -1711,8 +1711,7 @@ func TestGithubEnvelopesCIResultsWorkflowRunWithAPullRequestIsRelayed(t *testing
 		},
 		{
 			name: "a push run of ci-results-push.yaml on a branch", fixture: "workflow-run-other-branch-dispatch",
-			path: CIResultsPushPath, event: "push", branch: "acme-1-browser-shards",
-			topics: []string{"notifications.github.cybermonklabs.legion.workflow.ci-results-push_yaml.completed"},
+			path: ".github/workflows/ci-results-push.yaml", event: "push", branch: "acme-1-browser-shards",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2748,6 +2747,7 @@ func TestAWorkflowFileNameIsOneValidSubjectSegment(t *testing.T) {
 	for _, tc := range []struct{ file, want string }{
 		{"my ci.yml", "notifications.github.acme.widgets.workflow.my_ci_yml.completed"},
 		{"a\tb\nc*d>e.yml", "notifications.github.acme.widgets.workflow.a_b_c_d_e_yml.completed"},
+		{"my\u00a0ci\u2028\x01.yml", "notifications.github.acme.widgets.workflow.my_ci___yml.completed"},
 	} {
 		item := GithubEnvelope(GithubEnvelopeInput{Event: "workflow_run", Delivery: "d", EventID: "e", TraceID: "t", Body: map[string]any{
 			"action":     "completed",

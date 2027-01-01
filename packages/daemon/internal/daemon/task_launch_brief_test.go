@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -77,6 +79,55 @@ func TestTaskLaunchDeliversSelectedBriefAndExactEvidence(t *testing.T) {
 	}
 	if gotCount := strings.Count(got, "Review found an early retry."); gotCount != 1 {
 		t.Errorf("worker saw the named review %d times, want once:\n%s", gotCount, got)
+	}
+}
+
+func TestTaskLaunchBriefNamesTheSelectedHandoff(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-209"
+	const body = "{\"summary\":\"The original tester report.\"}\n"
+	const handoffLine = "Handoff 2ce08798-7bd6-4626-9cc1-30e70533b004 from session ses-original-tester. " +
+		"Read it with `dispatch handoff-read --issue LEGION-209 --phase test --version 3`."
+	original := report.Receipt{
+		ID: "test-receipt", Issue: issue, Run: "test-attempt", Launch: 2, Session: "ses-original-tester",
+		HandoffID: "2ce08798-7bd6-4626-9cc1-30e70533b004", HandoffVersion: 3,
+		Facts: report.Facts{Summary: "The checks pass.", Body: body},
+	}
+	for _, tc := range []struct {
+		name      string
+		receipt   report.Receipt
+		reference bool
+	}{
+		{"retained handoff", original, true},
+		{"version unknown", report.Receipt{ID: original.ID, Issue: issue, Run: original.Run, Launch: 2,
+			Session: original.Session, HandoffID: original.HandoffID, Facts: original.Facts}, false},
+		{"no handoff ID", report.Receipt{ID: original.ID, Issue: issue, Run: original.Run, Launch: 2,
+			Session: original.Session, HandoffVersion: 3, Facts: original.Facts}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			attempt := dispatch.WorkflowAttempt{ID: "review-attempt", TaskKey: "default/review",
+				Definition: dispatch.WorkflowTask{Role: "reviewer"}, Inputs: []dispatch.WorkflowInput{{Attempt: original.Run, Attests: true}}}
+			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Attempts: []dispatch.WorkflowAttempt{{
+				ID: original.Run, TaskKey: "default/test", Definition: dispatch.WorkflowTask{Role: "tester"}, Report: &tc.receipt,
+			}}}
+			got, err := renderTaskLaunchBrief(snapshot, attempt, store.SavedTaskLaunch{},
+				report.Confirmation{Placement: &report.Placement{}}, taskTextOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(got, body) {
+				t.Fatalf("the selected report body changed:\n%s", got)
+			}
+			reference := briefParagraphWith(t, got, "Input report test-receipt (attempt test-attempt, launch 2).", strings.TrimSuffix(body, "\n"))
+			if tc.reference {
+				if !slices.Contains(strings.Split(reference, "\n"), handoffLine) {
+					t.Fatalf("the selected report lacks the exact handoff reference %q:\n%s", handoffLine, reference)
+				}
+			} else if strings.Contains(reference, "handoff-read") {
+				t.Fatalf("the report without a complete handoff reference gained a command:\n%s", reference)
+			}
+		})
 	}
 }
 

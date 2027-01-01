@@ -264,7 +264,8 @@ func (m *Machine) admitClaim(ctx context.Context, request string, c Claim, retry
 		return m.clearRefused(request, err)
 	}
 	m.confirmWork(c.WorkAdvance)
-	m.rowState, m.claim.Over = bound.State, bound.Over
+	m.rowWritten(bound.State)
+	m.claim.Over = bound.Over
 	m.settleOwedWrite(ctx, "AdmitClaim")
 	m.recorded(ctx, nil)
 	if m.claim.Tree != bound.Tree {

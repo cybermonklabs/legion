@@ -56,8 +56,15 @@ type issueLastEventIDFill struct {
 	initialWait time.Duration
 	maxWait     time.Duration
 	waitBound   time.Duration
-	afterBatch  func(written int64)
-	afterEmpty  func(remaining int64)
+	hooks       issueLastEventIDFillHooks
+}
+
+var issueLastEventIDFillInForce = issueLastEventIDFill{
+	events:      IssueLastEventIDFillEvents,
+	batch:       IssueLastEventIDFillBatch,
+	initialWait: issueLastEventIDFillInitialWait,
+	maxWait:     issueLastEventIDFillMaxWait,
+	waitBound:   issueLastEventIDFillWaitBound,
 }
 
 // FillIssueLastEventIDs writes the row of issue_last_event (migration 20261203094524) of every
@@ -85,13 +92,11 @@ type issueLastEventIDFill struct {
 // let go for 5 minutes. A fill that stops halfway keeps the rows it wrote, and the next one starts
 // again from the newest event.
 func (s *Store) FillIssueLastEventIDs(ctx context.Context) (int64, error) {
-	return (issueLastEventIDFill{
-		events:      IssueLastEventIDFillEvents,
-		batch:       IssueLastEventIDFillBatch,
-		initialWait: issueLastEventIDFillInitialWait,
-		maxWait:     issueLastEventIDFillMaxWait,
-		waitBound:   issueLastEventIDFillWaitBound,
-	}).run(ctx, s)
+	return issueLastEventIDFillInForce.run(ctx, s)
+}
+
+func (f issueLastEventIDFill) backoff() *duty.Backoff {
+	return &duty.Backoff{First: f.initialWait, Max: f.maxWait}
 }
 
 func (f issueLastEventIDFill) run(ctx context.Context, s *Store) (int64, error) {
@@ -132,7 +137,7 @@ func (f issueLastEventIDFill) run(ctx context.Context, s *Store) (int64, error) 
 		progress("dispatch: issue_last_event fill reads older events", len(newest))
 	}
 
-	backoff := duty.Backoff{First: f.initialWait, Max: f.maxWait}
+	backoff := f.backoff()
 	waitingSince := time.Now()
 	for len(newest) > 0 {
 		held := len(newest)
@@ -151,9 +156,7 @@ func (f issueLastEventIDFill) run(ctx context.Context, s *Store) (int64, error) 
 			return written, fmt.Errorf("fill issue_last_event: %d issue(s) with events still have no row after waiting %s", held, f.waitBound)
 		}
 		progress("dispatch: issue_last_event fill waits for the issues that other transactions hold", held)
-		if f.afterEmpty != nil {
-			f.afterEmpty(int64(held))
-		}
+		f.hooks.afterFullWait(int64(held))
 		if err := clock.Real().Sleep(ctx, min(backoff.Next(), f.waitBound-elapsed)); err != nil {
 			return written, err
 		}
@@ -175,9 +178,7 @@ func (f issueLastEventIDFill) write(ctx context.Context, s *Store, newest map[st
 			}
 		}
 		written += rows
-		if rows > 0 && f.afterBatch != nil {
-			f.afterBatch(rows)
-		}
+		f.hooks.afterWrite(rows)
 	}
 	return written, nil
 }
