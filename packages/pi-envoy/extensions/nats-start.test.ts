@@ -26,6 +26,7 @@ import {
   topLevelSession,
   useExtensionHarness,
   withEnvoyTimings,
+  withPacedReads,
 } from "../test/extension-harness";
 import {
   inRow,
@@ -36,7 +37,6 @@ import {
   standInFetch,
   stillOn,
 } from "../test/listener-stand-in";
-import { RecordLoopSlice } from "../src/host-records";
 import { MESSAGE_TAKEN_ENTRY } from "../src/untaken-messages";
 import type { SessionContext } from "../test/stand-in-host";
 
@@ -63,24 +63,6 @@ const olderPluginEntries = (session: string) => {
     },
   ];
 };
-
-async function withPacedReads(
-  next: (() => Promise<void>) | undefined,
-  run: () => Promise<void>
-): Promise<void> {
-  const spent = Object.getOwnPropertyDescriptor(RecordLoopSlice.prototype, "spent");
-  if (spent === undefined) throw new Error("the harness gave a record slice no spent time");
-  Object.defineProperty(RecordLoopSlice.prototype, "spent", { configurable: true, get: () => true });
-  if (next !== undefined) {
-    Object.defineProperty(RecordLoopSlice.prototype, "next", { configurable: true, value: next });
-  }
-  try {
-    await run();
-  } finally {
-    Object.defineProperty(RecordLoopSlice.prototype, "spent", spent);
-    Reflect.deleteProperty(RecordLoopSlice.prototype, "next");
-  }
-}
 
 describe("envoy OMP extension", () => {
   // If this test fails because it is brittle, delete it.

@@ -68,8 +68,8 @@ export interface SessionNews {
 export interface NewsEntry {
   readonly id: number;
   readonly news: SessionNews;
-  readonly holds?: "host" | "list";
-  readonly endsAsk?: number;
+  readonly holds?: "host" | "list" | undefined;
+  readonly endsAsk?: number | undefined;
 }
 
 export interface SavedList {

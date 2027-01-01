@@ -15,7 +15,9 @@ export type ChannelTopicSubscription = InboundSubscription
 
 export type ChannelConnectionStatus = InboundStatus
 
-export type ChannelConnection = InboundConnection
+export interface ChannelConnection extends InboundConnection {
+  readonly carriesUnanswered?: true
+}
 
 export interface ChannelTopics {
   follow(topic: string): void

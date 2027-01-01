@@ -26,7 +26,8 @@ const cwd = ROLE_TAKEOVER_CWD ?? process.cwd();
 const heartbeatMs = Number(ENVOY_HEARTBEAT_MS);
 
 let sessionID = "";
-let heartbeatPass: (() => void) | undefined;
+const armed = Promise.withResolvers<() => void>();
+let heartbeatPass = armed.promise;
 let ticking: Timer | undefined;
 const { entries, handlers, messages, pi, tools, userMessages } = createStandInHost();
 const journal: object[] = [];
@@ -60,7 +61,9 @@ const context = {
   isIdle: () => true,
   hasPendingMessages: () => false,
   setInterval: (callback: () => void, intervalMs: number) => {
-    if (intervalMs === heartbeatMs) heartbeatPass = callback;
+    if (intervalMs !== heartbeatMs) return;
+    armed.resolve(callback);
+    heartbeatPass = Promise.resolve(callback);
   },
   setTimeout: (callback: () => void) => {
     setTimeout(callback, 0);
@@ -153,14 +156,13 @@ async function run(command: Command): Promise<Record<string, unknown>> {
       await handlerFor("session_shutdown")({}, context);
       return { session: sessionID };
     case "heartbeat": {
-      if (heartbeatPass === undefined) throw new Error("the extension armed no heartbeat yet");
-      heartbeatPass();
+      const pass = await heartbeatPass;
+      pass();
       return { session: sessionID };
     }
     case "heartbeats": {
-      if (heartbeatPass === undefined) throw new Error("the extension armed no heartbeat yet");
       if (ticking !== undefined) throw new Error("heartbeats are already ticking");
-      const pass = heartbeatPass;
+      const pass = await heartbeatPass;
       ticking = setInterval(() => pass(), command.everyMs ?? heartbeatMs);
       return { session: sessionID };
     }

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import type { RowReference } from "@legion/envoy-client/host/records";
+import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import { entryReceipt, type HandledOutcome } from "./host-records";
 import { ENVOY_MESSAGE } from "./missed-messages";
@@ -67,6 +68,7 @@ interface Handed {
   readonly deliverAs: CardDelivery;
   readonly identity: HandledIdentity;
   readonly dispatchMessageId?: string;
+  readonly tag?: string;
 }
 
 function notingClaim(saved: boolean | Promise<boolean> = true) {
@@ -121,7 +123,9 @@ function harness() {
   const handed: Handed[] = [];
   const told: (string | undefined)[] = [];
   const toldAsWithdrawn: boolean[] = [];
+  const toldUnread: string[] = [];
   const withdrawn: [string, string][] = [];
+  const queued = new Set<string>();
   const failures: string[] = [];
   const notices: string[] = [];
   const noticeFailures: string[] = [];
@@ -138,13 +142,14 @@ function harness() {
     hostIsOn: (id) => id === (state.hostSession ?? state.session),
     settled: () => state.settled,
     recordsAnswer: () => state.answers,
-    handCard: (content, deliverAs, identity, dispatchMessageId) => {
+    handCard: (content, deliverAs, identity, dispatchMessageId, tag) => {
       if (state.refuseHand) throw new Error("the host refused the card");
       handed.push({
         content,
         deliverAs,
         identity,
         ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
+        ...(tag === undefined ? {} : { tag }),
       });
     },
     cardNotShown: (session, identity) => notShown.push({ session, identity }),
@@ -164,6 +169,11 @@ function harness() {
       toldAsWithdrawn.push(asWithdrawn);
       return NOT_KNOWN;
     },
+    tellUnreadStopped: async ({ delivery }) => {
+      if (state.refuseTell) throw new Error("Dispatch did not answer");
+      toldUnread.push(handledAttemptKey(delivery.id, delivery.attempt));
+    },
+    withdraw: (tag) => queued.delete(tag),
     turnWithdrawn: (sessionID, messageID) => withdrawn.push([sessionID, messageID]),
     handBackFailed: (identity, error) =>
       failures.push(`${identity.eventId}: ${(error as Error).message}`),
@@ -188,14 +198,66 @@ function harness() {
     handed,
     told,
     toldAsWithdrawn,
+    toldUnread,
     notices,
     withdrawn,
+    queued,
     failures,
     noticeFailures,
     noticeRecords,
     recordFailures,
   };
 }
+
+describe("a message that is taken back by its tag", () => {
+  test("a card that still waits in the plugin comes back without the program", () => {
+    const { frames, state, handed, queued } = harness();
+    state.settled = false;
+    frames.sendCard("s1", "words", "inert", frameOf(1), notingClaim().claim, undefined, false, {
+      tag: "t-1",
+    });
+    queued.add("t-1");
+    expect(frames.takeBackTagged("t-1", false)).toBe("taken");
+    expect(handed).toEqual([]);
+    expect([...queued]).toEqual(["t-1"]);
+  });
+
+  test("a card in the program's queue comes back only if the program gives it back", () => {
+    const { frames, handed, queued } = harness();
+    for (const [n, tag] of ["queued", "taken"].entries()) {
+      const { claim } = notingClaim();
+      frames.sendCard("s1", "words", "card", frameOf(n), claim, undefined, false, { tag });
+    }
+    expect(handed.map(({ tag }) => tag)).toEqual(["queued", "taken"]);
+    queued.add("queued");
+    expect(frames.takeBackTagged("queued", false)).toBe("taken");
+    expect(frames.takeBackTagged("taken", false)).toBe("not-known");
+    expect(frames.takeBackTagged("queued", false)).toBe("seen");
+  });
+
+  test("a card that the program kept is not handed to it again", () => {
+    const { frames, handed } = harness();
+    const { claim, became } = notingClaim();
+    frames.sendCard("s1", "words", "card", frameOf(1), claim, undefined, false, {
+      tag: "t-1",
+    });
+    expect(frames.takeBackTagged("t-1", true)).toBe("not-known");
+    frames.handBackWithdrawn();
+    frames.handBackWithdrawn();
+    expect(handed).toHaveLength(1);
+    expect(became).toEqual(["released"]);
+  });
+
+  test("a typed turn comes back once, and its typing is withdrawn", () => {
+    const { frames, queued, withdrawn } = harness();
+    frames.awaitTurn("m-1", turnOf(frameOf(1), notingClaim().claim));
+    expect(frames.takeBackTagged("m-1", false)).toBe("not-known");
+    queued.add("m-1");
+    expect(frames.takeBackTagged("m-1", false)).toBe("taken");
+    expect(frames.takeBackTagged("m-1", false)).toBe("seen");
+    expect(withdrawn).toEqual([["s1", "m-1"]]);
+  });
+});
 
 describe("a card handed to the host", () => {
   test("waits under its event id and its dedupe key, and ends once written under either", async () => {
@@ -831,7 +893,7 @@ describe("a person's turn withdrawn by Stop", () => {
       true
     );
 
-    expect(frames.typedTurns("s1").size).toBe(0);
+    expect(frames.taggedTurns("s1").size).toBe(0);
     expect(withdrawn).toEqual([["s1", "m-1"]]);
     expect(became).toEqual(["withdrawn"]);
     state.matched = "m-1";
@@ -931,7 +993,7 @@ describe("a person's turn withdrawn by Stop", () => {
     frames.turnSubmitted("m-1");
     frames.runAborted();
     frames.handBackWithdrawn();
-    expect(frames.typedTurns("s1").size).toBe(0);
+    expect(frames.taggedTurns("s1").size).toBe(0);
     expect(withdrawn).toEqual([["s1", "m-1"]]);
     expect(became).toEqual(["released"]);
   });
@@ -952,7 +1014,7 @@ describe("a person's turn withdrawn by Stop", () => {
     frames.handBackWithdrawn();
     frames.releaseOtherSessions("s2");
 
-    expect(frames.typedTurns("s1").size).toBe(0);
+    expect(frames.taggedTurns("s1").size).toBe(0);
     expect(became).toEqual(["withdrawn"]);
   });
 
@@ -986,12 +1048,9 @@ describe("a person's turn withdrawn by Stop", () => {
       delivering("m-7", { resource: "message" })
     );
 
-    expect([...frames.typedTurns("s1")]).toEqual([
-      ["m-1", 1],
-      ["m-4", 1],
-    ]);
-    expect([...frames.typedTurns("s2").keys()]).toEqual(["m-2"]);
-    expect(frames.typedTurns("unknown").size).toBe(0);
+    expect([...frames.taggedTurns("s1").keys()]).toEqual(["m-1", "m-4"]);
+    expect([...frames.taggedTurns("s2").keys()]).toEqual(["m-2"]);
+    expect(frames.taggedTurns("unknown").size).toBe(0);
   });
 });
 
@@ -1168,6 +1227,221 @@ describe("two copies of one attempt that a Stop took back", () => {
     }
     expect(told).toEqual(["event-1", "event-2"]);
     expect(became()).toEqual([["stop-not-known"], ["stop-not-known"]]);
+  });
+});
+
+describe("a person's card under a Stop", () => {
+  const TAG = handledAttemptKey("m-1", 2);
+
+  const carding = (mayBeRepeat = false) => {
+    const held = harness();
+    const { claim, became } = notingClaim();
+    const turn: HandedTurn = {
+      ...turnOf(frameOf(2), claim, "card"),
+      delivery: { ...delivering("m-1", { resource: "message" }), attempt: 2 },
+      mayBeRepeat,
+    };
+    held.frames.sendCard("s1", "card", "aside", turn.identity, claim, turn.delivery, true, turn);
+    return { ...held, became };
+  };
+
+  const twoMoments = async (frames: UnwrittenFrames): Promise<void> => {
+    frames.runAborted();
+    frames.handBackWithdrawn();
+    frames.handBackWithdrawn();
+    await settled();
+  };
+
+  const twoVersions = (mayBeRepeat = false) => {
+    const held = harness();
+    const became = [2, 3].map((event) => {
+      const noting = notingClaim();
+      const turn: HandedTurn = {
+        ...turnOf(frameOf(event), noting.claim, "card"),
+        delivery: { ...delivering("m-1", { resource: "message" }), attempt: 2 },
+        mayBeRepeat: mayBeRepeat && event === 3,
+      };
+      const { identity, claim, delivery } = turn;
+      held.frames.sendCard("s1", `card ${event}`, "aside", identity, claim, delivery, true, turn);
+      return noting.became;
+    });
+    return { ...held, became };
+  };
+
+  test("and its corrected version are both saved as withdrawn, and neither is handed again", async () => {
+    const { frames, handed, told, became } = twoVersions();
+
+    expect(await frames.turnWithdrawn(TAG, REASON, saveStop)).toBe(true);
+    await twoMoments(frames);
+
+    expect(became).toEqual([["withdrawn"], ["withdrawn"]]);
+    expect(handed).toHaveLength(2);
+    expect(told).toEqual([]);
+  });
+
+  test("and its corrected version are told once as not known where one may be a repeat", async () => {
+    const { frames, handed, told, toldAsWithdrawn, became } = twoVersions(true);
+
+    expect(await frames.turnWithdrawn(TAG, REASON, saveStop)).toBe(false);
+    await twoMoments(frames);
+
+    expect(told).toHaveLength(1);
+    expect(toldAsWithdrawn).toEqual([false]);
+    expect(became).toEqual([["stop-not-known"], ["stop-not-known"]]);
+    expect(handed).toHaveLength(2);
+  });
+
+  test("and its corrected version, both written and unread at a Stop, are told once", async () => {
+    const { frames, toldUnread } = twoVersions();
+    for (const event of [2, 3]) await frames.written({ card: frameOf(event) });
+
+    frames.unreadStopped("s1");
+    await settled();
+
+    expect(toldUnread).toEqual([TAG]);
+  });
+
+  test("is handed and listed under its attempt, apart from a typed one and from a card of nobody", () => {
+    const { frames, handed } = carding();
+    const post = delivering("post-1", { resource: "comment", direct: true });
+    frames.sendCard("s1", "card", "card", frameOf(3), notingClaim().claim, post);
+    frames.awaitTurn("m-1", turnOf(frameOf(1), notingClaim().claim));
+
+    expect(handed.map(({ tag }) => tag)).toEqual([TAG, undefined]);
+    expect(
+      [...frames.taggedTurns("s1")]
+        .map(([tag, { delivery }]) => [tag, delivery.attempt] as const)
+        .toSorted()
+    ).toEqual([
+      [TAG, 2],
+      ["m-1", 1],
+    ]);
+  });
+
+  test("that it took back is saved as withdrawn, never handed again, and leaves the typed attempt", async () => {
+    const { frames, handed, told, withdrawn, became } = carding();
+    const typed = notingClaim();
+    frames.awaitTurn("m-1", turnOf(frameOf(1), typed.claim));
+
+    expect(await frames.turnWithdrawn(TAG, REASON, saveStop)).toBe(true);
+    await twoMoments(frames);
+
+    expect(became).toEqual(["withdrawn"]);
+    expect(handed).toHaveLength(1);
+    expect(told).toEqual([]);
+    expect(withdrawn).toEqual([]);
+    expect(typed.became).toEqual([]);
+  });
+
+  test("that may be a repeat is told as not known and never handed again", async () => {
+    const { frames, handed, told, toldAsWithdrawn, became } = carding(true);
+
+    expect(await frames.turnWithdrawn(TAG, REASON, saveStop)).toBe(false);
+    await twoMoments(frames);
+
+    expect(told).toEqual(["event-2"]);
+    expect(toldAsWithdrawn).toEqual([false]);
+    expect(became).toEqual(["stop-not-known"]);
+    expect(handed).toHaveLength(1);
+  });
+
+  test("that a run has is told as not known once its Stop is saved, and never handed again", async () => {
+    const { frames, state, handed, told, withdrawn, became } = carding();
+    const saving = Promise.withResolvers<void>();
+    const saved = frames.turnStopped(TAG, () => saving.promise);
+    await twoMoments(frames);
+    expect(told).toEqual([]);
+
+    saving.resolve();
+    await saved;
+    state.answers = false;
+    state.refuseTell = true;
+    await twoMoments(frames);
+    expect(became).toEqual([]);
+
+    state.refuseTell = false;
+    await twoMoments(frames);
+    await twoMoments(frames);
+    expect(told).toEqual(["event-2"]);
+    expect(became).toEqual(["stop-not-known"]);
+    expect(handed).toHaveLength(1);
+    expect(withdrawn).toEqual([]);
+  });
+
+  test("that a run has ends as shown when its line comes before that", async () => {
+    const { frames, told, became } = carding();
+    await frames.turnStopped(TAG, saveStop);
+    await frames.written({ card: frameOf(2) });
+    await twoMoments(frames);
+
+    expect(became).toEqual(["conversation"]);
+    expect(told).toEqual([]);
+  });
+
+  test("whose abort failed waits as before and is handed again", async () => {
+    const { frames, handed, became } = carding();
+    frames.releaseTurn(TAG);
+    await twoMoments(frames);
+
+    expect(handed.map(({ tag }) => tag)).toEqual([TAG, TAG]);
+    expect(became).toEqual([]);
+  });
+});
+
+describe("a person's card in the conversation at a Stop", () => {
+  const TAG = handledAttemptKey("m-1", 2);
+
+  const standing = async (settled = true) => {
+    const held = harness();
+    const { claim } = notingClaim();
+    const turn: HandedTurn = {
+      ...turnOf(frameOf(2), claim, "card"),
+      delivery: { ...delivering("m-1", { resource: "message" }), attempt: 2 },
+    };
+    held.frames.sendCard("s1", "card", "aside", turn.identity, claim, turn.delivery, true, turn);
+    held.state.settled = settled;
+    await held.frames.written({ card: turn.identity });
+    held.state.settled = true;
+    return held;
+  };
+
+  test("is told as not known, once, only by a Stop of its own session", async () => {
+    const { frames, toldUnread } = await standing();
+    frames.requestSent("s2");
+    frames.unreadStopped("s2");
+    expect(toldUnread).toEqual([]);
+    frames.unreadStopped("s1");
+    frames.unreadStopped("s1");
+    expect(toldUnread).toEqual([TAG]);
+  });
+
+  test("is told nothing once a request has carried it", async () => {
+    const { frames, toldUnread } = await standing();
+    frames.requestSent("s1");
+    frames.unreadStopped("s1");
+    expect(toldUnread).toEqual([]);
+  });
+
+  test("is told nothing where a run wrote it", async () => {
+    const { frames, toldUnread } = await standing(false);
+    frames.unreadStopped("s1");
+    expect(toldUnread).toEqual([]);
+  });
+
+  test("is told at a later heartbeat after a failure, and not once the session has changed", async () => {
+    for (const next of ["s1", "s2"]) {
+      const { frames, state, toldUnread, failures } = await standing();
+      state.refuseTell = true;
+      frames.unreadStopped("s1");
+      await settled();
+      expect(failures).toEqual(["m-1: Dispatch did not answer"]);
+      state.refuseTell = false;
+      state.session = next;
+      frames.releaseOtherSessions(next);
+      state.session = "s1";
+      frames.handBackWithdrawn();
+      expect(toldUnread).toEqual(next === "s1" ? [TAG] : []);
+    }
   });
 });
 

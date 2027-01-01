@@ -1,4 +1,9 @@
 import {
+  AGENT_STREAM_INTERRUPT_ANSWER_MS,
+  type DeliveryCapability,
+  type Envelope,
+} from "@legion/contracts";
+import {
   AGENT_INPUT_IN_FAMILY,
   parseAgentInputSubject,
   type SessionHandledElsewhere,
@@ -7,6 +12,7 @@ import {
 import {
   type DeliveryReplyArgs,
   type DispatchDelivery,
+  inboundTimestamp,
   isPersonsTurn,
   type RenderInboundResult,
   renderInbound,
@@ -16,9 +22,19 @@ import { messageFor } from "../errors";
 import type { NativeClock } from "../native/clock";
 import type { HostWord, MailStatus, RoleGiven, RoleName } from "../native/host";
 import type { TopicChange } from "../native/session-news";
-import { type DispatchAnswerEnd, sendDispatchAnswer } from "./dispatch-answer";
+import {
+  type AnswerDebt,
+  type AnswerKind,
+  answerEnd,
+  type DispatchAnswerEnd,
+  dispatchAnswer,
+  isAnswerOwed,
+  type OwedAnswer,
+  owedAnswer,
+  sendDispatchAnswer,
+} from "./dispatch-answer";
 import { isOwnSubject } from "./follows";
-import { deliveryTarget, frameIdentity } from "./frame-identity";
+import { frameIdentity } from "./frame-identity";
 import {
   attemptKey,
   decideDelivery,
@@ -34,10 +50,11 @@ import {
   type BeginCommand,
   bound,
   COMMAND_LATE_REPLY,
-  COMMAND_START_LIMIT_MS,
   type CompletionFacts,
   createDeliveryCoordinator,
+  isStartLate,
   StartRefusedError,
+  type StartWait,
   type StoreHold,
   savesOnce,
 } from "./record-delivery";
@@ -45,16 +62,13 @@ import {
   type Binding,
   type ConfirmedHostRecords,
   type ConfirmedOutcome,
-  type Debt,
   type DeliveryWork,
-  type DispatchAnswer,
   type DurableEffect,
   type HostRecordKind,
   type HostRecordPayloads,
   hostRecord,
   type ImportedOutcome,
   InvalidRecordError,
-  type OwedPayload,
   projectRecords,
   type RecordView,
   type RowReference,
@@ -70,10 +84,10 @@ import {
 import { savedFollows } from "./saved-follows";
 import type { SessionGiven, SessionMailHost, SessionMailOptions } from "./session-mail";
 import {
-  isToldWithList,
+  changedOnRelay,
+  changeOfNames,
   lostProjectsNotice,
   type NativeStep,
-  oldPathNotice,
   savedListOf,
   stepOfNews,
   stepOfWishes,
@@ -84,28 +98,30 @@ import {
   COMMAND_NOT_RUN,
   changesAnsweredWords,
   changesSilentWords,
+  ciEventWords,
   GIVEN_AGAIN,
   gapWords,
   HANDLED_ELSEWHERE,
   LOST_OR_PUT_BACK,
   type Loss,
   lossWords,
-  mailSilentWords,
-  movingWords,
   PUT_BACK,
   RECORD_LOST,
   roleGapWords,
-  roleWords,
-  silentWords,
   startOf,
   statusWords,
   unreadableRoleWords,
   unreadableWords,
 } from "./session-mail-words";
+import { isOutageNotice, roleKey, type SessionOutage } from "./session-outage";
+import { createSessionRoles } from "./session-roles";
 
 const PERSON_WAIT_MS = 60_000;
 const AGAIN_MS = 5_000;
-const ROLE_SILENCE_WAIT_MS = 90_000;
+const NEXT_SAVE_WITHIN_MS = 1_000;
+const STOP_SAVES_WITHIN_MS = AGENT_STREAM_INTERRUPT_ANSWER_MS - 1_000;
+const STOP_LEARNS_WITHIN_MS = STOP_SAVES_WITHIN_MS - 1_500;
+const CLOCK_MARGIN_MS = 5 * 60_000;
 
 export class NeverShownError extends Error {
   override readonly name = "NeverShownError";
@@ -130,10 +146,15 @@ export interface HostMessage {
   readonly startsTurn: boolean;
 }
 
-type TakenBack = "taken" | "seen" | "not-known";
+export interface HandedOn {
+  readonly showsHere: boolean;
+  readonly taken: Promise<string>;
+}
+
+export type TakenBack = "taken" | "seen" | "not-known";
 
 export interface Placed<Effect> extends DeliveryWork<Effect> {
-  readonly takeBack: () => Promise<TakenBack>;
+  readonly takeBack: (forStop?: boolean) => Promise<TakenBack>;
 }
 
 export type Acceptance =
@@ -141,22 +162,34 @@ export type Acceptance =
   | { readonly kind: "card" }
   | { readonly kind: "ended"; readonly outcome: ConfirmedOutcome };
 
-type PersonEnd =
+export interface PersonMessage extends HostMessage {
+  readonly delivery: DispatchDelivery;
+}
+
+export type PersonEnd =
   | { readonly kind: "conversation"; readonly effect: DurableEffect }
-  | {
-      readonly kind: "answered-side-question" | "answered-command";
-      readonly result: DeliveryReplyArgs;
-    };
+  | { readonly kind: AnswerKind; readonly result: DeliveryReplyArgs }
+  | { readonly kind: "stopped"; readonly end: StopEnd };
 
 export interface SessionMailHarness {
+  readonly stopWords: Readonly<Record<StopEnd, string>>;
+  showsEveryEvent?(): boolean;
+  handOn?(
+    message: HostMessage & {
+      readonly recipient: string;
+      readonly body: string;
+      readonly storedAt: number;
+    }
+  ): HandedOn | undefined;
   show(message: HostMessage): Placed<DurableEffect>;
   note(line: HostLine): Placed<DurableEffect>;
   isCommand(text: string): boolean;
-  accept(delivery: DispatchDelivery, signal: AbortSignal): Promise<Acceptance>;
-  carryOut(
-    message: HostMessage & { readonly delivery: DispatchDelivery },
-    begin: BeginCommand
-  ): Placed<PersonEnd>;
+  accept(
+    delivery: DispatchDelivery,
+    signal: AbortSignal,
+    rendered: RenderInboundResult
+  ): Promise<Acceptance>;
+  carryOut(message: PersonMessage, begin: BeginCommand): Placed<PersonEnd>;
   findAnswer(
     delivery: DispatchDelivery,
     signal: AbortSignal
@@ -167,57 +200,61 @@ export interface SessionMailHarness {
     client: DispatchClientOptions
   ): Promise<void>;
   mayHaveSeen(identity: HandledIdentity): Promise<boolean>;
+  stillHandling(identity: HandledIdentity): Promise<ConfirmedOutcome> | undefined;
   wasRead(row: RowReference): Promise<boolean>;
 }
 
 export type MailTimes = Pick<MailStatus, "listConfirmedAt" | "nothingMissingAt">;
 
-export interface SessionMailHostSetup {
+export type HandledBefore = readonly string[] | "not-known";
+
+export interface OpenRecord {
   readonly binding: Binding;
   readonly records: ConfirmedHostRecords;
+}
+
+export interface SessionMailHostSetup extends OpenRecord {
   readonly harness: SessionMailHarness;
   readonly hold: StoreHold;
-  readonly storeSilentMs: () => number;
+  readonly outage: SessionOutage;
+  readonly claimRole: (role: RoleName, previous?: string) => void;
+  readonly roleAnswered: (role: RoleName, isHeld: boolean) => void;
+  readonly note: UnsavedNote;
   readonly clock: NativeClock;
+  readonly clockOffset: () => number | undefined;
   readonly log: (line: string) => void;
   readonly newId?: (() => string) | undefined;
   readonly startsFirst: boolean;
   readonly record: "kept" | "gone" | "gone-beside-native-lines";
-  readonly handledBefore?: readonly string[] | undefined;
-  readonly endedHere?: readonly string[] | undefined;
-  readonly mailTimes?: (() => MailTimes) | undefined;
+  readonly handledBefore?: HandledBefore | Promise<HandledBefore> | undefined;
+  readonly earlierHere?: readonly string[] | undefined;
+  readonly recordOf: (session: string) => Promise<OpenRecord | undefined>;
+  readonly mailTimes: () => MailTimes | undefined;
+  readonly takes: () => readonly DeliveryCapability[];
+  readonly opening: AbortSignal;
 }
 
-interface StoppedMessage {
+export type StopEnd = "not-run" | "not-known";
+
+export interface StoppedMessage {
   readonly delivery: DispatchDelivery;
-  readonly end: "not-run" | "not-known";
+  readonly end: StopEnd;
 }
 
 export interface OpenSessionMail {
   readonly host: SessionMailHost;
   readonly options: SessionMailOptions;
-  readonly firstList: Promise<void>;
   change(
     wanted: readonly Pick<TopicChange, "topic" | "kind">[],
     handOn: (changes: readonly TopicChange[]) => void
   ): Promise<{ readonly refused: readonly string[] }>;
-  tellPath(notice: {
-    readonly kind: "unknown" | "unavailable" | "silent" | "recovered";
-    readonly text: string;
-  }): void;
+  saveAsked(asked: readonly string[]): Promise<void>;
   releaseRole(role: RoleName): void;
-  claimRole(role: RoleName): void;
+  tellGrant(role: RoleName, text?: string): void;
+  claimUnderWay(role: RoleName): string | undefined;
+  leave(): Promise<void>;
   stop(): Promise<readonly StoppedMessage[]>;
   close(): Promise<void>;
-}
-
-type SilentSide = "path" | "presence" | "mail";
-
-interface RoleSilence {
-  readonly role: string;
-  readonly since: number;
-  isTold: boolean;
-  cancel?: () => void;
 }
 
 interface Mail {
@@ -226,7 +263,7 @@ interface Mail {
   readonly digest: string;
   readonly subject: string;
   readonly project: string;
-  readonly body: string;
+  readonly envelope: Envelope;
   readonly role?: RoleName;
   readonly isOwnMailbox: boolean;
   readonly from?: string | undefined;
@@ -249,21 +286,20 @@ interface OpenMail {
   mayHaveBeenSeen: boolean;
   lines: readonly string[];
   isLeaving: boolean;
-  silentAtTake: number;
+  isKept: boolean;
+  start: StartWait;
   asked?: Promise<Acceptance | typeof LATE>;
   work?: SettledWork;
   placed?: Placed<unknown>;
-  end?: (outcome: ConfirmedOutcome) => void;
-  stopping?: Promise<unknown>;
-  stopped?: ConfirmedOutcome;
+  end?: (outcome: ConfirmedOutcome | Promise<ConfirmedOutcome>) => void;
+  stopping?: Promise<readonly StoppedMessage[]>;
+  stopped?: ConfirmedOutcome | Promise<ConfirmedOutcome>;
   isSaved: boolean;
   owed?: OwedAnswer | undefined;
+  running?: Promise<ConfirmedOutcome> | undefined;
 }
 
 type SettledWork = DeliveryWork<ConfirmedOutcome | ImportedOutcome>;
-type AnswerDebt = Extract<Debt, { readonly kind: "answer" }>;
-type OwedAnswer = OwedPayload & { readonly debt: AnswerDebt };
-type AnswerKind = Exclude<PersonEnd["kind"], "conversation">;
 interface Held {
   readonly by: "row" | "debt" | "outcome" | undefined;
   readonly current: RecordView;
@@ -271,7 +307,8 @@ interface Held {
   readonly isUnfinished?: boolean;
 }
 interface Standing extends Omit<Held, "by"> {
-  readonly by: Held["by"] | "name";
+  readonly by: Held["by"] | "name" | "earlier";
+  readonly fate: "shown" | "not-known" | "not-shown";
   readonly mayHaveBeenSeen: boolean;
 }
 interface SavedAnswer {
@@ -304,41 +341,48 @@ interface Placing {
 
 interface GapLine {
   readonly gaps: [Gap, ...Gap[]];
+  readonly off: AbortSignal;
   placing: Placing | undefined;
   saved: Promise<void>;
+}
+
+interface Carried {
+  readonly row: string | undefined;
+  readonly off: AbortController;
+  isPutOff: boolean;
+  takeBack: () => Promise<boolean>;
 }
 
 const LATE = { kind: "late" } as const;
 const INVALID_DELIVERY = "Invalid Dispatch targeted delivery frame";
 const CLOSED = "the session's mail host is closed";
+const EARLIER_FIRST = "an earlier message has to come first";
 const STOPPED = "a person stopped the session before the agent had this message";
 const WITHDRAWN: ConfirmedOutcome = { kind: "withdrawn", shown: false, reason: STOPPED };
+const STOP_ENDS: readonly StopEnd[] = ["not-run", "not-known"];
 const BEFORE_START = "before this start";
-const REFUSED = "refused";
-const REFUSED_OVER = "refused-over";
 const LINE_DIGEST = digestOfWords("a line of the host");
 const NOT_SENT: DeliveryReplyArgs = { body: COMMAND_NOT_RUN, command_outcome: "not_sent" };
 const NOT_IN_TIME: DeliveryReplyArgs = { body: COMMAND_LATE_REPLY, command_outcome: "not_sent" };
 const NOT_RUN_NOW: DeliveryReplyArgs = { body: COMMAND_NOT_RUN, followUp: true };
 
-const isAnswerOwed = (owed: OwedPayload): owed is OwedAnswer => owed.debt.kind === "answer";
-
-const stopNotKnown = (answer: DispatchAnswer): ConfirmedOutcome => ({
-  kind: "stop-not-known",
-  shown: false,
-  answer,
-});
-
-const owedAnswer = ({ owed }: RecordView, identity: HandledIdentity): OwedAnswer | undefined =>
-  owed.filter(isAnswerOwed).find(({ identity: held }) => isSameMessage(held, identity));
-
-const roleKey = ({ role, project }: RoleName): string => JSON.stringify([project, role]);
+const stays = (carried: Carried): void => {
+  carried.isPutOff = false;
+  carried.takeBack = async () => false;
+};
 const rowOf = (role: RoleName | undefined): string | undefined => role && roleKey(role);
 
 function sharedNews(given: GapGiven): string | undefined {
   if ("role" in given) return `role:${roleKey(given.role)}`;
   const { kind, session, mailbox_id } = given.gap;
   return kind === "lost" ? JSON.stringify([session, mailbox_id]) : undefined;
+}
+
+function envelopeOf(given: MessageGiven): Envelope {
+  const { envelope } = given;
+  if (given.kind === "copy" || given.ciWithoutText === undefined) return envelope;
+  const { payload: _, ...reference } = envelope;
+  return { ...reference, payload_summary: ciEventWords(given.ciWithoutText) };
 }
 
 function mailOf(given: MessageGiven): Mail {
@@ -348,7 +392,7 @@ function mailOf(given: MessageGiven): Mail {
     digest: mail.publication_digest,
     subject: mail.origin_subject,
     project: mail.origin_project,
-    body: mail.body,
+    envelope: envelopeOf(given),
   };
   return given.kind === "copy"
     ? {
@@ -395,7 +439,7 @@ function shownAs<Effect>(
   return {
     admitted: placed.admitted,
     effect: placed.effect.then(outcomeOf),
-    takeBack: () => placed.takeBack(),
+    takeBack: (forStop) => placed.takeBack(forStop),
   };
 }
 
@@ -416,16 +460,65 @@ function createTurns(): <Result>(run: () => Promise<Result>) => Promise<Result> 
   };
 }
 
+export const lineIdentityIn =
+  (sessionId: string) =>
+  (eventId: string, ...moreEventIds: string[]): HandledIdentity => ({
+    sessionId,
+    source: "envoy",
+    sessionMail: true,
+    sender: "envoy",
+    wordsDigest: LINE_DIGEST,
+    eventId,
+    ...(moreEventIds.length === 0 ? {} : { moreEventIds }),
+  });
+
+export type UnsavedNote = (
+  text: string,
+  line?: { readonly id?: string | undefined; readonly signal?: AbortSignal | undefined }
+) => Promise<boolean>;
+
+export function unsavedLines({
+  sessionId,
+  harness,
+  failed,
+  newId = () => crypto.randomUUID(),
+}: {
+  readonly sessionId: string;
+  readonly harness: Pick<SessionMailHarness, "note">;
+  readonly failed: (error: unknown) => void;
+  readonly newId?: (() => string) | undefined;
+}): UnsavedNote {
+  const lineIdentity = lineIdentityIn(sessionId);
+  return async (text, { id, signal } = {}) => {
+    if (signal?.aborted === true) return false;
+    try {
+      const placed = harness.note({ identity: lineIdentity(id ?? newId()), text });
+      placed.admitted.catch(() => undefined);
+      signal?.addEventListener("abort", () => void placed.takeBack().catch(failed), { once: true });
+      await placed.effect;
+      return true;
+    } catch (error) {
+      failed(error);
+      return false;
+    }
+  };
+}
+
 export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<OpenSessionMail> {
-  const { binding, clock, harness, hold, log } = setup;
+  const { binding, clock, harness, hold, log, outage } = setup;
   const { sessionId } = binding;
   const newId = setup.newId ?? (() => crypto.randomUUID());
   const now = (): number => Math.floor(clock.now());
   const openedAt = now();
   const closing = new AbortController();
-  const firstList = Promise.withResolvers<void>();
+  const note = (text: string): Promise<boolean> => setup.note(text, { signal: closing.signal });
+  const giveUp = (): void => closing.abort(setup.opening.reason);
+  if (setup.opening.aborted) giveUp();
+  else setup.opening.addEventListener("abort", giveUp, { once: true });
   let lostAt: number | undefined;
   let replacedSessions: readonly string[] = [];
+  const earlierHere = setup.earlierHere ?? [];
+  let endedHere = earlierHere;
   const unhandled = new Map<string, { readonly storedAt: number; readonly project?: string }>();
   const oldestOpen = (done?: string): number | undefined => {
     let oldest: number | undefined;
@@ -435,7 +528,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   };
   const readingFacts = (done?: string): CompletionFacts => ({
     oldestOpenStoredAt: oldestOpen(done),
-    listConfirmedAt: setup.mailTimes?.().listConfirmedAt,
+    listConfirmedAt: setup.mailTimes()?.listConfirmedAt,
   });
 
   const ask = async <Answer extends { readonly kind: string }>(
@@ -501,7 +594,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
 
   const isOutsideRecord = ({ elsewhere, from, storedAt }: Mail): boolean =>
     elsewhere !== "no" ||
-    (from !== undefined && setup.endedHere?.includes(from) !== true) ||
+    (from !== undefined && !endedHere.includes(from)) ||
     (lostAt !== undefined && storedAt <= lostAt);
 
   const failed = (what: string, error: unknown): void => {
@@ -512,6 +605,12 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     if (!closing.signal.aborted) clock.setTimer(AGAIN_MS, run);
   };
 
+  const after = (ms: number) => {
+    const { promise, resolve } = Promise.withResolvers<undefined>();
+    return { passed: promise, cancel: clock.setTimer(ms, () => resolve(undefined)) };
+  };
+
+  const lineIdentity = lineIdentityIn(sessionId);
   const queued = new Set<Placed<unknown>>();
   const handTo = <Effect>(give: () => Placed<Effect>): Placed<Effect> => {
     closing.signal.throwIfAborted();
@@ -523,8 +622,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const placed: Placed<Effect> = {
       admitted: given.admitted,
       effect: given.effect,
-      takeBack: () => {
-        takingBack ??= given.takeBack().finally(() => {
+      takeBack: (forStop) => {
+        takingBack ??= given.takeBack(forStop).finally(() => {
           takingBack = undefined;
           forget();
         });
@@ -535,16 +634,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     void given.effect.then(forget, forget);
     return placed;
   };
-
-  const lineIdentity = (eventId: string, ...moreEventIds: string[]): HandledIdentity => ({
-    sessionId,
-    source: "envoy",
-    sessionMail: true,
-    sender: "envoy",
-    wordsDigest: LINE_DIGEST,
-    eventId,
-    ...(moreEventIds.length === 0 ? {} : { moreEventIds }),
-  });
 
   const line = (
     identity: HandledIdentity,
@@ -570,13 +659,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       },
       AbortSignal.any([closing.signal, placing.withdrawn.signal])
     );
-
-  const note = (text: string): void => {
-    if (closing.signal.aborted) return;
-    const placed = handTo(() => harness.note({ identity: lineIdentity(newId()), text }));
-    placed.admitted.catch(() => undefined);
-    placed.effect.catch((error: unknown) => failed("a line was not shown", error));
-  };
 
   const showing = new Map<string, { readonly placing: Placing; readonly shown: Promise<void> }>();
   const afterOwed = new Map<string, () => void>();
@@ -609,7 +691,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         );
     }
     for (const notice of notices.values()) {
-      if (showing.has(notice.id)) continue;
+      if (showing.has(notice.id) || isOutageNotice(notice.id)) continue;
       const placing: Placing = { withdrawn: new AbortController() };
       const shown = show(notice, placing);
       showing.set(notice.id, { placing, shown });
@@ -626,15 +708,14 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     await append({ kind: "native-session", payload });
     showOwed();
   };
-  const saveLine = async (id: string, text: string): Promise<void> => {
-    await append({ kind: "native-session", payload: { notices: [{ id, text }] } });
-    await drain();
-  };
-  const oweLine = (id: string, text: string): void => {
+  const oweLine = (id: string, text: string): Promise<void> => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    afterOwed.set(id, resolve);
     owe({ notices: [{ id, text }] }).catch((error: unknown) => {
       failed("a line that the agent is owed was not saved", error);
       noLongerOwed(id);
     });
+    return promise;
   };
 
   const pause = async (ms: number, signal: AbortSignal): Promise<void> => {
@@ -657,17 +738,16 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   let lane: Promise<void> = Promise.resolve();
   let checked: Promise<void> = Promise.resolve();
 
-  const answerOf = (delivery: DispatchDelivery, body?: string): DispatchAnswer => ({
-    kind: "dispatch-answer",
-    resource: delivery.resource,
-    id: delivery.id,
-    attempt: delivery.attempt,
-    target: deliveryTarget(sessionId, delivery),
-    mode: delivery.mode,
-    confirmedAt: now(),
-    ...(body === undefined ? {} : { body }),
-  });
-
+  const stopEndOf = ({ error }: DeliveryReplyArgs): StopEnd | undefined =>
+    STOP_ENDS.find((end) => harness.stopWords[end] === error);
+  const stoppedAs = (end: StopEnd, person: DispatchDelivery): ConfirmedOutcome =>
+    end === "not-run"
+      ? WITHDRAWN
+      : {
+          kind: "stop-not-known",
+          shown: false,
+          answer: dispatchAnswer(sessionId, person, now()),
+        };
   const send = async (
     delivery: DispatchDelivery,
     result: DeliveryReplyArgs,
@@ -680,13 +760,15 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
           delivery,
           result,
           mayBeStored,
+          isStopEnd: stopEndOf(result) !== undefined,
           signal: closing.signal,
           log,
           now,
           pause,
           post: (client) => harness.post(delivery, result, client),
           async tell({ id, text }) {
-            await saveLine(id, text);
+            await append({ kind: "native-session", payload: { notices: [{ id, text }] } });
+            await drain();
             await showing.get(id)?.shown;
           },
         });
@@ -706,15 +788,16 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     wasSent: boolean
   ): Promise<ConfirmedOutcome> => {
     const end = await send(delivery, { ...reply, key }, wasSent);
-    const { body, command_outcome: told, error } = reply;
-    if (error !== undefined && identity.person === undefined) return refusedFor(error);
-    const reason = error ?? (end.kind === "refused" ? messageFor(end.error) : undefined);
-    if (reason !== undefined) return { kind: "failed", shown: false, reason };
-    const answer = answerOf(delivery, body);
-    if (kind === "answered-side-question") return { kind, shown: true, answer };
-    const commandOutcome =
-      told === "ran" ? "completed" : told === undefined ? "not-known" : "failed";
-    return { kind, shown: false, answer: { ...answer, commandOutcome } };
+    if (reply.error !== undefined && identity.person === undefined) return refusedFor(reply.error);
+    const stopEnd = stopEndOf(reply);
+    if (stopEnd !== undefined) return stoppedAs(stopEnd, delivery);
+    return answerEnd(
+      kind,
+      reply,
+      end.kind === "refused"
+        ? { refused: messageFor(end.error) }
+        : dispatchAnswer(sessionId, delivery, now())
+    );
   };
 
   const savedAnswers = new WeakMap<SettledWork, SavedAnswer>();
@@ -726,6 +809,19 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const settled = (work: SettledWork): Promise<ConfirmedOutcome | ImportedOutcome | undefined> =>
     Promise.race([work.effect, savedAnswer(work).promise]);
 
+  const saveDebt = async (
+    entry: OpenMail,
+    delivery: DispatchDelivery,
+    reply: DeliveryReplyArgs
+  ): Promise<OwedAnswer> => {
+    const { identity, work } = entry;
+    const debt: AnswerDebt = { kind: "answer", key: newId(), reply, delivery };
+    const owed = { identity, debt, ...factsOf(entry) };
+    await append({ kind: "owed", payload: owed });
+    entry.isSaved = true;
+    if (work !== undefined) savedAnswer(work).resolve(undefined);
+    return owed;
+  };
   const saveAndSend = async (
     entry: OpenMail,
     delivery: DispatchDelivery,
@@ -733,11 +829,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     kind: AnswerKind = "answered-command"
   ): Promise<ConfirmedOutcome> => {
     if (entry.stopped !== undefined) return entry.stopped;
-    const { identity, work } = entry;
-    const debt: AnswerDebt = { kind: "answer", key: newId(), reply, delivery };
-    await append({ kind: "owed", payload: { identity, debt, ...factsOf(entry) } });
-    entry.isSaved = true;
-    if (work !== undefined) savedAnswer(work).resolve(undefined);
+    const { identity, debt } = await saveDebt(entry, delivery, reply);
     return pay(identity, delivery, debt, kind, false);
   };
 
@@ -747,8 +839,25 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const effect = await ask(() => setup.records.confirmRow(binding, row.value));
     return effect.kind === "found" ? effect.value : undefined;
   };
+  const settle = (
+    { identity, messageId, logStoredAt }: OwedAnswer,
+    paid: () => Promise<ConfirmedOutcome>
+  ): SettledWork => {
+    sentAgain.add(identity);
+    const work = coordinator.deliver({
+      binding,
+      identity,
+      signal: closing.signal,
+      effect: () => atOnce(paid()),
+      recoverCommand: () => atOnce(paid()),
+      tellHidden: paid,
+      facts: () => ({ messageId, logStoredAt, ...readingFacts(messageId) }),
+    });
+    work.effect.catch((error: unknown) => failed("an owed answer is not settled", error));
+    return work;
+  };
   const payAgain = (owed: OwedAnswer, delivery: DispatchDelivery): void => {
-    const { identity, debt, messageId, logStoredAt } = owed;
+    const { identity, debt } = owed;
     const kind = delivery.mode === "btw" ? "answered-side-question" : "answered-command";
     const again = async (): Promise<ConfirmedOutcome> => {
       const outcome = await pay(identity, delivery, debt, kind, true);
@@ -756,19 +865,10 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       const card = await shownRow(identity);
       return card === undefined ? outcome : inConversation(card);
     };
-    sentAgain.add(identity);
-    const work = coordinator.deliver({
-      binding,
-      identity,
-      signal: closing.signal,
-      effect: () => atOnce(again()),
-      recoverCommand: () => atOnce(again()),
-      tellHidden: again,
-      facts: () => ({ messageId, logStoredAt, ...readingFacts(messageId) }),
-    });
-    work.effect.catch((error: unknown) => failed("an owed answer is not settled", error));
+    settle(owed, again);
   };
 
+  const isOfReplaced = ({ recipient }: OpenMail): boolean => recipient !== sessionId;
   const isCommand = ({ person }: OpenMail): boolean =>
     person !== undefined && person.mode !== "btw" && harness.isCommand(person.body);
   const asksDispatch = (entry: OpenMail): boolean =>
@@ -787,11 +887,11 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const key = attemptKey(identity);
     const attempt = key === undefined ? undefined : (await view()).attempts.get(key);
     const askedAt = attempt?.payload.acceptedAt ?? now();
-    entry.silentAtTake = setup.storeSilentMs() - (askedAt < openedAt ? now() - askedAt : 0);
+    entry.start = { since: now(), waitedMs: askedAt < openedAt ? now() - askedAt : 0 };
     if (attempt === undefined)
       await append({ kind: "acceptance-attempt", payload: { identity, acceptedAt: askedAt } });
     signal.throwIfAborted();
-    return harness.accept(person, signal);
+    return harness.accept(person, signal, entry.rendered);
   };
   const askDispatch = (
     entry: OpenMail,
@@ -820,8 +920,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     (entry: OpenMail, begin: BeginCommand): BeginCommand =>
     async (text) => {
       const checkTime = (): void => {
-        if (setup.storeSilentMs() - entry.silentAtTake >= COMMAND_START_LIMIT_MS)
-          throw new CommandLateError(COMMAND_LATE_REPLY);
+        if (isStartLate(hold, entry.start)) throw new CommandLateError(COMMAND_LATE_REPLY);
       };
       checkTime();
       await begin(text);
@@ -840,7 +939,18 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     startsTurn: mail.elsewhere !== "yes",
   });
 
-  const carry = (
+  const endGivenUp = async (
+    entry: OpenMail,
+    delivery: DispatchDelivery,
+    end: StopEnd
+  ): Promise<ConfirmedOutcome> => {
+    const { stopping } = entry;
+    entry.stopping = Promise.resolve([]);
+    await stopping;
+    const stopEnd = entry.mayHaveBeenSeen ? "not-known" : end;
+    return saveAndSend(entry, delivery, { error: harness.stopWords[stopEnd] });
+  };
+  const carryOut = (
     entry: OpenMail,
     delivery: DispatchDelivery,
     begin: BeginCommand
@@ -849,12 +959,13 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     entry.placed = carried;
     return shownAs(carried, (end) => {
       if (end.kind === "conversation") return inConversation(end.effect);
-      const reply = entry.recipient === sessionId ? end.result : { ...end.result, followUp: true };
+      if (end.kind === "stopped") return endGivenUp(entry, delivery, end.end);
+      const reply = isOfReplaced(entry) ? { ...end.result, followUp: true } : end.result;
       return saveAndSend(entry, delivery, reply, end.kind);
     });
   };
 
-  const place = async (
+  const placeHere = async (
     entry: OpenMail,
     begin: BeginCommand
   ): Promise<Placed<ConfirmedOutcome> | undefined> => {
@@ -873,7 +984,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       await append({ kind: "hand-over", payload: { identity: entry.identity } });
       if (entry.stopped !== undefined) return undefined;
       entry.signal.throwIfAborted();
-      return carry(entry, person, begin);
+      return carryOut(entry, person, begin);
     }
     let tellNotRun: (() => Promise<unknown>) | undefined;
     if (person !== undefined) {
@@ -884,9 +995,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       if (word?.kind === "taken") {
         const { delivery } = word;
         if (!harness.isCommand(delivery.body) || (entry.mayRun && isCommand(entry)))
-          return carry(entry, delivery, beginInTime(entry, begin));
+          return carryOut(entry, delivery, beginInTime(entry, begin));
         tellNotRun = () => saveAndSend(entry, delivery, NOT_SENT);
-      } else if (isCommand(entry) && (word?.kind !== "card" || entry.recipient !== sessionId))
+      } else if (isCommand(entry) && (word?.kind !== "card" || isOfReplaced(entry)))
         tellNotRun = () => saveAndSend(entry, person, NOT_RUN_NOW);
     }
     entry.signal.throwIfAborted();
@@ -896,6 +1007,34 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       await tellNotRun?.();
       return inConversation(effect);
     });
+  };
+
+  const place = async (
+    entry: OpenMail,
+    begin: BeginCommand
+  ): Promise<Placed<ConfirmedOutcome> | undefined> => {
+    if (entry.running !== undefined) {
+      const placed = atOnce(entry.running);
+      entry.placed = placed;
+      return placed;
+    }
+    const { recipient, mail } = entry;
+    const { envelope, storedAt } = mail;
+    const body = JSON.stringify(envelope);
+    const handedOn = harness.handOn?.({ ...messageOf(entry), recipient, body, storedAt });
+    if (handedOn === undefined) return placeHere(entry, begin);
+    const { showsHere, taken } = handedOn;
+    taken.catch(() => undefined);
+    if (!showsHere) {
+      const placed = atOnce(
+        taken.then((reason) => ({ kind: "passed-over", shown: false, reason }))
+      );
+      entry.placed = placed;
+      return placed;
+    }
+    const here = await placeHere(entry, begin);
+    if (here === undefined) return undefined;
+    return { ...here, effect: Promise.all([here.effect, taken]).then(([outcome]) => outcome) };
   };
 
   const recover = (entry: OpenMail, person: DispatchDelivery): DeliveryWork<ConfirmedOutcome> => {
@@ -1003,7 +1142,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         ...(person === undefined
           ? {}
           : {
-              recoverCommand: () => recover(entry, person),
+              recoverCommand: () =>
+                entry.running === undefined ? recover(entry, person) : atOnce(entry.running),
               tellHidden: () => saveAndSend(entry, person, { error: SHOWN_BEFORE_UPDATE_REFUSAL }),
             }),
         facts: () => {
@@ -1028,6 +1168,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     return entry.isSaved ? "handled" : known(entry);
   };
 
+  const againIdentity = (id: string, givenAt: number): HandledIdentity =>
+    lineIdentity(`given-again:${id}:${givenAt}`);
   const giveAgain = async (
     entry: OpenMail,
     givenAt: number,
@@ -1036,7 +1178,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const { identity, mail, person, signal } = entry;
     const current = await view();
     if (wasTakenBack(current, [], identity)) return known(entry);
-    const again = lineIdentity(`given-again:${mail.id}:${givenAt}`);
+    const again = againIdentity(mail.id, givenAt);
     const work = line(
       again,
       () => {
@@ -1071,6 +1213,70 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     );
   };
 
+  const earlierRecords = new Map<
+    string,
+    Promise<(OpenRecord & { readonly view: RecordView }) | undefined>
+  >();
+  const readEarlier = async (session: string) => {
+    try {
+      const opened = await setup.recordOf(session);
+      const read = await opened?.records.read(opened.binding);
+      return opened !== undefined && read?.kind === "found"
+        ? { ...opened, view: read.value }
+        : undefined;
+    } catch (error) {
+      failed("the record of a replaced session was not read", error);
+      return undefined;
+    }
+  };
+  const earlierRecord = (session: string, signal: AbortSignal) => {
+    const reading = earlierRecords.get(session) ?? readEarlier(session);
+    earlierRecords.set(session, reading);
+    return bound(reading, signal);
+  };
+  const fateBefore = async (
+    identity: HandledIdentity,
+    storedAt: number,
+    signal: AbortSignal,
+    isKnown: (view: RecordView) => boolean
+  ): Promise<Standing["fate"]> => {
+    await bound(Promise.resolve(setup.handledBefore), signal);
+    const { replaced, connectedAt, connectedAtEnvoy } = (await view()).native;
+    if (typeof connectedAt === "number") {
+      const limit = connectedAtEnvoy ?? connectedAt - (setup.clockOffset() ?? 0);
+      if (storedAt > limit + CLOCK_MARGIN_MS) return "not-shown";
+    }
+    let fate: "not-known" | "not-shown" = "not-shown";
+    for (const { session } of replaced) {
+      const earlier = await earlierRecord(session, signal);
+      if (earlier === undefined) {
+        fate = "not-known";
+        continue;
+      }
+      if (isKnown(earlier.view)) return "shown";
+      const there = { ...identity, sessionId: earlier.binding.sessionId };
+      const row = await earlier.records
+        .findRepeat(earlier.binding, there, now())
+        .catch(() => undefined);
+      if (row?.kind === "found" && row.seenAt !== undefined) return "shown";
+      const wasBegun = earlier.view.handOvers.some((held) => isSameMessage(held, there));
+      if (row?.kind !== "absent" || wasBegun) fate = "not-known";
+    }
+    return fate;
+  };
+
+  const mailBefore = ({ identity, mail, signal }: OpenMail): Promise<Standing["fate"]> => {
+    const { id, givenAt, storedAt } = mail;
+    return givenAt === undefined
+      ? fateBefore(identity, storedAt, signal, ({ native }) => native.messageIds.has(id))
+      : fateBefore(
+          againIdentity(id, givenAt),
+          givenAt,
+          signal,
+          ({ native }) => native.replays.get(id)?.has(givenAt) === true
+        );
+  };
+
   const heldBy = async (identity: HandledIdentity): Promise<Held> => {
     const row = await ask(() => records.findRepeat(binding, identity, now()));
     const current = await view();
@@ -1081,7 +1287,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     if (owed !== undefined) return { by: "debt", current, owed };
     return { by: kind === "unseen" ? undefined : "outcome", current };
   };
-  const standingOf = async ({ identity, mail, signal }: OpenMail): Promise<Standing> => {
+  const standingOf = async (entry: OpenMail): Promise<Standing> => {
+    const { identity, mail, signal } = entry;
     await checked;
     const held = await heldBy(identity);
     const { handOvers, native } = held.current;
@@ -1089,25 +1296,45 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       mail.givenAt === undefined &&
       native.messageIds.has(mail.id) &&
       (held.by === undefined || held.isUnfinished === true);
-    const by = isNamed ? "name" : held.by;
+    const asksEarlier = !isNamed && (held.by === undefined || mail.givenAt !== undefined);
+    const fate = asksEarlier ? await mailBefore(entry) : "not-shown";
+    if (isNamed || fate === "shown")
+      return { ...held, by: isNamed ? "name" : "earlier", fate, mayHaveBeenSeen: true };
     const mayHaveBeenSeen =
-      mail.givenAt === undefined &&
-      (isOutsideRecord(mail) ||
-        mail.isMarkedRepeat ||
-        handOvers.some((begun) => isSameAttempt(begun, identity)) ||
-        (by === undefined && (await bound(harness.mayHaveSeen(identity), signal))));
-    return { ...held, by, mayHaveBeenSeen };
+      fate === "not-known" ||
+      (mail.givenAt === undefined &&
+        (isOutsideRecord(mail) ||
+          mail.isMarkedRepeat ||
+          handOvers.some((begun) =>
+            identity.person === undefined
+              ? isSameMessage(begun, identity)
+              : isSameAttempt(begun, identity)
+          ) ||
+          (held.by === undefined && (await bound(harness.mayHaveSeen(identity), signal)))));
+    return { ...held, fate, mayHaveBeenSeen };
   };
   const openBefore = (entry: OpenMail): readonly OpenMail[] => {
     const all = [...open];
     return all.slice(0, all.indexOf(entry));
   };
 
-  const prepare = async (entry: OpenMail): Promise<"handled-before" | undefined> => {
+  const prepare = async (entry: OpenMail): Promise<HostWord | undefined> => {
     const { identity, mail, person } = entry;
     const isFirstCopy = !openBefore(entry).some((other) => isSameMessage(other.identity, identity));
-    const { by, current, owed, isUnfinished, mayHaveBeenSeen } = await standingOf(entry);
+    const { by, current, fate, owed, isUnfinished, mayHaveBeenSeen } = await standingOf(entry);
     if (by === "name") return "handled-before";
+    if (by === "earlier") return known(entry);
+    if (person !== undefined && mail.givenAt === undefined)
+      entry.running = harness.stillHandling(identity);
+    if (entry.running !== undefined) {
+      entry.mayHaveBeenSeen = true;
+      return undefined;
+    }
+    const isNewRepeat =
+      by === undefined &&
+      mail.givenAt === undefined &&
+      (mail.isMarkedRepeat || mail.elsewhere !== "no");
+    if (isNewRepeat && person !== undefined && !setup.takes().includes(person.mode)) return "never";
     entry.owed = owed;
     if (isUnfinished === true && isFirstCopy && isCommand(entry))
       entry.owed = { identity, debt: { kind: "answer", key: newId(), reply: NOT_RUN_NOW } };
@@ -1115,6 +1342,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     entry.mayRun =
       mail.givenAt === undefined &&
       !isOutsideRecord(mail) &&
+      fate !== "not-known" &&
       !(person?.mode === "btw" && mayHaveBeenSeen);
     if (mail.givenAt !== undefined) entry.lines = [GIVEN_AGAIN];
     else if (mail.elsewhere === "yes") entry.lines = [HANDLED_ELSEWHERE];
@@ -1129,27 +1357,36 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
 
   const recipientOf = ({ from, subject }: Mail): string =>
     replacedSessions.find((replaced) => isOwnSubject(replaced, subject)) ?? from ?? sessionId;
-  const read = ({ body, subject }: Mail, recipient: string): RenderInboundResult => {
-    const rendered = renderInbound(body, recipient, subject);
+  const read = ({ envelope, subject }: Mail, recipient: string): RenderInboundResult => {
+    const body = JSON.stringify(envelope);
+    const render = (reader: string) =>
+      renderInbound(body, reader, subject, undefined, {
+        skipNothing: harness.showsEveryEvent?.() === true,
+        namesRoleProject: true,
+      });
+    const rendered = render(recipient);
     const author = rendered.dispatchActor;
     const isOwnWord = author?.kind === "session" && author.id === sessionId;
-    return isOwnWord ? renderInbound(body, sessionId, subject) : rendered;
+    return isOwnWord ? render(sessionId) : rendered;
   };
 
   const message = async (
     mail: Mail,
     before: Promise<void>,
-    admit: () => void
+    admit: () => void,
+    carried: Carried
   ): Promise<HostWord> => {
     const arrivedAt = now();
     const recipient = recipientOf(mail);
     const rendered = read(mail, recipient);
+    const mentionKey = mail.envelope.mention_dedupe_keys?.[recipient];
     const gone = new AbortController();
     const entry: OpenMail = {
       mail,
       rendered,
       identity: {
         ...frameIdentity(sessionId, rendered),
+        ...(mentionKey === undefined ? {} : { dedupeKey: mentionKey }),
         publicationDigest: mail.digest,
         eventId: rendered.envelope?.event_id || `mail:${mail.id}`,
       },
@@ -1163,10 +1400,12 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       mayHaveBeenSeen: false,
       lines: [],
       isLeaving: false,
-      silentAtTake: 0,
+      isKept: false,
+      start: { since: arrivedAt, waitedMs: 0 },
       isSaved: false,
     };
     open.add(entry);
+    carried.takeBack = () => leave(entry);
     try {
       const word = await prepare(entry);
       if (word !== undefined) return word;
@@ -1189,7 +1428,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       const replaced = native.replaced.find((other) => other.session === session);
       return replaced && missingSince(replaced);
     }
-    const times = setup.mailTimes?.();
+    const times = setup.mailTimes();
     return missingSince({
       ...native,
       listConfirmedAt: times?.listConfirmedAt ?? native.listConfirmedAt,
@@ -1212,11 +1451,11 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       return { given, gapId, lineId: `gap:${gapId}`, admit, start, followsSlept: false };
     }
     const { gap } = given;
-    const { gap_id: gapId, kind, session } = gap;
+    const { gap_id: gapId } = gap;
     return {
       given,
       gapId,
-      lineId: kind === "went_back" ? oldPathNotice(session) : `gap:${gapId}`,
+      lineId: `gap:${gapId}`,
       admit,
       ...lossOf(gap, given.followsSlept, current),
     };
@@ -1227,12 +1466,13 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const sessionGapText = (
     gap: SessionMailPageGap,
     losses: readonly Loss[],
-    current: RecordView
+    current: RecordView,
+    topics: readonly string[]
   ): string =>
     gap.kind === "lost"
       ? lossWords(gap.session, losses, {
           sessionId,
-          topics: topicOrder(sessionId, slept),
+          topics: topicOrder(sessionId, topics),
           replacesOthers: current.native.replaced.length > 0,
         })
       : gapWords(gap, sessionId);
@@ -1240,13 +1480,15 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const [{ given }] = gaps;
     return "role" in given
       ? roleGapWords(given.role, Math.max(...gaps.map(({ start }) => start.since)))
-      : sessionGapText(given.gap, gaps, current);
+      : sessionGapText(given.gap, gaps, current, slept);
   };
 
   const tellGaps = async (told: GapLine, before: Promise<void>): Promise<void> => {
-    await bound(before, closing.signal);
+    const signal = AbortSignal.any([closing.signal, told.off]);
+    await bound(before, signal);
     for (;;) {
       const current = await view();
+      signal.throwIfAborted();
       const gaps: GapLine["gaps"] = [...told.gaps];
       const [first, ...more] = gaps;
       const identity = lineIdentity(first.lineId, ...more.map(({ lineId }) => lineId));
@@ -1272,38 +1514,64 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       }
     }
   };
-  const joinLine = async (told: GapLine, gap: Gap): Promise<boolean> => {
-    const { gaps, placing } = told;
-    if (gaps.some(({ gapId }) => gapId === gap.gapId)) return true;
+  const takeLineBack = async (told: GapLine, change: () => void, why: string): Promise<boolean> => {
+    const { placing } = told;
     if (placing?.placed !== undefined && (await placing.placed.takeBack()) !== "taken")
       return false;
-    gaps.push(gap);
+    if (told.placing !== placing) return takeLineBack(told, change, why);
+    change();
     told.placing = undefined;
-    placing?.withdrawn.abort(new Error("a further loss belongs into this line"));
+    placing?.withdrawn.abort(new Error(why));
     return true;
+  };
+  const joinLine = async (told: GapLine, gap: Gap): Promise<boolean> => {
+    const { gaps } = told;
+    if (gaps.some(({ gapId }) => gapId === gap.gapId)) return true;
+    return takeLineBack(told, () => gaps.push(gap), "a further loss belongs into this line");
   };
   const untold = new Map<string, GapLine>();
   const arriving = createTurns();
+  const hasGap = ({ gaps, native }: RecordView, { gapId }: Gap): boolean =>
+    gaps.has(gapId) || native.gapIds.has(gapId);
   const lineOf = (
     given: GapGiven,
-    before: Promise<void>,
-    admit: () => void
+    turn: Promise<void>,
+    admit: () => void,
+    carried: Carried
   ): Promise<GapLine | undefined> =>
     arriving(async () => {
       await checked;
       const current = await view();
       const gap = gapOf(given, current, admit);
-      if (current.gaps.has(gap.gapId) || isToldWithList(current.native, gap.gapId))
-        return undefined;
+      if (hasGap(current, gap)) return undefined;
+      if ("role" in given) {
+        const isTold = (view: RecordView): boolean => hasGap(view, gap);
+        const fate = await fateBefore(lineIdentity(gap.lineId), given.at, closing.signal, isTold);
+        if (fate === "shown") {
+          await append({ kind: "native-session", payload: { gaps: [gap.gapId] } });
+          return undefined;
+        }
+      }
       const shared = sharedNews(given);
       const isTold =
         shared !== undefined && (await heldBy(lineIdentity(gap.lineId))).by !== undefined;
       const key = isTold ? undefined : shared;
       const earlier = key === undefined ? undefined : untold.get(key);
-      if (earlier !== undefined && (await joinLine(earlier, gap))) return earlier;
-      const told: GapLine = { gaps: [gap], placing: undefined, saved: Promise.resolve() };
+      if (earlier !== undefined && (await joinLine(earlier, gap))) {
+        stays(carried);
+        return earlier;
+      }
+      const { off } = carried;
+      const told: GapLine = {
+        gaps: [gap],
+        off: off.signal,
+        placing: undefined,
+        saved: Promise.resolve(),
+      };
+      const putOffLine = (): void => off.abort(new Error(EARLIER_FIRST));
+      carried.takeBack = () => takeLineBack(told, putOffLine, EARLIER_FIRST);
       if (key !== undefined) untold.set(key, told);
-      told.saved = tellGaps(told, before).finally(() => {
+      told.saved = tellGaps(told, turn).finally(() => {
         if (key !== undefined && untold.get(key) === told) untold.delete(key);
       });
       told.saved.catch(() => undefined);
@@ -1313,10 +1581,11 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const news = async (
     given: NewsGiven,
     before: Promise<void>,
-    admit: () => void
+    admit: () => void,
+    carried: Carried
   ): Promise<NewsWord> => {
     if (given.kind === "unreadable") {
-      await before;
+      await bound(before, carried.off.signal);
       await checked;
       const notice =
         "role" in given
@@ -1326,24 +1595,35 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
             }
           : { id: `unreadable:${given.messageId}`, text: unreadableWords(given) };
       if ((await view()).native.noticeIds.has(notice.id)) return "handled-before";
+      carried.off.signal.throwIfAborted();
+      stays(carried);
       await owe({ notices: [notice] });
       return "handled";
     }
-    const told = await lineOf(given, before, admit);
+    const told = await lineOf(given, before, admit, carried);
     if (told === undefined) return "handled-before";
     await told.saved;
     return "handled";
   };
 
-  const leave = async (entry: OpenMail): Promise<void> => {
+  const mayAskBack = (entry: OpenMail, work: SettledWork): boolean => {
+    if (!entry.isKept) return coordinator.takeBack(work);
+    entry.isKept = false;
+    return true;
+  };
+  const leave = async (entry: OpenMail): Promise<boolean> => {
     entry.isLeaving = true;
     const { work } = entry;
     if (work !== undefined && carriers.get(work) === entry) {
-      if (!coordinator.takeBack(work)) return;
+      if (!mayAskBack(entry, work)) return false;
       left.add(work);
-      if (entry.placed !== undefined && (await entry.placed.takeBack()) !== "taken") return;
+      if (entry.placed !== undefined && (await entry.placed.takeBack()) !== "taken") {
+        entry.isKept = true;
+        return false;
+      }
     }
-    entry.gone.abort(new Error("this session may not see the message any more"));
+    entry.gone.abort(new Error("the message is put off"));
+    return true;
   };
   const putOff = (isGone: (mail: Mail) => boolean): void => {
     for (const entry of open) {
@@ -1352,20 +1632,57 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     }
   };
 
+  const inHand = new Set<Carried>();
+  const holdBack = async (later: Carried): Promise<void> => {
+    later.isPutOff = true;
+    try {
+      later.isPutOff = await later.takeBack();
+    } catch (error) {
+      later.isPutOff = false;
+      failed("a message was not taken back", error);
+    }
+  };
+  const putOffBehind = (first: Carried): void => {
+    const all = [...inHand];
+    for (const later of all.slice(all.indexOf(first) + 1))
+      if (later.row === first.row && !later.isPutOff) void holdBack(later);
+  };
+
+  const oweStopEnd = async (
+    entry: OpenMail,
+    person: DispatchDelivery,
+    end: StopEnd
+  ): Promise<void> => {
+    entry.stopped = stoppedAs(end, person);
+    await checked;
+    const owed = await saveDebt(entry, person, { error: harness.stopWords[end] });
+    const paid = pay(owed.identity, person, owed.debt, "answered-command", false);
+    paid.catch(() => undefined);
+    entry.stopped = paid;
+    savedAnswer(settle(owed, () => paid)).resolve(undefined);
+  };
   const withdrawWaiting = async (
     entry: OpenMail,
-    person: DispatchDelivery
+    person: DispatchDelivery,
+    late: Promise<undefined>
   ): Promise<readonly StoppedMessage[]> => {
     const { identity } = entry;
-    const { by, mayHaveBeenSeen } = await standingOf(entry);
-    if (by !== undefined) return [];
-    const outcome = mayHaveBeenSeen ? stopNotKnown(answerOf(person)) : WITHDRAWN;
+    const standing = await Promise.race([standingOf(entry), late]);
+    if (standing?.by !== undefined) return [];
+    const mayHaveBeenSeen = standing?.mayHaveBeenSeen ?? true;
+    const end = mayHaveBeenSeen ? "not-known" : "not-run";
+    if (isOfReplaced(entry)) {
+      await oweStopEnd(entry, person, end);
+      return [];
+    }
+    const outcome = stoppedAs(end, person);
     entry.stopped = outcome;
+    await checked;
     await append({
       kind: "completion",
       payload: { identity, confirmation: "confirmed", outcome, ...factsOf(entry) },
     });
-    return [{ delivery: person, end: mayHaveBeenSeen ? "not-known" : "not-run" }];
+    return [{ delivery: person, end }];
   };
   const withdraw = async (
     entry: OpenMail,
@@ -1373,16 +1690,20 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   ): Promise<readonly StoppedMessage[]> => {
     const { end, work } = entry;
     if (end === undefined || work === undefined) return [];
-    if (!coordinator.takeBack(work)) return [{ delivery: person, end: "not-known" }];
-    const word = entry.placed === undefined ? "taken" : await entry.placed.takeBack();
-    if (word === "seen") return [{ delivery: person, end: "not-known" }];
-    const isTaken = word === "taken" && !entry.mayHaveBeenSeen;
-    const outcome = isTaken ? WITHDRAWN : stopNotKnown(answerOf(person));
-    entry.stopped = outcome;
+    if (!mayAskBack(entry, work)) return [{ delivery: person, end: "not-known" }];
+    const word = entry.placed === undefined ? "taken" : await entry.placed.takeBack(true);
+    if (word === "seen") {
+      entry.isKept = true;
+      return [{ delivery: person, end: "not-known" }];
+    }
+    const stopEnd = word === "taken" && !entry.mayHaveBeenSeen ? "not-run" : "not-known";
+    entry.stopped = isOfReplaced(entry)
+      ? saveAndSend(entry, person, { error: harness.stopWords[stopEnd] })
+      : stoppedAs(stopEnd, person);
     entry.asking.abort(new Error(STOPPED));
-    end(outcome);
+    end(entry.stopped);
     await settled(work);
-    return [{ delivery: person, end: isTaken ? "not-run" : "not-known" }];
+    return [{ delivery: person, end: stopEnd }];
   };
 
   const lossNotice = (at: number): string => `record-lost:${at}`;
@@ -1414,172 +1735,91 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     });
   };
 
-  const silent = new Set<SilentSide>();
-  const refusals = new Set<string>();
-  let openRefusal: string | undefined;
-  const isSilent = (): boolean => silent.size > 0 || refusals.size > 0;
-  let refusalShown: Promise<void> = Promise.resolve();
-  const oweRefusal = (id: string, text: string): void => {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    refusalShown = promise;
-    afterOwed.set(id, resolve);
-    const saved = inOrder(() => saveLine(id, text)).catch((error: unknown) => {
-      failed("a line on a refusal was not saved", error);
-      noLongerOwed(id);
-    });
-    lane = lane.then(() => saved);
-  };
-  const noteSilence = (text: string): void => {
-    void refusalShown.then(() => note(text));
-  };
-  const silentRoles = new Map<string, RoleSilence>();
-  const givenUpRoles = new Map<string, "released" | "claimed" | "answered">();
-  const lostRoles = new Set<string>();
-  const awaitRole = (waiting: RoleSilence): void => {
-    if (waiting.isTold || isSilent()) return;
-    waiting.cancel = clock.setTimer(ROLE_SILENCE_WAIT_MS, () => {
-      waiting.isTold = true;
-      note(silentWords(waiting.since, waiting.role));
-    });
-  };
-  const cancelRoleWaits = (): void => {
-    for (const { cancel } of silentRoles.values()) cancel?.();
-  };
-  const endRoleSilence = (key: string): boolean => {
-    const ended = silentRoles.get(key);
-    ended?.cancel?.();
-    silentRoles.delete(key);
-    return ended?.isTold === true;
-  };
-  const endClaim = (key: string): boolean => {
-    const claim = givenUpRoles.get(key);
-    if (claim !== "released") givenUpRoles.delete(key);
-    return claim === "answered";
-  };
-  const silence = (side: SilentSide, text: string): void => {
-    if (!isSilent()) {
-      noteSilence(text);
-      cancelRoleWaits();
-    }
-    silent.add(side);
-  };
-  const endSilence = (): void => {
-    if (isSilent()) return;
-    if (openRefusal === undefined) noteSilence(movingWords());
-    else oweRefusal(`${REFUSED_OVER}:${openRefusal}`, movingWords());
-    openRefusal = undefined;
-    for (const waiting of silentRoles.values()) awaitRole(waiting);
-  };
-  const move = (side: SilentSide): void => {
-    if (silent.delete(side)) endSilence();
-  };
-  const refuse = (text: string): void => {
-    const words = digestOfWords(text);
-    if (refusals.has(words)) return;
-    refusals.add(words);
-    openRefusal = newId();
-    cancelRoleWaits();
-    oweRefusal(`${REFUSED}:${openRefusal}:${words}`, text);
-  };
-  const mailFlows = (): void => {
-    if (refusals.size === 0) return;
-    refusals.clear();
-    endSilence();
-  };
-  const openClaims = new Map<string, "unanswered" | "pending">();
-  const losses = new Map<string, Promise<void>>();
-  const oweLoss = (key: string, text: string): void => {
-    const id = newId();
-    const { promise, resolve } = Promise.withResolvers<void>();
-    losses.set(key, promise);
-    afterOwed.set(id, () => {
-      if (losses.get(key) === promise) losses.delete(key);
-      resolve();
-    });
-    oweLine(id, text);
-  };
-  const noteRole = (key: string, text: string): void => {
-    const loss = losses.get(key);
-    if (loss === undefined) void note(text);
-    else void loss.then(() => note(text));
-  };
-  const heldRoles = new Set<string>();
+  const roles = createSessionRoles({
+    outage,
+    now,
+    newId,
+    earlierHere,
+    claimRole: setup.claimRole,
+    roleAnswered: setup.roleAnswered,
+    takeBack: (role) => putOff((mail) => rowOf(mail.role) === roleKey(role)),
+    note,
+    owe: oweLine,
+  });
 
+  let isNewsOld = false;
+  let nextOldSaveBy = 0;
+  const mailFlows = (): void => {
+    isNewsOld = false;
+    outage.mailFlows();
+  };
+  const tellRefusal = (
+    side: "path" | "refusal",
+    notice: Parameters<typeof statusWords>[0]
+  ): void => {
+    isNewsOld = true;
+    nextOldSaveBy = Math.max(nextOldSaveBy, clock.now() + NEXT_SAVE_WITHIN_MS);
+    outage.refused(side, statusWords(notice));
+  };
+
+  const carry = async (given: RoleGiven | SessionGiven): Promise<void> => {
+    mailFlows();
+    const before = lane;
+    const row = rowOf("role" in given ? given.role : undefined);
+    const isHeldBack = [...inHand].some((other) => other.row === row && other.isPutOff);
+    const off = new AbortController();
+    const carried: Carried = {
+      row,
+      off,
+      isPutOff: false,
+      takeBack: async () => {
+        off.abort(new Error(EARLIER_FIRST));
+        return true;
+      },
+    };
+    inHand.add(carried);
+    const { promise, resolve: admit } = Promise.withResolvers<void>();
+    lane = before.then(() => promise);
+    let reply = (): void => given.answer("not-now");
+    try {
+      if (given.kind === "copy" || given.kind === "message") {
+        const { answer } = given;
+        const mail = mailOf(given);
+        if (isInReading(mail)) unhandled.set(mail.id, mail);
+        const word = isHeldBack ? "not-now" : await message(mail, before, admit, carried);
+        if (word !== "not-now") unhandled.delete(mail.id);
+        reply = () => answer(word);
+      } else {
+        const { answer } = given;
+        const word = isHeldBack ? "not-now" : await news(given, before, admit, carried);
+        reply = () => answer(word);
+      }
+    } catch (error) {
+      failed("a message was put off", error);
+      if (!closing.signal.aborted) putOffBehind(carried);
+    } finally {
+      admit();
+    }
+    inHand.delete(carried);
+    reply();
+  };
+
+  let hasLeft = false;
+  const unanswered = new Set<Promise<void>>();
   const host: SessionMailHost = {
     async give(given) {
-      mailFlows();
-      const before = lane;
-      const row = rowOf("role" in given ? given.role : undefined);
-      const ahead = new Set([...open].map(({ mail }) => mail));
-      const { promise, resolve: admit } = Promise.withResolvers<void>();
-      lane = before.then(() => promise);
-      let reply = (): void => given.answer("not-now");
+      if (hasLeft) return given.answer("not-now");
+      const carried = carry(given);
+      unanswered.add(carried);
       try {
-        if (given.kind === "copy" || given.kind === "message") {
-          const { answer } = given;
-          const mail = mailOf(given);
-          if (isInReading(mail)) unhandled.set(mail.id, mail);
-          const word = await message(mail, before, admit);
-          if (word !== "not-now") unhandled.delete(mail.id);
-          reply = () => answer(word);
-        } else {
-          const { answer } = given;
-          const word = await news(given, before, admit);
-          reply = () => answer(word);
-        }
-      } catch (error) {
-        failed("a message was put off", error);
-        if (!closing.signal.aborted) putOff((mail) => !ahead.has(mail) && rowOf(mail.role) === row);
+        await carried;
       } finally {
-        admit();
+        unanswered.delete(carried);
       }
-      reply();
     },
 
     tell(role, notice) {
-      const key = roleKey(role);
-      switch (notice.kind) {
-        case "silent": {
-          const claim = givenUpRoles.get(key);
-          if (claim === "released") return;
-          if (!heldRoles.has(key) && !openClaims.has(key)) openClaims.set(key, "unanswered");
-          const isTold = claim === "answered";
-          if (isTold) givenUpRoles.set(key, "claimed");
-          const waiting: RoleSilence = { role: role.role, since: notice.since, isTold };
-          silentRoles.set(key, waiting);
-          awaitRole(waiting);
-          return;
-        }
-        case "answers":
-          if (!endRoleSilence(key)) return;
-          if (!givenUpRoles.has(key)) return note(movingWords(role.role));
-          givenUpRoles.set(key, "answered");
-          return;
-        case "held":
-          heldRoles.add(key);
-          lostRoles.delete(key);
-          if (openClaims.delete(key)) noteRole(key, roleWords(role, notice));
-          if (endClaim(key)) note(movingWords(role.role));
-          return;
-        case "pending":
-          if (openClaims.get(key) === "pending") return;
-          openClaims.set(key, "pending");
-          return noteRole(key, roleWords(role, notice));
-        case "newer":
-          return oweLine(`newer:${notice.mail.copy}`, roleWords(role, notice));
-        case "lost":
-        case "not-allowed":
-          if (heldRoles.delete(key) && notice.kind === "lost" && notice.holder === undefined)
-            openClaims.set(key, "unanswered");
-          else openClaims.delete(key);
-          lostRoles.add(key);
-          endClaim(key);
-          endRoleSilence(key);
-          putOff((mail) => mail.role !== undefined && roleKey(mail.role) === key);
-          return oweLoss(key, roleWords(role, notice));
-        default:
-          return oweLine(newId(), roleWords(role, notice));
-      }
+      if (!hasLeft) roles.tell(role, notice);
     },
 
     tellSession(notice) {
@@ -1594,41 +1834,54 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
             if (project === notice.project) unhandled.delete(name);
           return putOff((mail) => mail.project === notice.project);
         case "presence-silent":
-          return silence("presence", silentWords(notice.since));
+          return outage.silent("presence", notice.since);
         case "mail-silent":
-          return silence("mail", mailSilentWords(notice.since));
+          return outage.silent("mail", notice.since);
         case "presence-answers":
           mailFlows();
-          return move("presence");
+          return outage.answers("presence");
         case "mail-answers":
           mailFlows();
-          return move("mail");
+          return outage.answers("mail");
+        case "receipts-silent":
+          return log(
+            `envoy: Envoy has not answered receipts since ${inboundTimestamp(notice.since)}`
+          );
+        case "receipts-answered":
+          return log("envoy: Envoy answers receipts again");
         case "changes-silent":
           return note(changesSilentWords(notice.since, notice.topics));
         case "changes-answered":
           return note(changesAnsweredWords(notice.topics));
         case "no-rights":
         case "presence-refused":
+          return tellRefusal("refusal", notice);
         case "sign-in-refused":
-          return refuse(statusWords(notice));
+          return tellRefusal("path", notice);
         default:
           return note(statusWords(notice));
       }
     },
 
     async save(saved) {
-      mailFlows();
+      if (!isNewsOld || clock.now() > nextOldSaveBy) mailFlows();
+      nextOldSaveBy = Infinity;
       await inOrder(async () => {
         const current = await view();
         if (saved.listWasAsked === true) slept = listGivenBack(current);
         const step = stepOfNews(current, saved, {
           newId,
           wordsOfGap: (gap) =>
-            sessionGapText(gap, [lossOf(gap, gap.followsSlept, current)], current),
+            sessionGapText(
+              gap,
+              [lossOf(gap, gap.followsSlept, current)],
+              current,
+              saved.list?.topics ?? slept
+            ),
         });
         if (step !== undefined) await keep(step);
       });
-      if (saved.list !== undefined) firstList.resolve();
+      nextOldSaveBy = clock.now() + NEXT_SAVE_WITHIN_MS;
     },
 
     wholeList: () =>
@@ -1648,30 +1901,45 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const notices = [{ id: lossNotice(openedAt), text: RECORD_LOST }];
     await append({ kind: "native-session", payload: { recordLostAt: openedAt, notices } });
   }
-  const transferred = (setup.handledBefore ?? []).filter((id) => !before.native.messageIds.has(id));
-  if (transferred.length > 0)
-    await append({ kind: "native-session", payload: { repeats: transferred } });
+  const takeOver = async (handled: HandledBefore): Promise<readonly string[]> => {
+    if (handled === "not-known") {
+      endedHere = [];
+      return [];
+    }
+    const { messageIds } = (await view()).native;
+    const repeats = handled.filter((id) => !messageIds.has(id));
+    if (repeats.length > 0) await append({ kind: "native-session", payload: { repeats } });
+    return handled;
+  };
+  const given = setup.handledBefore;
+  const handledBefore =
+    given === undefined
+      ? undefined
+      : given instanceof Promise
+        ? given.then(takeOver)
+        : await takeOver(given);
+  if (handledBefore instanceof Promise) handledBefore.catch(() => undefined);
   if (setup.startsFirst && savedFollows(before).state === undefined)
     await append({ kind: "follow-change", payload: { operation: "replace", topics: [] } });
   if (lostAt === undefined && before.native.connectedAt === undefined) {
-    const unsure = setup.startsFirst ? {} : { connectedAtUnsure: true as const };
-    await append({ kind: "native-session", payload: { connectedAt: openedAt, ...unsure } });
+    const offset = setup.clockOffset();
+    await append({
+      kind: "native-session",
+      payload: {
+        connectedAt: openedAt,
+        ...(offset === undefined ? {} : { connectedAtEnvoy: openedAt - offset }),
+        ...(setup.startsFirst ? {} : { connectedAtUnsure: true }),
+      },
+    });
   }
+  const overtaken = changedOnRelay(before, newId);
+  if (overtaken !== undefined) await append({ kind: "native-session", payload: overtaken });
   const opened = await view();
   const { native, owed } = opened;
   slept = listGivenBack(opened);
+  setup.opening.removeEventListener("abort", giveUp);
   const { connectedAt, list, pathChangeSaved, recordLostAt } = native;
   const firstAt = recordLostAt ?? (typeof connectedAt === "number" ? connectedAt : openedAt);
-  for (const id of native.noticeIds) {
-    const [kind, name, words] = id.split(":");
-    if (kind === REFUSED && words !== undefined) {
-      openRefusal = name;
-      refusals.add(words);
-    } else if (kind === REFUSED_OVER) {
-      openRefusal = undefined;
-      refusals.clear();
-    }
-  }
   replacedSessions = native.replaced.map(({ session }) => session);
   if (native.oldestOpenStoredAt !== undefined)
     unhandled.set(BEFORE_START, { storedAt: native.oldestOpenStoredAt });
@@ -1686,7 +1954,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     ),
     projectRecord: native.projectRecord ?? (recordLostAt === undefined ? "none" : "lost"),
     listWasAsked: native.wholeListAsked && !isNew,
-    ...(setup.handledBefore === undefined ? {} : { handledBefore: setup.handledBefore }),
+    ...(handledBefore === undefined ? {} : { handledBefore }),
     isNew,
   };
   showOwed();
@@ -1696,7 +1964,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   return {
     host,
     options,
-    firstList: firstList.promise,
     change: (wanted, handOn) =>
       inOrder(async () => {
         const wishes = wanted.filter(({ topic }) => topic !== "");
@@ -1707,31 +1974,18 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         handOn(changes);
         return { refused };
       }),
-    tellPath(notice) {
-      switch (notice.kind) {
-        case "silent":
-          silence("path", notice.text);
-          silent.delete("presence");
-          silent.delete("mail");
-          refusals.clear();
-          return;
-        case "recovered":
-          return move("path");
-        default:
-          return refuse(notice.text);
-      }
-    },
-    releaseRole(role) {
-      const key = roleKey(role);
-      givenUpRoles.set(key, "released");
-      heldRoles.delete(key);
-      openClaims.delete(key);
-      endRoleSilence(key);
-    },
-    claimRole(role) {
-      const key = roleKey(role);
-      if (lostRoles.delete(key)) endRoleSilence(key);
-      if (givenUpRoles.get(key) === "released") givenUpRoles.set(key, "claimed");
+    saveAsked: (asked) =>
+      inOrder(async () => {
+        const payload = changeOfNames(await view(), asked);
+        if (payload !== undefined) await append({ kind: "follow-change", payload });
+      }),
+    releaseRole: roles.release,
+    tellGrant: roles.tellGrant,
+    claimUnderWay: roles.claimUnderWay,
+    async leave() {
+      hasLeft = true;
+      putOff(() => true);
+      await Promise.allSettled(unanswered);
     },
     stop() {
       const all = [...open].flatMap((entry) =>
@@ -1741,24 +1995,50 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
           ? []
           : [{ entry, person: entry.person }]
       );
-      const placed = all.filter(({ entry }) => entry.end !== undefined);
+      const isPlaced = ({ end, stopping }: OpenMail): boolean =>
+        end !== undefined && stopping === undefined;
+      const placed = all.filter(({ entry }) => isPlaced(entry));
       const waiting = all.filter(
         ({ entry }) =>
-          entry.end === undefined &&
+          !isPlaced(entry) &&
           !placed.some((other) => isSameMessage(other.entry.identity, entry.identity))
       );
-      let ends: Promise<readonly StoppedMessage[]> = Promise.all(
-        placed.map(({ entry, person }) => withdraw(entry, person))
-      ).then((each) => each.flat());
+      const learns = after(STOP_LEARNS_WITHIN_MS);
+      const saves = after(STOP_SAVES_WITHIN_MS);
+      const ends = placed.map(({ entry, person }) => {
+        const end: Promise<readonly StoppedMessage[]> = withdraw(entry, person).finally(() => {
+          if (entry.stopping === end && entry.stopped === undefined) delete entry.stopping;
+        });
+        entry.stopping = end;
+        return { entry, person, end };
+      });
+      let before: Promise<unknown> = Promise.all(ends.map(({ end }) => end));
+      before.catch(() => undefined);
       for (const { entry, person } of waiting) {
-        ends = ends.then(async (before) => [...before, ...(await withdrawWaiting(entry, person))]);
-        entry.stopping = ends;
+        const end =
+          entry.stopping ?? before.then(() => withdrawWaiting(entry, person, learns.passed));
+        entry.stopping = end;
         entry.asking.abort(new Error(STOPPED));
+        ends.push({ entry, person, end });
+        before = end;
       }
-      return ends;
+      return Promise.all(
+        ends.map(async ({ entry, person, end }) => {
+          const stopped = await Promise.race([
+            end,
+            saves.passed.then(() => [{ delivery: person, end: "not-known" as const }]),
+          ]);
+          return isOfReplaced(entry) ? [] : stopped;
+        })
+      )
+        .then((each) => each.flat())
+        .finally(() => {
+          learns.cancel();
+          saves.cancel();
+        });
     },
     async close() {
-      cancelRoleWaits();
+      outage.libraryStopped();
       closing.abort(new DOMException(CLOSED, "AbortError"));
       await Promise.allSettled([...queued].map((placed) => placed.takeBack()));
       await Promise.allSettled(writes);

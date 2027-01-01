@@ -221,6 +221,7 @@ function createHarness(
 
   const state = createRegistrationState({
     client: () => client,
+    subscribe: client.subscribe,
     sessionOpen: (id) => id === control.open,
     visit: () => visit,
     stopping: () => false,

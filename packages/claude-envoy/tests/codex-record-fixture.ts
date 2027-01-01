@@ -46,6 +46,8 @@ import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { codexRoleBindingPath } from "../src/legion/codex-role-binding"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { runStops, type Stop } from "./cleanup-sequence"
+import type { NativeSettings } from "./codex-native-entry"
+import { NativeLink } from "./codex-native-link"
 import {
   clientIdOf,
   holdFiles,
@@ -66,6 +68,7 @@ import { type Collected, collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
+const nativeEntry = resolve(import.meta.dir, "codex-native-entry.ts")
 const toolHookEntry = resolve(import.meta.dir, "..", "hooks", "codex-tool-hook.ts")
 const sessionHookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
 const promptHookEntry = resolve(import.meta.dir, "..", "hooks", "codex-prompt-hook.ts")
@@ -83,7 +86,7 @@ export interface HistoryBase {
 export interface RolloutRow {
   readonly type: string
   readonly payload: Readonly<Record<string, unknown>>
-  readonly at?: number
+  readonly at?: number | null
 }
 
 export interface Rollout {
@@ -100,7 +103,14 @@ export interface RolloutStart {
   readonly suffix?: string
   readonly base?: HistoryBase
   readonly forkedFrom?: string
+  readonly client?: Readonly<Record<string, unknown>>
 }
+
+export const PROGRAMS_THREAD = {
+  originator: "legion",
+  source: "vscode",
+  thread_source: undefined,
+} as const
 
 export function writeRollout(home: string, of: RolloutStart): Rollout {
   const day = join(home, "sessions", "2026", "12", "27")
@@ -114,7 +124,8 @@ export function writeRollout(home: string, of: RolloutStart): Rollout {
     for (const { at = Date.now(), type, payload } of rows) {
       const named =
         payload["type"] === "item_completed" ? { ...payload, thread_id: of.thread } : payload
-      const row = { timestamp: new Date(at).toISOString(), ordinal, type, payload: named }
+      const time = at === null ? {} : { timestamp: new Date(at).toISOString() }
+      const row = { ...time, ordinal, type, payload: named }
       writeSync(file, `${JSON.stringify(row)}\n`)
       ordinal += 1
     }
@@ -132,6 +143,7 @@ export function writeRollout(home: string, of: RolloutStart): Rollout {
       thread_source: "user",
       model_provider: "standin",
       history_mode: "paginated",
+      ...of.client,
       ...(of.base === undefined ? {} : { history_base: of.base }),
       ...(of.forkedFrom === undefined
         ? {}
@@ -259,6 +271,14 @@ export const turnStarted: RolloutRow = {
   payload: { type: "task_started", turn_id: TURN, root_turn_id: TURN },
 }
 
+export const turnStartedBy = (trigger: "queue" | "user"): RolloutRow => ({
+  ...turnStarted,
+  payload: {
+    ...turnStarted.payload,
+    turn_attribution: { turn_id: TURN, turn_trigger: trigger },
+  },
+})
+
 export const turnEnded: RolloutRow = {
   type: "event_msg",
   payload: { type: "task_complete", turn_id: TURN, last_agent_message: null },
@@ -327,6 +347,7 @@ export interface PersonOptions {
   readonly post?: boolean
   readonly mode?: "steer" | "aside" | "btw"
   readonly editedAt?: string
+  readonly issuedAt?: number
 }
 
 export interface RecordedAttempt {
@@ -383,6 +404,8 @@ export function codexConversations() {
       readonly listener?: FollowListener
       readonly managed?: boolean
       readonly podSession?: string
+      readonly signsIn?: boolean
+      readonly roleHolder?: string
     } = {},
   ) => {
     const root = makeDirectory()
@@ -401,7 +424,10 @@ export function codexConversations() {
             CODEX_ENVOY_POD_REGISTRATION_PID: String(process.pid),
           }
 
-    const hub = new FakeNatsServer(options.managed === true ? { nonce: crypto.randomUUID() } : {})
+    const signsIn = options.managed === true || options.signsIn === true
+    const hub = new FakeNatsServer(signsIn ? { nonce: crypto.randomUUID() } : {})
+    const native = new NativeLink()
+    const tokenRequests: { readonly body: string; readonly token: string }[] = []
     const dispatch = new RecordedDispatch()
     const holds = new Map<DispatchStep, (request: HeldRequest) => void>()
     const registrations: CodexFixtureRegistration[] = []
@@ -432,8 +458,10 @@ export function codexConversations() {
         const url = new URL(request.url)
         const { pathname } = url
         if (pathname === TOKEN_PATH) {
+          const token = fixtureSecret("envoy")
+          tokenRequests.push({ body: await request.text(), token })
           return Response.json({
-            access_token: fixtureSecret("envoy"),
+            access_token: token,
             issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
             token_type: "DPoP",
             expires_in: 600,
@@ -465,7 +493,7 @@ export function codexConversations() {
         if (options.managed !== true && pathname.startsWith("/v1/roles/")) {
           if (request.method === "GET") {
             const role = decodeURIComponent(pathname.slice("/v1/roles/".length))
-            const holder = roleClaims.at(-1)?.session_id ?? session()
+            const holder = options.roleHolder ?? roleClaims.at(-1)?.session_id ?? session()
             return Response.json({ role, holder, last_seen: 1 })
           }
           const claim = read.body as { role: string; session_id: string }
@@ -669,7 +697,11 @@ exit "$(cat "$call/exit")"
     }
     stops.push(stopServer)
 
-    const record = async (transcript: Rollout, isFork = false): Promise<void> => {
+    const record = async (
+      transcript: Rollout,
+      isFork = false,
+      source: "fork" | "resume" | "startup" = "startup",
+    ): Promise<void> => {
       const started = processStarted(codexPid)
       if (started === undefined) throw new Error("this process's start cannot be read")
       running = transcript
@@ -679,7 +711,7 @@ exit "$(cat "$call/exit")"
         codex_started: started,
         cwd: root,
         session_id: transcript.thread,
-        source: "startup",
+        source,
         transcript_path: transcript.path,
       })
       await writeSessionHandoff(sessionHandoffFile(state, codexPid), transcript.thread, isFork)
@@ -695,14 +727,19 @@ exit "$(cat "$call/exit")"
       ENVOY_URL: services.url.origin,
       ENVOY_HEARTBEAT_MS: "200",
       DISPATCH_URL: services.url.origin,
-      ...(options.managed === true ? {} : { DISPATCH_TOKEN: fixtureSecret("codex") }),
+      ...(signsIn ? {} : { DISPATCH_TOKEN: fixtureSecret("codex") }),
+      ...(options.signsIn === true ? { ...signInEnv(), NATS_AUTH: "broker" } : {}),
       DISPATCH_STATE_DIR: join(root, "dispatch-state"),
       ...NO_TRANSPILER_CACHE,
       ...podEnv,
     })
     const start = async (
       transcript: Rollout,
-      launch: { readonly env?: Readonly<Record<string, string>>; readonly preload?: string } = {},
+      launch: {
+        readonly env?: Readonly<Record<string, string>>
+        readonly preload?: string
+        readonly native?: NativeSettings
+      } = {},
     ): Promise<void> => {
       const privateQueue = launch.env?.["LEGION_CODEX_QUEUE_REMOTE"] !== undefined
       const childFile = join(root, "envoy-child")
@@ -725,22 +762,25 @@ exit "$(cat "$call/exit")"
             : []),
           process.execPath,
           ...(launch.preload === undefined ? [] : ["--preload", launch.preload]),
-          channelEntry,
-          "--host",
-          "codex",
+          ...(launch.native === undefined ? [channelEntry, "--host", "codex"] : [nativeEntry]),
         ],
         {
           cwd: root,
           env: {
             ...serverEnv(),
+            ...(launch.native === undefined
+              ? {}
+              : { LEGION_TEST_CODEX_NATIVE: JSON.stringify(launch.native) }),
             ...(privateQueue ? { LEGION_TEST_CODEX_ENVOY_CHILD: childFile } : {}),
             ...launch.env,
           },
           stdin: "pipe",
           stdout: "pipe",
           stderr: "pipe",
+          ...(launch.native === undefined ? {} : { ipc: native.answered }),
         },
       )
+      native.opened((call) => child.send(call))
       server = child
       stdout = collected(child.stdout)
       stderr = collected(child.stderr)
@@ -759,7 +799,11 @@ exit "$(cat "$call/exit")"
           throw new Error("the Codex Envoy server exited while starting")
         }
         if (launch.env?.["ENVOY_NATS_URL"] === "") return true
-        return (subscribed() && registrations.length > before) || takesNoMail()
+        return (
+          (subscribed() && registrations.length > before) ||
+          takesNoMail() ||
+          native.hasOpened(transcript.thread)
+        )
       })
     }
 
@@ -908,10 +952,11 @@ exit "$(cat "$call/exit")"
       return read as Record<Name, Fate>
     }
 
-    const waiting = (): number => {
+    const waitingEntries = (): readonly string[] => {
       const directory = join(inbox(), "waiting")
-      return existsSync(directory) ? readdirSync(directory).length : 0
+      return existsSync(directory) ? readdirSync(directory) : []
     }
+    const waiting = (): number => waitingEntries().length
 
     const nativeRuns: {
       readonly thread: string
@@ -1017,31 +1062,46 @@ exit "$(cat "$call/exit")"
       return { LEGION_CODEX_QUEUE_REMOTE: `unix://${socket}` }
     }
 
-    const managedRole = (transcript: Rollout, generation = 1): Readonly<Record<string, string>> => {
-      const marker = join(home, `thread-${generation}.json`)
-      const machineToken = join(root, "machine-token")
-      const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" })
-      const files = {
-        [marker]: JSON.stringify({ threadId: thread, transcriptPath: transcript.path }),
-        [codexRoleBindingPath(marker)]: JSON.stringify({
-          threadId: thread,
-          claimToken: MANAGED_ROLE,
-        }),
-        [machineToken]: `${fixtureSecret("project")}\n`,
-        [join(home, ROLE_KEY_FILE)]: privateKey.export({ type: "pkcs8", format: "pem" }),
-      }
+    const writePrivate = (files: Readonly<Record<string, string>>): void => {
       for (const [path, content] of Object.entries(files)) {
         writeFileSync(path, content, { mode: 0o600 })
       }
+    }
+
+    const signInEnv = (): Readonly<Record<string, string>> => {
+      const machineToken = join(root, "machine-token")
+      const { privateKey } = generateKeyPairSync("ec", {
+        namedCurve: "P-256",
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+        publicKeyEncoding: { type: "spki", format: "pem" },
+      })
+      writePrivate({
+        [machineToken]: `${fixtureSecret("project")}\n`,
+        [join(home, ROLE_KEY_FILE)]: privateKey,
+      })
       return {
-        CODEX_HOME: home,
-        LEGION_CODEX_THREAD_FILE: marker,
-        LEGION_GENERATION: String(generation),
         DISPATCH_TOKEN_BROKER: "1",
         AGENT_SECRETS_URL: services.url.origin,
         AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
         AGENT_SECRETS_MACHINE_TOKEN_FILE: machineToken,
         AGENT_SECRETS_KEY_DIR: home,
+      }
+    }
+
+    const managedRole = (transcript: Rollout, generation = 1): Readonly<Record<string, string>> => {
+      const marker = join(home, `thread-${generation}.json`)
+      writePrivate({
+        [marker]: JSON.stringify({ threadId: thread, transcriptPath: transcript.path }),
+        [codexRoleBindingPath(marker)]: JSON.stringify({
+          threadId: thread,
+          claimToken: MANAGED_ROLE,
+        }),
+      })
+      return {
+        CODEX_HOME: home,
+        LEGION_CODEX_THREAD_FILE: marker,
+        LEGION_GENERATION: String(generation),
+        ...signInEnv(),
       }
     }
 
@@ -1136,11 +1196,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       trigger: "queue" | "user",
     ): Promise<string | undefined> => {
       const words = "Go on in this thread."
-      const turn_attribution = { turn_id: TURN, turn_trigger: trigger }
-      transcript.append({
-        ...turnStarted,
-        payload: { ...turnStarted.payload, turn_attribution },
-      })
+      transcript.append(turnStartedBy(trigger))
       await runHook([promptHookEntry], {
         session_id: transcript.thread,
         turn_id: TURN,
@@ -1179,6 +1235,16 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       }
     }
 
+    const holdSideQuestions = (): (() => void) => {
+      const { forkHold } = holdFiles(queue)
+      writeFileSync(forkHold, "")
+      return () => rmSync(forkHold)
+    }
+    const sideQuestions = (): number => {
+      const { forks } = holdFiles(queue)
+      return existsSync(forks) ? completeLines(readFileSync(forks, "utf8")).length : 0
+    }
+
     const breakQueueReads = (): (() => void) => {
       const broken = `${queue}.broken`
       writeFileSync(broken, "")
@@ -1187,6 +1253,8 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
 
     return {
       holdQueueReads,
+      holdSideQuestions,
+      sideQuestions,
       breakQueueReads,
       clockAhead: () => clockMovedBy(CLOCK_AHEAD_MS),
       clockBehind: () => clockMovedBy(-CLOCK_AHEAD_MS),
@@ -1197,6 +1265,10 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       home,
       state,
       registrations,
+      native,
+      tokenRequests,
+      hubTokens: () => hub.connects.map((frame) => frame["auth_token"]),
+      signatures: hub.signatures,
       confirmedGaps,
       releases,
       refuseReleases: (next: boolean): void => {
@@ -1243,12 +1315,14 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       fates,
       queuedRuns,
       waiting,
+      waitingEntries,
       postToolUse,
       prompt,
       askServer,
       callTool,
       startWaiting,
       sends,
+      dropConnections: () => hub.dropClients(),
       terminate: (): void => server?.kill("SIGTERM"),
       listed: (): readonly string[] => [...listedFor(session())],
       managedRole,
@@ -1284,7 +1358,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
         payload: issueMessageFrame({ eventId, messageId: crypto.randomUUID(), body: words }),
       }),
       person: (messageId: string, words: string, options: PersonOptions = {}): RelayedFrame => {
-        const { attempt = 1, post = false, mode = "steer", editedAt } = options
+        const { attempt = 1, post = false, mode = "steer", editedAt, issuedAt } = options
         const payload = (body: string): string => {
           const copy = attempt === 1 ? messageId : `${messageId}-${attempt}`
           const eventId = `event-${copy}${editedAt === undefined ? "" : "-edited"}`
@@ -1295,6 +1369,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
             isCut: body !== words,
             attempt,
             mode,
+            ...(issuedAt === undefined ? {} : { issuedAt }),
           }
           return post
             ? personPostFrame({

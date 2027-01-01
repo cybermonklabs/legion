@@ -29,6 +29,7 @@ import {
   type StopOutcome,
   StopUnreadError,
   tellUnmarkedWithdrawn,
+  untoldStops,
   untoldWithdrawals,
 } from "./stop-told";
 
@@ -834,4 +835,98 @@ test("a withdrawal that Dispatch itself told of is not asked for at a later star
     expect(run.asked).toEqual([]);
     expect(run.notices).toEqual([]);
   }
+});
+
+function startStops(
+  view: () => Promise<RecordView>,
+  read: () => unknown,
+  unnamed: readonly string[] = []
+) {
+  const { asked, dispatch } = service(read);
+  const notices: string[] = [];
+  const saved: string[] = [];
+  const settle = untoldStops({
+    sessionId: SESSION,
+    dispatch,
+    isCommand: (body) => body.startsWith("/"),
+    tell: async (_delivery, notice) => {
+      notices.push(notice);
+    },
+    save: async (_identity, outcome) => {
+      saved.push(outcome.kind);
+    },
+    failed: () => undefined,
+    view,
+    now: () => NOW,
+    wasUnnamed: ({ id }) => unnamed.includes(id),
+    notKnown: OMP_STOP_NOT_KNOWN,
+  });
+  return { asked, notices, saved, settle };
+}
+
+test("a Stop whose end is not known is told once where Dispatch shows no end, and nothing is saved again", async () => {
+  const run = startStops(
+    async () => completions({ outcome: notKnown }),
+    () => thread({ accepted_at: AT })
+  );
+  await Promise.all([run.settle(), run.settle()]);
+  await run.settle();
+  expect(run.notices).toEqual([OMP_STOP_NOT_KNOWN]);
+  expect(run.asked).toEqual([`read ${MESSAGE} as ${SESSION}`]);
+  expect(run.saved).toEqual([]);
+});
+
+test("a person whom Dispatch shows an end of the stopped message is told nothing more", async () => {
+  for (const shown of [
+    { state: "failed", accepted_at: AT, error: OMP_STOP_NOT_KNOWN },
+    { state: "failed", error: "another error" },
+    { reply_id: "reply" },
+    { withdrawn_at: AT },
+  ]) {
+    const run = startStops(
+      async () => completions({ outcome: notKnown }),
+      () => thread(shown)
+    );
+    await run.settle();
+    expect(run.asked).toHaveLength(1);
+    expect(run.notices).toEqual([]);
+  }
+});
+
+test("a withdrawal from before the session's opening is told, and one that this run made is not", async () => {
+  const run = startStops(
+    async () => completions({ outcome: withdrawn, id: "now" }, { outcome: withdrawn, age: 1 }),
+    () => thread({})
+  );
+  await run.settle();
+  expect(run.asked).toEqual([`read ${MESSAGE} as ${SESSION}`]);
+  expect(run.notices).toEqual([STOP_NOT_SAVED]);
+  expect(run.saved).toEqual(["stop-not-known"]);
+});
+
+test("a withdrawal that was saved too late for the Stop's answer is told in this run too", async () => {
+  const run = startStops(
+    async () => completions({ outcome: withdrawn }),
+    () => thread({}),
+    [MESSAGE]
+  );
+  await run.settle();
+  await run.settle();
+  expect(run.notices).toEqual([STOP_NOT_SAVED]);
+  expect(run.saved).toEqual(["stop-not-known"]);
+});
+
+test("a Stop that is saved after the opening is found at the next look", async () => {
+  let view = async (): Promise<RecordView> => {
+    throw new Error("the records cannot be read");
+  };
+  const run = startStops(
+    () => view(),
+    () => thread({})
+  );
+  await run.settle();
+  expect(run.asked).toEqual([]);
+  view = async () => completions({ outcome: notKnown });
+  await run.settle();
+  expect(run.notices).toEqual([OMP_STOP_NOT_KNOWN]);
 });

@@ -2,7 +2,7 @@ import { afterEach, expect, jest, test } from "bun:test";
 import type { BrokerToken } from "@legion/cipher-client/token-client";
 import { decodeSignInAuthority } from "@legion/contracts/envoy-native";
 import { turn } from "@legion/test-fixtures/fake-clock";
-import { pathToken } from "../../test/native/path-token";
+import { NATIVE_CAPABLE, pathToken } from "../../test/native/path-token";
 import type { NatsToken, NatsTokenFunctions } from "../nats-credential";
 import {
   createTransportPath,
@@ -13,15 +13,6 @@ import {
   tokenPathRequest,
 } from "./transport-path";
 
-const capabilities: NativePathCapabilities = {
-  host: "claude",
-  durableRecords: true,
-  confirmsDurableWrites: true,
-  removalRequestsAndReports: true,
-  library: { roleMail: true, sessionMailR7ToR11: true },
-  listenerSocket: false,
-  codexTakeBackApproved: false,
-};
 const authority: BrokerToken["authority"] =
   decodeSignInAuthority(
     JSON.stringify({
@@ -141,7 +132,7 @@ function rig(
   };
   const controller = createTransportPath({
     context,
-    capabilities: options.capabilities ?? capabilities,
+    capabilities: options.capabilities ?? NATIVE_CAPABLE,
     firstConnectionStands: false,
     deliveryModes: options.pending
       ? { kind: "pending" }
@@ -749,9 +740,9 @@ test("replacement requests keep only the newest sixteen unanswered predecessors 
     { session: "answered", answer: "taken" },
     ...Array.from({ length: 18 }, (_, i) => ({ session: `old-${i}` })),
   ];
-  expect(
-    tokenPathRequest({ capabilities, firstConnectionStands: false, replaced }).replaces
-  ).toEqual([
+  const replaces = (firstConnectionStands: boolean) =>
+    tokenPathRequest({ capabilities: NATIVE_CAPABLE, firstConnectionStands, replaced }).replaces;
+  expect(replaces(false)).toEqual([
     "newest",
     "old-0",
     "old-1",
@@ -769,9 +760,7 @@ test("replacement requests keep only the newest sixteen unanswered predecessors 
     "old-13",
     "old-14",
   ]);
-  expect(
-    tokenPathRequest({ capabilities, firstConnectionStands: true, replaced }).replaces
-  ).toBeUndefined();
+  expect(replaces(true)).toBeUndefined();
 });
 
 test.each([
@@ -781,11 +770,11 @@ test.each([
   ["role mail", { library: { roleMail: false, sessionMailR7ToR11: true } }],
   ["session mail", { library: { roleMail: true, sessionMailR7ToR11: false } }],
   ["listener socket", { listenerSocket: true }],
-  ["Codex", { host: "codex" }],
+  ["a take-back of queued input", { takesBackQueued: false }],
 ] as const)(
   "a build missing %s advertises relay alone and cannot start native",
   async (_name, missing) => {
-    const available = { ...capabilities, ...missing };
+    const available = { ...NATIVE_CAPABLE, ...missing };
     expect(
       tokenPathRequest({
         capabilities: available,
@@ -805,12 +794,8 @@ test.each([
   }
 );
 
-test("only an approved Codex take-back decision permits native capability", async () => {
-  const available: NativePathCapabilities = {
-    ...capabilities,
-    host: "codex",
-    codexTakeBackApproved: true,
-  };
+test("a host that takes queued messages back can use the native path", async () => {
+  const available: NativePathCapabilities = { ...NATIVE_CAPABLE, takesBackQueued: true };
   expect(
     tokenPathRequest({
       capabilities: available,

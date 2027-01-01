@@ -400,7 +400,7 @@ export function readWanted(
     readonly isFree: boolean;
     readonly hasWaiting?: boolean;
     readonly listDue?: boolean;
-    readonly until?: number;
+    readonly until?: number | undefined;
     readonly gaps?: boolean;
   }
 ): ReadCall | undefined {

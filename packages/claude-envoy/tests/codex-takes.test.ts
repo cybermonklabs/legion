@@ -257,6 +257,7 @@ test("a queue run waits while another call of its session gets no answer from th
     of: () => records,
     hold: () => ({
       waiting: hold.waiting,
+      silentMs: hold.silentMs,
       ask(question, until) {
         reached.resolve()
         return hold.ask(question, until)

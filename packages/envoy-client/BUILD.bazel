@@ -208,6 +208,8 @@ _NATIVE_ROLES = glob(
 )
 
 _TRANSPORT_PATH = [
+    "src/host/session-outage.test.ts",
+    "src/host/session-transport.test.ts",
     "src/host/transport-path-lifetime.test.ts",
     "src/host/transport-path-orders.test.ts",
     "src/host/transport-path.test.ts",
@@ -464,7 +466,6 @@ bun_test(
     srcs = _PACKAGE_EXPORTS,
     bun_args = _PACKAGE_EXPORTS,
     data = [
-        ":native_srcs",
         ":srcs",
         "//packages/test-fixtures:srcs",
     ],
@@ -515,10 +516,7 @@ bun_script_test(
 bun_script_test(
     name = "build",
     size = "small",
-    data = [
-        ":native_srcs",
-        ":srcs",
-    ],
+    data = [":srcs"],
 )
 
 _STACK_BUNDLE = "//packages/envoy:envoy_stack_binaries"
@@ -727,7 +725,6 @@ filegroup(
         exclude = [
             "**/*.test.ts",
             "src/__tests__/**",
-            "src/native/**",
         ],
     ) + [
         "bunfig.toml",
@@ -737,11 +734,6 @@ filegroup(
         "//packages/contracts:srcs",
     ],
     visibility = ["//visibility:public"],
-)
-
-filegroup(
-    name = "native_srcs",
-    srcs = glob(["src/native/**"]),
 )
 
 filegroup(
@@ -764,10 +756,7 @@ filegroup(
 filegroup(
     name = "test_support",
     srcs = glob(
-        [
-            "src/native/**",
-            "test/**",
-        ],
+        ["test/**"],
         exclude = ["**/*.test.ts"],
     ) + [
         ":srcs",

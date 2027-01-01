@@ -67,7 +67,7 @@ export function movedStore(turn: Turn): void {
 
 export function countAtHost(
   turn: Turn,
-  copies: readonly { readonly message_id?: string; readonly seq: bigint }[]
+  copies: readonly { readonly message_id?: string | undefined; readonly seq: bigint }[]
 ): void {
   const { mailbox, putAside, row } = turn.state;
   const isAtHost = (id: string): boolean =>
