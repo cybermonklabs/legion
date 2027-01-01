@@ -26,8 +26,7 @@ import {
   useReactTable,
 } from "@tanstack/react-table";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
-import { putTheBoxAt } from "../features/doc/readers-place";
-import { ViewportAnchor } from "../features/shell/ViewportAnchor";
+import { putTheBoxAt } from "../lib/readers-place";
 import { tableResizeActive, tableResizeHover, textMutedOnCanvas } from "../theme/classes";
 import { borderDefault, surfaceBg, textSecondaryOnCanvas } from "../theme/shell-classes";
 import { ColumnFilter } from "./ColumnFilter";
@@ -44,6 +43,7 @@ import { WINDOW_OVERSCAN } from "./list/overscan";
 import { Pager, type PagerOptions } from "./Pager";
 import { type FocusRow, type RowKeymap, useRowKeymap } from "./table-keys";
 import { reorder, type TableLayoutModel } from "./table-layout";
+import { ViewportAnchor } from "./ViewportAnchor";
 
 const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_SELECTION: RowSelectionState = {};

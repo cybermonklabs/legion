@@ -14,8 +14,8 @@ import {
 } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { AskRead, AskWithTrees, IssueReferenceSummary } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { writesOf } from "../writes/write-store";
 import { AskCard } from "./AskCard";
 import { AskReplyComposer } from "./AskThread";

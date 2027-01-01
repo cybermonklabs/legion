@@ -31,6 +31,9 @@ import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import type { KeymapAction } from "../../hooks/keymap";
+import { useCloseOnNavigation, useDialog } from "../../hooks/useDialog";
+import { placeInView } from "../../lib/readers-place";
 import {
   searchHitBg,
   searchHitText,
@@ -46,7 +49,6 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { placeInView } from "../doc/readers-place";
 import { NO_MODEL_WORDS } from "../going/answer-status";
 import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
@@ -59,8 +61,6 @@ import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
 import { type EarlyWords, useTakeCaret } from "../shell/early-words";
 import { KeyHints } from "../shell/KeyHints";
-import type { KeymapAction } from "../shell/keymap";
-import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
 import { signedInLogin } from "../writes/write-store";
 import { useAnswerCardPreview } from "./AnswerCardPreference";
 import { AskHitStatus } from "./AskHitStatus";

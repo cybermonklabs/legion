@@ -1,7 +1,7 @@
 import type { RefObject } from "react";
 
 import { abortOnReaderAct } from "../../../components/reader-acts";
-import { moveTheScroll } from "../../doc/readers-place";
+import { moveTheScroll } from "../../../lib/readers-place";
 
 const CELL_WORDS = "[data-spec-cell-words]";
 

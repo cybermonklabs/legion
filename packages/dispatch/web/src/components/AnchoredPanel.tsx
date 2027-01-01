@@ -11,10 +11,9 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-
-import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
-import { dialogOpenWithin } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { PANEL_ATTRIBUTE } from "../hooks/keymap";
+import { dialogOpenWithin } from "../hooks/useDialog";
 import { firstFocusableIn, focusableIn } from "./focus-place";
 import type { PanelDismissal } from "./PanelPopoverBody";
 import { closeUnderDialogs, EnclosingPanel, type HoldPanel } from "./panel-nesting";

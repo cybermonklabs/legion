@@ -59,6 +59,9 @@ import type {
   UserState,
 } from "../../api/types";
 import { pressLive, pressOfWrite } from "../../components/focus-place";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { appKeymap } from "../../hooks/keymap";
+import { useDialog } from "../../hooks/useDialog";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { runningAgent } from "../credentials/agent-fixture";
 import { issuePriority } from "../issue/issue-priority";
@@ -70,9 +73,6 @@ import {
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { agentsQuery } from "../refs/agent-registry-data";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap } from "../shell/keymap";
-import { useDialog } from "../shell/useDialog";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { issueStatuses } from "./board-model";
 import { staleBoardMessage, useBoardMoves } from "./board-moves";

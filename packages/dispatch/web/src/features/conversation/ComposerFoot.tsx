@@ -1,8 +1,8 @@
 import type { ComponentProps, ReactNode } from "react";
 
 import { RefusableButton } from "../../components/RefusableButton";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { ReplySent } from "../ask-body/held-foot";
-import { useMediaQuery } from "../shell/useDialog";
 import { DraftPills } from "./draft-pills";
 
 const SM_VIEWPORT_QUERY = "(min-width: 40rem)";

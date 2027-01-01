@@ -4,11 +4,11 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import type { AskRead } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { useKeymapScope } from "../../hooks/keymap";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { framesByHand } from "../issue-page/outline-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymapScope } from "../shell/keymap";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { AskCard } from "./AskCard";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";

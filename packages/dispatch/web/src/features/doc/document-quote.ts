@@ -3,6 +3,7 @@ import { type RefObject, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
+import { type KeyBinding, takesText } from "../../hooks/keymap";
 import {
   issueDocumentCommentKey,
   issueDocumentQuoteNavigation,
@@ -12,7 +13,6 @@ import { useMargin } from "../margin/margin-context";
 import { withBlock } from "../refs/block-reference";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
-import { type KeyBinding, takesText } from "../shell/keymap";
 import { quoteInto, quoteReplyKey } from "../threads/quote-reply";
 import { readSelectionMarkdown } from "../threads/selection-markdown";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";

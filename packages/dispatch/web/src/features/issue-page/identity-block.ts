@@ -1,5 +1,5 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { moveTheBox, whereTheReaderIs } from "../doc/readers-place";
+import { moveTheBox, whereTheReaderIs } from "../../lib/readers-place";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 
 export const IDENTITY_HEIGHT_PROPERTY = "--issue-identity-height";

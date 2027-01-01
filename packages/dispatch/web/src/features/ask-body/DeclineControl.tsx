@@ -15,6 +15,7 @@ import {
 } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { useDialog } from "../../hooks/useDialog";
 import {
   backdrop40,
   overPageBoxLimit,
@@ -44,7 +45,6 @@ import {
 } from "../inbox/outstanding-answers";
 import { invalidateOwnerReads } from "../inbox/owner-reads";
 import { useQuestionLabel } from "../inbox/question-label";
-import { useDialog } from "../shell/useDialog";
 import { doubtedNote, type WriteFailure, writeFailure } from "../writes/keyed-write";
 import { ReadWaitLine, useReadWait } from "../writes/read-hold";
 import { type AskSubmitGuard, useAskSubmitGuard } from "../writes/second-press";

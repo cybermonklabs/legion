@@ -1,7 +1,6 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
-
-import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { MODIFIER_KEYS } from "../../lib/modifier-keys";
+import { MODIFIER_KEYS } from "../lib/modifier-keys";
+import { inputMethodKey } from "./inputMethodKey";
 
 export type KeymapScope =
   | "global"

@@ -2,7 +2,8 @@ import { Button, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
-
+import { useDialog } from "../../hooks/useDialog";
+import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../../lib/ref-preview-card";
 import { remPixels } from "../../lib/rem-pixels";
 import { pageHairBorder, pagePaneBg, pagePaperBg } from "../../theme/classes";
 import {
@@ -11,8 +12,6 @@ import {
   pageLineBorder,
   pageMutedText,
 } from "../../theme/shell-classes";
-import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
-import { useDialog } from "../shell/useDialog";
 import { ContentsChosen } from "./contents-chosen";
 import { issueAddress } from "./issue-address";
 import { pageChrome } from "./page-structure";

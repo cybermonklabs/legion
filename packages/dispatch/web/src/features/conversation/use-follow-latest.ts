@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { putTheBoxAt, scrollportTop, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
+import { putTheBoxAt, scrollportTop, whatScrolls, whereTheReaderIs } from "../../lib/readers-place";
 import { onMarkdownLatePaint } from "../refs/useRenderedMarkdown";
 
 const FOLLOW_POSITION_TOLERANCE_PX = 1;

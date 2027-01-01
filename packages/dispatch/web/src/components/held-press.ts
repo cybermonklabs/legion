@@ -7,9 +7,8 @@ import {
   useRef,
   useState,
 } from "react";
-
-import { takesText } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { takesText } from "../hooks/keymap";
 import {
   armAcceptedPress,
   armHeldControl,

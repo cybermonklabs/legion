@@ -2,7 +2,7 @@ import { EarlyDialogPopup, type EarlyDialogPopupProps } from "@legion/design/ui"
 import { type ReactNode, type RefObject, useCallback, useEffect, useState } from "react";
 
 import { loadPanelParts, usePanelParts } from "../../components/panel-parts-store";
-import { usePackageDialog } from "./useDialog";
+import { usePackageDialog } from "../../hooks/useDialog";
 
 export interface AppDialogProps
   extends Pick<

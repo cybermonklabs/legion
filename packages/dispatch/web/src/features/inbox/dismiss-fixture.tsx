@@ -19,7 +19,7 @@ import type {
   MyRepliesResponse,
   MyReplyRow,
 } from "../../api/types";
-import { KeymapProvider } from "../shell/KeymapProvider";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { answersPage } from "./done-fixture";
 import { Inbox } from "./Inbox";
 

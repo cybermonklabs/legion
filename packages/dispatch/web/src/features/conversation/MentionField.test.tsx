@@ -18,7 +18,7 @@ import {
 } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
 import type { SearchResult } from "../../api/types";
-import * as readersPlace from "../doc/readers-place";
+import * as readersPlace from "../../lib/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { RefPickerDoor } from "../refs/ref-picker";
 import { MentionField } from "./MentionField";

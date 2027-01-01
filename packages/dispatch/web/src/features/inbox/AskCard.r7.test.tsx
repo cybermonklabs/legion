@@ -21,11 +21,11 @@ import type {
   Comment,
   CreateCommentInput,
 } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { appKeymap } from "../../hooks/keymap";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap } from "../shell/keymap";
 import { quotableSelection } from "../threads/quote-reply";
 import { notConfirmedText } from "../writes/write-words";
 import { AskCard } from "./AskCard";

@@ -14,6 +14,7 @@ import { agentMessagesQuery } from "../../api/queries";
 import { MultiSelect } from "../../components/MultiSelect";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import type { Sending } from "../../hooks/useSending";
+import { focusIsLoose, focusOnDocument } from "../../lib/roving";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
@@ -29,7 +30,6 @@ import { PendingSendTurn } from "../conversation/PendingSendTurn";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
 import type { AgentRow } from "../refs/agent-registry";
-import { focusIsLoose, focusOnDocument } from "../shell/roving";
 import { LateStatus } from "../writes/LateStatus";
 import { isLive, ofKind, useWriteSelection, useWrites, type Write } from "../writes/write-store";
 import {

@@ -33,13 +33,13 @@ import type {
   UpdateIssueInput,
   UserIssueState,
 } from "../../../api/types";
+import { KeymapProvider } from "../../../components/KeymapProvider";
+import { appKeymap, useKeymapScope } from "../../../hooks/keymap";
 import { HeaderSlot } from "../../issue-page/slots/header";
 import { IssueWritesProvider } from "../../issue-page/useIssueHeaderWrites";
 import { issueStatuses } from "../../project/board-model";
 import { IssueBoard } from "../../project/IssueBoard";
 import { parseIssuePath } from "../../refs/page-routes";
-import { KeymapProvider } from "../../shell/KeymapProvider";
-import { appKeymap, useKeymapScope } from "../../shell/keymap";
 import { IssueHeader } from "../IssueHeader";
 import { issuePriority } from "../issue-priority";
 import { useIssuePriority } from "../useIssuePriority";

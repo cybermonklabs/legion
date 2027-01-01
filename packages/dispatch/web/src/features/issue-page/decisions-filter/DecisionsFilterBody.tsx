@@ -17,6 +17,7 @@ import { useNavigate } from "react-router-dom";
 import type { Artifact, IssueDetails } from "../../../api/types";
 import { abortOnReaderAct, focusForFollowing } from "../../../components/reader-acts";
 import { KEPT_SCROLLER } from "../../../components/scroll-box-names";
+import { focusIsLoose, focusOnDocument } from "../../../lib/roving";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { useCachedAgentText } from "../../refs/AgentName";
@@ -26,7 +27,6 @@ import {
   useKnownReferences,
 } from "../../refs/reference-names";
 import { parseNodeReference } from "../../refs/routes";
-import { focusIsLoose, focusOnDocument } from "../../shell/roving";
 import { useLandingLifecycle } from "../address-landing";
 import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";

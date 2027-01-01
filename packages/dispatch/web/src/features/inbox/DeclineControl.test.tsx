@@ -18,9 +18,9 @@ import { ApiError, api, type DeclineAskInput, NetworkError } from "../../api/cli
 import { inboxQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { Ask, AskRead, DispatchEvent, InboxRow } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { DeclineControl } from "../ask-body/DeclineControl";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { AskCard } from "./AskCard";
 import { issueAsk } from "./inbox-fixture";

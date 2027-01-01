@@ -21,6 +21,7 @@ import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { resetTextareaHistory } from "../../hooks/textarea-history";
+import { useCloseOnNavigation, useDialog } from "../../hooks/useDialog";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -35,7 +36,6 @@ import { MentionField, type MentionFieldHandle } from "../conversation/MentionFi
 import { useProjectHere } from "../conversation-tree/tree-here";
 import { buildIssuePath } from "../refs/page-routes";
 import { type EarlyWords, useTakeCaret } from "../shell/early-words";
-import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
 import { writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";

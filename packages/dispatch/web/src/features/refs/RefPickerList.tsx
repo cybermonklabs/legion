@@ -4,13 +4,13 @@ import { Timestamp, useRelativeTimeTick } from "../../components/list/age";
 import { relativeTimeLabel } from "../../components/list/relative-time";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
+import { placeInView } from "../../lib/readers-place";
 import {
   surfaceRecessedBg,
   textOptionDescription,
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import { dangerText, textMutedOnSurface } from "../../theme/shell-classes";
-import { placeInView } from "../doc/readers-place";
 import { AgentName } from "./AgentName";
 import { RefKindIcon } from "./kind-icons";
 import { showInList, useListUnderField } from "./list-under-field";

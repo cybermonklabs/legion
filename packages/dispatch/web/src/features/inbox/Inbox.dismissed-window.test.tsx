@@ -13,9 +13,9 @@ import { answerInboxDismisses } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { dismissedThreadsQuery } from "../../api/queries";
 import type { Comment, MyReplyRow } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { DIALOG_SCOPE } from "../../hooks/keymap";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { DIALOG_SCOPE } from "../shell/keymap";
 import { Inbox } from "./Inbox";
 import {
   installInboxApiMocks,

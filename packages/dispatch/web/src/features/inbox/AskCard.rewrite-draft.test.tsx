@@ -7,8 +7,8 @@ import { draftFrame, END_FRAME, holdStreams } from "../../__tests__/held-streams
 import { api } from "../../api/client";
 import { useModelDraft } from "../../api/model-draft";
 import type { Ask, AskRead, TextRewrite } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { AskCard } from "./AskCard";
 import { installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
 

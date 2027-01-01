@@ -23,8 +23,8 @@ import { projectsQuery } from "../../api/queries";
 import type { DispatchQueryClient } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type { DispatchEvent } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { openIssueStatuses } from "./board-model";
 import { ProjectPage } from "./ProjectPage";
 

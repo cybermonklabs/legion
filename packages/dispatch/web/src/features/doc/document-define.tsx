@@ -1,9 +1,9 @@
 import { type ComponentProps, type RefObject, useCallback, useRef, useState } from "react";
 
 import type { Artifact, Ask } from "../../api/types";
+import type { KeyBinding } from "../../hooks/keymap";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { type DefinePopover, type SelectedWords, selectedWordsIn } from "../inbox/DefinePopover";
-import type { KeyBinding } from "../shell/keymap";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import type { EditorHandle } from "./editor";
 
