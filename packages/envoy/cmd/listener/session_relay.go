@@ -3360,7 +3360,11 @@ func (m *sessionRelays) handOver(run *relayRun, pull relayHeldPull, reason relay
 	if pull.MayLeaveRequest() {
 		run.requestLeft = m.clk().Now().Add(m.delivery.consumers.PullExpires())
 	}
-	m.awaitDoneAcks(m.handOverCtx, run)
+	acksCtx, acksEnd := clock.WithShownTimeout(m.clk(), m.handOverCtx, relayHandOverDoneAcksWait)
+	if !m.awaitDoneAcks(acksCtx, run) {
+		m.logger.Warn(relayHandOverDonesUnacked, slog.String("session_id", sessionID), slog.String("error", context.Cause(acksCtx).Error()))
+	}
+	acksEnd()
 	whole, failed := relayHandOverLines(reason)
 	fields := []slog.Attr{
 		slog.String("session_id", sessionID),

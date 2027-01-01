@@ -764,6 +764,43 @@ func TestARunsHandOverEndsOnlyOnceItsDoneIsAcknowledged(t *testing.T) {
 	}
 }
 
+func TestARunsHandOverEndsAtItsBoundWhileItsDoneIsStillBeingAcknowledged(t *testing.T) {
+	t.Parallel()
+	rig, fake := newRelayRigOnFakeClock(t)
+	sessionID := "ses_hand_over_ack_bound_" + id.New()
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	stored, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	frames := standIn.receive(t, 1)
+	requireFrames(t, frames, stored)
+	held := heldAck{began: make(chan struct{}), release: make(chan struct{}), acked: make(chan struct{})}
+	t.Cleanup(sync.OnceFunc(func() { close(held.release) }))
+	withHeldRelayFrame(t, rig, frames[0], func(frame *relayFrame) {
+		held.SessionAcker = frame.acker
+		frame.acker = held
+	})
+	standIn.reply(frames[0], bus.RelayReplyDone)
+	testwait.Receive(t, "the done's acknowledgement to begin", held.began)
+	bound := fake.Now().Add(relayHandOverDoneAcksWait)
+	entry, err := rig.harness.sessions.Get(sessionID)
+	if err != nil {
+		t.Fatalf("read the entry of %s: %v", sessionID, err)
+	}
+	entry.MachineID = "another-machine"
+	if err := rig.harness.sessions.Put(sessionID, entry); err != nil {
+		t.Fatalf("move %s to another machine: %v", sessionID, err)
+	}
+	fake.AwaitArmedAt(t, "the hand-over's bound on its done's acknowledgement", bound)
+	fake.Advance(relayHandOverDoneAcksWait)
+	awaitLogLine(t, rig, "session relay stopped;")
+	rig.requireOneLogLine(t, "WARN", relayHandOverDonesUnacked, sessionID, nil)
+	select {
+	case <-held.acked:
+		t.Fatal("the done's acknowledgement returned while the test held it")
+	default:
+	}
+}
+
 type failingLedgerKV struct {
 	natsgo.KeyValue
 	err error

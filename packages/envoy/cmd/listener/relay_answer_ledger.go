@@ -17,6 +17,9 @@ const (
 	relayAnswerUnreadLine      = "session relay could not read the delivery ledger for a message the consumer sent again; it hands the message to the session, which can see it twice"
 	relayAnsweredBeforeLine    = "session relay acknowledged a message the session answered through an earlier relay, whose acknowledgement the server did not have, rather than hand it to the session again"
 	relayAnsweredBeforeUnacked = "session relay did not hand the session again a message it answered through an earlier relay, but the server did not confirm the acknowledgement; the consumer sends the message again once its ack wait passes, and the relay reads the delivery ledger for it again"
+	relayHandOverDonesUnacked  = "session relay ended its hand-over before the acknowledgement of each done its session sent returned; the consumer sends a message whose acknowledgement the server did not get again, and the next relay acks it from the delivery ledger where the ledger holds its answer"
+
+	relayHandOverDoneAcksWait = 4 * time.Second
 )
 
 func relayAnswerKey(streamID string, sequence uint64, storedAt time.Time) string {
@@ -51,15 +54,18 @@ func ackAnswered(acker bus.SessionAcker) error {
 	return acker.Ack()
 }
 
-func (m *sessionRelays) awaitDoneAcks(stop context.Context, run *relayRun) {
+func (m *sessionRelays) awaitDoneAcks(stop context.Context, run *relayRun) bool {
 	m.framesMu.Lock()
 	acked := run.ackEnded
 	m.framesMu.Unlock()
-	if acked != nil {
-		select {
-		case <-acked:
-		case <-stop.Done():
-		}
+	if acked == nil {
+		return true
+	}
+	select {
+	case <-acked:
+		return true
+	case <-stop.Done():
+		return false
 	}
 }
 

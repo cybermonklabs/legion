@@ -87,9 +87,6 @@ func (m *sessionRelays) sendOwedReceipt(parent context.Context, sessionID string
 			result = roleReceiptNotStored
 		}
 	}
-	if frame != nil {
-		m.awaitDoneAcks(parent, frame.run)
-	}
 	m.framesMu.Lock()
 	counted, answer := m.receiptResultLocked(record, identity, frame, result)
 	disowned := false
