@@ -7,7 +7,7 @@ mod common;
 use common::*;
 use incremental::drive::{End, drive};
 use incremental::message::{Complete, Ended, Own, Ran, Unit, Why};
-use incremental::races::nanos;
+use incremental::races::{Raced, Races, nanos};
 use incremental::reason::{Excluded, Gap, NotUsed};
 use serde_json::json;
 use std::cell::Cell;
@@ -162,10 +162,11 @@ fn a_unit_that_failed_changed_the_place_all_the_same() {
     }
 }
 
-/// `b` is kept, and its output `r/x` is put back once `c` ended, while `a` runs, which made `r/x` and looks there.
+/// `b` is kept, and its output `r/x` is put back once `c` ended, while `a` runs, which made `r/x` and looks there. It comes over another
+/// file, or to a place where nothing is.
 #[test]
 fn an_output_that_is_put_back_while_a_unit_runs_counts_as_changed() {
-    for looks in [true, false] {
+    for (looks, is_free) in [(true, true), (true, false), (false, true), (false, false)] {
         let scratch = Scratch::new();
         let races = Cell::new(false);
         for name in ["a", "b", "c"] {
@@ -196,6 +197,9 @@ fn an_output_that_is_put_back_while_a_unit_runs_counts_as_changed() {
         for (name, text) in [("a", "two"), ("b", "one"), ("c", "two")] {
             scratch.write(&format!("{name}.in"), text);
         }
+        if is_free {
+            std::fs::remove_file(scratch.path("r/x")).unwrap();
+        }
         races.set(true);
         plugin.slowest = Some("a".to_owned());
         let (ends, later) = drive_and_later(&scratch, &mut plugin);
@@ -205,6 +209,136 @@ fn an_output_that_is_put_back_while_a_unit_runs_counts_as_changed() {
         for (name, why) in &later {
             the_next_run_starts(&scratch, &mut plugin, name, why);
         }
+    }
+}
+
+/// `a` and `b` both make something at `r/x`. `a` begins while the engine copies the file of `b` back there: it writes its own, and once it
+/// looks, that of `b` lies there. From nothing it would find its own. So its record is not used, and the next run starts it. `a` begins
+/// once the copy is under way, which the half that the engine builds beside `r/x` shows: one that began before the engine noted the put
+/// ran beside it in any case. One that wrote `r/x` after the note but before the copy began was found without the repair too, not known
+/// by what.
+#[test]
+fn a_unit_that_began_while_the_file_of_another_came_back_runs_again() {
+    // On a busy machine `a` may begin only once that file is whole.
+    assert!((0..10).any(began_while_a_file_came_back), "--> UNKNOWN: `a` never saw the file of `b`");
+}
+
+/// Whether `a` saw the file of `b`, if it begins so many milliseconds after the copy of that one began.
+fn began_while_a_file_came_back(after: u64) -> bool {
+    use std::time::Duration;
+    let scratch = Scratch::new();
+    let place = scratch.path("r/x");
+    // It takes a while to copy.
+    let of_b = |text: &str| text.repeat(32 << 20 >> 3);
+    let says = Says { changed: &["r/x"], seen: &["r/x"], ..Says::default() };
+    let asks = |name: &str| {
+        let input = format!("{name}.in");
+        vec![got(file(&input), &incremental::world::digest(scratch.read(&input).as_bytes()))]
+    };
+    let sees = |text: &str| scratch.write("out/a", &format!("it saw {}", &text[..text.len().min(8)]));
+    let does = |name: &str| {
+        let ran = done(name, asks(name));
+        match name {
+            "a" => {
+                scratch.write("r/x", "mine now");
+                sees(&scratch.read("r/x"));
+                with_path(Ran { own: own(says, 0), ..ran }, "saw", "out/a")
+            }
+            "b" => {
+                scratch.write("r/x", &of_b(&scratch.read("b.in")));
+                with_path(ran, "x", "r/x")
+            }
+            _ => ran,
+        }
+    };
+    type Seen = (String, SystemTime, SystemTime);
+    let ran: std::sync::Mutex<Option<std::thread::JoinHandle<Seen>>> = std::sync::Mutex::new(None);
+    let units = vec![unit("a"), needs("b", &["c"]), unit("c")];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), does);
+    ["a", "c"].iter().for_each(|name| scratch.write(&format!("{name}.in"), "one"));
+    scratch.write("b.in", "b's text");
+    scratch.drive(&mut plugin);
+    ["a", "c"].iter().for_each(|name| scratch.write(&format!("{name}.in"), "two"));
+    std::fs::remove_dir_all(scratch.path("r")).unwrap();
+
+    // `a` is given out with `c`, and begins later: a process that runs one unit after the other says so. `b` comes back once `c` ended.
+    plugin.comes_back = Some((
+        "b".to_owned(),
+        Box::new(|| {
+            let place = place.clone();
+            *ran.lock().unwrap() = Some(std::thread::spawn(move || {
+                let dir = place.parent().unwrap().to_owned();
+                let is_copying = || {
+                    let mut halves = std::fs::read_dir(&dir).into_iter().flatten().flatten();
+                    halves.any(|one| one.file_name().to_string_lossy().starts_with(".x.incremental-"))
+                };
+                let since = SystemTime::now();
+                while !is_copying() && since.elapsed().is_ok_and(|waited| waited < Duration::from_secs(3)) {
+                    std::hint::spin_loop();
+                }
+                std::thread::sleep(Duration::from_millis(after));
+                let began = SystemTime::now();
+                std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+                std::fs::write(&place, "mine now").unwrap();
+                let looks = || std::fs::read_to_string(&place).unwrap_or_default();
+                let mut seen = looks();
+                while !seen.starts_with("b's text")
+                    && began.elapsed().is_ok_and(|waited| waited < Duration::from_secs(3))
+                {
+                    std::thread::sleep(Duration::from_millis(1));
+                    seen = looks();
+                }
+                (seen, began, SystemTime::now())
+            }));
+        }),
+    ));
+    plugin.takes = 2;
+    plugin.slowest = Some("a".to_owned());
+    plugin.at_last = Some(Box::new(|ran_a| {
+        let (seen, began, ended) = ran.lock().unwrap().take().expect("b comes back").join().unwrap();
+        sees(&seen);
+        let own = ran_a.own.as_mut().unwrap();
+        (own.began, own.ended) = (Some(nanos(began)), Some(nanos(ended)));
+    }));
+    let (ends, later) = drive_and_later(&scratch, &mut plugin);
+    assert_eq!(ends["b"], RESTORED, "{ends:?}");
+    if scratch.read("out/a") != "it saw b's text" {
+        return false;
+    }
+    (plugin.comes_back, plugin.at_last, plugin.slowest) = (None, None, None);
+    let next = scratch.drive(&mut plugin);
+    assert_eq!(scratch.read("out/a"), "it saw mine now", "--> WRONG KEEP: {next:?}");
+    assert_eq!(later, BTreeMap::from([("a".to_owned(), why("b", "r/x"))]));
+    true
+}
+
+/// The engine writes for a while. A unit that began and looked within that time can have found what was there before, or what came.
+#[test]
+fn a_unit_that_began_while_the_engine_wrote_ran_beside_that() {
+    let step = || {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        SystemTime::now()
+    };
+    for is_within in [true, false] {
+        let mut races = Races::default();
+        races.starts("a");
+        let at = [step(), step()];
+        let (write, look) = if is_within { (at[0], at[1]) } else { (at[1], at[0]) };
+        step();
+        let places = || vec!["r/x".to_owned()];
+        let own = Own {
+            changed: places(),
+            seen: places(),
+            listed: Vec::new(),
+            lists: None,
+            began: Some(nanos(look)),
+            ended: Some(nanos(if is_within { SystemTime::now() } else { look })),
+            changed_at: Default::default(),
+        };
+        races.put("b", "/project/r/x".as_ref(), write);
+        let raced = races.ends("a", &own, std::iter::empty(), |path| std::path::Path::new("/project").join(path));
+        let other = Raced { unit: "a".to_owned(), other: "b".to_owned(), path: "/project/r/x".into() };
+        assert_eq!(raced, is_within.then_some(other).into_iter().collect::<Vec<_>>(), "{is_within}");
     }
 }
 

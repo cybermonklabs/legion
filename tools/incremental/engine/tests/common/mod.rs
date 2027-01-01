@@ -153,6 +153,9 @@ impl Drop for Scratch {
     }
 }
 
+/// What a unit does right before its end.
+type AtLast<'a> = Box<dyn Fn(&mut Ran) + 'a>;
+
 type AnswerWith<'a> = Box<dyn FnMut(Option<&str>, &Question) -> Given + 'a>;
 type RunWith<'a> = Box<dyn FnMut(&str) -> Ran + 'a>;
 type DiffersWith<'a> = Box<dyn FnMut(&Two) -> Option<Vec<Group>> + 'a>;
@@ -246,6 +249,8 @@ pub struct Closures<'a> {
     pub takes: usize,
     /// The unit whose end comes only once nothing else is there to tell and the engine waits for it alone.
     pub slowest: Option<String>,
+    /// What that unit still does right before its end, and says of it.
+    pub at_last: Option<AtLast<'a>>,
     /// How many questions were asked when the first end of that unit came.
     pub asked_by_slowest: Option<usize>,
     /// The units that never end.
@@ -332,6 +337,7 @@ impl<'a> Closures<'a> {
             clock: None,
             takes: 1,
             slowest: None,
+            at_last: None,
             endless: Vec::new(),
             asked_by_slowest: None,
             events: VecDeque::new(),
@@ -545,6 +551,7 @@ impl Plugin for Closures<'_> {
         }
         // It ends now, and could write until now.
         if let Some(Event::Ran(ran)) = &mut event {
+            self.at_last.iter().for_each(|does| does(ran));
             self.ends(ran);
         }
         Ok(event)

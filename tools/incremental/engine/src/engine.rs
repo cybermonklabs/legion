@@ -4892,7 +4892,7 @@ impl<'a> Engine<'a> {
             {
                 return Ok(Err(Err(why)));
             }
-            self.note_put(unit, &at, true);
+            let began = SystemTime::now();
             if let Some(dir) = chmod {
                 // It stays writable, as the host's own restore left it before the engine.
                 let made = fs::metadata(&dir).and_then(|there| {
@@ -4902,7 +4902,9 @@ impl<'a> Engine<'a> {
                     return Ok(Err(Err(Unplaced::put(&name, &dir, &error))));
                 }
             }
-            match self.store.restore(&content, &at, dir_goes, by_link)? {
+            let did = self.store.restore(&content, &at, dir_goes, by_link)?;
+            self.note_put(unit, &at, true, began);
+            match did {
                 Ok(true) => {
                     self.world.wrote(write);
                     back.push((name.clone(), at, self.store.stamps_put()));
@@ -5671,7 +5673,7 @@ impl<'a> Engine<'a> {
         let mut aside = Vec::new();
         for (unit, goes) in &left.goes {
             for one in goes {
-                self.note_put(unit, &one.at, false);
+                let began = SystemTime::now();
                 let did = match one.whole {
                     Some(_) => self.clear_whole(one),
                     None => self.set_aside(one).map(|to| {
@@ -5680,6 +5682,7 @@ impl<'a> Engine<'a> {
                         is_aside
                     }),
                 };
+                self.note_put(unit, &one.at, false, began);
                 // Whoever was decided before this saw it there. No result says that this unit makes something there: it was another
                 // version of the plug-in that made it, or a result that is no more.
                 if !matches!(did, Ok(false)) {
@@ -5980,10 +5983,11 @@ impl<'a> Engine<'a> {
         !inputs.is_empty() && (is_one(at) || real().is_some_and(|at| is_one(&at)))
     }
 
-    /// Notes that the engine changes what is at this path for this unit, for whoever runs now and looks there ([`Races`]). Where
-    /// it puts an output back in a run, also for whoever read there before in this run ([`Engine::ran_already`]). What a result
-    /// left and goes is not noted so: whoever ran on that stays as it ended, as for any path that nobody declared.
-    fn note_put(&mut self, unit: &str, at: &Path, comes_back: bool) {
+    /// Notes that the engine has just changed what is at this path for this unit, and had not begun with that at `began`, for whoever
+    /// runs now and looks there ([`Races`]). Where it puts an output back in a run, also for whoever read there before in this run
+    /// ([`Engine::ran_already`]), by the moment when it was done. What a result left and goes is not noted so: whoever ran on that
+    /// stays as it ended, as for any path that nobody declared.
+    fn note_put(&mut self, unit: &str, at: &Path, comes_back: bool, began: SystemTime) {
         let is_noted = comes_back && self.wrote_first.is_some();
         if !self.races.is_open() && !is_noted {
             return;
@@ -5991,7 +5995,7 @@ impl<'a> Engine<'a> {
         let (at, now) = (Ways::new(&self.world).of_output(at.to_owned()), SystemTime::now());
         for at in at.without_links() {
             if self.races.is_open() {
-                self.races.puts(unit, at);
+                self.races.put(unit, at, began);
             }
             if is_noted {
                 self.put_in_run.entry(at.to_owned()).or_default().push((unit.to_owned(), now));

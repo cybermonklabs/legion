@@ -67,13 +67,13 @@ impl Races {
         !self.running.is_empty()
     }
 
-    /// Notes that the engine puts back what is at this path, or takes it away, for this unit.
-    pub fn puts(&mut self, unit: &str, path: &Path) {
-        let now = nanos(SystemTime::now());
+    /// Notes that the engine has just put back what is at this path, or taken it away, for this unit, and that it had not begun with that
+    /// at `began`.
+    pub fn put(&mut self, unit: &str, path: &Path, began: SystemTime) {
         self.all.push(One {
             unit: unit.to_owned(),
-            began: now,
-            ended: now,
+            began: nanos(began),
+            ended: nanos(SystemTime::now()),
             changed: vec![Changed { path: path.to_owned(), has_below: true }],
             seen: Vec::new(),
             listed: Vec::new(),
