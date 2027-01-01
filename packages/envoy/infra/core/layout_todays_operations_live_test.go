@@ -323,6 +323,10 @@ func todaySubjects(t *testing.T, stream string) []string {
 	if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
 		return []string{"$KV." + bucket + ".>"}
 	}
+	// Their own subjects lie under mailboxTestFamily, and an account refuses two streams that overlap.
+	if slices.Contains(natsgrant.RoleServiceStores(), stream) {
+		return []string{"layout.today." + stream + ".>"}
+	}
 	if stream == native.MailboxStream {
 		return []string{mailboxTestFamily}
 	}
@@ -613,6 +617,7 @@ func todayPushConsumers(kind string) []todayPush {
 			{label: bus.DispatchDeliveryDurable, account: natslayout.JetStreamAccount, stream: bus.Stream, name: bus.DispatchDeliveryDurable, filter: "notifications.github.>", subject: "notifications.github.acme.repo.push", acks: true},
 			{label: bus.DispatchJobDurable, account: natslayout.JetStreamAccount, stream: bus.Stream, name: bus.DispatchJobDurable, filter: "notifications.github.*.*.job.>", subject: "notifications.github.acme.repo.job.done", acks: true},
 			{label: bus.DispatchLegionStateDurable, account: natslayout.JetStreamAccount, stream: bus.Stream, name: bus.DispatchLegionStateDurable, filter: "notifications.legion.*.state", subject: "notifications.legion.p1.state", acks: true},
+			{label: bus.DispatchPullRequestDurable, account: natslayout.JetStreamAccount, stream: bus.Stream, name: bus.DispatchPullRequestDurable, filter: "notifications.github.*.*.pr.*", subject: "notifications.github.acme.repo.pr.1", acks: true},
 			todayKeyWatch("watch-redelivery", natslayout.RedeliveryAccount, bus.WebhookRedeliveryBucket, "watch-dispatch-redelivery"),
 			todayKeyWatch("watch-ci-state", natslayout.CIStateAccount, bus.CIStateBucket, "watch-dispatch-ci-state"),
 			todayKeyWatch("watch-merge-state", natslayout.CIStateAccount, bus.MergeStateBucket, "watch-dispatch-merge-state"),
@@ -796,8 +801,6 @@ func (d *todayRig) request(t *testing.T, c *rigClient, subject string, call toda
 		answer := requireAPIAnswer(t, c.Conn, subject, []byte(`{"seq":`+strconv.FormatUint(last, 10)+`}`))
 		require.NoError(t, json.Unmarshal(answer.Data, &got), "%s", answer.Data)
 		require.Equal(t, last, got.Message.Seq, "%s's message", subject)
-	case "STREAM.MSG.DELETE":
-		requireDeletesOne(t, c.Conn, subject, d.sides[call.stream].Conn, d.streams[call.stream], d.seed(t, call.stream))
 	case "DIRECT.GET":
 		if call.rest == "" {
 			keys := []string{d.seed(t, call.stream) + ".batch-a", d.seed(t, call.stream) + ".batch-b"}

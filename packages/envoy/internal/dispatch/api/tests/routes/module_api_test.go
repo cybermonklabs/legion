@@ -13,12 +13,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
+var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
+	// A credential that holds no scope, and a session's own token, are held to what the request names.
+	"PATCH /api/v2/me/marks",
+})
+
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/me/capability-checks": {postCall: noObject},
 })
 
 var _ = apitest.AddRows(routeCacheControls, "routeCacheControls", map[string]string{
-	"GET /api/v2/openapi": "max-age=300",
+	"GET /api/internal/openapi": openAPICacheControl,
+	"GET /api/v2/openapi":       openAPICacheControl,
 })
 
 var _ = apitest.AddRows(routesWithTheirOwnValidator, "routesWithTheirOwnValidator", map[string]bool{

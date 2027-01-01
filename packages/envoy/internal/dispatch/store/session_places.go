@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"slices"
 	"time"
@@ -111,7 +110,7 @@ func (s *Store) PlaceSessions(ctx context.Context, sessions []string, around aro
 		case page > 1:
 			page /= 2
 		case !tries.again(err):
-			return unfinishedRow("agent_sessions", fmt.Sprintf("%q", waiting[0].Session), 0, ran, err)
+			return unfinishedRow("agent_sessions", s.rowWithID(ctx, "agent_sessions", waiting[0].Session), 0, ran, err)
 		}
 		if err := s.clk().Sleep(ctx, keyFillPause); err != nil {
 			return err

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -70,6 +71,7 @@ type keyFillGuard struct {
 	lock             string
 	before           map[string]countedRows
 	changed, strayed int64
+	walked           walkedBlocks
 }
 
 func (l RowSecurityList) guardKeyFill(table string, compares bool, writes ...string) *keyFillGuard {
@@ -140,7 +142,7 @@ func (guard *keyFillGuard) begin(ctx context.Context, tx pgx.Tx) (err error) {
 	if guard == nil {
 		return nil
 	}
-	guard.changed, guard.strayed = 0, 0
+	guard.changed, guard.strayed, guard.walked = 0, 0, walkedBlocks{}
 	if guard.turn != "" {
 		if err := takeBatchTurn(ctx, tx, guard.turn); err != nil {
 			return err
@@ -197,7 +199,7 @@ func (guard *keyFillGuard) end(ctx context.Context, tx pgx.Tx) error {
 		return fmt.Errorf("%w: with the keys of %s it would also change %s", ErrKeyFillStrayed, guard.table, strings.Join(strayed, "; "))
 	}
 	if guard.turn != "" {
-		return endBatchTurn(ctx, tx, guard.turn)
+		return endBatchTurn(ctx, tx, guard.turn, guard.walked)
 	}
 	return nil
 }
@@ -239,12 +241,12 @@ const keyFillFaultTries = 3
 func (fill keyFill) faulted(err error) string {
 	state := ReadSQLState(err)
 	fault := state.PgError()
-	if fault == nil || errors.Is(err, ErrKeyFillsGone) || state.Is("25P03", "25P04") || state.TransactionRollback() || state.ObjectNotInPrerequisiteState() ||
+	if fault == nil || errors.Is(err, ErrKeyFillsGone) || state.Is(pgerrcode.IdleInTransactionSessionTimeout, TransactionTimeout) || state.TransactionRollback() || state.ObjectNotInPrerequisiteState() ||
 		state.ConnectionException() || state.InsufficientResources() || state.OperatorIntervention() || state.SystemError() {
 		return ""
 	}
 	reason := "the key fill cannot run its step " + cmp.Or(fill.progress, fill.table) + ": SQLSTATE " + fault.Code
-	if strings.HasPrefix(fault.Code, "42") {
+	if state.SyntaxErrorOrAccessRuleViolation() {
 		return reason + ": " + fault.Message
 	}
 	if fault.ConstraintName != "" {

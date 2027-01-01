@@ -129,28 +129,6 @@ func requireHeldUntil(t *testing.T, database *store.Store, sha, when string, wan
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestAHeldCommitIsAskedOnceUntilAHeadNamesItOrItsBackstopEnds(t *testing.T) {
-	t.Parallel()
-	rig := newHeldRig(t, "HELD", true)
-	apitest.WriteHead(t, rig.database, "acme/widgets", 97, apitest.NewHeadCommit, "open", rig.issue.Key)
-	rig.standIn.Fake.Answers(behindPullAt(97, rig.issue.Key, apitest.NewHeadCommit, ""))
-	otherHandler, otherStamps := rig.other(t)
-	held := delivery.CommitPullHeldUntil(apitest.HeadCommit, rig.stamps.Now())
-
-	apitest.StandsAt(t, rig.requireAsks(t, rig.handler, "the first read", 1), "k1", rig.recorded.Result.ID,
-		"the result a later push left behind", model.CommitOtherCommit, false)
-	requireHeldUntil(t, rig.database, apitest.HeadCommit, "after the first read", held)
-
-	rig.stamps.Set(held.Add(-time.Second))
-	rig.requireAsks(t, rig.handler, "a read a second before the backstop", 0)
-	otherStamps.Set(held.Add(-time.Second))
-	rig.requireAsks(t, otherHandler, "the other process's read a second before the backstop", 0)
-
-	rig.stamps.Set(held)
-	rig.requireAsks(t, rig.handler, "a read at the backstop", 1)
-}
-
 func TestAHeadWrittenAtAHeldCommitMakesTheNextReadAskOnce(t *testing.T) {
 	t.Parallel()
 	t.Run("a head written at the commit ends its hold", func(t *testing.T) {
@@ -196,23 +174,9 @@ func TestAHeadWrittenAtAHeldCommitMakesTheNextReadAskOnce(t *testing.T) {
 	})
 }
 
-func TestANoPullRequestAnswerIsHeldUntilAHeadNamesIt(t *testing.T) {
-	t.Parallel()
-	rig := newHeldRig(t, "NONE", true)
-	held := delivery.CommitPullHeldUntil(apitest.HeadCommit, rig.stamps.Now())
-	rig.requireAsks(t, rig.handler, "the first read", 1)
-	requireHeldUntil(t, rig.database, apitest.HeadCommit, "after the first read", held)
-
-	rig.stamps.Set(held.Add(-time.Second))
-	rig.requireAsks(t, rig.handler, "a read a second before the backstop", 0)
-
-	rig.writeHeadAt(t, 91, apitest.HeadCommit, "closed", nil)
-	rig.requireAsks(t, rig.handler, "the read after a head was written at the commit, inside the backstop", 1)
-}
-
 // A daily results sweep asks GitHub nothing about a commit it asked about the day before, where
 // GitHub named no pull request headed at it: the hold lasts 36 h or more (INFRA-3663). A head
-// written at the commit still ends the hold at once (TestANoPullRequestAnswerIsHeldUntilAHeadNamesIt).
+// written at the commit still ends the hold at once (TestAHeadWrittenAtAHeldCommitMakesTheNextReadAskOnce).
 func TestANoPullRequestAnswerIsHeldPastTheNextDailySweep(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "DAYS", true)

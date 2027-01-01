@@ -76,8 +76,8 @@ core.LegionOutageInput item none
 core.LegionOutageInput kind none
 core.LegionOutageInput last_error none
 core.LegionOutageInput subject none
-issues.parentApprovalInput carries issue
-issues.parentApprovalInput divides issue
+issues.parentApprovalInput carries issue decoded as an object of child check id to block link; a link that does not name an approved check of the parent issue is refused
+issues.parentApprovalInput divides issue decoded as an object of child requirement id to block link; a link that does not name an approved requirement of the parent issue is refused
 issues.parentApprovalInput spec_version none
 issues.parentApprovalInput verification_version none
 core.PlanRecordInput actor.act.agent none
@@ -108,10 +108,10 @@ core.PlanRecordInput artifact_id none
 core.PlanRecordInput cancellations[].reason none
 core.PlanRecordInput cancellations[].task none
 core.PlanRecordInput generation none
+core.PlanRecordInput passes_over_version none
 core.PlanRecordInput plan_attempt none
 core.PlanRecordInput plan_group none
 core.PlanRecordInput previous_version none
-core.PlanRecordInput production_check_role none
 core.PlanRecordInput source none
 core.PlanRecordInput tasks[].agent none
 core.PlanRecordInput tasks[].attesters[].place none
@@ -134,14 +134,15 @@ core.PlanRecordInput transfers[].binding none
 core.PlanRecordInput transfers[].task none
 core.PlanRecordInput version none
 legion.preparedPullCheckInput attempt none
-legion.preparedPullCheckInput branch none
+legion.preparedPullCheckInput branch issue
 legion.preparedPullCheckInput generation none
 legion.preparedPullCheckInput head none
+legion.preparedPullCheckInput inputs{key} none
 legion.preparedPullCheckInput inputs{} none
 legion.preparedPullCheckInput number none
 legion.preparedPullCheckInput repository none
 legion.preparedPullCheckInput task none
-api.putLegionFenceInput epoch none
+core.PutLegionFenceInput epoch none decoded as an integer epoch of 1 or more, else refused with 400 FENCE_INPUT; holds no issue key
 legion.putLegionSettingInput actor.act.agent none
 legion.putLegionSettingInput actor.act.run none
 legion.putLegionSettingInput actor.act.scopes[] none
@@ -438,7 +439,7 @@ workflowstore.TaskImportContinuation attempt.inputs[].attests none
 workflowstore.TaskImportContinuation attempt.launches[].agent_key none
 workflowstore.TaskImportContinuation attempt.launches[].binding_id none
 workflowstore.TaskImportContinuation attempt.launches[].number none
-workflowstore.TaskImportContinuation attempt.launches[].placement.place_key none
+workflowstore.TaskImportContinuation attempt.launches[].placement.place_key issue
 workflowstore.TaskImportContinuation attempt.launches[].placement.pull_id none
 workflowstore.TaskImportContinuation attempt.launches[].placement.pull_request none
 workflowstore.TaskImportContinuation attempt.launches[].placement.repository none
@@ -470,6 +471,7 @@ workflowstore.TaskImportContinuation attempt.report.handoff_version none
 workflowstore.TaskImportContinuation attempt.report.id none
 workflowstore.TaskImportContinuation attempt.report.issue issue
 workflowstore.TaskImportContinuation attempt.report.launch none
+workflowstore.TaskImportContinuation attempt.report.notice none
 workflowstore.TaskImportContinuation attempt.report.pull_request.merge_commit none
 workflowstore.TaskImportContinuation attempt.report.pull_request.number none
 workflowstore.TaskImportContinuation attempt.report.pull_request.pull_id none
@@ -503,7 +505,7 @@ workflowstore.TaskWorkflowImport attempts[].inputs[].attests none
 workflowstore.TaskWorkflowImport attempts[].launches[].agent_key none
 workflowstore.TaskWorkflowImport attempts[].launches[].binding_id none
 workflowstore.TaskWorkflowImport attempts[].launches[].number none
-workflowstore.TaskWorkflowImport attempts[].launches[].placement.place_key none
+workflowstore.TaskWorkflowImport attempts[].launches[].placement.place_key issue
 workflowstore.TaskWorkflowImport attempts[].launches[].placement.pull_id none
 workflowstore.TaskWorkflowImport attempts[].launches[].placement.pull_request none
 workflowstore.TaskWorkflowImport attempts[].launches[].placement.repository none
@@ -535,6 +537,7 @@ workflowstore.TaskWorkflowImport attempts[].report.handoff_version none
 workflowstore.TaskWorkflowImport attempts[].report.id none
 workflowstore.TaskWorkflowImport attempts[].report.issue issue
 workflowstore.TaskWorkflowImport attempts[].report.launch none
+workflowstore.TaskWorkflowImport attempts[].report.notice none
 workflowstore.TaskWorkflowImport attempts[].report.pull_request.merge_commit none
 workflowstore.TaskWorkflowImport attempts[].report.pull_request.number none
 workflowstore.TaskWorkflowImport attempts[].report.pull_request.pull_id none
@@ -581,13 +584,12 @@ workflowstore.TaskWorkflowImport plan.generation none
 workflowstore.TaskWorkflowImport plan.id none
 workflowstore.TaskWorkflowImport plan.issue issue
 workflowstore.TaskWorkflowImport plan.plan_group none
-workflowstore.TaskWorkflowImport plan.production_check_role none
 workflowstore.TaskWorkflowImport plan.source none
 workflowstore.TaskWorkflowImport plan.tasks[].agent none
 workflowstore.TaskWorkflowImport plan.tasks[].attesters[].place none
 workflowstore.TaskWorkflowImport plan.tasks[].attesters[].task none
 workflowstore.TaskWorkflowImport plan.tasks[].attests[] none
-workflowstore.TaskWorkflowImport plan.tasks[].block_id none
+workflowstore.TaskWorkflowImport plan.tasks[].block_id issue
 workflowstore.TaskWorkflowImport plan.tasks[].child_issue issue
 workflowstore.TaskWorkflowImport plan.tasks[].dependency_inputs[].attempt none
 workflowstore.TaskWorkflowImport plan.tasks[].dependency_inputs[].evidence none

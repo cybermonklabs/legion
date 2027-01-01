@@ -108,7 +108,7 @@ func TestARebuildThatLostToAnotherOneIsRefusedAndChangesNothing(t *testing.T) {
 			var head RoomHead
 			var history []historyRow
 			var retired map[crdt.ClientID]struct{}
-			held.afterSourceRead = func() {
+			held.afterSourceRead = func(RebuildSource) {
 				test.replace(t, database, artifactID)
 				head, history, retired = standing()
 			}
@@ -170,6 +170,24 @@ func TestARebuildFromAVersionHoldingAnElementThisBuildCannotCreateRestoresIt(t *
 	}
 }
 
+func TestARebuildFromGivenTextKeepsAFieldThatTheDocumentHoldsAndThisBuildDoesNotCreate(t *testing.T) {
+	t.Parallel()
+	const held = ":::plan_task{#build role=\"builder\"}\nBuild it.\n:::\n"
+	if _, _, _, err := pmdoc.ParseWritten(held, nil); err == nil {
+		t.Fatal("this build creates a task's role, so the rebuild below proves nothing")
+	}
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before\n")
+	service := storeLatestVersion(t, database, artifactID, held)
+	given := held + "\nRebuilt.\n"
+	if _, _, err := rebuildDocument(t, service, artifactID, &given); err != nil {
+		t.Fatalf("rebuild the document from text that holds its field: %v", err)
+	}
+	if text, err := service.Text(context.Background(), artifactID); err != nil || text != given {
+		t.Errorf("the rebuilt document reads %q (%v), want %q", text, err, given)
+	}
+}
+
 func TestARebuildIsRefusedWhenItsQuestionToTheOtherProcessesDoesNotGetOut(t *testing.T) {
 	t.Parallel()
 	pair := newBusProcessPair(t, func(pair processPair) {
@@ -224,6 +242,10 @@ func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 
 	_, _, err := rebuildDocument(t, taskA, artifactID, nil)
 	requireLiveRebuildRefusal(t, err, saved, "is open in another Dispatch process", "Stop. Ask a person whether to rebuild the document after two minutes")
+
+	registerProcess(t, database, taskA.buildCommit+"-next")
+	_, _, err = rebuildDocument(t, taskA, artifactID, nil)
+	requireLiveRebuildRefusal(t, err, saved, roomOpenElsewhere, askAfterDeploy)
 	if after := storedHead(t, database, artifactID); after != head {
 		t.Fatalf("the refused rebuild moved the head from %d to %d", head, after)
 	}

@@ -102,12 +102,6 @@ func SearchIndexes() []SearchIndex {
 	return slices.Clone(searchIndexes)
 }
 
-// PresentSearchIndexes is the twelve indexes a search of the present reads, each at the place of
-// its bit in a SearchIndexSet, for a test that takes an index's bit from its place.
-func PresentSearchIndexes() []SearchIndex {
-	return slices.Clone(searchIndexesOfThePresent)
-}
-
 const searchBM25ConfigMarker = "__dispatch_bm25_config__"
 
 const searchBM25ConfigOption = "WITH (text_config=" + searchBM25ConfigMarker + ")"
@@ -179,7 +173,7 @@ type SearchIndexBuildResult struct {
 // BuildSearchIndexes returns completed builds and swaps in build order, including those completed
 // before an error. Unchanged indexes and leftover-only cleanup have no result.
 func (s *Store) BuildSearchIndexes(ctx context.Context) ([]SearchIndexBuildResult, error) {
-	return s.buildSearchIndexes(ctx, searchIndexes)
+	return s.buildSearchIndexes(ctx, SearchIndexes())
 }
 
 // BuildSearchIndexesInStep builds small search indexes and drops none, since a concurrent drop
@@ -216,7 +210,7 @@ func (s *Store) acquireIndexBuildSession(ctx context.Context, conns connAcquirer
 		return nil, fmt.Errorf("take index build lock: %w", err)
 	}
 	if !granted {
-		pooled.Release()
+		ReleaseAsNew(ctx, pooled)
 		return nil, held
 	}
 	if err := s.locking.PinSession(ctx, conn); err != nil {
@@ -394,6 +388,12 @@ func (s *Store) buildSearchIndexesWith(ctx context.Context, indexes []SearchInde
 			slog.Info("dispatch: built a search index", "index", target, "took", time.Since(started).String())
 			if overRows {
 				logBM25Repack(ranking.version, target)
+			}
+		}
+		if index.bm25() {
+			if _, err := conn.Exec(ctx, writeOutSearchIndexQuery, target); err != nil {
+				failedIndex = target
+				return built, fmt.Errorf("write the built search index %s out: %w", target, err)
 			}
 		}
 		if swap {
@@ -652,7 +652,7 @@ func searchIndexCatalogOn(ctx context.Context, q Queryer, index SearchIndex) (se
 }
 
 // SearchIndexSet is a set of searchIndexesOfThePresent, one bit for each, at its place in that
-// list: the indexes MissingSearchIndexes reads missing or not valid, which a search of the present
+// list: the indexes missingSearchIndexes reads missing or not valid, which a search of the present
 // reads around, and the zero set where every one is built.
 type SearchIndexSet uint32
 
@@ -668,20 +668,6 @@ func searchIndexBit(name string) SearchIndexSet {
 // another name.
 func (set SearchIndexSet) Has(name string) bool {
 	return set&searchIndexBit(name) != 0
-}
-
-// MissingSearchIndexes reads, in one statement of the catalog, which of searchIndexesOfThePresent
-// are not on search_items valid, ready and live, which is when a search of the present can read
-// them: none where every one is built (the zero set), and every one where search_items is not
-// there. A search of the present reads the same set (SearchRead) and reads around its indexes. It
-// leaves out the indexes of the filtered count pass and of a filter's lists, which test them for
-// themselves, so a missing one marks no search indexes_building (FilteredPassIndexesCurrentSQL).
-func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error) {
-	ranking, err := s.SearchRanking(ctx, s.Pool)
-	if err != nil {
-		return 0, err
-	}
-	return missingSearchIndexes(ctx, s.Pool, ranking)
 }
 
 func missingSearchIndexes(ctx context.Context, q Queryer, ranking SearchRanking) (SearchIndexSet, error) {
@@ -758,7 +744,7 @@ func (s *Store) searchIndexesMissingFor(ctx context.Context, q Queryer) ([]missi
 // search_items valid, ready and live under its name with the definition this build builds, and no
 // index stands under a swap's other names (searchIndexCatalog's settled). The boot builds nothing
 // where it holds, and the background build's task ends on it; a search of the present reads an
-// index of another definition under the name all the same (MissingSearchIndexes).
+// index of another definition under the name all the same (missingSearchIndexes).
 func (s *Store) SearchIndexesReady(ctx context.Context) (bool, error) {
 	ranking, err := s.SearchRanking(ctx, s.Pool)
 	if err != nil {

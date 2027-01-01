@@ -5,7 +5,6 @@ package routes_test
 import (
 	"maps"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,6 +19,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
+
+var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
+	// It admits the session that the request names, on its own token, and no other caller.
+	"POST /api/v2/agents/{session_id}/artifacts",
+	// A person who is no administrator approves.
+	"POST /api/v2/artifacts/{id}/reviews",
+})
 
 var _ = apitest.AddRows(callerUnadmitted, "callerUnadmitted", map[string]string{
 	"POST /api/v1/artifacts/{id}/restores": callerNoRestore,
@@ -119,14 +125,6 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	},
 })
 
-var _ = routeProbeQueriesByModule.Add("routeProbeQueriesByModule", map[string]func(owned crossProject) map[string]string{
-	"documents": func(owned crossProject) map[string]string {
-		return map[string]string{
-			"GET /api/v2/words": url.Values{"reader": {"alice"}}.Encode(),
-		}
-	},
-})
-
 var _ = callerWriteRows.Add("callerWriteRows",
 	callerDocumentHook("POST /api/v1/artifacts/{id}/_test/hold-persistence", map[string]any{"duration": "10ms"}),
 	callerDocumentHook("PUT /api/v1/artifacts/{id}/_test/live-write-pauses/{point}", nil),
@@ -146,6 +144,7 @@ var _ = callerWriteRows.Add("callerWriteRows",
 	callerDocumentHook("POST /api/v1/artifacts/{id}/_test/compactions", map[string]any{}),
 	callerDocumentHook("POST /api/v1/artifacts/{id}/_test/delete-mark", map[string]any{"action": "clear"}),
 	callerPlainHook("PUT /api/v1/artifacts/_test/create-staged", map[string]any{"on": false}),
+	callerPlainHook("PUT /api/v1/artifacts/_test/room-limit", map[string]any{"full": false}),
 	callerPlainHook("PUT /api/v1/artifacts/_test/safe-delete", map[string]any{}),
 	callerPlainHook("PUT /api/v1/artifacts/_test/room-faults", map[string]any{}),
 	callerPlainHook("PUT /api/v1/artifacts/_test/version-pass", nil),

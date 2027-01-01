@@ -16,6 +16,7 @@ function saidFacts(
   isFromBefore = false
 ): Facts {
   if (word === "not-now") {
+    if (isGap && facts.gaps.has(name)) return facts;
     const known = facts.taken.get(name);
     const through = known?.link !== facts.link ? (facts.pageThrough?.seq ?? 0n) : 0n;
     const isGone =
@@ -26,9 +27,10 @@ function saidFacts(
     const isDropping =
       known !== undefined &&
       !isElsewhere &&
-      known.link !== facts.link &&
       known.store === facts.store &&
-      (!isGone || isFromBefore);
+      (known.link === facts.link
+        ? isFromBefore && facts.droppedThrough > 0
+        : !isGone || isFromBefore);
     return {
       ...facts,
       putOff: new Map(facts.putOff).set(name, now),
@@ -50,7 +52,8 @@ function saidFacts(
 }
 
 /** @internal The host puts off a copy from before the library left this mailbox, and nothing has shown it since. The library may know
- * its number still and begin the reading anew, or hold the "not now" for the message alone. */
+ * its number still and begin the reading anew, or hold the "not now" for the message alone. The same holds for any copy while a
+ * read from the start is owed: the library may begin that reading anew once more, and drop the page of a read that is out. */
 export function saidIn(
   facts: Facts,
   name: string,

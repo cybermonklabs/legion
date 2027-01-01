@@ -145,7 +145,7 @@ func (d *apiDocument) resolve(schema *apiSchema, at string) resolvedSchema {
 		}
 		resolved.apiSchema = target
 	}
-	resolved.null = slices.Contains(resolved.Type, "null")
+	resolved.null = slices.Contains(resolved.Type, "null") || resolved.takesAnything()
 	var branches []resolvedSchema
 	for _, branch := range slices.Concat(resolved.AnyOf, resolved.OneOf) {
 		if slices.Equal(branch.Type, apiTypes{"null"}) {
@@ -181,6 +181,10 @@ func (d *apiDocument) resolve(schema *apiSchema, at string) resolvedSchema {
 	joined.Type = slices.Compact(joined.Type)
 	joined.name = strings.Join(slices.Compact(names), "|")
 	return joined
+}
+
+func (s *apiSchema) takesAnything() bool {
+	return len(s.Type)+len(s.Enum)+len(s.AnyOf)+len(s.OneOf) == 0
 }
 
 func (s resolvedSchema) kinds() []string {
@@ -547,6 +551,8 @@ func (g goTypes) own(t reflect.Type, s resolvedSchema, actor bool) {
 		reason = holdsActor
 	case g.named.exported[s.name]:
 		reason = exportedUnused
+	case g.named.joinsExported(s.name):
+		reason = joinsAnswers
 	case g.actor:
 		reason = besideActor
 	}

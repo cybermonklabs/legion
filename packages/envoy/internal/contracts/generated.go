@@ -98,12 +98,14 @@ func ControllerRoleToken(project string) string {
 }
 
 // MessageNotSentPrefix opens the error of the 503 POST /v1/messages/send and POST
-// /v1/messages/publish answer for a message that was refused before anything was sent: the deployed
-// stream does not capture a topic this build stores (bus.ErrSubjectNotDeployed), or the listener is
-// at the end of its stop. Nothing was stored, and the same message may be sent again once the stream
-// captures the topic or a listener runs. Generated from MESSAGE_NOT_SENT_PREFIX in
-// packages/contracts, which envoy-client's transport reads to tell this answer from a 5xx after which
-// the message may have been stored, so the listener and the client cannot word it apart.
+// /v1/messages/publish answer for a message the listener never published: one the bus refused
+// before it sent anything, because the deployed stream does not capture a topic this build stores
+// (bus.ErrSubjectNotDeployed), a send whose lookup of its idempotency_key's message id got no
+// answer, and one refused because the listener is at the end of its stop. Nothing was stored, and
+// the same message may be sent again: after a refused topic once the stream captures it, after a
+// stop once a listener runs. Generated from MESSAGE_NOT_SENT_PREFIX in packages/contracts, which
+// envoy-client's transport reads to tell this answer from a 5xx after which the message may have
+// been stored, so the listener and the client cannot word it apart.
 const MessageNotSentPrefix = "envoy: the message was not sent, and may be sent again later"
 
 // DeliveryDuplicateWindow is how long a repeated delivery is recognised as a duplicate, by the
@@ -226,10 +228,9 @@ const ProjectKeyRule = "an uppercase letter, then 1 to 9 uppercase letters or di
 // command checks a key against, so the two accept the same keys.
 const ProjectKeyPattern = "^[A-Z][A-Z0-9]{1,9}$"
 
-// SearchKindDepth is how many of its best matches each kind of content lists before
-// GET /api/v1/search merges the kinds; a kind's later matches count in the total and no offset
-// returns them. Generated from SEARCH_KIND_DEPTH in packages/contracts so the server's cut and the
-// `dispatch search` command's account of it cannot drift apart.
+// SearchKindDepth is how many of its best matches each kind of content puts into a list of
+// GET /api/v1/search that is cut by kind; a match that no list holds counts in the total and no
+// offset returns it. Generated from SEARCH_KIND_DEPTH in packages/contracts.
 const SearchKindDepth = 100
 
 // SearchTotalCap is how many items a search of the present (GET /api/v1/search) counts at most:
@@ -541,6 +542,7 @@ var DispatchEventTypes = []string{
 	"issue.pull_request_attribution_changed",
 	"issue.pull_request_closed",
 	"issue.released",
+	"issue.role_failed",
 	"issue.role_holders_changed",
 	"issue.stopped",
 	"issue.updated",
@@ -819,8 +821,10 @@ const DocumentDeletedCloseReason = "DOC_DELETED_SINCE_OPENED"
 // It does not send that refusal for a deletion, a child count or order rule, an update that only
 // waits for a predecessor, or a value the decoder could not decode. A later refusal of a parked
 // part closes no page. No server sends the other reasons yet.
-// DocumentBusyCloseCode, 4503, is transient: with DocumentBusyCloseReason it is to close a browser
-// Dispatch cannot serve for now. No server sends that code yet.
+// DocumentBusyCloseCode, 4503, is transient: with DocumentBusyCloseReason it closes a browser whose
+// document does not fit within the process's memory limit for open documents for now, and one past
+// the process's cap on document connections, whose document may be open. Either close comes before
+// any other frame. The browser is to connect again by itself.
 // Generated from DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_TOO_LARGE_CLOSE_REASON,
 // DOCUMENT_TOO_TANGLED_CLOSE_REASON, DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
 // DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
@@ -875,6 +879,18 @@ const DocumentNewerContentCloseReason = "DOC_NEWER_CONTENT"
 const DocumentAdmissionRevokedCloseCode = 4412
 const DocumentAdmissionRevokedCloseReason = "DOC_ADMISSION_REVOKED"
 
+// UncountedImageAttributes are the attributes of an image that schema_creatable leaves out
+// (pmdoc.SchemaCreatable), although a build creates them: the link around a picture and its title.
+// An editor built before them drops them from its copy of a document and takes no text with them,
+// so it is judged by the document: it is read-only where one held a linked picture when its page
+// connected, and writes everywhere else. This is an exception for these two. The number guards
+// every other element, and an attribute whose loss costs text does not belong here. Generated from
+// UNCOUNTED_IMAGE_ATTRIBUTES in packages/contracts, so each server and each page count alike.
+var UncountedImageAttributes = []string{
+	"link",
+	"linkTitle",
+}
+
 // LiveSocketMaxAgeClose is the close code Dispatch ends a live socket with once the socket reaches
 // its age, a random point in [LiveSocketMinAge, LiveSocketMaxAge), or once its upgrade's
 // Identity-Aware Proxy assertion expires, and LiveSocketMaxSubscriptions the most subscriptions one
@@ -899,6 +915,21 @@ const LiveSocketBuildRetiredClose = 4002
 const DashboardEntryChunkPattern = "^\\/assets\\/index-[^/]+\\.js$"
 const DispatchWebBuildHeader = "Dispatch-Web-Build"
 const LiveSocketWebBuildParam = "web_build"
+
+// DispatchWebBrowserHeader, DispatchWebTabHeader and DispatchWebReadHeader are the request headers
+// a dashboard page names its browser, its tab and the purpose of the request in, and
+// SocketWebBrowserParam and SocketWebTabParam the query parameters its live and document sockets
+// name the browser and the tab in. DispatchWebReads are the purposes. The access log writes them
+// and nothing grants by them. Generated from DISPATCH_WEB_BROWSER_HEADER, DISPATCH_WEB_TAB_HEADER,
+// DISPATCH_WEB_READ_HEADER, SOCKET_WEB_BROWSER_PARAM, SOCKET_WEB_TAB_PARAM and DISPATCH_WEB_READS in
+// packages/contracts.
+const DispatchWebBrowserHeader = "Dispatch-Web-Browser"
+const DispatchWebTabHeader = "Dispatch-Web-Tab"
+const DispatchWebReadHeader = "Dispatch-Web-Read"
+const SocketWebBrowserParam = "web_browser"
+const SocketWebTabParam = "web_tab"
+
+var DispatchWebReads = []string{"initial", "interactive", "background", "write"}
 
 // DispatchWebCapabilitiesHeader is the request header a page names what its code can do in on
 // every request, and WebCapabilitiesParam the query parameter its document socket names it in:
@@ -981,6 +1012,11 @@ const IdempotencyAnswerNotKept = "ANSWER_NOT_KEPT"
 var NoRouteRetryDelaysMS = []int{1000, 2000, 4000}
 
 const NoRouteRollingReleaseMessage = "The Dispatch process that answered does not offer this action yet, because a new release of Dispatch is in progress. Try again in one minute."
+
+// UserTurnAcceptLongest is the longest a session waits for the accept of a post before the post
+// arrives as a card: the listener tries that long to record a first handling, and Dispatch waits
+// for the record no longer. Generated from USER_TURN_ACCEPT_TIMEOUT_MS in packages/contracts.
+const UserTurnAcceptLongest = 18750 * time.Millisecond
 
 // CheckStatesUnsettled is the code of the 503 a test handoff answers, in a release whose test
 // handoff waits for its issue's check states, when the check states its issue's results changed
@@ -1115,10 +1151,11 @@ const ListenerCallTimeout = 5000 * time.Millisecond
 const ListenerCallRetryDelay = 250 * time.Millisecond
 const ListenerCallAttempts = 2
 
-// BusUnansweredPrefix opens the error of every 503 the listener answers when its message bus did
-// not answer a request. Generated from BUS_UNANSWERED_PREFIX in packages/contracts, which
-// envoy-client's isBusUnanswered reads, so the words the listener writes and the words a client
-// tells that answer by cannot drift apart.
+// BusUnansweredPrefix opens the error of the 503 the listener answers when its message bus did not
+// answer a request, except a send whose lookup of its idempotency_key's message id got no answer,
+// which published nothing and opens with MessageNotSentPrefix. Generated from
+// BUS_UNANSWERED_PREFIX in packages/contracts, which envoy-client's isBusUnanswered reads, so the
+// words the listener writes and the words a client tells that answer by cannot drift apart.
 const BusUnansweredPrefix = "envoy: the message bus did not answer"
 
 // DispatchLoginHeader is the request header a page puts on every write it makes, naming the login
@@ -1333,16 +1370,22 @@ func SlackSubject(team string, channel string, kind string) string {
 	return "notifications.slack." + team + "." + channel + "." + kind
 }
 
-// SanitizeSubjectSegment makes a value one NATS subject segment: a dot, which a subject splits on,
-// and whitespace and the wildcards * and >, which a published subject may not hold, each become an
-// underscore. A slash is kept. Generated from SUBJECT_SEGMENT_REPLACED in packages/contracts, which
-// `sanitizeSubjectSegment` reads too, so what the listener publishes and what a consumer expects
-// cannot drift apart.
+// SanitizeSubjectSegment makes a value one NATS subject segment: each character that
+// native.ValidSubjectToken refuses, a dot, the wildcards * and >, white space and control
+// characters, becomes an underscore, and so does each run of bytes that are not UTF-8. A slash is
+// kept, and an empty value stays empty. Generated from SUBJECT_SEGMENT_REPLACED in
+// packages/contracts, which `sanitizeSubjectSegment` reads too, so what the listener publishes and
+// what a consumer expects cannot drift apart.
 func SanitizeSubjectSegment(value string) string {
-	return subjectSegmentSanitizer.Replace(value)
+	return strings.Map(func(r rune) rune {
+		if strings.ContainsRune(subjectSegmentReplaced, r) {
+			return '_'
+		}
+		return r
+	}, strings.ToValidUTF8(value, "_"))
 }
 
-var subjectSegmentSanitizer = strings.NewReplacer(".", "_", " ", "_", "\t", "_", "\r", "_", "\n", "_", "*", "_", ">", "_")
+const subjectSegmentReplaced = ".*>\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f \u007f\u0080\u0081\u0082\u0083\u0084\u0085\u0086\u0087\u0088\u0089\u008a\u008b\u008c\u008d\u008e\u008f\u0090\u0091\u0092\u0093\u0094\u0095\u0096\u0097\u0098\u0099\u009a\u009b\u009c\u009d\u009e\u009f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
 
 func SlackThreadSubject(team, channel, threadTs, kind string) string {
 	return "notifications.slack." + team + "." + channel + ".thread." + SanitizeSubjectSegment(threadTs) + "." + kind

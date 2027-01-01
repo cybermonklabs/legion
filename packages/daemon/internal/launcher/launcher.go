@@ -26,6 +26,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
@@ -63,10 +64,17 @@ type Config struct {
 	Pool                                              bool
 	selfPID                                           int
 
-	// ReapOrphans is for a launcher that has no namespaces for its role and is not the first process of
-	// a container. It becomes the parent of every orphan of what it starts, so that it can end all of
-	// an agent run, and can tell when nothing of it is left.
+	// ReapOrphans is for a launcher that has no namespaces for its role. It becomes the parent of every
+	// orphan of what it starts, so that it can end all of an agent run, and can tell when nothing of it is
+	// left. The first process of a container is that parent already, so it always does this.
 	ReapOrphans bool
+
+	// PaneDispatch gives Dispatch with the login of the tmux pane that the launcher runs in. The agent's own
+	// commands have the same one, and it lasts longer than a run. It is nil in a pod.
+	PaneDispatch func() (*dispatch.HTTPClient, error)
+
+	// DispatchContract is the version of the daemon's contract that each request to Dispatch names.
+	DispatchContract int
 
 	containerInit                                        func() bool
 	newMemoryGuard                                       func(memoryguard.Config) *memoryguard.Guard
@@ -83,9 +91,10 @@ type Config struct {
 	gitLock                                              gitLockConfig
 	peerProc, ptraceScopeFile                            string
 	launcherExecutable                                   func() (string, error)
+	forgetCodegraphBuild                                 func(dir, run string) error
 	resumeLookup                                         resumeLookup
 	keeperSaved                                          func()
-	runAgent                                             func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon) error
+	runAgent                                             func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon, agentrun.Dispatch) error
 	leakCheckTag                                         string
 	credentialPoll                                       time.Duration
 	redialClock                                          redialClock
@@ -180,6 +189,7 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 		cfg.Workspace = workspace
 	}
+	cfg.ReapOrphans = cfg.ReapOrphans || cfg.RolesDir == "" && os.Getpid() == 1
 	managers, err := newManagers(cfg, pids)
 	if err != nil {
 		return err
@@ -198,17 +208,7 @@ func Run(ctx context.Context, cfg Config) error {
 		go reapOrphans(ctx, exits, managers, pids)
 	}
 	if cfg.RolesDir == "" {
-		memory := serveMemoryGuard(ctx, cfg, managers, pids)
-		metadata, err := serveMetadataFor(ctx, cfg, managers, managers[0].logf)
-		if err != nil {
-			return err
-		}
-		err = managers[0].serveUntil(ctx, address, dial)
-		if metadata != nil {
-			<-metadata
-		}
-		<-memory
-		return err
+		return managers[0].serveUntil(ctx, address, dial)
 	}
 	locks := serveGitLockSweep(ctx, managers)
 	memory := serveMemoryGuard(ctx, cfg, managers, pids)
@@ -331,6 +331,7 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 
 func (m *manager) serveUntil(ctx context.Context, address string, dial transport.Dial) error {
 	defer m.takeReports(nil)
+	m.sendReports(ctx)
 	clk := m.clock
 	if clk == nil {
 		clk = clock.Real()
@@ -380,6 +381,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, NestedFiles: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
+		TaskWorktrees: m.namespaced,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -416,7 +418,6 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	if err := m.state(); err != nil {
 		return true, err
 	}
-	m.sendReports(ctx)
 	connected, disconnect := context.WithCancel(ctx)
 	defer disconnect()
 	go m.watchReports(connected)
@@ -675,6 +676,9 @@ func (c Config) validateMetadata() error {
 	if !c.MicroVM {
 		return errors.New("launcher: the metadata endpoint serves a microVM's pod: it needs --microvm")
 	}
+	if c.RolesDir == "" {
+		return errors.New("launcher: the metadata endpoint serves a pod's agents: it needs --roles-dir")
+	}
 	return nil
 }
 
@@ -746,6 +750,8 @@ type child struct {
 	output       []io.Writer
 	proxy        *sessionproxy.Proxy
 	keeper       *claudeKeeper
+	missedSince  time.Time
+	unsaved      *shimwire.LauncherUnsaved
 	stopBy       time.Time
 	space        *roleSpace
 	unheld       bool
@@ -816,8 +822,11 @@ type manager struct {
 	mu         sync.Mutex
 	stateSend  sync.Mutex
 	told       reportCount
-	answered   map[string]bool
-	child      *child
+	// reportTries has what came of the last send of each saved report: nil is the final answer, which the disk
+	// may not have taken.
+	reportTries map[string]error
+	reportTried chan struct{} // Closed at the next result. See nextTry.
+	child       *child
 	// spaces are the namespaces of the role-inits of the run in a microVM.
 	spaces             map[*roleSpace]bool
 	lastExit           *shimwire.LauncherExit
@@ -851,6 +860,7 @@ type manager struct {
 	commandsEnded      map[uint64]bool
 	commandsLeft       atomic.Int64
 	declaredWaits      bool
+	paneState          string // Where the agent of a tmux pane keeps its files, as its last order says.
 	agentCalls         *agentCalls
 
 	// scope is the generation begun last. Only it can have a process below a launcher with
@@ -912,6 +922,11 @@ func (m *manager) sendVolumeReport(report shimwire.LauncherVolumeReport) error {
 }
 
 func (m *manager) stateHome() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.paneState != "" {
+		return m.paneState
+	}
 	if m.cfg.StateHome == "" {
 		return RoleStateHome(m.role)
 	}
@@ -936,7 +951,7 @@ func (m *manager) state() error {
 	if login != nil {
 		state.Child.AgentSecrets = login.Identity()
 	}
-	m.told = m.countReports()
+	m.told, state.LateReports = m.countReports()
 	if m.told.unknown != "" {
 		m.logf("launcher: nobody knows how many reports of role %s wait on the disk: %s", m.role, m.told.unknown)
 	}
@@ -957,6 +972,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	body, _ := json.Marshal(command)
 	refuse := func(cause error) shimwire.LauncherStartResult {
 		result := shimwire.LauncherStartResult{ID: command.ID, Error: cause.Error()}
+		if ended, ok := commandEnded(cause); ok && shimwire.EnvValue(command.Env, workspace.TaskWorktreeNameVariable) != "" {
+			exitStatus := ended.Code
+			result.CheckoutUnavailable = exitStatus == shimwire.LauncherExitMissingCheckout
+		}
 		for _, kind := range []shimwire.SessionRefusal{shimwire.SessionGone, shimwire.SessionStoreUnreachable} {
 			if errors.Is(cause, kind) {
 				result.Session = kind
@@ -989,7 +1008,13 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		m.mu.Unlock()
 		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d was stopped", command.Generation)}
 	}
+	if m.cfg.PaneDispatch != nil {
+		m.paneState = shimwire.EnvValue(command.Env, "XDG_STATE_HOME")
+	}
 	m.mu.Unlock()
+	if why := m.waitForReports(ctx, mark); why != "" {
+		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d waits: %s", command.Generation, why), WaitsFor: why}
+	}
 	if err := m.beginScope(command.Generation); err != nil {
 		return shimwire.LauncherStartResult{ID: command.ID, Error: err.Error()}
 	}
@@ -1132,6 +1157,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		result := shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: command.Generation}
 		m.requests[command.ID] = request{body: body, result: result}
 		m.mu.Unlock()
+		if keeper != nil {
+			keeper.told = func(missed error) { m.conversationMissed(active, missed, time.Now()) }
+		}
 		go keeper.run()
 		go m.wait(active.cmd, active)
 		_ = m.state()
@@ -1349,9 +1377,6 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		m.logf("launcher: wait for generation %d: %v", active.generation, waitErr)
 	}
 	flushRoleOutput(active.output)
-	if !m.namespaced {
-		m.cleanExitedGeneration()
-	}
 	if m.namespaced {
 		m.endRoleCommands(active.generation) // The look below counts only those that are left.
 	}
@@ -1388,6 +1413,12 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		end = time.Now().Add(m.cfg.StopGrace)
 	}
 	active.keeper.finish(end.Add(-sessionDrain))
+	m.mu.Lock()
+	unsaved := active.unsaved != nil
+	m.mu.Unlock()
+	if unsaved {
+		_ = m.state()
+	}
 	if active.proxy != nil {
 		_ = active.proxy.Close()
 	}

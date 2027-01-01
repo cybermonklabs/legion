@@ -149,7 +149,11 @@ func (s *Postgres) OwnWriteAskerIssues(ctx context.Context, tx pgx.Tx) ([]string
 }
 
 func (s *Postgres) TakeOwnWriteAsker(ctx context.Context, tx pgx.Tx, issue string, seq int64) (*OwnWriteAsker, error) {
-	asker, err := scanOwnWriteAsker(tx.QueryRow(ctx, `with taken as (delete from own_write_askers where issue = $1 and reading_seq < $2 returning `+ownWriteAskerColumns+`)
+	asker, err := scanOwnWriteAsker(tx.QueryRow(ctx, `with taken as (delete from own_write_askers where issue = $1 and reading_seq < $2 returning `+ownWriteAskerColumns+`),
+		readings as (select (regexp_match(operation, '^legion:outbox:([0-9]+)(:[0-9]+)?$'))[1]::bigint as id, min(reading_seq) as reading_seq
+			from taken where operation ~ '^legion:outbox:[0-9]+(:[0-9]+)?$' group by 1),
+		kept as (update outbox o set first_reading = r.reading_seq from readings r
+			where o.id = r.id and o.issue = $1 and (o.first_reading is null or o.first_reading > r.reading_seq) returning o.id)
 		select `+ownWriteAskerColumns+` from taken order by reading_seq desc limit 1`, issue, seq))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

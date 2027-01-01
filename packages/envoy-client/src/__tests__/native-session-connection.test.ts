@@ -197,6 +197,34 @@ test("end transfers handled ids above unanswered receipts, not open copies", asy
   expect((ends[0]?.at ?? Infinity) - b.startedAt).toBeLessThanOrEqual(3300);
 });
 
+for (const ending of ["close", "end"] as const)
+  test(`rule 14: ${ending} waits for a role's open message before either end, and no heartbeat goes between them`, async () => {
+    const b = new Bench();
+    b.hold = "role";
+    b.start(true);
+    await b.run(100);
+    b.roles.store("for the role");
+    await b.run(85_000);
+    expect(b.open.has("for the role")).toBe(true);
+    const from = b.clock.now();
+    void b.mail[ending](20_000);
+    await b.run(8_000);
+    b.answer("for the role", "handled");
+    await b.run(2_000);
+    const sent = b.sent.flatMap(({ at, subject, data }) => {
+      const [, , , verb] = subject.split(".");
+      if (at < from) return [];
+      if (verb === "heartbeat")
+        return ["end" in decodeHeartbeatRequest(data, SESSION) ? "presence ends" : "heartbeat"];
+      return verb === "list" && "end" in decodeSessionListRequest(data) ? ["list ends"] : [];
+    });
+    expect(sent).toEqual([
+      "heartbeat",
+      ...(ending === "end" ? ["list ends"] : []),
+      "presence ends",
+    ]);
+  });
+
 test("stopping inside give starts no later buffered message", async () => {
   const b = new Bench();
   let done: Promise<unknown> | undefined;

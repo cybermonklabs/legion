@@ -6,7 +6,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 
@@ -32,6 +31,7 @@ var _ = apitest.AddRows(postCalls, "postCalls", map[string]postCall{
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/issues":                     {postCall: v1PostCall("POST /api/v1/issues")},
 	"PATCH /api/v2/issues/{key}":              {postCall: v1PostCall("POST /api/v1/issues/{key}/status-change")},
+	"POST /api/v2/issues/{key}/role-failures": {postCall: noObject},
 	"POST /api/v2/issues/{key}/status-writes": {postCall: noObject},
 	// The state differs from the one PATCH sets before it: a write that changes nothing posts no reason.
 	"PUT /api/v2/issues/{key}/state": {postCall: postCall{succeeds: true, body: map[string]any{"state": "testing", "reason": "The change is ready to test."}}},
@@ -127,16 +127,9 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 })
 
 var _ = apitest.AppendRows(&callerDaemonMounts, "callerDaemonMounts", apitest.Itself, []string{
+	"POST /api/v2/issues/{key}/role-failures",
 	"PUT /api/v2/issues/{key}/role-holder-session-set",
 	"PUT /api/v2/issues/{key}/role-holder-set",
-})
-
-var _ = routeProbeQueriesByModule.Add("routeProbeQueriesByModule", map[string]func(owned crossProject) map[string]string{
-	"issues": func(owned crossProject) map[string]string {
-		return map[string]string{
-			"GET /api/v2/events/pages": url.Values{"issue": {owned.issue}}.Encode(),
-		}
-	},
 })
 
 var _ = everySettingsWriteByModule.Add("everySettingsWriteByModule", map[string]func(project string) []settingsWrite{

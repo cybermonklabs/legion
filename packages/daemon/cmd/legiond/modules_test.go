@@ -87,6 +87,7 @@ github.com/go-openapi/swag/conv
 github.com/go-openapi/swag/jsonutils
 github.com/go-openapi/swag/pools
 github.com/go-openapi/swag/typeutils
+github.com/go-viper/mapstructure/v2
 github.com/golang/groupcache
 github.com/google/gnostic-models
 github.com/google/s2a-go
@@ -99,7 +100,6 @@ github.com/hashicorp/errwrap
 github.com/hashicorp/go-multierror
 github.com/hashicorp/go-version
 github.com/hashicorp/golang-lru/v2
-github.com/hashicorp/hcl
 github.com/huandu/xstrings
 github.com/jackc/pgpassfile
 github.com/jackc/pgservicefile
@@ -108,14 +108,12 @@ github.com/jackc/puddle/v2
 github.com/klauspost/compress
 github.com/klauspost/pgzip
 github.com/lucasb-eyer/go-colorful
-github.com/magiconair/properties
 github.com/mattn/go-colorable
 github.com/mattn/go-isatty
 github.com/mattn/go-runewidth
 github.com/mholt/archives
 github.com/minio/minlz
 github.com/mitchellh/copystructure
-github.com/mitchellh/mapstructure
 github.com/mitchellh/reflectwalk
 github.com/muesli/termenv
 github.com/munnerz/goautoneg
@@ -129,9 +127,10 @@ github.com/pmezard/go-difflib
 github.com/reearth/ygo
 github.com/rivo/uniseg
 github.com/rs/zerolog
-github.com/sagikazarmark/slog-shim
+github.com/sagikazarmark/locafero
 github.com/shopspring/decimal
 github.com/sorairolake/lzip-go
+github.com/sourcegraph/conc
 github.com/spf13/afero
 github.com/spf13/cast
 github.com/spf13/cobra
@@ -180,7 +179,6 @@ google.golang.org/grpc
 google.golang.org/protobuf
 gopkg.in/evanphx/json-patch.v4
 gopkg.in/inf.v0
-gopkg.in/ini.v1
 gopkg.in/yaml.v3
 k8s.io/api
 k8s.io/apimachinery

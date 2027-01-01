@@ -6,6 +6,6 @@ platform.slowWriteInput delay_ms none
 platform.slowWriteInput method none
 platform.slowWriteInput path none
 platform.slowWriteInput refuse_notice none
-issues.testEventInput payload none
+issues.testEventInput payload none test hook only: stored verbatim as an event payload on the path's issue; the server reads nothing inside it
 issues.testEventInput type none
 path push-subscriptions/{id} none

@@ -4,7 +4,6 @@ package routes_test
 
 import (
 	"net/http"
-	"net/url"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -24,24 +23,6 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge": {
 		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
 		{Name: "a from commit that is no full SHA", Change: refusalQueryReplaced("from", "not-a-sha"), Code: apicode.InvalidQuery},
-	},
-})
-
-var _ = routeProbeQueriesByModule.Add("routeProbeQueriesByModule", map[string]func(owned crossProject) map[string]string{
-	"delivery": func(owned crossProject) map[string]string {
-		return map[string]string{
-			"GET /api/v2/merge-bot/staging":     url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
-			"GET /api/v2/merge-bot/tree-checks": url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
-			"GET /api/v2/merge-bot/journal":     url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
-			"GET /api/v2/repositories/{owner}/{repo}/forward-merge": url.Values{
-				"base": {"main"},
-				"from": {"1111111111111111111111111111111111111111"},
-				"to":   {"2222222222222222222222222222222222222222"},
-			}.Encode(),
-			"GET /api/v2/merge-window/decisions": url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
-			"GET /api/v2/merge-window/labels":    url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
-			"GET /api/v2/merge-window/tail":      url.Values{"repo": {"acme/widgets"}}.Encode(),
-		}
 	},
 })
 

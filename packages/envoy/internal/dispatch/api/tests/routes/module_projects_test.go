@@ -7,11 +7,18 @@ import (
 	"net/http"
 	"testing"
 
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
+
+var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
+	// Another full member of the deployment is no owner of the project.
+	"PUT /api/v2/projects/{key}/access",
+	"PUT /api/v2/projects/{key}/access/persons/{email}",
+	"DELETE /api/v2/projects/{key}/access/persons/{email}",
+})
 
 var _ = apitest.AddRows(routeCacheControls, "routeCacheControls", map[string]string{
 	"GET /api/v2/projects/{key}/controller": "private, no-store",
@@ -25,13 +32,12 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 
 var _ = controllerSettingsWritesByModule.Add("controllerSettingsWritesByModule", map[string]func(project string) []controllerSettingsWrite{
 	"projects": func(project string) []controllerSettingsWrite {
-		v1 := "/api/v1/projects/" + project
 		v2 := "/api/v2/projects/" + project
 		const v2Project = "PATCH /api/v2/projects/{key} "
 		return []controllerSettingsWrite{
 			{settingsWrite{"v2 default assignee", http.MethodPatch, v2, map[string]any{"default_assignee": apitest.BrokerTestPerson}, http.StatusOK}, controllerNoSetup, v2Project + "default_assignee"},
-			{settingsWrite{"v2 proven sessions on", http.MethodPatch, v2, map[string]any{"proven_sessions": true}, http.StatusOK}, controllerPersonSetup(http.MethodDelete, v1+"/proven-sessions", nil, http.StatusOK), v2Project + "proven_sessions"},
-			{settingsWrite{"v2 proven sessions off", http.MethodPatch, v2, map[string]any{"proven_sessions": false}, http.StatusOK}, controllerPersonSetup(http.MethodPut, v1+"/proven-sessions", nil, http.StatusOK), v2Project + "proven_sessions"},
+			{settingsWrite{"v2 proven sessions on", http.MethodPatch, v2, map[string]any{"proven_sessions": true}, http.StatusOK}, controllerPersonSetup(http.MethodPatch, v2, map[string]any{"proven_sessions": false}, http.StatusOK), v2Project + "proven_sessions"},
+			{settingsWrite{"v2 proven sessions off", http.MethodPatch, v2, map[string]any{"proven_sessions": false}, http.StatusOK}, controllerPersonSetup(http.MethodPatch, v2, map[string]any{"proven_sessions": true}, http.StatusOK), v2Project + "proven_sessions"},
 		}
 	},
 })
@@ -50,8 +56,8 @@ var _ = everySettingsWriteByModule.Add("everySettingsWriteByModule", map[string]
 })
 
 var _ = callerRequestChanges.Add("callerRequestChanges", map[string]func(callerRequest) callerRequest{
-	http.MethodPut + " /api/v1" + core.ProjectPrivacyAckPatternForTest: callerPrivacyReopened,
-	http.MethodPut + " /api/v2" + core.ProjectPrivacyAckPatternForTest: callerPrivacyReopened,
+	http.MethodPut + " /api/v1" + apiaccess.ProjectPrivacyAckPatternForTest: callerPrivacyReopened,
+	http.MethodPut + " /api/v2" + apiaccess.ProjectPrivacyAckPatternForTest: callerPrivacyReopened,
 })
 
 func callerPrivacyReopened(build callerRequest) callerRequest {

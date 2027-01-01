@@ -2,8 +2,10 @@ package embedqueue
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"time"
 
@@ -15,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
+var errNoRowFree = errors.New("other transactions hold every row of this pass")
+
 func (d Deps) writeHeld(ctx context.Context, write func(pgx.Tx) error) error {
 	tx, err := d.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -24,7 +28,9 @@ func (d Deps) writeHeld(ctx context.Context, write func(pgx.Tx) error) error {
 	if err := duty.CheckHolder(ctx, tx, HoldName, d.Holder, false); err != nil {
 		return err
 	}
-	if err := write(tx); err != nil {
+	if err := write(tx); errors.Is(err, errNoRowFree) {
+		return nil
+	} else if err != nil {
 		return err
 	}
 	on, err := upkeep.LockActiveState(ctx, tx)
@@ -52,7 +58,13 @@ func lockItems(ctx context.Context, tx pgx.Tx, rows []pendingRow) ([]int, error)
 	if err != nil {
 		return nil, err
 	}
-	return keepFreeCoverageRows(ctx, tx, rows, kept)
+	if kept, err = keepFreeCoverageRows(ctx, tx, rows, kept); err != nil {
+		return nil, err
+	}
+	if len(kept) == 0 {
+		return nil, errNoRowFree
+	}
+	return kept, nil
 }
 
 const lockFreeCoverageRows = `select key from search_coverage_issues where key = any($1) order by key for update skip locked`
@@ -149,7 +161,7 @@ func lockQueuedRows(ctx context.Context, tx pgx.Tx, kinds, ids, hashes []string)
 }
 
 func lockStore(ctx context.Context, tx pgx.Tx, rows []pendingRow) (kept []int, kinds, ids, hashes []string, err error) {
-	if kept, err = lockItems(ctx, tx, rows); err != nil || len(kept) == 0 {
+	if kept, err = lockItems(ctx, tx, rows); err != nil {
 		return nil, nil, nil, nil, err
 	}
 	kinds, ids, hashes = itemKeys(keepOnly(rows, kept))
@@ -188,15 +200,12 @@ func storeQueued(ctx context.Context, deps Deps, rows []pendingRow, vectors []st
 		return 0, 0, nil
 	}
 	err = deps.writeHeld(ctx, func(tx pgx.Tx) error {
-		stored, held = 0, 0
+		stored, held = 0, len(rows)
 		kept, kinds, ids, hashes, err := lockStore(ctx, tx, rows)
 		if err != nil {
 			return err
 		}
 		held = len(rows) - len(kept)
-		if len(kept) == 0 {
-			return nil
-		}
 		written, err := tx.Query(ctx, storeQueuedVector, kinds, ids, hashes, keepOnly(vectors, kept), deps.Embedder.Identity(), allowDead)
 		if err != nil {
 			return err
@@ -263,8 +272,8 @@ func settleStored(ctx context.Context, deps Deps, rows []pendingRow) ([]pendingR
 func settleChunk(ctx context.Context, deps Deps, rows []pendingRow) (settled int, err error) {
 	err = deps.writeHeld(ctx, func(tx pgx.Tx) error {
 		settled = 0
-		kept, kinds, ids, hashes, err := lockStore(ctx, tx, rows)
-		if err != nil || len(kept) == 0 {
+		_, kinds, ids, hashes, err := lockStore(ctx, tx, rows)
+		if err != nil {
 			return err
 		}
 		identity := deps.Embedder.Identity()
@@ -283,7 +292,7 @@ const retryUpdate = `update embedding_queue q set attempt_count = q.attempt_coun
 var retryInput = ` from unnest($1::text[], $2::text[], $3::text[], $4::timestamptz[]) v(kind, id, content_hash, due)
 	where (q.kind, q.id) = (v.kind, v.id) and ` + currentQueueHash + ` and not q.dead`
 
-const retryWritten = ` returning q.kind, q.id, q.content_hash, q.dead`
+const retryWritten = ` returning q.kind, q.id, q.content_hash, q.dead, q.attempt_count`
 
 var retryQueueRows = retryUpdate + retryInput + retryWritten
 
@@ -297,16 +306,17 @@ var markKeptRowsDead = `update embeddings e set dead = true, dead_model = $4
 	where (e.kind,e.id,e.content_hash) = (q.kind,q.id,q.content_hash)
 	  and ` + currentQueueHash + ` and not q.dead and q.confirmed_failures + 1 >= $5`
 
-func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool) (map[pendingKey]bool, bool) {
+func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool) (map[pendingKey]int, bool) {
 	if ctx.Err() != nil {
 		return nil, true
 	}
+	deps.unrecorded.keep(rows, permanent)
 	var dead []pendingKey
-	var written map[pendingKey]bool
+	var written map[pendingKey]int
 	err := deps.writeHeld(ctx, func(tx pgx.Tx) error {
 		dead, written = nil, nil
 		took, err := lockItems(ctx, tx, rows)
-		if err != nil || len(took) == 0 {
+		if err != nil {
 			return err
 		}
 		taken := keepOnly(rows, took)
@@ -334,8 +344,7 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 		}
 		next := make([]time.Time, len(taken))
 		for i, row := range taken {
-			_, delay := nextAttempt(row)
-			next[i] = deps.clock().Now().Add(delay)
+			next[i] = deps.clock().Now().Add(retryDelay(row))
 		}
 		query, args := retryQueueRows, []any{kinds, ids, hashes, next}
 		if permanent {
@@ -346,14 +355,15 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 			return err
 		}
 		defer updated.Close()
-		written = make(map[pendingKey]bool, len(taken))
+		written = make(map[pendingKey]int, len(taken))
 		for updated.Next() {
 			var key pendingKey
 			var isDead bool
-			if err := updated.Scan(&key.kind, &key.id, &key.hash, &isDead); err != nil {
+			var attempt int
+			if err := updated.Scan(&key.kind, &key.id, &key.hash, &isDead, &attempt); err != nil {
 				return err
 			}
-			written[key] = true
+			written[key] = attempt
 			if isDead {
 				dead = append(dead, key)
 			}
@@ -366,6 +376,7 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 		}
 		return nil, true
 	}
+	deps.unrecorded.forget(maps.Keys(written))
 	for _, key := range dead {
 		slog.Error("dispatch embedqueue: row reached the dead-letter threshold, no further automatic retry", "kind", key.kind, "id", key.id, "confirmedFailures", retry.DeadLetterAttempts)
 	}

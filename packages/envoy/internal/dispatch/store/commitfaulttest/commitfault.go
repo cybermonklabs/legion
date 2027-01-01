@@ -10,7 +10,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -47,9 +46,11 @@ func (f *Fault) Arm(mode Mode, marker string) {
 	f.mode, f.marker, f.armed = mode, marker, true
 }
 
+// Configure puts the fault under each connection that config opens. Each keeps one prepared statement,
+// so a statement sent after another carries its text again, where Arm's marker is looked for.
 func (f *Fault) Configure(config *pgxpool.Config) {
 	config.ConnConfig.DialFunc = f.Wrap(config.ConnConfig.DialFunc)
-	config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
+	config.ConnConfig.StatementCacheCapacity = 1
 }
 
 func (f *Fault) take(marked bool) Mode {

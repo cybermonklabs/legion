@@ -33,6 +33,7 @@ type callerMount struct {
 	route           core.ApiRouteForTest
 	socket          bool
 	hook            bool
+	whole           bool
 }
 
 func (mount callerMount) Name() string { return mount.method + " " + mount.pattern }
@@ -63,7 +64,9 @@ func callerMounts(t *testing.T) []callerMount {
 		mount := callerMount{method: route.Method, pattern: route.Pattern, route: route}
 		mount.hook = !deployed[mount.Name()]
 		listed[mount.Name()] = true
-		mounts = append(mounts, mount)
+		if !route.AtSecondAddress() {
+			mounts = append(mounts, mount)
+		}
 	}
 	var beside []string
 	for _, mounted := range mux.Mounts {

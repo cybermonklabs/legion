@@ -479,7 +479,9 @@ for (const scene of scenes) {
   }
 }
 
-test.each(kinds.map((kind) => [kind, kind === "a person's message" ? "nowhere" : "queue"] as const))(
+test.each(
+  kinds.map((kind) => [kind, kind === "a person's message" ? "nowhere" : "queue"] as const),
+)(
   "%s, whose words wait under an id that tells no time: only a card's words are its own",
   async (kind, where) => {
     const { saves, queues, whereIs } = await world("an older thread of the pod's session", kind)

@@ -122,15 +122,15 @@ type serviceSeams struct {
 	afterSettleReconcile        func(room string)
 	afterSettleItemsCounted     func()
 	afterSettleVersionRead      func(room string)
-	afterBlockIndexWrite        func(artifactID string) error
 	afterExcerptRead            func(artifactID string)
 	afterExcerptLock            func(artifactID string)
 	beforeIndexCheck            func(owner string)
 	afterLiveChange             func()
-	afterAskedRead              func(artifactID string)
+	afterDocumentRead           func(artifactID string)
 	beforeSettleCommit          func(room string)
 	afterSettleStamp            func(room string)
 	afterSettleCommitFailed     func(room string)
+	afterCommitFailed           func(room string)
 	beforeObserveUpdate         func(room string)
 	afterCreditUpdate           func(room string)
 	afterLiveCommit             func(room string)
@@ -240,7 +240,9 @@ func (h *serviceSeams) runAfterLiveChange() {
 	}
 }
 
-func (h *serviceSeams) runAfterAskedRead(artifactID string) { runHook(h.afterAskedRead, artifactID) }
+func (h *serviceSeams) runAfterDocumentRead(artifactID string) {
+	runHook(h.afterDocumentRead, artifactID)
+}
 
 func (h *serviceSeams) runBeforeSettleCommit(room string) { runHook(h.beforeSettleCommit, room) }
 
@@ -269,6 +271,8 @@ func (h *serviceSeams) runAfterRoomClosePinned(room string) { runHook(h.afterRoo
 func (h *serviceSeams) runAfterRoomClosed(room string) { runHook(h.afterRoomClosed, room) }
 
 func (h *serviceSeams) runBeforeFailedEviction(room string) { runHook(h.beforeFailedEviction, room) }
+
+func (h *serviceSeams) runAfterCommitFailed(room string) { runHook(h.afterCommitFailed, room) }
 
 func (h *serviceSeams) runAwaitingCloseFrames(room string) { runHook(h.awaitingCloseFrames, room) }
 
@@ -376,13 +380,6 @@ func (h *serviceSeams) runAfterSettleVersionRead(room string, repaired bool) {
 	if repaired {
 		runHook(h.afterSettleVersionRead, room)
 	}
-}
-
-func (h *serviceSeams) runAfterBlockIndexWrite(artifactID string, err error) error {
-	if err != nil || h.afterBlockIndexWrite == nil {
-		return err
-	}
-	return h.afterBlockIndexWrite(artifactID)
 }
 
 func (h *serviceSeams) runAfterSettleCommitFailed(room string, err error) {

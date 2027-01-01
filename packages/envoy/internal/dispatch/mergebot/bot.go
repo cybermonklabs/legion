@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // GitHubReads is the bot's read-only GitHub surface. Print mode uses only this surface, so it
@@ -110,7 +111,7 @@ const GitHubCaller = "merge_bot"
 // nothing kept and nothing recorded.
 //
 // Results reads the issue's acceptance:owner steps and before_merge checks for pull request
-// number at head in repo (api.GateReader.ResultsAt). base is the judged head of that pull
+// number at head in repo (delivery.GateReader.ResultsAt). base is the judged head of that pull
 // request's own base branch, from mergewindow.BaseHeads; acceptance at an earlier head needs a
 // clean-base-merge-only proof. A failed read is not ready. OwnCI reads the fact on the pull
 // request's own ci beside those results (OwnCIReader, R16); where it is nil, the bot reads no such
@@ -280,6 +281,7 @@ func (b *Bot) Run(ctx context.Context) {
 // Stage and land also advance staging work; only land advances tested-tree checks.
 func (b *Bot) Step(ctx context.Context) {
 	b.init()
+	ctx = store.WithBackgroundPass(ctx)
 	b.step.Lock()
 	defer b.step.Unlock()
 	b.mu.Lock()

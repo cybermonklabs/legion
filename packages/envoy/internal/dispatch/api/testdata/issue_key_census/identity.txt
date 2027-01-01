@@ -23,10 +23,14 @@ access.createAgentTokenInput projects[] none
 access.createAgentTokenInput scopes[] none
 access.credentialDecisionInput code none
 access.credentialDecisionInput scopes[] none
+access.credentialRequestApproveV2Input code none
+access.credentialRequestApproveV2Input scopes[] none
+access.credentialRequestApproveV2Input state none
+access.credentialRequestDenyV2Input code none
+access.credentialRequestDenyV2Input state none
 access.credentialRequestDismissV2Input state none
-access.credentialRequestStateV2Input code none
-access.credentialRequestStateV2Input state none
 access.sessionMoveAssignInput generation none
+access.sessionMoveAssignInput legacy_source_sandbox_uid none
 access.sessionMoveAssignInput person none
 access.sessionMoveAssignInput sandbox_uid none
 access.sessionMoveAssignInput session_id none
@@ -41,4 +45,5 @@ path credential-grants/{id} none
 path credential-requests/{id} none
 path machine-logins/{id} none
 path signins/{id} none
+path tokens/{id} none
 wire.MachineLookupRequest code none

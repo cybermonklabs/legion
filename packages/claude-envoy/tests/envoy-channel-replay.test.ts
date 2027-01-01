@@ -104,6 +104,7 @@ function removalFrame(sessionID: string, topic: string): string {
     payload: JSON.stringify({
       issue_key: ISSUE,
       type: "subscription.removed",
+      created_at: new Date().toISOString(),
       actor: { kind: "user", id: "alice" },
       payload: { session_id: sessionID, by: { kind: "user", id: "alice" }, topics: [topic] },
     }),
@@ -275,13 +276,16 @@ test("a short pull request follow restored from the replay file can be removed b
   const directory = scratchState()
   await writeReplayState(replayStateFile(directory, SESSION), {
     ledger: [],
-    state: { topics: [DIRECT, `${SHORT_PR}.>`] },
+    state: { topics: [DIRECT, SHORT_PR, `${SHORT_PR}.>`] },
   })
   const registry = registryClient()
   const session = await startOn(optionsOn, directory, registry)
   try {
     expect(session.topics()).toEqual([DIRECT, FULL_PR, `${FULL_PR}.>`])
-    expect(await session.unfollow([`${FULL_PR}.>`])).toEqual({ removed: [FULL_PR, `${FULL_PR}.>`] })
+    expect(await session.unfollow([`${FULL_PR}.>`])).toEqual({
+      removed: [FULL_PR, `${FULL_PR}.>`],
+      kept: [],
+    })
     expect(registry.topicsOf(SESSION)).toEqual([DIRECT])
   } finally {
     await session.shutdown()
@@ -297,7 +301,10 @@ test("unsubscribe all does not release the inbox or a role saved under a short n
   const registry = registryClient()
   const session = await startOn(optionsOn, directory, registry)
   try {
-    expect(await session.unfollow(undefined)).toEqual({ removed: ["notifications.team.deploys"] })
+    expect(await session.unfollow(undefined)).toEqual({
+      removed: ["notifications.team.deploys"],
+      kept: [DIRECT],
+    })
     expect(session.topics()).toEqual([DIRECT])
     expect(registry.topicsOf(SESSION)).toEqual([DIRECT])
   } finally {
@@ -330,7 +337,7 @@ it.each(
     if (saved) {
       await writeReplayState(replayStateFile(directory, SESSION), {
         ledger: [],
-        state: { topics: [`${SHORT_PR}.>`] },
+        state: { topics: [SHORT_PR, `${SHORT_PR}.>`] },
       })
     }
     const keep = "notifications.team.deploys"
@@ -377,7 +384,7 @@ it.each(
         await executeEnvoyTool(runtime, "envoy_unsubscribe", {
           topics: [`agent.${SESSION}`, "role.release-captain", "github.acme.widgets.pr.8.>"],
         }),
-      ).toEqual({ removed: [], kept: [] })
+      ).toEqual({ removed: [], kept: [DIRECT] })
       expect(registry.releases).toEqual([])
       registry.refusing = outcome === "restart" || outcome === "heartbeat" || competing
       const topics = [`${outcome === "succeeds" ? SHORT_PR : FULL_PR}.>`]
@@ -385,7 +392,7 @@ it.each(
       expect(registry.releases).toEqual([firstWire])
       expect(first.topics()).toEqual(followedAfterRemoval)
       if (registry.refusing) {
-        expect(result).toHaveProperty("registrationError")
+        expect(result).toHaveProperty("registration_error")
         expect(result).toMatchObject({ removed: saved ? [FULL_PR, `${FULL_PR}.>`] : [], kept: [] })
         expect(registry.topicsOf(SESSION)).toEqual(rawRow)
         const state = await followsOf(optionsOn, directory)
@@ -424,10 +431,10 @@ it.each(
     }
     const resumed = await start()
     try {
-      expect(resumed.topics()).toEqual([...followedAfterRemoval, ...competingTopics])
-      expect(registry.topicsOf(SESSION)).toEqual([...keptRow, ...competingTopics])
-      expect(registry.releases.slice(1)).toEqual(
-        pruned || outcome.endsWith("succeeds") ? [] : [firstWire],
+      expect(resumed.topics()).toEqual(followedAfterRemoval)
+      expect(registry.topicsOf(SESSION)).toEqual(keptRow)
+      expect(registry.releases.slice(1).flat().sort()).toEqual(
+        [...(pruned || outcome.endsWith("succeeds") ? [] : firstWire), ...competingTopics].sort(),
       )
       const state = await followsOf(optionsOn, directory)
       expect(state?.unfollowed).toBeUndefined()
@@ -445,7 +452,7 @@ test("a short registry key without a replay-file follow is not adopted", async (
   const session = await startOn(optionsOn, scratchState(), registry)
   try {
     expect(session.topics()).toEqual([DIRECT])
-    expect(await session.unfollow(undefined)).toEqual({ removed: [] })
+    expect(await session.unfollow(undefined)).toEqual({ removed: [], kept: [DIRECT] })
     expect(registry.releases).toEqual([])
     expect(registry.topicsOf(SESSION)).toEqual([DIRECT, `${SHORT_PR}.>`])
   } finally {
@@ -523,7 +530,7 @@ async function unfollowRefused(
   registry.refusing = true
   const answer = await session.unfollow(topics)
   registry.refusing = false
-  expect(answer.registrationError).toBe("the listener is down")
+  expect(answer.registration_error).toBe("the listener is down")
 }
 
 test("a restart releases a topic the person unfollowed whose release failed, and does not follow it again", async (optionsOn) => {
@@ -550,7 +557,7 @@ test("a restart releases a topic the person unfollowed whose release failed, and
   }
 })
 
-test("a restart follows again a topic that only the listener's row holds, and releases the person's unfollow", async (optionsOn) => {
+test("a restart takes out a topic that only the listener's row holds, together with the person's unfollow", async (optionsOn) => {
   const directory = scratchState()
   const registry = registryClient()
   const first = await startOn(optionsOn, directory, registry)
@@ -565,16 +572,19 @@ test("a restart follows again a topic that only the listener's row holds, and re
   const releasesBefore = registry.releases.length
   const second = await startOn(optionsOn, directory, registry)
   try {
-    expect(second.topics()).toContain(TEAM_TOPIC)
-    expect(second.topics()).not.toContain(UNFOLLOWED)
-    expect(registry.topicsOf(SESSION)).not.toContain(UNFOLLOWED)
-    expect(registry.releases.slice(releasesBefore).flat()).toEqual([UNFOLLOWED])
+    for (const topic of [TEAM_TOPIC, UNFOLLOWED]) {
+      expect(second.topics()).not.toContain(topic)
+      expect(registry.topicsOf(SESSION)).not.toContain(topic)
+    }
+    expect(registry.releases.slice(releasesBefore).flat().sort()).toEqual(
+      [TEAM_TOPIC, UNFOLLOWED].sort(),
+    )
   } finally {
     await second.shutdown()
   }
 })
 
-it("a restart follows again a topic whose follow the state file never took, and releases the person's unfollow", async () => {
+it("a restart takes out a topic whose follow the state file never took, together with the person's unfollow", async () => {
   const directory = scratchState()
   const registry = registryClient()
   const file = replayStateFile(directory, SESSION)
@@ -608,11 +618,13 @@ it("a restart follows again a topic whose follow the state file never took, and 
   const releasesBefore = registry.releases.length
   const second = await startOn(optionsWithoutRecords, directory, registry)
   try {
-    expect(second.topics()).toContain(TEAM_TOPIC)
-    expect(registry.topicsOf(SESSION)).toContain(TEAM_TOPIC)
-    expect(second.topics()).not.toContain(UNFOLLOWED)
-    expect(registry.topicsOf(SESSION)).not.toContain(UNFOLLOWED)
-    expect(registry.releases.slice(releasesBefore).flat()).toEqual([UNFOLLOWED])
+    for (const topic of [TEAM_TOPIC, UNFOLLOWED]) {
+      expect(second.topics()).not.toContain(topic)
+      expect(registry.topicsOf(SESSION)).not.toContain(topic)
+    }
+    expect(registry.releases.slice(releasesBefore).flat().sort()).toEqual(
+      [TEAM_TOPIC, UNFOLLOWED].sort(),
+    )
   } finally {
     await second.shutdown()
   }

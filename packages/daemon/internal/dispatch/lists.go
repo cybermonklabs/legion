@@ -61,6 +61,35 @@ func walkList[T any](ctx context.Context, c *HTTPClient, path string, id func(T)
 	}
 }
 
+type issuePullRequestPage struct {
+	dispatchwire.Page[IssuePullRequest]
+	Revision string `json:"revision"`
+}
+
+func (c *HTTPClient) issuePullRequestPages(ctx context.Context, path string) (pulls []IssuePullRequest, whole bool, err error) {
+	var revision string
+	for {
+		var page issuePullRequestPage
+		if err := c.request(ctx, http.MethodGet, fmt.Sprintf("%s?limit=%d&offset=%d", path, listPageLimit, len(pulls)), nil, &page); err != nil {
+			return nil, false, err
+		}
+		if page.Items == nil {
+			return nil, false, noItems(path)
+		}
+		if len(pulls) > 0 && page.Revision != revision {
+			return nil, false, nil
+		}
+		revision = page.Revision
+		pulls = append(pulls, page.Items...)
+		if len(pulls) >= page.Total {
+			return pulls, true, nil
+		}
+		if len(page.Items) == 0 {
+			return nil, false, nil
+		}
+	}
+}
+
 func (c *HTTPClient) wholeIssueList(ctx context.Context, query url.Values) (issues []issueSummaryResponse, err error) {
 	query.Set("continuation", "true")
 	query.Set("limit", strconv.Itoa(issuePageLimit))

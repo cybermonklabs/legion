@@ -38,7 +38,7 @@ func TestKeywordTransactionRollbackHonorsCallerCancellation(t *testing.T) {
 			leases := storetest.RawLeases(t, through.Pool)
 			fill := testFiller(database, events.NewHorizon(database.Pool), io.Discard)
 			fill.pool, fill.holder = leases, uuid.New()
-			return storetest.CancelledTransaction{Call: func() error { return call(fill, caller) }, Refused: holdLost, Pool: leases.Stat, Visible: cursorRowsOf(database)}
+			return storetest.CancelledTransaction{Call: func() error { return call(fill, caller) }, Refused: holdLost, Pool: storetest.OpenedLeases(t, storetest.Leases(t, through.Pool)).Stat, Visible: cursorRowsOf(database)}
 		}
 	}
 	for _, site := range []struct {

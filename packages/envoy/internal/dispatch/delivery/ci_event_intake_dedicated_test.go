@@ -35,7 +35,6 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 		Subscribe: testnats.GrantRules{Allow: permissions.Subscribe, Deny: permissions.SubscribeDeny},
 	}})
 	r := newCIRigOn(t, server.AdminURL, cievents.Default(), ciRigOptions{noDurable: true})
-	makeDedicatedTestStream(t, r.js, cievidence.CopiesStream, cievidence.CopiesSubjects)
 	makeDedicatedTestStream(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsSubjects)
 	makeDedicatedTestConsumer(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsDurable, cievidence.ReceiptsSubjects)
 
@@ -63,11 +62,13 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 	await(testnatsstream.NotificationsStream, cievidence.NotificationsDurable, cievidence.NotificationsDurable, 0)
 	// The repair durable must not consume a GitHub notification copy reference.
 	r.standIn()
-	outside := r.publish(ciEnvelope(contracts.GithubCheckRun, "outside-repair-lane", `{}`))
+	reference := ciEnvelope(contracts.GithubCheckRun, "outside-repair-lane", `{}`)
+	reference.Topic = contracts.GithubCICopySubject("octo-org", "octo-repo", contracts.GithubCheckRun, "completed")
+	outside := r.publish(reference)
 	repair := r.publish(ciEnvelope(contracts.GithubCIRepair, "repair-lane", `{}`))
 	await(testnatsstream.NotificationsStream, cievidence.NotificationsDurable, cievidence.NotificationsDurable, repair)
 	var outsideParked bool
-	if err := r.pool.QueryRow(ctx, `select exists (select from ci_event_parked where stream_seq=$1 and subject=$2)`, int64(outside), ciCopySubject(contracts.GithubCheckRun)).Scan(&outsideParked); err != nil || outsideParked {
+	if err := r.pool.QueryRow(ctx, `select exists (select from ci_event_parked where stream_seq=$1 and subject=$2)`, int64(outside), reference.Topic).Scan(&outsideParked); err != nil || outsideParked {
 		t.Fatalf("notification copy parked=%t, err=%v, want false", outsideParked, err)
 	}
 	receipt := ciEnvelope(contracts.GitHubCIReceiptKind, "receipt-lane", `{"repository":{"full_name":"octo-org/octo-repo","id":1},"head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","kind":"check_run","object_id":3421,"raw_stream":"ENVOY_CI_COPIES","raw_epoch":123456,"raw_sequence":42}`)
@@ -87,7 +88,6 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 
 	makeDedicatedTestConsumer(t, r.js, cievidence.CopiesStream, envoybustest.DispatchCIDurable, cievidence.CopiesSubjects)
 	copy := ciEnvelope(contracts.GithubCheckRun, "dedicated-copy", checkRunBodyAt(9123, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "success"))
-	copy.Topic = contracts.GitHubCICopyReferenceStreamSubject(copy.Topic)
 	await(cievidence.CopiesStream, envoybustest.DispatchCIDurable, envoybustest.DispatchCICopiesPosition, r.publish(copy))
 	var recorded bool
 	if err := r.pool.QueryRow(ctx, `select exists (select from ci_check_runs where check_run_id=9123 and delivery='dedicated-copy')`).Scan(&recorded); err != nil || !recorded {
@@ -99,9 +99,7 @@ func TestDedicatedCopyBindDoesNotTakeOverLegacyIntakeState(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})
 	ctx := t.Context()
-	makeDedicatedTestStream(t, r.js, cievidence.CopiesStream, cievidence.CopiesSubjects)
-	makeDedicatedTestConsumer(t, r.js, cievidence.CopiesStream, envoybustest.DispatchCIDurable, cievidence.CopiesSubjects)
-	epoch := r.streamEpoch()
+	epoch := r.epochOf(testnatsstream.NotificationsStream)
 	if _, _, err := watchCIPosition(ctx, r.pool, envoybustest.DispatchCIDurable, func(context.Context, ciPosition) (ciStreamReading, error) {
 		return ciStreamReading{epoch: epoch, consumerCreated: epoch, lastSeq: 35, delivered: 35}, nil
 	}, time.Now()); err != nil {
@@ -138,7 +136,7 @@ func TestDedicatedCopyBindDoesNotTakeOverLegacyIntakeState(t *testing.T) {
 	t.Cleanup(func() { _ = oldHold.Release(context.Background()) })
 	lane := dedicatedCILanes[0]
 	intake := newCILane(r.tuning, client, r.pool, leases, r.registry, lane.stream, lane.durable, lane.positionKey)
-	intake.metrics = registerCIIntakeMetrics(r.metrics, intake.heldCount, intake.replayer.Attempts)
+	intake.metrics = registerCIIntakeMetrics(r.metrics, intake.replayer.Attempts)
 	hold := intake.tryBind(ctx)
 	if hold == nil {
 		t.Fatalf("could not bind the provisioned copy durable: %s", r.logs.String())
@@ -178,6 +176,8 @@ func TestOnlyADedicatedIntakeRefusesAnAnswerThatNamesNoLeader(t *testing.T) {
 			var want error
 			if dedicated {
 				want = bus.ErrNotFromLeader
+			}
+			if dedicated && lane.stream != ciRigStream {
 				makeDedicatedTestStream(t, r.js, lane.stream, subject)
 				makeDedicatedTestConsumer(t, r.js, lane.stream, lane.durable, subject)
 			}
@@ -197,7 +197,7 @@ func TestOnlyADedicatedIntakeRefusesAnAnswerThatNamesNoLeader(t *testing.T) {
 			}
 			t.Cleanup(client.Close)
 			intake := newCILane(r.tuning, client, r.pool, storetest.RawLeases(t, r.pool), r.registry, lane.stream, lane.durable, lane.positionKey)
-			intake.metrics = registerCIIntakeMetrics(r.metrics, intake.heldCount, intake.replayer.Attempts)
+			intake.metrics = registerCIIntakeMetrics(r.metrics, intake.replayer.Attempts)
 			if err := errors.Join(intake.ensureCIDurable(ctx), intake.watch(ctx)); err != nil {
 				t.Fatalf("control: the bind and the watch on the leader's answer: %v", err)
 			}

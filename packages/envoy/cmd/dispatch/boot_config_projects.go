@@ -1,11 +1,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/principal"
 )
@@ -18,6 +20,7 @@ type projectsBootConfig struct {
 	PrivateSwitch            []string
 	ProjectRepositoryReaders []core.ServiceSubject
 	SessionMoveConsumers     []core.ServiceSubject
+	SessionMoveLegacy        core.SessionMoveLegacy
 	ExclusionRosterReaders   map[string]string
 }
 
@@ -69,6 +72,7 @@ func collectBootProjectsFeatures(env settingValues, boot bootConfig, issuersJudg
 	problems.invalid("DISPATCH_ACCESS_ACCOUNTS", err)
 	boot.PrivacyStores, err = privacyStores(env.get(privacyStoresSetting), boot.OIDCIssuers, issuersJudged)
 	problems.invalid(privacyStoresSetting, err)
+	boot.SessionMoveLegacy = sessionMoveLegacySettings(env, boot, issuersJudged, problems)
 	boot.PrivateSwitch, err = projectKeyList(env, "DISPATCH_PRIVATE_SWITCH")
 	problems.invalid("DISPATCH_PRIVATE_SWITCH", err)
 	if len(boot.PrivateSwitch) > 0 && boot.NATSCredential.StaticUser() {
@@ -79,6 +83,63 @@ func collectBootProjectsFeatures(env settingValues, boot bootConfig, issuersJudg
 	boot.ExclusionRosterReaders, err = exclusionRosterReaders(env.get("DISPATCH_EXCLUSION_ROSTER_READERS"))
 	problems.invalid("DISPATCH_EXCLUSION_ROSTER_READERS", err)
 	return boot
+}
+
+const (
+	sessionMoveLegacyWatchSetting   = "DISPATCH_SESSION_MOVE_LEGACY_WATCH"
+	sessionMoveLegacyAccountSetting = "DISPATCH_SESSION_MOVE_LEGACY_ACCOUNT"
+)
+
+func sessionMoveLegacySettings(env settingValues, boot bootConfig, issuersJudged bool, problems *settingProblems) core.SessionMoveLegacy {
+	watchEntries := strings.Fields(env.get(sessionMoveLegacyWatchSetting))
+	account := strings.TrimSpace(env.get(sessionMoveLegacyAccountSetting))
+	if len(watchEntries) == 0 && account == "" {
+		return core.SessionMoveLegacy{}
+	}
+	switch {
+	case account == "":
+		problems.add(sessionMoveLegacyAccountSetting, "required",
+			errors.New(sessionMoveLegacyAccountSetting+" is required when "+sessionMoveLegacyWatchSetting+" is set"))
+	case !cipheroauth.IsAccountSubject(account):
+		problems.invalid(sessionMoveLegacyAccountSetting,
+			errors.New(sessionMoveLegacyAccountSetting+" must be one Kubernetes account: system:serviceaccount:<namespace>:<name>"))
+	}
+	switch {
+	case len(watchEntries) == 0:
+		problems.add(sessionMoveLegacyWatchSetting, "required",
+			errors.New(sessionMoveLegacyWatchSetting+" is required when "+sessionMoveLegacyAccountSetting+" is set"))
+		return core.SessionMoveLegacy{}
+	case len(watchEntries) != 1:
+		problems.invalid(sessionMoveLegacyWatchSetting,
+			errors.New(sessionMoveLegacyWatchSetting+" must name one service-account subject and its issuer"))
+		return core.SessionMoveLegacy{}
+	}
+	_, issuer, _ := strings.Cut(watchEntries[0], "=")
+	if issuer == "" {
+		problems.invalid(sessionMoveLegacyWatchSetting,
+			errors.New(sessionMoveLegacyWatchSetting+" must include a named issuer: <subject>=<issuer name>"))
+		return core.SessionMoveLegacy{}
+	}
+	if !issuersJudged {
+		problems.invalid(sessionMoveLegacyWatchSetting, serviceSubjectShapes(sessionMoveLegacyWatchSetting, watchEntries))
+		return core.SessionMoveLegacy{}
+	}
+	watch, err := serviceSubjects(sessionMoveLegacyWatchSetting, watchEntries, boot.OIDCIssuers)
+	if err != nil {
+		problems.invalid(sessionMoveLegacyWatchSetting, err)
+		return core.SessionMoveLegacy{}
+	}
+	if !slices.Contains(boot.SessionMoveConsumers, watch[0]) {
+		if !problems.has("DISPATCH_SESSION_MOVE_CONSUMERS") {
+			problems.invalid(sessionMoveLegacyWatchSetting,
+				errors.New(sessionMoveLegacyWatchSetting+" must match an entry in DISPATCH_SESSION_MOVE_CONSUMERS"))
+		}
+		return core.SessionMoveLegacy{}
+	}
+	if problems.has(sessionMoveLegacyAccountSetting) {
+		return core.SessionMoveLegacy{}
+	}
+	return core.SessionMoveLegacy{Watch: watch[0], Account: account}
 }
 
 var rosterServiceName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)

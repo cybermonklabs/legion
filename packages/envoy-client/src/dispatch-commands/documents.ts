@@ -57,6 +57,7 @@ import {
   versionApprovalLine,
 } from "./document-targets";
 import { dispatchAnswered, refusalWithCode } from "./failures";
+import { indexOwedLines } from "./index-owed";
 import { comparedByMeaning } from "./meaning-check";
 import { attributeValueText } from "./one-line-json";
 import { openAnchoredThreads, waitsOnPerson } from "./render-item";
@@ -84,7 +85,7 @@ import {
   uploadIsDocument,
   uploadKindOf,
 } from "./upload-checks";
-import { newestVersion, readUploadedFile, versionsOf } from "./uploaded-file";
+import { leavesOutVersion, newestVersion, readUploadedFile, versionsOf } from "./uploaded-file";
 
 const BLOCK_OPENING_CHARS = 60;
 
@@ -344,7 +345,7 @@ export async function docReadCommand(
   }
   let artifact = resolved.artifact;
   const kind: Artifact["kind"] | undefined = artifact.kind;
-  if (versionsOf(artifact) === undefined && kind === "doc" && version !== undefined) {
+  if (version !== undefined && leavesOutVersion(artifact, version)) {
     artifact = await client.getArtifact(artifact.id, cut);
   }
   const versions = versionsOf(artifact) ?? [];
@@ -590,7 +591,11 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
       : [
           `Coverage of ${resolved.artifact.name}: ${gaps.map((gap) => `${gap}.`).join(" ")}${blocksAdvised ? " Mark each requirement the spec states with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts." : ""}`,
         ];
-  const trailing = [...approvalFormLines(result, resolved.artifact.name), ...coverageLines];
+  const trailing = [
+    ...approvalFormLines(result, resolved.artifact.name),
+    ...coverageLines,
+    ...indexOwedLines(result.index_owed),
+  ];
   if (result.ask === null) {
     return withWriteRecipients(
       {

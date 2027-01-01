@@ -9,6 +9,7 @@ import {
   putIssueState,
 } from "./api";
 import { barAction, selectEditorText } from "./editor";
+import { openView } from "./issue-views";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -47,7 +48,7 @@ test("a failed pin shows a retryable error, never lies to the sidebar, and recov
 
   await page.goto(`/issues/${issue.key}`);
   const header = page.locator("header");
-  await expect(page.getByRole("heading", { name: "Pinned" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Pinned", exact: true })).toHaveCount(0);
 
   await header.getByRole("button", { name: "Pin issue" }).click();
   await expect(header.getByRole("alert")).toContainText("Could not save pin status.");
@@ -55,7 +56,7 @@ test("a failed pin shows a retryable error, never lies to the sidebar, and recov
   await expect(retry).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("pin-error-retry.png"), fullPage: true });
   await expect(header.getByRole("button", { name: "Pin issue" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Pinned" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Pinned", exact: true })).toHaveCount(0);
 
   const retryResponse = page.waitForResponse(
     (response) =>
@@ -74,7 +75,7 @@ test("a failed pin shows a retryable error, never lies to the sidebar, and recov
 
   await page.goto("/");
   await page.goto(`/issues/${issue.key}`);
-  await expect(page.getByRole("heading", { name: "Pinned" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Pinned", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Unpin issue" })).toBeVisible();
 
   await context.close();
@@ -91,7 +92,7 @@ test("double-clicking Submit posts exactly one comment", async ({ browser }) => 
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   await page.goto(`/issues/${issue.key}`);
-  await page.getByRole("tab", { name: "Spec" }).click();
+  await openView(page, "Spec");
   await selectEditorText(page, "brown");
   await barAction(page, "Comment");
   const composer = page.getByRole("form", { name: "Comment composer" });

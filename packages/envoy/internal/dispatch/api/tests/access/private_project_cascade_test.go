@@ -19,7 +19,7 @@ import (
 func newCascadeRig(t *testing.T) *testserver.PrivateProjectRig {
 	t.Helper()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PUB", "name": "PUB"}); created.Code != http.StatusCreated {
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": "PUB", "name": "PUB"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project PUB: status=%d body=%s", created.Code, created.Body.String())
 	}
 	return rig

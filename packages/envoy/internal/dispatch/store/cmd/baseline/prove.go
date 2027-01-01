@@ -232,7 +232,7 @@ func (p *proof) history(ctx context.Context, baseline pgmigrate.Migration) ([]fi
 	}
 	defer drop()
 	bMigrated, err := p.migrate(ctx, b, "B, by this binary's runner over the set of "+from+" and "+baseline.Name, func(ctx context.Context, opened *store.Store) error {
-		return opened.MigrateSetWithAppliedTexts(ctx, files, built.applied)
+		return migrateSet(ctx, opened, files, built.applied)
 	})
 	if err != nil {
 		return nil, err

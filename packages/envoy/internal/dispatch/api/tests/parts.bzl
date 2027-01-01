@@ -96,6 +96,17 @@ _LISTENER_BINARY = {
     "command": "envoy-listener",
 }
 
+_CIPHERD_BINARY = {
+    "binaries": [{
+        "flags": [
+            "-tags",
+            "cipher_test_time_unit",
+        ],
+        "path": "$(rlocationpath //packages/envoy/cmd/cipherd:cipherd_test_time_unit)",
+    }],
+    "command": "cipherd-test-time-unit",
+}
+
 def _limit(size, timeout, deadline):
     return struct(size = size, timeout = timeout, deadline = deadline)
 
@@ -154,12 +165,66 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 4)]
+    for group in ["caller_reads_%d" % part for part in range(1, 11)] + ["route_inventory_%d" % part for part in range(1, 3)] + [
+        "branch_discovery",
+        "carried_results",
+        "defined_terms",
+        "gate_answers",
+        "listener_results",
+        "open_head_states",
+        "published_states",
+        "read_only_results",
+        "settle_stops",
+        "settler_ci_record",
+        "spec_form_carries",
+        "spec_form_documents",
+        "spec_form_versions",
+        "state_marks",
+    ]
+} | {
+    "failed_discovery_%d_test" % part: _part(
+        ["failed_discovery_%d" % part],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:5000"],
+    )
+    for part in range(1, 6)
+} | {
+    # Package search's tests of the one keyword list, in parts that each end well inside 60 s.
+    group + "_test": _part(
+        [group],
+        check = _SKIPS_CHECK,
+    )
+    for group in [
+        "one_list_depth",
+        "one_list_depth_counts",
+        "one_list_equal_scores",
+        "one_list_index_builds",
+        "one_list_indexes",
+        "one_list_kind_scan_ends",
+        "one_list_kind_scans",
+        "one_list_long_texts",
+        "one_list_order",
+        "one_list_pages",
+        "one_list_private_full",
+        "one_list_private_full_routes",
+        "one_list_private_full_stopped",
+        "one_list_private_keyword_routes",
+        "one_list_private_keywords",
+        "one_list_scan_counts",
+        "one_list_scores",
+        "one_list_settings",
+        "one_list_ties",
+        "one_list_totals",
+        "one_list_twins",
+        "one_list_upkeep",
+        "one_list_ways",
+    ]
 } | {
     "access_cases_test": _part(
         ["access_cases"],
         limit = _limit("medium", "long", 900),
         check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
     ),
     "architecture_notes_test": _part(
         ["architecture_notes"],
@@ -181,6 +246,14 @@ _PARTS = {
         ["board_visibility"],
         limit = _SHORT,
         check = _SKIPS_CHECK,
+    ),
+    # A change of cmd/cipherd runs this part and no shard.
+    "broker_program_test": _part(
+        ["broker_program"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+        data = ["//packages/envoy/cmd/cipherd:cipherd_test_time_unit"],
+        env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARY)},
     ),
     "capability_checks_test": _part(
         ["capability_checks"],
@@ -274,6 +347,19 @@ _PARTS = {
             "git",
         ],
     ),
+    "hidden_targets_test": _part(
+        ["hidden_targets"],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:9600",
+        ],
+    ),
+    "issue_key_census_test": _part(
+        ["issue_key_census"],
+        check = _CASES_CHECK,
+        env = {"REQUIRED_CASES": "TestTheIssueKeyCensusPartsHoldEveryRow"},
+    ),
     "issue_create_scope_test": _part(
         ["issue_create_scope"],
         check = _SKIPS_CHECK,
@@ -304,6 +390,18 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = ["resources:memory:4000"],
     ),
+    # Each of these tests holds a live view to 1 s from a commit. Beside the package's other tests on
+    # their PostgreSQL server the view can be later than that.
+    "live_on_time_test": _part(
+        ["live_on_time"],
+        check = _SKIPS_CHECK,
+        tags = _MEMORY + ["cpu:4"],
+    ),
+    "live_visibility_test": _part(
+        ["live_visibility"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
     "long_queue_test": _part(
         ["long_queue"],
         limit = _SHORT,
@@ -314,6 +412,11 @@ _PARTS = {
         check = _SKIPS_CHECK,
     ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
+    "one_source_test": _part(
+        ["one_source"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
     # Package routes' tests that render the OpenAPI documents themselves, in two parts: most of the time
     # of its tests that use no database, which cannot all run inside 60 s beside the other tests of a CI
     # run.
@@ -377,6 +480,8 @@ _PARTS = {
         ["round_trips_threads"],
         check = _SKIPS_CHECK,
     ),
+    # Its test reads a skill: an edit under skills/ runs this part and no other.
+    "route_index_test": _part(["route_index"], **dict(_NO_DATABASE, data = ["//skills:tree"])),
     "route_tour_test": _part(
         ["route_tour"],
         check = _SKIPS_CHECK,
@@ -389,6 +494,34 @@ _PARTS = {
             "postgresql",
             "source_tree",
         ],
+    ),
+    "search_rerank_test": _part(
+        ["search_rerank"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "search_rerank_routes_test": _part(
+        ["search_rerank_routes"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "search_rerank_callers_test": _part(
+        ["search_rerank_callers"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "search_rerank_timeouts_test": _part(
+        ["search_rerank_timeouts"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "session_answers_attempts_test": _part(
+        ["session_answers_attempts"],
+        check = _SKIPS_CHECK,
+    ),
+    "session_answers_writers_test": _part(
+        ["session_answers_writers"],
+        check = _SKIPS_CHECK,
     ),
     "task_take_races_test": _part(
         ["task_take_races"],
@@ -571,19 +704,17 @@ _PARTS = {
         env_inherit = [
             "DISPATCH_APPEND_COST",
             "DISPATCH_BENCH_DATABASE_URL",
-            "DISPATCH_BENCH_HEAD",
-            "DISPATCH_BENCH_OUT",
-            "DISPATCH_BENCH_PASS",
             "DISPATCH_BENCH_TIMING",
+            "DISPATCH_MARK_COST_MEASURE",
             "DISPATCH_PRIORITIES_ANSWER_FILE",
             "DISPATCH_PRIORITIES_CORPUS_URL",
             "DISPATCH_PRIORITIES_HEAVY",
             "DISPATCH_READS_ANALYZED",
             "DISPATCH_READS_QUERY_SALT",
-            "DISPATCH_RECORD_BASE",
-            "DISPATCH_RECORD_GOLDENS",
             "DISPATCH_SEARCH_BACKLOG_MEASURE",
             "DISPATCH_SEARCH_WORKERS_MEASURE",
+            "LEGION_TEST_FAILED_HISTORY_ARTIFACTS",
+            "LEGION_TEST_FAILED_HISTORY_PRODUCER",
             "V1_ANSWERS_CHANGE_REPLY",
             "V1_ANSWERS_DATABASE_URL",
             "V1_ANSWERS_OUT",
@@ -623,10 +754,19 @@ _PARTS = {
         plain = True,
         tags = _ALONE,
     ),
+} | {
+    "sight_walk_%d_test" % part: _part(
+        ["sight_walk_%d" % part],
+        check = _SKIPS_CHECK,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
+    )
+    for part in range(1, 13)
 }
 
-# These parts add a build, a server or a setting to a test, or hold one that the race build leaves
-# out, so the package's go_test keeps the test. A test of every other group leaves it.
+# These parts add a build, a server or a setting to a test, hold one that the race build leaves
+# out, or hold a small part's test that Full CI's larger selection must run too, so the package's
+# go_test keeps the test. A test of every other group leaves it.
 _KEPT_BY_THE_GO_TEST = [
     "alone",
     "bm25_project_access",
@@ -636,6 +776,7 @@ _KEPT_BY_THE_GO_TEST = [
     "edit_time_rig",
     "edit_time_rows",
     "either_ranker",
+    "issue_key_census",
     "norace",
     "project_access",
     "snapshot_grants",
@@ -669,7 +810,7 @@ def skipped_tests():
     left = [test for group, tests in _groups().items() if group not in _KEPT_BY_THE_GO_TEST for test in tests]
     return ["-test.skip", anchored(left)] if left else []
 
-def _declare(name, part, pattern, plain, long, capped, groups):
+def _declare(name, part, pattern, plain, long, capped, groups, extra_tools):
     """Declares one part. `plain` names the plain part that the package already has, if any."""
     limit = part.limit if long else _SHORT
     own_build = part.plain and not plain
@@ -696,16 +837,17 @@ def _declare(name, part, pattern, plain, long, capped, groups):
         shared = not own_build,
         shared_inner = own_build,
         tags = part.tags,
-        tools = part.tools,
+        tools = part.tools + extra_tools,
     )
 
-def test_parts(long_parts = [], capped_parts = []):
+def test_parts(long_parts = [], capped_parts = [], part_tools = {}):
     """Declares the package's parts, after its go_test.
 
     Args:
       long_parts: the parts that keep the longer limit of _PARTS; bazel/test-size-exceptions.tsv
         has a row for each.
       capped_parts: the parts that have rows in bazel/test-case-exceptions.tsv.
+      part_tools: additional tools by part target name.
     """
     groups = _groups()
     plain = None
@@ -716,10 +858,19 @@ def test_parts(long_parts = [], capped_parts = []):
             tests = [part.pattern]
         if not tests:
             continue
-        _declare(name, part, part.pattern or anchored(tests), plain, name in long_parts, name in capped_parts, groups)
+        _declare(
+            name,
+            part,
+            part.pattern or anchored(tests),
+            plain,
+            name in long_parts,
+            name in capped_parts,
+            groups,
+            part_tools.get(name, []),
+        )
         declared.append(name)
         if part.plain and not plain:
             plain = name
-    unknown = [name for name in long_parts + capped_parts if name not in declared]
+    unknown = [name for name in long_parts + capped_parts + part_tools.keys() if name not in declared]
     if unknown:
         fail("//%s: test_parts names %s, which has no test in this package" % (native.package_name(), ", ".join(unknown)))

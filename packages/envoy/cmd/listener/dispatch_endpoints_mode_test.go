@@ -37,7 +37,7 @@ type dispatchHub struct {
 func startDispatchHub(t *testing.T, others ...testnats.GrantedUser) *dispatchHub {
 	t.Helper()
 	hub := &dispatchHub{token: unsignedServiceToken("dispatch-listener")}
-	hub.Granted = testnats.StartGranted(t, append(others, hub.users(natsgrant.DispatchListener(endpointsMachine, storeWords))...)...)
+	hub.Granted = testnats.StartGranted(t, append(others, hub.users(t, natsgrant.DispatchListener(endpointsMachine, storeWords))...)...)
 	hub.admin = setupPublishTestClientOn(t, hub.AdminURL)
 	listenertest.Provision(t, hub.AdminURL, nil)
 	hub.privateProjects = createSyncedBucket(t, hub.admin.JS())
@@ -46,8 +46,18 @@ func startDispatchHub(t *testing.T, others ...testnats.GrantedUser) *dispatchHub
 
 const dispatchItself = "dispatch-itself"
 
-func (hub *dispatchHub) users(listener natsgrant.Permissions) []testnats.GrantedUser {
-	listener.Publish = slices.Concat(listener.Publish, natsgrant.PrivateProjectsRead())
+func (hub *dispatchHub) users(t *testing.T, listener natsgrant.Permissions) []testnats.GrantedUser {
+	t.Helper()
+	scope, err := natsgrant.RoleListenerScope(endpointsMachine, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls, err := natsgrant.RoleListener(endpointsMachine, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener.Publish = slices.Concat(listener.Publish, natsgrant.PrivateProjectsRead(), calls.Publish)
+	listener.Subscribe = slices.Concat(listener.Subscribe, calls.Subscribe)
 	return []testnats.GrantedUser{
 		{User: natscred.ServiceUser, Password: hub.token, Grant: serverGrant(listener)},
 		{User: dispatchItself, Password: dispatchItself, Grant: serverGrant(natsgrant.Dispatch(endpointsMachine, storeWords))},
@@ -268,14 +278,14 @@ func TestARefusedServiceSubscriptionIsTriedAgain(t *testing.T) {
 	if len(refusing.Subscribe) != len(whole.Subscribe)-len(native.DispatchEndpoints()) {
 		t.Fatalf("the grant %q holds no row for each endpoint's requests", whole.Subscribe)
 	}
-	hub.Regrant(t, hub.users(refusing)...)
+	hub.Regrant(t, hub.users(t, refusing)...)
 	listener := hub.listen(t, dispatchEndpointsEnv+"=on")
 	listener.WaitForOutput(t, "listener holds no subscription to an endpoint for Dispatch")
 	listener.awaitEndpoints(t, false)
 	if status, answer := callListener(t, listener.port, http.MethodGet, "/v1/sessions", ""); status != http.StatusOK {
 		t.Fatalf("GET /v1/sessions while the server refuses the endpoints' subscriptions: status %d %s, want 200", status, answer)
 	}
-	hub.Regrant(t, hub.users(whole)...)
+	hub.Regrant(t, hub.users(t, whole)...)
 	listener.awaitEndpoints(t, true)
 	if got := askEndpoint(t, hub.dispatch(t), native.DispatchEndpointSessionsRoles, nil); got["outcome"] != listenerwire.DispatchOutcomeRoles {
 		t.Fatalf("a request once the server takes the subscriptions is answered %v, want roles", got)

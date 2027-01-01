@@ -4,7 +4,6 @@ go_library(
     name = "sessionpath",
     srcs = [
         "change.go",
-        "right.go",
         "sessionpath.go",
         "store.go",
     ],
@@ -15,7 +14,6 @@ go_library(
         "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/record",
-        "//packages/envoy/internal/login/people/rights",
         "//packages/envoy/listenerwire/native",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

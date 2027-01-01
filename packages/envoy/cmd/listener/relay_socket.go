@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -589,6 +590,7 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 		withheld.Header.Set(relayHeaderAnswerReason, verdict.reason)
 	}
 	withheld.Header.Set(relayHeaderWithheld, "true")
+	withheld.Header.Set(relayHeaderSending, cmp.Or(msg.Header.Get(relayHeaderSending), "1"))
 	if err := socket.sockets.client.Connection().PublishMsg(withheld); err != nil {
 		socket.sockets.logger.Warn("listener: the relay socket could not answer a frame it withheld; the relay sends it again",
 			slog.String("session_id", socket.session), slog.String("error", bus.Reconnecting(err).Error()))

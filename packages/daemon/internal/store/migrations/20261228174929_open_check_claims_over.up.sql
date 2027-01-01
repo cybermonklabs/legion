@@ -5,7 +5,7 @@
 -- The backfill makes previously marked-over checkers live again so the daemon can recover them on boot.
 --
 -- Run the way back with every daemon sharing the database stopped, in reverse recorded application
--- order (docs/kubernetes/the-ways-back-a-rollback-runs.md). It restores the two-argument function,
+-- order. It restores the two-argument function,
 -- both trigger functions and the prior marks, clears message marks on claims it marks over, and
 -- deletes this version from schema_version so a roll forward applies it again.
 --

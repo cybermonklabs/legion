@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A Rewrite of a decision no longer takes words that its document lost. A person can type the same
+  words into the document that the Rewrite suggests. If their save then failed while the Rewrite ran,
+  the decision kept words that the document did not hold. The Rewrite now fails, and the decision
+  keeps the words that are stored.
+time: 2026-12-30T22:10:00Z
+custom:
+  Issue: INFRA-7307

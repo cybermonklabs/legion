@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -59,9 +61,17 @@ var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]is
 			setting(map[string]any{"plan.tasks.0.qualified_needs.0.reference": "dispatch://$/tasks/default/work"}))),
 		issueKeyValid(issueKeyRefused(issueKeyImportRoute, "plan.tasks[].dependency_inputs[].issue", http.StatusBadRequest, "PLAN_INPUT", taskImportBase, setting(map[string]any{"plan.tasks.0.dependency_inputs.0.issue": "$"}))),
 		issueKeyValid(issueKeyAnswered(issueKeyImportRoute, "attempts[].report.issue", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, setting(map[string]any{"attempts.0.report.issue": "$"}))),
+		issueKeyValid(issueKeyAnswered(issueKeyImportRoute, "attempts[].launches[].placement.place_key", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase,
+			setting(map[string]any{"attempts.0.launches.0.placement.place_key": "legion/$"}))),
+		issueKeyValid(issueKeyAnswered(issueKeyImportRoute, "plan.tasks[].block_id", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportOfWorkAlone,
+			setting(map[string]any{"plan.tasks.0.block_id": "legion/$", "attempts.0.launches.0.placement.place_key": "legion/$"}))),
 		issueKeyValid(issueKeyAnswered(issueKeyImportRoute, "attempts[].prepared_placement.place_key", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, setting(map[string]any{"attempts.1.prepared_placement.place_key": "$"}))),
 		issueKeyValid(issueKeyAnswered(issueKeyImportRoute+"/continuation", "attempt.report.issue", http.StatusConflict, "RUN_REPORT_CONFLICT", taskContinuationBase,
 			setting(map[string]any{"attempt.report.issue": "$"}))),
+		issueKeyValid(issueKeyAnswered(issueKeyImportRoute+"/continuation", "attempt.launches[].placement.place_key", http.StatusConflict, "RUN_REPORT_CONFLICT", taskContinuationBase,
+			setting(map[string]any{"attempt.launches.0.placement.place_key": "legion/$"}))),
+		{route: "POST /api/v2/issues/{key}/workflow/prepared-pull-check", field: "branch", status: http.StatusOK, reason: "branch_not_owned",
+			base: preparedPullBranchBase, mutate: setting(map[string]any{"branch": "legion/$.d"})},
 	},
 })
 
@@ -107,7 +117,7 @@ func taskImportBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRouteFor
 		"attempts": []any{
 			map[string]any{"id": work, "task": "work", "team_run": team, "current": true, "decision": "pass",
 				"launches": []any{map[string]any{"number": 1, "session": session, "retired": true, "binding_id": uuid.NewString(),
-					"placement": map[string]any{"workspace": "issue", "place_key": issue.Key, "repository": apitest.PreparedFixtureRepo}}},
+					"placement": map[string]any{"workspace": "issue", "place_key": "legion/" + issue.Key, "repository": apitest.PreparedFixtureRepo}}},
 				"report": map[string]any{"id": uuid.NewString(), "issue": issue.Key, "run": work, "launch": 1, "session": session,
 					"status": report.Applied, "summary": "Did the work.", "commit": apitest.PreparedFixtureI}},
 			map[string]any{"id": uuid.NewString(), "task": "review", "team_run": team, "current": true,
@@ -120,6 +130,17 @@ func taskImportBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRouteFor
 	return project, request
 }
 
+func taskImportOfWorkAlone(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest) {
+	t.Helper()
+	project, request := taskImportBase(t, tour, route)
+	body := tourBodyMap(t, request.Body)
+	plan := body["plan"].(map[string]any)
+	plan["tasks"] = plan["tasks"].([]any)[1:2]
+	body["attempts"] = body["attempts"].([]any)[:1]
+	request.Body = body
+	return project, request
+}
+
 func taskContinuationBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRouteForTest) (string, testserver.TourRequest) {
 	t.Helper()
 	issue := tour.Issue(t)
@@ -127,6 +148,30 @@ func taskContinuationBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRo
 	request := testserver.OutageByItsDaemon(t, tour, project, nil)
 	continuation := testserver.PrepareTaskContinuation(t, testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: request.As}, "session-earlier-tester", testserver.TesterPassed)
 	request.Path, request.Body = map[string]string{"key": issue.Key}, continuation.Body(continuation.Attempt)
+	return project, request
+}
+
+func preparedPullBranchBase(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest) {
+	t.Helper()
+	project, request := fromStep("", pathIssueProject)(t, tour, route)
+	key := request.Path["key"]
+	rig := testserver.TaskWorkflowRig{RouteTour: tour, Issue: apitest.TourIssue{Key: key}, Daemon: request.As}
+	rig.ServeRepositoryRead(apitest.PreparedFixtureRepo)
+	testserver.SetDefaultRepository(t, tour.Handler, project, apitest.PreparedFixtureRepo)
+	tour.Github.Answer(http.MethodGet, "/repos/"+apitest.PreparedFixtureRepo+"/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "[]")
+	})
+	plan := testserver.CreateIssueDocument(t, tour.Handler, key, "plan.md", "A legacy plan.")
+	testserver.AwaitSettled(t, tour.Database, plan.ID)
+	apitest.WantStatus(t, "select a legacy plan with the task of the branch", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
+		"source": "owner", "artifact_id": plan.ID, "version": 1, "generation": 1,
+		"tasks": []map[string]any{{"id": "d", "steps": []string{"implementer"}}},
+	}), http.StatusOK)
+	checked := apitest.DecodeBody[legion.PreparedPullCheckResultForTest](t, apitest.WantStatus(t, "check the branch of the existing issue",
+		tour.Send(t, route, request, ""), http.StatusOK))
+	if checked.Reason != "pull_missing" {
+		t.Fatalf("the branch of the existing issue should pass its owner check and reach the pull lookup, got %+v", checked)
+	}
 	return project, request
 }
 

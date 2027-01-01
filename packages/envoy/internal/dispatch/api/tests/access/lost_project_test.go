@@ -335,27 +335,54 @@ func walkTheRoutesAfterALoss(t *testing.T, version core.ApiVersionForTest, loss 
 
 func TestAnAccountThatNeverNamedAProjectIsHeldToNoneOnV1(t *testing.T) {
 	t.Parallel()
-	holdATokenWithoutAProjectToNone(t, core.ApiV1, apitest.PersonlessAccountToken)
+	holdATokenWithoutAProjectToNone(t, newGateWalk(t, core.ApiV1), apitest.PersonlessAccountToken)
 }
 
 func TestAnAccountThatNeverNamedAProjectIsHeldToNoneOnV2(t *testing.T) {
 	t.Parallel()
-	holdATokenWithoutAProjectToNone(t, core.ApiV2, apitest.PersonlessAccountToken)
+	holdATokenWithoutAProjectToNone(t, newGateWalk(t, core.ApiV2), apitest.PersonlessAccountToken)
 }
 
-func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV1(t *testing.T) {
+func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV1Part1(t *testing.T) {
 	t.Parallel()
-	holdATokenWithoutAProjectToNone(t, core.ApiV1, personsToken(lossFullMember, ciphertoken.ProjectScopeNamed))
+	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV1, 1, 2)
 }
 
-func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV2(t *testing.T) {
+func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV1Part2(t *testing.T) {
 	t.Parallel()
-	holdATokenWithoutAProjectToNone(t, core.ApiV2, personsToken(lossFullMember, ciphertoken.ProjectScopeNamed))
+	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV1, 2, 2)
 }
 
-func holdATokenWithoutAProjectToNone(t *testing.T, version core.ApiVersionForTest, token func(jkt string) ciphertoken.Introspection) {
+func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV2Part1(t *testing.T) {
+	t.Parallel()
+	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV2, 1, 3)
+}
+
+func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV2Part2(t *testing.T) {
+	t.Parallel()
+	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV2, 2, 3)
+}
+
+func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV2Part3(t *testing.T) {
+	t.Parallel()
+	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV2, 3, 3)
+}
+
+// holdAPersonsTokenWithoutAProjectToNone walks the routes that fall to part, from 1 to parts: one walk of
+// all of them passes the 60 s that a test may take on CI's runner.
+func holdAPersonsTokenWithoutAProjectToNone(t *testing.T, version core.ApiVersionForTest, part, parts int) {
 	t.Helper()
 	walk := newGateWalk(t, version)
+	share := make([]core.ApiRouteForTest, 0, len(walk.routes)/parts+1)
+	for at := part - 1; at < len(walk.routes); at += parts {
+		share = append(share, walk.routes[at])
+	}
+	walk.routes = share
+	holdATokenWithoutAProjectToNone(t, walk, personsToken(lossFullMember, ciphertoken.ProjectScopeNamed))
+}
+
+func holdATokenWithoutAProjectToNone(t *testing.T, walk *gateWalk, token func(jkt string) ciphertoken.Introspection) {
+	t.Helper()
 	const never = "a-token-that-never-named-a-project"
 	answer := token(walk.rig.Caller.Jkt)
 	answer.Projects = nil

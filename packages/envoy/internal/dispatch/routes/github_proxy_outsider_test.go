@@ -14,12 +14,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/githubfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -40,7 +42,7 @@ var proxyTitles = map[int]string{
 	812: "UTF-8 and HUB-99 in medlar names", 813: "VAULT-99: civet draft", 814: "gharial delivery", 815: "VAULT-1: civet patch", 816: "gharial branch",
 	817: "VAULT-1: civet report", 818: "gharial draft", 819: "HUB-1: quince draft", 820: "heron draft",
 	822: "okapi report", 823: "tanager draft", 824: "VAULT-1: numbat report", 825: "siskin report", 826: "VAULT-1: tamarin draft",
-	834: "markhor files", 835: "kowari comment", 836: "tuatara review", 837: "zebu slash", 838: "dugong issue", 839: "potoroo query",
+	834: "markhor files", 835: "kowari comment", 836: "tuatara review", 837: "zebu slash", 838: "dugong issue", 839: "potoroo query", 840: "bilby clone",
 	901: "lemur import", 902: "lemur report", 903: "medlar report", 904: "medlar branch", 905: "gharial import", 906: "medlar link", 907: "VAULT-1: jerboa draft",
 	908: "VAULT-1: caracal draft", 918: "medlar files", 919: "medlar comment",
 }
@@ -297,4 +299,31 @@ func TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing(t *testing.T)
 
 	setProxyVisibility(t, database, "VAULT", model.ProjectPublic)
 	requireSame("the outsider once VAULT is public again", answers(proxyOutside, slices.Concat(hidden, open)), before)
+}
+
+//nolint:paralleltest // captureDebugLog replaces the default logger and accesslog output.
+func TestTheGitHubProxyWritesNoErrorLineWhenTheReadDeadlineEndsItsSightRead(t *testing.T) {
+	database := storetest.Open(t)
+	app, base := proxyGitHub(t)
+	handler := storeRouterWith(t, database, func(people *peoplestore.PgPeopleStore) identity.Identity {
+		return identity.HeaderIdentity{People: people}
+	}, func(options *AppContextOptions) { options.App, options.GitHubAPIBase = app, base })
+	for _, login := range []string{proxyListed, proxyOutside} {
+		proxyExec(t, database, "make "+login+" a full member", `insert into people (email, member_kind) values ($1, 'full')`, login)
+	}
+	proxyExec(t, database, "create VAULT", `insert into projects (key, name, default_assignee) values ('VAULT', 'Vault', $1)`, proxyListed)
+	setProxyVisibility(t, database, "VAULT", model.ProjectPrivate)
+	fake := clocktest.New(time.Now())
+	onceWaitedFor(t, database, "pull_request_heads in access exclusive mode", func() { fake.Advance(time.Hour) })
+	logged := captureDebugLog(t)
+	request := httptest.NewRequest(http.MethodGet, gitHubProxyRead, nil)
+	request.Header.Set("X-Dispatch-User", proxyOutside)
+	response, written, line := proxyReadLines(t, logged, httpanswer.Wrap(handler, httpanswer.Options{Clock: fake}), request)
+	carries(t, line, "status=503", "cut=read_deadline")
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "REQUEST_TIMEOUT") {
+		t.Errorf("a read whose sight check the deadline ends answered %d %s, want 503 REQUEST_TIMEOUT", response.Code, response.Body)
+	}
+	if faults := linesHolding(written, " level=ERROR "); len(faults) != 0 {
+		t.Errorf("the read deadline wrote ERROR lines:\n%s", strings.Join(faults, "\n"))
+	}
 }

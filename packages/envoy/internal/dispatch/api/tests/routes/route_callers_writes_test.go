@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
@@ -222,24 +224,12 @@ func callerWrites() map[string]callerRequest {
 			Address string `json:"address"`
 		}](t, constrained).Address
 		return callerSend{target: "/api/v1/issues/" + made.Key + apitest.NodePath(requirement, "pointers"), body: map[string]any{
-			"kind": graphstore.TupleConstrainedBy, "action": core.PointerAppendForTest, "to": constraint,
+			"kind": graphstore.TupleConstrainedBy, "action": issuekit.PointerAppendForTest, "to": constraint,
 		}}
 	})
 
 	add("PUT /api/v1/me/agents/{session_id}/state", func(*testing.T, *testserver.RouteTour) callerSend {
 		return callerSend{target: "/api/v1/me/agents/" + apitest.TourSession + "/state", body: map[string]any{"pinned": true}}
-	})
-	add("PUT /api/v1/me/asks/{id}/snooze", byID("/api/v1/me/asks/", "/snooze", callerAsk, map[string]any{
-		"snoozed_until": apitest.DriveClock(apitest.PastTheRun, time.RFC3339),
-	}))
-	add("DELETE /api/v1/me/asks/{id}/snooze", func(t *testing.T, tour *testserver.RouteTour) callerSend {
-		asked := callerAsk(t, tour)
-		snoozed := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/me/asks/"+asked+"/snooze",
-			map[string]any{"snoozed_until": apitest.DriveClock(apitest.PastTheRun, time.RFC3339)}, "alice")
-		if snoozed.Code != http.StatusOK {
-			t.Fatalf("snooze ask %s: status=%d body=%s", asked, snoozed.Code, apitest.CutBody(snoozed.Body.String()))
-		}
-		return callerSend{target: "/api/v1/me/asks/" + asked + "/snooze"}
 	})
 	add("PUT /api/v1/me/documents/{id}/read", byID("/api/v1/me/documents/", "/read", func(t *testing.T, tour *testserver.RouteTour) string { return tour.Document(t) },
 		map[string]any{"version": 1}))
@@ -282,7 +272,7 @@ func callerWrites() map[string]callerRequest {
 	}))
 	add("PUT /api/v1/projects/{key}/proven-sessions", project("/proven-sessions", func(*testing.T, *testserver.RouteTour, string) any { return none }))
 	add("DELETE /api/v1/projects/{key}/proven-sessions", project("/proven-sessions", func(t *testing.T, tour *testserver.RouteTour, key string) any {
-		if proven := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/projects/"+key+"/proven-sessions", none, "alice"); proven.Code != http.StatusOK {
+		if proven := apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v2/projects/"+key, map[string]any{"proven_sessions": true}, "alice"); proven.Code != http.StatusOK {
 			t.Fatalf("prove %s's sessions: status=%d body=%s", key, proven.Code, apitest.CutBody(proven.Body.String()))
 		}
 		return nil
@@ -297,10 +287,7 @@ func callerWrites() map[string]callerRequest {
 	})
 	add("POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync", func(t *testing.T, tour *testserver.RouteTour) callerSend {
 		key := tour.Project(t)
-		if saved := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/projects/"+key+"/architecture-sources/"+callerArchRepo,
-			map[string]any{"branch": "main"}, "alice"); saved.Code != http.StatusOK {
-			t.Fatalf("save the architecture source %s of %s: status=%d body=%s", callerArchRepo, key, saved.Code, apitest.CutBody(saved.Body.String()))
-		}
+		testserver.PutSource(t, tour.Handler, key, callerArchRepo, "main")
 		return callerSend{target: "/api/v1/projects/" + key + "/architecture-sources/" + callerArchRepo + "/sync"}
 	})
 	add("PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}", func(t *testing.T, tour *testserver.RouteTour) callerSend {
@@ -362,13 +349,12 @@ func callerWrites() map[string]callerRequest {
 
 func callerAsk(t *testing.T, tour *testserver.RouteTour) string { return tour.Ask(t, tour.Issue(t)) }
 
-// callerPassingResult names callerResultsRepo the project's default repository and gives a passing
-// result of the probe check, the body of a write of a spec check's result.
+// A spec check's result is taken only for the project's default repository, at a commit whose check
+// run Dispatch holds a record of.
 func callerPassingResult(t *testing.T, tour *testserver.RouteTour, key string) any {
-	if set := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/projects/"+key+"/default-repository",
-		map[string]any{"repo": callerResultsRepo}, "alice"); set.Code != http.StatusOK {
-		t.Fatalf("set %s's default repository to %s: status=%d body=%s", key, callerResultsRepo, set.Code, apitest.CutBody(set.Body.String()))
-	}
+	t.Helper()
+	testserver.SetDefaultRepository(t, tour.Handler, key, callerResultsRepo)
+	cieventstest.New(t, tour.Database.Pool).Runs(apitest.SpecResultCheckRun(apitest.SpecResultsCheckRun, "go-checks", apitest.SpecResultsCommit))
 	return apitest.PassOf(apitest.ProbeCheck)
 }
 

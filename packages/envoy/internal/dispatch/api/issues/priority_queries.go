@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,8 +13,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -75,7 +78,7 @@ var priorityStoredFaultTerms = `live_priorities as (
 			select m.issue_key
 			from priority_members m
 			where m.priority_id = p.id and m.own and not m.inherited and m.closed_at is null
-				and m.status in (` + store.QuoteLiterals(core.PriorityBacklogStatuses) + `)
+				and m.status in (` + store.QuoteLiterals(PriorityBacklogStatuses) + `)
 				and ` + priorityProjectFilterOn("m") + `
 			offset 0
 		) o
@@ -165,12 +168,12 @@ var priorityReadQuery = `with recursive ` + priorityStoredFaultTerms + `, counts
 	), ` + priorityBacklogListTerm + ` as (
 		select p.key, moved.created_at as moved_at, moved.actor as moved_by
 		from in_backlog p
-		` + core.BacklogMoveLateral("p", "") + `
+		` + BacklogMoveLateral("p", "") + `
 		order by moved.created_at desc nulls last, p.key collate "C" asc
 		limit ` + strconv.Itoa(priorityFaultRows) + `
 	), subjects as (
 		select key from backlog_listed
-	), ` + core.IssueAdvancesTerms + priorityReadSelect(
+	), ` + issuekit.IssueAdvancesTerms + priorityReadSelect(
 	`counts_by_state counted`,
 	`
 			select dated.priority, max(dated.at) as newest_at
@@ -220,10 +223,10 @@ func priorityReadSelect(counts, newest, unplaced, moved, parked string) string {
 			             group by o.priority
 			           ) counted),
 			'rows', (select coalesce(jsonb_agg(jsonb_build_object(` + priorityFaultRowColumns + `,
-			           'advances', jsonb_build_array(` + core.IssueAdvancesColumns + `),
+			           'advances', jsonb_build_array(` + issuekit.IssueAdvancesColumns + `),
 			           'moved_at', ` + moved + `.moved_at, 'moved_by', ` + moved + `.moved_by)), '[]'::jsonb)
 			         from ` + parked + `
-			         ` + core.IssueAdvancesJoin + `)) as parked`
+			         ` + issuekit.IssueAdvancesJoin + `)) as parked`
 }
 
 var prioritySummaryQuery = `with ` + priorityStoredFaultTerms + `
@@ -247,7 +250,7 @@ func seenPriorityProjects(ctx context.Context, asked []string) []string {
 
 // readPriorities counts and lists the work of the projects that the caller of ctx sees, and of the
 // named ones alone where projects names any.
-func (s *Server) ReadPriorities(ctx context.Context, projects []string, summary bool) (displaymodel.Priorities, int, error) {
+func (s *Server) ReadPriorities(ctx context.Context, w http.ResponseWriter, projects []string, summary bool) (displaymodel.Priorities, int, error) {
 	projects = seenPriorityProjects(ctx, projects)
 	nodes, err := prioritystore.List(ctx, s.Deps.Store.Pool)
 	if err != nil {
@@ -273,6 +276,7 @@ func (s *Server) ReadPriorities(ctx context.Context, projects []string, summary 
 		}
 		return body, len(nodes), nil
 	}
+	httpanswer.DeclareReadBound(w, priorityReadBound)
 	var answer priorityReadAnswer
 	if err := s.Deps.Store.Pool.SendBatch(ctx, priorityReadBatch(priorityReadQuery, ids, projects, &answer)).Close(); err != nil {
 		return displaymodel.Priorities{}, 0, fmt.Errorf("read the work under the priorities: %w", err)
@@ -384,14 +388,14 @@ type priorityFaultRow struct {
 	MovedBy   *model.Actor          `json:"moved_by"`
 }
 
-type priorityFaultAdvances core.AdvancesScan
+type priorityFaultAdvances issuekit.AdvancesScan
 
 func (a *priorityFaultAdvances) UnmarshalJSON(raw []byte) error {
 	var columns []json.RawMessage
 	if err := json.Unmarshal(raw, &columns); err != nil {
 		return err
 	}
-	targets := (*core.AdvancesScan)(a).Targets()
+	targets := (*issuekit.AdvancesScan)(a).Targets()
 	if len(columns) != len(targets) {
 		return fmt.Errorf("the advances of a row in backlog or icebox hold %d values, want %d", len(columns), len(targets))
 	}
@@ -411,7 +415,7 @@ func (r priorityFaultRow) resolve() model.PriorityIssue {
 		Status:    r.Status,
 		Assignee:  r.Assignee,
 		ChangedAt: r.ChangedAt.UTC(),
-		Advances:  (*core.AdvancesScan)(&r.Advances).Resolve(),
+		Advances:  (*issuekit.AdvancesScan)(&r.Advances).Resolve(),
 		MovedAt:   inUTC(r.MovedAt),
 		MovedBy:   r.MovedBy,
 	}
@@ -450,4 +454,24 @@ func comparePriorityTimes(a, b *time.Time) int {
 	default:
 		return b.Compare(*a)
 	}
+}
+
+var (
+	PriorityBacklogStatuses = model.IssueStatusesParked
+)
+
+func BacklogMoveLateral(issue, gate string) string {
+	if gate != "" {
+		gate += `
+			and `
+	}
+	return `left join lateral (
+			select backlog_move_event.created_at, backlog_move_event.actor
+			from events backlog_move_event
+			where ` + gate + `backlog_move_event.issue_key = ` + issue + `.key and backlog_move_event.type = 'issue.updated'
+				and backlog_move_event.payload->'changed' @> '"status"'::jsonb
+				and backlog_move_event.payload->>'status' in (` + store.QuoteLiterals(PriorityBacklogStatuses) + `)
+			order by backlog_move_event.seq desc
+			limit 1
+		) moved on true`
 }

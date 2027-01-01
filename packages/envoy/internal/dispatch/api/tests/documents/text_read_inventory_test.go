@@ -141,7 +141,7 @@ func scopedReadGroupOf(read scopedRead) (scopedReadGroup, bool) {
 		"issues/{key}", "issues/{key}/decisions":
 		return scopedReadGroupInboxAndPersonal, true
 	case "search", "search/results", "search-results",
-		"references", "issues/{key}/references", "reference-targets":
+		"references", "issues/{key}/references", "issues/{key}/reference-summary", "reference-targets":
 		return scopedReadGroupSearchAndRefs, true
 	case "asks", "asks/{id}", "issues/{key}/asks", "issues/{key}/ask-threads", "artifacts/{id}/asks",
 		"messages/{id}", "issues/{key}/messages", "issues/{key}/message-threads", "issues/{key}/messages/{id}":
@@ -408,7 +408,8 @@ func scopedReadInventory() []scopedRead {
 
 		{route: "/api/v1/issues/{key}/decisions", kinds: ask, target: issue("/decisions"),
 			texts: []scopedTextAt{{path: "open_questions[]", kind: "ask"}, {path: "entries[]", id: scopedReadNode},
-				{path: "decisions[]", id: scopedReadHolder}, {path: "open_questions[].thread.replies[]", kind: "comment"},
+				{path: "entries[].shaped[].to", id: scopedReadHolder}, {path: "decisions[]", id: scopedReadHolder},
+				{path: "decisions[].links[].to", id: scopedReadHolder}, {path: "open_questions[].thread.replies[]", kind: "comment"},
 				{path: "open_questions[].thread.replies[].reply_block", id: scopedReadHolder}},
 			expect: scopedNames("bq1", "bq2", "bn1", "aS", "aD2", "aD3")},
 
@@ -653,6 +654,10 @@ var scopedTextParts = slices.Concat(
 		{Schema: "ReferenceLink", Path: "linked_from[]", Holders: []string{"linked_from[].node"}},
 		{Schema: "ReferenceLink", Path: "items[].row", Holders: []string{"items[].row.node"}},
 		{Schema: "ReferenceRowV2", Path: "items[]", Holders: []string{"items[].node"}},
+		{Schema: "ReferenceSummaryRowV2", Path: "links.deliberate[]", Holders: []string{"links.deliberate[].node"}},
+		{Schema: "ReferenceSummaryRowV2", Path: "links.mentions.items[]", Holders: []string{"links.mentions.items[].node"}},
+		{Schema: "ReferenceSummaryRowV2", Path: "linked_from.deliberate[]", Holders: []string{"linked_from.deliberate[].node"}},
+		{Schema: "ReferenceSummaryRowV2", Path: "linked_from.mentions.items[]", Holders: []string{"linked_from.mentions.items[].node"}},
 	},
 )
 
@@ -690,9 +695,12 @@ var scopedOwnTexts = map[string]string{
 		"against that document itself (ApprovalSteps.tsx and ApprovalChip.tsx: documentSourceOf)",
 	"BroadcastRead.body_tree": "a broadcast's own body, which is no record: BroadcastPage.tsx draws it with no text " +
 		"source (the reading surface broadcast-sent-body)",
+	"DecisionReading.text_tree": "a reading block's own text, which the document that holds it names (artifact_id)",
 	"IssueDetails.components_reason_tree": "the reason an issue's components attachment gives, the issue's own text, " +
 		"which IssueComponentsLine.tsx draws with no text source (issue-components-reason)",
 	"IssueReadV2.components_reason_tree": "the same reason as IssueDetails.components_reason_tree, in the /api/v2 issue read",
+	"SuggestionWithTrees.replace_with_tree": "the replacement a comment suggests, which ThreadCard.tsx draws with no " +
+		"text source (margin-suggestion-diff)",
 	"TextAsk.answer_tree": "an answer embedded in the enclosing artifact (artifacts[].asks[] or " +
 		"items[].artifact.asks[]); AskBlockCard displays its plain answer, not this tree",
 	"TextAsk.selected_trees": "selected labels embedded in the enclosing artifact, like TextAsk.answer_tree; " +

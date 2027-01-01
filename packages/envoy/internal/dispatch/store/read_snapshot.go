@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -11,132 +12,204 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-var readSnapshotOptions = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
-
-// ReadSnapshot is a read-only transaction that shares the round trips of its BEGIN and COMMIT with
-// its first and last statements. On a request pool those two take trips of their own, since the
-// viewer of the snapshot is resolved and installed between BEGIN and the first statement.
+// ReadSnapshot shares BEGIN and COMMIT round trips with its first and last batches. Where a request's
+// viewer is resolved in the snapshot (WithTransactionViewerSource), the first batch takes a round trip of
+// its own. TakeReadSnapshot keeps the connection until Release, including after Commit.
 type ReadSnapshot struct {
-	tx      pgx.Tx
-	conn    *pgxpool.Conn
-	release func()
+	tx            *classedTx
+	conn          *pgxpool.Conn
+	release       func()
+	rollbackBound time.Duration
+	releaseOnEnd  bool
 }
 
-// ReadSnapshot opens a snapshot on a connection no decorator sees, so it is refused where
-// Conn.CheckContext refuses one, and it takes no BeforeCommit step, as Conn.BeginRead takes none.
-// It runs the callbacks of first before it returns, so its cleanup is set before the first of them
-// can panic: a panic reaches the caller, and the connection goes back to the pool.
-// On a request pool it opens through the decorators as BeginTx does, and sends first once the
-// viewer is installed.
+// ReadSnapshot opens and runs first in one exchange, then releases its connection on Commit or Rollback.
+// Every batch item is copied and judged before acquisition. A panic also releases the connection. On a
+// request pool the snapshot carries its viewer and role, as BeginTx's transaction does.
 func (p *Pool) ReadSnapshot(ctx context.Context, first *pgx.Batch) (*ReadSnapshot, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	if p.IsRequest() {
-		if carried, _ := ctx.Value(scopeKey{}).(*scope); carried != nil && carried.system {
-			return p.request.system.ReadSnapshot(ctx, first)
-		}
-		return p.requestReadSnapshot(ctx, first)
-	}
-	if err := p.conn.CheckContext(ctx, "ReadSnapshot"); err != nil {
-		return nil, err
-	}
-	conn, err := p.pgxFor(ctx).Acquire(ctx)
+	target, viewer, source, err := p.routeTransaction(ctx, snapshotOptions)
 	if err != nil {
 		return nil, err
 	}
-	snapshot, opened := &ReadSnapshot{conn: conn, release: poolguard.Hold(ctx)}, false
-	defer func() {
-		if !opened {
-			snapshot.Rollback(ctx)
-		}
-	}()
-	opening := &pgx.Batch{}
-	opening.BeginTx(readSnapshotOptions)
-	opening.QueuedQueries = append(opening.QueuedQueries, first.QueuedQueries...)
-	results := conn.SendBatch(ctx, opening)
-	snapshot.tx = results.Tx()
-	if err := results.Close(); err != nil {
-		return nil, err
-	}
-	opened = true
-	return snapshot, nil
-}
-
-func (p *Pool) requestReadSnapshot(ctx context.Context, first *pgx.Batch) (*ReadSnapshot, error) {
-	tx, err := p.conn.BeginTx(WithoutBeforeCommit(ctx), readSnapshotOptions)
-	if err != nil {
-		return nil, err
-	}
-	snapshot, opened := &ReadSnapshot{tx: tx}, false
-	defer func() {
-		if !opened {
-			snapshot.Rollback(ctx)
-		}
-	}()
-	if first.Len() > 0 {
-		if err := tx.SendBatch(ctx, first).Close(); err != nil {
+	if viewer != nil {
+		if err := requireBatchRules(ctx, first); err != nil {
 			return nil, err
 		}
 	}
+	first, classes, err := prepareSnapshotBatch(first)
+	if err != nil {
+		return nil, err
+	}
+	snapshot, err := target.takeReadSnapshot(ctx, AbortedStatementBound, "ReadSnapshot")
+	if err != nil {
+		return nil, err
+	}
+	opened := false
+	defer func() {
+		if !opened {
+			snapshot.Release(ctx)
+		}
+	}()
+	snapshot.releaseOnEnd = true
+	if err := snapshot.begin(ctx, first, classes, viewer, source); err != nil {
+		return nil, err
+	}
 	opened = true
 	return snapshot, nil
 }
 
-// Tx is the snapshot's transaction, for a helper that takes one, and nil once the snapshot ended.
-// TransactionContext answers it the viewer that a request pool resolved in the snapshot.
-func (s *ReadSnapshot) Tx() pgx.Tx { return s.tx }
+// TakeReadSnapshot takes and marks a checked connection without beginning a transaction.
+// Begin sends the opening batch; Commit ends the transaction but Release returns the connection.
+// A request pool refuses it.
+func (p *Pool) TakeReadSnapshot(ctx context.Context, rollbackBound time.Duration) (*ReadSnapshot, error) {
+	if err := p.guard(ctx); err != nil {
+		return nil, err
+	}
+	if err := p.refuseOnRequest("TakeReadSnapshot"); err != nil {
+		return nil, err
+	}
+	return p.takeReadSnapshot(ctx, rollbackBound, "TakeReadSnapshot")
+}
+
+func (p *Pool) takeReadSnapshot(ctx context.Context, rollbackBound time.Duration, method string) (*ReadSnapshot, error) {
+	if err := p.conn.CheckContext(ctx, method); err != nil {
+		return nil, err
+	}
+	conn, err := checkedConn(ctx, p.pgxFor(ctx))
+	if err != nil {
+		return nil, err
+	}
+	return &ReadSnapshot{conn: conn, release: poolguard.Hold(ctx), rollbackBound: rollbackBound}, nil
+}
+
+func prepareSnapshotBatch(first *pgx.Batch) (*pgx.Batch, []Class, error) {
+	if err := refuseBatchBegin(first); err != nil {
+		return nil, nil, err
+	}
+	copied := batchOver(first, refusingResults)
+	for _, item := range copied.QueuedQueries {
+		item.Arguments = slices.Clone(item.Arguments)
+	}
+	classes, err := newSnapshotState().judgeBatch(copied)
+	return copied, classes, err
+}
+
+// Begin opens the Snapshot and runs first in the same exchange on its held connection.
+func (s *ReadSnapshot) Begin(ctx context.Context, first *pgx.Batch) error {
+	if s.conn == nil || s.tx != nil {
+		return pgx.ErrTxClosed
+	}
+	first, classes, err := prepareSnapshotBatch(first)
+	if err != nil {
+		return err
+	}
+	return s.begin(ctx, first, classes, nil, nil)
+}
+
+func (s *ReadSnapshot) begin(ctx context.Context, first *pgx.Batch, classes []Class, viewer *viewerSettings, source TransactionViewerSource) error {
+	opening := &pgx.Batch{}
+	opening.BeginTx(snapshotOptions)
+	if viewer != nil {
+		opening.QueuedQueries = append(opening.QueuedQueries, viewer.statement())
+	}
+	if viewer != nil && source == nil {
+		observation, _ := observeViewedBatch(ctx, beginText(snapshotOptions))
+		opening.QueuedQueries = append(opening.QueuedQueries, observation...)
+	}
+	if source == nil {
+		opening.QueuedQueries = append(opening.QueuedQueries, first.QueuedQueries...)
+	}
+	if err := refuseBatchMode(s.conn.Conn(), opening); err != nil {
+		return err
+	}
+	state := newSnapshotState()
+	state.runUnder(viewer)
+	s.tx = newClassedTx(nil, state)
+	if source == nil {
+		state.recordBatch(first, classes)
+		return s.open(ctx, opening)
+	}
+	if err := s.open(ctx, opening); err != nil {
+		return err
+	}
+	if err := s.tx.takeViewer(ctx, snapshotOptions, viewer, source); err != nil || first.Len() == 0 {
+		return err
+	}
+	return s.tx.SendBatch(ctx, first).Close()
+}
+
+func (s *ReadSnapshot) open(ctx context.Context, opening *pgx.Batch) error {
+	state := s.tx.state
+	defer state.send()()
+	defer func() {
+		if s.tx.inner == nil {
+			state.end()
+		}
+	}()
+	results := s.conn.SendBatch(ctx, opening)
+	s.tx.inner = results.Tx()
+	return results.Close()
+}
+
+var closedSnapshotTransaction = &classedTx{closed: true}
+
+// Tx is the snapshot's transaction, for a helper that takes one. Before Begin and after its end it answers
+// ErrTxClosed. TransactionContext gives its caller the context of the viewer resolved in it.
+func (s *ReadSnapshot) Tx() pgx.Tx {
+	if s.tx == nil {
+		return closedSnapshotTransaction
+	}
+	return s.tx
+}
 
 func (s *ReadSnapshot) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if s.tx == nil {
-		return nil, pgx.ErrTxClosed
-	}
-	return s.tx.Query(ctx, sql, args...)
+	return s.Tx().Query(ctx, sql, args...)
 }
 
 func (s *ReadSnapshot) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	if s.tx == nil {
-		return pgx.FailedBatchResults(&pgx.Batch{}, pgx.ErrTxClosed).QueryRow()
-	}
-	return s.tx.QueryRow(ctx, sql, args...)
+	return s.Tx().QueryRow(ctx, sql, args...)
 }
 
 func (s *ReadSnapshot) Commit(ctx context.Context, last *pgx.Batch) error {
 	if s.tx == nil {
 		return pgx.ErrTxClosed
 	}
-	defer s.Rollback(ctx)
+	if s.releaseOnEnd {
+		defer s.Release(ctx)
+	}
 	if accesslog.ClientEnded(ctx) {
 		return ctx.Err()
 	}
-	if last.Len() > 0 && s.conn != nil {
-		closing := &pgx.Batch{QueuedQueries: slices.Clone(last.QueuedQueries)}
-		closing.Queue("commit")
-		return s.tx.SendBatch(ctx, closing).Close()
-	}
-	if last.Len() > 0 {
-		if err := s.tx.SendBatch(ctx, last).Close(); err != nil {
-			return err
-		}
-	}
-	return Commit(ctx, s.tx)
+	return s.tx.commitReadBatch(ctx, last)
 }
 
-// Cancellation must not return an open transaction to the pool. pgx closes a connection
-// when bounded rollback fails, so releasing it cannot make that transaction reusable.
-func (s *ReadSnapshot) Rollback(ctx context.Context) {
+// Rollback ends an open transaction and releases the connection.
+func (s *ReadSnapshot) Rollback(ctx context.Context) { s.Release(ctx) }
+
+// Release rolls back an open transaction and returns the connection, even if ctx is cancelled.
+// An argument that calls Release while it is being encoded panics with RefusedMethodError.
+func (s *ReadSnapshot) Release(ctx context.Context) {
+	if s.conn == nil {
+		return
+	}
+	if s.tx != nil && s.tx.state.sending {
+		panic(&RefusedMethodError{Method: "ReadSnapshot.Release while sending"})
+	}
 	tx, conn := s.tx, s.conn
 	s.tx, s.conn = nil, nil
-	if conn == nil {
-		if tx != nil {
-			RollbackDetached(ctx, tx)
-		}
-		return
-	}
 	defer s.release()
 	defer conn.Release()
-	if pg := conn.Conn().PgConn(); tx == nil || pg.IsClosed() || pg.TxStatus() == 'I' {
+	if tx == nil || tx.closed {
 		return
 	}
-	RollbackDetached(ctx, tx)
+	if pg := conn.Conn().PgConn(); pg.IsClosed() || pg.TxStatus() == 'I' {
+		tx.state.end()
+		return
+	}
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.rollbackBound)
+	defer cancel()
+	_ = tx.Rollback(rollback)
 }

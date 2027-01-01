@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { RenderResult } from "@testing-library/react";
-import { pressEachControlAtItsOwnPlace } from "./press-places";
+import { pressEachControlAtItsOwnPlace, waitOutTheSecondOfANewVersion } from "./press-places";
 
 pressEachControlAtItsOwnPlace();
 
@@ -2321,7 +2321,7 @@ test("AskCard reloads a changed question, requires the human to reconfirm, and a
     <AskCard
       ask={input}
       getAskThread={async () => ({
-        ask: current,
+        ask: submitted.length === 0 ? input : current,
         answers: [],
         edits: [],
         claimant: null,
@@ -2348,6 +2348,7 @@ test("AskCard reloads a changed question, requires the human to reconfirm, and a
     ).not.toBeInTheDocument();
 
     await user.click(view.getByRole("radio", { name: "Hold" }));
+    await waitOutTheSecondOfANewVersion();
     await user.click(view.getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(submitted).toHaveLength(2));
     expect(submitted[1]).toMatchObject({
@@ -3468,7 +3469,7 @@ test("AskCard compact variant renders long options as the same wrapping choice r
     expect(await within(options).findByRole("radio", { name: /^no UI/ })).toBeTruthy();
     expect(within(options).queryAllByRole("button")).toHaveLength(0);
     expect(
-      options.querySelectorAll('[class*="whitespace-nowrap"], [class*="rounded-full"]')
+      options.querySelectorAll('[class*="whitespace-nowrap"], [class*="rounded-full"]:not(input)')
     ).toHaveLength(0);
     const refused = within(card).getByRole("button", { name: "Ask back" });
     expect(refused).toHaveAttribute("aria-disabled", "true");

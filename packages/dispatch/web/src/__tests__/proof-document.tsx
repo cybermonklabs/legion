@@ -17,7 +17,12 @@ import type {
 import type { ComposerAnchor } from "../features/conversation/composer-model";
 import { type DocumentToolbar, ProofDocument } from "../features/doc/ProofDocument";
 import { DocumentRuntime } from "../features/doc/runtime";
-import { MarginProvider, useMargin, useMarginHover } from "../features/margin/margin-context";
+import {
+  type DocumentCompose,
+  MarginProvider,
+  useMargin,
+  useMarginHover,
+} from "../features/margin/margin-context";
 import type { MarginOwner, MarkPlacement } from "../features/margin/useMarginItems";
 import { RefPreviewHost } from "../features/refs/RefPreview";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "./document-runtime";
@@ -129,6 +134,7 @@ interface ProbedMargin {
   focusBlock(blockId: string): void;
   documentBridge:
     | {
+        focusComment?(anchor: ComposerAnchor): void;
         focusMark(markId: string): void;
         setActiveMarks(markIds: string[]): void;
         whenSent(timeoutMs: number): Promise<void>;
@@ -141,7 +147,7 @@ interface ProbedMargin {
   composes: ReadonlyMap<
     string,
     {
-      open: { anchor: ComposerAnchor; kind: "ask" | "comment" | "suggestion" } | undefined;
+      open: DocumentCompose["open"];
       seq: number;
     }
   >;
@@ -171,6 +177,7 @@ export function renderProofDocument({
   highlightTerm,
   isClosed = false,
   onAskAnswered,
+  onBusy,
   onUnavailable,
   owner = { key: "CORE-1", kind: "issue" },
   queryClient = createQueryClient(),
@@ -185,6 +192,7 @@ export function renderProofDocument({
   highlightTerm?: string;
   isClosed?: boolean;
   onAskAnswered?(askId: string): void;
+  onBusy?(): void;
   onUnavailable?(reason: string): void;
   owner?: MarginOwner;
   queryClient?: QueryClient;
@@ -228,6 +236,7 @@ export function renderProofDocument({
                 highlightTerm={next.highlightTerm ?? highlightTerm}
                 isClosed={next.isClosed ?? isClosed}
                 onAskAnswered={onAskAnswered}
+                onBusy={onBusy}
                 onToolbarChange={onToolbarChange}
                 onUnavailable={onUnavailable}
                 owner={owner}

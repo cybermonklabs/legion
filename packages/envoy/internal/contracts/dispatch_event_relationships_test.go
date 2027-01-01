@@ -14,7 +14,10 @@ func TestTheEventRoutesHideTheIssuesOfOtherProjectsAlone(t *testing.T) {
 			`{"title":"Work","blocked_by":["PRIV-1","PUB-2"],"references_changed":[{"kind":"issue","id":"PRIV-1"},{"kind":"ask","id":"a"}],"references_changed_truncated":true,"id":"1"}`,
 			`{"title":"Work","blocked_by":["PUB-2"],"references_changed":[{"kind":"ask","id":"a"}],"references_changed_truncated":true,"id":"1"}`},
 		"a check result": {"result.recorded",
-			`{"result_id":"r","issue":"PRIV-1","check_block_id":"unit","verdict":"pass","role":"tester","commit_sha":"c"}`, `{"result_id":"r","check_block_id":"unit"}`},
+			`{"result_id":"r","issue":"PRIV-1","check_issue":"PUB-1","check_artifact_id":"d","check_block_id":"unit","check_version":3,"when":"before_merge","verdict":"fail","role":"tester","commit_sha":"c","request_id":"step/s","attempt_id":"step/s/PUB-1/unit/1","ran":false}`,
+			`{"result_id":"r","check_issue":"PUB-1","check_artifact_id":"d","check_block_id":"unit","check_version":3,"when":"before_merge"}`},
+		"a check result with a member that no reader's rule names": {"result.recorded",
+			`{"result_id":"r","issue":"PRIV-1","check_block_id":"unit","later_member":"Private words"}`, `{"result_id":"r","check_block_id":"unit"}`},
 		"a result taken back": {"result.retracted",
 			`{"result_id":"r","issue":"PRIV-1","check_block_id":"unit","commit_sha":"c","reason":"Private words"}`, `{"result_id":"r","check_block_id":"unit"}`},
 		"a result of the reader's own issue": {"result.recorded", `{"result_id":"r","issue":"PUB-1","verdict":"pass"}`, ""},
@@ -65,7 +68,7 @@ func TestAnEventMemberThatDoesNotDecodeIsWithheldFromALimitedReader(t *testing.T
 		"the cause":                   {"issue.updated", `{"title":"Work","cause":"PRIV-1","reason":"PRIV-1 closed"}`, `{"title":"Work"}`},
 		"the forced close":            {"issue.closed", `{"title":"Work","forced":"past PRIV-1"}`, `{"title":"Work"}`},
 		"what a forced close passed":  {"issue.closed", `{"title":"Work","forced":{"by":"alice","past":"PRIV-1"}}`, `{"title":"Work","forced":{"by":"alice","past":[]}}`},
-		"the issue of a check result": {"result.recorded", `{"result":"passed","issue":["PRIV-1"]}`, `{"result":"passed"}`},
+		"the issue of a check result": {"result.recorded", `{"result_id":"r","issue":["PRIV-1"]}`, `{"result_id":"r"}`},
 	} {
 		var payload map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(event.stored), &payload); err != nil {

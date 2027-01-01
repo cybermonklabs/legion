@@ -237,7 +237,8 @@ func (c *Control) ArmCensusHook(t testing.TB, hook string) {
 }
 
 // ReleaseCensusHook lets the reach the census records' hook holds go on, or disarms the hook where
-// no reach took it yet.
+// no reach took it yet. The process can end as soon as a reach goes on, so the listener answers first, and
+// the reach can go on a moment after the return.
 func (c *Control) ReleaseCensusHook(t testing.TB, hook string) {
 	t.Helper()
 	c.call(t, http.MethodPost, "/test/census-record-hooks/"+url.PathEscape(hook)+"/release", nil, http.StatusNoContent, nil)

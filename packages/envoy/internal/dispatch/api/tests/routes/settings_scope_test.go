@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -42,12 +43,6 @@ func everySettingsWrite(project string) []settingsWrite {
 	v1 := "/api/v1/projects/" + project
 	session := "?session=" + settingsTokenSession
 	return apitest.JoinRows("everySettingsWrite", func(write settingsWrite) string { return write.name }, []settingsWrite{
-		{"v1 default assignee", http.MethodPut, v1 + "/default-assignee" + session, map[string]any{"assignee": apitest.BrokerTestPerson}, http.StatusOK},
-		{"v1 default repository", http.MethodPut, v1 + "/default-repository", map[string]any{"repo": "acme/widgets", "actor": actor}, http.StatusOK},
-		{"v1 proven sessions on", http.MethodPut, v1 + "/proven-sessions", map[string]any{"actor": actor}, http.StatusOK},
-		{"v1 proven sessions off", http.MethodDelete, v1 + "/proven-sessions" + session, nil, http.StatusOK},
-		{"v1 architecture source", http.MethodPut, v1 + "/architecture-sources/legion/arch", map[string]any{"branch": "main", "actor": actor}, http.StatusOK},
-		{"v1 architecture source removal", http.MethodDelete, v1 + "/architecture-sources/legion/arch", map[string]any{"actor": actor}, http.StatusNoContent},
 		{"v1 spec source", http.MethodPut, v1 + "/spec-sources/legion/arch", map[string]any{"branch": "main", "actor": actor}, http.StatusOK},
 		{"v1 spec source removal", http.MethodDelete, v1 + "/spec-sources/legion/arch" + session, nil, http.StatusNoContent},
 	}, apitest.RowsFor(&everySettingsWriteByModule, project)...)
@@ -73,12 +68,12 @@ func newSettingsScopeRig(t *testing.T) *testserver.ControllerAPIRig {
 	return testserver.NewControllerAPIRig(t, testserver.ArchitectureAppOptions(t, fake))
 }
 
-// Every write of a setting, in /api/v1 and /api/v2, refuses a credential that does not hold the
-// settings scope, 403 OAUTH_SCOPE_REQUIRED under the challenge naming it, before it writes: a
-// personal token holding person and approve, which is what these writes needed before, and the
-// deployment's shared token. A personal token holding settings alone makes every one, so the
-// scope replaces person and no handler asks for another. The PATCH of a project's gated steps,
-// which the daemon publishes, needs no scope.
+// Every write of a setting in /api/v2, and of a spec source or a Legion daemon in /api/v1, refuses
+// a credential that does not hold the settings scope, 403 OAUTH_SCOPE_REQUIRED under the challenge
+// naming it, before it writes: a personal token holding person and approve, which is what these
+// writes needed before, and the deployment's shared token. A personal token holding settings alone
+// makes every one, so the scope replaces person and no handler asks for another. The PATCH of a
+// project's gated steps, which the daemon publishes, needs no scope.
 func TestEverySettingsWriteNeedsTheSettingsScope(t *testing.T) {
 	t.Parallel()
 	rig := newSettingsScopeRig(t)
@@ -104,6 +99,7 @@ type controllerSettingsWrite struct {
 
 func controllerSettingsWrites(project string) []controllerSettingsWrite {
 	v1 := "/api/v1/projects/" + project
+	v2 := "/api/v2/projects/" + project
 	branch := map[string]any{"branch": "main"}
 	const (
 		v1Source     = "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}"
@@ -113,10 +109,10 @@ func controllerSettingsWrites(project string) []controllerSettingsWrite {
 	)
 	return apitest.JoinRows("controllerSettingsWrites", func(write controllerSettingsWrite) string { return write.name }, []controllerSettingsWrite{
 		{settingsWrite{"v1 default assignee", http.MethodPut, v1 + "/default-assignee", map[string]any{"assignee": apitest.BrokerTestPerson}, http.StatusOK}, controllerNoSetup, "PUT /api/v1/projects/{key}/default-assignee"},
-		{settingsWrite{"v1 proven sessions on", http.MethodPut, v1 + "/proven-sessions", nil, http.StatusOK}, controllerPersonSetup(http.MethodDelete, v1+"/proven-sessions", nil, http.StatusOK), "PUT /api/v1/projects/{key}/proven-sessions"},
-		{settingsWrite{"v1 proven sessions off", http.MethodDelete, v1 + "/proven-sessions", nil, http.StatusOK}, controllerPersonSetup(http.MethodPut, v1+"/proven-sessions", nil, http.StatusOK), "DELETE /api/v1/projects/{key}/proven-sessions"},
+		{settingsWrite{"v1 proven sessions on", http.MethodPut, v1 + "/proven-sessions", nil, http.StatusOK}, controllerPersonSetup(http.MethodPatch, v2, map[string]any{"proven_sessions": false}, http.StatusOK), "PUT /api/v1/projects/{key}/proven-sessions"},
+		{settingsWrite{"v1 proven sessions off", http.MethodDelete, v1 + "/proven-sessions", nil, http.StatusOK}, controllerPersonSetup(http.MethodPatch, v2, map[string]any{"proven_sessions": true}, http.StatusOK), "DELETE /api/v1/projects/{key}/proven-sessions"},
 		{settingsWrite{"v1 architecture source", http.MethodPut, v1 + "/architecture-sources/legion/arch", branch, http.StatusOK}, controllerNoSetup, put + v1Source},
-		{settingsWrite{"v1 architecture source removal", http.MethodDelete, v1 + "/architecture-sources/legion/arch", nil, http.StatusNoContent}, controllerPersonSetup(http.MethodPut, v1+"/architecture-sources/legion/arch", branch, http.StatusOK), del + v1Source},
+		{settingsWrite{"v1 architecture source removal", http.MethodDelete, v1 + "/architecture-sources/legion/arch", nil, http.StatusNoContent}, controllerPersonSetup(http.MethodPut, v2+"/architecture-sources/legion/arch", branch, http.StatusOK), del + v1Source},
 		{settingsWrite{"v1 spec source", http.MethodPut, v1 + "/spec-sources/legion/arch", branch, http.StatusOK}, controllerNoSetup, put + v1SpecSource},
 		{settingsWrite{"v1 spec source removal", http.MethodDelete, v1 + "/spec-sources/legion/arch", nil, http.StatusNoContent}, controllerPersonSetup(http.MethodPut, v1+"/spec-sources/legion/arch", branch, http.StatusOK), del + v1SpecSource},
 	}, apitest.RowsFor(&controllerSettingsWritesByModule, project)...)
@@ -131,13 +127,22 @@ func controllerPersonSetup(method, path string, body any, status int) func(*test
 
 func controllerNoSetup(*testing.T, *testserver.ControllerAPIRig) {}
 
+func controllerNoSource(path string) func(*testing.T, *testserver.ControllerAPIRig) {
+	return func(t *testing.T, rig *testserver.ControllerAPIRig) {
+		t.Helper()
+		if removed := rig.AsPerson(t, http.MethodDelete, path, nil); removed.Code != http.StatusNoContent && removed.Code != http.StatusNotFound {
+			t.Fatalf("the person's DELETE %s: status=%d body=%s", path, removed.Code, removed.Body.String())
+		}
+	}
+}
+
 var controllerSettingsWritesByModule apitest.ModuleRows[func(project string) []controllerSettingsWrite]
 
 func controllerRuleRoutes(routes []core.ApiRouteForTest) []string {
 	var named []string
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
-		if api.CallerRuleAlternativeForTest(route.Caller) == core.ControllerRuleForTest {
+		if requestkit.CallerRuleAlternativeForTest(route.Caller) == core.ControllerRuleForTest {
 			named = append(named, name)
 		}
 		for _, rule := range route.Authorities {
@@ -321,14 +326,14 @@ func TestControllerReplacementDoesNotDiscardRateLimit(t *testing.T) {
 		})
 		_, recordErr = limits.Record(ctx, "controller-replacement-test", time.Minute, githubrate.CauseSecondaryLimit)
 	}
-	refused := rig.Send(t, "controller", http.MethodPut, "/api/v1/projects/"+apitest.BrokerTestProject+"/default-assignee", map[string]any{"assignee": "bob"})
+	refused := rig.Send(t, "controller", http.MethodPatch, "/api/v2/projects/"+apitest.BrokerTestProject, map[string]any{"default_assignee": "bob"})
 	(*api.ServerAfterControllerAdmittedForTest(rig.Served)) = nil
 	requireSettingsRefusal(t, "replaced controller's setting", refused)
 	if recordErr != nil {
 		t.Fatalf("recording the rate limit failed: %v", recordErr)
 	}
 	if marked {
-		t.Fatal("the rate-limit record ran the request's before-commit step, which marks an Idempotency-Key committed")
+		t.Fatal("the rate-limit record ran the request's commit step, which marks its key")
 	}
 	if _, found, err := limits.Get(context.Background(), "controller-replacement-test"); err != nil || !found {
 		t.Fatalf("rate limit found=%t error=%v; want the recorded limit", found, err)

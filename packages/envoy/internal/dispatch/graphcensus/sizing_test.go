@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -37,7 +38,7 @@ import (
 // `envoy-dispatch census --store --sizing` runs it, and returns everything it printed.
 func sizingCensus(t *testing.T, database *store.Store) string {
 	t.Helper()
-	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true, nil)
+	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true)
 	if err != nil {
 		t.Fatalf("take the store census with its growth pass: %v", err)
 	}
@@ -745,7 +746,7 @@ const (
 const sweptDocument = "CORE-1/swept-md"
 
 // seededDrives are the drives of the store's writers over the history seedSizedHistory wrote, one
-// after another: the block index over the archive (refs.IndexBlocks, then graphstore.Caused, as a
+// after another: the block index over the archive (refsindex.IndexBlocks, then graphstore.Caused, as a
 // writer with no write phase runs it), the backfill's five passes, and the outbox, run whole,
 // publishing the comment's comment.created, then the receipt of its mention, then a held copy.
 // The outbox publishes the comment and the receipt in two drives, so the delivered_to each states
@@ -793,7 +794,7 @@ func seededDrives(database *store.Store) []StoreDrive {
 	}, {
 		// The backfill's passes over the rows the build before the store wrote: the blocks of the
 		// window's document, which it states a block's node and membership of and leaves the
-		// parent of to the index; that document's reference; the comment, as api's commentStored
+		// parent of to the index; that document's reference; the comment, as api's CommentStored
 		// and graphstore.QueueAuthored state one (graphstore.CommentFacts,
 		// graphstore.AuthorFacts), so its kinds are the comment path's; the role sizer and its
 		// page; and the sessions the census holds to a node.
@@ -1047,7 +1048,7 @@ func indexTheArchive(t *testing.T, database *store.Store) {
 		if err != nil {
 			t.Fatalf("begin the index of version %d: %v", version.number, err)
 		}
-		_, won, write, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, version.artifact, version.number, version.at, version.markdown,
+		_, won, write, err := refsindex.IndexBlocks(ctx, tx, versions.HeadForm, version.artifact, version.number, version.at, version.markdown,
 			blocks, text.ExtractAt(version.markdown, text.NewOrigins(sizedServerURL)), nil, text.NewOrigins(sizedServerURL), refs.TypedFacts{})
 		if err == nil && !won {
 			err = fmt.Errorf("the pass lost the revision fence, so it wrote nothing")
@@ -1106,7 +1107,7 @@ func publishTheLog(t *testing.T, database *store.Store) {
 }
 
 // appendTheMentionReceipt appends the receipt of the comment's mention's attempt to ses_sized, as
-// the mention's settle appends one (api's settleRelayIntent) once the listener took the
+// the mention's settle appends one (api's SettleRelayIntent) once the listener took the
 // send: owned by the comment's document and notifying nobody.
 func appendTheMentionReceipt(t *testing.T, database *store.Store) {
 	t.Helper()
@@ -1147,7 +1148,7 @@ func TestTheSizingRunsOnADatabaseWithNoStore(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("take the store out of the database: %v", err)
 	}
-	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true, nil)
+	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true)
 	if err != nil {
 		t.Fatalf("take the sizing of a database with no store: %v", err)
 	}
@@ -1184,7 +1185,7 @@ func TestTheSizingReadsADatabaseBeforeTheVersionForm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := before.Pool.Exec(ctx, view); err != nil {
+	if err := storetest.RunScript(ctx, before.Pool, view); err != nil {
 		t.Fatalf("make document_block_history in the database before the version form: %v", err)
 	}
 	for _, c := range []struct {
