@@ -34,7 +34,9 @@ body: |-
     for <session>. Its agent is not running. The listener delivers the message if the agent starts
     within 72 hours.`, and a role nobody runs in a reference picker as `not running`. A stop now
     also marks withdrawn the newest attempt of a message queued for a role the stopping session
-    holds.
+    holds. When the listener does not answer which roles the session holds, the stop still records
+    each withdrawal that does not depend on them, and answers `503 ENVOY_UNAVAILABLE` naming the
+    withdrawals it recorded and those queued for a role that it left unresolved.
     Roll the NATS layout of this release before its listener: the layout imports
     `notifications.envoy.kept.forwarded.>` into the CLIENTS account, and without that import every
     forward notice the listener publishes is refused. Each kept copy it forwards then holds its

@@ -46,11 +46,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.CountInWords(core.WholeDurationUnits(time.Duration(contracts.AgentStreamInterruptAnswerMS)*time.Millisecond, time.Second), "second") +
 			", Dispatch answers 500 and records no withdrawal; for a late reply it records nothing and logs " +
 			"record_error. To mark an attempt queued for a role, Dispatch reads the roles the session holds " +
-			"from the Envoy listener, and reads them again while the listener does not answer, until the " +
-			"withdrawal write's deadline. When that read fails, Dispatch answers 503 ENVOY_UNAVAILABLE and " +
-			"records no withdrawal; for a late reply it records nothing and logs record_error. Dispatch " +
-			"commits these writes before it answers " +
-			"200, also during a graceful shutdown. The receipt reaches the browser feed, and Dispatch does not " +
+			"from the Envoy listener, and reads them again while the listener does not answer, until half the " +
+			"withdrawal write's deadline has passed. When that read fails, Dispatch still records each " +
+			"withdrawal whose newest attempt that existed at the press and names that session is newer than " +
+			"every attempt that existed then, is queued and names no session, when the message's target is a " +
+			"role. Each other withdrawal of a message whose target is a role and which has such a queued " +
+			"attempt stays unresolved, and Dispatch writes nothing for it. When one is unresolved, Dispatch " +
+			"answers 503 ENVOY_UNAVAILABLE, whose error names the unresolved withdrawals and the recorded " +
+			"ones; for a late reply it records the same and logs record_error. Dispatch commits these writes " +
+			"before it answers 200 or that 503, also during a graceful shutdown. The receipt reaches the browser feed, and Dispatch does not " +
 			"send it to Envoy. An attempt marked earlier is still in the answer and gets no new write.\n\n" +
 			"nothing_to_stop changes nothing. 409 AGENT_NO_ANSWER does not cause a keyed retry. Dispatch cannot " +
 			"recall a publish that is already in progress. Dispatch skips late collection if shutdown already " +

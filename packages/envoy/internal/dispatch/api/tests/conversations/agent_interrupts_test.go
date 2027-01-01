@@ -1096,19 +1096,23 @@ func TestAStopReadsTheSessionsRolesAgainUntilTheListenerAnswers(t *testing.T) {
 	}
 }
 
-// A stop whose read of the session's roles fails answers 503 ENVOY_UNAVAILABLE and records none of
-// its withdrawals, not even that of the message sent to the session itself. A listener that does
-// not answer is asked again after a wait on the server's clock, and the stop answers once the
-// withdrawal write's deadline has passed on it. When the listener answers the read with a failure
-// of its own, a 500, which asking again repeats, the stop answers at once, the fake clock never moved.
-func TestAStopWhoseRoleReadFailsRecordsNoWithdrawal(t *testing.T) {
+// A stop whose read of the session's roles fails still records the withdrawal of the message sent to
+// the session itself, whose attempt names the session whatever roles it holds, and answers 503
+// ENVOY_UNAVAILABLE that names it as recorded and names the message queued for a role, whose
+// withdrawal depends on those roles, as unresolved and not recorded. A listener that does not
+// answer is asked again after a wait on the server's clock until the role read's deadline, half
+// the withdrawal write's, and the write commits before its own deadline. When the listener answers
+// the read with a failure of its own, a 500, which asking again repeats, the stop answers at once,
+// the fake clock never moved. The session has stopped, so a second Stop finds no turn to stop and
+// changes nothing.
+func TestAStopWhoseRoleReadFailsRecordsTheWithdrawalsPinnedToTheSession(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name     string
 		status   int
 		deadline bool
 	}{
-		{name: "the listener does not answer until the write's deadline", status: http.StatusServiceUnavailable, deadline: true},
+		{name: "the listener does not answer until the role read's deadline", status: http.StatusServiceUnavailable, deadline: true},
 		{name: "the listener refuses the read", status: http.StatusInternalServerError},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1127,23 +1131,35 @@ func TestAStopWhoseRoleReadFailsRecordsNoWithdrawal(t *testing.T) {
 			go func() { stopped <- testserver.PostInterrupt(t, handler, "role turn") }()
 			if row.deadline {
 				firstWait := start.Add(conversations.StoppingRolesBackoffForTest.Base)
-				testwait.UntilBeforeAnswer(t, "the stop's wait to read the session's roles again, armed on the server's clock", "the stop", stopped, func() ([]time.Time, bool) {
+				rolesDeadline := start.Add(api.ServerKeyedRunLimitForTest(served) / 2)
+				testwait.UntilBeforeAnswer(t, "the stop's wait to read the session's roles again and the role read's deadline, armed on the server's clock", "the stop", stopped, func() ([]time.Time, bool) {
 					armed := fake.Armed()
-					return armed, slices.ContainsFunc(armed, firstWait.Equal)
+					return armed, slices.ContainsFunc(armed, firstWait.Equal) && slices.ContainsFunc(armed, rolesDeadline.Equal)
 				})
-				fake.Set(start.Add(api.ServerKeyedRunLimitForTest(served)))
+				fake.Set(rolesDeadline)
 			}
-			expectStopRefusal(t, testwait.Receive(t, "the stop to answer", stopped), apicode.EnvoyUnavailable, "its withdrawals were not recorded")
+			refused := testwait.Receive(t, "the stop to answer", stopped)
+			expectStopRefusal(t, refused, apicode.EnvoyUnavailable, "unresolved and not recorded: "+held+";")
+			if recorded := "the recorded withdrawals are " + direct.ID; !strings.Contains(apitest.DecodeBody[apitest.RefusalAnswer](t, refused).Error, recorded) {
+				t.Fatalf("stop = %s, want it to name %q", refused.Body, recorded)
+			}
 			awaitStopWork(t, served)
-			for _, id := range []string{direct.ID, held} {
-				for _, attempt := range readWithdrawnMessage(t, handler, id).Deliveries {
-					if attempt.WithdrawnAt != nil {
-						t.Errorf("attempt %d of message %s is withdrawn at %v, want no withdrawal recorded", attempt.Attempt, id, attempt.WithdrawnAt)
-					}
+			if got := readWithdrawnMessage(t, handler, direct.ID).Deliveries; len(got) != 1 || got[0].WithdrawnAt == nil {
+				t.Fatalf("withdrawal marks on the message sent to the session = %+v, want one", got)
+			}
+			for _, attempt := range readWithdrawnMessage(t, handler, held).Deliveries {
+				if attempt.WithdrawnAt != nil {
+					t.Errorf("attempt %d of the message queued for role:%s is withdrawn at %v, want no withdrawal recorded", attempt.Attempt, withdrawalHeldRole, attempt.WithdrawnAt)
 				}
 			}
-			if got := withdrawalEvents(t, database); len(got) != 0 {
-				t.Fatalf("a stop whose role read failed wrote withdrawal events %+v", got)
+			want := model.MessageWithdrawnEventPayload{MessageID: direct.ID, Attempt: 1, SessionID: apitest.InterruptTestSession, Target: "session:" + apitest.InterruptTestSession, TurnID: "role turn"}
+			if got := withdrawalEvents(t, database); len(got) != 1 || got[0].Payload != want {
+				t.Fatalf("withdrawal events = %+v, want one with payload %+v", got, want)
+			}
+			stream.SetInterrupt(apitest.InterruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+			expectInterrupt(t, testserver.PostInterrupt(t, handler, "role turn"), "role turn", agentstream.NothingToStop, nil, "")
+			if got := withdrawalEvents(t, database); len(got) != 1 || got[0].Payload != want {
+				t.Fatalf("withdrawal events after a second Stop = %+v, want the one with payload %+v", got, want)
 			}
 		})
 	}
