@@ -291,6 +291,7 @@ interface Present {
   mailOpen: { readonly at: number; readonly rights: string; readonly mark: string } | undefined;
   due: Map<string, object>;
   unanswered: Map<string, Call>;
+  unheardSince: Map<string, number>;
   owed: Map<string, number>;
   began: Map<string, number>;
   besideFrom: number | undefined;
@@ -378,6 +379,7 @@ function newPresent(now: number): Present {
     mailOpen: undefined,
     due: new Map(),
     unanswered: new Map(),
+    unheardSince: new Map(),
     owed: new Map(),
     began: new Map(),
     besideFrom: undefined,
@@ -706,6 +708,7 @@ class World {
     this.#judgeCall(call, env, rights);
     const sentAt = this.#now();
     role.unanswered.set(key, call);
+    if (!role.unheardSince.has(key)) role.unheardSince.set(key, sentAt);
     if (!role.owed.has(key)) role.owed.set(key, sentAt);
     if (!role.began.has(key)) role.began.set(key, sentAt);
     this.#lastSent.set(key, sentAt);
@@ -2290,6 +2293,7 @@ class World {
     if (isInOwnName && newest) this.#standsInOwnName(l, key);
     if (newest && answer !== undefined) {
       role.unanswered.delete(key);
+      role.unheardSince.delete(key);
       if (!isUnavailable) role.began.delete(key);
       if (!isUnavailable && answer.result !== "claim_again" && !isInOwnName) {
         const since = role.owed.get(key);
@@ -3054,7 +3058,10 @@ class World {
     const role = this.#roles[l];
     role.silentAt = this.#now();
     const named = this.#now() - role.waitsSince;
-    if (role.told === "pending" && named < SILENT_AFTER_MS) {
+    const isUnheard = [...role.unheardSince.values()].some(
+      (since) => this.#now() - since >= SILENT_AFTER_MS
+    );
+    if (role.told === "pending" && named < SILENT_AFTER_MS && !isUnheard) {
       this.#fail(
         HEARS,
         `the host is told that role ${l} has no answer, and ${named} ms ago an answer named the process or the session that it waits for`

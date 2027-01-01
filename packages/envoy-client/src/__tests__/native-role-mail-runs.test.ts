@@ -316,6 +316,26 @@ test("the judge finds each broken client", async () => {
 });
 
 test.each([
+  ["another process of its session has it", "0 take_own, 0 start"],
+  ["a live session has handed it back", "0 take, 1 hand_back, 2 start"],
+])(
+  "the host hears that a pending role has no answer, though each look names its holder: %s",
+  async (name, steps) => {
+    const lost = runs.faults.find((fault) => fault.name === "request_lost");
+    if (lost === undefined) throw new Error("the file has no fault request_lost");
+    const faults = Array.from({ length: 30 }, (_, i) => ({
+      call: `claim b ${i + 2}`,
+      fault: lost,
+    }));
+    const run = { script: { name, steps: stepsOf(steps), hit: [] }, faults };
+    const { broken, log } = await play(runs, run, END_MS, startRoleMail);
+    expect(broken).toEqual([]);
+    const told = log.flatMap((line) => line.split("host is told: b ")[1] ?? []);
+    expect(told).toEqual(["pending", "no answer", "held"]);
+  }
+);
+
+test.each([
   ["a word that the step does not take", () => stepsOf("0 take: by force")],
   ["another word than the step takes", () => stepsOf("0 host_claim: softly")],
   ["rights that no session has", () => stepsOf("0 rights: narow")],
