@@ -237,7 +237,8 @@ func (rig *admittedDocumentRig) admissionFaults(t *testing.T, route core.ApiRout
 	t.Helper()
 	name := route.Method + " " + route.Pattern
 	wildcard := testserver.TargetWildcard(route)
-	byID := requestkit.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route))
+	// A route of WithinSeenTarget hides its document there, and hands its handler the same hidden read.
+	byID := requestkit.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route)) || api.ServerHeldByTheHiddenTargetCheckForTest(rig.Served, route)
 	var outcome chainOutcome
 	route.Handler = func(w http.ResponseWriter, r *http.Request) {
 		outcome.ran++

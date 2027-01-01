@@ -29,7 +29,8 @@ check runs as the measurement job: the token file holds the platform token the h
 admits it by (user service); a static hub's measurement user connects by its nkey seed instead.
 streams update and streams census are the writer hold's held commands, registered with it, which
 write the hold journal's entries; update makes every stream check reports missing or below its
-copies. Exit: 0 clean, 1 a failure, 2 UNKNOWN or a usage error.
+copies. A hub without KV_envoy_webhook_handled, which topology apply makes with --webhook-intake
+alone, is clean: check does not report it missing, and update does not make it. Exit: 0 clean, 1 a failure, 2 UNKNOWN or a usage error.
 settings: --replicas (ENVOY_NATS_REPLICAS, default 1), --stream-max-bytes (ENVOY_STREAM_MAX_BYTES),
           --session-max-age (ENVOY_SESSION_MAX_AGE),
           --notifications-allow-msg-ttl (ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL)`
