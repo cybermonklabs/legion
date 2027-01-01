@@ -254,7 +254,7 @@ func (s LegacyTaskSource) ArchivedPhaseReport(issue string, run LegacyTaskRun, l
 	for i := range s.Phases {
 		kept := &s.Phases[i]
 		if kept.Task != run.Task || kept.Place != run.Place || kept.Role != run.Role ||
-			kept.Claim != run.Claim || kept.Session != launch.Session || kept.Entry != 0 && kept.Entry != run.Entry ||
+			kept.Claim != run.Claim || kept.Session != launch.Session || kept.Entry != 0 && kept.Entry > run.Entry ||
 			kept.CompletedAt == nil || kept.CompletedAt.Before(*run.StartedAt) || kept.Handoff == "" || kept.Version <= 0 ||
 			run.Record.Report != "" && kept.Handoff != run.Record.Report {
 			continue
@@ -267,7 +267,7 @@ func (s LegacyTaskSource) ArchivedPhaseReport(issue string, run LegacyTaskRun, l
 		// A later run that could have written it makes the attribution ambiguous.
 		if slices.ContainsFunc(s.Runs, func(next LegacyTaskRun) bool {
 			return next.Kind == run.Kind && next.Task == run.Task && next.Place == run.Place &&
-				next.Role == run.Role && next.Claim == run.Claim && (kept.Entry == 0 || next.Entry == kept.Entry) &&
+				next.Role == run.Role && next.Claim == run.Claim && (kept.Entry == 0 || next.Entry >= kept.Entry) &&
 				(next.Generation > run.Generation || next.Generation == run.Generation && next.Starts > run.Starts) &&
 				next.StartedAt != nil && !next.StartedAt.After(*kept.CompletedAt)
 		}) {
@@ -1087,14 +1087,14 @@ func (s LegacyTaskSource) WithFinishedStepCommits(generation int64) LegacyTaskSo
 func (s LegacyTaskSource) handoffRow(run LegacyTaskRun) (LegacyTaskPhaseReport, bool) {
 	row, found := s.FinishedPhase(run.Task, run.Place, run.Role)
 	if !found || row.Claim != run.Claim || run.StartedAt == nil || row.CompletedAt.Before(*run.StartedAt) ||
-		row.Entry != 0 && run.Entry != 0 && row.Entry != run.Entry ||
+		row.Entry != 0 && run.Entry != 0 && row.Entry > run.Entry ||
 		row.Session != "" && run.Record.Session != "" && row.Session != run.Record.Session ||
 		row.Handoff != "" && run.Record.Report != "" && row.Handoff != run.Record.Report {
 		return LegacyTaskPhaseReport{}, false
 	}
 	if slices.ContainsFunc(s.Runs, func(next LegacyTaskRun) bool {
 		return next.Kind == run.Kind && next.Task == run.Task && next.Place == run.Place && next.Role == run.Role &&
-			next.Claim == run.Claim && (row.Entry == 0 || next.Entry == row.Entry) &&
+			next.Claim == run.Claim && (row.Entry == 0 || next.Entry >= row.Entry) &&
 			(next.Generation > run.Generation || next.Generation == run.Generation && next.Starts > run.Starts) &&
 			next.StartedAt != nil && !next.StartedAt.After(*row.CompletedAt)
 	}) {
