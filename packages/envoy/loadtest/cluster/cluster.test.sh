@@ -1938,9 +1938,24 @@ case $verb in
       "cat /work/copy/hnsw-m10.json") cat -- "$FAKE_DIR/runner/work/copy/hnsw-m10.json" ;;
       # shape's read of the measured replay's search p95 of its request lines, FAKE_SEARCH_P95 or 0.8 s.
       "cat /work/steps/shape/judge-input.json") jq -cn --argjson p "${FAKE_SEARCH_P95:-0.8}" '{request_line_p95: {search: $p}}' ;;
-      # A replay's meta.json in the runner, where loadgen run writes its window as it opens: the fake
-      # runner's file, or cat's failure where it holds none.
-      "cat /work/steps/"*"/meta.json") cat -- "$FAKE_DIR/runner${cmd[1]}" ;;
+      # A replay's meta.json in the runner, where loadgen run writes its load's start and its window
+      # as each comes: the fake runner's file, with the start that the replay's own start below gives
+      # (load-starts/<job>), zero while its lists are made; for a step with no such replay, the file
+      # alone or cat's failure.
+      "cat /work/steps/"*"/meta.json")
+        meta_job=${cmd[1]#/work/steps/}
+        meta_job=replay-mix-${meta_job%/meta.json}
+        if [ ! -f "$FAKE_DIR/load-starts/$meta_job" ]; then
+          cat -- "$FAKE_DIR/runner${cmd[1]}"
+          exit $?
+        fi
+        read -r lists_end load_start <"$FAKE_DIR/load-starts/$meta_job"
+        if (($(fake_clock) < lists_end)); then
+          echo '{"start": "0001-01-01T00:00:00Z"}'
+        else
+          { cat -- "$FAKE_DIR/runner${cmd[1]}" 2>/dev/null || echo '{}'; } | jq -c --argjson s "$load_start" '.start //= ($s | todateiso8601)'
+        fi
+        ;;
       "test -s /work/copy/hnsw-m1.json") [ -z "${FAKE_HNSW_M1_MISSING:-}" ] || exit 1 ;;
       # prepare's loadgen job-files of the copy's step directory: the call's arguments into
       # job-files-runs and one framed line.
@@ -2134,6 +2149,22 @@ case $verb in
       # the last exec of the runner that answers, and a step has nothing left but its wait.
       "sh -c name="*)
         printf '%s\n' "${cmd[*]:4}" >>"$FAKE_DIR/runner-starts"
+        # When a replay's lists end and its load starts: at once, beside a neighbour load at the
+        # start that its warm-up counts from, or FAKE_LISTS_SECONDS after the job's start, until when
+        # the job has no exit status but a stop's or FAKE_RC_FAIL_JOB's.
+        if [[ ${cmd[4]} == replay-mix-* ]]; then
+          lists_end=0 load_start=$(fake_clock) prev=""
+          for a in "${cmd[@]:5}"; do
+            [ "$prev" != -warmup-from ] || load_start=$(date -u -d "$a" +%s)
+            prev=$a
+          done
+          if [ -n "${FAKE_LISTS_SECONDS:-}" ]; then
+            lists_end=$(($(fake_clock) + FAKE_LISTS_SECONDS))
+            load_start=$lists_end
+          fi
+          mkdir -p "$FAKE_DIR/load-starts"
+          printf '%s %s\n' "$lists_end" "$load_start" >"$FAKE_DIR/load-starts/${cmd[4]}"
+        fi
         if [[ $c == *"/work/loadgen copy -make-rank-copy "* || $c == *"# copy-multiply"* || $c == *"# prepare-scrub"* ]]; then
           mkdir -p "$FAKE_DIR/graph-jobs"
           public_projects_fake "$c" >"$FAKE_DIR/graph-jobs/${cmd[4]}.log" 2>&1 && rm -f -- "$FAKE_DIR/graph-jobs/${cmd[4]}.rc" ||
@@ -2601,6 +2632,11 @@ case $verb in
         rc_job=${cmd[1]##*/}
         rc_job=${rc_job%.rc}
         [ ! -e "$FAKE_DIR/graph-jobs/$rc_job.held" ] || exit 1
+        if [ -f "$FAKE_DIR/load-starts/$rc_job" ] && [ "${FAKE_RC_FAIL_JOB:-}" != "$rc_job" ] &&
+          ! grep -qxF -- "$rc_job" "$FAKE_DIR/runner-stops" 2>/dev/null; then
+          read -r lists_end _ <"$FAKE_DIR/load-starts/$rc_job"
+          (($(fake_clock) >= lists_end)) || exit 1
+        fi
         if [ -f "$FAKE_DIR/graph-jobs/$rc_job.rc" ]; then
           cat -- "$FAKE_DIR/graph-jobs/$rc_job.rc"
           exit 0
@@ -4282,7 +4318,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS \
   FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_UNTIL_TERM FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_DRIVE_LOST FAKE_DRIVE_LOST_ON FAKE_JUDGE_RC FAKE_METADATA_FAIL \
   FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_UV_FETCH \
-  FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_NO_FINAL_METRICS_IMAGE FAKE_BUILD_SETTINGS FAKE_NO_ROLES FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB \
+  FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_NO_FINAL_METRICS_IMAGE FAKE_BUILD_SETTINGS FAKE_NO_ROLES FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB FAKE_LISTS_SECONDS \
   CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES FAKE_KILL_REPLACES CLUSTER_TEST_REFUSE \
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
@@ -4416,7 +4452,7 @@ reset_fake() {
     "$fake/github-fake-admin" "$fake/listener-copies" "$fake/listener-verify" "$fake/fixturebuckets-runs" "$fake/ci-lane-guarded" \
     "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json" "$fake/git-head" "$fake/git-main-ref" \
     "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/calibrate-handed" "$fake/round-trips" "$fake/probe-visibility"
-  rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore" "$fake"/recall-cm.* "$fake"/recall-work.* "$fake/graph-jobs" "$fake/window-end-files"
+  rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore" "$fake"/recall-cm.* "$fake"/recall-work.* "$fake/graph-jobs" "$fake/window-end-files" "$fake/load-starts"
   write_pods
   printf '%s\n' "$runner_pod" >"$fake/runner-pods"
   echo '1600000 100000' >"$fake/cpu.max"
@@ -8393,6 +8429,83 @@ run_at=$(rline 'run -source mix'); pgstop=$(rline2 pg-k 'kill -TERM')
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix --kill-at exited $RC: $(cat "$tmp/out")"
 pass "replay-mix --kill-at --kill dispatch-pod: a Dispatch pod deleted with --grace-period=0 at its offset, during the window"
+}
+
+# shellcheck disable=SC2016 # expanded by cluster.sh's shell when the override runs
+readonly log_bounds='eval "real_$(declare -f runner_wait)"
+runner_wait() { printf "%s\n" "wait $1 $2" >>"$FAKE_DIR/bounds"; real_runner_wait "$@"; }'
+
+# The clock moves with the run's own waits alone, its wait for a runner job (15 s) in any shell; lists-arms keeps each timed arm with the times it read.
+# shellcheck disable=SC2016 # expanded by cluster.sh's shell when the override runs
+readonly lists_clock='REPLAY_LISTS_POLL_SECONDS=300
+now() { printf %s "$(<"$FAKE_DIR/clock")"; }
+timer_now() { NOW=$(now); }
+sleep() {
+  [[ $1 != *[!0-9]* && ($BASHPID = "$$" || $1 = 15) ]] || { command sleep "$@"; return; }
+  printf "%s\n" "$(($(now) + $1))" >"$FAKE_DIR/clock.next"
+  mv -f -- "$FAKE_DIR/clock.next" "$FAKE_DIR/clock"
+}
+replay_arm_kill() { printf "%s %s %s %s\n" "$(now)" "$REPLAY_START_S" "$REPLAY_WINDOW_START_S" "$REPLAY_WINDOW_END_S" >>"$FAKE_DIR/../lists-arms"; }'
+
+replay_lists_run() {
+  rm -f -- "$tmp/lists-arms" "$fake/bounds"
+  lists_from=$(date +%s)
+  printf '%s\n' "$lists_from" >"$fake/clock"
+  run_cluster_override "$lists_clock
+$log_bounds
+${2:-}" replay-mix --namespace "$ns" "$1" --mix "$replay_mix_file" "${embed_args[@]}" \
+    --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --kill-at 30s --kill dispatch-pod
+  lists_took=$(($(<"$fake/clock") - lists_from))
+}
+
+part_replay_mix_lists() {
+local lists_from lists_took load fired start open end
+replay_mix_setup "$tmp/root-replay-mix-lists"
+FAKE_LISTS_SECONDS=1800 replay_lists_run ll
+((RC == 0)) || fail "replay-mix with lists of 1800 s exited $RC: $(tail -n 5 "$tmp/out")"
+read -r _ load <"$fake/load-starts/replay-mix-ll"
+[ "$(wc -l <"$tmp/lists-arms")" = 1 ] || fail "--kill-at did not fire once: $(cat "$tmp/lists-arms" 2>/dev/null)"
+read -r fired start open end <"$tmp/lists-arms"
+((fired >= load + 30 && fired <= load + 36)) ||
+  fail "--kill-at 30s fired $((fired - load)) s from the load's start, whose lists took 1800 s, and not 30 s after it"
+[ "$((start - load)) $((open - load)) $((end - load))" = "0 30 90" ] ||
+  fail "with lists of 1800 s the replay's start, its window's start and end are $((start - load)), $((open - load)) and $((end - load)) s from the load's start, not 0, 30 and 90"
+grep -qx 'wait replay-mix-ll 2810' "$fake/bounds" || fail "the replay's own limit is not its warm-up's 30 s, window's 60, 20 and 2700: $(grep replay-mix "$fake/bounds")"
+grep -qF "replay-mix ll: the replay's load began at " "$tmp/out" || fail "no note gives the load's start: $(tail -n 5 "$tmp/out")"
+# shellcheck disable=SC2016 # expanded by cluster.sh's shell when the override runs
+FAKE_LISTS_SECONDS=1800 replay_lists_run ln 'REPLAY_NEIGHBOUR_PROFILE=given
+replay_neighbour_start() { REPLAY_WARMUP_FROM=$(date -u -d "@$(now)" +%Y-%m-%dT%H:%M:%SZ); }
+replay_neighbour_stop() { :; }'
+((RC == 0)) || fail "replay-mix whose lists ended after its fixed window opened exited $RC: $(tail -n 5 "$tmp/out")"
+[ ! -e "$tmp/lists-arms" ] || fail "a timed arm fired on a fixed window that had opened before the load began: $(cat "$tmp/lists-arms")"
+grep -q "replay-mix ln: the replay's load began at .*, after .*, when its window was to open beside the neighbour load, so no timed arm fires" "$tmp/out" ||
+  fail "no note says that the fixed window opened during the lists: $(tail -n 5 "$tmp/out")"
+pass "replay-mix counts a timed arm, the window and the replay's own limit from the load's start, 1800 s of lists after the program's, and fires no arm where a window fixed by a neighbour load opened during the lists"
+}
+
+part_replay_mix_lists_limit() {
+local lists_from lists_took
+replay_mix_setup "$tmp/root-replay-mix-lists-limit"
+FAKE_LISTS_SECONDS=1000000 replay_lists_run lm
+[ ! -e "$tmp/lists-arms" ] || fail "a timed arm fired on a replay that was still making its lists: $(cat "$tmp/lists-arms")"
+((RC != 0)) || fail "replay-mix passed a replay whose lists never ended: $(tail -n 5 "$tmp/out")"
+grep -qF 'replay-mix lm: the replay was still making its lists from the copy after 5400 s (REPLAY_LISTS_SECONDS), so it was stopped and no load was sent' "$tmp/out" ||
+  fail "the failed step does not name the lists, their limit and that no load was sent: $(tail -n 5 "$tmp/out")"
+grep -qx replay-mix-lm "$fake/runner-stops" || fail "the replay got no SIGTERM at its lists' limit: $(cat "$fake/runner-stops" 2>/dev/null)"
+((lists_took >= 5400 && lists_took < 6000)) || fail "the wait for the lists took $lists_took s, not its limit of 5400"
+pass "replay-mix stops a replay that has not made its lists within 5400 s and fails for that reason, with no timed arm fired"
+}
+
+part_replay_mix_lists_ended() {
+local lists_from lists_took
+replay_mix_setup "$tmp/root-replay-mix-lists-ended"
+FAKE_LISTS_SECONDS=1000000 FAKE_RC_FAIL_JOB=replay-mix-le replay_lists_run le
+[ ! -e "$tmp/lists-arms" ] || fail "a timed arm fired on a replay that ended during its lists: $(cat "$tmp/lists-arms")"
+grep -qF 'replay-mix le: no load began, since the replay, its runner pod or a server'\''s log ended first, so no timed arm fires' "$tmp/out" ||
+  fail "no note says that the replay ended before its load: $(tail -n 5 "$tmp/out")"
+grep -qF 'replay-mix le: loadgen run ended with exit 1 ' "$tmp/out" || fail "the replay's own exit was not read: $(tail -n 5 "$tmp/out")"
+((lists_took < 5400)) || fail "the run waited $lists_took s for the lists of a replay that had ended"
+pass "a replay that ends during its lists fires no timed arm and is not waited for to the lists' limit, and its exit is read"
 }
 
 part_replay_mix_kill_outbox_holder() {
