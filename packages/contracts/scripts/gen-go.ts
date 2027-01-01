@@ -80,11 +80,11 @@ import {
   GITHUB_SNIPPET_VALIDITY_MS_HEADER,
   HANDOFF_BODIES_MAX_BYTES,
   HANDOFF_BODIES_MAX_IDS,
+  HIDDEN_DELIVERY_CAUSE,
   HISTORICAL_TREE_BOUNDARIES,
   HISTORICAL_TREE_CONTENTS,
   HISTORICAL_TREE_MEMBER_CLASSES,
   HISTORICAL_TREE_MEMBERSHIPS,
-  HIDDEN_DELIVERY_CAUSE,
   HISTORICAL_TREE_PARTS,
   HISTORICAL_TREE_REASONS,
   HISTORICAL_TREE_SHAPES,
@@ -328,6 +328,7 @@ import { renderEnvoyNativeRoleServiceGo } from "./gen-go-envoy-native-role-servi
 import { renderEnvoyNativeRolesGo } from "./gen-go-envoy-native-roles";
 import { renderEnvoyNativeSessionListGo } from "./gen-go-envoy-native-session-list";
 import { renderEnvoyNativeSessionMailGo } from "./gen-go-envoy-native-session-mail";
+import { renderEnvoyNativeSessionReadGo } from "./gen-go-envoy-native-session-read";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
 import { renderEnvoyNativeTokenGo } from "./gen-go-envoy-native-token";
 import { renderLauncherGo, renderLauncherTypescript } from "./gen-go-launcher";
@@ -2690,6 +2691,11 @@ const CodeDelegationOnlyToken = ${JSON.stringify(DISPATCH_DELEGATION_ONLY_TOKEN)
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/session_mail_generated.go"),
     rendered: renderEnvoyNativeSessionMailGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/session_read_generated.go"),
+    rendered: renderEnvoyNativeSessionReadGo(),
     language: "go",
   },
   {

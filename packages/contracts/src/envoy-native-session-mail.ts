@@ -1,6 +1,5 @@
 import {
   isOriginProject,
-  isOriginSubject,
   JSON_SEQUENCE_MAX,
   NATS_SEQUENCE_HEADER,
   type NativeHeaders,
@@ -17,28 +16,24 @@ import {
   list,
   mailboxes,
   mapText,
+  messageContentText,
+  messageId,
   milliseconds,
   present,
   readAnswer,
+  readMessageContent,
   readSessionMailPageGap,
   SESSION_MAX_MAILBOXES,
   type SessionCallAnswer,
   type SessionGapId,
   type SessionMailPageGap,
+  type SessionMessageContent,
   sessionMailPageGapText,
   storeId,
   word,
 } from "./envoy-native-session-call";
 import { AGENT_INPUT_REFUSED } from "./envoy-native-subjects";
-import {
-  checked,
-  DIGEST_HEX_LENGTH,
-  isDigestHex,
-  number,
-  objectText,
-  quoted,
-} from "./envoy-native-text";
-import { SUBJECT_MAX_BYTES } from "./subject";
+import { checked, number, objectText, quoted } from "./envoy-native-text";
 
 export {
   SESSION_CALL_REFUSALS,
@@ -51,6 +46,7 @@ export {
   type SessionCallRefusal,
   type SessionGapId,
   type SessionMailPageGap,
+  type SessionMessageContent,
 } from "./envoy-native-session-call";
 
 /**
@@ -159,20 +155,12 @@ export interface SessionCopyName extends SessionCopyId {
 }
 
 /**
- * `body` is the text of the message's envelope, and `first_at` is in milliseconds. For `too_large`, `body`
- * is an envelope of `envoy` that says so, and every other field is the message's own. `handled_elsewhere` is
- * absent in a live copy, since only a page knows it.
+ * A copy of a message. For `too_large`, `body` is an envelope of `envoy` that says so, and every other field
+ * is the message's own. `handled_elsewhere` is absent in a live copy, since only a page knows it.
  */
-export interface SessionMessageCopy extends SessionCopyName {
+export interface SessionMessageCopy extends SessionCopyName, SessionMessageContent {
   readonly kind: "message" | "too_large";
   readonly handled_elsewhere?: SessionHandledElsewhere;
-  readonly first_at: number;
-  readonly publication_digest: string;
-  readonly publisher: string;
-  readonly mention_dedupe_keys: ReadonlyMap<string, string>;
-  readonly origin_subject: string;
-  readonly origin_project: string;
-  readonly body: string;
 }
 
 /** The word that the session may no longer see the project `origin_project`. */
@@ -307,11 +295,6 @@ export interface SessionRefuseRequest {
   readonly session: string;
   readonly seq: bigint;
   readonly reason: SessionRefuseReason;
-}
-
-const DIGEST = `${DIGEST_HEX_LENGTH} lowercase hexadecimal characters`;
-function messageId(reader: RecordReader): string {
-  return reader.matching("message_id", isDigestHex, DIGEST);
 }
 
 function ownLogId(reader: RecordReader, logId: string): string {
@@ -461,30 +444,17 @@ function readContent(
     return { ...name, kind: SESSION_REFUSE_NEWER_FORMAT, word: kind };
   }
   const reader = content();
-  const common = {
-    ...(from === "page" ? { handled_elsewhere: readHandledElsewhere(reader) } : {}),
-    first_at: milliseconds(reader, "first_at"),
-  };
-  if (kind === "project_removed") {
-    const project = (value: string) => value !== "" && isOriginProject(value);
-    return {
-      ...name,
-      kind,
-      ...common,
-      origin_project: reader.matching("origin_project", project, "a project key"),
-    };
+  const elsewhere = from === "page" ? { handled_elsewhere: readHandledElsewhere(reader) } : {};
+  if (kind !== "project_removed") {
+    return { ...name, kind, ...elsewhere, ...readMessageContent(reader) };
   }
-  const mentions = reader.object("mention_dedupe_keys");
+  const project = (value: string) => value !== "" && isOriginProject(value);
   return {
     ...name,
     kind,
-    ...common,
-    publication_digest: reader.matching("publication_digest", isDigestHex, DIGEST),
-    publisher: reader.text("publisher", SUBJECT_MAX_BYTES, true),
-    mention_dedupe_keys: new Map(mentions.names().map((key) => [key, mentions.string(key)])),
-    origin_subject: reader.matching("origin_subject", isOriginSubject, "a subject"),
-    origin_project: reader.matching("origin_project", isOriginProject, "a project key or empty"),
-    body: reader.string("body"),
+    ...elsewhere,
+    first_at: milliseconds(reader, "first_at"),
+    origin_project: reader.matching("origin_project", project, "a project key"),
   };
 }
 
@@ -505,19 +475,10 @@ function whole(copy: SessionMailCopy): WholeCopy {
 }
 
 function contentText(copy: WholeCopy | SessionSentCopy): Field[] {
-  const message = copy.kind === "project_removed" ? undefined : copy;
+  if (copy.kind !== "project_removed") return messageContentText(copy);
   return [
     ["first_at", number(copy.first_at)],
-    ...(message === undefined
-      ? []
-      : ([
-          ["publication_digest", quoted(message.publication_digest)],
-          ["publisher", quoted(message.publisher)],
-          ["mention_dedupe_keys", mapText(message.mention_dedupe_keys, quoted)],
-          ["origin_subject", quoted(message.origin_subject)],
-        ] as const)),
     ["origin_project", quoted(copy.origin_project)],
-    ...(message === undefined ? [] : ([["body", quoted(message.body)]] as const)),
   ];
 }
 
