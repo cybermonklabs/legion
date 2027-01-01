@@ -21,7 +21,7 @@ import { useMediaQuery } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote, writeFailure } from "../writes/keyed-write";
 import { standingDetailsControl } from "./DetailsControl";
 import { useSaidFailure } from "./details-error";
-import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
+import { type FocusFallback, type FocusLoss, useFocusKeeper } from "./focus-keeper";
 import { CLOSE_CONTROL, HeaderActs, PIN_CONTROL } from "./HeaderActs";
 import { HeaderStateLine } from "./HeaderStateLine";
 import { useHeaderAncestors } from "./header-ancestors";
@@ -39,7 +39,13 @@ import { useIssueSubscribers } from "./useIssueSubscribers";
 
 const REOPEN_CONTROL = '[data-issue-action="reopen"]';
 
-const HEADER_FOCUS_FALLBACKS: readonly FocusFallback[] = [
+const FOLLOWING_PANEL = '[data-testid="issue-following"]';
+
+function goneFromFollowing({ lost, place }: FocusLoss): boolean {
+  return !lost.isConnected && place?.closest(FOLLOWING_PANEL) != null;
+}
+
+const HEAD_FALLBACKS: readonly FocusFallback[] = [
   standingDetailsControl,
   ({ lost, root }) =>
     lost.matches(CLOSE_CONTROL) ? root.querySelector<HTMLElement>(REOPEN_CONTROL) : null,
@@ -49,6 +55,10 @@ const HEADER_FOCUS_FALLBACKS: readonly FocusFallback[] = [
   ({ root }) => root.querySelector<HTMLElement>(ISSUE_ACTIONS_BUTTON),
   ({ root }) => root.querySelector<HTMLElement>(EDIT_TITLE_BUTTON),
 ];
+
+const HEADER_FOCUS_FALLBACKS: readonly FocusFallback[] = HEAD_FALLBACKS.map(
+  (fallback) => (loss) => (goneFromFollowing(loss) ? null : fallback(loss))
+);
 
 export function IssueHeader({
   isClosed,
