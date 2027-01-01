@@ -40,6 +40,7 @@ const (
 // is how long it keeps its locks where it states no time.
 type TurnLimits struct {
 	Wait     time.Duration
+	Release  time.Duration
 	Requests int
 	Places   int
 	GiveWay  time.Duration
