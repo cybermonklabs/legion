@@ -43,6 +43,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.SpecFormBrokenRefusal, core.DocumentServiceDownRefusal, core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
 		}...),
 		RefusalForm: core.RefusalProblem,
-		Going:       goingapi.Declared{Own: goingapi.OwnReview, Row: "Review", Words: map[string]string{"state": "verdict", "version": "version"}, Example: "request changes on the design doc: it misses the error cases"},
+		Going:       goingapi.Declared{Own: goingapi.OwnReview, Row: "Review", Lead: "Give your own verdict on a document (approve it, or ask for changes)", Words: map[string]string{"state": "verdict", "version": "version"}, Example: "request changes on the design doc: it misses the error cases"},
 	}
 })
