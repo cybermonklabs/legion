@@ -1863,7 +1863,7 @@ func TestPodUpdateTellsNobodyOfAPodlessRoundEveryWorkerHasAnswered(t *testing.T)
 	}
 	rig.awaitClaim(claim.RoleImplementer, "its round to end with the replacement by issue",
 		func(c supervise.Claim) bool { return c.UpdateRound == "" })
-	wantPodlessEnd(t, rig, false, nil, claim.RoleImplementer)
+	wantPodlessEnd(t, rig)
 
 	for range 2 {
 		rig.clock.advance(podUpdateGrace)
