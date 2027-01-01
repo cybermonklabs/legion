@@ -155,7 +155,7 @@ func (p *Passkeys) SessionStands(ctx context.Context, email string, generation i
 func WorkspaceAddress(rule SignInRule, email string) bool {
 	domain, ok := rule.(DomainRule)
 	_, addressDomain, hasDomain := strings.Cut(fold.Login(email), "@")
-	return ok && hasDomain && oidc.OnWorkspaceDomain(addressDomain, domain.workspace())
+	return ok && hasDomain && addressDomain == domain.workspace()[0] && oidc.OnWorkspaceDomain(addressDomain, domain.workspace()) // CONTROL: only the sign-in domain itself is the Workspace's
 }
 
 // WorkspaceAddress is WorkspaceAddress under the ceremonies' sign-in rule: the ceremonies, the

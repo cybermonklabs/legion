@@ -100,6 +100,9 @@ func (o hostOrigins) publicOrigin(req *http.Request) string {
 }
 
 func (o hostOrigins) callbackURL(req *http.Request) string {
+	if o.canonical != "" { // CONTROL: build the callback from the canonical address alone
+		return o.canonical + "/auth/callback"
+	}
 	return o.publicOrigin(req) + "/auth/callback"
 }
 
