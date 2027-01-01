@@ -1,14 +1,21 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { noAnswer, refusal } from "../../__tests__/kept-page";
+import { api } from "../../api/client";
+import { usersQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
+import type { DispatchUser } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../../features/issue-page/chromium-focus-fixup";
 import { KeymapProvider } from "../../features/shell/KeymapProvider";
 import { useKeymap } from "../../features/shell/keymap";
 import type { DisplayMenuProps } from "../DisplayMenu";
 import type { MenuField } from "../field-menu";
+import { useFocusAfterPress } from "../press-focus";
 import { ControlRow, PhoneRowMain, PhoneRowSearch, usePhoneRowControls } from "./ControlRow";
 
 afterEach(cleanup);
@@ -399,3 +406,115 @@ test("the phone's options sheet holds the Filter, List and Threads groups in pla
   expect(within(sheet).getByRole("button", { name: "Filter by priority" })).toBeInTheDocument();
   expect(within(sheet).getByRole("button", { name: "Sort by" })).toBeInTheDocument();
 });
+
+function PeopleBar(): ReactNode {
+  const main = useRef<HTMLElement>(null);
+  useFocusAfterPress(main);
+  const [open, setOpen] = useState(false);
+  const [picked, setPicked] = useState<readonly string[]>([]);
+  const fields = (): MenuField[] => [
+    {
+      emptyMessage: "No matching person.",
+      id: "assignee",
+      kind: "many",
+      label: "Assignee",
+      name: "Filter by assignee",
+      onChange: setPicked,
+      options: [],
+      people: everyone,
+      searchLabel: "Search people",
+      selected: picked,
+    },
+  ];
+  return (
+    <main ref={main} tabIndex={-1}>
+      <ControlRow
+        filter={{ count: picked.length, fields, onOpenChange: setOpen, open }}
+        search={{ label: "Search", onChange: () => undefined, value: "" }}
+      />
+    </main>
+  );
+}
+
+const everyone = (logins: readonly string[]) => logins;
+
+test.each(
+  [
+    { before: "never loaded", known: false },
+    { before: "loaded before", known: true },
+  ].flatMap((list) =>
+    (["a key", "a click"] as const).flatMap((by) => [
+      { ...list, answer: undefined, by, ending: "lands", focus: "the search box" },
+      { ...list, answer: noAnswer(), by, ending: "gets no answer", focus: "Retry" },
+      { ...list, answer: refusal(), by, ending: "is refused", focus: "Retry" },
+    ])
+  )
+)(
+  "Retry of a people list that $before, pressed by $by, stays with the focus, held, while the list is read, and the focus is on $focus once that read $ending",
+  async ({ answer, by, known }) => {
+    const stopFixup = emulateChromiumFocusFixup();
+    const user = userEvent.setup();
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    if (known) client.setQueryData(usersQuery().queryKey, [{ login: "bob" }] as DispatchUser[]);
+    const reads = spyOn(api, "listUsers").mockRejectedValue(noAnswer());
+    const view = render(
+      <MemoryRouter future={FUTURE}>
+        <QueryClientProvider client={client}>
+          <KeymapProvider>
+            <PeopleBar />
+          </KeymapProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const press = async (control: HTMLElement) => {
+      if (by === "a click") return user.click(control);
+      act(() => control.focus());
+      await user.keyboard("{Enter}");
+    };
+    const shown = () => {
+      const control = screen.queryByRole("button", { name: /^Retry/ });
+      const focused = document.activeElement;
+      return {
+        error: screen.queryByText("Could not load the people list.") !== null,
+        focus: focused?.getAttribute("aria-label") ?? focused?.textContent,
+        held: control?.getAttribute("aria-disabled") === "true",
+        retry: control?.textContent,
+      };
+    };
+    try {
+      await user.click(screen.getByRole("button", { name: "Filter" }));
+      await user.click(await screen.findByRole("button", { name: "Filter by assignee" }));
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      const again = Promise.withResolvers<DispatchUser[]>();
+      reads.mockReturnValue(again.promise);
+      const before = reads.mock.calls.length;
+
+      const out = { error: true, focus: "Retrying…", held: true, retry: "Retrying…" };
+      await press(retry);
+      await waitFor(() => expect(shown()).toEqual(out));
+      await press(retry);
+      expect(reads.mock.calls.length - before).toBe(1);
+      expect(shown()).toEqual(out);
+
+      await act(async () => {
+        if (answer === undefined)
+          again.resolve([{ login: "bob" }, { login: "carol" }] as DispatchUser[]);
+        else again.reject(answer);
+      });
+      await waitFor(() =>
+        expect(shown()).toEqual(
+          answer === undefined
+            ? { error: false, focus: "Search people", held: false, retry: undefined }
+            : { error: true, focus: "Retry", held: false, retry: "Retry" }
+        )
+      );
+      expect(screen.queryAllByRole("option").map((option) => option.textContent)).toEqual(
+        answer === undefined ? ["bob", "carol"] : known ? ["bob"] : []
+      );
+    } finally {
+      reads.mockRestore();
+      view.unmount();
+      stopFixup();
+    }
+  }
+);

@@ -10,9 +10,11 @@ import {
   useState,
 } from "react";
 
+import { readFailed } from "../api/page-error";
 import { usersQuery } from "../api/queries";
 import { ReferenceReadsHeld } from "../features/refs/reference-reads-held";
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { useFocusHandOff } from "../hooks/useFocusHandOff";
 import { foldPerson } from "../lib/fold-person";
 import { textMutedOnSurfaceMuted } from "../theme/shell-classes";
 import {
@@ -24,6 +26,8 @@ import {
   useKeptFoot,
 } from "./field-list";
 import type { PickManyField, PickOneField } from "./field-menu";
+import { RETRYING } from "./QueryError";
+import { type ButtonRead, useReadButton } from "./read-button";
 
 function fold(value: string): string {
   return value.trim().toLocaleLowerCase();
@@ -34,7 +38,8 @@ interface Listed {
   readonly loading: string | undefined;
   readonly normalize: (value: string) => string;
   readonly options: readonly string[];
-  readonly retry: (() => void) | undefined;
+  readonly read: ButtonRead | undefined;
+  readonly retry: () => void;
 }
 
 function useListed(field: PickManyField | PickOneField): Listed {
@@ -44,6 +49,7 @@ function useListed(field: PickManyField | PickOneField): Listed {
     enabled: rows !== undefined,
     subscribed: !useContext(ReferenceReadsHeld),
   });
+  const failed = readFailed(people);
   const { refetch } = people;
   useEffect(() => {
     if (rows !== undefined) void refetch({ cancelRefetch: false });
@@ -54,7 +60,8 @@ function useListed(field: PickManyField | PickOneField): Listed {
       loading: undefined,
       normalize: fold,
       options: field.options.map(({ value }) => value),
-      retry: undefined,
+      read: undefined,
+      retry: () => undefined,
     };
   }
   if (rows === undefined) {
@@ -63,14 +70,16 @@ function useListed(field: PickManyField | PickOneField): Listed {
       loading: field.loadingMessage,
       normalize: fold,
       options: field.options,
-      retry: undefined,
+      read: undefined,
+      retry: () => undefined,
     };
   }
   return {
-    error: people.isError ? "Could not load the people list." : null,
-    loading: people.isPending ? "Loading people…" : undefined,
+    error: failed ? "Could not load the people list." : null,
+    loading: people.isPending && !failed ? "Loading people…" : undefined,
     normalize: foldPerson,
     options: rows((people.data ?? []).map(({ login }) => login)),
+    read: people,
     retry: () => void refetch(),
   };
 }
@@ -104,6 +113,13 @@ export function FieldChoices({
   const optionId = (value: string) => `${listId}-${encodeURIComponent(value)}`;
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const retryLeft = useFocusHandOff(() => input.current ?? list.current);
+  const retry = useReadButton({
+    reads: listed.read === undefined ? [] : [listed.read],
+    ref: retryLeft,
+    start: listed.retry,
+    words: { busy: RETRYING, idle: "Retry" },
+  });
   useLayoutEffect(() => {
     (input.current ?? list.current)?.focus({ preventScroll: true });
   }, []);
@@ -223,12 +239,12 @@ export function FieldChoices({
       {listed.error === null ? null : (
         <>
           <FieldFailure id={errorId} message={listed.error} />
-          {listed.retry === undefined ? null : (
+          {listed.read === undefined ? null : (
             <ListboxAction
               className={`field-control w-full rounded-md px-3 text-left text-sm ${textMutedOnSurfaceMuted}`}
-              onClick={listed.retry}
+              {...retry.props}
             >
-              Retry
+              {retry.label}
             </ListboxAction>
           )}
         </>
