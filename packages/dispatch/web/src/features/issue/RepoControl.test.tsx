@@ -902,22 +902,20 @@ test("the issue header's Repository list says the repositories could not be load
 });
 
 test("the issue header's Repository badge's tooltip says what the badge means, never the Inherit row's text", async () => {
-  for (const [own, want, name] of [
+  for (const [own, name] of [
     [
       { repo: null, resolvedRepo: "acme/widgets" },
-      "Inherited or the project's default",
       "acme/widgets, inherited or the project's default",
     ],
-    [{ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" }, "acme/gadgets", "acme/gadgets"],
-    [{ repo: null, resolvedRepo: null }, "", null],
+    [{ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" }, "acme/gadgets"],
+    [{ repo: null, resolvedRepo: null }, null],
   ] as const) {
     const { unmount } = renderControl({ ...own });
     try {
       const shown = await screen.findByRole("button", { name: pickNamed(REPOSITORY) });
       const which = own.repo ?? (own.resolvedRepo === null ? "no repository" : "inherited");
-      expect(shown.querySelector(".truncate"), `${which}: the trigger's text`).toHaveAttribute(
-        "title",
-        want
+      expect(shown.querySelectorAll("[title]"), `${which}: the badge's tooltips`).toHaveLength(
+        name === null ? 0 : 1
       );
       const named = shown.querySelector(badge);
       expect(named?.textContent, `${which}: the badge's name`).toBe(

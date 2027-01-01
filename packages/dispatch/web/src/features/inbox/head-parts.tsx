@@ -360,6 +360,8 @@ function GivesWay({
   );
 }
 
+const HEAD_PICK = "[&_button[aria-haspopup]]:h-7 pointer-coarse:[&_button[aria-haspopup]]:h-9";
+
 const SNOOZE_ROOM_LINES = ["Until you", "59 minutes"] as const;
 
 function SnoozeRoom({ until }: { until: string | null }): ReactNode {
@@ -404,7 +406,7 @@ function Snooze({
   snooze: NonNullable<HeadActions["snooze"]>;
 }): ReactNode {
   return (
-    <span className="relative inline-flex shrink-0 items-center">
+    <span className={`relative inline-flex shrink-0 items-center ${HEAD_PICK}`}>
       <SnoozeRoom until={snooze.until} />
       <RefusalHost.Provider value={refusalHost}>
         <SnoozeControl
@@ -483,7 +485,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
       {stacked || mark === undefined ? null : <Mark mark={mark} moved={drawn.moved} />}
       {urgency.priority === undefined ? null : (
         <span
-          className="inline-flex shrink-0 md:-ml-2 md:not-first:ask-tight:-ml-1 md:not-has-[[data-priority-source]]:-mr-2 md:not-has-[[data-priority-source]]:ask-tight:-mr-1"
+          className={`inline-flex shrink-0 md:-ml-2 md:not-first:ask-tight:-ml-1 md:not-has-[[data-priority-source]]:-mr-2 md:not-has-[[data-priority-source]]:ask-tight:-mr-1 ${HEAD_PICK}`}
           data-ask-head-priority=""
           data-ask-priority=""
         >
