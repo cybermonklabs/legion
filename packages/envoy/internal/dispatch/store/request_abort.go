@@ -345,49 +345,10 @@ func countForeignCancels(next pgconn.PgErrorHandler) pgconn.PgErrorHandler {
 	}
 }
 
-// Commit commits tx on ctx, and once ctx has ended canceled, rolls it back as Rollback does and
-// answers CommitNotSentError around ctx's error, since it sent no COMMIT: pgx refuses to send a
-// commit on an ended context and closes the connection for its open transaction, so a statement
-// that ended with its result as its client left would cost the connection that its cancel left
-// usable. A cancellation after that point answers pgx's own error, which alone does not say
-// whether COMMIT reached the server.
-//
-// It first clears what the transaction's statements left on the connection (ClearArguments), since
-// pgx would do that just before the COMMIT, and where that fails it sends no COMMIT. The check of a
-// CommitChecked comes after that round trip, with only the COMMIT left to send.
-//
-// Once PostgreSQL has answered COMMIT, Commit answers nil whatever error follows, since the
-// transaction is stored: PostgreSQL raises a cancel that came during the commit after that answer,
-// where it logs the statement's duration, and the session or the connection can end there too. pgx
-// gives the error alone, so the answer is read where the connection's tracer sees it
-// (argumentReleaser), which open sets on the server's pools. A pool whose tracer a test replaced
-// answers the error.
-func Commit(ctx context.Context, tx pgx.Tx) error {
-	err := clearConnection(ctx, tx.Conn(), 'T')
-	if ctx.Err() == context.Canceled {
-		err = ctx.Err()
-	}
-	if err != nil {
-		_ = Rollback(ctx, tx)
-		return &CommitNotSentError{Err: err}
-	}
-	if check, held := ctx.Value(commitCheckKey{}).(func() error); held {
-		if err := check(); err != nil {
-			_ = Rollback(ctx, tx)
-			return &BeforeCommitError{Err: err}
-		}
-	}
-	var stored bool
-	if err := tx.Commit(context.WithValue(ctx, commitStoredKey{}, &stored)); err != nil && !stored {
-		return err
-	}
-	return nil
-}
-
 type commitStoredKey struct{}
 
 // AnsweredCommit reports whether tag is PostgreSQL's answer to a COMMIT that stored its transaction,
-// which an error can still follow (Commit).
+// which an error can still follow. The Commit of a Pool's transaction answers nil then.
 func AnsweredCommit(tag pgconn.CommandTag) bool { return tag.String() == "COMMIT" }
 
 func noteCommitStored(ctx context.Context, data pgx.TraceQueryEndData) {
@@ -397,22 +358,6 @@ func noteCommitStored(ctx context.Context, data pgx.TraceQueryEndData) {
 	if stored, ok := ctx.Value(commitStoredKey{}).(*bool); ok {
 		*stored = true
 	}
-}
-
-type commitCheckKey struct{}
-
-// CommitChecked commits tx and calls check with only the database's COMMIT left to send: after every
-// BeforeCommit step, and after Commit cleared the connection. Both send statements, and what check
-// compares can change while they run. An error rolls the transaction back, and CommitChecked
-// returns it as a *BeforeCommitError. A tx that no Pool tracks takes no BeforeCommit step. Only on a
-// pool that closes its connection on an ended context (closeWhenContextEnds) can pgx send something
-// between check and COMMIT: the close of a prepared statement that failed.
-func CommitChecked(ctx context.Context, tx pgx.Tx, check func() error) error {
-	checked := context.WithValue(ctx, commitCheckKey{}, check)
-	if _, tracked := tx.(*trackedTx); tracked {
-		return tx.Commit(checked)
-	}
-	return Commit(checked, tx)
 }
 
 // Rollback rolls tx back on ctx, and once ctx has ended canceled, as RollbackDetached does. It

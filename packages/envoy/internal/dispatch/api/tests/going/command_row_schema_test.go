@@ -89,7 +89,7 @@ func TestACreateOfAPlanThatAnInstallOvertakesIsCheckedAgainAsOneOfThePlansIssues
 		"project": apitest.CommandWitnessProject, "parent": parent, "title": title,
 	})}
 	var checks atomic.Int32
-	w.Server.NearCopyGateRun = func() {
+	w.Server.Hooks.NearCopyGateRun = func() {
 		if checks.Add(1) == 2 {
 			if err := pmdoc.Install(pmdoctest.CalloutKindDefault(t, 1, "note")); err != nil {
 				t.Errorf("install a schema after the second create's duplicate check: %v", err)
