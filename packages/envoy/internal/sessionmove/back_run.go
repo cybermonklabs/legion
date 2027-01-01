@@ -392,21 +392,18 @@ func (b *back) endList(ctx context.Context) *Result {
 	if path, end := b.legacyPath(ctx); path == nil {
 		return end
 	}
-	source := b.record.Change.Start.Source
+	held := b.record.Change.Start.Source == native.StartSourceEnd
 	result, log, err := b.askEnd(ctx)
-	if err != nil && source == native.StartSourceEnd && log.ID != "" {
-		if end := b.standingEnd(ctx); end != nil {
-			return b.write(ctx, withStart(b.record, func(start *native.TransferStart, _ *native.TransferBack) {
-				start.Source, start.Seq, start.Log = native.StartSourceNewSide, end.Seq, log.stream()
-			}))
-		}
+	if held && err != nil && log.ID != "" {
+		entries, unread := b.NewSide.Entries(ctx, b.Session)
+		held = unread != nil || b.endIn(entries) == nil
 	}
 	switch {
 	case ctx.Err() != nil:
 		return nil
-	case err != nil && source == native.StartSourceEnd && isForGood(err):
+	case err != nil && held && isForGood(err):
 		return b.end(ctx, &errBadRequest)
-	case err != nil && (source == native.StartSourceEnd || !isForGood(err) && !b.passed(&b.waiting)):
+	case err != nil && (held || !isForGood(err) && !b.passed(&b.waiting)):
 		b.waits(ctx, theReadService, err, againAfter(err))
 		return nil
 	case err != nil:
@@ -415,9 +412,8 @@ func (b *back) endList(ctx context.Context) *Result {
 		whom, end, err := b.correct(ctx)
 		switch {
 		case err == nil:
-			b.waiting = time.Time{}
 			return end
-		case source == native.StartSourceEnd || !b.passed(&b.waiting):
+		case held || !b.passed(&b.waiting):
 			b.waits(ctx, whom, err, retry)
 			return nil
 		}
@@ -439,16 +435,17 @@ func (b *back) endList(ctx context.Context) *Result {
 	return b.close(ctx, answered(b.record, result, leftOf(result.Left, subagents, more), log))
 }
 
-func (b *back) standingEnd(ctx context.Context) *ListEntry {
-	entries, err := b.NewSide.Entries(ctx, b.Session)
-	if last := entries.last(); err == nil && last != nil && last.Kind() == listentry.MoveEnd && *last.List.LeftBy == b.record.Change.Place {
+func (b *back) endIn(entries ListEntries) *ListEntry {
+	if last := entries.last(); last != nil && last.Kind() == listentry.MoveEnd && *last.List.LeftBy == b.record.Change.Place {
 		return last
 	}
 	return nil
 }
 
 func (b *back) closeOwing(ctx context.Context, log LogState, err error) *Result {
-	if entries, unread := b.NewSide.Entries(ctx, b.Session); unread != nil || entries.handover() != nil {
+	entries, unread := b.NewSide.Entries(ctx, b.Session)
+	standing, held := b.endIn(entries), b.record.Change.Start.Source == native.StartSourceEnd
+	if unread != nil || entries.handover() != nil || held && standing == nil {
 		whom, end, err := b.correct(ctx)
 		if err != nil {
 			b.waits(ctx, whom, err, retry)
@@ -463,6 +460,9 @@ func (b *back) closeOwing(ctx context.Context, log LogState, err error) *Result 
 	counted := &MoveEndLeft{Known: unread == nil && err == nil && session != nil && session.Alone && b.record.Change.Start.Back.EndOwed.Stay > 0}
 	return b.close(ctx, withStart(b.record, func(start *native.TransferStart, back *native.TransferBack) {
 		start.Seq, back.Left = presentStart(b.record, log), leftOf(counted, subagents, more)
+		if held {
+			start.Source, start.Seq, start.Log = native.StartSourceNewSide, standing.Seq, log.stream()
+		}
 	}))
 }
 
@@ -521,7 +521,7 @@ func (b *back) correct(ctx context.Context) (whom string, end *Result, err error
 	if reflect.DeepEqual(record, b.record) {
 		return theReadService, nil, errStillAnother
 	}
-	b.named = found.entries.last()
+	b.named, b.waiting = found.entries.last(), time.Time{}
 	b.say("place", startWords(*record.Change.Start))
 	return "", b.write(ctx, record), nil
 }

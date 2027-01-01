@@ -121,12 +121,12 @@ func TestAfterAHandoverTheOldSideBeginsAtTheEnd(t *testing.T) {
 		{"but the log has lost that end while nobody could count", func(n *nativeSide) {
 			n.countsAfter = time.Hour
 			n.on(n.ended, func() {
-				n.entries = n.entries[:len(n.entries)-1]
 				n.countIsDown()
-				until := n.clock.Now().Add(10 * time.Minute)
-				n.on(func() bool { return !n.clock.Now().Before(until) }, func() { n.answers, n.countsAfter = nil, 0 })
+				at := n.clock.Now()
+				n.on(func() bool { return n.clock.Now().Sub(at) >= 20*time.Second }, func() { n.entries = n.entries[:len(n.entries)-1] })
+				n.on(func() bool { return n.clock.Now().Sub(at) >= 30*time.Second }, func() { n.answers, n.countsAfter = nil, 0 })
 			})
-		}, begins{seq: 902, source: native.StartSourceEnd}, "10:24:13"},
+		}, begins{seq: 902, source: native.StartSourceEnd}, "10:14:43"},
 		{"in a log that has just lost its end", func(n *nativeSide) {
 			n.on(n.step(native.TransferStepEnd), func() { n.before, n.through, n.id, n.renamed = n.id, 800, "log-one.b2", n.clock.Now() })
 		}, begins{seq: 901, source: native.StartSourceEnd, lost: "25 10:01:11"}, "10:14:11"},
