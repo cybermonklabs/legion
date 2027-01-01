@@ -269,48 +269,61 @@ test(
   gitRowGuardMs
 );
 
+/**
+ * An origin whose default branch is rewritten, after a refresh stored the position of `merged`, to
+ * a history that shares no commit with the old one. The later refreshes cut more than sixteen
+ * days after that refresh's delivery of `merged`, so they ask about it only when it is delivered
+ * again.
+ */
+async function rewrittenHistory() {
+  const repo = await origin(await temp());
+  const database = join(await temp(), "activity.sqlite");
+  const model = await productionRefresh(repo, database, refreshAnswers([repo.merged]));
+  const stored = mirrorReader(model.db)("example/project", repo.second, [repo.merged]);
+  model.close();
+  expect(stored?.heads.get(repo.merged)).toMatchObject({ contained: 3, checked: 3, current: true });
+  const rewritten = "refs/heads/rewritten";
+  const [, newSecond, , newTip] = await repo.importCommits(
+    ["new first", "new second", "new third", "new fourth"].map((message) => ({
+      ref: rewritten,
+      message,
+    })),
+    { refs: { "refs/heads/main": ":4" }, discard: [rewritten], force: true }
+  );
+  if (!newSecond || !newTip) throw new Error("Missing revisions in the rewritten history.");
+  const change: ChangePoint = {
+    revision: newSecond,
+    branch: "main",
+    at: 0,
+    number: null,
+    landed: null,
+  };
+  return { repo, database, newTip, change, later: 17 * 24 * 3_600_000 };
+}
+
 test(
   "a position stored before a rewrite of the default branch does not place a head after it",
   async () => {
     useRowGuard(gitRowGuardMs);
-    const repo = await origin(await temp());
-    const database = join(await temp(), "activity.sqlite");
-    // The first refresh stores the old head's position. The later refreshes cut more than sixteen
-    // days after its delivery, so they ask about it only when it is delivered again.
-    const later = 17 * 24 * 3_600_000;
-    let model = await productionRefresh(repo, database, refreshAnswers([repo.merged]));
-    let view = mirrorReader(model.db)("example/project", repo.second, [repo.merged]);
-    expect(view?.heads.get(repo.merged)).toMatchObject({ contained: 3, checked: 3, current: true });
-    model.close();
-    // main is rewritten to a history that shares no commit with the old one.
-    const rewritten = "refs/heads/rewritten";
-    const [, newSecond, , newTip] = await repo.importCommits(
-      ["new first", "new second", "new third", "new fourth"].map((message) => ({
-        ref: rewritten,
-        message,
-      })),
-      { refs: { "refs/heads/main": ":4" }, discard: [rewritten], force: true }
-    );
-    if (!newSecond || !newTip) throw new Error("Missing revisions in the rewritten history.");
-    const change: ChangePoint = {
-      revision: newSecond,
-      branch: "main",
-      at: 0,
-      number: null,
-      landed: null,
-    };
-
-    model = await productionRefresh(repo, database, refreshAnswers([newTip]), later);
-    view = mirrorReader(model.db)("example/project", newSecond, [repo.merged, newTip]);
+    const { repo, database, newTip, change, later } = await rewrittenHistory();
+    const model = await productionRefresh(repo, database, refreshAnswers([newTip]), later);
+    const view = mirrorReader(model.db)("example/project", change.revision, [repo.merged, newTip]);
     // The stored position no longer names the same commits.
     expect(view?.heads.get(repo.merged)).toMatchObject({ contained: 3, current: false });
     expect(place(repo.merged, change, view)).toBe("unknown");
     expect(place(newTip, change, view)).toBe("contains");
     model.close();
+  },
+  gitRowGuardMs
+);
 
-    // Asked again, the old head is placed against the new history.
-    model = await productionRefresh(repo, database, refreshAnswers([repo.merged]), later + 1);
-    view = mirrorReader(model.db)("example/project", newSecond, [repo.merged]);
+test(
+  "a head asked about again after a rewrite of the default branch is placed against the new history",
+  async () => {
+    useRowGuard(gitRowGuardMs);
+    const { repo, database, change, later } = await rewrittenHistory();
+    const model = await productionRefresh(repo, database, refreshAnswers([repo.merged]), later);
+    const view = mirrorReader(model.db)("example/project", change.revision, [repo.merged]);
     expect(place(repo.merged, change, view)).toBe("lacks");
     model.close();
   },
