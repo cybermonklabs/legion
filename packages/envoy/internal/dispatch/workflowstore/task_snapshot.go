@@ -52,6 +52,7 @@ type taskAttemptState struct {
 	launchBindings   map[int64]string
 	launchRoleTypes  map[int64]string
 	revokedByFold    bool
+	imported         bool
 }
 
 // taskSlotState holds a slot's stored facts that the snapshot does not serialize.
@@ -225,6 +226,22 @@ func (w *TaskWorkflow) TaskCloseMerge(slot *TaskSlot) string {
 		}
 	} else if slot.DeliveryReady != nil && *slot.DeliveryReady {
 		return w.DeliveryMerge(pull)
+	}
+	return ""
+}
+
+// ExpectedTaskCloseMerge returns the merge that TaskCloseMerge can return once the workflow records which merges
+// include the reports of its tasks. A verified close can record that itself, after it read the issue's checks.
+func (w *TaskWorkflow) ExpectedTaskCloseMerge(slot *TaskSlot) string {
+	attempt := w.TaskResultAttempt(slot)
+	if attempt == nil {
+		return ""
+	}
+	if pull := w.DeliveryPull(attempt); pull != nil {
+		return w.DeliveryMerge(pull)
+	}
+	if pull := w.ReportedPull(attempt); pull != nil && pull.Protected && pull.State == "merged" {
+		return pull.Merge
 	}
 	return ""
 }
@@ -949,46 +966,28 @@ func (w *TaskWorkflow) readImportedLegacyReviewIDs(ctx context.Context, q store.
 }
 
 func (w *TaskWorkflow) readImportedAttempts(ctx context.Context, q store.Queryer) error {
-	err := readTaskRows(ctx, q, w.Issue, `
+	return readTaskRows(ctx, q, w.Issue, `
 		select a.id::text
 		from workflow_task_attempts a
 		where a.issue_key = $1 and (exists (
 			select 1 from workflow_task_imports i
 			cross join lateral jsonb_array_elements(nullif(i.contents->'attempts', 'null'::jsonb)) imported(attempt)
-			where i.issue_key = a.issue_key and i.plan_id::text = a.plan_id
-			  and imported.attempt->>'id' = a.id::text and imported.attempt->>'task' = a.task_id
-			  and imported.attempt->>'team_run' = a.team_run::text
+			where i.issue_key = a.issue_key and imported.attempt->>'id' = a.id::text
 		) or exists (
 			select 1 from workflow_task_import_continuations c
-			where c.issue_key = a.issue_key and c.run_id = a.id and c.contents->>'plan_id' = a.plan_id
-			  and c.contents#>>'{attempt,id}' = a.id::text and c.contents#>>'{attempt,task}' = a.task_id
-			  and c.contents#>>'{attempt,team_run}' = a.team_run::text
+			where c.issue_key = a.issue_key and c.run_id = a.id
 		))`, func(row pgx.Rows) error {
 		var id string
 		if err := row.Scan(&id); err != nil {
 			return err
 		}
-		if attempt := w.Attempt(id); attempt != nil {
-			attempt.Imported = true
+		if w.Attempt(id) != nil {
+			state := w.byAttempt[id]
+			state.imported = true
+			w.byAttempt[id] = state
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	for changed := true; changed; {
-		changed = false
-		for i := range w.Attempts {
-			a := &w.Attempts[i]
-			if a.Imported || a.Previous == "" {
-				continue
-			}
-			if prior := w.Attempt(a.Previous); prior != nil && prior.TaskKey == a.TaskKey && ConvertedMerger(prior) {
-				a.Imported, changed = true, true
-			}
-		}
-	}
-	return nil
 }
 
 func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error {
@@ -1414,9 +1413,12 @@ func (w *TaskWorkflow) ReviewLaunchPullIdentity(ctx context.Context, q store.Que
 	case opening != nil:
 		original = ReportPullIdentity{RepositoryID: opening.RepositoryID, PullID: opening.PullID}
 	case review.Definition.PullRequest > 0:
-		err := q.QueryRow(ctx, `select coalesce(original_repository_id, 0), coalesce(original_pull_request_id, 0)
-			from workflow_task_pull_requests where repo = $1 and number = $2 and issue_key = $3 and task_key = $4`,
-			placement.Repository, placement.PullRequest, w.Issue, review.TaskKey).Scan(&original.RepositoryID, &original.PullID)
+		repository := review.Definition.Repository
+		if repository == "" {
+			repository = placement.Repository
+		}
+		var err error
+		original, err = TaskBoundPullIdentity(ctx, q, w.Issue, review.TaskKey, repository, review.Definition.PullRequest)
 		if errors.Is(err, pgx.ErrNoRows) {
 			if review.PreparedPlacement == nil {
 				return nil, nil

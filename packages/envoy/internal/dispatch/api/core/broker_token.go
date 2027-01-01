@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -85,7 +86,7 @@ func hasDispatchJudgeShape(credential *model.Credential) bool {
 		credential.ProjectScope == cipheroauth.ProjectScopeNone && len(credential.Projects) == 0
 }
 
-func judgeAdmits(admission *JudgeAdmission, method string, path PathValues) bool {
+func judgeAdmits(admission *routing.JudgeAdmission, method string, path PathValues) bool {
 	if admission == nil || method != http.MethodGet {
 		return false
 	}
@@ -228,10 +229,23 @@ func (s *Server) BrokerCallerStands(ctx, asking context.Context, q Queryer, r *h
 	return nil
 }
 
-// CheckBrokerSessionAssignment refuses a pod's token whose session runs in another Sandbox or for another person.
+// CheckBrokerSessionAssignment refuses a workload's token whose session a move has assigned to
+// another workload or another person: the session's current session_moves row names the workload
+// the session runs in and its person, and the caller must be both. The workload is a person's pod,
+// by the Sandbox the broker attested its token to (ciphertoken.Caller.SandboxUID), or an OIDC
+// issuer's instance, by the instance the broker registered the session for
+// (ciphertoken.Caller.Instance). An instance's token of a session no move has assigned is refused
+// too: Dispatch admits an instance only on its own record that the session runs there, so it does
+// not admit the new instance of a move it has not recorded. Every other token, and a person's
+// pod's token of a session no move has assigned, passes. BrokerTokenActor and BrokerCallerStands
+// both hold a token to this check.
 // It decides who the caller is, so no caller's sight can admit its read: on a pool, ctx is the server's own work.
 func CheckBrokerSessionAssignment(ctx context.Context, q Queryer, caller ciphertoken.Caller) error {
-	if !caller.PersonPod || caller.Session == "" {
+	workload := caller.SandboxUID
+	if !caller.PersonPod {
+		workload = caller.Instance
+	}
+	if caller.Session == "" || (!caller.PersonPod && workload == "") {
 		return nil
 	}
 	var current sessionMoveCurrent
@@ -241,11 +255,19 @@ func CheckBrokerSessionAssignment(ctx context.Context, q Queryer, caller ciphert
 	}); err != nil {
 		return fmt.Errorf("read the session's current Sandbox assignment: %w", err)
 	}
-	if current.Sandbox != "" && (caller.SandboxUID != current.Sandbox || model.CanonicalLogin(caller.Person) != current.Person) {
+	if current.Sandbox == "" && !caller.PersonPod {
+		return Errorf(apicode.BrokerTokenNotASession,
+			"no session move assigns this session to the instance the secrets broker registered this token for")
+	}
+	if current.Sandbox == "" || (workload == current.Sandbox && model.CanonicalLogin(caller.Person) == current.Person) {
+		return nil
+	}
+	if caller.PersonPod {
 		return Errorf(apicode.BrokerTokenNotASession,
 			"the secrets broker did not attest this pod's token to the session's current owner and Sandbox")
 	}
-	return nil
+	return Errorf(apicode.BrokerTokenNotASession,
+		"the secrets broker did not register this instance's token for the session's current owner and workload")
 }
 
 // CheckBrokerAuthority refuses a token whose fresh answer from the broker attests another authority

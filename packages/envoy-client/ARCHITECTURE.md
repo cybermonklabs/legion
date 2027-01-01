@@ -125,6 +125,9 @@ This package has no `AGENTS.md`.
 
 - Transport selection (`src/host/transport-path.ts`): a session gives each connection path-filtered broker token functions.
   A token reaches a connection only when its answer selects that path, with authority on native.
+  One decision picks the path and its servers together (`choiceOf`), and a factory dials the `servers` of its input, so path and address cannot differ.
+  Neither list stands in for the other, since a NATS client may use any server of its list.
+  Without a server for the native path the token request names only the relay, and an answer that names native all the same starts no transport and is told as an unavailable path.
   A selectable path change closes the old transport before a new factory starts, and the newest answer after that close decides which one; ordinary drops stay inside nats.js or the native library.
   Every answer that reaches a connection, also one read from the broker client's cache, counts as the newest one, so no later decision follows an older one.
   A connection that stands keeps its token while an incomplete renewal is held back, and a relay that stands is kept until native delivery modes are known; a relay that still dials or has dropped is closed.
@@ -995,8 +998,18 @@ After an answer with a lower place that repeat waits with the place, and only a 
 A gap is known by its `gap_id` alone, and a receipt names it by the session and that id.
 So the host hears of a new id however like an older gap it is, and the receipt of a gap that was joined with a later loss ends nothing of the joined one.
 A page with `gaps_full` has no room for a gap that belongs to it, so it can end below the number that its read named and still be the page of that read: it is taken in, another read stays owed, and it never counts as the page past the gaps.
-While the service's record of losses is full, a list that would add one is `unavailable`, and no mail comes before that list is stored.
-The library does not read the page of a full record meanwhile, though that page alone would let the host confirm losses and make room.
+While the service's record of losses is full, a list that would add one is `unavailable` with `gaps_full`, and no mail comes before that list is stored.
+So a refusal with that word starts one read beside the owed list, and no other `unavailable` does (`session-full-record.ts`).
+The next such read waits for the next such refusal, and each wait that the service names holds it.
+An ordinary page that answers it while the sign-in is owed counts for nothing, since the host may not see a copy before that, and the first read after the sign-in brings those copies.
+A page that says `gaps_full` itself brings its gaps alone, whatever its read went out for: it moves no number, no place and no replaced mailbox, and it is no first page.
+It ends the other tries of its read all the same, so the page of an older one counts for nothing after it.
+The host gets these gaps also before the first page, and the receipt for the saved ones names nothing beside them, under the mailbox and the log of that page.
+The place of a handled copy still waits for the first page, or the service could not see that it passes a copy which was hidden until then.
+An ordinary page shows itself which gaps are left, so from then on they go with the other receipts.
+Where such a page has come before the full one, only a gap that no receipt has named yet goes alone, and its repeat goes with the others: a gap that is saved meanwhile would else wait for the pause of that repeat.
+Once another mailbox is the present one they wait for its first page, and then go with its receipts.
+An own loss on a flagged page has `followsSlept` unless this connection's sign-in is stored and no recovery is open: until then the topics of the host's record may have collected no mail.
 After a recovery one read is owed until its page has come, also where nothing is unread: that page alone can show that no gap is left, and a quiet session gets no other occasion for it.
 
 The list of topics (`follows.ts`, with `list-answer.ts` for what an answer changes, and `list-save.ts` for what a `save` does) keeps the agent's changes until the service has answered them and the host has saved that answer.
@@ -1085,10 +1098,13 @@ A stored answer to a try that itself added the topic does end it, whatever the l
 The lists that follow one another because of the answers alone make one row (`list-row.ts`), whatever each answer was, and also where the host saves in between.
 In one row each of these steps goes at once one time: the sign-in for another log, the whole list after `no_list`, that list again after a second `no_list`, the repeat after the first `changed`, the change again after the whole list that its `no_list` asked for, and the `saved` word.
 Every further list of the row goes after 5, 10, 20 and every 30 seconds, and the one that follows on the answer to a list which has waited so goes at once if it is another step.
+A list counts as one that has waited only where the row's pause has held it, and not where a slow save has.
 The repeat after `changed` stays free behind the sign-in that the same answer asked for (`owesRepeat`).
+A question has nothing to repeat, so a `changed` to it makes no later list free.
 The row ends when an answer leaves no list due and nothing to save, also where a list was too long for its one change.
 New rights begin a row of their own.
 A sign-in that a heartbeat, a live copy or a read has begun goes without the row's pause (`ownStart`).
+Where the row's newest answer is `no_list`, the whole list of such a sign-in is the row's whole list too, so the change goes again at once after it.
 A list that only restates the rights waits in no row, since it has pauses of its own, and neither does the question for a list that a heartbeat has named (`isQuestion`).
 A list with a change that has not gone out yet belongs to no row and ends none, and a part of a list that was too long counts as such a change.
 Where the pause holds a part back that only names removals in `saved`, the next part with a change goes without it (`startPart`).
@@ -1228,6 +1244,7 @@ With three sign-ins out, the end can still name an older list, since a `no_list`
 From the host's word on a heartbeat owes no sign-in either, or the end would go out at once and leave behind the receipts that wait for the first page.
 
 A receipt and a refusal wait for the first page of the connection and for no list, since they speak of the mailbox and not of the topics.
+Only the receipt for the gaps of a full record goes before that page.
 The end of the list waits for the roles of the program as well, so that the end of the presence goes out in the same moment and no regular heartbeat goes between the two.
 Every end begins with that wait, also that of a program that only stops, and the event `roles-ended` is the end of it.
 After a lost connection the end of the presence can leave just before that of the list.
@@ -1560,6 +1577,7 @@ A frame or a reply that cannot go out now is dropped and its call says so, since
 Each pair of things that can be open at once is open in one of those starts.
 From each new state all faults but one are healed, without a new connection where one stands, and then all mail has to come and the place has to reach the end.
 Its judge (`test/native/session-judge/`) sees the calls, the answers, the host's words, the clock and that service, and nothing of the state of the library.
+It counts the row of the lists by the answers and the calls alone: from the third answer of a row on, the next list may wait for the row's pause, and at most a quarter longer.
 By itself the test plays single events, and `bun_test_native_session_events` does so in shares with each change.
 `LEGION_TEST_SESSION_DEPTH=2` plays every order of two.
 The target `bun_test_native_session_orders` does that in shares, together with `bun_test_native_session`, `bun_test_native_session_long` and `bun_test_native_session_search`.
@@ -1605,7 +1623,7 @@ A start has one order:
 
 3. The first page is read after that, from the place that the service has for the session.
 
-4. Receipts go out after that page.
+4. Receipts go out after that page, but for the one that makes room in a full record of losses.
 
 A connection that takes the place of a lost one begins with the page, and one under other rights begins with the list.
 

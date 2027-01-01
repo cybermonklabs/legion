@@ -250,6 +250,11 @@ func (r *replica) keepsItsLogins(t *testing.T) {
 	require.NoError(t, os.WriteFile(r.token, []byte(tokenThatEnds(r.clock.Now())), 0o600))
 }
 
+func (r *replica) renewsItsLogins(t *testing.T) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(r.token, []byte(serviceToken), 0o600))
+}
+
 type mailSession struct {
 	h       *mailHub
 	id      string

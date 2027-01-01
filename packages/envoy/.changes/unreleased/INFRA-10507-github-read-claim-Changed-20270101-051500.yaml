@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch keeps its claim on a read of GitHub as a row of `duty_holds`, named `github-read:<key>`, and
+  no longer writes `github_read_claims`, so a later release can delete that table. While this release
+  and the one before it serve together, each can read the same file from GitHub once.
+time: 2027-01-01T05:15:00Z
+custom:
+    Issue: INFRA-10507

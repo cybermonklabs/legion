@@ -2868,8 +2868,8 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/issuelist/issuelist_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
       - {linters: [depguard], path: "internal/dispatch/legion/intake_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
       - {linters: [depguard], path: "internal/dispatch/legion/whole_read_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/mergebot/bot_scope_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/core' is"}
-      - {linters: [depguard], path: "internal/dispatch/mergebot/bot_scope_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/delivery' is"}
+      - {linters: [depguard], path: "internal/dispatch/mergebot/landing_target_reports_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/core' is"}
+      - {linters: [depguard], path: "internal/dispatch/mergebot/landing_target_reports_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/delivery' is"}
       - {linters: [depguard], path: "internal/dispatch/mergebot/staging_gate_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/core' is"}
       - {linters: [depguard], path: "internal/dispatch/mergebot/staging_gate_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/delivery' is"}
       - {linters: [depguard], path: "internal/dispatch/mergebot/tells_issue_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/core' is"}

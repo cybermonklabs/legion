@@ -6,6 +6,7 @@ import {
   type CSSProperties,
   memo,
   type ReactNode,
+  type Ref,
   type RefObject,
   useEffect,
   useLayoutEffect,
@@ -701,12 +702,14 @@ function Words({
   near,
   onQuote,
   beside = false,
+  ref,
 }: {
   readonly row: Row;
   readonly issueKey: string;
   readonly near: boolean;
   readonly onQuote?: ((blocks: readonly string[]) => void) | undefined;
   readonly beside?: boolean;
+  readonly ref?: Ref<HTMLDivElement> | undefined;
 }): ReactNode {
   const quiet = isRemoved(row.state);
   const tone = quiet
@@ -718,6 +721,7 @@ function Words({
   return (
     <QuotableText onQuote={onQuote}>
       <div
+        ref={ref}
         className={`min-w-0 ${beside ? "[overflow-wrap:normal] [&_.dispatch-markdown]:[overflow-wrap:normal]" : "[overflow-wrap:anywhere]"} ${tone}`}
       >
         {near ? (
@@ -850,6 +854,7 @@ function TreeRowView({
   const mayAnswer = !decided && !isRemoved(row.state) && mayWrite && !asked;
   const answerable = row.kind === "question" && closed === undefined && mayAnswer;
   const [actionsSlot, setActionsSlot] = useState<HTMLSpanElement | null>(null);
+  const [questionWords, setQuestionWords] = useState<HTMLDivElement | null>(null);
   const quote =
     mayWrite && kindsUnder(row).length > 0
       ? (blocks: readonly string[]) => hands.quote(row.id, blocks)
@@ -954,12 +959,19 @@ function TreeRowView({
             />
           </div>
         ) : (
-          <Words issueKey={issueKey} near={isNear} onQuote={quote} row={row} />
+          <Words
+            issueKey={issueKey}
+            near={isNear}
+            onQuote={quote}
+            ref={row.kind === "question" ? setQuestionWords : undefined}
+            row={row}
+          />
         )}
         {row.kind === "question" && closed === undefined ? (
           mayAnswer ? (
             <TreeAnswer
               actionsSlot={actionsSlot}
+              questionWords={questionWords}
               answering={answering}
               askId={row.node.id}
               issueKey={issueKey}

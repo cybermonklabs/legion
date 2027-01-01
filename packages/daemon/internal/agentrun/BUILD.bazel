@@ -20,6 +20,7 @@ go_library(
         "tell.go",
         "turns.go",
         "withheld.go",
+        "work.go",
         "writers.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentrun",
@@ -78,6 +79,7 @@ go_test(
         "unread_test.go",
         "unsent_test.go",
         "waits_test.go",
+        "work_test.go",
         "writers_test.go",
     ],
     data = [

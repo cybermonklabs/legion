@@ -68,7 +68,8 @@ func refusesEveryBrowserLate(rule core.CallerRuleForTest) bool {
 	case core.CallerFenceRaiserForTest:
 		return true
 	case core.CallerExclusionRosterReaderForTest, core.CallerAccessAccountForTest, core.CallerAdminForTest, core.CallerAdminApproveForTest, core.CallerSessionMoveConsumerForTest, core.CallerBoxSessionForTest,
-		core.CallerProvenSessionForTest, core.CallerPrivacyStoreForTest, core.CallerNamedSessionForTest, core.CallerWorkflowWaitSessionForTest:
+		core.CallerProvenSessionForTest, core.CallerPrivacyStoreForTest, core.CallerNamedSessionForTest, core.CallerWorkflowWaitSessionForTest,
+		core.CallerReportSessionForTest:
 		return true
 	}
 	return false

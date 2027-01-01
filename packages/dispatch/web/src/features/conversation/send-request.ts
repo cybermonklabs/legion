@@ -18,10 +18,10 @@ import type {
   CreateCommentInput,
   DeliveryCapability,
 } from "../../api/types";
+import { ownWords } from "../../lib/own-words";
 import { newSendKey } from "../../lib/send-key";
 import { loadDraftParties, loadedDraftPartyReader } from "../refs/draft-party-reader";
 import { partyReferenceCandidates } from "../refs/party-references";
-import { ownWords } from "../threads/quote-reply";
 import {
   keyExpired,
   retriesUnderItsKey,

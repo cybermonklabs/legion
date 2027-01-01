@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestDeviceSignInAsksForWhoTheyAreAndNothingElse(t *testing.T) {
@@ -166,7 +167,7 @@ func TestASignInHoldsTheIssuersIntervalAndLifetime(t *testing.T) {
 		started := time.Now()
 		authorization := &oauth2.DeviceAuthResponse{DeviceCode: "device-code", Interval: -3, Expiry: started.Add(2 * time.Hour)}
 		polls := 0
-		flow := deviceTimingFlow(policyRetryBroker(func(w http.ResponseWriter, r *http.Request) {
+		flow := deviceTimingFlow(roundtrip.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			polls++
 			if err := r.ParseForm(); err != nil || r.Form.Get("grant_type") != deviceCodeGrantType || r.Form.Get("device_code") != authorization.DeviceCode {
 				t.Errorf("poll form = %v, %v; want the device-code grant", r.Form, err)
@@ -181,7 +182,7 @@ func TestASignInHoldsTheIssuersIntervalAndLifetime(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]string{
 				"access_token": "access", "token_type": "Bearer", "refresh_token": "refresh", "id_token": idToken,
 			})
-		}))
+		})))
 		signIn, err := flow.Wait(t.Context(), authorization)
 		if err != nil || signIn == nil || signIn.Person != person || polls != 1 {
 			t.Fatalf("Wait = %+v, %v after %d polls; want %s after one poll", signIn, err, polls, person)
@@ -195,7 +196,7 @@ func TestASignInHoldsTheIssuersIntervalAndLifetime(t *testing.T) {
 func TestASignInWhoseCodeLapsesBeforeItsFirstPollTimesOut(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		flow := deviceTimingFlow(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		flow := deviceTimingFlow(roundtrip.Func(func(*http.Request) (*http.Response, error) {
 			t.Error("the issuer was polled after its code lapsed")
 			return nil, errors.New("unexpected device poll")
 		}))

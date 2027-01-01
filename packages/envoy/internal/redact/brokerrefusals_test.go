@@ -160,6 +160,7 @@ var brokerRefusals = []string{
 	"The session name '0190aaaa-demo' belongs to another identity: a machine's own Google identity, which holds it until 30 days after the last token minted under it expires. Trade under it as that machine, or as a person signed in on that machine with `agent-secrets login`, or ask under a name of your own.",
 	"The session name '0190aaaa-demo' belongs to another identity: a machine's own Google identity, which holds it until 30 days after the last token minted under it expires and may not trade under it now. Ask under a name of your own.",
 	"The session name '0190aaaa-demo' belongs to another identity: a Kubernetes service account's pods, which hold it until 30 days after the last token minted under it expires. Ask under a name of your own.",
+	"The session name '0190aaaa-demo' belongs to another identity: the instances of an OIDC issuer's workload account, which hold it until 30 days after the last token minted under it expires. Ask under a name of your own.",
 	"The session name '0190aaaa-demo' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last 30 days. Ask under a name of your own.",
 	"No registration says this pod may write under the session name '0190aaaa-demo'. A pod writes under a session name its deployment registered for it.",
 	"Refused: this pod's registration for session '0190aaaa-demo' is bound to another key; a role trades only for its own session.",

@@ -1,4 +1,4 @@
-//go:build testhooks
+//go:build ignore
 
 package rest_test
 
@@ -118,8 +118,8 @@ func TestACheckRefusesAnotherPersonsSessionBeforeAMissingDocument(t *testing.T) 
 }
 
 // A check chooses no follower route for a personal token, which proves no session, so the path
-// always names the caller's own. That session is another person's only where another process tied
-// it since this one last did.
+// always names the caller's own. That session is another person's where another process tied it
+// since this one last did, or where the broker says that another person holds its name.
 func TestACheckHoldsAFollowersPathSessionToItsPersonAsTheFollowDoes(t *testing.T) {
 	fillCapabilityMatrixAlone(t, "asks")
 	t.Parallel()

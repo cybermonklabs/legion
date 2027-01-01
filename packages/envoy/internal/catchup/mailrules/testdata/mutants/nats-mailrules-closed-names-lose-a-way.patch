@@ -3,12 +3,12 @@
 # must fail: TestAWayThatWasSeenIsNotedWithItsName/closed_and_it_is_missing
 --- a/packages/envoy/internal/catchup/mailrules/names.go
 +++ b/packages/envoy/internal/catchup/mailrules/names.go
-@@ -109,7 +109,7 @@
+@@ -249,7 +249,7 @@
  	lacks := slices.DeleteFunc(slices.Clone(led), func(session string) bool { return stands[session] })
  	switch {
  	case n.ClosedAt != 0:
 -		waits = lacks
 +		waits = nil
  	case len(lacks) != 0 && len(n.Sessions) < NamesMax:
- 		var first []Name
+ 		var first []TakenNames
  		if len(n.Sessions) == 0 {

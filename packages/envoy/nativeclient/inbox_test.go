@@ -2433,7 +2433,7 @@ func TestInbox_TheSearchWasWrittenForEachFieldOfTheLibrary(t *testing.T) {
 		{boxRefusal{}, "boxCall store session left leftAs seq went reason"},
 		{mailbox{}, "messages session otherStore reading number shown stands reach more isBelow until pastGaps sentMost came nothingMissing"},
 		{messages{}, "store log known places began handled hostHad"},
-		{message{}, "end isHad copies"},
+		{message{}, "end isHad isHandedOver copies"},
 		{messageCopy{}, "spot store heardWith isPassed isShown isDoubted isOthers"},
 	} {
 		var has []string

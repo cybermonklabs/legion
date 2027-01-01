@@ -9,12 +9,13 @@ import type { DeliveryCapability, Message } from "../../api/types";
 import { heldField, heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { resetTextareaHistory, useTextareaHistory } from "../../hooks/textarea-history";
 import { useSending } from "../../hooks/useSending";
+import { ownWords } from "../../lib/own-words";
 import { pageComposer, pageFailedText, pageLineField } from "../../theme/classes";
 import { composerNameOf } from "../conversation/composer-names";
-import { deliveryModesOf } from "../conversation/delivery";
+import { deliveryCapabilities, deliveryModesOf } from "../conversation/delivery";
 import { deliveryPlan } from "../conversation/send-request";
-import { resetTextareaHistory, useTextareaHistory } from "../conversation/textarea-history";
 import { textareaListNewline } from "../conversation/textarea-list-keys";
 import { textareaListKey } from "../conversation/textarea-list-tab";
 import { useUnsentDrafts } from "../conversation/unsent-drafts";
@@ -26,7 +27,7 @@ import {
 } from "../refs/agent-registry";
 import { partyOfAddress } from "../refs/party-mention";
 import { roleHolders } from "../refs/role-holders";
-import { ownWords, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
+import { useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
 import { type ThreadMessage, threadMessageWrite } from "../threads/thread-message-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { MESSAGE_WORDS } from "./message-words";
@@ -92,7 +93,7 @@ export function MessageBox({
   const { agents, current } = useAgentStates(addressNames([target]), false);
   const recipient = current && target !== undefined ? listedRecipient(agents, target) : undefined;
   const takesNoMessage =
-    recipient !== undefined && deliveryModesOf(recipient.capabilities ?? []).length === 0;
+    recipient !== undefined && deliveryModesOf(deliveryCapabilities(recipient)).length === 0;
   const write = useKeyedWrite<Message, MessagePress, unknown, ThreadMessage>({
     detail: (press) => ({ body: press.body, issueKey }),
     inline: true,
