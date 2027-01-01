@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
@@ -38,11 +39,21 @@ type listenersRecord struct {
 	refused rolePassLifetime
 }
 
-func startListenersRecord(ctx context.Context, delivery *sessionDelivery, client *bus.Client, clk clock.Clock, logger *logging.Logger) <-chan struct{} {
+func servesNoSession(cfg config.Service) string {
+	switch {
+	case cfg.NoSessionConsumerGrant:
+		return bus.NoSessionConsumerGrantEnvVar + " says that this is the listener beside Dispatch"
+	case cfg.HostListener:
+		return bus.ListenerRoleEnvVar + "=" + bus.ListenerRoleHost + " says that this is a host's listener"
+	}
+	return ""
+}
+
+func startListenersRecord(ctx context.Context, cfg config.Service, client *bus.Client, clk clock.Clock, logger *logging.Logger) <-chan struct{} {
 	done := make(chan struct{})
-	if delivery.configuredNoGrant() {
-		logger.Info("listeners' record not written: " + bus.NoSessionConsumerGrantEnvVar +
-			" says that this is the listener beside Dispatch, which serves no session, and its record would hide a stop of the listeners that do")
+	if why := servesNoSession(cfg); why != "" {
+		logger.Info("listeners' record not written: " + why +
+			", which serves no session, and its record would hide a stop of the listeners that do")
 		close(done)
 		return done
 	}

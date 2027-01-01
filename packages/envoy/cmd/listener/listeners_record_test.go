@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -130,7 +131,7 @@ func (s *timedPresence) listener(t *testing.T, url string) *timedListener {
 	t.Cleanup(client.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	logs := &logtest.Buffer{}
-	done := startListenersRecord(ctx, &sessionDelivery{}, client, s.clock, logging.NewWithWriter("test-machine", logs))
+	done := startListenersRecord(ctx, config.Service{}, client, s.clock, logging.NewWithWriter("test-machine", logs))
 	stop := func() {
 		cancel()
 		testwait.Receive(t, "the listener to stop writing the record", done)
@@ -242,7 +243,7 @@ func TestAListenerCutOffTheHubWritesNoRecordAndShowsTheBreakOnceItIsBack(t *test
 	}
 }
 
-func TestTheListenerBesideDispatchWritesNoRecordOfTheListeners(t *testing.T) {
+func TestAListenerThatServesNoSessionWritesNoRecordOfTheListeners(t *testing.T) {
 	t.Parallel()
 	s := startTimedPresence(t)
 	client, err := bus.Connect([]string{s.url}, bustest.Answered(t)...)
@@ -250,21 +251,28 @@ func TestTheListenerBesideDispatchWritesNoRecordOfTheListeners(t *testing.T) {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	logs := &logtest.Buffer{}
-	done := startListenersRecord(t.Context(), &sessionDelivery{noConsumerGrant: true}, client, s.clock, logging.NewWithWriter("test-machine", logs))
-	testwait.Eventually(t, "the listener to write the record or to leave it", func() bool {
-		select {
-		case <-done:
-			return true
-		default:
-			return s.record(t).Revision != 0
-		}
-	})
-	if record := s.record(t); record.Revision != 0 {
-		t.Fatalf("the listener beside Dispatch wrote %+v", record)
-	}
-	if lines := logLines(logs.String(), recordNotWrittenLine); len(lines) != 1 || !strings.Contains(lines[0], bus.NoSessionConsumerGrantEnvVar) {
-		t.Fatalf("the listener beside Dispatch logged %q, want one line that names %s", lines, bus.NoSessionConsumerGrantEnvVar)
+	for setting, cfg := range map[string]config.Service{
+		bus.NoSessionConsumerGrantEnvVar: {NoSessionConsumerGrant: true},
+		bus.ListenerRoleEnvVar:           {HostListener: true},
+	} {
+		t.Run(setting, func(t *testing.T) {
+			logs := &logtest.Buffer{}
+			done := startListenersRecord(t.Context(), cfg, client, s.clock, logging.NewWithWriter("test-machine", logs))
+			testwait.Eventually(t, "the listener to write the record or to leave it", func() bool {
+				select {
+				case <-done:
+					return true
+				default:
+					return s.record(t).Revision != 0
+				}
+			})
+			if record := s.record(t); record.Revision != 0 {
+				t.Fatalf("the listener wrote %+v", record)
+			}
+			if lines := logLines(logs.String(), recordNotWrittenLine); len(lines) != 1 || !strings.Contains(lines[0], setting) {
+				t.Fatalf("the listener logged %q, want one line that names %s", lines, setting)
+			}
+		})
 	}
 }
 
@@ -283,7 +291,7 @@ func TestAListenerWritesTheRecordFromTheSignInThatGrantsItAndIsReadyAllTheTime(t
 	}
 	t.Cleanup(client.Close)
 	conn, clk, logs := client.Connection(), clocktest.New(time.Now()), &logtest.Buffer{}
-	startListenersRecord(t.Context(), &sessionDelivery{}, client, clk, logging.NewWithWriter("test-machine", logs))
+	startListenersRecord(t.Context(), config.Service{}, client, clk, logging.NewWithWriter("test-machine", logs))
 
 	rests := func(what string) {
 		t.Helper()

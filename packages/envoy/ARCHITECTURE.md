@@ -605,7 +605,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The answers of a session are the exception: they close for a session that `session_projects`, `session_reached_projects`, a credential that it used (`agent_sessions`) or the listener's stored list places in a private project hidden from the reader, and never for the session itself.
   A personal token proves a person and not a session, so a stricter rule would take its own answers from an agent that works with one.
   The same rule leaves a post on a file of such a session's conversation out of the answers of another session that the post was delivered to.
-  The unsubscribe requests of a session close by that rule too, to each caller whose credential proves no session, but not for a session that a broker token proved last for the caller's own person: its program has to end what it follows in a project that this person no longer sees.
+  The unsubscribe requests of a session close by that rule too, to each caller whose credential proves no session, but not for a session that now acts for the caller's own person: its program has to end what it follows in a project that this person no longer sees.
   For the same callers the list of any other session leaves out a request about an issue or a document of a private project that they may not read.
   Each direct message in the answers goes by its parties (`access.DirectMessageClause`), as in the conversation itself.
   The answers of a session of which Dispatch has no record close as well, to every caller that names a person but the session itself and a personal token (`sessionanswers.Unfound`).
@@ -1283,7 +1283,7 @@ The four share one module, which pins their dependency versions, and one image; 
   For a converted merger or a retro, it checks the repository name, the number and the head.
   A retro with an assigned pull request launches, at its first launch or after an ended one, only while that pull request's head holds the approved report or the work it serves is delivered.
   A converted merger moves to a new head only when that head holds the report of the producer whose result binds the pull request, or is a merge of main that carries that report, and only while that producer's pass stands: the merge gate sends that producer back to an ordinary new commit, a stale pass offers its task again, and two writers must not work on one branch.
-  A merger that a plan names, and not the import, keeps the rules of an ordinary task, also when its name starts with `converted-`: Dispatch knows a converted merger by the id that the import gives it, `converted-` and a UUID.
+  A merger that a plan names, and not the import, keeps the rules of an ordinary task, whatever its name: Dispatch knows a converted merger by the stored import, or the import continuation, that holds its attempt, or the converted merger's attempt of the same task that its attempt follows (as when the task is opened again, also under a later plan version), not by its id.
   At that launch a converted merger keeps the ended launch's workspace and place key, and takes only the pull request's present head.
   At an unchanged head the daemon opens the imported worktree again.
   At a new head the daemon makes the merger a copy of its own at that head, since it opens an imported worktree only at the imported launch's place key and revision.
@@ -1479,9 +1479,13 @@ The four share one module, which pins their dependency versions, and one image; 
   A release of `pg_textsearch` that drops the setting and keeps its prefix reserved makes PostgreSQL refuse every search of the present, so an update of the extension checks that the setting is still there.
 
 - The tables of personal tokens (`agent_tokens`, `agent_read_tokens`) hold every person's tokens, so the routes that list, make, change and revoke tokens touch only the rows of the acting person, each under an owner rule of its declaration.
-  One route is the exception: an administrator's revoke ends the token that it names, whoever's it is, under the rule `store.OwnerRevokesAnyPersonalToken`, and its answer says nothing of the token.
+  One route is the exception: `DELETE /api/v2/tokens/{id}` ends a token of the acting person, and for an administrator the token that it names, whoever's it is, under the rule `store.OwnerRevokesAnyPersonalToken`.
+  It answers every id that the caller may not end as it answers an id that is no token.
+  It judges the caller before it reads what an `Idempotency-Key` holds, so what another credential of the same person sent under that key changes nothing for a refused caller.
+  Two general rules still can: in a named invocation a refusal lists the person's own earlier steps, and a `Dispatch-Going-Run` header that names no live run of the caller is judged before this, with a look at the key.
   It gives the administrator no access to the projects of the token's owner.
-  A credential that lists projects cannot use it, an administrator's own included, since an agent that was set up for one project could otherwise end anybody's token.
+  An administrator's credential that lists projects, or that lost every project it listed, ends only their own tokens there, since an agent that was set up for one project could otherwise end anybody's.
+  So does one that holds `approve` alone.
   A personal token that lists projects makes a writing token only with a list, and gives a token without a list only scopes that the changed token already holds, so it can neither make nor widen a token that this limit does not bind.
   Owner and administrator revokes share one function and invalidate the same identity-cache entry; a repeated revoke preserves the first revoker and time, while an earlier build's revoke keeps its unknown revoker.
   Where an answer needs a token's name or scopes that its own record lacks, `asks` reads them through `access` from the reader's own rows, under a rule that the route declares, so a record that names another person's token gives neither.
@@ -1498,6 +1502,15 @@ The four share one module, which pins their dependency versions, and one image; 
   `goingplan.PlanOf` takes a login, so for a caller it is called only behind such a read.
   The worker that holds a run's lease reads without that condition (`ReadLeased`, `ReadContext`, `EarlierTurns`, `PlanOf`), because what the worker writes is held to whoever reads the run.
   `asked_by` names the personal token that asked, since every personal token of a person writes as the same author; in `going_requests` it can also name a session.
+
+- The reference graph is the one source of who asked the command bar, when, in which project and in which conversation.
+  `going_requests` and `going_runs` repeat only what a list, a limit or the row's protection needs, and the database keeps these columns: it fills them from the graph at the insert, and at the end of the transaction it refuses a row that differs from the graph or has no node.
+  So the server writes the node before the row and names no value for such a column, and no other SQL works one out.
+  A short answer and its parts are read from the graph alone, through the views `going_request_facts` and `going_request_parts`; their other columns and `going_events` are written for a server of the release before.
+  Only three parts of the server read those: the graph's backfill, its census, and the write of a part where a server of the release before left the answer without a node (`graphstore.WriteRun`).
+  An answer whose `going_requests` row is gone is answered to nobody, although its node can still be there: the rows that say what the answer quotes went with that row.
+  A writer of a part locks the run's node first, because the newest part of the graph decides the next number and whether the answer has ended.
+  `internal/dispatch/store/README.md`, "Columns that repeat a fact of the graph", holds the rules and says how to add such a column.
 
 - Each function that a trigger runs to keep `priority_members`, and each function it calls, runs as its owner, with `search_path` set to `pg_catalog, public, pg_temp` (`pg_temp` last, so a caller's temporary schema names no type or table a body reads) and every table named with its schema, so a writer whose row security shows it some projects still computes the projection from every issue.
   Those triggers are on `issues` and `priority_tuples`, except the one that keeps `newest_event_hour`, which is on `priority_members` itself.
@@ -3379,7 +3392,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   For a session whose presence the read service writes, the age that `SessionPresence.StateAt` judges by is not enough: a missing or old presence says that the session is away only while the service's own record was stored at most 90 seconds from the reader's clock, before or after it, and counts from at least 300 seconds ago (`presence.ServiceRecord.AbsenceKnown`).
   Otherwise the presence is unknown, since the service may have been away itself.
   The listeners of a stack share one record of the same form under a key of their own (`native.ListenersKey`), so that a reader can tell a stop of all of them from sessions that have gone.
-  Each listener writes it while it reaches the store, also with no session, except the one beside Dispatch, which serves no session and would hide a stop of the others.
+  Each listener writes it while it reaches the store, also with no session, except the one beside Dispatch and a host's, which serve no session and would hide a stop of the others.
 
 - `tests/models/way-a` is the model of fan-out, which copies each message of the log into the mailbox of every session that it is for: it holds the order of fan-out's writes, the takeover of a slice, and what each loss leaves behind.
   `modelreplay/waya` reads a trace of that model's module `wayA` into Go values, and gives each step to the part of the code that is attached for it.
@@ -3855,6 +3868,27 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A server that asks the view reads each text right on both sides of that migration; one that asks the table takes a block with such a text for removed.
   That release computes `text` from the version, so a read takes it only for a row it gives, ranks or compares: `present` says whether the block stood, `text_sha256` compares two texts, and `opening` is a text's first 300 characters.
   The view has `security_invoker`, so its caller needs the right to the table, and a row policy there judges the caller.
+
+- The server writes the block index of a document in batches, each a commit of its own under the owner's lock (`runBlockPass` in `internal/dispatch/docs/block_index_pass.go`), so between two of them the rows of the document are of two versions.
+  The last batch alone writes the blocks of the types that the issue tree lists (`refs.IssueTreeBlockTypes`) with their links, the position of a block that only moved, the references of the document, and the version at which the index stands (`document_block_versions`).
+  A reader that takes only those blocks, as coverage and the lists of the tree do, sees the index of one version and asks nothing first.
+  A reader that needs every row, as the Plan list does, asks first whether the index stands at the newest version.
+  A type whose blocks a reader takes for a complete list belongs in `refs.IssueTreeBlockTypes`.
+  A batch commits only while the block schema that its pass began to read under is still served; after an install the document stays owed, and the next pass writes again each block that the new schema spells otherwise.
+  A write that would hold the owner's lock for much of an index leaves the blocks of its version to the pass (`indexPart` in `internal/dispatch/docs/reference_excerpts.go`).
+  An upload and a settlement do so where the version holds over 2,000 blocks, and where its index takes over 4,000 rows and links, as when a large document loses most of its blocks.
+  An edit does so where an index of over 2,000 blocks is still owed, and where its own changes take over 500 rows and links; else the blocks that it adds can be named at once.
+  Such a write notifies `dispatch_block_index_owed` in its transaction, so the pass starts at the commit; the tick every 30 seconds finds what a lost notice left.
+  While the index stands behind the newest version, coverage, an issue's decisions, an approval request's answer and the issue tree name the document in `index_owed`, a reference's target carries `index_owed` beside its name, and a recorded result counts for a check only by the words of the stored version.
+  The pass that completes such an index appends `references.published`, also where it has no link to publish, and an open page then reads those answers again.
+
+- A bullet or ordered list keeps its row of the block index where only its marker changed (`HoldsBlockText` in `internal/dispatch/refs/blocks.go`), since the renderer alternates the markers of lists that follow one another, so one new list changes those of every list below it.
+  So the stored `text_sha256` of a list can be the sum of its text with the other marker, and a reader that finds a block by that sum compares through `HoldsBlockText` or `FirstMarkerSum`.
+
+- Compaction folds the stored edits of a document that are more than 2 minutes old into one row, but no further than the end of the newest version: the last stored edit before the first one after the version's place (`artifact_versions.doc_update_version`) that changed the text (`doc_updates.content_changed`).
+  The edits up to that end give the text of the version with the block ids that came after its place, so a pass can index the version while somebody types on (`readVersionDocument` in `internal/dispatch/docs/version_document.go`).
+  Compaction keeps that end until a newer version stands, or until the first edit after it is 15 minutes old (`compactMaxTailAge`), which bounds the stored edits of a document that gets no version.
+  `foldPointSQL` and `checkCompaction` read that point from one piece of SQL (`heldEditSQL`): with two different points the queue would try a document, fold nothing and forget it.
 
 - A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
   The read service asks its gate before it takes a list, before it answers for a session's mail and before it compares the lists.

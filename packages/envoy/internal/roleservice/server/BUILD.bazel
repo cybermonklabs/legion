@@ -4,7 +4,11 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 PLAIN_CASES = ["TestTheBuiltProgramsPassARoleSendOn"]
 
 # keep
-SIDES_CASES = ["TestTheBuiltProgramsFollowWhoServesARole"]
+SIDES_CASES = {
+    "server_sides_cases_test": "TestTheBuiltProgramsFollowWhoServesARole",
+    "server_sides_listener_stop_test": "TestTheBuiltProgramsServeARoleAfterAStopOfTheListenersServer",
+    "server_sides_service_stop_test": "TestTheBuiltProgramsServeARoleAfterAStopOfTheRoleServicesServer",
+}
 
 go_library(
     name = "server",
@@ -60,7 +64,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(PLAIN_CASES + SIDES_CASES),
+        anchored(PLAIN_CASES + SIDES_CASES.values()),
     ],  # keep
     embed = [":server"],
     deps = [
@@ -136,32 +140,36 @@ go_test_part(
 )
 
 # keep
-go_test_part(
-    name = "server_sides_cases_test",
-    size = "medium",
-    of = "server_test",
-    args = [
-        "-test.run",
-        anchored(SIDES_CASES),
-    ],
-    data = [
-        "//packages/envoy/cmd/cipherd",
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/cmd/role-service",
-    ],
-    env = {"ENVOY_TEST_BINARIES": json.encode([
-        {
-            "command": command,
-            "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath %s)" % label,
-            }],
-        }
-        for command, label in {
-            "broker": "//packages/envoy/cmd/cipherd",
-            "envoy-listener": "//packages/envoy/cmd/listener",
-            "envoy-role-service": "//packages/envoy/cmd/role-service",
-        }.items()
-    ])},
-    services = ["postgres"],
-)
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "server_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        data = [
+            "//packages/envoy/cmd/cipherd",
+            "//packages/envoy/cmd/listener",
+            "//packages/envoy/cmd/role-service",
+        ],
+        env = {"ENVOY_TEST_BINARIES": json.encode([
+            {
+                "command": command,
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath %s)" % label,
+                }],
+            }
+            for command, label in {
+                "broker": "//packages/envoy/cmd/cipherd",
+                "envoy-listener": "//packages/envoy/cmd/listener",
+                "envoy-role-service": "//packages/envoy/cmd/role-service",
+            }.items()
+        ])},
+        services = ["postgres"],
+    )
+    for name, test in SIDES_CASES.items()
+]

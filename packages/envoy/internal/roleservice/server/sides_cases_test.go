@@ -33,9 +33,7 @@ const (
 
 func TestTheBuiltProgramsFollowWhoServesARole(t *testing.T) {
 	t.Parallel()
-	p := startProgramsOn(t, hubServers, func(servers []string) string { return strings.Join(servers, ",") })
-	p.awaitEveryCopy(t)
-	holder := p.register(t, "epoch-1")
+	p, holder := startSides(t)
 
 	t.Run("listener", func(t *testing.T) { p.eachActOnce(t, holder, false) })
 	p.leaveTo(t, roles.Group{Side: roles.GroupService})
@@ -47,9 +45,32 @@ func TestTheBuiltProgramsFollowWhoServesARole(t *testing.T) {
 	t.Run("moving", func(t *testing.T) { p.nothingMoves(t, holder, role) })
 	p.leaveTo(t, roles.Group{Side: roles.GroupService})
 	p.requireHolder(t, role, holder, epoch)
+}
 
-	t.Run("the-listeners-server-stops", func(t *testing.T) { p.eachActAfterAStop(t, holder, listenersConnection) })
-	t.Run("the-role-services-server-stops", func(t *testing.T) { p.eachActAfterAStop(t, holder, roleStoresConnection) })
+func TestTheBuiltProgramsServeARoleAfterAStopOfTheListenersServer(t *testing.T) {
+	t.Parallel()
+	actsAfterAStop(t, listenersConnection)
+}
+
+func TestTheBuiltProgramsServeARoleAfterAStopOfTheRoleServicesServer(t *testing.T) {
+	t.Parallel()
+	actsAfterAStop(t, roleStoresConnection)
+}
+
+func startSides(t *testing.T) (*programs, *session) {
+	t.Helper()
+	p := startProgramsOn(t, hubServers, func(servers []string) string { return strings.Join(servers, ",") })
+	p.awaitEveryCopy(t)
+	return p, p.register(t, "epoch-1")
+}
+
+func actsAfterAStop(t *testing.T, connection string) {
+	t.Helper()
+	p, holder := startSides(t)
+	p.leaveTo(t, roles.Group{Side: roles.GroupService})
+	role := p.role(openProject)
+	epoch := p.takes(t, holder, role)
+	p.eachActAfterAStop(t, holder, connection)
 	p.requireHolder(t, role, holder, epoch)
 }
 
@@ -206,10 +227,6 @@ func (p *programs) eachActAfterAStop(t *testing.T, holder *session, connection s
 	now := p.heldRoles(t, holder)
 	require.Subset(t, now, []string{held, taken}, "the list once every act succeeded")
 	require.NotContains(t, now, given, "the list once every act succeeded")
-
-	p.cluster.Servers[at].Start(t)
-	p.cluster.AwaitReady(t)
-	p.awaitEveryCopy(t)
 }
 
 // awaitEveryCopy returns once each stream that a program uses has a current copy on each server.

@@ -33,15 +33,13 @@ var GoingHitOfForTest = goingHitOf
 
 var GoingNamedIssuesForTest = goingNamedIssues
 
-var GoingRowlessRunsForTest = goingRowlessRuns
-
 var GoingRunIsTheCallersForTest = GoingRunIsTheCallers
 
 var GoingRunStateOfForTest = goingRunStateOf
 
 type GoingRunWithPlanForTest = goingRunWithPlan
 
-var GoingRunsPastTheHourForTest = goingRunsPastTheHour
+const GoingRunsPastTheHourForTest = goingRunsPastTheHour
 
 const GoingStreamPollForTest = goingStreamPoll
 

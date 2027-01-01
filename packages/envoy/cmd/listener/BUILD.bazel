@@ -2063,6 +2063,7 @@ bun_build(
 go_test_part(
     name = "listener_client_claims_test",
     size = "small",
+    timeout = "short",
     of = "listener_test",
     args = [
         "-test.run",
