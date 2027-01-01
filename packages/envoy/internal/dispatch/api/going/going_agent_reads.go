@@ -51,6 +51,7 @@ func (a *AgentListener) githubRead(ctx context.Context, request agentwire.CallRe
 			return agentwire.CallAnswer{}, mapped, refusal
 		}
 		read.add(sourceProject, project)
+		read.add(sourceRepo, repo)
 		mapped = append(mapped, project)
 		token, err := a.S.Deps.GitHub.RepositoryToken(ctx, owner, name)
 		if err != nil {
@@ -230,20 +231,20 @@ func (w GoingWebReader) read(ctx context.Context, address string) (agentwire.Cal
 	}}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
-		w.logger().Warn("dispatch: a web read's request could not be built", "error", err)
+		w.logger().Warn("dispatch: a web read's request could not be built", "host", parsed.Host)
 		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentBadRequest, "%q is no address the server can read", address)
 	}
 	response, err := client.Do(request)
 	var refused goingAddressRefused
 	switch {
 	case errors.As(err, &refused):
-		w.logger().Warn("dispatch: a web read reached an address that is not public", "address", address, "reached", refused.address)
+		w.logger().Warn("dispatch: a web read reached an address that is not public", "host", parsed.Host, "reached", refused.address)
 		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentAddressRefused,
 			"the read of %s reached a loopback, private, link-local or metadata address, so it was not read", address)
 	case err != nil && ctx.Err() != nil:
 		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentWebFailed, "%s did not answer within %s", address, w.limit)
 	case err != nil:
-		w.logger().Warn("dispatch: a web read failed", "address", address, "error", err)
+		w.logger().Warn("dispatch: a web read failed", "host", parsed.Host)
 		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentWebFailed, "%s did not answer the read", address)
 	}
 	defer func() { _ = response.Body.Close() }()
@@ -255,7 +256,7 @@ func (w GoingWebReader) read(ctx context.Context, address string) (agentwire.Cal
 	case err != nil && ctx.Err() != nil:
 		answer.Cut = true
 	case err != nil:
-		w.logger().Warn("dispatch: a web read's body failed", "address", address, "error", err)
+		w.logger().Warn("dispatch: a web read's body failed", "host", parsed.Host)
 		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentWebFailed, "%s stopped sending its page", address)
 	}
 	return answer, nil
