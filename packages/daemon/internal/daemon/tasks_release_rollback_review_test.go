@@ -1,0 +1,196 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+// The release before left task a at its tester, step 2 of the owner's plan implementer, tester,
+// reviewer, and this release imported it. A rollback ran the release before again, as
+// continueEarlierTester rolls one back: it ended the tester's run with a pass at the implementer's
+// head, moved the task to its review, and started the reviewer at that head, as each start does
+// with the totals it read of the reviewer's launches and the run's step record queued for
+// Dispatch. The next boot of this release captures the review as a continuation of the import
+// and delivers the step record. Dispatch's publisher had recorded the checks at that head before
+// the upgrade, none of them for the pull request, and the recorded checks decide a tester's report
+// (workflowstore's TestingDecision). So Dispatch passes the tester's report, accepts the
+// continuation, and the reviewer goes on.
+func TestAReviewTheReleaseBeforeStartedInARollbackGoesOnAfterTheTestersPass(t *testing.T) {
+	t.Parallel()
+	b := seedRolledBackReview(t, false)
+	b.r.boot()
+	if !testwait.Holds(stepRecordsWait, time.Second, b.continued) {
+		t.Fatalf("Dispatch took no continuation of the review %s of %s within %s: Dispatch holds the tester's attempt %s with a "+
+			"report: %t; the daemon's tries of the continuation: %q", b.pending, b.r.key, stepRecordsWait, b.tester, b.testerReported(), b.refusals())
+	}
+	if !b.testerReported() {
+		t.Fatalf("Dispatch took the continuation of the review %s of %s, but holds the tester's attempt %s with no report",
+			b.pending, b.r.key, b.tester)
+	}
+	b.r.awaitLaunch(b.r.token(claim.RoleReviewer))
+}
+
+type rolledBackReview struct {
+	r       *leftIssueRig
+	tester  string
+	pending string
+	head    string
+}
+
+func seedRolledBackReview(t *testing.T, anotherHead bool) *rolledBackReview {
+	t.Helper()
+	ctx := context.Background()
+	left := leftIssue{source: record.PlanSourceOwner, task: "a", steps: []string{"implementer", "tester", "reviewer"}, place: 2}
+	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), left)
+	r.boot()
+	b := &rolledBackReview{r: r}
+	for _, attempt := range r.importedWorkflow().Attempts {
+		if attempt.LegacyPlace == 2 && attempt.Current && attempt.Report == nil {
+			b.tester = attempt.ID
+		}
+	}
+	if b.tester == "" {
+		t.Fatalf("the first import of %s holds no current tester's attempt without a report", r.key)
+	}
+	r.d.stop()
+	back, err := migrations.WayBack(migrations.RetainedTaskHistory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := func(what, statement string, args ...any) {
+		t.Helper()
+		if _, err := r.st.Pool().Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("write %s of %s in the release before's columns: %v", what, r.key, err)
+		}
+	}
+	exec("the way back to "+fmt.Sprint(migrations.RetainedTaskHistory-1), back)
+	branch := claim.IssueBranch(r.key)
+	if err := r.st.Pool().QueryRow(ctx, `select handoff_commit from phases where issue = $1 and role = 'implementer'`, r.key).Scan(&b.head); err != nil {
+		t.Fatalf("read the implementer's head of %s: %v", r.key, err)
+	}
+	if anotherHead {
+		b.head = r.repo.Commit(t, branch, map[string]string{r.key + "-tested.txt": "the tester's change\n"}, r.key+": the tester's change")
+	}
+	b.publishedChecks()
+	tester, reviewer := r.token(claim.RoleTester), r.token(claim.RoleReviewer)
+	testerSession, reviewerSession := r.sessions[claim.RoleTester], "ses_reviewer_"+strings.ToLower(r.key)
+	const handoff = "5b2f8c1e-0d4a-4e7b-9a63-2f1c8d7e6a50"
+	exec("the end of the tester's run", `update step_starts set run = 'ended', end_commit = $2,
+		record = record || jsonb_build_object('result', 'passed', 'report', $3::text, 'session', $4::text, 'ended_at', now(), 'endCommit', $2::text)
+		where issue = $1 and kind = 'step' and place = 2`, r.key, b.head, handoff, testerSession)
+	exec("the tester's handoff", `update phases set completed_at = now(), verdict = 'pass', handoff_commit = $2,
+		handoff_record = $3, handoff_version = 1, handoff_report = '{}', handoff_session = $4, summary = 'Tested.'
+		where issue = $1 and role = 'tester'`, r.key, b.head, handoff, testerSession)
+	exec("the tester's idle claim", `update claims set state = 'idle' where token = $1`, string(tester))
+	exec("the move of task a to its review", `update plan_tasks set position = 3 where issue = $1 and task = 'a'`, r.key)
+	var artifact string
+	if err := r.st.Pool().QueryRow(ctx, `select artifact_id from issue_plans where issue = $1`, r.key).Scan(&artifact); err != nil {
+		t.Fatalf("read the plan of %s: %v", r.key, err)
+	}
+	version := record.PlanVersion{Issue: r.key, Generation: 1, Source: record.PlanSourceOwner, ArtifactID: artifact, Version: 1}
+	step := record.PlanStep{Issue: r.key, Generation: 1, Task: "a", Position: 3, Role: "reviewer", Type: "review", Agent: "reviewer"}
+	entered := r.releaseBeforeTask(3)
+	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := putLegacyStepRun(ctx, tx, version, branch, legacyStepRun{Step: step, Claim: reviewer, Starts: 1,
+			Entry:     record.RunEntry{Entry: 1, Task: entered, Given: entered, From: phase.Phase(r.enteredFrom(3))},
+			StartedAt: time.Now().UTC().Truncate(time.Microsecond), Mark: record.RunOpen, StartCommit: b.head, Session: reviewerSession}); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update step_starts set start_totals = $2::jsonb where issue = $1 and kind = 'step' and place = 3`,
+			r.key, releaseBeforeStartTotals); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			select 'step_record', issue, record, 0, now(), '' from step_starts where issue = $1 and kind = 'step' and place = 3`, r.key)
+		return err
+	}); err != nil {
+		t.Fatalf("open the reviewer's run of %s with its start's totals and its step record queued for Dispatch: %v", r.key, err)
+	}
+	exec("the reviewer's row", `insert into phases (issue, role, claim, entry, step_task, step_place, verdict, handoff_commit)
+		values ($1, 'reviewer', $2, 1, 'a', 3, '', '')`, r.key, string(reviewer))
+	exec("the reviewer's claim", `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry, given_entry)
+		values ($1, $2, $3, $3, 'reviewer', 1, $4, $5, 'working', 0, 0, 0, 0, 1, 1, 1)`,
+		string(reviewer), r.project, r.key, reviewerSession, sessionFile(reviewerSession))
+	writePrompt(t, r.cfg, reviewer)
+	r.keepSessionFile(r.key, reviewerSession)
+	if _, err := r.st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the store of %s forward again: %v", r.key, err)
+	}
+	if err := r.st.Pool().QueryRow(ctx, `select run::text from task_workflow_continuations where issue = $1`, r.key).Scan(&b.pending); err != nil {
+		t.Fatalf("the migration captured no continuation of the review of %s: %v", r.key, err)
+	}
+	rebindHeldPorts(t, &r.cfg)
+	return b
+}
+
+func (b *rolledBackReview) continued() bool {
+	b.r.t.Helper()
+	var accepted bool
+	if err := b.r.st.Pool().QueryRow(context.Background(), `select receipt is not null from task_workflow_continuations
+		where issue = $1 and run = $2::uuid`, b.r.key, b.pending).Scan(&accepted); err != nil {
+		b.r.t.Fatalf("read the continuation %s of %s: %v", b.pending, b.r.key, err)
+	}
+	return accepted
+}
+
+func (b *rolledBackReview) testerReported() bool {
+	b.r.t.Helper()
+	snapshot, err := typedPlanDispatchClient(b.r.t, b.r.cfg).WorkflowSnapshot(context.Background(), b.r.key)
+	if err != nil {
+		b.r.t.Fatalf("read Dispatch's workflow of %s: %v", b.r.key, err)
+	}
+	for _, attempt := range snapshot.Attempts {
+		if attempt.ID == b.tester {
+			return attempt.Report != nil && attempt.Report.Facts.Verdict == "pass" && attempt.Report.Facts.Commit == b.head
+		}
+	}
+	return false
+}
+
+func (b *rolledBackReview) refusals() []string {
+	b.r.t.Helper()
+	var tries []string
+	for _, line := range loggedLines(b.r.t, b.r.logs.String(), "could not reconcile a task issue") {
+		if line["issue"] == b.r.key {
+			tries = append(tries, fmt.Sprint(line["error"]))
+		}
+	}
+	return tries
+}
+
+func (b *rolledBackReview) publishedChecks() {
+	t, ctx := b.r.t, context.Background()
+	t.Helper()
+	var repo string
+	var number int64
+	if err := b.r.st.Pool().QueryRow(ctx, `select repo, number from pull_requests where issue = $1`, b.r.key).Scan(&repo, &number); err != nil {
+		t.Fatalf("read the pull request of %s: %v", b.r.key, err)
+	}
+	conn, err := pgx.Connect(ctx, b.r.dispatch.database)
+	if err != nil {
+		t.Fatalf("connect to Dispatch's database: %v", err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, `insert into check_state_sets (issue_key, repo, head_sha, checks, pull_requests, event_seq, verification_serial)
+		values ($1, $2, $3, '{}', $4, 1, 1)`, b.r.key, repo, b.head, []int64{number}); err != nil {
+		t.Fatalf("record the checks Dispatch's publisher held for %s at %s: %v", b.r.key, b.head, err)
+	}
+	if _, err := conn.Exec(ctx, `insert into check_state_serials (issue_key, serial, verification_serial) values ($1, 1, 1)
+		on conflict (issue_key) do update set serial = excluded.serial, verification_serial = excluded.verification_serial,
+			basis_owed = null, parent_verification_owed = null`, b.r.key); err != nil {
+		t.Fatalf("record the check serial of %s in Dispatch's database: %v", b.r.key, err)
+	}
+}
