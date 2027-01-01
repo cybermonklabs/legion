@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -89,7 +90,7 @@ type RuleStep struct {
 
 func (step *RuleStep) Send(standIn, value string) {
 	filled := StepPath{}
-	for _, name := range PatternWildcards(step.Route.Pattern) {
+	for _, name := range routing.PatternWildcards(step.Route.Pattern) {
 		filled[name] = strings.ReplaceAll(step.Path.PathValue(name), standIn, value)
 	}
 	step.Path, step.SentPath = filled, strings.ReplaceAll(step.SentPath, standIn, value)

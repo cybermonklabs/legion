@@ -172,7 +172,7 @@ func (s *server) writeLauncherCredentials(w http.ResponseWriter, r *http.Request
 }
 
 // revokeLauncherCredential ends a machine login as the person the caller names
-// (enroll.Service.RevokeCredential, through revokeCredentialAs): a service's as anyone signed in, a
+// (enroll.Service.RevokeCredential): a service's as anyone signed in, a
 // person's machine's as the person who approved it, and a person's pod login as the person
 // BROKER_POD_OPERATORS maps the pod's account to, and as nobody else, although such a login
 // carries a service and a subject. A person Dispatch calls a restricted member ends their own
@@ -196,27 +196,23 @@ func (s *server) revokeLauncherCredential(w http.ResponseWriter, r *http.Request
 		return
 	}
 	slog.Info("machine login revocation requested", answer.ClipFields([]any{"caller", callerName, "approver", body.Approver, "credential", id})...)
-	revoke, by := s.deps.Enroll.RevokeCredential, record.HumanActor(body.Approver)
+	var err error
 	switch {
 	case operator != "":
-		revoke, by = s.deps.Enroll.RevokeOwnCredentialAsOperator, operator
+		err = s.deps.Enroll.RevokeOwnCredentialAsOperator(r.Context(), id, body.Approver, operator)
 	case s.machineLoginsOwnOnly(r, body.Approver, "revoke"):
-		revoke = s.deps.Enroll.RevokeOwnCredential
+		err = s.deps.Enroll.RevokeOwnCredential(r.Context(), id, body.Approver, record.HumanActor(body.Approver))
+	default:
+		err = s.deps.Enroll.RevokeCredential(r.Context(), id, body.Approver, record.HumanActor(body.Approver))
 	}
-	s.revokeCredentialAs(w, r, revoke, id, body.Approver, by)
+	answerCredentialRevoke(w, err)
 }
 
-// revokeCredentialAs ends machine login id, expired or not, with revoke on the word of person
-// (enroll.Service.RevokeCredential: a service's for anyone, a person's machine's for the person who
-// approved it, a person's pod login for the person BROKER_POD_OPERATORS maps the pod's account to;
-// RevokeOwnCredential and RevokeOwnCredentialAsOperator: a person's machine's and that person's pod
-// logins alone), recording by on every row it writes, as the actor or, for
-// RevokeOwnCredentialAsOperator, as the operator's account: no launcher proof signed with it
-// authenticates again, and every session it enrolled ends — a service's login's pods and a person's
-// pod among them — with their grants and pending requests. Revoking one already revoked answers the
-// same.
-func (s *server) revokeCredentialAs(w http.ResponseWriter, r *http.Request, revoke func(ctx context.Context, id, person, by string) error, id, person, by string) {
-	err := revoke(r.Context(), id, person, by)
+// answerCredentialRevoke answers the revoke of a machine login, expired or not, that returned err.
+// No launcher proof signed with a revoked login authenticates again, and every session it enrolled
+// has ended — a service's login's pods and a person's pod among them — with their grants and pending
+// requests. Revoking one already revoked answers the same.
+func answerCredentialRevoke(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, enroll.ErrNoCredential):
 		writeError(w, http.StatusNotFound, "NOT_FOUND", err.Error())

@@ -350,7 +350,7 @@ export function useListKeys<Row extends ListRow>({
     focusedRow,
     hand,
     hasRows: () => listRef.current?.querySelector(ROW_SELECTOR) != null,
-    navigate: (address) => navigate(address, { replace: false }),
+    navigate: (address, state) => navigate(address, { replace: false, state }),
     noteScroll: (scroller) => scroller.dispatchEvent(new Event(PANE_READER_MOVE)),
     openRow: (event, target) => {
       if (target !== undefined) openFocused({ kind: target }, event);

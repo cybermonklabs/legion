@@ -1,0 +1,417 @@
+# Rendered by envoy-infra from hub-shaped placeholder inputs.
+# Public keys only.
+accounts {
+  # The mail of sessions and of roles. Whoever may make a reader on one of these streams could have its copies delivered onto another's subjects, so only the repair's and the backup's users sit here.
+  MAILBOXES {
+    jetstream: enabled
+    exports: [
+      {"accounts": ["CATCHUP_STORE", "TOPOLOGY"], "service": "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail"}
+      {"accounts": ["CATCHUP_STORE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.catchup-old-mail"}
+      {"accounts": ["CATCHUP_STORE", "TOPOLOGY", "FANOUT"], "service": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"}
+      {"accounts": ["CATCHUP_STORE", "FANOUT"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES"}
+      {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.0.*.*.*"}
+      {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.1.*.*.*"}
+      {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.2.*.*.*"}
+      {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.3.*.*.*"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.CREATE.ENVOY_MAILBOXES"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.UPDATE.ENVOY_MAILBOXES"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.catchup-old-mail"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.catchup-old-mail.>"}
+      {"accounts": ["STEPDOWN"], "service": "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.>"}
+      {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES"}
+      {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES_0"}
+      {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES_1"}
+      {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES_2"}
+      {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES_3"}
+      {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.session.>"}
+      {"accounts": ["READER_MAILBOXES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
+      {"accounts": ["READER_MAILBOXES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.NAMES"}
+      {"accounts": ["READER_MAILBOXES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.LIST"}
+      {"accounts": ["READER_MAILBOXES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.INFO.*"}
+      {"accounts": ["READER_MAILBOXES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.NAMES.*"}
+      {"accounts": ["READER_MAILBOXES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.LIST.*"}
+      {"accounts": ["READER_MAILBOXES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.INFO.*.*"}
+      {"accounts": ["SESSION"], "stream": "envoy.live.session.*.*"}
+      {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.API"}
+    ]
+  }
+  # The leases alone, which decide who holds a role: no reader made on another store can write one.
+  ROLELEASES {
+    jetstream: enabled
+    exports: [
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_leases"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_leases"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.KV_envoy_role_leases"}
+      {"accounts": ["ROLE"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_role_leases.>"}
+      {"accounts": ["ROLE"], "service": "$JS.API.CONSUMER.DELETE.KV_envoy_role_leases.>"}
+      {"accounts": ["ROLE"], "service": "$JS.FC.KV_envoy_role_leases.>"}
+      {"accounts": ["ROLE"], "service": "$KV.envoy_role_leases.>"}
+      {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_role_leases"}
+      {"accounts": ["READER_ROLELEASES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
+      {"accounts": ["READER_ROLELEASES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.NAMES"}
+      {"accounts": ["READER_ROLELEASES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.LIST"}
+      {"accounts": ["READER_ROLELEASES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.INFO.*"}
+      {"accounts": ["READER_ROLELEASES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.NAMES.*"}
+      {"accounts": ["READER_ROLELEASES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.LIST.*"}
+      {"accounts": ["READER_ROLELEASES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.INFO.*.*"}
+      {"accounts": ["ROLE"], "stream": "_INBOX_envoy.role-storage.service.roleleases.>"}
+      {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.API"}
+    ]
+  }
+  # The succession of each role alone, apart from the leases, so a reader made on one reaches no key of the other.
+  ROLESUCCESSION {
+    jetstream: enabled
+    exports: [
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_succession"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_succession"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.KV_envoy_role_succession"}
+      {"accounts": ["ROLE"], "service": "$KV.envoy_role_succession.>"}
+      {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_role_succession"}
+      {"accounts": ["READER_ROLESUCCESSION"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
+      {"accounts": ["READER_ROLESUCCESSION"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.NAMES"}
+      {"accounts": ["READER_ROLESUCCESSION"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.LIST"}
+      {"accounts": ["READER_ROLESUCCESSION"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.INFO.*"}
+      {"accounts": ["READER_ROLESUCCESSION"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.NAMES.*"}
+      {"accounts": ["READER_ROLESUCCESSION"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.LIST.*"}
+      {"accounts": ["READER_ROLESUCCESSION"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.INFO.*.*"}
+      {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.API"}
+    ]
+  }
+  # The four buckets on which no program but the job that makes them may make a reader.
+  STORE {
+    jetstream: enabled
+    exports: [
+      {"accounts": ["CLIENTS", "CATCHUP_STORE", "ROLE", "TOPOLOGY", "STEPDOWN", "FANOUT", "READER_STORE"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$KV.envoy_session_records.>"}
+      {"accounts": ["CATCHUP_STORE", "TOPOLOGY", "FANOUT"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_records"}
+      {"accounts": ["CATCHUP_STORE", "FANOUT"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}
+      {"accounts": ["CATCHUP_STORE", "TOPOLOGY", "FANOUT"], "service": "$JS.API.STREAM.INFO.KV_envoy_fanout"}
+      {"accounts": ["CATCHUP_STORE", "FANOUT"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_outcomes"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes"}
+      {"accounts": ["ROLE"], "service": "$KV.envoy_role_outcomes.>"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.CREATE.KV_envoy_session_records"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.UPDATE.KV_envoy_session_records"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.CREATE.KV_envoy_fanout"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.UPDATE.KV_envoy_fanout"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-0"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-0"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-0.>"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-1"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-1"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-1.>"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-2"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-2"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-2.>"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-3"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-3"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-3.>"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-4"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-4"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-4.>"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-5"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-5"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-5.>"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-6"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-6"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-6.>"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-7"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-7"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-7.>"}
+      {"accounts": ["TOPOLOGY", "FANOUT"], "service": "$JS.API.STREAM.INFO.KV_envoy_fanout_liveness"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.CREATE.KV_envoy_fanout_liveness"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.UPDATE.KV_envoy_fanout_liveness"}
+      {"accounts": ["STEPDOWN"], "service": "$JS.API.CONSUMER.LEADER.STEPDOWN.KV_envoy_fanout.>"}
+      {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_session_records"}
+      {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_role_outcomes"}
+      {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_fanout"}
+      {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_fanout_liveness"}
+      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.newest.*.*"}
+      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.behind.*.*"}
+      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.place.*"}
+      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.owner.*"}
+      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.sign.*"}
+      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.loss.log"}
+      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.loss.mailboxes"}
+      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout_liveness.*"}
+      {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout_liveness"}
+      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-0"}
+      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-0"}
+      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-1"}
+      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-1"}
+      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-2"}
+      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-2"}
+      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-3"}
+      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-3"}
+      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-4"}
+      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-4"}
+      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-5"}
+      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-5"}
+      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-6"}
+      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-6"}
+      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-7"}
+      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-7"}
+      {"accounts": ["READER_STORE"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.NAMES"}
+      {"accounts": ["READER_STORE"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.LIST"}
+      {"accounts": ["READER_STORE"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.INFO.*"}
+      {"accounts": ["READER_STORE"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.NAMES.*"}
+      {"accounts": ["READER_STORE"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.LIST.*"}
+      {"accounts": ["READER_STORE"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.INFO.*.*"}
+      {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.API"}
+    ]
+  }
+  # Every session. No store sits here, and a session may send no call that the server itself answers, so no answer of the server can be aimed at another session.
+  SESSION {
+    exports: [
+      {"accounts": ["CLIENTS"], "service": "envoy.live.session.*.*"}
+      {"accounts": ["CLIENTS"], "service": "_INBOX_envoy.session.*.*.catchup.>"}
+      {"accounts": ["CLIENTS"], "service": "_INBOX_envoy.session.*.*.roles.>"}
+      {"accounts": ["CLIENTS"], "stream": "envoy.catchup.v1.*.session.>"}
+      {"accounts": ["CLIENTS"], "stream": "envoy.roles.v1.*.session.>"}
+      {"accounts": ["CLIENTS"], "stream": "_INBOX.*.*.>"}
+      {"accounts": ["CLIENTS"], "stream": "agentstream.*.frames"}
+      {"accounts": ["CLIENTS"], "stream": "envoy.acp.*.up.*"}
+    ]
+    imports: [
+      {"stream": {"account": "MAILBOXES", "subject": "envoy.live.session.*.*"}}
+      {"stream": {"account": "CLIENTS", "subject": "agentstream.*.control"}}
+      {"stream": {"account": "CLIENTS", "subject": "envoy.acp.*.open"}}
+      {"stream": {"account": "CLIENTS", "subject": "envoy.acp.*.down.*"}}
+    ]
+  }
+  # The programs that answer sessions, fan-out's login that answers Dispatch, Dispatch, the administrator's reads and the audit reader. What the read service and the role service send a session goes through the services that the sessions' account offers, which carry no answer of the server. What Dispatch sends for the live view crosses as streams, which can carry one.
+  CLIENTS {
+    exports: [
+      {"accounts": ["SESSION"], "stream": "agentstream.*.control"}
+      {"accounts": ["SESSION"], "stream": "envoy.acp.*.open"}
+      {"accounts": ["SESSION"], "stream": "envoy.acp.*.down.*"}
+    ]
+    imports: [
+      {"service": {"account": "STORE", "subject": "$JS.API.INFO"}, "share": true}
+      {"service": {"account": "SESSION", "subject": "envoy.live.session.*.*"}}
+      {"service": {"account": "SESSION", "subject": "_INBOX_envoy.session.*.*.catchup.>"}}
+      {"service": {"account": "SESSION", "subject": "_INBOX_envoy.session.*.*.roles.>"}}
+      {"stream": {"account": "SESSION", "subject": "envoy.catchup.v1.*.session.>"}}
+      {"stream": {"account": "SESSION", "subject": "envoy.roles.v1.*.session.>"}}
+      {"stream": {"account": "SESSION", "subject": "_INBOX.*.*.>"}}
+      {"stream": {"account": "SESSION", "subject": "agentstream.*.frames"}}
+      {"stream": {"account": "SESSION", "subject": "envoy.acp.*.up.*"}}
+      {"stream": {"account": "MAILBOXES", "subject": "$JS.EVENT.ADVISORY.API"}, "to": "envoy.audit.mailboxes"}
+      {"stream": {"account": "ROLELEASES", "subject": "$JS.EVENT.ADVISORY.API"}, "to": "envoy.audit.roleleases"}
+      {"stream": {"account": "ROLESUCCESSION", "subject": "$JS.EVENT.ADVISORY.API"}, "to": "envoy.audit.rolesuccession"}
+      {"stream": {"account": "STORE", "subject": "$JS.EVENT.ADVISORY.API"}, "to": "envoy.audit.store"}
+    ]
+  }
+  # The read service's login for its stores alone, since a login that also answered sessions could aim a store's answer at one.
+  CATCHUP_STORE {
+    imports: [
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.catchup-old-mail"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$KV.envoy_session_records.>"}}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_session_records"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.INFO"}, "share": true}
+    ]
+  }
+  # The role service's login for its stores alone: no other identity writes a lease, a succession, an outcome or a role's mail.
+  ROLE {
+    imports: [
+      {"service": {"account": "ROLELEASES", "subject": "$JS.API.STREAM.INFO.KV_envoy_role_leases"}, "share": true}
+      {"service": {"account": "ROLELEASES", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_leases"}, "share": true}
+      {"service": {"account": "ROLESUCCESSION", "subject": "$JS.API.STREAM.INFO.KV_envoy_role_succession"}, "share": true}
+      {"service": {"account": "ROLESUCCESSION", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_succession"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_role_outcomes"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes"}, "share": true}
+      {"service": {"account": "ROLELEASES", "subject": "$JS.API.STREAM.PURGE.KV_envoy_role_leases"}, "share": true}
+      {"service": {"account": "ROLESUCCESSION", "subject": "$JS.API.STREAM.PURGE.KV_envoy_role_succession"}, "share": true}
+      {"service": {"account": "ROLELEASES", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_role_leases.>"}, "share": true}
+      {"service": {"account": "ROLELEASES", "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_role_leases.>"}, "share": true}
+      {"service": {"account": "ROLELEASES", "subject": "$JS.FC.KV_envoy_role_leases.>"}}
+      {"service": {"account": "ROLELEASES", "subject": "$KV.envoy_role_leases.>"}}
+      {"service": {"account": "ROLESUCCESSION", "subject": "$KV.envoy_role_succession.>"}}
+      {"service": {"account": "STORE", "subject": "$KV.envoy_role_outcomes.>"}}
+      {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.role.0.*.*.*"}}
+      {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.role.1.*.*.*"}}
+      {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.role.2.*.*.*"}}
+      {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.role.3.*.*.*"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.INFO"}, "share": true}
+      {"stream": {"account": "ROLELEASES", "subject": "_INBOX_envoy.role-storage.service.roleleases.>"}}
+    ]
+  }
+  # Fan-out's storing login alone, the only account from which a session's mail is stored.
+  FANOUT {
+    imports: [
+      {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.session.>"}}
+      {"service": {"account": "STORE", "subject": "$KV.envoy_fanout.newest.*.*"}}
+      {"service": {"account": "STORE", "subject": "$KV.envoy_fanout.behind.*.*"}}
+      {"service": {"account": "STORE", "subject": "$KV.envoy_fanout.place.*"}}
+      {"service": {"account": "STORE", "subject": "$KV.envoy_fanout.owner.*"}}
+      {"service": {"account": "STORE", "subject": "$KV.envoy_fanout.sign.*"}}
+      {"service": {"account": "STORE", "subject": "$KV.envoy_fanout.loss.log"}}
+      {"service": {"account": "STORE", "subject": "$KV.envoy_fanout.loss.mailboxes"}}
+      {"service": {"account": "STORE", "subject": "$KV.envoy_fanout_liveness.*"}}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout_liveness"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout_liveness"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_session_records"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-0"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-0"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-1"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-1"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-2"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-2"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-3"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-3"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-4"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-4"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-5"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-5"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-6"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-6"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-7"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-7"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.INFO"}, "share": true}
+    ]
+  }
+  # The job that makes the stores, the only identity that may create or change one.
+  TOPOLOGY {
+    imports: [
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_session_records"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.CREATE.KV_envoy_session_records"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.UPDATE.KV_envoy_session_records"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.CREATE.KV_envoy_fanout"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.UPDATE.KV_envoy_fanout"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-0"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-0"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-0.>"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-1"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-1"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-1.>"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-2"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-2"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-2.>"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-3"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-3"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-3.>"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-4"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-4"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-4.>"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-5"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-5"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-5.>"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-6"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-6"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-6.>"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-7"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-7"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-7.>"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout_liveness"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.CREATE.KV_envoy_fanout_liveness"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.UPDATE.KV_envoy_fanout_liveness"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.CREATE.ENVOY_MAILBOXES"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.UPDATE.ENVOY_MAILBOXES"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.catchup-old-mail"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.catchup-old-mail.>"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.INFO"}, "share": true}
+    ]
+  }
+  # The login that moves a store's leader, apart from the programs, so none of them can move one.
+  STEPDOWN {
+    imports: [
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.>"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.LEADER.STEPDOWN.KV_envoy_fanout.>"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES_0"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES_1"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES_2"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES_3"}, "share": true}
+      {"service": {"account": "ROLELEASES", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_role_leases"}, "share": true}
+      {"service": {"account": "ROLESUCCESSION", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_role_succession"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_session_records"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_role_outcomes"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_fanout"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_fanout_liveness"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.INFO"}, "share": true}
+    ]
+  }
+  # The diagnostic readers of MAILBOXES's streams, which import only that store account's read requests, so a reader reaches no other account's streams.
+  READER_MAILBOXES {
+    imports: [
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.INFO"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.NAMES"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.LIST"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.*"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.NAMES.*"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.LIST.*"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.INFO.*.*"}, "share": true}
+    ]
+  }
+  # The diagnostic readers of ROLELEASES's streams, which import only that store account's read requests, so a reader reaches no other account's streams.
+  READER_ROLELEASES {
+    imports: [
+      {"service": {"account": "ROLELEASES", "subject": "$JS.API.INFO"}, "share": true}
+      {"service": {"account": "ROLELEASES", "subject": "$JS.API.STREAM.NAMES"}, "share": true}
+      {"service": {"account": "ROLELEASES", "subject": "$JS.API.STREAM.LIST"}, "share": true}
+      {"service": {"account": "ROLELEASES", "subject": "$JS.API.STREAM.INFO.*"}, "share": true}
+      {"service": {"account": "ROLELEASES", "subject": "$JS.API.CONSUMER.NAMES.*"}, "share": true}
+      {"service": {"account": "ROLELEASES", "subject": "$JS.API.CONSUMER.LIST.*"}, "share": true}
+      {"service": {"account": "ROLELEASES", "subject": "$JS.API.CONSUMER.INFO.*.*"}, "share": true}
+    ]
+  }
+  # The diagnostic readers of ROLESUCCESSION's streams, which import only that store account's read requests, so a reader reaches no other account's streams.
+  READER_ROLESUCCESSION {
+    imports: [
+      {"service": {"account": "ROLESUCCESSION", "subject": "$JS.API.INFO"}, "share": true}
+      {"service": {"account": "ROLESUCCESSION", "subject": "$JS.API.STREAM.NAMES"}, "share": true}
+      {"service": {"account": "ROLESUCCESSION", "subject": "$JS.API.STREAM.LIST"}, "share": true}
+      {"service": {"account": "ROLESUCCESSION", "subject": "$JS.API.STREAM.INFO.*"}, "share": true}
+      {"service": {"account": "ROLESUCCESSION", "subject": "$JS.API.CONSUMER.NAMES.*"}, "share": true}
+      {"service": {"account": "ROLESUCCESSION", "subject": "$JS.API.CONSUMER.LIST.*"}, "share": true}
+      {"service": {"account": "ROLESUCCESSION", "subject": "$JS.API.CONSUMER.INFO.*.*"}, "share": true}
+    ]
+  }
+  # The diagnostic readers of STORE's streams, which import only that store account's read requests, so a reader reaches no other account's streams.
+  READER_STORE {
+    imports: [
+      {"service": {"account": "STORE", "subject": "$JS.API.INFO"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.NAMES"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.LIST"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.*"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.NAMES.*"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.LIST.*"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.INFO.*.*"}, "share": true}
+    ]
+  }
+}
+authorization {
+  users: [
+    # example-auth
+    {"nkey": "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", "permissions": {"publish": {"allow": ["$SYS._INBOX.>"]}, "subscribe": {"allow": ["$SYS.REQ.USER.AUTH"]}}}
+  ]
+  auth_callout {
+    issuer: "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G"
+    auth_users: ["UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN"]
+    xkey: "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL"
+  }
+  timeout: 2
+}
+# a replica of the auth service that answers nothing is dropped from the callout's queue group within 80 s
+ping_interval: "20s"
+ping_max: 2
+# this hub renders the account layout step native: nats-server names its tag in each authorization request it sends the auth service
+server_tags: ["envoy-layout-native"]

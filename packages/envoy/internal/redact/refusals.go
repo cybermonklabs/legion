@@ -104,6 +104,7 @@ var refusalTemplates = []refusalTemplate{
 	{text: sessionHeld + ": a machine's own Google identity, which holds" + untilExpiry + ". Trade under it as that machine, or as a person signed in on that machine with `agent-secrets login`" + orOwnName, general: true},
 	{text: sessionHeld + ": a machine's own Google identity, which holds" + untilExpiry + " and may not trade under it now" + ownName, general: true},
 	{text: sessionHeld + ": a Kubernetes service account's pods, which hold" + untilExpiry + ownName, general: true},
+	{text: sessionHeld + ": the instances of an OIDC issuer's workload account, which hold" + untilExpiry + ownName, general: true},
 	{text: sessionHeld + ": a GitHub Actions workflow, which holds" + untilExpiry + ownName, general: true},
 	{text: sessionHeld + ", which holds" + untilExpiry + ownName, general: true},
 	{text: "The session name '{session}' belongs to another daemon: a pod trades only under a session name the daemon that registered it holds.", general: true, code: "session_name_not_this_registrars"},

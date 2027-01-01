@@ -519,6 +519,19 @@ func TestARepairOfARestoredDocumentOutsideTheSchemaNamesTheCountItsReadAnswers(t
 		t.Fatalf("the text read of the document outside the schema answered %d %s, want 409 DOC_SCHEMA naming delete_count 1",
 			read.Code, read.Body.String())
 	}
+	for _, route := range []string{
+		"/api/v2/artifacts/" + document.ID + "?include=text",
+		"/api/v2/artifacts/" + document.ID + "?include=blocks",
+		"/api/v2/issues/" + issue.Key + "/artifacts?include=text&slug=" + document.Slug,
+		"/api/v2/issues/" + issue.Key + "/artifacts?include=text",
+		"/api/v2/projects/" + document.Project + "/artifacts?include=text,blocks",
+	} {
+		outside := pageRequest(t, handler, http.MethodGet, route, nil, apitest.CurrentPageBuild, true)
+		body := apitest.DecodeBody[apidocuments.OutsideSchemaTextForTest](t, outside)
+		if outside.Code != http.StatusConflict || body.Code != "DOC_SCHEMA" || body.DeleteCount == nil || *body.DeleteCount != 1 || body.Error != refused.Error {
+			t.Errorf("GET %s answered %d %s, want 409 DOC_SCHEMA naming delete_count 1 in the words of the old text read", route, outside.Code, outside.Body.String())
+		}
+	}
 
 	upload := func(body map[string]any) (int, string) {
 		t.Helper()
@@ -552,7 +565,7 @@ func TestARewriteOfARestoredDocumentsAskStores(t *testing.T) {
 	id := rig.UploadBlock(apitest.RewriteDocument("Wait."))
 	document, _ := rig.BlockDocument(id)
 	markDeletedAndRestored(t, rig.Handler, rig.Database, document, 1)
-	const route = "POST /api/v2/asks/{id}/rewrites"
+	const route = "PUT /api/v2/asks/{id}/rewrite"
 	before := contentWritesUnder(route, document)
 	rig.Rewrite(id)
 	if reason := rig.WaitRewrite(id, model.RewriteRewritten); reason != "" {

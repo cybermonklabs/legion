@@ -26,9 +26,14 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		t.Helper()
 		var eventID int64
 		if err := database.Pool.QueryRow(ctx, `
-			insert into events (type, actor, payload, notify, created_at, published_at, seq)
-			values ('comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $1::text), true, $2, $2, 0)
-			returning id
+			with written as (
+				insert into events (type, actor, payload, notify, created_at, seq)
+				values ('comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $1::text), true, $2, 0)
+				returning id, created_at
+			), delivered as (
+				insert into event_delivery_state (id, published_at) select id, created_at from written
+			)
+			select id from written
 		`, comment, at).Scan(&eventID); err != nil {
 			t.Fatalf("plant the event of comment %s: %v", comment, err)
 		}

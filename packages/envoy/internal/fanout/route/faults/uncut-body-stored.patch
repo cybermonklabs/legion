@@ -1,11 +1,13 @@
---- a/packages/envoy/internal/fanout/route/body.go
-+++ b/packages/envoy/internal/fanout/route/body.go
-@@ -129,7 +129,7 @@
- 			return built{err: err}
- 		}
+diff --git a/packages/envoy/internal/fanout/route/copy.go b/packages/envoy/internal/fanout/route/copy.go
+--- a/packages/envoy/internal/fanout/route/copy.go
++++ b/packages/envoy/internal/fanout/route/copy.go
+@@ -98,6 +98,9 @@
  	}
--	if text, err = withoutGithubBody(text, item); err != nil {
-+	if text, err = withoutGithubBody(msg.Data, item); err != nil {
- 		return built{err: err}
+ 	if cut {
+ 		c, err := msg.form.Cut(text)
++		if whole, wholeErr := msg.form.Whole(); err == nil && wholeErr == nil {
++			c.Encoded = whole.Encoded
++		}
+ 		return built{c, err}
  	}
- 	return msg.build(text, item)
+ 	if msg.whole == nil {

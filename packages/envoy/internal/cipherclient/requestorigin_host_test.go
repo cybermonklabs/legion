@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestCredentialTransportRequestHost(t *testing.T) {
@@ -47,7 +49,7 @@ func TestCredentialTransportRequestHost(t *testing.T) {
 			} {
 				t.Run(request.name, func(t *testing.T) {
 					calls := 0
-					base := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					base := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 						calls++
 						if r.Host != request.host || r.Header.Get("Authorization") != "DPoP "+token || r.Header.Get("DPoP") == "" {
 							t.Error("base transport did not receive the expected Host and signed credential")

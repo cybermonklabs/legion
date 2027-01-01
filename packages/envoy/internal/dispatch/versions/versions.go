@@ -415,6 +415,14 @@ func (f Form) Texts(ctx context.Context, q Querier, artifactID string, numbers [
 	return out, nil
 }
 
+// NewestNumber answers the highest version number of a document, and 0 where it has no version.
+func NewestNumber(ctx context.Context, q Querier, artifactID string) (number int, err error) {
+	if err = q.QueryRow(ctx, `select coalesce(max(number), 0) from artifact_versions where artifact_id = $1::uuid`, artifactID).Scan(&number); err != nil {
+		return 0, fmt.Errorf("read the newest version of document %s: %w", artifactID, err)
+	}
+	return number, nil
+}
+
 func Newest(ctx context.Context, q Querier, artifactID string) (metadata Metadata, stored Stored, docUpdateVersion int64, err error) {
 	var size *int
 	metadata, stored, err = scanVersion(q.QueryRow(ctx, `

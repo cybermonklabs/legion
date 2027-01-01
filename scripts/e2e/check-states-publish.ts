@@ -34,8 +34,6 @@ const caseNames = [
   "new-result",
   "test-handoff",
   "test-handoff-unsettled",
-  "withheld-row",
-  "withheld-set",
 ] as const;
 type CaseName = (typeof caseNames)[number];
 
@@ -54,7 +52,6 @@ const chosen = new Set<string>(asked.length === 0 ? caseNames : asked);
 const settleWaitMs = 30_000;
 const envelopeWaitMs = 30_000;
 const handoffAtOnceMs = 20_000;
-const heldQuietMs = 3_000;
 const intakeBindWaitMs = 60_000;
 const pollMs = 100;
 
@@ -73,7 +70,7 @@ const mainHead = "a0".repeat(20);
 const headChecks = ["k1", "k2"] as const;
 const stateActor = "system/dispatch-check-states";
 
-const { checkStatesSerial, eventSeq, holdSettlerLease, owedMarks, sql, storedState } = runDatabase({
+const { eventSeq, holdSettlerLease, owedMarks, sql, storedState } = runDatabase({
   issue,
   note,
   pollMs,
@@ -98,7 +95,7 @@ interface Seen {
 const seen: Seen[] = [];
 const seenIDs = new Set<number>();
 let copies = 0;
-const subscription = nats.subscribe(`notifications.dispatch.issue.${issue}.>`);
+const subscription = nats.subscribe(`notifications.dispatch.issue.${project}.${issue}.>`);
 void (async () => {
   for await (const message of subscription) {
     try {
@@ -194,8 +191,6 @@ async function recordResult(
     issue,
     "--check",
     check,
-    "--role",
-    "tester",
     "--verdict",
     verdict,
     "--commit",
@@ -407,7 +402,7 @@ async function checkEnvelopes(
   checks: readonly string[],
   stored: readonly Stored[],
   what: string
-): Promise<{ states: Seen[]; seqs: (number | undefined)[] }> {
+): Promise<(number | undefined)[]> {
   const states = statesBefore(after, end);
   for (const event of states) note(`envelope: ${stateText(event)}`);
   const at = head.slice(0, 12);
@@ -435,7 +430,7 @@ async function checkEnvelopes(
     }
     seqs.push(await checkStateEvent(own[0] as Seen, check, head, stored[index] as Stored));
   }
-  return { states, seqs };
+  return seqs;
 }
 
 async function checkHeadEnvelopes(
@@ -444,8 +439,8 @@ async function checkHeadEnvelopes(
   head: string,
   stored: readonly Stored[],
   what: string
-): Promise<Seen[]> {
-  const { states, seqs } = await checkEnvelopes(after, end, head, headChecks, stored, what);
+): Promise<void> {
+  const seqs = await checkEnvelopes(after, end, head, headChecks, stored, what);
   const at = head.slice(0, 12);
   const found = seqs.filter((seq): seq is number => seq !== undefined);
   const setSeq = stored[0]?.set_event_seq;
@@ -455,7 +450,6 @@ async function checkHeadEnvelopes(
       `the row of check_state_sets at ${at} names event_seq ${setSeq}, want the seq of the event of ${headChecks.join(" or of ")} there${found.length > 0 ? ` (${found.join(" or ")})` : ""}`
     );
   }
-  return states;
 }
 
 function storedText(check: string, head: string, stored: Stored | undefined): string {
@@ -476,7 +470,7 @@ function wanted(state: string, reason: string, roles: readonly string[]): string
 async function awaitStates(
   head: string,
   checks: readonly string[],
-  accepts: (stored: Stored | undefined, index: number) => stored is Stored,
+  accepts: (stored: Stored | undefined) => stored is Stored,
   want: string,
   what: string
 ): Promise<Stored[]> {
@@ -521,7 +515,7 @@ async function storedWithEnvelope(
 ): Promise<number | undefined> {
   const stored = await awaitStored(check, head, want, what);
   const end = await sentinel(what);
-  return (await checkEnvelopes(after, end, head, [check], [stored], what)).seqs[0];
+  return (await checkEnvelopes(after, end, head, [check], [stored], what))[0];
 }
 
 async function headStoredWithEnvelopes(
@@ -867,164 +861,6 @@ await runCase("test-handoff-unsettled", async () => {
     wanted("yes", "", ["tester"]),
     "the pass of k1 at H2, once the lease was let go"
   );
-});
-
-async function withholdUnderLease(
-  head: string,
-  label: string,
-  rows: readonly string[],
-  done: string,
-  withheld: (stored: Stored, before: Stored) => boolean
-): Promise<{ prior: Stored[]; serial: number; after: number }> {
-  const transaction = [
-    "begin;",
-    `select check_states_owe('${issue}');`,
-    ...rows,
-    `delete from check_states_owed where issue_key = '${issue}' and due_at <= now();`,
-    "commit;",
-  ].join("\n");
-  const lease = await holdSettlerLease();
-  try {
-    const prior: Stored[] = [];
-    for (const check of headChecks) {
-      const row = await storedState(check, head);
-      if (row === undefined)
-        throw new Error(`nothing is stored of ${check} at ${label} to withhold`);
-      prior.push(row);
-    }
-    const serial = await checkStatesSerial();
-    note(
-      `stored before, the lease held: ${headChecks.map((check, index) => storedText(check, head, prior[index])).join("; ")}; ${issue}'s check states serial ${serial}`
-    );
-    const after = seen.length;
-    await lease.run(transaction);
-    note(
-      `ran in one transaction on the lease's session: check_states_owe('${issue}'), ${done}, ${issue}'s due marks deleted`
-    );
-    await Bun.sleep(heldQuietMs);
-    const held: (Stored | undefined)[] = [];
-    for (const check of headChecks) held.push(await storedState(check, head));
-    const owed = await owedMarks();
-    const texts = headChecks.map((check, index) => storedText(check, head, held[index])).join("; ");
-    note(
-      `${heldQuietMs / 1_000} s on, the lease still held: ${texts}; ${issue} owes ${owed} check states mark(s)`
-    );
-    const early = seen.slice(after).filter((event) => event.type === "check.state_changed");
-    for (const event of early) note(`envelope: ${stateText(event)}`);
-    if (early.length > 0) {
-      failLater(
-        `${early.length} check.state_changed envelope(s) of ${issue} came while the settler's lease was held, want none`
-      );
-    }
-    const moved = held.some(
-      (stored, index) => stored === undefined || !withheld(stored, prior[index] as Stored)
-    );
-    if (moved || owed !== 0) {
-      throw new Error(
-        `${heldQuietMs / 1_000} s after the transaction, the lease still held, ${texts}, and ${issue} owes ${owed} mark(s), want ${done} as the transaction left them and none owed: else nothing after shows such rows published by their own pass`
-      );
-    }
-    return { prior, serial, after };
-  } finally {
-    await lease.release();
-  }
-}
-
-await runCase("withheld-row", async () => {
-  await ensurePushed();
-  const what = "the settler's lease let go over the rows at H2 that name no event";
-  const { prior, serial, after } = await withholdUnderLease(
-    H2,
-    "H2",
-    [
-      `update check_states set event_seq = 0 where issue_key = '${issue}' and head_sha = '${H2}' and check_block_id in ('k1', 'k2');`,
-      `update check_state_sets set event_seq = 0 where issue_key = '${issue}' and head_sha = '${H2}';`,
-    ],
-    "event_seq 0 on k1 and k2 at H2 and on the set at H2",
-    (stored) => stored.event_seq === 0 && stored.set_event_seq === 0
-  );
-  const published = (stored: Stored | undefined, index: number): stored is Stored =>
-    stored !== undefined &&
-    storedKey(stored) === storedKey(prior[index]) &&
-    stored.event_seq !== 0 &&
-    (stored.set_event_seq ?? 0) !== 0;
-  const stored = await awaitStates(
-    H2,
-    headChecks,
-    published,
-    `${prior.map(storedKey).join(" and ")} as before, each naming an event at a set that names one`,
-    what
-  );
-  const states = await checkHeadEnvelopes(after, await sentinel(what), H2, stored, what);
-  const serials = states.map((event) => Number(event.payload.serial)).sort((a, b) => a - b);
-  if (JSON.stringify(serials) !== JSON.stringify([serial + 1, serial + 2])) {
-    failLater(
-      `the envelopes after ${what} carry the serials [${serials.join(", ")}], want ${serial + 1} and ${serial + 2}, the two after ${issue}'s serial ${serial} before`
-    );
-  }
-});
-
-await runCase("withheld-set", async () => {
-  await ensurePushed();
-  const what = "the settler's lease let go over the set at H1 that names no event";
-  const { prior, serial, after } = await withholdUnderLease(
-    H1,
-    "H1, the head #70 left,",
-    [
-      `update check_state_sets set event_seq = 0 where issue_key = '${issue}' and head_sha = '${H1}';`,
-    ],
-    "event_seq 0 on the set at H1",
-    (stored, before) => stored.set_event_seq === 0 && stored.event_seq === before.event_seq
-  );
-  const kept = (stored: Stored | undefined, index: number): stored is Stored =>
-    stored !== undefined &&
-    storedKey(stored) === storedKey(prior[index]) &&
-    stored.event_seq === prior[index]?.event_seq &&
-    (stored.set_event_seq ?? 0) !== 0;
-  const stored = await awaitStates(
-    H1,
-    headChecks,
-    kept,
-    `${prior.map(storedKey).join(" and ")} as before, each naming the event it named, at a set that names an event`,
-    what
-  );
-  const end = await sentinel(what);
-  const states = statesBefore(after, end);
-  for (const event of states) note(`envelope: ${stateText(event)}`);
-  const sets = states.filter((event) => event.payload.check == null && event.payload.head === H1);
-  if (states.length !== 1 || sets.length !== 1) {
-    failLater(
-      `${states.length} check.state_changed envelope(s) of ${issue} came after ${what}, ${sets.length} of them the set form at H1, up to ${windowText(end)}, want exactly one, the set form at H1`
-    );
-    return;
-  }
-  const event = sets[0] as Seen;
-  const p = event.payload;
-  const named = `the set form at H1 (event ${event.id})`;
-  if (event.refused !== undefined) {
-    failLater(`CheckStateChangedEventPayloadSchema refuses ${named}: ${event.refused}`);
-  }
-  const actor = `${event.actor.kind}/${event.actor.id}`;
-  if (actor !== stateActor) failLater(`${named} names the actor ${actor}, want ${stateActor}`);
-  const checks = JSON.stringify(Array.isArray(p.checks) ? [...p.checks].sort() : p.checks);
-  const carried = `${checks}/${JSON.stringify(p.pull_requests)}/${p.repo}`;
-  const want = `${JSON.stringify(headChecks)}/[${pullRequest}]/${repo}`;
-  if (carried !== want) {
-    failLater(`${named} carries ${carried} (checks/pull requests/repository), want ${want}`);
-  }
-  if (Number(p.serial) !== serial + 1) {
-    failLater(
-      `${named} carries the serial ${p.serial}, want ${serial + 1}, the one after ${issue}'s serial ${serial} before`
-    );
-  }
-  const seq = await eventSeq(event.id);
-  if (seq === undefined) {
-    failLater(`${named}: ${issue}'s log holds no event ${event.id}`);
-  } else if (stored[0]?.set_event_seq !== seq) {
-    failLater(
-      `the set at H1 names event_seq ${stored[0]?.set_event_seq}, want ${seq}, the seq of ${named}`
-    );
-  }
 });
 
 const states = seen

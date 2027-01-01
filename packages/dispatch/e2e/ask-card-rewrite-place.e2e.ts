@@ -29,6 +29,7 @@ import {
   movementWithHeightTransition,
   observeAskHeight,
 } from "./ask-card-height";
+import { readsBlocks, readsTextWithBlocks } from "./document-reads";
 import { indexedBlockAsk, selectEditorQuote } from "./editor";
 import { releaseModelCalls, resetFakeModel, setModelRules } from "./fake-model-helpers";
 import { holdRequests } from "./held-press";
@@ -48,7 +49,7 @@ const REWRITTEN_PARAGRAPHS = [
   "So the choice is this: should the flip audit run before the ledger moves, or should the move go first and the audit check it once the export lets go of its lock? The second way keeps the export on its schedule, but it lets a bad move stand until the audit reaches that row, which on a busy night can be the next morning.",
 ] as const;
 
-const VIEWPORT = { height: 900, width: 1440 };
+const VIEWPORT = { height: 900, width: 1360 };
 const BLOCK_VIEWPORT = { ...VIEWPORT, height: 840 };
 const STEP_PX = 16;
 const STILL_PX = 1;
@@ -357,7 +358,7 @@ function movesInto(
     const px = to - from;
     const canFollowHeight = measure === "height" || measure === "answer" || measure === "options";
     const step =
-      measureTransition && canFollowHeight && after.heightMotion !== undefined
+      px !== 0 && measureTransition && canFollowHeight && after.heightMotion !== undefined
         ? movementWithHeightTransition(px, after.heightMotion)
         : px;
     return [{ at, measure, px: Math.round(step * 10) / 10 }];
@@ -823,6 +824,13 @@ test("the placement check distinguishes jumps from easing across a gap", () => {
   );
   expect(() => expectNoJump(cancelled, 500, still)).toThrow(/largest movement/);
   expect(() => expectNoJump(transition, 500, still)).not.toThrow();
+
+  const stationaryAnswer = transition.map((sample) => ({ ...sample, answer: 600 }));
+  const jumpedAnswer = stationaryAnswer.map((sample, index) =>
+    index < 200 ? sample : { ...sample, answer: 633 }
+  );
+  expect(() => expectNoJump(jumpedAnswer, 500, still)).toThrow(/largest movement.*answer/);
+  expect(() => expectNoJump(stationaryAnswer, 500, still)).not.toThrow();
 });
 
 const PLAIN_BACKGROUND = PARAGRAPHS[0];
@@ -1063,9 +1071,7 @@ test("the original toggle works before the editor receives the saved Rewrite", a
     const opened = await openPlace(page, "document page", seeded);
     await placeBeforePress(page, opened, "document page");
     await page.route(
-      (url) =>
-        url.pathname === `/api/v1/artifacts/${seeded.artifactId}/text` &&
-        url.searchParams.has("blocks"),
+      (url) => readsTextWithBlocks(url, seeded.artifactId),
       (route) => route.fulfill({ status: 503 })
     );
     editor.hold();
@@ -2558,7 +2564,7 @@ for (const { action, place, fits } of [
           );
         const [read, blocks, parts] = await Promise.all([
           afterReload((url) => url.pathname === readPath),
-          afterReload((url) => url.pathname === `/api/v1/artifacts/${seeded.artifactId}/blocks`),
+          afterReload((url) => readsBlocks(url, seeded.artifactId)),
           afterReload(
             (url) =>
               url.pathname === "/api/v1/references" &&

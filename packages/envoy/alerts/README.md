@@ -50,8 +50,8 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_registration_refused` | `sum by (cause) (increase(envoy_registrations_refused_total[10m])) > ${count}` | `0s` | `count`: 100 | About twice the 55 refusals in 10 minutes (0.091 a second) of the one refusal cause measured on the in-cluster listener before this counter, until a 7-day reading of the counter by cause revises it |
 | `envoy_session_without_consumer` | `sum(envoy_sessions_without_consumer) > ${sessions}` | `10m` | `sessions`: 0 | A session's next registration, about 103 s away by the same measurement, makes its consumer, so one still missing after 10 minutes is a fault |
 | `envoy_session_consumer_restart` | `sum(increase(envoy_session_consumer_restarts_total{reason=~"lost\|repair"}[10m])) > ${count}` | `0s` | `count`: 5 | The rule fires when the 10-minute increase that `increase()` estimates, with its extrapolation, is above 5; 5 is more than twice the busiest window of a 7-day reading of the production listeners' own log lines for these two events in Cloud Logging, from 2026-12-03T15:00Z to 2026-12-10T15:00Z, which held 25 in all (5 `lost`, 20 `repair`), never more than 2 in one 10-minute window, and none in 986 of the 1,008 windows; that maximum describes those seven days only; `lost` counts a consumer found after the relay, or a registration this listener served, had found none, and `repair` one that the listener's repair made; the `lost` line marks only the relay finding none, so the reading is a proxy of the counter's rate, not a bound on it; the counter of an earlier build, which counted `lost` only where a registration made the consumer, read from 2026-12-25T03:57Z to 2026-12-27T14:34Z, peaked at 47 and at 4, each during a fault of the consumer calls, and at 1 in every other minute; the rule leaves `other` out, which rose by 447 in one window of the larger fault and also takes each consumer that something else than this listener replaced; a 7-day reading of this build's counter revises the value; the rule leaves `redeliver` out, since it counts a consumer that a relay's own restart replaced while messages awaited an acknowledgement, because another pull request waited on it, as at a move between listeners, its filter changed, or it was past the stream's end |
-| `envoy_session_move_unfinished` | `time() - min(last_over_time(envoy_session_moves_oldest_unfinished_timestamp_seconds[5m]) > ${none}) > ${seconds}` | `0s` | `none`: 0; `seconds`: 1800 | A session's move that goes well takes about 13 minutes; the wait for old logins may take 15 minutes more, and so may the delete of the old consumer. The gauge is 0 while no record is open, says unknown or cannot be read |
-| `envoy_session_move_went_back` | `time() - max(last_over_time(envoy_session_moves_last_way_back_timestamp_seconds[5m]) > ${none}) < ${seconds}` | `0s` | `none`: 0; `seconds`: 3600 | Somebody took a session off the new path, so a person looks at why. The hour counts from the time in the record, so the alert clears by itself and does not fire again when a listener starts. The gauge is 0 while no record names a way back |
+| `envoy_session_move_unfinished` | `time() - min(last_over_time(envoy_session_moves_oldest_unfinished_timestamp_seconds[5m]) > ${none}) > ${seconds}` | `0s` | `none`: 0; `seconds`: 1800 | A session's move that goes well takes about 13 minutes; the wait for old logins may take 15 minutes more, and so may the delete of the old consumer. The gauge is 0 while no record is open, says unknown, cannot be read or owes the end of the session's list on the new path |
+| `envoy_session_move_went_back` | `time() - max(last_over_time(envoy_session_moves_last_way_back_timestamp_seconds[5m]) > ${none}) < ${seconds}` | `0s` | `none`: 0; `seconds`: 3600 | A move to the new path did not hold, so a person looks at why. A move to the old path that an operator ordered does not count. The hour counts from the time in the record, so the alert clears by itself and does not fire again when a listener starts. The gauge is 0 while no record names a move that went back |
 | `envoy_session_move_scan_stopped` | `time() - min((envoy_session_moves_last_complete_scan_timestamp_seconds > ${none} or envoy_session_moves_listener_start_timestamp_seconds) unless (envoy_session_moves_bucket_missing > ${present} unless on() max(max_over_time(envoy_session_moves_last_complete_scan_timestamp_seconds[7d])) > ${none})) > ${seconds}` | `0s` | `none`: 0; `present`: 0; `seconds`: 600 | A listener looks every 20 seconds, so 10 minutes are 30 looks without a complete one, and until the next one a listener that starts anew can serve a session that has moved. A listener without a complete look counts from its start. On a hub without a bucket for the records it is silent, unless some listener has shown a complete look within seven days |
 | `envoy_probe_delivery_overdue` | `sum by (path) (increase(envoy_probe_overdue_messages_total[2m])) > ${messages}` | `0s` | `messages`: 0 | One probe message with no receipt 60 s after its send, by the probe's own clock, is a stop of delivery; the counter keeps a message whose receipt came at 62 s, which the gauge `envoy_probe_overdue_messages` would lower between two 10-second scrapes, and the probe serves it at 0 for each path from its start, so the first overdue message is an increase |
 | `envoy_probe_stopped` | `time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role"}[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role"}[10m])` | `0s` | `seconds`: 120 | The 2 minutes in which the probe may send nothing; the 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too |
@@ -62,16 +62,18 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_catchup_lists_uncompared` | `max(envoy_catchup_lists_uncompared) > ${sessions}` | `10m` | `sessions`: 0 | The service tries such a list again every 5 seconds, so a store that was away for a moment does not show for 10 minutes, and what is left then is a value that this build cannot read; only the replica that holds the duty counts, so the 10 minutes can begin anew where another one takes it over |
 | `envoy_catchup_renewal_late` | `time() - max(max_over_time(envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > ${replicas})) > ${seconds}` | `10m` | `seconds`: 3600; `replicas`: 0 | A pass comes every 5 minutes, and it has to come within the hour for which a presence stands, since after that nobody can tell when a session left; the newest pass of all replicas counts, since one of them renews for all; the 10-minute range keeps the samples from before a failed scrape; without any sample in it, a Deployment that asks for a replica counts as one whose last pass is from the epoch; after a start of all replicas each one shows 0 until the first pass has ended, so the condition has to hold for 10 minutes |
 | `envoy_catchup_replaced_unread` | `sum(increase(envoy_catchup_cases_total{case="replaced_unread"}[5m])) > ${cases}` | `10m` | `cases`: 5 | A session whose mail is unknown asks again after at most 38 seconds, so a fault that lasts is counted at least 7 times in 5 minutes; single reads that fail stay below that, and a store that was away for 4 minutes shows for less than 10 |
+| `envoy_catchup_mail_waits` | `max(envoy_catchup_oldest_owed_seconds) > ${seconds}` | `0s` | `seconds`: 900 | A host hears of new mail in its next heartbeat and gets it within seconds; the service counts a copy only from its second look on, at least 60 seconds after the first, so a session that comes back to old mail and gets it does not show, and the rule needs no time of its own; a copy that a host has does not count, nor one that waits behind 16 which the host has not confirmed |
 | `envoy_catchup_heartbeats_refused` | `(sum(increase(envoy_catchup_heartbeats_total{outcome=~"unavailable\|no_place\|not_sent\|bad_request\|no_request_id"}[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(increase(envoy_catchup_heartbeats_total[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) > ${heartbeats}) > ${ratio}` | `0s` | `ratio`: 0.05; `heartbeats`: 19 | A session that hears nothing or `unavailable` asks again within seconds, so single refusals cost nothing, and above 5 percent the store is slow or full, the limit of writes at one time is too small, or a library sends what the service does not understand, and each of its sessions then looks gone; a library reaches the sessions one by one, so a higher ratio would hide the first of them; a ratio of fewer than 20 heartbeats would fire for one that failed |
 | `envoy_catchup_lists_failed` | `(young_or_increase(envoy_catchup_calls_total{call="list",outcome=~"unavailable\|no_place\|no_group\|not_sent\|no_request_id"}[5m]) + young_or_increase(envoy_catchup_calls_dropped_total[5m]) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (young_or_increase(envoy_catchup_calls_total{call="list",outcome!~"ended\|end_unavailable"}[5m]) + young_or_increase(envoy_catchup_calls_dropped_total[5m]) > ${calls}) > ${ratio}` | `0s` | `ratio`: 0.05; `calls`: 19 | A session that hears `unavailable` or nothing asks again within seconds, so single failures cost nothing; above 5 percent a store is slow or refuses, the service has no place for the calls, or the server refuses its answers; a ratio of fewer than 20 calls would fire for one that failed |
 | `envoy_catchup_mail_failed` | The expression of `envoy_catchup_lists_failed` with `call="mail"` and `outcome=~"unavailable\|no_known_end\|not_sent\|no_request_id"` | `0s` | `ratio`: 0.05; `calls`: 19 | A session that hears `unavailable` or nothing asks again after at most 38 seconds, so single failures cost nothing; above 5 percent a store is slow or refuses, the service does not know when its answering login ends, it has no place for the calls, or the server refuses its answers; a page that says when to ask again is no failure; a ratio of fewer than 20 calls would fire for one that failed |
 | `envoy_catchup_receipts_failed`, `envoy_catchup_refusals_failed` | The same with `call="receipt"` and `call="refuse"`, and `outcome=~"unavailable\|too_high\|not_sent\|no_request_id"` | `0s` | `ratio`: 0.05; `calls`: 19 | As for `mail`; `too_high` is an `unavailable` for a copy that fan-out's row does not name yet, and above 5 percent the rows are behind the mailboxes |
-| `envoy_catchup_list_foreign`, `envoy_catchup_list_passed_over`, `envoy_catchup_list_number_too_high`, `envoy_catchup_number_went_back`, `envoy_catchup_move_unknown`, `envoy_catchup_value_too_large`, `envoy_catchup_copy_beside_chain`, `envoy_catchup_copy_damaged`, `envoy_catchup_copy_too_young` | `young_or_increase(envoy_catchup_cases_total{case="…"}[10m]) > ${cases}`, with the rule's name after `envoy_catchup_` as the `case` | `0s` | `cases`: 0 | Each of them is a fault that one case shows |
+| `envoy_catchup_list_foreign`, `envoy_catchup_list_passed_over`, `envoy_catchup_list_number_too_high`, `envoy_catchup_number_went_back`, `envoy_catchup_move_unknown`, `envoy_catchup_handover_old`, `envoy_catchup_value_too_large`, `envoy_catchup_copy_beside_chain`, `envoy_catchup_copy_damaged`, `envoy_catchup_copy_too_young` | `young_or_increase(envoy_catchup_cases_total{case="…"}[10m]) > ${cases}`, with the rule's name after `envoy_catchup_` as the `case` | `0s` | `cases`: 0 | Each of them is a fault that one case shows |
 | `envoy_catchup_place_wrong` | The same with `case="place_wrong"` | `1m` | `cases`: 0 | Nothing repairs such a record by itself, and the service counts it at each receipt; a session with little mail sends the next one hours later, so one count shows for 10 minutes |
 | `envoy_catchup_list_old` | `young_or_increase(envoy_catchup_cases_total{case="list_old"}[8m]) > ${cases}` | `10m` | `cases`: 0 | A list is renewed every 6 hours, so at 48 hours several renewals of it have failed, and a day is left to put that right; a pass comes every 5 minutes and counts such a list each time, so the 8 minutes join the cases of two passes, also where the second case comes a little later in its pass, and the cases of one pass alone show for less than 10 minutes |
 | `envoy_catchup_build_refused`, `envoy_catchup_store_settings` | `sum(increase(envoy_catchup_cases_total{case="…"}[90s])) > ${cases}`, with the rule's name after `envoy_catchup_` as the `case` | `1m` | `cases`: 0 | One refusal can come from a reconnect or from the topology step at work; a session that is refused asks again after at most 38 seconds, so a fault that lasts is counted anew in at least every second scrape, and a single count shows for 30 seconds only |
 | `envoy_catchup_newest_not_there` | `sum(increase(envoy_catchup_cases_total{case="newest_not_there"}[90s])) > ${cases}` | `1m` | `cases`: 0 | The service can have read a mailbox that was behind the row for a moment; a session whose page waits asks again after at most 38 seconds, so a fault that lasts is counted anew in at least every second scrape, and a single count shows for 30 seconds only |
 | `envoy_catchup_server_not_asked` | The same with `case="server_not_asked"` | `2m` | `cases`: 0 | A server that starts again is back within 2 minutes, and after 10 minutes the copy counts as lost |
+| `envoy_catchup_reader_silent` | The same with `case="reader_silent"` | `2m` | `cases`: 0 | A server that starts again, or a consumer whose lead moves, is back within 2 minutes, and the replica that reads old mail asks at least every 30 seconds whether the consumer is there |
 
 In the table, `young_or_increase(c[5m])` stands for `sum(last_over_time(c[5m]) unless c offset 5m or increase(c[5m]))`.
 A series that did not exist 5 minutes ago counts from 0 there, since `increase()` sees nothing of what its first sample holds: a replica can count a case, or refuse a whole wave of sign-ins, before its first scrape.
@@ -172,6 +174,7 @@ The series of a listener that has ended also counts for 5 minutes, so a move rig
 Meanwhile it answers each claim, release, send and lookup for a role of the group with "try again".
 `envoy_role_group_listeners_differ` can stay silent then, since it compares numbers and not whether a record counts.
 A listener that serves every role itself does not fire it: on a hub without the role service's stores, and before their installation is finished, the gauge is 0, and with a fixed key of the hub it has no sample.
+The gauge stays 0 while the meta leader of a hub without those stores is silent, but a listener that starts in that time has never heard that there are none, and fires the alert until the leader is back.
 The alert names no cause, because the series of a cause that has ended would hold it for 5 minutes more.
 Three places name the cause:
 
@@ -187,7 +190,7 @@ What ends it depends on the cause, and `cmd/role-service/README.md`, "The two bu
 
 - `newer_version` ends with the release that wrote the record.
 
-- `key_unreadable` and `stores_lost` end once a bucket answers with a record again.
+- `key_unreadable` and `stores_lost` end once a bucket answers with a record again, and on a hub without a role service once NATS's meta leader answers.
 
 While a group is on the service and its stores are gone, restart no listener.
 
@@ -257,6 +260,19 @@ If every value can be read, the store is slow, or the session replaced more othe
 A replaced session that has no key `list.<session>` and stands in the field `open` of `duty.lists` counts as unread too: see [`envoy_catchup_lists_uncompared`](#envoy_catchup_lists_uncompared).
 A list that is just being written, or that changes at each of three readings, counts too.
 That is over within seconds, unless the log refuses each entry, as a full one does.
+
+### envoy_catchup_mail_waits
+
+A session is owed a copy that no program of it has, although one of its programs could take it, and the session still sends heartbeats.
+Look in the log of each replica for `a session's mail waits although its host could take it`: it names the `session`, the `mailbox` in which the copy lies (its own, or that of a session that it replaced), the copy's number `seq`, and in `stored_at` when the log stored the message.
+Each session has such a line at most every 10 minutes for each replica.
+Then look at whether the session asks for its mail, in `envoy_catchup_calls_total{call="mail"}` by `outcome`.
+`page_waits_for_old` means that it asks, and that the service holds the copy back: a right for it cannot be read, as where the Slack channels of a private project are not known, or the copy has more than 100,000 newer ones behind it, so the reader of old mail has to bring it.
+For that reader see [`envoy_catchup_reader_silent`](#envoy_catchup_reader_silent), and `envoy-admin session report` says for what this session's mail waits.
+`unavailable` has [an alert of its own](#envoy_catchup_mail_failed).
+Where no call comes at all, the fault is the session's library or its host: look in the log of that host.
+The mail stands in `ENVOY_MAILBOXES` for 72 hours.
+While a replica writes `catch-up could not see for how long a session's mail has waited`, its series keeps the value of the last look that could read all.
 
 ### envoy_catchup_heartbeats_refused
 
@@ -351,10 +367,19 @@ The log names one session a minute for each replica, and in `left_out` how many 
 Its record of the move between the old mail path and this one says `unknown`, or it is gone although the session's list or its sign-in names a move.
 That session hears `unavailable` until somebody writes the record.
 
+### envoy_catchup_handover_old
+
+The log names one session a minute for each replica, and in `left_out` how many findings had no line since the last one.
+It is the replaced session, and its handover was last written more than 48 hours ago although it has to stand: the session that it leads to is there, or its last entry still stands and it can come back for the mail.
+The service counts it right before it writes the handover once more.
+Look at why the renewals before did not come: at `envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}`, which moves every 5 minutes, and at the lines `catch-up could not renew some lists`.
+A handover ends 72 hours after its last write, and after that nobody reads the mail of the replaced session.
+
 ### envoy_catchup_value_too_large
 
 The log names one session a minute for each replica, and in `left_out` how many findings had no line since the last one.
-A value of `envoy_session_records` has at most 393,216 bytes with its headers.
+A value for `envoy_session_records` was larger than its kind may be.
+`session.<session>` may have 344,064 bytes, `replaced.<session>` 300,000, `list.<session>` 258,048, `duty.<name>` 24,576, and `look.<session>` and `compare.<name>` 4,096 each.
 The write was not made, and the session hears `unavailable`.
 
 ### envoy_catchup_list_old
@@ -416,6 +441,17 @@ The log names one session a minute for each replica, and in `left_out` how many 
 The leader has no readable copy, and another server that can have one gives no answer.
 Look at the servers that hold `ENVOY_MAILBOXES`, and bring back the one that is away.
 10 minutes after the first question the copy counts as lost, the session is told, and [its own alert](#envoy_catchup_copy_damaged) fires.
+
+### envoy_catchup_reader_silent
+
+The log has the reason in `error`, and in `left_out` how many findings had no line since the last one.
+The replica that reads old mail got no answer from the consumer `catchup-old-mail` of `ENVOY_MAILBOXES`, or that consumer is not there.
+Or another replica had no word from the one that reads: `error` then begins with `ask the replica that reads old mail`. Where the hub refuses that question, bring the auth service to a release that knows it.
+Where no replica has `ENVOY_CATCHUP_OLD_MAIL_GIB`, none reads: each says so in one line at its start, and [the order of the rollout](../cmd/catchup/README.md#order-of-the-rollout) names what comes before that setting.
+Sessions with old mail hear that they have to ask again. All newer mail goes on, and nothing is lost.
+Where the consumer is missing, run the topology step, which makes it.
+Else look at the servers that hold `ENVOY_MAILBOXES`: without two of the three the consumer has no lead.
+A report of a session that waits for old mail has `reader_silent` only where the replica that reads old mail answers it. From another replica it has `old_copy` in `unread` alone.
 
 ## The rule tests
 

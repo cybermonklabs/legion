@@ -38,14 +38,14 @@ Settlement tests wait for a scheduling decision from a completed pass that match
 Filing alone precedes verify-mode publication and is not an absence witness.
 Every test of the package runs in parallel beside the others.
 
-Under Bazel, `cmd/dispatch` splits its default untagged tests among `dispatch_test` and `dispatch_test_shard_*`.
+Under Bazel, `cmd/dispatch` splits its default untagged tests among the shards `dispatch_test_shard_*`.
 Each shard owns its PostgreSQL server and runs up to eight tests at once unless the command sets `-test.parallel`.
 Each shard reserves two CPUs (`cpu:2`) of the machine that runs Bazel, since most of its tests run a built Dispatch beside the shard's PostgreSQL server.
 The targets that take `dispatch_test`'s tags and give none of their own reserve the same: its shared parts, `dispatch_openapi_document_test` and the `dispatch_production_build_test` part of it, and the 16 shards of `dispatch_multiprocess_test`.
 A target that lists its own tags reserves what they say.
 The four built-server tests over the issue list's corpus (`issueListTemplate`, `templates_test.go`) run in `dispatch_issue_list_test`, side by side and with no serial test before them: its `TestMain` writes the corpus once, and each test opens a copy.
 That target reserves four CPUs (`cpu:4`), since the four tests run their built Dispatch servers at the same time.
-The wall-clock and transaction-ID checks run in `dispatch_alone_test`, `dispatch_autovacuum_test`, `dispatch_event_wakes_test`, `dispatch_event_wakes_load_test`, `dispatch_process_bounds_test`, `dispatch_silent_nats_start_test`, `dispatch_step_without_dashboard_test`, `dispatch_nats_down_start_test`, `dispatch_waiting_write_stop_test`, and `dispatch_migrate_bounds_test`.
+The wall-clock and transaction-ID checks run in `dispatch_alone_test`, `dispatch_autovacuum_test`, `dispatch_event_wakes_test`, `dispatch_event_wakes_load_test`, `dispatch_process_bounds_test`, `dispatch_silent_nats_start_test`, `dispatch_step_without_dashboard_test`, `dispatch_nats_down_start_test`, `dispatch_waiting_write_stop_test`, `dispatch_migrate_held_saves_test`, and `dispatch_migrate_bounds_test`.
 `dispatch_waiting_write_stop_test` runs one test alone: it holds a write for 17 s after SIGTERM, and after another slow test the shared deadline can leave it too little time for that.
 A test there that starts Dispatch processes holds one process slot for each (`dispatchSlots`, at most `testlimits.MaxProcessesAtOnce`), and a parallel test that runs several at once reserves them before its first start (`dispatchSlots.reserve`).
 `TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget` (`connection_budget_test.go`) stays serial and reserves all `testlimits.MaxProcessesAtOnce` slots before its shared `cmdtest.Build`, so no start sets `requireRunsAlone`'s environment marker and every start's memo lookup sees the environment of that build.
