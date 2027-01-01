@@ -1,7 +1,9 @@
 package mergebotstore_test
 
 import (
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -75,7 +77,7 @@ func TestStackConversionsAnswersTheRecordedChainsOfABottomLayerInTheirOrder(t *t
 			continue
 		}
 		if !reflect.DeepEqual(got, read.want) {
-			t.Errorf("the stacks of %s in %s are %v, want %v", read.name, read.repo, got, read.want)
+			t.Errorf("the stacks of %s in %s are %s, want %s", read.name, read.repo, chainsText(got), chainsText(read.want))
 		}
 	}
 
@@ -86,7 +88,7 @@ func TestStackConversionsAnswersTheRecordedChainsOfABottomLayerInTheirOrder(t *t
 		t.Errorf("after a repeat record the table holds %d rows, want 5", n)
 	}
 	if got, want := conversions("acme/widgets", layer(1, "a")), [][]mergebot.Member{tall, short}; !reflect.DeepEqual(got, want) {
-		t.Errorf("after a repeat record the stacks of 1@a are %v, want %v", got, want)
+		t.Errorf("after a repeat record the stacks of 1@a are %s, want %s", chainsText(got), chainsText(want))
 	}
 	var stored []string
 	if err := pool.QueryRow(ctx, `select array_agg(distinct repo order by repo) from merge_bot_stack_conversions`).Scan(&stored); err != nil ||
@@ -129,7 +131,7 @@ func TestLandingStacksAnswersOnlyTheChainsThatLandingRecordedAndGoWithItsStaging
 		t.Fatal("a record for a landing with no staging was stored")
 	}
 	if got, want := stacks(first, layer(1, "a")), [][]mergebot.Member{chain, tall}; !reflect.DeepEqual(got, want) {
-		t.Errorf("the stacks that the first landing made from 1@a are %v, want %v", got, want)
+		t.Errorf("the stacks that the first landing made from 1@a are %s, want %s", chainsText(got), chainsText(want))
 	}
 	for _, read := range []struct {
 		name   string
@@ -141,16 +143,28 @@ func TestLandingStacksAnswersOnlyTheChainsThatLandingRecordedAndGoWithItsStaging
 		{"a layer above the bottom", first, layer(2, "b")},
 	} {
 		if got := stacks(read.id, read.bottom); len(got) != 0 {
-			t.Errorf("%s: the stacks are %v, want none", read.name, got)
+			t.Errorf("%s: the stacks are %s, want none", read.name, chainsText(got))
 		}
 	}
 	if chains, err := s.StackConversions(ctx, "acme/widgets", layer(1, "a")); err != nil || len(chains) != 0 {
-		t.Errorf("the stacks the bot made before any group are %v, %v; want none from a landing's records", chains, err)
+		t.Errorf("the stacks the bot made before any group are %s, %v; want none from a landing's records", chainsText(chains), err)
 	}
 	if _, err := pool.Exec(ctx, `delete from merge_bot_stagings where repo='acme/widgets' and id=$1`, first); err != nil {
 		t.Fatal(err)
 	}
 	if got := stacks(first, layer(1, "a")); len(got) != 0 {
-		t.Errorf("after its staging went the landing's stacks are %v, want none", got)
+		t.Errorf("after its staging went the landing's stacks are %s, want none", chainsText(got))
 	}
+}
+
+func chainsText(chains [][]mergebot.Member) string {
+	texts := make([]string, len(chains))
+	for i, chain := range chains {
+		layers := make([]string, len(chain))
+		for j, m := range chain {
+			layers[j] = fmt.Sprintf("%d@%s", m.Number, m.Head)
+		}
+		texts[i] = "[" + strings.Join(layers, " ") + "]"
+	}
+	return "[" + strings.Join(texts, " ") + "]"
 }
