@@ -120,6 +120,7 @@ import { askCardActions } from "./ask-card-keys";
 import { askOrdinals } from "./ask-name";
 import { InAskRowContext, useInboxWrites } from "./ask-writes";
 import { blockedOnYouCount, blockedOnYouText, waitingOnHuman } from "./BlockedOnYou";
+import { useBackToTheRow } from "./back-to-the-row";
 import { ComposeDialog } from "./ComposeDialog";
 import { DismissControl, type RowDismiss, RowDismissContext } from "./DismissControl";
 import {
@@ -177,7 +178,7 @@ import {
   rowLastActivityAt,
 } from "./list-row";
 import { ThreadMarkCheckbox } from "./MarkCheckbox";
-import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, useMarkAllRead } from "./mark-all";
+import { MARK_ALL_REFUSED_TEXT, useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
 import {
   AskAnswerWritesContext,
@@ -1092,6 +1093,7 @@ function InboxBody({
     );
   }, []);
   const listRef = useRef<HTMLElement>(null);
+  useBackToTheRow(() => listRef.current, header.kind === "page");
   /** The list column, which scrolls in itself beside the reading column. It is drawn with no row
    *  as well, and it is the list's own stop for the selection bar's hand-off while the list is
    *  shown (`barStop`, `useLastMarkedPlace`). */
@@ -2621,22 +2623,20 @@ function InboxBody({
 
   // The action kept in **More** at every width on the desktop page and in the drawer:
   // only while the list holds an unread Reply or Agent row. It asks nothing first: the rows go,
-  // and a refusal brings them back; a press the reader stopped may have marked them, so the list
-  // is read again rather than brought back. What a refused or stopped press says stands under
-  // the bar.
+  // and a refusal brings them back; a press that ended in doubt may have marked them, so the
+  // list is read again rather than brought back. What either says stands under the bar.
   const actions: readonly BarActionProps[] = markAll.offered
     ? [{ icon: MARK_ALL_GLYPH, label: "Mark all read", more: true, onPress: markAll.markAll }]
     : [];
-  const markAllFailure =
-    markAll.failure === "refused" ? (
-      <p className={`text-sm ${dangerText}`} data-inbox-mark-all-refused="" role="alert">
-        {MARK_ALL_REFUSED_TEXT}
-      </p>
-    ) : markAll.failure === "stopped" ? (
-      <p className={`text-sm ${dangerText}`} data-inbox-mark-all-stopped="" role="alert">
-        {MARK_ALL_STOPPED_TEXT}
-      </p>
-    ) : null;
+  const markAllFailure = markAll.refused ? (
+    <p className={`text-sm ${dangerText}`} data-inbox-mark-all-refused="" role="alert">
+      {MARK_ALL_REFUSED_TEXT}
+    </p>
+  ) : markAll.doubt === undefined ? null : (
+    <p className={`text-sm ${dangerText}`} data-inbox-mark-all-stopped="" role="alert">
+      {markAll.doubt}
+    </p>
+  );
 
   // How the list is ordered, how it is banded, which of the reader's two lists is showing, and
   // which way a thread's own replies read. The first three are the list's, so they ride in the

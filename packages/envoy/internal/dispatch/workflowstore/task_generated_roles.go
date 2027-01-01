@@ -421,12 +421,19 @@ func (w *TaskWorkflow) NeedsJoinedCarry(source *TaskAttempt, pull *TaskPull) boo
 }
 
 // AwaitsJoinedApproval reports whether the joined delivery source holds pull's head only by the
-// carry of its receipt, with no joined approval there. The gate records such a carry at a merge of
-// the base while a check waits for its decider (R41), so the gate runs again on the next owed mark
-// and records the approval once every check passes there.
+// carry of its receipt, with no joined approval there, where a read of the gate can record that
+// approval: with DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, the gate records such a carry at a merge
+// of the base while a check waits for its decider (R41), and records the approval once every check
+// passes there. A carry the gate kept so while the setting was on asks for the read after the
+// setting goes off too: the gate then counts the result at the joined head and records the
+// approval.
 func (w *TaskWorkflow) AwaitsJoinedApproval(source *TaskAttempt, pull *TaskPull) bool {
-	return source.Report != nil && pull.Head != source.Report.Commit && len(w.MergeContributors(source)) > 1 &&
-		slices.Contains(w.pullFacts(pull).carriedReceipts, source.Report.ID) && !w.HasJoinedApproval(pull, source.Report.ID)
+	if source.Report == nil || pull.Head == source.Report.Commit || len(w.MergeContributors(source)) < 2 {
+		return false
+	}
+	facts := w.pullFacts(pull)
+	return slices.Contains(facts.carriedReceipts, source.Report.ID) && !w.HasJoinedApproval(pull, source.Report.ID) &&
+		(w.forwardMergeManualResults || slices.Contains(facts.keptReceipts, source.Report.ID))
 }
 
 type forwardMergeManualResultsKey struct{}
@@ -445,22 +452,6 @@ func forwardMergeManualResultsOf(ctx context.Context) bool {
 	return on
 }
 
-// forwardMergeAwaitsDecisions applies R41 to the merger's check hold (PullChecksAllowMerge). With
-// DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, after a merge of the base into the pull request,
-// Dispatch counts no pass at an earlier head by itself: a check that CI does not run holds no
-// result at the new head until its decider records a new result or a carry (result-carries), and
-// the merger is that decider when it made the merge. So once the gate proved that the source's
-// receipt carries to this head (carriedReceipts) and either recorded the source's joined approval
-// there or, with the setting on, kept its carry while such checks wait (keptReceipts), a scoped
-// check with no CI case and no result here does not hold the merger, also after a handoff or a
-// restart: the merger gets its task and can record the decision. The gate fails that check at this
-// head and records no joined approval until every check passed, so the protected write waits; with
-// the setting on, the merge bot's interim waiver of a check that names no branch and holds no result
-// (NoBranchNoResult) no longer lets such a check through either. The gate keeps a carry only with
-// the setting on, and the rule counts a kept carry only while the setting is on, as the read's
-// context gives it (WithForwardMergeManualResults): with it off, also after it was on, the rule
-// needs the joined approval (R27), as when the setting was never on. A recorded failure, a CI check
-// that did not pass, and a scope not yet published for this head still hold the merger.
 func (w *TaskWorkflow) forwardMergeAwaitsDecisions(source *TaskAttempt, pull *TaskPull) bool {
 	facts := w.pullFacts(pull)
 	kept := w.forwardMergeManualResults && source.Report != nil && slices.Contains(facts.keptReceipts, source.Report.ID)

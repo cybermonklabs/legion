@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -133,15 +132,4 @@ func (s *Server) judgeComment(ctx context.Context, q core.Queryer, caller core.R
 func AnchorDocumentAtCall() *core.RuleAtCall {
 	return core.RuleAtCallOf(apicode.NotFound,
 		"the document the comment's anchor names has no row the check finds, and only the call's own read says whether it stands")
-}
-
-func (s *Server) CorrectedComment(ctx context.Context, q core.Queryer, id string, writer model.Actor, verb string) (model.Comment, error) {
-	comment, err := conversationkit.Of(s.Server).LoadComment(ctx, q, id)
-	if err != nil {
-		return model.Comment{}, err
-	}
-	if _, _, err := core.OwnerStatus(ctx, core.OwnerOf(comment.IssueKey, comment.ArtifactID), core.PooledOwnerRead(q), core.ReadsDeleted); err != nil {
-		return model.Comment{}, err
-	}
-	return comment, CommentCorrectionRefusal(comment, writer, verb)
 }

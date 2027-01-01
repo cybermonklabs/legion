@@ -38,6 +38,9 @@ type mailbox struct {
 	nowhere []uint64
 	old     fromOld
 	expired int
+
+	move       moveRecord
+	moveJudged bool
 }
 
 type single struct {
@@ -123,6 +126,7 @@ func (b *mailbox) judge(v copies.Viewer, now int64, store bus.StreamInfo) {
 	if got := b.single[b.from.Seq]; !b.fromKnown && got.found == chains.Here {
 		b.from = b.behind(got.entry, b.from)
 	}
+	b.judgesMove(v, now)
 	for _, number := range mailrules.UnseenLosses(b.numbers, b.at.Session, v.Reader.Session) {
 		if number <= b.from.Seq {
 			since, open := mailrules.LostGapStart(now, nil)
@@ -229,7 +233,7 @@ func (b *mailbox) behind(entry copies.Entry, last mailrules.Position) mailrules.
 
 func (b *mailbox) loses(gap mailrules.Gap, fanout *mailrules.Position) {
 	gap.Kind, gap.Session, gap.MailboxID = native.SessionMailGapKindLost, b.at.Session, b.at.Mailboxes.Name
-	b.losses = append(b.losses, mailrules.MailboxLoss{Gap: gap, Previous: gap.LastLost - 1, LostThrough: gap.LastLost, Fanout: fanout})
+	b.losses = append(b.losses, mailrules.MailboxLoss{Gap: gap, Previous: max(gap.LastLost, 1) - 1, LostThrough: gap.LastLost, Fanout: fanout})
 }
 
 func (b *mailbox) handledElsewhere(entry copies.Entry) string {
@@ -240,6 +244,9 @@ func (b *mailbox) written(m *mailCall, now int64, first uint64) (next mailrules.
 	next = b.numbers
 	if told := m.toTell(next.Gaps); len(told) != len(next.Gaps) {
 		next.Gaps, changed = told, true
+	}
+	if b.moveJudged {
+		next.MoveLost, changed = 0, true
 	}
 	next.MustAsk = mailrules.StillToAsk(next.MustAsk, b.verdict.Settled, b.place().Seq, now)
 	noted := mailrules.NoteMailboxLoss(next, b.from, mailrules.MailboxLossFacts{
