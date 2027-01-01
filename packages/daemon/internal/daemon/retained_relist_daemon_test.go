@@ -522,21 +522,22 @@ func TestAnUnlabelledChildIsAdmittedAgainAfterARelistWhoseReadFails(t *testing.T
 func TestAnUnlabelledChildWhoseWorkflowMovesOnDuringTheRelistIsReadAgain(t *testing.T) {
 	t.Parallel()
 	r := newRelistChildRig(t)
-	var listed, shownAtRelist, shownAtComment int
-	var relisting, commented bool
+	var listed, issueReads, readsAtComment int
+	var served, servedAtComment int64
+	var commented bool
 	r.board.mu.Lock()
 	r.board.refuse = func(req *http.Request) bool {
 		if r.lines(t, retainedRelistMsg) == 0 {
 			return false
 		}
-		if !relisting {
-			relisting, shownAtRelist = true, r.board.shown[r.moved]
-		}
 		switch path := req.URL.Path; {
 		case path == "/api/v2/issues" || path == "/api/v1/issues":
 			listed++
+		case path == "/api/v2/issues/"+r.moved || path == "/api/v1/issues/"+r.moved:
+			issueReads++
+			served = r.board.row(r.moved)["last_seq"].(int64)
 		case !commented && path == "/api/v2/issues/"+r.moved+"/workflow":
-			commented, shownAtComment = true, r.board.shown[r.moved]
+			commented, readsAtComment, servedAtComment = true, issueReads, served
 			r.board.row(r.moved)["last_seq"] = int64(5)
 			r.board.events[r.moved] = append(r.board.events[r.moved], relistCommented(r.board.project, r.moved, 9205, 5))
 		}
@@ -551,10 +552,11 @@ func TestAnUnlabelledChildWhoseWorkflowMovesOnDuringTheRelistIsReadAgain(t *test
 		return commented
 	})
 	r.board.mu.Lock()
-	issueRead := shownAtComment > shownAtRelist
+	reads, seq := readsAtComment, servedAtComment
 	r.board.mu.Unlock()
-	if !issueRead {
-		t.Fatalf("the relist read the workflow of %s before its issue: the case's premise", r.moved)
+	if reads == 0 || seq != 4 {
+		t.Fatalf("before the relist read the workflow of %s it read the issue %d times, the last at revision %d; want a read at 4: the case's premise",
+			r.moved, reads, seq)
 	}
 	r.await(t, "the child admitted again after the comment", 20*time.Second, func() bool {
 		got := readIssue(t, r.st.Pool(), r.moved)

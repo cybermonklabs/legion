@@ -134,8 +134,8 @@ func TestASecondDropWhileAReadIsPendingJoinsItAndArmsNoSecondTimer(t *testing.T)
 }
 
 // TestARelistDueWhenTheDaemonStopsAsksForNoRead: LEGION-7's read is due when the daemon's context ends, before the
-// relist loop waits. The loop returns, asks the issue reconcile for no read and writes no line. The case runs 64 times:
-// where a due timer could win the wait over the ended context, one run would ask for the read.
+// relist loop waits. The loop returns, asks the issue reconcile for no read and writes no line. The case runs 64 times,
+// so that a due timer has many chances to win the wait over the ended context.
 func TestARelistDueWhenTheDaemonStopsAsksForNoRead(t *testing.T) {
 	t.Parallel()
 	for run := range 64 {

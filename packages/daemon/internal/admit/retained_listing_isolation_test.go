@@ -308,8 +308,12 @@ func TestARetainedListingWhoseRowChangedUnderItsCopyRunsThePassAgainAtOnce(t *te
 	seedNoRankRoute(t, pool)
 	admission.QueueRetainedListings(context.Background(), []intake.DispatchIssue{listing})
 
+	attempts := 0
 	if err := store.TransactScoped(t.Context(), testpg.ForProject(pool), "settle the retained trees", treelock.Exclusive(),
-		admission.ReconcileRetainedTrees); err != nil {
+		func(ctx context.Context, tx pgx.Tx) error {
+			attempts++
+			return admission.ReconcileRetainedTrees(ctx, tx)
+		}); err != nil {
 		t.Fatalf("the owed pass ended with %v, want it to run again and apply the listing", err)
 	}
 	if wrote != nil {
@@ -318,8 +322,8 @@ func TestARetainedListingWhoseRowChangedUnderItsCopyRunsThePassAgainAtOnce(t *te
 	if warned := loggedAs(t, logs, "admission: a retained listing failed and rolled back alone; it stays retained for the next owed pass"); len(warned) != 0 {
 		t.Fatalf("the owed pass wrote %v, want no failure: a row that changed under its copy runs the pass again at once", warned)
 	}
-	if copies.reads < 2 {
-		t.Fatalf("admission read %s %d times, want a second read in the transaction run again", key, copies.reads)
+	if attempts != 2 {
+		t.Fatalf("the owed pass ran its transaction %d times, want twice: refused once, and run again at once", attempts)
 	}
 	admission.mu.Lock()
 	_, kept := admission.retainedListings[key]

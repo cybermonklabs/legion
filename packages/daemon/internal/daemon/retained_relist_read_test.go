@@ -134,9 +134,9 @@ func (s *commentBetweenReads) WorkflowSnapshot(ctx context.Context, issue string
 
 // TestAChildListedJustBeforeACommentIsReadAgain: writeChild, done in writeRoot's live tree, with no legion label and no
 // task that names it, was moved to backlog at 3 and to todo at 4. The listing at 4 reads the child's workflow, and a
-// person comments on the child at 5 between the two reads, so the workflow is newer than the listing. The issue worker
-// hands admission no such child, and no later listing comes, so admission owes its own read of the issue: the paced
-// retry reads it at 5, and the owed pass admits the child again on the move at 4.
+// person comments on the child at 5 before that read, so the workflow is newer than the listing. The issue worker hands
+// admission no such child, and no later listing comes, so admission owes its own read of the issue. The test runs that
+// retry: it reads the issue at 5, and the owed pass admits the child again on the move at 4.
 func TestAChildListedJustBeforeACommentIsReadAgain(t *testing.T) {
 	t.Parallel()
 	parent := writeRoot
