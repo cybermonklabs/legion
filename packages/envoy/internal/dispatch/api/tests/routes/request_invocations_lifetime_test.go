@@ -173,7 +173,7 @@ func TestALateStepsRefusalListsNoStepOfALaterInvocation(t *testing.T) {
 func TestInvocationExpiryLeavesItsOwedDeliveryRecoverable(t *testing.T) {
 	t.Parallel()
 	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
 	if err != nil {
 		t.Fatal(err)
@@ -219,7 +219,6 @@ func TestInvocationExpiryLeavesItsOwedDeliveryRecoverable(t *testing.T) {
 	if apitest.CountRows(t, database, `select count(*) from request_keys where idempotency_key = $1 and recovery ->> 'message_id' = $2`, physical, message) != 1 {
 		t.Fatal("metadata expiry removed a physically fresh recovery point")
 	}
-	testserver.RequireInvocationRead(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/invocations/owed-call?step_key=send", nil, "alice"), "owed-call", nil, []string{"send"}, []string{"none"}, []*int{nil})
 	if apitest.CountRows(t, database, `select count(*) from request_invocations where invocation_id = 'owed-call'`) != 0 {
 		t.Fatal("maintenance did not remove the expired invocation metadata")
 	}

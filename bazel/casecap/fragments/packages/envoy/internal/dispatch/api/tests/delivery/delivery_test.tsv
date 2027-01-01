@@ -108,11 +108,6 @@
 ["TestAnUnnamedLiveCheckReadsTheOnlyProgram"]	300
 ["TestAnUnownedP0ChangeReachesEveryTimelineAndMeasuresView"]	300
 ["TestBroadcastQueuesForAStoppedRecipientAndExcludesItFromNothing"]	300
-["TestCIReconcilePassesAnswersAnEmptyListWhenNoPassHasRun"]	300
-["TestCIReconcilePassesAnswersTheLastDayNewestFirst"]	300
-["TestCIReconcilePassesIsReadableBySignedInCallersAlone"]	300
-["TestCIReconcilePassesShowsAKilledPassAsEndedWithoutCompleting"]	300
-["TestCIReconcilePassesShowsARunningPass"]	300
 ["TestDeliveryProductionRuleSelectsLaterAppliedListedJob"]	300
 ["TestDeliveryRankOrderAnswersAnUnreadableIssueAsAMissingOne"]	300
 ["TestDeliveryRankOrderAnswersTheStackLendingTheCallerReads"]	300
@@ -190,9 +185,6 @@
 ["TestRetireDocument"]	300
 ["TestSettlingAnIssuesDocumentsSettlesARetiredOneWithNoErrorAndNoVersion"]	300
 ["TestTheClaimHoldersLivenessReadNeverAsksForStoppedSessions"]	300
-["TestTheCoveredRepositoriesAreTheRepositoriesOfHeadsAndProjectDefaults"]	300
-["TestTheCoveredRepositoriesPageByLimitAndOffsetAndRefuseAnUnknownKey"]	300
-["TestTheCoveredRepositoriesRefuseACallerThatProvesNoService"]	300
 ["TestTheDeliverySweepFinishesEveryDeliveringRouteOnce"]	300
 ["TestTheDeliverySweepLeavesWhatIsNotOwed"]	300
 ["TestTheDeliverySweepSettlesWhatItCannotSend"]	300

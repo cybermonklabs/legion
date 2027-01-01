@@ -56,7 +56,6 @@ var actsOnADocument = map[string]string{
 	"dispatch_request_approval": primaryDocument,
 	"dispatch_plan_approve":     model.ArtifactRolePlan,
 	"dispatch_artifact_delete":  "",
-	"dispatch_artifact_restore": "",
 }
 
 // CommandCallsOf is each call that the command may make: one, except for a reply that names its

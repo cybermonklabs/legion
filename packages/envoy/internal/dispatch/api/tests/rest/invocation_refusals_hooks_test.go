@@ -62,15 +62,9 @@ func (s *unansweredStops) Interrupt(send, reply context.Context, session, turn s
 func stepsNamed(t *testing.T, response *httptest.ResponseRecorder) map[string]string {
 	t.Helper()
 	named := map[string]string{}
-	body := apitest.DecodeBody[struct {
-		Read    []invocations.Step `json:"steps"`
-		Refused []invocations.Step `json:"invocation_steps"`
-	}](t, response)
-	steps := body.Read
-	if apirefusal.IsProblem(response.Header()) {
-		steps = body.Refused
-	}
-	for _, step := range steps {
+	for _, step := range apitest.DecodeBody[struct {
+		Steps []invocations.Step `json:"invocation_steps"`
+	}](t, response).Steps {
 		code := 0
 		if step.Status != nil {
 			code = *step.Status
@@ -192,12 +186,8 @@ func TestAStepThatMayHaveWrittenOutsideTheDatabaseReadsAsRecovered(t *testing.T)
 		t.Helper()
 		refusals++
 		later := send(http.MethodDelete, "/comments/"+uuid.NewString(), nil, fmt.Sprintf("later-%d", refusals))
-		for where, response := range map[string]*httptest.ResponseRecorder{
-			"a later refusal": later, "the invocation's read": send(http.MethodGet, "/me/invocations/may-have-landed", nil, ""),
-		} {
-			if found, want := stepsNamed(t, response)[key], fmt.Sprintf("%s %d", state, status); found != want {
-				t.Errorf("%s: %s shows %s as %q, want %q: %s", when, where, key, found, want, response.Body)
-			}
+		if found, want := stepsNamed(t, later)[key], fmt.Sprintf("%s %d", state, status); found != want {
+			t.Errorf("%s: a later refusal shows %s as %q, want %q: %s", when, key, found, want, later.Body)
 		}
 	}
 
@@ -260,11 +250,8 @@ func TestAStopThatCommittedAndLostItsAnswerReadsAsCommitted(t *testing.T) {
 		update request_keys set leased_at = now() - interval '1 hour' where status is null`)
 
 	later := send(http.MethodDelete, "/comments/"+uuid.NewString(), nil, "later")
-	read := send(http.MethodGet, "/me/invocations/committed-stop", nil, "")
-	for where, response := range map[string]*httptest.ResponseRecorder{"a later refusal": later, "the invocation's read": read} {
-		if found, want := stepsNamed(t, response)["stop"], requestkit.InvocationStateCommittedForTest+" 0"; found != want {
-			t.Errorf("%s shows the stop as %q, want %q: %s", where, found, want, response.Body)
-		}
+	if found, want := stepsNamed(t, later)["stop"], requestkit.InvocationStateCommittedForTest+" 0"; found != want {
+		t.Errorf("a later refusal shows the stop as %q, want %q: %s", found, want, later.Body)
 	}
 	if again := stop(); again.Code != http.StatusConflict || apitest.RefusalCode(again.Body.Bytes()) != apicode.KeyCommitted.Name() {
 		t.Errorf("the stop sent again: %d %s, want 409 %s", again.Code, again.Body, apicode.KeyCommitted.Name())

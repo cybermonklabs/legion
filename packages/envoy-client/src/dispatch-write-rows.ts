@@ -508,13 +508,6 @@ export const WRITE_ROWS = {
       advice,
     })
   ),
-  restoreArtifact: /* @__PURE__ */ lazySchema("WRITE_ROWS.restoreArtifact", () =>
-    z.looseObject({
-      id: artifactFields.id,
-      slug: artifactFields.slug,
-      name: artifactFields.name,
-    })
-  ),
   invokeLens: /* @__PURE__ */ lazySchema("WRITE_ROWS.invokeLens", () =>
     z.looseObject({
       address: z.string(),

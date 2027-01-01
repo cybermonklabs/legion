@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -61,24 +60,10 @@ func (s *Server) LoadDocumentOfStep(ctx context.Context, q core.Queryer, step co
 }
 
 var (
-	_ = core.DeclareCapabilityJudge("POST /api/v2/artifacts/{id}/restores", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&Server{Server: apiMoveServer}).judgeDocumentRestore(arg0, arg1, arg2, arg3)
-	})
 	_ = core.DeclareCapabilityJudge("DELETE /api/v2/artifacts/{id}", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
 		return (&Server{Server: apiMoveServer}).judgeDocumentRemoval(arg0, arg1, arg2, arg3)
 	})
 )
-
-func (s *Server) judgeDocumentRestore(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
-	if _, err := requestkit.CorrectionActorOf(ctx, q, caller.Actor, caller.Human, step.Decoded.Body.(core.ActorInput).Actor, ""); err != nil {
-		return nil, err
-	}
-	artifact, err := core.LoadArtifactRowByID(ctx, q, step.Path.PathValue("id"))
-	if err != nil {
-		return nil, err
-	}
-	return nil, RestoreRefusal(artifact)
-}
 
 func (s *Server) judgeDocumentRemoval(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
 	if _, err := core.ActingPersonOf(ctx, q, caller.Actor, ""); err != nil {

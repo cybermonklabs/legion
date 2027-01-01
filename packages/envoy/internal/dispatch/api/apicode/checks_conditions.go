@@ -64,8 +64,3 @@ var (
 	ResultSupersessionReviewer       = Condition{"supersession without independent reviewer identity"}
 	ResultSupersessionAlreadySet     = Condition{"supersession already recorded with different details"}
 )
-
-var (
-	CIVerificationQueryInvalid = Condition{"ci verification query invalid"}
-	CIVerificationNotFound     = Condition{"ci verification context or head not found"}
-)

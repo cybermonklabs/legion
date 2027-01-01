@@ -15,6 +15,7 @@ go_library(
         "fence.go",
         "group.go",
         "hold.go",
+        "lease_held_testhooks.go",
         "session_lock.go",
         "ticker.go",
         "transaction_lease.go",

@@ -19,10 +19,6 @@ var (
 	IssueMissing = Condition{"issue missing"}
 )
 
-var (
-	NearCopyCheckMissing = Condition{"near-copy check missing"}
-)
-
 // The conditions of an issue's tree.
 var (
 	TreeQueryInvalid        = Condition{"invalid issue tree query or continuation"}

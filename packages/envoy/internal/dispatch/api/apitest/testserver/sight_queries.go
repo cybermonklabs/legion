@@ -195,7 +195,7 @@ func (f *SightFixture) driveValue(name string, of apitest.ProjectFixture) (strin
 			return f.HiddenHandoff, f.HiddenHandoff != ""
 		}
 		return sightNobodysID, true
-	case "nearCopy", "broadcast", "priority", "definition", "fileSlug", "goingRun":
+	case "broadcast", "priority", "definition", "fileSlug", "goingRun":
 		if hidden {
 			value, held := f.DriveValues[name]
 			return value, held

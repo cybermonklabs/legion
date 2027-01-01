@@ -312,10 +312,8 @@ type Deps struct {
 	// /api/v2 thread and Inbox marks - judges it against Clock's now plus agentStateCutoffSkew
 	// (parseAgentStateCutoff). A Define use (recordDefineUse) and a Rewrite request's
 	// writing_check_events row (recordWritingCheck) are dated at Clock's now, whose UTC day a
-	// reader of those records counts them on. GET /api/v1/merge-window/repos/{owner}/{name}/tail
-	// makes its plan at Clock's now, which the window's bounds on its reads of GitHub and of the
-	// queue are judged from (delivery.ReadWindowTail). The delivery timeline, measures and pipeline
-	// reads and the Legion board (getDeliveryTimeline, getDeliveryMeasures, getDeliveryPipeline and
+	// reader of those records counts them on. The delivery timeline, measures and pipeline reads and
+	// the Legion board (getDeliveryTimeline, getDeliveryMeasures, getDeliveryPipeline and
 	// getLegionBoard, at /api/v1 and /api/v2) answer the computed_at of Clock's now, the pipeline
 	// the at of that now where the request names none and the board its facts as of it, as the
 	// delivery hub computing the same bodies does. Nil, which every deployment leaves it, is

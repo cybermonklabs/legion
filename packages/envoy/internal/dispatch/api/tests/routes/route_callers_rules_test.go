@@ -279,12 +279,6 @@ var callerRuleTable = map[core.CallerKindForTest]func(w *callerWorld, mount call
 			call.Holds(model.ScopePerson)
 		return callerExpect(box, true)
 	},
-	core.CallerServiceAloneForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
-		credential := call.Credential()
-		service := call.actor.Service != nil && *call.actor.Service != "" && call.actor.Owner == nil && call.actor.Credential != nil &&
-			(credential.ServiceAccount || credential.ProjectScope == ciphertoken.ProjectScopeNamed && len(credential.Projects) == 0)
-		return callerExpect(service, false)
-	},
 	core.CallerUnscopedForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		return callerExpect(call.Project() == "", false)
 	},

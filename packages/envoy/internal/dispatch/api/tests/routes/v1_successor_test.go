@@ -47,7 +47,6 @@ func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 		{"a project's spec check results", http.MethodGet, "/api/v1/projects/LINK/results?commit=" + apitest.HeadCommit,
 			"/api/v2/projects/LINK/spec-check-results?commit=" + apitest.HeadCommit},
 		{"the write of a spec check result", http.MethodPost, "/api/v1/projects/LINK/results", "/api/v2/projects/LINK/spec-check-results"},
-		{"a path that became a query", http.MethodGet, "/api/v1/merge-window/repos/acme/window/tail", "/api/v2/merge-window/tail?repo=acme/window"},
 		{"the index", http.MethodGet, "/api/v1", "/api/v2"},
 	} {
 		response := apitest.DispatchRequest(t, handler, test.method, test.target, nil, "alice")
