@@ -18,7 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -686,9 +687,9 @@ func TestAKeyedHandoffWritePastAMegabyteSpillsAndReplays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if int64(len(wire)) <= api.KeyedBodyInMemoryForTest || int64(len(wire)) > issues.HandoffRequestLimitForTest {
+	if int64(len(wire)) <= requestkit.KeyedBodyInMemoryForTest || int64(len(wire)) > issues.HandoffRequestLimitForTest {
 		t.Fatalf("the write is %d bytes on the wire, want one past the %d the keyed layer holds in memory and inside the handoff write's %d",
-			len(wire), api.KeyedBodyInMemoryForTest, issues.HandoffRequestLimitForTest)
+			len(wire), requestkit.KeyedBodyInMemoryForTest, issues.HandoffRequestLimitForTest)
 	}
 	write := func() *httptest.ResponseRecorder {
 		t.Helper()

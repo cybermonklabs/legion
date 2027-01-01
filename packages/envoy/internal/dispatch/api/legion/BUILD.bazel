@@ -1,5 +1,14 @@
 load("//bazel/go:defs.bzl", "go_library")
 
+# keep
+exports_files(
+    [
+        "legion_fence.go",
+        "route_api_v2_projects_{key}_legion_fence+put.go",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__"],
+)
+
 go_library(
     name = "legion",
     srcs = [
@@ -9,11 +18,14 @@ go_library(
         "bridge_rest_testhooks.go",
         "bridge_routes_testhooks.go",
         "bridge_shared_testhooks.go",
+        "capability_judges_uploads.go",
         "design_gate_changes.go",
         "handoffs.go",
         "legion_board.go",
+        "legion_fence.go",
         "legion_observations.go",
         "legion_outage.go",
+        "legion_outage_close.go",
         "legion_refusals.go",
         "outside_task_grants.go",
         "plans.go",
@@ -43,6 +55,8 @@ go_library(
         "route_api_v2_projects_{key}_legion_daemon+delete.go",
         "route_api_v2_projects_{key}_legion_daemon+get.go",
         "route_api_v2_projects_{key}_legion_daemon+put.go",
+        "route_api_v2_projects_{key}_legion_fence+get.go",
+        "route_api_v2_projects_{key}_legion_fence+put.go",
         "route_api_v2_projects_{key}_legion_observations+get.go",
         "route_api_v2_projects_{key}_outside-task-grants+get.go",
         "route_api_v2_projects_{key}_plans+get.go",
@@ -70,9 +84,18 @@ go_library(
         "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/core/checkkit",
+        "//packages/envoy/internal/dispatch/api/core/conversationkit",
+        "//packages/envoy/internal/dispatch/api/core/documentkit",
+        "//packages/envoy/internal/dispatch/api/core/legionkit",
+        "//packages/envoy/internal/dispatch/api/core/requestkit",
+        "//packages/envoy/internal/dispatch/api/documents",
+        "//packages/envoy/internal/dispatch/api/issues",
+        "//packages/envoy/internal/dispatch/api/issues/issuekit",
         "//packages/envoy/internal/dispatch/asks/routes",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/legion",

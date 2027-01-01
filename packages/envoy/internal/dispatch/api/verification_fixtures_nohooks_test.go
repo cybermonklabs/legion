@@ -28,7 +28,7 @@ func checkHeartbeatsAt(t testing.TB, _ *server, fake *clocktest.Fake, at, next t
 		t.Fatalf("before the checks at %s, %d timers are already armed for %s; want none", at, count, next)
 	}
 	fake.Set(at)
-	// whileCallerResolves consumes the timer's tick once. A successful answer re-arms
+	// WhileCallerResolves consumes the timer's tick once. A successful answer re-arms
 	// that timer for the next deadline, and a refusal closes the socket instead.
 	got := testwait.Until(t, fmt.Sprintf("%d successful checks at %s to arm the next timers", sockets, at), func() (int, bool) {
 		count := armedCountAt(fake.ArmedChannelTimers(), next)

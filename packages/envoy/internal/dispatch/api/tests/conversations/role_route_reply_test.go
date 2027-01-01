@@ -20,7 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
@@ -534,7 +535,7 @@ func TestAnAuthorizedControllerCanReadItsRoleCommentAfterTheAttemptSettles(t *te
 	if ready.Code != http.StatusOK {
 		t.Fatalf("the controller's read after settlement returned %d: %s", ready.Code, ready.Body)
 	}
-	read := apitest.DecodeBody[core.CommentReadForTest](t, ready)
+	read := apitest.DecodeBody[conversationkit.CommentReadForTest](t, ready)
 	if read.ReplacedSession != original || len(read.Comment.Deliveries) != 1 ||
 		read.Comment.Deliveries[0].SessionID == nil || *read.Comment.Deliveries[0].SessionID != original {
 		t.Fatalf("read named predecessor %q and deliveries %+v, want the original recipient %s", read.ReplacedSession, read.Comment.Deliveries, original)

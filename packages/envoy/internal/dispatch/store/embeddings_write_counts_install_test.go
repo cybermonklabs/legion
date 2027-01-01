@@ -28,7 +28,7 @@ func writeCountTriggers(t *testing.T, database *Store) int {
 }
 
 // openWriteCountsStore is a migrated test database with the write counts' triggers installed, as
-// the server's maintenance pass installs them (api.RunMaintenanceSweep).
+// the server's maintenance pass installs them (usecases.RunMaintenanceSweep).
 func openWriteCountsStore(t *testing.T) *Store {
 	t.Helper()
 	database := openTestStore(t)

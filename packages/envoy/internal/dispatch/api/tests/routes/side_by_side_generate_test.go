@@ -27,6 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -189,11 +191,11 @@ var sideBySideHeaders = map[string]map[string][]string{
 	"POST /api/v2/agents/{session_id}/messages":      sendHeaders,
 	"POST /api/v1/me/push-subscriptions":             {"Origin": {"https://elsewhere.example.com"}},
 	"POST /api/v2/me/push-subscriptions":             {"Origin": {"https://elsewhere.example.com"}},
-	"POST /api/v2/asks/{id}/rewrites":                {core.TestModelHeader: {"tour"}},
-	"POST /api/v1/asks/{id}/instructed-rewrites":     {core.TestModelHeader: {"tour"}},
-	"POST /api/v2/asks/{id}/instructed-rewrites":     {core.TestModelHeader: {"tour"}},
-	"POST /api/v1/definitions":                       {core.TestModelHeader: {"tour"}},
-	"POST /api/v2/definitions":                       {core.TestModelHeader: {"tour"}},
+	"POST /api/v2/asks/{id}/rewrites":                {graphkit.TestModelHeader: {"tour"}},
+	"POST /api/v1/asks/{id}/instructed-rewrites":     {graphkit.TestModelHeader: {"tour"}},
+	"POST /api/v2/asks/{id}/instructed-rewrites":     {graphkit.TestModelHeader: {"tour"}},
+	"POST /api/v1/definitions":                       {graphkit.TestModelHeader: {"tour"}},
+	"POST /api/v2/definitions":                       {graphkit.TestModelHeader: {"tour"}},
 }
 
 var sendHeaders = map[string][]string{
@@ -206,7 +208,7 @@ func sideBySideOptional(mount callerMount) []string {
 		return nil
 	}
 	headers := slices.Collect(maps.Keys(sideBySideHeaders[mount.Name()]))
-	if core.KeyedMethodForTest(mount.route) {
+	if usecases.KeyedMethodForTest(mount.route) {
 		headers = append(headers, contracts.IdempotencyKeyHeader)
 	}
 	if mount.method != http.MethodGet {
@@ -256,9 +258,9 @@ func sideBySideDeclared(mount callerMount, target callerTarget, cut string, vali
 		return declared
 	}
 	shape := core.ApiRouteShapeForTest(route)
-	declared.Decoded, declared.Keyed, declared.BodyLimit = core.ApiRouteDecodedForTest(route), core.KeyedMethodForTest(route), core.ApiRouteBodyLimitForTest(route).Bytes
+	declared.Decoded, declared.Keyed, declared.BodyLimit = core.ApiRouteDecodedForTest(route), usecases.KeyedMethodForTest(route), core.ApiRouteBodyLimitForTest(route).Bytes
 	if mount.method != http.MethodGet {
-		// Every write asks whether it is made for a run of the command bar (withinGoingRun).
+		// Every write asks whether it is made for a run of the command bar (WithinGoingRun).
 		if declared.Headers == nil {
 			declared.Headers = map[string][]string{}
 		}

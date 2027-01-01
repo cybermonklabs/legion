@@ -6,7 +6,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -16,12 +16,12 @@ import (
 )
 
 type blockSchemaRead struct {
-	Version    int                        `json:"version"`
-	Nodes      installedSchemaElements    `json:"nodes,omitempty"`
-	Marks      installedSchemaElements    `json:"marks,omitempty"`
-	Types      installedSchemaElements    `json:"types"`
-	StoreTypes []storeTypeRead            `json:"store_types,omitzero"`
-	LensKinds  []apiMoveCore.LensKindRead `json:"lens_kinds,omitzero"`
+	Version    int                     `json:"version"`
+	Nodes      installedSchemaElements `json:"nodes,omitempty"`
+	Marks      installedSchemaElements `json:"marks,omitempty"`
+	Types      installedSchemaElements `json:"types"`
+	StoreTypes []storeTypeRead         `json:"store_types,omitzero"`
+	LensKinds  []graphkit.LensKindRead `json:"lens_kinds,omitzero"`
 }
 
 type installedSchemaElements json.RawMessage
@@ -87,7 +87,7 @@ func (s *Server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
-	answer.LensKinds = core.ReadLensKinds(catalogue, reader)
+	answer.LensKinds = graphkit.ReadLensKinds(catalogue, reader)
 	_ = tx.Rollback(ctx)
 	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, answer)

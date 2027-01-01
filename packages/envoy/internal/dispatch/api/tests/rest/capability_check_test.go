@@ -16,10 +16,12 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -779,7 +781,7 @@ func TestACapabilityCheckRequiresACommandBeforeItPlansTheCall(t *testing.T) {
 		const command = "issue no-such-command"
 		answered := rig.Ask(t, writer, command, map[string]string{"issue": apitest.CapabilityTitled}, nil)
 		contract.Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: http.MethodPost, Pattern: apitest.CapabilityChecksPath}}, answered.Response)
-		answer := apitest.DecodeBody[api.CapabilityCheckAnswerForTest](t, answered.Response)
+		answer := apitest.DecodeBody[requestkit.CapabilityCheckAnswerForTest](t, answered.Response)
 		if answer.Command != command || answer.Decision != "at-call" || len(answer.Steps) != 0 ||
 			len(answer.Gaps) != 1 || answer.Gaps[0].Reason != "NO_DECLARATION" || answer.Gaps[0].Input != command {
 			t.Errorf("%s answered %+v, want decision at-call and one NO_DECLARATION gap naming the command", command, answer)
@@ -803,7 +805,7 @@ func TestACallWithoutItsProseIsJudged(t *testing.T) {
 func TestALensCheckRefusesInvalidInputBeforeReadingItsNodes(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
-	missingLens := core.LensAddressForTest(capabilityMissingID)
+	missingLens := graphkit.LensAddressForTest(capabilityMissingID)
 	otherActor := map[string]any{"kind": "session", "id": "ses-another-lens-writer"}
 	for _, row := range []struct {
 		name, class, code string
@@ -934,7 +936,7 @@ func TestACheckKeepsEachNumberAsItsRequestWritesIt(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			checked := rig.Check.Serve(writer.Request(t, http.MethodPost, apitest.CapabilityChecksPath, json.RawMessage(row.check)))
 			contract.Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: http.MethodPost, Pattern: apitest.CapabilityChecksPath}}, checked)
-			answer := apitest.DecodeBody[api.CapabilityCheckAnswerForTest](t, checked)
+			answer := apitest.DecodeBody[requestkit.CapabilityCheckAnswerForTest](t, checked)
 			if len(answer.Steps) != 1 {
 				t.Fatalf("%s: %d steps, want one: %+v", row.name, len(answer.Steps), answer)
 			}
@@ -992,7 +994,7 @@ func TestACommandBindingOfARouteIsOneStepOfItsRoute(t *testing.T) {
 	update.Versions = core.OnlyV2ForTest
 	update.CLI[0].Fixed = []core.CLIFixed{{CLIInput: core.CLIInput{In: core.PartBody, Name: "kind"}, Value: "note"}}
 	update.CLI[0].Bind = []core.CLIBind{
-		{CLIInput: core.CLIInput{In: api.PartPath, Name: "id"}, Flag: "--comment"},
+		{CLIInput: core.CLIInput{In: requestkit.PartPath, Name: "id"}, Flag: "--comment"},
 		{CLIInput: core.CLIInput{In: core.PartBody, Name: "body"}, Item: true},
 		{CLIInput: core.CLIInput{In: core.PartQuery, Name: "limit"}, Flag: "--limit"},
 	}
@@ -1000,13 +1002,13 @@ func TestACommandBindingOfARouteIsOneStepOfItsRoute(t *testing.T) {
 		Body string `json:"body"`
 		Kind string `json:"kind"`
 	}{}}
-	routes := api.MountRowForTest(update)
+	routes := requestkit.MountRowForTest(update)
 	for _, row := range []core.RouteRowForTest{
 		{Method: http.MethodPost, Pattern: "/issues/{key}/notes", Versions: core.OnlyV2ForTest, Shape: core.RouteShapeForTest{Status: http.StatusNoContent},
 			Body: core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: struct {
 				Body string `json:"body"`
 			}{}}, CLI: []core.CliBindingForTest{{
-				Path: "note add", Bind: []core.CLIBind{{CLIInput: core.CLIInput{In: api.PartPath, Name: "key"}, Flag: "--issue"}, {CLIInput: core.CLIInput{In: core.PartBody, Name: "body"}, Item: true}},
+				Path: "note add", Bind: []core.CLIBind{{CLIInput: core.CLIInput{In: requestkit.PartPath, Name: "key"}, Flag: "--issue"}, {CLIInput: core.CLIInput{In: core.PartBody, Name: "body"}, Item: true}},
 				Variant:  &core.CLIVariant{TargetFlag: "--issue", Flags: []string{"--issue"}, Output: "issue notes"},
 				Examples: []string{"note add --issue ACME-1 hello", "note add --issue ACME-2 again"},
 			}}},
@@ -1014,50 +1016,50 @@ func TestACommandBindingOfARouteIsOneStepOfItsRoute(t *testing.T) {
 			Body: core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: struct {
 				Body string `json:"body"`
 			}{}}, CLI: []core.CliBindingForTest{{
-				Path: "note add", Bind: []core.CLIBind{{CLIInput: core.CLIInput{In: api.PartPath, Name: "id"}, Flag: "--artifact"}, {CLIInput: core.CLIInput{In: core.PartBody, Name: "body"}, Item: true}},
+				Path: "note add", Bind: []core.CLIBind{{CLIInput: core.CLIInput{In: requestkit.PartPath, Name: "id"}, Flag: "--artifact"}, {CLIInput: core.CLIInput{In: core.PartBody, Name: "body"}, Item: true}},
 				Variant:  &core.CLIVariant{TargetFlag: "--artifact", Flags: []string{"--artifact"}, Output: "artifact notes"},
 				Examples: []string{"note add --artifact a1 hello", "note add --artifact a2 again"},
 			}}},
 	} {
-		routes = append(routes, api.MountRowForTest(row)...)
+		routes = append(routes, requestkit.MountRowForTest(row)...)
 	}
 
-	steps, gaps, held := api.CliBindingStepsForTest(routes, "comment update", apitest.GoingArguments(t, map[string]any{"id": "c1", "body": "Revised", "colour": "blue"}))
+	steps, gaps, held := requestkit.CliBindingStepsForTest(routes, "comment update", apitest.GoingArguments(t, map[string]any{"id": "c1", "body": "Revised", "colour": "blue"}))
 	if !held || len(steps) != 1 {
 		t.Fatalf("comment update planned %d steps (held %t), want one", len(steps), held)
 	}
 	step := steps[0]
 	var body map[string]any
-	if err := json.Unmarshal((*api.PlannedStepBodyForTest(&step)), &body); err != nil {
-		t.Fatalf("the step's body %s: %v", (*api.PlannedStepBodyForTest(&step)), err)
+	if err := json.Unmarshal((*requestkit.PlannedStepBodyForTest(&step)), &body); err != nil {
+		t.Fatalf("the step's body %s: %v", (*requestkit.PlannedStepBodyForTest(&step)), err)
 	}
-	if api.PlannedStepRouteForTest(&step).Method != http.MethodPatch || api.PlannedStepRouteForTest(&step).Pattern != "/api/v2/comments/{id}" || (*api.PlannedStepPathForTest(&step)) != "/api/v2/comments/c1" ||
-		api.PlannedStepValuesForTest(&step).PathValue("id") != "c1" || body["kind"] != "note" || body["body"] != "Revised" || len(body) != 2 {
+	if requestkit.PlannedStepRouteForTest(&step).Method != http.MethodPatch || requestkit.PlannedStepRouteForTest(&step).Pattern != "/api/v2/comments/{id}" || (*requestkit.PlannedStepPathForTest(&step)) != "/api/v2/comments/c1" ||
+		requestkit.PlannedStepValuesForTest(&step).PathValue("id") != "c1" || body["kind"] != "note" || body["body"] != "Revised" || len(body) != 2 {
 		t.Errorf("comment update planned %s %s at %s, values %v, body %s; want PATCH /api/v2/comments/{id} at /api/v2/comments/c1 with its fixed kind and its bound body",
-			api.PlannedStepRouteForTest(&step).Method, api.PlannedStepRouteForTest(&step).Pattern, (*api.PlannedStepPathForTest(&step)), api.PlannedStepValuesForTest(&step), (*api.PlannedStepBodyForTest(&step)))
+			requestkit.PlannedStepRouteForTest(&step).Method, requestkit.PlannedStepRouteForTest(&step).Pattern, (*requestkit.PlannedStepPathForTest(&step)), requestkit.PlannedStepValuesForTest(&step), (*requestkit.PlannedStepBodyForTest(&step)))
 	}
-	if len(gaps) != 1 || gaps[0].Reason != api.GapInputNotDeclaredForTest || gaps[0].Input != "colour" {
+	if len(gaps) != 1 || gaps[0].Reason != requestkit.GapInputNotDeclaredForTest || gaps[0].Input != "colour" {
 		t.Errorf("comment update's gaps %+v, want one INPUT_NOT_DECLARED gap naming colour", gaps)
 	}
 	for given, want := range map[string]string{
 		`"a b"`: "a b", `1.0`: "1.0", `1e999`: "1e999", `true`: "true", `null`: "<nil>",
 		`["a b",null,1e3]`: "[a b <nil> 1e3]", `{"b":[],"a":{"z":"","y":-0}}`: "map[a:map[y:-0 z:] b:[]]",
 	} {
-		steps, _, _ := api.CliBindingStepsForTest(routes, "comment update", goingtools.Arguments{"id": goingtools.ArgumentString("c1"), "limit": json.RawMessage(given)})
-		if len(steps) != 1 || (*api.PlannedStepPathForTest(&steps[0])) != "/api/v2/comments/c1?limit="+url.QueryEscape(want) {
+		steps, _, _ := requestkit.CliBindingStepsForTest(routes, "comment update", goingtools.Arguments{"id": goingtools.ArgumentString("c1"), "limit": json.RawMessage(given)})
+		if len(steps) != 1 || (*requestkit.PlannedStepPathForTest(&steps[0])) != "/api/v2/comments/c1?limit="+url.QueryEscape(want) {
 			t.Errorf("comment update with the limit %s planned %+v, want one step with limit %q in its query", given, steps, want)
 		}
 	}
 
-	steps, gaps, held = api.CliBindingStepsForTest(routes, "note add", apitest.GoingArguments(t, map[string]any{"key": "ACME-1", "body": "hello"}))
-	if !held || len(steps) != 1 || (*api.PlannedStepPathForTest(&steps[0])) != "/api/v2/issues/ACME-1/notes" || len(gaps) != 0 {
+	steps, gaps, held = requestkit.CliBindingStepsForTest(routes, "note add", apitest.GoingArguments(t, map[string]any{"key": "ACME-1", "body": "hello"}))
+	if !held || len(steps) != 1 || (*requestkit.PlannedStepPathForTest(&steps[0])) != "/api/v2/issues/ACME-1/notes" || len(gaps) != 0 {
 		t.Errorf("note add naming its issue planned %+v with gaps %+v, want one step on the issue's notes", steps, gaps)
 	}
-	steps, gaps, held = api.CliBindingStepsForTest(routes, "note add", apitest.GoingArguments(t, map[string]any{"key": "ACME-1", "id": "a1", "body": "hello"}))
-	if !held || len(steps) != 0 || len(gaps) != 1 || gaps[0].Reason != api.GapRouteNotChosenForTest {
+	steps, gaps, held = requestkit.CliBindingStepsForTest(routes, "note add", apitest.GoingArguments(t, map[string]any{"key": "ACME-1", "id": "a1", "body": "hello"}))
+	if !held || len(steps) != 0 || len(gaps) != 1 || gaps[0].Reason != requestkit.GapRouteNotChosenForTest {
 		t.Errorf("note add naming both target flags planned %+v with gaps %+v, want no step and one ROUTE_NOT_CHOSEN gap", steps, gaps)
 	}
-	if _, _, held := api.CliBindingStepsForTest(routes, "note remove", goingtools.Arguments{}); held {
+	if _, _, held := requestkit.CliBindingStepsForTest(routes, "note remove", goingtools.Arguments{}); held {
 		t.Errorf("a command path no binding holds was held")
 	}
 }

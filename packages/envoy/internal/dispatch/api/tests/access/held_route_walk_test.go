@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -103,8 +104,8 @@ func heldWalkPairsOfTheRows(t *testing.T, served *api.ServerForTest) (pairs, tok
 		if row.OfINFRA979 {
 			continue
 		}
-		cell := api.CallerRuleAuthForTest(row.Caller)
-		accepted, known := heldWalkAccepted(cell, len(api.CallerRuleScopesForTest(row.Caller)) > 0 || len(row.Authorities) > 0)
+		cell := requestkit.CallerRuleAuthForTest(row.Caller)
+		accepted, known := heldWalkAccepted(cell, len(requestkit.CallerRuleScopesForTest(row.Caller)) > 0 || len(row.Authorities) > 0)
 		if !known {
 			t.Fatalf("the row %s %s is %q, an auth cell the walk names no credential for", row.Method, row.Pattern, cell)
 		}
@@ -516,8 +517,8 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 				continue
 			}
 			name := route.Method + " " + route.Pattern
-			cell := api.CallerRuleAuthForTest(route.Caller)
-			gated := len(api.CallerRuleScopesForTest(route.Caller)) > 0 || len(route.Authorities) > 0
+			cell := requestkit.CallerRuleAuthForTest(route.Caller)
+			gated := len(requestkit.CallerRuleScopesForTest(route.Caller)) > 0 || len(route.Authorities) > 0
 			accepted, known := heldWalkAccepted(cell, gated)
 			if !known {
 				t.Errorf("%s is %q, an auth cell the walk names no credential for", name, cell)
@@ -536,7 +537,7 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 			switch {
 			case guarded:
 				logged[name] = "behind the credential-write guard, " + cell
-			case api.CallerRuleAuthForTest(route.Caller) == "browser" || api.CallerRuleAuthForTest(route.Caller) == "sign-in" || api.CallerRuleAuthForTest(route.Caller) == "public" || name == "GET /api/v2/me":
+			case requestkit.CallerRuleAuthForTest(route.Caller) == "browser" || requestkit.CallerRuleAuthForTest(route.Caller) == "sign-in" || requestkit.CallerRuleAuthForTest(route.Caller) == "public" || name == "GET /api/v2/me":
 				logged[name] = cell
 			}
 			t.Run(name, func(t *testing.T) {

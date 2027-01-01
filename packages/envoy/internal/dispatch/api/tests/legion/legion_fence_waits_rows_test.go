@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	apiMoveLegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -86,7 +87,7 @@ func fenceCloseAndWaitRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceR
 			}
 		}},
 		{route: "POST /api/v2/issues/{key}/close", also: "a closed issue", request: closeIt, admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
-			testserver.WantClosed(t, response, core.CloseOutcomeAlreadyClosedForTest)
+			testserver.WantClosed(t, response, issuekit.CloseOutcomeAlreadyClosedForTest)
 			if records := closing.CloseRecords(t); records != 2 {
 				t.Errorf("the admitted already-closed request stored %d answers, want two", records)
 			}

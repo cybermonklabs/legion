@@ -20,7 +20,7 @@ func (f afterBrokerProofSpend) CheckAndSetDPoPProofUsed(ctx context.Context, jti
 
 func TestDispatchRechecksStandingThatAgesWhileRecordingTheProof(t *testing.T) {
 	t.Parallel()
-	requireHoldDatabase(t)
+	RequireHoldDatabase(t)
 	for _, row := range []struct {
 		name string
 		held bool
@@ -31,17 +31,17 @@ func TestDispatchRechecksStandingThatAgesWhileRecordingTheProof(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			const token = "token-whose-proof-outlasts-its-standing"
-			key := newBrokerCaller(t)
+			key := NewBrokerCaller(t)
 			clk := clocktest.New(time.Now())
 			answer := ciphertoken.Introspection{
 				Active: true, Session: brokerTestSession, Service: "example-fleet",
 				ProjectScope: ciphertoken.ProjectScopePerson, Scope: "dispatch.write",
 				ExpiresAt: clk.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
-				ClientID: ciphertoken.ExchangeClientID, Thumbprint: key.jkt,
+				ClientID: ciphertoken.ExchangeClientID, Thumbprint: key.Jkt,
 			}
 			broker := ciphertokentest.NewStubBroker(t)
-			handler, _, deps := newTestServer(t, testServerOptions{
-				brokerTokens: stubBrokerTokens(t, broker, func(o *ciphertoken.Options) {
+			handler, _, deps := newTestServer(t, TestServerOptions{
+				BrokerTokens: StubBrokerTokens(t, broker, func(o *ciphertoken.Options) {
 					o.Now = clk.Now
 					spend := o.Replay.CheckAndSetDPoPProofUsed
 					o.Replay = afterBrokerProofSpend(func(ctx context.Context, jti, jkt, nonce, htm, htu string, expires time.Time) (bool, error) {
@@ -55,7 +55,7 @@ func TestDispatchRechecksStandingThatAgesWhileRecordingTheProof(t *testing.T) {
 				}),
 			})
 			broker.Says(token, answer)
-			request := key.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)
+			request := key.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)
 			_, deadline, err := deps.BrokerTokens.LiveKeptUntil(t.Context(), request)
 			if err != nil {
 				t.Fatal(err)

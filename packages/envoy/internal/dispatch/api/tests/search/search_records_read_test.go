@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
@@ -34,23 +35,23 @@ import (
 )
 
 type searchRecordAnswer struct {
-	ID             string                       `json:"id"`
-	SearchedAt     time.Time                    `json:"searched_at"`
-	Source         string                       `json:"source"`
-	CallerKind     string                       `json:"caller_kind"`
-	CallerID       string                       `json:"caller_id"`
-	Client         string                       `json:"client"`
-	Words          string                       `json:"words"`
-	KeywordsOnly   bool                         `json:"keywords_only"`
-	FallbackReason *string                      `json:"fallback_reason"`
-	TotalUS        int64                        `json:"total_us"`
-	EmbedUS        *int64                       `json:"embed_us"`
-	LessEmbedUS    int64                        `json:"less_embed_us"`
-	Status         string                       `json:"status"`
-	RealCaller     bool                         `json:"real_caller"`
-	Results        []map[string]json.RawMessage `json:"results"`
-	OpenedHits     []map[string]json.RawMessage `json:"opened_hits"`
-	Steps          []core.SearchStepForTest     `json:"steps"`
+	ID             string                        `json:"id"`
+	SearchedAt     time.Time                     `json:"searched_at"`
+	Source         string                        `json:"source"`
+	CallerKind     string                        `json:"caller_kind"`
+	CallerID       string                        `json:"caller_id"`
+	Client         string                        `json:"client"`
+	Words          string                        `json:"words"`
+	KeywordsOnly   bool                          `json:"keywords_only"`
+	FallbackReason *string                       `json:"fallback_reason"`
+	TotalUS        int64                         `json:"total_us"`
+	EmbedUS        *int64                        `json:"embed_us"`
+	LessEmbedUS    int64                         `json:"less_embed_us"`
+	Status         string                        `json:"status"`
+	RealCaller     bool                          `json:"real_caller"`
+	Results        []map[string]json.RawMessage  `json:"results"`
+	OpenedHits     []map[string]json.RawMessage  `json:"opened_hits"`
+	Steps          []searchkit.SearchStepForTest `json:"steps"`
 }
 
 type searchRecordsAnswer struct {
@@ -1107,7 +1108,7 @@ func TestASearchRecordOfAnIssueKeyIsListedOnlyToAReaderWhoMaySeeItsProject(t *te
 	})
 	for index, search := range searches {
 		record := oneSearchRecord(t, database, "id = $1::uuid", all[index])
-		if (record.Shape == core.SearchShapeIssueKey) != search.direct {
+		if (record.Shape == searchkit.SearchShapeIssueKey) != search.direct {
 			t.Fatalf("%s's search of issues for %s has the shape %s, want the direct key read: %t", search.login, search.words, record.Shape, search.direct)
 		}
 		if record.Filters.ProjectCount != search.count {
@@ -1161,7 +1162,7 @@ func TestAPersonsRecordOfAKeySearchIsListedToTheirCredentialsThatSeeTheKeysProje
 		apitest.ServeSearch(rig.Handler, apitest.SearchAs("/api/v1/search?q=OPEN21&kind=issue", "alice", "")))
 	api.ServerDetachedForTest(rig.Served).Wait()
 	record := oneSearchRecord(t, rig.Database, "id = $1::uuid", id)
-	if record.Shape != core.SearchShapeIssueKey || record.Total == nil {
+	if record.Shape != searchkit.SearchShapeIssueKey || record.Total == nil {
 		t.Fatalf("alice's search for OPEN21 is recorded with the shape %s and the total %v, want a direct key read with a total", record.Shape, record.Total)
 	}
 	if *record.Total != 1 {
@@ -1215,13 +1216,13 @@ func TestASearchRecordsRuleReadsTheProjectsOfAKeyAsTheSearchDoes(t *testing.T) {
 		"999", "A-1", "utf-8", "words of INFRA-1", `"INFRA-1"`,
 	} {
 		want := []string{}
-		keys, _ := core.SearchKeyFormsForTest(text)
+		keys, _ := searchkit.SearchKeyFormsForTest(text)
 		for _, key := range keys {
 			project, _, _ := strings.Cut(key, "-")
 			want = append(want, project)
 		}
 		var got []string
-		if err := database.Pool.QueryRow(t.Context(), `select array(`+core.SearchKeyProjectsSQL("$1::text")+`)`, text).Scan(&got); err != nil {
+		if err := database.Pool.QueryRow(t.Context(), `select array(`+apiMoveSearch.SearchKeyProjectsSQL("$1::text")+`)`, text).Scan(&got); err != nil {
 			t.Fatalf("read the projects of %q: %v", text, err)
 		}
 		slices.Sort(want)
@@ -1294,8 +1295,8 @@ func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *te
 	keyOfEleven, keyOfTen := keyOf("eleven projects", named["project"]), keyOf("the ten ROSTER projects", rosters)
 	api.ServerDetachedForTest(served).Wait()
 	for _, id := range []string{keyOfEleven, keyOfTen} {
-		if record := oneSearchRecord(t, database, "id = $1::uuid", id); record.Shape != core.SearchShapeIssueKey {
-			t.Fatalf("the search for ROSTER0-1 has the shape %s, want %s", record.Shape, core.SearchShapeIssueKey)
+		if record := oneSearchRecord(t, database, "id = $1::uuid", id); record.Shape != searchkit.SearchShapeIssueKey {
+			t.Fatalf("the search for ROSTER0-1 has the shape %s, want %s", record.Shape, searchkit.SearchShapeIssueKey)
 		}
 	}
 	now := time.Now().UTC()

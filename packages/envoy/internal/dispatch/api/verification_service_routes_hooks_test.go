@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -55,7 +56,7 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 		{"both-lists", readers, accounts},
 	} {
 		t.Run(lists.name, func(t *testing.T) {
-			f := newS1AccessFixture(t, issuer, ProjectsDepsInput{
+			f := newS1AccessFixture(t, issuer, apiaccess.ProjectsDepsInput{
 				ProjectRepositoryReaders: lists.readers,
 				AccessAccounts:           lists.accounts,
 			}, core.TestHooks{Enabled: true})

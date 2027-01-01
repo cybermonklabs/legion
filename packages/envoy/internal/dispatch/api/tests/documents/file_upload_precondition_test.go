@@ -16,7 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -284,7 +284,7 @@ func TestFileReplacementWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
 	if sample, want := apitest.CounterSampleLine(t, registry, documents.UnguardedReplacementsMetricForTest), documents.UnguardedReplacementsMetricForTest+" 0"; sample != want {
 		t.Fatalf("the documents' counter reads %q, want %q: no document replacement counted", sample, want)
 	}
-	logged := logs.Lines(core.UnguardedFileReplacementMessageForTest)
+	logged := logs.Lines(documents.UnguardedFileReplacementMessageForTest)
 	if strings.Count(logged, "\n") != 1 || !strings.Contains(logged, "artifact="+artifactID) || !strings.Contains(logged, "file="+issue.Key+"/notes-txt") {
 		t.Fatalf("the lines logging the replacement naming no token = %q, want one naming artifact %s and file %s/notes-txt", logged, artifactID, issue.Key)
 	}

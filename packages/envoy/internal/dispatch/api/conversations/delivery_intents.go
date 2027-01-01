@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -18,9 +19,9 @@ type retriedIntent struct {
 }
 
 func (s *Server) commitRetryIntent(
-	ctx context.Context, tx pgx.Tx, intent core.DeliveryIntentInsert, eventID *int64, eventSeq int64, claimedAt time.Time,
+	ctx context.Context, tx pgx.Tx, intent conversationkit.DeliveryIntentInsert, eventID *int64, eventSeq int64, claimedAt time.Time,
 ) (retriedIntent, error) {
-	id, inserted, err := core.InsertDeliveryIntentTx(ctx, tx, intent, eventID, eventSeq, claimedAt)
+	id, inserted, err := conversationkit.InsertDeliveryIntentTx(ctx, tx, intent, eventID, eventSeq, claimedAt)
 	if err != nil {
 		return retriedIntent{}, err
 	}

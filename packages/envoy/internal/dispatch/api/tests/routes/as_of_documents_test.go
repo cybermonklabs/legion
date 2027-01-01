@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -69,7 +71,7 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 			t.Fatalf("GET %s at the cut: status=%d body=%s", read.target, then[index].Status, then[index].Body)
 		}
 	}
-	var thenText core.ArtifactTextForTest
+	var thenText documentkit.ArtifactTextForTest
 	if err := json.Unmarshal(then[1].Body, &thenText); err != nil {
 		t.Fatalf("decode the text read at the cut: %v", err)
 	}
@@ -81,7 +83,7 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 	testcleanup.Add(t, peer.Close)
 	peer.AppendParagraph(t, "Typed after the cut and versioned by nobody.")
 	apitest.WaitForLiveText(t, documentService, notes.ID, "versioned by nobody")
-	var present core.ArtifactTextForTest
+	var present documentkit.ArtifactTextForTest
 	if err := json.Unmarshal(apitest.DocumentRead(t, handler, text+"?blocks=true").Body, &present); err != nil {
 		t.Fatalf("decode the present text: %v", err)
 	}
@@ -295,15 +297,15 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 						return
 					}
 
-					var version core.ArtifactVersionTextForTest
+					var version documents.ArtifactVersionTextForTest
 					what, answer := read(numbered)
 					answered(t, what, answer, &version)
-					var plain, withBlocks core.ArtifactTextForTest
+					var plain, withBlocks documentkit.ArtifactTextForTest
 					what, answer = read(text)
 					answered(t, what, answer, &plain)
 					what, answer = read(text + "?blocks=true")
 					answered(t, what, answer, &withBlocks)
-					var both core.ArtifactV2
+					var both documentkit.ArtifactV2
 					what, answer = read(document + "?include=text,blocks")
 					answered(t, what, answer, &both)
 					if core.DerefForTest(both.Markdown) != c.markdown || both.Markdown == nil || both.Blocks == nil || len(*both.Blocks) != len(*withBlocks.Blocks) {
@@ -346,12 +348,12 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 						t.Errorf("at the cut the results route reads the checks %v, want %v", checks, want)
 					}
 
-					var now core.ArtifactVersionTextForTest
+					var now documents.ArtifactVersionTextForTest
 					if answer := apitest.DocumentRead(t, handler, numbered); answer.Status != http.StatusOK || json.Unmarshal(answer.Body, &now) != nil || now.Markdown != c.markdown {
 						t.Errorf("GET %s now answers %d %s, want 200 with the stored %q", numbered, answer.Status, apitest.AbbreviateAnswer(answer.Body), c.markdown)
 					}
 					if c.write == "" {
-						var live core.ArtifactTextForTest
+						var live documentkit.ArtifactTextForTest
 						if answer := apitest.DocumentRead(t, handler, text); answer.Status != http.StatusOK || json.Unmarshal(answer.Body, &live) != nil || live.Markdown != c.markdown {
 							t.Errorf("GET %s now answers %d %s, want 200 with the stored %q", text, answer.Status, apitest.AbbreviateAnswer(answer.Body), c.markdown)
 						}

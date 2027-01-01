@@ -2,6 +2,7 @@ package conversations
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 )
@@ -42,8 +43,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			(&Server{Server: apiMoveServer}).rereadEditedComment(arg0, arg1, arg2, arg3, arg4)
 		},
 		Refusals: core.DocumentRefusals(
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, CommentMissingRefusal, core.AnchorDocumentMissingRefusal, core.NotAuthorRefusal, core.CommentInvalidRefusal, core.ValuePastBoundRefusal,
-			core.BodyDecisionBlockRefusal, core.PostDeletedRefusal, core.DocumentPastSizeBoundRefusal, core.WordsChangedRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, CommentMissingRefusal, core.AnchorDocumentMissingRefusal, core.NotAuthorRefusal, conversationkit.CommentInvalidRefusal, core.ValuePastBoundRefusal,
+			conversationkit.BodyDecisionBlockRefusal, core.PostDeletedRefusal, core.DocumentPastSizeBoundRefusal, core.WordsChangedRefusal,
 		),
 	}
 })

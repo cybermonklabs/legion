@@ -18,6 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -164,7 +166,7 @@ func TestRequestContextReportJoinsItsCallbackBeforeHandlerReturns(t *testing.T) 
 				if response.Code != http.StatusNoContent || logged.calls.Load() != 1 {
 					t.Fatalf("handler status=%d, context reports=%d; want 204 and one report", response.Code, logged.calls.Load())
 				}
-				for _, field := range []string{api.ContextEndLineForTest, "method=GET", "path=/callback-owner", "remote=192.0.2.1:1234"} {
+				for _, field := range []string{requestkit.ContextEndLineForTest, "method=GET", "path=/callback-owner", "remote=192.0.2.1:1234"} {
 					if !strings.Contains(logged.buffer.String(), field) {
 						t.Errorf("the context report omitted %q: %s", field, logged.buffer.String())
 					}
@@ -254,7 +256,7 @@ func TestAgentListenerOwnerJoinsItsRunningContextCloseCallback(t *testing.T) {
 		defer func() { _ = incoming.Close() }()
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		listener := &core.AgentListener{S: served.Server, Listener: incoming, Ctx: ctx, Cancel: cancel, Closed: make(chan struct{})}
+		listener := &going.AgentListener{S: served.Server, Listener: incoming, Ctx: ctx, Cancel: cancel, Closed: make(chan struct{})}
 		if !served.AgentListeners.Go(listener.Accept) {
 			t.Fatal("the listener owner refused its first accept loop")
 		}

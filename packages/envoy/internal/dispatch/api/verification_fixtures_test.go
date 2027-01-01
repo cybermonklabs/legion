@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -48,7 +50,7 @@ func agentRequest(t *testing.T, handler http.Handler, method, target string, bod
 	return response
 }
 
-func awaitArmedAt(t testing.TB, fake *clocktest.Fake, what string, at time.Time) {
+func AwaitArmedAt(t testing.TB, fake *clocktest.Fake, what string, at time.Time) {
 	t.Helper()
 	testwait.Until(t, what+" armed for "+at.Format(time.RFC3339Nano), func() ([]time.Time, bool) {
 		armed := fake.Armed()
@@ -136,7 +138,7 @@ func waitForDatabaseLocks(t *testing.T, holder pgx.Tx, want int) {
 	storetest.WaitForLockWaiters(t, holder, want)
 }
 
-func personalTokenOwnedBy(t *testing.T, database *store.Store, owner string, scopes ...string) string {
+func PersonalTokenOwnedBy(t *testing.T, database *store.Store, owner string, scopes ...string) string {
 	t.Helper()
 	plaintext, hash := verificationAgentToken()
 	if scopes == nil {
@@ -157,13 +159,13 @@ func gateRefusalOf(response *httptest.ResponseRecorder) refusalAnswer {
 	return refusal
 }
 
-func newBrokerCaller(t *testing.T) *brokerCaller {
+func NewBrokerCaller(t *testing.T) *brokerCaller {
 	t.Helper()
 	caller := ciphertokentest.NewCaller(t)
-	return &brokerCaller{caller: caller, jkt: caller.JKT()}
+	return &brokerCaller{caller: caller, Jkt: caller.JKT()}
 }
 
-func (c *brokerCaller) presenting(t *testing.T, method, path, token string, body any) *http.Request {
+func (c *brokerCaller) Presenting(t *testing.T, method, path, token string, body any) *http.Request {
 	t.Helper()
 	signed := c.caller.Signed(t, method, testServerURL+path, token)
 	return brokerRequest(t, method, path, body, signed.Header.Get("Authorization"), signed.Header.Get("DPoP"))
@@ -193,7 +195,7 @@ func brokerRequest(t *testing.T, method, path string, body any, authorization, d
 	return request
 }
 
-func liveNamedTokenAt(jkt string, now time.Time) ciphertoken.Introspection {
+func LiveNamedTokenAt(jkt string, now time.Time) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,
 		Session:      brokerTestSession,
@@ -209,7 +211,7 @@ func liveNamedTokenAt(jkt string, now time.Time) ciphertoken.Introspection {
 }
 
 func liveNamedToken(jkt string) ciphertoken.Introspection {
-	return liveNamedTokenAt(jkt, time.Now())
+	return LiveNamedTokenAt(jkt, time.Now())
 }
 
 func personScopedTokenAnswer(jkt string) ciphertoken.Introspection {
@@ -218,7 +220,7 @@ func personScopedTokenAnswer(jkt string) ciphertoken.Introspection {
 	return answer
 }
 
-func stubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options ...func(*ciphertoken.Options)) func(*store.Store) *ciphertoken.Verifier {
+func StubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options ...func(*ciphertoken.Options)) func(*store.Store) *ciphertoken.Verifier {
 	return func(database *store.Store) *ciphertoken.Verifier {
 		opts := ciphertoken.Options{
 			BrokerURL:         broker.Server.URL,
@@ -245,7 +247,7 @@ func stubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options 
 
 type brokerCaller struct {
 	caller *ciphertokentest.Caller
-	jkt    string
+	Jkt    string `json:"-" dispatch:"private"`
 }
 
 type refusalAnswer struct {
@@ -314,7 +316,7 @@ type credentialRelay struct {
 
 const credentialTestAccountToken = "dispatch-account-token"
 
-func driveHeartbeats(t testing.TB, served *server, fake *clocktest.Fake, first time.Time, n int, every time.Duration, sockets int) time.Time {
+func DriveHeartbeats(t testing.TB, served *server, fake *clocktest.Fake, first time.Time, n int, every time.Duration, sockets int) time.Time {
 	t.Helper()
 	at := first
 	for range n {
@@ -325,23 +327,23 @@ func driveHeartbeats(t testing.TB, served *server, fake *clocktest.Fake, first t
 	return at
 }
 
-func presentedHeaders(presented *http.Request) http.Header {
+func PresentedHeaders(presented *http.Request) http.Header {
 	headers := http.Header{}
 	headers.Set("Authorization", presented.Header.Get("Authorization"))
 	headers.Set("DPoP", presented.Header.Get("DPoP"))
 	return headers
 }
 
-func mintAgentToken(t *testing.T, handler http.Handler) core.CreateAgentTokenResponse {
+func mintAgentToken(t *testing.T, handler http.Handler) access.CreateAgentTokenResponse {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]string{"name": "delivery-probe"}, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("mint an agent token: status=%d body=%s", response.Code, response.Body.String())
 	}
-	return decodeBody[core.CreateAgentTokenResponse](t, response)
+	return decodeBody[access.CreateAgentTokenResponse](t, response)
 }
 
-func (c *socketClient) closeCode(t *testing.T) (code, messages int) {
+func (c *SocketClient) CloseCode(t *testing.T) (code, messages int) {
 	t.Helper()
 	messages = c.awaitEnd(t)
 	var closed *gws.CloseError
@@ -352,7 +354,7 @@ func (c *socketClient) closeCode(t *testing.T) (code, messages int) {
 	return 0, messages
 }
 
-func (c *socketClient) awaitEnd(t *testing.T) int {
+func (c *SocketClient) awaitEnd(t *testing.T) int {
 	t.Helper()
 	messages := 0
 	return testwait.Until(t, "the socket's end (messages taken so far)", func() (int, bool) {
@@ -360,7 +362,7 @@ func (c *socketClient) awaitEnd(t *testing.T) int {
 			select {
 			case <-c.frames:
 				messages++
-			case <-c.ended:
+			case <-c.Ended:
 				return messages + len(c.frames), true
 			default:
 				return messages, false
@@ -369,13 +371,13 @@ func (c *socketClient) awaitEnd(t *testing.T) int {
 	})
 }
 
-func newSocketClient(conn *gws.Conn) *socketClient {
-	return &socketClient{conn: conn, frames: make(chan []byte, 4096), ended: make(chan struct{})}
+func newSocketClient(conn *gws.Conn) *SocketClient {
+	return &SocketClient{conn: conn, frames: make(chan []byte, 4096), Ended: make(chan struct{})}
 }
 
-func (c *socketClient) read() *socketClient {
+func (c *SocketClient) read() *SocketClient {
 	go func() {
-		defer close(c.ended)
+		defer close(c.Ended)
 		for {
 			kind, data, err := c.conn.ReadMessage()
 			if err != nil {
@@ -392,87 +394,87 @@ func (c *socketClient) read() *socketClient {
 	return c
 }
 
-func withBearer(token string) http.Header {
+func WithBearer(token string) http.Header {
 	return http.Header{"Authorization": {"Bearer " + token}}
 }
 
 type liveSocketRig struct {
-	database *store.Store
-	served   *server
+	Database *store.Store `json:"-" dispatch:"private"`
+	Served   *server      `json:"-" dispatch:"private"`
 	url      string
 }
 
-type socketClient struct {
+type SocketClient struct {
 	conn   *gws.Conn
 	frames chan []byte
-	ended  chan struct{}
+	Ended  chan struct{} `json:"-" dispatch:"private"`
 	err    error
 }
 
-func (c *socketClient) open() bool {
+func (c *SocketClient) Open() bool {
 	select {
-	case <-c.ended:
+	case <-c.Ended:
 		return false
 	default:
 		return true
 	}
 }
 
-type testServerOptions struct {
-	store               *store.Store
-	standing            identity.StandingReader
-	identityCache       *identity.Cache
+type TestServerOptions struct {
+	Store               *store.Store            `json:"-" dispatch:"private"`
+	Standing            identity.StandingReader `json:"-" dispatch:"private"`
+	IdentityCache       *identity.Cache         `json:"-" dispatch:"private"`
 	oidc                core.ServiceTokenVerifier
 	accessAccounts      []core.ServiceSubject
-	brokerTokens        func(*store.Store) *ciphertoken.Verifier
+	BrokerTokens        func(*store.Store) *ciphertoken.Verifier `json:"-" dispatch:"private"`
 	agentSecretsURL     string
-	clock               clock.Clock
-	liveSocketClock     clock.Clock
-	liveSocketPingClock clock.Clock
-	credentialCheck     time.Duration
+	Clock               clock.Clock   `json:"-" dispatch:"private"`
+	LiveSocketClock     clock.Clock   `json:"-" dispatch:"private"`
+	LiveSocketPingClock clock.Clock   `json:"-" dispatch:"private"`
+	CredentialCheck     time.Duration `json:"-" dispatch:"private"`
 }
 
-func newTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, core.Deps) {
+func newTestServer(t testing.TB, options TestServerOptions) (http.Handler, *store.Store, core.Deps) {
 	t.Helper()
 	handler, database, deps, _ := newRegisteredTestServer(t, options)
 	return handler, database, deps
 }
 
-func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, core.Deps, *server) {
+func newRegisteredTestServer(t testing.TB, options TestServerOptions) (http.Handler, *store.Store, core.Deps, *server) {
 	t.Helper()
-	database := options.store
+	database := options.Store
 	if database == nil {
 		database = storetest.Open(t)
 	}
-	identityInput := IdentityDepsInput{
-		OIDC: options.oidc, Standing: options.standing, AgentSecretsURL: options.agentSecretsURL,
+	identityInput := apiaccess.IdentityDepsInput{
+		OIDC: options.oidc, Standing: options.Standing, AgentSecretsURL: options.agentSecretsURL,
 	}
-	if options.brokerTokens != nil {
-		identityInput.BrokerTokens = options.brokerTokens(database)
+	if options.BrokerTokens != nil {
+		identityInput.BrokerTokens = options.BrokerTokens(database)
 	}
 	if options.agentSecretsURL != "" {
 		identityInput.AgentSecretsTokenFile = accountTokenFile(t, credentialTestAccountToken)
 	}
 	handler, _, served := newS1TestServerWithDeps(t, DepsInput{
-		Store: database, IdentityCache: options.identityCache, Clock: options.clock,
-		IdentityDepsInput: identityInput, CredentialCheck: options.credentialCheck,
-		ProjectsDepsInput: ProjectsDepsInput{AccessAccounts: options.accessAccounts},
+		Store: database, IdentityCache: options.IdentityCache, Clock: options.Clock,
+		IdentityDepsInput: identityInput, CredentialCheck: options.CredentialCheck,
+		ProjectsDepsInput: apiaccess.ProjectsDepsInput{AccessAccounts: options.accessAccounts},
 	}, func(deps *core.Deps) {
-		deps.LiveSocketClock = options.liveSocketClock
-		deps.LiveSocketPingClock = options.liveSocketPingClock
+		deps.LiveSocketClock = options.LiveSocketClock
+		deps.LiveSocketPingClock = options.LiveSocketPingClock
 	})
 	return handler, database, served.Deps, served
 }
 
-func newLiveSocketRig(t *testing.T, options testServerOptions) *liveSocketRig {
+func NewLiveSocketRig(t *testing.T, options TestServerOptions) *liveSocketRig {
 	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, options)
 	httpServer := httptest.NewServer(handler)
 	t.Cleanup(httpServer.Close)
-	return &liveSocketRig{database: database, served: served, url: "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/ws/live"}
+	return &liveSocketRig{Database: database, Served: served, url: "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/ws/live"}
 }
 
-func (rig *liveSocketRig) dial(t *testing.T, header http.Header) *socketClient {
+func (rig *liveSocketRig) Dial(t *testing.T, header http.Header) *SocketClient {
 	t.Helper()
 	conn, response, err := gws.DefaultDialer.DialContext(testwait.Context(t), rig.url, header)
 	if err != nil {
@@ -482,7 +484,7 @@ func (rig *liveSocketRig) dial(t *testing.T, header http.Header) *socketClient {
 	return newSocketClient(conn).read()
 }
 
-func (c *socketClient) sentNothingUnread(t *testing.T, what string) {
+func (c *SocketClient) SentNothingUnread(t *testing.T, what string) {
 	t.Helper()
 	for {
 		select {
@@ -492,7 +494,7 @@ func (c *socketClient) sentNothingUnread(t *testing.T, what string) {
 				t.Fatalf("%s: the socket sent %.200s", what, data)
 			}
 		default:
-			if !c.open() {
+			if !c.Open() {
 				t.Fatalf("%s: the socket ended (%v)", what, c.err)
 			}
 			return
@@ -507,13 +509,13 @@ type approveOnlyRig struct {
 	person   string
 }
 
-func newApproveOnlyRig(t *testing.T, options testServerOptions) *approveOnlyRig {
+func newApproveOnlyRig(t *testing.T, options TestServerOptions) *approveOnlyRig {
 	t.Helper()
 	stub := ciphertokentest.NewStubBroker(t)
-	caller := newBrokerCaller(t)
+	caller := NewBrokerCaller(t)
 	const token = "the-boxs-person-scoped-token"
-	stub.Says(token, personScopedTokenAnswer(caller.jkt))
-	options.brokerTokens = stubBrokerTokens(t, stub)
+	stub.Says(token, personScopedTokenAnswer(caller.Jkt))
+	options.BrokerTokens = StubBrokerTokens(t, stub)
 	_, database, _, served := newRegisteredTestServer(t, options)
 	return &approveOnlyRig{database: database, served: served, caller: caller, person: token}
 }

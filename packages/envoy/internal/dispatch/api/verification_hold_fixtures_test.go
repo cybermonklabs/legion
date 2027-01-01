@@ -17,14 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func requireHoldDatabase(t *testing.T) {
+func RequireHoldDatabase(t *testing.T) {
 	t.Helper()
 	if os.Getenv("DISPATCH_TEST_DATABASE_URL") == "" {
 		t.Fatal("DISPATCH_TEST_DATABASE_URL is unset: the tests of a held person's credentials need a disposable test database server")
 	}
 }
 
-func holdPerson(t *testing.T, database *store.Store, email, earlier string) {
+func HoldPerson(t *testing.T, database *store.Store, email, earlier string) {
 	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(), `
 		update people set held_since = clock_timestamp(), held_earlier_sub = nullif($2, '')
@@ -42,50 +42,50 @@ func releasePerson(t *testing.T, database *store.Store, email string) {
 	}
 }
 
-const holdDomainOfTheseTests = "other.example"
+const HoldDomainOfTheseTests = "other.example"
 
 type googleHold struct {
 	t          *testing.T
-	database   *store.Store
+	Database   *store.Store `json:"-" dispatch:"private"`
 	people     *peoplestore.PgPeopleStore
 	sessions   *peoplestore.PgSessionStore
-	google     *oidctest.Issuer
+	Google     *oidctest.Issuer `json:"-" dispatch:"private"`
 	flow       *oidc.CodeFlow
 	rule       identity.DomainRule
-	membership *identity.Membership
+	Membership *identity.Membership `json:"-" dispatch:"private"`
 }
 
 const googleHoldRedirect = "https://dispatch.example/auth/callback"
 
-func newGoogleHold(t *testing.T) *googleHold {
+func NewGoogleHold(t *testing.T) *googleHold {
 	t.Helper()
-	requireHoldDatabase(t)
+	RequireHoldDatabase(t)
 	database := storetest.Open(t)
 	google := oidctest.New(t)
 	google.EnableCodeFlow(google.PublishKey(t, "signing-key"), "dispatch-client", "dispatch-secret", googleHoldRedirect)
-	flow := oidc.NewCodeFlow(google.URL(), "dispatch-client", "dispatch-secret", holdDomainOfTheseTests, oidc.WithWaitArm(testwait.BoundArm(t)))
+	flow := oidc.NewCodeFlow(google.URL(), "dispatch-client", "dispatch-secret", HoldDomainOfTheseTests, oidc.WithWaitArm(testwait.BoundArm(t)))
 	hold := &googleHold{
 		t:        t,
-		database: database,
+		Database: database,
 		people:   peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil),
 		sessions: peoplestore.NewPgSessionStore(database.Pool),
-		google:   google,
+		Google:   google,
 		flow:     flow,
-		rule:     identity.DomainRule{Domain: holdDomainOfTheseTests},
+		rule:     identity.DomainRule{Domain: HoldDomainOfTheseTests},
 	}
-	hold.membership = &identity.Membership{People: hold.people, SignIn: flow, Rule: hold.rule}
+	hold.Membership = &identity.Membership{People: hold.people, SignIn: flow, Rule: hold.rule}
 	return hold
 }
 
-func (h *googleHold) signIn(email, subject string) {
+func (h *googleHold) SignIn(email, subject string) {
 	h.t.Helper()
 	ctx := context.Background()
-	h.google.SignInAs(map[string]any{"sub": subject, "email": email, "email_verified": true, "hd": holdDomainOfTheseTests})
+	h.Google.SignInAs(map[string]any{"sub": subject, "email": email, "email_verified": true, "hd": HoldDomainOfTheseTests})
 	authURL, err := h.flow.AuthURL(ctx, googleHoldRedirect, "state", "nonce")
 	if err != nil {
 		h.t.Fatalf("AuthURL: %v", err)
 	}
-	code, _ := h.google.Authorize(h.t, authURL)
+	code, _ := h.Google.Authorize(h.t, authURL)
 	session, err := h.flow.Exchange(ctx, googleHoldRedirect, code, "nonce")
 	if err != nil {
 		h.t.Fatalf("Exchange: %v", err)
@@ -99,17 +99,17 @@ func (h *googleHold) signIn(email, subject string) {
 	}
 }
 
-func (h *googleHold) confirmedAgo(email string, age time.Duration) {
+func (h *googleHold) ConfirmedAgo(email string, age time.Duration) {
 	h.t.Helper()
-	if _, err := h.database.Pool.Exec(context.Background(), `update people set confirmed_at = now() - make_interval(secs => $2) where email = $1`, email, age.Seconds()); err != nil {
+	if _, err := h.Database.Pool.Exec(context.Background(), `update people set confirmed_at = now() - make_interval(secs => $2) where email = $1`, email, age.Seconds()); err != nil {
 		h.t.Fatalf("date the confirmation of %s %s back: %v", email, age, err)
 	}
 }
 
-func (h *googleHold) recordsAHold(email string) bool {
+func (h *googleHold) RecordsAHold(email string) bool {
 	h.t.Helper()
 	var held bool
-	if err := h.database.Pool.QueryRow(context.Background(), `select coalesce(held_since > signed_in_at, false) from people where email = $1`, email).Scan(&held); err != nil {
+	if err := h.Database.Pool.QueryRow(context.Background(), `select coalesce(held_since > signed_in_at, false) from people where email = $1`, email).Scan(&held); err != nil {
 		h.t.Fatalf("read the hold of %s: %v", email, err)
 	}
 	return held

@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -60,7 +61,7 @@ func TestAServerReadsStandingFromItsReaderAndWithNoneHoldsNobody(t *testing.T) {
 	ctx := context.Background()
 	held := identity.Standing{Held: true, Rule: identity.RuleRecorded, AsOf: time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)}
 	deps, err := api.NewDeps(testserver.WithDocumentService(t, api.DepsInput{
-		IdentityDepsInput: api.IdentityDepsInput{Standing: standingAnswers{"ada@example.com": held}},
+		IdentityDepsInput: access.IdentityDepsInput{Standing: standingAnswers{"ada@example.com": held}},
 	}))
 	if err != nil {
 		t.Fatal(err)

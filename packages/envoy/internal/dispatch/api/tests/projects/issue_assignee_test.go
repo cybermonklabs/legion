@@ -460,7 +460,7 @@ func TestWhoamiNamesHumanPersonalTokenOwnerAndSharedToken(t *testing.T) {
 }
 
 // GET /api/v2/me answers each admitted caller the OAuth scopes its own credential holds, which is
-// what decides the routes it may call (gateCallerScopes): every scope of a person's own credential
+// what decides the routes it may call (GateCallerScopes): every scope of a person's own credential
 // for a person at a browser, p0 among them, the set its own row names for a personal token, p0
 // where its maker gave it, none at all for the shared token a deployment configures rather than
 // a person, and legion-status alone for a Legion daemon's own broker token, whose broker granted
@@ -635,7 +635,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 //
 // Each token is sent through the mounted handler, as a client sends it: the read-only gate lets
 // every read-only token through to GET /me, a token that carries a cut included, and the request
-// resolves its token once (decideBrokerToken), so the sign-in decision whoami answers reads the
+// resolves its token once (DecideBrokerToken), so the sign-in decision whoami answers reads the
 // same caller its scopes and cut are read from. A handler called with no such request would
 // resolve the token a second time on a spent proof and read no caller there at all.
 func TestWhoamiNamesReadAndTheCutOfEveryReadOnlyToken(t *testing.T) {

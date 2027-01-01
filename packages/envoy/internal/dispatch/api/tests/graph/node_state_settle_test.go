@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -516,7 +517,7 @@ func aBrokerSessionOfAWorkloadIsNotThatWorkloadOn(t *testing.T, routes apitest.N
 	}
 
 	lensID := uuid.NewString()
-	testserver.WriteReasoningAs(t, rig.Database, issue, model.Actor{Service: &workload}, *core.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
+	testserver.WriteReasoningAs(t, rig.Database, issue, model.Actor{Service: &workload}, *issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
 		Kind: graphstore.KindLens, Id: lensID, Visibility: graphstore.VisibilityAuthor,
 		ParentKind: graphstore.KindIssue, ParentID: issue,
 		Attributes: graphstore.LensAttributes{Verdict: "an earlier workload finding"},

@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -63,12 +65,12 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 	}{
 		{
 			name: "select comment thread page",
-			sql:  core.CommentThreadPageQueryForTest,
+			sql:  conversationkit.CommentThreadPageQueryForTest,
 			args: append((threadpage.Page{Limit: 20}).Args("TEST-1"), "", "in"),
 		},
 		{
 			name: "load comment reply chain",
-			sql:  fmt.Sprintf(core.ReplyChainQueryForTest, "reply_to"),
+			sql:  fmt.Sprintf(conversationkit.ReplyChainQueryForTest, "reply_to"),
 			args: []any{"10000000-0000-0000-0000-000000000001"},
 		},
 		{
@@ -102,13 +104,13 @@ func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 	}{
 		{
 			name:      "comment reply chain",
-			statement: fmt.Sprintf(core.ReplyChainQueryForTest, "reply_to"),
+			statement: fmt.Sprintf(conversationkit.ReplyChainQueryForTest, "reply_to"),
 			keyed:     "reply_to = r.id",
 			args:      []any{"10000000-0000-0000-0000-000000000001"},
 		},
 		{
 			name:      "message reply chains",
-			statement: core.MessageReplyChainsQueryForTest,
+			statement: conversations.MessageReplyChainsQueryForTest,
 			keyed:     "in_reply_to = r.id",
 			args:      []any{[]string{"10000000-0000-0000-0000-000000000001"}, refs.VisibilityArg(alice), credential},
 		},
@@ -262,7 +264,7 @@ func TestTheProjectDocumentLookupReadsItsIndexAndAnswersAsWithoutItsSessionCondi
 		statement apitest.CrossRankStatement
 		rows      int
 	}{
-		{"the lookup by file name", apitest.CrossRankStatement{SQL: core.ProjectDocumentReferencesSQLForTest, Args: []any{"CORE"}}, 4},
+		{"the lookup by file name", apitest.CrossRankStatement{SQL: documentkit.ProjectDocumentReferencesSQLForTest, Args: []any{"CORE"}}, 4},
 		{"the list's total", projectListStatement(t, r, target, "select count(*) from artifacts"), 1},
 		{"the list's page", projectListStatement(t, r, target, "limit $2 offset $3"), 4},
 	} {

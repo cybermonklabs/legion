@@ -13,8 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess2 "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,11 +31,11 @@ import (
 func TestAuthDurationHelpDoesNotAdvertiseTheRemovedCredential(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
-	registerAuthSeconds(registry).Observe(0.01, [2]string{"credential", "cookie"})
+	requestkit.RegisterAuthSeconds(registry).Observe(0.01, [2]string{"credential", "cookie"})
 	response := httptest.NewRecorder()
 	registry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	for line := range strings.Lines(response.Body.String()) {
-		if strings.HasPrefix(line, "# HELP "+authSecondsMetric+" ") {
+		if strings.HasPrefix(line, "# HELP "+requestkit.AuthSecondsMetric+" ") {
 			if !strings.Contains(line, "cookie") || strings.Contains(line, ", iap,") {
 				t.Fatalf("authentication metric help = %q; want the supported cookie credential and no IAP label", line)
 			}
@@ -62,7 +65,7 @@ func TestOnlyACheckThatCannotFinishReopensASocket(t *testing.T) {
 			fake := clocktest.New(time.Now())
 			s := &server{Server: &core.Server{Deps: core.Deps{Clock: fake, CredentialCheck: apiaccess.DefaultCredentialCheck}}}
 			cause := make(chan error, 1)
-			handler := s.whileCallerResolves(func(*http.Request) error { return row.refusal }, nil, func(_ http.ResponseWriter, r *http.Request) {
+			handler := usecases.Of(s.Server).WhileCallerResolves(func(*http.Request) error { return row.refusal }, nil, func(_ http.ResponseWriter, r *http.Request) {
 				<-r.Context().Done()
 				cause <- context.Cause(r.Context())
 			})
@@ -77,9 +80,9 @@ func TestOnlyACheckThatCannotFinishReopensASocket(t *testing.T) {
 	}
 }
 
-type standingAnswers map[string]identity.Standing
+type StandingAnswers map[string]identity.Standing
 
-func (answers standingAnswers) Standing(_ context.Context, email string) (identity.Standing, error) {
+func (answers StandingAnswers) Standing(_ context.Context, email string) (identity.Standing, error) {
 	if standing, known := answers[email]; known {
 		return standing, nil
 	}
@@ -91,7 +94,7 @@ func TestAServerReadsStandingFromItsReaderAndWithNoneHoldsNobody(t *testing.T) {
 	ctx := context.Background()
 	held := identity.Standing{Held: true, Rule: identity.RuleRecorded, AsOf: time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)}
 	_, _, served := newS1TestServer(t, DepsInput{
-		IdentityDepsInput: IdentityDepsInput{Standing: standingAnswers{"ada@example.com": held}},
+		IdentityDepsInput: apiaccess2.IdentityDepsInput{Standing: StandingAnswers{"ada@example.com": held}},
 	})
 	if got, err := served.Standing(ctx, "ada@example.com"); err != nil || got != held {
 		t.Errorf("ada's standing = %+v, %v; want %+v, the reader's answer", got, err, held)
@@ -147,10 +150,10 @@ func TestOnlyTheListedWatchOfItsOwnClusterConsumesASessionMove(t *testing.T) {
 		sameName = "system:serviceaccount:engineering:move-watch"
 	)
 	handler, database, _ := newS1TestServer(t, DepsInput{
-		IdentityDepsInput: IdentityDepsInput{OIDC: oidc.NewVerifierSet([]oidc.NamedIssuer{
+		IdentityDepsInput: apiaccess2.IdentityDepsInput{OIDC: oidc.NewVerifierSet([]oidc.NamedIssuer{
 			{Name: "central", URL: central.URL()}, {Name: "other", URL: other.URL()},
 		}, s1ServiceTokenAudience)},
-		ProjectsDepsInput: ProjectsDepsInput{SessionMoveConsumers: []core.ServiceSubject{{Issuer: "central", Subject: verificationMoveWatch}}},
+		ProjectsDepsInput: apiaccess2.ProjectsDepsInput{SessionMoveConsumers: []core.ServiceSubject{{Issuer: "central", Subject: verificationMoveWatch}}},
 	})
 	verificationMoveSeed(t, database, "a box session's reservation", `
 		insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at)
@@ -203,11 +206,11 @@ func TestSessionMoveAssignmentRequiresListedWatchAndDoesNotReassignSandbox(t *te
 	}
 	handler, _, _ := newS1TestServer(t, DepsInput{
 		Store: database, ServerURL: testServerURL,
-		IdentityDepsInput: IdentityDepsInput{
+		IdentityDepsInput: apiaccess2.IdentityDepsInput{
 			OIDC:         issuer.verifier(t),
 			BrokerTokens: verifier,
 		},
-		ProjectsDepsInput: ProjectsDepsInput{SessionMoveConsumers: []core.ServiceSubject{{Subject: verificationMoveWatch}}},
+		ProjectsDepsInput: apiaccess2.ProjectsDepsInput{SessionMoveConsumers: []core.ServiceSubject{{Subject: verificationMoveWatch}}},
 	})
 	const path = "/api/v2/session-moves/assign"
 	const sessionID = "019a0000-1234-7000-8000-000000000001"

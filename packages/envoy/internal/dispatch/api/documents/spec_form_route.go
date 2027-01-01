@@ -5,6 +5,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
@@ -71,7 +73,7 @@ func (s *Server) getArtifactSpecFormV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) specFormDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
-	artifact, err := s.LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
+	artifact, err := documentkit.Of(s.Server).LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Artifact{}, false
@@ -84,7 +86,7 @@ func (s *Server) specFormDocument(w http.ResponseWriter, r *http.Request) (model
 }
 
 func (s *Server) writeSettledSpecForm(w http.ResponseWriter, r *http.Request, artifact model.Artifact) {
-	version, err := core.SettledVersionNumber(r.Context(), s.Deps.Store.Pool, artifact.ID)
+	version, err := documentkit.SettledVersionNumber(r.Context(), s.Deps.Store.Pool, artifact.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -98,7 +100,7 @@ func (s *Server) writeSettledSpecForm(w http.ResponseWriter, r *http.Request, ar
 
 func (s *Server) writeSpecForm(w http.ResponseWriter, r *http.Request, artifact model.Artifact, version int) {
 	pool := s.Deps.Store.Pool
-	result, err := s.Deps.SpecForm.SpecFormOf(r.Context(), pool, core.TermsUnheld(), []model.AskApprovalDocument{{ArtifactID: artifact.ID, Name: artifact.Name, Version: version}}, core.ActRead)
+	result, err := s.Deps.SpecForm.SpecFormOf(r.Context(), pool, conversationkit.TermsUnheld(), []model.AskApprovalDocument{{ArtifactID: artifact.ID, Name: artifact.Name, Version: version}}, core.ActRead)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

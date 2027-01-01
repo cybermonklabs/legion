@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -23,8 +24,8 @@ func (s *Server) getArtifactChanges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
-	from, fromValid := core.ParseVersionNumber(query.Get("from"))
-	to, toValid := core.ParseVersionNumber(query.Get("to"))
+	from, fromValid := ParseVersionNumber(query.Get("from"))
+	to, toValid := ParseVersionNumber(query.Get("to"))
 	if !fromValid || !toValid {
 		core.WriteError(w, r, apicode.InvalidVersion, fmt.Sprintf("from and to must be version numbers from 1 to %d", core.MaxIntegerColumn))
 		return
@@ -37,7 +38,7 @@ func (s *Server) getArtifactChanges(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) changedDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
-	artifact, err := core.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
+	artifact, err := documentkit.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Artifact{}, false
@@ -85,7 +86,7 @@ func (s *Server) twoVersions(ctx context.Context, artifactID string, from, to in
 		if holdsBytes {
 			return versions.Stored{}, versions.Stored{}, core.Errorf(apicode.NotDocument, "version %d of the document stores a file, not Markdown, so no change set compares it", number)
 		}
-		return versions.Stored{}, versions.Stored{}, s.BytelessVersionRefusal(artifactID, number, nil)
+		return versions.Stored{}, versions.Stored{}, documentkit.Of(s.Server).BytelessVersionRefusal(artifactID, number, nil)
 	}
 	return stored[from], stored[to], nil
 }
