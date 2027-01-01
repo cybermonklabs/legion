@@ -1788,8 +1788,9 @@ test("a mounted decision holds saved geometry through question DOM batches", asy
   }
 });
 
-// SLOW(>=2s): two real Rewrites with the second Ask read and room delivery separated.
-test("a mounted decision draws the later settled Rewrite while its room update is held", async ({
+for (const round of Array.from({ length: 15 }, (_, at) => at + 1))
+  // SLOW(>=2s): two real Rewrites with the second Ask read and room delivery separated.
+  test(`a mounted decision draws the later settled Rewrite while its room update is held, round ${round}`, async ({
   browser,
 }) => {
   await seedProject();
