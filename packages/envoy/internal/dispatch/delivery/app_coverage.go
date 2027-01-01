@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+const AppCoverageCaller = "app_coverage"
+
 const AppCheckInterval = time.Hour
 
 type ProjectAppCoverage struct {

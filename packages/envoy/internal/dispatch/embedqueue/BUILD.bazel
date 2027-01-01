@@ -47,6 +47,7 @@ go_library(
         "run.go",
         "store.go",
         "testhooks.go",
+        "unrecorded.go",
         "upkeep_recount.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/embedqueue",

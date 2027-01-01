@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -40,17 +41,17 @@ func (r *Reconcile) reconcileRepositoryIdentities(ctx context.Context) error {
 	}
 	var permitMu sync.Mutex
 	attempts := 0
-	readCtx := githubapp.WithRESTRequestPermit(ctx, func(context.Context) error {
+	readCtx := githubapp.WithRESTRequestPermit(ctx, func(_ context.Context, _ githubapp.RequestAttempt, _ func() error) (func(bool), *githubrate.Ticket, error) {
 		permitMu.Lock()
 		defer permitMu.Unlock()
 		if err := ctx.Err(); err != nil {
-			return err
+			return nil, nil, err
 		}
 		if attempts == repositoryIdentityRESTAttempts {
-			return errRepositoryIdentityBudget
+			return nil, nil, errRepositoryIdentityBudget
 		}
 		attempts++
-		return nil
+		return func(bool) {}, nil, nil
 	})
 	observations := make([]github.RepositoryObservation, 0, len(names))
 	var failures []error
