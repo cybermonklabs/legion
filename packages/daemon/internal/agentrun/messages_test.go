@@ -32,7 +32,10 @@ func stateOf(t *testing.T, params json.RawMessage) string {
 			Content struct {
 				Text string `json:"text"`
 			} `json:"content"`
-			Meta map[string]string `json:"_meta"`
+			Meta struct {
+				Actor string   `json:"dev.theorem.legion/actingFor"`
+				Went  []string `json:"dev.theorem.legion/deliveryIds"`
+			} `json:"_meta"`
 		} `json:"update"`
 	}
 	if err := json.Unmarshal(params, &line); err != nil {
@@ -40,9 +43,11 @@ func stateOf(t *testing.T, params json.RawMessage) string {
 	}
 	switch update := line.Update; update.Kind {
 	case "user_message_chunk":
-		return fmt.Sprintf("%s: %s, by %s", update.Message, update.Content.Text, update.Meta[legionacp.KeyActingFor])
+		return fmt.Sprintf("%s: %s, by %s", update.Message, update.Content.Text, update.Meta.Actor)
 	case legionacp.UpdateMessageState:
 		return update.Message + " is " + update.State
+	case legionacp.UpdateSessionRewound:
+		return strings.Join(update.Meta.Went, ", ") + " went"
 	default:
 		return ""
 	}

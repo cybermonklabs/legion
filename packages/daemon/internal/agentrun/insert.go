@@ -154,6 +154,12 @@ func (r *runner) add(job Job) {
 	r.notify()
 }
 
+func (r *runner) stillWaits(it *item) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Contains(r.items, it)
+}
+
 func (it *item) names(id string) bool {
 	return slices.ContainsFunc(it.jobs, func(job journal.Held) bool { return job.ID == id })
 }
@@ -260,16 +266,18 @@ func (r *runner) before(t *turn, unheard []*item) []acp.ContentBlock {
 			items, lines = append(items, it), append(lines, it.blocks[0].Text.Text)
 		}
 	}
-	if len(items) == 0 {
+	if len(items) == 0 && !slices.ContainsFunc(r.shells, r.unreported) {
 		return nil
 	}
-	note := []acp.ContentBlock{acp.TextBlock(strings.Join(lines, "\n"))}
 	t.notes = items
 	for _, it := range items {
 		it.tried = t
 		r.given(it, t, t.id, true)
 	}
-	return note
+	if lines = append(lines, r.shellReports(t)...); len(lines) == 0 {
+		return nil
+	}
+	return []acp.ContentBlock{acp.TextBlock(strings.Join(lines, "\n"))}
 }
 
 func (r *runner) insert(ctx context.Context) {
@@ -291,7 +299,7 @@ func (r *runner) insert(ctx context.Context) {
 }
 
 func (r *runner) nextItem() func() {
-	if r.session == nil || r.closing {
+	if r.session == nil || r.closing || r.rewinding {
 		return nil
 	}
 	items := slices.Clone(r.items)
@@ -321,6 +329,7 @@ func (r *runner) nextItem() func() {
 			// A turn that has not asked the model is no work yet, such as a command that the program answers itself: a word
 			// steered into it would start work, and only starts decides that.
 			session := r.session
+			r.steering++
 			return func() { r.steer(it, t, session) }
 		}
 	}
@@ -377,6 +386,8 @@ func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 	err = session.Steer(r.life, it.blocks, map[string]any{legionacp.KeyMessageID: sent})
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.steering--
+	r.notify()
 	inside := !errors.Is(err, acpclient.ErrSteerStartedTurn)
 	if it.tried != t {
 		it.tried, it.idle = t, 0
@@ -466,7 +477,7 @@ func (r *runner) settled(it *item) bool {
 func (r *runner) seek(it *item, look func() bool) {
 	it.sought = true
 	r.watchers.Go(func() {
-		for wait := firstLook; !look(); wait = min(2*wait, slowestLook) {
+		for wait := firstLook; r.stillWaits(it) && !look(); wait = min(2*wait, slowestLook) {
 			if backoff.Sleep(r.life, wait) != nil {
 				return
 			}

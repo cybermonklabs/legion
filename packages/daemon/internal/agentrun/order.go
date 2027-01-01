@@ -21,7 +21,7 @@ const unsavedTurns = 100
 
 var errTooManyTurns = errors.New("the program started more turns than the journal could take")
 
-func (r *runner) free() bool { return r.turn == nil && len(r.queue) == 0 }
+func (r *runner) free() bool { return r.turn == nil && len(r.queue) == 0 && !r.rewinding }
 
 func (r *runner) heard(signal Signal) {
 	r.mu.Lock()
@@ -439,6 +439,9 @@ func (r *runner) saveEnd(t *turn) error {
 		}
 	}
 	r.ended = append(r.ended, end)
+	if t.shown || t.ending.Reason == launcherwire.EndReasonCompleted {
+		r.readShellsIn(t.id)
+	}
 	r.turn, r.waiting = nil, waiting
 	if ending.Silent != nil && r.left.Attempt == "" {
 		r.anew = false // The question about some task that waits was this one.

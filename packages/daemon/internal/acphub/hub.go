@@ -23,6 +23,7 @@
 package acphub
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,10 +41,9 @@ import (
 )
 
 const (
-	acceptAgain        = time.Second
-	rememberedMessages = 1000
-	updateUserMessage  = "user_message_chunk"
-	updateCompaction   = "compaction_update"
+	acceptAgain       = time.Second
+	updateUserMessage = "user_message_chunk"
+	updateCompaction  = "compaction_update"
 )
 
 // Agent is the agent as the clients can change it. A call comes from a client that may write.
@@ -52,13 +52,33 @@ const (
 //
 // Steer puts a message into the turn that runs.
 // Prompt starts a turn for a message, and returns when that turn ends. A message whose ID went in
-// before does not go in again. A line that Hub got before one of them returns reaches the client before
-// the answer. While turn admission is closed, both refuse each new message with AdmissionClosed; a message
+// before does not go in again. Shell runs a command, and returns when it has ended. A command whose ID
+// ran before does not run again. SetOption and SetMode change a setting, and SetOption returns all the
+// settings after it.
+//
+// Rewind takes a message and all that came after it out of the conversation again. It stops the turn that
+// runs, but not when it returns legionacp.ReasonNewerMessage. It calls Before, and Rewound when the
+// message is out.
+//
+// Fork makes a copy of the conversation that can only read, for a side question. PromptCopy asks it
+// something, and StopCopy stops that. EndCopy deletes the copy. What the copy says goes to the client
+// that asked for it, and to nobody else.
+//
+// A line that Hub got before one of them returns reaches the client before the answer. While turn admission
+// is closed, Steer, Prompt, Shell and Fork refuse each new request with AdmissionClosed; a message or a command
 // that went in before gets the answer it would get while admission is open, and a stop still works.
 type Agent interface {
 	Stop(turn string)
 	Steer(ctx context.Context, message Message) (legionacp.SteeringResult, *acp.RequestError)
 	Prompt(ctx context.Context, message Message) (acp.StopReason, *acp.RequestError)
+	Shell(ctx context.Context, command Command) (legionacp.ShellResult, *acp.RequestError)
+	SetOption(ctx context.Context, option acp.SetSessionConfigOptionRequest) ([]acp.SessionConfigOption, *acp.RequestError)
+	SetMode(ctx context.Context, mode acp.SessionModeId) *acp.RequestError
+	Rewind(ctx context.Context, back Rewind) (legionacp.RewindResult, *acp.RequestError)
+	Fork(ctx context.Context) (acp.UnstableForkSessionResponse, *acp.RequestError)
+	PromptCopy(ctx context.Context, copied string, prompt []acp.ContentBlock) (acp.PromptResponse, *acp.RequestError)
+	StopCopy(copied string)
+	EndCopy(copied string)
 }
 
 // Message is a message of a client. Actor is who wrote it, and is empty when the client does not say. Key is the
@@ -68,6 +88,14 @@ type Message struct {
 	Actor  string
 	Key    string
 	Blocks []acp.ContentBlock
+}
+
+// Command is a shell command of a client. Actor is who gave it, and is empty when the client does not
+// say.
+type Command struct {
+	ID    string
+	Actor string
+	Line  string
 }
 
 // Hub is the hub of one run of an agent program.
@@ -85,11 +113,20 @@ type Hub struct {
 	sources legionacp.Sources
 	turn    string
 	state   map[topic]standing
-	told    []string
 	losing  bool
 	closed  bool
 
 	compaction string
+
+	messages []spoken
+	asking   asking
+	cursors  map[string]spoken
+
+	public  map[string]bool
+	private map[string]*client
+	unknown []waiting
+	waits   int
+	dropped bool
 }
 
 // New gives a hub that keeps its lines in files in dir.
@@ -97,6 +134,8 @@ func New(dir string, agent Agent, log *slog.Logger) *Hub {
 	return &Hub{
 		agent: agent, log: log, name: uuid.NewString(), began: time.Now(),
 		lines: newLines(dir), changed: make(chan struct{}), state: make(map[topic]standing),
+		cursors: make(map[string]spoken),
+		public:  make(map[string]bool), private: make(map[string]*client),
 	}
 }
 
@@ -128,6 +167,7 @@ func (h *Hub) Open(session string, program acp.InitializeResponse, options []acp
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.session, h.program, h.sources = session, program, sources
+	h.public[session] = true
 	maps.DeleteFunc(h.state, func(name topic, _ standing) bool { return name.session != session })
 	if _, sent := h.state[topic{session: session, kind: optionsUpdate}]; !sent && len(options) > 0 {
 		h.say(acp.SessionConfigOptionUpdate{SessionUpdate: optionsUpdate, ConfigOptions: options})
@@ -135,12 +175,15 @@ func (h *Hub) Open(session string, program acp.InitializeResponse, options []acp
 	h.notify()
 }
 
-// Update adds the params of a session/update of the program, also from before Open. It adds no line
-// for one that changes nothing of what a join says still holds.
-func (h *Hub) Update(params json.RawMessage) {
+// Update adds the params of a session/update of the program, also from before Open, and says whether all
+// clients get it. It adds no line for one that changes nothing of what a join says still holds.
+//
+// One of a copy goes to the copy's client without a number. One of a session that the hub does not know
+// waits until the hub knows whose it is: a copy can speak before the program has answered with its ID.
+func (h *Hub) Update(params json.RawMessage) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.add(params)
+	return h.sort(params)
 }
 
 // Again adds the params of a message that the program sends again from its saved conversation, with what
@@ -148,7 +191,8 @@ func (h *Hub) Update(params json.RawMessage) {
 func (h *Hub) Again(params json.RawMessage, message Message, at time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.remember(message.ID)
+	sent := about(params)
+	h.spoke(spoken{line: h.lines.last() + 1, session: sent.Session, id: sent.Update.Message, delivery: message.ID, actor: message.Actor})
 	meta := metaOf(legionacp.KeyDeliveryID, message.ID)
 	maps.Copy(meta, writtenBy(message.Actor))
 	known, err := inUpdate(params, meta)
@@ -164,29 +208,27 @@ func (h *Hub) Again(params json.RawMessage, message Message, at time.Time) {
 func (h *Hub) TurnStarted(turn, message string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.turn = turn
+	h.turn, h.asking = turn, asking{message: message}
 	h.say(legionacp.TurnStarted{SessionUpdate: legionacp.UpdateTurnStarted, Turn: turn, Message: message})
 }
 
 // Message adds a message that went into the conversation. The program does not send it itself before the
-// next start. A message that goes in again, for a new try, is added once. The hub knows the newest 1,000
-// for this.
+// next start. A message that goes in again, for a new try, is added once.
 func (h *Hub) Message(message Message) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if slices.Contains(h.told, message.ID) {
+	first := h.lines.last() + 1
+	if i := slices.IndexFunc(h.messages, func(m spoken) bool { return m.delivery == message.ID }); i >= 0 {
+		h.messages[i].line = first - 1
 		return
 	}
-	h.remember(message.ID)
+	h.spoke(spoken{line: first, session: h.session, id: message.ID, delivery: message.ID, actor: message.Actor})
+	h.asking.from = cmp.Or(h.asking.from, first)
 	for _, block := range message.Blocks {
 		h.say(acp.SessionUpdateUserMessageChunk{
 			SessionUpdate: updateUserMessage, MessageId: new(acp.MessageId(message.ID)), Content: block, Meta: writtenBy(message.Actor),
 		})
 	}
-}
-
-func (h *Hub) remember(message string) {
-	h.told = append(h.told[max(0, len(h.told)+1-rememberedMessages):], message)
 }
 
 func writtenBy(actor string) acp.Meta {
@@ -211,9 +253,28 @@ func (h *Hub) MessageState(message, state string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if state == legionacp.MessageDropped {
-		h.told = slices.DeleteFunc(h.told, func(told string) bool { return told == message })
+		h.messages = slices.DeleteFunc(h.messages, func(m spoken) bool { return m.delivery == message })
+		maps.DeleteFunc(h.cursors, func(_ string, place spoken) bool { return place.delivery == message })
 	}
 	h.say(legionacp.MessageState{SessionUpdate: legionacp.UpdateMessageState, Message: message, State: state})
+}
+
+// ShellStarted adds the start of a command.
+func (h *Hub) ShellStarted(command Command) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.say(legionacp.ShellStarted{
+		SessionUpdate: legionacp.UpdateShellStarted, Message: command.ID, Command: command.Line, Meta: writtenBy(command.Actor),
+	})
+}
+
+// ShellEnded adds the end of a command.
+func (h *Hub) ShellEnded(command Command, result legionacp.ShellResult) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.say(legionacp.ShellEnded{
+		SessionUpdate: legionacp.UpdateShellEnded, Message: command.ID, Command: command.Line, ShellResult: result, Meta: writtenBy(command.Actor),
+	})
 }
 
 // TurnEnded adds the end of the turn that runs. When the program is gone, a compaction whose end it did
@@ -308,6 +369,9 @@ func (h *Hub) addAt(params json.RawMessage, at time.Time) {
 	now.line, now.at = h.lines.last(), at
 	h.keep(name, now)
 	h.notify()
+	if name.kind == optionsUpdate && h.session != "" {
+		h.followMode(now.update)
+	}
 }
 
 func (h *Hub) notify() {

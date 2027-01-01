@@ -682,6 +682,53 @@ func TestAStartedMessageStaysStarted(t *testing.T) {
 	}
 }
 
+func TestAMessageThatWasTakenBackNeverStartsAgain(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	proven := r.begin("message-1")
+	r.must(r.Shown(proven, "message-1"))
+	r.end(proven, launcherwire.EndReasonCompleted)
+	r.at = start.Add(messageLife)
+	failed := r.begin("message-2")
+	if _, err := r.Steer("message-3", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	r.fail(failed, r.at.Add(time.Minute))
+	r.must(r.Take("message-1", "message-2"))
+	r.reopen()
+	if taking := r.Taking(); !slices.Equal(taking, []string{"message-1", "message-2"}) {
+		t.Errorf("after a new start the launcher was taking back %q, want message-1 and message-2", taking)
+	}
+	r.must(r.Take())
+	if taking := r.Taking(); len(taking) != 0 {
+		t.Errorf("after the program refused, the launcher takes back %q", taking)
+	}
+	r.must(r.Take("message-1"))
+	r.must(r.Read(proven, "job-3"))
+	r.must(r.Hold(Held{ID: "job-1", State: HeldEnded}, Held{ID: "job-2", State: HeldRuns}, Held{ID: "job-3", State: HeldUntold}))
+	r.must(r.TakeBack("message-1", "message-2", "message-3", "message-4"))
+	if held := r.Held(); len(held) != 2 || held[0].ID != "job-2" || held[1].ID != "job-3" {
+		t.Errorf("the journal holds the jobs %+v, want the one that runs and the one whose message stays", held)
+	}
+	if taking := r.Taking(); len(taking) != 0 {
+		t.Errorf("after they were taken back, the launcher still takes back %q", taking)
+	}
+	r.at = r.at.Add(messageLife)
+	r.must(r.Save())
+	for message, turn := range map[string]string{"message-1": proven, "message-2": failed, "message-3": failed, "message-4": "message-4"} {
+		r.wantMessage("after it was taken back", message, Message{State: MessageStarted, Turn: turn, Proof: launcherwire.ProofTurn, TakenBack: true})
+		if _, err := r.BeginTurn(KindWork, message, "", 0, false, true); !errors.Is(err, ErrStarted) {
+			t.Errorf("BeginTurn for %s = %v, want ErrStarted", message, err)
+		}
+	}
+	if debt, owed := r.Owed(); owed {
+		t.Errorf("the launcher still owes %+v for a turn that is not in the conversation", debt)
+	}
+	if retry, due := r.Retry(); due {
+		t.Errorf("the failed tries are %+v, want none", retry)
+	}
+}
+
 func TestAMessageThatIsShownAfterTheStopIsStarted(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

@@ -30,6 +30,7 @@ package journal
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -259,6 +260,13 @@ func short(title string) string {
 	return title
 }
 
+// Choice is a setting that a client chose. The program forgets it at its end. Request is what the program got.
+// Without a Setting it is the mode of session/set_mode.
+type Choice struct {
+	Setting string          `json:"setting,omitempty"`
+	Request json.RawMessage `json:"request"`
+}
+
 // Held is a background job of the agent whose end the conversation does not show yet. The journal keeps no
 // result of it: after a restart, the launcher can only say that the result may be lost. Name is cut at 200
 // characters. HeldWorkspace is no job: its Name is what the agent still has to hear of its new workspace.
@@ -348,7 +356,7 @@ const (
 // Unread says of a started message that it went into a turn that ran, and that the model answered no request yet
 // that had it. The other fields are only of messages of clients. Alone says that a turn ended without a
 // proof of the message that went into it, so it goes in again only as a prompt. Lost is how many turns of
-// its own the program or the launcher did not survive.
+// its own the program or the launcher did not survive. TakenBack is a started message that TakeBack got.
 type Message struct {
 	State        MessageState
 	Turn         string
@@ -361,6 +369,7 @@ type Message struct {
 	Alone        bool
 	Lost         int
 	Went         time.Time
+	TakenBack    bool
 }
 
 // Journal is the journal of one agent. Its methods are safe for goroutines, and each one checks and
@@ -450,12 +459,12 @@ func (j *Journal) Conversation() (Conversation, bool) {
 }
 
 // SetConversation records the conversation that the agent is in now. An open turn keeps the
-// conversation that it started in. Another conversation drops what Hold recorded. A message about a cancelled
+// conversation that it started in. Another conversation drops what Hold and Choose recorded. A message about a cancelled
 // call stays as it is, for the time when its conversation is back.
 func (j *Journal) SetConversation(conversation Conversation) error {
 	return j.change(func(s *state, _ time.Time) error {
 		if conversation.ID != s.Conversation.ID {
-			s.Held, s.Halted = nil, false
+			s.Held, s.Choices, s.Halted = nil, nil, false
 			for id, m := range s.Messages {
 				m.Inside = m.Inside && m.Cancelled != nil
 				s.Messages[id] = m
@@ -464,6 +473,22 @@ func (j *Journal) SetConversation(conversation Conversation) error {
 		s.Conversation = conversation
 		return nil
 	})
+}
+
+// Choose records a setting that a client chose, in the place of an earlier choice of the same setting.
+func (j *Journal) Choose(choice Choice) error {
+	return j.change(func(s *state, _ time.Time) error {
+		earlier := func(c Choice) bool { return c.Setting == choice.Setting }
+		s.Choices = append(slices.DeleteFunc(s.Choices, earlier), choice)
+		return nil
+	})
+}
+
+// Choices gives what Choose recorded in this conversation, the last one last.
+func (j *Journal) Choices() []Choice {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.Clone(j.state.Choices)
 }
 
 // Hold records these jobs, each in the place of one with the same ID.
@@ -661,6 +686,18 @@ func (j *Journal) Blocks(sent string) int {
 	return 0
 }
 
+// Unproven gives the messages that went into this conversation and have no proof.
+func (j *Journal) Unproven(conversation string) (messages []string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for id, m := range j.state.Messages {
+		if m.Proof == "" && len(m.Sent) > 0 && m.Conversation == conversation {
+			messages = append(messages, id)
+		}
+	}
+	return messages
+}
+
 // Into saves that the end of a job of this actor, with this number of blocks, goes into the turn that runs, before the
 // program gets it, and gives the new ID under which it goes in. When Shown gives its proof, it is unread. Until then a
 // stop does not hold it. While it had no turn of its own, Message says that it is unknown, and only where to find it.
@@ -790,6 +827,43 @@ func (j *Journal) Read(turn, message string) error {
 		s.prove(message, launcherwire.ProofRead, turn, now)
 		return nil
 	})
+}
+
+// TakeBack records that these messages, the last ones of the conversation, are out of it again and never
+// come in again. Each one counts as started, also one that the journal does not know. The launcher then
+// owes nothing for a turn, because the last one went with them, and holds no job
+// that ended, except one whose message stays in the conversation.
+func (j *Journal) TakeBack(messages ...string) error {
+	return j.change(func(s *state, now time.Time) error {
+		for _, message := range messages {
+			s.prove(message, launcherwire.ProofTurn, cmp.Or(s.Messages[message].Turn, message), now)
+			m := s.Messages[message]
+			m.TakenBack, m.Inside, m.At = true, false, now
+			s.Messages[message] = m
+		}
+		s.Held = slices.DeleteFunc(s.Held, func(held Held) bool {
+			m := s.Messages[held.ID]
+			return held.State != HeldRuns && (m.Proof == "" || m.TakenBack)
+		})
+		s.Owed, s.Retry, s.Taking = nil, Retry{}, nil
+		return nil
+	})
+}
+
+// Take records that the launcher now asks the program to take these messages back, before it knows
+// whether the program does. TakeBack ends that, and so does Take without messages.
+func (j *Journal) Take(messages ...string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		s.Taking = messages
+		return nil
+	})
+}
+
+// Taking gives the messages of the last Take that nothing ended.
+func (j *Journal) Taking() []string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.Clone(j.state.Taking)
 }
 
 // WaitsSince gives the start of the turn that was open, or that was started for the message, when the
@@ -1148,7 +1222,7 @@ func (j *Journal) Message(id string) Message {
 	case !known:
 		return Message{}
 	case m.Proof != "":
-		message.State, message.Turn, message.Proof, message.Unread = MessageStarted, m.ProofTurn, m.Proof, m.Inside
+		message.State, message.Turn, message.Proof, message.Unread, message.TakenBack = MessageStarted, m.ProofTurn, m.Proof, m.Inside, m.TakenBack
 		return message
 	case m.into() && m.Went.IsZero():
 		message.State, message.Went = MessageUnknown, m.At
