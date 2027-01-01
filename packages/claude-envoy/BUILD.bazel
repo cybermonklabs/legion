@@ -385,7 +385,10 @@ _CODEX_NATIVE_TESTS = {
     ],
 }
 
-_WRITER_ORDER_TESTS = ["tests/mod-writer-orders.test.ts"]
+_WRITER_ORDER_TESTS = [
+    "tests/mod-writer-orders.test.ts",
+    "tests/mod-writer-server-orders.test.ts",
+]
 
 _TERMINAL_ORDER_TESTS = {
     "bun_test_mod_orders": [
@@ -950,7 +953,11 @@ filegroup(
 )
 
 exports_files(
-    ["package.json"],
+    [
+        ".changie.yaml",
+        "codex/package.json",
+        "package.json",
+    ],
     visibility = ["//visibility:public"],
 )
 

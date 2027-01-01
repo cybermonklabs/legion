@@ -1,0 +1,17 @@
+# nats-native-unknown-store-left-out: a call on a store that no server keeps is left out without an error.
+# package: ./natslayout/
+# must fail: TestAnUnknownStoreStopsTheNativeLayout/a-call
+# must fail: TestAnUnknownStoreStopsTheNativeLayout/another-call-on-the-removed-store
+# must fail: TestAnUnknownStoreStopsTheNativeLayout/a-call-on-every-store
+# must fail: TestAnUnknownStoreStopsTheNativeLayout/flow-control
+--- a/packages/envoy/natslayout/native.go
++++ b/packages/envoy/natslayout/native.go
+@@ -235,8 +235,6 @@
+ 			}
+ 			n.service(n.account(stream), to, entry, response)
+ 			takesInfo = takesInfo || strings.HasPrefix(entry, jsAPI)
+-		case entry != infoOfTheRemovedPrivacyAnswer && !standsOnTodaysServers(stream):
+-			n.fail(fmt.Errorf("natslayout: %s is to call %s, and no server keeps the store %q", to, entry, stream))
+ 		}
+ 	}
+ 	if takesInfo {

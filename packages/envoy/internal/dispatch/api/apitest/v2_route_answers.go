@@ -5,11 +5,11 @@ package apitest
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 )
 
-func TourLoginRecord(record, state string) wire.RecordResponse {
-	return wire.RecordResponse{
+func TourLoginRecord(record, state string) cipherwire.RecordResponse {
+	return cipherwire.RecordResponse{
 		RecordID: record, Kind: "launcher_credential", State: state, Approver: "alice",
 		Identifiers: []string{"tour-host"}, Reason: "the tour's machine", RulesVersion: "tour",
 		ExpiresAt: time.Now().UTC().Add(time.Hour), RequestedAt: time.Now().UTC(),

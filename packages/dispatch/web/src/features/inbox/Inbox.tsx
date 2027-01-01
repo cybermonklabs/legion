@@ -14,6 +14,7 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
+import { type CredentialRequests, useCredentialRequests } from "../../api/credential-pending";
 import { askThreadQuery, inboxRowSnapshotAt, whoAmIQuery } from "../../api/queries";
 import type { InboxRow, MyReplyRow } from "../../api/types";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
@@ -37,24 +38,25 @@ import {
 } from "../../components/list/InboxRowFrame";
 import { ListFrame } from "../../components/list/ListFrame";
 import {
-  BAR_STEPS_LIST_WIDTH,
   type ListAddress,
   ListPane,
   type ListPaneState,
   type OwnSendHold,
-  PHONE_READING_STRIP,
   type PlacedRow,
   type Placement,
-  pickEntry,
-  ROW_OWNER_SELECTOR,
   type RowFacts,
-} from "../../components/list-pane";
+} from "../../components/list-pane/ListPane";
+import { pickEntry } from "../../components/list-pane/pane-selection";
+import { ROW_OWNER_SELECTOR } from "../../components/list-pane/row-pane-keys";
+import { BAR_STEPS_LIST_WIDTH } from "../../components/list-pane/useInboxLayout";
+import { PHONE_READING_STRIP } from "../../components/list-pane/useListFocus";
 import type { ListMarks } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
 import type { SegmentedControlProps } from "../../components/SegmentedControl";
 import { focusListStop, SelectionBar, type SelectionOverflow } from "../../components/SelectionBar";
 import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { useNearScreen } from "../../hooks/useQueriesOnScreen";
 import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
 import {
   capSearchQuery,
@@ -73,7 +75,6 @@ import {
 import { searchWords } from "../agents/agent-search";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
-import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
 import { issueFieldWrite } from "../issue/issue-field-writes";
 import { pickPressesOf } from "../issue/useIssueFieldWrite";
 import { useAgentText } from "../refs/AgentName";
@@ -96,9 +97,9 @@ import { textSourceOf } from "../refs/text-references";
 import { DIALOG_SCOPE, type KeyBinding, type KeymapScope, takesText } from "../shell/keymap";
 import { focusIsLoose } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
-import { useNearScreen } from "../shell/useQueriesOnScreen";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
+import { useNotedPresses } from "../writes/second-press";
 import {
   isLive,
   ofKind,
@@ -120,6 +121,7 @@ import { askCardActions } from "./ask-card-keys";
 import { askOrdinals } from "./ask-name";
 import { InAskRowContext, useInboxWrites } from "./ask-writes";
 import { blockedOnYouCount, blockedOnYouText, waitingOnHuman } from "./BlockedOnYou";
+import { useBackToTheRow } from "./back-to-the-row";
 import { ComposeDialog } from "./ComposeDialog";
 import { DismissControl, type RowDismiss, RowDismissContext } from "./DismissControl";
 import {
@@ -177,7 +179,7 @@ import {
   rowLastActivityAt,
 } from "./list-row";
 import { ThreadMarkCheckbox } from "./MarkCheckbox";
-import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, useMarkAllRead } from "./mark-all";
+import { MARK_ALL_REFUSED_TEXT, useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
 import {
   AskAnswerWritesContext,
@@ -199,7 +201,6 @@ import {
 } from "./remembered-view";
 import { RowsLeftContext } from "./rows-left";
 import { BulkSnoozingContext, ROW_SNOOZE_SELECTOR, SnoozePick } from "./SnoozeControl";
-import { useNotedPresses } from "./second-press";
 import {
   type InboxSection,
   inAssigneeFilter,
@@ -393,10 +394,11 @@ function AnsweredShortRow({
                 thread={answered.thread}
               />
             );
+          case "handled":
+            return phone ? null : <DoneActWords answered={answered} />;
           case "owner":
             return (
               <>
-                {phone ? null : <DoneActWords answered={answered} />}
                 <AskOwnerLink className="grow" owner={newest.owner} />
                 <div className="ml-auto flex shrink-0 items-center gap-2" data-inbox-row-actions="">
                   {reference === undefined ? null : <CopyRefButton route={reference} />}
@@ -1091,6 +1093,7 @@ function InboxBody({
     );
   }, []);
   const listRef = useRef<HTMLElement>(null);
+  useBackToTheRow(() => listRef.current, header.kind === "page");
   /** The list column, which scrolls in itself beside the reading column. It is drawn with no row
    *  as well, and it is the list's own stop for the selection bar's hand-off while the list is
    *  shown (`barStop`, `useLastMarkedPlace`). */
@@ -2620,22 +2623,20 @@ function InboxBody({
 
   // The action kept in **More** at every width on the desktop page and in the drawer:
   // only while the list holds an unread Reply or Agent row. It asks nothing first: the rows go,
-  // and a refusal brings them back; a press the reader stopped may have marked them, so the list
-  // is read again rather than brought back. What a refused or stopped press says stands under
-  // the bar.
+  // and a refusal brings them back; a press that ended in doubt may have marked them, so the
+  // list is read again rather than brought back. What either says stands under the bar.
   const actions: readonly BarActionProps[] = markAll.offered
     ? [{ icon: MARK_ALL_GLYPH, label: "Mark all read", more: true, onPress: markAll.markAll }]
     : [];
-  const markAllFailure =
-    markAll.failure === "refused" ? (
-      <p className={`text-sm ${dangerText}`} data-inbox-mark-all-refused="" role="alert">
-        {MARK_ALL_REFUSED_TEXT}
-      </p>
-    ) : markAll.failure === "stopped" ? (
-      <p className={`text-sm ${dangerText}`} data-inbox-mark-all-stopped="" role="alert">
-        {MARK_ALL_STOPPED_TEXT}
-      </p>
-    ) : null;
+  const markAllFailure = markAll.refused ? (
+    <p className={`text-sm ${dangerText}`} data-inbox-mark-all-refused="" role="alert">
+      {MARK_ALL_REFUSED_TEXT}
+    </p>
+  ) : markAll.doubt === undefined ? null : (
+    <p className={`text-sm ${dangerText}`} data-inbox-mark-all-stopped="" role="alert">
+      {markAll.doubt}
+    </p>
+  );
 
   // How the list is ordered, how it is banded, which of the reader's two lists is showing, and
   // which way a thread's own replies read. The first three are the list's, so they ride in the

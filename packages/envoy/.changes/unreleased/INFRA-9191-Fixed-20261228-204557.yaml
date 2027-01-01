@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A pane session name that a broker registered before migration 0073, first for a machine that is now the actor pilot (`BROKER_ACTOR_PILOT`), and that records no person yet belongs to the person the pilot's exchange entry names, as such a name of any other machine belongs to the person its entry names now: past the route's earlier checks, a machine of that person registers it at `POST /v1/oauth/exchange/pane-sessions` unless the name's live session binding refuses it, and another person's machine is refused `409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR` as for any name of that person. Before, each registration of such a name that reached the check of whose name it is was refused that `409`, saying the pilot's entry names no person.
-time: 2026-12-28T20:45:57Z
-custom:
-  Issue: INFRA-9191

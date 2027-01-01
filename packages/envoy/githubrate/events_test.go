@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestTheAccumulatorTakesEachCallByCallerResourceAndStatusClass(t *testing.T) {
@@ -31,7 +33,7 @@ func TestTheAccumulatorTakesEachCallByCallerResourceAndStatusClass(t *testing.T)
 	}
 	call(t, client, unavailable+"/graphql", "Bearer ghs_seven", "ci_workflow_file")
 	refused := errors.New("dial tcp: connection refused")
-	broken := &http.Client{Transport: counter.Transport("", roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, refused }))}
+	broken := &http.Client{Transport: counter.Transport("", roundtrip.Func(func(*http.Request) (*http.Response, error) { return nil, refused }))}
 	request, err := http.NewRequestWithContext(WithCaller(context.Background(), "ci_reconcile"), http.MethodGet, server.URL+"/repos/acme/widgets", nil)
 	if err != nil {
 		t.Fatal(err)

@@ -4,10 +4,12 @@ import { act, render, renderHook, screen, waitFor, within } from "@testing-libra
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+import { backdropOf } from "../../__tests__/dialog-backdrop";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import {
@@ -147,6 +149,36 @@ test("renders each approval state's label", () => {
     } finally {
       view.unmount();
     }
+  }
+});
+
+test("Reviews and Request changes take the page's colours on the issue page, and the app's elsewhere", async () => {
+  const user = userEvent.setup();
+  const listArtifactReviews = spyOn(api, "listArtifactReviews").mockResolvedValue([]);
+  try {
+    for (const page of [true, false]) {
+      const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header", {
+        page,
+      });
+      try {
+        for (const [opener, name] of [
+          ["Awaiting approval", "Reviews"],
+          ["Request changes", "Request changes"],
+        ] as const) {
+          await user.click(screen.getByRole("button", { name: opener }));
+          const dialog = await screen.findByRole("dialog", { name });
+          for (const part of [dialog, backdropOf(dialog)]) {
+            expect(part.getAttribute("data-palette")).toBe(page ? "page" : null);
+          }
+          await user.click(backdropOf(dialog));
+          await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        }
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    listArtifactReviews.mockRestore();
   }
 });
 
@@ -308,7 +340,7 @@ test("Approve hands the focus on once its write lands", async () => {
   const approved = artifact({ latest_version: 3, state: "approved", version: 3 });
   const save = Promise.withResolvers<void>();
   const reread = Promise.withResolvers<Artifact>();
-  const read = spyOn(api, "getArtifact")
+  const read = spyOn(api, "getArtifactWithVersions")
     .mockResolvedValueOnce(awaiting)
     .mockReturnValue(reread.promise);
   const review = answerArtifactReviews().mockImplementation(async () => {
@@ -318,7 +350,7 @@ test("Approve hands the focus on once its write lands", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   function HeaderChip(): ReactNode {
     const { data } = useQuery({
-      queryFn: () => api.getArtifact(awaiting.id),
+      queryFn: () => api.getArtifactWithVersions(awaiting.id),
       queryKey: ["artifact", awaiting.id],
     });
     return data === undefined ? null : <ApprovalChip artifact={data} variant="header" />;
@@ -465,40 +497,46 @@ test("approving again after a stopped approval and a change request goes under i
   }
 });
 
-test("a change request the reader stopped says it may have been made, not that it failed", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const createArtifactReview = answerArtifactReviews().mockRejectedValue(
-    new NetworkError("/api/v1/artifacts/artifact-1/reviews", new TypeError("Failed to fetch"))
-  );
-  const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
-  const view = render(
-    <QueryClientProvider client={queryClient}>
-      <ApprovalChip
-        artifact={artifact({ latest_version: 3, state: "awaiting" })}
-        variant="header"
-      />
-    </QueryClientProvider>
-  );
-  try {
-    await user.click(screen.getByRole("button", { name: "Request changes" }));
-    const dialog = screen.getByRole("dialog", { name: "Request changes" });
-    await user.click(within(dialog).getByLabelText("Reason"));
-    await user.paste("Needs another pass");
-    await user.click(within(dialog).getByRole("button", { name: "Request changes" }));
-    await stopTheLateWrite(queryClient);
-    expect(within(dialog).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("your review", "made", { anew: "Request changes sends a new review." })
+test.each(lateEndings)(
+  "a change request %s says in its dialog that it may have been made, not that it failed",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const createArtifactReview = answerArtifactReviews().mockRejectedValue(
+      new NetworkError("/api/v1/artifacts/artifact-1/reviews", new TypeError("Failed to fetch"))
     );
-  } finally {
-    createArtifactReview.mockRestore();
-    view.unmount();
-    queryClient.clear();
-    realClock();
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <ApprovalChip
+          artifact={artifact({ latest_version: 3, state: "awaiting" })}
+          variant="header"
+        />
+      </QueryClientProvider>
+    );
+    try {
+      await user.click(screen.getByRole("button", { name: "Request changes" }));
+      const dialog = screen.getByRole("dialog", { name: "Request changes" });
+      await user.click(within(dialog).getByLabelText("Reason"));
+      await user.paste("Needs another pass");
+      await user.click(within(dialog).getByRole("button", { name: "Request changes" }));
+      await end(queryClient, createArtifactReview);
+      expect(within(dialog).getByRole("alert").textContent).toBe(
+        stoppedWriteNote("your review", "made", {
+          anew: "Request changes sends a new review.",
+          stopped,
+        })
+      );
+    } finally {
+      createArtifactReview.mockRestore();
+      view.unmount();
+      queryClient.clear();
+      realClock();
+    }
   }
-});
+);
 
 test("Request changes requires a reason before it can submit, then posts it", async () => {
   const user = userEvent.setup();
@@ -561,9 +599,7 @@ test("Request changes returns focus to its opener after a backdrop click in main
   act(() => opener.focus());
   await user.keyboard("{Enter}");
   const dialog = screen.getByRole("dialog", { name: "Request changes" });
-  const backdrop = dialog.parentElement?.previousElementSibling;
-  if (!(backdrop instanceof HTMLElement)) throw new Error("no dialog backdrop");
-  await user.click(backdrop);
+  await user.click(backdropOf(dialog));
 
   expect(dialog).not.toBeInTheDocument();
   expect(opener).toHaveFocus();
@@ -588,9 +624,7 @@ async function heldChangeRequest(control: "reason" | "opener") {
       act(() => submit.focus());
       await user.keyboard("{Enter}");
       await waitFor(() => expect(sent()).toBe(1));
-      const backdrop = dialog.parentElement?.previousElementSibling;
-      if (!(backdrop instanceof HTMLElement)) throw new Error("no dialog backdrop");
-      await user.click(backdrop);
+      await user.click(backdropOf(dialog));
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(opener).toHaveFocus();
       expect(opener).toHaveAttribute("aria-disabled", "true");
@@ -704,9 +738,7 @@ test("outside NoTooltips, Request changes on the chip says it is busy once its d
     act(() => within(dialog).getByRole("button", { name: "Request changes" }).focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
-    const backdrop = dialog.parentElement?.previousElementSibling;
-    if (!(backdrop instanceof HTMLElement)) throw new Error("no dialog backdrop");
-    await user.click(backdrop);
+    await user.click(backdropOf(dialog));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(opener).toHaveAttribute("aria-disabled", "true");
     const said = [
@@ -751,8 +783,7 @@ test("outside NoTooltips, closing the dialog in the same moment as Request chang
     const dialog = screen.getByRole("dialog", { name: "Request changes" });
     await user.type(within(dialog).getByLabelText("Reason"), reason);
     const submit = within(dialog).getByRole("button", { name: "Request changes" });
-    const backdrop = dialog.parentElement?.previousElementSibling;
-    if (!(backdrop instanceof HTMLElement)) throw new Error("no dialog backdrop");
+    const backdrop = backdropOf(dialog);
 
     act(() => {
       submit.click();
@@ -1252,14 +1283,14 @@ async function reviewLandingLate(action: "Approve" | "Request changes") {
   const approved = artifact({ latest_version: 3, state: "approved", version: 3 });
   const save = Promise.withResolvers<ArtifactReview>();
   const review = answerArtifactReviews().mockReturnValue(save.promise);
-  const read = spyOn(api, "getArtifact")
+  const read = spyOn(api, "getArtifactWithVersions")
     .mockResolvedValueOnce(awaiting)
     .mockResolvedValue(approved);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   function Host(): ReactNode {
     const [reviewed, setReviewed] = useState(false);
     const { data } = useQuery({
-      queryFn: () => api.getArtifact(awaiting.id),
+      queryFn: () => api.getArtifactWithVersions(awaiting.id),
       queryKey: ["artifact", awaiting.id],
     });
     return (
@@ -1326,10 +1357,15 @@ test("a late read after Approve leaves the Request changes that the reader has o
   const awaiting = artifact({ latest_version: 3, state: "awaiting" });
   const key = ["artifact", awaiting.id];
   client.setQueryData(key, awaiting);
-  const read = spyOn(api, "getArtifact").mockRejectedValue(new ApiError(503, { error: "down" }));
+  const read = spyOn(api, "getArtifactWithVersions").mockRejectedValue(
+    new ApiError(503, { error: "down" })
+  );
   const review = answerArtifactReviews().mockResolvedValue({} as ArtifactReview);
   function HeaderChip(): ReactNode {
-    const { data } = useQuery({ queryFn: () => api.getArtifact(awaiting.id), queryKey: key });
+    const { data } = useQuery({
+      queryFn: () => api.getArtifactWithVersions(awaiting.id),
+      queryKey: key,
+    });
     return data === undefined ? null : <ApprovalChip artifact={data} variant="header" />;
   }
   const user = userOnFakeClock();
@@ -1374,12 +1410,15 @@ test.each([
   const user = userEvent.setup();
   const awaiting = artifact({ latest_version: 3, state: "awaiting" });
   const approved = artifact({ latest_version: 3, state: "approved", version: 3 });
-  const read = spyOn(api, "getArtifact").mockResolvedValue(awaiting);
+  const read = spyOn(api, "getArtifactWithVersions").mockResolvedValue(awaiting);
   const review = answerArtifactReviews().mockResolvedValue({} as ArtifactReview);
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const key = ["artifact", awaiting.id];
   function HeaderChip(): ReactNode {
-    const { data } = useQuery({ queryFn: () => api.getArtifact(awaiting.id), queryKey: key });
+    const { data } = useQuery({
+      queryFn: () => api.getArtifactWithVersions(awaiting.id),
+      queryKey: key,
+    });
     return data === undefined ? null : <ApprovalChip artifact={data} variant="header" />;
   }
   const stopFixup = emulateChromiumFocusFixup();
@@ -1719,7 +1758,7 @@ test("a change request refused on one document posts none of its reason on the d
       "Could not request changes. Try again."
     );
 
-    await user.click(screen.getByRole("button", { name: "Go back" }));
+    await user.click(screen.getByRole("button", { hidden: true, name: "Go back" }));
     await screen.findByRole("heading", { name: "Release notes" });
     expect(screen.queryByRole("dialog", { name: "Request changes" })).toBeNull();
 

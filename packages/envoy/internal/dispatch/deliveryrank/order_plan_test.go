@@ -63,3 +63,60 @@ func TestTheOrderReadsEachOfItsIssuesOnce(t *testing.T) {
 		})
 	}
 }
+
+func TestTheOrderDecidesItsBlockersOnceOnStatisticsOfEmptyTables(t *testing.T) {
+	const ordered = 100
+	db := storetest.Open(t)
+	fill := fmt.Sprintf(`
+		insert into projects (key, name, default_assignee) values ('PA', 'Project', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank, status)
+		select 'PA-' || n, 'PA', n, 'Issue ' || n, '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0'), 'todo' from generate_series(1, %[1]d) n;
+		insert into issue_links (issue_key, kind, target_key)
+		select 'PA-' || n, 'blocked_by', 'PA-' || (n + 1) from generate_series(1, %[1]d - 1) n`, ordered)
+	seed(t, db, fill+`;
+		delete from issue_links;
+		delete from issues;
+		delete from projects`)
+	tables := []string{"projects", "issues", "issue_links"}
+	for _, table := range tables {
+		for _, statement := range []string{"alter table " + table + " set (autovacuum_enabled = false)", "analyze " + table} {
+			if err := testdb.ExecSetupMaintenance(t.Context(), db.Pool, statement); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+	}
+	seed(t, db, fill)
+	var misled int
+	if err := db.Pool.QueryRow(t.Context(), "select count(*) from pg_class where oid = any($1::regclass[]) and relpages > 0 and reltuples = 0", tables).Scan(&misled); err != nil {
+		t.Fatal(err)
+	}
+	if misled != len(tables) {
+		t.Fatalf("the statistics give pages and no rows for %d of the tables %v, want each, or PostgreSQL counts the rows from the file's size", misled, tables)
+	}
+	tx := &explaintest.RecordedTx{Tx: snapshot(t, db)}
+	order, err := ReadProjectOrder(t.Context(), tx, "PA")
+	if err != nil || order.Unread != nil || len(order.Keys) != ordered {
+		t.Fatalf("read the order: %d keys, unread %+v, error %v; want %d keys", len(order.Keys), order.Unread, err, ordered)
+	}
+	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+		t.Run(mode, func(t *testing.T) {
+			plan := explaintest.ExplainBuffered(t, t.Context(), db.Pool, tx.Holding(t, "subjects as"), mode, "json")
+			nodes, decisions := explaintest.Nodes(t, plan), 0.0
+			for _, node := range nodes {
+				if node.Relation != "issue_links" || node.Alias != "l" {
+					continue
+				}
+				for node.Type != "Aggregate" && node.Parent >= 0 {
+					node = nodes[node.Parent]
+				}
+				decisions += node.Loops
+			}
+			if decisions != 1 {
+				t.Errorf("the read decides the blockers of its %d issues %.0f times, want once", ordered, decisions)
+			}
+			if t.Failed() {
+				explaintest.LogPlan(t, mode, plan)
+			}
+		})
+	}
+}

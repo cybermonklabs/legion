@@ -694,7 +694,7 @@ test("findings on an Approve of the Inbox whose document got a newer version sta
   const inbox = spyOn(api, "getInbox").mockResolvedValue([approval, other]);
   const asks = mockAskReads([approval, other]);
   const issues = mockIssueReads();
-  const documents = spyOn(api, "getArtifact").mockResolvedValue(artifact);
+  const documents = spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact);
   const versions = spyOn(api, "getArtifactVersion").mockReturnValue(never());
   const refused = Promise.withResolvers<never>();
   const sent = answers().mockImplementation(() => refused.promise);

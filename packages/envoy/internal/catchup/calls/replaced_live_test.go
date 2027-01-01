@@ -34,30 +34,12 @@ func TestTheOwnMailWaitsAMinuteForReplacedSessions(t *testing.T) {
 	s.fanoutPasses(s.lastNumber())
 
 	relay := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], "unused")
-	var moves []struct {
-		at    time.Time
-		ahead time.Duration
-	}
-	relay.ShiftTimes(func(at time.Time) time.Time {
-		s.moving.Lock()
-		defer s.moving.Unlock()
-		ahead := time.Duration(0)
-		for _, move := range moves {
-			if !at.Before(move.at) {
-				ahead = move.ahead
-			}
-		}
-		return at.Add(ahead)
-	})
+	var strides testnats.Strides
+	relay.ShiftTimes(strides.At)
 	p := s.equips(s.startReplica(relay.URL()))
 	passes := func(d time.Duration) {
 		s.advance(d)
-		s.moving.Lock()
-		defer s.moving.Unlock()
-		moves = append(moves, struct {
-			at    time.Time
-			ahead time.Duration
-		}{testwait.Now(), s.ahead})
+		strides.Take(testwait.Now(), s.ahead)
 	}
 	page := func() native.SessionMailPage {
 		t.Helper()
@@ -396,9 +378,11 @@ func TestMailReceiptAndRefuseWaitForAListThatNobodyHasLookedFor(t *testing.T) {
 	page := s.mail(session, nil)
 	require.Equal(t, map[string]uint64{session: own.Seq}, reached(page), "the mark says that the log and fan-out were asked for it")
 	s.confirms(session, native.SessionReceiptRequest{Places: only(session, own)}, only(session, own))
+	s.namesStand(session, nil, replaced)
+	s.stands(session)
 	s.namesStand(session, []int{0}, replaced)
 	s.advance(time.Minute)
-	s.confirms(session, native.SessionReceiptRequest{Places: only(session, own)}, only(session, own))
+	s.stands(session)
 	require.Empty(t, s.record(session).Unfinished)
 	without(session, marked)
 	_, err := s.mailOf(s.context(), s.replica, session, nil)
@@ -508,7 +492,7 @@ func TestAMessageToAReplacedSessionIsReadInTheOwnMailbox(t *testing.T) {
 		}, false, false},
 		{"behind_one_that_woke_before", func(session, before string, states func(names ...string)) *replica {
 			woken := "ses_k_" + session
-			s.signIn(woken, ownTopic)
+			s.starts(woken)
 			states(before, woken)
 			s.plant(before, s.handover(before, session, 0))
 			return s.replica
@@ -622,4 +606,99 @@ func TestAnInstructionToAReplacedSessionIsNotGivenUnderAnotherName(t *testing.T)
 	status, err := s.refusalOf(s.replica, session, fullScope, between, handedOn)
 	require.NoError(t, err)
 	require.Equal(t, native.SessionRefuseStatusNotHere, status)
+}
+
+func TestACopyThatLandsWhileAHandoverIsLostComes(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session, replaced, behind = "ses_c", "ses_b", "ses_a"
+	s.signIn(session, ownTopic)
+	s.replaces(replaced, behind)
+	s.replaces(session, replaced, behind)
+	s.plant(behind, s.handover(behind, replaced, 0))
+	s.keepsNames(replaced, nil, behind)
+	s.keepsNames(session, nil, replaced, behind)
+	lost := s.plant(replaced, s.handover(replaced, session, 0))
+	s.fanoutReads(replaced, s.rowOf(replaced))
+	s.fanoutPasses(s.lastNumber())
+	leave := func() {
+		t.Helper()
+		s.stands(session)
+		s.advance(time.Minute)
+		s.stands(session)
+		require.Empty(t, s.record(session).Unfinished)
+	}
+	leave()
+
+	s.fill(1)
+	require.NoError(t, s.js.DeleteMsg(bus.Stream, lost))
+	arrived := s.holds(replaced, nil).Seq
+	s.fanoutPasses(s.lastNumber())
+	settle := func() (lists.State, error) {
+		return s.calls.settings.Keeper.Settle(s.context(), s.store, replaced, lists.Ask{})
+	}
+	_, err := settle()
+	require.Error(t, err)
+	s.advance(10 * time.Minute)
+	at, err := settle()
+	require.NoError(t, err)
+	require.Equal(t, lost, at.Newest.FirstNumber)
+	require.Greater(t, at.Newest.Number, lost)
+	require.ElementsMatch(t, []string{replaced, behind}, s.record(session).Unfinished)
+	comes := func() {
+		t.Helper()
+		require.Equal(t, map[string][]uint64{replaced: {arrived}}, seqsOf(s.mail(session, nil)))
+		require.Equal(t, arrived, s.stands(session).Newest[replaced])
+		require.Contains(t, s.record(session).Unfinished, replaced)
+	}
+	comes()
+	s.fanoutPasses(s.lastNumber())
+	comes()
+	s.advance(time.Minute)
+	s.stands(session)
+	s.namesStand(session, nil, replaced)
+	s.changeRecord(replaced, func(record *stores.Session) {
+		record.OthersPlace, record.Gaps = json.RawMessage(fmt.Sprintf(`{"seq":%d,"log_seq":1}`, arrived)), nil
+	})
+	leave()
+}
+
+func TestASessionThatWakesHearsWhatItsReaderCanHaveHandled(t *testing.T) {
+	s := startHandovers(t)
+	const session, waking, other = "ses_e", "ses_s", "ses_a"
+	s.listsPrivate()
+	s.starts(session)
+	s.isReplaced(waking, session)
+	s.isReplaced(other, session)
+	comesToBoth := func(mentions map[string]string) native.SessionPlace {
+		t.Helper()
+		at := s.holdsEvent(other, "ALPHA")
+		event := s.entryAt(at.Seq)
+		event.Body.MentionDedupeKeys = mentions
+		body, err := event.Body.Encode(event.Header.Kind)
+		require.NoError(t, err)
+		s.appends(waking, event.Header, body, nil)
+		return at
+	}
+	comesToBoth(map[string]string{})
+	s.holds(waking, nil)
+	comesToBoth(map[string]string{waking: "mention-1"})
+	last := comesToBoth(map[string]string{})
+	comesToBoth(map[string]string{})
+	s.fanoutPasses(s.lastNumber())
+	_, err := s.receiptOf(s.replica, session, fullScope, native.SessionReceiptRequest{Places: only(other, last), Handled: handledAt(last)})
+	require.NoError(t, err)
+
+	request := startOn(s.base(waking))
+	s.runs(waking)
+	s.ask(waking, native.SessionListStatusStored, request)
+	s.fanoutPasses(s.lastNumber())
+	page := s.mail(waking, nil)
+	var words []string
+	for _, copied := range page.Copies {
+		words = append(words, copied.HandledElsewhere)
+	}
+	require.Equal(t, []string{"maybe", "no", "no", "maybe", "no"}, words, "an event, mail to it, an event that mentions it, the last event that its reader has handled, and a later one")
+	s.saves(waking, page)
+	require.Nil(t, s.record(waking).FormerHandled)
 }

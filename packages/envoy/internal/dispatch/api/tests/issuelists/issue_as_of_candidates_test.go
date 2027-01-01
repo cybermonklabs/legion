@@ -446,7 +446,7 @@ func (b cutBulk) Write(t *testing.T, database *store.Store, template cutBulkTemp
 		)
 		insert into issue_last_event as stored (key, project_key, last_event_id)
 		select issue_key, '` + b.project + `', id from appended
-		` + store.IssueLastEventOnConflict("stored"), Arguments: []any{template.actor, template.payload, template.notify}})
+		` + store.IssueLastEventOnConflict, Arguments: []any{template.actor, template.payload, template.notify}})
 	}
 	statements = append(statements, apitest.CutBulkStatement{Text: `insert into issue_links (issue_key, kind, target_key, created_at)
 		select ` + key + `, 'blocked_by', target, ` + newest.at + series + `

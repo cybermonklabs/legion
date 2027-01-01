@@ -2,6 +2,7 @@ package transform
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -107,5 +108,30 @@ func TestCompareFreshNamesRefusalNamesBothCauses(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRemoveNestedRemovesAReadOnlyOutputTree(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "work")
+	locked := filepath.Join(dir, "output-base", "external", "locked")
+	if err := os.MkdirAll(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "file"), nil, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{locked, filepath.Dir(locked)} {
+		if err := os.Chmod(d, 0o555); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := removeNested(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("%s after removeNested: %v, want it gone", dir, err)
+	}
+	if err := removeNested(dir); err != nil {
+		t.Fatalf("removeNested of a directory that is gone: %v", err)
 	}
 }

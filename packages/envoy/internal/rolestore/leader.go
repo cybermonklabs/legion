@@ -3,6 +3,7 @@ package rolestore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -21,7 +22,22 @@ const (
 func atLeader[T any](ctx context.Context, ask func(context.Context) (T, error)) (T, error) {
 	ctx, cancel := context.WithTimeout(bus.ShareLeaderAsks(ctx), storeLimit)
 	defer cancel()
-	return bus.AskLeader(ctx, func(ctx context.Context) (T, error) { return untilAnswered(ctx, ask) })
+	var answer error
+	noting := func(ctx context.Context) (T, error) {
+		value, err := ask(ctx)
+		if err != nil && !bus.BucketMissing(err) && !Silent(err) {
+			answer = err
+		}
+		return value, err
+	}
+	value, err := bus.AskLeader(ctx, func(ctx context.Context) (T, error) { return untilAnswered(ctx, noting) })
+	switch {
+	case answer != nil && Silent(err):
+		err = fmt.Errorf("%w, though %w: %w", err, errAnswered, answer)
+	case answer == nil && !Silent(err) && errors.Is(err, context.DeadlineExceeded):
+		err = fmt.Errorf("the time ended between two questions, and %w: %w", bus.ErrUnanswered, err)
+	}
+	return value, err
 }
 
 func untilAnswered[T any](ctx context.Context, ask func(context.Context) (T, error)) (T, error) {
@@ -71,6 +87,9 @@ func askStreamInfo(ctx context.Context, conn *nats.Conn, stream, subjects string
 		}
 		if answer.Error != nil {
 			return jetstream.StreamInfo{}, answer.Error
+		}
+		if err := bus.RefuseOtherStream(stream, answer.Config.Name); err != nil {
+			return jetstream.StreamInfo{}, err
 		}
 		return answer.StreamInfo, bus.AnsweredByLeader(answer.Cluster, answer.Config.Replicas)
 	})

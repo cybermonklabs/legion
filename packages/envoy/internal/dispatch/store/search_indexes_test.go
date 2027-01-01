@@ -26,6 +26,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -528,7 +529,7 @@ func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 		poolOf(budget)(config)
 		config.ConnConfig.Tracer = builds
 	}))
-	store.Pool.roles = roles.Of(roles.API)
+	store.Pool.roles = rolestest.Of(roles.API)
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	store.locking.Clock = fake
@@ -640,7 +641,7 @@ func TestASearchIndexBuildKeepsItsWatchOnTheStoresOwnBounds(t *testing.T) {
 	t.Parallel()
 	const bound = 2 * pgmigrate.IndexBuildLockTimeout
 	database := dropSearchIndexes(t, openTestStoreWithPool(t, poolOf(3)))
-	database.Pool.roles = roles.Of(roles.API)
+	database.Pool.roles = rolestest.Of(roles.API)
 	ctx := testwait.Context(t)
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
@@ -1502,7 +1503,7 @@ func waitForAClosedClientsCheck(t *testing.T, store *Store) {
 func TestASearchIndexBuildInAProcessThatIsKilledChild(t *testing.T) {
 	databaseURL := os.Getenv(killedBuildChildEnv)
 	if databaseURL == "" {
-		t.Skip("runs only as the child of TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid")
+		t.Fatal("runs only as the child of TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid")
 	}
 	ctx := context.Background()
 	store, err := Open(ctx, databaseURL)

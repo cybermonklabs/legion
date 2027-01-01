@@ -225,6 +225,10 @@ func validateTaskPlan(tasks []PlanTask) error {
 		if !taskForm.MatchString(task.ID) || byID[task.ID].ID != "" || keys[task.TaskKey()] || task.TaskKey() == PlanningTaskKey {
 			return refusal(ErrPlanInput, "task %q needs a valid, unique id and block identity", task.ID)
 		}
+		if strings.HasPrefix(task.TaskKey(), generatedTaskPrefix) {
+			return refusal(ErrPlanInput, "task %s has the key %q, and only a task that Dispatch makes itself has a key that begins with %s",
+				task.ID, task.TaskKey(), generatedTaskPrefix)
+		}
 		if !roleForm.MatchString(task.Role) || task.Steps != nil || task.Attesters != nil {
 			return refusal(ErrPlanInput, "task %s needs one role and no positional steps or attesters", task.ID)
 		}
@@ -594,6 +598,9 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 	return TaskReadinessChanged(ctx, tx, selected, changed)
 }
 
+const retireLaunchesSQL = `update workflow_run_launches l set retired = true from workflow_task_attempts a
+	where a.issue_key = $1 and a.task_key = any($2::text[]) and l.issue_key = a.issue_key and l.run_id = a.id and not l.retired`
+
 func updateUnstartedCheckPull(ctx context.Context, tx pgx.Tx, issue string, task PlanTask) error {
 	_, err := tx.Exec(ctx, `
 		update workflow_task_attempts a
@@ -652,10 +659,7 @@ func reopenCancelledTasks(ctx context.Context, tx pgx.Tx, issue string, keys []s
 			}
 		}
 	}
-	_, err = tx.Exec(ctx, `update workflow_run_launches l set retired = true
-		from workflow_task_attempts a
-		where a.issue_key = $1 and a.task_key = any($2::text[]) and l.issue_key = a.issue_key and l.run_id = a.id and not l.retired`,
-		issue, cancelled)
+	_, err = tx.Exec(ctx, retireLaunchesSQL, issue, cancelled)
 	return reopening, err
 }
 

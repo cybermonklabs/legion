@@ -25,7 +25,7 @@ The base build migrates the empty database and seeds a public project and a priv
 
 - a question and a comment on a document of the project, a decision that shaped a block of the spec, and a proposed lens;
 
-- a lens with a finding that cites an issue, and a lens on `PUB-2` that alice reserves for herself through `POST /api/v1/issues/{key}/lenses`.
+- a lens with a finding that cites an issue, and a lens on `PUB-2` that alice reserves for herself through `POST /api/v2/issues/{key}/lenses`.
 
 The seed waits for its documents to settle, since that makes the question a document holds, and the base build then starts again with a settlement delay of an hour, so that no answer moves between two comparisons.
 For the same reason both builds hold back for an hour the notice that Dispatch writes as an event of the issue 30 seconds after an edit.

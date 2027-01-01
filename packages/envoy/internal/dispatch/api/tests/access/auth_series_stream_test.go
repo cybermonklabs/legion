@@ -14,9 +14,10 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -160,7 +161,7 @@ func TestABrokerUpgradesFreshAskIsInItsObservedAuthTime(t *testing.T) {
 			answer, path := apitest.LiveNamedTokenAt(caller.Jkt, opened), core.LiveSocketPatternForTest
 			if socket.document {
 				rig.CreateSpec(t)
-				answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+				answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, nil
 				path = "/ws/doc/" + rig.ArtifactID
 			}
 			rig.Broker.Says(token, answer)
@@ -209,7 +210,7 @@ func TestADefinitionsStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
 		t.Fatalf("Define POST = %d %s, want 201", created.Code, created.Body)
 	}
 	definition := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, created)
-	request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/definitions/"+definition.ID+"/stream", nil, "alice")
+	request := apitest.Accepting(apitest.EventStream, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/definitions/"+definition.ID, nil, "alice"))
 	apitest.WaitUntil(t, "the definition's run to reach the model, past its own read of the definition", func() bool { return len(rig.Stand.Requests()) == 1 })
 	before, spent := testserver.AuthCounts(t, registry), testserver.AuthSum(t, registry, core.AuthHeaderForTest)
 
@@ -254,7 +255,7 @@ func TestARewritesStreamIsObservedWhileItIsOpen(t *testing.T) {
 	id := rig.Ask(apitest.RewriteQuestion)
 	rig.Rewrite(id)
 	before := testserver.AuthCounts(t, registry)
-	streamed := apitest.StartResultRequest(rig.Handler, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/asks/"+id+"/rewrites/stream", nil, "alice"))
+	streamed := apitest.StartResultRequest(rig.Handler, apitest.Accepting(apitest.EventStream, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/asks/"+id+"/rewrite", nil, "alice")))
 	apitest.WaitUntil(t, "the stream's observation", func() bool {
 		return testserver.AuthCounts(t, registry)[core.AuthHeaderForTest] > before[core.AuthHeaderForTest]
 	})

@@ -259,6 +259,17 @@ func TestTheLookupOfFeedsLeavesItsPoolsLastFreeConnection(t *testing.T) {
 	}
 }
 
+func TestTheLookupOfFeedsWaitsFiftyMillisecondsDoubledUpToFiveSeconds(t *testing.T) {
+	t.Parallel()
+	const ms = time.Millisecond
+	var wait time.Duration
+	for i, want := range []time.Duration{50 * ms, 100 * ms, 200 * ms, 400 * ms, 800 * ms, 1600 * ms, 3200 * ms, 5000 * ms, 5000 * ms} {
+		if wait = feedLookupRetry.Next(wait); wait != want {
+			t.Fatalf("wait %d of the lookup is %v, want %v", i+1, wait, want)
+		}
+	}
+}
+
 // Stopping the count ends its lookup at once wherever the lookup waits. The fake clock stands still,
 // so nothing but the stop ends the wait.
 func TestStoppingTheCountEndsItsLookup(t *testing.T) {

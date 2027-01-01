@@ -800,7 +800,7 @@ call_alice POST "/api/v1/issues/$pub1_key/comments" \
   "$(jq -n --arg b "On dispatch://$pub2_key/ask/$reworded_id and dispatch://$pub2_key/comment/$placed_id." '{body:$b}')" >/dev/null ||
   fail "the base build refused the comment that cites the conversation"
 
-call_alice POST "/api/v1/issues/$pub2_key/lenses" \
+call_alice POST "/api/v2/issues/$pub2_key/lenses" \
   "$(jq -n --arg on "dispatch://$pub2_key" '{kind:"pre-mortem",on:$on,visibility:"author"}')" >/dev/null ||
   fail "the base build refused the lens alice reserves on $pub2_key"
 
@@ -812,7 +812,7 @@ call_alice POST "/api/v1/issues/$priv1_key/comments" \
   "$(jq -n --arg b "A private comment citing dispatch://$pub2_key and dispatch://$pub1_key/artifact/notes-md." '{body:$b}')" >/dev/null ||
   fail "the base build refused private comment"
 
-call_alice POST "/api/v1/issues/$pub2_key/lenses" \
+call_alice POST "/api/v2/issues/$pub2_key/lenses" \
   "$(jq -n --arg on "dispatch://$pub2_key/spec#b-r1" --arg f "A finding that cites dispatch://$pub1_key." \
     '{kind:"trade-off",on:$on,findings:[$f]}')" >/dev/null ||
   fail "the base build refused the lens with a finding"
