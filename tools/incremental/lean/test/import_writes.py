@@ -21,9 +21,12 @@ A case is `[dep-|semantic-]TIME-HOW`:
           open            once the `lean` of T.C has the file mapped, before it reads the value of `b`
           bounce          the same, and once it read that value, the bytes of before are put back, with the time of change of
                           before where HOW puts the time back, and else with a new one
-          publish-before  T.B says `a + 4` now and compiles in the build: its new `.olean`, in its directory, before it goes
-                          to its place (a stop). Where that is not open (`open_cases`), the build in which the write came has
-                          to fail T.B and name its `.olean`, and nothing that imports T.B may compile in it
+          ended           T.B says `a + 4` now and compiles in the build: its new `.olean`, in its directory, right after its
+                          `lean` ended, before the plug-in reads the file there. The build runs with a copy of the toolchain
+                          whose `lean` is a wrapper that stops there (`WRAPPER`); on the build service the copy is the one that
+                          LAKE_REMOTE_EXEC_SYSROOT names. Open (`OPEN`), as `lake build` keeps such a write too
+          publish-before  the same, once the plug-in read it, before it goes to its place (a stop). The build in which the
+                          write came has to fail T.B and name its `.olean`, and nothing that imports T.B may compile in it
           publish-after   the same, once it is in its place and before the other files of T.B are (a stop)
           renamed         the same, right after it came to its place and before the plug-in looked at it there (a stop)
     HOW   cp              the bytes are written into the file, which stays the same file
@@ -101,11 +104,13 @@ fails in just the way that `OPEN` names; in any other way, a repair too, it fail
 
 import argparse
 import concurrent.futures
+import contextlib
 import hashlib
 import json
 import os
 import pathlib
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -180,9 +185,9 @@ def sources(dep=False, b=BASE, above=False, package=False):
     return files | {"lakefile.toml": LAKEFILE, "T.lean": "import T.C\n"}
 
 
-TIMES = ("idle", "queued", "before", "open", "bounce", "publish-before", "publish-after", "renamed")
+TIMES = ("idle", "queued", "before", "open", "bounce", "ended", "publish-before", "publish-after", "renamed")
 # The times at which T.B compiles in the build
-PUBLISH = ("publish-before", "publish-after", "renamed")
+PUBLISH = ("ended", "publish-before", "publish-after", "renamed")
 # The ops that write no byte
 SAME = ("touch", "chmod", "churn")
 IN_PLACE = ("cp", "cp-p", "putback", "size")
@@ -218,8 +223,8 @@ CASES = (
     + [f"open-{how}" for how in IN_PLACE + SAME + ("swap", "swap-new-time")]
     + ["bounce-putback", "bounce-swap", "bounce-swap-new-time", "bounce-swap-killed", "bounce-swap-second-build"]
     + ["bounce-swap-package-build", "bounce-swap-once", "bounce-swap-twice", "bounce-swap-always"]
-    + ["publish-before", "publish-before-cp", "publish-after", "publish-after-cp", "renamed", "renamed-cp", "renamed-rename"]
-    + [f"semantic-{time}" for time in ("idle", "queued", "before", "open", "publish-before", "publish-after", "renamed")]
+    + ["ended", "publish-before", "publish-before-cp", "publish-after", "publish-after-cp", "renamed", "renamed-cp", "renamed-rename"]
+    + [f"semantic-{time}" for time in ("idle", "queued", "before", "open", "ended", "publish-before", "publish-after", "renamed")]
     + [f"dep-{time}-{how}" for time in ("idle", "before") for how in ("putback", "rename", "size", "churn")]
     + ["rewrite-outside", "rewrite-compiletime", "put-back"]
 )
@@ -246,25 +251,59 @@ SAYS = "after it, tree holds what a build from nothing of its sources leaves: "
 WRONG_B = SAYS + ".lake/build/lib/lean/T/B.olean"
 WRONG_BC = SAYS + ".lake/build/ir/T/C.c, .lake/build/lib/lean/T/B.olean, .lake/build/lib/lean/T/C.olean, messages of T/C"
 WRONG_C = SAYS + ".lake/build/ir/T/C.c, .lake/build/lib/lean/T/C.olean, messages of T/C"
-STAGED = "a write into a new output of T.B in the directory of its compile is kept as T.B's output"
-OPEN = {}
-# Those that it does not meet where `lean` runs here: T.B compiles in the build, and another process writes into its new `.olean`
-# in the directory of its compile, before the file goes to its place. The plug-in reads the file there right before it goes, and
-# the write came before that read. On the build service the file comes with the digest that the service's answer names, which
-# the store holds the file at its place against: the build fails T.B and names its `.olean` (`publish-before`). A write once it is
-# in its place is seen (`publish-after`, `renamed`).
-OPEN_HERE = {
-    "publish-before": (STAGED, (WRONG_B,)),
-    "publish-before-cp": (STAGED, (WRONG_B,)),
-    "semantic-publish-before": (STAGED, (WRONG_BC, WRONG_B)),
+# A write into T.B's new `.olean` between the end of its `lean` and the plug-in's read of the file there, which comes right after.
+# `lake build` keeps such a write too: it reads the file right after its `lean` ended as well (`Module.lean`, the hash of the
+# staged `.olean`), and a write before that is in what it hashes. On the build service the write is there, before the service
+# takes the digest of the file, and both keep it too.
+ENDED = "a write into T.B's new .olean between the end of its `lean` and the plug-in's read of it is kept, as `lake build` keeps it"
+OPEN = {
+    "ended": (ENDED, (WRONG_B,)),
+    "semantic-ended": (ENDED, (WRONG_BC, WRONG_B)),
 }
 # What the engine says of an output that is not what the run left there: somebody wrote there after that was known
 LEFT_OTHER = "its output olean is not what its run left there"
+# The `lean` of the copy of the toolchain that the cases `ended` build with: it runs the real one beside it. After a compile of
+# T/B.lean that ended with 0, where `ended.hold` lies beside the toolchain's `bin`, it takes that file, writes the path after
+# `-o` to `ended.reached`, and waits for `ended.go`, a minute at most, before it ends. It needs no variable, as the plug-in starts
+# `lean` with its own alone.
+WRAPPER = r"""#!/bin/bash
+here=${0%/*}
+"$here/lean.real" "$@"
+code=$?
+hold=$here/../ended.hold
+if [ "$code" = 0 ] && [ -e "$hold" ]; then
+	b= out= prev=
+	for word in "$@"; do
+		case "$word" in *T/B.lean) b=$word ;; esac
+		[ "$prev" = -o ] && out=$word
+		prev=$word
+	done
+	if [ -n "$b" ] && [ -n "$out" ] && /bin/mv "$hold" "$hold.taken" 2>/dev/null; then
+		case "$out" in /*) ;; *) out=$PWD/$out ;; esac
+		printf '%s\n' "$out" > "$here/../ended.new" && /bin/mv "$here/../ended.new" "$here/../ended.reached"
+		for ((i = 0; i < 600; i++)); do [ -e "$here/../ended.go" ] && break; /bin/sleep 0.1; done
+	fi
+fi
+exit "$code"
+"""
+# The cases `ended` use one copy of the toolchain, so one of them builds at a time
+ENDED_ALONE = threading.Lock()
 
 
-def open_cases(options):
-    """The cases of `OPEN` where this run builds, with those of `OPEN_HERE` where it builds without the build service."""
-    return OPEN if options.service.get("LAKE_REMOTE_EXEC") else OPEN | OPEN_HERE
+def wrapped(options):
+    """A copy of the toolchain whose `lean` is `WRAPPER`, made once in the work directory of the run."""
+    copy = options.work / "wrapped"
+    if not (copy / "bin/lean.real").exists():
+        shutil.rmtree(copy, ignore_errors=True)
+        subprocess.run(["cp", "-a", str(options.toolchain), str(copy)], check=True)
+        (copy / "bin/lean").rename(copy / "bin/lean.real")
+        (copy / "bin/lean").write_text(WRAPPER)
+        (copy / "bin/lean").chmod(0o755)
+    return copy
+
+
+def is_ended(name):
+    return name.removeprefix("semantic-").startswith("ended")
 
 
 def rewrite_sources(value=2, e=0, slow=0, hook=""):
@@ -656,6 +695,13 @@ def one_case(case, name):
     files = sources(dep, above=bool(again_as), package=package)
     one = Checkout(case, "tree", case.dir / "store")
     one.put(files)
+    ended_at = case.options.wrapped if time_ == "ended" else None
+    if ended_at:
+        # Each build of it has the copy of the toolchain whose `lean` stops at its end: here as the toolchain, and on the build
+        # service as the one there, where that takes it from LAKE_REMOTE_EXEC_SYSROOT (the stand-in of the service does)
+        there = case.options.service.get("LAKE_REMOTE_EXEC")
+        here = {"PATH": f"{ended_at}/bin:/usr/local/bin:/usr/bin:/bin", "LEAN_SYSROOT": str(ended_at)}
+        one.more = {"LAKE_REMOTE_EXEC_SYSROOT": str(ended_at)} if there else here
     victim = (one.tree / at / ".lake/build/lib/lean/T/B.olean").resolve(strict=False)
     # Where the build service keeps the files, they are brought here, so that there is a file to write into
     seed = one.build(more=("T.B", "--files") if case.options.lazy else ("T.B",))
@@ -664,7 +710,12 @@ def one_case(case, name):
     nothing = case.nothing
     if time_ in PUBLISH:
         # T.B compiles in the build
-        one.put(sources(dep, PUBLISHED))
+        published = sources(dep, PUBLISHED)
+        if ended_at:
+            # A text of T.B of this case alone, so that the build service has no result of it from another case or run, and
+            # its `lean` runs
+            published[f"{at}T/B.lean"] += f"-- {name} {os.urandom(8).hex()}\n"
+        one.put(published)
         files = one.files
 
     def olean(value):
@@ -710,10 +761,17 @@ def one_case(case, name):
             one.arm(stop)
         if held_as:
             one.arm(LOOKED)
+        if ended_at:
+            for mark in ("ended.reached", "ended.go", "ended.hold.taken"):
+                (ended_at / mark).unlink(missing_ok=True)
+            (ended_at / "ended.hold").touch()
         process = one.start(held=bool(stop or held_as))
         if stop:
             reached = until(lambda: one.reached(stop), 120, while_=lambda: process.poll() is None)
             at_what = f"the stop `{stop}`"
+        elif ended_at:
+            reached = until(lambda: (ended_at / "ended.reached").exists(), 120, while_=lambda: process.poll() is None)
+            at_what = "the end of T.B's `lean`, where the wrapper of `lean` stops"
         else:
             reached = until(lambda: mapping(process, victim), 120, while_=lambda: process.poll() is None)
             at_what = "a `lean` of T.C that has the file mapped"
@@ -723,9 +781,14 @@ def one_case(case, name):
                 one.let_go(stop)
             if held_as:
                 one.let_go(LOOKED)
+            if ended_at:
+                (ended_at / "ended.hold").unlink(missing_ok=True)
+                (ended_at / "ended.go").touch()
             one.ended(process)
             return
         path = victim
+        if ended_at:
+            path = pathlib.Path((ended_at / "ended.reached").read_text().strip())
         if time_ == "publish-before":
             staged = sorted((one.tree / at / ".lake/build/leanplug").glob("T.B.*.*/B.olean"))
             case.known("one staged .olean of T.B is there", len(staged) == 1, short(map(str, staged)))
@@ -743,6 +806,8 @@ def one_case(case, name):
             return held_at_look(case, one, process, held_as)
         if stop:
             one.let_go(stop)
+        if ended_at:
+            (ended_at / "ended.go").touch()
         done = one.ended(process)
     case.say(f"the build in which the write came: {done}")
     if time_ == "queued":
@@ -757,7 +822,7 @@ def one_case(case, name):
         saw = next((value for value, message in values.items() if message == left.get(said)), "another value")
         case.say(f"T.C compiled in it against b := {saw}; its source says {PUBLISHED if time_ in PUBLISH else BASE}")
     case.check("it ends well, or names what failed", done.code == 0 or done.failed, done.text[-600:])
-    if into_staged and name not in open_cases(case.options):
+    if into_staged:
         # What the compile left there was known before the write, and the store finds other bytes at the file's place
         case.check("it fails T.B, and names its .olean", done.code != 0 and "T.B" in done.failed and LEFT_OTHER in done.text, done.text[-900:])
         case.check("nothing that imports T.B compiles in it", not {"T.C", "T"} & set(done.ran), done)
@@ -778,10 +843,9 @@ def one_case(case, name):
 def judge_open(case):
     """A case of `OPEN` passes while it fails in one of the ways that `OPEN` names, and fails otherwise. One that can not be
     made where it runs, with no failure, stays UNKNOWN."""
-    cases = open_cases(case.options)
-    if case.name not in cases:
+    if case.name not in OPEN:
         return
-    why, wrongs = cases[case.name]
+    why, wrongs = OPEN[case.name]
     fails = [line.split(": ", 1)[1] for line in case.lines if line.startswith("FAIL ")]
     if not fails and case.unknown:
         return
@@ -811,6 +875,7 @@ def main():
     options.lazy = options.service.get("LAKE_REMOTE_EXEC_LAZY") == "1" and bool(options.service.get("LAKE_REMOTE_EXEC"))
     shutil.rmtree(options.work, ignore_errors=True)
     options.work.mkdir(parents=True)
+    options.wrapped = wrapped(options) if any(is_ended(name) for name in options.cases) else None
     nothing = Nothing(options)
     printing = threading.Lock()
 
@@ -819,7 +884,8 @@ def main():
         case.cost, case.open = False, ""
         began = time.monotonic()
         try:
-            one_case(case, name)
+            with ENDED_ALONE if is_ended(name) else contextlib.nullcontext():
+                one_case(case, name)
         except Exception as error:  # noqa: BLE001 -- a case that broke says so, and the others go on
             case.known("the case ran to its end", False, repr(error))
         judge_open(case)

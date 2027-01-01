@@ -413,6 +413,8 @@ class Checkout:
         self.tree = root or case.dir / name
         self.store, self.files, self.holds = store, {}, case.dir / f"holds-{name}"
         self.holds.mkdir(parents=True, exist_ok=True)
+        # Settings that each build of it has over all others
+        self.more = {}
 
     def put(self, files):
         """Makes the sources these, with a new time of change for each file that changes."""
@@ -433,7 +435,7 @@ class Checkout:
         env = self.case.env | dict(word.split("=", 1) for word in words[:count]) | ({} if self.here else options.service)
         if not self.here and self.lazy is not None:
             env |= {"LAKE_REMOTE_EXEC_LAZY": "1" if self.lazy else "0"}
-        env |= {"HOME": str(self.case.dir / "home"), "LEANPLUG_HOLDS": str(self.holds)}
+        env |= {"HOME": str(self.case.dir / "home"), "LEANPLUG_HOLDS": str(self.holds)} | self.more
         command = [*words[count:], "run", "--store", str(self.store), "--root", str(self.tree), "--jobs", str(options.jobs), *more]
         return command, env
 

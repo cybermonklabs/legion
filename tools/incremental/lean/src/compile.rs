@@ -242,6 +242,23 @@ impl<'a> Ready<'a> {
         Some(Compiled::failed(errors, self.start))
     }
 
+    /// What `lean` left at each file that it wrote, by part: the digest of its bytes in the compile's directory
+    /// ([`left_in`]). A part that it did not write has none.
+    fn left_now(&self, is_full: bool) -> Result<BTreeMap<&'static str, Left>> {
+        let mut left = BTreeMap::new();
+        for part in LEAN_PARTS.into_iter().chain(FULL.into_iter().filter(|_| is_full)) {
+            let new = self.staged(part);
+            match left_in(&new) {
+                Ok(digest) => {
+                    left.insert(part, digest);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(on(&new, error)),
+            }
+        }
+        Ok(left)
+    }
+
     /// The same for a reason that `lean` did not give.
     pub(crate) fn fails(&self, why: impl Into<String>) -> Compiled {
         Compiled::failed(why, self.start)
@@ -355,9 +372,10 @@ impl<'a> Ready<'a> {
     }
 
     /// Takes what a compile that did not fail left in its directory: says what it used, and puts its files in their places.
-    /// `used` is what its read record says. `known` is what the compile left at files of it where that is known before they go
-    /// to their places, by part: the digest that the build service's answer names for a file that came from there. The others
-    /// are read here, before each goes to its place ([`left_in`]).
+    /// `used` is what its read record says. `known` is what the compile left at files of it, by part, as it was known before
+    /// they went to their places: here the digest of each file that `lean` wrote, read right after it ended ([`Ready::left_now`]),
+    /// and on the build service the digest that the service's answer names for each file that came from there. Any other file is
+    /// read here, before it goes to its place ([`left_in`]).
     pub(crate) fn take(
         self,
         ran: &Ran,
@@ -403,8 +421,7 @@ impl<'a> Ready<'a> {
         {
             return Ok(self.fails(format!("it wrote no .{part}")));
         }
-        let all = ["olean", "ilean", "c", "olean.server", "olean.private", "ir.sig", "ir", "qcontrib"];
-        let mut parts: Vec<&str> = all.into_iter().filter(|part| staged(&files.part(part)).exists()).collect();
+        let mut parts: Vec<&str> = LEAN_PARTS.into_iter().filter(|part| staged(&files.part(part)).exists()).collect();
         if !parts.contains(&"qcontrib") {
             missing.push("it wrote no contribution record".to_owned());
         }
@@ -412,7 +429,7 @@ impl<'a> Ready<'a> {
         std::fs::write(staged(&files.part("log")), log.text()).map_err(|error| on(&stage.dir, error))?;
         parts.push("log");
         if is_full {
-            parts.extend(["qkeys", "qtrace"].into_iter().filter(|part| staged(&files.part(part)).exists()));
+            parts.extend(FULL.into_iter().filter(|part| staged(&files.part(part)).exists()));
         }
         let mut outputs = BTreeMap::new();
         for part in &parts {
@@ -430,7 +447,9 @@ impl<'a> Ready<'a> {
         files.clear()?;
         // What the compile left at each file is known before it goes to its place, where others can write into it: the store
         // keeps it only where it reads these bytes there. It is looked at right after it came to its place, and the compiles that
-        // import it hold it against that look ([`Entries::is_foreign`]).
+        // import it hold it against that look ([`Entries::is_foreign`]). Only the log is read here: this program writes it just
+        // above, after `lean` ended, so no earlier read can have it. The files of `lean`, its contribution record (`qcontrib`)
+        // among them, were read right after it ended, or came with the build service's digest.
         let (mut placed, mut left) = (Vec::new(), BTreeMap::new());
         for part in &parts {
             let file = files.part(part);
@@ -547,6 +566,10 @@ fn compile_once(project: &Project, graph: &Graph, node: usize, is_full: bool) ->
     if let Some(failed) = ready.failed(&ran) {
         return Ok(ready.moved(&given).map_or(failed, |why| ready.again(why)));
     }
+    // What `lean` left at each of its files, read right after it ended, as `lake build` hashes them right after its compile: a
+    // write into one of them before this read is taken as the compile's, in both. A write after it is found where the store
+    // reads the file at its place. The files are read once, and before the wait for the module's lock.
+    let known = ready.left_now(is_full)?;
     let handed = LazyCell::new(|| ready.setup.paths().collect::<HashSet<String>>());
     let is_handed = |path: &str| handed.contains(path);
     let used = match Record::read(&ready.staged("reads")) {
@@ -571,7 +594,7 @@ fn compile_once(project: &Project, graph: &Graph, node: usize, is_full: bool) ->
         entries: ready.setup.entries.clone(),
         libs: ready.setup.libs.iter().map(|load| load.file.display().to_string()).collect(),
     };
-    let compiled = ready.take(&ran, used, is_full, BTreeMap::new())?;
+    let compiled = ready.take(&ran, used, is_full, known)?;
     if compiled.failed.is_none() && !is_watched {
         shared.ran.lock().unwrap_or_else(PoisonError::into_inner).insert(node, to);
     }
@@ -766,12 +789,21 @@ fn look_of(meta: &std::fs::Metadata) -> Look {
 }
 
 /// What a run left at an output, as the digest of the bytes of its new file, read before the file goes to its place
-/// ([`incremental::message::Left`]). The store reads the file at its place, and keeps it only where it finds these bytes.
+/// ([`incremental::message::Left`]): for a file that `lean` wrote, right after it ended ([`Ready::left_now`]). The store reads the
+/// file at its place, and keeps it only where it finds these bytes.
 pub(crate) fn left_in(new: &Path) -> std::io::Result<Left> {
     let mut hash = Sha256::new();
     std::io::copy(&mut std::fs::File::open(new)?, &mut hash)?;
     Ok(Left::Digest(hex(&hash.finalize())))
 }
+
+/// The parts of a module that `lean` writes, in the order in which they go to their places. It writes each `.olean` and
+/// `.ilean`; the others where the module has them.
+const LEAN_PARTS: [&str; 8] = ["olean", "ilean", "c", "olean.server", "olean.private", "ir.sig", "ir", "qcontrib"];
+
+/// The parts that are outputs too where the compile is for a check ([`crate::check`]): the key record, which `lean` always
+/// writes, and the full record, which it writes for a check alone.
+const FULL: [&str; 2] = ["qkeys", "qtrace"];
 
 /// The directory of one compile, new and empty, which goes when the compile ends.
 struct Stage {

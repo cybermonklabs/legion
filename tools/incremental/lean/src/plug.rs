@@ -978,9 +978,12 @@ impl Plugin for Lake {
         true
     }
 
-    /// What compiles there gets the digests that the service named, whatever lies here ([`crate::known`]).
+    /// Importers rest on what the run of a module left, whatever lies at its place later. On the build service, what compiles
+    /// there gets the digests that the service named ([`crate::known`]). Here, what a compile of an importer keeps rests on the
+    /// keys of the module's contribution record (`qcontrib`), which are `lean`'s own, and not on the bytes at the place of the
+    /// `.olean`. So in both, a module whose output is not what its run left fails, and nothing compiles on it in that build.
     fn gives_what_was_left(&self) -> bool {
-        self.shared.project.is_elsewhere
+        true
     }
 
     /// The native steps take what earlier ones read. Without them there is nothing to take it.
