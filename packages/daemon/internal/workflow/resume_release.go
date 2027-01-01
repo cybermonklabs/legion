@@ -84,9 +84,6 @@ func (e *Engine) resumeReleasedInWorkflow(ctx context.Context, tx pgx.Tx, owners
 		if !ok || issue.Project != e.cfg.Project || !record.InWorkflow(issue) || record.HeldAcceptanceArchitect(issue, c.Role) {
 			continue
 		}
-		if _, runs := owners.running[issue.Tree]; !runs {
-			continue
-		}
 		if e.cfg.BootRelaunches != nil && e.cfg.BootRelaunches(c.Token) {
 			continue
 		}
