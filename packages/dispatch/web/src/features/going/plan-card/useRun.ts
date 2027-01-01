@@ -5,6 +5,7 @@ import { ApiError, isRefusal } from "../../../api/client";
 import { goingCapabilityQuery } from "../../../api/queries";
 import { askSignInAgain } from "../../../api/query-client";
 import type { GoingBlockData } from "../../../api/types";
+import { endedWithoutVerdict } from "../../writes/keyed-write";
 import { useWrites } from "../../writes/write-store";
 import {
   type EndWords,
@@ -170,6 +171,7 @@ export type StuckWay = "leave" | "new";
 
 interface Refusal {
   readonly ended: string;
+  readonly endedUnknown: string;
   readonly ownWords: boolean;
   readonly signIn: { readonly way: StuckWay; readonly words: string } | undefined;
   readonly silent: string;
@@ -179,6 +181,8 @@ interface Refusal {
 const APPROVAL: Refusal = {
   ended:
     "Your approval was not saved because your sign-in had ended. Nothing was changed. Approve again.",
+  endedUnknown:
+    "Your sign-in ended before Dispatch answered your approval. It is not known whether anything was changed. Sign in again to see.",
   ownWords: true,
   signIn: {
     way: "new",
@@ -193,6 +197,8 @@ const APPROVAL: Refusal = {
 const REJECTION: Refusal = {
   ended:
     "Your discard was not saved because your sign-in had ended. Nothing was changed. Discard again.",
+  endedUnknown:
+    "Your sign-in ended before Dispatch answered your discard. It is not known whether anything was changed. Sign in again to see.",
   ownWords: false,
   signIn: {
     way: "leave",
@@ -205,6 +211,8 @@ const REJECTION: Refusal = {
 
 const UNDO: Refusal = {
   ended: "Your undo was not saved because your sign-in had ended. Nothing was undone. Undo again.",
+  endedUnknown:
+    "Your sign-in ended before Dispatch answered your undo. It is not known whether anything was undone. Sign in again to see.",
   ownWords: false,
   signIn: undefined,
   silent: "The undo did not reach Dispatch.",
@@ -227,6 +235,10 @@ const PERSON_STOP = "STOPPED";
 export const STOPPED_BEFORE_CHANGES = "Stopped · nothing was changed";
 
 export const STOPPED = "Stopped";
+
+export const GONE_ONE = "Dispatch can no longer show this.";
+
+export const GONE_SEVERAL = "Dispatch can no longer show these earlier requests.";
 
 const HIDDEN_PLAN: EndWords = {
   action: "new",
@@ -631,9 +643,10 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
 
   const failedWith = (forId: string, refusal: Refusal) => (error: unknown) => {
     if (signInLost(error)) {
-      keepEndedPress(forId, refusal.ended);
+      const note = endedWithoutVerdict(error) ? refusal.endedUnknown : refusal.ended;
+      keepEndedPress(forId, note);
       void askSignInAgain(queryClient);
-      patchOf(forId, () => ({ busy: undefined, note: refusal.ended }));
+      patchOf(forId, () => ({ busy: undefined, note }));
       return;
     }
     patchOf(forId, () => ({ busy: undefined, note: refusalWords(error, refusal) }));

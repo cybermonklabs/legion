@@ -532,7 +532,7 @@ test("words under a plan whose run Dispatch deleted go as a new request: the hea
   }
 });
 
-test("words after a result whose run Dispatch deleted go as a new request instead of failing on the deleted run", async () => {
+test("words after a result whose run Dispatch deleted go as a new request instead of failing on the deleted run, and the line left for it is named, never its words", async () => {
   const bar = openBar();
   const starts = startsOf(bar);
   bar.answers.set(STARTS, (body: unknown) => {
@@ -552,7 +552,11 @@ test("words after a result whose run Dispatch deleted go as a new request instea
     ).toEqual([undefined, "run-1", undefined]);
     expect(runView().textContent).not.toContain("The run was not found.");
     expect(heading()).toBe(WAITING);
-    expect(carriedLine()).toBe(`Not carried: “${ASKED}”. This request does not include it.`);
+    expect(runView().querySelector("[data-plan-gone]")?.textContent).toBe(
+      "Dispatch can no longer show this."
+    );
+    expect(runView().textContent).not.toContain(ASKED);
+    expect(carriedLine()).toBe("Not carried: the turn above. This request does not include it.");
   } finally {
     bar.restore();
   }

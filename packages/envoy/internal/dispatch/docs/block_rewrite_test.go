@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -92,6 +93,35 @@ func TestBlockRewritesGiveTheTextAfterEachBlockAndEachRun(t *testing.T) {
 	}
 	if got := documentText(t, service, artifactID); got != blockRewriteDocument {
 		t.Fatalf("a rewrite changed the document: %q", got)
+	}
+}
+
+// TestABlockRewriteKeepsAnIDOnlyOnTheBlockItsOwnEditWrites: a block of the rewrite keeps the id of
+// the edited block whose edit wrote it as one block, so taking a paragraph out and writing the one
+// after it as two gives the id of the paragraph taken out, and what hangs on it, to no block.
+func TestABlockRewriteKeepsAnIDOnlyOnTheBlockItsOwnEditWrites(t *testing.T) {
+	t.Parallel()
+	service, artifactID, ids := blockRewriteService(t)
+	for _, test := range []struct {
+		name  string
+		edits []BlockEdit
+		want  map[int]string
+	}{
+		{"one block", blockEdits(ids, 1, "Exports keep 30 days."), map[int]string{1: ids[1]}},
+		{"a block taken out, the next written as two", blockEdits(ids, 9, "", "Tell support first.\n\nTell sales on Monday."), map[int]string{}},
+		{"a block written as two, the next taken out", blockEdits(ids, 9, "Ship on Monday.\n\nShip the guide on Tuesday.", ""), map[int]string{}},
+		{"a block changed, the next taken out", blockEdits(ids, 9, "Ship on Monday.", ""), map[int]string{9: ids[9]}},
+		{"a block taken out, the next changed", blockEdits(ids, 9, "", "Tell support on Thursday."), map[int]string{9: ids[10]}},
+	} {
+		t.Run(strings.ReplaceAll(test.name, " ", "_"), func(t *testing.T) {
+			rewrite, err := service.RewriteBlocks(context.Background(), artifactID, test.edits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(rewrite.IDs, test.want) {
+				t.Errorf("the rewrite keeps the ids %v, want %v: each on the one block its own edit writes", rewrite.IDs, test.want)
+			}
+		})
 	}
 }
 

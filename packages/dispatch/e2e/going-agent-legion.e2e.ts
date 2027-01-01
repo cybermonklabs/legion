@@ -16,8 +16,8 @@ test("Hand it to Legion with a label and a status gives those two rows and no ot
   expect((await getIssue(issue.key)).status, "the issue before the hand-off").toBe("backlog");
   const seen = Math.max(0, ...(await getIssueEvents(issue.key)).map((event) => event.seq));
   await setDecisions({
-    picks: { [`status:${issue.key}`]: "todo" },
-    yes: ["op:label_add", "op:status", `add:${issue.key}:legion`],
+    picks: { [`status:${issue.key}`]: "todo", [`word:${issue.key}`]: "legion" },
+    yes: ["op:label_add", "op:status"],
   });
   await page.goto(`/issues/${issue.key}`);
   await openBar(page);

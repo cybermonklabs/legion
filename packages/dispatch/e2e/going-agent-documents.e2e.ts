@@ -210,6 +210,7 @@ test("a suggestion and a message to the architect, revised in the panel, are app
       "change:2": ISSUE_MESSAGE,
       "edit:block": "block:1",
       "edit:how": "change",
+      "path:key": key,
       route: DOCUMENT_TEXT,
       "value:target": ARCHITECT,
       wants: "do",

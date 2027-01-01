@@ -52,7 +52,7 @@ const FIRST_WORDS = "Ask a question, or say what to change.";
 
 const PANEL = "z-[39] flex flex-col overflow-hidden border-l";
 
-const SIDE = `fixed inset-0 ${PANEL} xl:static xl:z-auto xl:h-dvh xl:w-[420px] xl:shrink-0 xl:order-3`;
+const SIDE = `fixed inset-0 ${PANEL} xl:sticky xl:top-0 xl:z-auto xl:h-dvh xl:w-[420px] xl:shrink-0 xl:order-3`;
 
 const WIDE = `fixed inset-0 ${PANEL} xl:left-[var(--panel-left,0px)]`;
 
@@ -95,6 +95,7 @@ function PanelBody({
   const changeBar = usePlanBar({
     asks: true,
     canChange: true,
+    dropChip: scope.drop,
     followsPage: true,
     inputRef,
     keyOrTitle: false,
@@ -188,7 +189,6 @@ function PanelBody({
     }
   };
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: only the links in the conversation act on the click.
     // biome-ignore lint/a11y/useKeyWithClickEvents: Enter on a link makes its own click.
     <aside
       aria-label="Command bar at the side"

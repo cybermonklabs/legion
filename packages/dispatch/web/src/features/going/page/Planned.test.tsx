@@ -123,6 +123,31 @@ test("a planned new issue is drawn under no other issue of the page", () => {
   expect(screen.queryByTestId("going-planned-new")).toBeNull();
 });
 
+const MOVED_NEW_ISSUE = planRow(0, {
+  after: { parent: "DEMO-1", title: "Parse footnotes" },
+  arguments: {
+    body: { parent: "DEMO-1", title: "Parse footnotes" },
+    method: "POST",
+    path: "/api/v2/projects/DEMO/issues",
+  },
+  class: "create_plain",
+  editable: ["parent", "title"],
+  issue: undefined,
+  item: "DEMO",
+});
+
+test("a planned new issue whose parent the person changed is drawn under the parent they chose", () => {
+  showPlan(changePlan([MOVED_NEW_ISSUE]), {}, { edits: { 0: { parent: "DEMO-2" } } });
+  drawn(<PlannedChanges item="DEMO-2" />);
+  expect(screen.getByTestId("going-planned-new")).toHaveTextContent("Parse footnotes");
+});
+
+test("a planned new issue whose parent the person changed is drawn under its old parent no more", () => {
+  showPlan(changePlan([MOVED_NEW_ISSUE]), {}, { edits: { 0: { parent: "DEMO-2" } } });
+  drawn(<PlannedChanges item="DEMO-1" />);
+  expect(screen.queryByTestId("going-planned-new")).toBeNull();
+});
+
 test("a planned new issue with no parent is drawn in its project's list", () => {
   showPlan(
     changePlan([

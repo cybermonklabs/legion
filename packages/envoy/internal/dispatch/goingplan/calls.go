@@ -192,26 +192,36 @@ func nameMembers(ctx context.Context, shown *Observation, lookups Lookups, opera
 	for at, value := range shown.Values {
 		list, held := lookups.Catalogue.Named(operation.Records[value.Name])
 		var id string
-		if value.In != "body" || value.Shown != "" || !held || list.Of == "" || lookups.Get == nil || json.Unmarshal(value.Value, &id) != nil {
+		if value.In != "body" || value.Shown != "" || !held || json.Unmarshal(value.Value, &id) != nil {
 			continue
 		}
-		placeholder := strings.Trim(list.Of[strings.LastIndex(list.Of, "/")+1:], "{}")
-		path, err := goingapi.Path(list.Of, map[string]string{placeholder: url.PathEscape(strings.TrimPrefix(id, operation.Prefix[value.Name]))})
-		if err != nil {
-			continue
-		}
-		var item map[string]any
-		status, record, _, err := lookups.Get(ctx, path)
-		if err != nil || status != http.StatusOK || json.Unmarshal(record, &item) != nil {
-			continue
-		}
-		if called := lookups.Catalogue.CalledAt(list.Of, item); called != "" {
+		bare := strings.TrimPrefix(id, operation.Prefix[value.Name])
+		if called := calledMember(ctx, lookups, list, bare); called != "" {
 			shown.Values[at].Shown, named = called, true
+		} else if bare != id && bare != "" {
+			shown.Values[at].Shown, named = bare, true
 		}
 	}
 	if named {
 		shown.Says = goingapi.Said(operation, shown.Values)
 	}
+}
+
+func calledMember(ctx context.Context, lookups Lookups, list goingapi.Operation, id string) string {
+	if list.Of == "" || lookups.Get == nil {
+		return ""
+	}
+	placeholder := strings.Trim(list.Of[strings.LastIndex(list.Of, "/")+1:], "{}")
+	path, err := goingapi.Path(list.Of, map[string]string{placeholder: url.PathEscape(id)})
+	if err != nil {
+		return ""
+	}
+	var item map[string]any
+	status, record, _, err := lookups.Get(ctx, path)
+	if err != nil || status != http.StatusOK || json.Unmarshal(record, &item) != nil {
+		return ""
+	}
+	return lookups.Catalogue.CalledAt(list.Of, item)
 }
 
 func issueOf(operation goingapi.Operation, values map[string]string) string {
@@ -432,6 +442,7 @@ func editCall(row Row, values map[string]json.RawMessage) (Row, error) {
 		if SameValue(current, raw) {
 			continue
 		}
+		row.CallKey = ""
 		if len(valueRefs(call.Body[member], row.Needs)) != 0 {
 			return Row{}, refusal("%q is bound to a change of this plan", member)
 		}

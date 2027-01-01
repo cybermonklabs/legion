@@ -65,10 +65,11 @@ type storedChange struct {
 	Arguments json.RawMessage       `json:"arguments"`
 	Unknown   bool                  `json:"outcome_unknown,omitempty"`
 	Changed   bool                  `json:"changed_since_approval,omitempty"`
+	Key       string                `json:"call_key,omitempty"`
 }
 
 func changeOf(row Row) storedChange {
-	return storedChange{row.Tool, row.Class, row.Arguments, row.OutcomeUnknown, row.ChangedSinceApproval}
+	return storedChange{row.Tool, row.Class, row.Arguments, row.OutcomeUnknown, row.ChangedSinceApproval, row.CallKey}
 }
 
 func scanGoingPlanRow(row pgx.Row, plan *Plan) (Row, error) {
@@ -77,7 +78,7 @@ func scanGoingPlanRow(row pgx.Row, plan *Plan) (Row, error) {
 	err := row.Scan(&plan.Number, &plan.State, &plan.Summary, &plan.Version, &plan.Mode,
 		&r.Number, &r.State, &change, &r.Needs, &r.Observation, &r.Review)
 	r.Tool, r.Class, r.Arguments = change.Tool, change.Class, change.Arguments
-	r.OutcomeUnknown, r.ChangedSinceApproval = change.Unknown, change.Changed
+	r.OutcomeUnknown, r.ChangedSinceApproval, r.CallKey = change.Unknown, change.Changed, change.Key
 	return r, err
 }
 
