@@ -251,6 +251,29 @@ func TestAnUploadLeavesNoSuggestionOnAPartOfALongerWord(t *testing.T) {
 	}
 }
 
+func TestAnUploadLeavesNoSuggestionOnAPartOfItsWords(t *testing.T) {
+	t.Parallel()
+	const pasted, apart = "a [blue] red[ sky]", "[blue]|separator:separator|own:[sky]"
+	for _, kind := range placesOpen {
+		for _, row := range []struct{ name, settled, live, upload, marked, suggested string }{
+			{"letters behind its last word", "a [blue sky]", pasted, "a blue red skyline", "a [blue] red[ sky]line", ""},
+			{"letters behind its first word", "a [blue sky]", pasted, "a bluest red sky", "a [blue]st red[ sky]", ""},
+			{"another word", "a [blue sky]", pasted, "that blue red sky", "that [blue] red[ sky]", "that [blue] red[ sky]"},
+			{"letters behind its word in the last paragraph", apart, apart, "blue|separator|skyline", "[blue]|separator|[sky]line", ""},
+			{"letters behind its word in the first paragraph", apart, apart, "bluest|separator|sky", "[blue]st|separator|[sky]", ""},
+		} {
+			t.Run(kind.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				want := row.marked
+				if kind.mark == MarkSuggestion {
+					want = row.suggested
+				}
+				requireUploadMarks(t, kind, row.settled, row.live, row.upload, want)
+			})
+		}
+	}
+}
+
 func TestAnUploadLeavesNoSuggestionOnItsOldWordsBesideTheAddedOnes(t *testing.T) {
 	t.Parallel()
 	for _, kind := range placesOpen {
@@ -289,16 +312,19 @@ func TestAnUploadLeavesPastedWordsOfOneBlockUnmarked(t *testing.T) {
 
 func TestAnUploadThatRepeatsTheWordsOfOneBlockKeepsTheMarkWhereTheyStood(t *testing.T) {
 	t.Parallel()
-	const live = "[no]|separator:separator|own:[yes]"
 	for _, kind := range placesOpen {
-		for _, row := range []struct{ name, upload, want string }{
-			{"behind them", "yes, but yes to all", "[yes], but yes to all"},
-			{"before them", "a yes and yes", "a yes and [yes]"},
-			{"at both ends", "yes and yes", "yes and yes"},
-			{"in the middle alone", "a yes or yes now", "a yes or yes now"},
+		for _, row := range []struct{ name, live, upload, want string }{
+			{"behind them", "[yes]", "yes, but yes to all", "[yes], but yes to all"},
+			{"before them", "[yes]", "a yes and yes", "a yes and [yes]"},
+			{"at both ends", "[yes]", "yes and yes", "yes and yes"},
+			{"at both ends, where they stood at the start alone", "[yes] to all", "yes to some, yes to all, and yes", "yes to some, yes to all, and yes"},
+			{"at the start, where they stood at the start alone", "[yes] to all", "yes to some, and yes to all", "[yes] to some, and yes to all"},
+			{"at the end, where they stood at the start alone", "[yes] to all", "a yes to all, and yes", "a yes to all, and yes"},
+			{"in the middle alone", "[yes]", "a yes or yes now", "a yes or yes now"},
 		} {
 			t.Run(kind.name+"/"+row.name, func(t *testing.T) {
 				t.Parallel()
+				live := "[no]|separator:separator|own:" + row.live
 				requireUploadMarks(t, kind, live, live, "no|separator|"+row.upload, "[no]|separator|"+row.want)
 			})
 		}

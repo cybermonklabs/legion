@@ -820,6 +820,33 @@ func TestAnUploadThatMakesCodeOfAllOfAnAsksWordsIsRefused(t *testing.T) {
 	}
 }
 
+func TestAnUploadThatMakesCodeOfAnAskOnSeveralParagraphsIsTaken(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, find, upload string
+		edits              []onePlaceEdit
+		want               onePlaceWant
+	}{
+		{"both, which stand apart", "blue sky\n\nBetween.\n\ngreen sea", "```\nblue sky\n```\n\nBetween.\n\n```\ngreen sea\n```", []onePlaceEdit{writeParagraph(2, "Between.")},
+			onePlaceWant{drawn: "Intro. | Between. | Tail.", quote: "blue sky green sea"}},
+		{"both, which stand side by side", "blue sky\n\ngreen sea", "```\nblue sky\n```\n\n```\ngreen sea\n```", nil,
+			onePlaceWant{drawn: "Intro. | Tail.", quote: "blue sky green sea"}},
+		{"one of two that stand apart", "blue sky\n\nBetween.", "```\nblue sky\n```\n\nBetween.", []onePlaceEdit{writeParagraph(2, "Between.")},
+			onePlaceWant{drawn: "Intro. | Between. | [green sea] | Tail.", quote: "green sea"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			d := newOnePlaceText(t, newOnePlaceService(t), "Intro.\n\nblue sky\n\ngreen sea\n\nTail.\n")
+			d.anchorOnBlocks(t, onePlaceOpenAsk, 1, 2)
+			d.peerEdits(t, row.edits...)
+			d.settle(t)
+			d.upload(t, row.find, row.upload)
+			d.settle(t)
+			d.require(t, row.want)
+		})
+	}
+}
+
 func TestTheAnchorBlockBackfillPinsOnlyTheCommentsOwnPlace(t *testing.T) {
 	t.Parallel()
 	service := newOnePlaceService(t)
