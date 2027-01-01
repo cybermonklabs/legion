@@ -537,10 +537,6 @@ func FootnoteParseOfForTest(markdown, artifactID string, ranged bool) footnotePa
 
 var NestedBlocksForTest = nestedBlocks
 
-type GoingActionV2ForTest = GoingActionV2
-
-const GoingCataloguePathForTest = GoingCataloguePath
-
 type GoingEventForTest = GoingEvent
 
 type GoingGrantFieldsForTest struct {

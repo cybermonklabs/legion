@@ -2,6 +2,7 @@
  *  capability are fixed at the HTTP boundary, so these rows measure the panel at the side. */
 import type { GoingPlan } from "@legion/contracts/dispatch-api-v2";
 import { createIssue, createProject } from "./api";
+import { setDecisions } from "./fake-decider-helpers";
 import { panel } from "./going-agent-helpers";
 import { bar, box, openBar, storedRun } from "./going-plan-helpers";
 import { modKey } from "./keyboard-palette";
@@ -166,6 +167,7 @@ async function fixedChange(page: Page, issue: string): Promise<string[]> {
 }
 
 async function planInTheBar(page: Page, words: string): Promise<void> {
+  await setDecisions({ picks: {}, yes: ["op:priority"] });
   await openBar(page);
   await box(page).fill(words);
   await expect(bar(page).getByRole("option").first(), "the Do row for a change").toHaveId(

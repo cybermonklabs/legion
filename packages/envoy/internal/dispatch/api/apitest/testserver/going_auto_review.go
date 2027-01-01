@@ -60,12 +60,14 @@ func NewAutoReviewWitness(t *testing.T, answers map[string]string) (CommandWitne
 	judge := &apitest.AutoReviewJudge{Answers: answers}
 	provider := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		var asked struct {
+			State     json.RawMessage
 			Questions map[string]agentloop.Question
 		}
 		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
 			t.Errorf("decode the judgment's request: %v", err)
 		}
 		judge.Mu.Lock()
+		judge.Stated = append(judge.Stated, asked.State)
 		given := map[string]agentloop.Decision{}
 		for id, question := range asked.Questions {
 			if question.Type == "noul" {

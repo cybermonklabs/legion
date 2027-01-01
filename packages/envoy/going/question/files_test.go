@@ -120,7 +120,7 @@ func TestAFileTheServerCutIsReadOnInPartsUpToABound(t *testing.T) {
 	if line := said(whole, `lag_seconds=312" (`); !strings.Contains(line, fmt.Sprintf("all %d bytes", len(first)+len(rest))) || !strings.Contains(line, `lag_seconds=312" (360 times)`) || strings.Contains(line, "not read") {
 		t.Errorf("the item of a file read in two parts does not say that all its 360 lines are one line:\n%s", factsOf(whole))
 	}
-	half := sized(len(first) + len(rest))
+	half := sized(0)
 	ask(t, half, "what do the documents of FERRY-7 hold")
 	if line := said(half, `lag_seconds=312" (`); !strings.Contains(line, `lag_seconds=312" (300 times)`) || !strings.Contains(line, "The rest of the file was not read") {
 		t.Errorf("the item of a file whose second part did not answer does not say that only its first part was read:\n%s", factsOf(half))

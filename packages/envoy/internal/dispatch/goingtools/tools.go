@@ -27,7 +27,6 @@ type Route struct {
 	Members      map[string]Member
 	// BodyArguments maps a tool argument to a differently named JSON member.
 	BodyArguments map[string]string
-	UndoRoutes    []string
 }
 
 // Guard is the value that an argument must have to pick a route: GuardTrue, GuardResolved or

@@ -594,6 +594,54 @@ func TestAutoReviewJudgesOnlyThePersonsOwnWords(t *testing.T) {
 	}
 }
 
+// TestAutoReviewShowsTheJudgmentThePersonsNameBesideTheirLogin: the judgment of a change that
+// assigns an issue reads the name the assignee goes by beside their login, so that words that name
+// the person can match the change.
+func TestAutoReviewShowsTheJudgmentThePersonsNameBesideTheirLogin(t *testing.T) {
+	t.Parallel()
+	w, judge := testserver.NewAutoReviewWitness(t, map[string]string{"row_0": "yes"})
+	w.SaveMode(t, w.Alice, goingrun.ModeAutoReview)
+	named, err := w.Db.Pool.Exec(t.Context(), `update people set name = 'Bob Marsh' where email = $1`, apitest.CommandWitnessBob)
+	if err != nil || named.RowsAffected() != 1 {
+		t.Fatalf("name %s: %v, %v", apitest.CommandWitnessBob, named, err)
+	}
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	w.ProposeReviewed(t, "assign "+issue+" to Bob Marsh",
+		apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"assignee": apitest.CommandWitnessBob}))
+	states := judge.States()
+	if len(states) != 1 {
+		t.Fatalf("the judgment was asked %d times, want once", len(states))
+	}
+	var state struct {
+		People map[string]string `json:"people"`
+	}
+	if err := json.Unmarshal(states[0], &state); err != nil || state.People[apitest.CommandWitnessBob] != "Bob Marsh" {
+		t.Fatalf("the judgment reads %s (%v), want %s named Bob Marsh", states[0], err, apitest.CommandWitnessBob)
+	}
+}
+
+// TestAutoReviewShowsTheJudgmentTheTitleOfTheIssueAChangeNames: the judgment of a change to an
+// issue reads the issue's title, as the page shows it beside the key, so that words that name the
+// issue by what its title says can match the change.
+func TestAutoReviewShowsTheJudgmentTheTitleOfTheIssueAChangeNames(t *testing.T) {
+	t.Parallel()
+	w, judge := testserver.NewAutoReviewWitness(t, map[string]string{"row_0": "yes"})
+	w.SaveMode(t, w.Alice, goingrun.ModeAutoReview)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Calibrate the radar")
+	w.ProposeReviewed(t, "set the radar calibration issue to P1",
+		apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"priority": 1}))
+	states := judge.States()
+	if len(states) != 1 {
+		t.Fatalf("the judgment was asked %d times, want once", len(states))
+	}
+	var state struct {
+		Titles map[string]string `json:"titles"`
+	}
+	if err := json.Unmarshal(states[0], &state); err != nil || state.Titles[issue] != "Calibrate the radar" {
+		t.Fatalf("the judgment reads %s (%v), want %s titled Calibrate the radar", states[0], err, issue)
+	}
+}
+
 // TestAutoReviewCarriesOutThePassedRowsAndWaitsForTheRest: the command bar's planner, in a run in
 // Auto-review, writes the row the judgment passed with no wait and parks the run on the rest; the
 // person's approval of the rest resumes the run, which writes it.
@@ -604,7 +652,7 @@ func TestAutoReviewCarriesOutThePassedRowsAndWaitsForTheRest(t *testing.T) {
 	w.SaveMode(t, w.Alice, goingrun.ModeAutoReview)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{
-		Yes:   []string{"op:priority", "op:create", "row_0_directed", "row_0_now", "row_0_decided"},
+		Yes:   []string{"op:priority", "op:create", "row_0_directed", "row_0_now", "row_0_decided", "row_0_named"},
 		Picks: map[string]string{"priority:" + issue: "1", "parent:$0": issue, "project:$0": apitest.CommandWitnessProject, "row_0": "yes"},
 	}, `{"issues":[{"title":"Test the navigation beacon"}]}`)
 	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "set " + issue + " to P1 and file a beacon test under it", Line: "do"})

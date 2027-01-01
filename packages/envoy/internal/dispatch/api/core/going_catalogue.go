@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"fmt"
-	"net/http"
 	"net/url"
 	"slices"
 	"sort"
@@ -15,22 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
-const GoingCataloguePath = "/api/v1/going/catalogue"
-
 var GoingCLIOnly = struct {
 	Action, Argument string `json:"-" dispatch:"private"`
 }{
 	Action: "dispatch_issue_update", Argument: "remove_external_link",
 }
-
-const (
-	GoingWriteNoToolYet     = "no dispatch tool performs it yet"
-	GoingWriteProjectAccess = "who may see a project, and its members, is an owner's or an administrator's own decision"
-
-	GoingWriteReadAsPost = "a read sent as a POST, which writes nothing"
-
-	GoingWriteLeftOutToolCall = "the write of a tool goingToolsLeftOut names"
-)
 
 // GoingRoute is one row of the server's table an action writes, as the catalogue serves it.
 type GoingRoute struct {
@@ -58,9 +46,8 @@ type GoingAction struct {
 // GoingCatalogue is every action an agent may propose, read whole, at the rows of one version of
 // the API.
 type GoingCatalogue struct {
-	ActionsForAPI []GoingAction   `json:"-" dispatch:"private"`
-	ByAction      map[string]int  `json:"-" dispatch:"private"`
-	ActionsV2     []GoingActionV2 `json:"-" dispatch:"private"`
+	ActionsForAPI []GoingAction  `json:"-" dispatch:"private"`
+	ByAction      map[string]int `json:"-" dispatch:"private"`
 }
 
 // Actions is the catalogue in the order the tool specs state the tools.
@@ -75,38 +62,6 @@ func (c GoingCatalogue) Lookup(name string) (GoingAction, bool) {
 		return GoingAction{}, false
 	}
 	return c.ActionsForAPI[index], true
-}
-
-type GoingActionV2 struct {
-	Action      string               `json:"action"`
-	Description string               `json:"description"`
-	Routes      []GoingRouteV2       `json:"routes"`
-	Relations   []string             `json:"relations,omitempty"`
-	Request     []toolspec.ToolField `json:"request"`
-	Example     json.RawMessage      `json:"example"`
-}
-
-type GoingRouteV2 struct {
-	Method  string                     `json:"method"`
-	Pattern string                     `json:"pattern"`
-	Body    map[string]json.RawMessage `json:"body,omitempty"`
-}
-
-// GoingDoer is the one thing a caller needs of an HTTP client, so a test watches what was sent
-// and whether anything was sent at all.
-type GoingDoer interface {
-	Do(*http.Request) (*http.Response, error)
-}
-
-// GoingArgumentError is the refusal of a call the action's own schema does not accept, raised
-// before any request.
-type GoingArgumentError struct {
-	Action string
-	Reason string
-}
-
-func (e GoingArgumentError) Error() string {
-	return fmt.Sprintf("%s: %s", e.Action, e.Reason)
 }
 
 func GoingRequestBody(entry GoingAction, route GoingRoute, arguments goingtools.Arguments) goingtools.Arguments {

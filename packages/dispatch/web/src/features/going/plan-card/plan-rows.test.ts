@@ -22,6 +22,7 @@ import {
   type ValueChange,
   type ValueView,
 } from "./plan-rows";
+import type { PlanValue } from "./run-api";
 
 function changeText(change: ValueChange): string {
   return `${change.label}: ${partsText(change.before)} → ${partsText(change.after)}`;
@@ -294,9 +295,11 @@ test("a plan's title is a sentence made from its rows", () => {
       issue: key,
       item: key,
     });
-  const message = callRow(0, "POST", "/api/v2/issues/DEMO-18/messages", [
+  const said: readonly PlanValue[] = [
     { editable: true, in: "body", name: "body", type: "string", value: "Look at the board." },
-  ]);
+  ];
+  const message = callRow(0, "POST", "/api/v2/issues/DEMO-18/messages", said, { leaves: "sent" });
+  const unmarked = callRow(0, "POST", "/api/v2/issues/DEMO-18/messages", said);
   expect(planTitle([planRow(0, { issue: "DEMO-10", item: "DEMO-10" })])).toBe("Change DEMO-10");
   expect(
     planTitle([filed(0), filed(1), moved(2, "DEMO-4"), moved(3, "DEMO-5"), moved(4, "DEMO-6")])
@@ -305,6 +308,8 @@ test("a plan's title is a sentence made from its rows", () => {
   expect(planTitle([moved(0, "DEMO-4")])).toBe("Move DEMO-4");
   expect(planTitle([message])).toBe("Send 1 message");
   expect(planTitle([broadcastCall])).toBe("Send 1 message");
+  expect(planTitle([unmarked])).toBe("Make 1 change");
+  expect(planTitle([{ ...commentCall, leaves: "sent" }])).toBe("Send 1 message");
   expect(
     planTitle([
       filed(0),

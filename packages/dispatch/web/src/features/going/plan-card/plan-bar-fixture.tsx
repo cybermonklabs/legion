@@ -11,6 +11,7 @@ import { standInLine } from "../../../__tests__/line-stand-in";
 import { userOnFakeClock } from "../../../__tests__/user";
 import { ApiError, api, type WriteRequest } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
+import { APP_QUERY_DEFAULTS } from "../../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../../api/query-refresh";
 import type { SearchResult } from "../../../api/types";
 import { searchAnswer } from "../../search/search-fixture";
@@ -289,9 +290,16 @@ export function standInServer({
   };
 }
 
-export function openBar(options: StandInOptions = {}): Bar {
+export function openBar({
+  appDefaults = false,
+  ...options
+}: StandInOptions & { readonly appDefaults?: boolean } = {}): Bar {
   const server = standInServer(options);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: appDefaults ? { ...APP_QUERY_DEFAULTS, retry: false } : { retry: false },
+    },
+  });
   queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
   const signIn = (login: string) =>
     queryClient.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login });
@@ -494,6 +502,7 @@ export const message = callRow(
   ],
   {
     issue: "DEMO-15",
+    leaves: "sent",
     says: "Message on: issue DEMO-15; message Put the back-link first.",
     undoable: false,
   }
@@ -651,9 +660,11 @@ export async function typeInBar(shell: Shell, words: string): Promise<void> {
 
 export async function answered(server: StandIn, run: string, text: string): Promise<void> {
   await give(server, run, "reply", { text });
+  // The server keeps the reply with the run, so a later read of the run shows it.
   server.runs.set(run, {
     ...runOf(server, run),
     finished_at: "2026-12-28T20:00:10Z",
+    reply: text,
     state: "done",
   });
   await give(server, run, "end", { reason: "", state: "done" });

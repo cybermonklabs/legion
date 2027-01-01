@@ -14,7 +14,7 @@ test.each(Object.keys(PAGE_LOOKS) as (keyof typeof PAGE_LOOKS)[])(
   (look) => {
     for (const tooltips of [true, false]) {
       expect(refusableLook(look, tooltips)).toMatch(
-        /(?:^| )(?:refused|aria-disabled):(?:bg|opacity|text)-/u
+        /(?:^| )(?:refused|aria-disabled):(?:not-data-palette:)?(?:bg|opacity|text)-/u
       );
     }
   }

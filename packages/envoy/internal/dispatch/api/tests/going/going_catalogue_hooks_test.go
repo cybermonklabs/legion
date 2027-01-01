@@ -111,7 +111,7 @@ func TestAGoingCallWritesWhatItsArgumentsName(t *testing.T) {
 		}
 		return response
 	}
-	for name, catalogue := range map[string]core.GoingCatalogue{"v1": api.ServerGoingForTest(tour.Served), "v2": api.ServerGoingV2ForTest(tour.Served)} {
+	for name, catalogue := range map[string]core.GoingCatalogue{"v2": api.ServerGoingV2ForTest(tour.Served)} {
 		t.Run(name+" board move", func(t *testing.T) {
 			for _, move := range [][2]string{{issue, other}, {other, issue}} {
 				perform(t, catalogue, http.StatusOK, "dispatch_issue_update", map[string]any{"issue": move[0], "before": move[1]})

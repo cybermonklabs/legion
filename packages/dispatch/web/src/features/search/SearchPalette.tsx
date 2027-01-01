@@ -943,8 +943,7 @@ function PaletteDialog({
       bare: true,
       id: CONTINUE_GROUP_ID,
       label: "Continue",
-      options:
-        continueRow === undefined ? [] : [{ label: continueRow.label, row: continueRow }],
+      options: continueRow === undefined ? [] : [{ label: continueRow.label, row: continueRow }],
     },
     {
       id: RECENT_GROUP_ID,
@@ -1017,7 +1016,8 @@ function PaletteDialog({
     chosen !== exact &&
     (exact !== -1 ||
       [...secondRows, ...fileAfterHit, ...footDoRows].some((row) => row.id === rows[chosen]?.id) ||
-      (leadFirst && chosen !== 0));
+      (leadFirst && chosen !== 0) ||
+      (rows[0]?.id === CONTINUE_OPTION_ID && chosen !== 0));
   const leadArrived = !active.picked && active.id === null && lead !== undefined && firstPick === 0;
   const activeIndex =
     (chosen === -1 && (!reranked || leadArrived)) || outranked

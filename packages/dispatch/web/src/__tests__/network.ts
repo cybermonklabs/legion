@@ -62,6 +62,7 @@ const shellHandlers: RequestHandler[] = [
     Response.json({ rows: [], total: 0, limit: 200, offset: 0 })
   ),
   http.get("/api/v1/credential-requests", () => Response.json({ pending: [] })),
+  http.get("/api/v2/me/approval-mode", () => Response.json({ mode: "ask" })),
   http.get("/api/v2/going-conversations", () =>
     Response.json({ items: [], limit: 200, offset: 0, total: 0 })
   ),

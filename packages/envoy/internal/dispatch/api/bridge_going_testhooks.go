@@ -49,8 +49,6 @@ type GoingRunRefusedFieldsForTest struct {
 
 type GoingRunRefusedKeyForTest = goingRunRefusedKey
 
-type GoingToolRouteForTest = goingToolRoute
-
 func GoingUndoRefusalsForTest(route core.ApiRoute) []apicode.Code {
 	p, facts := mountedPolicy(route), routeFactsOf(route)
 	return slices.Concat(handlerOnlyRefusalCodes(p, facts), operationCodes(p, facts), slowWriteLayerCodes(), []apicode.Code{apicode.DatabaseUnavailable})
@@ -61,8 +59,6 @@ var ServerAutoReviewOptInForTest = (*server).AutoReviewOptIn
 func ServerGoingAPIForTest(v *server) goingapi.Catalogue { return v.GoingAPI }
 
 func ServerGoingTurnLimitForTest(v *server) *time.Duration { return &v.GoingTurnLimit }
-
-var GoingToolRoutesForTest = goingToolRoutes
 
 func NewGoingRunRefusedForTest(f GoingRunRefusedFieldsForTest) *goingRunRefused {
 	return &goingRunRefused{key: f.Key, login: f.Login}

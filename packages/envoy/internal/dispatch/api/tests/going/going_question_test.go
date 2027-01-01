@@ -86,6 +86,16 @@ func TestEachReadShowsWhenItStartsInThePresentAndWhenItEndsInThePast(t *testing.
 	if stored != 1 {
 		t.Fatalf("control: the run stored %d frames that its read of %s started, want one, so this reading sees nothing", stored, vault)
 	}
+	shownReads(t, w.Bob, id, ferry, vault)
+	planned := testserver.AskAndWait(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: "close " + ferry, Line: "do"})
+	shownReads(t, w.Bob, planned, ferry, vault)
+}
+
+// shownReads reads the call frames that run shows person and fails unless each read that
+// started, in the present tense, has a frame of its end after it, in the past tense, and the
+// read of shown is one of them. Hidden is a key that person may not see.
+func shownReads(t *testing.T, person http.Handler, run, shown, hidden string) {
+	t.Helper()
 	type call struct {
 		Label string `json:"label"`
 		Step  int    `json:"step"`
@@ -93,9 +103,9 @@ func TestEachReadShowsWhenItStartsInThePresentAndWhenItEndsInThePast(t *testing.
 		State string `json:"state"`
 	}
 	var calls []call
-	for _, event := range replayEvents(t, w.Bob, apitest.CommandBarRuns+"/"+id, "") {
-		if strings.Contains(event, vault) {
-			t.Errorf("bob, who may not see %s, is shown %q", vault, event)
+	for _, event := range replayEvents(t, person, apitest.CommandBarRuns+"/"+run, "") {
+		if strings.Contains(event, hidden) {
+			t.Errorf("the person, who may not see %s, is shown %q", hidden, event)
 		}
 		if data, isCall := strings.CutPrefix(event, "call "); isCall {
 			var read call
@@ -121,10 +131,10 @@ func TestEachReadShowsWhenItStartsInThePresentAndWhenItEndsInThePast(t *testing.
 		if running, _ := question.RunningLabel(calls[end].Label); running != read.Label || running == calls[end].Label {
 			t.Errorf("the read that started as %q ended as %q, want it in the present while it runs and in the past when it ends", read.Label, calls[end].Label)
 		}
-		paired = paired || read.Label == "Reading "+ferry && calls[end].Label == "Read "+ferry
+		paired = paired || read.Label == "Reading "+shown && calls[end].Label == "Read "+shown
 	}
 	if !paired {
-		t.Errorf("the read of %s shows no start as %q and end as %q in order: %+v", ferry, "Reading "+ferry, "Read "+ferry, calls)
+		t.Errorf("the read of %s shows no start as %q and end as %q in order: %+v", shown, "Reading "+shown, "Read "+shown, calls)
 	}
 }
 
