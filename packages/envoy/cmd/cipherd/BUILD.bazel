@@ -214,13 +214,18 @@ _CONNECTION_CUT_LIVE_TESTS = [
 _NATS_SETS_LIVE_TESTS = [
     "TestAKindWithoutAnAccountIsRefusedOnTheNewServersAlone",
     "TestANewServerWithoutALayoutLetsNobodyIn",
+    "TestAProgramTooOldForNativeStillRegisters",
+    "TestARefusalByTheListStoresNothing",
+    "TestASessionThatMovesSignsInOnTheOtherSet",
+    "TestASessionThatWasInIsRefusedOnceTheListChanges",
     "TestAStopOfOneSetStopsNobodyOnTheOther",
     "TestEachSetHasItsOwnLevel",
+    "TestEachSetLetsInItsOwnPaths",
     "TestNewServersThatRefuseTheServiceKeepNoPodOut",
-    "TestNoSessionGetsInOnTheNewServersYet",
     "TestOneSetAwayStopsNothingOnTheOther",
     "TestProgramsSignInOnBothSets",
     "TestTheNewServersNeedNoRowWhileTheirSwitchIsOff",
+    "TestWithoutTheListTodaysServersLetInBoth",
     "TestWithoutTheSettingTheBrokerHasOneSet",
 ]
 
@@ -477,6 +482,7 @@ go_test(
         "nats_hold_test.go",
         "nats_narrowing_test.go",
         "nats_sets_cut_test.go",
+        "nats_sets_sessions_test.go",
         "nats_sets_stand_test.go",
         "nats_sets_stop_test.go",
         "nats_sets_test.go",

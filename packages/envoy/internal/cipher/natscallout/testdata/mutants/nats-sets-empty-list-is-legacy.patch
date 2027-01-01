@@ -1,0 +1,19 @@
+# nats-sets-empty-list-is-legacy: an empty BROKER_NATS_PATHS_LET_IN means legacy alone.
+# package: ./internal/cipher/config/
+# must fail: TestThePathsThatTodaysServersLetIn/unset
+# package: ./cmd/cipherd/
+# must fail: TestWithoutTheListTodaysServersLetInBoth
+--- a/packages/envoy/internal/cipher/config/nats_session_path.go
++++ b/packages/envoy/internal/cipher/config/nats_session_path.go
+@@ -70,9 +70,9 @@
+ // path. No list leaves out legacy, since no other servers let it in.
+ func loadNATSPathsLetIn(getenv func(string) string) ([]sessionpath.Path, error) {
+ 	switch paths := strings.TrimSpace(getenv(NATSPathsLetInVariable)); paths {
+-	case "", "legacy,native":
++	case "legacy,native":
+ 		return nil, nil
+-	case "legacy":
++	case "", "legacy":
+ 		return []sessionpath.Path{sessionpath.Legacy}, nil
+ 	default:
+ 		return nil, fmt.Errorf("%s must be legacy or legacy,native, and never without legacy, since no other servers let it in; got %q", NATSPathsLetInVariable, paths)

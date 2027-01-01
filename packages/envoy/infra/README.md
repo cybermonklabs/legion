@@ -272,7 +272,8 @@ Each set of hub servers has a hold of its own: today's, and that of the servers 
 other. What this chapter says holds for each set by itself, with its own routes and tables.
 
 Write the first row of each set, `released`, with `Bootstrap` before you switch on its read:
-`BROKER_NATS_HOLD_READ` for today's, `BROKER_NATIVE_NATS_HOLD_READ` for the new one. After a restore of
+`BROKER_NATS_HOLD_READ` for today's, `BROKER_NATIVE_NATS_HOLD_READ` for the new one. No command calls
+`Bootstrap` for the new servers yet, so leave their switch off until one does. After a restore of
 the database, set the hold again for each set that had one.
 
 ### Restoring a lost hold row
