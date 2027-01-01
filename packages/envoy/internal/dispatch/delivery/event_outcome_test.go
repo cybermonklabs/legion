@@ -142,7 +142,7 @@ func TestEachFailureOfAnEventIsReturned(t *testing.T) {
 	failing := &failingCalls{}
 	pool := storetest.Traced(t, database, failing, nil)
 	in := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
-	in.windowRepos, in.cancels, in.pushes = []string{deliveryRepo}, cancelTestEntries, branchPushes{pool}
+	in.windowRepos, in.cancels, in.pushes = []string{deliveryRepo}, cancelTestEntries, branchPushes{}
 
 	workflowRun := func(path string) func(*testing.T, *contracts.Envelope) {
 		return func(t *testing.T, envelope *contracts.Envelope) {
