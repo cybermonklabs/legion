@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -1153,7 +1154,14 @@ func (flow *goFlow) writtenLists() originSet {
 }
 
 // writtenBy gives the literals writtenLists gives; other leaves out those that only element writes
-// change, whose elements hold their literal's values and those storedValues gives.
+// change, whose elements hold their literal's values and those storedValues gives. A literal that
+// code the check cannot see can reach (a deep write, or an escaping value once a write goes through
+// a value the check cannot resolve) is marked loose.
+//
+// The deep writes walk in the order of their places, and a walk stops at a literal an earlier walk
+// reached: that walk marked the literal and each one it holds, at a place no later than this one.
+// So each literal keeps the first place that can change it, which changed reports, and whether any
+// deep write reaches it, which filled and changedOther read.
 func (flow *goFlow) writtenBy(other bool) originSet {
 	index := 0
 	if other {
@@ -1161,38 +1169,55 @@ func (flow *goFlow) writtenBy(other bool) originSet {
 	}
 	return flow.node(flowNode{what: nodeWritten, index: index}, func() originSet {
 		found := originSet{}
-		mark := func(values originSet, at token.Pos) {
+		mark := func(values originSet, at token.Pos, deep bool) {
 			for o := range values {
 				if (o.kind == listOrigin || o.kind == seqOrigin) && o.node != nil && !flow.synthetic(o.node) {
-					found[origin{kind: listOrigin, node: o.node, pos: at}] = struct{}{}
+					found[origin{kind: listOrigin, node: o.node, pos: at, loose: deep}] = struct{}{}
 				}
 			}
 		}
+		bases := make([]originSet, len(flow.writes))
 		unknown := token.NoPos
-		for _, w := range flow.writes {
-			values := flow.eval(w.base, nil)
-			if w.deep {
-				values = flow.reachable(values)
-			}
-			if !other || !w.elem {
-				mark(values, w.pos)
-			}
+		for i, w := range flow.writes {
+			bases[i] = flow.eval(w.base, nil)
 			if w.fresh || unknown != token.NoPos {
 				continue
 			}
-			for o := range values {
+			for o := range bases[i] {
 				// A field that code the check cannot follow sets can hold any value the release
-				// holds, as an unresolved value can; the marker of an element store is no base.
+				// holds, as an unresolved value can; the marker of an element store is no base. A
+				// deep write through such a value can reach any literal, as a shallow one can.
 				if o.kind == unknownOrigin && !softUnknown(o) || o.kind == outsideOrigin && o.loose {
 					unknown = w.pos
 					break
 				}
 			}
 		}
-		if unknown != token.NoPos {
-			for _, e := range flow.escaping {
-				mark(flow.reachable(flow.eval(e, nil)), unknown)
+		order := make([]int, len(flow.writes))
+		for i := range order {
+			order[i] = i
+		}
+		slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(flow.writes[a].pos, flow.writes[b].pos) })
+		walked := map[ast.Node]bool{}
+		for _, i := range order {
+			w := flow.writes[i]
+			if other && w.elem {
+				continue
 			}
+			if w.deep {
+				mark(flow.reachFrom(bases[i], walked), w.pos, true)
+				continue
+			}
+			mark(bases[i], w.pos, false)
+		}
+		if unknown != token.NoPos {
+			// Each literal takes the same place here, so one walk from all of them gives what a walk
+			// from each would.
+			escaped := originSet{}
+			for _, e := range flow.escaping {
+				escaped.add(flow.eval(e, nil))
+			}
+			mark(flow.reachable(escaped), unknown, true)
 		}
 		return found
 	})
@@ -1203,8 +1228,13 @@ func (flow *goFlow) writtenBy(other bool) originSet {
 // The values maps.Values or slices.Values gives reach the list or map they come from, and the
 // elements slices.Concat joins reach each list it joins.
 func (flow *goFlow) reachable(values originSet) originSet {
+	return flow.reachFrom(values, map[ast.Node]bool{})
+}
+
+// reachFrom gives what reachable gives, less the literals seen holds and those only they lead to; it
+// adds each literal it gives to seen.
+func (flow *goFlow) reachFrom(values originSet, seen map[ast.Node]bool) originSet {
 	found := originSet{}
-	seen := map[ast.Node]bool{}
 	queue := listsOf(values)
 	for len(queue) > 0 {
 		o := queue[len(queue)-1]

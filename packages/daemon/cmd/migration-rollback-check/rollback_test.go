@@ -5333,6 +5333,12 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 		{name: "a shell script from a string that holds more strings built around an outside input than the check keeps", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n\nimport (\"context\"; \"os\"; \"os/exec\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + controlSink + "func forget() error {\n\ts := \"\"\n\tfor _, w := range []string{\"w00\", \"w01\", \"w02\", \"w03\", \"w04\", \"w05\", \"w06\", \"w07\", \"w08\", \"w09\", \"w10\", \"w11\", \"w12\", \"w13\", \"w14\", \"w15\", \"w16\", \"w17\", \"w18\", \"w19\", \"w20\", \"w21\", \"w22\", \"w23\", \"w24\", \"w25\", \"w26\", \"w27\", \"w28\", \"w29\", \"w30\", \"w31\", \"w32\", \"w33\", \"w34\", \"w35\", \"w36\", \"w37\", \"w38\", \"w39\", \"w40\", \"w41\", \"w42\", \"w43\", \"w44\", \"w45\", \"w46\", \"w47\", \"w48\", \"w49\", \"w50\", \"w51\", \"w52\", \"w53\", \"w54\", \"w55\", \"w56\", \"w57\", \"w58\", \"w59\", \"w60\", \"w61\", \"w62\", \"w63\", \"w64\", \"w65\", \"w66\", \"w67\", \"w68\", \"w69\"} {\n\t\ts = w + \" \" + os.Getenv(\"B\")\n\t}\n\treturn exec.Command(\"sh\", \"-c\", \"exec \"+s).Run()\n}\n"),
 			refusal: []string{"an argument of sh the check cannot resolve, which can run an SQL client at jobs/jobs.go:11:"}},
+		{name: "a list a context holds, which a decoding call through a value the check cannot resolve can change", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"encoding/json\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + controlSink + "type key struct{}\nfunc forget(ctx context.Context, tx pgx.Tx, pp **[]string, data []byte) {\n\tparts := []string{\"select 1\"}\n\tctx = context.WithValue(ctx, key{}, parts)\n\t_ = json.Unmarshal(data, *pp)\n\t_, _ = tx.Exec(ctx, parts[0])\n}\n"),
+			refusal: []string{"a list or map that code at jobs/jobs.go:10:6 can change after its literal at jobs/jobs.go:11:"}},
+		{name: "a list a context holds, beside a decoding call into a new list", previous: claimsTable, candidate: probeChild,
+			sources:  goJobs("package jobs\n\nimport (\"context\"; \"encoding/json\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + controlSink + "type key struct{}\nfunc forget(ctx context.Context, tx pgx.Tx, data []byte) {\n\tparts := []string{\"select 1\"}\n\tctx = context.WithValue(ctx, key{}, parts)\n\tvar out []string\n\t_ = json.Unmarshal(data, &out)\n\t_, _ = tx.Exec(ctx, parts[0])\n}\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
 	})
 }
 

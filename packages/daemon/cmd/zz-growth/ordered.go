@@ -876,7 +876,8 @@ func (flow *goFlow) filled(o origin, pos token.Pos) ([]originSet, bool) {
 		}
 	}
 	for w := range flow.writtenLists() {
-		if w.node == ast.Node(call) && !within(w.pos, fill.stmt) {
+		// Code the check cannot see that reaches the list can change it anywhere.
+		if w.node == ast.Node(call) && (w.loose || !within(w.pos, fill.stmt)) {
 			return nil, false
 		}
 	}

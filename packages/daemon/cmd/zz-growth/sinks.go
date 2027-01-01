@@ -2084,6 +2084,7 @@ func chainOf(o origin) (chainValue, bool) {
 type chainState struct {
 	depth   map[chainValue]int
 	lengths map[originKind]map[int]bool
+	ended   map[chainValue]bool // the values widen ends; a value's depth never falls
 }
 
 // depthOf gives the length of the chain a new value extends: one more than the longest chain of a
@@ -2135,12 +2136,18 @@ func (flow *goFlow) widen(key flowNode, got originSet) originSet {
 		if !ok {
 			continue
 		}
-		if depth := state.depthOf(value); depth < maxChain {
-			if added == nil {
-				added = map[chainValue]int{}
+		if state == nil || !state.ended[value] {
+			if depth := state.depthOf(value); depth < maxChain {
+				if added == nil {
+					added = map[chainValue]int{}
+				}
+				added[value] = depth
+				continue
 			}
-			added[value] = depth
-			continue
+			if state.ended == nil {
+				state.ended = map[chainValue]bool{}
+			}
+			state.ended[value] = true
 		}
 		if out == nil {
 			out = maps.Clone(got)
@@ -3137,22 +3144,24 @@ func (flow *goFlow) escapedFuncs() originSet {
 			}
 		}
 		seen := map[types.Type]bool{}
+		// note keeps no place, so one walk from every value gives what a walk from each would.
+		values := originSet{}
 		for _, list := range [][]ast.Expr{flow.outsideArgs, flow.converted, flow.escaping, flow.fieldFuncs} {
 			for _, e := range list {
 				typed, ok := flow.program.infoAt(e.Pos()).Types[e]
 				if ok && typed.Type != nil && !holdsFunc(typed.Type, seen) {
 					continue
 				}
-				values := flow.eval(e, nil)
-				note(values)
-				for l := range flow.reachable(values) {
-					note(flow.storedValues(l, false))
-					whole := origin{kind: listOrigin, node: l.node, pos: l.node.Pos()}
-					note(flow.roomValues(whole))
-					for _, item := range flow.listItems(whole, false) {
-						note(flow.eval(item, nil))
-					}
-				}
+				values.add(flow.eval(e, nil))
+			}
+		}
+		note(values)
+		for l := range flow.reachable(values) {
+			note(flow.storedValues(l, false))
+			whole := origin{kind: listOrigin, node: l.node, pos: l.node.Pos()}
+			note(flow.roomValues(whole))
+			for _, item := range flow.listItems(whole, false) {
+				note(flow.eval(item, nil))
 			}
 		}
 		for _, f := range flow.fieldCalls {

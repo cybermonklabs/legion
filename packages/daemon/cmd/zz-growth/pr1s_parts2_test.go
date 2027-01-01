@@ -59,7 +59,7 @@ var partTargets = []partTarget{
 func TestPR1sParts2(t *testing.T) {
 	t.Chdir("../../../..")
 	go func() {
-		for i, at := range []time.Duration{4 * time.Minute, 8 * time.Minute, 14 * time.Minute} {
+		for i, at := range []time.Duration{4 * time.Minute, 10 * time.Minute, 20 * time.Minute} {
 			time.Sleep(time.Until(debugStarted.Add(at)))
 			f, err := os.Create(fmt.Sprintf("/tmp/cpu%d.prof", i+1))
 			if err != nil {
