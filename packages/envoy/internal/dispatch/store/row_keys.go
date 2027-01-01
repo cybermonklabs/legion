@@ -443,7 +443,7 @@ func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retai
 			if read != nil {
 				thread = read.rows(rowOf("messages", "p.id = t.in_reply_to"), "unnest(p.parties)", "person", "p.project_key is null", stampPeople)
 			}
-			parties = "array(select distinct person from (select unnest(home.parties) as person union all " + thread + ") thread where person like 'person:%' order by person)"
+			parties = "array(select distinct person from (select unnest(home.parties) as person union all " + thread + table.unseenRecipientReaders() + ") thread where " + table.threadReader("person") + " order by person)"
 		}
 		selected = append(selected, "case when home.project is null then home.owner end as key_"+table.OwnerColumn(), "case when home.project is null then "+parties+" end as key_"+table.PartiesColumn())
 	}
@@ -557,7 +557,7 @@ func (l RowSecurityList) writerKeys(name string) string {
 	}
 	keys := "public." + function + "((" + table.writerActor() + ")::jsonb, t.writer_project, t.writer_person, coalesce(t.writer_recorded, false), (" + owner + ")::text, (" + recipient + ")::text"
 	if table.Recipient != "" {
-		keys += ", t.recipient_decided is not null, t.recipient_project, t.recipient_person"
+		keys += ", t.recipient_decided is not null, " + table.decidedRecipient("t.recipient_project") + ", " + table.decidedRecipient("t.recipient_person")
 	}
 	keys += ", t.writer_origin"
 	return keys + ")"

@@ -495,6 +495,48 @@ func TestTheAgentReadsOnceWhichCallWasCancelledWhateverComesNext(t *testing.T) {
 	}
 }
 
+// Turn admission closes before the limit of the call, or between the cancel and the end of the turn. In both the new turn
+// waits for the open, and then comes once, with the message about the call in front.
+func TestTheTurnAfterACancelledCallWaitsForTheGateToOpen(t *testing.T) {
+	t.Parallel()
+	for name, closes := range map[string]time.Duration{
+		"closed before the cancel":                          time.Minute,
+		"closed between the cancel and the end of the turn": time.Hour + time.Second,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := limited(t, func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() != "Do it." {
+						return agentruntest.Outcome{}
+					}
+					turn.Use("Bash", "make deploy", nil)
+					turn.Use("WebFetch", "the other page", nil)
+					cancelled := turn.Hold()
+					time.Sleep(5 * time.Second)
+					return cancelled
+				})
+				r.launch()
+				gate := r.daemon.orders()
+				r.turn("m1", "Do it.").next()
+				pass(closes)
+				wantAdmission(t, closeAdmission(t, r), agentrun.Admission{Closed: true, TurnOpen: true})
+				pass(3 * time.Hour)
+				wantReads(t, r.prompts(), "Do it.")
+				wantReasons(t, r, launcherwire.EndReasonInterrupted)
+				wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{Closed: true, ResultWaiting: true, WorkOwed: true, InputSinceClose: true})
+				openAdmission(t, r)
+				pass(3 * time.Hour)
+				wantReads(t, r.prompts(), "Do it.", words+workOn)
+				wantReads(t, r.agent.Shown(r.opened), "Do it.", words+workOn)
+				wantReasons(t, r, launcherwire.EndReasonInterrupted, launcherwire.EndReasonCompleted)
+				wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{})
+			})
+		})
+	}
+}
+
 func diesAtTheCancel(t *testing.T) *rig {
 	t.Helper()
 	r := limited(t, func(turn *agentruntest.Turn) agentruntest.Outcome {

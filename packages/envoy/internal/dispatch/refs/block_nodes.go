@@ -228,16 +228,29 @@ func (b *BlockIndexing) planBlockParents(
 	if len(nodes.blocks) == 0 {
 		return nil, placement, nil
 	}
-	placed, parents, ordinals := placeBlocks(nodes)
+	placed, parents := placeBlocks(nodes)
+	// The blocks of a partial index have no number in it, and their rows keep theirs until the pass that reads them.
+	numbers := make([]*int32, len(placed))
+	if !index.partial {
+		stored := make([]storedNumber, len(placed))
+		for position, block := range placed {
+			held := index.blocks[nodes.id(block)]
+			stored[position] = storedNumber{number: held.number, joined: held.joined}
+		}
+		given := numberBlocks(stored, only == nil)
+		for position := range given {
+			numbers[position] = &given[position]
+		}
+	}
 	if only != nil {
 		kept := 0
 		for position, block := range placed {
 			if _, own := only[nodes.id(block)]; own {
-				placed[kept], parents[kept], ordinals[kept] = block, parents[position], ordinals[position]
+				placed[kept], parents[kept], numbers[kept] = block, parents[position], numbers[position]
 				kept++
 			}
 		}
-		placed, parents, ordinals = placed[:kept], parents[:kept], ordinals[:kept]
+		placed, parents, numbers = placed[:kept], parents[:kept], numbers[:kept]
 	}
 	if len(placed) == 0 {
 		return nil, placement, nil
@@ -248,7 +261,7 @@ func (b *BlockIndexing) planBlockParents(
 	refKey := b.refKey
 	b.placedIDs = make([]string, len(placed))
 	b.placedParents = make([]*string, len(placed))
-	b.placedPositions = make([]int32, len(placed))
+	b.placedPositions = numbers
 	wanted := make([]blockFarEnd, len(placed))
 	var asks []*string
 	if len(askParents) > 0 {
@@ -256,7 +269,6 @@ func (b *BlockIndexing) planBlockParents(
 	}
 	for position, block := range placed {
 		b.placedIDs[position] = nodes.id(block)
-		b.placedPositions[position] = ordinals[position]
 		wanted[position] = blockFarEnd{kind: "artifact", id: refKey}
 		if parent := parents[position]; parent >= 0 {
 			b.placedParents[position] = &nodes.blocks[parent].ID
@@ -320,7 +332,7 @@ func (b *BlockIndexing) takeUpsertPlacements() ([]*string, []*int32) {
 	positions := make([]*int32, len(b.ids))
 	var remainingIDs []string
 	var remainingParents []*string
-	var remainingPositions []int32
+	var remainingPositions []*int32
 	placed := 0
 	for i, id := range b.ids {
 		if placed == len(b.placedIDs) {
@@ -335,7 +347,7 @@ func (b *BlockIndexing) takeUpsertPlacements() ([]*string, []*int32) {
 			remainingPositions = append(remainingPositions, b.placedPositions[placed])
 			placed++
 		}
-		parents[i], positions[i] = b.placedParents[placed], &b.placedPositions[placed]
+		parents[i], positions[i] = b.placedParents[placed], b.placedPositions[placed]
 		placed++
 	}
 	b.placedIDs = b.placedIDs[placed:]
@@ -349,17 +361,27 @@ func (b *BlockIndexing) takeUpsertPlacements() ([]*string, []*int32) {
 	return parents, positions
 }
 
+// numberHeld gives the rows of held the numbers that the plan writes.
+func (b *BlockIndexing) numberHeld(held map[string]storedBlock) {
+	for position, id := range b.placedIDs {
+		if row, stored := held[id]; stored && b.placedPositions[position] != nil {
+			row.number = b.placedPositions[position]
+			held[id] = row
+		}
+	}
+}
+
 func (b BlockIndexing) queueBlockParents(batch *store.WriteBatch) {
 	if len(b.placedIDs) == 0 {
 		return
 	}
 	batch.Queue(fmt.Sprintf("project the parents of the blocks of %s", b.artifactID), `
 		update document_blocks d
-		set node_kind = $3, node_address = $4 || '#' || p.block_id, parent_block_id = p.parent, position = p.position
+		set node_kind = $3, node_address = $4 || '#' || p.block_id, parent_block_id = p.parent, position = coalesce(p.position, d.position)
 		from unnest($2::text[], $5::text[], $6::integer[]) as p (block_id, parent, position)
 		where d.artifact_id = $1::uuid and d.block_id = p.block_id
 		  and (d.parent_block_id is distinct from p.parent
-		       or d.position is distinct from p.position
+		       or d.position is distinct from coalesce(p.position, d.position)
 		       or d.node_kind is distinct from $3
 		       or d.node_address is distinct from $4 || '#' || p.block_id)
 	`, b.artifactID, b.placedIDs, BlockNodeKind, b.refKey, b.placedParents, b.placedPositions)
@@ -802,19 +824,12 @@ func (b BlockIndexing) queueRehomed(batch *store.WriteBatch) {
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, nodeKinds, nodeAddresses)
 }
 
-func placeBlocks(nodes versionNodes) (placed, parents []int, ordinals []int32) {
+func placeBlocks(nodes versionNodes) (placed, parents []int) {
 	held := blockParents(nodes)
 	placed = make([]int, 0, len(nodes.blocks))
 	parents = make([]int, 0, len(nodes.blocks))
-	ordinals = make([]int32, 0, len(nodes.blocks))
-	var ordinal int32
 	for position := range nodes.blocks {
-		if !nodes.node(position) {
-			continue
-		}
-		at := ordinal
-		ordinal++
-		if !nodes.fits(position) {
+		if !nodes.node(position) || !nodes.fits(position) {
 			continue
 		}
 		parent := -1
@@ -826,9 +841,8 @@ func placeBlocks(nodes versionNodes) (placed, parents []int, ordinals []int32) {
 		}
 		placed = append(placed, position)
 		parents = append(parents, parent)
-		ordinals = append(ordinals, at)
 	}
-	return placed, parents, ordinals
+	return placed, parents
 }
 
 func parentTuple(address, toKind, toID string, at time.Time, writer model.Actor, asserted bool) graphstore.UncausedTuple {

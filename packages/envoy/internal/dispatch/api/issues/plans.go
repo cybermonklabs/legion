@@ -35,23 +35,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func (s *Server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+func (s *Server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
 	input := core.V2Body[core.PlanRecordInput](r)
 	if input.PreviousVersion == nil {
-		return true
+		return stored, true
 	}
 	writer, _, err := s.ResolveRequestWriter(r, input.Actor)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
-		return false
+		return nil, false
 	}
 	key, tasks := r.PathValue("key"), input.StoreTasks()
 	_, taskForm := input.PlanForm(tasks)
 	if err := core.RequireTaskPlanVersion(r.Context(), s.Deps.Store.Pool, writer, key, core.LegionProjectOf(key), input.PlanAttempt, input.ArchitectSession, planVersionTasks(taskForm, tasks)); err != nil {
 		s.WriteHandlerError(w, r, err)
-		return false
+		return nil, false
 	}
-	return true
+	return stored, true
 }
 
 func lockedEligibilityNotices(ctx context.Context, tx pgx.Tx, blockers, locked []string) ([]model.Event, error) {
@@ -411,6 +411,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			taskForm: taskForm, trees: dependencies.Trees, reasons: reasons, archives: archives, pullReads: pullReads,
 			carried:           carried,
 			checkAttestations: checkAttestations, priorWorkflow: priorWorkflow,
+			caller: writer.CallerProject, author: actor,
 		}, eligibility)
 	}
 	switch {
@@ -565,6 +566,8 @@ type planSelection struct {
 	carried           *workflowstore.TaskWorkflow
 	checkAttestations bool
 	priorWorkflow     *workflowstore.TaskWorkflow
+	caller            core.ProjectTie
+	author            model.Actor
 }
 
 func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelection, eligibility []model.Event) (*workflowstore.Plan, []model.Event, error) {
@@ -609,6 +612,11 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 		}
 		appended = append(appended, written)
 	}
+	settled, err := legionkit.Of(s.Server).SettleHeldCI(ctx, tx, write.issue, write.caller, write.author, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	appended = append(appended, settled...)
 	if write.previous.TaskForm() {
 		if err := endChangedPlanApprovals(ctx, tx, write.issue, write.previous, selected, write.carried); err != nil {
 			return nil, nil, err

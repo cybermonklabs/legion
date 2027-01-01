@@ -175,6 +175,9 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 	if err := r.completeProofs(); err != nil {
 		return err
 	}
+	if err := r.newWorkspace(); err != nil {
+		return err
+	}
 	r.hub = acphub.New(filepath.Dir(settings.Journal), asked{r}, settings.Log)
 	if held, known := kept.Conversation(); known && held.ID == settings.Conversation {
 		r.findEarlier()
@@ -217,6 +220,7 @@ type runner struct {
 	endsUnsent   bool
 	programEnded atomic.Bool // A second closing, which needs no lock.
 	closing      bool
+	gate         gate
 	turn         *turn
 	steps        int
 	queue        []*turn
@@ -452,10 +456,15 @@ func (r *runner) goOn() error {
 	if r.session == nil || r.closing || !r.free() || !r.owes() {
 		return nil
 	}
+	prompt := goOnPrompt(r.anew && r.hasTask())
 	if r.interrupted() {
-		return r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
+		prompt = interruptedPrompt(r.calls.open(), r.hasTask())
 	}
-	return r.begin(journal.KindWork, "", goOnPrompt(r.anew && r.hasTask()))
+	err := r.begin(journal.KindWork, "", prompt)
+	if errors.Is(err, ErrAdmissionClosed) {
+		return nil
+	}
+	return err
 }
 
 func (r *runner) hasTask() bool { return r.settings.Agent.Issue != "" }

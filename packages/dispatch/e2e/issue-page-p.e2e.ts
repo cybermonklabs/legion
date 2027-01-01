@@ -256,7 +256,7 @@ test("the header shows issue properties and opens its controls @phone", async ({
         ["Details", detailsControl(page), CONTROL_LABELS.details],
         ["the status", header.getByRole("combobox", { name: "Status" })],
         ["the priority", priorityTrigger(page, seeded.key), "P1"],
-        ["the assignee", assigneeTrigger(page, seeded.key), "alice"],
+        ["the assignee", assigneeTrigger(page, seeded.key).getByText("alice", { exact: true })],
         [
           "the children's progress",
           header.getByTestId("issue-progress-children"),

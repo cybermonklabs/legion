@@ -20,4 +20,4 @@
 +	}()
  	if unread {
  		c.settings.Found(ReplacedUnread, session)
- 		return native.HeartbeatMail{}, &lists.TryAgain{Why: "a replaced session is unread", Err: err}
+ 		return native.HeartbeatMail{}, nil, &lists.TryAgain{Why: "a replaced session is unread", Err: err}

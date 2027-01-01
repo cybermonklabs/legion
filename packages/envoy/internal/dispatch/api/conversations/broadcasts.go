@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -127,23 +128,22 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	sessions, err := conversationkit.Of(s.Server).ResolveBroadcastSessions(r.Context(), visible)
 	if err != nil {
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
-			s.Log().Warn("dispatch: the Envoy listener did not answer for every session a broadcast names",
-				append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(r.Context())}, apirefusal.LogFields(err)...)...)
+			if !accesslog.ClosedByClient(w, err) {
+				s.Log().Warn("dispatch: the Envoy listener did not answer for every session a broadcast names",
+					append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(r.Context())}, apirefusal.LogFields(err)...)...)
+			}
 			core.WriteError(w, r, apicode.EnvoyUnavailable, "the Envoy listener did not answer for every session the broadcast names, so nothing was sent; send it again")
 			return
 		}
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	ctx, _, err := s.ViewerAfterWait(r.Context())
-	if err == nil {
-		visibility, err = s.AgentRosterVisibility(ctx, w, visible, false)
-	}
+	seen, err := s.SeesAgentsAfterWait(r.Context(), w, visible...)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	maps.DeleteFunc(sessions, func(sessionID string, _ dispatchenvoy.Session) bool { return !visibility.Seen[sessionID] })
+	maps.DeleteFunc(sessions, func(sessionID string, _ dispatchenvoy.Session) bool { return !seen[sessionID] })
 	targets := resolveBroadcastTargets(requested, delivery, sessions)
 	recipients := make([]BroadcastTarget, 0, len(targets))
 	excluded := make([]core.BroadcastExclusion, 0)
