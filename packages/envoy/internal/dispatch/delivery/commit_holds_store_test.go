@@ -196,7 +196,7 @@ type holdsAsk struct {
 func ask(t *testing.T, g *holdsGitHub, s *holdsStore, pool *store.Pool, client *githubapp.Client, worker *conflicts.Client, repo, commit, merge string, readOnly bool) holdsAsk {
 	t.Helper()
 	before, taken := len(g.counter.Requests()), s.served.Taken()
-	answer, err := (&delivery.Branches{}).CommitHolds(t.Context(), pool, client, delivery.NewStoreReads(worker), repo, commit, merge, time.Now(), readOnly)
+	answer, err := (&delivery.Branches{}).CommitHolds(t.Context(), pool, client, delivery.NewStoreReads(t.Context(), worker), repo, commit, merge, time.Now(), readOnly)
 	return holdsAsk{answer: answer, err: err, requests: g.since(before), transport: s.served.Taken() - taken}
 }
 
@@ -446,7 +446,7 @@ func TestCommitHoldsRequestBoundCatchesAPlantedExcess(t *testing.T) {
 	measure := func(worker *conflicts.Client, commit string, plant func(context.Context) error) holdsRequests {
 		t.Helper()
 		before := len(g.counter.Requests())
-		if _, err := (&delivery.Branches{}).CommitHolds(t.Context(), pool, live, delivery.NewStoreReads(worker), "o/r", commit, s.merge, time.Now(), true); err != nil {
+		if _, err := (&delivery.Branches{}).CommitHolds(t.Context(), pool, live, delivery.NewStoreReads(t.Context(), worker), "o/r", commit, s.merge, time.Now(), true); err != nil {
 			t.Fatal(err)
 		}
 		if plant != nil {
@@ -534,13 +534,15 @@ func TestCommitHoldsAWorkerThatCannotAnswerSendsMainsRequests(t *testing.T) {
 	}
 }
 
-// TestStoreReadsAskAHungOrBusyWorkerOncePerRequest asks six pairs through the store reads of one
-// request, as a close or a results read asks its pairs. A hung worker is waited for once and a busy
-// one not at all: that first ask ends the request's asks of the worker, so each later pair goes to
-// GitHub at once, and the six asks send main's requests. A store that answers missing ends nothing:
-// the request's next pair, which the store holds, is answered from it. The control asks the busy
-// worker through new store reads for each pair and counts six asks.
-func TestStoreReadsAskAHungOrBusyWorkerOncePerRequest(t *testing.T) {
+// TestStoreReadsSpendOneBudgetOfWaitingForTheWorkerPerRequest asks six pairs under one request's
+// budget, as a close or a results read asks its pairs. A hung worker is waited for once and a busy
+// one not at all: that ask ends the budget, so each later pair goes to GitHub at once. A worker that
+// answers slowly is waited for until the waits sum to the budget, and no longer. The budget a request
+// context carries holds for every StoreReads made under it, as for the check reads of each attempt
+// of a close. Each sends main's requests. A store that answers missing ends nothing: the next pair,
+// which the store holds, is answered from it. The control makes new store reads for each pair with
+// no request budget and counts six asks of a busy worker.
+func TestStoreReadsSpendOneBudgetOfWaitingForTheWorkerPerRequest(t *testing.T) {
 	t.Parallel()
 	g, s := newHoldsGitHub(t), newHoldsStore(t)
 	pool := storetest.Open(t).Pool
@@ -562,6 +564,15 @@ func TestStoreReadsAskAHungOrBusyWorkerOncePerRequest(t *testing.T) {
 	}
 	var asked atomic.Int32
 	release := make(chan struct{})
+	answer := func(w http.ResponseWriter, r *http.Request, status conflicts.AncestryStatus) {
+		var req conflicts.AncestryRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"repo": req.Repo, "ancestor": req.Ancestor, "commit": req.Commit, "status": string(status)})
+	}
 	hung := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked.Add(1)
 		select {
@@ -570,51 +581,64 @@ func TestStoreReadsAskAHungOrBusyWorkerOncePerRequest(t *testing.T) {
 		}
 	}))
 	t.Cleanup(hung.Close)
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		select {
+		case <-r.Context().Done():
+			return
+		case <-release:
+			return
+		case <-time.After(2 * time.Second):
+		}
+		answer(w, r, conflicts.AncestryMissing)
+	}))
+	t.Cleanup(slow.Close)
 	t.Cleanup(func() { close(release) })
 	busy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked.Add(1)
-		var req conflicts.AncestryRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"repo": req.Repo, "ancestor": req.Ancestor, "commit": req.Commit, "status": string(conflicts.AncestryBusy)})
+		answer(w, r, conflicts.AncestryBusy)
 	}))
 	t.Cleanup(busy.Close)
+	oneReads := func(worker *conflicts.Client) func() *delivery.StoreReads {
+		shared := delivery.NewStoreReads(t.Context(), worker)
+		return func() *delivery.StoreReads { return shared }
+	}
 	for _, tc := range []struct {
-		name      string
-		server    *httptest.Server
-		perPair   bool
-		wantAsked int32
-		within    time.Duration
+		name               string
+		server             *httptest.Server
+		reads              func(worker *conflicts.Client) func() *delivery.StoreReads
+		minAsked, maxAsked int32
+		within             time.Duration
 	}{
-		{"a hung worker", hung, false, 1, 10 * time.Second},
-		{"a busy worker", busy, false, 1, 5 * time.Second},
-		{"a busy worker asked through new store reads for each pair, the control", busy, true, int32(len(commits)), 5 * time.Second},
-	} {
-		worker := conflicts.NewClient(tc.server.URL, tc.server.Client())
-		shared := delivery.NewStoreReads(worker)
-		asked.Store(0)
-		head, took := sixAsks(func() *delivery.StoreReads {
-			if tc.perPair {
-				return delivery.NewStoreReads(worker)
+		{"a hung worker", hung, oneReads, 1, 1, 9 * time.Second},
+		{"a worker that answers missing after 2s", slow, oneReads, 2, 3, 9 * time.Second},
+		{"a busy worker", busy, oneReads, 1, 1, 5 * time.Second},
+		{"a busy worker asked through new store reads for each pair under one request's budget", busy, func(worker *conflicts.Client) func() *delivery.StoreReads {
+			request := delivery.WithStoreReadBudget(t.Context())
+			return func() *delivery.StoreReads {
+				return delivery.NewStoreReads(delivery.WithStoreReadBudget(request), worker)
 			}
-			return shared
-		})
-		t.Logf("%s: six asks took %s and sent %v", tc.name, took.Round(time.Millisecond), head)
+		}, 1, 1, 5 * time.Second},
+		{"the control: a busy worker asked through new store reads for each pair with no request budget", busy, func(worker *conflicts.Client) func() *delivery.StoreReads {
+			return func() *delivery.StoreReads { return delivery.NewStoreReads(t.Context(), worker) }
+		}, int32(len(commits)), int32(len(commits)), 5 * time.Second},
+	} {
+		asked.Store(0)
+		head, took := sixAsks(tc.reads(conflicts.NewClient(tc.server.URL, tc.server.Client())))
+		got := asked.Load()
+		t.Logf("%s: six asks took %s, asked the worker %d times and sent %v", tc.name, took.Round(time.Millisecond), got, head)
 		if head != main {
 			t.Errorf("%s: head sent %v, want main's %v", tc.name, head, main)
 		}
-		if got := asked.Load(); got != tc.wantAsked {
-			t.Errorf("%s: the worker was asked %d times, want %d", tc.name, got, tc.wantAsked)
+		if got < tc.minAsked || got > tc.maxAsked {
+			t.Errorf("%s: the worker was asked %d times, want %d to %d", tc.name, got, tc.minAsked, tc.maxAsked)
 		}
 		if took >= tc.within {
 			t.Errorf("%s: six asks took %s, want under %s", tc.name, took, tc.within)
 		}
 	}
 	s.fetchByTheWindow(t, s.later)
-	reads := delivery.NewStoreReads(s.worker)
+	reads := delivery.NewStoreReads(t.Context(), s.worker)
 	missing := askThrough(t, g, s, pool, reads, s.absent)
 	held := askThrough(t, g, s, pool, reads, s.later)
 	if missing.requests.compares != 1 || held.requests != (holdsRequests{}) || held.answer != delivery.Holds {

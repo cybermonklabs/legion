@@ -471,7 +471,7 @@ func (c *ComparisonReader) holdOf(ctx context.Context, repo, commit, merge strin
 		return read
 	}
 	if c.storeReads == nil {
-		c.storeReads = delivery.NewStoreReads(c.server.Deps.ConflictWorker)
+		c.storeReads = delivery.NewStoreReads(ctx, c.server.Deps.ConflictWorker)
 	}
 	answer, err := c.server.Branches.CommitHolds(ctx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), c.storeReads, repo, commit, merge, Of(c.server).ResultsNow(), c.ReadOnly)
 	read := core.HoldRead{Answer: answer, NoReader: errors.Is(err, githubapp.ErrNoAppKey)}

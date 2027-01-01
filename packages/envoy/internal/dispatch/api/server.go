@@ -1111,12 +1111,13 @@ func liveUpgradeResolved(r *http.Request) {
 }
 
 // routeContext is the request context of a row of the route table, made in one copy of the
-// request: transaction tracking, as TrackTransactions marks it, and every call to GitHub the row
-// makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it. The results read tags its
-// own calls narrower (ResultsCaller, deriveCIResults).
+// request: transaction tracking, as TrackTransactions marks it, every call to GitHub the row makes
+// tagged as the API's (GitHubCaller), as TagGitHubCalls tags it, and one budget for waiting on the
+// merge window's Git store (delivery.WithStoreReadBudget). The results read tags its own calls
+// narrower (ResultsCaller, deriveCIResults).
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := githubrate.WithCaller(store.WithTurnRequest(poolguard.WithTransactionTracking(r.Context())), core.GitHubCaller)
+		ctx := githubrate.WithCaller(store.WithTurnRequest(poolguard.WithTransactionTracking(delivery.WithStoreReadBudget(r.Context()))), core.GitHubCaller)
 		handler(w, r.WithContext(webcaps.WithRequest(ctx, r)))
 	}
 }

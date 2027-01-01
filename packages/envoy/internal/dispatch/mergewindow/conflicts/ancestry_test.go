@@ -2,11 +2,14 @@ package conflicts_test
 
 import (
 	"bytes"
+	"context"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -226,16 +229,50 @@ func TestAncestryAnswersBusyAtOnceWithNoFreeSlotOrWhileItsStoreIsWritten(t *test
 		{"the store is being written", func() func() { return conflicts.HoldStoreWrite(t, h, "o/r") }},
 	} {
 		release := tc.hold()
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		asked := time.Now()
-		got := askAncestry(t, client, "o/r", g.merge, g.later)
+		got, err := client.Ancestry(ctx, conflicts.AncestryRequest{Repo: "o/r", Ancestor: g.merge, Commit: g.later})
 		waited := time.Since(asked)
+		cancel()
 		release()
-		if got != conflicts.AncestryBusy || waited >= time.Second {
-			t.Errorf("%s: the worker answered %q after %s, want %q at once", tc.name, got, waited, conflicts.AncestryBusy)
+		if err != nil || got != conflicts.AncestryBusy || waited >= time.Second {
+			t.Errorf("%s: the worker answered %q, %v after %s, want %q at once", tc.name, got, err, waited, conflicts.AncestryBusy)
 		}
 		if got := askAncestry(t, client, "o/r", g.merge, g.later); got != conflicts.AncestryHolds {
 			t.Errorf("%s: once released the worker answered %q, want %q", tc.name, got, conflicts.AncestryHolds)
 		}
+	}
+}
+
+// TestAncestryAsksNothingForARequestTheWorkerRefuses sends no call for a request with no exact
+// repository, or with ids that are not two full commit ids of one format, and answers missing, so
+// that request ends no caller's budget for the worker. The control: a valid request reaches the
+// worker, which here refuses it.
+func TestAncestryAsksNothingForARequestTheWorkerRefuses(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		http.Error(w, "refused", http.StatusBadRequest)
+	}))
+	t.Cleanup(server.Close)
+	client := conflicts.NewClient(server.URL, server.Client())
+	sha1, sha256 := strings.Repeat("a", 40), strings.Repeat("b", 64)
+	for _, req := range []conflicts.AncestryRequest{
+		{Repo: "o", Ancestor: sha1, Commit: sha1},
+		{Repo: "o/r", Ancestor: "abc123", Commit: sha1},
+		{Repo: "o/r", Ancestor: sha1, Commit: "HEAD"},
+		{Repo: "o/r", Ancestor: sha256, Commit: sha1},
+	} {
+		if got, err := client.Ancestry(t.Context(), req); err != nil || got != conflicts.AncestryMissing {
+			t.Errorf("Ancestry(%+v) = %q, %v, want %q with no error", req, got, err, conflicts.AncestryMissing)
+		}
+	}
+	if got := calls.Load(); got != 0 {
+		t.Errorf("the requests the worker refuses reached it %d times, want none", got)
+	}
+	if _, err := client.Ancestry(t.Context(), conflicts.AncestryRequest{Repo: "o/r", Ancestor: sha1, Commit: sha1}); err == nil || calls.Load() != 1 {
+		t.Errorf("a valid request answered error %v after %d calls, want the worker's refusal after one call", err, calls.Load())
 	}
 }
 

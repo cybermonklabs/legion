@@ -269,7 +269,7 @@ func TestAVerifiedCloseSequenceMovesTheTokenRequestToTheFirstColdClose(t *testin
 	}
 }
 
-func (rig *inclusionCloseRig) setupReports(t *testing.T, repo, reported, head, merge string, number, tasks int) {
+func (rig *inclusionCloseRig) setupReports(t *testing.T, repo, reported, head, merge string, number, tasks int) []string {
 	t.Helper()
 	response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": rig.Project, "title": fmt.Sprintf("Deliver %d pull requests", tasks), "spec": "A spec\n", "force": true}, "alice")
@@ -283,10 +283,12 @@ func (rig *inclusionCloseRig) setupReports(t *testing.T, repo, reported, head, m
 		planned[i] = apitest.CloseTask(names[i], map[string]any{"merges": true})
 	}
 	apitest.WantStatus(t, "register the task plan", rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": planned}), http.StatusOK)
+	attempts := make([]string, tasks)
 	for i, name := range names {
 		pull, receipt := number+i, uuid.NewString()
+		attempts[i] = uuid.NewString()
 		apitest.WriteHeadOnBase(t, rig.Database, repo, pull, reported, "open", rig.Issue, "main")
-		rig.SeedAttempt(t, name, uuid.NewString(), receipt, fmt.Sprintf(`{"repository":%q,"number":%d}`, repo, pull))
+		rig.SeedAttempt(t, name, attempts[i], receipt, fmt.Sprintf(`{"repository":%q,"number":%d}`, repo, pull))
 		apitest.SeedExec(t, rig.Database, "accept the exact earlier report before the pull request finalizes",
 			`update workflow_run_reports set commit_id = $2 where id = $1`, receipt, reported)
 		apitest.WriteKnownMergeOnBase(t, rig.Database, repo, pull, head, rig.Issue, "main", merge)
@@ -294,17 +296,12 @@ func (rig *inclusionCloseRig) setupReports(t *testing.T, repo, reported, head, m
 	}
 	rig.finalizedHead.Store(head)
 	rig.setRepositoryID(t, repo, apitest.InclusionRepoID)
+	return attempts
 }
 
-// TestAVerifiedCloseOfSixInclusionsWaitsForAHungWorkerOnce closes six tasks whose reports each need
-// an inclusion no close has read, past a worker that never answers. The first ask waits out its
-// bound; that ends the close's asks of the worker, so each later inclusion goes to GitHub at once.
-// The close ends well inside Dispatch's 25 s request bound, with main's requests and main's answer.
-func TestAVerifiedCloseOfSixInclusionsWaitsForAHungWorkerOnce(t *testing.T) {
-	t.Parallel()
-	const tasks = 6
-	s := newCloseStore(t)
-	var asked atomic.Int32
+func hungWorker(t *testing.T) (*conflicts.Client, *atomic.Int32) {
+	t.Helper()
+	asked := new(atomic.Int32)
 	release := make(chan struct{})
 	hung := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked.Add(1)
@@ -315,9 +312,23 @@ func TestAVerifiedCloseOfSixInclusionsWaitsForAHungWorkerOnce(t *testing.T) {
 	}))
 	t.Cleanup(hung.Close)
 	t.Cleanup(func() { close(release) })
-	main, head := newCloseSide(t, s, nil), newCloseSide(t, s, conflicts.NewClient(hung.URL, hung.Client()))
-	for _, one := range []closeSide{main, head} {
-		one.rig.setupReports(t, apitest.CloseRepo, s.reported, s.head, apitest.MergeCommit, inclusionPull, tasks)
+	return conflicts.NewClient(hung.URL, hung.Client()), asked
+}
+
+// TestAVerifiedCloseOfSixInclusionsWaitsForAHungWorkerOnce closes six tasks whose reports each need
+// an inclusion no close has read, past a worker that never answers. The first ask waits out the
+// request's budget, so each later inclusion goes to GitHub at once. The close ends well inside
+// Dispatch's 25 s request bound, with main's requests and main's answer: closed, each task
+// delivered.
+func TestAVerifiedCloseOfSixInclusionsWaitsForAHungWorkerOnce(t *testing.T) {
+	t.Parallel()
+	const tasks = 6
+	s := newCloseStore(t)
+	worker, asked := hungWorker(t)
+	main, head := newCloseSide(t, s, nil), newCloseSide(t, s, worker)
+	var attempts [2][]string
+	for j, one := range []closeSide{main, head} {
+		attempts[j] = one.rig.setupReports(t, apitest.CloseRepo, s.reported, s.head, apitest.MergeCommit, inclusionPull, tasks)
 	}
 	started := time.Now()
 	onMain := main.close(t, s)
@@ -325,10 +336,85 @@ func TestAVerifiedCloseOfSixInclusionsWaitsForAHungWorkerOnce(t *testing.T) {
 	started = time.Now()
 	onHead := head.close(t, s)
 	headTook := time.Since(started)
-	t.Logf("a close of %d inclusions: head took %s past a hung worker and sent %+v, main took %s and sent %+v",
-		tasks, headTook.Round(time.Millisecond), onHead.requests, mainTook.Round(time.Millisecond), onMain.requests)
+	t.Logf("a close of %d inclusions: head answered %d after %s past a hung worker and sent %+v, main answered %d after %s and sent %+v",
+		tasks, onHead.response.Code, headTook.Round(time.Millisecond), onHead.requests, onMain.response.Code, mainTook.Round(time.Millisecond), onMain.requests)
 	if onMain.requests.compares != tasks {
 		t.Fatalf("main sent %+v, want a compare for each of the %d inclusions", onMain.requests, tasks)
+	}
+	testserver.WantClosed(t, onMain.response, core.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, onHead.response, core.CloseOutcomeClosedForTest)
+	for j, one := range []closeSide{main, head} {
+		for _, attempt := range attempts[j] {
+			one.rig.requireDelivered(t, attempt, true)
+		}
+	}
+	if onHead.requests != onMain.requests {
+		t.Errorf("head sent %+v past the hung worker, want main's %+v", onHead.requests, onMain.requests)
+	}
+	if got := asked.Load(); got != 1 {
+		t.Errorf("head asked the hung worker %d times, want once: the first wait ends the request's budget", got)
+	}
+	if headTook >= 25*time.Second {
+		t.Errorf("head's close took %s, want it inside Dispatch's 25s request bound", headTook)
+	}
+}
+
+// TestAVerifiedCloseAndItsCheckReadWaitForAHungWorkerOnce closes an issue whose one close request
+// asks two readers for ancestry: the inclusion of the task's report in its merge, and the check
+// read, whose after_merge pass stands at a later commit of main that must hold the merge. Past a
+// worker that never answers, the request's one budget ends at the first wait, so the other reader
+// goes to GitHub at once. Head sends main's requests and answers as main does. Main's hold compare
+// is the control: it shows the check read asked a hold in the close.
+func TestAVerifiedCloseAndItsCheckReadWaitForAHungWorkerOnce(t *testing.T) {
+	t.Parallel()
+	const (
+		passed    = "8f0ecfb8a1ee42b3e6378561532842befd2946a3"
+		finalHead = "d093ac43495aed0f012614d6bc6462a6df7a01fc"
+		squash    = "4e9a0da6ec134ccbb4fac2b2b2ef657c36b32a4a"
+		later     = "5b1d4c0f2e8a7b6c9d3e1f0a2b4c6d8e0f1a3b5c"
+		check     = "c-after-merge"
+	)
+	var mu sync.Mutex
+	var compared [2][][2]string
+	compare := func(side int) func(base, head string) (int, string) {
+		return func(base, head string) (int, string) {
+			mu.Lock()
+			compared[side] = append(compared[side], [2]string{base, head})
+			mu.Unlock()
+			switch {
+			case base == finalHead && head == passed, base == "main" && (head == squash || head == later), base == later && head == squash:
+				return http.StatusOK, "behind"
+			default:
+				return http.StatusOK, "diverged"
+			}
+		}
+	}
+	worker, asked := hungWorker(t)
+	var closes [2]closed
+	var took [2]time.Duration
+	var askedInClose int32
+	for side, one := range []*conflicts.Client{nil, worker} {
+		rig, counter := newCountedInclusionCloseRig(t, one, compare(side))
+		rig.setupReport(t, apitest.CloseRepo, passed, finalHead, squash, inclusionPull)
+		rig.ApproveVerification(t, apitest.CiCheckBlock(check, `when="after_merge"`))
+		testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", later)
+		mu.Lock()
+		compared[side] = nil
+		mu.Unlock()
+		before, askedBefore, started := len(counter.Requests()), asked.Load(), time.Now()
+		response := rig.requestClose(t)
+		took[side] = time.Since(started)
+		closes[side] = closed{response: response, requests: closeRequestsSince(counter, before)}
+		askedInClose = asked.Load() - askedBefore
+	}
+	onMain, onHead := closes[0], closes[1]
+	mu.Lock()
+	mainCompared := slices.Clone(compared[0])
+	mu.Unlock()
+	t.Logf("a close and its check read: head answered %d after %s past a hung worker and sent %+v; main answered %d after %s, sent %+v and compared %v",
+		onHead.response.Code, took[1].Round(time.Millisecond), onHead.requests, onMain.response.Code, took[0].Round(time.Millisecond), onMain.requests, mainCompared)
+	if !slices.Contains(mainCompared, [2]string{finalHead, passed}) || !slices.Contains(mainCompared, [2]string{later, squash}) {
+		t.Fatalf("main's close compared %v, want the inclusion and the check read's hold each compared in the one close", mainCompared)
 	}
 	if onHead.response.Code != onMain.response.Code {
 		t.Errorf("head's close answered %d and main's %d, want main's answer:\n%s", onHead.response.Code, onMain.response.Code, onHead.response.Body)
@@ -336,11 +422,11 @@ func TestAVerifiedCloseOfSixInclusionsWaitsForAHungWorkerOnce(t *testing.T) {
 	if onHead.requests != onMain.requests {
 		t.Errorf("head sent %+v past the hung worker, want main's %+v", onHead.requests, onMain.requests)
 	}
-	if got := asked.Load(); got != 1 {
-		t.Errorf("head asked the hung worker %d times, want once: the first wait ends the close's asks", got)
+	if askedInClose != 1 {
+		t.Errorf("head's close asked the hung worker %d times, want once: the close's readers share the request's budget", askedInClose)
 	}
-	if headTook >= 25*time.Second {
-		t.Errorf("head's close took %s, want it inside Dispatch's 25s request bound", headTook)
+	if took[1] >= 25*time.Second {
+		t.Errorf("head's close took %s, want it inside Dispatch's 25s request bound", took[1])
 	}
 }
 

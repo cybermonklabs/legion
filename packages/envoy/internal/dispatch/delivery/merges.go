@@ -334,38 +334,69 @@ func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, m
 
 const storeReadBound = 5 * time.Second
 
-// StoreReads asks the merge window's Git store (conflicts.Client.Ancestry) whether one commit's
-// history holds another, for the pairs of one request: the inclusions of one close, or the pairs of
-// one results read. The store answers with no GitHub request and no token where it holds both
-// commits. The first ask of the request that fails, answers late or finds the worker busy ends the
-// request's asks of the worker: each later pair goes to GitHub at once, so a hung or busy worker
-// costs a request at most one wait of storeReadBound. A nil StoreReads, or one with no worker, is no
-// store.
-type StoreReads struct {
-	worker *conflicts.Client
+type storeReadBudget struct {
+	waited atomic.Int64
 	ended  atomic.Bool
 }
 
-// NewStoreReads returns the store reads of one request through worker; a nil worker is no store.
-func NewStoreReads(worker *conflicts.Client) *StoreReads {
-	return &StoreReads{worker: worker}
+type storeReadBudgetKey struct{}
+
+// WithStoreReadBudget gives the request ctx serves one budget for waiting on the merge window's Git
+// store, which every StoreReads made under it shares (NewStoreReads): the inclusions of a close and
+// the check reads of its every attempt, or each issue's reads of a write that closes several. A ctx
+// that carries a budget keeps it.
+func WithStoreReadBudget(ctx context.Context) context.Context {
+	if _, held := ctx.Value(storeReadBudgetKey{}).(*storeReadBudget); held {
+		return ctx
+	}
+	return context.WithValue(ctx, storeReadBudgetKey{}, &storeReadBudget{})
+}
+
+// StoreReads asks the merge window's Git store (conflicts.Client.Ancestry) whether one commit's
+// history holds another. The store answers with no GitHub request and no token where it holds both
+// commits. Its asks draw on one budget: the request's (WithStoreReadBudget), or their own where they
+// are made outside one. The budget is storeReadBound of waiting for the worker, summed over every
+// ask; an ask that fails, runs out of the budget or finds the worker busy ends it. Each later pair
+// then goes to GitHub at once, so a slow, hung or busy worker delays a request by storeReadBound at
+// most. A nil StoreReads, or one with no worker, is no store.
+type StoreReads struct {
+	worker *conflicts.Client
+	budget *storeReadBudget
+}
+
+// NewStoreReads returns store reads through worker under the budget ctx carries, or under a budget
+// of their own where ctx carries none. A nil worker is no store.
+func NewStoreReads(ctx context.Context, worker *conflicts.Client) *StoreReads {
+	budget, held := ctx.Value(storeReadBudgetKey{}).(*storeReadBudget)
+	if !held {
+		budget = &storeReadBudget{}
+	}
+	return &StoreReads{worker: worker, budget: budget}
 }
 
 // Holds answers whether commit's history holds ancestor in repoFull from the merge window's Git
 // store alone. known is false where it cannot answer: no worker, no store of the repository, a
-// commit the store lacks, a worker that fails, refuses, is busy or answers late, or an earlier ask of
-// the request that did. The caller then asks GitHub as it does with no store; a commit the store
-// lacks waits for the merge window's own fetch, which this read never starts. The worker keeps its
-// stores under the lowercased names the merge window is given, so the repository is sent lowercased.
+// commit the store lacks, a worker that fails, refuses, is busy or answers late, or a budget an
+// earlier ask ended or spent. The caller then asks GitHub as it does with no store; a commit the
+// store lacks waits for the merge window's own fetch, which this read never starts. The worker keeps
+// its stores under the lowercased names the merge window is given, so the repository is sent
+// lowercased.
 func (s *StoreReads) Holds(ctx context.Context, repoFull, ancestor, commit string) (holds, known bool) {
-	if s == nil || s.worker == nil || s.ended.Load() {
+	if s == nil || s.worker == nil || s.budget.ended.Load() {
 		return false, false
 	}
-	ctx, cancel := context.WithTimeout(ctx, storeReadBound)
+	left := storeReadBound - time.Duration(s.budget.waited.Load())
+	if left <= 0 {
+		s.budget.ended.Store(true)
+		return false, false
+	}
+	asked, cancel := context.WithTimeout(ctx, left)
 	defer cancel()
-	status, err := s.worker.Ancestry(ctx, conflicts.AncestryRequest{Repo: strings.ToLower(repoFull), Ancestor: ancestor, Commit: commit})
+	started := time.Now()
+	status, err := s.worker.Ancestry(asked, conflicts.AncestryRequest{Repo: strings.ToLower(repoFull), Ancestor: ancestor, Commit: commit})
+	s.budget.waited.Add(int64(time.Since(started)))
 	if err != nil {
-		s.ended.Store(true)
+		s.budget.ended.Store(true)
 		slog.DebugContext(ctx, "dispatch: the merge window store did not answer a commit's ancestry",
 			append([]any{"repo", repoFull, "ancestor", ancestor, "commit", commit}, apirefusal.LogFields(err)...)...)
 		return false, false
@@ -376,7 +407,7 @@ func (s *StoreReads) Holds(ctx context.Context, repoFull, ancestor, commit strin
 	case conflicts.AncestryDoesNotHold:
 		return false, true
 	case conflicts.AncestryBusy:
-		s.ended.Store(true)
+		s.budget.ended.Store(true)
 	}
 	return false, false
 }

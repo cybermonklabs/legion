@@ -40,8 +40,13 @@ type ancestryAnswer struct {
 const ancestryBound = 5 * time.Second
 
 // Ancestry answers req from the worker's store of the repository, which the merge window's own
-// fetches fill. The worker never fetches objects for this request.
+// fetches fill. The worker never fetches objects for this request. A request the worker refuses, one
+// with no exact repository or with ids that are not two full commit ids of one format, answers
+// AncestryMissing with no call.
 func (c *Client) Ancestry(ctx context.Context, req AncestryRequest) (AncestryStatus, error) {
+	if CheckRepo(req.Repo) != nil || !reviewCommit(req.Commit, req.Commit) || !reviewCommit(req.Ancestor, req.Commit) {
+		return AncestryMissing, nil
+	}
 	var got ancestryAnswer
 	if err := c.post(ctx, "/v1/ancestry", req, &got); err != nil {
 		return "", err

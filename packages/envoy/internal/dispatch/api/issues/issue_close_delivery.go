@@ -33,7 +33,7 @@ func (s *Server) readCloseMergeInclusions(ctx context.Context, issue string, exp
 	}
 	sought := make(map[workflowstore.MergeInclusion]bool)
 	answers := make(map[workflowstore.MergeInclusion]bool)
-	reads := delivery.NewStoreReads(s.Deps.ConflictWorker)
+	reads := delivery.NewStoreReads(ctx, s.Deps.ConflictWorker)
 	for i := range workflow.Tasks {
 		slot := &workflow.Tasks[i]
 		attempt := workflow.TaskResultAttempt(slot)
