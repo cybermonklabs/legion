@@ -89,7 +89,7 @@ type outbox struct {
 	readiedMu             sync.Mutex
 	readied               map[int64][]claim.Token
 	handoverReadMu        sync.Mutex
-	handoverRead          map[int64]bool
+	handoverRead          map[int64]string
 	supervisor            *supervisor
 	trees                 outboxTrees
 	tokens                appauth.Tokens
@@ -2080,31 +2080,32 @@ func (r *outbox) handoverFact(ctx context.Context, row record.OutboxRow, payload
 	}
 	fact.TodoMoveSeq = move
 	if r.prepareHandover != nil {
-		prepared, err := r.prepareHandover(ctx, fact, r.handoverReadAnswered(row.ID))
+		prepared, err := r.prepareHandover(ctx, fact, r.handoverReadAnswered(row.ID, fact.ResolvedRepo))
 		if err != nil {
 			return fact, fmt.Errorf("prepare the hand-over of %s: %w", issue, err)
 		}
 		if prepared.RepositoryRead != nil || prepared.RepositoryRefusalKind == intake.RefusedByGitHub {
-			r.markHandoverRead(row.ID)
+			r.markHandoverRead(row.ID, fact.ResolvedRepo)
 		}
 		fact = prepared
 	}
 	return fact, nil
 }
 
-func (r *outbox) handoverReadAnswered(row int64) bool {
+func (r *outbox) handoverReadAnswered(row int64, repo string) bool {
 	r.handoverReadMu.Lock()
 	defer r.handoverReadMu.Unlock()
-	return r.handoverRead[row]
+	read, marked := r.handoverRead[row]
+	return marked && strings.EqualFold(read, repo)
 }
 
-func (r *outbox) markHandoverRead(row int64) {
+func (r *outbox) markHandoverRead(row int64, repo string) {
 	r.handoverReadMu.Lock()
 	defer r.handoverReadMu.Unlock()
 	if r.handoverRead == nil {
-		r.handoverRead = map[int64]bool{}
+		r.handoverRead = map[int64]string{}
 	}
-	r.handoverRead[row] = true
+	r.handoverRead[row] = repo
 }
 
 func (r *outbox) forgetHandoverRead(row int64) {
