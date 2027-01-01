@@ -122,6 +122,7 @@ func init() {
 	read("/issues/{key}/comments", "/issues/$issue/comments", `\bfrom\s+comment_watermarks\b`)
 	read("/issues/{key}/comment-threads", "/issues/$issue/comment-threads", `\bfrom\s+comment_watermarks\b`)
 	read("/issues/{key}/handoffs", "/issues/$issue/handoffs", `\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\b`)
+	read("/issues/{key}/handoff-list", "/issues/$issue/handoff-list", `\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1`)
 	copyRead("/issues/{key}/handoffs/bodies", "/issues/{key}/handoffs/bodies", "")
 	copyRead("/projects/{key}/spec-check-results", "/projects/{key}/results", "/projects/$project/spec-check-results?commit=0123456789abcdef0123456789abcdef01234567")
 	read("/projects/{key}/spec-check-run-reads", "/projects/$project/spec-check-run-reads?commit=0123456789abcdef0123456789abcdef01234567", `\bfrom\s+spec_check_run_reads\s+where\s+project_key\b`)
