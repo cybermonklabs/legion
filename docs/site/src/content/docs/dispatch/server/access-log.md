@@ -88,6 +88,8 @@ Each of these reads is a `GET`, so to count the calls of a `GET` route, add its 
 Dashboard pages, the dashboard files of the process's own build, health checks and metrics scrapes write no access line, so that they do not bury the callers; a page or file request refused for its `X-Forwarded-For` does write one.
 A request under `/assets/` for a file that the process's own build does not have writes one, under the route `/assets/`, when Dispatch looks for the file among those of other builds, which the database keeps.
 Its `path` keeps the file's name, which a build gave it, and holds `{path}` in the place of anything else.
+A read of a script's source map writes one under the route `/assets/{chunk}.js.map`, and names its caller as the line of an API route does.
+The `path` of that line is `/assets/{chunk}.js.map`, without the script's name.
 A missing line does not prove that a request never arrived: the `403` for a cookie write from another origin or at a former address, the `421` for a wrong host in local sign-in mode, the `503 NOT_READY` of a process that is starting or stopping, and the `307` that Go's request router gives an unclean path or one without its trailing slash come before any route and write none.
 The `410 API_V1_ENDED` for a request under `/api/v1` that no route serves, and the `410 API_ROUTE_ENDED` for a route that `/api/v2` has no longer, write one under the route `unmatched`, so that its `address` and `user_agent` show what still sends it.
 On a line whose `caller_kind` is `session`, the session id is the caller's own text unless `credential` starts with `broker-token:`.
@@ -279,7 +281,7 @@ So does `GET /api/v2/issues/{key}/close`, which compares the issue's checks with
 | Read | Declared bound |
 | --- | --- |
 | `GET /api/v1/issues/{key}` and `GET /api/v2/issues/{key}` | 90 s |
-| `GET /api/v1/issues` at a past time | 77 s |
+| `GET /api/v1/issues`, `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` at a past time | 77 s |
 | `GET /api/v1/issues/{key}/comments` at a past time | 118 s |
 | `GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks` and `GET /api/v2/issues/{key}/close` | 208 s |
 | `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes` | 80 s |

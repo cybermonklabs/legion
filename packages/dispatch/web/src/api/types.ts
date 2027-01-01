@@ -261,8 +261,6 @@ export type {
   CreateBroadcastV2Input,
   CreatedAgentToken,
   CreatePriorityInput,
-  DeliverySettings,
-  DeliverySettingsInput,
   Member,
   PageOfArtifactV2,
   PageOfPersonNode,
