@@ -557,8 +557,10 @@ Dispatch stores command-bar runs separately from short answers.
 The creator reads a run with `GET /api/v2/going-runs/{id}` and stops it with `PUT /api/v2/going-runs/{id}/state` and the JSON body `{"state":"stopped"}`.
 The stop releases the worker's lease before returning.
 While every project is public, each credential of the creator that holds the person scope can do so.
-Once a project is private, only the creator at their own sign-in and the personal token that asked the run can, and only while they see each project that the run, or a run that it continues, names.
+Once a project is private, only the creator at their own sign-in and the personal token that asked the run can, and only while they see each project that the run, or a run that it continues, names or was given something of.
 The token also loses its runs while its own list names a private project that the creator does not see, whatever each run names, because a reply can hold that project's words.
+A limited member is held to this while every project is public too.
+They get no run that does not say what it was given, as a run of an earlier version of Dispatch does not, and none that continues one.
 Everybody else gets the answer for a missing run, because a run answers with all that the credential which started it may read, whichever project it was asked in.
 To reconnect to a run's events, send `Last-Event-ID` on `GET /api/v2/going-runs/{id}/events`.
 
@@ -625,7 +627,6 @@ order:
   (while this build's receipt is missing),
   `pass workflow-step-order-fill` (until the fill is done),
   `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
-  `pass decisions-phase-1` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.
@@ -987,7 +988,7 @@ update comment_fallback_copies set settled_at = now() where settled_at is null;
 
 `envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 125 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, every one of them can lag: the outbox, live pages, push messages, the merge window, the search worker, the file text extractor, the keyword fill, the suggestion outcomes, the private-projects list and the event store's projects. The first failure logs at WARN and the read that ends them at INFO.
 
-`envoy_dispatch_search_queue_wake_read_failures_total` counts the reads of whether the search queue holds a row that failed or ran past 500 ms. Each process makes one every 500 ms, after it has read the event log, unless an event has woken the readers of that queue meanwhile. While this counter rises, look for a session that locks `search_items_queue`, or for dead rows in it that no vacuum could remove. After each failed read the process wakes the search worker and the file text extractor, which then look for themselves. It logs as the counter above does.
+`envoy_dispatch_search_queue_wake_read_failures_total` counts the reads of whether the search queue holds a row that failed or ran past 400 ms. Each process makes one every 500 ms, after it has read the event log, unless an event has woken the readers of that queue meanwhile. While this counter rises, look for a session that locks `search_items_queue`, or for dead rows in it that no vacuum could remove. After each failed read the process wakes the search worker and the file text extractor, which then look for themselves. It logs as the counter above does.
 
 `envoy_dispatch_delivery_changes_waiting_oldest_seconds` is how long the oldest row of `delivery_changes_pending` has waited for its [move into the delivery change log](/legion/dispatch/server/background-loops/#the-delivery-change-log), 0 when none waits. Only a process of an earlier release, during a roll, adds such rows. Each process whose roles include `worker` reads it every ten seconds, and leaves it out before its first read and after one that failed. It rises while a write of a pull request or a CI run stays open. Live pages do not wait for that move.
 
@@ -1146,7 +1147,7 @@ its first reading, and after GitHub no longer has the repository it read before.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
   (the import a push of a source's branch starts counts as `architecture_import` too),
-  `ci_reconcile` and `ci_verify` (the legacy polling loops),
+  `ci_reconcile` and `ci_verify` (the legacy polling loops), `app_coverage` (the delivery reconcile's App coverage check),
   `ci_repair` (the [CI repair](/legion/dispatch/server/ci-repair/) the delivery reconcile's pass
   runs), `parent_pull_requests` (the delivery reconcile's hourly read of the pull requests of a
   fork's parent, with the fork's token), `merge_window` (the
@@ -1883,10 +1884,9 @@ files and configuration that its servers will use:
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
    the `person_answers` fill, the workflow step order fill, the workflow task attempt keys fill,
-   the decisions step's first phase, the parent status repair (with a project in
-   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the dashboard assets'
-   publication and pruning. It logs how many asks are outside the anchor artifact index, zero
-   included. After the release passes, it builds the
+   the parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
+   project owners pass, and the dashboard assets' publication and pruning. It logs how many asks
+   are outside the anchor artifact index, zero included. After the release passes, it builds the
    search indexes where any is missing and the search table holds at most 64 MiB, and otherwise
    leaves them to the new worker processes, which build them in the background once they are ready; a
    failed build is logged and does not fail `migrate`. A failed migration, pass, count,
@@ -2153,7 +2153,7 @@ What most of the release passes leave, and how some of them fail:
   batches of up to 1,000 documents. A document with no stored count is counted when it is read, so
   the fill changes no answer. No table can say when the fill is done, because a document made
   later with no version also has no stored count, so the pass records a receipt in
-  `release_pass_receipts` for this build, as the decisions step's first phase does.
+  `release_pass_receipts` for this build.
 - The `person_answers` fill writes the row of each answer and each reply stored before the table's
   triggers. `GET /api/v1/me/answers` and `GET /api/v2/me/answers` would leave such an item out
   without its row. It commits up to 1,000 rows at a time, and a run that stops halfway goes on from
@@ -2207,8 +2207,8 @@ What most of the release passes leave, and how some of them fail:
   ```
 
   Run `envoy-dispatch migrate` successfully before resuming replication apply and serving.
-- The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
-  and this build. The build is the name the build claims for itself: the stamped commit; in a build
+- Each receipt in `release_pass_receipts` is keyed by the pass and the build. The build is the
+  name the build claims for itself: the stamped commit; in a build
   that was not stamped, its Go build ID, when the first note of the executable's ELF
   `.note.go.buildid` section and the first Go build ID note behind its `PT_NOTE` program headers
   (the note `go tool buildid` reads) hold the same ID, that ID has the four 20-character chunks a
@@ -2227,10 +2227,8 @@ What most of the release passes leave, and how some of them fail:
   Two builds stamped with one commit share their receipts, and so do two unstamped builds that are
   each named by one build ID: two links with one hand-set `-buildid` of that shape, and a binary
   and its `strip`ped copy, which keep one build ID.
-  It records the receipt even when nothing was owed. Readiness reads this build's receipt, not
-  whether the earlier version has written more asks since; the serving server's decisions loop
-  takes those asks once its gate opens. An image rollback leaves the receipts in place, and the
-  table's down migration refuses to drop it once it holds a receipt.
+  An image rollback leaves the receipts in place, and the table's down migration refuses to drop it
+  once it holds a receipt.
 - The parent status repair runs on every run with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, also where this build's receipt is recorded already: it
   reopens each closed issue of a listed project with an open issue below it
@@ -2650,7 +2648,8 @@ the same list.
 [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list its routes. An answer of theirs
 carries a `Deprecation` header and a `Link` header (`rel="successor-version"`)
 naming the `/api/v2` route that answers for it, or `GET /api/v2`. The web app sets no `User-Agent` of its own: its requests carry its
-browser's, so the access log names the web app at most by its build, in `web_build`.
+browser's, so the access log names the web app by the fields that its page gives:
+[`web_build`, `web_browser`, `web_tab` and `web_read`](/legion/dispatch/server/access-log/).
 
 The routes of `/api/v1` go one by one. A request under `/api/v1` that no route serves answers
 `410 API_V1_ENDED`. Its `error` names the request, points to `GET /api/v2` and says how to update

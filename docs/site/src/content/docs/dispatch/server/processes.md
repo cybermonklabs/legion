@@ -19,7 +19,7 @@ Before deploying this version, deploy `legion-envoy-v64.4.0` or a later release,
 The bridge supports the room bus, the room state row and the owner fence while still serving beside its predecessor.
 Check each process's commit through `/healthz` to confirm that every process runs the bridge.
 This version removes PostgreSQL room state, query and issue notifications, so rollback requires a release that holds the bridge.
-An open page shows changes made by `premortem-convert`, `backfill-block-ids`, `restore-answered-asks`, `convert-decisions`, `backfill-anchor-blocks` or the parent status repair in `migrate` within 15 seconds through the periodic reread.
+An open page shows changes made by `premortem-convert`, `backfill-block-ids`, `backfill-anchor-blocks` or the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
 Do not roll Dispatch back past `legion-envoy-v82.0.0` (`b19cafb0efc1`), the deployment's rollback floor; fix forward instead.
 A build without cybermonklabs/legion#20052 changes the revision of a comment when a session follows or leaves its thread, so it refuses a move that names the comment's earlier revision.
