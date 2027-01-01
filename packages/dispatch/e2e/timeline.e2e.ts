@@ -454,7 +454,7 @@ test("the timeline reads hours against estimates, forecasts what is still expect
 });
 
 // SLOW(>=2s): seeds two tasks, a run, a pull request and a missed due date; reads under forced colours.
-test("under forced colours runs, the now line and arrows are in the system's text colour, the bars that make the issue late in its highlight, and a pull request in its link colour", async ({
+test("under forced colours runs, the now line, arrows and the focused row's ring are in the system's text colour, the bars that make the issue late in its highlight, and a pull request in its link colour", async ({
   browser,
 }) => {
   await createProject({ key: "TLK", name: "Timeline forced colours" });
@@ -524,6 +524,22 @@ test("under forced colours runs, the now line and arrows are in the system's tex
       pull: paint.linkText,
       run: paint.canvasText,
     });
+    await row(page, "t1").focus();
+    const rings = await timeline(page).evaluate((section) =>
+      ["t1", "t2"].map((key) => {
+        const shape = section.querySelector(`[data-timeline-task="${key}"]`);
+        if (shape === null) return null;
+        const { outlineColor, outlineStyle } = getComputedStyle(shape);
+        return { outlineColor, outlineStyle };
+      })
+    );
+    expect(
+      rings,
+      "under forced colours the focused row draws no ring in the system's text colour, or a row without the focus draws one"
+    ).toEqual([
+      { outlineColor: paint.canvasText, outlineStyle: "solid" },
+      { outlineColor: expect.any(String), outlineStyle: "none" },
+    ]);
     await page.emulateMedia({ forcedColors: "none" });
   } finally {
     await context.close();
