@@ -109,7 +109,6 @@ func StartClusterPart(t testing.TB, n, running int) *Cluster {
 func (c *Cluster) awaitInitial(t testing.TB) {
 	t.Helper()
 	began := observeBegin()
-	c.AwaitReady(t)
 	if began.IsZero() {
 		return
 	}
