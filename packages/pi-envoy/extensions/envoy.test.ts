@@ -3942,6 +3942,141 @@ describe("envoy OMP extension", () => {
     expect(delivery.answers).toEqual(["received", "received", "received"]);
   });
 
+  test("sixteen Sends held behind a first one whose save fails fill a consumer that lets 16 wait unacknowledged, are reported as 16 within 30 s, and the seventeenth comes once after the save answers", async () => {
+    const limit = 16;
+    const id = (index: number) => `77777777-7777-4777-8777-${String(index).padStart(12, "0")}`;
+    const body = (index: number) => `Held Send ${index}`;
+    const messages = Array.from({ length: limit + 1 }, (_, index) => id(index));
+    const reports: { readonly at: number; readonly count: unknown; readonly reason: unknown }[] =
+      [];
+    const { accepts, agent, context, delivered, fixture, sends } = await bootDirectSession(
+      "held-consumer-limit",
+      {
+        accept: (_count, messageID) => ({
+          accepted: true,
+          body: body(messages.indexOf(messageID)),
+        }),
+        idle: () => true,
+        dispatch: async (url, init) => {
+          if (init?.method !== "PATCH" || url.pathname !== "/api/v2/agents/ses_delivery") {
+            return undefined;
+          }
+          const { held_messages: held } = JSON.parse(init.body?.toString() ?? "{}");
+          reports.push({ at: Date.now(), count: held?.count, reason: held?.reason });
+          return Response.json({ outcome: "changed" });
+        },
+      }
+    );
+    const inbox = "_INBOX.held-consumer-limit.";
+    const answersOf = (...kinds: string[]) =>
+      natsState.published
+        .filter(
+          ({ subject, data }) =>
+            subject.startsWith(inbox) && kinds.includes(new TextDecoder().decode(data))
+        )
+        .map(({ subject }) => subject.slice(inbox.length));
+    let offered = 0;
+    const consumer = (): void => {
+      for (const [index, messageID] of messages.entries()) {
+        if (index < offered) continue;
+        if (offered - new Set(answersOf("done", "nak")).size >= limit) return;
+        agent.push(
+          directDispatchEnvelope("steer", `held-limit-${index}`, { messageID }),
+          `${inbox}${index}`
+        );
+        offered += 1;
+      }
+    };
+    const accepted = (index: number) =>
+      accepts.filter(({ path }) => path === `/api/v1/messages/${id(index)}/deliveries/1/accept`)
+        .length;
+    const push = fixture.entries.push;
+    const unsaved = Promise.withResolvers<void>();
+    const append = spyOn(fixture.entries, "push").mockImplementation((...entries) => {
+      if (
+        entries.some(
+          (entry) =>
+            entry.customType === HOST_RECORD_ENTRY && JSON.stringify(entry.data).includes(id(0))
+        )
+      ) {
+        unsaved.resolve();
+        throw new Error("the first Send's attempt could not be written");
+      }
+      return push.apply(fixture.entries, entries);
+    });
+    const times = { held: 0, saved: 0 };
+    const whileHeld = { offered: 0, settled: 0, lastAccepted: 0 };
+    try {
+      await until("the start's report", () => reports.length > 0);
+      await onPassClock(async (clock) => {
+        consumer();
+        await clock.waitOn("the first Send's attempt to fail its save", unsaved.promise);
+        times.held = clock.now();
+        await clock.steppingUntil(
+          "the report of the held Sends",
+          () => reports.length > 1,
+          30_000,
+          250
+        );
+        await clock.steps(10_000, 250);
+        consumer();
+        whileHeld.offered = offered;
+        whileHeld.settled = answersOf("done", "nak").length;
+        whileHeld.lastAccepted = accepted(limit);
+        append.mockRestore();
+        times.saved = clock.now();
+        for (const [index] of messages.entries()) {
+          await clock.stepping(
+            `Send ${index} to be handed to the host`,
+            delivered(index + 1),
+            60_000,
+            250
+          );
+          const message = {
+            content: [{ text: body(index), type: "text" }],
+            role: "user",
+            timestamp: 100 + index,
+          };
+          await clock.run(
+            `the host's events of Send ${index}`,
+            (async () => {
+              await fixture.handlers.get("message_start")?.({ message }, context);
+              await fixture.handlers.get("message_end")?.({ message }, context);
+            })()
+          );
+          await clock.steppingUntil(
+            `the answer done to Send ${index}`,
+            () => answersOf("done").includes(String(index)),
+            60_000,
+            250
+          );
+          consumer();
+        }
+        await clock.steppingUntil(
+          "the report after the save",
+          () => reports.at(-1)?.count === 0,
+          60_000,
+          250
+        );
+        await clock.steps(60_000, 1_000);
+      });
+    } finally {
+      append.mockRestore();
+    }
+    const [start, held, ...after] = reports;
+    expect(start?.count).toBe(0);
+    expect(held).toMatchObject({ count: limit, reason: "record_unsaved" });
+    expect(Number(held?.at) - times.held).toBeGreaterThanOrEqual(10_000);
+    expect(Number(held?.at) - times.held).toBeLessThanOrEqual(30_000);
+    expect(whileHeld).toEqual({ offered: limit, settled: 0, lastAccepted: 0 });
+    expect(after.at(-1)?.count).toBe(0);
+    expect(after.every(({ at }) => at > times.saved)).toBe(true);
+    expect(messages.map((_, index) => accepted(index))).toEqual(messages.map(() => 1));
+    expect(sends.map(({ content }) => content)).toEqual(messages.map((_, index) => body(index)));
+    expect(answersOf("nak")).toEqual([]);
+    await shutdownOnFakeClock(() => fixture.handlers.get("session_shutdown")?.({}, context));
+  });
+
   test.each([
     ["refuses", () => Response.json({ code: "UNAVAILABLE", error: "starting" }, { status: 503 })],
     ["does not answer", () => new Promise<Response>(() => undefined)],
