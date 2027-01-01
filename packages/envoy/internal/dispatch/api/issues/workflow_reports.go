@@ -409,7 +409,7 @@ func (s *Server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 	launch, err := readReportSubmissionLaunch(ctx, pool, target, int64(input.Launch))
 	stop()
 	if errors.Is(err, legionkit.ErrReportMissing) {
-		err = missingReport(ctx, writer, project)
+		err = missingReport(ctx, writer, project, legionkit.ErrReportMissing)
 	}
 	if err != nil {
 		return err
@@ -423,9 +423,9 @@ func (s *Server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 	return nil
 }
 
-func missingReport(ctx context.Context, writer core.IssueWriter, project string) error {
+func missingReport(ctx context.Context, writer core.IssueWriter, project string, missing error) error {
 	if core.ProjectSeen(ctx)(project) || writer.ProvesProjectDaemon(project) {
-		return legionkit.ErrReportMissing
+		return missing
 	}
 	return core.ErrReportSession
 }
