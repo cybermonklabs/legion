@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -37,8 +38,11 @@ type searchPools struct {
 	Source       string
 	PreparationS float64
 	Bytes        int64
+	Phrases      []searchPhrasePool
+	Reading      *searchPhraseReading
 	prepared     bool
 	availability []searchAvailability
+	phraseRows   []float64
 }
 
 func loadSearchPools(ctx context.Context, conn *pgx.Conn, profile searchProfile, progress func(step string)) (_ *searchPools, err error) {
@@ -100,6 +104,11 @@ func loadSearchPools(ctx context.Context, conn *pgx.Conn, profile searchProfile,
 			return nil, err
 		}
 	}
+	if profile.Quotes != nil {
+		if err := p.pickPhrases(ctx, tx, *profile.Quotes, begin); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
@@ -149,10 +158,11 @@ func (p *searchPools) pickTerms(ctx context.Context, tx pgx.Tx, profile searchPr
 	rows, err := tx.Query(ctx, `with classed as (
 		select word, width_bucket(items::float8 / $1::float8, $2::float8[]) + 1 as class from loadtest_search_words
 		where word ~ '^[a-z]+$' and tsvector_to_array(to_tsvector('pg_catalog.english', word)) = array[word]
+			and word <> all (tsvector_to_array(to_tsvector('pg_catalog.english', $4)))
 	), ranked as (
 		select word, class, row_number() over (partition by class order by md5(word), word) as at from classed
 	)
-	select word, class from ranked where at <= $3 order by class, at`, p.Items, profile.Limits, searchPoolLimit)
+	select word, class from ranked where at <= $3 order by class, at`, p.Items, profile.Limits, searchPoolLimit, strings.Join(scrubWords, " "))
 	if err != nil {
 		return err
 	}
