@@ -587,7 +587,7 @@ class PackagePartsStepTest(BuildAndTestStep):
         workspace = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.temp)))
         (workspace / ".github/scripts").mkdir(parents=True)
         (workspace / ".github/scripts/ci-required.py").write_text("print('//:selected_test')\n")
-        skipped = dict(LEGION_PLAN_RESULT="skipped", LEGION_PART_RESULT="skipped", LEGION_BUILD_SERVICE="true")
+        skipped = dict(LEGION_PLAN_RESULT="skipped", LEGION_PART_RESULT="skipped")
         for given, error in ((dict(skipped, LEGION_ONE_JOB="true"), None),
                              (dict(skipped, LEGION_ONE_JOB="false"), "Expected a successful plan"),
                              (dict(skipped, LEGION_ONE_JOB=""), "Expected a successful plan")):

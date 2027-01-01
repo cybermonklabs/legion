@@ -679,8 +679,9 @@ def blob_texts(objects):
 
 def graph_inputs(commit):
     """The mode and object of each path of commit's tree, the key of commit's inputs of the graph, and the files that
-    Bazel reads outside the packages of the graph: the module and Bazel files and each file that the module files or a
-    module extension name, also by a label relative to the extension's package."""
+    Bazel reads outside the packages of the graph: the module and Bazel files and each file that the module files, a
+    module extension or a repository rule name, also by a label relative to the .bzl file's package. Bazel records no
+    read of a file that a repository rule only runs or takes as an attribute."""
     entries = {}
     for row in git('ls-tree', '-rz', '--full-tree', commit).split('\0')[:-1]:
         metadata, _, path = row.partition('\t')
@@ -692,7 +693,7 @@ def graph_inputs(commit):
     named = set()
     for path in modules + starlark:
         text = texts[entries[path][1]]
-        if path in modules or 'module_extension(' in text:
+        if path in modules or 'module_extension(' in text or 'repository_rule(' in text:
             named.update(f'{package}/{name}'.lstrip('/')
                          for package, name in re.findall(r'"(?:@@|@)?//([^":\s]*):([^"\s]+)"', text))
             named.update(f'{path.rpartition("/")[0]}/{name}'.lstrip('/') for name in re.findall(r'":([^":\s]+)"', text))

@@ -863,6 +863,7 @@ class QueueHopTest(unittest.TestCase):
         for name, (context, planned, one_job) in cases.items():
             with self.subTest(name):
                 self.assertEqual(planned, truthy(Expression(prepare["if"], context).evaluate()))
+                context["needs"] = {"prepare-packages": {"result": "success" if planned else "skipped"}}
                 self.assertIs(one_job, interpolate(ci["env"].get("LEGION_ONE_JOB"), context))
 
 

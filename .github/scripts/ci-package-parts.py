@@ -181,8 +181,7 @@ def assign(label, parts, *, separate_listener, listener_on_tools, share_tools):
 
 
 def divide(labels, parts):
-    if (not set(parts) <= PARTS or len(set(parts)) != len(parts) or 'other' not in parts or
-            len(set(GRAPH_PARTS) & set(parts)) == 1):
+    if not set(parts) <= PARTS or len(set(parts)) != len(parts) or 'other' not in parts:
         sys.exit('Expected distinct parts and a part for the remaining tests.')
     if len(set(labels)) != len(labels):
         sys.exit('Duplicate target in the required selection.')
