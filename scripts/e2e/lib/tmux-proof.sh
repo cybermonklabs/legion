@@ -629,7 +629,6 @@ proof_prerequisites() {
   fi
   github_apps_client_preamble=$dispatch_broker_client_preamble
   write_role_apps
-  bun_bin=$(pinned_bun "the run starts this checkout's fake secrets broker, packages/dispatch/e2e/fake-broker.ts, on it") || exit 1
   read_app_logins
   realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
   route_proof_human_gh
@@ -702,8 +701,7 @@ proof_rig() {
   provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats"
 
 
-  (cd "$root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
-  [ "$release" = "$root" ] || (cd "$release" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
+  (cd "$release" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
   dispatch_identity_start
   dispatch_broker_start
 

@@ -61,6 +61,7 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/me/agent-tokens":                              "the caller's own tokens alone, which name a project by its key",
 	"GET /api/v2/me/agent-tokens":                              "the caller's own tokens alone, which name a project by its key",
 	"GET /api/v2/me/asks/waiting-count":                        "the number of entries of the caller's Inbox, which this walk reads; TestTheCountReadsAgreeWithTheInbox holds the two together",
+	"GET /api/v2/me/credential-requests":                       "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestMyCredentialRequestsAreAskedForInTheCallersCanonicalLogin holds that name to the caller's",
 	"GET /api/v1/me/documents/{id}/read":                       "the caller's own mark, a version number and a time: no text and no id beyond the document the call names",
 	"GET /api/v1/me/github-account":                            "the caller's own GitHub account, no project's row",
 	"GET /api/v2/me/github-account":                            "the caller's own GitHub account, no project's row",

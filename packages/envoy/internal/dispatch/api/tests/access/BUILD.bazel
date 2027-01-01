@@ -33,8 +33,9 @@ go_test(
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
+        "//packages/envoy/ciphercontrol",
+        "//packages/envoy/cipherfake",
         "//packages/envoy/cipheroauth",
-        "//packages/envoy/ciphertest",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/ciphertoken/ciphertokentest",
         "//packages/envoy/cipherwire",
@@ -149,6 +150,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_reearth_ygo//crdt",
+        "@com_github_stretchr_testify//require",
     ],
 )
 

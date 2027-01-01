@@ -398,6 +398,7 @@ go_library(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/attributiontext",
+        "//packages/envoy/ciphercontrol",
         "//packages/envoy/cipheroauth",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/clock",
@@ -428,7 +429,6 @@ go_library(
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/cichecks",
         "//packages/envoy/internal/dispatch/cievents",
-        "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",

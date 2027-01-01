@@ -1,7 +1,6 @@
 package ciphertest
 
 import (
-	"crypto/ecdsa"
 	"net/url"
 	"testing"
 	"time"
@@ -21,10 +20,6 @@ const DaemonAccount = internal.DaemonAccount
 const ExchangeRolesAccount = internal.ExchangeRolesAccount
 
 const DaemonExchangeAccount = internal.DaemonExchangeAccount
-
-const ExchangePerson = internal.ExchangePerson
-
-const ExchangeAccount = internal.ExchangeAccount
 
 const OtherProjectAccount = internal.OtherProjectAccount
 
@@ -58,15 +53,7 @@ func WithAccessLifetime(d time.Duration) Option {
 	return internal.WithAccessLifetime(d)
 }
 
-type (
-	DelegationRig = internal.DelegationRig
-	TokenResponse = internal.TokenResponse
-)
-
-const (
-	DelegationPerson         = internal.DelegationPerson
-	DelegationServiceAccount = internal.DelegationServiceAccount
-)
+type DelegationRig = internal.DelegationRig
 
 func NewDelegationRig(t *testing.T, opts ...Option) *DelegationRig {
 	return internal.NewDelegationRig(t, opts...)
@@ -74,12 +61,4 @@ func NewDelegationRig(t *testing.T, opts ...Option) *DelegationRig {
 
 func PodExchangeForm(token, session string) url.Values {
 	return internal.PodExchangeForm(token, session)
-}
-
-func NewSigningKey(t *testing.T) *ecdsa.PrivateKey {
-	return internal.NewSigningKey(t)
-}
-
-func TokenForm(t *testing.T, baseURL string, key *ecdsa.PrivateKey, form url.Values) TokenResponse {
-	return internal.TokenForm(t, baseURL, key, form)
 }

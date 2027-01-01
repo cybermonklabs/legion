@@ -64,6 +64,7 @@ func init() {
 	copyRead("/known-sessions", "/agents/known", "/known-sessions?id=$session")
 	copyRead("/limit-set", "/limits", "/limit-set")
 	copyRead("/me", "/whoami", "/me")
+	copyRead("/me/credential-requests", "/credential-requests", "/me/credential-requests")
 	copyRead("/me/signins", "/signins", "/me/signins")
 	copyRead("/me/threads", "/me/replies", "/me/threads?state=inbox")
 	copyRead("/messages/{id}", "/messages/{id}", "/messages/$message?include=blocks")
@@ -190,13 +191,10 @@ func init() {
 	pods := apitest.GetWriteDrives["GET /api/v1/agents/pods"]
 	pods.Target = strings.Replace(pods.Target, "/api/v1", "/api/v2", 1)
 	apitest.GetWriteDrives["GET /api/v2/agents/pods"] = pods
-	for _, pattern := range []string{"/credential-grants", "/credential-requests"} {
+	for _, pattern := range []string{"/credential-grants", "/credential-requests", "/me/credential-requests"} {
 		key := "GET /api/v2" + pattern
 		drive := ReadRowDrives[key]
-		drive.Target = "/api/v2" + pattern
-		if pattern == "/credential-requests" {
-			drive.Status = http.StatusNotFound
-		}
+		drive.Target, drive.Status = "/api/v2"+pattern, http.StatusNotFound
 		ReadRowDrives[key] = drive
 	}
 	ReadRowDrives["GET /api/v2/covered-repositories"] = apitest.RowDrive{

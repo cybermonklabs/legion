@@ -28,6 +28,8 @@ var BrokerMachineLoginsCallForTest = brokerMachineLoginsCall
 
 var BrokerPendingCallForTest = brokerPendingCall
 
+var BrokerPendingCountCallForTest = brokerPendingCountCall
+
 var BrokerRevokeGrantCallForTest = brokerRevokeGrantCall
 
 var BrokerRevokeMachineLoginCallForTest = brokerRevokeMachineLoginCall
@@ -88,6 +90,8 @@ type BrokerCallForTest = BrokerCall
 var BrokerFixedMessagesForTest = BrokerFixedMessages
 
 var BrokerLookupCallForTest = BrokerLookupCall
+
+var BrokerNameForTest = brokerName
 
 type BrokerRefusalV2ForTest = BrokerRefusalV2
 
