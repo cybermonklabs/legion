@@ -234,11 +234,32 @@ func (e *Endpoint) AnswerCalls(engine func() *roleservice.Engine, pass *Pass) er
 	return nil
 }
 
+// AnswerCall is what an Endpoint answers to one call about a role, for a caller that has no NATS connection to
+// it. It is nil where the Endpoint gives no answer. A role that a listener serves is unavailable.
+func AnswerCall(engine *roleservice.Engine, trusted TrustedScopes, logger *slog.Logger, subject, reply string, header map[string][]string, request []byte) []byte {
+	e := &Endpoint{trusted: trusted, logger: logger}
+	for _, c := range calls(NewPass(new(nats.Conn), logger, nil)) {
+		if strings.HasPrefix(subject, native.RoleServicePrefix+c.verb+".") {
+			if caller, ok := e.callerOfCall(c, subject, reply); ok {
+				return e.answerCall(c, engine, caller, header, request)
+			}
+		}
+	}
+	return nil
+}
+
+func (e *Endpoint) callerOfCall(c call, subject, reply string) (native.RoleServiceCaller, bool) {
+	caller, ok := c.from(subject, reply)
+	if !ok {
+		e.logger.Warn("role call not answered: its subject and its reply subject are not one allowed caller's own", "subject", subject, "reply", reply)
+	}
+	return caller, ok
+}
+
 func (e *Endpoint) takeCall(c call, engine func() *roleservice.Engine, message micro.Request) {
 	reply := message.Reply()
-	caller, ok := c.from(message.Subject(), reply)
+	caller, ok := e.callerOfCall(c, message.Subject(), reply)
 	if !ok {
-		e.logger.Warn("role call not answered: its subject and its reply subject are not one allowed caller's own", "subject", message.Subject(), "reply", reply)
 		return
 	}
 	select {
@@ -246,44 +267,46 @@ func (e *Endpoint) takeCall(c call, engine func() *roleservice.Engine, message m
 		data, header := message.Data(), message.Headers()
 		go func() {
 			defer func() { <-e.places }()
-			e.answerCall(c, engine(), caller, header, reply, data)
+			e.reply(reply, e.answerCall(c, engine(), caller, header, data))
 		}()
 	default:
 		e.logger.Warn("role call turned away: every place for a call is taken", "call", c.verb, "caller", caller.Identity)
-		e.reply(c, reply, func() ([]byte, error) { return c.unavailable(laterMs) })
+		e.reply(reply, e.written(c, func() ([]byte, error) { return c.unavailable(laterMs) }))
 	}
 }
 
-func (e *Endpoint) answerCall(c call, engine *roleservice.Engine, caller native.RoleServiceCaller, header micro.Headers, reply string, data []byte) {
+func (e *Endpoint) answerCall(c call, engine *roleservice.Engine, caller native.RoleServiceCaller, header micro.Headers, data []byte) []byte {
 	by, err := e.caller(c, caller, header)
 	if err != nil {
 		e.logger.Error("role call refused for its scope", "call", c.verb, "caller_kind", caller.Kind, "caller", caller.Identity, "error", err)
 		provesItself := caller.Kind == native.RoleCallerSession || caller.Kind == native.RoleCallerListener
 		if c.stranger != nil && (errors.Is(err, errPassed) || !provesItself) {
-			e.reply(c, reply, c.stranger)
-			return
+			return e.written(c, c.stranger)
 		}
-		e.reply(c, reply, func() ([]byte, error) { return c.unavailable(unreadableMs) })
-		return
+		return e.written(c, func() ([]byte, error) { return c.unavailable(unreadableMs) })
 	}
 	if engine == nil {
-		e.reply(c, reply, func() ([]byte, error) { return c.unavailable(laterMs) })
-		return
+		return e.written(c, func() ([]byte, error) { return c.unavailable(laterMs) })
 	}
 	answer, err := c.answer(context.Background(), engine, by, data)
 	if err != nil {
 		e.logger.Error("role call cannot be read", "call", c.verb, "caller_kind", caller.Kind, "caller", caller.Identity, "error", err)
-		e.reply(c, reply, func() ([]byte, error) { return c.unavailable(unreadableMs) })
-		return
+		return e.written(c, func() ([]byte, error) { return c.unavailable(unreadableMs) })
 	}
-	e.publish(reply, &nats.Msg{Data: answer})
+	return answer
 }
 
-func (e *Endpoint) reply(c call, reply string, text func() ([]byte, error)) {
+func (e *Endpoint) written(c call, text func() ([]byte, error)) []byte {
 	body, err := text()
 	if err != nil {
 		e.logger.LogAttrs(context.Background(), slog.LevelError, "role call's answer cannot be encoded", slog.String("call", c.verb), slog.Any("error", err))
-		return
+		return nil
 	}
-	e.publish(reply, &nats.Msg{Data: body})
+	return body
+}
+
+func (e *Endpoint) reply(to string, answer []byte) {
+	if answer != nil {
+		e.publish(to, &nats.Msg{Data: answer})
+	}
 }

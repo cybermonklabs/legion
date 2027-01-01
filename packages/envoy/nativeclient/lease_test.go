@@ -560,7 +560,7 @@ func TestLeaseAClaimAfterTheReleaseOfARestoredEpochCounts(t *testing.T) {
 	}
 }
 
-func TestLeaseTheReleaseThatIsOutServesForEachAnswerThatShowsItsEpoch(t *testing.T) {
+func TestLeaseRule8EachAnswerThatShowsAnOldEpochBringsARelease(t *testing.T) {
 	h := newHeldLease(t, 1)
 	h.mailEnds(leaseMailEnd{epoch: 1, rights: h.changes, result: "claim_again"}, scriptTime(10))
 	first := h.goesAt(10, "claim")
@@ -568,7 +568,11 @@ func TestLeaseTheReleaseThatIsOutServesForEachAnswerThatShowsItsEpoch(t *testing
 	release := h.goesAt(15.1, "release")
 	h.answered(first, leaseHeldAnswer(1), scriptTime(15.2))
 	h.answered(release, leaseAnswer{result: "done"}, scriptTime(15.3))
-	h.callAt(20.3, "claim")
+	h.answered(h.goesAt(15.3, "release"), leaseAnswer{result: "done"}, scriptTime(15.4))
+	h.servesUntil(15.4, 20, nil)
+	if release := h.latest("release"); release.answered.at.After(scriptTime(15.4)) || release.isOpen() {
+		t.Errorf("both answers have had their release, and one more goes at %v", release.at.Sub(leaseStart))
+	}
 }
 
 func TestLeaseOneDoneOutweighsTheOtherTriesOfItsRelease(t *testing.T) {
