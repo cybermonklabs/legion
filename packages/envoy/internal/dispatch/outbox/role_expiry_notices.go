@@ -478,7 +478,7 @@ func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 			rows, err := tx.Query(ctx, `
 				update comment_deliveries
 				set state = 'sent', session_id = $4, envelope_id = $3, error = null, kept_expiry_envelope_id = null
-				where comment_id = $1 and target = $2 and (session_id is null or state = 'failed') and reply_id is null
+				where comment_id = $1 and target = $2 and session_id is null and reply_id is null
 				  and `+model.KeptForwardSettlesSQL("$3")+`
 				returning attempt, created_at, delivery, duplicate
 			`, post.ID, target, envelopeID, session)
@@ -552,7 +552,7 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 			rows, err := tx.Query(ctx, `
 				update message_deliveries
 				set state = 'sent', session_id = $3, envelope_id = $2, error = null, kept_expiry_envelope_id = null
-				where message_id = $1 and (session_id = '' or state = 'failed') and reply_id is null
+				where message_id = $1 and session_id = '' and reply_id is null
 				  and `+model.KeptForwardSettlesSQL("$2")+`
 				returning attempt, created_at, delivery, duplicate
 			`, post.ID, envelopeID, session)
@@ -624,9 +624,7 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	unheld := rolesend.KeptEnd{Role: notice.Role, KeptFor: keptFor, ForwardUnconfirmed: end.ForwardUnconfirmed, Cause: end.Cause, Mode: mode}
 	sent := rolesend.KeptEnd{Sent: true, ForwardUnconfirmed: end.ForwardUnconfirmed}
 	sentFailure := sent.Failure()
-	if forwarded {
-		sentFailure = ""
-	}
+	_ = forwarded
 	settled, err := attempts.fail(ctx, tx, notice.EventID, unheld.Failure(), sentFailure)
 	if err != nil {
 		return holderWrite{}, false, err
