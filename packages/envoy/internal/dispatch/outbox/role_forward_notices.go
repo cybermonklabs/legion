@@ -120,10 +120,10 @@ func settleKeptForward(ctx context.Context, deps Deps, tx pgx.Tx, post listenerw
 			"copy_sequence", notice.Sequence)
 		return nil, true, nil
 	}
-	if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
+	if err := recordKeptDeliveryForward(ctx, tx, post, notice); err != nil {
 		return nil, false, err
 	}
-	if err := recordKeptDeliveryForward(ctx, tx, post, notice); err != nil {
+	if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
 		return nil, false, err
 	}
 	settled, err := attempts.deliver(ctx, tx, notice.EventID, notice.Session)
