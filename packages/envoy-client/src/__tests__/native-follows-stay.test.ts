@@ -57,7 +57,7 @@ const UNEQUAL: readonly (readonly [Stay, Stay])[] = [
 
 describe("rule 7: a saved list is compared only within its stay", () => {
   for (const stay of [undefined, 7n])
-    test(`FO28.1 and FO28.2: where both name ${stay} the remembered list goes, and the stay is saved and compared again`, () => {
+    test(`MV3, FO28.1 and FO28.2: where both name ${stay} the remembered list goes, and the stay is saved and compared again`, () => {
       let state = saved(answer(remembered(hostIn(stay)), noList(stay)));
       expect(isHostAsked(state)).toBe(false);
       expect(nextList(state, 0)).toMatchObject({
@@ -80,7 +80,7 @@ describe("rule 7: a saved list is compared only within its stay", () => {
     });
 
   for (const [before, after] of UNEQUAL)
-    test(`FO28.3 to FO28.5: with ${before} saved and ${after} named, the host's topics go, and a marked one that the answer lacks is back`, () => {
+    test(`MV3, FO28.3 to FO28.5: with ${before} saved and ${after} named, the host's topics go, and a marked one that the answer lacks is back`, () => {
       let state = answer(remembered(hostIn(before, ["T1"])), noList(after));
       expect(marks(state)).toEqual(["mark"]);
       expect(isHostAsked(state)).toBe(false);
