@@ -19,6 +19,7 @@ go_library(
         "command.go",
         "list.go",
         "pod.go",
+        "selection.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/topology",
     visibility = ["//visibility:public"],
@@ -57,6 +58,7 @@ go_test(
         "grant_refusal_test.go",
         "grant_wait_test.go",
         "list_test.go",
+        "selected_stores_test.go",
     ],
     data = ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
     deadline = 60,  # keep
@@ -196,34 +198,18 @@ go_test(
 )
 
 # keep
-go_test_part(
-    name = "topology_control_test",
-    of = "topology_test",
-    args = [
-        "-test.run",
-        anchored([
-            "TestTopologyApplyLeavesANewStoreUnmadeOnAHubWithoutAccounts",
-            "TestTopologyApplyPrintsEachChange",
-            "TestTopologyListPrintsTheTableAsJSON",
-        ]),
-    ],
-    shared = True,
-    tags = ["manual"],
-)
-
-# keep
 go_control_run_test(
     name = "control_fanout_made_in_shared_account",
     size = "small",
     timeout = "short",
-    env = _CALLOUTD_ENV,
+    env = _CALLOUTD_ENV | {"LEGION_GO_TARGET_ARG_COUNT": "0"},
     filter = "TestTopologyApplyLeavesANewStoreUnmadeOnAHubWithoutAccounts",
     library = "//packages/envoy/topology",
     message = "the lines of topology apply",
     patch = "faults/fanout-made-in-shared-account.patch",
     services = [],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":topology_control_test",
+    test = ":topology_test",
 )
 
 # keep
@@ -231,14 +217,14 @@ go_control_run_test(
     name = "control_list_without_log_readers",
     size = "small",
     timeout = "short",
-    env = _CALLOUTD_ENV,
+    env = _CALLOUTD_ENV | {"LEGION_GO_TARGET_ARG_COUNT": "0"},
     filter = "TestTopologyListPrintsTheTableAsJSON",
     library = ":topology",
     message = "the listing's consumers are not those that apply makes",
     patch = "faults/list-without-log-readers.patch",
     services = [],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":topology_control_test",
+    test = ":topology_test",
 )
 
 # keep
@@ -246,14 +232,14 @@ go_control_run_test(
     name = "control_readers_wait_for_a_refused_setting",
     size = "small",
     timeout = "short",
-    env = _CALLOUTD_ENV,
+    env = _CALLOUTD_ENV | {"LEGION_GO_TARGET_ARG_COUNT": "0"},
     filter = "TestTopologyApplyPrintsEachChange",
     library = ":topology",
     message = "the log's readers that apply makes beside a refused setting",
     patch = "faults/readers-wait-for-a-refused-setting.patch",
     services = [],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":topology_control_test",
+    test = ":topology_test",
 )
 
 # keep

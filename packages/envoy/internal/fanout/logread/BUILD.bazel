@@ -85,6 +85,7 @@ _CONTROLS = [
         size = "small",
         timeout = "short",
         deadline = 60,
+        env = {"LEGION_GO_TARGET_ARG_COUNT": "1"},
         filter = case,
         library = ":logread",
         message = message,
