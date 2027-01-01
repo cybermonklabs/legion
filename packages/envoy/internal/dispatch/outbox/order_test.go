@@ -1088,8 +1088,9 @@ func (c *countingQueryer) Query(ctx context.Context, sql string, args ...any) (p
 // mention their thread's author, resolutions of those threads, ask answers, replies to messages,
 // comments on documents and a person's settled edits of documents, on an issue a session holds the
 // claim of, and comments on an issue nobody routes or claims, whose primary document a session
-// wrote, with the edit of one that mentions a session - runs nine lookup statements, one per kind,
-// and publishes every one of them. The statements are the ask followers, the thread root authors a
+// wrote, with the edit of one that mentions a session - runs eleven lookup statements, one per kind,
+// and publishes every one of them. The statements are the ask followers, the ask authors, the
+// issues' architects, the thread root authors a
 // resolution reads, the message authors, the document authors, the sessions whose mention failed,
 // which an edit reads (loadFailedMentionSessions), the sessions of the threads the replies are in
 // (loadCommentRecipients), the sessions of the unclaimed issues' primary documents
@@ -1213,10 +1214,12 @@ func TestABatchThatAsksEveryLookupKindRunsOneStatementPerKind(t *testing.T) {
 	if _, err := loadLookups(ctx, counted, want); err != nil {
 		t.Fatalf("read the batch's lookups: %v", err)
 	}
-	const lookupKinds = 10
-	if _, readsArchitects := counted.sql[issueArchitectRoutesSQL]; counted.statements != lookupKinds || !readsArchitects {
-		t.Fatalf("the batch of %d events ran %d lookup statements, architect lookup present=%t; want %d including the architect lookup",
-			len(seeded), counted.statements, readsArchitects, lookupKinds)
+	const lookupKinds = 11
+	_, readsArchitects := counted.sql[issueArchitectRoutesSQL]
+	_, readsAskAuthors := counted.sql[askSessionAuthorsSQL]
+	if counted.statements != lookupKinds || !readsArchitects || !readsAskAuthors {
+		t.Fatalf("the batch of %d events ran %d lookup statements, architect lookup present=%t, ask author lookup present=%t; want %d including both",
+			len(seeded), counted.statements, readsArchitects, readsAskAuthors, lookupKinds)
 	}
 	t.Logf("the batch of %d events ran %d lookup statements", len(seeded), counted.statements)
 

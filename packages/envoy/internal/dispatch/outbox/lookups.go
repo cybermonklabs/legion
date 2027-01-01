@@ -573,6 +573,12 @@ func failRecipients(ids []string, kind string, err error, failed map[string]erro
 	}
 }
 
+var askSessionAuthorsSQL = `
+		select a.id::text, coalesce(a.author->>'id', '')
+		from ` + askrows.Unchecked(askrows.ID, askrows.Author) + ` a
+		where a.id = any($1::text[]::uuid[]) and a.author->>'kind' = 'session'
+	`
+
 func loadFollowers(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
 	if len(ids) == 0 {
 		return nil
@@ -586,11 +592,7 @@ func loadFollowers(ctx context.Context, db store.Queryer, ids []string, found *l
 			found.asks[askID] = append(found.asks[askID], follower.SessionID)
 		}
 	}
-	rows, err := db.Query(ctx, `
-		select a.id::text, coalesce(a.author->>'id', '')
-		from `+askrows.Unchecked(askrows.ID, askrows.Author)+` a
-		where a.id = any($1::text[]::uuid[]) and a.author->>'kind' = 'session'
-	`, ids)
+	rows, err := db.Query(ctx, askSessionAuthorsSQL, ids)
 	if err != nil {
 		return fmt.Errorf("load the batch's ask authors: %w", err)
 	}

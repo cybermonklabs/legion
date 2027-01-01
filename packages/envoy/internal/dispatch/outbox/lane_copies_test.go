@@ -69,6 +69,12 @@ func laneReadsOn(form subjectnames.SessionCopyForm) laneCopies {
 	return laneCopies{subject, laneSubjects(), (*laneScene).appendCopied, laneEventKey}
 }
 
+func laneAnswersOn(form subjectnames.SessionCopyForm) laneCopies {
+	return laneCopies{laneReadsOn(form).subject, laneSubjectsOf("ask.answered"), func(s *laneScene, t *testing.T, count int) []model.Event {
+		return s.appendAnsweredTo(t, laneReader, count)
+	}, laneEventKey}
+}
+
 func laneEventKey(event model.Event) string {
 	return fmt.Sprintf("%q", events.EnvelopeEventID(event.ID))
 }
@@ -452,13 +458,14 @@ func TestACopyWhoseAnswerWasLostGoesAgainAlone(t *testing.T) {
 		copies laneCopies
 		form   subjectnames.SessionCopyForm
 		keyed  bool
+		alone  int
 	}{
-		{"a wake", laneWakes(), false, false},
-		{"a session's copy", laneReads(), false, false},
-		{"a session's copy on Dispatch's form", laneReadsOn(true), true, false},
-		{"a wake under a message-id key", laneWakes(), false, true},
-		{"a session's copy under a message-id key", laneReads(), false, true},
-		{"a session's copy on Dispatch's form under a message-id key", laneReadsOn(true), true, true},
+		{"a wake", laneWakes(), false, false, 1},
+		{"a session's copy", laneAnswersOn(false), false, false, 0},
+		{"a session's copy on Dispatch's form", laneAnswersOn(true), true, false, 0},
+		{"a wake under a message-id key", laneWakes(), false, true, 1},
+		{"a session's copy under a message-id key", laneAnswersOn(false), false, true, 0},
+		{"a session's copy on Dispatch's form under a message-id key", laneAnswersOn(true), true, true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -473,11 +480,12 @@ func TestACopyWhoseAnswerWasLostGoesAgainAlone(t *testing.T) {
 			testwait.Receive(t, "the answer to the copies' commit withheld after the stream stored all 20", held.Held())
 			expireAcknowledgement(t, acknowledgements, "the commit's acknowledgement wait")
 			call := scene.batchAt(t, run, 1)
-			if !errors.Is(call.outcome.Err, envoybustest.ErrNotAcknowledged) || len(call.items) != 19 || call.outcome.Sent != 19 || call.outcome.Stored == 19 {
-				t.Fatalf("the run of copies whose commit answer was lost = %+v, want 19 sent and not acknowledged", call.outcome)
+			batched := len(written) - tc.alone
+			if !errors.Is(call.outcome.Err, envoybustest.ErrNotAcknowledged) || len(call.items) != batched || call.outcome.Sent != batched || call.outcome.Stored == batched {
+				t.Fatalf("the run of copies whose commit answer was lost = %+v, want %d sent and not acknowledged", call.outcome, batched)
 			}
 			run.await(t)
-			uncovered := written[1+call.outcome.Stored:]
+			uncovered := written[tc.alone+call.outcome.Stored:]
 			if len(uncovered) < minLaneBatch {
 				t.Fatalf("setup: %d copies are owed, too few for a run", len(uncovered))
 			}
