@@ -6,9 +6,9 @@
 -- asks_refs_grammar_scope_insert and asks_refs_grammar_scope_update stay: they owe the scope of the ask's
 -- document.
 --
--- Each write of asks waits behind this file's lock, so one try waits half a second at most. The runner
+-- Each write of asks waits behind this file's lock, so one try waits 250 ms at most. The runner
 -- tries again after a pause.
-set local lock_timeout = '500ms';
+set local lock_timeout = '250ms';
 drop trigger asks_block_grammar_owed on asks;
 drop trigger asks_refs_grammar_owed_insert on asks;
 drop trigger asks_refs_grammar_owed_update on asks;

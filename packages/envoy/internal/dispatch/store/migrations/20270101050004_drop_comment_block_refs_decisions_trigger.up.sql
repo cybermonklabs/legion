@@ -8,7 +8,7 @@
 -- the longest name in sqlfunctions_generated.go, and gofmt aligns each line of that list to it, so a change
 -- without the name conflicts with each change that adds a function.
 --
--- Each write of comment_block_refs waits behind this file's lock, so one try waits half a second at most. The runner
+-- Each write of comment_block_refs waits behind this file's lock, so one try waits 250 ms at most. The runner
 -- tries again after a pause.
-set local lock_timeout = '500ms';
+set local lock_timeout = '250ms';
 drop trigger comment_block_refs_decisions_forms_owed_insert on comment_block_refs;

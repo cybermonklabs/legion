@@ -7,7 +7,7 @@
 -- owed a scope in refs_grammar_owed alone: this copy then reads its row. It waits less than
 -- deadlock_timeout, 1 s by default, because a write can hold a row of refs_forms_owed that the copy also
 -- inserts while it waits for refs_grammar_owed: this file gives way, and the runner tries it again.
-set local lock_timeout = '500ms';
+set local lock_timeout = '250ms';
 lock table refs_grammar_owed in share mode;
 
 do $$

@@ -4,9 +4,9 @@
 -- The trigger filled refs_decisions_forms_owed for the release that still linked to that document. Each
 -- build that can serve beside this one links as this one does, so a second read changes nothing.
 --
--- Each write of message_block_refs waits behind this file's lock, so one try waits half a second at most. The runner
+-- Each write of message_block_refs waits behind this file's lock, so one try waits 250 ms at most. The runner
 -- tries again after a pause.
-set local lock_timeout = '500ms';
+set local lock_timeout = '250ms';
 drop trigger message_block_refs_decisions_forms_owed_insert on message_block_refs;
 -- squawk-ignore ban-drop-function
 drop function refs_decisions_forms_owe_inserted_message_block_refs();
