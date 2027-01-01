@@ -536,8 +536,8 @@ func summarizeCheckStatesOwed(ctx context.Context, conn *pgx.Conn, js nats.JetSt
 		if readFailed {
 			published = "yes"
 		}
-		line := fmt.Sprintf("head of %s: %s#%d at %s, %s, ci_read_sha %s, ci_gave_up_sha %s, ci_record_expires_at %s, a check state published read_failed there: %s",
-			issue, *repo, *number, *sha, *state, none(readSHA), none(gaveUp), expiry, published)
+		line := fmt.Sprintf("head of %s: pull request %d at %s, %s, ci_read_sha %s, ci_gave_up_sha %s, ci_record_expires_at %s, a check state published read_failed there: %s",
+			issue, *number, *sha, *state, none(readSHA), none(gaveUp), expiry, published)
 		if kv != nil {
 			line += "; " + headKeysListed(ctx, kv, *repo, *number, *sha)
 		}
@@ -573,8 +573,8 @@ func headKeysListed(ctx context.Context, kv nats.KeyValue, repo string, number i
 				if all == 1 {
 					unit = "key"
 				}
-				return fmt.Sprintf("the bucket holds %d %s of #%d at that commit, %d under %s in any case, listed in %.3f s (the settler's lookup waits at most %s)",
-					all, unit, number, theirs, repo, time.Since(start).Seconds(), cistore.RecordWait)
+				return fmt.Sprintf("the bucket holds %d %s of #%d at that commit, %d under the head's own repository in any case, listed in %.3f s (the settler's lookup waits at most %s)",
+					all, unit, number, theirs, time.Since(start).Seconds(), cistore.RecordWait)
 			}
 			all++
 			if strings.EqualFold(entry.Key(), own) {

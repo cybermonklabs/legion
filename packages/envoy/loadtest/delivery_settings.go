@@ -97,8 +97,7 @@ func giveDeliverySettings(ctx context.Context, a *api, out string, lg *log.Logge
 		return fmt.Errorf("GET %s answered %s", deliverySettingsPath, answerOf(res))
 	}
 	var held *struct {
-		DeployRepo string `json:"deploy_repo"`
-		UpdatedBy  struct {
+		UpdatedBy struct {
 			Kind string `json:"kind"`
 			ID   string `json:"id"`
 		} `json:"updated_by"`
@@ -112,20 +111,20 @@ func giveDeliverySettings(ctx context.Context, a *api, out string, lg *log.Logge
 			return err
 		}
 		if given {
-			lg.Printf("the copy holds the delivery settings of %s that %s wrote: the load test gave them; %s records it", held.DeployRepo, deliverySettingsSession, out)
+			lg.Printf("the copy holds the delivery settings that %s wrote: the load test gave them; %s records it", deliverySettingsSession, out)
 		} else {
-			lg.Printf("the copy holds delivery settings of its own, deploy repository %s: gave none; %s records it", held.DeployRepo, out)
+			lg.Printf("the copy holds delivery settings of its own: gave none; %s records it", out)
 		}
 		return nil
 	}
 	res = a.callRetry(ctx, http.MethodPut, deliverySettingsPath, who{}, mergesDeliverySettings)
 	if !res.ok() {
-		return fmt.Errorf("PUT %s refused the delivery settings of %s: %s", deliverySettingsPath, mergesDeliverySettings.DeployRepo, answerOf(res))
+		return fmt.Errorf("PUT %s refused the load test's delivery settings: %s", deliverySettingsPath, answerOf(res))
 	}
 	if err := writeIndentedJSON(out, deliverySettingsRecord{Given: true, At: time.Now().UTC()}); err != nil {
 		return err
 	}
-	lg.Printf("the copy held no delivery settings: gave those of %s, deploy workflow %s, by %d population authors, for the merges driver; %s records it",
-		mergesDeliverySettings.DeployRepo, mergesDeliverySettings.DeployWorkflowPath, len(mergesDeliverySettings.PopulationAuthors), out)
+	lg.Printf("the copy held no delivery settings: gave the load test's, by %d population authors, for the merges driver; %s records it",
+		len(mergesDeliverySettings.PopulationAuthors), out)
 	return nil
 }

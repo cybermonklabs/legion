@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -149,6 +152,104 @@ func TestAMergeTheDriverPublishesIsOneTheServersIntakeCompletes(t *testing.T) {
 	}
 }
 
+// A copy of production names real repositories, and its log may hold counts, kinds and ids only. So
+// with made-up delivery settings no line of the merges driver's start or of delivery-settings, and no
+// error of either, names the deploy repository or its workflow's file.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (shortClient, through the tell startMerges gives the driver), whose idle connections another test's httptest.Server.Close closes.
+func TestTheMergesDriverAndTheDeliverySettingsNameNoRepository(t *testing.T) {
+	const repo, elsewhere = "plover-works/ledger", "plover-works/teams"
+	const settings = `{"deploy_repo":"` + repo + `","deploy_workflow_path":".github/workflows/plover.yaml","population_authors":["alice","bob"]`
+	holdsNone := func(what, text string) {
+		t.Helper()
+		for _, word := range []string{"plover", mergesDeliverySettings.DeployRepo, mergesDeliverySettings.DeployWorkflowPath} {
+			if strings.Contains(text, word) {
+				t.Errorf("%s: %q names %q", what, text, word)
+			}
+		}
+	}
+	held, put := settings+"}", http.StatusOK
+	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			w.WriteHeader(put)
+			return
+		}
+		_, _ = io.WriteString(w, held)
+	}))
+	t.Cleanup(dispatch.Close)
+	a := newAPI(dispatch.URL, "token", 1)
+	t.Cleanup(a.client.CloseIdleConnections)
+	head := prHead{Repo: elsewhere, Number: 7, SHA: githubfake.HeadSHA(repo, 7), State: "open"}
+	var logged strings.Builder
+	st := &step{cfg: runConfig{rngSeed: 1, merges: mergesConfig{perDay: 100, headsPath: "seeded-heads.json", heads: []prHead{head}}}, lg: log.New(&logged, "", 0)}
+	if _, err := st.startMerges(t.Context(), a); err == nil || !strings.Contains(err.Error(), "none of the 1 heads of -merge-heads seeded-heads.json is an open one of the deploy repository") {
+		t.Errorf("the driver with no head of the deploy repository answered %v, want a refusal that counts the heads", err)
+	} else {
+		holdsNone("the driver with no head of the deploy repository", err.Error())
+	}
+
+	head.Repo = repo
+	st.cfg.merges.heads = []prHead{head}
+	fake, err := githubfake.New(githubfake.Options{Repositories: []string{repo}, Latency: githubfake.LatencyNone,
+		Heads: []githubfake.Head{{Repository: repo, Number: head.Number, SHA: head.SHA, State: head.State}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	github := httptest.NewServer(fake)
+	t.Cleanup(github.Close)
+	_, natsURL := testnats.Start(t)
+	js, err := testnats.Connect(t, natsURL).JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.AddStream(&nats.StreamConfig{Name: "MERGES_NAMES", Subjects: []string{contracts.GithubTopicPrefix + ">"}, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatal(err)
+	}
+	st.cfg.githubFake, st.cfg.ep.dispatch, st.cfg.ep.nats = github.URL, dispatch.URL, natsURL
+	run, err := st.startMerges(t.Context(), a)
+	if err != nil {
+		t.Fatalf("the driver did not start: %v", err)
+	}
+	run.stop()
+	if got, want := logged.String(), "merges: 100 a day of the deploy repository's 1 open heads by 2 population authors, 0 delivery views, 0 copies of each\n"; got != want {
+		t.Errorf("the driver's start logged %q, want %q", got, want)
+	}
+	holdsNone("the driver's start", logged.String())
+
+	for _, row := range []struct {
+		what, held string
+		put        int
+		refused    bool
+	}{
+		{"settings of the copy's own", settings + `,"updated_by":{"kind":"user","id":"alice"}}`, http.StatusOK, false},
+		{"settings that the load test gave", settings + `,"updated_by":{"kind":"session","id":"` + deliverySettingsSession + `"}}`, http.StatusOK, false},
+		{"no settings", "null", http.StatusOK, false},
+		{"no settings and a refused write", "null", http.StatusConflict, true},
+	} {
+		held, put = row.held, row.put
+		logged.Reset()
+		err := giveDeliverySettings(t.Context(), a, filepath.Join(t.TempDir(), "delivery-settings.json"), log.New(&logged, "", 0))
+		if (err != nil) != row.refused || (logged.Len() == 0) != row.refused {
+			t.Errorf("delivery-settings on a copy with %s answered %v and logged %q, want an error %t and else a line", row.what, err, logged.String(), row.refused)
+		}
+		holdsNone("delivery-settings on a copy with "+row.what, fmt.Sprint(logged.String(), err))
+	}
+}
+
+// A request that failed below HTTP is recorded by its failure alone: its URL can hold an owner, a
+// repository, a branch or a file.
+func TestATransportErrorIsToldWithoutItsURL(t *testing.T) {
+	t.Parallel()
+	a := newAPI("http://127.0.0.1:1", "token", 1)
+	res := a.call(t.Context(), http.MethodGet, "/api/v2/repositories/plover-works/ledger/forward-merge?base=plover", who{}, nil)
+	if res.err == nil || !strings.Contains(res.err.Error(), "plover") {
+		t.Fatalf("a request to a closed port answered %v, want net/http's error with the URL", res.err)
+	}
+	if text := transportErrorText(res.err); !strings.Contains(text, "connection refused") || strings.Contains(text, "plover") {
+		t.Errorf("the failure is told as %q, want it without the URL", text)
+	}
+}
+
 // The merges driver starts on a copy of the seed as tenfold --seed --merges-per-day's pre-window
 // phase starts it, once loadgen pr-heads has written the copy's heads as github_fake_start writes
 // them and loadgen delivery-settings has given the copy its delivery settings through the route of
@@ -157,7 +258,7 @@ func TestAMergeTheDriverPublishesIsOneTheServersIntakeCompletes(t *testing.T) {
 // the phase's copies, the driver reads them as the load test's by delivery-settings' record
 // (merges.json's settings_given), the delivery views are each answered their snapshot, and a merge
 // the driver tells the fake of, by an author of the settings' population, is one the server's
-// intake completes. Before delivery-settings the copy holds no delivery settings, and the driver is
+// intake completes. The log of pr-heads names no repository. Before delivery-settings the copy holds no delivery settings, and the driver is
 // refused, naming them. The phase's start publishes nothing, and the measured run's start publishes
 // the two envelopes of the merge before the warm-up.
 //
@@ -188,9 +289,21 @@ func TestTheMergesDriverStartsOnACopyOfTheSeed(t *testing.T) {
 	}
 	pg := isolatedTestDatabaseURL(t, ctx, database)
 	st.cfg.merges.headsPath = filepath.Join(dir, "seeded-heads.json")
-	if err := runPRHeads([]string{"-pg-file", writeSecretFile(t, dir, "pg-url", []byte(pg)), "-copy", filepath.Join(dir, copyRecordFile),
-		"-out", st.cfg.merges.headsPath, "-seed-repos", "cybermonklabs/legion,theorem-labs/agent-infra"}); err != nil {
+	printed, err := os.Create(filepath.Join(dir, "pr-heads.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr := os.Stderr
+	os.Stderr = printed
+	err = runPRHeads([]string{"-pg-file", writeSecretFile(t, dir, "pg-url", []byte(pg)), "-copy", filepath.Join(dir, copyRecordFile),
+		"-out", st.cfg.merges.headsPath, "-seed-repos", "cybermonklabs/legion,theorem-labs/agent-infra"})
+	os.Stderr = stderr
+	if err != nil {
 		t.Fatalf("pr-heads on the seed's copy: %v", err)
+	}
+	if text, err := os.ReadFile(printed.Name()); err != nil || !strings.Contains(string(text), " clone heads in 2 repositories\n") ||
+		strings.Contains(string(text), "cybermonklabs/") || strings.Contains(string(text), "theorem-labs/") {
+		t.Errorf("pr-heads on the seed's copy logged %q (%v), want the number of its repositories and no name of one", text, err)
 	}
 	if st.cfg.merges.heads, err = readMergeHeads(st.cfg.merges.headsPath); err != nil {
 		t.Fatal(err)
