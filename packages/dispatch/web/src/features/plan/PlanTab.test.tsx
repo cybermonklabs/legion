@@ -303,6 +303,24 @@ test.each(["t8", "gone"])(
   }
 );
 
+const SERVES_ALL = Array.from({ length: 40 }, (_, at) => `dispatch://CORE-1/spec#b-r${at}`);
+
+test.each([
+  ["cut inside a long opener", `:::plan_task{#t1 serves="${SERVES_ALL.join(" ")}`, "t1"],
+  [
+    "a short opener before its words",
+    ':::plan_task{#t1 serves="dispatch://CORE-1/spec#b-r1"}\nDraw the panel in its words.',
+    "Draw the panel in its words.",
+  ],
+])("a task named without its tree, %s, reads as its words or its id", async (_, name, title) => {
+  const { names } = renderTab(plan(), [{ ...blocks[1], attributes: [] } as ArtifactBlock]);
+  const ref = "dispatch://CORE-1/artifact/plan-md#b-t1";
+  names.mockResolvedValue({ targets: [{ gone: false, kind: "block", name, ref }] });
+  const task = await screen.findByTestId("plan-task");
+  await waitFor(() => expect(within(task).getAllByRole("link")[0]?.textContent).toBe(title));
+  expect(task.textContent).not.toContain(":::");
+});
+
 test("a value naming a block of a comment or a message is no pointer, and the tab reads and prints no post", async () => {
   const comment = "dispatch://CORE-1/comment/11111111-1111-4111-8111-111111111111#b-b1";
   const message = "dispatch://CORE-1/message/22222222-2222-4222-8222-222222222222#b-b1";

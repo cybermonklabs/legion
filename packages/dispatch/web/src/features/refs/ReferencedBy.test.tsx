@@ -658,9 +658,12 @@ test("a block of a project document's comment links to its comment, with no frag
   );
 });
 
-test("a block whose excerpt the cut left empty is linked to its block and draws no excerpt", async () => {
+test.each([
+  ["the cut left empty", ""],
+  ["the cut left inside its opening line", `:::plan_task{#b1 serves="${"CORE-1 ".repeat(90)}`],
+])("a block whose excerpt %s is linked to its block and draws no excerpt", async (_, text) => {
   const { getReferences, view } = renderPanel({
-    edges: [blockEdge("dispatch://CORE-2/artifact/spec-md", "CORE-2", "b1", "b1", "")],
+    edges: [blockEdge("dispatch://CORE-2/artifact/spec-md", "CORE-2", "b1", "b1", text)],
     node: {
       ...graphNodeFields(),
       id: "CORE-1",
@@ -682,6 +685,30 @@ test("a block whose excerpt the cut left empty is linked to its block and draws 
   });
   expect(row.querySelector("p")).toBeNull();
   expect(row.querySelector("[data-markdown-preview], .dispatch-markdown")).toBeNull();
+});
+
+test("a block whose excerpt comes without its tree draws its own words, not its directive's opening line", async () => {
+  const text = ':::plan_task{#b1 serves="dispatch://CORE-2/spec#b-r1"}\nRetry the relay once';
+  const { getReferences, view } = renderPanel({
+    edges: [blockEdge("dispatch://CORE-2/artifact/spec-md", "CORE-2", "b1", "b1", text)],
+    node: {
+      ...graphNodeFields(),
+      id: "CORE-1",
+      issue_key: "CORE-1",
+      kind: "issue",
+      ref: "dispatch://CORE-1",
+    },
+  });
+  restore = () => {
+    getReferences.mockRestore();
+    view.unmount();
+  };
+
+  const panel = await screen.findByRole("region", { name: "Referenced by" });
+  await waitFor(() =>
+    expect(panel.querySelector("li li p")?.textContent).toBe("Retry the relay once")
+  );
+  expect(panel.textContent).not.toContain(":::");
 });
 
 test("a citing comment's excerpt is rendered, and a citing issue's title is shown as written", async () => {

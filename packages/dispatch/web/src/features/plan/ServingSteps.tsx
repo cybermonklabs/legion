@@ -6,6 +6,7 @@ import { artifactBlocksQuery, issueStepsQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
 import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
 import type { ViewStep } from "../conversation-tree/views/view-parts";
+import { blockWords } from "../refs/block-reference";
 import { documentSourceOf } from "../refs/text-references";
 import { planRuns } from "./plan-runs";
 import { planTaskNamesQuery, planTasks } from "./plan-tasks";
@@ -54,7 +55,7 @@ export function ServingSteps({
           runs: cardRuns.get(task.id),
           serves: task.serves,
           source,
-          text: target?.name || task.id,
+          text: blockWords(target?.name ?? "") || task.id,
           tree: target?.text_tree,
         },
       ];

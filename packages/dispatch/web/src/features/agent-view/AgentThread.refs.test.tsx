@@ -297,6 +297,27 @@ test("a row's Blocks control lists its blocks, and a block pick is its address",
   expect(pane?.sent).toEqual([]);
 });
 
+for (const [shape, text, words] of [
+  ["cut inside a long opener", `:::plan_task{#block-1 serves="${"CORE-2 ".repeat(90)}`, "block-1"],
+  [
+    "a short opener before its words",
+    ':::plan_task{#block-1 serves="dispatch://CORE-2/spec#b-r1"}\nRetry the relay once',
+    "Retry the relay once",
+  ],
+] as const) {
+  test(`a block whose excerpt comes without its tree, ${shape}, is listed by its words or its id`, async () => {
+    const user = userOnFakeClock();
+    const input = renderThread();
+    const edges = (messageBlocks.edges ?? []).map((edge) => ({ ...edge, excerpt: { text } }));
+    pane?.getReferences.mockResolvedValue({ ...messageBlocks, edges });
+    await type(user, input, "[[relay");
+    await waitFor(() => expect(drawnRows()).toContain("Messages: I told the relay to retry"));
+    await user.click(screen.getByRole("button", { name: "Blocks" }));
+    await waitFor(() => expect(drawnRows()).toContain(`Message blocks: ${words}`));
+    expect(drawnRows().join()).not.toContain(":::");
+  });
+}
+
 test("ArrowRight opens the highlighted row's parts, and nothing on a row that holds none", async () => {
   const user = userOnFakeClock();
   const input = renderThread();

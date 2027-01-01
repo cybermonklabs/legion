@@ -96,3 +96,24 @@ export function parseBlockReference(
 export function blockFragment(blockId: string): string {
   return `#b-${encodeBlockId(blockId)}`;
 }
+
+const DIRECTIVE_OPENER = /^:{3,}[a-z_]/;
+const DIRECTIVE_FENCE = /^:{3,}\s*$/;
+
+export function blockWords(name: string): string;
+export function blockWords(name: string | undefined): string | undefined;
+export function blockWords(name: string | undefined): string | undefined {
+  const lines = name?.trimEnd().split("\n") ?? [];
+  if (!DIRECTIVE_OPENER.test(lines[0] ?? "")) return name;
+  lines.shift();
+  if (DIRECTIVE_FENCE.test(lines.at(-1) ?? "")) lines.pop();
+  return lines.join("\n").trim();
+}
+
+export function blockName(
+  name: string | undefined,
+  route: DispatchReferenceRoute | undefined
+): string | undefined {
+  const id = route !== undefined && "block" in route ? route.block?.id : undefined;
+  return name && id !== undefined ? blockWords(name) || id : name;
+}

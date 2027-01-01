@@ -20,7 +20,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { blockFragment } from "./block-reference";
+import { blockFragment, blockWords } from "./block-reference";
 import { edgeCase } from "./edge-names";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -484,13 +484,13 @@ export function ListDrawing({
                       </div>
                       {deleted !== null ? (
                         <DeletedBody className="mt-1 block text-sm" deleted={deleted} />
-                      ) : edge.excerpt === undefined || edge.excerpt.text === "" ? null : (
+                      ) : blockWords(edge.excerpt?.text ?? "") === "" ? null : (
                         <Excerpt
                           rendered={excerptIsBody(edge)}
                           source={excerptSource(edge.node)}
-                          text={edge.excerpt.text}
+                          text={blockWords(edge.excerpt?.text ?? "")}
                           tokens={tokens}
-                          tree={edge.excerpt.text_tree}
+                          tree={edge.excerpt?.text_tree}
                           whole={page}
                           wholeText={excerptIsWholeText(edge)}
                         />

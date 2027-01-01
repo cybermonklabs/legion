@@ -4,9 +4,9 @@ import { useMemo } from "react";
 import { referenceTargetsQuery } from "../../api/queries";
 import type { DecisionEntry } from "../../api/types";
 import type { QueryErrorProps } from "../../components/QueryError";
+import { blockWords } from "../refs/block-reference";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import type { StatementWords } from "./adapters";
-import { blockWords } from "./block-words";
 
 const NO_WORDS: StatementWords = {};
 
