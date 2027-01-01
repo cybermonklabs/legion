@@ -476,7 +476,7 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 				slog.Warn("dispatch: return a task delivery whose head moved", "issue", issue, "error", err)
 			}
 			// A held return is decided again after the retry delay: the base move it waits for
-			// owes no issue without a non-attesting input.
+			// owes no issue without a stored task input.
 			computed.retry = computed.retry || held || err != nil
 		}
 		if computed.ciReadErr != nil && ctx.Err() == nil {
