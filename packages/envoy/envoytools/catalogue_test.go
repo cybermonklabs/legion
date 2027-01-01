@@ -126,21 +126,50 @@ func TestTheServerListsTodaysToolsWithTheirArgumentsAndTheAddedTools(t *testing.
 	}
 }
 
-func TestEachKeptToolGivesTodaysDescription(t *testing.T) {
+func todaysDescriptionsWithTheRowsChanges(t *testing.T) map[string]string {
+	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "today", "descriptions.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var today struct {
-		Source       string            `json:"source"`
-		Descriptions map[string]string `json:"descriptions"`
+		Source        string            `json:"source"`
+		Descriptions  map[string]string `json:"descriptions"`
+		ChangesSource string            `json:"changes_source"`
+		Changes       []struct {
+			Tool  string `json:"tool"`
+			Row   string `json:"row"`
+			Old   string `json:"old"`
+			After string `json:"after"`
+			New   string `json:"new"`
+		} `json:"changes"`
 	}
-	if err := json.Unmarshal(data, &today); err != nil || today.Source == "" {
-		t.Fatalf("testdata/today/descriptions.json: %v; want a source and the descriptions", err)
+	if err := json.Unmarshal(data, &today); err != nil || today.Source == "" || today.ChangesSource == "" {
+		t.Fatalf("testdata/today/descriptions.json: %v; want a source, the descriptions and the source of the changes", err)
 	}
 	if len(today.Descriptions) == 0 {
 		t.Fatal("testdata/today/descriptions.json holds no description, so nothing was compared: UNKNOWN")
 	}
+	want := maps.Clone(today.Descriptions)
+	for i, change := range today.Changes {
+		text, ok := want[change.Tool]
+		if !ok || change.Row == "" || (change.Old == "") == (change.After == "") {
+			t.Fatalf("change %d of testdata/today/descriptions.json: want a kept tool, its row, and one of old and after: %+v", i, change)
+		}
+		anchor, replacement := change.Old, change.New
+		if change.After != "" {
+			anchor, replacement = change.After, change.After+change.New
+		}
+		if n := strings.Count(text, anchor); n != 1 {
+			t.Fatalf("change %d: the %s description holds %q %d times; want once, so the change has one place", i, change.Tool, anchor, n)
+		}
+		want[change.Tool] = strings.Replace(text, anchor, replacement, 1)
+	}
+	return want
+}
+
+func TestEachKeptToolGivesTodaysDescription(t *testing.T) {
+	expected := todaysDescriptionsWithTheRowsChanges(t)
 	for _, rig := range []struct {
 		name string
 		r    *envoyopstest.Rig
@@ -161,11 +190,11 @@ func TestEachKeptToolGivesTodaysDescription(t *testing.T) {
 			}
 		}
 		slices.Sort(kept)
-		if named := slices.Sorted(maps.Keys(today.Descriptions)); !slices.Equal(named, kept) {
+		if named := slices.Sorted(maps.Keys(expected)); !slices.Equal(named, kept) {
 			t.Errorf("%s: the server lists the kept tools %v; today's descriptions name %v", rig.name, kept, named)
 		}
-		for _, name := range slices.Sorted(maps.Keys(today.Descriptions)) {
-			got, want := served[name], today.Descriptions[name]
+		for _, name := range slices.Sorted(maps.Keys(expected)) {
+			got, want := served[name], expected[name]
 			if got == want {
 				continue
 			}
@@ -173,7 +202,7 @@ func TestEachKeptToolGivesTodaysDescription(t *testing.T) {
 			for at < len(got) && at < len(want) && got[at] == want[at] {
 				at++
 			}
-			t.Errorf("%s: the %s description first differs from today's at byte %d:\n got …%q\nwant …%q", rig.name, name, at, got[at:min(len(got), at+120)], want[at:min(len(want), at+120)])
+			t.Errorf("%s: the %s description first differs from today's text with its rows' changes at byte %d:\n got …%q\nwant …%q", rig.name, name, at, got[at:min(len(got), at+120)], want[at:min(len(want), at+120)])
 		}
 	}
 }

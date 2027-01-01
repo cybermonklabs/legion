@@ -12,5 +12,68 @@
     "envoy_whoami": "Get this session's address, machine and directory. Share a nonempty `session_id` for replies. Task subagents should follow `subagent.note` in the result.",
     "envoy_sessions": "List live or unresponsive Envoy sessions. Filter by `machine`, `dir` or `title`, or omit the filters. The list omits gone sessions. `last_seen` is in Unix milliseconds. By default, a session is `live` for 5 minutes after `last_seen`, its last registration. It is then `unresponsive` through one hour after `last_seen`. It is `gone` after more than an hour or if it has no registration. An unresponsive session is not dead: it keeps its role claims and its issue claims, and a message sent to it is stored until it answers. Start no replacement for it and take no claim from it until it is gone, or until 20 minutes have passed since its last_seen, the time of its last registration.",
     "slack_post": "Post to Slack as the bot whose token is the secrets broker secret that `SLACK_POST_SECRET_NAME` names. The session's deployment sets that variable. Where it is unset, empty or not an uppercase broker secret name, the tool posts nothing and asks the broker nothing; post with the Slack tool your deployment's instructions name. The tool requests the token from the secrets broker. The session never receives the token. The tool posts only in Slack channels and never sends a person a direct message. `channel` must be a channel ID that starts with `C`. A direct message (`D...`), person (`U...` or `W...`) or `G...` ID is refused before anything is sent. So is a conversation that Slack's `conversations.info` calls a direct message or a group direct message. Slack returns the new message's `ts`. A Slack refusal includes its error code. If Slack returns `not_in_channel`, get that bot added to the channel before you retry. If Envoy reports a credential refusal, nothing was posted. Read the reason and the broker's state, such as waiting for approval or denied. Envoy makes one post attempt. If Slack does not answer, it may have posted the message. Check the channel or thread instead of retrying."
-  }
+  },
+  "changes_source": "Decision 103 of the architect: a description keeps every byte of today's text above, except the sentences that an R17 row makes false. Each change names its row. A change with old replaces that text, once, with new; a change with after puts new after that text, once. The changes apply in their order, each to the text the one before it left.",
+  "changes": [
+    {
+      "tool": "envoy_subscribe",
+      "row": "decision 103 (6): envoy_subscribe's sentence about Oh My Pi task subagents is deleted, since no Oh My Pi path runs envoy mcp serve (case table row C-1)",
+      "old": " If registration throws in an Oh My Pi task subagent, the tool drops its new follows.",
+      "new": ""
+    },
+    {
+      "tool": "envoy_subscribe",
+      "row": "R41: the tools envoy_subscribe, envoy_unsubscribe, envoy_list, envoy_role_set and envoy_inbox each give a tool error that names the missing local registration; decision 103 (1): one added sentence in each of the five local tools, which refuse with NO_SOCKET when there is no socket (case table rows C-1 to C-4 and C-7)",
+      "after": "Use `at` for freshness, not to order deliveries across topics.",
+      "new": " With no `ENVOY_AGENT_SOCKET`, this tool gives a `NO_SOCKET` tool error that names the missing local registration, and sends nothing."
+    },
+    {
+      "tool": "envoy_unsubscribe",
+      "row": "R17 P10: `kept` is the socket's list of what must stay: the session's own inbox and the topics of its role; decision 103 (3) (case table row C-2)",
+      "old": "The result lists subscriptions held by another plugin as `kept`.",
+      "new": "`kept` is the socket's list of what must stay: the session's own inbox and the topics of its role."
+    },
+    {
+      "tool": "envoy_unsubscribe",
+      "row": "R41: the tools envoy_subscribe, envoy_unsubscribe, envoy_list, envoy_role_set and envoy_inbox each give a tool error that names the missing local registration; decision 103 (1): one added sentence in each of the five local tools, which refuse with NO_SOCKET when there is no socket (case table rows C-1 to C-4 and C-7)",
+      "after": "`kept` is the socket's list of what must stay: the session's own inbox and the topics of its role.",
+      "new": " With no `ENVOY_AGENT_SOCKET`, this tool gives a `NO_SOCKET` tool error that names the missing local registration, and sends nothing."
+    },
+    {
+      "tool": "envoy_list",
+      "row": "R41: the tools envoy_subscribe, envoy_unsubscribe, envoy_list, envoy_role_set and envoy_inbox each give a tool error that names the missing local registration; decision 103 (1): one added sentence in each of the five local tools, which refuse with NO_SOCKET when there is no socket (case table rows C-1 to C-4 and C-7)",
+      "after": "List this session's Envoy topic subscriptions and where each came from.",
+      "new": " With no `ENVOY_AGENT_SOCKET`, this tool gives a `NO_SOCKET` tool error that names the missing local registration, and sends nothing."
+    },
+    {
+      "tool": "envoy_inbox",
+      "row": "R41: the tools envoy_subscribe, envoy_unsubscribe, envoy_list, envoy_role_set and envoy_inbox each give a tool error that names the missing local registration; decision 103 (1): one added sentence in each of the five local tools, which refuse with NO_SOCKET when there is no socket (case table rows C-1 to C-4 and C-7)",
+      "after": "Read up to 50 recent Envoy deliveries for this session, newest first.",
+      "new": " With no `ENVOY_AGENT_SOCKET`, this tool gives a `NO_SOCKET` tool error that names the missing local registration, and sends nothing."
+    },
+    {
+      "tool": "envoy_send",
+      "row": "R17 P7: a `202` answer, which means that the listener kept the message, gives a result with `state: \"kept\"` and `kept_until`, the time until which the listener keeps it; decision 103 (4) (case table row C-5)",
+      "after": "Otherwise the tool uses `live` if an older listener omits `recipient_state`.",
+      "new": " A `202` answer, which means that the listener kept the message, gives a result with `state: \"kept\"` and `kept_until`, the time until which the listener keeps it."
+    },
+    {
+      "tool": "envoy_role_set",
+      "row": "R17 P4: the socket's refusals `role_fixed`, `refused` and `not_connected` to `envoy_role_set` each give a tool error; decision 103 (5) (case table row C-7)",
+      "old": "Envoy refuses a role change if another plugin holds subscriptions that depend on the current role.",
+      "new": "The socket's refusals `role_fixed`, `refused` and `not_connected` each give a tool error."
+    },
+    {
+      "tool": "envoy_role_set",
+      "row": "R41: the tools envoy_subscribe, envoy_unsubscribe, envoy_list, envoy_role_set and envoy_inbox each give a tool error that names the missing local registration; decision 103 (1): one added sentence in each of the five local tools, which refuse with NO_SOCKET when there is no socket (case table rows C-1 to C-4 and C-7)",
+      "after": "The socket's refusals `role_fixed`, `refused` and `not_connected` each give a tool error.",
+      "new": " With no `ENVOY_AGENT_SOCKET`, this tool gives a `NO_SOCKET` tool error that names the missing local registration, and sends nothing."
+    },
+    {
+      "tool": "envoy_whoami",
+      "row": "R17 P5: `{session_id, machine_id, dir}` from `GET /session`; decision 103 (2): envoy_whoami no longer promises `subagent.note` (case table row C-9)",
+      "old": " Task subagents should follow `subagent.note` in the result.",
+      "new": ""
+    }
+  ]
 }
