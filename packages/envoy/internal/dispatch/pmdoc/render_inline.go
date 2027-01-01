@@ -695,7 +695,7 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		}
 	}
 	for byteOffset := 0; byteOffset < len(value); {
-		if r.addresses == nil && (lineStart < 0 || r.heldLineStart != nil) && (byteOffset > 0 || !context.flankFirst) {
+		if first := value[byteOffset]; (plainBytes[first] || first == ' ') && r.addresses == nil && (lineStart < 0 || r.heldLineStart != nil) && (byteOffset > 0 || !context.flankFirst) {
 			to := plainTo
 			if len(context.cuts) > 0 {
 				to = min(to, context.cuts[0].offset)

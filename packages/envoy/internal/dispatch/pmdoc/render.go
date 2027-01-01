@@ -1061,6 +1061,9 @@ func holdsNul(node *Node) bool {
 }
 
 func attrsHoldNul(attrs map[string]any) bool {
+	if len(attrs) == 0 {
+		return false
+	}
 	for _, value := range attrs {
 		if text, ok := value.(string); ok && strings.IndexByte(text, 0) >= 0 {
 			return true
