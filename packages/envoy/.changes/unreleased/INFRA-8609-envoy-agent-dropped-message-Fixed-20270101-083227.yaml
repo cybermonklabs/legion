@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `envoy-agent` offers a message again as soon as the launcher says that a stop dropped it. The launcher's answer says whether the stop still holds it. Before, a program that had started again, or had lost the launcher, kept such a message until one more turn had ended.
+time: 2027-01-01T08:32:27Z
+custom:
+  Issue: INFRA-8609
