@@ -4,6 +4,7 @@ package routes
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -37,7 +38,6 @@ type Kit interface {
 	Refuse(w http.ResponseWriter, r *http.Request, err error)
 	// LogUnread logs why what could not be read, which the refusal with code leaves unsaid.
 	LogUnread(r *http.Request, what string, code apicode.Code, err error)
-	// LogLackingAsks logs, for each of the asks shown, the stored values that it is Lacking.
 	LogLackingAsks(ctx context.Context, shown []asks.Shown)
 
 	// Caller is who the server admitted.
@@ -72,6 +72,7 @@ type Kit interface {
 	// MayBeAsked returns the canonical login of a person whom the caller may ask something in a
 	// project, and refuses any other. project is read only where the answer needs it.
 	MayBeAsked(ctx context.Context, login string, project func() (string, error)) (string, error)
+	MayNotBeAsked(ctx context.Context, named *string, person string) error
 	// SignedIn returns the canonical login of a person who has signed in, and refuses any other.
 	SignedIn(ctx context.Context, login string) (string, error)
 
@@ -260,4 +261,12 @@ func textOf(text *string) string {
 		return ""
 	}
 	return *text
+}
+
+func (h *Routes) unreadRefused(ctx context.Context, named *string, err error) error {
+	var unread asks.Unread
+	if errors.As(err, &unread) {
+		return h.Kit.MayNotBeAsked(ctx, named, unread.Person)
+	}
+	return err
 }

@@ -305,7 +305,7 @@ const BucketMaxAge = bus.SessionBucketMaxAge
 // retention option over a bucket it created: BucketMaxAge, the life of the session's last
 // registration, and then the retention, LastSeenMemory and never less than that TTL
 // (retention), 4 hours at these values. The last-seen bucket must keep its records for no less
-// than this and the interest reaper's allowance.
+// than this and the interest reaper's allowance (cmd/listener's lastSeenMaxAge).
 const DefaultLastSeenWindow = BucketMaxAge + max(LastSeenMemory, BucketMaxAge)
 
 func WithSessionTTL(d time.Duration) SessionRegistryOption {

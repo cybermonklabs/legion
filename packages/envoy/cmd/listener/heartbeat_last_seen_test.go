@@ -209,7 +209,7 @@ func lastSeenRowReaped(t *testing.T) {
 	requireLastSeen(t, c.a, s, last, "while the session is gone and its entry stands")
 	c.reap(t, s)
 	requireLastSeen(t, c.cold(t), s, last, "after the reap, on a listener opened after it")
-	c.clock.Advance(max(session.LastSeenMemory, c.a.harness.sessions.TTL()) + time.Millisecond)
+	c.clock.Set(last.Add(c.a.harness.sessions.LastSeenWindow() + time.Millisecond))
 	if remembered := c.a.harness.sessions.LastSeen(t.Context(), s.id); remembered != 0 {
 		t.Fatalf("the first listener still remembers the heartbeat of %s at %d past its memory of it; the row needs the memory lapsed", s.id, remembered)
 	}

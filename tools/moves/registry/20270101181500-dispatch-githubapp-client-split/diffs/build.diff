@@ -1,0 +1,49 @@
+diff --git a/packages/envoy/internal/dispatch/githubapp/BUILD.bazel b/packages/envoy/internal/dispatch/githubapp/BUILD.bazel
+index a61f539c0f36e7e9af508223cc59a6eeaf3984ef..383afd94f6e38ea903e9857e3fa9fa970623c7ce 100644
+--- a/packages/envoy/internal/dispatch/githubapp/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/githubapp/BUILD.bazel
+@@ -5,6 +5,7 @@ go_library(
+     srcs = [
+         "artifact.go",
+         "branch_rules.go",
++        "call_limits.go",
+         "cancel_client.go",
+         "check_run.go",
+         "client.go",
+@@ -14,7 +15,10 @@ go_library(
+         "deliveries.go",
+         "file.go",
+         "file_at.go",
++        "graphql.go",
+         "graphql_wait.go",
++        "installation_tokens.go",
++        "installations.go",
+         "issue_close_events.go",
+         "labels.go",
+         "legacy_ci.go",
+@@ -23,10 +27,12 @@ go_library(
+         "pull_requests_token.go",
+         "reason.go",
+         "repository_authority.go",
++        "repository_tree.go",
+         "request_counter.go",
+         "rest.go",
+         "review_comparison.go",
+         "ruleset_refs.go",
++        "ttl_cache.go",
+     ],
+     importpath = "github.com/sjawhar/envoy/internal/dispatch/githubapp",
+     visibility = ["//packages/envoy:__subpackages__"],
+@@ -141,6 +147,11 @@ go_test(
+ 
+ # keep
+ exports_files(
+-    ["client.go"],
++    [
++        "client.go",
++        "graphql.go",
++        "installation_tokens.go",
++        "installations.go",
++    ],
+     visibility = ["//tools/models/internal/runner:__pkg__"],
+ )

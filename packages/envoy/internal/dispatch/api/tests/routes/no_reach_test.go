@@ -5,6 +5,7 @@ package routes_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -31,6 +33,7 @@ import (
 const (
 	workflowWaitDeclarationRoute     = "PUT /api/v2/issues/{key}/workflow/waits/{id}"
 	workflowWaitAcknowledgementRoute = workflowWaitDeclarationRoute + "/acknowledgement"
+	internalWaitDeclarationRoute     = "PUT /api/internal/issues/{key}/waits/{id}"
 )
 
 // TestTheStoreAddsNoReachAndNoReadChangesShape is this child's negative control. The node and
@@ -117,21 +120,25 @@ func personReadReach(t *testing.T) {
 
 func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
 	broker := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
-	handler := broker.Handler
+	const sourceRemoval = "/projects/{key}/spec-sources/{owner}/{repo}"
+	onlyACase := testserver.OnlyACaseOf(t, broker.Served, http.MethodDelete, sourceRemoval)
+	handler := testserver.BesideRows(broker.Served, broker.Handler, onlyACase)
+	table = slices.Concat(table, requestkit.MountRowForTest(onlyACase))
 
 	owned := seedTwoProjects(t, broker)
 	reasoning := reasoningCrossProject(owned)
-	waitProbes := map[string]bool{workflowWaitDeclarationRoute: true, workflowWaitAcknowledgementRoute: true}
+	waitProbes := map[string]bool{workflowWaitDeclarationRoute: true, workflowWaitAcknowledgementRoute: true, internalWaitDeclarationRoute: true}
 	var probed []string
-	for _, route := range table {
+	refusals := map[string]string{}
+	for _, route := range core.RoutesAndEntries(table) {
 		name := route.Method + " " + route.Pattern
 		if request, ours := reasoning[name]; ours {
 			delete(reasoning, name)
 			probed = append(probed, name)
-			probeAcrossProjects(t, handler, name, request, owned)
+			probeAcrossProjects(t, handler, table, route, request, owned)
 			continue
 		}
-		waitRoute := name == workflowWaitDeclarationRoute || name == workflowWaitAcknowledgementRoute
+		waitRoute := waitProbes[name]
 		if waitRoute && owned.wait.id == "" {
 			owned.wait = seedCrossProjectWait(t, broker, owned)
 		}
@@ -142,10 +149,11 @@ func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
 		probed = append(probed, route.Method+" "+target)
 		if waitRoute {
 			delete(waitProbes, name)
-			owned.wait.Probe(t, name, target, owned)
+			owned.wait.Probe(t, table, route, target, owned)
 			continue
 		}
-		response := crossProjectRequest(t, handler, route, target, owned)
+		response := crossProjectRequest(t, handler, table, route, target, owned)
+		refusals[name] = fmt.Sprint(response.Code, " ", apitest.RefusalCode(response.Body.Bytes()))
 		if strings.Contains(route.Pattern, "/architecture-sources/{owner}/{repo}") {
 			if code := apitest.ResponseCode(t, response); response.Code != http.StatusNotFound || code != "SOURCE_NOT_FOUND" {
 				t.Errorf("%s answers %d %s for another project's architecture source, want 404 SOURCE_NOT_FOUND: %s",
@@ -183,6 +191,9 @@ func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
 			t.Errorf("%s refuses the probe's caller %s before it reads the identifier, so the probe proves nothing about it",
 				route.Method+" "+target, why)
 		}
+	}
+	if got, want := refusals["DELETE /api/v2/_test"+sourceRemoval], refusals["DELETE /api/v2"+sourceRemoval]; got == "" || got != want {
+		t.Errorf("the removal of another project's source that only a case serves is answered %q, want what it is at an address of its own: %q", got, want)
 	}
 	if len(waitProbes) != 0 {
 		t.Errorf("the route table did not send the cross-project wait probes for %v", slices.Sorted(maps.Keys(waitProbes)))
@@ -302,8 +313,13 @@ func seedCrossProjectWait(t *testing.T, broker *testserver.BrokerTokenRig, owned
 	return wait
 }
 
-func (wait crossProjectWait) Probe(t *testing.T, name, target string, owned crossProject) {
+func (wait crossProjectWait) Probe(t *testing.T, table []core.ApiRouteForTest, route core.ApiRouteForTest, target string, owned crossProject) {
 	t.Helper()
+	name := route.Method + " " + route.Pattern
+	put := func(target string, body any) *httptest.ResponseRecorder {
+		asked := testserver.AtPublicAddress(t, table, route, target, body)
+		return testserver.PeopleRequest(t, wait.tour, asked.Method, asked.Target, wait.otherArchitect, asked.Body)
+	}
 	acknowledging := name == workflowWaitAcknowledgementRoute
 	absentAsk := wait.declaration
 	absentAsk.AskID = uuid.NewString()
@@ -314,8 +330,7 @@ func (wait crossProjectWait) Probe(t *testing.T, name, target string, owned cros
 	}
 	before := wait.State(t, owned)
 	absentTarget := strings.Replace(target, wait.id, uuid.NewString(), 1)
-	absent := testserver.PeopleRequest(t, wait.tour, http.MethodPut, absentTarget, wait.otherArchitect, absentBody)
-	response := testserver.PeopleRequest(t, wait.tour, http.MethodPut, target, wait.otherArchitect, body)
+	absent, response := put(absentTarget, absentBody), put(target, body)
 	baseline := absent.Body.String()
 	if !acknowledging {
 		baseline = strings.ReplaceAll(baseline, absentAsk.AskID, wait.declaration.AskID)
@@ -464,6 +479,7 @@ func crossProjectPath(t *testing.T, route core.ApiRouteForTest, owned crossProje
 		{"/issues/{key}/steps/{id}", "{id}", owned.step},
 		{"/issues/{key}/plans/{id}", "{id}", owned.plan},
 		{"/issues/{key}/workflow/waits/{id}", "{id}", owned.wait.id},
+		{"/issues/{key}/waits/{id}", "{id}", owned.wait.id},
 		{"/projects/{key}/architecture-sources/{owner}/{repo}", "{owner}/{repo}", owned.architectureSource},
 		{"/projects/{key}/spec-sources/{owner}/{repo}", "{owner}/{repo}", owned.specSource},
 		{"/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
@@ -536,14 +552,15 @@ func reasoningCrossProject(owned crossProject) map[string]reasoningProbe {
 	}
 }
 
-func probeAcrossProjects(t *testing.T, handler http.Handler, route string, request reasoningProbe, owned crossProject) {
+func probeAcrossProjects(t *testing.T, handler http.Handler, table []core.ApiRouteForTest, served core.ApiRouteForTest, request reasoningProbe, owned crossProject) {
 	t.Helper()
-	method, _, _ := strings.Cut(route, " ")
+	route := served.Method + " " + served.Pattern
 	var body any
 	if request.body != nil {
 		body = request.body
 	}
-	response := apitest.DispatchRequest(t, handler, method, request.target, body, "alice")
+	asked := testserver.AtPublicAddress(t, table, served, request.target, body)
+	response := apitest.DispatchRequest(t, handler, asked.Method, asked.Target, asked.Body, "alice")
 	t.Logf("%s at %s: status=%d body=%s", route, request.target, response.Code, apitest.FirstLine(response.Body.String()))
 	if request.refused == "" {
 		if response.Code >= 400 {
@@ -573,27 +590,35 @@ func ownedNamed(answer string, owned crossProject) string {
 	return ""
 }
 
-func crossProjectRequest(t *testing.T, handler http.Handler, route core.ApiRouteForTest, target string, owned crossProject) *httptest.ResponseRecorder {
+func crossProjectRequest(t *testing.T, handler http.Handler, table []core.ApiRouteForTest, route core.ApiRouteForTest, target string, owned crossProject) *httptest.ResponseRecorder {
 	t.Helper()
+	type request func(t testing.TB, handler http.Handler, method, target string, body any) *httptest.ResponseRecorder
+	send := func(as request, body any) *httptest.ResponseRecorder {
+		asked := testserver.AtPublicAddress(t, table, route, target, body)
+		return as(t, handler, asked.Method, asked.Target, asked.Body)
+	}
+	asAlice := func(t testing.TB, handler http.Handler, method, target string, body any) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, method, target, body, "alice")
+	}
 	switch unversionedRoute(route) {
 	case "PUT /issues/{key}/steps/{id}", "PUT /issues/{key}/steps/{id}/commit-set":
-		return apitest.SessionRequest(t, handler, route.Method, target, map[string]any{"actor": apitest.DaemonSessionOf(owned.otherKey)})
+		return send(apitest.SessionRequest, map[string]any{"actor": apitest.DaemonSessionOf(owned.otherKey)})
 	case "PUT /issues/{key}/steps/{id}/rating":
-		return apitest.SessionRequest(t, handler, route.Method, target, map[string]any{
+		return send(apitest.SessionRequest, map[string]any{
 			"actor": apitest.DaemonSessionOf(owned.otherKey), "rating": 3, "rating_reason": "A rating under another project's key.",
 		})
 	case "PUT /issues/{key}/steps/{id}/experiment":
-		return apitest.SessionRequest(t, handler, route.Method, target, map[string]any{
+		return send(apitest.SessionRequest, map[string]any{
 			"actor": apitest.DaemonSessionOf(owned.otherKey), "experiment": "planning", "variant": "b",
 		})
 	case "PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}":
-		return apitest.SessionRequest(t, handler, route.Method, target, apitest.AttestationBody(apitest.DaemonSessionOf(owned.otherKey), uuid.NewString(), "fail"))
+		return send(apitest.SessionRequest, apitest.AttestationBody(apitest.DaemonSessionOf(owned.otherKey), uuid.NewString(), "fail"))
 	case "PUT /issues/{key}/plans/{id}":
-		return apitest.SessionRequest(t, handler, route.Method, target, apitest.DefaultPlanBody(apitest.DaemonSessionOf(owned.otherKey), 1))
+		return send(apitest.SessionRequest, apitest.DefaultPlanBody(apitest.DaemonSessionOf(owned.otherKey), 1))
 	case "POST /issues/{key}/artifacts/{slug}/versions", "POST /projects/{key}/artifacts/{slug}/versions":
-		return apitest.DispatchRequest(t, handler, route.Method, target, map[string]any{"summary": "A version under another project's key."}, "alice")
+		return send(asAlice, map[string]any{"summary": "A version under another project's key."})
 	}
-	return apitest.DispatchRequest(t, handler, route.Method, target, testserver.RouteProbeBodyValue(route), "alice")
+	return send(asAlice, testserver.RouteProbeBodyValue(route))
 }
 
 func unversionedRoute(route core.ApiRouteForTest) string {

@@ -261,6 +261,20 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_dispatch_thread_pages",
+    size = "small",
+    srcs = ["dispatch-thread-pages.test.ts"],
+    bun_args = ["scripts/e2e/lib/dispatch-thread-pages.test.ts"],
+    data = [
+        "dispatch-thread-pages.ts",
+        "//packages/contracts:srcs",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_report_port",
     size = "small",
     srcs = ["report-port.test.ts"],
@@ -542,6 +556,7 @@ tool_harness_test(
         "git",
         "jq",
         "pyyaml",
+        "tar",
     ],
 )
 

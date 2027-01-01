@@ -14,6 +14,8 @@ func (*renderCounts) countRendered(int) {}
 
 func countReadBack(int) {}
 
+func countPartRead(int) {}
+
 func afterSchemaRun() {}
 
 func countTreeWork(int) {}
@@ -33,6 +35,10 @@ func countScanSearch(length, found, matchLength int) {}
 func countFindWork(int) {}
 
 func countDisplayTreeBuild() {}
+
+func countDisplayNode() {}
+
+func countDisplayBytes(int) {}
 
 func beforeInlineReadBack(string, inlineReader) {}
 

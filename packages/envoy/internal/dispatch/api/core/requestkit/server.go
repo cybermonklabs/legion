@@ -34,14 +34,14 @@ import (
 // rather than keep it open on a membership not yet judged again. The reopened upgrade waits for
 // the same refresh, which Membership.Confirm shares per person, under its own request's time: no
 // check of a socket starts before its upgrade has resolved its caller (WhileCallerResolves). Each
-// runs from that resolution on, beside the reads the upgrade's gate makes after it: the live
+// runs from that resolution on, beside the reads the upgrade makes after it: the live
 // socket's viewer read (liveSocketViewer) and the document socket's viewer and room reads
-// (documentSocketViewer, seenDocumentSocket), so the gate's wait adds nothing to the nine seconds.
+// (documentSocketViewer, seenDocumentSocket), so their wait adds nothing to the nine seconds.
 const DefaultSocketCheckBound = 3 * time.Second
 
 func RouteWrites(route core.ApiRoute) bool { return route.Method != http.MethodGet }
 
-// LiveUpgradeResolvedKey carries, on a live socket's request, the channel the sight gate's viewer
+// LiveUpgradeResolvedKey carries, on a live socket's request, the channel the upgrade's viewer
 // read closes once the upgrade's own resolution of its caller has returned (liveSocketViewer,
 // liveUpgradeResolved). WhileCallerResolves arms the socket's first check only once it has closed.
 type LiveUpgradeResolvedKey struct{}

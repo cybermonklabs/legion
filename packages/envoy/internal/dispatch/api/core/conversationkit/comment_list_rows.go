@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -61,7 +62,7 @@ var commentListStorageSQL = store.StorageIdentity{
 }.SQL()
 
 func (s *Server) CommentListAnswer(ctx context.Context, who model.Actor, owner core.Owner, filter, name string, trees bool, basis CommentListBasis) (*core.CommentList, error) {
-	key := core.CommentListKey{Owner: name, Document: owner.ArtifactID != nil, Filter: filter, Trees: trees, Sight: basis.Sight}
+	key := core.CommentListKey{Owner: name, Document: owner.ArtifactID != nil, Filter: filter, Trees: trees, Sight: basis.Sight, Schema: pmdoc.ServedSchema()}
 	var answer *core.CommentList
 	var err error
 	if kept := s.CommentLists.Get(key); kept != nil && kept.CreatedAt.Equal(basis.CreatedAt) &&
@@ -74,7 +75,7 @@ func (s *Server) CommentListAnswer(ctx context.Context, who model.Actor, owner c
 		return nil, err
 	}
 	if basis.Keeps() && !answer.Unstored {
-		s.CommentLists.KeepFrom(key, answer, basis.generation)
+		s.Hooks.AroundListKeep(basis.Begun, func() { s.CommentLists.Put(key, answer) })
 	}
 	return answer, nil
 }

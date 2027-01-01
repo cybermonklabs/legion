@@ -97,6 +97,8 @@ function goType(forms: Forms, field: FormField): string {
       return "json.RawMessage";
     case "mentions":
       return "map[string]string";
+    case "project_keys":
+      return "[]string";
     case "protected_projects":
       return "ProtectedProjects";
     default:
@@ -224,6 +226,8 @@ function readExpression(field: FormField): string {
       return `r.matching(${k}, validOriginProject, "a project key or empty")`;
     case "project_key":
       return `r.matching(${k}, projectKeyPattern.MatchString, "a project key")`;
+    case "project_keys":
+      return `readProjects(r, ${k}, ${bound(field)})`;
     case "protected_projects":
       return `readProtectedProjects(r, ${k}, ${bound(field)})`;
     case "envelope":
@@ -241,6 +245,8 @@ function readStatement(forms: Forms, standing: Standing): string {
   const checks: string[] = [];
   if (field.kind === "true")
     checks.push(`if !${value} { r.fail("%s must be true when present", ${k}) }`);
+  if (field.kind === "project_keys" || field.many === "some")
+    checks.push(`if len(${value}) == 0 { r.fail("%s is empty", ${k}) }`);
   if (standing.notAbove !== undefined)
     checks.push(
       `if ${value} > v.${standing.notAbove.go} { r.fail("%s is above %s", ${k}, ${JSON.stringify(standing.notAbove.name)}) }`
@@ -251,7 +257,6 @@ function readStatement(forms: Forms, standing: Standing): string {
       ? `*read${field.kind}(r.object(${k}, r.fields[${k}]))`
       : readExpression(field);
     assign = `${value} = readMany(r, ${k}, func(r *recordReader) ${goItemType(forms, field)} { return ${item} })`;
-    if (field.many === "some") checks.push(`if len(${value}) == 0 { r.fail("%s is empty", ${k}) }`);
   } else if (isForm(forms, field) && field.exactly !== undefined) {
     assign = `if items := r.array(${k}); len(items) != ${field.exactly} { r.fail("%s is not %d values", ${k}, ${field.exactly}) } else { for i := range ${value} { ${value}[i] = *read${field.kind}(r.object(${k}, items[i])) } }`;
   } else if (isForm(forms, field)) {
@@ -344,6 +349,9 @@ function writeStatement(forms: Forms, name: string, field: FormField): string {
         break;
       case "mentions":
         write = `o.raw(${k}, writeMentions(${value}))`;
+        break;
+      case "project_keys":
+        write = `o.texts(${k}, ${value})`;
         break;
       case "protected_projects":
         write = `o.texts(${k}, ${value}.entries())`;

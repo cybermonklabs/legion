@@ -150,17 +150,17 @@ func TestRunStoredQuestionsRefusesAnExplicitApplicationName(t *testing.T) {
 	}
 }
 
-// The seed writes the waiting texts among its last tables. Without this refusal it filled the tables before them first.
-func TestRunRefusesASchemaWithoutTheEmbeddingQueueBeforeWritingARow(t *testing.T) {
+// The seed writes the events after the issues, the documents and the comments. Without this refusal it filled those tables first.
+func TestRunRefusesASchemaWithoutTheEventDeliveryStateBeforeWritingARow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	_, err := database.Pool.Exec(t.Context(), `drop table embedding_queue cascade`)
+	_, err := database.Pool.Exec(t.Context(), `drop table event_delivery_state cascade`)
 	seedRequire(t, err)
 	var stdout, stderr bytes.Buffer
 	if code := run(t.Context(), []string{"--database-url", databaseURLOf(t, database), "--scale", "0.001", "--no-migrate"}, &stdout, &stderr); code != 1 {
-		t.Errorf("run on a schema without embedding_queue = %d, want 1; stderr %q", code, stderr.String())
+		t.Errorf("run on a schema without event_delivery_state = %d, want 1; stderr %q", code, stderr.String())
 	}
-	if want := "dispatch-seed: the database has no table embedding_queue"; !strings.HasPrefix(stderr.String(), want) {
+	if want := "dispatch-seed: the database has no table event_delivery_state"; !strings.HasPrefix(stderr.String(), want) {
 		t.Errorf("stderr = %q, want %q", stderr.String(), want)
 	}
 	if err := refuseFilledDatabase(t.Context(), database); err != nil {

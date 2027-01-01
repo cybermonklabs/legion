@@ -140,7 +140,7 @@ func TestAFillMayReturnWhileItsStoreMakesAConnectionThatNoCallerWaitsFor(t *test
 
 func TestAFillThatHoldsAConnectionFailsThoughItIsGivenBackWhileItsStoreMakesAnother(t *testing.T) {
 	t.Parallel()
-	Open(t) // claims the run that the name of a template takes
+	Open(t)
 	err := eagerError(Filled{Key: filledKey(t), Fill: func(ctx context.Context, database *store.Store) error {
 		kept, err := database.Pool.Acquire(ctx)
 		if err != nil {
@@ -158,8 +158,6 @@ func TestAFillThatHoldsAConnectionFailsThoughItIsGivenBackWhileItsStoreMakesAnot
 	}
 }
 
-// leaveALoginAsleep returns while database's pool makes a connection that no caller waits for any
-// more, whose login sleeps for seconds.
 func leaveALoginAsleep(t *testing.T, ctx context.Context, database *store.Store, seconds int) error {
 	t.Helper()
 	held, err := database.Pool.Acquire(ctx)

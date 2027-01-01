@@ -105,6 +105,11 @@ func (h *presenceHub) rig(t *testing.T, client *bus.Client, options []bus.Connec
 	return newSessionConsumerRigOnHarness(t, newListenerDeliveryHarnessOn(t, client, sessionOptions...), h.AdminURL, h.URL(), nil, options)
 }
 
+func (h *presenceHub) edgeRig(t *testing.T, client *bus.Client, options []bus.ConnectOption, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
+	t.Helper()
+	return newSessionConsumerRigOnHarness(t, newEdgeListenerDeliveryHarnessOn(t, client, sessionOptions...), h.AdminURL, h.URL(), nil, options)
+}
+
 type presenceCase struct {
 	*causeCase
 	*presenceRecords
@@ -404,7 +409,7 @@ func presenceRowOutage(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	entries := &bucketWriteProbe{}
-	relay := relayRigOver(t, hub.rig(t, client, options, session.WithSessionBucketWrap(entries.wrap)), hub.AdminURL, relayPauseFirst, relayPauseMax, edge)
+	relay := relayRigOver(t, hub.edgeRig(t, client, options, session.WithSessionBucketWrap(entries.wrap)), hub.AdminURL, relayPauseFirst, relayPauseMax, edge)
 	rig := newEdgeRigServingOn(t, projects, relay)
 	records := presenceWithoutBucket(rig.sessionConsumerRig, hub.js)
 	records.makeBucket(t)

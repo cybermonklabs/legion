@@ -314,7 +314,7 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 	}
 	t.Run("an author-filtered meaning-only document adds its issue", func(t *testing.T) {
 		w := newVectorArmWorldWith(t, "VPLA", testserver.TestServerOptions{SearchAddedIssues: true})
-		w.served.MeaningArmsInline = true
+		w.served.Hooks.MeaningArmsInline = true
 		w.Settle(t)
 		apitest.SeedExec(t, w.database, "leave the issue to be found through its document alone",
 			`delete from embeddings where kind = 'issue' and id = $1`, w.issue)

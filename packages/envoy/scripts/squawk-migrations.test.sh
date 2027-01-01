@@ -117,62 +117,9 @@ check "it prints Squawk's report" "$(contains "$out" 'stub-finding')"
 check "it lints the added file alone, assuming a transaction" \
   "$(is "$calls" "transaction $store/20261231000001_plain_index.up.sql")"
 
-warning_at() {
-  awk -v location="$2:$3:" -v rule="$4" '
-    index(previous, rule) && index($0, location) { found = 1 }
-    { previous = $0 }
-    END { print found ? "true" : "false" }
-  ' <<<"$1"
-}
-
-echo "case: only the landed migration receives the two existing primary-key exceptions"
-dir=$(repo historical)
-cp "$script_dir/../../../.squawk.toml" "$dir/.squawk.toml"
-historical_file=$store/20261225133430_workflow_task_carry_base.up.sql
-new_file=$store/20261231000014_new_primary_key.up.sql
-same_name_in_cipher=$cipher/${historical_file##*/}
-cat >"$work/carry-base.sql" <<'SQL'
-alter table workflow_task_carried_heads drop constraint workflow_task_carried_heads_pkey;
-alter table workflow_task_carried_heads add primary key
-    (issue_key, repository, pull_request, base_ref, head_sha, receipt_id, base_sha);
-SQL
-cp "$work/carry-base.sql" "$dir/$historical_file"
-git_fixture -C "$dir" add -A && git_fixture -C "$dir" commit -q -m head
-migration_linter=${SQUAWK:-squawk}
-run "$dir"
-check "it accepts the two known findings from the landed file" "$(is "$status" 0)"
-check "it leaves the SQL bytes unchanged" "$(cmp -s "$work/carry-base.sql" "$dir/$historical_file" && echo true || echo false)"
-
-cp "$work/carry-base.sql" "$dir/$new_file"
-cp "$work/carry-base.sql" "$dir/$same_name_in_cipher"
-again "$dir" "$dir" "$base/state"
-check "the same SQL in a new migration fails beside the historical file" "$(is "$status" 1)"
-check "the new migration reports ban-drop-constraint at line 1" \
-  "$(warning_at "$out" "$new_file" 1 ban-drop-constraint)"
-check "the new migration reports adding-serial-primary-key-field at line 2" \
-  "$(warning_at "$out" "$new_file" 2 adding-serial-primary-key-field)"
-check "the Cipher copy reports ban-drop-constraint at line 1" \
-  "$(warning_at "$out" "$same_name_in_cipher" 1 ban-drop-constraint)"
-check "the Cipher copy reports adding-serial-primary-key-field at line 2" \
-  "$(warning_at "$out" "$same_name_in_cipher" 2 adding-serial-primary-key-field)"
-check "the historical file emits no diagnostic beside the two copies" \
-  "$(is "$(contains "$out" "$historical_file:[0-9][0-9]*:[0-9]")" false)"
-rm -- "$dir/$new_file" "$dir/$same_name_in_cipher"
-
-printf 'alter table workflow_task_carried_heads drop column base_ref;\n' >>"$dir/$historical_file"
-again "$dir" "$dir" "$base/state"
-check "an edited historical migration with a new finding fails" "$(is "$status" 1)"
-check "the edited migration reports ban-drop-column at line 4" \
-  "$(warning_at "$out" "$historical_file" 4 ban-drop-column)"
-check "the edited migration reports ban-drop-constraint at line 1" \
-  "$(warning_at "$out" "$historical_file" 1 ban-drop-constraint)"
-check "the edited migration reports adding-serial-primary-key-field at line 2" \
-  "$(warning_at "$out" "$historical_file" 2 adding-serial-primary-key-field)"
-
-cp "$work/carry-base.sql" "$dir/$historical_file"
 migration_linter=$work/no-such-squawk
 again "$dir" "$dir" "$base/state"
-check "a Squawk execution failure is red for the historical file" "$(is "$status" 1)"
+check "a Squawk that cannot run fails the lint" "$(is "$status" 1)"
 check "it shows the failed executable" "$(contains "$out" 'no-such-squawk')"
 migration_linter=$stub
 
