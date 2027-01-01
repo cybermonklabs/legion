@@ -793,6 +793,7 @@ go_test(
         "room_ask_fence_test.go",
         "room_ask_hooks_test.go",
         "room_ask_test.go",
+        "room_behind_head_close_hooks_test.go",
         "room_behind_head_hooks_test.go",
         "room_behind_head_test.go",
         "room_catch_up_connection_test.go",

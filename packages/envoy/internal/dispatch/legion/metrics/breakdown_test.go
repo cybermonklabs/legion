@@ -22,7 +22,7 @@ func TestTheFactsShareOutEachIssuesBarHours(t *testing.T) {
 	child := newIssue("INFRA-2").under("INFRA-1").worked("implementer", hour(3)).closedAt(hour(5)).
 		statusAt(hour(3), "in_progress").
 		statusAt(hour(5), "done")
-	population := fixture(hour(-24), hour(24), root, child)
+	population := fixture(hour(24), root, child)
 
 	facts := factsAt(population, nil)
 	waited := map[string]float64{"INFRA-1": 2, "INFRA-2": 0}
@@ -53,7 +53,7 @@ func TestAMergedIssuesWaitForItsChecksIsAPartOfItsOwn(t *testing.T) {
 		observeString(legion.FieldPhase, hour(0), "implementing").
 		observeString(legion.FieldPhase, hour(3), "verifying").
 		observeString(legion.FieldPhase, hour(6), "done")
-	got := factsAt(fixture(hour(-24), hour(24), issue), nil)["INFRA-1"]
+	got := factsAt(fixture(hour(24), issue), nil)["INFRA-1"]
 	if got.PhaseHours["verifying"] != 3 || got.PhaseHours[breakdownOther] != 0 {
 		t.Errorf("the merged issue holds %g h under `verifying` and %g h under `other`, want its three hours of waiting for its checks under its own part: %v",
 			got.PhaseHours["verifying"], got.PhaseHours[breakdownOther], got.PhaseHours)
@@ -64,7 +64,7 @@ func TestEveryIssueWithPhaseWorkHasFactsWhateverItsHoursAre(t *testing.T) {
 	open := newIssue("INFRA-1").worked("implementer", hour(0)).statusAt(hour(0), "in_progress")
 	instant := newIssue("INFRA-2").under("INFRA-1").worked("implementer", hour(4)).closedAt(hour(4))
 	untouched := newIssue("INFRA-3").under("INFRA-1").closedAt(hour(6))
-	facts := factsAt(fixture(hour(-24), hour(8), open, instant, untouched), nil)
+	facts := factsAt(fixture(hour(8), open, instant, untouched), nil)
 
 	if got := facts["INFRA-1"]; got.WorkHours != 8 {
 		t.Errorf("the open issue holds %g h of work, want the eight to the population's end: %+v", got.WorkHours, got)
@@ -90,7 +90,7 @@ func TestTheFactsCountTheSlotHoursAndTheDepthInTheTree(t *testing.T) {
 	grandchild := newIssue("INFRA-3").under("INFRA-2").worked("tester", hour(5)).closedAt(hour(8)).
 		statusAt(hour(5), "in_progress").
 		statusAt(hour(8), "done")
-	facts := factsAt(fixture(hour(-24), hour(24), root, child, grandchild), nil)
+	facts := factsAt(fixture(hour(24), root, child, grandchild), nil)
 
 	if got := facts["INFRA-1"]; got.SlotHours != 5 {
 		t.Errorf("the root held a slot for %g h, want the five from hour 2 to hour 7: %+v", got.SlotHours, got)
@@ -115,7 +115,7 @@ func TestTheFactsNameWhenAnIssueOpenedClosedAndWasWorked(t *testing.T) {
 		worked("implementer", hour(4)).closedAt(hour(4))
 	open := newIssue("INFRA-3").under("INFRA-1").openedAt(hour(1)).
 		worked("tester", hour(2)).statusAt(hour(2), "in_progress")
-	facts := factsAt(fixture(hour(-24), hour(8), worked, instant, open), nil)
+	facts := factsAt(fixture(hour(8), worked, instant, open), nil)
 
 	got := facts["INFRA-1"]
 	if !got.OpenedAt.Equal(hour(-2)) || got.ClosedAt == nil || !got.ClosedAt.Equal(hour(6)) {

@@ -829,8 +829,10 @@ func (s *KnownSessions) rewriteScopeWithin(ctx context.Context, sessionID, what 
 	}
 }
 
+type recordWrite func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error)
+
 func (s *KnownSessions) writeRecord(ctx context.Context, watcher *kvwatch.Watcher, kv bus.KeyValue, epoch uint64, key string, record KnownSession, buf []byte,
-	unknown map[string]json.RawMessage, replaced kvchunk.Layout, head func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error), sent kvchunk.Sent) (kvchunk.Written, error) {
+	unknown map[string]json.RawMessage, replaced kvchunk.Layout, head recordWrite, sent kvchunk.Sent) (kvchunk.Written, error) {
 	view := func(room int) ([]byte, error) {
 		return store.ChunkedRecordView(room, record.Topics, func(topics []string) ([]byte, error) {
 			seen := record

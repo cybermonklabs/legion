@@ -16829,7 +16829,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAHeadWhoseUnmarkedRecordItsReadNamesIsStampedAndNotReadAgain"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAHeadWithAVerifyStopBeforeItsReadIsNotStampedFromIt"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAHoldThatChangesNoRecordIsLogged"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAKilledPassReadsAsEndedWithoutCompletingWhileAnotherProcessHoldsTheLease"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestALimitInForceEndsThePassBeforeItReadsGitHub"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAListedCommitStatusMapsEachFieldAndANullLinkAndDescriptionAsEmpty"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAListenersGiveUpStopClearsOnlyAfterWholeAndCurrentReads"]	300	-
@@ -16840,8 +16839,9 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassBeforeItsProcessIsRegisteredRecordsNothing"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassCancelledByItsCallerRecordsThatItWasCancelled"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassCutShortByItsDeadlineRecordsThatItsBoundEndedIt"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassHeldOpenReadsAsRunning"]	300	-
+//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassHeldOpenRecordsNoEnd"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassKeysRecordsByTheNameGitHubGivesTheRepository"]	300	-
+//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassLeavesTheOpenRowOfAKilledProcessAsItIs"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassNamesAProjectDefaultTheAppIsMissingFromOnceAnHour"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassReadsAnUnreadHeadNoWebhookReachedAndItSettles"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassStampsAHeadItsWebhooksRecordedWithNoGitHubRead"]	300	-
@@ -16939,7 +16939,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestRunningSuiteRetirementIsPerPullRequestNotPerSHA"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestRunningSuiteRetirementPreservesAMarkedListenerRecord"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestStoppedHeadReactivationRequiresConclusiveFreshEvidence"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheLivenessRuleEndsTheNewestPassOfAProcessThatStoppedHeartbeating"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestThePassLeavesOutNonHoldingSuites"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheRecordSurvivesARestartOfTheProcessThatWroteIt"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheStartReadFindsTheRecordOfALowerCasedRowUnderGitHubsSpelling"]	300	-

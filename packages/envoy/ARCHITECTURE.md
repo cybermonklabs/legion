@@ -707,7 +707,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - A document's room state, its history generation, its head and whether it was removed, is a row of `doc_room_state` that the transaction changing the document's stored history writes: a browser append, an API write's appends, a prune's checkpoint, a rebuild, a history delete and a removal.
   A prune, a rebuild and a history delete raise the generation once, and a room that reads a higher generation than the one it loaded closes and loads again, since the bounds of the stored versions cannot tell every new history from the old one.
   A write keeps the generation of its fork through commit and publication, because equal version numbers do not make a resident room of an older generation a source for its cursor, classification or loss verdict.
-  Readers keep the stored-history bounds check beside the generation and read the history when the recorded head differs from it (`docs.ReadRoomHead` does so in a build with the tag `testhooks`).
+  Readers keep the stored-history bounds check beside the generation and read the history when the recorded head differs from it.
   The row takes its keys from its document as that stands now, and it outlives the document, so a removal writes the row before it deletes the document.
 
 - A person's rebuild compares the builds of the live processes two times, before it reads the stored history and before it writes the new one, since a deploy can start between them.
@@ -1949,16 +1949,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It asks about the retention durables at a start, after a reconnect and at each keeper pass, and about the ClickHouse durable at a start alone.
   A keeper pass starts with a 10 s answer wait for each durable request, because nothing waits for the pass and a slow hub needs no more requests.
 
-- The listener's owed-copy presence, CI-copy reference resolution and Dispatch's interior CI receipt recovery share one exact-sequence membership proof in the bus, on the stream each caller names.
+- The listener's owed-copy presence and CI-copy reference resolution share one exact-sequence membership proof in the bus, on the stream each caller names.
   An exact message GET's not-found reply alone cannot distinguish removal from unreadable storage.
   Each batch collects its selected exact GETs before at most one final leader-authoritative detailed stream-info response; that response never decides a later GET.
   Readable positives survive unrelated failures.
   No exact GET or final detailed request is asked again, so a transport failure stops the batch with its first cause, and an unanswered request holds the batch until its context ends, which is the client's request wait (10 s by default) when the caller sets no deadline.
-  Absence requires a complete, consistent deletion list or a target below the retained first sequence, bound to the listener's metadata stream identity or CI's recorded epoch on that same response; interior receipt recovery also requires the receipt to remain within that stream's final tail.
-  Explicitly lost, above-tail, and in-range unlisted targets remain unresolved without settlement, positive caching, or repair authorization.
+  Absence requires a complete, consistent deletion list or a target below the retained first sequence, bound to the listener's metadata stream identity or CI's recorded epoch on that same response.
+  Explicitly lost, above-tail, and in-range unlisted targets remain unresolved without settlement or positive caching.
   The leader's final state proves an absence in one of two ways, and only once that state passes every check: the deleted count matches the list, the span arithmetic holds, and the list is in order and within bounds.
   The body behind a CI-copy reference whose exact read answers not-found is gone on that proof for the reference's recorded copy-stream epoch.
-  It is also gone where the copy stream's leader answers that final observation at a newer epoch with complete, consistent state that places the reference's sequence below its first sequence, among its listed deletions, or above its last; interior receipt recovery leaves that answer unresolved.
+  It is also gone where the copy stream's leader answers that final observation at a newer epoch with complete, consistent state that places the reference's sequence below its first sequence, among its listed deletions, or above its last.
   An epoch is only the stream's creation time, so an older epoch or an in-range sequence the newer stream does not list proves nothing.
   A server that still holds a deleted stream can answer its older epoch, a restore changes the time, and a receipt can name an older epoch with the live stream's sequence ([recreating `ENVOY_CI_COPIES`](deploy/README.md#recreating-envoy_ci_copies)).
   Those answers, a lost sequence, incomplete state, a missing copy stream and any other not-found are logged and returned to the existing NAK retry.
@@ -1968,24 +1968,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Existing connections with an older issued grant remain unresolved until ordinary renewal or reconnect supplies it.
   Independent prefix expiry remains separate.
   Independently proven loss authorizes a canonical GitHub object read; only its matching usable answer applied by the intake covers matching object debts through the read-start boundary.
-  That coverage may include another unreadable raw copy of the same object, without proving that copy absent or delivered.
+  That coverage may include another copy of the same object, also one past the lost range, without proving that copy absent or delivered.
   A claim, failed read, or unusable answer is not coverage, and canonical recovery does not reconstruct every historical webhook field.
 
 - The CI-copy reference's absence rule leaves three cases, each reached only where an operator step was skipped.
   Two skipped recreations: with copy streams E1, E2 and E3 made in turn and E3 live, a receipt can name E1 with E3's sequence, and a server that still holds E2 can answer at E2, newer than E1, with that sequence above its last, so the relay treats the copy body as gone.
   A hub move with a writer running: a restore whose snapshot lacks the copy leads the relay to treat the copy body as gone while only the source hub holds the copy; the move stops every writer first ([the same users](infra/docs/nats-hub.md#the-same-users)).
   The same-epoch paths: in the receipt race, a stale answer at the reference's own epoch with the sequence below its first counts as a gone body, and so does a stale GET that finds an older message at that sequence; both come from the same-epoch proof and the copy's own checks, not from the newer-epoch proof.
-
-- A legacy interior sweep reads at most one page of up to 128 exact targets per pass and keeps its upper sequence bound through a blocked cycle.
-  When selected Unknown proof constrains a pass with zero effective progress, the saved position wraps only when eligible debt remains at or before it and no cancellation or local repair database failure occurred.
-  This includes an ordinary unsent token, read or budget failure that exhausts the attempt allowance before the loop reaches the selected Unknown.
-  An Unknown proof error does not prohibit wrapping, but a claim begin, lock, update, commit, compensating release or skip-record database failure on a page with selected Unknown saves and wraps nothing.
-  The eligibility check adds no exact read or final observation.
-  Claimed, answered and checked debts stay excluded, but readable debts remain eligible, so the gate does not establish an earlier unsent failure.
-  While an Unknown persists, the sweep returns to it after one cycle of the eligible pages before it, so a heal is noticed within that cycle rather than on the next pass.
-  Even a transient Unknown, such as one malformed final snapshot, with owed debt behind the cursor can rescan those pages, never skip a repair or repeat a request for claimed or answered work.
-  This rescan does not preserve the exact cursor prefix, and every retry needs a fresh deletion proof.
-  Clean progress, no-Unknown completion, cancellation, database errors and a stall without earlier eligible debt keep their other checkpoint behavior.
   The detailed response costs O(B + H log H) server work and O(H) deletion-list bytes for B blocks and H holes, plus lost-data entries; a client deadline does not bound that server work.
   Membership at that observation is not an anti-rollback guarantee.
 
@@ -2890,7 +2879,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A server that serves a pull across accounts can, very rarely, hand a reader another consumer's message, and an acknowledgement would take that message from its right reader.
   A reader that acknowledges nothing does not go by that check: nats.go's watchers of a key-value bucket and the daemon's scoped read (`packages/daemon/internal/intake/scoped_read.go`), which fails that one read on a message of another consumer.
   A stored message is data, whatever headers it has: none ends a reader that goes by the check, or makes it publish.
-  A reader that pulls takes its messages from its inbox as they come (`bus.PullOwn`, `bus.SessionPull`), and the daemon's readers end their reading after a message with a `Nats-Pin-Id` header and go on with a new handle of their consumer, because nats.go's `Consume` ends after such a message.
+  A reader that pulls takes its messages from its inbox as they come (`bus.Client.FetchCIFrom`, `bus.SessionPull`), and the daemon's readers end their reading after a message with a `Nats-Pin-Id` header and go on with a new handle of their consumer, because nats.go's `Consume` ends after such a message.
   The listener's durable and Dispatch's push intakes read from a delivery address of their own, each on a plain subscription (`bus.Client.OwnMessages`, `bus.Client.Subscribe`).
   Such a reader answers the server's flow control itself, on a `$JS.FC.` subject that names its own stream and consumer alone, and never for a message that carries an acknowledgement address.
 

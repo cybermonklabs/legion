@@ -1852,8 +1852,10 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		delete(environment, name)
 	}
 	const jobOff = "DISPATCH_TEST_INDEX_BUILD_JOB_OFF"
-	if _, named := options.Env[jobOff]; storetest.WithoutOwableIndexes() && environment["DISPATCH_TEST_HOOKS"] == "1" && !named && !slices.Contains(options.Without, jobOff) {
-		environment[jobOff] = "1"
+	if _, named := options.Env[jobOff]; storetest.WithoutOwableIndexes() && !named && !slices.Contains(options.Without, jobOff) {
+		if listed, _ := listsSetting(t, binary, jobOff); listed {
+			environment[jobOff] = "1"
+		}
 	}
 	cmd.Env = make([]string, 0, len(environment)+1)
 	for name, value := range environment {

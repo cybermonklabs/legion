@@ -21,7 +21,7 @@ func TestARunsEndIsAnInputTheFactsAreClosedAt(t *testing.T) {
 		handedOff("implement", hour(2)).statusAt(hour(2), "testing").worked("tester", hour(2)).
 		handedOff("test", hour(4)).statusAt(hour(4.25), "in_progress").
 		stepRan("checker", hour(4), end, true)
-	population := fixture(hour(-24), hour(36), issue)
+	population := fixture(hour(36), issue)
 	if got, want := timelineOf(population, issue), []string{"implementing 0-2", "testing 2-4", "step:checker 4-30", "implementing 30-36"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the fallback timeline is %v, want %v", got, want)
 	}

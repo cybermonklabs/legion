@@ -196,16 +196,11 @@ const (
 //
 // A refusal rolls the transaction back before its COMMIT (store.BeforeCommitError). "Wrote"
 // is txid_current_if_assigned() alone, so a transaction that only took a row lock (SELECT ... FOR
-// UPDATE) counts as one that wrote: a read-only snapshot cannot take one. count, which may be nil,
-// is called once for each transaction that wrote and whose step read the fence, with its outcome
-// and, for OutcomeStaleEpoch alone, the refusal; a step that fails at the gate or the read (its
-// context ended, the database refused it) returns that error and counts nothing.
+// UPDATE) counts as one that wrote: a read-only snapshot cannot take one. count is called once for
+// each transaction that wrote and whose step read the fence, with its outcome and, for
+// OutcomeStaleEpoch alone, the refusal; a step that fails at the gate or the read (its context
+// ended, the database refused it) returns that error and counts nothing.
 func TransactionStep(project string, epoch int64, count func(outcome string, stale *StaleEpochError), hooks StepHooks) store.BeforeCommit {
-	counted := func(outcome string, stale *StaleEpochError) {
-		if count != nil {
-			count(outcome, stale)
-		}
-	}
 	return func(ctx context.Context, tx pgx.Tx) error {
 		var wrote, gated bool
 		var isolation string
@@ -230,16 +225,16 @@ func TransactionStep(project string, epoch int64, count func(outcome string, sta
 		case !wrote:
 			return nil
 		case !gated:
-			counted(OutcomeIsolation, nil)
+			count(OutcomeIsolation, nil)
 			slog.Error("dispatch: a Legion daemon's write wrote at an isolation level the fence does not check, and was rolled back",
 				"project", project, "epoch", epoch, "fence", fence, "isolation", isolation)
 			return &FenceIsolationError{Project: project, Level: isolation}
 		case fence > epoch:
 			stale := &StaleEpochError{Project: project, Epoch: epoch, Fence: fence}
-			counted(OutcomeStaleEpoch, stale)
+			count(OutcomeStaleEpoch, stale)
 			return stale
 		}
-		counted(OutcomePassed, nil)
+		count(OutcomePassed, nil)
 		hooks.afterGate()
 		return nil
 	}

@@ -108,7 +108,7 @@ func TestTheLegionFoldsAnswerTheBaseHeadsReports(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s: %v", fixture.Project, err)
 	}
-	built := windowOf(population, ScopeAll)
+	built := windowSince(time.Time{}, population, ScopeAll)
 
 	check := compareGoldenWindows(built, windows, nil)
 	failGoldenDifferences(t, check)

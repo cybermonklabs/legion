@@ -136,9 +136,10 @@ type progress struct {
 }
 
 // NewFiller is a fill on pool, up to horizon, with this build's rules, no hold, no pause and the
-// production bounds, which reads its times from c and waits with rest after each batch for as long
-// as the batch ran, and whose batches compute the reach with reachMargin (zero is the store's 1 s)
-// and read document versions in form, the database's (versionReadsOf).
+// production bounds, which reads its times from c. After each batch it hands rest the time that the
+// batch ran, and rest decides how long the fill waits. Its batches compute the reach with
+// reachMargin (zero is the store's 1 s) and read document versions in form, the database's
+// (versionReadsOf).
 func NewFiller(
 	pool txBeginner,
 	horizon *events.Horizon,

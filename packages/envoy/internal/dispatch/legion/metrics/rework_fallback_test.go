@@ -18,7 +18,7 @@ func TestReviewRoundsStillCountStatusEntriesWhenTheOnlyObservationFollowsTheClos
 		statusAt(hour(8), "done").
 		observeString("phase", hour(12), "done")
 
-	w := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll)
+	w := windowOf(fixture(hour(24), issue), ScopeAll)
 
 	row := w.fact(t, "INFRA-1")
 	if row.ReviewRounds != 3 {
@@ -45,7 +45,7 @@ func TestASendBackIsCountedFromTheStatusHistoryBeforeObservations(t *testing.T) 
 		statusAt(hour(3), "needs_review").
 		statusAt(hour(9), "done")
 
-	w := windowOf(fixture(hour(-24), hour(24), sentBack, straight), ScopeAll)
+	w := windowOf(fixture(hour(24), sentBack, straight), ScopeAll)
 
 	for _, key := range w.finished {
 		want := key == "INFRA-1"
@@ -74,7 +74,7 @@ func TestARetroSendBackCountsAsOneAndMarksImplementing(t *testing.T) {
 		statusAt(hour(4), "retro").
 		statusAt(hour(9), "done")
 
-	population := fixture(hour(-24), hour(24), fromRetro, straight)
+	population := fixture(hour(24), fromRetro, straight)
 	w := windowOf(population, ScopeAll)
 
 	for _, key := range w.finished {
@@ -105,7 +105,7 @@ func TestTheHoursAfterTheFirstReviewReadTheStatusHistoryBeforeObservations(t *te
 		statusAt(hour(9), "done").
 		observeString("phase", hour(12), "done")
 
-	row := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll).fact(t, "INFRA-1")
+	row := windowOf(fixture(hour(24), issue), ScopeAll).fact(t, "INFRA-1")
 	if row.ImplementingHoursAfterFirstReview != 2 {
 		t.Errorf("implementing hours after the first review = %g, want 2: the issue was in in_progress from hour 4 to hour 6, after the review at hour 3",
 			row.ImplementingHoursAfterFirstReview)
@@ -123,7 +123,7 @@ func TestAFilingUnderAGrandchildOfTheFilersRootIsInTheTree(t *testing.T) {
 		closedAt(hour(20))
 	child := newIssue("INFRA-2").under("INFRA-1")
 	grandchild := newIssue("INFRA-3").under("INFRA-2")
-	population := fixture(hour(-24), hour(48), root, child, grandchild)
+	population := fixture(hour(48), root, child, grandchild)
 	population.Filed = []Filed{
 		{Key: "INFRA-3", At: hour(10), Filer: legion.SessionTitle{Role: "architect", Issue: "INFRA-1"}, Parent: "INFRA-2", Ancestors: nil},
 	}

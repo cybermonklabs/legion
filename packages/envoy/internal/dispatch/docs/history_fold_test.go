@@ -596,7 +596,7 @@ func readDocument(t *testing.T, what string, doc *crdt.Doc) documentReading {
 	if err != nil {
 		reading.tree = "unreadable: " + err.Error()
 	} else {
-		if encoded, err := tree.JSON(); err != nil {
+		if encoded, err := wholeTree(tree); err != nil {
 			reading.tree = "invalid: " + err.Error()
 		} else {
 			reading.tree = string(encoded)
@@ -613,6 +613,20 @@ func readDocument(t *testing.T, what string, doc *crdt.Doc) documentReading {
 	}
 	reading.marks = string(marks)
 	return reading
+}
+
+// wholeTree writes a tree in full. Its token leaves out the block ids and the attributes that the
+// server writes, so each node's attributes and marks follow it.
+func wholeTree(tree *pmdoc.Node) ([]byte, error) {
+	encoded, err := tree.TokenJSON()
+	if err != nil {
+		return nil, err
+	}
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		encoded = fmt.Appendf(encoded, "\n%s %+v %+v", node.Type, node.Attrs, node.Marks)
+		return true
+	})
+	return encoded, nil
 }
 
 func readMerged(t *testing.T, history [][]byte) documentReading {

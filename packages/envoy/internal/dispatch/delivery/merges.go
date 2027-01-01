@@ -21,7 +21,7 @@ import (
 // MergedAt nil where no write has carried the time, which a reader that orders two or more such
 // rows refreshes first (api's fillMergeTimes). AttributionRule is the rule that last judged the
 // row: the reconcile offers a row an older rule judged once more, and also, whatever its rule, one
-// that a write left unread (UpsertPullRequestHead, ListStalePullRequestHeads).
+// that a write left unread (UpsertPullRequestHead, StalePullRequestHeads).
 type MergedPullRequest struct {
 	Repo            string
 	Number          int

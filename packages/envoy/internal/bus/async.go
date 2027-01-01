@@ -241,7 +241,7 @@ func (w *window) keep(subject string, item contracts.Envelope, identity KeptCopy
 		}
 		return sent()
 	}, func(seq uint64) (bool, error) {
-		ctx, cancel := w.client.windowClock.WithTimeout(context.Background(), publishAcknowledgementTimeout)
+		ctx, cancel := w.client.ownWindowClock().WithTimeout(context.Background(), publishAcknowledgementTimeout)
 		defer cancel()
 		held, err := w.client.keptCopyStands(ctx, identity.Role, seq)
 		if err != nil {
@@ -398,7 +398,7 @@ func (w *window) pinLost() error {
 }
 
 func (w *window) pinFirst(wait time.Duration) error {
-	ctx, cancel := w.client.windowClock.WithTimeout(context.Background(), wait)
+	ctx, cancel := w.client.ownWindowClock().WithTimeout(context.Background(), wait)
 	defer cancel()
 	w.beforeConnectionWaitForTest()
 	got, _, err := Bounded(ctx, nil, func() (pinnedLife, error) {
@@ -448,7 +448,7 @@ func (c *Client) pinLife(ctx context.Context, hooks *windowTestHooks) (pinnedLif
 }
 
 func (w *window) expired() error {
-	if w.deadline != nil && !w.client.windowClock.Now().Before(w.deadline()) {
+	if w.deadline != nil && !w.client.ownWindowClock().Now().Before(w.deadline()) {
 		return fmt.Errorf("bus: %w", ErrWindowDeadline)
 	}
 	return nil
@@ -458,7 +458,7 @@ func (w *window) pinToSend() error {
 	if w.deadline == nil {
 		return w.pin(publishAcknowledgementTimeout)
 	}
-	remaining := w.deadline().Sub(w.client.windowClock.Now())
+	remaining := w.deadline().Sub(w.client.ownWindowClock().Now())
 	if remaining <= 0 {
 		return fmt.Errorf("bus: %w", ErrWindowDeadline)
 	}
@@ -626,7 +626,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		flushed := make(chan error, 1)
 		go func() {
 			w.client.beforeRequestFlushForTest()
-			flushed <- confirmFlushed(context.Background(), w.client.windowClock, w.conn, subject, before, deadline)
+			flushed <- confirmFlushed(context.Background(), w.client.ownWindowClock(), w.conn, subject, before, deadline)
 		}()
 		denied := func() error { return w.client.deniedPublish(subject, sentAt) }
 		var unconfirmed error
@@ -715,7 +715,7 @@ func (w *window) observeToSend(deadline time.Time) (connState, error) {
 	defer cancel()
 	if w.deadline != nil {
 		var cancelWindow context.CancelFunc
-		ctx, cancelWindow = w.client.windowClock.WithDeadline(ctx, w.deadline())
+		ctx, cancelWindow = w.client.ownWindowClock().WithDeadline(ctx, w.deadline())
 		defer cancelWindow()
 	}
 	before, answered := observeWithin(ctx, w.conn)
@@ -775,7 +775,7 @@ func (w *window) Probe(timeout time.Duration) error {
 }
 
 func (w *window) probeFlush(timeout time.Duration) error {
-	return flushWithin(context.Background(), w.client.windowClock, w.conn, timeout)
+	return flushWithin(context.Background(), w.client.ownWindowClock(), w.conn, timeout)
 }
 
 var expectedStreamMismatch = &nats.APIError{ErrorCode: 10060}

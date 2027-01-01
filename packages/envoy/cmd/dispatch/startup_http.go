@@ -112,7 +112,7 @@ func (state *startupState) registerBeforeLoops() bool {
 }
 
 func (state *startupState) joinProcessRegistry() (*processes.Registration, error) {
-	registration, err := joinRegistry(state.ctx, state.database, processes.Instance{
+	return registrationTestHooks(joinRegistry(state.ctx, state.database, processes.Instance{
 		Commit:             buildCommit,
 		DashboardBuild:     state.release.DashboardBuild,
 		SigningKeys:        state.signingKey.Fingerprints(),
@@ -121,11 +121,7 @@ func (state *startupState) joinProcessRegistry() (*processes.Registration, error
 		EmbedderIdentity:   state.embedderIdentity(),
 		FileStore:          state.fileStore != nil,
 		MergeableReadSince: state.mergeableReadSince,
-	}, state.release.DashboardAssets, state.gate, state.boot.BootProbe)
-	if err == nil {
-		registrationTestHooks(registration)
-	}
-	return registration, err
+	}, state.release.DashboardAssets, state.gate, state.boot.BootProbe))
 }
 
 const slashRequeueLine = "dispatch: queued the search items named with a '/' again, for the worker to write as this build names them"

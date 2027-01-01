@@ -73,14 +73,11 @@ func (r *roomSync) connected() {
 }
 
 func (r *roomSync) heard(lane *roomSyncLane, channel roomSyncChannel) func(payload string) {
-	return func(payload string) {
-		if r.service.roomFaults.DropsLegacy(channel.name) {
-			return
-		}
+	return r.service.roomFaults.AroundLegacy(channel.name, func(payload string) {
 		if !lane.push(func(ctx context.Context) { channel.notified(ctx, payload) }) {
 			r.service.dropRoomSync(channel.name, 1)
 		}
-	}
+	})
 }
 
 func (r *roomSync) register(hub *pglisten.Hub) (run func(ctx context.Context)) {

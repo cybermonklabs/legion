@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
-	"sync/atomic"
 
 	"golang.org/x/sync/singleflight"
 
@@ -21,7 +20,6 @@ type versionKey struct {
 	artifactID string
 	version    int
 	schema     pmdoc.Schema
-	generation uint64
 }
 
 type versionEntry struct {
@@ -30,19 +28,18 @@ type versionEntry struct {
 }
 
 type VersionTexts struct {
-	mu         sync.Mutex
-	entries    map[versionKey]*list.Element
-	order      list.List
-	parsing    singleflight.Group
-	parses     atomic.Uint64
-	generation atomic.Uint64
+	mu        sync.Mutex
+	entries   map[versionKey]*list.Element
+	order     list.List
+	parsing   singleflight.Group
+	testHooks versionTextsTestHooks
 }
 
 func (c *VersionTexts) BlockText(ctx context.Context, q store.Queryer, artifactID string, version int, blockID string) (text string, held bool, err error) {
-	generation := c.generation.Load()
+	c = c.testHooks.aroundRead(c)
 	var stored *versions.Stored
 	texts, _, err := pmdoc.UnderOneSchema(func(schema pmdoc.Schema) (map[string]string, error) {
-		key := versionKey{artifactID: artifactID, version: version, schema: schema, generation: generation}
+		key := versionKey{artifactID: artifactID, version: version, schema: schema}
 		if texts, found := c.get(key); found {
 			return texts, nil
 		}
@@ -62,27 +59,13 @@ func (c *VersionTexts) BlockText(ctx context.Context, q store.Queryer, artifactI
 	return text, held, nil
 }
 
-func (c *VersionTexts) Parses() uint64 {
-	return c.parses.Load()
-}
-
-// Clear forgets version text and prevents reads already in progress from putting it back.
-func (c *VersionTexts) Clear() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.generation.Add(1)
-	clear(c.entries)
-	c.order.Init()
-}
-
 func (c *VersionTexts) parse(key versionKey, stored versions.Stored) map[string]string {
-	flight := key.artifactID + "@" + strconv.Itoa(key.version) + "/" + strconv.FormatUint(key.schema.Serial(), 10) + "/" + strconv.FormatUint(key.generation, 10)
-	parsed, _, _ := c.parsing.Do(flight, func() (any, error) {
+	parsed, _, _ := c.parsing.Do(key.artifactID+"@"+strconv.Itoa(key.version)+"/"+strconv.FormatUint(key.schema.Serial(), 10), func() (any, error) {
 		if texts, found := c.get(key); found {
 			return texts, nil
 		}
 		texts := versionTextsOf(stored)
-		c.parses.Add(1)
+		c.testHooks.afterParse()
 		if pmdoc.ServedSchema() == key.schema {
 			c.put(key, texts)
 		}
@@ -105,9 +88,6 @@ func (c *VersionTexts) get(key versionKey) (map[string]string, bool) {
 func (c *VersionTexts) put(key versionKey, texts map[string]string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if key.generation != c.generation.Load() {
-		return
-	}
 	if c.entries == nil {
 		c.entries = make(map[versionKey]*list.Element, versionTextsHeld+1)
 	}

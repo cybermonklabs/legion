@@ -29,12 +29,11 @@ var (
 const PlanningTaskKey = "@plan"
 
 type (
-	TaskTake       = report.TaskTake
-	TaskGrant      = report.TaskGrant
-	TaskCapability = report.TaskCapability
-	TaskAuthority  = report.TaskAuthority
-	TaskRelease    = report.TaskRelease
-	LaunchEnd      = report.LaunchEnd
+	TaskTake      = report.TaskTake
+	TaskGrant     = report.TaskGrant
+	TaskAuthority = report.TaskAuthority
+	TaskRelease   = report.TaskRelease
+	LaunchEnd     = report.LaunchEnd
 )
 
 type storedTaskDefinition struct {
@@ -793,19 +792,6 @@ func RecordTaskLaunchIdentity(ctx context.Context, tx pgx.Tx, issue, attempt str
 			and coalesce((placement->>'repository_id')::bigint, 0) = 0 and coalesce((placement->>'pull_id')::bigint, 0) = 0`,
 		issue, attempt, number, repositoryID, pullID)
 	return tag.RowsAffected() == 1, err
-}
-
-// TaskLaunchOwner checks the team identity and exact readiness revision of a launch request.
-func (w *TaskWorkflow) TaskLaunchOwner(id, team, project string, revision int64) (*TaskAttempt, error) {
-	a := w.Attempt(id)
-	if a == nil {
-		return nil, ErrTaskMissing
-	}
-	slot := w.Slot(a.TaskKey)
-	if !taskTeamMatches(a.TeamRun, a.TeamProject, team, project) || slot == nil || slot.ReadinessRevision != revision {
-		return nil, ErrTaskStale
-	}
-	return a, nil
 }
 
 // ReviewComparisonSubject selects a review's frozen pull base and preceding report from the snapshot.

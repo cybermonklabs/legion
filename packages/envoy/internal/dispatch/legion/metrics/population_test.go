@@ -112,7 +112,7 @@ func TestReadProjectGathersEveryFactTheRulesRead(t *testing.T) {
 		t.Fatalf("the filings are %+v, want the child the architect filed and the follow-up the implementer filed", population.Filed)
 	}
 
-	w := windowOf(population, ScopeAll)
+	w := windowSince(time.Time{}, population, ScopeAll)
 	if len(w.finished) != 1 || w.finished[0] != "INFRA-2" {
 		t.Fatalf("the window finished %v, want the child alone", w.finished)
 	}
@@ -298,7 +298,7 @@ func TestOnlyAnAskOpenedByASessionOfTheIssuesOwnTreeMakesItWaitOnAPerson(t *test
 		t.Fatalf("the child's ask turns = %+v, want its own implementer's hour and the grandchild's, and not the other tree's",
 			child.AskTurns)
 	}
-	bar := barOf(t, windowOf(population, ScopeAll), "implementer")
+	bar := barOf(t, windowSince(time.Time{}, population, ScopeAll), "implementer")
 	if bar.Hours != 7 || bar.Segments.WaitingOnPerson != 2 || bar.Segments.InATurn != 1 || bar.Segments.Idle != 4 {
 		t.Fatalf("the implementer bar = %g hours, %+v, want seven hours with two waiting on a person", bar.Hours, bar.Segments)
 	}
@@ -382,7 +382,7 @@ func TestAWholeReadThatDropsAnIssueIsReadAsADrop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the population: %v", err)
 	}
-	w := windowOf(population, ScopeAll)
+	w := windowSince(time.Time{}, population, ScopeAll)
 	if row := w.fact(t, "INFRA-1"); row.WorkHours != 6 || row.QueuedHours != 0 {
 		t.Errorf("the root's work time = %g h with %g h queued, want 6 h with none queued: a drop releases no slot", row.WorkHours, row.QueuedHours)
 	}

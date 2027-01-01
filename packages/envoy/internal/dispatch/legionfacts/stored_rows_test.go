@@ -89,10 +89,10 @@ func (row Row) At(now time.Time) Row {
 	return row
 }
 
-func readFilings(ctx context.Context, q store.Queryer, project, where string, args ...any) ([]Filing, error) {
+func readFilings(ctx context.Context, q store.Queryer, project string) ([]Filing, error) {
 	result, err := q.Query(ctx, `
 		select issue_key, filed_at, filer_role, filer_issue, filer_phase, class, root_key
-		from issue_filings `+where, args...)
+		from issue_filings where project_key = $1`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read the Legion filings of %s: %w", project, err)
 	}

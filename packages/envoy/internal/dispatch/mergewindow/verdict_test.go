@@ -820,8 +820,7 @@ func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing
 		t.Parallel()
 		r, holder := holderAndHeld(t)
 		judged := r.judgements()
-		r.h.Exec(`insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
-			values ($1, 1, $2, 'push', 'github', $2, $3, clock_timestamp())`, mergewindowtest.Repo, holder, r.h.Clock.Now())
+		r.h.JournalPush(1, holder, r.h.Clock.Now())
 		r.pass(false)
 		if got := r.judgements(); got != judged {
 			t.Errorf("a pass after a journal row of a judged input judged the repository (%d judgements, %d before); want none", got, judged)

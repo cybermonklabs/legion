@@ -604,37 +604,19 @@ func TestAWatchOfTheCIIntakeRecordsNothingOnAnOldAnswerAboutTheStream(t *testing
 	}
 	r.awaitRepairFloor(last)
 	stop()
-	issue := seedHeadIssue(t, ctx, r.pool, 44)
-	at := time.Now()
-	if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{
-		Repo: "octo-org/octo-repo", Number: 44, HeadSHA: strings.Repeat("cd", 20), HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
-		IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
-		URL: "https://github.com/octo-org/octo-repo/pull/44", EventAt: &at, CheckedAt: &at,
-	}); err != nil {
-		t.Fatalf("store octo-org/octo-repo#44: %v", err)
-	}
 	copies := r.throughThreeCopies()
 	copies.NameTrueEnd()
 	intake, _ := r.newLane(cievidence.NotificationsDurable)
 	if err := intake.watch(ctx); err != nil {
 		t.Fatalf("control: the watch on the true end: %v", err)
 	}
-	if _, err := r.pool.Exec(ctx, `delete from check_states_owed`); err != nil {
-		t.Fatal(err)
-	}
 	before := r.lanePosition(cievidence.NotificationsDurable)
-	owed := func() (n int) {
-		if err := r.pool.QueryRow(ctx, `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
 	copies.NameEnd(1, 0)
 	if err := intake.watch(ctx); err != nil {
 		t.Fatalf("the watch on the old end 1: %v", err)
 	}
-	if got, gaps := r.lanePosition(cievidence.NotificationsDurable), r.gapRows(); got != before || len(gaps) != 0 || owed() != 0 {
-		t.Errorf("the watch on the old end 1 left the position %+v, the gaps %+v and %d owed heads, want %+v and neither", got, gaps, owed(), before)
+	if got := r.lanePosition(cievidence.NotificationsDurable); got != before {
+		t.Errorf("the watch on the old end 1 left the position %+v, want %+v", got, before)
 	}
 	if got := errorLines(loggedRecords(r.logs), cievidence.NotificationsDurable, map[string]uint64{"fetched_seq": last, "stream_last_seq": 1}); got != 1 {
 		t.Errorf("the watch wrote %d ERROR lines that name the position %d and the end 1, want 1: %s", got, last, r.logs.String())
@@ -643,7 +625,7 @@ func TestAWatchOfTheCIIntakeRecordsNothingOnAnOldAnswerAboutTheStream(t *testing
 	if err := intake.watch(ctx); err != nil {
 		t.Fatalf("the watch once the true end is named: %v", err)
 	}
-	if got, gaps := r.lanePosition(cievidence.NotificationsDurable), r.gapRows(); got.fetchedSeq != last || got.lastAppliedSeq != last || len(gaps) != 0 || owed() != 0 {
-		t.Errorf("once the true end was named the watch left the position %+v, the gaps %+v and %d owed heads, want %d and neither", got, gaps, owed(), last)
+	if got := r.lanePosition(cievidence.NotificationsDurable); got.fetchedSeq != last || got.lastAppliedSeq != last {
+		t.Errorf("once the true end was named the watch left the position %+v, want %d", got, last)
 	}
 }

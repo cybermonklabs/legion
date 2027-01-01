@@ -43,10 +43,6 @@ const (
 	giveUp
 )
 
-func (f fate) String() string {
-	return [...]string{handBack: "hand back", keep: "keep", giveUp: "give up"}[f]
-}
-
 func fateOf(f partFailure, spent bool) fate {
 	switch _, limited := githubapp.AsRateLimit(f.err); {
 	case errors.Is(f.err, errMalformedPayload), errors.Is(f.err, errMergedHeadCILost),

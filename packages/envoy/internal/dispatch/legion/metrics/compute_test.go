@@ -21,7 +21,7 @@ func TestNoQueueOrParkedHourEntersTheWorkTime(t *testing.T) {
 		observeString(legion.FieldPhase, hour(5), "admitted").
 		observeString(legion.FieldPhase, hour(6), "implementing").
 		observeString(legion.FieldPhase, hour(10), "done")
-	w := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll)
+	w := windowOf(fixture(hour(24), issue), ScopeAll)
 	if len(w.finished) != 1 || len(w.timed()) != 1 {
 		t.Fatalf("the window finished %d issues and timed %d, want one of each", len(w.finished), len(w.timed()))
 	}
@@ -37,7 +37,7 @@ func TestNoQueueOrParkedHourEntersTheWorkTime(t *testing.T) {
 	// spec's "Rule details — Queue time, one definition"), so this issue's is three hours: the
 	// two before it was ever given work and the one it went back for. Only the second is inside
 	// the work time, which is why the row above reports one.
-	phases, _ := fixture(hour(-24), hour(24), issue).Phases(issue)
+	phases, _ := fixture(hour(24), issue).Phases(issue)
 	if queued := totalOf(queuedSpans(phases)); queued.Hours() != 3 {
 		t.Errorf("the queued spans total %v, want the three hours the issue was admitted holding no slot", queued)
 	}
@@ -52,7 +52,7 @@ func TestTimeInIceboxIsParkedAndOutOfTheWorkTime(t *testing.T) {
 		statusAt(hour(0), "in_progress").
 		statusAt(hour(2), "icebox").
 		statusAt(hour(5), "in_progress")
-	w := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll)
+	w := windowOf(fixture(hour(24), issue), ScopeAll)
 	if timed := w.timed(); len(timed) != 1 {
 		t.Fatalf("work-time rows = %d, want the one issue", len(timed))
 	}
@@ -114,7 +114,7 @@ func TestTheSevenBarsOfAnIssueAddUpToItsWorkTime(t *testing.T) {
 		}},
 	} {
 		t.Run(one.issue.Key, func(t *testing.T) {
-			w := windowOf(fixture(hour(-24), hour(24), one.issue), ScopeAll)
+			w := windowOf(fixture(hour(24), one.issue), ScopeAll)
 			row := w.fact(t, one.issue.Key)
 			if row.WorkHours != one.workHours || row.ParkedHours != one.parked || row.QueuedHours != one.queued {
 				t.Fatalf("the work time = %g hours (parked %g, queued %g), want %g (%g, %g)",
@@ -143,7 +143,7 @@ func TestAnIssueThatClosedWithNoLegionWorkIsNotCounted(t *testing.T) {
 	bare := newIssue("INFRA-3").closedAt(hour(4))
 	early := newIssue("INFRA-4").worked("implementer", hour(-100)).closedAt(hour(-50))
 	reported := newIssue("INFRA-5").observeString(legion.FieldPhase, hour(1), "implementing").closedAt(hour(5))
-	w := windowOf(fixture(hour(-24), hour(24), worked, handedOff, bare, early, reported), ScopeAll)
+	w := windowOf(fixture(hour(24), worked, handedOff, bare, early, reported), ScopeAll)
 	// The finished issues are every measure's population. The work-time rows below are not: an
 	// issue with no worker event has none, whether or not it is counted.
 	if !reflect.DeepEqual(w.finished, []string{"INFRA-1", "INFRA-2"}) {
@@ -169,7 +169,7 @@ func TestAHandoffBeforeTheFirstWorkerEventDoesNotStartTheWorkTime(t *testing.T) 
 		handedOff("plan", hour(0)).
 		worked("implementer", hour(5)).
 		closedAt(hour(10))
-	w := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll)
+	w := windowOf(fixture(hour(24), issue), ScopeAll)
 	if timed := w.timed(); len(timed) != 1 {
 		t.Fatalf("work-time rows = %d, want the one issue", len(timed))
 	}
@@ -192,7 +192,7 @@ func TestEachCutCountsRootsOrChildren(t *testing.T) {
 	// does not climb into the tracking issues above it.
 	tracking := newIssue("INFRA-9")
 	free := newIssue("INFRA-3").under("INFRA-9").worked("implementer", hour(2)).closedAt(hour(7))
-	population := fixture(hour(-24), hour(24), root, child, tracking, free)
+	population := fixture(hour(24), root, child, tracking, free)
 	for _, one := range []struct {
 		scope Scope
 		want  []string
@@ -228,7 +228,7 @@ func TestEachPhaseStartsAtItsRolesFirstEventAndEndsWhereTheNextStarts(t *testing
 		handedOff("review", hour(8)).
 		worked("merger", hour(9)).
 		closedAt(hour(10))
-	population := fixture(hour(-24), hour(24), root)
+	population := fixture(hour(24), root)
 	want := []string{
 		"design 0-1", "planning 1-2", "implementing 2-5", "testing 5-7", "reviewing 7-8",
 		"accepting 8-9", "merging 9-10",
@@ -288,7 +288,7 @@ func TestRetroIsOnTheImplementersBar(t *testing.T) {
 		},
 	} {
 		t.Run(one.name, func(t *testing.T) {
-			population := fixture(hour(-24), hour(24), one.issue)
+			population := fixture(hour(24), one.issue)
 			if got := timelineOf(population, one.issue); !reflect.DeepEqual(got, one.timeline) {
 				t.Fatalf("the timeline is %v, want %v", got, one.timeline)
 			}
@@ -313,7 +313,7 @@ func TestAPhaseStartsAtTheHandoffOrStatusThatMarksItWhenItsRoleWroteNoEvent(t *t
 		statusAt(hour(4), "testing").
 		closedAt(hour(6))
 	want := []string{"planning 0-1", "implementing 1-4", "testing 4-6"}
-	if got := timelineOf(fixture(hour(-24), hour(24), root), root); !reflect.DeepEqual(got, want) {
+	if got := timelineOf(fixture(hour(24), root), root); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the fallback timeline is %v, want %v", got, want)
 	}
 }
@@ -349,7 +349,7 @@ func TestAnIssuesOwnArchitectEventsGiveItADesignPhase(t *testing.T) {
 		worked("architect", hour(2)).
 		worked("planner", hour(4)).
 		closedAt(hour(6))
-	population := fixture(hour(-24), hour(24), root, child, plain, admitted)
+	population := fixture(hour(24), root, child, plain, admitted)
 	for _, one := range []struct {
 		issue *Issue
 		want  []string
@@ -370,7 +370,7 @@ func TestAnIssuesOwnArchitectEventsGiveItADesignPhase(t *testing.T) {
 	if bar := barOf(t, windowOf(population, ScopeChildren), "architect"); bar.Hours != 5 {
 		t.Fatalf("the two children's architect bar = %g hours, want 5: one design hour and two accepting of INFRA-2, and the two accepting of INFRA-3", bar.Hours)
 	}
-	if bar := barOf(t, windowOf(fixture(hour(-24), hour(24), root, plain), ScopeChildren), "architect"); bar.Hours != 2 {
+	if bar := barOf(t, windowOf(fixture(hour(24), root, plain), ScopeChildren), "architect"); bar.Hours != 2 {
 		t.Fatalf("the architect bar of a child with no architect events = %g hours, want its two accepting hours", bar.Hours)
 	}
 }
@@ -388,7 +388,7 @@ func TestAHandoffStartsTheNextPhaseAndLeavesNoHourBetweenThem(t *testing.T) {
 		handedOff("test", hour(5)).
 		worked("reviewer", hour(8)).
 		closedAt(hour(10))
-	population := fixture(hour(-24), hour(24), root)
+	population := fixture(hour(24), root)
 	want := []string{"implementing 0-2", "testing 2-5", "reviewing 5-10"}
 	if got := timelineOf(population, root); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the fallback timeline is %v, want %v: each handoff starts the next phase", got, want)
@@ -453,7 +453,7 @@ func TestTheFallbackTimelineFollowsTheStepsOfTheIssuesPlan(t *testing.T) {
 			[]string{"implementing 0-2", "reviewing 2-4"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := timelineOf(fixture(hour(-24), hour(24), tc.issue), tc.issue); !reflect.DeepEqual(got, tc.want) {
+			if got := timelineOf(fixture(hour(24), tc.issue), tc.issue); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("the fallback timeline is %v, want %v", got, tc.want)
 			}
 		})
@@ -472,7 +472,7 @@ func TestTheNoRoleBarHoldsAwaitingPersonAndHeld(t *testing.T) {
 		observeString(legion.FieldPhase, hour(2), "held").
 		observeString(legion.FieldPhase, hour(3), "implementing").
 		observeString(legion.FieldPhase, hour(6), "done")
-	w := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll)
+	w := windowOf(fixture(hour(24), issue), ScopeAll)
 	bar := barOf(t, w, barNoRole)
 	if bar.Hours != 2 {
 		t.Fatalf("the no-role bar = %g hours, want the awaiting_person hour and the held one", bar.Hours)
@@ -499,7 +499,7 @@ func TestTheNoRoleBarHoldsAParentsWaitOnItsChildren(t *testing.T) {
 		observeString(legion.FieldPhase, hour(3), "testing").
 		observeString(legion.FieldPhase, hour(6), "done")
 	partitionsItsWorkTime(t, issue)
-	w := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll)
+	w := windowOf(fixture(hour(24), issue), ScopeAll)
 	if hours := barOf(t, w, barNoRole).Hours; hours != 2 {
 		t.Fatalf("the no-role bar = %g hours, want the two hours the parent waited on its children", hours)
 	}
@@ -526,7 +526,7 @@ func TestTheNoRoleBarHoldsAMergedIssuesWaitForItsChecks(t *testing.T) {
 		observeString(legion.FieldPhase, hour(3), "verifying").
 		observeString(legion.FieldPhase, hour(6), "done")
 	partitionsItsWorkTime(t, issue)
-	w := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll)
+	w := windowOf(fixture(hour(24), issue), ScopeAll)
 	if hours := barOf(t, w, barNoRole).Hours; hours != 3 {
 		t.Fatalf("the no-role bar = %g hours, want the three the merged issue waited for its checks", hours)
 	}
@@ -546,7 +546,7 @@ func TestARolesMedianCountsAnIssueItNeverWorkedAsZero(t *testing.T) {
 	tested := newIssue("INFRA-1").worked("implementer", hour(0)).worked("tester", hour(1)).closedAt(hour(4))
 	untested := newIssue("INFRA-2").worked("implementer", hour(0)).closedAt(hour(4))
 	alsoUntested := newIssue("INFRA-3").worked("implementer", hour(0)).closedAt(hour(4))
-	bar := barOf(t, windowOf(fixture(hour(-24), hour(24), tested, untested, alsoUntested), ScopeAll), "tester")
+	bar := barOf(t, windowOf(fixture(hour(24), tested, untested, alsoUntested), ScopeAll), "tester")
 	if bar.Hours != 3 || valueOf(bar.MedianPerIssue) != 0 {
 		t.Fatalf("the tester's bar = %g hours with a median of %g per issue, want 3 hours and a median of 0: two of the three finished issues held no testing hour",
 			bar.Hours, valueOf(bar.MedianPerIssue))
@@ -575,7 +575,7 @@ func TestAfterASendBackTheDispatchStatusSetsThePhase(t *testing.T) {
 		handedOff("review", hour(6)).
 		statusAt(hour(8), "done").
 		closedAt(hour(8))
-	population := fixture(hour(-24), hour(24), issue)
+	population := fixture(hour(24), issue)
 	// The admission's `in_progress` at hour -1 starts no phase ("A status write such as the
 	// `in_progress` of admission starts no phase", the spec's "What starts planning"), and this
 	// issue has no planner event, so its timeline opens at its implementer's first event.
@@ -623,7 +623,7 @@ func TestARolesFirstEventAfterItsPhaseHasPassedLeavesThePhaseUnchanged(t *testin
 		handedOff("review", hour(5)).
 		closedAt(hour(6))
 	want := []string{"implementing 0-2", "testing 2-3", "reviewing 3-5", "accepting 5-6"}
-	if got := timelineOf(fixture(hour(-24), hour(24), issue), issue); !reflect.DeepEqual(got, want) {
+	if got := timelineOf(fixture(hour(24), issue), issue); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the fallback timeline is %v, want %v: the tester's first event during the review is passed over", got, want)
 	}
 }
@@ -707,7 +707,7 @@ func TestAfterASendBackARolesFirstEventStartsNoPhase(t *testing.T) {
 		},
 	} {
 		t.Run(one.name, func(t *testing.T) {
-			population := fixture(hour(-24), hour(24), one.issue)
+			population := fixture(hour(24), one.issue)
 			if got := timelineOf(population, one.issue); !reflect.DeepEqual(got, one.timeline) {
 				t.Fatalf("the fallback timeline is %v, want %v", got, one.timeline)
 			}
@@ -736,7 +736,7 @@ func TestPlanningStartsAtTheFirstPlannerEventAndNotTheAdmissionWrite(t *testing.
 		worked("implementer", hour(2)).
 		statusAt(hour(4), "done").
 		closedAt(hour(4))
-	population := fixture(hour(-24), hour(24), issue)
+	population := fixture(hour(24), issue)
 	want := []string{"planning 0-2", "implementing 2-4"}
 	if got := timelineOf(population, issue); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the fallback timeline is %v, want %v", got, want)
@@ -770,7 +770,7 @@ func TestWorkHoursBeforeTheFirstPhaseMarkAreOnThatPhasesBar(t *testing.T) {
 		handedOff("plan", hour(2)).
 		handedOff("implement", hour(3)).
 		closedAt(hour(5))
-	population := fixture(hour(-24), hour(24), issue)
+	population := fixture(hour(24), issue)
 	// The implementing the plan handoff starts at hour 2 reaches back to the handoff that opened
 	// the work time, so the two hours between them are on the implementer's bar and not on none.
 	want := []string{"implementing 0-3", "testing 3-5"}
@@ -808,7 +808,7 @@ func TestWorkHoursBeforeTheFirstObservedMarkAreOnThatPhasesBar(t *testing.T) {
 		observeString(legion.FieldPhase, hour(2), "implementing").
 		observeString(legion.FieldPhase, hour(4), "testing").
 		closedAt(hour(6))
-	population := fixture(hour(-24), hour(24), issue)
+	population := fixture(hour(24), issue)
 	want := []string{"implementing 0-4", "testing 4-6"}
 	if got := timelineOf(population, issue); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the observed timeline is %v, want %v", got, want)
@@ -855,7 +855,7 @@ func TestAnIssueFirstObservedInFlightTakesItsEarlierPhasesFromItsEvents(t *testi
 		observeString(legion.FieldPhase, hour(7), "accepting").
 		statusAt(hour(8), "done").
 		closedAt(hour(8))
-	population := fixture(hour(-24), hour(24), issue)
+	population := fixture(hour(24), issue)
 	want := []string{
 		"implementing 0-1", "testing 1-2", "reviewing 2-3", "implementing 3-4",
 		"implementing 4-5", "testing 5-6", "reviewing 6-7", "accepting 7-8",
@@ -893,7 +893,7 @@ func TestAnAdmittedIssueHoldingASlotIsDesignAndOneHoldingNoneIsQueue(t *testing.
 		observe(legion.FieldSlot, hour(1), "2").
 		observeString(legion.FieldPhase, hour(3), "planning").
 		observeString(legion.FieldPhase, hour(4), "done")
-	population := fixture(hour(-24), hour(24), root)
+	population := fixture(hour(24), root)
 	want := []string{"queued 0-1", "design 1-3", "planning 3-4"}
 	if got := timelineOf(population, root); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the observed timeline is %v, want %v", got, want)
@@ -921,7 +921,7 @@ func TestAnObservedStepIsOnItsRolesBar(t *testing.T) {
 		observeString(legion.FieldStepRole, hour(2), "checker").
 		observeString(legion.FieldPhase, hour(4), "retro").
 		observe(legion.FieldStepRole, hour(4), "null")
-	population := fixture(hour(-24), hour(24), issue)
+	population := fixture(hour(24), issue)
 	if got, want := timelineOf(population, issue), []string{"implementing 0-2", "step:checker 2-4", "retro 4-5"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the observed timeline is %v, want %v", got, want)
 	}
@@ -975,7 +975,7 @@ func TestAnObservedStepIsASendBackOnlyWhenItsRunReturned(t *testing.T) {
 		},
 	} {
 		t.Run(one.name, func(t *testing.T) {
-			population := fixture(hour(-24), hour(24), one.issue)
+			population := fixture(hour(24), one.issue)
 			if got := timelineOf(population, one.issue); !reflect.DeepEqual(got, one.timeline) {
 				t.Fatalf("the observed timeline is %v, want %v", got, one.timeline)
 			}
@@ -1024,7 +1024,7 @@ func TestAStepBeforeObservationsIsOnItsRolesBar(t *testing.T) {
 		},
 	} {
 		t.Run(one.name, func(t *testing.T) {
-			population := fixture(hour(-24), hour(24), one.issue)
+			population := fixture(hour(24), one.issue)
 			if got := timelineOf(population, one.issue); !reflect.DeepEqual(got, one.timeline) {
 				t.Fatalf("the fallback timeline is %v, want %v", got, one.timeline)
 			}
@@ -1062,7 +1062,7 @@ func TestAStepRolesBarCountsEveryFinishedIssueOfTheWindow(t *testing.T) {
 			observeString(legion.FieldPhase, hour(to), "retro").
 			observe(legion.FieldStepRole, hour(to), "null")
 	}
-	population := fixture(hour(-24), hour(48),
+	population := fixture(hour(48),
 		checked("INFRA-1", 2, 4, 5),
 		checked("INFRA-2", 1, 5, 6),
 		newIssue("INFRA-3").worked("implementer", hour(0)).closedAt(hour(3)).

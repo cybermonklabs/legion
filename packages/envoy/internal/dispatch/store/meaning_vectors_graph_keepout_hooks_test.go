@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -29,7 +30,7 @@ func TestAGraphPassThatGetsNoConnectionEnds(t *testing.T) {
 		pool  int32
 	}{
 		{roles.All, minimumPoolSizes.Shared},
-		{roles.Of(roles.API), minimumPoolSizes.Shared + 1},
+		{rolestest.Of(roles.API), minimumPoolSizes.Shared + 1},
 	} {
 		t.Run(tc.roles.String(), func(t *testing.T) {
 			t.Parallel()
@@ -101,7 +102,7 @@ func TestAGraphPassLeavesTwoConnectionsOfEachPool(t *testing.T) {
 		{roles.All, minimumPoolSizes.Shared, 1},
 		{roles.All, minimumPoolSizes.Shared, 2},
 		{roles.All, minimumPoolSizes.Shared + 1, 2},
-		{roles.Of(roles.API), minimumPoolSizes.Shared + 1, 2},
+		{rolestest.Of(roles.API), minimumPoolSizes.Shared + 1, 2},
 	} {
 		t.Run(fmt.Sprintf("roles %s, a pool of %d and %d CPUs", tc.roles, tc.pool, tc.cpus), func(t *testing.T) {
 			t.Parallel()

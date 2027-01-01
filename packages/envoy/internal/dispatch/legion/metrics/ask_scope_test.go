@@ -15,7 +15,7 @@ func TestAnAskCountsOnlyForTheIssueItWasOpenedOn(t *testing.T) {
 		worked("implementer", hour(0)).
 		closedAt(hour(6))
 
-	phase := windowOf(fixture(hour(-24), hour(24), root, asked, sibling), ScopeAll).phaseTime(t)
+	phase := windowOf(fixture(hour(24), root, asked, sibling), ScopeAll).phaseTime(t)
 
 	var person float64
 	for _, bar := range phase.Bars {
@@ -38,7 +38,7 @@ func TestAReAdmissionDoesNotReopenTheDesignPhase(t *testing.T) {
 		statusAt(hour(5), "in_progress").
 		statusAt(hour(7), "done")
 
-	w := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll)
+	w := windowOf(fixture(hour(24), issue), ScopeAll)
 
 	if got := barOf(t, w, "architect").Hours; got != 1 {
 		t.Errorf("the architect bar = %g h, want 1: design runs from the architect's first event to the first planner event, and the re-admission at hour 5 reopens nothing",

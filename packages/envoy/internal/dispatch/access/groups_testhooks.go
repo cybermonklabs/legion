@@ -141,7 +141,7 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 }
 
 func roomForAGroup(ctx context.Context, tx pgx.Tx, owner string) error {
-	if _, err := advisorystore.LockGroupOwner(owner).Exec(ctx, tx); err != nil {
+	if _, err := advisorystore.TakeOf(&advisorystore.GroupOwner, advisorystore.Exclusive, advisorystore.Transaction, owner).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the groups of the owner: %w", err)
 	}
 	var held int

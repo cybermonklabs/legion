@@ -107,10 +107,7 @@ func ReadIssueTextStates(ctx context.Context, tx pgx.Tx, keys []string, opts Iss
 			marks[i].MarkdownBytes += keptBytes
 			return nil
 		})
-		if err != nil {
-			return nil, err
-		}
-		if err := opts.hooks.runAfterIssueMarks(ctx); err != nil {
+		if err = opts.hooks.runAfterIssueMarks(ctx, err); err != nil {
 			return nil, err
 		}
 	}

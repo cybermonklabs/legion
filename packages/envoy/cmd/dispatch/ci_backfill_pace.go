@@ -217,9 +217,6 @@ type backfillWire struct {
 }
 
 func newBackfillWire(base http.RoundTripper, clk clock.Clock) *backfillWire {
-	if base == nil {
-		base = http.DefaultTransport.(*http.Transport).Clone()
-	}
 	return &backfillWire{base: base, clock: clk, tokens: map[string]*backfillInstallation{}}
 }
 

@@ -112,8 +112,8 @@ func (r *WindowReconcile) caughtUp(ctx context.Context, through *windowEventsThr
 
 const windowGapKeep = 7 * 24 * time.Hour
 
-// Sweep is one pass over the repositories. A complete one reads each repository whole, and so does
-// every pass with no event feed. Any other repairs each repository, and reads whole only one that
+// Sweep is one pass over the repositories. With no event feed it reads each repository whole.
+// With one it repairs each repository, and reads whole only one that
 // owes its cold start or its slow reconcile (windowColdStartOwed), or whose base has moved. The
 // answer says whether every repository was taken up for a whole read; the error names each one
 // whose read failed.
@@ -143,11 +143,17 @@ const windowGapKeep = 7 * 24 * time.Hour
 // is a failure of the pass, logged as not started, while file reads their end left undone are none.
 // Each repository logs its result and failed stage; the pass's line counts the repositories read
 // completely (complete_reads); every call is counted under the window caller.
-func (r *WindowReconcile) Sweep(ctx context.Context, complete bool) (bool, error) {
-	if r == nil || len(r.repos) == 0 {
+func (r *WindowReconcile) Sweep(ctx context.Context) (bool, error) {
+	if r == nil {
 		return true, nil
 	}
-	complete = complete || r.events == nil
+	return r.sweep(ctx, r.events == nil)
+}
+
+func (r *WindowReconcile) sweep(ctx context.Context, complete bool) (bool, error) {
+	if len(r.repos) == 0 {
+		return true, nil
+	}
 	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()

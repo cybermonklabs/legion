@@ -220,7 +220,11 @@ func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origin
 		return false, fmt.Errorf("read the author of %s %s: %w", fromKind, fromID, err)
 	}
 	located := NewReader(ctx, tx, writer, fromKind, fromID, origins).Mentions(body)
-	if _, err := replaceRefs(ctx, tx, fromKind, fromID, text.Refs(located), nil, false); err != nil {
+	replacement, err := PlanReplace(ctx, tx, fromKind, fromID, text.Refs(located), nil)
+	if err != nil {
+		return false, err
+	}
+	if err := writeReplacement(ctx, tx, replacement); err != nil {
 		return false, err
 	}
 	return true, tx.Commit(ctx)

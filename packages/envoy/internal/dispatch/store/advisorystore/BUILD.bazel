@@ -4,12 +4,17 @@ go_library(
     name = "advisorystore",
     srcs = [
         "batch.go",
+        "external_link_testhooks.go",
         "lifted_prepare_testhooks.go",
         "lockwait.go",
         "order.go",
-        "recorder.go",
+        "order_testhooks.go",
+        "owner_locks_testhooks.go",
+        "recorder_nohooks.go",
+        "recorder_testhooks.go",
         "rows.go",
         "take.go",
+        "test_hook_testhooks.go",
         "timers.go",
         "writeclock.go",
         "writeclock_testhooks.go",
@@ -32,6 +37,7 @@ go_test(
     name = "advisorystore_test",
     size = "small",
     srcs = [
+        "batch_timers_hooks_test.go",
         "batch_timers_test.go",
         "keys_test.go",
         "lockwait_test.go",
@@ -42,6 +48,8 @@ go_test(
         "rows_contract_test.go",
         "rows_test.go",
         "store_migrations_test.go",
+        "take_of_test.go",
+        "timers_hooks_test.go",
         "timers_test.go",
         "writeclock_arguments_test.go",
         "writeclock_test.go",
@@ -55,6 +63,7 @@ go_test(
     tags = ["cpu:2"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore/lockrecords",
         "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/dispatch/store/storetest/argumentbytes",
         "//packages/envoy/internal/logtest",

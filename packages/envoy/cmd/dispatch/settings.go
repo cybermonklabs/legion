@@ -288,10 +288,7 @@ var testSettingNames = []string{
 }
 
 func refuseTestSettings(env settingValues, problems *settingProblems) {
-	if testSettingsTaken {
-		return
-	}
-	for _, name := range testSettingNames {
+	for _, name := range refusedTestSettings(testSettingNames) {
 		if env.get(name) != "" {
 			problems.add(name, "refused", fmt.Errorf("%s is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it", name))
 			if problems.stop() {
@@ -314,11 +311,8 @@ type settingValue struct {
 
 func readSettings(lookup func(string) (string, bool)) settingValues {
 	rows := settings()
-	count := len(rows) + len(removedSettings) + len(retiredSettings)
-	if !testSettingsTaken {
-		count += len(testSettingNames)
-	}
-	values := make(settingValues, count)
+	refused := refusedTestSettings(testSettingNames)
+	values := make(settingValues, len(rows)+len(removedSettings)+len(retiredSettings)+len(refused))
 	read := func(name string) {
 		value, set := lookup(name)
 		values[name] = settingValue{value: value, set: set}
@@ -335,10 +329,8 @@ func readSettings(lookup func(string) (string, bool)) settingValues {
 	for _, retired := range retiredSettings {
 		read(retired.Name)
 	}
-	if !testSettingsTaken {
-		for _, name := range testSettingNames {
-			read(name)
-		}
+	for _, name := range refused {
+		read(name)
 	}
 	return values
 }

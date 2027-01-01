@@ -466,7 +466,7 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 		slog.Info(meaningGraphBuildingLine, "index", build.Index, "maintenance_work_mem", build.Settings.MaintenanceWorkMem,
 			"workers", build.Settings.ParallelWorkers, "leftover", state == searchIndexLeftover)
 		outlived, err := p.s.buildOutlivingContext(worker, pooled, build.Index, table, nil, func(sent, _ func()) error {
-			return p.locking.ExecIndexBuildOutlivingCancel(worker, conn, build, nil, sent)
+			return p.locking.ExecIndexBuildOutlivingCancel(worker, conn, build, sent)
 		})
 		if err = backgroundGiveWay(err); errors.Is(err, ErrIndexBuildGaveWay) {
 			gaveWay := fmt.Errorf("build meaning graph %s: %w", build.Index, err)

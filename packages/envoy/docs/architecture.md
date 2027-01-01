@@ -2032,16 +2032,13 @@ The rule leaves three cases, each reached only where an operator step was skippe
 - **A hub move with a writer running:** a restore whose snapshot lacks the copy settles the reference while only the source hub holds the copy; the move stops every writer first ([the same users](../infra/docs/nats-hub.md#the-same-users)).
 - **The same-epoch paths:** in the receipt race, a stale answer at the reference's own epoch with the sequence below its first counts as a gone body, and so does a stale GET that finds an older message at that sequence; both come from the same-epoch proof and the copy's own checks, not from the newer-epoch proof.
 
-Dispatch's interior CI receipt recovery uses the same bus batch proof.
-Its recorded stream epoch and each selected receipt's tail requirement are checked on that same final detailed response before any GitHub repair read or debt claim.
-An epoch change on that response leaves the selected receipts unresolved.
-Processing stops at the first unresolved selected debt without advancing its cursor past that position.
-The independent prefix-recovery path keeps its own coverage proof.
-An unknown receipt alone authorizes no credentials, object request, claim, answer, or recovery-checked mark.
-Once a proven-deleted receipt or independent prefix loss authorizes a canonical object read, its claim may include matching debts through the read-start boundary.
+Dispatch's CI receipt recovery does not use this proof.
+It reads GitHub only for the receipts of a range that the copy stream lost at its start, and it has its own proof that receipts cover that range.
+A receipt outside such a range authorizes no read of its own.
+The claim of a read may include matching debts through the read-start boundary.
 Only a matching usable answer applied by the CI intake covers those debts.
-For example, proven-deleted sequence 4 can authorize one canonical read at boundary 9 that covers the same object's unreadable sequence-6 debt after intake applies the answer.
-Sequence 6's raw copy remains unknown: canonical coverage proves neither its absence nor its delivery.
+For example, lost sequence 4 can authorize one canonical read at boundary 9 that also covers the same object's debt at sequence 6, past the lost range, after the intake applies the answer.
+Canonical coverage proves neither the absence nor the delivery of the raw copy at sequence 6.
 Repository, head, kind, object, context, attempt, raw stream, epoch, and boundary still limit coverage; another object or a debt above the boundary receives none.
 A claim, sent request, failed read, unusable answer, or unpublished answer is not success.
 Canonical recovery does not reconstruct every historical webhook field or promise event-history equivalence.
@@ -2585,10 +2582,10 @@ Each program builds the line with `eventline.NewDurableAck` from the delivery's 
   The event intake also acknowledges, without decoding it, each message its durable's filters deliver that it does not handle, GitHub's job messages among them.
   The legion intake (`legion.Intake.deliver`) answers through `HeldMessage`: a message released after `stateMaxHolds` hand-backs with its read still owed is acknowledged with `HeldMessage.GiveUp`, which writes `give_up`, and a message whose hold a write of the project's Legion setting ended, superseded by that write, with `HeldMessage.Ack`, which writes `ack`.
   The CI intake (`CIIntake`), on each of its lanes' durables (`dispatch-ci` on `ENVOY_CI_COPIES`, `dispatch-ci-receipts` on `ENVOY_CI_RECEIPTS` and `dispatch-ci-notifications` on `ENVOY_NOTIFICATIONS`), writes each line only where the client sent the answer.
-  Each of its hand-backs, with a delay or without, of a held message or not, writes `nak`.
+  Each of its hand-backs, with a delay or without, writes `nak`.
   An acknowledgement of a message the intake will never apply, one parked `poison` or `undecodable`, refused for its subject or refused as a receipt it cannot place, writes `give_up` and no `ack`, since no replay takes it (`ciAckOutcome`).
-  Every other acknowledgement writes `ack`: of a message applied, of one parked `no_handler`, which a later build's handler replays, or `lock_conflict`, which the intake's replay applies later, of a copy refused as a duplicate of one applied or so parked, and a held message's.
-  The apply path skips a copy of a message the intake holds, so that copy gets no answer and no line; a copy in a fetched batch that the intake hands back whole, at the stop, a watch failure or an epoch change, is handed back before that check and so writes `nak` (`handBack`).
+  Every other acknowledgement writes `ack`: of a message applied, of one parked `no_handler`, which a later build's handler replays, or `lock_conflict`, which the intake's replay applies later, and of a copy refused as a duplicate of one applied or so parked.
+  Each copy in a fetched batch that the intake hands back whole, at the stop, a watch failure or an epoch change, writes `nak` (`handBack`).
   A message whose metadata does not parse gets no answer and so no line.
 
 - The daemon, on its `legion-go-<project>-*` durables (`internal/intake`), naming each by the consumer that the message's metadata gives: `ackMessage` writes `ack`, `nakResolve` writes `nak`, and `termMessage`, whose every caller is a give-up, writes `give_up`, each only where the client sent the answer.

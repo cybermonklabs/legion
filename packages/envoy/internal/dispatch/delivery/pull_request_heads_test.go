@@ -24,6 +24,11 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
+// ListStalePullRequestHeads is the offer of a pass that starts now.
+func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]PullRequestHead, error) {
+	return StalePullRequestHeads(ctx, pool, limit, time.Now().Add(-ReconcileInterval/2))
+}
+
 // recordPullRequestHead records payload as the listener's envelope, with GitHub's ids where the
 // payload names none (withTestIDs).
 func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {

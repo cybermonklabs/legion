@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/meaningwork"
 )
 
 func factsStartBound(raw string) (string, time.Time, error) {
@@ -114,7 +115,10 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 			read func(context.Context) (bool, error)
 		}{
 			{"search_indexes", h.DB.SearchIndexesReady},
-			{"meaning_vector_graphs", h.DB.MeaningVectorWorkSettled},
+			{"meaning_vector_graphs", func(ctx context.Context) (bool, error) {
+				return meaningwork.Settled(ctx, h.DB.Pool,
+					store.MeaningPartitionOwedSQL, store.MeaningPartitionMustGoSQL, store.MeaningPartitionAwaitsGraphSQL)
+			}},
 		} {
 			done, err := probe.read(ctx)
 			if err != nil {

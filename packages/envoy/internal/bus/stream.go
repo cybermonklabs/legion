@@ -1105,21 +1105,6 @@ func reportedVersion(_ context.Context, conn *nats.Conn) string {
 	return conn.ConnectedServerVersion()
 }
 
-// WithConnectedVersion supplies a test's stand-in for the connected server's version. A batch takes
-// an error of read for a connection that reports no version. No program sets it.
-func WithConnectedVersion(read func(context.Context, *nats.Conn) (string, error)) ConnectOption {
-	return clientOption(func(o *connectOpts) {
-		o.connectedVersion = read
-		o.batchGateVersion = func(ctx context.Context, conn *nats.Conn) string {
-			version, err := read(ctx, conn)
-			if err != nil {
-				return ""
-			}
-			return version
-		}
-	})
-}
-
 func serverDefaultsAnUnsetCap(serverVersion string) bool {
 	major, rest, split := strings.Cut(strings.TrimPrefix(serverVersion, "v"), ".")
 	if !split {

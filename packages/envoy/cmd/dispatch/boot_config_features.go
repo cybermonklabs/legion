@@ -172,16 +172,15 @@ var rumIntakeHosts = map[string]string{
 
 // resolveRUMConfig refuses unsafe test overrides even when the production settings disable RUM.
 // Neither a refusal nor a warning includes setting values. The override, dispatchd-test's
-// DISPATCH_TEST_RUM_INTAKE_ORIGIN, is read by rumIntakeOverride; the production build's twin reads
+// DISPATCH_TEST_RUM_INTAKE_ORIGIN, is read by aroundRUMConfig; the production build's twin reads
 // none, since refuseTestSettings has refused the setting by then.
 func resolveRUMConfig(env settingValues, localFixture bool) (*routes.RUMConfig, error) {
-	var config routes.RUMConfig
-	override, err := rumIntakeOverride(env, localFixture)
-	if err != nil {
-		return nil, err
-	}
-	config.IntakeOrigin = override
+	return aroundRUMConfig(env, localFixture, readRUMConfig(env))
+}
+
+func readRUMConfig(env settingValues) *routes.RUMConfig {
 	const siteSetting = "DISPATCH_RUM_SITE"
+	var config routes.RUMConfig
 	missing := make([]string, 0, 4)
 	for _, setting := range []struct {
 		name   string
@@ -198,7 +197,7 @@ func resolveRUMConfig(env settingValues, localFixture bool) (*routes.RUMConfig, 
 		}
 	}
 	if config == (routes.RUMConfig{}) {
-		return nil, nil
+		return nil
 	}
 	host := rumIntakeHosts[config.Site]
 	if len(missing) != 0 || host == "" {
@@ -210,12 +209,10 @@ func resolveRUMConfig(env settingValues, localFixture bool) (*routes.RUMConfig, 
 			attrs = append(attrs, slog.String("unsupported", siteSetting))
 		}
 		slog.LogAttrs(context.Background(), slog.LevelWarn, "dispatch: browser RUM disabled", attrs...)
-		return nil, nil
+		return nil
 	}
-	if config.IntakeOrigin.Host == "" {
-		config.IntakeOrigin = url.URL{Scheme: "https", Host: host}
-	}
-	return &config, nil
+	config.IntakeOrigin = url.URL{Scheme: "https", Host: host}
+	return &config
 }
 
 // devSignInFence is the dev sign-in fence over the environment; devSignInLoadedFence covers what

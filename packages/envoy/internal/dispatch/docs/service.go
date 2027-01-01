@@ -143,7 +143,6 @@ type VersionedStore interface {
 // the document, and builds from it after that view. singleflight's Do would hold the view for the
 // whole build, and its DoChan would take the snapshot in a later view.
 type Service struct {
-	settleSeams
 	issueSeams
 	serviceSeams
 	srv                 *roomServer
@@ -683,7 +682,7 @@ func New(deps Deps) *Service {
 
 	service.srv = newRoomServer(srv)
 	service.srv.beforeClose = service.removeLocalAwareness
-	service.srv.afterClose = func(room string) { service.hooks.countRoomClose(room) }
+	service.srv.countClosesOf(service)
 	service.srv.afterUse = service.closeOverLimit
 	if err := srv.AttachRelay(service.awarenessRelay); err != nil {
 		panic(fmt.Sprintf("dispatch: attach the document awareness relay: %v", err))
@@ -1945,7 +1944,7 @@ func (s *Service) closeRefusedAppend(room string, instance *roomInstance, refusa
 		return
 	}
 	if refusal == appendCloseDelete {
-		instance.failDeliveryForDelete(cause, s.safeDeleteHooks.EarlierPageClosedWith4410())
+		instance.failDeliveryForDelete(cause, s.safeDeleteHooks)
 	} else {
 		instance.failDelivery(cause)
 	}
@@ -2222,12 +2221,6 @@ func (s *Service) forgetEvicted(room string, state *roomState, err error) error 
 		state.mu.Unlock()
 	}
 	return nil
-}
-
-func (s *Service) delayObserver() {
-	if delay := s.safeDeleteHooks.ObserverDelay(); delay > 0 {
-		time.Sleep(delay)
-	}
 }
 
 func (s *Service) failRoom(room string, cause error) {

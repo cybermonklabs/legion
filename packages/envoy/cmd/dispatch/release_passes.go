@@ -107,13 +107,12 @@ var releasePasses = [...]releasePass{
 	decisionsReleasePass: {
 		Name: readiness.PassDecisionsPhase1,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			if env.DecisionsStepHeld() {
-				return nil
-			}
-			if err := env.DecisionStep.Boot(ctx); err != nil {
-				return err
-			}
-			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassDecisionsPhase1, env.Build)
+			return env.AroundDecisionsStep(func() error {
+				if err := env.DecisionStep.Boot(ctx); err != nil {
+					return err
+				}
+				return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassDecisionsPhase1, env.Build)
+			})()
 		},
 	},
 	parentStatusReleasePass: {

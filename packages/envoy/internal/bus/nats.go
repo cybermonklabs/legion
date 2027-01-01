@@ -71,7 +71,6 @@ type connectOpts struct {
 	reconnectErrClock           func() time.Time
 	requestAcknowledgementWait  func(timeout time.Duration, deadline time.Time) (context.Context, context.CancelFunc)
 	windowClock                 clock.Clock
-	flushClock                  clock.Clock
 	environment                 func(string) (string, bool)
 	messageIDKey                *MessageIDKey
 	streamSubjectsRefresh       time.Duration
@@ -149,7 +148,7 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 }
 
 func parseConnectOptions[O ConnectOption](options []O) connectOpts {
-	opts := connectOpts{name: "envoy", replicas: 1, keepInterval: defaultKeepInterval, keepClock: clock.Real(), publishAcknowledgementClock: wallClock{}, requestAcknowledgementWait: untilDeadline, windowClock: clock.Real(), environment: os.LookupEnv, streamSubjectsRefresh: streamSubjectsRefresh, startClock: clock.Real(), connectedVersion: natsversion.ConnectedVersion, batchGateVersion: reportedVersion}
+	opts := connectOpts{name: "envoy", replicas: 1, keepInterval: defaultKeepInterval, keepClock: clock.Real(), publishAcknowledgementClock: wallClock{}, requestAcknowledgementWait: untilDeadline, environment: os.LookupEnv, streamSubjectsRefresh: streamSubjectsRefresh, startClock: clock.Real(), connectedVersion: natsversion.ConnectedVersion, batchGateVersion: reportedVersion}
 	for _, o := range options {
 		o.apply(&opts)
 	}
@@ -218,7 +217,7 @@ func WithReconnectErrClock(now func() time.Time) DialOption {
 }
 
 func WithWindowClock(c clock.Clock) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.windowClock, o.flushClock = c, c })
+	return clientOption(func(o *connectOpts) { o.windowClock = c })
 }
 
 func WithReplicas(n int) ConnectOption {
@@ -410,7 +409,6 @@ type Client struct {
 	reconnectErrClock           func() time.Time
 	requestAcknowledgementWait  func(timeout time.Duration, deadline time.Time) (context.Context, context.CancelFunc)
 	windowClock                 clock.Clock
-	flushClock                  clock.Clock
 	ciDeliveries                sync.Map
 	consumerNames               consumernames.Mode
 	sourceCheck                 bool
@@ -747,7 +745,6 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		reconnectErrClock:           opts.reconnectErrClock,
 		requestAcknowledgementWait:  opts.requestAcknowledgementWait,
 		windowClock:                 opts.windowClock,
-		flushClock:                  opts.flushClock,
 		clientTestHooks:             opts.testHooks.ofClient(),
 		consumerNames:               opts.consumerNames,
 		sourceCheck:                 opts.sourceCheck,
@@ -1186,7 +1183,11 @@ func (c *Client) ownFlushClock() clock.Clock {
 	if c == nil {
 		return clock.Real()
 	}
-	return cmp.Or(c.flushClock, c.ownClock())
+	return cmp.Or(c.windowClock, c.ownClock())
+}
+
+func (c *Client) ownWindowClock() clock.Clock {
+	return cmp.Or(c.windowClock, clock.Real())
 }
 
 func (c *Client) ownDialClock() clock.Clock {

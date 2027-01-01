@@ -1063,6 +1063,14 @@ func (h *Harness) PushUnread(n int, head string) bool {
 	return queued
 }
 
+// JournalPush writes the journal's row of a push of pull request n to head at at, and delivers
+// nothing.
+func (h *Harness) JournalPush(n int, head string, at time.Time) {
+	h.t.Helper()
+	h.Exec(`insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
+		values ($1, $2, $3, 'push', 'github', $3, $4, clock_timestamp())`, Repo, n, head, at)
+}
+
 // Enqueue and Dequeue change the authoritative fake first, deliver the queue invalidation,
 // then drive the same queue refresh the reconcile runner drives on its dedicated wake (refresh).
 // Enqueue answers the head of the merge group the fake's queue reports for n (queueGroupHead).
@@ -1356,7 +1364,7 @@ func (h *Harness) windowReconcile() *delivery.WindowReconcile {
 // ends.
 func (h *Harness) TryReconcile() error {
 	h.t.Helper()
-	_, err := h.reconcile().Sweep(h.t.Context(), false)
+	_, err := h.reconcile().Sweep(h.t.Context())
 	return err
 }
 

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -1019,31 +1020,6 @@ type roomSettleDue struct{ time.Time }
 
 func (d *roomSettleDue) arm(c clock.Clock, delay time.Duration) { d.Time = c.Now().Add(delay) }
 
-type settleSeams struct {
-	afterSettleLock         func(room string)
-	beforeSettleStart       func(room string)
-	afterSettleVersionWrite func(room string) error
-}
-
-func (seams *settleSeams) afterLock(room string) {
-	if seams.afterSettleLock != nil {
-		seams.afterSettleLock(room)
-	}
-}
-
-func (seams *settleSeams) beforeStart(room string) {
-	if seams.beforeSettleStart != nil {
-		seams.beforeSettleStart(room)
-	}
-}
-
-func (seams *settleSeams) afterVersionWrite(room string) error {
-	if seams.afterSettleVersionWrite != nil {
-		return seams.afterSettleVersionWrite(room)
-	}
-	return nil
-}
-
 type issueSeams struct {
 	beforeWakeRecords       func(room string)
 	afterWakeFoundNoRecord  func(room string)
@@ -1156,12 +1132,37 @@ func (seams *catchUpSeams) noteDecided(room string) {
 
 type closeGateSeams struct {
 	awaitingCloseGate func(room string)
+	service           *Service
 }
 
 func (seams *closeGateSeams) onGateWait(room string) {
 	if seams.awaitingCloseGate != nil {
 		seams.awaitingCloseGate(room)
 	}
+}
+
+func (seams *closeGateSeams) countClosesOf(service *Service) { seams.service = service }
+
+func (seams *closeGateSeams) afterClose(room string, err error) error {
+	if err == nil && seams.service != nil {
+		seams.service.hooks.countRoomClose(room)
+	}
+	return err
+}
+
+type deleteCloseSeams struct {
+	earlierPage4410 bool
+}
+
+func (seams *deleteCloseSeams) beforeDeleteClose(switches *safedeletehooks.Switches) {
+	seams.earlierPage4410 = switches.EarlierPageClosedWith4410()
+}
+
+func (seams *deleteCloseSeams) afterDeleteCode(chosen deleteClose) deleteClose {
+	if seams.earlierPage4410 {
+		return earlierPageClose(false, chosen.why)
+	}
+	return chosen
 }
 
 type roundTripSeams struct {
@@ -1244,12 +1245,15 @@ func (w awarenessWindows) onRaise(room string, batch map[uint64]awarenessEntry) 
 	}
 }
 
-func (h *testHooks) nameSettlement(ctx context.Context, pool *store.Pool, tx pgx.Tx) error {
-	if h == nil {
-		return nil
+func (h *testHooks) nameSettlement(ctx context.Context, pool *store.Pool, tx pgx.Tx, err error) (pgx.Tx, error) {
+	if err != nil || h == nil {
+		return tx, err
 	}
-	_, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, pool.SessionName(SettlementApplicationName))
-	return err
+	if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, pool.SessionName(SettlementApplicationName)); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, fmt.Errorf("name the settlement transaction: %w", err)
+	}
+	return tx, nil
 }
 
 var (

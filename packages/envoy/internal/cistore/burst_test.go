@@ -28,7 +28,7 @@ func wrapStore(t testing.TB, conn *natsgo.Conn, delay time.Duration) (*Store, *w
 	s := openStore(t, conn)
 	kv := &writeKV{KeyValue: s.watcher.KV().Legacy(), delay: delay, written: map[string][]writtenState{}, queueChanged: make(chan struct{}, 1)}
 	useKV(t, s, kv)
-	s.queueHook = func(string) {
+	s.testHooks.queueHook = func(string) {
 		select {
 		case kv.queueChanged <- struct{}{}:
 		default:

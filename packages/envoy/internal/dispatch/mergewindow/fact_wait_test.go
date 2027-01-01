@@ -322,8 +322,8 @@ func TestInvalidatedCodeOwnerFileListRevokesItsOwnAndItsPeersSettlements(t *test
 	currentLists()
 	refusal := &refuseCodeOwnerFileList{}
 	client := h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: refusal}))
-	reconcile := h.CaughtUp(delivery.NewWindowReconcile(h.Store.Pool, client, h.CI, []string{mergewindowtest.Repo}, nil))
-	if _, err := reconcile.Sweep(t.Context(), true); err != nil {
+	reconcile := delivery.NewWindowReconcile(h.Store.Pool, client, h.CI, []string{mergewindowtest.Repo}, nil)
+	if _, err := reconcile.Sweep(t.Context()); err != nil {
 		t.Fatalf("reconcile with #2's files refused: %v", err)
 	}
 	if refusal.requests == 0 {

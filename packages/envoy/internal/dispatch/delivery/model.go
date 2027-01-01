@@ -283,16 +283,3 @@ type DeliveryTimelineResponse struct {
 	SessionTitles   map[string]string                `json:"session_titles"`
 	SessionPRCounts map[string]int                   `json:"session_pr_counts"`
 }
-
-type DeliveryRunJobDetailView struct {
-	Name        string                 `json:"name"`
-	StartedAt   *time.Time             `json:"started_at"`
-	CompletedAt *time.Time             `json:"completed_at"`
-	Conclusion  *DeliveryJobConclusion `json:"conclusion"`
-}
-
-type DeliveryRunDetailView struct {
-	ID   int64                      `json:"id"`
-	URL  string                     `json:"url"`
-	Jobs []DeliveryRunJobDetailView `json:"jobs"`
-}

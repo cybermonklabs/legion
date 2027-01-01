@@ -230,7 +230,7 @@ func (n *Names) selectRecord(ctx context.Context, logical string, create CreateF
 			n.observeErr(OperationSelect, err)
 			return sel, err
 		}
-		if create == nil || current == markMissing {
+		if current == markMissing {
 			sel.Missing = true
 			return sel, nil
 		}

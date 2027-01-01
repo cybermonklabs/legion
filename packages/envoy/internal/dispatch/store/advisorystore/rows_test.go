@@ -7,6 +7,10 @@ import (
 	"testing"
 )
 
+func (k Key) hashesInput() bool {
+	return k.First.Form == HashInput || k.First.Form == ExtendedHashInput || k.Second.Form == HashInput
+}
+
 func rowProblems(rows []*Row, functions map[string][]*Row) []string {
 	var problems []string
 	byName := make(map[string]*Row)

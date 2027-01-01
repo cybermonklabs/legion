@@ -78,12 +78,6 @@ type ReaderKey struct {
 	TokenGeneration      int64
 }
 
-type ProofKey struct {
-	ReaderKey
-	Repository           string
-	RepositoryGeneration int64
-}
-
 type Decision struct {
 	Visibility Visibility
 	DecidedAt  time.Time

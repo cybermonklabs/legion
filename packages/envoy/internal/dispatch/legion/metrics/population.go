@@ -181,11 +181,9 @@ type Filed struct {
 }
 
 // Population is every fact one computation of the facts reads, from the project's beginning to
-// To, the moment an open issue's hours run to. From is the zero time for ReadProject and
-// ReadIssues, and is set only by test fixtures that narrow windowOf.
+// To, the moment an open issue's hours run to.
 type Population struct {
 	Project string
-	From    time.Time
 	To      time.Time
 
 	// Issues is every issue the read holds, by key; Keys lists them in order so a pass over them

@@ -34,11 +34,13 @@ func applyRoomSettings(bootConfig, *docs.Service) error { return nil }
 
 func appTestHooks(bootConfig, *routes.AppContextOptions) {}
 
-func processIDTestHook(func() string, *routes.AppContextOptions) {}
+func processIDTestHook(*startupState, *routes.AppContextOptions) {}
 
-func registrationTestHooks(*processes.Registration) {}
+func registrationTestHooks(registration *processes.Registration, err error) (*processes.Registration, error) {
+	return registration, err
+}
 
-func testHookModels(*routes.AppContextOptions, writingSettings, *modelpace.Pacer) error { return nil }
+func testHookModels(*routes.AppContextOptions, writingSettings, *modelpace.Pacer, func()) {}
 
 func recordRequestStarts(handler http.Handler) http.Handler { return handler }
 
@@ -48,7 +50,7 @@ func logOutsideTurns() {}
 
 func applyMigrateRetryBudget(*store.Store, bootConfig) {}
 
-func testHookIntakeOptions(bootConfig) []delivery.IntakeOption { return nil }
+func testHookIntakeOptions(bootConfig, testHolds) []delivery.IntakeOption { return nil }
 
 func reserveExtraLeaseCaller(bootConfig, *store.LeaseCallers) {}
 

@@ -96,16 +96,6 @@ type SessionPull struct {
 	untakenRead  error
 }
 
-// PullOrigin names the relay run whose pull sends a session consumer's pull requests: the session,
-// the relay and its run, and the binding the run's relay started under, "" where the caller knows
-// none. The caller puts it on the context it calls SessionConsumers.Pull with (WithPullOrigin).
-type PullOrigin struct {
-	SessionID string
-	RelayID   string
-	RunID     string
-	BindID    string
-}
-
 type sessionPullRequest struct {
 	Batch     int           `json:"batch"`
 	Expires   time.Duration `json:"expires"`
@@ -315,16 +305,15 @@ func (p *SessionPull) mayRequest(ctx context.Context) error {
 // consumer has no leader, the pull sends its next request after a wait that doubles from 50 ms up
 // to a second. Once its requests have gone untaken for two heartbeat intervals since the first
 // 503, it ends with ErrSessionPullStalled: a wait ends at that bound at the latest, and the pull
-// sends no request past it, also where an observer's BeforeRequest holds the request past it. The
-// pull keeps the wait and the bound past a call that its context ends: its next call waits out the
-// rest of the wait, or ends stalled, before it sends a request. A loss of the pull's connection
-// during the read or the wait ends it with ErrSessionPullReconnected. So does a loss that the pull
-// finds just before it sends its next request, after an observer's BeforeRequest, once the
-// connection that replaced the lost one has connected, where the server would hold that request
-// for a pull that has ended; the pull then does not send it. A reconnect that completes between
-// that check and the send lets the request out on the new connection: the pull hands over any
-// message already delivered for it, and then ends at the loss. While NATS still reconnects,
-// nats.go refuses the request, and Next answers ErrReconnecting.
+// sends no request past it. The pull keeps the wait and the bound past a call that its context
+// ends: its next call waits out the rest of the wait, or ends stalled, before it sends a request.
+// A loss of the pull's connection during the read or the wait ends it with
+// ErrSessionPullReconnected. So does a loss that the pull finds just before it sends its next
+// request, once the connection that replaced the lost one has connected, where the server would
+// hold that request for a pull that has ended; the pull then does not send it. A reconnect that
+// completes between that check and the send lets the request out on the new connection: the pull
+// hands over any message already delivered for it, and then ends at the loss. While NATS still
+// reconnects, nats.go refuses the request, and Next answers ErrReconnecting.
 func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 	for {
 		if p.remaining == 0 {

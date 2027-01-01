@@ -103,13 +103,24 @@ func (c *Client) FetchCI(ctx context.Context, durable string, max int, wait time
 	return c.FetchCIFrom(ctx, Stream, durable, max, wait)
 }
 
+// FetchCIFrom sends one pull for up to max messages of durable on stream, which the server answers
+// within wait. It returns once max came, the server ended the pull or wait ran out, none of which is
+// an error. A context that has ended sends no pull, since nobody would read the message that it
+// brings. It leaves what another consumer delivered as it is and waits on.
+//
+// A message with a reply address is a stored one, whatever its headers say. The pull reads its inbox
+// through a channel to tell it from the server's own answers.
+//
+// The server ends the pull before ctx does, since a message that it sends to an inbox that is gone
+// waits out the consumer's acknowledgement wait. A pull for one message has no no_wait: with that the
+// server refuses it at once while other pulls wait for more messages than the consumer has pending.
 func (c *Client) FetchCIFrom(ctx context.Context, stream, durable string, max int, wait time.Duration) ([]CIMessage, error) {
 	conn := c.ConnectedConn()
 	if conn == nil {
 		return nil, errCINotConnected
 	}
 	messages := make([]CIMessage, 0, max)
-	err := PullOwn(ctx, conn, cmp.Or(c.pullClock, clock.Real()), c.ownDeliveries(stream, durable), max, wait, func(msg *nats.Msg, meta *nats.MsgMetadata) {
+	err := pullOwn(ctx, conn, cmp.Or(c.pullClock, clock.Real()), c.ownDeliveries(stream, durable), max, wait, func(msg *nats.Msg, meta *nats.MsgMetadata) {
 		messages = append(messages, CIMessage{
 			Subject: msg.Subject, Data: msg.Data, Header: msg.Header,
 			StreamSeq: meta.Sequence.Stream, ConsumerSeq: meta.Sequence.Consumer, Published: meta.Timestamp,
@@ -120,18 +131,7 @@ func (c *Client) FetchCIFrom(ctx context.Context, stream, durable string, max in
 	return messages, err
 }
 
-// PullOwn sends one pull for up to most messages of own's consumer, which the server answers within
-// wait, and hands each to take. It returns once most came, the server ended the pull or wait ran out,
-// none of which is an error. A context that has ended sends no pull, since nobody would read the
-// message that it brings. It leaves what another consumer delivered as it is and waits on.
-//
-// A message with a reply address is a stored one and goes to take, whatever its headers say. PullOwn
-// reads the inbox through a channel to tell it from the server's own answers.
-//
-// The server ends the pull before ctx does, since a message that it sends to an inbox that is gone
-// waits out the consumer's acknowledgement wait. A pull for one message has no no_wait: with that the
-// server refuses it at once while other pulls wait for more messages than the consumer has pending.
-func PullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natsconn.OwnDeliveries, most int, wait time.Duration, take func(*nats.Msg, *nats.MsgMetadata)) error {
+func pullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natsconn.OwnDeliveries, most int, wait time.Duration, take func(*nats.Msg, *nats.MsgMetadata)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

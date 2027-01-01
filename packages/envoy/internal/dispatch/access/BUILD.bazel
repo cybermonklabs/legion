@@ -16,6 +16,7 @@ go_library(
         "listed.go",
         "loss_notes.go",
         "losses.go",
+        "member_kind_testhooks.go",
         "members.go",
         "notice_origins.go",
         "own_sign_in.go",
@@ -49,6 +50,7 @@ go_test(
     timeout = "long",  # keep
     srcs = [
         "access_test.go",
+        "answer_test.go",
         "caller_key_test.go",
         "check_constraints_test.go",
         "clause_answers_test.go",
@@ -62,7 +64,9 @@ go_test(
         "lock_waits_test.go",
         "loss_notes_test.go",
         "member_refusal_test.go",
+        "nohooks_test.go",
         "not_signed_in_test.go",
+        "owner_allowed_test.go",
         "owner_writes_test.go",
         "person_error_test.go",
         "privacy_test.go",
@@ -75,6 +79,7 @@ go_test(
         "session_owner_legacy_lock_test.go",
         "session_projects_filled_test.go",
         "session_use_required_test.go",
+        "slack_channels_column_test.go",
         "slack_channels_test.go",
         "store_test.go",
     ],

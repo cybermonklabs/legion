@@ -23,14 +23,14 @@ type SummaryObserver interface {
 // WithSummaryObserver observes the summary loop's natural scheduling decisions and completed
 // passes. It does not request or reschedule passes; nil leaves the loop unobserved.
 func WithSummaryObserver(observer SummaryObserver) Option {
-	return func(o *openOpts) { o.summaryObserver = observer }
+	return func(o *openOpts) { o.testHooks.summaryObserver = observer }
 }
 
 // WithRecordBound sets the byte bound of each head's record that the store writes, in place of
 // maxRecordBytes, so a test can take a head past its bound with a shorter record, which each write
 // and each read decodes whole. A bound of zero or less keeps maxRecordBytes.
 func WithRecordBound(n int) Option {
-	return func(o *openOpts) { o.recordBound = max(n, 0) }
+	return func(o *openOpts) { o.testHooks.recordBound = max(n, 0) }
 }
 
 func (h *storeTestHooks) recordLimit(limit int) int {

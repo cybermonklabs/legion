@@ -1,7 +1,6 @@
 package delivery
 
 import (
-	"cmp"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -75,24 +74,6 @@ func WithIntakeRepository(repository string) IntakeOption {
 // (DISPATCH_TEST_INTAKE_TAKE_DEADLINE in cmd/dispatch): the moment its own waits give up.
 func WithTakeDeadline(deadline clock.Deadline) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.takeDeadline = deadline }
-}
-
-// IntakeLimits lowers the delivery intake's head-write bounds for a test build of the server
-// (cmd/dispatch's build settings): the deliveries an envelope whose own write failed gets before
-// the intake keeps what failed or gives it up (headWriteMaxDeliveries), and the delay of each of
-// its hand-backs (headWriteRedeliverAfter). A zero field keeps production's bound, so the zero
-// IntakeLimits is production's.
-type IntakeLimits struct {
-	HeadWriteMaxDeliveries  uint64
-	HeadWriteRedeliverAfter time.Duration
-}
-
-// WithIntakeLimits runs the intakes under limits.
-func WithIntakeLimits(limits IntakeLimits) IntakeOption {
-	return func(tuning *intakeTuning) {
-		tuning.headWriteMaxDeliveries = cmp.Or(limits.HeadWriteMaxDeliveries, tuning.headWriteMaxDeliveries)
-		tuning.headWriteRedeliverAfter = cmp.Or(limits.HeadWriteRedeliverAfter, tuning.headWriteRedeliverAfter)
-	}
 }
 
 func (t *intakeTuning) holdSchedule() (ttl, renew, poll time.Duration) {

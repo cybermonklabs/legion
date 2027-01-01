@@ -157,7 +157,7 @@ func TestAJobAttemptNotedWhileItsRecordIsMadeIsPlaced(t *testing.T) {
 		}
 	}
 	var once sync.Once
-	writer.casHook = func(key string) {
+	writer.testHooks.casHook = func(key string) {
 		if key != h.key() {
 			return
 		}
@@ -328,7 +328,7 @@ func TestADroppedRunWaitsForItsUnreadPendingAttemptBeforeCreatingARecord(t *test
 	pendingSubject := testnats.KVSubject(bus.CIStateBucket, pendingJobsKey(h.owner, h.repo, h.sha))
 	unread.Fail(bustest.LastRead, pendingSubject, -1)
 	writes := 0
-	store.casHook = func(string) { writes++ }
+	store.testHooks.casHook = func(string) { writes++ }
 	dropped := actionsRun(h, "tester", job.JobID, "7001", "2026-11-19T16:01:00Z", "2026-11-19T16:03:00Z")
 	if decision, err := store.NoteDroppedRun(testwait.Context(t), dropped); decision != "" || !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Errorf("the dropped run beside its unread pending attempt = %q (%v), want no contribution and the unread error", decision, err)
@@ -433,13 +433,13 @@ func TestHeadEvidenceWaitsForUnreadPendingAttemptsOnlyOnCreation(t *testing.T) {
 				statuses = append(statuses, tooBig)
 			}
 			writes := 0
-			writer.store.casHook = func(key string) {
+			writer.store.testHooks.casHook = func(key string) {
 				if key == h.key() {
 					writes++
 				}
 			}
 			changed, err := writer.RecordHeadEvidence(testwait.Context(t), evidenceHead(h), nil, statuses)
-			writer.store.casHook = nil
+			writer.store.testHooks.casHook = nil
 			if changed || !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, contracts.ErrCIRecordBound) || errors.Is(err, bus.ErrTooLarge) {
 				t.Errorf("new evidence beside unread attempts = changed %v (%v), want no change and only the unread error", changed, err)
 			}
@@ -895,8 +895,8 @@ func TestAWriteReadsAgainWhereItsBucketWasReplaced(t *testing.T) {
 					t.Fatalf("write %s: %v", entry.key, err)
 				}
 				var other *Store
-				s.casHook = func(string) {
-					s.casHook = nil
+				s.testHooks.casHook = func(string) {
+					s.testHooks.casHook = nil
 					other = replaceBucket(ctx, t, s, entry.key, func(other *Store) error { return entry.write(ctx, other, 2) })
 					if closed {
 						left.Close()

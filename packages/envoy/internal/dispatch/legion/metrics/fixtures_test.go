@@ -89,16 +89,19 @@ func (i *Issue) asked(from, to time.Time) *Issue {
 	return i
 }
 
-// fixture is a population of hand-built issues over [from, to), with its trees linked as a read
-// links them.
+// fixtureStart is the start of every fixture's window.
+var fixtureStart = hour(-24)
+
+// fixture is a population of hand-built issues over [fixtureStart, to), with its trees linked as a
+// read links them.
 //
 // It fills the two sets the tree rule reads (legion.IsLegionIssue) as a read fills them: an
 // issue the fixture gave an observation of is one the daemon reports, with the `tree` it last
 // named, and an issue the fixture gave a role event or a handoff carries Legion phase work.
 // They are the project's own facts, which no fixture states twice.
-func fixture(from, to time.Time, issues ...*Issue) *Population {
+func fixture(to time.Time, issues ...*Issue) *Population {
 	population := &Population{
-		Project: "INFRA", From: from, To: to, Issues: map[string]*Issue{},
+		Project: "INFRA", To: to, Issues: map[string]*Issue{},
 		reported: map[string]string{}, phaseWork: map[string]struct{}{},
 	}
 	for _, issue := range issues {
@@ -129,7 +132,7 @@ func factsAt(population *Population, wanted map[string]bool) map[string]IssueFac
 }
 
 // window is what the folds of day_folds_test.go answer of a population's window in one cut: the
-// facts of every issue that finished in the window (factsAt's entries that closed in [From, To))
+// facts of every issue that finished in the window (factsAt's entries that closed in [from, To))
 // and every filing the population read (ProjectFilings), turned into day parts by the issue's close
 // day and the filing's day, and folded in the cut. finished and filed are the issues and
 // the filings the cut keeps, in the population's order.
@@ -142,8 +145,13 @@ type window struct {
 	workTimeParts, phaseTimeParts, reworkParts, splittingParts []measures.DayPart
 }
 
-// windowOf is population's window in cut.
+// windowOf is a fixture's window in cut.
 func windowOf(population *Population, cut Scope) window {
+	return windowSince(fixtureStart, population, cut)
+}
+
+// windowSince is population's window from from in cut.
+func windowSince(from time.Time, population *Population, cut Scope) window {
 	w := window{cut: cut, facts: map[string]IssueFacts{}}
 	dayOf := func(at time.Time) time.Time { return at.UTC().Truncate(24 * time.Hour) }
 	closedOn := map[time.Time][]IssueFacts{}
@@ -151,7 +159,7 @@ func windowOf(population *Population, cut Scope) window {
 	facts := factsAt(population, nil)
 	for _, key := range population.Keys {
 		issue, held := facts[key]
-		if !held || issue.ClosedAt == nil || issue.ClosedAt.Before(population.From) || !issue.ClosedAt.Before(population.To) {
+		if !held || issue.ClosedAt == nil || issue.ClosedAt.Before(from) || !issue.ClosedAt.Before(population.To) {
 			continue
 		}
 		w.facts[key] = issue

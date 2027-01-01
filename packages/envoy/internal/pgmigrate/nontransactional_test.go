@@ -672,7 +672,7 @@ func TestBeforeRunsAfterTheLeftoversDropAndItsErrorLeavesTheBuildUnsent(t *testi
 		}},
 		{"ExecIndexBuildOutlivingCancel", func(ctx context.Context, conn *pgx.Conn, before func(context.Context, *pgx.Conn) error, sent func()) error {
 			build := IndexBuild{Name: "things_kind build", Schema: "public", Table: "things", Index: "things_kind", Definition: "(kind)", Before: before}
-			return Locking{}.ExecIndexBuildOutlivingCancel(ctx, conn, build, nil, sent)
+			return Locking{}.ExecIndexBuildOutlivingCancel(ctx, conn, build, sent)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -930,7 +930,7 @@ func TestExecIndexDropDropsItsIndexAndGivesUpAtTheIndexBuildBound(t *testing.T) 
 	fake := clocktest.New(time.Unix(0, 0).UTC())
 	drop := IndexDrop{Name: "things_kind retirement", Schema: "public", Index: "things_kind"}
 	short := Locking{IndexBuildTimeout: 300 * time.Millisecond, Clock: fake}
-	err = short.ExecIndexDrop(ctx, conn, drop, nil)
+	err = short.ExecIndexDrop(ctx, conn, drop)
 	var timedOut *LockTimeoutError
 	if !errors.As(err, &timedOut) || timedOut.Timeout != short.IndexBuildTimeout || !timedOut.Drop || !timedOut.CallerRetries {
 		t.Fatalf("ExecIndexDrop behind the holder = %v, want a *LockTimeoutError marked Drop and CallerRetries whose Timeout is %v", err, short.IndexBuildTimeout)
@@ -945,7 +945,7 @@ func TestExecIndexDropDropsItsIndexAndGivesUpAtTheIndexBuildBound(t *testing.T) 
 		t.Fatal(err)
 	}
 	for _, run := range []string{"the drop once the holder has ended", "the drop again, once the index is gone"} {
-		if err := (Locking{Clock: fake}).ExecIndexDrop(ctx, conn, drop, nil); err != nil {
+		if err := (Locking{Clock: fake}).ExecIndexDrop(ctx, conn, drop); err != nil {
 			t.Fatalf("%s: ExecIndexDrop = %v, want nil", run, err)
 		}
 		if got := indexState(t, ctx, conn, "things_kind"); got != (relation{}) {
@@ -982,7 +982,7 @@ func TestExecIndexDropRunsBeforeOnItsSessionJustBeforeTheDrop(t *testing.T) {
 			return refused
 		}}
 	locking := Locking{IndexBuildTimeout: 300 * time.Millisecond, Clock: clocktest.New(time.Unix(0, 0).UTC())}
-	if err := locking.ExecIndexDrop(ctx, conn, drop, nil); !errors.Is(err, refused) {
+	if err := locking.ExecIndexDrop(ctx, conn, drop); !errors.Is(err, refused) {
 		t.Fatalf("ExecIndexDrop with a Before that refuses = %v, want Before's error", err)
 	}
 	if seenPID != conn.PgConn().PID() {
@@ -999,7 +999,7 @@ func TestExecIndexDropRunsBeforeOnItsSessionJustBeforeTheDrop(t *testing.T) {
 		t.Fatalf("after a refused drop the session's lock_timeout is %q (%v), want the caller's %q given back", restored, err, callerTimeout)
 	}
 	drop.Before = func(context.Context, *pgx.Conn) error { return nil }
-	if err := locking.ExecIndexDrop(ctx, conn, drop, nil); err != nil {
+	if err := locking.ExecIndexDrop(ctx, conn, drop); err != nil {
 		t.Fatalf("ExecIndexDrop with a Before that answers nil = %v, want nil", err)
 	}
 	if got := indexState(t, ctx, conn, "things_kind"); got != (relation{}) {

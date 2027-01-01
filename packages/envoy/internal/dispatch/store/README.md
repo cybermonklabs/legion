@@ -936,7 +936,7 @@ These rules hold in the generator (`row_security_*.go`), and a change of it has 
 
 ## Statement classes
 
-`ClassOf` says from a statement's text alone what the statement does to rows: it reads, locks, writes, copies in, or writes only the tables of a request's own bookkeeping.
+`sqlclass.Inspect` says from a statement's text alone what the statement does to rows: it reads, locks, writes, copies in, or writes only the tables of a request's own bookkeeping.
 It reads the text with the lexer that `asof.Bind` uses, and a text that it cannot read, or a statement that it does not know, is a write.
 
 A select of a function that writes is a write, and one of a function that locks is a lock.
@@ -946,8 +946,8 @@ A select of a function that writes is a write, and one of a function that locks 
 A bookkeeping table (`sqlclass.BookkeepingTables`) has no trigger whose function writes a table that is not on that list, and no delete or update of its rows cascades to a table that is not on that list: such a write would not show in the statement's class.
 
 `testdata/classof_sent.tsv.zst` holds the statements that the server sent while its tests ran, each with its class, but none that differs from a shorter one only in a constant or a repeated clause, and no utility statement, such as a `create` or a `savepoint`, that is a write.
-A test holds `ClassOf` to the class and to libpg_query's parse of each one.
-Where that test and `ClassOf` disagree, change the reader and not the record.
+A test holds `sqlclass.Inspect` to the class and to libpg_query's parse of each one.
+Where that test and `sqlclass.Inspect` disagree, change the reader and not the record.
 `cmd/classcorpus` writes the file from a list of statements and names the statements that it lacks.
 
 ## What a transaction wrote

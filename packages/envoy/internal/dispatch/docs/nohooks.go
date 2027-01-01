@@ -14,20 +14,13 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type roomSettleDue struct{}
 
 func (*roomSettleDue) arm(clock.Clock, time.Duration) {}
-
-type settleSeams struct{}
-
-func (*settleSeams) afterLock(string) {}
-
-func (*settleSeams) beforeStart(string) {}
-
-func (*settleSeams) afterVersionWrite(string) error { return nil }
 
 type issueSeams struct{}
 
@@ -67,6 +60,16 @@ type closeGateSeams struct{}
 
 func (*closeGateSeams) onGateWait(string) {}
 
+func (*closeGateSeams) countClosesOf(*Service) {}
+
+func (*closeGateSeams) afterClose(_ string, err error) error { return err }
+
+type deleteCloseSeams struct{}
+
+func (*deleteCloseSeams) beforeDeleteClose(*safedeletehooks.Switches) {}
+
+func (*deleteCloseSeams) afterDeleteCode(chosen deleteClose) deleteClose { return chosen }
+
 type roundTripSeams struct{}
 
 func (*roundTripSeams) onRoundTrip(time.Time, time.Time, bool) {}
@@ -92,7 +95,9 @@ func (awarenessWindows) onResolve(string, map[uint64]awarenessEntry) {}
 
 func (awarenessWindows) onRaise(string, map[uint64]awarenessEntry) {}
 
-func (*testHooks) nameSettlement(context.Context, *store.Pool, pgx.Tx) error { return nil }
+func (*testHooks) nameSettlement(_ context.Context, _ *store.Pool, tx pgx.Tx, err error) (pgx.Tx, error) {
+	return tx, err
+}
 
 func countDocumentRender(string) {}
 

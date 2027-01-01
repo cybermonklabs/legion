@@ -14,7 +14,7 @@ import (
 // The first jittered tick of a Run after it comes within one tick interval of the start, so it can
 // land in that bucket and find it served.
 func (r *Reconcile) RunFirstPass(ctx context.Context, leases duty.Leases) {
-	if r.HasApp() || r.withoutApp != nil || r.pullReplayOnly() {
+	if !r.idle() {
 		r.leasedPass(ctx, leases, r.clock.Now())
 	}
 }

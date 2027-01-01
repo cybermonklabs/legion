@@ -205,7 +205,7 @@ func (b *batchSend) firstAnswer(msg *nats.Msg) (*jetstreamext.FastPubAck, error)
 	var due <-chan time.Time
 	var timer clock.Timer
 	if b.w.deadline != nil {
-		timer = b.w.client.windowClock.NewTimerAt(b.w.deadline())
+		timer = b.w.client.ownWindowClock().NewTimerAt(b.w.deadline())
 		defer timer.Stop()
 		due = timer.C()
 	}

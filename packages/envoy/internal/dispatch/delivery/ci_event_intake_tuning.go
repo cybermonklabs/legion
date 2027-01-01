@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"log/slog"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -28,7 +27,6 @@ type ciIntakeTuning struct {
 	retryLaterDelay, failureBackoff time.Duration
 	replayRetryPause                time.Duration
 	log                             *slog.Logger
-	offset                          atomic.Int64
 }
 
 func newCIIntakeTuning() *ciIntakeTuning {
@@ -39,7 +37,7 @@ func newCIIntakeTuning() *ciIntakeTuning {
 	}
 }
 
-func (t *ciIntakeTuning) now() time.Time { return time.Now().Add(time.Duration(t.offset.Load())) }
+func (t *ciIntakeTuning) now() time.Time { return t.afterClockRead(time.Now()) }
 
 type ciIntakeMetrics struct {
 	applySeconds  *metrics.Histogram

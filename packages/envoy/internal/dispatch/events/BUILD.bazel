@@ -62,6 +62,7 @@ go_test(
         "event_stream_relay_lag_test.go",
         "event_stream_relay_test.go",
         "horizon_hooks_test.go",
+        "horizon_lag_hooks_test.go",
         "horizon_lag_test.go",
         "horizon_test.go",
         "horizon_wait_test.go",

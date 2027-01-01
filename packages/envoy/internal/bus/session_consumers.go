@@ -602,15 +602,10 @@ func keepFailed(err error) (SessionConsumerStart, recreateCause, *judgedEnd, err
 
 func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
 	short, hooks := config, s.requeueHooksNow()
-	if !hooks.faulted() {
-		short.AckWait = requeueAckWait
-	}
+	short.AckWait = hooks.afterShortAckWait(requeueAckWait, config.AckWait)
 	info, err := s.sendUpdate(ctx, name, short)
 	if err == nil && info.NumWaiting == 0 {
-		var held bool
-		if held, err = hooks.held(ctx); !held {
-			err = clock.Real().Sleep(ctx, requeueWait)
-		}
+		err = hooks.aroundWait(ctx, func() error { return clock.Real().Sleep(ctx, requeueWait) })()
 	}
 	restore, cancel := clock.WithShownTimeout(s.client.ownClock(), context.WithoutCancel(ctx), SessionConsumerCallTimeout)
 	defer cancel()

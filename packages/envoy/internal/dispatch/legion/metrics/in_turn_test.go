@@ -20,7 +20,7 @@ func TestARoleIsInATurnByItsInTurnMarksAndByAnOlderDaemonsWorking(t *testing.T) 
 		observe(legion.InTurnFieldPrefix+"implementer", hour(4), "true").
 		observe(legion.InTurnFieldPrefix+"implementer", hour(5), "false")
 
-	facts := factsAt(fixture(hour(-24), hour(24), root), nil)["INFRA-1"]
+	facts := factsAt(fixture(hour(24), root), nil)["INFRA-1"]
 	if bar := facts.Bars["implementer"]; bar.Hours != 6 || bar.Segments.InATurn != 3 || bar.Segments.Idle != 3 {
 		t.Errorf("the implementer's bar is %+v, want 6 hours, 3 of them in a turn and 3 idle", bar)
 	}

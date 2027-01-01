@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "text",
     srcs = [
@@ -13,12 +15,14 @@ go_library(
         "doc.go",
         "head_runes.go",
         "html_block.go",
+        "nohooks.go",
         "origins.go",
         "party_escape.go",
         "reference_images.go",
         "refs.go",
         "storable_text.go",
         "table_rows.go",
+        "testhooks.go",
         "units16.go",
         "written_keys.go",
     ],
@@ -44,6 +48,7 @@ go_test(
         "key_cases_test.go",
         "origins_test.go",
         "party_escape_test.go",
+        "refs_hooks_test.go",
         "refs_href_test.go",
         "refs_test.go",
         "storable_text_test.go",

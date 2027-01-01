@@ -1,13 +1,17 @@
-package specgraph
+package main
 
 import (
+	"cmp"
 	"errors"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 )
 
-func CloneTop(dir string) (string, error) {
+func cloneTop(dir string) (string, error) {
 	if dir == "" {
 		return "", errors.New("specgraph: the top of a clone: no directory is named, so git would read the clone of the working directory of the process")
 	}
@@ -21,11 +25,11 @@ func CloneTop(dir string) (string, error) {
 }
 
 func gitReason(err error) string {
+	reason := err.Error()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		if line, _, _ := strings.Cut(strings.TrimSpace(string(exit.Stderr)), "\n"); line != "" {
-			return quoted(line)
-		}
+		line, _, _ := strings.Cut(strings.TrimSpace(string(exit.Stderr)), "\n")
+		reason = cmp.Or(line, reason)
 	}
-	return quoted(err.Error())
+	return strconv.Quote(specgraph.Cut(reason))
 }

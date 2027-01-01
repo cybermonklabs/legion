@@ -99,7 +99,7 @@ func deploysOf(ctx context.Context, q store.Queryer, settings DeliverySettings, 
 	}
 	rows, err := q.Query(ctx, `
 		select `+PullRequestColumns+`, `+pullRequestShipColumns+`
-		`+earlierPullRequests("$1", "$2", "$3")+`
+		`+earlierPullRequests+`
 		order by merged_at, (repo || '#' || number) collate "C"
 		limit $4
 	`, settings.DeployRepo, runIDs, from, maxPullRequestsPerWindow)
@@ -109,18 +109,16 @@ func deploysOf(ctx context.Context, q store.Queryer, settings DeliverySettings, 
 	return deploys, nil
 }
 
-func earlierPullRequests(repo, runIDs, before string) string {
-	return `from (
+const earlierPullRequests = `from (
 			select deploy.id as ship_deploy, deploy.run_id as ship_run, deploy.deployed_at as ship_at
-			from unnest(` + runIDs + `::bigint[]) as window_run(run_id)
+			from unnest($2::bigint[]) as window_run(run_id)
 			join deploys deploy on deploy.source = 'delivery_run' and deploy.run_id = window_run.run_id
 		) ship
 		cross join lateral (
 			select ` + PullRequestColumns + `
 			from delivery_pull_requests where deploy_id = ship.ship_deploy offset 0
 		) delivery_pull_requests
-		where lower(repo) = lower(` + repo + `) and merged_at < ` + before
-}
+		where lower(repo) = lower($1) and merged_at < $3`
 
 func (d Deploys) ShippedBy(window []DeliveryPullRequest) map[int64][]*DeliveryPullRequest {
 	deploys := make(map[int64]bool, len(d.Applies))

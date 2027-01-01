@@ -57,7 +57,7 @@ func TestEveryFactEqualsTheIndependentReadingOfTheRequirement(t *testing.T) {
 
 	computed, defaults, population := computedFacts(t, database.Pool, fixture.Project, now)
 	computedScope := population.Project
-	computedWindow := independent.Window{From: population.From, To: population.To}
+	computedWindow := independent.Window{To: population.To}
 	scope := independent.Scope{Project: fixture.Project}
 	window := independent.Window{To: now}
 	reading, err := independent.Read(t.Context(), database.Pool, scope, window)

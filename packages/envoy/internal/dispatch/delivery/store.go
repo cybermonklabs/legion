@@ -906,13 +906,9 @@ func collectJobsByRun(ctx context.Context, q store.Queryer, runs int, query stri
 
 const maxRunsPerWindow = 50_000
 
-var windowApplyRunsCreated = applyRunsCreated("$2", "$3")
-
-func applyRunsCreated(start, end string) string {
-	return runCreatedAt + ` >= ` + start + ` and ` + runCreatedAt + ` <= coalesce((
-			` + firstShipCompletion("$1", "$4", "$5", ">= "+end) + `
+var windowApplyRunsCreated = runCreatedAt + ` >= $2 and ` + runCreatedAt + ` <= coalesce((
+			` + firstShipCompletion("$1", "$4", "$5", ">= $3") + `
 		), 'infinity')`
-}
 
 var windowApplyRunsWhere = `r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main' and ` + windowApplyRunsCreated
 

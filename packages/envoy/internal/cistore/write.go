@@ -23,7 +23,7 @@ const (
 
 // recordBytes is the byte bound of each head's record that the store writes: maxRecordBytes, which
 // a test build can replace with WithRecordBound.
-func (s *Store) recordBytes() int { return s.recordLimit(maxRecordBytes) }
+func (s *Store) recordBytes() int { return s.testHooks.recordLimit(maxRecordBytes) }
 
 func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 	ctx = bus.ShareLeaderAsks(ctx)
@@ -144,7 +144,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 				return err
 			}
 		}
-		s.beforeSwap(key)
+		s.testHooks.beforeSwap(key)
 		var revision uint64
 		revision, err = kvCall(ctx, s.logger, rewatched, func() (uint64, error) {
 			if rev == 0 {
@@ -189,9 +189,7 @@ func (s *Store) storedState(key string, entry nats.KeyValueEntry, rev uint64, st
 	if !held {
 		return stored()
 	}
-	if checkWritten != nil {
-		checkWritten(key, st, func() (any, error) { return stored() })
-	}
+	checkTaken(key, st, func() (any, error) { return stored() })
 	return st, nil
 }
 

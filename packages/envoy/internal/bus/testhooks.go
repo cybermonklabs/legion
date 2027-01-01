@@ -596,13 +596,18 @@ type requeueHooks struct {
 
 func (s *SessionConsumers) requeueHooksNow() requeueHooks { return readForTest(s, &s.requeueHooks) }
 
-func (h requeueHooks) faulted() bool { return h.fault != nil && h.fault() }
-
-func (h requeueHooks) held(ctx context.Context) (held bool, err error) {
-	if h.hold == nil {
-		return false, nil
+func (h requeueHooks) afterShortAckWait(short, own time.Duration) time.Duration {
+	if h.fault != nil && h.fault() {
+		return own
 	}
-	return true, h.hold(ctx)
+	return short
+}
+
+func (h requeueHooks) aroundWait(ctx context.Context, wait func() error) func() error {
+	if h.hold == nil {
+		return wait
+	}
+	return func() error { return h.hold(ctx) }
 }
 
 // BeforeCoreSubscriptionForTest holds a core subscription before registration replaces its predecessor.
@@ -688,4 +693,19 @@ func CreateCopiedBucketsOn(conn *nats.Conn) {
 	if _, marked := fixtureConns.LoadOrStore(key, struct{}{}); !marked {
 		runtime.AddCleanup(conn, func(key weak.Pointer[nats.Conn]) { fixtureConns.Delete(key) }, key)
 	}
+}
+
+// WithConnectedVersion supplies a test's stand-in for the connected server's version. A batch takes
+// an error of read for a connection that reports no version.
+func WithConnectedVersion(read func(context.Context, *nats.Conn) (string, error)) ConnectOption {
+	return clientOption(func(o *connectOpts) {
+		o.connectedVersion = read
+		o.batchGateVersion = func(ctx context.Context, conn *nats.Conn) string {
+			version, err := read(ctx, conn)
+			if err != nil {
+				return ""
+			}
+			return version
+		}
+	})
 }

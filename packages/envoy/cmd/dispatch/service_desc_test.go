@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+var testSettingsTaken = len(refusedTestSettings(testSettingNames)) == 0
+
 const wantServiceDescLink = `</api/v2/openapi>; rel="service-desc"`
 
 func TestEveryAPIV2AnswerLinksTheDocumentOnce(t *testing.T) {

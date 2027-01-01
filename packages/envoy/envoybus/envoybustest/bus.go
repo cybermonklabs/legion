@@ -52,36 +52,35 @@ type (
 
 // The bus's durables, buckets, keys, prefixes and settings.
 const (
-	DispatchCIDurable             = bus.DispatchCIDurable
-	DispatchCICopiesPosition      = bus.DispatchCICopiesPosition
-	DispatchLegionStateDurable    = bus.DispatchLegionStateDurable
-	DispatchMergeBotRunnerDurable = bus.DispatchMergeBotRunnerDurable
-	DispatchTopicPrefix           = bus.DispatchTopicPrefix
-	InterestBucket                = bus.InterestBucket
-	MergeStateBucket              = bus.MergeStateBucket
-	PrivateProjectsSyncedKey      = bus.PrivateProjectsSyncedKey
-	RoleClaimBucket               = bus.RoleClaimBucket
-	SessionBucket                 = bus.SessionBucket
-	WebhookRedeliveryBucket       = bus.WebhookRedeliveryBucket
-	KeptCopyOutbox                = bus.KeptCopyOutbox
-	KeptRoleSubjectPrefix         = bus.KeptRoleSubjectPrefix
-	KeptTopicPrefix               = bus.KeptTopicPrefix
-	PublishDedupePrefix           = bus.PublishDedupePrefix
-	KeptCopyDispatchDelivery      = bus.KeptCopyDispatchDelivery
-	KeptExpiredSubjectPrefix      = bus.KeptExpiredSubjectPrefix
-	KeptKeepKeyHeader             = bus.KeptKeepKeyHeader
-	MessageIDKeyFileEnvVar        = bus.MessageIDKeyFileEnvVar
-	NotificationTopicPrefix       = bus.NotificationTopicPrefix
-	ReplyConfirmed                = bus.ReplyConfirmed
-	ReplyNotSubscribed            = bus.ReplyNotSubscribed
-	ReplyPending                  = bus.ReplyPending
-	ReplyRefused                  = bus.ReplyRefused
-	ConnLockWait                  = bus.ConnLockWait
-	RequestTimeout                = bus.RequestTimeout
-	ConnectionProbeHeader         = bus.ConnectionProbeHeader
-	RelayReplyDone                = bus.RelayReplyDone
-	Stream                        = bus.Stream
-	RepairBucketsCreate           = bus.RepairBucketsCreate
+	DispatchCIDurable          = bus.DispatchCIDurable
+	DispatchCICopiesPosition   = bus.DispatchCICopiesPosition
+	DispatchLegionStateDurable = bus.DispatchLegionStateDurable
+	DispatchTopicPrefix        = bus.DispatchTopicPrefix
+	InterestBucket             = bus.InterestBucket
+	MergeStateBucket           = bus.MergeStateBucket
+	PrivateProjectsSyncedKey   = bus.PrivateProjectsSyncedKey
+	RoleClaimBucket            = bus.RoleClaimBucket
+	SessionBucket              = bus.SessionBucket
+	WebhookRedeliveryBucket    = bus.WebhookRedeliveryBucket
+	KeptCopyOutbox             = bus.KeptCopyOutbox
+	KeptRoleSubjectPrefix      = bus.KeptRoleSubjectPrefix
+	KeptTopicPrefix            = bus.KeptTopicPrefix
+	PublishDedupePrefix        = bus.PublishDedupePrefix
+	KeptCopyDispatchDelivery   = bus.KeptCopyDispatchDelivery
+	KeptExpiredSubjectPrefix   = bus.KeptExpiredSubjectPrefix
+	KeptKeepKeyHeader          = bus.KeptKeepKeyHeader
+	MessageIDKeyFileEnvVar     = bus.MessageIDKeyFileEnvVar
+	NotificationTopicPrefix    = bus.NotificationTopicPrefix
+	ReplyConfirmed             = bus.ReplyConfirmed
+	ReplyNotSubscribed         = bus.ReplyNotSubscribed
+	ReplyPending               = bus.ReplyPending
+	ReplyRefused               = bus.ReplyRefused
+	ConnLockWait               = bus.ConnLockWait
+	RequestTimeout             = bus.RequestTimeout
+	ConnectionProbeHeader      = bus.ConnectionProbeHeader
+	RelayReplyDone             = bus.RelayReplyDone
+	Stream                     = bus.Stream
+	RepairBucketsCreate        = bus.RepairBucketsCreate
 )
 
 const SequenceUnknown = bus.SequenceUnknown
@@ -314,10 +313,6 @@ func OpenKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext
 
 func IsCASConflict(err error) bool {
 	return bus.IsCASConflict(err)
-}
-
-func WithConnectedVersion(read func(context.Context, *nats.Conn) (string, error)) ConnectOption {
-	return bus.WithConnectedVersion(read)
 }
 
 func WithCredential(option nats.Option, keeper natscred.Keeper) bus.DialOption {

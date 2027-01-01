@@ -3,6 +3,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"sync/atomic"
 	"time"
@@ -38,6 +39,22 @@ func WithShortTestHolds(enabled bool) IntakeOption {
 		if enabled {
 			tuning.headWriteRedeliverAfter = shortTestHeadWriteRedeliverAfter
 		}
+	}
+}
+
+// IntakeLimits lowers the delivery intake's head-write bounds: the deliveries an envelope whose own
+// write failed gets before the intake keeps what failed or gives it up (headWriteMaxDeliveries), and
+// the delay of each of its hand-backs (headWriteRedeliverAfter). A zero field keeps production's bound.
+type IntakeLimits struct {
+	HeadWriteMaxDeliveries  uint64
+	HeadWriteRedeliverAfter time.Duration
+}
+
+// WithIntakeLimits runs the intakes under limits.
+func WithIntakeLimits(limits IntakeLimits) IntakeOption {
+	return func(tuning *intakeTuning) {
+		tuning.headWriteMaxDeliveries = cmp.Or(limits.HeadWriteMaxDeliveries, tuning.headWriteMaxDeliveries)
+		tuning.headWriteRedeliverAfter = cmp.Or(limits.HeadWriteRedeliverAfter, tuning.headWriteRedeliverAfter)
 	}
 }
 
@@ -104,6 +121,7 @@ func (h *intakeHooks) runAfterSettingsPass(retrying bool) {
 func (h *intakeHooks) runAfterRecordWatchAttach() { runHook(&h.recordWatchAttached) }
 
 type ciIntakeHooks struct {
+	offset            atomic.Int64
 	beforeCommit      atomic.Pointer[func() error]
 	beforeFetchRecord atomic.Pointer[func() error]
 	afterFetch        atomic.Pointer[func(ctx context.Context, n int, err error)]
@@ -112,14 +130,25 @@ type ciIntakeHooks struct {
 	beforeCreate      atomic.Pointer[func() error]
 }
 
-func (h *ciIntakeHooks) runBeforeCommit() error { return failingHook(&h.beforeCommit) }
+func (h *ciIntakeHooks) runBeforeCommit(err error) error {
+	if err != nil {
+		return err
+	}
+	return failingHook(&h.beforeCommit)
+}
 
-func (h *ciIntakeHooks) runBeforeFetchRecord() error { return failingHook(&h.beforeFetchRecord) }
+func (h *ciIntakeHooks) aroundFetchRecord(record func() error) func() error {
+	return afterHook(&h.beforeFetchRecord, record)
+}
 
 func (h *ciIntakeHooks) runAfterFetch(ctx context.Context, n int, err error) {
 	if hook := h.afterFetch.Load(); hook != nil {
 		(*hook)(ctx, n, err)
 	}
+}
+
+func (h *ciIntakeHooks) afterClockRead(now time.Time) time.Time {
+	return now.Add(time.Duration(h.offset.Load()))
 }
 
 func (h *ciIntakeHooks) runAfterBatch(n int) {
@@ -130,7 +159,9 @@ func (h *ciIntakeHooks) runAfterBatch(n int) {
 
 func (h *ciIntakeHooks) runAfterWatch() { runHook(&h.watched) }
 
-func (h *ciIntakeHooks) runBeforeCreate() error { return failingHook(&h.beforeCreate) }
+func (h *ciIntakeHooks) aroundCreate(create func() error) func() error {
+	return afterHook(&h.beforeCreate, create)
+}
 
 type deliveryHooks struct {
 	beforeHandBackPublish atomic.Pointer[func()]
@@ -161,6 +192,15 @@ func (h *durableHooks) runBeforeAttempt() {
 func runHook(hook *atomic.Pointer[func()]) {
 	if run := hook.Load(); run != nil {
 		(*run)()
+	}
+}
+
+func afterHook(hook *atomic.Pointer[func() error], step func() error) func() error {
+	return func() error {
+		if err := failingHook(hook); err != nil {
+			return err
+		}
+		return step()
 	}
 }
 

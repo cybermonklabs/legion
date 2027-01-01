@@ -17,7 +17,7 @@ func TestEachClassOfFiledIssue(t *testing.T) {
 	later := newIssue("INFRA-3").under("INFRA-1")
 	outside := newIssue("CORE-9")
 	filed := newIssue("INFRA-4")
-	population := fixture(hour(-24), hour(48), root, atDesign, later, outside, filed)
+	population := fixture(hour(48), root, atDesign, later, outside, filed)
 	population.Filed = []Filed{
 		{Key: "INFRA-2", At: hour(1), Filer: legion.SessionTitle{Role: "architect", Issue: "INFRA-1"}, Parent: "INFRA-1", Ancestors: []string{"INFRA-1"}},
 		{Key: "INFRA-3", At: hour(6), Filer: legion.SessionTitle{Role: "implementer", Issue: "INFRA-1"}, Parent: "INFRA-1", Ancestors: []string{"INFRA-1"}},
@@ -71,7 +71,7 @@ func TestAFilingUnderAnotherTreeIsOutOfTheFilersTree(t *testing.T) {
 	filer := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(20))
 	otherRoot := newIssue("INFRA-5").worked("architect", hour(0))
 	filed := newIssue("INFRA-6").under("INFRA-5")
-	population := fixture(hour(-24), hour(48), filer, otherRoot, filed)
+	population := fixture(hour(48), filer, otherRoot, filed)
 	population.Filed = []Filed{
 		{Key: "INFRA-6", At: hour(6), Filer: legion.SessionTitle{Role: "implementer", Issue: "INFRA-1"}, Parent: "INFRA-5", Ancestors: []string{"INFRA-5"}},
 	}
@@ -89,7 +89,7 @@ func TestEachCutNarrowsTheFilingsByTheIssueFiled(t *testing.T) {
 	inTree := newIssue("INFRA-2").under("INFRA-1")
 	followUp := newIssue("INFRA-7")
 	finishedChild := newIssue("INFRA-3").under("INFRA-1").worked("implementer", hour(50)).closedAt(hour(101))
-	population := fixture(hour(-24), hour(120), root, inTree, followUp, finishedChild)
+	population := fixture(hour(120), root, inTree, followUp, finishedChild)
 	population.Filed = []Filed{
 		{Key: "INFRA-2", At: hour(6), Filer: legion.SessionTitle{Role: "implementer", Issue: "INFRA-1"}, Parent: "INFRA-1", Ancestors: []string{"INFRA-1"}},
 		{Key: "INFRA-7", At: hour(7), Filer: legion.SessionTitle{Role: "implementer", Issue: "INFRA-1"}},
@@ -150,7 +150,7 @@ func TestEachCutNarrowsTheFilingsByTheIssueFiled(t *testing.T) {
 func TestEachWeeksFinishedCountFollowsTheScope(t *testing.T) {
 	root := newIssue("INFRA-1").worked("architect", hour(0)).closedAt(hour(10))
 	child := newIssue("INFRA-2").under("INFRA-1").worked("implementer", hour(1)).closedAt(hour(8))
-	population := fixture(hour(-24), hour(24), root, child)
+	population := fixture(hour(24), root, child)
 	for _, one := range []struct {
 		scope    Scope
 		finished int
@@ -169,7 +169,7 @@ func TestEachWeeksFinishedCountFollowsTheScope(t *testing.T) {
 }
 
 func TestAWeekRunsFromMondayToMondayInUTC(t *testing.T) {
-	population := fixture(hour(-24), hour(24*14))
+	population := fixture(hour(24 * 14))
 	controller := legion.SessionTitle{Role: "controller", Project: "INFRA", Controller: true}
 	population.Filed = []Filed{
 		{Key: "INFRA-11", At: time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC), Filer: controller},
@@ -191,7 +191,7 @@ func TestChildrenPerRootCountsEveryIssueOfTheTreeUnderItsRoot(t *testing.T) {
 	root := newIssue("INFRA-1").worked("architect", hour(0)).closedAt(hour(10))
 	child := newIssue("INFRA-2").under("INFRA-1").worked("implementer", hour(1))
 	grandchild := newIssue("INFRA-3").under("INFRA-2")
-	roots := windowOf(fixture(hour(-24), hour(24), root, child, grandchild), ScopeAll).roots(t)
+	roots := windowOf(fixture(hour(24), root, child, grandchild), ScopeAll).roots(t)
 	if perRoot := valueOf(roots.ChildrenPerRoot); roots.FinishedRoots != 1 || perRoot != 2 {
 		t.Fatalf("%d finished roots with %g children each, want the one root with its child and its grandchild",
 			roots.FinishedRoots, perRoot)
@@ -208,7 +208,7 @@ func TestTheSplittingTableNamesAFilerByThePhaseWordsOfTables(t *testing.T) {
 	whileImplementing := newIssue("INFRA-6").under("INFRA-1")
 	whileMerging := newIssue("INFRA-7").under("INFRA-1")
 	awaitingMerge := newIssue("INFRA-8").under("INFRA-1")
-	population := fixture(hour(-24), hour(48), root, inRetro, whileImplementing, whileMerging, awaitingMerge)
+	population := fixture(hour(48), root, inRetro, whileImplementing, whileMerging, awaitingMerge)
 	implementer := legion.SessionTitle{Role: "implementer", Issue: "INFRA-1"}
 	merger := legion.SessionTitle{Role: "merger", Issue: "INFRA-1"}
 	population.Filed = []Filed{

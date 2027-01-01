@@ -156,7 +156,7 @@ func (tx *countedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.
 
 func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit, given []BrowserUpdate, owes bool) (first persistence.Version, err error) {
 	if flush != nil {
-		flush.service.awaitStoreDelay(ctx)
+		flush.service.safeDeleteHooks.AwaitStoreDelay(ctx, flush.service.clock)
 	}
 	started := time.Now()
 	conn, ctx, release, err := p.holdRoom(ctx, room, true, func(ctx context.Context) (*pgxpool.Conn, error) {
@@ -456,10 +456,4 @@ func (a *servicePersistenceAdapter) dropUpdate(room string, update []byte) {
 	}
 	class.instance.unlistUnstored(class)
 	class.credit.landed()
-}
-
-func (s *Service) awaitStoreDelay(ctx context.Context) {
-	if delay := s.safeDeleteHooks.StoreDelay(); delay > 0 {
-		_ = s.clock.Sleep(ctx, delay)
-	}
 }

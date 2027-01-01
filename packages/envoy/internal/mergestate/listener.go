@@ -416,7 +416,7 @@ func (l *Listener) publishOne(r Record) error {
 		return err
 	}
 	_, _, err = update(l.Bucket, r.PullRequest, false, func(current *Record) error {
-		if !current.Published(event.Head, nil) {
+		if !current.Published(event.Head) {
 			return ErrUnchanged
 		}
 		return nil

@@ -124,7 +124,7 @@ func (c *consumer) filings(t *testing.T) map[string]Filing {
 
 func (c *consumer) filingsOf(t *testing.T, project string) map[string]Filing {
 	t.Helper()
-	read, err := readFilings(t.Context(), c.database.Pool, project, `where project_key = $1`, project)
+	read, err := readFilings(t.Context(), c.database.Pool, project)
 	if err != nil {
 		t.Fatalf("read the stored filings of %s: %v", project, err)
 	}

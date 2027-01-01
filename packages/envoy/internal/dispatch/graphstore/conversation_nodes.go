@@ -47,7 +47,7 @@ func IsConversationKind(kind string) bool { return kind == KindRequirement || ki
 
 // MaySettleConversationNode reports whether a writer makes a requirement's or a check's state as
 // a person's own act: its request's credential holds approve, which a signed-in browser's does
-// (model.BrowserActor). A writer with no credential, as a stored actor is read back, holds none.
+// (model.Scopes). A writer with no credential, as a stored actor is read back, holds none.
 func MaySettleConversationNode(writer model.Actor) bool {
 	return writer.Credential.Holds(model.ScopeApprove)
 }

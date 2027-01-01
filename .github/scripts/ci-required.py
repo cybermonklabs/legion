@@ -116,6 +116,7 @@ GRANT = 'packages/envoy/natsgrant'
 ENVOY = 'packages/envoy'
 DEAD_CODE = ENVOY + '/checks/dead-code'
 SUBJECT_ORDER = ENVOY + '/checks/subject-order'
+RELEASE_LISTS = {'.github/agent-secrets-client-targets.json', '.github/go-release-targets.json'}
 PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
 BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
 SCHEMAS_AT_IMPORT = {'bun_test_schemas_at_import'}
@@ -341,6 +342,8 @@ def changed_inputs(base, head, *, exclude_docs=False):
                 script_tests.add('broker_role_inputs_test')
             if guide:
                 script_tests.add('bun_test_semantic_line_breaks_guides')
+        if path in RELEASE_LISTS:
+            packages.add(SUBJECT_ORDER)
         if module := next((parent for parent in parents if parent in VETS), None):
             modules.add(module)
         if path in ('go.mod', 'go.sum') and root_module(paths):
@@ -404,6 +407,7 @@ def census_wanted(changed, census):
 
 
 def related_targets(changed, definitions, script_tests, census):
+    changed = changed - {SUBJECT_ORDER}
     targets = dead_code_targets(changed)
     if script_tests:
         targets['scripts'] = script_tests

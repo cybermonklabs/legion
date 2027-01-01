@@ -115,7 +115,7 @@ func TestAnHourOutOfTheWorkflowIsOutsideTheWorkTimeAndOnNoBar(t *testing.T) {
 
 	for _, each := range cases {
 		t.Run(each.name, func(t *testing.T) {
-			population := fixture(hour(-24), hour(24), each.issue)
+			population := fixture(hour(24), each.issue)
 			if got := timelineOf(population, each.issue); !reflect.DeepEqual(got, each.timeline) {
 				t.Errorf("the timeline is %v, want %v", got, each.timeline)
 			}
@@ -173,7 +173,7 @@ func TestBothTimelinesAnswerAnIssueOutOfTheWorkflowTheSameWay(t *testing.T) {
 
 	for _, each := range cases {
 		t.Run(each.name, func(t *testing.T) {
-			fromEvents, fromObservations := fixture(hour(-24), hour(24), each.eventLog), fixture(hour(-24), hour(24), each.observed)
+			fromEvents, fromObservations := fixture(hour(24), each.eventLog), fixture(hour(24), each.observed)
 			if _, firstObserved := fromObservations.Phases(each.observed); firstObserved != 0 {
 				t.Fatalf("the observed issue's first %d spans come from its event log, want none", firstObserved)
 			}
@@ -205,7 +205,7 @@ func TestARootWaitsOnNoChildOutOfTheWorkflow(t *testing.T) {
 				observeString(legion.FieldPhase, hour(0), "planning").
 				observeString(legion.FieldPhase, hour(7), "done")
 			child := each.child.under("INFRA-1")
-			population := fixture(hour(-24), hour(24), root, child)
+			population := fixture(hour(24), root, child)
 			bar := barOf(t, windowOf(population, ScopeRoots), "planner")
 			if bar.Hours != 7 || bar.Segments.WaitingOnChildren != each.waiting || bar.Segments.Idle != each.idle {
 				t.Errorf("the root's planner bar = %g h, %+v, want %g h waiting on the child and %g h idle",

@@ -804,7 +804,7 @@ func (r *Registration) Deregister(ctx context.Context) error {
 	r.stop()
 	<-r.stopped
 	defer r.pool.Close()
-	if err := r.deleteRow(ctx); err != nil {
+	if err := deregister(ctx, r.hooks.deletesOn(r.pool), r.ID); err != nil {
 		return fmt.Errorf("deregister server process %s: %w", r.ID, err)
 	}
 	return nil

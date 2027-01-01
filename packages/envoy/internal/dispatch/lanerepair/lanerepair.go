@@ -60,8 +60,8 @@ type Reader func(ctx context.Context, client *githubapp.Client, token string, o 
 
 // Read is one read of an object: the object, a stream's last sequence when the read began and that
 // stream's epoch (bus.StreamEpoch: microseconds), the read's time, and its answers. The stream is
-// CopyStream for a read that ReadInEpoch makes, and the notification stream for a read that the
-// backfill fills itself, its lane start's cover among them.
+// CopyStream for a read that ReadInEpoch makes and for the answers that the backfill fills itself,
+// and the notification stream for the cover of the backfill's lane start alone.
 type Read struct {
 	Object        Object
 	Boundary      uint64

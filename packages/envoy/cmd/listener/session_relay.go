@@ -1493,11 +1493,7 @@ func (m *sessionRelays) start(sessionID string, entry session.SessionEntry, revi
 	if joined {
 		m.log.runReplaced(sessionID, record.id, run.id, replaced)
 	}
-	origin := bus.PullOrigin{SessionID: sessionID, RelayID: record.id, RunID: run.id}
-	if record.gain != nil {
-		origin.BindID = record.gain.bindID
-	}
-	ctx = bus.WithPullOrigin(ctx, origin)
+	ctx = withRunOrigin(ctx, record, run)
 	observeRunStart(ctx, sessionID, run.done)
 	m.relays[sessionID] = run
 	m.runs.Go(func() {

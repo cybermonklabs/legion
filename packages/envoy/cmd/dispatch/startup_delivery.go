@@ -83,10 +83,9 @@ func (state *startupState) startDelivery() {
 				Cancels:      boot.MergeGroupCancels,
 				Projections:  projections,
 				Outcomes:     outcomes,
-			}, append(testHookIntakeOptions(boot),
+			}, append(testHookIntakeOptions(boot, state.holds),
 				takeDeadline,
 				delivery.WithIntakeRepository(boot.ResultsGitHubRepository),
-				delivery.WithIntakeLimits(state.intakeLimits),
 			)...)
 			if err != nil {
 				slog.Error("dispatch delivery: connect NATS", "error", err)

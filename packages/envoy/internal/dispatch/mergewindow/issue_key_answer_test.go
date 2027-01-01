@@ -297,7 +297,7 @@ func TestOnlyAnExactLinkAttributesAPullRequestToAnIssueOfAnotherRepository(t *te
 // told the two keys apart is corrected by the paths that already re-read it, with no event of its
 // own. In the attribution, the head row a release before this one stored credited nobody for its
 // branch's OTHER-7 under its older rule (attribution_rule 14); the reconcile offers the row again
-// for that rule (ListStalePullRequestHeads), its read credits ACME-1, and the next pass posts the
+// for that rule (StalePullRequestHeads), its read credits ACME-1, and the next pass posts the
 // check a key that names no issue gets. In the claims read, #1's claim of OTHER-7 was taken while
 // OTHER-7's project resolved to #1's repository; once the project's default repository is
 // another, the next pass posts the check a claim of a key that names no issue gets.
@@ -327,7 +327,8 @@ func TestAStoredOpenPullRequestTakesTheAnswerAtTheNextPass(t *testing.T) {
 				if before := r.pass(t); before.rank.HasIssue {
 					t.Fatalf("the stored row ranks #1 by %+v; want no issue, as the older rule stored it", before.rank)
 				}
-				stale, err := delivery.ListStalePullRequestHeads(t.Context(), r.h.Store.Pool, delivery.PullRequestHeadBatch)
+				stale, err := delivery.StalePullRequestHeads(t.Context(), r.h.Store.Pool, delivery.PullRequestHeadBatch,
+					time.Now().Add(-delivery.ReconcileInterval/2))
 				if err != nil {
 					t.Fatalf("list the stale head rows: %v", err)
 				}

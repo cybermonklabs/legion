@@ -251,7 +251,7 @@ func (d *onePlaceDocument) settle(t *testing.T) {
 
 func (d *onePlaceDocument) state(t *testing.T) string {
 	t.Helper()
-	tree, err := persistedProofTree(t, d.service.store, d.artifactID).JSON()
+	tree, err := wholeTree(persistedProofTree(t, d.service.store, d.artifactID))
 	if err != nil {
 		t.Fatalf("encode the stored document: %v", err)
 	}

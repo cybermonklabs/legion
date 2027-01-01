@@ -31,6 +31,7 @@ go_library(
         "write.go",
         "written.go",
         "written_check.go",
+        "written_check_nohooks.go",
         "written_check_tagged.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cistore",

@@ -27,7 +27,7 @@ func TestSlotWaitCountsTheObservedAdmittedHoursWithNoSlotOverTheWholeLife(t *tes
 		statusAt(hour(-1), "todo").
 		statusAt(hour(0), "in_progress")
 
-	facts := factsAt(fixture(hour(-24), hour(24), waited, held, unseen), nil)
+	facts := factsAt(fixture(hour(24), waited, held, unseen), nil)
 	for _, want := range []struct {
 		key      string
 		slotWait float64
@@ -75,7 +75,7 @@ func TestIdleByRoleCountsTheHoursAnIssueHeldItsOwnSlotInARolesBarWithThatRoleOut
 		observeString(legion.FieldPhase, hour(5), "done").
 		observeString(legion.ClaimFieldPrefix+"implementer", hour(1), "idle")
 
-	facts := factsAt(fixture(hour(-24), hour(24), root, child), nil)
+	facts := factsAt(fixture(hour(24), root, child), nil)
 	for _, want := range []struct {
 		key  string
 		idle map[string]float64

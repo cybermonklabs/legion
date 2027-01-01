@@ -3,14 +3,14 @@
 `advisorystore` holds one row for each advisory lock that Dispatch takes (`rows.go`), and a Go call on its row takes its lock through that row's take (`take.go`).
 Until every caller moves onto its row, callers in `store` and elsewhere still take the same keys through their older functions.
 This file publishes the order in which a transaction takes those locks, and says how a take in a batch is timed.
-The doc comments of `rows.go`, `take.go`, `batch.go`, `lockwait.go`, `timers.go`, `writeclock.go`, `recorder.go` and `order.go` say how a row, a take, a wait, a timer, the write clock and a record work.
+The doc comments of `rows.go`, `take.go`, `batch.go`, `lockwait.go`, `timers.go`, `writeclock.go`, `recorder_testhooks.go` and `order.go` say how a row, a take, a wait, a timer, the write clock and a record work.
 
 ## The lock order
 
-The lock order is learned from what runs, by the method of the Linux kernel's lock validator, lockdep (`order.go`).
-With `DISPATCH_LOCK_ORDER_RECORD` set to a directory, the registry records each take of a traced connection with the classes that connection holds (`recorder.go`).
-No production configuration sets the variable.
-A test binary hands its value to the registry before its tests (`RecordTo`).
+The lock order is learned from what runs, by the method of the Linux kernel's lock validator, lockdep (`order_testhooks.go`).
+With `DISPATCH_LOCK_ORDER_RECORD` set to a directory, the registry of a test binary records each take of a traced connection with the classes that connection holds (`recorder_testhooks.go`).
+Only a build with the `testhooks` tag holds the recorder and the graph, so the production server has neither.
+A test binary that imports `store/storetest` hands the variable's value to the registry before its tests (`RecordTo`, in `storetest/lockorder.go`).
 
 The order tests (`order_test.go`) read the records of that directory, build the graph of "taken after" between classes, and fail on each of these:
 

@@ -43,8 +43,6 @@ func (h *horizonHooks) beforeOwnRunAwaitedForTest() {
 	}
 }
 
-func (b *Broker) SubscriberCount() int { return b.stream.SubscriberCount() }
-
 // DialForTest has the relay's listener connect through dial. Call it before the first Subscribe, as
 // each hook below that replaces what the relay runs on.
 func (r *EventStreamRelay) DialForTest(dial func(ctx context.Context) (*pgx.Conn, error)) {
