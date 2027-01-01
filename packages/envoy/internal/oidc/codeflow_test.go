@@ -158,6 +158,9 @@ func TestCodeFlowInGroupModeReadsNoWorkspaceClaims(t *testing.T) {
 	}
 }
 
+// Dispatch's authorization request asks Google for offline access with consent in domain mode,
+// and names no hd: the hint would steer an invited person outside the Workspace to the Workspace's
+// account chooser. The broker's OnlineAuthURL keeps it.
 // If this test fails because it is brittle, delete it.
 func TestCodeFlowAuthURLAsksGoogleForOfflineAccessInTheDomain(t *testing.T) {
 	_, domainFlow := newCodeFlowForDomain(t, flowDomain)
@@ -170,10 +173,13 @@ func TestCodeFlowAuthURLAsksGoogleForOfflineAccessInTheDomain(t *testing.T) {
 		return location.Query()
 	}
 	domain := query(domainFlow)
-	for name, want := range map[string]string{"access_type": "offline", "prompt": "consent", "hd": flowDomain, "client_id": flowClientID, "nonce": "nonce-1", "scope": "openid email profile"} {
+	for name, want := range map[string]string{"access_type": "offline", "prompt": "consent", "client_id": flowClientID, "nonce": "nonce-1", "scope": "openid email profile"} {
 		if got := domain.Get(name); got != want {
 			t.Errorf("domain mode: %s = %q, want %q", name, got, want)
 		}
+	}
+	if domain.Has("hd") {
+		t.Errorf("domain mode: the authorization request carries hd=%q, want none", domain.Get("hd"))
 	}
 	group := query(groupFlow)
 	for _, name := range []string{"access_type", "prompt", "hd"} {

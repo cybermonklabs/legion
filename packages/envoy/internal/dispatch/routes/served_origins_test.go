@@ -24,7 +24,7 @@ func newServedRig(t *testing.T) *signInRig {
 	return rig
 }
 
-func TestServedAddressTakesBrowserWritesAndSignIn(t *testing.T) {
+func TestServedAddressTakesBrowserWrites(t *testing.T) {
 	t.Parallel()
 	rig := newServedRig(t)
 	for _, write := range []struct {
@@ -45,7 +45,16 @@ func TestServedAddressTakesBrowserWritesAndSignIn(t *testing.T) {
 		requireWrite(t, "a cookie write with Origin "+write.origin+" to Host "+write.host+" "+headerNames(write.header),
 			signedInWrite(t, rig, write.host, write.origin, write.header), write.admitted)
 	}
+}
 
+// A Google sign-in under a Workspace domain that starts at an address of DISPATCH_SERVED_ORIGINS
+// (the edge's address will be one) sends Google that address's callback as redirect_uri, and the
+// callback there signs the person in with a host-only cookie that the served address takes. A
+// forwarded Host names no address of Dispatch's, so a start whose own Host is the canonical one
+// calls back there.
+func TestSignInAtAServedOriginCallsBackToThatOrigin(t *testing.T) {
+	t.Parallel()
+	rig := newServedRig(t)
 	redirectURI, cookie := signInAt(t, rig, "b.example.test")
 	if redirectURI != tableServed+"/auth/callback" {
 		t.Errorf("GET /auth/start at Host b.example.test: redirect_uri %q, want the served address's callback %q", redirectURI, tableServed+"/auth/callback")
@@ -53,9 +62,16 @@ func TestServedAddressTakesBrowserWritesAndSignIn(t *testing.T) {
 	if cookie.Name != "dsession" || cookie.Domain != "" || cookie.Path != "/" {
 		t.Errorf("the sign-in at the served address set %s with Domain %q and Path %q, want the canonical address's dsession, host-only at /", cookie.Name, cookie.Domain, cookie.Path)
 	}
+	whoami := httptest.NewRequest(http.MethodGet, tableServed+"/auth/whoami", nil)
+	whoami.AddCookie(cookie)
+	response := httptest.NewRecorder()
+	rig.handler.ServeHTTP(response, whoami)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"login":"`+rigGoogleEmail+`"`) {
+		t.Errorf("GET /auth/whoami at the served address with the cookie its callback set: %d %s, want 200 naming %s", response.Code, strings.TrimSpace(response.Body.String()), rigGoogleEmail)
+	}
 	forwarded := httptest.NewRequest(http.MethodGet, "https://a.example.test/auth/start", nil)
 	forwarded.Header.Set("X-Forwarded-Host", "b.example.test")
-	response := httptest.NewRecorder()
+	response = httptest.NewRecorder()
 	rig.handler.ServeHTTP(response, forwarded)
 	location, err := url.Parse(response.Header().Get("Location"))
 	if response.Code != http.StatusFound || err != nil || location.Query().Get("redirect_uri") != tableCanonical+"/auth/callback" {

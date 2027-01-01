@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // The ceremony's refusals beside store's link, credential and replay refusals.
@@ -145,11 +146,13 @@ func (p *Passkeys) SessionStands(ctx context.Context, email string, generation i
 }
 
 // WorkspaceAddress reports whether the domain rule admits email only through Workspace Google
-// sign-in. Under any other rule no address is the Workspace's.
+// sign-in: an address on the rule's domain, on one of its Workspace domains or on a subdomain of
+// either, as oidc.OnWorkspaceDomain reads an address. Under any other rule no address is the
+// Workspace's.
 func WorkspaceAddress(rule SignInRule, email string) bool {
 	domain, ok := rule.(DomainRule)
 	_, addressDomain, hasDomain := strings.Cut(fold.Login(email), "@")
-	return ok && hasDomain && addressDomain == domain.Domain
+	return ok && hasDomain && oidc.OnWorkspaceDomain(addressDomain, domain.workspace())
 }
 
 // WorkspaceAddress is WorkspaceAddress under the ceremonies' sign-in rule: the ceremonies, the

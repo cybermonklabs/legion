@@ -486,13 +486,12 @@ without a header IAP signed for `iapAudience` is refused by that check, and noth
 app refuses it first. Keep `allowedNamespaces` to the namespaces whose pods call Dispatch, and
 `loadBalancerSourceRanges` to the load balancer's own ranges; a `/0` range is refused.
 
-The component refuses `outsideOrigin`, `signInOutside` and `signInPasskey`; remove them from
-existing stacks.
-
 `signInWorkspaceDomains`, unset by default, lists the other domains the Google Workspace owns
 beside `signInDomain`. It renders `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` on the app's container, the
-entries comma-joined in the order given, right after `DISPATCH_SIGNIN_DOMAIN`. `envoy-dispatch`
-reads none of it, and its `config check` and `migrate` commands accept it. The setting belongs to
+entries comma-joined in the order given, right after `DISPATCH_SIGNIN_DOMAIN`. Under Google
+sign-in with a domain, `envoy-dispatch` counts an address on `signInDomain`, on one of these
+domains or on a subdomain of either as the Workspace's: only an ID token whose `hd` is
+`signInDomain` signs such an address in, and no invitation admits it. The setting belongs to
 Google sign-in, so the input needs the sign-in group, though it is not in that group. It is
 refused without that group, with the clause naming each sign-in input still unset; the sandbox
 and `iapAudience` refuse it by name. Each entry must be, once trimmed of surrounding whitespace,

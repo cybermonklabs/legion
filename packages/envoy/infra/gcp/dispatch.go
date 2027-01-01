@@ -142,9 +142,6 @@ type DispatchArgs struct {
 	SignInClientSecretKey     string             `pulumi:"signInClientSecretKey,optional"`
 	SignInDomain              string             `pulumi:"signInDomain,optional"`
 	SignInWorkspaceDomains    []string           `pulumi:"signInWorkspaceDomains,optional"`
-	OutsideOrigin             *string            `pulumi:"outsideOrigin,optional"`
-	SignInOutside             *bool              `pulumi:"signInOutside,optional"`
-	SignInPasskey             *bool              `pulumi:"signInPasskey,optional"`
 	MigrateStep               bool               `pulumi:"migrateStep,optional"`
 	ParentStatusRuleProjects  []string           `pulumi:"parentStatusRuleProjects,optional"`
 	IssueCreateScope          bool               `pulumi:"issueCreateScope,optional"`
@@ -1930,15 +1927,6 @@ func newDispatchClusterOnlySettings(args *DispatchArgs) (dispatchSettings, error
 }
 
 func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
-	for _, in := range []dispatchInput{
-		{"signInOutside", args.SignInOutside != nil},
-		{"signInPasskey", args.SignInPasskey != nil},
-		{"outsideOrigin", args.OutsideOrigin != nil},
-	} {
-		if in.set {
-			return dispatchSettings{}, core.InputErrorf(in.input, "%s was removed: the Dispatch server never read the setting", in.input)
-		}
-	}
 	if input, ok := dispatchSeededInput(args); ok {
 		name, _, _ := strings.Cut(input, "[")
 		return dispatchSettings{}, core.InputErrorf(name, "%w", core.SeedRefusal(input))

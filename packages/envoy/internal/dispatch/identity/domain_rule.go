@@ -11,11 +11,20 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
+// DomainRule signs in the Google Workspace whose ID tokens carry hd Domain. WorkspaceDomains are
+// the Workspace's other domains (DISPATCH_SIGNIN_WORKSPACE_DOMAINS, as A-labels): an address on
+// Domain, on one of them or on a subdomain of either is the Workspace's, and only hd admits it.
 type DomainRule struct {
-	Domain string
+	Domain           string
+	WorkspaceDomains []string
 }
 
 var _ SignInRule = DomainRule{}
+
+// workspace is every domain of the Workspace: Domain first, then WorkspaceDomains.
+func (r DomainRule) workspace() []string {
+	return append([]string{r.Domain}, r.WorkspaceDomains...)
+}
 
 func (r DomainRule) Person(claims oidc.Claims) (string, error) {
 	email, err := oidc.WorkspaceLogin(claims, r.Domain)

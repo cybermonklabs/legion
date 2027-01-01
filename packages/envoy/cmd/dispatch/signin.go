@@ -258,7 +258,7 @@ func refuseTakenHost(name string, index, count int, origin *url.URL, held []take
 func signInRule(boot bootConfig) identity.SignInRule {
 	switch {
 	case boot.SignInDomain != "":
-		return identity.DomainRule{Domain: boot.SignInDomain}
+		return identity.DomainRule{Domain: boot.SignInDomain, WorkspaceDomains: boot.SignInWorkspaceDomains}
 	case boot.SignInGroup != "":
 		return identity.GroupRule{Group: boot.SignInGroup}
 	default:

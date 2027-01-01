@@ -180,11 +180,8 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 	inputs := map[string]bool{}
 	optionalDispatchInputs(reflect.TypeFor[gcp.DispatchArgs](), "", inputs)
 	const rendersNoPod = "clusterOnly"
-	refused := []string{"outsideOrigin", "signInOutside", "signInPasskey"}
-	for _, input := range append(refused, rendersNoPod) {
-		require.Contains(t, inputs, input)
-		delete(inputs, input)
-	}
+	require.Contains(t, inputs, rendersNoPod)
+	delete(inputs, rendersNoPod)
 	for _, row := range rows {
 		args := row.args()
 		setMigrateStep(args)

@@ -17,24 +17,27 @@ import (
 )
 
 type identityBootConfig struct {
-	AgentTokens           *auth.SharedAgentTokens
-	IdentityHeader        string
-	IAPAudience           string
-	IAPKeySetURL          string
-	SignInIssuer          string
-	SignInClientID        string
-	SignInClientSecret    string
-	SignInGroup           string
-	SignInDomain          string
-	OIDCIssuers           []oidc.NamedIssuer
-	OIDCAudience          string
-	AgentSecretsURL       string
-	AgentSecretsTokenFile string
-	ProofOrigins          []string
-	DevSignIn             bool
-	DevSignInSharedKey    string
-	SigningKey            auth.SigningKeys
-	InsecureCookie        bool
+	AgentTokens        *auth.SharedAgentTokens
+	IdentityHeader     string
+	IAPAudience        string
+	IAPKeySetURL       string
+	SignInIssuer       string
+	SignInClientID     string
+	SignInClientSecret string
+	SignInGroup        string
+	SignInDomain       string
+	// SignInWorkspaceDomains are DISPATCH_SIGNIN_WORKSPACE_DOMAINS's entries as A-labels: the
+	// Workspace's domains beside SignInDomain.
+	SignInWorkspaceDomains []string
+	OIDCIssuers            []oidc.NamedIssuer
+	OIDCAudience           string
+	AgentSecretsURL        string
+	AgentSecretsTokenFile  string
+	ProofOrigins           []string
+	DevSignIn              bool
+	DevSignInSharedKey     string
+	SigningKey             auth.SigningKeys
+	InsecureCookie         bool
 }
 
 func collectBootIdentityCore(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
@@ -43,6 +46,9 @@ func collectBootIdentityCore(env settingValues, boot bootConfig, problems *setti
 	boot.SignInClientSecret = strings.TrimSpace(env.get("DISPATCH_SIGNIN_CLIENT_SECRET"))
 	boot.SignInGroup = strings.TrimSpace(env.get("DISPATCH_SIGNIN_GROUP"))
 	boot.SignInDomain = strings.TrimSpace(env.get("DISPATCH_SIGNIN_DOMAIN"))
+	var domainsErr error
+	boot.SignInWorkspaceDomains, domainsErr = workspaceDomainEntries(env.get("DISPATCH_SIGNIN_WORKSPACE_DOMAINS"))
+	problems.invalid("DISPATCH_SIGNIN_WORKSPACE_DOMAINS", domainsErr)
 	boot.DevSignInSharedKey = env.get("DISPATCH_DEV_SIGNIN_SHARED_KEY")
 	boot.InsecureCookie = env.get("DISPATCH_INSECURE_COOKIE") != ""
 	var err error
@@ -175,6 +181,39 @@ func proofOriginEntries(value string) ([]string, error) {
 		origins = append(origins, parsed.String())
 	}
 	return origins, nil
+}
+
+// workspaceDomainEntries reads DISPATCH_SIGNIN_WORKSPACE_DOMAINS as the broker's edge reads
+// BROKER_SIGNIN_WORKSPACE_DOMAINS: each comma-separated entry trimmed and written as its A-labels.
+// A value of nothing but whitespace is unset. An entry oidc.WorkspaceDomainALabel does not take,
+// an empty one among them, refuses the start by its position, never by its value.
+func workspaceDomainEntries(value string) ([]string, error) {
+	if strings.TrimSpace(value) == "" {
+		return nil, nil
+	}
+	entries := strings.Split(value, ",")
+	domains := make([]string, len(entries))
+	for i, entry := range entries {
+		ascii, err := workspaceDomainEntry(fmt.Sprintf("DISPATCH_SIGNIN_WORKSPACE_DOMAINS entry %d of %d", i+1, len(entries)), entry)
+		if err != nil {
+			return nil, err
+		}
+		domains[i] = ascii
+	}
+	return domains, nil
+}
+
+// workspaceDomainEntry judges one entry, trimmed, under the name position gives it.
+func workspaceDomainEntry(position, entry string) (string, error) {
+	entry = strings.TrimSpace(entry)
+	if entry == "" {
+		return "", errors.New(position + " is empty")
+	}
+	ascii, ok := oidc.WorkspaceDomainALabel(entry)
+	if !ok {
+		return "", oidc.DomainNameRefusal(position, entry)
+	}
+	return ascii, nil
 }
 
 func resolveIdentity(boot *bootConfig, env settingValues, mode string, problems *settingProblems) {

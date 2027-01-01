@@ -31,29 +31,6 @@ func TestDispatchWithoutTheMigrateStepRendersNoMigrationJob(t *testing.T) {
 	require.NotContains(t, appEnv(t, m), "DISPATCH_MIGRATE_STEP")
 }
 
-func TestConstructRefusesTheRemovedSignInInputs(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		value property.Value
-	}{
-		{"signInOutside", property.New(false)},
-		{"signInOutside", property.New(true)},
-		{"signInPasskey", property.New(false)},
-		{"signInPasskey", property.New(true)},
-		{"outsideOrigin", property.New("")},
-		{"outsideOrigin", property.New("https://dispatch-outside.example.com")},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			inputs := dispatchConstructBaseInputs()
-			inputs[row.name] = row.value
-			m, _, err := constructDispatch(t, inputs, true)
-			require.ErrorContains(t, err, row.name+" was removed: the Dispatch server never read the setting")
-			require.Empty(t, m.Registrations())
-		})
-	}
-}
-
 func runDispatchWithMigrateStep(t *testing.T, edit func(*gcp.DispatchArgs)) *pulumitest.Mocks {
 	t.Helper()
 	args := dispatchArgs()
