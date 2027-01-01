@@ -1045,9 +1045,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 		settled.parts++
 		settled.events += len(part)
 		settled.longest = max(settled.longest, time.Since(began))
-		for _, event := range part {
-			c.events.Publish(event)
-		}
+		c.events.Publish(part...)
 		part, quiet = part[:0], 0
 		return nil
 	}

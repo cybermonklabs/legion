@@ -2867,7 +2867,7 @@ func TestAWaitForATurnEndsWithItsContext(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		began := time.Now()
 		r := &installationReads{pass: &repairPass{}, last: began, pace: time.Hour, deadline: began.Add(2 * time.Hour)}
-		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		ctx, cancel := context.WithTimeoutCause(t.Context(), time.Minute, errors.New("the cause of the end"))
 		defer cancel()
 		err := r.awaitTurn(ctx, func() error { return nil }, false, githubrate.Core)
 		if waited := time.Since(began); !errors.Is(err, context.DeadlineExceeded) || waited != time.Minute {
