@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { legacyDispatchIssueSubject, uncapturedTopicWarning } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import { wssServers } from "@legion/envoy-client/test/path-token";
 import { hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
@@ -34,6 +35,7 @@ import {
 import { inRow, natsState } from "../test/listener-stand-in";
 import { NEXT_SESSION, start, startAgain, useNativeRows } from "../test/native-rows";
 import {
+  cutShort,
   holdRequest,
   issueComment,
   names,
@@ -254,6 +256,37 @@ describe("mail on the native path", () => {
   );
 
   test(
+    "an agent's message that waits in a busy turn is on record before, and after a kill may be a repeat",
+    inRow(async () => {
+      const { host, envoy } = await start("card-in-a-turn");
+      const raw = sessionMail("before the kill");
+      const journal = host.journal();
+      journal.hold((row) =>
+        (hostRecordsFromEntry(row) ?? []).some((record) =>
+          Bun.deepMatch({ kind: "hand-over" }, record)
+        )
+      );
+      await host.startTurn();
+      void envoy.library.give("m-1", raw);
+      await until(
+        "the program to save that it hands the message over",
+        rowProbe(() => journal.waiting().length > 0)
+      );
+      expect(host.queuedCards()).toBe(0);
+      journal.release();
+      await until(
+        "Oh My Pi to queue the message",
+        rowProbe(() => host.queuedCards() === 1)
+      );
+
+      const { host: back, envoy: later } = await startAgain("card-after-a-kill", host);
+      expect(await later.library.give("m-1", raw)).toBe("handled");
+      const cards = back.shown("words before the kill").map(({ content }) => content);
+      expect(cards).toEqual([expect.stringContaining(MAY_BE_A_REPEAT)]);
+    })
+  );
+
+  test(
     "a person's message is typed once",
     inRow(async () => {
       const { host, envoy } = await start("typed");
@@ -287,6 +320,24 @@ describe("mail on the native path", () => {
       expect(await envoy.library.give("m-2", since)).toBe("handled");
       expect(host.shown("quiet before")).toEqual([]);
       expect(host.shown("quiet since")).toHaveLength(1);
+    })
+  );
+
+  test(
+    "a side question that Envoy cut short is asked with its whole text",
+    inRow(async () => {
+      const asked: string[] = [];
+      const { host, envoy } = await start("question-cut", new StandInEnvoy(), {
+        runEphemeralTurn: async ({ promptText }) => {
+          asked.push(promptText);
+          return { replyText: "an answer" };
+        },
+      });
+      const whole = "Which branch is this, and who merges it?";
+      host.dispatch.stores(personMail({ mode: "btw", body: whole }));
+      const cut = cutShort(personMail({ mode: "btw", body: "Which branch" }));
+      expect(await envoy.library.give("m-1", cut)).toBe("handled");
+      expect(asked).toEqual([expect.stringContaining(whole)]);
     })
   );
 
@@ -364,7 +415,10 @@ describe("mail on the native path", () => {
           return { isSubmitted: true, handled: "prompt", reply: undefined };
         },
         records: { took: () => undefined } as unknown as MailHarnessHost["records"],
-        unwritten: { awaitTurn: () => undefined } as unknown as MailHarnessHost["unwritten"],
+        unwritten: {
+          adopt: () => undefined,
+          awaitTurn: () => undefined,
+        } as unknown as MailHarnessHost["unwritten"],
       };
       const placed = carriedOut(host, body, async (text) => {
         begun.push(text);
@@ -819,8 +873,8 @@ describe("a role of the session", () => {
       expect(content.map(({ text }) => text)).toEqual([expect.stringContaining(refusal.holder)]);
       expect(envoy.library.taken).toEqual(["deployer"]);
 
-      await settleUntil(() => envoy.library.wanted.length > 1);
-      expect(envoy.library.wanted).toHaveLength(2);
+      await host.beat();
+      expect(envoy.library.wanted).toHaveLength(1);
       await host.takeRole("deployer");
       expect(envoy.library.taken).toEqual(["deployer", "deployer"]);
     })
@@ -841,6 +895,23 @@ describe("a role of the session", () => {
 });
 
 describe("one list of topics", () => {
+  test(
+    "a topic that only the session's role brings leaves Envoy's list with the role, also after a restart",
+    inRow(async () => {
+      process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ deployer: [TOPIC] });
+      const { host, envoy } = await start("role-topic");
+      await host.takeRole("deployer");
+      await settleUntil(() => envoy.library.changes.length > 0);
+      expect(envoy.library.changes).toMatchObject([{ topic: TOPIC, kind: "follow" }]);
+
+      const next = new StandInEnvoy();
+      next.roleAnswer = { kind: "lost", holder: "ses_other" };
+      await startAgain("role-topic-left", host, next, "all");
+      await settleUntil(() => next.library.changes.length > 0);
+      expect(next.library.changes).toMatchObject([{ topic: TOPIC, kind: "unfollow" }]);
+    })
+  );
+
   test(
     "a follow and an unfollow go to Envoy, and none to the listener",
     inRow(async () => {
@@ -1233,6 +1304,47 @@ describe("a move from the relay to the native path", () => {
     })
   );
 
+  test.each([
+    { who: "an agent", mail: () => sessionMail("in the turn"), words: "words in the turn" },
+    { who: "a person", mail: () => personMail({ body: "Which turn?" }), words: "Which turn?" },
+    {
+      who: "a person with a skill",
+      mail: () => personMail({ body: "/skill:summary" }),
+      words: "/skill:summary",
+    },
+  ])(
+    "a message of $who that the relay queued in a busy turn shows once after the move",
+    async ({ who, mail, words }) =>
+      await inRow(async () => {
+        const envoy = new StandInEnvoy("legacy");
+        const { host } = await start(`queued-for-${who.replaceAll(" ", "-")}-at-the-move`, envoy);
+        const raw = mail();
+        await host.startTurn();
+        host.relay(1, raw);
+        await until(
+          "Oh My Pi to queue the message",
+          rowProbe(() => host.queuedCards() === 1 || host.queued(RECORDED_MESSAGE))
+        );
+        await envoy.moveToNative();
+        await until(
+          "the session to open its mail",
+          rowProbe(() => envoy.libraries.length > 0)
+        );
+
+        let isAnswered = false;
+        const word = envoy.library.give("m-1", raw).finally(() => {
+          isAnswered = true;
+        });
+        await settleUntil(() => isAnswered);
+        expect(isAnswered).toBe(false);
+        await host.endTurn();
+        expect(await word).toBe("handled");
+        const typed = host.typed.filter(({ text }) => text.includes(words));
+        expect([...host.shown(words), ...typed]).toHaveLength(1);
+        expect(host.dispatch.replies).toEqual([]);
+      })()
+  );
+
   test(
     "the list moves whole, a message that was handled does not come back, and a new one shows",
     inRow(async () => {
@@ -1443,6 +1555,24 @@ describe("task subagents on the native path", () => {
       await askedAgain;
       expect(await later.library.give("m-1", raw)).toBe("handled");
       expect(marks).toEqual([true]);
+    })
+  );
+
+  test(
+    "a topic that the agent and a subagent name in its two spellings leaves Envoy's list in both",
+    inRow(async () => {
+      const short = "notifications.dispatch.issue.LEGION-7";
+      const full = "notifications.dispatch.issue.LEGION.LEGION-7";
+      const { host, envoy } = await start("last-spelling");
+      const { relay, child } = subagentOf(RECORDED_SESSION);
+      const unfollowed = () =>
+        envoy.library.changes.flatMap(({ topic, kind }) => (kind === "unfollow" ? [topic] : []));
+      await host.follow(short);
+      await relay.subscribe(child, [full]);
+      await host.unfollow(short);
+      expect(unfollowed()).toEqual([]);
+      await relay.unsubscribe(child, [full]);
+      expect(unfollowed().sort()).toEqual([short, full]);
     })
   );
 
