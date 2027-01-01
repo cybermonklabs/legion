@@ -325,7 +325,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			for i := range previous.Tasks {
 				tasks[i] = &previous.Tasks[i]
 			}
-			if _, err := core.RedactVisiblePlanReferences(ctx, tx, tasks, nil); err != nil {
+			if _, err := core.RedactVisiblePlanReferences(ctx, tx, tasks); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
@@ -1033,6 +1033,6 @@ func RedactVisiblePlanVersions(ctx context.Context, q store.Queryer, versions []
 			tasks = append(tasks, &versions[i].Plan.Tasks[j])
 		}
 	}
-	_, err := core.RedactVisiblePlanReferences(ctx, q, tasks, nil)
+	_, err := core.RedactVisiblePlanReferences(ctx, q, tasks)
 	return err
 }

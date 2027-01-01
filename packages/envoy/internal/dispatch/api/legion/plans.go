@@ -95,7 +95,7 @@ func projectFinishedIssues(ctx context.Context, q store.Queryer, project string,
 			}
 		}
 	}
-	if _, err := core.RedactVisiblePlanReferences(ctx, q, tasks, nil); err != nil {
+	if _, err := core.RedactVisiblePlanReferences(ctx, q, tasks); err != nil {
 		return finishedIssuesRead{}, err
 	}
 	read := finishedIssuesRead{

@@ -129,6 +129,9 @@ type RouteDecl struct {
 	Reread            keyedReread
 	AnswerHoldsSecret bool
 
+	// AuthorizeStoredSuccess judges a repeat of a kept success and returns the answer that its caller gets: the stored
+	// bytes to pass the kept answer through, or a cut of them. Where it returns false it has written the answer itself,
+	// and the bytes are ignored.
 	AuthorizeStoredSuccess func(*Server, http.ResponseWriter, *http.Request, []byte) ([]byte, bool)
 
 	StatusChangeForm   bool
