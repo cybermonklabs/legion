@@ -213,23 +213,31 @@ func TestTheRecorderReadsTheGuardsOfAPlanAndADeploy(t *testing.T) {
 	})
 }
 
-func TestTheRecorderReadsTheGuardsOfARunAndItsReviews(t *testing.T) {
+func TestTheRecorderReadsTheGuardsOfARunAndItsTasks(t *testing.T) {
 	t.Parallel()
 	const (
-		close, review            = "POST /api/v2/issues/{key}/close", "PUT /api/v2/going-runs/{id}/plan-review"
-		launch, take             = "PUT /api/v2/issues/{key}/runs/{run}/launches/{number}", "POST /api/v2/issues/{key}/tasks/{task}/take"
-		assignments, waits       = "POST /api/v2/session-moves/assign", "PUT /api/v2/issues/{key}/workflow/waits/{id}"
-		continuations, approvals = "PUT /api/v2/issues/{key}/workflow/import/continuation", "POST /api/v2/issues/{key}/parent-approvals"
+		launch, take              = "PUT /api/v2/issues/{key}/runs/{run}/launches/{number}", "POST /api/v2/issues/{key}/tasks/{task}/take"
+		assignments, continuation = "POST /api/v2/session-moves/assign", "PUT /api/v2/issues/{key}/workflow/import/continuation"
 	)
-	requireWriteGuards(t, []string{close, review, launch, take, assignments, waits, continuations, approvals}, map[string]string{
-		close + ": expected_revision":   "CLOSE_REVISION_STALE",
-		review + ": version":            "GOING_PLAN_CHANGED",
+	requireWriteGuards(t, []string{launch, take, assignments, continuation}, map[string]string{
 		launch + ": readiness_revision": "RUN_REPORT_CONFLICT",
 		launch + ": revision":           "RUN_REPORT_CONFLICT",
 		take + ": readiness_revision":   "RUN_REPORT_CONFLICT",
-		continuations + ": generation":  "RUN_REPORT_CONFLICT",
+		continuation + ": generation":   "RUN_REPORT_CONFLICT",
 		assignments + ": generation":    "ALREADY_ACTIONED",
-		waits + ": ask_revision":        "ASK_EDITED",
+	}, nil)
+}
+
+func TestTheRecorderReadsTheGuardsOfTheReviewsOfARun(t *testing.T) {
+	t.Parallel()
+	const (
+		close, review    = "POST /api/v2/issues/{key}/close", "PUT /api/v2/going-runs/{id}/plan-review"
+		waits, approvals = "PUT /api/v2/issues/{key}/workflow/waits/{id}", "POST /api/v2/issues/{key}/parent-approvals"
+	)
+	requireWriteGuards(t, []string{close, review, waits, approvals}, map[string]string{
+		close + ": expected_revision": "CLOSE_REVISION_STALE",
+		review + ": version":          "GOING_PLAN_CHANGED",
+		waits + ": ask_revision":      "ASK_EDITED",
 	}, map[string]standing{
 		approvals + ": spec_version":         {"reviews", "[]"},
 		approvals + ": verification_version": {"reviews", "[]"},
