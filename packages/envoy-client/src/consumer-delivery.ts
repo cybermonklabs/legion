@@ -97,6 +97,7 @@ export interface ConsumerFrame extends RelayFrame {
   done(): void;
   nak(refusal?: RefusalClass): void;
   release(): void;
+  isFollowed(): boolean;
   claimFirstHandling?(): FirstHandling | undefined;
 }
 
@@ -105,6 +106,7 @@ export interface ConsumerDeliveryHost {
   gap(notice: ConsumerGapNotice): void | "stored";
   durableGap?(notice: KeyedGapNotice): Promise<void>;
   isForSubagent?(mail: StoredMail): boolean;
+  readonly judgesUnfollowed?: boolean;
   /** A frame that is not a copy of one already taken arrived while the delivery holds (`hold`). */
   withheld?(): void;
   log(message: string, error?: unknown): void;
@@ -213,6 +215,7 @@ interface Entry {
   readonly frame: RelayFrame;
   readonly receivedAtMonotonicMs: number;
   readonly identity: DedupeIdentity | undefined;
+  readonly mail: StoredMail;
   readonly late: boolean;
   readonly replies: string[];
   readonly key: string;
@@ -512,6 +515,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         settle(entry, "nak", refusal);
       },
       release: () => release(entry),
+      isFollowed: () => isFollowed(entry.mail),
     };
     if (entry.offer !== undefined) {
       handle.claimFirstHandling = () => {
@@ -671,7 +675,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       interest === undefined
         ? undefined
         : { subject: interest, storedAt: frame.storedAt, storedAtMs: frame.storedAtMs };
-    const unfollowed = mail === undefined || !isFollowed(mail);
+    const unfollowed = mail === undefined || !(host.judgesUnfollowed === true || isFollowed(mail));
     const identity = unfollowed ? undefined : parseIdentity(frame.data);
     if (unfollowed || alreadyWritten(identity)) {
       send(frame.reply, "done");
@@ -689,6 +693,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       frame,
       receivedAtMonotonicMs,
       identity,
+      mail,
       late,
       replies: [frame.reply],
       key,

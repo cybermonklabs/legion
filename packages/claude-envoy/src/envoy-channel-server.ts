@@ -73,7 +73,11 @@ import {
   type UnsubscribeAnswer,
   unsubscribeAnswer,
 } from "@legion/envoy-client/host/follow-answers"
-import { FollowedTopics, noLongerFollowed } from "@legion/envoy-client/host/followed-topics"
+import {
+  endedTopics,
+  FollowedTopics,
+  noLongerFollowed,
+} from "@legion/envoy-client/host/followed-topics"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
@@ -92,6 +96,7 @@ import {
   removalRequest,
   removeTopics,
   savedRemovals,
+  type TakeFollows,
   type UnfollowAnswer,
   unfollowRefusal,
 } from "@legion/envoy-client/host/removals"
@@ -1056,6 +1061,7 @@ interface RecordedTurnRouting {
 
 interface ChannelDeliveryLifetime {
   readonly isOpen: () => boolean
+  readonly isWanted?: () => Promise<boolean>
   readonly started: () => void
   readonly notWritten?: () => void
   readonly replyOnClose: (reply: ReplyOnClose) => void
@@ -3290,6 +3296,16 @@ function installRelay(
           },
           {
             isOpen: () => relayOpen(owner),
+            isWanted: async () => {
+              while (
+                relayOpen(owner) &&
+                !frame.isFollowed() &&
+                (await takeSavedFollows()) !== undefined
+              ) {
+                await vars.recorded?.read()
+              }
+              return frame.isFollowed()
+            },
             started: () => {
               handoff.handed = true
               handoff.replyOnClose = undefined
@@ -3451,6 +3467,7 @@ function installRelay(
             },
       host: {
         deliver: (frame) => deliverRelayed(owner, frame),
+        judgesUnfollowed: records !== undefined,
         gap: (notice) => {
           tellGapNotice(notice)
           vars.removals?.ask()
@@ -3709,6 +3726,44 @@ function installRelay(
     }
   }
 
+  const takeSavedFollows = async (): Promise<string | undefined> => {
+    const { stateWriter } = vars
+    if (vars.native?.stands() === true || stateWriter?.takeChanges === undefined) return undefined
+    if (vars.recorded?.hold.waiting()) return "this session's records do not answer yet"
+    const began = topicTurns.newest()
+    const askedAt = Date.now()
+    const take: TakeFollows = (added, removed, since) => {
+      if (vars.stateWriter !== stateWriter || vars.ledgerBound !== identity.id)
+        return { topics: [] }
+      const relay = vars.relay?.sessionID === identity.id ? vars.relay.delivery : undefined
+      const again = removed.filter(
+        (topic) => userTopics.has(topic) && topicTurns.isFollowedAgain(topic, began),
+      )
+      relay?.unfollow(again)
+      relay?.adoptFollows(again, askedAt)
+      const left = removed.filter((topic) => !again.includes(topic))
+      for (const topic of left) userTopics.delete(topic)
+      dropFromTopics(left)
+      topicTurns.remove(left)
+      for (const topic of added.topics ?? []) {
+        const at = since[topic] ?? 0
+        userTopics.add(topic)
+        followedTopics.follow(topic)
+        topicTurns.follow([topic], at)
+        if (vars.unopened?.sessionID === identity.id) vars.unopened.snapshot.follows[topic] ??= at
+        relay?.adoptFollows([topic], at)
+      }
+      userTopics.ask(added.asked ?? [])
+      void ledger.followedChanged()
+      return { topics: again, asked: userTopics.asked().filter((topic) => again.includes(topic)) }
+    }
+    return await Promise.race([
+      stateWriter.takeChanges(take).then(() => undefined, messageFor),
+      vars.saveRefused.promise,
+      vars.sessionLeft.promise.then(() => "this session was left"),
+    ])
+  }
+
   function dropFromTopicsAndRegistry(
     topics: readonly string[],
     unregistered: readonly string[] = topics,
@@ -3862,11 +3917,13 @@ function installRelay(
       })
       if (vars.shuttingDown) return
     }
+    await takeSavedFollows()
+    if (vars.shuttingDown) return
     const title = sessionTitleOf({ options, identity })
     stampSessionTitle(title)
     const sessionID = identity.id
     if (native !== undefined && vars.relay?.sessionID !== sessionID) {
-      await native.register(
+      await native.register(() =>
         registrationTopics(vars.directSubject, followedTopics.topics(), heldRoles({ vars })),
       )
       if (native.stands() && sent.counts()) inboundOutage.accepted()
@@ -3951,6 +4008,7 @@ function installRelay(
     renewRelayEpoch,
     followedTopics,
     refusedFollows,
+    takeSavedFollows,
     dropFromTopicsAndRegistry,
     releaseAtListener,
     registry,
@@ -4233,6 +4291,7 @@ function installDeliveryOpening(
     ledger,
     openRelay,
     followedTopics,
+    takeSavedFollows,
     releaseAtListener,
     restoreRecords,
   } = scope
@@ -4284,6 +4343,7 @@ function installDeliveryOpening(
   const registeredInterests = async () => {
     if (vars.shuttingDown) return undefined
     const registry = await options.client.getInterest(identity.id).catch(undefinedOnNotFound)
+    const isListRead = (await takeSavedFollows()) === undefined
     if (vars.shuttingDown) return undefined
     const { topics, shortKeys } = registrySubscriptionTopics(registry?.topics)
     vars.shortRegistryKeys = shortKeys
@@ -4291,6 +4351,7 @@ function installDeliveryOpening(
     const followed = new Set(followedTopics.topics())
     return {
       topics,
+      isListRead,
       drifted: noLongerFollowed(topics, (topic) => followed.has(topic)).filter(
         (topic) => topic !== vars.directSubject && !topic.startsWith(ROLE_TOPIC_PREFIX),
       ),
@@ -5381,6 +5442,7 @@ function nativeChannelHost(
       followedTopics.unfollow(topics)
     },
     asked: () => userTopics.asked(),
+    asks: (names) => void userTopics.ask(names),
     pathMoved: scope.requestHeartbeat,
     async tell(runtime, delivery, error) {
       const told = await runtime.answer(delivery, { error }, (client) =>
@@ -5466,6 +5528,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     renewRelayEpoch,
     followedTopics,
     refusedFollows,
+    takeSavedFollows,
     dropFromTopicsAndRegistry,
     releaseAtListener,
     registry,
@@ -5517,9 +5580,9 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     }
     const registered = await registeredInterests()
     if (registered === undefined) return
-    const { drifted, state, exactShortKeys, shortReleases } = registered
+    const { drifted, isListRead, state, exactShortKeys, shortReleases } = registered
     const released = releasedOnResume(shortReleases, state, userTopics)
-    const gone = [...drifted, ...released]
+    const gone = [...(isListRead ? drifted : []), ...released]
     topicTurns.remove(
       gone.filter((topic) => !topicForms(topic).some((form) => userTopics.has(form))),
     )
@@ -5766,31 +5829,6 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     if (refusal !== undefined) throw new Error(refusal)
   }
 
-  const followAgain = async (
-    topics: readonly string[],
-    named: readonly string[],
-    askedAt: number,
-    isOvertaken: (topic: string) => boolean,
-  ): Promise<boolean> => {
-    const { relay, stateWriter } = vars
-    try {
-      const saving =
-        vars.native?.stands() === true ? undefined : stateWriter?.followAgain?.(topics, named)
-      const left = await Promise.race([
-        saving,
-        vars.sessionLeft.promise.then((): readonly string[] => []),
-      ])
-      const renewed = (left ?? []).filter((topic) => userTopics.has(topic) && !isOvertaken(topic))
-      if (renewed.length === 0 || relay === undefined || vars.relay !== relay) return true
-      relay.delivery.unfollow(renewed)
-      relay.delivery.adoptFollows(renewed, askedAt)
-      return true
-    } catch (error) {
-      sessionStderr(`envoy-channel: a repeated follow was not saved — ${messageFor(error)}\n`)
-      return false
-    }
-  }
-
   const channel: ChannelSession = {
     delivery,
     ...(turnStop === undefined ? {} : { turnStop }),
@@ -5803,6 +5841,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       refusedFollows.during(async (refused) => {
         refuseWhileStopping("envoy_subscribe")
         const sessionID = identity.id
+        const reading = takeSavedFollows()
         const { requested, followedBefore, fresh } = userTopics.follow(topics, vars.directSubject)
         topicTurns.follow(requested)
         for (const topic of fresh) followedTopics.follow(topic)
@@ -5813,14 +5852,10 @@ export async function startChannelSession<Host extends object = never, Mod = nev
           for (const topic of fresh) vars.unopened.snapshot.follows[topic] ??= askedAt
           savePosition(vars.unopened, sessionStderr)
         }
-        vars.native?.changed(fresh, "follow")
+        vars.native?.changed(requested, "follow")
         const asked = topicTurns.wait(requested, askedAt)
         asked.end()
-        const again = requested.filter(
-          (topic) => followedBefore.has(topic) && userTopics.has(topic),
-        )
-        const isSavedAgain =
-          again.length === 0 || (await followAgain(again, topics, askedAt, asked.isOvertaken))
+        const isSavedAgain = fresh.length === requested.length || (await reading) === undefined
         let isSaved = !isChanged || (await ledger.followedChanged())
         if (vars.relay?.sessionID === sessionID) {
           const kept = fresh.filter((topic) => userTopics.has(topic) && !asked.isOvertaken(topic))
@@ -5857,7 +5892,16 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       }),
     async unfollow(topics) {
       refuseWhileStopping("envoy_unsubscribe")
-      const requested = topics === undefined ? [...userTopics] : userTopics.endedBy(topics)
+      const ending = (): readonly string[] =>
+        topics === undefined ? [...userTopics] : userTopics.endedBy(topics)
+      const held = ending().filter((topic) => userTopics.has(topic))
+      const isNamed = (topic: string): boolean =>
+        topics === undefined || endedTopics(topics, () => true).includes(topic)
+      if (held.length === 0 || !held.every(isNamed)) {
+        await takeSavedFollows()
+        refuseWhileStopping("envoy_unsubscribe")
+      }
+      const requested = ending()
       const answered = {
         named: topics === undefined ? undefined : requested,
         inbox: vars.directSubject,

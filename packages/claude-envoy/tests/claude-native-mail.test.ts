@@ -57,6 +57,7 @@ beforeEach(() => useRowGuard(30_000))
 const directories = temporaryDirectories("claude-native-mail-")
 
 const TEAM_TOPIC = "notifications.team.platform.all"
+const OTHER_TEAM_TOPIC = "notifications.team.release"
 const OTHER_INBOX = legacyAgentSubject("ses_other")
 const QUESTION = "99999999-9999-4999-8999-999999999999"
 const KEPT = "77777777-7777-4777-8777-777777777777"
@@ -631,6 +632,93 @@ test.each([
   expect(again.envoy.library.changes.map(({ topic, kind }) => ({ topic, kind }))).toEqual([
     { topic: wide, kind: "unfollow" },
   ])
+})
+
+test.each([
+  { what: "stays off", when: "registers again", topic: ISSUE_MESSAGE_TOPIC, isBack: false },
+  { what: "comes back", when: "is asked for it again", topic: TEAM_TOPIC, isBack: true },
+])("a topic that another process of the session left $what where this one $when", async (row) => {
+  const first = await startNative()
+  await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+  const second = await startNative({ machine: first.machine })
+  await tool(second, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
+  const { changes } = second.envoy.library
+  const earlier = changes.length
+  await tool(first, "envoy_unsubscribe", { topics: [TEAM_TOPIC] })
+  await tool(second, "envoy_subscribe", { topics: [row.topic] })
+  expect(changes.slice(earlier).map(({ kind, topic }) => `${kind} ${topic}`)).toEqual([
+    `follow ${row.topic}`,
+  ])
+  const listed = await tool(second, "envoy_list", {})
+  expect(JSON.stringify(listed).includes(TEAM_TOPIC)).toBe(row.isBack)
+})
+
+test("a topic that one process leaves again and again is not put back by a registration of the other", async () => {
+  const first = await startNative()
+  const second = await startNative({ machine: first.machine, heartbeatMs: 1 })
+  const listed = async () => JSON.stringify(await tool(second, "envoy_list", {}))
+  for (let round = 0; round < 15; round += 1) {
+    await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+    await until("the other process to follow it", async () => (await listed()).includes(TEAM_TOPIC))
+    await tool(first, "envoy_unsubscribe", { topics: [TEAM_TOPIC] })
+    await until("the other process to leave it", async () => !(await listed()).includes(TEAM_TOPIC))
+  }
+  expect(second.envoy.library.changes).toEqual([])
+})
+
+test.each([
+  { what: "a follow on the relay stays, and Envoy hears of it", ends: undefined },
+  { what: "a topic of Envoy's list that Envoy takes off ends in both", ends: TEAM_TOPIC },
+  { what: "a topic of the relay that Envoy takes off ends in both", ends: OTHER_TEAM_TOPIC },
+])("beside a process on the new path, $what", async ({ ends }) => {
+  const first = await startNative()
+  await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+  const { library } = first.envoy
+  const listOf = (write: string, ...topics: readonly string[]) => ({
+    list: { topics, leavesOut: [], at: { logId: "log-a", listSeq: 1n, write } },
+  })
+  await library.save({ ...listOf("a", TEAM_TOPIC), answered: library.changes.map(({ id }) => id) })
+  const envoy = new StandInEnvoy("legacy")
+  const second = await startSession({ envoy, machine: first.machine })
+  await until("the relay of the second process", () => envoy.relays.length > 0)
+  await tool(second, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
+  const isLeft = (topic: string) => topic !== ends
+  await library.save({
+    ...listOf("b", ...[TEAM_TOPIC, ISSUE_MESSAGE_TOPIC].filter(isLeft)),
+    takenOff: ends === undefined ? [] : [{ topic: ends, reason: "not_allowed" }],
+  })
+  for (const run of [first, second]) {
+    await tool(run, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
+    const listed = JSON.stringify(await tool(run, "envoy_list", {}))
+    expect([TEAM_TOPIC, OTHER_TEAM_TOPIC].filter((topic) => listed.includes(topic))).toEqual(
+      [TEAM_TOPIC, OTHER_TEAM_TOPIC].filter(isLeft),
+    )
+  }
+  const asked = library.changes.map(({ topic }) => topic)
+  if (ends === undefined) expect(asked).toContain(OTHER_TEAM_TOPIC)
+  const told = await first.machine.shown("This session does not follow ")
+  expect(told).toBe(ends === undefined ? 0 : 1)
+})
+
+test.each([
+  { where: "after a restart", isRestarted: true },
+  { where: "in this one", isRestarted: false },
+])("a name that the agent gave to another process of the session keeps its topic $where", async (row) => {
+  const wide = `${TEAM_TOPIC}.>`
+  const first = await startNative()
+  const second = await startNative({ machine: first.machine })
+  await tool(second, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
+  await tool(first, "envoy_subscribe", { topics: [wide, TEAM_TOPIC] })
+  await tool(second, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
+  if (row.isRestarted) {
+    await first.process.kill()
+    await second.process.kill()
+  }
+  const run = row.isRestarted ? await startNative({ machine: first.machine }) : second
+  expect(await tool(run, "envoy_unsubscribe", { topics: [wide] })).toEqual({
+    removed: [wide],
+    kept: [],
+  })
 })
 
 test("a topic in two spellings ends as one, and neither comes back after a restart", async () => {

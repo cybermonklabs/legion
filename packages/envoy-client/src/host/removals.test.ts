@@ -70,7 +70,7 @@ const followRecords = (
   now: () => T0,
   inOrder: (write) => write(),
   saved: async () => savedFollows(viewOf(records)).state,
-  current: async () => savedFollows(viewOf(records)).state,
+  current: async () => savedFollows(viewOf(records)),
   append: async (change) => add([hostRecord(BINDING, "follow-change", change, T0)]),
   async appendIf(batch, may) {
     const isAllowed = may(viewOf(records));

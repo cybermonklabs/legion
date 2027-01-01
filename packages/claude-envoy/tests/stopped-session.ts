@@ -85,9 +85,9 @@ export type Harness =
   | "wrote it as a step began and has not named its row"
   | "wrote it behind a busy reply"
 
-const running = new Set<{ readonly kill: () => Promise<void> }>()
+const running = new Map<{ readonly kill: () => Promise<void> }, ReturnType<typeof storeCalls>>()
 afterEach(async () => {
-  for (const process of running) await process.kill()
+  for (const process of [...running.keys()].reverse()) await process.kill()
 })
 
 const directories = temporaryDirectories("stopped-session")
@@ -1085,6 +1085,7 @@ export async function claudeProcess(
     },
     nextPlugin: claude.nextPlugin,
     async kill(part: Part = "the process"): Promise<void> {
+      const stores = [...running.values()]
       if (!running.delete(live)) return
       for (const opening of openings) opening.refuses = "everything"
       claude.end(part)
@@ -1095,16 +1096,18 @@ export async function claudeProcess(
         const ending = session.shutdown().finally(() => {
           hasEnded = true
         })
-        await turnsUntil("the killed process to end", () => hasEnded, {
-          each: store.passTime(100),
-        })
+        await turnsUntil(
+          "the killed process to end, with no call of a store left on the fake clock",
+          () => hasEnded && stores.every(({ areOver }) => areOver()),
+          { each: store.passTime(100) },
+        )
         await ending
       } finally {
         jest.useRealTimers()
       }
     },
   }
-  running.add(live)
+  running.set(live, store)
   return live
 }
 

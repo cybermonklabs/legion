@@ -5631,6 +5631,25 @@ describe("what a start gives back", () => {
     expect((await saved()).state).toEqual({ topics: [wide], unfollowed: [topic] });
   });
 
+  test("a name that another process of the session saved stays, and an own one that the agent took back goes", async () => {
+    const [deploys, alerts] = ["notifications.team.deploys", "notifications.team.alerts"];
+    const world = new World();
+    const { mail } = await world.start();
+    const other = (await world.openBeside()).mail;
+    await handedOn(mail, [
+      { topic: deploys, kind: "follow" },
+      { topic: alerts, kind: "follow" },
+    ]);
+    const asked = async () => savedFollows(await world.view()).asked;
+    await mail.saveAsked([deploys]);
+    await other.saveAsked([alerts]);
+    expect(await asked()).toEqual([deploys, alerts]);
+    await other.saveAsked([]);
+    expect(await asked()).toEqual([deploys]);
+    await (await world.start()).mail.saveAsked([]);
+    expect(await asked()).toEqual([]);
+  });
+
   describe("a role that moves from the session before", () => {
     const copy = roleCopy(message("m-1", "for the role"));
     const nextAfter = (...sessions: readonly (readonly [string, World])[]): World => {
@@ -6133,6 +6152,18 @@ describe("a change that waits when the session goes back to the relay", () => {
     const saved = world.store.raw.length;
     await world.relayRecords().followsAnswered(["alerts"]);
     expect(world.store.raw).toHaveLength(saved);
+  });
+
+  test("a list ends what the one before had, and leaves what another process followed on the relay", async () => {
+    const world = new World(
+      follows("alerts", "builds"),
+      native({ list: { topics: ["alerts", "builds"], leavesOut: [], at: SAVED_AT } })
+    );
+    const { mail } = await world.start();
+    await world.relayRecords().saveFollows({ topics: ["alerts", "builds", "deploys"] });
+    await mail.host.save(news({ list: list("alerts", "releases") }));
+    const { state } = savedFollows(await world.view());
+    expect(new Set(state?.topics)).toEqual(new Set(["alerts", "deploys", "releases"]));
   });
 
   test.each([

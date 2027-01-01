@@ -84,11 +84,17 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
   let sets: FollowSets | undefined;
   let isListed = false;
   let position: ConsumerDeliverySnapshot | undefined;
+  const timesAtEnd = new Map<string, number>();
   for (const { record } of records) {
     if (record?.kind === "follow-change") {
       const change = record.payload;
-      sets = changed(sets, change);
+      const before = sets;
+      sets = changed(before, change);
       isListed ||= !namesAlone(change);
+      for (const topic of before?.topics ?? []) {
+        const since = timesAtEnd.get(topic) ?? position?.follows[topic];
+        if (since !== undefined && !sets.topics.has(topic)) timesAtEnd.set(topic, since);
+      }
       if (change.operation === "replace" && change.since !== undefined) {
         position = {
           resume: position?.resume,
@@ -107,8 +113,11 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
     }
     const times = { ...follows };
     for (const topic of sets?.topics ?? []) {
-      const since = position?.follows[topic];
-      if (since !== undefined) times[topic] ??= since;
+      const ended = timesAtEnd.get(topic);
+      const since = ended ?? position?.follows[topic];
+      if (since === undefined) continue;
+      if (ended !== undefined && (times[topic] ?? 0) > ended) timesAtEnd.delete(topic);
+      else times[topic] = since;
     }
     position = {
       resume,

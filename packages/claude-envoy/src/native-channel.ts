@@ -100,6 +100,7 @@ export interface NativeChannelHost {
   readonly began: (topics: readonly string[]) => void
   readonly ended: (topics: readonly string[]) => void
   readonly asked: () => readonly string[]
+  readonly asks: (names: readonly string[]) => void
   readonly pathMoved: () => void
   readonly tell: (
     runtime: ClaudeRecordRuntime,
@@ -149,7 +150,7 @@ export interface NativeChannel {
   relayIsUp(connection: ChannelConnection, isUp: boolean): void
   relayReopened(connection: ChannelConnection): void
   changed(topics: readonly string[], kind: "follow" | "unfollow"): void
-  register(topics: readonly string[]): Promise<void>
+  register(topics: () => readonly string[]): Promise<void>
   answeredByListener(topics: readonly string[]): void
   saveFollows(runtime: ClaudeRecordRuntime): Promise<void>
   deliveryModesChanged(): void
@@ -226,7 +227,10 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       wasNative: (other) => nativeSessions.has(other),
       clock,
       began: host.began,
-      ended: host.ended,
+      ended(topics) {
+        const left = topics.filter((topic) => unsaved.get(topic)?.kind !== "follow")
+        if (left.length > 0) host.ended(left)
+      },
       roleMoved: host.pathMoved,
     })
     mail = {
@@ -342,16 +346,22 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
     async register(topics) {
       const current = standing()
       if (current === undefined) return
-      const follows = waitingFor(topics, "follow")
       const changes = [...unsent.values()]
       if (changes.length > 0) {
         await current.session.change(changes)
         settle(unsent, changes)
       }
-      await current.registry.sync()
-      await current.registry.follow(topics)
+      const marked = [...unsaved.values()]
+      const view = await current.way.runtime.read()
+      await current.registry.sync(view)
+      host.asks(savedFollows(view).asked)
+      const followed = topics()
+      await current.registry.follow(followed, view)
       await current.session.saveAsked(host.asked())
-      settle(unsaved, follows)
+      settle(
+        unsaved,
+        marked.filter(({ topic, kind }) => kind === "follow" && followed.includes(topic)),
+      )
     },
     answeredByListener(topics) {
       if (relay === undefined || way === undefined) return
@@ -381,7 +391,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
               : runtime.record(step.kind, step.payload),
           ])
         }
-        const names = changeOfNames(await runtime.read(), host.asked())
+        const names = changeOfNames(await runtime.read(), host.asked(), [])
         if (names !== undefined) await runtime.append([runtime.record("follow-change", names)])
       } catch (error) {
         failed("the last change of the followed topics was not saved before the stop")(error)
