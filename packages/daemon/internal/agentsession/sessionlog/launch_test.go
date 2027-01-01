@@ -214,6 +214,43 @@ func TestDrainWaitsForEveryOutsideRight(t *testing.T) {
 	}
 }
 
+func TestGroupDrainWaitsForPriorIncarnation(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	register := func() ExecutorCredential {
+		reg := testRegistration(Executor{ID: "shared-instance", URL: "http://127.0.0.1:1", Token: "test"})
+		if _, err := l.RegisterExecutor(ctx, reg); err != nil {
+			t.Fatal(err)
+		}
+		return ExecutorCredential{ExecutorID: reg.ID, Incarnation: reg.Incarnation, Token: reg.Token}
+	}
+	prior := register()
+	ticket := reapGeneration(t, l, sid, prior, epoch, 1, 0)
+	if granted, err := l.ConsumeLaunchTicket(ctx, sid, prior, ticket.AttemptID, ticket.LauncherID, executorForker()); err != nil || !granted {
+		t.Fatalf("consume prior fork right: %v, %v", granted, err)
+	}
+	bind := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "helper", Generation: 1, CgroupID: 77, LauncherID: uuid.New()}
+	if _, err := l.ReserveToolAttempt(ctx, sid, prior, epoch, bind); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.ReserveToolAttempt(ctx, sid, prior, epoch, ticket); err != nil {
+		t.Fatalf("retry after group binding: %v", err)
+	}
+	current := register()
+	reapGeneration(t, l, sid, current, epoch, 1, 77)
+	request, _ := mustAppend(t, l, sid, mustEvent(t, event.KindStopRequested, event.AuthorGateway, event.StopRequested{DeliveryID: "stop-shared-instance", Reason: "test"}), AppendOpts{})
+	if _, err := l.AppendEvidence(ctx, sid, current, mustEvent(t, event.KindCgroupRetired, event.AuthorExecutor, event.CgroupRetired{Incarnation: event.Incarnation{ExecutorID: current.ExecutorID, Incarnation: current.Incarnation}, CgroupID: 77, RequestSeq: request})); err != nil {
+		t.Fatal(err)
+	}
+	drain := DrainRequest{RequestSeq: request, Incarnation: current.Incarnation, Generation: 1, CgroupID: 77}
+	if _, err := l.ConfirmDrained(ctx, sid, current, drain); !errors.Is(err, ErrNotDrained) {
+		t.Fatalf("group drain with prior fork right: %v, want ErrNotDrained", err)
+	}
+}
+
 func TestAnUnchallengedReportIsRefusedAndSettlementIsTheAggregate(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -448,6 +485,10 @@ func TestLossAndRetirementDischargeNothing(t *testing.T) {
 		event.StopComplete{RequestSeq: request, DeliveryID: "stop-loss"})); err != nil {
 		t.Fatalf("the stop after the group report: %v", err)
 	}
+	omitted := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "helper", Generation: 1, LauncherID: uuid.New()}
+	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, omitted); !errors.Is(err, ErrCgroupRetired) {
+		t.Fatalf("helper omitted the retired group: %v, want ErrCgroupRetired", err)
+	}
 	after, err := l.Head(ctx, sid)
 	if err != nil || after.Spec.Workspace != nil {
 		t.Fatalf("the workspace after the completion is %+v, %v; want it released", after.Spec.Workspace, err)
@@ -668,6 +709,11 @@ func TestARevokedGenerationAnswersEmptyAndTheNextOneSettles(t *testing.T) {
 		event.StopComplete{RequestSeq: firstStop, DeliveryID: "stop-revoked"}))
 	if seen := settlements(t, l, sid); seen != 1 {
 		t.Fatalf("the revoked generation's answer wrote %d aggregates; want exactly one", seen)
+	}
+	stale := helper
+	stale.AttemptID, stale.LauncherID = uuid.New(), uuid.New()
+	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, stale); !errors.Is(err, ErrStaleGeneration) {
+		t.Fatalf("new helper in drained generation 1: %v, want ErrStaleGeneration", err)
 	}
 	// The revoked right grants nothing: the executor that asks for it takes no fork right.
 	if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, first.AttemptID, first.LauncherID,

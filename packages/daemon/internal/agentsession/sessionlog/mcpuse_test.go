@@ -103,9 +103,22 @@ func TestAChallengeCarriesItsOwnGenerationsLastStart(t *testing.T) {
 	if _, err := l.AppendEvidence(ctx, sid, reporter, report); !errors.Is(err, ErrStaleReport) {
 		t.Fatalf("generation 2 reporting generation 1's start: %v, want ErrStaleReport", err)
 	}
-	if _, err := l.AppendEvidence(ctx, sid, reporter, ended(2, 0, later.DrainID)); err != nil {
+	if _, err := l.AppendEvidence(ctx, sid, reporter, ended(2, 0, later.DrainID)); !errors.Is(err, ErrStaleReport) {
+		t.Fatalf("generation 2 answering the wrong Stop: %v, want ErrStaleReport", err)
+	}
+	answer := func(group uint64) event.Event {
+		return mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor, event.ProcessesEnded{
+			Incarnation: event.Incarnation{ExecutorID: reporter.ExecutorID, Incarnation: reporter.Incarnation},
+			Generation:  2, RequestSeq: next, Scope: "delegated", CgroupID: group, DrainID: &later.DrainID})
+	}
+	if _, err := l.AppendEvidence(ctx, sid, reporter, answer(1)); !errors.Is(err, ErrStaleReport) {
+		t.Fatalf("generation 2 reporting the previous group: %v, want ErrStaleReport", err)
+	}
+	if _, err := l.AppendEvidence(ctx, sid, reporter, answer(2)); err != nil {
 		t.Fatalf("generation 2's own empty report: %v", err)
 	}
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,
+		event.StopComplete{RequestSeq: next, DeliveryID: "stop-cutoff-2"}))
 }
 
 // A driver's route is authorized by the capability the log issued at acquisition, never by the
