@@ -1,18 +1,18 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
 import type { GoingConversation, GoingConversationRead } from "@legion/contracts/dispatch-api-v2";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
-import { holdStreams } from "../../../__tests__/held-streams";
 import { userOnFakeClock } from "../../../__tests__/user";
-import { ApiError, api, type WriteRequest } from "../../../api/client";
+import { ApiError } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../../api/query-client";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { panelState, resetPanel } from "../panel/panel-store";
-import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
+import { standInServer } from "../plan-card/plan-bar-fixture";
+import { changePlan, changeRun, planRow, runGone } from "../plan-card/plan-fixture";
 import type { ChangeRun } from "../plan-card/run-api";
 import { PLAN_READ_MS } from "../plan-card/useRun";
 import { HistoryPage } from "./HistoryPage";
@@ -32,7 +32,6 @@ afterEach(() => {
 
 const LIST_ROUTE = "/api/v2/going-conversations";
 const READ_ROUTE = "/api/v2/going-conversations/{id}";
-const RUN_ROUTE = "/api/v2/going-runs/{id}";
 
 function conversation(shape: Partial<GoingConversation> = {}): GoingConversation {
   return {
@@ -57,7 +56,8 @@ function conversation(shape: Partial<GoingConversation> = {}): GoingConversation
 
 interface Page {
   readonly restore: () => void;
-  readonly sent: { readonly method: string; readonly path: string }[];
+  // The method and path of each write.
+  readonly sent: () => readonly string[];
 }
 
 function open(
@@ -74,40 +74,16 @@ function open(
   },
   at = "/command-bar"
 ): Page {
-  const sent: { method: string; path: string }[] = [];
-  const realGet = api.get.bind(api) as (...args: unknown[]) => Promise<unknown>;
-  const spies = [
-    spyOn(api, "get").mockImplementation(((
-      pattern: string,
-      params: { readonly id?: string },
-      ...rest: unknown[]
-    ) => {
-      if (pattern === LIST_ROUTE) {
-        return failList
-          ? Promise.reject(new ApiError(500, { code: "INTERNAL", error: "down" }))
-          : Promise.resolve({ items: [...listed], limit: 50, offset: 0, total: listed.length });
-      }
-      if (pattern === READ_ROUTE) {
-        return read === undefined || read.id !== params.id
-          ? Promise.reject(new ApiError(404, { code: "GOING_RUN_NOT_FOUND", error: "no" }))
-          : Promise.resolve(structuredClone(read));
-      }
-      if (pattern === RUN_ROUTE) {
-        const run = runs.get(params.id ?? "");
-        return run === undefined
-          ? Promise.reject(new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" }))
-          : Promise.resolve(structuredClone(run));
-      }
-      return realGet(pattern, params, ...rest);
-    }) as typeof api.get),
-    spyOn(api, "send").mockImplementation((async (request: WriteRequest) => {
-      sent.push({ method: request.method, path: request.path });
-      const undone = /^\/api\/v2\/going-runs\/([^/]+)\/reversal$/u.exec(request.path)?.[1];
-      if (undone !== undefined) return { lines: [], run: undone };
-      throw new Error(`nothing answers ${request.method} ${request.path}`);
-    }) as typeof api.send),
-  ];
-  const held = holdStreams();
+  const server = standInServer({ saved: [...runs.values()] });
+  server.readAnswers.set(LIST_ROUTE, () => {
+    if (failList) throw new ApiError(500, { code: "INTERNAL", error: "down" });
+    return { items: [...listed], limit: 50, offset: 0, total: listed.length };
+  });
+  server.readAnswers.set(READ_ROUTE, (params) => {
+    if (read === undefined || read.id !== params.id) throw runGone();
+    return structuredClone(read);
+  });
+  server.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => ({ lines: [], run: "run-1" }));
   const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { ...APP_QUERY_DEFAULTS, retry: false } },
   });
@@ -129,13 +105,12 @@ function open(
   );
   return {
     restore: () => {
-      for (const spy of spies) spy.mockRestore();
-      held.readStream.mockRestore();
+      server.stopStandIn();
       view.unmount();
       queryClient.clear();
       resetPanel();
     },
-    sent,
+    sent: () => server.sent.map((one) => `${one.method} ${one.path}`),
   };
 }
 
@@ -439,7 +414,7 @@ test("a conversation reopens with its earlier turns, and Undo reverses the earli
     if (!(earlier instanceof HTMLElement)) throw new Error("the earlier turn is not drawn");
     await user.click(within(earlier).getByRole("button", { name: /^Undo/u }));
     await flush();
-    expect(page.sent).toEqual([{ method: "PUT", path: "/api/v2/going-runs/run-1/reversal" }]);
+    expect(page.sent()).toEqual(["PUT /api/v2/going-runs/run-1/reversal"]);
   } finally {
     page.restore();
   }

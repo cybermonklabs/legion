@@ -20,7 +20,7 @@ import { resetPanel } from "../panel/panel-store";
 import { SidePanel } from "../panel/SidePanel";
 import { usePanelOpen } from "../panel/side-panel-loader";
 import type { ApprovalMode, RunLevel } from "../RunControls";
-import { callRow, changePlan, changeRun, newIssueCall, planRow } from "./plan-fixture";
+import { callRow, changePlan, changeRun, newIssueCall, planRow, runGone } from "./plan-fixture";
 import type { ChangePlan, ChangeRun, PlanRow } from "./run-api";
 import { resetKeptRun } from "./run-store";
 
@@ -57,6 +57,9 @@ export interface Sent {
 }
 
 export type Answer = (body: unknown) => unknown;
+
+// The answer to a read of another route than a run's, given its path parameters and its query.
+export type ReadAnswer = (params: { readonly id?: string }, query: unknown) => unknown;
 
 export interface Reopening {
   readonly forgetReads?: boolean;
@@ -112,14 +115,17 @@ export interface StandInOptions {
   readonly savedMode?: ApprovalMode;
 }
 
-// The server that the bar's and the panel's tests talk to: it records each write with its send
-// key, makes a run for each start, answers a stop, and reads the runs it holds.
+// The server that the component tests talk to: it records each write with its send key, makes a
+// run for each start, answers a stop and a plan's review, and reads the runs it holds. A test
+// answers other writes in answers, keyed by method and path, and other reads in readAnswers,
+// keyed by route.
 export interface StandIn {
   readonly answers: Map<string, Answer>;
   readonly lineAnswer: { current: (words: string) => Promise<{ line: string }> };
   readonly linesAsked: LineAsked[];
   readonly readFault: { current: unknown };
   readonly readHold: { current: Promise<void> | undefined };
+  readonly readAnswers: Map<string, ReadAnswer>;
   readonly reads: string[];
   readonly runs: Map<string, ChangeRun>;
   readonly search: Mock<typeof api.search>;
@@ -190,9 +196,24 @@ export function standInServer({
       runs.set(run.id, ended);
       return ended;
     }
+    const reviewed = /^\/api\/v2\/going-runs\/([^/]+)\/plan-review$/u.exec(path)?.[1];
+    const waiting = reviewed === undefined ? undefined : runs.get(reviewed);
+    if (method === "PUT" && waiting?.plan !== undefined && waiting.plan !== null) {
+      const approved =
+        body !== null && typeof body === "object" && Reflect.get(body, "decision") === "approve";
+      const plan: ChangePlan = { ...waiting.plan, state: approved ? "approved" : "rejected" };
+      runs.set(waiting.id, {
+        ...waiting,
+        plan,
+        state: approved ? "queued" : "stopped",
+        stop_reason: approved ? null : "PLAN_REJECTED: the person rejected the plan",
+      });
+      return plan;
+    }
     throw new Error(`nothing answers ${method} ${path}`);
   };
   const realGet = api.get.bind(api) as (...args: unknown[]) => Promise<unknown>;
+  const readAnswers = new Map<string, ReadAnswer>();
   const capability = {
     answer: { configured: asks, model: asks ? "answer-model" : "" },
     can_answer: canAnswer,
@@ -241,13 +262,21 @@ export function standInServer({
       params: { readonly id?: string },
       ...rest: unknown[]
     ) => {
+      const given = readAnswers.get(pattern);
+      if (given !== undefined) {
+        try {
+          return Promise.resolve(given(params, rest[0]));
+        } catch (error) {
+          return Promise.reject(error);
+        }
+      }
       if (pattern !== RUN_ROUTE) return realGet(pattern, params, ...rest);
       reads.push(params.id ?? "");
       if (readFault.current !== undefined) return Promise.reject(readFault.current);
       const answerRead = () => {
         const run = runs.get(params.id ?? "");
         return run === undefined
-          ? Promise.reject(new ApiError(404, { code: "GOING_RUN_NOT_FOUND", error: "no such run" }))
+          ? Promise.reject(runGone())
           : Promise.resolve(structuredClone(run));
       };
       return readHold.current === undefined ? answerRead() : readHold.current.then(answerRead);
@@ -258,6 +287,7 @@ export function standInServer({
     answers,
     lineAnswer,
     linesAsked,
+    readAnswers,
     readFault,
     readHold,
     reads,
@@ -320,8 +350,15 @@ export function openBar(options: StandInOptions = {}): Bar {
   };
 }
 
+// Lets the page take what came in: 200 ms on the fake clock, or a short wait on the real one.
 export async function flush(): Promise<void> {
-  await tick(200, 10);
+  if (jest.isFakeTimers()) {
+    await tick(200, 10);
+    return;
+  }
+  await act(async () => {
+    await new Promise((settled) => setTimeout(settled, 30));
+  });
 }
 
 const BOX_NAMES = /^(Search|Ask a follow-up|Say what to change|Answer)$/u;
@@ -344,10 +381,13 @@ export function statusNow(): HTMLElement {
   return found;
 }
 
-export function writes(bar: StandIn, method: string, path: string): readonly unknown[] {
-  return bar.sent
-    .filter((one) => one.method === method && one.path === path)
-    .map((one) => one.body);
+function sentTo(server: StandIn, method: string, path: string): readonly Sent[] {
+  return server.sent.filter((one) => one.method === method && one.path === path);
+}
+
+// The body of each write of the method to the path.
+export function writes(server: StandIn, method: string, path: string): readonly unknown[] {
+  return sentTo(server, method, path).map((one) => one.body);
 }
 
 export function runOf(bar: StandIn, id: string): ChangeRun {
@@ -428,12 +468,11 @@ export async function pressRepeatedEnter(target: HTMLElement): Promise<void> {
   await flush();
 }
 
-export function runsStarted(bar: StandIn): readonly unknown[] {
-  return bar.sent
-    .filter((sent) => sent.method === "POST" && sent.path === "/api/v2/going-runs")
-    .map((sent) =>
-      typeof sent.body === "object" && sent.body !== null ? Reflect.get(sent.body, "line") : ""
-    );
+// The line of each start the server was sent.
+export function runsStarted(server: StandIn): readonly unknown[] {
+  return startsSent(server).map((body) =>
+    typeof body === "object" && body !== null ? Reflect.get(body, "line") : ""
+  );
 }
 
 export function planFoot(): HTMLElement {
@@ -657,7 +696,5 @@ export function startsSent(server: StandIn): readonly unknown[] {
 
 // The send key of each start the server was sent.
 export function startKeys(server: StandIn): readonly (string | undefined)[] {
-  return server.sent
-    .filter((one) => one.method === "POST" && one.path === "/api/v2/going-runs")
-    .map((one) => one.key);
+  return sentTo(server, "POST", "/api/v2/going-runs").map((one) => one.key);
 }

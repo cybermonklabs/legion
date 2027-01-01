@@ -1,14 +1,19 @@
-import { afterEach, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, expect, jest, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
-import { holdStreams } from "../../../__tests__/held-streams";
-import { api } from "../../../api/client";
 import { eventRefreshTargets } from "../../../api/event-refresh";
 import { owedRefreshes, refreshQueries } from "../../../api/query-refresh";
 import type { DispatchEvent } from "../../../api/types";
+import {
+  give,
+  type StandIn,
+  standInServer,
+  startKeys,
+  writes,
+} from "../plan-card/plan-bar-fixture";
 import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
 import type { ChangeRun } from "../plan-card/run-api";
 import { FilingNotice } from "./FilingNotice";
@@ -17,6 +22,8 @@ import { keepFiling, keptFiling, resetFiling } from "./filing-store";
 const LOGIN = "ana@example.com";
 
 const WORDS = "the sextant rota is nowhere written down";
+
+const REFUSED = "possible duplicate of DEMO-7";
 
 const PLACE = {
   context: {
@@ -71,6 +78,8 @@ function Where(): null {
   return null;
 }
 
+const UNDO = "PUT /api/v2/going-runs/run-1/reversal";
+
 function undoAnswer(ok: boolean) {
   return {
     lines: [{ fields: [{ field: "state", message: "", ok }], plan: filing.plan, row: 0 }],
@@ -78,42 +87,17 @@ function undoAnswer(ok: boolean) {
   };
 }
 
-function show(
-  run: ChangeRun,
-  barOpen = false,
-  undone = true,
-  started: () => Promise<unknown> = () =>
-    Promise.resolve({ ...changeRun({ id: "run-2", line: "file" }) })
-) {
-  const sent: { method: string; path: string; body: unknown; key: string | undefined }[] = [];
-  let served = run;
-  let gets = 0;
-  const spies = [
-    spyOn(api, "get").mockImplementation((() => {
-      gets += 1;
-      return Promise.resolve(structuredClone(served));
-    }) as unknown as typeof api.get),
-    spyOn(api, "send").mockImplementation(((
-      request: {
-        readonly body: unknown;
-        readonly method: string;
-        readonly path: string;
-      },
-      bounds?: { readonly key?: string }
-    ) => {
-      sent.push({
-        body: request.body,
-        key: bounds?.key,
-        method: request.method,
-        path: request.path,
-      });
-      if (request.path.endsWith("/reversal")) {
-        return Promise.resolve(undoAnswer(undone));
-      }
-      return started();
-    }) as unknown as typeof api.send),
-  ];
-  const held = holdStreams();
+interface Shown {
+  readonly queryClient: QueryClient;
+  readonly rerender: () => void;
+  readonly server: StandIn;
+}
+
+// Shows the notice of the kept filing of the run. The server undoes the filing, and a start makes
+// a filing run.
+function show(run: ChangeRun, barOpen = false): Shown {
+  const server = standInServer({ made: { line: "file" }, saved: [run] });
+  server.answers.set(UNDO, () => undoAnswer(true));
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   act(() =>
     keepFiling({
@@ -136,21 +120,11 @@ function show(
   );
   const view = render(tree());
   stop = () => {
-    for (const spy of spies) spy.mockRestore();
-    held.readStream.mockRestore();
+    server.stopStandIn();
     view.unmount();
     queryClient.clear();
   };
-  return {
-    gets: () => gets,
-    queryClient,
-    reads: held.reads,
-    rerender: () => view.rerender(tree()),
-    sent,
-    serve: (next: ChangeRun) => {
-      served = next;
-    },
-  };
+  return { queryClient, rerender: () => view.rerender(tree()), server };
 }
 
 async function notice(): Promise<HTMLElement> {
@@ -180,12 +154,16 @@ function burstOn(issue: string): DispatchEvent[] {
 
 test("an Undo of the filing made in another tab reaches the notice with one read for the filed issue's burst of events, and the next burst reads nothing", async () => {
   const asServed = { ...filed, issues: [] };
-  const page = show(asServed);
+  const { queryClient, server } = show(asServed);
   await notice();
-  const before = page.gets();
-  page.serve({ ...asServed, reversals: undoAnswer(true).lines, undoable: false });
+  const before = server.reads.length;
+  server.runs.set(asServed.id, {
+    ...asServed,
+    reversals: undoAnswer(true).lines,
+    undoable: false,
+  });
   const burst = burstOn("DEMO-31").flatMap((event) => eventRefreshTargets(event, LOGIN));
-  act(() => refreshQueries(page.queryClient, burst));
+  act(() => refreshQueries(queryClient, burst));
   await waitFor(
     () => {
       expect(screen.getByTestId("going-filing").textContent).toBe(
@@ -194,10 +172,10 @@ test("an Undo of the filing made in another tab reaches the notice with one read
     },
     { timeout: 3_000 }
   );
-  expect(page.gets() - before).toBe(1);
-  act(() => refreshQueries(page.queryClient, burst));
-  expect(owedRefreshes(page.queryClient)).toBe(0);
-  expect(page.gets() - before).toBe(1);
+  expect(server.reads.length - before).toBe(1);
+  act(() => refreshQueries(queryClient, burst));
+  expect(owedRefreshes(queryClient)).toBe(0);
+  expect(server.reads.length - before).toBe(1);
 });
 
 test("once the issue is filed, the page's notice names it and offers Open and Undo, and says it once to a screen reader", async () => {
@@ -251,7 +229,7 @@ test("a new render of the notice of a filed issue does not start its 10 s again"
 });
 
 test("Undo in the notice closes the filed issue and says so", async () => {
-  const { sent } = show(filed);
+  const { server } = show(filed);
   await notice();
   act(() => screen.getByRole("button", { name: "Undo" }).click());
   await waitFor(() => {
@@ -259,13 +237,12 @@ test("Undo in the notice closes the filed issue and says so", async () => {
       "Filed DEMO-31 and closed it again."
     );
   });
-  expect(sent.map((one) => `${one.method} ${one.path}`)).toContain(
-    "PUT /api/v2/going-runs/run-1/reversal"
-  );
+  expect(server.sent.map((one) => `${one.method} ${one.path}`)).toContain(UNDO);
 });
 
 test("an Undo that kept the filed issue says that nothing was undone, and keeps Open", async () => {
-  show(filed, false, false);
+  const { server } = show(filed);
+  server.answers.set(UNDO, () => undoAnswer(false));
   await notice();
   act(() => screen.getByRole("button", { name: "Undo" }).click());
   await waitFor(() => {
@@ -293,59 +270,16 @@ test("no notice shows while the bar is open", async () => {
 });
 
 test("what the run left out of the filed issue is part of the notice", async () => {
-  const { reads } = show(filed);
+  const { server } = show(filed);
   await notice();
-  const stream = await waitFor(() => {
-    const found = reads.find((one) => one.path === "/api/v2/going-runs/run-1/events");
-    expect(found).toBeDefined();
-    return found;
+  await waitFor(() => {
+    expect(server.streams.map((one) => one.path)).toContain("/api/v2/going-runs/run-1/events");
   });
-  await act(async () => {
-    stream?.give(
-      `id: 1\nevent: call\ndata: ${JSON.stringify({ label: "Left out: the spec of DEMO-31" })}\n\n`
-    );
-    await new Promise((settled) => setTimeout(settled, 20));
-  });
+  await give(server, "run-1", "call", { label: "Left out: the spec of DEMO-31" });
   await waitFor(() => {
     expect(screen.getByTestId("going-filing").textContent).toContain(
       "Filed DEMO-31 “Write down the sextant rota”. Left out: the spec of DEMO-31"
     );
-  });
-});
-
-test("a filing that filed nothing says why and offers Try again, which files the words again", async () => {
-  const refused = "possible duplicate of DEMO-7";
-  const { sent } = show(
-    changeRun({
-      line: "file",
-      plan: changePlan(
-        [
-          planRow(0, {
-            after: { title: "Write down the sextant rota" },
-            class: "create_plain",
-            issue: undefined,
-            item: "DEMO",
-            reason: refused,
-            state: "failed",
-          }),
-        ],
-        { state: "done" }
-      ),
-      state: "failed",
-      words: WORDS,
-    })
-  );
-  const shown = await notice();
-  expect(shown.getAttribute("data-filing")).toBe("failed");
-  expect(shown.textContent).toContain(`Dispatch filed no issue: ${refused}`);
-  act(() => screen.getByRole("button", { name: "Try again" }).click());
-  await waitFor(() => {
-    expect(sent.filter((one) => one.path === "/api/v2/going-runs")).toHaveLength(1);
-  });
-  expect(sent.find((one) => one.path === "/api/v2/going-runs")?.body).toMatchObject({
-    kind: "new_issue",
-    line: "file",
-    words: WORDS,
   });
 });
 
@@ -358,7 +292,7 @@ const filedNothing = changeRun({
         class: "create_plain",
         issue: undefined,
         item: "DEMO",
-        reason: "possible duplicate of DEMO-7",
+        reason: REFUSED,
         state: "failed",
       }),
     ],
@@ -368,14 +302,28 @@ const filedNothing = changeRun({
   words: WORDS,
 });
 
+test("a filing that filed nothing says why and offers Try again, which files the words again", async () => {
+  const { server } = show(filedNothing);
+  const shown = await notice();
+  expect(shown.getAttribute("data-filing")).toBe("failed");
+  expect(shown.textContent).toContain(`Dispatch filed no issue: ${REFUSED}`);
+  act(() => screen.getByRole("button", { name: "Try again" }).click());
+  const starts = () => writes(server, "POST", "/api/v2/going-runs");
+  await waitFor(() => {
+    expect(starts()).toHaveLength(1);
+  });
+  expect(starts()[0]).toMatchObject({ kind: "new_issue", line: "file", words: WORDS });
+});
+
 test("a Try again whose answer is lost says the issue may have been made, and the next Try again sends the same key", async () => {
   let answers = 0;
   let release: () => void = () => undefined;
-  const { sent } = show(filedNothing, false, true, () => {
+  const { server } = show(filedNothing);
+  server.answers.set("POST /api/v2/going-runs", () => {
     answers += 1;
     if (answers === 1) return Promise.reject(new TypeError("the connection was lost"));
     return new Promise((resolve) => {
-      release = () => resolve({ ...changeRun({ id: "run-2", line: "file" }) });
+      release = () => resolve(changeRun({ id: "run-2", line: "file" }));
     });
   });
   await notice();
@@ -385,10 +333,9 @@ test("a Try again whose answer is lost says the issue may have been made, and th
     screen.getByRole("button", { name: "Try again" }).click();
     screen.getByRole("button", { name: "Try again" }).click();
   });
-  const starts = sent.filter((one) => one.path === "/api/v2/going-runs");
-  expect(starts).toHaveLength(2);
-  const [first, second] = starts;
-  expect(first?.key).toBeString();
-  expect(second?.key).toBe(first?.key);
+  const [first, second, third] = startKeys(server);
+  expect(first).toBeString();
+  expect(second).toBe(first);
+  expect(third).toBeUndefined();
   await act(async () => release());
 });

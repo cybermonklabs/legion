@@ -26,7 +26,7 @@ import {
   wordsOf,
   writes,
 } from "./plan-bar-fixture";
-import { changePlan, changeRun, planRow } from "./plan-fixture";
+import { changePlan, changeRun, planRow, runGone } from "./plan-fixture";
 import type { ChangeRun, PlanRow } from "./run-api";
 import { keptChoices, resetKeptRun } from "./run-store";
 
@@ -2262,7 +2262,7 @@ test("the request typed again after Dispatch lost its run is carried, and no lin
   const bar = openBar();
   try {
     await planSeen(bar);
-    bar.readFault.current = new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" });
+    bar.readFault.current = runGone();
     await give(bar, "run-1", "row", { plan: 1, row: 0 });
     expect(runView().textContent).toContain("Dispatch no longer has this change.");
     bar.readFault.current = undefined;

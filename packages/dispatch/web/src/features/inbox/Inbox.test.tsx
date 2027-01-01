@@ -106,6 +106,7 @@ import type {
 import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
 import { credentialPendingQuery } from "../credentials/pending";
 import type { DocumentRuntimeValue } from "../doc/runtime";
+import { runGone } from "../going/plan-card/plan-fixture";
 import { IssueHeader } from "../issue/IssueHeader";
 import { stateForIssue } from "../issue/pins";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -748,7 +749,7 @@ test("a command-bar plan that waits is listed above the list and counted by the 
     pattern === "/api/v2/going-conversations"
       ? Promise.resolve({ items: [conversation], limit: 200, offset: 0, total: 1 })
       : pattern === "/api/v2/going-runs/{id}"
-        ? Promise.reject(new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" }))
+        ? Promise.reject(runGone())
         : realGet(pattern, ...rest)) as typeof api.get);
   const { unmount } = renderInbox();
   try {

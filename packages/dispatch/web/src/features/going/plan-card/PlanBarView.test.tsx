@@ -2,7 +2,6 @@ import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun
 import { act, screen, within } from "@testing-library/react";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
-import { ApiError } from "../../../api/client";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
   type Bar,
@@ -20,7 +19,7 @@ import {
   typeWords,
   writes,
 } from "./plan-bar-fixture";
-import { changePlan, planRow } from "./plan-fixture";
+import { changePlan, planRow, runGone } from "./plan-fixture";
 import { resetKeptRun } from "./run-store";
 
 beforeAll(async () => {
@@ -613,8 +612,9 @@ test("once every change was in view, a scroll back up starts no wait, and Enter 
 
 const EARLY = "New changes came into view. Press Approve again.";
 
+// The words beside Approve in the plan's foot; none once the plan is approved.
 function earlyWords(): HTMLElement | null {
-  const foot = approveControl().closest<HTMLElement>("[data-plan-foot]");
+  const foot = runView().querySelector<HTMLElement>("[data-plan-foot]");
   return foot === null ? null : within(foot).queryByText(EARLY);
 }
 
@@ -927,7 +927,7 @@ test("Enter and Approve never approve a plan that Dispatch no longer has, and th
   try {
     await planSeen(bar);
     expect(enterHint()).toBe("Enter to approve");
-    bar.readFault.current = new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" });
+    bar.readFault.current = runGone();
     await give(bar, "run-1", "row", { plan: 1, row: 0 });
     expect(runView().textContent).toContain("Dispatch no longer has this change.");
     expect(enterHint()).toBeUndefined();

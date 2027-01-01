@@ -1,14 +1,13 @@
-import { afterEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { afterEach, expect, jest, type Mock, test } from "bun:test";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type RefObject, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-import { holdStreams } from "../../../__tests__/held-streams";
-import { ApiError, api } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
 import { forgetOpenAsk, openGoingRun, openRunAsked } from "../open-ask";
 import { keepAtSide, resetPanel } from "../panel/panel-store";
+import { give, type Sent, standInServer } from "../plan-card/plan-bar-fixture";
 import { changePlan, changeRun, fieldRow, issueCall, planRow } from "../plan-card/plan-fixture";
 import { choicePlan } from "../plan-card/plan-review";
 import { APPROVAL_KEPT } from "../plan-card/result-words";
@@ -20,12 +19,10 @@ import { resetPagePlan } from "./page-plan";
 
 const LOGIN = "ana@example.com";
 
-const RUN_ROUTE = "/api/v2/going-runs/{id}";
-
 interface Page {
   readonly onOpen: Mock<() => void>;
   readonly reads: string[];
-  readonly sent: { readonly method: string; readonly path: string; readonly body: unknown }[];
+  readonly sent: Sent[];
   closeBar(): void;
   end(next: ChangeRun): Promise<void>;
   stop(): void;
@@ -59,41 +56,15 @@ function showPage({
   readonly canChange?: boolean;
   readonly corner?: RefObject<HTMLElement | null>;
   readonly draws?: string;
+  // Runs kept before the run, which the server holds unless gone names them.
   readonly earlier?: readonly ChangeRun[];
   readonly gone?: readonly string[];
   readonly run: ChangeRun;
 }): Page {
-  const sent: { method: string; path: string; body: unknown }[] = [];
-  const reads: string[] = [];
-  let current = run;
-  const spies = [
-    spyOn(api, "getGoingCapability").mockResolvedValue({
-      answer: { configured: false, model: "" },
-      can_answer: false,
-      can_change: canChange,
-      model_configured: false,
-    }),
-    spyOn(api, "get").mockImplementation(((pattern: string, params?: { readonly id?: string }) => {
-      if (pattern !== RUN_ROUTE) return Promise.reject(new Error(`nothing answers ${pattern}`));
-      reads.push(pattern);
-      if (gone.includes(params?.id ?? "")) {
-        return Promise.reject(
-          new ApiError(404, { code: "GOING_RUN_NOT_FOUND", error: "no such run" })
-        );
-      }
-      const other = earlier.find((one) => one.id === params?.id);
-      return Promise.resolve(structuredClone(other ?? current));
-    }) as unknown as typeof api.get),
-    spyOn(api, "send").mockImplementation(((request: {
-      readonly body: unknown;
-      readonly method: string;
-      readonly path: string;
-    }) => {
-      sent.push({ body: request.body, method: request.method, path: request.path });
-      return Promise.resolve(run.plan === undefined ? {} : { ...run.plan, state: "approved" });
-    }) as unknown as typeof api.send),
-  ];
-  const held = holdStreams();
+  const server = standInServer({
+    canChange,
+    saved: [...earlier, run].filter((one) => !gone.includes(one.id)),
+  });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
   queryClient.setQueryData(whoAmIQuery().queryKey, {
@@ -122,28 +93,21 @@ function showPage({
   return {
     closeBar: () => act(() => setBar?.(false)),
     end: async (next) => {
-      current = next;
-      const before = reads.length;
-      const stream = held.reads
-        .filter((one) => one.path === `/api/v2/going-runs/${run.id}/events`)
-        .at(-1);
-      await act(async () => {
-        stream?.give("id: 9\nevent: row\ndata: {}\n\n");
-        await new Promise((settled) => setTimeout(settled, 30));
-      });
+      server.runs.set(run.id, next);
+      const before = server.reads.length;
+      await give(server, run.id, "row", {});
       await waitFor(() => {
-        expect(reads.length).toBeGreaterThan(before);
+        expect(server.reads.length).toBeGreaterThan(before);
       });
       await act(async () => {
         await new Promise((settled) => setTimeout(settled, 30));
       });
     },
     onOpen,
-    reads,
-    sent,
+    reads: server.reads,
+    sent: server.sent,
     stop: () => {
-      for (const spy of spies) spy.mockRestore();
-      held.readStream.mockRestore();
+      server.stopStandIn();
       view.unmount();
       queryClient.clear();
     },
@@ -571,7 +535,10 @@ test("a run that ends while the docked panel shows another conversation shows no
       removeListener: () => {},
     }) as MediaQueryList) as typeof window.matchMedia;
   try {
-    open = showPage({ run: changeRun({}) });
+    open = showPage({
+      earlier: [changeRun({ id: "run-9", state: "done", words: "another question" })],
+      run: changeRun({}),
+    });
     await chip();
     act(() => {
       keepAtSide({ draft: "", earlier: [], id: "run-9", login: LOGIN, typed: "another question" });

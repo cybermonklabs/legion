@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
 import type { GoingConversation } from "@legion/contracts/dispatch-api-v2";
 import { focusManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
@@ -6,16 +6,16 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { holdStreams } from "../../__tests__/held-streams";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, type WriteRequest } from "../../api/client";
+import { ApiError } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
 import type { AuthenticatedUser } from "../../api/types";
+import { type StandIn, standInServer, writes } from "../going/plan-card/plan-bar-fixture";
 import { changePlan, changeRun, issueCall, planRow } from "../going/plan-card/plan-fixture";
 import { planTitle } from "../going/plan-card/plan-rows";
 import { resultWords } from "../going/plan-card/result-words";
-import type { ChangePlan, ChangeRun } from "../going/plan-card/run-api";
+import type { ChangeRun } from "../going/plan-card/run-api";
 import { LANDING_READ_MS, PLAN_READ_MS } from "../going/plan-card/useRun";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { InboxPlansSection, WAITING_PLANS_NOT_LOADED } from "./InboxPlansSection";
@@ -35,7 +35,6 @@ afterEach(() => {
 });
 
 const CONVERSATIONS_ROUTE = "/api/v2/going-conversations";
-const RUN_ROUTE = "/api/v2/going-runs/{id}";
 const PROPOSED = "2026-12-28T19:00:00Z";
 
 interface Waiting extends WaitingPlan {
@@ -98,18 +97,12 @@ interface ListQuery {
   readonly state?: string;
 }
 
-interface Sent {
-  readonly body: unknown;
-  readonly method: string;
-  readonly path: string;
-}
-
 interface Page {
   beforePage: (offset: number) => void;
   readonly waitingReads: () => number;
   readonly plans: Map<string, Waiting>;
   readonly runs: Map<string, ChangeRun>;
-  readonly sent: Sent[];
+  readonly server: StandIn;
   readonly restore: () => void;
   failWaiting: boolean;
 }
@@ -129,90 +122,49 @@ function openSection(
   kind: "session" | "user" = "user"
 ): Page {
   const listed = new Map(plans.map((plan) => [plan.run, plan]));
-  const runs = new Map<string, ChangeRun>(
-    plans.map((plan) => [
-      plan.run,
+  const server = standInServer({
+    saved: plans.map((plan) =>
       changeRun({
         id: plan.run,
         plan: changePlan(twoRows, { run: plan.run, version: plan.version }),
         state: "waiting",
         words: plan.words,
-      }),
-    ])
-  );
-  const sent: Sent[] = [];
+      })
+    ),
+  });
   let waitingReads = 0;
   const page: Page = {
     beforePage: () => undefined,
     failWaiting: failing,
     plans: listed,
     restore: () => undefined,
-    runs,
-    sent,
+    runs: server.runs,
+    server,
     waitingReads: () => waitingReads,
   };
-  const realGet = api.get.bind(api) as (...args: unknown[]) => Promise<unknown>;
-  const spies = [
-    // Changes are on, so an approved plan goes to be made.
-    spyOn(api, "getGoingCapability").mockResolvedValue({
-      answer: { configured: false, model: "" },
-      can_answer: false,
-      can_change: true,
-      model_configured: false,
-    }),
-    spyOn(api, "get").mockImplementation(((
-      pattern: string,
-      params: { readonly id?: string },
-      ...rest: unknown[]
-    ) => {
-      if (pattern === CONVERSATIONS_ROUTE) {
-        const query = (rest[0] ?? {}) as ListQuery;
-        if (query.state !== "waiting") {
-          return Promise.reject(new Error("the waiting plans were read without state=waiting"));
-        }
-        waitingReads += 1;
-        const offset = query.offset ?? 0;
-        page.beforePage(offset);
-        const all = [...listed.values()];
-        const limit = query.limit ?? 50;
-        return page.failWaiting
-          ? Promise.reject(new ApiError(500, { code: "INTERNAL", error: "down" }))
-          : Promise.resolve({
-              items: all.slice(offset, offset + limit).map(conversationOf),
-              limit,
-              offset,
-              total: all.length,
-            });
-      }
-      if (pattern !== RUN_ROUTE) return realGet(pattern, params, ...rest);
-      const run = runs.get(params.id ?? "");
-      return run === undefined
-        ? Promise.reject(new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" }))
-        : Promise.resolve(structuredClone(run));
-    }) as typeof api.get),
-    spyOn(api, "send").mockImplementation((async (request: WriteRequest) => {
-      sent.push({ body: request.body, method: request.method, path: request.path });
-      const reviewed = /^\/api\/v2\/going-runs\/([^/]+)\/plan-review$/u.exec(request.path)?.[1];
-      const run = reviewed === undefined ? undefined : runs.get(reviewed);
-      if (request.method !== "PUT" || run?.plan === undefined) {
-        throw new Error(`nothing answers ${request.method} ${request.path}`);
-      }
-      const decision = Reflect.get(request.body as object, "decision");
-      const plan: ChangePlan = {
-        ...run.plan,
-        state: decision === "approve" ? "approved" : "rejected",
-      };
-      runs.set(run.id, {
-        ...run,
-        plan,
-        state: decision === "approve" ? "queued" : "stopped",
-        stop_reason: decision === "approve" ? null : "PLAN_REJECTED: the person rejected the plan",
-      });
-      listed.delete(run.id);
-      return plan;
-    }) as typeof api.send),
-  ];
-  const held = holdStreams();
+  // The server lists the plans that wait: a listed plan leaves the list once its run no longer
+  // waits, as after a review.
+  server.readAnswers.set(CONVERSATIONS_ROUTE, (_params, asked) => {
+    const query = (asked ?? {}) as ListQuery;
+    if (query.state !== "waiting") {
+      throw new Error("the waiting plans were read without state=waiting");
+    }
+    waitingReads += 1;
+    const offset = query.offset ?? 0;
+    page.beforePage(offset);
+    if (page.failWaiting) throw new ApiError(500, { code: "INTERNAL", error: "down" });
+    const all = [...listed.values()].filter((plan) => {
+      const run = server.runs.get(plan.run);
+      return run === undefined || run.state === "waiting";
+    });
+    const limit = query.limit ?? 50;
+    return {
+      items: all.slice(offset, offset + limit).map(conversationOf),
+      limit,
+      offset,
+      total: all.length,
+    };
+  });
   const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { ...APP_QUERY_DEFAULTS, retry: false } },
   });
@@ -230,8 +182,7 @@ function openSection(
   );
   return Object.assign(page, {
     restore: () => {
-      for (const spy of spies) spy.mockRestore();
-      held.readStream.mockRestore();
+      server.stopStandIn();
       view.unmount();
       queryClient.clear();
     },
@@ -253,9 +204,7 @@ function item(run: string): HTMLElement {
 }
 
 function reviews(page: Page, run: string): readonly unknown[] {
-  return page.sent
-    .filter((one) => one.method === "PUT" && one.path === `/api/v2/going-runs/${run}/plan-review`)
-    .map((one) => one.body);
+  return writes(page.server, "PUT", `/api/v2/going-runs/${run}/plan-review`);
 }
 
 function lineOf(run: string): string {

@@ -1,4 +1,10 @@
+import { ApiError } from "../../../api/client";
 import type { ChangePlan, ChangeRun, PlanRow, PlanValue } from "./run-api";
+
+// What the server answers a read of a run it does not hold.
+export function runGone(): ApiError {
+  return new ApiError(404, { code: "GOING_RUN_NOT_FOUND", error: "no such run" });
+}
 
 export function planRow(row: number, shape: Partial<PlanRow> = {}): PlanRow {
   return {

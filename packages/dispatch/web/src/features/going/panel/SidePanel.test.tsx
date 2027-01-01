@@ -310,17 +310,6 @@ test("the panel shows a table between two paragraphs of the answer", async () =>
   }
 });
 
-test("the panel shows a table in the answer as a table", async () => {
-  const shell = openShell();
-  try {
-    await askAtTheSide();
-    await answered(shell, "run-1", "| Issue | Open |\n| --- | --- |\n| DEMO-7 | yes |");
-    expect(within(panel()).getAllByRole("table").length).toBe(1);
-  } finally {
-    shell.restore();
-  }
-});
-
 test("the panel shows the plan of a follow-up that asks for a change", async () => {
   const shell = openShell();
   try {
