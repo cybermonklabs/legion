@@ -22,9 +22,16 @@ func routedEnvelope(send *chainSend) contracts.Envelope {
 	if send.dest.followsThread {
 		routed.Payload = followerFrame(routed.Payload)
 	}
-	if _, toSession := subjectnames.AgentSession(send.dest.subject); toSession || send.dest.role != "" {
-		routed.Payload = send.event.protected.AddTo(routed.Payload)
+	protected := send.event.protected
+	if session, toSession := subjectnames.AgentSession(send.dest.subject); toSession {
+		protected = protected.For(session)
+		if send.event.replacesLimited && protected.Login == nil {
+			routed.Payload = model.WithoutPreviousAnswer(routed.Payload)
+		}
+	} else if send.dest.role == "" {
+		protected = protected.OnTopic(send.dest.wakes)
 	}
+	routed.Payload = protected.AddTo(routed.Payload)
 	return routed
 }
 
