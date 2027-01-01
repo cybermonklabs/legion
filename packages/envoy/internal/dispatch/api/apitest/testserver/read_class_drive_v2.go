@@ -40,6 +40,8 @@ func init() {
 	copyRead("/artifacts/{id}/changes", "/artifacts/{id}/changes", "/artifacts/$notes/changes?version_from=1&version_to=2")
 	copyRead("/artifacts/{id}/comments", "/artifacts/{id}/comments", "")
 	copyRead("/artifacts/{id}/references", "/artifacts/{id}/references", "/artifacts/$spec/references?direction=out")
+	copyRead("/snippets", "/repositories/{owner}/{repo}/snippet",
+		"/snippets?repo=$githubOwner/$githubRepo&blob="+apitest.ShaOne+"/"+apitest.DriveSnippetPath+"&from=1&to=2")
 	copyRead("/comments/{id}", "/comments/{id}", "/comments/$comment?include=blocks")
 	copyRead("/comments/{id}/followers", "/comments/{id}/followers", "")
 	copyRead("/comments/{id}/body", "/comments/{id}/blocks", "/comments/$comment/body")
@@ -135,6 +137,7 @@ func init() {
 	read("/projects/{key}/near-copy-checks", "/projects/$project/near-copy-checks", `\bfrom\s+near_copy_checks\b`)
 	read("/server-processes", "/server-processes", `\bfrom\s+server_processes\s+where\s+heartbeat_at\b`)
 	read("/lens-kinds", "/lens-kinds", `\bfrom\s+graph_nodes\s+catalogued\b`)
+	read("/schema", "/schema", `\bfrom\s+graph_nodes\s+catalogued\b`)
 	continued := `\binsert\s+into\s+issue_continuations\b.*\binsert\s+into\s+issue_continuation_keys\b`
 	read("/issues", "/issues?project=$project&continuation=true&limit=1", continued)
 	read("/projects/{key}/issues", "/projects/$project/issues?continuation=true&limit=1", continued)
@@ -185,10 +188,6 @@ func init() {
 	} {
 		read(both.pattern, both.target, both.sql)
 		ReadRowDrives["GET /api/v1"+both.pattern] = apitest.RowDrive{Target: "/api/v1" + both.target, Statement: apitest.StatementOf(both.sql)}
-	}
-	ReadRowDrives["GET /api/v2/source-maps/{file}"] = apitest.RowDrive{
-		Target:     "/api/v2/source-maps/" + apitest.DriveSourceMap,
-		FromMemory: "the drive's store of the dashboard builds' files is a fake that holds its one map in memory",
 	}
 
 	pods := apitest.GetWriteDrives["GET /api/v1/agents/pods"]

@@ -588,7 +588,11 @@ func (r *personHandoverRig) uploadDocument(key, name, content string) string {
 			Primary bool   `json:"primary"`
 		} `json:"artifact"`
 	}
-	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]any{"name": name, "content": content}, &uploaded, asSession)
+	upload := map[string]any{"name": name, "content": content}
+	if token := r.documentToken(key, name); token != "" {
+		upload["precondition"] = map[string]string{"document": token}
+	}
+	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", upload, &uploaded, asSession)
 	if uploaded.Artifact.ID == "" || uploaded.Artifact.Primary {
 		r.t.Fatalf("Dispatch uploaded %s to %s as %+v; want a second document with an id, not the primary one", name, key, uploaded.Artifact)
 	}

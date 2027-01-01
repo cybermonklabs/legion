@@ -257,8 +257,6 @@ export type {
   AskRewriteAnswer,
   CreatedAgentToken,
   CreatePriorityInput,
-  DeliverySettings,
-  DeliverySettingsInput,
   LauncherCredentialResp,
   Member,
   PageOfArtifactV2,
