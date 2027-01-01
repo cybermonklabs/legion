@@ -1,6 +1,7 @@
 package cistore
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,7 +37,7 @@ func storedMembers(of reflect.Type) map[string]reflect.Type {
 	for _, field := range reflect.VisibleFields(of) {
 		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 		if field.IsExported() && !field.Anonymous && name != "-" {
-			members[name] = field.Type
+			members[cmp.Or(name, field.Name)] = field.Type
 		}
 	}
 	return members
@@ -264,6 +265,6 @@ func TestPuttingBackAFieldTheListenerDropsKeepsItsClaim(t *testing.T) {
 		}
 	}
 	if _, voided := lose(unlisted...); voided != "" && !named {
-		t.Errorf("%s, lost together: %s: make that write leave the claim alone, or enter one of the fields in listenerFirst and release the listener before Dispatch", strings.Join(unlisted, ", "), voided)
+		t.Errorf("%s, lost together: %s: make that write leave the claim alone, or enter the one that your change adds in listenerFirst and release the listener before Dispatch", strings.Join(unlisted, ", "), voided)
 	}
 }

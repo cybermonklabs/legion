@@ -168,9 +168,13 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
 
 - An existing verify stop ends at its retry time, where it has one, or sooner when a new observation changes the snapshot, a guarded clear succeeds or the record expires.
 
-- Deploy Dispatch before the listener and roll the listener back first.
+- Deploy Dispatch before the listener and roll the listener back first, with `ENVOY_CI_VERIFY` off while only Dispatch stores `ended_at`; where a release adds a later field of `listenerFirst` in `packages/envoy/internal/cistore/stored_fields_test.go`, deploy the listener first and roll Dispatch back first.
   With `ENVOY_CI_VERIFY=on`, beside a Dispatch that drops claim IDs, the listener settles no head that needs a verify read.
   Beside a Dispatch that writes a finished suite without GitHub's run count, a head whose record has no other count settles up to 6 hours late, once a newer Dispatch answers the listener's next request for a read.
+  A listener drops each stored field that it does not know, and for a field of `listenerFirst`, Dispatch's write that puts it back can void the listener's claim again and again.
+  So beside a listener that does not store the end of a workflow attempt (`ended_at`), a head with a second attempt can stay without a settlement while `ENVOY_CI_VERIFY` is on.
+  Turn it off at the listener before you deploy a Dispatch that stores `ended_at` beside such a listener, and before you roll the listener back to such a release.
+  While it is off, a head can settle without a run that GitHub never delivered or without a required commit status, so set it on again, wherever it was on, once both store the field.
 
 - The `records` count on the `ci reconcile pass` line includes writes that are not repairs.
 
