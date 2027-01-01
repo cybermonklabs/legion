@@ -70,6 +70,7 @@ var MadeUpDrives = map[string]apitest.RowDrive{
 
 type madeUpReadingsQuery struct {
 	Issue *string `query:"issue"`
+	AsOf  string  `query:"as_of"`
 }
 
 type madeUpReading struct {
