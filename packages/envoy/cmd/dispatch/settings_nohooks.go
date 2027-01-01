@@ -2,9 +2,9 @@
 
 package main
 
-import "net/url"
+import "github.com/sjawhar/envoy/internal/dispatch/routes"
 
-const testSettingsTaken = false
+func refusedTestSettings(names []string) []string { return names }
 
 type bootTestSettings struct{}
 
@@ -12,6 +12,8 @@ func collectBootTestSettings(_ settingValues, boot bootConfig, _ *settingProblem
 	return boot
 }
 
-func rumIntakeOverride(settingValues, bool) (url.URL, error) { return url.URL{}, nil }
+func aroundRUMConfig(_ settingValues, _ bool, config *routes.RUMConfig) (*routes.RUMConfig, error) {
+	return config, nil
+}
 
 func brokerIAMURL(settingValues, bool, *settingProblems) (string, bool) { return "", true }
