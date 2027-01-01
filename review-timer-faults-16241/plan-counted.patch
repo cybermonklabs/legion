@@ -1,0 +1,25 @@
+--- a/packages/pi-envoy/extensions/envoy.ts
++++ b/packages/pi-envoy/extensions/envoy.ts
+@@ -6886,18 +6886,10 @@
+   later.agentStreamWork = agentStreamWork;
+   const rereadPlanSoon = (context: SessionContext): void => {
+     const session = context.sessionManager.getSessionId();
+-    passiveTimeout(
+-      () => {
+-        if (!sessionOpen(session)) return;
+-        agentStreamWork.refresh(() => context.sessionManager.getBranch?.() ?? []);
+-      },
+-      PLAN_REREAD_MS,
+-      (error) =>
+-        logger.warn("envoy: could not reread the session's to-do list for the agent stream", {
+-          error: messageFor(error),
+-          sessionID: session,
+-        })
+-    );
++    context.setTimeout(() => {
++      if (!sessionOpen(session)) return;
++      agentStreamWork.refresh(() => context.sessionManager.getBranch?.() ?? []);
++    }, PLAN_REREAD_MS);
+   };
+   later.rereadPlanSoon = rereadPlanSoon;
+   const subagentEvents = [

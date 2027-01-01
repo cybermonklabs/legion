@@ -1,0 +1,11 @@
+--- a/packages/pi-envoy/extensions/envoy.ts
++++ b/packages/pi-envoy/extensions/envoy.ts
+@@ -8895,7 +8895,7 @@
+     };
+     tell();
+     if (!owner.tellUntold.untold()) return;
+-    stop = countedInterval(context, tell, requireEnvoy().settings.heartbeatMs);
++    stop = passiveInterval(tell, requireEnvoy().settings.heartbeatMs, () => undefined);
+     owner.closing.signal.addEventListener("abort", ended, { once: true });
+   };
+ 

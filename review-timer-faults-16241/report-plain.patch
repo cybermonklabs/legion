@@ -1,0 +1,11 @@
+--- a/packages/pi-envoy/extensions/envoy.ts
++++ b/packages/pi-envoy/extensions/envoy.ts
+@@ -8444,7 +8444,7 @@
+         update();
+         tick(false);
+       };
+-      const stop = pending
++      const stop = false
+         ? countedInterval(context, beat, heartbeatMs)
+         : passiveInterval(beat, heartbeatMs, (error) =>
+             logger.warn("envoy: the registry heartbeat failed", {

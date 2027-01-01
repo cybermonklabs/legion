@@ -1,0 +1,21 @@
+--- a/packages/pi-envoy/extensions/envoy.ts
++++ b/packages/pi-envoy/extensions/envoy.ts
+@@ -10337,8 +10337,7 @@
+     stopStartupRetry();
+     // Until the session is registered, its inbound route is owed, so this retry counts in
+     // Oh My Pi's pendingWork() until a registration is accepted.
+-    cancelStartupRetry = countedInterval(
+-      context,
++    cancelStartupRetry = passiveInterval(
+       () => {
+         if (established || attempting || vars.shuttingDown) return;
+         if (accepted()) {
+@@ -10360,7 +10359,7 @@
+             attempting = false;
+           });
+       },
+-      NATS_RETRY_INTERVAL_MS
++      NATS_RETRY_INTERVAL_MS, () => undefined
+     );
+   };
+ 

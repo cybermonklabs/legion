@@ -1,0 +1,8 @@
+heartbeat-counted	extensions/heartbeat-registration.test.ts
+report-plain	extensions/heartbeat-registration.test.ts
+drop-untold-count	src/unwritten-frames.test.ts
+tell-untold-plain	src/host-records-stop-returns.test.ts
+startup-plain	extensions/registration-retry.test.ts
+heartbeat-not-stopped	extensions/heartbeat-registration.test.ts
+passive-errors-escape	src/session-timers.test.ts
+plan-counted	extensions/heartbeat-registration.test.ts extensions/envoy.test.ts

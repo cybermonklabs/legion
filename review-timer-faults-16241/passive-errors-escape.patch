@@ -1,0 +1,11 @@
+--- a/packages/pi-envoy/src/session-timers.ts
++++ b/packages/pi-envoy/src/session-timers.ts
+@@ -56,7 +56,7 @@
+   failed: (error: unknown) => void
+ ): () => void {
+   let stopped = false;
+-  const guarded = passive(run, failed);
++  const guarded = run;
+   const handle = plainTimers.setInterval(() => {
+     if (!stopped) guarded();
+   }, delayMs);

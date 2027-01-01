@@ -1,0 +1,10 @@
+--- a/packages/pi-envoy/src/unwritten-frames.ts
++++ b/packages/pi-envoy/src/unwritten-frames.ts
+@@ -435,7 +435,6 @@
+     const pending =
+       this.#cards.length > 0 ||
+       this.#notices.length > 0 ||
+-      this.#untold.size > 0 ||
+       [...this.#turns.values()].some((turn) => turn.handedAt !== undefined);
+     if (pending) {
+       this.#cancelHandBack ??= this.#host.scheduleHandBack(() => this.handBackWithdrawn());

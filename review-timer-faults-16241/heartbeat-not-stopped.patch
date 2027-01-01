@@ -1,0 +1,10 @@
+--- a/packages/pi-envoy/extensions/envoy.ts
++++ b/packages/pi-envoy/extensions/envoy.ts
+@@ -10548,7 +10548,6 @@
+     stopRuntimeSubscription({ vars });
+     vars.shuttingDown = true;
+     stopStartupRetry();
+-    stopHeartbeat();
+     later.unwritten.stopHandBack();
+     registrations.stop();
+     clearSubagentTopics();
