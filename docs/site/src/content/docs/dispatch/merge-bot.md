@@ -58,8 +58,8 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   the layers GitHub shows. Until the stack of a layer is read, a pull request above it in no GitHub
   stack has no known trunk and waits for that stack. A plain pull request goes in while the group
   then holds at most N, a unit of more layers while it then holds at most N plus half of N
-  (12 at N = 8), and a larger unit is a group of its own. The first unit that does not go in closes
-  the group: no lower-ranked unit takes the room it leaves. The bot reads each pull request's trunk
+  (12 at N = 8), and a larger unit is a group of its own. A unit that does not fit is skipped, and
+  the next unit that fits goes in. The bot reads each pull request's trunk
   and stack run as the merge window does, so it takes a pull request whose trunk is the default
   branch; one whose trunk is another branch, such as a chain on a branch no open pull request
   heads, is not the bot's and has no row in the group record.

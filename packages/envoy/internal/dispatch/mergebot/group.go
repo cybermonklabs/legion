@@ -111,7 +111,6 @@ func Build(in Input) Group {
 			}
 			return
 		}
-		closed = true
 		for _, number := range unit {
 			left(number, LeftOut{Reason: LeftOutBeyondSize, NamesKnown: true})
 		}

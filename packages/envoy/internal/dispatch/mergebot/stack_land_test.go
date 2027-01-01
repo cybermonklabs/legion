@@ -140,10 +140,6 @@ func (h *stackGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		answer(http.StatusOK, map[string]any{"status": state.Status, "details": map[string]any{"message": state.Message, "sha": state.Commit}})
-	case r.Method == http.MethodPost && strings.HasPrefix(path, repo+"/stacks/") && strings.HasSuffix(path, "/unstack"):
-		stack, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(path, repo+"/stacks/"), "/unstack"))
-		h.g.unstack(stack)
-		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodGet && path == repo+"/stacks":
 		number, err := strconv.Atoi(r.URL.Query().Get("pull_request"))
 		if err != nil || number <= 0 {
@@ -210,18 +206,21 @@ func (g *landingGitHub) stackAnswer(stack int) map[string]any {
 	defer g.mu.Unlock()
 	_, held := g.stackNumbered(stack)
 	var layers []any
+	open := false
 	for _, n := range held {
 		p := g.pulls[n]
 		state, merged := "open", any(nil)
 		if p.merged || p.closed {
 			state = "closed"
+		} else {
+			open = true
 		}
 		if p.merged {
 			merged = "2027-01-01T00:00:00Z"
 		}
 		layers = append(layers, map[string]any{"number": n, "state": state, "merged_at": merged})
 	}
-	return map[string]any{"number": stack, "base": map[string]any{"ref": g.stackTrunk(stack)}, "open": len(layers) > 0, "pull_requests": layers}
+	return map[string]any{"number": stack, "base": map[string]any{"ref": g.stackTrunk(stack)}, "open": open, "pull_requests": layers}
 }
 
 func (h *stackGitHub) stackRequests() []map[string]any {
@@ -245,16 +244,6 @@ func (g *landingGitHub) failRequest(id, reason string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.requests[id].status, g.requests[id].reason = mergebot.StackMergeFailed, reason
-}
-
-func (g *landingGitHub) unstack(stack int) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	for top, layers := range g.stacks {
-		if layers[0] == stack {
-			delete(g.stacks, top)
-		}
-	}
 }
 
 func (h *stackGitHub) record() (writes []string, bodies []map[string]any, atCall []map[string]string) {
