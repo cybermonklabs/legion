@@ -79,7 +79,8 @@ What the daemon's own messages do without `role_service` in its `legion.yaml`:
   The prompt that opens such a comment also sends the issue's architect a `hook-prompt-undelivered` notice, which names the hook, the role, why, and when the comment posts.
   A prompt that the listener refuses for what it holds (400 or 413) ends at any age with an ERROR line, `outbox row's message is refused for what it holds and dropped`, and with no comment.
   A daemon of an earlier release ends the row at the `404` of a listener that refuses the keep, so the prompt is lost (`scripts/e2e/hook-prompt-two-builds.sh` proves both outcomes).
-  Before a listener pin moves to such a listener, use the [daemon release gate instructions](../../packages/envoy/scripts/README.md#daemon-release-gatesh) to check the deployment with the commit that carries the waiting daemon.
+  Before a listener pin moves to such a listener, use the [daemon release gate](../../packages/envoy/scripts/daemon-release-gate.sh) to check the deployment with the commit that carries the waiting daemon.
+  Run with no arguments, the script prints the inputs that it needs.
   Move the pin only when the gate prints `GATE OPEN`.
 
 - a phase-ended message, which tells a parent's worker that the admission pass ended its phase, ends with a log line and with no comment on the issue, since the role's next task from the daemon names its phase anyway.

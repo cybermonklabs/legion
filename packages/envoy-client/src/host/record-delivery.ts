@@ -77,13 +77,14 @@ export type DeliveryCoordinator<Outcome> = {
   takeBack(work: DeliveryWork<unknown>): boolean;
 };
 export interface StoreHoldOptions {
-  readonly now?: () => number;
   readonly awaitRetry: (reason: string) => Promise<void>;
-  readonly refused?: (answer: Unavailable, askedAt: number) => void;
-  readonly answered?: () => void;
+  readonly refused?: ((answer: Unavailable, silentFrom: number) => void) | undefined;
+  readonly answered?: (() => void) | undefined;
+  readonly now?: (() => number) | undefined;
 }
 export interface StoreHold {
   waiting(): boolean;
+  silentMs(since: number): number;
   ask<Answer extends { readonly kind: string }>(
     question: () => Promise<Answer | Unavailable>,
     until: <T>(work: Promise<T>) => Promise<T>
@@ -106,6 +107,14 @@ export type DeliveryCoordinatorOptions<Records extends HostRecords> = {
 function isUnavailable(answer: { readonly kind: string }): answer is Unavailable {
   return answer.kind === "unavailable";
 }
+
+export interface StartWait {
+  readonly since: number;
+  readonly waitedMs: number;
+}
+
+export const isStartLate = (hold: StoreHold, { since, waitedMs }: StartWait): boolean =>
+  waitedMs + hold.silentMs(since) >= COMMAND_START_LIMIT_MS;
 
 export const STORE_RETRY_MS = 250;
 const RETRY_PAUSE_MAX_MS = 30_000;
@@ -147,6 +156,7 @@ export function createStoreSilence(now: () => number = Date.now): StoreSilence {
 
 export function createStoreHold(options: StoreHoldOptions): StoreHold {
   const { now = Date.now } = options;
+  const silence = createStoreSilence(now);
   let waiting = false;
   let asking: Promise<void> | undefined;
   const lead = (): (() => void) => {
@@ -159,11 +169,13 @@ export function createStoreHold(options: StoreHoldOptions): StoreHold {
   };
   return {
     waiting: () => waiting,
+    silentMs: silence.msSince,
     async ask(question, until) {
       let leave: (() => void) | undefined;
       const refuse = (answer: Unavailable, askedAt: number): void => {
         waiting = true;
-        options.refused?.(answer, askedAt);
+        const silentFrom = silence.refused(askedAt);
+        options.refused?.(answer, silentFrom);
       };
       const answered = async <T>(work: Promise<T>, askedAt: number): Promise<T> => {
         let silentMs = 0;
@@ -190,6 +202,7 @@ export function createStoreHold(options: StoreHoldOptions): StoreHold {
           if (!isUnavailable(answer)) {
             if (leave !== undefined) {
               waiting = false;
+              silence.answered();
               options.answered?.();
             }
             return answer;

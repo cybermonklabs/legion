@@ -135,7 +135,7 @@ func (h *agentHost) start(cmd agentrun.Command) (*roleProcess, *os.File, *os.Fil
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	process.cmd.Dir = cmd.Directory
+	process.cmd.Dir = roleCommandStartDir(cmd)
 	toProgram, write, err := os.Pipe()
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("the pipe to the agent program: %w", err)
@@ -225,11 +225,18 @@ func (h *agentHost) refusalLocked(ctx context.Context) error {
 func (h *agentHost) Run(ctx context.Context, cmd agentrun.Command) error {
 	said := &lastLines{}
 	if err := h.m.Run(ctx, roleCommand{
-		Argv: cmd.Argv, Env: cmd.Environment, Generation: h.generation, Directory: cmd.Directory, Stdout: said, Stderr: said,
+		Argv: cmd.Argv, Env: cmd.Environment, Generation: h.generation, Directory: roleCommandStartDir(cmd), Stdout: said, Stderr: said,
 	}); err != nil {
 		return fmt.Errorf("%w: %s", err, said.text())
 	}
 	return nil
+}
+
+func roleCommandStartDir(cmd agentrun.Command) string {
+	if shimwire.EnvValue(cmd.Environment, workspace.TaskWorktreeNameVariable) != "" {
+		return shimwire.EnvValue(cmd.Environment, "LEGION_WORKSPACE")
+	}
+	return cmd.Directory
 }
 
 const volumeCommandBound = 30 * time.Second
@@ -815,6 +822,9 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	leave := m.startBeside(life, command, own, settings)
 	go func() {
 		err := m.agentRunner()(life, settings, program, host, daemon, agentDispatch{m})
+		if err != nil {
+			m.logf("launcher: generation %d of role %s: the run of the agent ended: %v", command.Generation, m.role, err)
+		}
 		endRun()
 		active.login.Close()
 		m.mu.Lock()

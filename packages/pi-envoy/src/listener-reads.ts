@@ -1,4 +1,5 @@
-import { EnvoyApiError, type EnvoyClient, type Interest } from "@legion/envoy-client/transport";
+import type { SessionRegistry } from "@legion/envoy-client/host/session-registry";
+import { EnvoyApiError, type Interest } from "@legion/envoy-client/transport";
 
 export type InterestRead =
   | { readonly known: false }
@@ -10,7 +11,7 @@ export type RoleHolderRead =
 
 export interface ListenerReadsDeps {
   readonly guard: () => void;
-  readonly client: () => EnvoyClient;
+  readonly client: () => SessionRegistry;
 }
 
 export function createListenerReads(deps: ListenerReadsDeps): {

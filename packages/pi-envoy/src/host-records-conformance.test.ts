@@ -1,3 +1,6 @@
+import { expect, test } from "bun:test";
+import type { HandledIdentity } from "@legion/envoy-client/host/identity";
+import { noticeIdentity } from "@legion/envoy-client/host/record-runtime";
 import { type ConfirmedHostRecords, hostRecord } from "@legion/envoy-client/host/records";
 import {
   recordsConformance,
@@ -13,6 +16,41 @@ import { ENVOY_MESSAGE } from "./missed-messages";
 useRecordedRows();
 
 const BEGUN = { firstUpgradedAt: 0, checkpoint: { sources: [] } } as const;
+
+function storeOver(journal: ConfirmedJournal): ConfirmedHostRecords {
+  const host: RecordHost = {
+    appendEntry: (customType, data) => void journal.append("custom", { customType, data }),
+  };
+  const manager = {
+    ensureOnDisk: async () => undefined,
+    flushSyncThenConfirm: () => journal.save(),
+    getEntries: () => [...journal.rows],
+    getLeafId: () => journal.branch().at(-1)?.id ?? null,
+    getSessionId: () => journal.sessionId,
+  } as unknown as SessionContext["sessionManager"];
+  return createEntryRecords(host, manager).store;
+}
+
+test("a card that stands for two notices is found by the id of each, and by no other", async () => {
+  const journal = new ConfirmedJournal();
+  const { sessionId } = journal;
+  const notice = (eventId: string) =>
+    noticeIdentity(sessionId, eventId, "Messages may be missing.");
+  journal.append("custom_message", {
+    customType: ENVOY_MESSAGE,
+    content: "envoy:",
+    display: true,
+    details: { envoyIdentity: { ...notice("gap:a"), moreEventIds: ["gap:b"] } },
+  });
+  await journal.save();
+  const store = storeOver(journal);
+  const kindOf = async (identity: HandledIdentity) =>
+    (await store.findRow({ sessionId, journalId: sessionId }, identity)).kind;
+  expect(await kindOf(notice("gap:a"))).toBe("found");
+  expect(await kindOf(notice("gap:b"))).toBe("found");
+  expect(await kindOf(notice("gap:c"))).toBe("absent");
+  expect(await kindOf({ ...notice("gap:c"), moreEventIds: ["gap:b"] })).toBe("found");
+});
 
 recordsConformance({
   name: "Oh My Pi entries on a stand-in journal",
@@ -154,19 +192,7 @@ for (const [name, line] of [
                 ];
           journal = new ConfirmedJournal(rows, sessionId);
         },
-        open() {
-          const host: RecordHost = {
-            appendEntry: (customType, data) => void journal.append("custom", { customType, data }),
-          };
-          const manager = {
-            ensureOnDisk: async () => undefined,
-            flushSyncThenConfirm: () => journal.save(),
-            getEntries: () => [...journal.rows],
-            getLeafId: () => journal.branch().at(-1)?.id ?? null,
-            getSessionId: () => sessionId,
-          } as unknown as SessionContext["sessionManager"];
-          return createEntryRecords(host, manager).store;
-        },
+        open: () => storeOver(journal),
       };
     },
   });
