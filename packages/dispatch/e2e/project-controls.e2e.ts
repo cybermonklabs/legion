@@ -18,7 +18,7 @@ async function expectOneClearPress(control: Locator, width: number) {
 
 for (const width of WIDTHS) {
   // SLOW(>=2s): three uploads, each listed once the server has it.
-  test(`by touch at ${width} px, Choose file and the area around it each open one file chooser, and a dropped file uploads`, async ({
+  test(`by touch at ${width} px, Choose file and the area around it each open one file chooser, the area leaves the focus on Choose file, and a dropped file uploads`, async ({
     browser,
   }) => {
     await createProject({ key: "CORE", name: "Core" });
@@ -52,6 +52,15 @@ for (const width of WIDTHS) {
         await expect(page.getByRole("link", { exact: true, name })).toBeVisible();
       }
       expect(choosers, "one chooser for each press").toBe(2);
+
+      const again = page.waitForEvent("filechooser");
+      await words.tap();
+      await again;
+      await expect(choose).toBeFocused();
+      const byKey = page.waitForEvent("filechooser");
+      await page.keyboard.press("Enter");
+      await byKey;
+      expect(choosers, "Enter opens it again after the area opened it").toBe(4);
 
       await words.evaluate((node) => {
         const data = new DataTransfer();

@@ -13,7 +13,7 @@ export type DragHandleProps = Omit<
   | "style"
   | "type"
 > & {
-  readonly children?: string;
+  readonly children: string;
   readonly label: string;
 };
 
@@ -28,9 +28,7 @@ export function DragHandle({ children, label, ...props }: DragHandleProps) {
       type="button"
     >
       <Icon name="grip" />
-      {children === undefined ? null : (
-        <span className="font-semibold tabular-nums">{children}</span>
-      )}
+      <span className="font-semibold tabular-nums">{children}</span>
     </button>
   );
 }

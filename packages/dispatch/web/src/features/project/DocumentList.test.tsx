@@ -463,7 +463,7 @@ test("an upload in doubt keeps its message and the documents while the read of t
   }
 });
 
-test("the upload zone hands a press to Choose file, and draws no button of its own", async () => {
+test("a press on the upload zone opens one chooser and leaves the focus on Choose file, where Enter opens it again", async () => {
   const user = userEvent.setup();
   const { listProjectArtifacts, view } = renderList([]);
   const opened = spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
@@ -474,9 +474,13 @@ test("the upload zone hands a press to Choose file, and draws no button of its o
 
     await user.click(screen.getByText("Drop a file here, or choose one to upload."));
     expect(opened).toHaveBeenCalledTimes(1);
+    expect(choose).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    expect(opened).toHaveBeenCalledTimes(2);
 
     await user.click(choose);
-    expect(opened).toHaveBeenCalledTimes(2);
+    expect(opened).toHaveBeenCalledTimes(3);
   } finally {
     opened.mockRestore();
     view.unmount();

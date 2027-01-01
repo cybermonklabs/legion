@@ -13,6 +13,7 @@ import { meQuery, projectAccessQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { ProjectAccess } from "../../api/types";
 import { focusNoScroll } from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -308,14 +309,12 @@ export function ProjectAccessPanel({
         <div className={`flex flex-wrap items-center gap-2 text-sm ${textPrimaryOnCanvas}`}>
           {canEdit ? (
             <Switch
-              aria-disabled={busy || undefined}
               checked={isPrivate}
               label="Private project"
-              onCheckedChange={() => {
-                if (busy) return;
+              {...heldPress(busy, () => {
                 if (isPrivate) setAskingPublic(true);
                 else submit({ kind: "visibility", visibility: "private" });
-              }}
+              })}
             />
           ) : null}
           <span>Visibility: {isPrivate ? "Private" : "Public"}</span>

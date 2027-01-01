@@ -17,10 +17,3 @@ test("a drag handle is a native button that can be dragged, shows its place besi
   fireEvent.dragStart(handle);
   expect(drag).toHaveBeenCalledTimes(1);
 });
-
-test("a drag handle without a place draws the grip alone", () => {
-  render(<DragHandle label="Move the column" />);
-  const handle = screen.getByRole("button", { name: "Move the column" });
-  expect(handle.childElementCount).toBe(1);
-  expect(handle.firstElementChild?.tagName.toLowerCase()).toBe("svg");
-});

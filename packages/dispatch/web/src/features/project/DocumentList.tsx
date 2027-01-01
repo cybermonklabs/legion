@@ -1,11 +1,12 @@
 import { Button, Field, Input } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { projectDocumentsQuery } from "../../api/queries";
 import type { ArtifactV2 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
@@ -96,6 +97,7 @@ const DOCUMENTS_NOT_LOADED = "Could not load documents.";
 export function DocumentList({ project }: { project: string }): ReactNode {
   const upload = useArtifactUpload({ project }, { immediate: true });
   const documents = useQuery(projectDocumentsQuery(project));
+  const choose = useRef<HTMLButtonElement>(null);
 
   if (documents.isPending) {
     return <LoadingSkeleton label="Loading project documents" />;
@@ -115,21 +117,20 @@ export function DocumentList({ project }: { project: string }): ReactNode {
           />
         </Field>
         <ArtifactDropZone upload={upload}>
-          {/* biome-ignore lint/a11y/noStaticElementInteractions: the whole dashed area stays pressable and hands the press to Choose file, which is its only tab stop */}
-          {/* biome-ignore lint/a11y/useKeyWithClickEvents: a keyboard reaches Choose file, the button inside this area */}
+          {/* biome-ignore lint/a11y/noStaticElementInteractions: the whole dashed area stays pressable and gives the focus to Choose file, which is its only tab stop */}
+          {/* biome-ignore lint/a11y/useKeyWithClickEvents: a keyboard reaches Choose file inside this area, and its press comes here */}
           <div
             className={`w-full rounded-lg border border-dashed p-4 text-center ${borderStrong} ${surfaceMutedBg}`}
-            onClick={(event) => {
-              if (!(event.target instanceof Element) || event.target.closest("button") === null) {
-                upload.openPicker();
-              }
+            onClick={() => {
+              if (choose.current !== null) focusNoScroll(choose.current);
+              upload.openPicker();
             }}
           >
             <span className={`block text-sm ${textSecondaryOnSurface}`}>
               Drop a file here, or choose one to upload.
             </span>
             <span className="mt-3 inline-block">
-              <Button onClick={upload.openPicker} variant="secondary">
+              <Button ref={choose} variant="secondary">
                 Choose file
               </Button>
             </span>

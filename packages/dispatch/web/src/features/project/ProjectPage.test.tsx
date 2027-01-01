@@ -490,6 +490,54 @@ test("the private switch is held while its write is out, and a second press send
   }
 });
 
+test.each([
+  {
+    after: () =>
+      Response.json({ code: "READ_REFUSED", error: "Access could not be read" }, { status: 400 }),
+    focused: () => screen.getByRole("button", { name: "Retry" }),
+    how: "fails and its error replaces the panel",
+    shows: () => screen.findByText("Access could not be read"),
+  },
+  {
+    after: () => Response.json({ ...coreAccess, owner: "new@example.com", visibility: "private" }),
+    focused: () => screen.getByRole("tab", { name: "Access" }),
+    how: "shows another owner",
+    shows: () => screen.findByText("new@example.com"),
+  },
+])(
+  "the private switch hands the focus on when the read after its write $how",
+  async ({ after, focused, shows }) => {
+    const saved = Promise.withResolvers<void>();
+    let written = false;
+    answerRequests(
+      http.get("/api/v2/projects/CORE/access", () =>
+        written ? after() : Response.json(coreAccess)
+      ),
+      http.put("/api/v2/projects/CORE/access", async () => {
+        await saved.promise;
+        written = true;
+        return Response.json({ ...coreAccess, visibility: "private" });
+      })
+    );
+    const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+    try {
+      const user = userEvent.setup();
+      const visibility = await screen.findByRole("switch", { name: "Private project" });
+      act(() => visibility.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(visibility).toHaveAttribute("aria-disabled", "true"));
+      expect(visibility).toHaveFocus();
+      saved.resolve();
+      expect(await shows()).toBeInTheDocument();
+      expect(visibility).not.toBeInTheDocument();
+      await waitFor(() => expect(focused()).toHaveFocus());
+    } finally {
+      saved.resolve();
+      page.restore();
+    }
+  }
+);
+
 test("the switch makes a project private and public again", async () => {
   const sent: unknown[] = [];
   let record = coreAccess;

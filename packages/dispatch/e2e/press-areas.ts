@@ -8,8 +8,17 @@ export interface PressRead {
   readonly press: { readonly height: number; readonly width: number };
 }
 
-export function readPresses(controls: Locator, knownCover?: string): Promise<PressRead[]> {
-  return controls.evaluateAll((all, knownCover) => {
+export const TOUCH_PRESS = { height: 44, width: 44 } as const;
+
+export function readPresses(
+  controls: Locator,
+  asked: {
+    readonly cover?: string | undefined;
+    readonly least?: { readonly height: number; readonly width: number };
+  } = {}
+): Promise<PressRead[]> {
+  const reading = { cover: asked.cover, least: asked.least ?? TOUCH_PRESS };
+  return controls.evaluateAll((all, { cover, least }) => {
     interface Area {
       readonly bottom: number;
       readonly left: number;
@@ -62,7 +71,7 @@ export function readPresses(controls: Locator, knownCover?: string): Promise<Pre
     const sizeOf = ({ bottom, left, right, top }: Area) =>
       `${(right - left).toFixed(1)}x${(bottom - top).toFixed(1)} px`;
     const known = (element: Element | null) =>
-      knownCover !== undefined && (element?.closest(knownCover) ?? null) !== null;
+      cover !== undefined && (element?.closest(cover) ?? null) !== null;
     const paints = (element: Element) =>
       !/^rgba\(|\//.test(getComputedStyle(element).backgroundColor);
     const seenAt = (where: Area, control: Element, other: Element): boolean => {
@@ -76,6 +85,8 @@ export function readPresses(controls: Locator, knownCover?: string): Promise<Pre
     };
     const drawn = (element: Element) =>
       element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible";
+    const fits = ({ height, width }: PressRead["free"]) =>
+      Math.min(1, height / least.height, width / least.width);
     const freeOf = (control: Element, area: Area) => {
       const [left, top] = [Math.floor(area.left) - 1, Math.floor(area.top) - 1];
       const across = Math.ceil(area.right) + 1 - left;
@@ -91,7 +102,11 @@ export function readPresses(controls: Locator, knownCover?: string): Promise<Pre
           for (let to = from; to < across && height > 0; to += 1) {
             height = Math.min(height, above[to] ?? 0);
             const width = to - from + 1;
-            if (height * width > free.height * free.width) free = { height, width };
+            const here = { height, width };
+            const better = fits(here) - fits(free);
+            if (better > 0 || (better === 0 && height * width > free.height * free.width)) {
+              free = here;
+            }
           }
         }
       }
@@ -156,5 +171,5 @@ export function readPresses(controls: Locator, knownCover?: string): Promise<Pre
         },
       };
     });
-  }, knownCover);
+  }, reading);
 }

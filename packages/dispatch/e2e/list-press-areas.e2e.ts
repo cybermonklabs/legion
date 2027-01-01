@@ -17,7 +17,7 @@ import { openIssueDetails } from "./issue-details";
 import { gotoIssue, marginShell, openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { besideTouchTest } from "./mouse-beside-touch";
-import { readPresses } from "./press-areas";
+import { readPresses, TOUCH_PRESS } from "./press-areas";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -145,12 +145,12 @@ function placesOf(key: string): readonly Place[] {
 
 async function expectClear(controls: Locator, count: number, where: string, cover?: string) {
   await expect(controls, `the controls of ${where}`).toHaveCount(count);
-  const read = await readPresses(controls, cover);
+  const least = cover === undefined ? TOUCH_PRESS : LEFT_BESIDE_THE_PINNED;
+  const read = await readPresses(controls, { cover, least });
   expect(
     read.map(({ name }) => name),
     `the controls read in ${where}`
   ).toHaveLength(count);
-  const least = cover === undefined ? { height: 44, width: 44 } : LEFT_BESIDE_THE_PINNED;
   for (const { face, faults, free, name, press } of read) {
     const size = `"${name}" is ${face.width}x${face.height} px in ${where}`;
     expect
