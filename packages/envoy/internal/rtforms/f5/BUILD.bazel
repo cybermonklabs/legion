@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
+
+go_test(
+    name = "base_test",
+    srcs = ["a_test.go"],
+)
+
+go_test_part(
+    name = "pg17_test",
+    of = "base_test",
+    args = ["-test.run", anchored(["TestA"])],
+    services = ["postgres17"],
+)
+
+dict(args = ["-test.run", "^TestExtra$$"], services = ["postgres17"])

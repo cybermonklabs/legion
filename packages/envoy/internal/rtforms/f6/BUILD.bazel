@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
+
+go_test(
+    name = "base_test",
+    srcs = ["a_test.go"],
+)
+
+go_test_part(
+    name = "pg17_test",
+    of = "base_test",
+    args = ["-test.run", anchored(["TestA"])],
+    services = ["postgres17"],
+)
+
+[go_test_part(
+    name = "comp_" + n,
+    of = "base_test",
+    args = ["-test.run", anchored(["TestExtra"])],
+    services = ["postgres17"],
+) for n in ["x"] if n == "never"]
