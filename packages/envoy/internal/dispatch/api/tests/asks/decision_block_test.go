@@ -226,13 +226,13 @@ func decisionWrites() []decisionWrite {
 			return apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/messages/"+f.direct+"/reply",
 				map[string]any{"actor": decisionSessionActor(), "attempt": 1, "body": body})
 		}},
-		{"POST /api/v1/broadcasts", "a person", func(t *testing.T, f *decisionFixture, body string) *httptest.ResponseRecorder {
+		{"POST /api/v2/broadcasts", "a person", func(t *testing.T, f *decisionFixture, body string) *httptest.ResponseRecorder {
 			return apitest.PostBroadcast(t, f.handler, map[string]any{
 				"body": body, "delivery": "btw", "session_ids": []string{decisionSession},
 			}, "alice")
 		}},
-		{"POST /api/v1/broadcasts", "an agent", func(t *testing.T, f *decisionFixture, body string) *httptest.ResponseRecorder {
-			return apitest.AgentRequest(t, f.handler, http.MethodPost, "/api/v1/broadcasts?session="+apitest.ActingSession, map[string]any{
+		{"POST /api/v2/broadcasts", "an agent", func(t *testing.T, f *decisionFixture, body string) *httptest.ResponseRecorder {
+			return apitest.AgentRequest(t, f.handler, http.MethodPost, "/api/v2/broadcasts?session="+apitest.ActingSession, map[string]any{
 				"body": body, "delivery": "btw", "session_ids": []string{decisionSession},
 			}, f.token)
 		}},

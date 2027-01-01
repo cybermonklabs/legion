@@ -391,9 +391,6 @@ func callerWrites() map[string]callerRequest {
 	add("POST /api/v1/artifacts/{id}/reviews", func(t *testing.T, tour *testserver.RouteTour) callerSend {
 		return callerSend{target: "/api/v1/artifacts/" + tour.Issue(t).Document + "/reviews", body: map[string]any{"state": "approved"}}
 	})
-	add("POST /api/v1/broadcasts", func(*testing.T, *testserver.RouteTour) callerSend {
-		return callerSend{target: "/api/v1/broadcasts", body: map[string]any{"body": "Report your state.", "delivery": "btw", "session_ids": []string{apitest.TourRecipient}}}
-	})
 	add("POST /api/v1/results/{id}/retract", byID("/api/v1/results/", "/retract", func(t *testing.T, tour *testserver.RouteTour) string {
 		return tour.Result(t, tour.Issue(t))
 	}, map[string]any{"reason": "The tour ran it at the wrong commit."}))

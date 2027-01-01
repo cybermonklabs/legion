@@ -45,7 +45,7 @@ func (p sightPlanter) plantConversation() {
 		}), http.StatusCreated, "planted01reply")
 		p.keep("message", reply.ID)
 	}
-	broadcast, sent := p.wrote("a broadcast to the hidden agent", p.as("alice", http.MethodPost, "/api/v1/broadcasts", map[string]any{
+	broadcast, sent := p.wrote("a broadcast to the hidden agent", p.as("alice", http.MethodPost, "/api/v2/broadcasts", map[string]any{
 		"body": "To every agent." + p.f.Plant("planted02broadcast", "a broadcast by alice whose one recipient is the hidden agent", "broadcasts"), "delivery": "btw", "session_ids": []string{session},
 	}), http.StatusCreated, "planted02broadcast")
 	if sent {

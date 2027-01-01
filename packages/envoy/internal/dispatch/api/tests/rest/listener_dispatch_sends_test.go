@@ -424,7 +424,7 @@ func TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled(t *testing.T) {
 	planner := rig.server.Register(t, "ses_planner", "Planner", rigCapabilities...)
 	tester := rig.server.Register(t, "ses_tester", "Tester", rigCapabilities...)
 
-	response := rig.asHuman(t, http.MethodPost, "/api/v1/broadcasts", map[string]any{
+	response := rig.asHuman(t, http.MethodPost, "/api/v2/broadcasts", map[string]any{
 		"body": "Stand down and report status.", "delivery": rigDeliveryMode, "session_ids": []string{planner.ID, tester.ID},
 	})
 	if response.Code != http.StatusCreated {
@@ -505,7 +505,7 @@ func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 	})
 	key := rig.issueKey(t, "A mention while the bucket cannot be read")
 
-	response := rig.asHuman(t, http.MethodPost, "/api/v1/broadcasts", map[string]any{
+	response := rig.asHuman(t, http.MethodPost, "/api/v2/broadcasts", map[string]any{
 		"body": "Stand down and report status.", "delivery": rigDeliveryMode, "session_ids": []string{"ses_planner", "ses_tester"},
 	})
 	if response.Code != http.StatusServiceUnavailable {

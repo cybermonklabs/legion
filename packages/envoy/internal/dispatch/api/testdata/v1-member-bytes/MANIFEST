@@ -82,7 +82,6 @@ write-approval-create	201	POST /api/v1/artifacts/{id}/approval-requests
 write-approval-existing	200	POST /api/v1/artifacts/{id}/approval-requests
 write-ask-patch	200	PATCH /api/v1/asks/{id}
 write-asked-of	200	PUT /api/v1/asks/{id}/asked-of
-write-broadcast	201	POST /api/v1/broadcasts
 write-comment-patch	200	PATCH /api/v1/comments/{id}
 write-comment-reopen	200	POST /api/v1/comments/{id}/reopen
 write-comment-reply	201	POST /api/v1/comments/{id}/reply

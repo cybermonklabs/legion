@@ -218,8 +218,8 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	input := map[string]any{"body": body, "delivery": "btw", "session_ids": requested}
 	created := http.StatusCreated
 	testserver.HoldRequestKey(t, database, apitest.HeldKey{
-		Login: "alice", Key: "press-1", Pattern: "/api/v1/broadcasts",
-		Request: apitest.JsonRequest(t, http.MethodPost, "/api/v1/broadcasts", input, nil),
+		Login: "alice", Key: "press-1", Pattern: "/api/v2/broadcasts",
+		Request: apitest.JsonRequest(t, http.MethodPost, "/api/v2/broadcasts", input, nil),
 		Status:  &created, Recovery: core.BroadcastRecoveryForTest{BroadcastID: written.ID, Excluded: []core.BroadcastExclusionForTest{}},
 	})
 	recipient := func(sessionID string) model.Message {

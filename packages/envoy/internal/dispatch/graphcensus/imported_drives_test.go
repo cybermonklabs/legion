@@ -215,7 +215,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 					SessionID string        `json:"session_id"`
 					Message   model.Message `json:"message"`
 				} `json:"recipients"`
-			}](t, r.request(t, http.MethodPost, "/api/v1/broadcasts", map[string]any{
+			}](t, r.request(t, http.MethodPost, "/api/v2/broadcasts", map[string]any{
 				"body": "To everyone.", "delivery": "btw", "session_ids": []string{messageSession},
 			}, "alice", http.StatusCreated))
 			if len(broadcast.Recipients) != 1 || broadcast.Recipients[0].SessionID != messageSession {

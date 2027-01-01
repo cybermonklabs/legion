@@ -76,31 +76,6 @@ type BroadcastTarget struct {
 	reason    string
 }
 
-type CreateBroadcastInput struct {
-	Body           string          `json:"body" required:"true"`
-	Delivery       string          `json:"delivery" required:"true"`
-	SessionIDs     []string        `json:"session_ids" required:"true"`
-	IdempotencyKey json.RawMessage `json:"idempotency_key"`
-}
-
-func (s *Server) CreateBroadcast(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
-	}
-	var input CreateBroadcastInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if input.IdempotencyKey != nil {
-		core.WriteError(w, r, apicode.InvalidJSON,
-			"idempotency_key is the Idempotency-Key header, not a body member")
-		return
-	}
-	s.sendBroadcast(w, r, actor, input.Body, input.Delivery, input.SessionIDs)
-}
-
 func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string) {
 	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
 		s.sendBroadcast(w, r, actor, body, delivery, sessionIDs)

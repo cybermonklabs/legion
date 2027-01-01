@@ -334,7 +334,6 @@ func v1MemberWriteOperations() []string {
 		"POST /api/v1/asks/{id}/answer",
 		"POST /api/v1/asks/{id}/decline",
 		"POST /api/v1/asks/{id}/resolve",
-		"POST /api/v1/broadcasts",
 		"POST /api/v1/comments/{id}/accept",
 		"POST /api/v1/comments/{id}/reject",
 		"POST /api/v1/comments/{id}/reopen",
@@ -350,8 +349,8 @@ func v1MemberWriteOperations() []string {
 
 func v1MemberContractCoverage(t *testing.T, strict bool, reads, writes []string) {
 	t.Helper()
-	if len(reads) != 27 || len(writes) != 20 {
-		t.Fatalf("proof inventory has %d reads and %d writes; want 27 and 20", len(reads), len(writes))
+	if len(reads) != 27 || len(writes) != 19 {
+		t.Fatalf("proof inventory has %d reads and %d writes; want 27 and 19", len(reads), len(writes))
 	}
 	var document struct {
 		Paths      map[string]map[string]any `json:"paths"`
@@ -581,8 +580,8 @@ func seedV1MemberFixture(t *testing.T) *v1MemberFixture {
 	direct := f.Write(t, "POST /api/v1/agents/{session_id}/messages", "agent-message", http.MethodPost,
 		"/api/v1/agents/"+v1MemberSession+"/messages", map[string]any{"body": "The direct conversation.", "delivery": "btw"}, false, http.StatusCreated)
 	f.bind(apitest.DecodeBody[model.Message](t, direct).ID, "DIRECT_MESSAGE")
-	broadcast := f.Write(t, "POST /api/v1/broadcasts", "broadcast", http.MethodPost, "/api/v1/broadcasts",
-		map[string]any{"body": "The broadcast conversation.", "delivery": "btw", "session_ids": []string{v1MemberSession}}, false, http.StatusCreated)
+	broadcast := apitest.PostBroadcast(t, handler,
+		map[string]any{"body": "The broadcast conversation.", "delivery": "btw", "session_ids": []string{v1MemberSession}}, "alice")
 	f.broadcast = f.bind(apitest.DecodeBody[struct {
 		ID string `json:"id"`
 	}](t, broadcast).ID, "BROADCAST")
@@ -665,8 +664,8 @@ func seedV1MemberFixture(t *testing.T) *v1MemberFixture {
 	f.bind(apitest.DecodeBody[model.Message](t, replied).ID, "CALLBACK_MESSAGE_REPLY")
 	f.Write(t, "POST /api/v1/messages/{id}/reply", "message-reply-duplicate", http.MethodPost, "/api/v1/messages/"+callbackMessage.ID+"/reply",
 		messageCallback, true, http.StatusOK)
-	if len(f.writeCases) != 20 {
-		t.Fatalf("seed exercised %d distinct write operations, want 20", len(f.writeCases))
+	if len(f.writeCases) != 19 {
+		t.Fatalf("seed exercised %d distinct write operations, want 19", len(f.writeCases))
 	}
 	for _, operation := range v1MemberWriteOperations() {
 		if !f.writeCases[operation] {

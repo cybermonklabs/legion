@@ -211,18 +211,15 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 			}
 		}
 	}
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		name := http.MethodPost + " " + version + "/broadcasts"
-		if build, ok := requests[name]; ok {
-			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
-				made := build(t, w, m)
-				testcleanup.Add(t, w.sessionPlace(t, apitest.TourRecipient))
-				return func(t *testing.T) callerBuilt {
-					w.tour.Project(t)
-					built := made(t)
-					w.placeSession(t, apitest.TourRecipient, built.target.project)
-					return built
-				}
+	if build, ok := requests[callerBroadcast]; ok {
+		requests[callerBroadcast] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+			made := build(t, w, m)
+			testcleanup.Add(t, w.sessionPlace(t, apitest.TourRecipient))
+			return func(t *testing.T) callerBuilt {
+				w.tour.Project(t)
+				built := made(t)
+				w.placeSession(t, apitest.TourRecipient, built.target.project)
+				return built
 			}
 		}
 	}

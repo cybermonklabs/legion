@@ -508,7 +508,7 @@ func (w *DriveWorld) seedFooterBodies(
 		}, http.StatusCreated)
 	write("a message ending with the agent's footer", http.MethodPost, "/api/v1/issues/"+issue+"/messages",
 		map[string]any{"body": "A message the agent signs." + apitest.AgentFooter}, http.StatusCreated)
-	w.As(t, apitest.DrivePerson, http.MethodPost, "/api/v1/broadcasts", map[string]any{
+	w.As(t, apitest.DrivePerson, http.MethodPost, "/api/v2/broadcasts", map[string]any{
 		"body": "Report your state, signed." + apitest.AgentFooter, "delivery": "btw", "session_ids": []string{apitest.DriveSession},
 	}, http.StatusCreated)
 	write("a comment naming the spec whole and ending with the agent's footer", http.MethodPost,

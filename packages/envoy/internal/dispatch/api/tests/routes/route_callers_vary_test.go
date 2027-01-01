@@ -52,7 +52,10 @@ func callerALayer(callerMount, callerCredential) bool { return true }
 // person (refuseAnswersOfAnotherPerson).
 var callerSessionAnswersMounts = []string{"GET /api/v1/agents/{session_id}/answers", "GET /api/v2/agents/{session_id}/answers"}
 
-const callerAgentMark = "PUT /api/v1/me/agents/{session_id}/state"
+const (
+	callerAgentMark = "PUT /api/v1/me/agents/{session_id}/state"
+	callerBroadcast = "POST /api/v2/broadcasts"
+)
 
 func takeBackFilledPairs(t *testing.T, w *callerWorld) {
 	t.Helper()
