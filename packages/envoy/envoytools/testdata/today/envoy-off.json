@@ -1,0 +1,7 @@
+{
+ "source": "today's code at ae66beb1fd56, not captured (rows A-M5 and A-M6; Open O-2): packages/claude-envoy/src/envoy-channel-server.ts:4189 builds the refusal `Envoy is off for this session: ${envoy.error ?? envoy.notice}`, and packages/claude-envoy/src/envoy-off.ts:45-49 serves it: new Server(serverInfo, { capabilities: { tools: {} } }) with no instructions, tools/list answers { tools: [] }, and each tools/call throws the refusal",
+ "message_prefix": "Envoy is off for this session: ",
+ "capabilities": {
+  "tools": {}
+ }
+}
