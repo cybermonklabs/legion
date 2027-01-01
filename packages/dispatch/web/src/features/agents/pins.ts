@@ -1,3 +1,4 @@
+import type { MarkUpdatesV2 } from "@legion/contracts/dispatch-api-v2";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 
@@ -11,7 +12,6 @@ import { registryTitlesNow } from "../refs/agent-registry";
 import { resolveAgent } from "../refs/SessionName";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { defineWriteKind, plainWrite } from "../writes/write-store";
-import { storeAgentState } from "./unread";
 
 interface PinPress {
   readonly pinned: boolean;
@@ -49,7 +49,7 @@ export function usePinnedAgents(): readonly string[] {
 }
 
 function withPin(state: UserAgentState | undefined, pinned: boolean, at: string): UserAgentState {
-  const { pinned_at: _was, ...rest } = state ?? { unread_replies: 0 };
+  const { pinned_at: _was, ...rest } = state ?? {};
   return pinned ? { ...rest, pinned_at: at } : rest;
 }
 
@@ -78,7 +78,7 @@ export function useAgentPinWrite({
   const reread = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: userAgentStateQuery().queryKey });
   }, [queryClient]);
-  const { mutateAsync } = useKeyedWrite<UserAgentState, PinPress>({
+  const { mutateAsync } = useKeyedWrite<MarkUpdatesV2, PinPress>({
     detail: () => null,
     holds: ({ sessionId }) => ({
       endsOn: agentStateWritten(sessionId),
@@ -95,10 +95,6 @@ export function useAgentPinWrite({
         ...current,
         [sessionId]: withPin(current?.[sessionId], pinned, at),
       }));
-    },
-    onSuccess: (next, { sessionId }) => {
-      if (next === null) reread();
-      else storeAgentState(queryClient, sessionId, next);
     },
     request: ({ pinned, sessionId }) => agentStateRequest(sessionId, { pinned }),
     target: ({ sessionId }) => `pin:agent:${sessionId}`,

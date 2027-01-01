@@ -185,7 +185,7 @@ export function useSpecMarks({
       enabled && readAtOpen !== undefined && shownVersion !== undefined
         ? { key: `${artifact.id}@${shownVersion}`, value: shownVersion }
         : undefined,
-    onSuccess: (result) => replaceQueryData(queryClient, readKey, result),
+    onSuccess: (_updated, version) => replaceQueryData(queryClient, readKey, { version }),
     request: (version) => documentReadRequest(artifact.id, version),
     shouldSend: true,
     target: `read:document:${artifact.id}`,

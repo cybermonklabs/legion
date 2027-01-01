@@ -43,7 +43,7 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
     handoff(ADDRESSED, 1, "First pass", "2026-09-10T09:00:00Z"),
   ];
   const listed: HandoffSummary[] = handoffs.map(({ body: _body, ...summary }) => summary);
-  const state = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
+  const state = { pinned_items: [], last_read_seq: 0, pinned: false, seq: 0 };
   const reads = [
     spyOn(api, "getIssue").mockResolvedValue(issue),
     spyOn(api, "getMyState").mockResolvedValue({ [issue.key]: state }),

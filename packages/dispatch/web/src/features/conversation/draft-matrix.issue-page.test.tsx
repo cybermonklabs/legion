@@ -127,7 +127,7 @@ async function openIssuePage(
     });
   }
   const getComment = spyOn(api, "getComment");
-  const state = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
+  const state = { pinned_items: [], last_read_seq: 0, pinned: false, seq: 0 };
   const reads = [
     getComment,
     spyOn(api, "getIssue").mockImplementation(async (key) =>

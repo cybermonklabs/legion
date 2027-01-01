@@ -7,7 +7,6 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { issueAsksQuery } from "../../api/queries";
 import type { CommentWithTrees } from "../../api/types";
-import { conversationItemId, eventItemId, pinnedItemMarker } from "../issue/pins";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { historyLogKey } from "./history-log";
 import { IssuePins } from "./IssuePins";
@@ -48,10 +47,7 @@ test("a pinned comment that quotes two paragraphs is drawn by the first paragrap
   const view = render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <IssuePins
-          dismissed={[pinnedItemMarker(conversationItemId("comment", id))]}
-          issueKey={KEY}
-        />
+        <IssuePins issueKey={KEY} pinnedItems={[{ id, kind: "comment" }]} />
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -91,7 +87,7 @@ test("a pin of an event its reader may no longer see draws no words of it", () =
   const view = render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <IssuePins dismissed={[pinnedItemMarker(eventItemId({ id: 7 }))]} issueKey={KEY} />
+        <IssuePins issueKey={KEY} pinnedItems={[{ id: "7", kind: "event" }]} />
       </MemoryRouter>
     </QueryClientProvider>
   );

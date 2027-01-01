@@ -131,7 +131,7 @@ function stubIssueApi() {
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({
-    "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
+    "CORE-1": { pinned_items: [], last_read_seq: 0, pinned: false, seq: 0 },
   });
   const getIssueCoverage = spyOn(api, "getIssueCoverage").mockResolvedValue({
     gaps: [],

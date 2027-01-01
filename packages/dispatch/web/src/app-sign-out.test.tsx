@@ -540,7 +540,7 @@ test("the same person who signs back in after sign-out can keep a new live draft
     spyOn(api, "listAgentMessages").mockResolvedValue([]),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
   ];
-  answerAgentStates().mockResolvedValue({ unread_replies: 0 });
+  answerAgentStates().mockResolvedValue({ updated: 1 });
   const app = renderApp({
     at: `/agents/${LIVE_SESSION}/live`,
     logout: async () => {
@@ -596,7 +596,7 @@ test("a composer's typed text is not shown to another person signed in from anot
     spyOn(api, "listAgentMessages").mockResolvedValue([]),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
   ];
-  answerAgentStates().mockImplementation(async () => ({ unread_replies: 0 }));
+  answerAgentStates().mockImplementation(async () => ({ updated: 1 }));
   const app = renderApp({
     at: "/agents",
     whoAmI: async () => ({ event_head: "0", kind: "user", login }),

@@ -65,7 +65,6 @@ import type {
 } from "../../api/types";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import * as readersPlace from "../doc/readers-place";
-import { pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
@@ -263,7 +262,7 @@ test("a reader on one of two threads whose events are unread keeps their entry w
             activityFollowing={undefined}
             issue={issue}
             item={undefined}
-            state={{ [KEY]: { dismissed: [], last_read_seq: 99, pinned: false, seq: 0 } }}
+            state={{ [KEY]: { pinned_items: [], last_read_seq: 99, pinned: false, seq: 0 } }}
             visitMark={99}
           />
         </QueryClientProvider>
@@ -318,7 +317,7 @@ test("a turn's Reply sets the writer to reply to that turn", async () => {
       activityFollowing={undefined}
       issue={issue}
       item={undefined}
-      state={{ [KEY]: { dismissed: [], last_read_seq: 99, pinned: false, seq: 0 } }}
+      state={{ [KEY]: { pinned_items: [], last_read_seq: 99, pinned: false, seq: 0 } }}
       visitMark={99}
     />
   );
@@ -546,7 +545,7 @@ function drawHistory(
       activityFollowing={undefined}
       issue={issue}
       item={item === undefined ? undefined : { following: FOLLOWING, id: item }}
-      state={{ [KEY]: { dismissed: [], last_read_seq: visitMark, pinned: false, seq: 0 } }}
+      state={{ [KEY]: { pinned_items: [], last_read_seq: visitMark, pinned: false, seq: 0 } }}
       visitMark={visitMark}
     />
   );
@@ -2050,7 +2049,7 @@ test("a turn past the first 20 entries is drawn by its address, also when the ad
           activityFollowing={undefined}
           issue={issue}
           item={item}
-          state={{ [KEY]: { dismissed: [], last_read_seq: 99999, pinned: false, seq: 0 } }}
+          state={{ [KEY]: { pinned_items: [], last_read_seq: 99999, pinned: false, seq: 0 } }}
           visitMark={99999}
         />
       </QueryClientProvider>
@@ -2626,7 +2625,7 @@ test("a turn its author edited reads edited after its author, and a turn its aut
               activityFollowing={undefined}
               issue={issue}
               item={undefined}
-              state={{ [KEY]: { dismissed: [], last_read_seq: 99, pinned: false, seq: 0 } }}
+              state={{ [KEY]: { pinned_items: [], last_read_seq: 99, pinned: false, seq: 0 } }}
               visitMark={99}
             />
           </OutlineWriterProvider>
@@ -3620,7 +3619,7 @@ describe("the history is the issue's one timeline", () => {
               activityFollowing={undefined}
               issue={{ artifacts: [], key: KEY } as unknown as IssueDetails}
               item={undefined}
-              state={{ [KEY]: { dismissed: [], last_read_seq: 99, pinned: false, seq: 0 } }}
+              state={{ [KEY]: { pinned_items: [], last_read_seq: 99, pinned: false, seq: 0 } }}
               visitMark={99}
             />
           </QueryClientProvider>
@@ -3704,7 +3703,7 @@ describe("the history is the issue's one timeline", () => {
             item={undefined}
             state={{
               [KEY]: {
-                dismissed: [pinnedItemMarker("event:2")],
+                pinned_items: [{ id: "2", kind: "event" }],
                 last_read_seq: 99,
                 pinned: false,
                 seq: 0,
@@ -4284,7 +4283,7 @@ function DetailsAtAddress({ hold }: { hold: AddressHold }): ReactNode {
       <MarginSlotProvider drawer={drawer}>
         <DetailsHistory
           issue={{ artifacts: [], key: KEY, last_seq: 100000 } as unknown as IssueDetails}
-          state={{ [KEY]: { dismissed: [], last_read_seq: 99999, pinned: false, seq: 0 } }}
+          state={{ [KEY]: { pinned_items: [], last_read_seq: 99999, pinned: false, seq: 0 } }}
         />
       </MarginSlotProvider>
     </FollowingReaderActsProvider>

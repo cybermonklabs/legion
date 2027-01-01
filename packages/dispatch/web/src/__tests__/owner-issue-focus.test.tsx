@@ -107,10 +107,7 @@ async function onShell(at: string, body: () => Promise<void>, held: Held) {
         total: 0,
       })),
       spyOn(api, "listProjects").mockResolvedValue([]),
-      answerAgentStates().mockImplementation(async (_session, input) => ({
-        read_through: input.read_through ?? undefined,
-        unread_replies: 0,
-      })),
+      answerAgentStates().mockResolvedValue({ updated: 1 }),
       spyOn(api, "getIssue").mockImplementation(async (key) => {
         const found = [issue, owner].find((each) => each.key === key);
         if (found === undefined) throw new Error(`no row holds the issue ${key}`);

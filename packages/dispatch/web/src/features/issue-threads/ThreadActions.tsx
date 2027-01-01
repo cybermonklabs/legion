@@ -28,7 +28,7 @@ import { writePin } from "../issue/pin-write";
 import {
   type ConversationPinKind,
   conversationItemId,
-  isPinnedConversation,
+  isPinned,
   stateForIssue,
 } from "../issue/pins";
 import {
@@ -59,13 +59,13 @@ const RETRY_NAMES: Record<CommentAction, string> = {
 
 function usePin(issueKey: string, pinId: string | undefined): readonly [boolean, () => void] {
   const queryClient = useQueryClient();
-  const dismissed = stateForIssue(useQuery(userStateQuery()).data, issueKey).dismissed;
-  const pinned = pinId !== undefined && isPinnedConversation(dismissed ?? [], pinId);
+  const { pinned_items } = stateForIssue(useQuery(userStateQuery()).data, issueKey);
+  const pinned = pinId !== undefined && isPinned(pinned_items, pinId);
   const toggle = useCallback(() => {
     if (pinId === undefined) return;
     writePin(queryClient, issueKey, (now) => ({
       id: pinId,
-      op: isPinnedConversation(now, pinId) ? "unpin" : "pin",
+      op: isPinned(now, pinId) ? "unpin" : "pin",
     }));
   }, [issueKey, pinId, queryClient]);
   return [pinned, toggle];

@@ -64,7 +64,6 @@ import {
   queuedWait,
   safeRetryGuidance,
 } from "../conversation/delivery";
-import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import { UNSUBSCRIBE_SENDING } from "../issue/unsubscribe-words";
 import {
   DESKTOP_WIDTH,
@@ -348,7 +347,7 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
 );
 
 function readTo(seq: number): UserState {
-  return { [KEY]: { dismissed: [], last_read_seq: seq, pinned: false, seq: 0 } };
+  return { [KEY]: { pinned_items: [], last_read_seq: seq, pinned: false, seq: 0 } };
 }
 
 const SUBSCRIBER: Subscriber = {
@@ -1492,12 +1491,7 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
   let comments = [suggested];
   const listComments = spyOn(api, "listComments").mockImplementation(async () => comments);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue(readTo(0));
-  const putIssueState = spyOn(api, "putIssueState").mockImplementation(async (_key, input) => ({
-    dismissed: input.dismissed ?? [],
-    last_read_seq: 0,
-    pinned: false,
-    seq: input.seq ?? 0,
-  }));
+  const putIssueState = spyOn(api, "putIssueState").mockResolvedValue({ updated: 1 });
   let resolves = 0;
   const held = Promise.withResolvers<void>();
   const resolveComment = spyOn(api, "resolveComment").mockImplementation(async () => {
@@ -1543,7 +1537,7 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
     await waitFor(() =>
       expect(putIssueState).toHaveBeenCalledWith(
         KEY,
-        { dismissed: [pinnedItemMarker(conversationItemId("comment", "comment-3"))], seq: 1 },
+        { pinned_items: [{ id: "comment-3", kind: "comment" }], seq: 1 },
         keyedAttempt
       )
     );
@@ -4055,7 +4049,7 @@ async function readerLeftAPlace(place: EarlierPlace) {
     names,
     spyOn(api, "getMyState").mockResolvedValue(READ_THROUGH_TWO),
     spyOn(api, "putIssueState").mockResolvedValue({
-      dismissed: [],
+      pinned_items: [],
       last_read_seq: 2,
       pinned: false,
       seq: 1,

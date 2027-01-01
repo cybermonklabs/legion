@@ -44,7 +44,7 @@ import {
 } from "../../theme/shell-classes";
 import { placeInView, whatScrolls } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
-import { isPinnedConversation, stateForIssue } from "../issue/pins";
+import { isPinned, stateForIssue, withIssueState } from "../issue/pins";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { addressNames } from "../refs/agent-registry";
 import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
@@ -435,11 +435,10 @@ export const ConversationTab = memo(function ConversationTab({
   });
   useSendMarkOnce({
     mark: read === undefined ? undefined : { key: `${read.issueKey} ${read.seq}`, value: read },
-    onSuccess: (next, mark) =>
-      replaceQueryData<UserState>(queryClient, ["user-state"], (current) => ({
-        ...current,
-        [mark.issueKey]: next,
-      })),
+    onSuccess: (_updated, mark) =>
+      replaceQueryData<UserState>(queryClient, ["user-state"], (current) =>
+        withIssueState(current, mark.issueKey, { last_read_seq: mark.seq })
+      ),
     request: (mark: { issueKey: string; seq: number }) =>
       issueStateRequest(mark.issueKey, { last_read_seq: mark.seq }),
     shouldSend: read !== undefined && read.seq > lastReadSeq,
@@ -448,9 +447,9 @@ export const ConversationTab = memo(function ConversationTab({
   });
 
   const pinConversation = (id: string) =>
-    writePin(queryClient, issueKey, (dismissed) => ({
+    writePin(queryClient, issueKey, (pinnedItems) => ({
       id,
-      op: isPinnedConversation(dismissed, id) ? "unpin" : "pin",
+      op: isPinned(pinnedItems, id) ? "unpin" : "pin",
     }));
 
   const latestActions: ConversationActions = {
@@ -512,7 +511,7 @@ export const ConversationTab = memo(function ConversationTab({
       issueKey,
       item,
       pendingAction: comment !== undefined && commentActions.pendingActionIds.has(comment.root.id),
-      pinned: isPinnedConversation(issueState.dismissed ?? [], item.id),
+      pinned: isPinned(issueState.pinned_items, item.id),
       register: item.id === newestId && phoneThread === undefined ? registerNewest : undefined,
       sendKey,
       shared,
@@ -677,7 +676,7 @@ export const ConversationTab = memo(function ConversationTab({
                     pendingAction={commentActions.pendingActionIds.has(phoneThread.root.id)}
                     onPin={() => pinConversation(phoneThread.id)}
                     onReply={phone.beginReply}
-                    pinned={isPinnedConversation(issueState.dismissed ?? [], phoneThread.id)}
+                    pinned={isPinned(issueState.pinned_items, phoneThread.id)}
                     register={phoneThreadIsNewest ? registerNewest : undefined}
                     replyDisabled={composerSending}
                     sendKey={sendKey}

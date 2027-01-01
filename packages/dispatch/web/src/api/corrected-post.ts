@@ -230,7 +230,7 @@ const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "machine-logins": "the reader's machine logins",
   me: "the signed-in person's identity, member kind and scopes",
   members: "the administrator's list of people and their member kinds",
-  "me agreements": "the reader's Agree marks: ask ids, answer event ids and times",
+  "me agreements": "the reader's Agree marks: answer event ids",
   "me asks":
     "the reader's counts of asks: numbers, session ids and issue keys, no ask row and no text",
   "project-access": "a project's owner, visibility and access list",

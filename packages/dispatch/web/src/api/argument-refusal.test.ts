@@ -30,7 +30,7 @@ const refusals: readonly Refusal[] = [
   },
   {
     call: (api) => api.markThreadRead("", timestamp, bounds),
-    message: "/api/v1/me/threads/{id}/read has no value for {id}",
+    message: "/api/v2/me/marks has no id for the thread mark",
     method: "markThreadRead",
   },
   {
@@ -40,7 +40,7 @@ const refusals: readonly Refusal[] = [
   },
   {
     call: (api) => api.putDocumentRead("", 3, bounds),
-    message: "/api/v1/me/documents/{id}/read has no value for {id}",
+    message: "/api/v2/me/marks has no id for the artifact mark",
     method: "putDocumentRead",
   },
   {
@@ -50,12 +50,12 @@ const refusals: readonly Refusal[] = [
   },
   {
     call: (api) => api.putIssueState("", { pinned: true }, bounds),
-    message: "/api/v1/me/issues/{key}/state has no value for {key}",
+    message: "/api/v2/me/marks has no id for the issue mark",
     method: "putIssueState",
   },
   {
     call: (api) => api.putAgentState("", { cleared_before: timestamp }, bounds),
-    message: "/api/v1/me/agents/{session_id}/state has no value for {session_id}",
+    message: "/api/v2/me/marks has no id for the agent mark",
     method: "putAgentState",
   },
   {

@@ -19,7 +19,7 @@ import { useNextPageFocus } from "../../hooks/useNextPageFocus";
 import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
 import { linkText } from "../../theme/shell-classes";
 import { writePin } from "../issue/pin-write";
-import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
+import { eventItemId, isPinned, stateForIssue } from "../issue/pins";
 import { AgentName, useAgentText } from "../refs/AgentName";
 
 import { ActivityLine } from "./ActivityLine";
@@ -140,10 +140,10 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   const after = queryContinuation(queryClient, query, String, log, ONE_POPULATION);
 
   const togglePin = (eventId: number) =>
-    writePin(queryClient, issueKey, (dismissed) => ({
-      id: eventItemId({ id: eventId }),
-      op: isPinnedEvent(dismissed, eventId) ? "unpin" : "pin",
-    }));
+    writePin(queryClient, issueKey, (pinnedItems) => {
+      const id = eventItemId({ id: eventId });
+      return { id, op: isPinned(pinnedItems, id) ? "unpin" : "pin" };
+    });
 
   const { onPagePress, pageControlRef, section } = useNextPageFocus({
     hasMore: after.cursor !== undefined,
@@ -201,7 +201,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
               issueKey={issueKey}
               item={item}
               onPin={() => togglePin(item.event.id)}
-              pinned={isPinnedEvent(issueState.dismissed ?? [], item.event.id)}
+              pinned={isPinned(issueState.pinned_items, eventItemId(item.event))}
             />
           ) : (
             <ActivityDivider unread={item.kind === "unread-divider"}>

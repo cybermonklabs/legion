@@ -40,7 +40,7 @@ function answerAgentReads(): () => void {
     spyOn(api, "listAgentMessages").mockResolvedValue([]),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
   ];
-  answerAgentStates().mockImplementation(async () => ({ unread_replies: 0 }));
+  answerAgentStates().mockImplementation(async () => ({ updated: 1 }));
   return () => {
     for (const read of reads) read.mockRestore();
   };
@@ -120,7 +120,7 @@ test("the same person's sign-in from another tab keeps the shell and the words t
 });
 
 function answerIssueReads(): () => void {
-  const state = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
+  const state = { pinned_items: [], last_read_seq: 0, pinned: false, seq: 0 };
   const reads = [
     spyOn(api, "getIssue").mockResolvedValue(issue),
     spyOn(api, "getMyState").mockResolvedValue({ "CORE-1": state }),

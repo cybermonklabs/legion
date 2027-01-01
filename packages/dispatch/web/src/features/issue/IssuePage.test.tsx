@@ -235,7 +235,7 @@ function stubIssuePage(
   nextIssue: IssueDetails,
   asks: IssueAskRow[] = [],
   subscribers: Subscriber[] = [],
-  state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
+  state: UserIssueState = { pinned_items: [], last_read_seq: 0, pinned: false, seq: 0 },
   agents: Agent[] = []
 ): () => void {
   const originalGetIssue = api.getIssue;
@@ -2278,7 +2278,7 @@ test("IssuePage opens the Collaborators tab with the t o chord", async () => {
 test("IssuePage renders a not-found view for an unrecognized tab suffix without fetching the issue", async () => {
   const getIssueSpy = spyOn(api, "getIssue").mockResolvedValue(issue);
   const getMyStateSpy = spyOn(api, "getMyState").mockResolvedValue({
-    "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
+    "CORE-1": { pinned_items: [], last_read_seq: 0, pinned: false, seq: 0 },
   });
   const view = renderIssuePage("/issues/CORE-1/not-a-tab");
 
@@ -2299,7 +2299,7 @@ test("IssuePage renders a not-found view for an unrecognized tab suffix without 
 test("IssuePage renders a not-found view for Threads' addresses without fetching the issue", async () => {
   const getIssueSpy = spyOn(api, "getIssue").mockResolvedValue(issue);
   const getMyStateSpy = spyOn(api, "getMyState").mockResolvedValue({
-    "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
+    "CORE-1": { pinned_items: [], last_read_seq: 0, pinned: false, seq: 0 },
   });
   try {
     for (const path of [
@@ -3134,8 +3134,8 @@ test("IssuePage remounts when switching issues, discarding unsaved local state",
   try {
     api.getIssue = async (key: string) => (key === "CORE-2" ? secondIssue : issue);
     api.getMyState = async () => ({
-      "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
-      "CORE-2": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
+      "CORE-1": { pinned_items: [], last_read_seq: 0, pinned: false, seq: 0 },
+      "CORE-2": { pinned_items: [], last_read_seq: 0, pinned: false, seq: 0 },
     });
     api.getIssueEvents = async () => [];
     api.getIssueSubscribers = async () => [];
@@ -4336,7 +4336,7 @@ test("IssuePage keeps the primary document's chip when no gated step reviews it"
 
 test("IssuePage fills and marks the issue pin when it is pinned", async () => {
   const restore = stubIssuePage(issue, [], [], {
-    dismissed: [],
+    pinned_items: [],
     last_read_seq: 0,
     pinned: true,
     seq: 0,
@@ -4356,8 +4356,7 @@ test("IssuePage fills and marks the issue pin when it is pinned", async () => {
 test("IssuePage's pin refreshes the sidebar's pinned list once the pin is saved", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
-  const saved = { dismissed: [], last_read_seq: 0, pinned: true, seq: 1 };
-  const putIssueState = spyOn(api, "putIssueState").mockResolvedValue(saved);
+  const putIssueState = spyOn(api, "putIssueState").mockResolvedValue({ updated: 1 });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });

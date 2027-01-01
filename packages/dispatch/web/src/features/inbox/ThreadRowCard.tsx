@@ -3,14 +3,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext } from "react";
 
 import { api } from "../../api/client";
-import { myRepliesKey } from "../../api/queries";
-import type { MyReplyRow, UserAgentState } from "../../api/types";
+import { myRepliesKey, userAgentStateQuery } from "../../api/queries";
+import type { MyReplyRow } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
-import { storeAgentState } from "../agents/unread";
 import type { ThreadHeadProps } from "../threads/ThreadHead";
 import { writeFailure } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -26,21 +25,20 @@ import { dismissThreadRow } from "./useInboxDismiss";
 function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNode {
   const queryClient = useQueryClient();
   const left = useContext(RowsLeftContext).has(dismissThreadRow(thread).id);
-  const markRead = useKeyedWrite<UserAgentState | undefined, MyReplyRow>({
+  const markRead = useKeyedWrite({
     label: () => "Thread marked read",
-    method: "PUT",
-    write: async (pressed, bounds) => {
+    method: "PATCH",
+    write: async (pressed: MyReplyRow, bounds) => {
       const read = inboxThreadRow(pressed);
       if (read.kind === "agent") {
-        return api.putAgentState(read.session.id, { read_replies: read.unread_reply_ids }, bounds);
+        await api.putAgentState(read.session.id, { read_replies: read.unread_reply_ids }, bounds);
+        return;
       }
       await api.markThreadRead(pressed.thread_id, pressed.reply.created_at, bounds);
-      return undefined;
     },
-    onSuccess: (state, pressed) => {
-      const read = inboxThreadRow(pressed);
-      if (state !== null && state !== undefined && read.kind === "agent") {
-        storeAgentState(queryClient, read.session.id, state);
+    onSuccess: (_done, pressed) => {
+      if (pressed.kind === "agent") {
+        void queryClient.invalidateQueries({ queryKey: userAgentStateQuery().queryKey });
       }
       return queryClient.invalidateQueries({ queryKey: myRepliesKey });
     },

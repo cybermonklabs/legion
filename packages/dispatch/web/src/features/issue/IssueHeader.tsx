@@ -13,7 +13,6 @@ import {
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
-import { replaceQueryData } from "../../api/query-client";
 import { readWithinBound } from "../../api/read-bound";
 import type {
   Artifact,
@@ -285,7 +284,7 @@ export function IssueHeader({
   const updateState = useKeyedWrite({
     holds: () => ({ keys: [userStateQuery().queryKey] }),
     label: (pinned: boolean) => `${issue.key} ${pinned ? "pinned" : "unpinned"}`,
-    method: "PUT",
+    method: "PATCH",
     write: (pinned: boolean, bounds) => api.putIssueState(issue.key, { pinned }, bounds),
     onSettled: () => {
       pinGuard.release();
@@ -305,13 +304,6 @@ export function IssueHeader({
       queryClient.setQueryData<UserState>(userStateQuery().queryKey, (current) => ({
         ...current,
         [issue.key]: stateForIssue(context?.previous, issue.key),
-      }));
-    },
-    onSuccess: (next) => {
-      if (next === null) return;
-      replaceQueryData<UserState>(queryClient, userStateQuery().queryKey, (current) => ({
-        ...current,
-        [issue.key]: next,
       }));
     },
   });

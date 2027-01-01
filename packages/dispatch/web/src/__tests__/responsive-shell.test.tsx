@@ -5,7 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
-import type { Agent, InboxRow, IssueDetails, UserAgentState, UserAgentStates } from "../api/types";
+import type { Agent, InboxRow, IssueDetails, UserAgentStates } from "../api/types";
 import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
 import { armHeldControl, pressArmed, pressOfWrite, pressWriteOut } from "../components/focus-place";
@@ -17,7 +17,7 @@ import { tabComesBackTo } from "./held-press";
 import { answerMyInbox } from "./network";
 import { statesOf } from "./registry-states";
 import { installResizeObserver } from "./scroll-box";
-import { answerAgentStates } from "./send-answers";
+import { answerAgentStates, type MarksAnswered } from "./send-answers";
 import { test } from "./unmounting-test";
 import { userOnFakeClock } from "./user";
 import "../features/agent-view/AgentConversationPage";
@@ -182,7 +182,7 @@ function renderShellAt(
     },
   ];
   api.getMyState = async () => ({
-    "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
+    "CORE-1": { pinned_items: [], last_read_seq: 0, pinned: false, seq: 0 },
   });
   api.getIssue = readIssue;
   api.getMyInbox = (query) => answerMyInbox(query, waiting);
@@ -322,11 +322,11 @@ function agent(sessionId: string, title: string): Agent {
 const PINS_KEY = "dispatch.agents.pinned:alice";
 
 test("the shell writes the browser's old pins one at a time and forgets the key once they land", async () => {
-  const planner = Promise.withResolvers<UserAgentState>();
+  const planner = Promise.withResolvers<MarksAnswered>();
   const putAgentState = answerAgentStates().mockImplementation(async (session) =>
     session === "planner-session"
       ? planner.promise
-      : { pinned_at: "2026-09-14T12:00:01Z", unread_replies: 0 }
+      : { updated: 1 }
   );
   window.localStorage.setItem(PINS_KEY, JSON.stringify(["planner-session", "reviewer-session"]));
   api.getMyAgentState = async () => ({});
@@ -338,7 +338,7 @@ test("the shell writes the browser's old pins one at a time and forgets the key 
     expect(window.localStorage.getItem(PINS_KEY)).not.toBeNull();
 
     await act(async () => {
-      planner.resolve({ pinned_at: "2026-09-14T12:00:00Z", unread_replies: 0 });
+      planner.resolve({ updated: 1 });
       await planner.promise;
     });
     await waitFor(() => expect(putAgentState).toHaveBeenCalledTimes(2));
@@ -366,7 +366,7 @@ test("a pin write Dispatch refuses leaves the browser's old key as it was", asyn
     if (session === "planner-session") {
       throw new ApiError(400, { code: "AGENT_STATE_INPUT", error: "Dispatch refused it" });
     }
-    return { pinned_at: "2026-09-14T12:00:01Z", unread_replies: 0 };
+    return { updated: 1 };
   });
   window.localStorage.setItem(PINS_KEY, kept);
   api.getMyAgentState = async () => ({});
@@ -390,9 +390,8 @@ test("the shell leaves out an old pin whose id cannot be marked, says nothing of
     if (session === "hidden-session" || pinned !== true) {
       throw new ApiError(400, { code: "INVALID_STATE", error: "this id cannot be marked" });
     }
-    const state = { pinned_at: "2026-09-14T12:00:01Z", unread_replies: 0 };
-    states[session] = state;
-    return state;
+    states[session] = { pinned_at: "2026-09-14T12:00:01Z", unread_replies: 0 };
+    return { updated: 1 };
   });
   const old = ["planner-session", "hidden-session", "reviewer-session"];
   window.localStorage.setItem(PINS_KEY, JSON.stringify(old));
@@ -426,7 +425,7 @@ test("an old pin that Dispatch cannot judge now holds the later ones back until 
     if (session === "waiting-session" && silent) {
       throw new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "the listener is silent" });
     }
-    return { pinned_at: "2026-09-14T12:00:01Z", unread_replies: 0 };
+    return { updated: 1 };
   });
   window.localStorage.setItem(
     PINS_KEY,
@@ -468,7 +467,7 @@ test("an old pin refused for good after one landed stays in the browser's old ke
     if (session === "refused-session") {
       throw new ApiError(403, { code: "FORBIDDEN", error: "Dispatch refused it" });
     }
-    return { pinned_at: "2026-09-14T12:00:01Z", unread_replies: 0 };
+    return { updated: 1 };
   });
   window.localStorage.setItem(
     PINS_KEY,
@@ -506,11 +505,11 @@ for (const [name, left, asked] of [
   ],
 ] as const) {
   test(name, async () => {
-    const planner = Promise.withResolvers<UserAgentState>();
+    const planner = Promise.withResolvers<MarksAnswered>();
     const putAgentState = answerAgentStates().mockImplementation(async (session) =>
       session === "planner-session"
         ? planner.promise
-        : { pinned_at: "2026-09-14T12:00:01Z", unread_replies: 0 }
+        : { updated: 1 }
     );
     window.localStorage.setItem(
       PINS_KEY,
@@ -525,7 +524,7 @@ for (const [name, left, asked] of [
       else window.localStorage.setItem(PINS_KEY, left);
 
       await act(async () => {
-        planner.resolve({ pinned_at: "2026-09-14T12:00:00Z", unread_replies: 0 });
+        planner.resolve({ updated: 1 });
         await planner.promise;
       });
       await onFakeClock(() => jump(50));

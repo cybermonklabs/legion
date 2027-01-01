@@ -21,7 +21,7 @@ import { watchMoves } from "../../__tests__/laid-out-rows";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
-  type AskSnoozeMark,
+  type MarksAnswered,
   answerAskAnswers,
   answerAskHandOns,
   answerAskSnoozes,
@@ -1158,7 +1158,7 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
   },
   "a refused Snooze": (ys) => {
     const x = askX();
-    const snoozed = Promise.withResolvers<AskSnoozeMark>();
+    const snoozed = Promise.withResolvers<MarksAnswered>();
     const snoozeAsk = answerAskSnoozes().mockReturnValue(snoozed.promise);
     const getAsk = mockAskReads([x, ...ys]);
     return {

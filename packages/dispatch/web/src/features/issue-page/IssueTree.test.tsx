@@ -11860,12 +11860,7 @@ test.each([
 
 test("a read that drops the focused row after a pin of another issue landed leaves the focus on the page's body and scrolls nothing", async () => {
   const states = spyOn(api, "getMyState").mockResolvedValue({});
-  const pinned = spyOn(api, "putIssueState").mockResolvedValue({
-    dismissed: [],
-    last_read_seq: 0,
-    pinned: false,
-    seq: 1,
-  });
+  const pinned = spyOn(api, "putIssueState").mockResolvedValue({ updated: 1 });
   try {
     await expectDropLeavesBody("after a pin of another issue landed", async (_user, client) => {
       const landed = Promise.withResolvers<void>();

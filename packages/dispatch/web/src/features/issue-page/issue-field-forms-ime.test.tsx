@@ -25,7 +25,7 @@ const issue: IssueDetails = {
   status: "todo",
 };
 
-const state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
+const state: UserIssueState = { pinned_items: [], last_read_seq: 0, pinned: false, seq: 0 };
 
 function BlockedByRow(): ReactNode {
   const [draft, setDraft] = useState("");

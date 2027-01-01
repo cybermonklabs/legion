@@ -1,3 +1,4 @@
+import type { MarkUpdatesV2 } from "@legion/contracts/dispatch-api-v2";
 import { Button, Icon } from "@legion/design/ui";
 import {
   createContext,
@@ -11,7 +12,6 @@ import {
 } from "react";
 
 import { agreementRequest } from "../../api/client";
-import type { Result } from "../../api/paths";
 import type { MyAnswerRow, MyAnswerToken } from "../../api/types";
 import { controlPadding } from "../../components/control-names";
 import { heldPress } from "../../components/held-press";
@@ -129,18 +129,11 @@ function useClaimedRefusal(
 function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }): ReactNode {
   const view = useContext(DoneViewContext);
   const drawn = useDrawn(true);
-  const write = useKeyedWrite<
-    Result<"/api/v1/asks/{id}/agreement", "put">,
-    AgreePress,
-    unknown,
-    AgreePress,
-    AgreePress
-  >({
+  const write = useKeyedWrite<MarkUpdatesV2, AgreePress, unknown, AgreePress, AgreePress>({
     ...agreeWrite,
     inline: () => drawn.current === true && "claim",
     label: (press) => (press.agreed ? "Answer agreed" : "Agree taken off"),
-    request: (press) =>
-      agreementRequest(press.askId, { agreed: press.agreed, answer_event_id: press.eventId }),
+    request: (press) => agreementRequest(press.eventId, press.agreed),
   });
   const stood = view?.marks.byEvent.get(answer.event_id)?.current === true;
   const pressedHere = (sent: AgreePress) => sent.eventId === answer.event_id;

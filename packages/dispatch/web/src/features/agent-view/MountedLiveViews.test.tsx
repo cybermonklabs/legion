@@ -172,11 +172,7 @@ afterEach(() => {
 });
 
 function mockDispatch(agentState: UserAgentStates = {}): Mock<typeof api.putAgentState> {
-  const putAgentState = answerAgentStates().mockImplementation(async (_session, input) => ({
-    cleared_before: input.cleared_before ?? undefined,
-    read_through: input.read_through ?? undefined,
-    unread_replies: 0,
-  }));
+  const putAgentState = answerAgentStates().mockResolvedValue({ updated: 1 });
   const { listAgentStates, listAgents } = answerRegistry(() => registry);
   spies.push(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "sami" }),

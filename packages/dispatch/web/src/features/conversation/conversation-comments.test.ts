@@ -323,7 +323,7 @@ test("an open thread keeps its reply field across a page boundary and a failed n
   );
   const client = newQueryClient();
   const view = render(
-    tab({ "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 } }, true, client)
+    tab({ "CORE-1": { pinned_items: [], last_read_seq: 0, pinned: false, seq: 0 } }, true, client)
   );
 
   try {
@@ -393,7 +393,7 @@ test("a carried-only thread receives corrections and loses deleted words even wh
   const client = newQueryClient();
   const query = conversationCommentsQuery("CORE-1");
   const view = render(
-    tab({ "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 } }, true, client)
+    tab({ "CORE-1": { pinned_items: [], last_read_seq: 0, pinned: false, seq: 0 } }, true, client)
   );
   try {
     const body = await screen.findByText(root.body);

@@ -37,7 +37,6 @@ import type { RetypeOutcome } from "../doc/editor";
 import { ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { issueAsk } from "../inbox/inbox-fixture";
-import { pinnedItemMarker } from "../issue/pins";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { DetailsDrawerShell, detailsDrawerClient } from "../issue-page/details-drawer-fixture";
 import { type MarginFill, useFillMarginSlot } from "../issue-page/margin-slot";
@@ -4143,9 +4142,9 @@ test("Answer and Comments stay scoped through the answer's refresh, and Pinned r
   queryClient.setQueryData(scopedKey, [askRow(unanchoredAsk), ...openRows]);
   queryClient.setQueryData(["user-state"], {
     [issue.key]: {
-      dismissed: [pinnedItemMarker(`ask:${answered.id}`)],
       last_read_seq: 0,
       pinned: false,
+      pinned_items: [{ id: answered.id, kind: "ask" }],
       seq: 0,
     },
   });

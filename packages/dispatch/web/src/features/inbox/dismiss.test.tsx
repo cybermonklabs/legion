@@ -19,6 +19,7 @@ import {
   answerAskSnoozes,
   answerInboxDismisses,
   answerInboxDismissesByType,
+  type MarksAnswered,
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -46,7 +47,7 @@ import {
   dismissesThread,
   dismissRefusalText,
   dismissThreadRow,
-  inboxDismissBody,
+  inboxDismissRequest,
   useInboxDismiss,
 } from "./useInboxDismiss";
 import { useInboxSelection } from "./useInboxSelection";
@@ -57,7 +58,9 @@ beforeAll(async () => {
 
 inPhoneLayoutByDefault();
 
-const SEEN = { version: replyRow("c1").version };
+function dismissal(id: string) {
+  return { dismissed: true, id, kind: "thread", version: replyRow("c1").version };
+}
 
 const restores: { mockRestore: () => void }[] = [];
 
@@ -93,44 +96,50 @@ function rowIds(): string[] {
 test("the body names either the rows with what the page drew in each or the list's narrowing with its read mark", () => {
   const reply = replyRow("c1");
   const agent = plannerAgentRow();
-  expect(inboxDismissBody({ rows: [dismissThreadRow(reply), dismissThreadRow(agent)] })).toEqual({
-    seen_replies: {
-      "agent:message-1": { newest_reply: "reply-1", unread_replies: ["reply-1"] },
-      "reply:c1": { version: reply.version },
-    },
-    threads: ["reply:c1", "agent:message-1"],
+  const rows = [dismissThreadRow(reply), dismissThreadRow(agent)];
+  expect(inboxDismissRequest({ rows }).body).toEqual({
+    items: [
+      dismissal("c1"),
+      {
+        dismissed: true,
+        id: "message-1",
+        kind: "message",
+        newest_reply: "reply-1",
+        unread_replies: ["reply-1"],
+      },
+    ],
   });
-  expect(inboxDismissBody({ restore: true, rows: [dismissThreadRow(reply)] })).toEqual({
-    restore: true,
-    threads: ["reply:c1"],
+  expect(inboxDismissRequest({ restore: true, rows }).body).toEqual({
+    items: [
+      { dismissed: false, id: "c1", kind: "thread" },
+      { dismissed: false, id: "message-1", kind: "message" },
+    ],
   });
-  expect(inboxDismissBody({ filters: {}, through: AS_OF })).toEqual({
-    dismiss_through: AS_OF,
-    kind: ["reply", "agent"],
+  expect(inboxDismissRequest({ filters: {}, through: AS_OF })).toMatchObject({
+    body: { filter: { kind: ["reply", "agent"] }, set: { dismissed_through: AS_OF } },
+    path: "/api/v2/me/marks",
   });
-  expect(inboxDismissBody({ filters: { type: ["reply"] }, through: AS_OF })).toEqual({
-    dismiss_through: AS_OF,
-    type: ["comment", "message", "agent"],
+  expect(inboxDismissRequest({ filters: { type: ["reply"] }, through: AS_OF })).toMatchObject({
+    body: { set: { dismissed_through: AS_OF } },
+    path: "/api/v2/me/marks?type=comment%2Cmessage%2Cagent",
   });
 });
 
 test("a press under the narrowing changes the threads the list answers at or before its mark", () => {
-  const body = inboxDismissBody({ filters: {}, through: AS_OF });
+  const press = { filters: {}, through: AS_OF };
   const row = replyRow("c1");
-  expect(dismissesThread(row, body)).toBe(true);
+  expect(dismissesThread(row, press)).toBe(true);
   expect(
-    dismissesThread({ ...row, reply: { ...row.reply, created_at: "2026-10-12T03:00:00Z" } }, body)
+    dismissesThread({ ...row, reply: { ...row.reply, created_at: "2026-10-12T03:00:00Z" } }, press)
   ).toBe(false);
-  expect(dismissesThread(row, inboxDismissBody({ rows: [dismissThreadRow(row)] }))).toBe(true);
-  expect(dismissesThread(row, inboxDismissBody({ rows: [dismissThreadRow(replyRow("c9"))] }))).toBe(
-    false
-  );
+  expect(dismissesThread(row, { rows: [dismissThreadRow(row)] })).toBe(true);
+  expect(dismissesThread(row, { rows: [dismissThreadRow(replyRow("c9"))] })).toBe(false);
 });
 
 test("the row's Dismiss sends the row's own id and drawn version and takes it out of the list at once", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
-  const settle = Promise.withResolvers<{ dismissed: number }>();
+  const settle = Promise.withResolvers<MarksAnswered>();
   dismissed.mockReturnValue(settle.promise);
   renderInbox(seeded([replyRow("c1"), replyRow("c9")]));
 
@@ -139,11 +148,8 @@ test("the row's Dismiss sends the row's own id and drawn version and takes it ou
   await user.click(control as HTMLElement);
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c9"]));
-  expect(dismissed.mock.calls[0]?.[0]).toEqual({
-    seen_replies: { "reply:c1": SEEN },
-    threads: ["reply:c1"],
-  });
-  settle.resolve({ dismissed: 1 });
+  expect(dismissed.mock.calls[0]?.[0]).toEqual({ items: [dismissal("c1")] });
+  settle.resolve({ updated: 1 });
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
 });
 
@@ -162,7 +168,7 @@ test.each([
   },
 ] as const)("$title", async ({ action, busy, restore }) => {
   const user = userEvent.setup();
-  const answer = Promise.withResolvers<{ dismissed: number }>();
+  const answer = Promise.withResolvers<MarksAnswered>();
   const dismissed = answerInboxDismisses().mockReturnValue(answer.promise);
   const thread = replyRow("c1");
   const client = seeded(restore ? [] : [thread]);
@@ -195,7 +201,7 @@ test.each([
     await pressHeld(user, button, { name, sent: () => dismissed.mock.calls.length });
     expect(button).toHaveAccessibleName(`${busy}: Root`);
   } finally {
-    await act(async () => answer.resolve({ dismissed: 1 }));
+    await act(async () => answer.resolve({ updated: 1 }));
     view.unmount();
     client.clear();
   }
@@ -208,7 +214,7 @@ test.each([
   "on the Inbox, a keyboard $action keeps the focus off the page body while it runs",
   async ({ address, restore }) => {
     const user = userEvent.setup();
-    const answer = Promise.withResolvers<{ dismissed: number }>();
+    const answer = Promise.withResolvers<MarksAnswered>();
     const dismissed = answerInboxDismisses().mockReturnValue(answer.promise);
     const rows = [replyRow("c1"), replyRow("c9")];
     const client = seeded(restore ? [] : rows);
@@ -236,7 +242,7 @@ test.each([
       expect(document.activeElement?.tagName).not.toBe("BODY");
     } finally {
       stopFocusFixup();
-      await act(async () => answer.resolve({ dismissed: 1 }));
+      await act(async () => answer.resolve({ updated: 1 }));
     }
   }
 );
@@ -253,7 +259,7 @@ test.each([
   },
 ])("$title", async ({ hasNext }) => {
   const user = userEvent.setup();
-  const answer = Promise.withResolvers<{ dismissed: number }>();
+  const answer = Promise.withResolvers<MarksAnswered>();
   const dismissed = answerInboxDismisses().mockReturnValue(answer.promise);
   const rows = [replyRow("c1"), ...(hasNext ? [replyRow("c9", { subject: "Second thread" })] : [])];
   const client = seeded(rows);
@@ -273,7 +279,7 @@ test.each([
     expect(landing).toHaveFocus();
   } finally {
     stopFocusFixup();
-    await act(async () => answer.resolve({ dismissed: 1 }));
+    await act(async () => answer.resolve({ updated: 1 }));
     cleanup();
     client.clear();
   }
@@ -282,7 +288,7 @@ test.each([
 test("Dismiss on a Comment row and on an approval's thread row sends each row's reply: id", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
-  dismissed.mockResolvedValue({ dismissed: 1 });
+  dismissed.mockResolvedValue({ updated: 1 });
   restores.push(spyOn(api, "getAsk").mockReturnValue(new Promise<never>(() => {})));
   renderInbox(
     seeded([
@@ -304,8 +310,8 @@ test("Dismiss on a Comment row and on an approval's thread row sends each row's 
   await user.click(dismissOf("reply:a1"));
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(2));
   expect(dismissed.mock.calls.map(([body]) => body)).toEqual([
-    { seen_replies: { "reply:c1": SEEN }, threads: ["reply:c1"] },
-    { seen_replies: { "reply:a1": SEEN }, threads: ["reply:a1"] },
+    { items: [dismissal("c1")] },
+    { items: [dismissal("a1")] },
   ]);
 });
 
@@ -327,7 +333,7 @@ function clickDetails(): { details: number[]; stop: () => void } {
 test("a double click on a row's Dismiss sends one dismiss, though its second click lands on the Dismiss of the row that moved up", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
-  const landing = Promise.withResolvers<{ dismissed: number }>();
+  const landing = Promise.withResolvers<MarksAnswered>();
   dismissed.mockReturnValue(landing.promise);
   const clicks = clickDetails();
   try {
@@ -342,12 +348,12 @@ test("a double click on a row's Dismiss sends one dismiss, though its second cli
     expect(rowIds()).toEqual(["reply:c9"]);
 
     await act(async () => {
-      landing.resolve({ dismissed: 1 });
+      landing.resolve({ updated: 1 });
     });
     await afterFrameAndTasks();
     await afterFrameAndTasks();
     expect(dismissed.mock.calls.map((call) => call[0])).toEqual([
-      { seen_replies: { "reply:c1": SEEN }, threads: ["reply:c1"] },
+      { items: [dismissal("c1")] },
     ]);
   } finally {
     clicks.stop();
@@ -357,7 +363,7 @@ test("a double click on a row's Dismiss sends one dismiss, though its second cli
 test("a Dismiss clicked after the pointer moved, and one pressed with Enter, each dismiss their own row", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
-  const landing = Promise.withResolvers<{ dismissed: number }>();
+  const landing = Promise.withResolvers<MarksAnswered>();
   dismissed.mockReturnValue(landing.promise);
   const clicks = clickDetails();
   try {
@@ -373,14 +379,11 @@ test("a Dismiss clicked after the pointer moved, and one pressed with Enter, eac
     expect(clicks.details).toEqual([1, 1, 0]);
 
     await act(async () => {
-      landing.resolve({ dismissed: 1 });
+      landing.resolve({ updated: 1 });
     });
     await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(3));
     expect(dismissed.mock.calls.map((call) => call[0])).toEqual(
-      ["reply:c1", "reply:c5", "reply:c9"].map((id) => ({
-        seen_replies: { [id]: SEEN },
-        threads: [id],
-      }))
+      ["c1", "c5", "c9"].map((id) => ({ items: [dismissal(id)] }))
     );
   } finally {
     clicks.stop();
@@ -405,6 +408,38 @@ test("a refused dismiss puts the row back where it stood and says so", async () 
   expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
 });
 
+test("a Dismiss of three threads, one of them gone, says so, drops the gone row and keeps the other two selected for one more press", async () => {
+  const user = userEvent.setup();
+  const dismissed = answerInboxDismisses()
+    .mockRejectedValueOnce(
+      new ApiError(404, { code: "THREAD_NOT_FOUND", error: "no thread has the id c5" })
+    )
+    .mockResolvedValue({ updated: 2 });
+  const rows = ["c1", "c5", "c9"].map((id) => replyRow(id, { subject: `Thread ${id}` }));
+  renderInbox(seeded(rows));
+  await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c5", "reply:c9"]));
+  spyOn(api, "listMyReplies").mockResolvedValue(
+    threadsRead(rows.filter(({ thread_id }) => thread_id !== "c5"))
+  );
+  for (const { subject } of rows) {
+    await user.click(screen.getByRole("checkbox", { name: `Select ${subject}` }));
+  }
+  await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
+
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Could not dismiss 3 threads: one of them is gone, or you can no longer read it. Press Dismiss again for the rest."
+  );
+  await screen.findByText("2 selected");
+  expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
+
+  await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
+  await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(2));
+  expect(dismissed.mock.calls.map(([body]) => body)).toEqual([
+    { items: [dismissal("c1"), dismissal("c5"), dismissal("c9")] },
+    { items: [dismissal("c1"), dismissal("c9")] },
+  ]);
+});
+
 test("below the split width a dismiss refused from the reading view's head is said where the reader is", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
@@ -424,7 +459,7 @@ test("below the split width a dismiss refused from the reading view's head is sa
 
 test("below the split width a keyboard Dismiss in the reading view gives the focus to the Dismiss of the thread the view moves to", async () => {
   const user = userEvent.setup();
-  const answer = Promise.withResolvers<{ dismissed: number }>();
+  const answer = Promise.withResolvers<MarksAnswered>();
   const dismissed = answerInboxDismisses().mockReturnValue(answer.promise);
   const client = seeded([replyRow("c1"), replyRow("c9")]);
   renderInbox(client);
@@ -448,7 +483,7 @@ test("below the split width a keyboard Dismiss in the reading view gives the foc
     expect(next).toHaveFocus();
   } finally {
     stopFocusFixup();
-    await act(async () => answer.resolve({ dismissed: 1 }));
+    await act(async () => answer.resolve({ updated: 1 }));
     cleanup();
     client.clear();
   }
@@ -544,7 +579,7 @@ test("a read of either view or the count asked while a dismiss is out waits for 
   );
   restores.push(listMyReplies);
   const dismissed = answerInboxDismisses();
-  const answer = Promise.withResolvers<{ dismissed: number }>();
+  const answer = Promise.withResolvers<MarksAnswered>();
   dismissed.mockReturnValue(answer.promise);
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
@@ -586,7 +621,7 @@ test("a read of either view or the count asked while a dismiss is out waits for 
   server.inbox = [replyRow("c9"), replyRow("c5")];
   server.dismissed = [replyRow("c1")];
   await act(async () => {
-    answer.resolve({ dismissed: 1 });
+    answer.resolve({ updated: 1 });
     await settle();
   });
   await waitFor(() => expect(listMyReplies.mock.calls.length).toBeGreaterThan(reads));
@@ -626,7 +661,7 @@ function renderSelection() {
 
 test("a Dismiss Dispatch took names its row until the page no longer draws it", async () => {
   const dismissed = answerInboxDismisses();
-  const answer = Promise.withResolvers<{ dismissed: number }>();
+  const answer = Promise.withResolvers<MarksAnswered>();
   dismissed.mockReturnValue(answer.promise);
   const { id, result } = renderSelection();
   act(() => result.current.dismissRows([dismissThreadRow(replyRow("c1"))]));
@@ -634,7 +669,7 @@ test("a Dismiss Dispatch took names its row until the page no longer draws it", 
   expect(result.current.dismissedHere(id)).toBe(true);
 
   await act(async () => {
-    answer.resolve({ dismissed: 1 });
+    answer.resolve({ updated: 1 });
     await settle();
   });
   act(() => result.current.forgetDismissed((drawn) => drawn === id));
@@ -672,7 +707,7 @@ test("a thread somebody else starts while a dismiss is out shows once the dismis
   );
   restores.push(listMyReplies);
   const dismissed = answerInboxDismisses();
-  const answer = Promise.withResolvers<{ dismissed: number }>();
+  const answer = Promise.withResolvers<MarksAnswered>();
   dismissed.mockReturnValue(answer.promise);
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
@@ -734,7 +769,7 @@ test("a thread somebody else starts while a dismiss is out shows once the dismis
   expect(client.isMutating()).toBe(1);
 
   await act(async () => {
-    answer.resolve({ dismissed: 1 });
+    answer.resolve({ updated: 1 });
     await settle();
   });
   await waitFor(() => expect(client.isMutating()).toBe(0));
@@ -744,7 +779,7 @@ test("a thread somebody else starts while a dismiss is out shows once the dismis
 test("`e` dismisses the thread row in hand and does nothing on an ask", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
-  const settle = Promise.withResolvers<{ dismissed: number }>();
+  const settle = Promise.withResolvers<MarksAnswered>();
   dismissed.mockReturnValue(settle.promise);
   const ask = issueAsk({ id: "ask-1", question: "Which approach?" });
   renderInbox(seeded([replyRow("c1")], [ask]));
@@ -759,13 +794,10 @@ test("`e` dismisses the thread row in hand and does nothing on an ask", async ()
   act(() => threadRow?.focus());
   await user.keyboard("e");
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
-  expect(dismissed.mock.calls[0]?.[0]).toEqual({
-    seen_replies: { "reply:c1": SEEN },
-    threads: ["reply:c1"],
-  });
+  expect(dismissed.mock.calls[0]?.[0]).toEqual({ items: [dismissal("c1")] });
   expect(rowIds()).not.toContain("reply:c1");
   await act(async () => {
-    settle.resolve({ dismissed: 1 });
+    settle.resolve({ updated: 1 });
   });
 });
 
@@ -788,7 +820,7 @@ test.each([
   },
 ])("$title", async ({ hasNext, scrollerOutOfSight }) => {
   const user = userEvent.setup();
-  const answer = Promise.withResolvers<{ dismissed: number }>();
+  const answer = Promise.withResolvers<MarksAnswered>();
   const dismissed = answerInboxDismisses().mockReturnValue(answer.promise);
   const client = seeded([replyRow("c1"), ...(hasNext ? [replyRow("c9")] : [])]);
   renderInbox(client);
@@ -825,7 +857,7 @@ test.each([
     expect(landing).toHaveFocus();
   } finally {
     stopFocusFixup();
-    await act(async () => answer.resolve({ dismissed: 1 }));
+    await act(async () => answer.resolve({ updated: 1 }));
     cleanup();
     client.clear();
   }
@@ -844,8 +876,8 @@ test.each([
   },
 ])("$title", async ({ leaves }) => {
   const user = userEvent.setup();
-  const answer = Promise.withResolvers<{ dismissed: number }>();
-  const landing = Promise.withResolvers<{ dismissed: number }>();
+  const answer = Promise.withResolvers<MarksAnswered>();
+  const landing = Promise.withResolvers<MarksAnswered>();
   const dismissed = answerInboxDismisses()
     .mockReturnValueOnce(answer.promise)
     .mockReturnValue(landing.promise);
@@ -897,7 +929,7 @@ test.each([
   } finally {
     await showReads?.();
     stopFocusFixup();
-    await act(async () => landing.resolve({ dismissed: 1 }));
+    await act(async () => landing.resolve({ updated: 1 }));
     cleanup();
     client.clear();
   }
@@ -915,7 +947,7 @@ test.each([
   },
 ])("$title", async ({ leaves }) => {
   const user = userEvent.setup();
-  const answer = Promise.withResolvers<{ dismissed: number }>();
+  const answer = Promise.withResolvers<MarksAnswered>();
   const dismissed = answerInboxDismisses().mockReturnValue(answer.promise);
   const client = seeded([replyRow("c1")]);
   renderInbox(client);
@@ -948,7 +980,7 @@ test.each([
     if (leaves) expect(newMessage).toHaveFocus();
     else expect(screen.getByRole("region", { name: "Inbox list" })).toHaveFocus();
   } finally {
-    await act(async () => answer.resolve({ dismissed: 1 }));
+    await act(async () => answer.resolve({ updated: 1 }));
     cleanup();
     stopFocusFixup();
     client.clear();
@@ -967,7 +999,7 @@ test.each([
   },
 ])("$title", async ({ hasNext }) => {
   const user = userEvent.setup();
-  const answer = Promise.withResolvers<{ dismissed: number }>();
+  const answer = Promise.withResolvers<MarksAnswered>();
   const dismissed = answerInboxDismisses().mockReturnValue(answer.promise);
   const client = seeded([replyRow("c1"), ...(hasNext ? [replyRow("c9")] : [])]);
   renderInbox(client);
@@ -992,7 +1024,7 @@ test.each([
     }
   } finally {
     stopFocusFixup();
-    await act(async () => answer.resolve({ dismissed: 1 }));
+    await act(async () => answer.resolve({ updated: 1 }));
     cleanup();
     client.clear();
   }
@@ -1001,7 +1033,7 @@ test.each([
 test("the bulk bar offers Snooze for the asks among the selection and Dismiss for the threads", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
-  const settle = Promise.withResolvers<{ dismissed: number }>();
+  const settle = Promise.withResolvers<MarksAnswered>();
   dismissed.mockReturnValue(settle.promise);
   const ask = issueAsk({ id: "ask-1", question: "Which approach?" });
   renderInbox(seeded([replyRow("c1")], [ask]));
@@ -1021,18 +1053,15 @@ test("the bulk bar offers Snooze for the asks among the selection and Dismiss fo
 
   await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
   await waitFor(() => expect(rowIds()).not.toContain("reply:c1"));
-  expect(dismissed.mock.calls[0]?.[0]).toEqual({
-    seen_replies: { "reply:c1": SEEN },
-    threads: ["reply:c1"],
-  });
+  expect(dismissed.mock.calls[0]?.[0]).toEqual({ items: [dismissal("c1")] });
   await act(async () => {
-    settle.resolve({ dismissed: 1 });
+    settle.resolve({ updated: 1 });
   });
 });
 
 test("Dismiss selected threads hands the focus on at its press", async () => {
   const user = userEvent.setup();
-  const answer = Promise.withResolvers<{ dismissed: number }>();
+  const answer = Promise.withResolvers<MarksAnswered>();
   const dismiss = answerInboxDismisses().mockReturnValue(answer.promise);
   const client = seeded([replyRow("c1")]);
   const stopFixup = emulateChromiumFocusFixup();
@@ -1048,7 +1077,7 @@ test("Dismiss selected threads hands the focus on at its press", async () => {
     const empty = await screen.findByRole("region", { name: "Inbox empty state" });
     await waitFor(() => expect(empty).toHaveFocus());
   } finally {
-    await act(async () => answer.resolve({ dismissed: 1 }));
+    await act(async () => answer.resolve({ updated: 1 }));
     cleanup();
     stopFixup();
     client.clear();
@@ -1058,7 +1087,7 @@ test("Dismiss selected threads hands the focus on at its press", async () => {
 test("Select all over the Inbox's own read names every row of the group by id and drawn version", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
-  dismissed.mockResolvedValue({ dismissed: 2 });
+  dismissed.mockResolvedValue({ updated: 2 });
   renderInbox(seeded([replyRow("c1"), replyRow("c9")]));
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
@@ -1070,15 +1099,14 @@ test("Select all over the Inbox's own read names every row of the group by id an
   await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
   expect(dismissed.mock.calls[0]?.[0]).toEqual({
-    seen_replies: { "reply:c1": SEEN, "reply:c9": SEEN },
-    threads: ["reply:c1", "reply:c9"],
+    items: [dismissal("c1"), dismissal("c9")],
   });
 });
 
 test("Select all in Done's paged list sends the narrowing with its Dismissed read's mark", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
-  dismissed.mockResolvedValue({ dismissed: 2 });
+  dismissed.mockResolvedValue({ updated: 2 });
   const client = seeded([]);
   client.setQueryData(dismissedThreadsQuery().queryKey, {
     pageParams: [undefined],
@@ -1100,9 +1128,8 @@ test("Select all in Done's paged list sends the narrowing with its Dismissed rea
   await pressBar(user, "Move to Inbox selected threads");
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
   expect(dismissed.mock.calls[0]?.[0]).toEqual({
-    dismiss_through: AS_OF,
-    kind: ["reply", "agent"],
-    restore: true,
+    filter: { kind: ["reply", "agent"] },
+    set: { dismissed: false, dismissed_through: AS_OF },
   });
 });
 
@@ -1124,16 +1151,18 @@ function seededDone(askType: "question" | "decision" | "approval" = "question"):
   return client;
 }
 
+const MOVED_BACK = { filter: {}, set: { dismissed: false, dismissed_through: AS_OF } };
+
 async function moveAllToInbox(
   address: string,
   listed: readonly string[],
   askType: "question" | "decision" | "approval" = "question"
-): Promise<{ body: unknown; by: "kind" | "type" }> {
+): Promise<{ body: unknown; types?: string }> {
   const user = userEvent.setup();
   const byKind = answerInboxDismisses();
   const byType = answerInboxDismissesByType();
-  byKind.mockResolvedValue({ dismissed: listed.length });
-  byType.mockResolvedValue({ dismissed: listed.length });
+  byKind.mockResolvedValue({ updated: listed.length });
+  byType.mockResolvedValue({ updated: listed.length });
   renderInbox(seededDone(askType), address);
   await waitFor(() => expect(rowIds()).toEqual([...listed]));
   const first = document.querySelector<HTMLElement>(`[data-inbox-row="${listed[0]}"]`);
@@ -1145,8 +1174,8 @@ async function moveAllToInbox(
   await waitFor(() => expect(byKind.mock.calls.length + byType.mock.calls.length).toBe(1));
   const typed = byType.mock.calls[0];
   return typed === undefined
-    ? { body: byKind.mock.calls[0]?.[0], by: "kind" }
-    : { body: typed[0], by: "type" };
+    ? { body: byKind.mock.calls[0]?.[0] }
+    : { body: typed[1], types: typed[0] };
 }
 
 test.each([
@@ -1162,16 +1191,16 @@ test.each([
   "Select all in Done under %s moves only the drawn types back",
   async (_case, address, listed, types) => {
     expect(await moveAllToInbox(address, listed)).toEqual({
-      body: { dismiss_through: AS_OF, restore: true, type: [...types] },
-      by: "type",
+      body: MOVED_BACK,
+      types: types.join(","),
     });
   }
 );
 
 test("Done keeps an answered Decision thread under Decision and restores only Decision threads", async () => {
   expect(await moveAllToInbox("/?show=done&type=decision", ["reply:ask-1"], "decision")).toEqual({
-    body: { dismiss_through: AS_OF, restore: true, type: ["decision"] },
-    by: "type",
+    body: MOVED_BACK,
+    types: "decision",
   });
 });
 
@@ -1186,8 +1215,13 @@ test.each([
   "Select all in Done with Assignee = %s moves the selected rows back by id",
   async (_case, address, listed) => {
     expect(await moveAllToInbox(address, listed)).toEqual({
-      body: { restore: true, threads: [...listed] },
-      by: "kind",
+      body: {
+        items: listed.map((id) => ({
+          dismissed: false,
+          id: id.replace("reply:", ""),
+          kind: "thread",
+        })),
+      },
     });
   }
 );
@@ -1199,8 +1233,7 @@ test.each([
   "Select all in Done with no Type and Assignee = %s sends the narrowing",
   async (_case, address) => {
     expect(await moveAllToInbox(address, ["reply:c1", "reply:ask-1"])).toEqual({
-      body: { dismiss_through: AS_OF, kind: ["reply", "agent"], restore: true },
-      by: "kind",
+      body: { ...MOVED_BACK, filter: { kind: ["reply", "agent"] } },
     });
   }
 );
@@ -1209,7 +1242,7 @@ test("Select all in Done under Threads sends all three server types", async () =
   const user = userEvent.setup();
   const byKind = answerInboxDismisses();
   const byType = answerInboxDismissesByType();
-  byType.mockResolvedValue({ dismissed: 2 });
+  byType.mockResolvedValue({ updated: 2 });
   const client = seeded([]);
   client.setQueryData(dismissedThreadsQuery().queryKey, {
     pageParams: [undefined],
@@ -1230,11 +1263,7 @@ test("Select all in Done under Threads sends all three server types", async () =
   await screen.findByText("Every row selected");
   await pressBar(user, "Move to Inbox selected threads");
   await waitFor(() => expect(byType).toHaveBeenCalledTimes(1));
-  expect(byType.mock.calls[0]?.[0]).toEqual({
-    dismiss_through: AS_OF,
-    restore: true,
-    type: ["comment", "message", "agent"],
-  });
+  expect(byType.mock.calls[0]?.slice(0, 2)).toEqual(["comment,message,agent", MOVED_BACK]);
   expect(byKind).not.toHaveBeenCalled();
 });
 
@@ -1245,7 +1274,7 @@ test("an old server's 404 refuses the Move to Inbox by type and puts the rows ba
   byType.mockRejectedValue(
     new ApiError(404, {
       code: "NOT_FOUND",
-      error: "no route for POST /api/v1/me/inbox/dismiss-by-type",
+      error: "no route for PATCH /api/v2/me/marks",
     })
   );
   const client = seeded([]);
@@ -1335,7 +1364,7 @@ test("a dismissal the reader stopped says it may have been made, not that it was
   const user = userOnFakeClock();
   const dismissed = answerInboxDismisses();
   dismissed.mockRejectedValue(
-    new NetworkError("/api/v1/me/inbox/dismiss", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/me/marks", new TypeError("Failed to fetch"))
   );
   const client = seeded([replyRow("c1"), replyRow("c9")]);
   renderInbox(client);
@@ -1359,7 +1388,7 @@ test("a move back to the Inbox the reader stopped says it may have been made", a
   const user = userOnFakeClock();
   const dismissed = answerInboxDismisses();
   dismissed.mockRejectedValue(
-    new NetworkError("/api/v1/me/inbox/dismiss", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/me/marks", new TypeError("Failed to fetch"))
   );
   const client = seeded([]);
   client.setQueryData(dismissedThreadsQuery().queryKey, {
@@ -1389,7 +1418,7 @@ test("a move back to the Inbox the reader stopped says it may have been made", a
 
 test("a bulk snooze the reader stopped says it may have been saved, not that it was refused", async () => {
   const snoozes = answerAskSnoozes().mockRejectedValue(
-    new NetworkError("/api/v2/me/marks/ask/ask-1", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/me/marks", new TypeError("Failed to fetch"))
   );
   restores.push(snoozes);
   const ask = issueAsk({ id: "ask-1", question: "Which approach?" });

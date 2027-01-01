@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { MarkUpdatesV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   hashKey,
   QueryClient,
@@ -60,7 +61,7 @@ beforeAll(async () => {
 
 const issue: IssueDetails = { ...marginIssue, last_seq: 250, status: "todo" };
 
-const state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
+const state: UserIssueState = { pinned_items: [], last_read_seq: 0, pinned: false, seq: 0 };
 
 function useBothCallers() {
   const first = useIssueHeaderWrites(issue, state);
@@ -509,7 +510,7 @@ test("a read of the state asked while the pin is out does not put back the unpin
   });
   const wrapper = signedInWrapper(client);
   const { getMyState, reads } = holdStateReads();
-  const pinSave = Promise.withResolvers<UserIssueState>();
+  const pinSave = Promise.withResolvers<MarkUpdatesV2>();
   const putIssueState = spyOn(api, "putIssueState").mockReturnValue(pinSave.promise);
   const hook = renderHook(() => useIssueHeaderWrites(issue, state), { wrapper });
   try {
@@ -529,7 +530,7 @@ test("a read of the state asked while the pin is out does not put back the unpin
     await waitFor(() => expect(getMyState).toHaveBeenCalledTimes(2));
 
     await act(async () => {
-      pinSave.resolve(pinnedState);
+      pinSave.resolve({ updated: 1 });
     });
     await waitFor(() => expect(hook.result.current.pin.isSuccess).toBe(true));
     await act(async () => {
@@ -558,7 +559,7 @@ test("a read of the state asked while the pin is out waits for its answer, and t
   });
   const wrapper = signedInWrapper(client);
   const { getMyState, reads } = holdStateReads();
-  const pinSave = Promise.withResolvers<UserIssueState>();
+  const pinSave = Promise.withResolvers<MarkUpdatesV2>();
   const putIssueState = spyOn(api, "putIssueState").mockReturnValue(pinSave.promise);
   const { asked, stop } = readsAsked(client, userStateQuery().queryKey);
   const hook = renderHook(usePagePin, { wrapper });
@@ -587,7 +588,7 @@ test("a read of the state asked while the pin is out waits for its answer, and t
     expect(hook.result.current.shown.pinned).toBe(true);
 
     await act(async () => {
-      pinSave.resolve(pinnedState);
+      pinSave.resolve({ updated: 1 });
     });
     await waitFor(() => expect(getMyState).toHaveBeenCalledTimes(2));
     getMyState.mockResolvedValue({ [issue.key]: after });

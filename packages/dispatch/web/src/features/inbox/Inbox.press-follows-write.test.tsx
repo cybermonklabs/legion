@@ -9,7 +9,7 @@ import { pickNamed } from "../../__tests__/list-picks";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
 import {
-  type AskSnoozeMark,
+  type MarksAnswered,
   answerAskAnswers,
   answerAskDeclines,
   answerAskHandOns,
@@ -281,7 +281,7 @@ const MAY_TAKES: Record<MayTakeKind, () => MayTake> = {
     const x = inboxIssue("ask-a", "CORE-1", "Which approach?");
     const y = inboxIssue("ask-b", "CORE-2", "Which format?");
     const later = inboxIssue("ask-later", "CORE-3", "Already snoozed", { snoozed_until: soon() });
-    const saved = Promise.withResolvers<AskSnoozeMark>();
+    const saved = Promise.withResolvers<MarksAnswered>();
     let until = "";
     const snoozeAsk = answerAskSnoozes().mockImplementation((_id, { snoozed_until }) => {
       until = snoozed_until;
@@ -738,7 +738,7 @@ test("below the column's width, the bar's Snooze of the open row that may have b
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => [...served]);
   const getAsk = mockAskReads([x, y, later]);
   const getIssue = mockIssueReads();
-  const saved = Promise.withResolvers<AskSnoozeMark>();
+  const saved = Promise.withResolvers<MarksAnswered>();
   let until = "";
   const snoozeAsk = answerAskSnoozes().mockImplementation((_id, { snoozed_until }) => {
     until = snoozed_until;

@@ -399,9 +399,9 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
     spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "getMyState").mockResolvedValue({
       "CORE-1": {
-        dismissed: pins.map((pin) => `pinned_items:${pin}`),
         last_read_seq: 0,
         pinned: false,
+        pinned_items: pins.map(pinnedItemOf),
         seq: 1,
       },
     }),

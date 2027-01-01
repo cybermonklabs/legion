@@ -28,7 +28,7 @@ function headEvent(seq: number): DispatchEvent {
 }
 
 function issueState(lastReadSeq: number): UserIssueState {
-  return { dismissed: [], last_read_seq: lastReadSeq, pinned: false, seq: 0 };
+  return { pinned_items: [], last_read_seq: lastReadSeq, pinned: false, seq: 0 };
 }
 
 const OUTLINE_READS = ["asks", "comments", "issue-messages"] as const;
@@ -58,9 +58,7 @@ test("the end on screen for a second writes the mark once, and nothing when it i
     async (): Promise<UserState> => ({ "CORE-1": issueState(stored) })
   );
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([headEvent(7)]);
-  const putIssueState = answerIssueStates().mockImplementation(async (_key, input) =>
-    issueState(input.last_read_seq ?? 0)
-  );
+  const putIssueState = answerIssueStates().mockResolvedValue({ updated: 1 });
   try {
     const unread = drawMark();
     await waitFor(() =>
@@ -114,9 +112,7 @@ test("the end on screen writes nothing until the outline holds its reads, and th
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([headEvent(7)]);
   const comments = Promise.withResolvers<CommentWithTrees[]>();
   const listComments = spyOn(api, "listComments").mockReturnValue(comments.promise);
-  const putIssueState = answerIssueStates().mockImplementation(async (_key, input) =>
-    issueState(input.last_read_seq ?? 0)
-  );
+  const putIssueState = answerIssueStates().mockResolvedValue({ updated: 1 });
   try {
     const page = drawMark(["comments"]);
     await waitFor(() =>

@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type { MarkV2 } from "@legion/contracts/dispatch-api-v2";
 import { onlineManager, QueryClient, type QueryKey } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: Back must change the query without moving the pointer resting over the row, which user-event's click would move.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
@@ -27,7 +28,6 @@ import type {
   Comment,
   DisplayTree,
   IssueDetails,
-  MyAgreementsResponse,
   MyAnswerRow,
   MyAnswersResponse,
   MyRepliesResponse,
@@ -39,12 +39,13 @@ import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/rou
 import { appKeymap } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
 import {
+  SHIP_ANSWER,
+  agreementMark,
   answerEntry,
   answeredAsk,
   answersPage,
   dismissedAskThread,
   replyEntry,
-  SHIP_ANSWER,
   throughToken,
 } from "./done-fixture";
 import { installInboxApiMocks, mockCommentThreadReads, selectWords } from "./inbox-fixture";
@@ -93,7 +94,7 @@ function dismissedPage(rows: readonly MyReplyRow[]): MyRepliesResponse {
   };
 }
 
-const NO_MARKS: MyAgreementsResponse = { limit: 200, offset: 0, rows: [], total: 0 };
+const NO_MARKS: readonly MarkV2[] = [];
 
 function doneReads({
   answers,
@@ -104,7 +105,7 @@ function doneReads({
   answers: () => Promise<MyAnswersResponse> | MyAnswersResponse;
   dismissed?: readonly MyReplyRow[];
   issue?: (key: string) => Promise<IssueDetails>;
-  marks?: MyAgreementsResponse | Error;
+  marks?: readonly MarkV2[] | Error;
 }) {
   restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
   restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage(dismissed)));
@@ -325,22 +326,14 @@ test("a presses Agree and r presses Change answer on the focused answered row", 
   restores.push(
     spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
   );
-  const agreements = answerAgreements().mockImplementation(async (id, body) => ({
-    agreed: body.agreed === true,
-    agreed_at: "2026-10-08T07:00:00Z",
-    answer_event_id: body.answer_event_id ?? 0,
-    ask_id: id,
-  }));
+  const agreements = answerAgreements().mockResolvedValue({ updated: 1 });
   const { unmount } = renderInbox("/?show=done");
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
     row("ask-1").focus();
     await user.keyboard("a");
     await waitFor(() => expect(agreements).toHaveBeenCalledTimes(1));
-    expect(agreements.mock.calls[0]?.slice(0, 2)).toEqual([
-      "ask-1",
-      { agreed: true, answer_event_id: 101 },
-    ]);
+    expect(agreements.mock.calls[0]?.slice(0, 2)).toEqual(["101", { agreed: true }]);
     row("ask-1").focus();
     await user.keyboard("r");
     const view = await screen.findByTestId("inbox-reading-view");
@@ -363,33 +356,13 @@ test("in Done, a after a press of the column's Agree takes the mark off, and r f
   doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
   restores.push(
     spyOn(api, "listMyAgreements").mockImplementation(async () =>
-      agreed
-        ? {
-            limit: 200,
-            offset: 0,
-            rows: [
-              {
-                agreed_at: "2026-10-08T07:00:00Z",
-                answer_at: SHIP_ANSWER.at,
-                answer_event_id: 101,
-                ask_id: "ask-1",
-                current: true,
-              },
-            ],
-            total: 1,
-          }
-        : NO_MARKS
+      agreed ? [agreementMark(101)] : NO_MARKS
     ),
     spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
   );
-  const agreements = answerAgreements().mockImplementation(async (id, body) => {
-    agreed = body.agreed === true;
-    return {
-      agreed,
-      agreed_at: "2026-10-08T07:00:00Z",
-      answer_event_id: body.answer_event_id ?? 0,
-      ask_id: id,
-    };
+  const agreements = answerAgreements().mockImplementation(async (_id, body) => {
+    agreed = body.agreed;
+    return { updated: 1 };
   });
   restores.push(agreements);
   const { unmount } = renderInbox("/?show=done");
@@ -896,20 +869,7 @@ test("the record draws each answer's chosen options from their trees, its text, 
           event_id: 101,
         }),
       ]),
-    marks: {
-      limit: 200,
-      offset: 0,
-      rows: [
-        {
-          agreed_at: "2026-10-08T04:00:00Z",
-          answer_at: SHIP_ANSWER.at,
-          answer_event_id: 101,
-          ask_id: "ask-1",
-          current: true,
-        },
-      ],
-      total: 1,
-    },
+    marks: [agreementMark(101)],
   });
   restores.push(
     spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
@@ -1229,28 +1189,12 @@ test("a mark made through a personal token draws no Agreed and leaves Agree unpr
           event_id: 100,
         }),
       ]),
-    marks: {
-      limit: 200,
-      offset: 0,
-      rows: [
-        {
-          agreed_at: "2026-10-08T04:00:00Z",
-          answer_at: SHIP_ANSWER.at,
-          answer_event_id: 101,
-          ask_id: "ask-1",
-          current: true,
-          through_token: { session: "session-agent", token_name: "ship-bot" },
-        },
-        {
-          agreed_at: "2026-10-08T02:30:00Z",
-          answer_at: earlier,
-          answer_event_id: 100,
-          ask_id: "ask-1",
-          current: false,
-        },
-      ],
-      total: 2,
-    },
+    marks: [
+      agreementMark(101, {
+        through_token: { session: "session-agent", token_name: "ship-bot" },
+      }),
+      agreementMark(100, { current: false }),
+    ],
   });
   restores.push(
     spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
@@ -2622,7 +2566,7 @@ test("in Done, a change kept after its thread went back stays when the reader ed
   const width = widenToReadingPane();
   const user = userEvent.setup();
   const reads = answeredWithDismissedThread();
-  const agreements = answerAgreements().mockImplementation(async () => ({ agreed: true }) as never);
+  const agreements = answerAgreements().mockResolvedValue({ updated: 1 });
   restores.push(agreements);
   const { queryClient, unmount } = renderInbox("/?show=done");
   try {

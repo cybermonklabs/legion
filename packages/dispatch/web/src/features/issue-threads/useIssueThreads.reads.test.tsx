@@ -2022,7 +2022,7 @@ function issueEvent(seq: number, created_at: string): DispatchEvent {
 }
 
 function issueState(lastReadSeq: number): UserIssueState {
-  return { dismissed: [], last_read_seq: lastReadSeq, pinned: false, seq: 0 };
+  return { pinned_items: [], last_read_seq: lastReadSeq, pinned: false, seq: 0 };
 }
 
 function writtenBy(
@@ -2232,9 +2232,7 @@ test("All draws the issue read mark's unread dot on an ask row as on a thread ro
 
 test("All's newest row on screen for a second marks the issue read through its newest event, and Waiting on me marks nothing", async () => {
   const viewport = installIntersectionObserver();
-  const putIssueState = answerIssueStates().mockImplementation(async (_key, input) =>
-    issueState(input.last_read_seq ?? 0)
-  );
+  const putIssueState = answerIssueStates().mockResolvedValue({ updated: 1 });
   try {
     const client = seededClient({
       comments: [commentThread("c-5", 5), commentThread("c-4", 4)],
@@ -2283,9 +2281,7 @@ test("All's newest row on screen for a second marks the issue read through its n
 
 test("the newest row a pixel inside the list's lower edge marks nothing read, and marks the issue read once it is in view", async () => {
   const viewport = installIntersectionObserver();
-  const putIssueState = answerIssueStates().mockImplementation(async (_key, input) =>
-    issueState(input.last_read_seq ?? 0)
-  );
+  const putIssueState = answerIssueStates().mockResolvedValue({ updated: 1 });
   try {
     const client = seededClient({ comments: [commentThread("c-5", 5), commentThread("c-4", 4)] });
     readSeeds(client);
@@ -2312,9 +2308,7 @@ test("the newest row a pixel inside the list's lower edge marks nothing read, an
 
 test("while a refresh of the cached list fails, All marks nothing read, and marks the issue read once a refresh answers", async () => {
   const viewport = installIntersectionObserver();
-  const putIssueState = answerIssueStates().mockImplementation(async (_key, input) =>
-    issueState(input.last_read_seq ?? 0)
-  );
+  const putIssueState = answerIssueStates().mockResolvedValue({ updated: 1 });
   const comments = [commentThread("c-5", 5), commentThread("c-4", 4)];
   const refresh = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
   try {
@@ -2389,9 +2383,7 @@ test("a refresh of the cached list that fails keeps every row, says so with Retr
 
 test("a refresh that fails while Show more waits keeps its line, Retry and no read mark after the older page loads, until a read of the first page answers", async () => {
   const viewport = installIntersectionObserver();
-  const putIssueState = answerIssueStates().mockImplementation(async (_key, input) =>
-    issueState(input.last_read_seq ?? 0)
-  );
+  const putIssueState = answerIssueStates().mockResolvedValue({ updated: 1 });
   const refreshed = Promise.withResolvers<CommentThreadPage>();
   let first = () => refreshed.promise;
   const reads = spyOn(api, "listCommentThreads").mockImplementation(async (_key, input) =>
@@ -2938,9 +2930,7 @@ test("away from the top of the list, Jump to latest counts the rows since the is
 test("while one read of the list has failed, All draws no read mark and marks nothing read", async () => {
   const viewport = installIntersectionObserver();
   const missing = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
-  const putIssueState = answerIssueStates().mockImplementation(async (_key, input) =>
-    issueState(input.last_read_seq ?? 0)
-  );
+  const putIssueState = answerIssueStates().mockResolvedValue({ updated: 1 });
   try {
     const client = seededClient({});
     client.removeQueries({ queryKey: issueCommentThreadsQuery(ISSUE.key).queryKey });

@@ -19,7 +19,7 @@ import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { statesOf } from "../../__tests__/registry-states";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
-  type AskSnoozeMark,
+  type MarksAnswered,
   answerAskAnswers,
   answerAskHandOns,
   answerAskSnoozes,
@@ -3210,7 +3210,7 @@ test("a question in no document is today's card", async () => {
 
 test("the head's Snooze writes through the list's snooze writes, so the list keeps the row the column is on", async () => {
   const user = userEvent.setup();
-  const held = Promise.withResolvers<AskSnoozeMark>();
+  const held = Promise.withResolvers<MarksAnswered>();
   const snoozeAsk = answerAskSnoozes().mockImplementation(() => held.promise);
   const { snoozesOut, view } = renderPane({ ask: issueAsk() });
 
@@ -3219,7 +3219,7 @@ test("the head's Snooze writes through the list's snooze writes, so the list kee
     await pickIn(user, () => snooze, "Tomorrow");
     await waitFor(() => expect(snoozesOut.at(-1)).toEqual(["ask-a"]));
   } finally {
-    held.resolve({ snoozed_until: "2026-10-31T09:00:00Z" });
+    held.resolve({ updated: 1 });
     view.unmount();
     snoozeAsk.mockRestore();
   }
@@ -3235,7 +3235,7 @@ function renderRepliedQuestion(): { ask: InboxRow; view: ReturnType<typeof rende
 
 test("an open question the reader replied to offers Snooze, which snoozes the question", async () => {
   const user = userEvent.setup();
-  const snoozeAsk = answerAskSnoozes().mockResolvedValue({ snoozed_until: "2026-10-31T09:00:00Z" });
+  const snoozeAsk = answerAskSnoozes().mockResolvedValue({ updated: 1 });
   const { ask, view } = renderRepliedQuestion();
   try {
     const snooze = await screen.findByRole("button", { name: /^Snooze CORE-1/ });

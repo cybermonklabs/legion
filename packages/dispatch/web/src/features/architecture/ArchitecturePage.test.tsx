@@ -421,7 +421,6 @@ test("a component note replaces a standalone issue query and keeps an inline que
   const sentence = "See dispatch://issues?label=example in the examples.";
   const prose = `The **SPA**.\n\n${standalone}\n\n${sentence}`;
   answerRequests(
-    http.get("/api/v1/me/state", () => Response.json({})),
     http.get("/api/v2/issues", ({ request }) => {
       const params = new URL(request.url).searchParams;
       const items =

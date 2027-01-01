@@ -17,7 +17,7 @@ import {
   signedInClient,
 } from "../../__tests__/reloaded-write";
 import {
-  type AskSnoozeMark,
+  type MarksAnswered,
   answerAskSnoozes,
   answerAskUnsnoozes,
   answerRoute,
@@ -65,7 +65,7 @@ function snoozedUntil(rows: readonly InboxRow[] | undefined): (string | null)[] 
 
 test("a read of the Inbox asked while a snooze is out waits for its answer, and never brings the row back out of Snoozed", async () => {
   const served = { rows: [issueAsk({ id: "ask-1" })] };
-  const snooze = Promise.withResolvers<AskSnoozeMark>();
+  const snooze = Promise.withResolvers<MarksAnswered>();
   const snoozeAsk = answerAskSnoozes().mockReturnValue(snooze.promise);
   const { client, getInbox, hook } = renderBesideInbox(served, () => useAskSnooze("ask-1"));
   try {
@@ -85,7 +85,7 @@ test("a read of the Inbox asked while a snooze is out waits for its answer, and 
 
     served.rows = [issueAsk({ id: "ask-1", snoozed_until: UNTIL }), issueAsk({ id: "ask-2" })];
     await act(async () => {
-      snooze.resolve({ snoozed_until: UNTIL });
+      snooze.resolve({ updated: 1 });
       await settle();
     });
     await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(1));
@@ -98,9 +98,9 @@ test("a read of the Inbox asked while a snooze is out waits for its answer, and 
 
 test("a read of the Inbox asked while a bulk snooze is out waits until the last of its asks is decided", async () => {
   const served = { rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })] };
-  const answers = new Map<string, ReturnType<typeof Promise.withResolvers<AskSnoozeMark>>>();
+  const answers = new Map<string, ReturnType<typeof Promise.withResolvers<MarksAnswered>>>();
   answerAskSnoozes().mockImplementation((id) => {
-    const answer = Promise.withResolvers<AskSnoozeMark>();
+    const answer = Promise.withResolvers<MarksAnswered>();
     answers.set(id, answer);
     return answer.promise;
   });
@@ -122,7 +122,7 @@ test("a read of the Inbox asked while a bulk snooze is out waits until the last 
 
     served.rows = [issueAsk({ id: "ask-1", snoozed_until: UNTIL }), issueAsk({ id: "ask-2" })];
     await act(async () => {
-      answers.get("ask-1")?.resolve({ snoozed_until: UNTIL });
+      answers.get("ask-1")?.resolve({ updated: 1 });
       await settle();
     });
     expect(getInbox).toHaveBeenCalledTimes(1);
@@ -161,7 +161,7 @@ function userStateEvent(login: string, changed: readonly string[]): DispatchEven
 
 test("a read of the Inbox held behind a snooze goes on the snooze's own event, and shows a question asked meanwhile before its answer", async () => {
   const served = { rows: [issueAsk({ id: "ask-1" })] };
-  const snooze = Promise.withResolvers<AskSnoozeMark>();
+  const snooze = Promise.withResolvers<MarksAnswered>();
   const snoozeAsk = answerAskSnoozes().mockReturnValue(snooze.promise);
   const { client, getInbox, hook } = renderBesideInbox(served, () => useAskSnooze("ask-1"));
   const readInboxAgain = () => {
@@ -201,7 +201,7 @@ test("a read of the Inbox held behind a snooze goes on the snooze's own event, a
     expect(hook.result.current.write.pending).toBe(true);
 
     await act(async () => {
-      snooze.resolve({ snoozed_until: UNTIL });
+      snooze.resolve({ updated: 1 });
       await settle();
     });
     await waitFor(() => expect(hook.result.current.write.pending).toBe(false));
@@ -215,9 +215,9 @@ test("a read of the Inbox held behind a snooze goes on the snooze's own event, a
 
 test("a read of the Inbox held behind a bulk snooze goes once as many snooze events as asks have come, and shows a question asked meanwhile before their answers", async () => {
   const served = { rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })] };
-  const answers = new Map<string, ReturnType<typeof Promise.withResolvers<AskSnoozeMark>>>();
+  const answers = new Map<string, ReturnType<typeof Promise.withResolvers<MarksAnswered>>>();
   answerAskSnoozes().mockImplementation((id) => {
-    const answer = Promise.withResolvers<AskSnoozeMark>();
+    const answer = Promise.withResolvers<MarksAnswered>();
     answers.set(id, answer);
     return answer.promise;
   });
@@ -265,8 +265,8 @@ test("a read of the Inbox held behind a bulk snooze goes once as many snooze eve
     expect(hook.result.current.write.pending).toBe(true);
 
     await act(async () => {
-      answers.get("ask-1")?.resolve({ snoozed_until: UNTIL });
-      answers.get("ask-2")?.resolve({ snoozed_until: UNTIL });
+      answers.get("ask-1")?.resolve({ updated: 1 });
+      answers.get("ask-2")?.resolve({ updated: 1 });
       await settle();
     });
     expect(await submitted).toEqual({ failed: [] });
@@ -278,10 +278,10 @@ test("a read of the Inbox held behind a bulk snooze goes once as many snooze eve
   }
 });
 
-function heldSnoozeAnswers(): Map<string, (answer: AskSnoozeMark) => void> {
-  const answers = new Map<string, (answer: AskSnoozeMark) => void>();
+function heldSnoozeAnswers(): Map<string, (answer: MarksAnswered) => void> {
+  const answers = new Map<string, (answer: MarksAnswered) => void>();
   answerAskSnoozes().mockImplementation((id) => {
-    const answer = Promise.withResolvers<AskSnoozeMark>();
+    const answer = Promise.withResolvers<MarksAnswered>();
     answers.set(id, answer.resolve);
     return answer.promise;
   });
@@ -535,14 +535,14 @@ test("a snooze past its deadline takes its own event 5 s after its answer, and a
 });
 
 interface SnoozeVerdict {
-  readonly resolve: (answer: AskSnoozeMark) => void;
+  readonly resolve: (answer: MarksAnswered) => void;
   readonly reject: (refusal: unknown) => void;
 }
 
 function heldSnoozeVerdicts(): Map<string, SnoozeVerdict> {
   const verdicts = new Map<string, SnoozeVerdict>();
   answerAskSnoozes().mockImplementation((id) => {
-    const verdict = Promise.withResolvers<AskSnoozeMark>();
+    const verdict = Promise.withResolvers<MarksAnswered>();
     verdicts.set(id, verdict);
     return verdict.promise;
   });
@@ -592,7 +592,7 @@ test("a snooze Dispatch refuses waits for no event, and the next snooze event en
     await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
 
     await act(async () => {
-      verdicts.get("ask-2")?.resolve({ snoozed_until: UNTIL });
+      verdicts.get("ask-2")?.resolve({ updated: 1 });
       await settle();
     });
     await waitFor(() => expect(hook.result.current.write.second.pending).toBe(false));
@@ -626,7 +626,7 @@ test("a refused snooze puts back its own ask's moment alone, and keeps the momen
 
     served.rows = [issueAsk({ id: "ask-1", snoozed_until: UNTIL }), issueAsk({ id: "ask-2" })];
     await act(async () => {
-      verdicts.get("ask-1")?.resolve({ snoozed_until: UNTIL });
+      verdicts.get("ask-1")?.resolve({ updated: 1 });
       await settle();
     });
     await waitFor(() => expect(hook.result.current.write.first.pending).toBe(false));
@@ -709,7 +709,7 @@ async function snoozeRefusedAfterLostAnswer(
     await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
 
     await act(async () => {
-      verdicts.get("ask-2")?.resolve({ snoozed_until: UNTIL });
+      verdicts.get("ask-2")?.resolve({ updated: 1 });
       await settle();
     });
     await waitFor(() => expect(hook.result.current.write.second.pending).toBe(false));
@@ -762,7 +762,7 @@ test("a bulk snooze waits for no event of an ask Dispatch refused, and the next 
 
     await act(async () => {
       verdicts.get("ask-1")?.reject(refusal());
-      verdicts.get("ask-2")?.resolve({ snoozed_until: UNTIL });
+      verdicts.get("ask-2")?.resolve({ updated: 1 });
       await settle();
     });
     expect(await submitted).toEqual({
@@ -793,7 +793,7 @@ test("a bulk snooze waits for no event of an ask Dispatch refused, and the next 
     await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
 
     await act(async () => {
-      verdicts.get("ask-3")?.resolve({ snoozed_until: UNTIL });
+      verdicts.get("ask-3")?.resolve({ updated: 1 });
       await settle();
     });
     await waitFor(() => expect(hook.result.current.write.one.pending).toBe(false));
@@ -811,11 +811,11 @@ test("a settled snooze reads the reader's ask counts again, taken or refused, an
   const getMyInbox = spyOn(api, "getMyInbox").mockImplementation((query) =>
     answerMyInbox(query, 1)
   );
-  const taken = Promise.withResolvers<AskSnoozeMark>();
+  const taken = Promise.withResolvers<MarksAnswered>();
   const snoozeAsk = answerAskSnoozes()
     .mockReturnValueOnce(taken.promise)
     .mockRejectedValueOnce(refusal())
-    .mockResolvedValue({ snoozed_until: UNTIL });
+    .mockResolvedValue({ updated: 1 });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
       <SnoozeWrites>{children}</SnoozeWrites>
@@ -840,7 +840,7 @@ test("a settled snooze reads the reader's ask counts again, taken or refused, an
     });
     expect(getMyInbox).toHaveBeenCalledTimes(1);
     await act(async () => {
-      taken.resolve({ snoozed_until: UNTIL });
+      taken.resolve({ updated: 1 });
       await settle();
     });
     await waitFor(() => expect(getMyInbox).toHaveBeenCalledTimes(2));
@@ -923,7 +923,7 @@ test("nothing went out: a snooze a reload interrupted before its request went ou
       )
     ).toBeInTheDocument();
     expect(within(corner).queryByRole("alert")).toBeNull();
-    const landed = Promise.withResolvers<AskSnoozeMark>();
+    const landed = Promise.withResolvers<MarksAnswered>();
     snoozed.mockImplementation(() => landed.promise);
     await userEvent
       .setup()
@@ -934,7 +934,7 @@ test("nothing went out: a snooze a reload interrupted before its request went ou
     expect(asked).toEqual(body);
     expect(bounds).toEqual(keyedAttempt);
     expect(bounds?.key).toBe(key);
-    await act(async () => landed.resolve({ snoozed_until: UNTIL }));
+    await act(async () => landed.resolve({ updated: 1 }));
     await waitFor(() => expect(screen.queryByText(S4_SNOOZE)).toBeNull());
     expect(screen.queryByTestId("pending-writes")).toBeNull();
   } finally {
@@ -973,14 +973,14 @@ test("unknown outcome: a snooze a reload interrupted after its request went out 
       within(corner).getByText(/^Not confirmed: Ask snoozed — it may have been saved\./)
     ).toBeInTheDocument();
     expect(within(corner).queryByRole("alert")).toBeNull();
-    const landed = Promise.withResolvers<AskSnoozeMark>();
+    const landed = Promise.withResolvers<MarksAnswered>();
     snoozed.mockImplementation(() => landed.promise);
     await userEvent
       .setup()
       .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(snoozed).toHaveBeenCalledTimes(2));
     expect(snoozed.mock.calls[1]?.[2].key).toBe(key);
-    await act(async () => landed.resolve({ snoozed_until: UNTIL }));
+    await act(async () => landed.resolve({ updated: 1 }));
     await waitFor(() => expect(screen.queryByText(S3_SNOOZE)).toBeNull());
     expect(screen.queryByTestId("pending-writes")).toBeNull();
   } finally {

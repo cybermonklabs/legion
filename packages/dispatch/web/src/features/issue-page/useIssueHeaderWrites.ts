@@ -10,8 +10,7 @@ import {
 import { landIssueWrite, mergeIssue } from "../../api/issue-cache";
 import { useKeyedMutationState } from "../../api/pending-writes";
 import { userStateQuery } from "../../api/queries";
-import { replaceQueryData } from "../../api/query-client";
-import type { Issue, IssueDetails, UserIssueState, UserState } from "../../api/types";
+import type { Issue, IssueDetails } from "../../api/types";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   type IssueStatusMove,
@@ -54,7 +53,7 @@ export interface IssueHeaderWrites {
   readonly drafts: IssueDrafts;
   readonly updateIssue: KeyedWriteResult<Issue, IssueFieldsSave, unknown>;
   readonly labels: KeyedWriteResult<Issue, IssueLabelsSave, unknown>;
-  readonly pin: KeyedWriteResult<UserIssueState, IssuePinSave, PinRollback>;
+  readonly pin: KeyedWriteResult<MarkUpdatesV2, IssuePinSave, PinRollback>;
   readonly pinGuard: SubmitGuard;
   readonly togglePin: () => void;
   readonly releaseClaim: KeyedWriteResult<Issue, string, unknown>;
@@ -149,7 +148,7 @@ export function useIssueHeaderWrites(
   const pin = useKeyedWrite({
     holds: () => ({ keys: [userStateQuery().queryKey] }),
     label: ({ issueKey, pinned }: IssuePinSave) => `${issueKey} ${pinned ? "pinned" : "unpinned"}`,
-    method: "PUT",
+    method: "PATCH",
     write: ({ issueKey, pinned }, bounds) => api.putIssueState(issueKey, { pinned }, bounds),
     onSettled: () => {
       pinGuard.release();
@@ -170,13 +169,6 @@ export function useIssueHeaderWrites(
       queryClient.setQueryData<UserState>(userStateQuery().queryKey, (current) => ({
         ...current,
         [issueKey]: stateForIssue(context?.previous, issueKey),
-      }));
-    },
-    onSuccess: (next, { issueKey }) => {
-      if (next === null) return;
-      replaceQueryData<UserState>(queryClient, userStateQuery().queryKey, (current) => ({
-        ...current,
-        [issueKey]: next,
       }));
     },
   });

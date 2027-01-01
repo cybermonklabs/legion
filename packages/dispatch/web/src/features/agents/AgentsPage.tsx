@@ -22,8 +22,8 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
-import { agentMessagesQuery, userAgentStateQuery } from "../../api/queries";
-import { invalidateWaitingForPaused } from "../../api/query-client";
+import { agentMessagesQuery, agentStateQuery, userAgentStateQuery } from "../../api/queries";
+import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type {
   Agent,
@@ -139,7 +139,7 @@ import { useAgentPinWrite, usePinnedAgents } from "./pins";
 import { matchingSelection, selectionSummary, toggleMatching } from "./selection";
 import { BroadcastFoot } from "./ui/BroadcastFoot";
 import { GroupHeading } from "./ui/GroupHeading";
-import { storeAgentState, unreadRepliesLabel, useMarkRepliesRead, useUnreadAtOpen } from "./unread";
+import { unreadRepliesLabel, useMarkRepliesRead, useUnreadAtOpen } from "./unread";
 import { useAgentPods } from "./useAgentPods";
 
 /** Who a row's messages go to, as the delivery lines draw it: the row's own session, through
@@ -400,7 +400,7 @@ function AgentMessageList({
 }): ReactNode {
   const queryClient = useQueryClient();
   const messages = useQuery(agentMessagesQuery(agent.session_id));
-  const agentState = useQuery(userAgentStateQuery());
+  const agentState = useQuery(agentStateQuery(agent.session_id));
   const [showOlder, setShowOlder] = useState(false);
   const [showCleared, setShowCleared] = useState(false);
   // A retry's hold through this conversation's read, and why that read has not settled once the
@@ -409,7 +409,7 @@ function AgentMessageList({
   const [unsettled, holdThrough] = useReadBound(messagesKey);
   const holdThroughRead = (press: WritePress) =>
     holdThrough(invalidateWaitingForPaused(queryClient, messagesKey), press);
-  const clearedBefore = agentState.data?.[agent.session_id]?.cleared_before;
+  const clearedBefore = agentState.data?.cleared_before;
   const all = messages.data ?? [];
   const unread = exchangesAfter(all, clearedBefore);
   const visible = showCleared ? all : unread;
@@ -433,14 +433,16 @@ function AgentMessageList({
   // compared against `created_at` (the server's clock), so a slow browser clock would otherwise
   // make Clear a silent no-op. This hides exactly what the viewer saw.
   const clear = useKeyedWrite({
-    method: "PUT",
+    method: "PATCH",
     write: (cutoff: string, bounds) =>
       api.putAgentState(agent.session_id, { cleared_before: cutoff }, bounds),
     label: () => `Conversation with ${label} cleared`,
-    // A landing with no answer to give has the store read every query again.
-    onSuccess: (next) => {
+    onSuccess: (_updated, cutoff) => {
       setShowCleared(false);
-      if (next !== null) storeAgentState(queryClient, agent.session_id, next);
+      replaceQueryData(queryClient, agentStateQuery(agent.session_id).queryKey, (state) => ({
+        ...state,
+        cleared_before: cutoff,
+      }));
     },
   });
   if (messages.isPending || agentState.isPending) return null;

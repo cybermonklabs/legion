@@ -1,7 +1,7 @@
-import type { MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
+import type { MarkUpdatesV2, MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
 import { useQueryClient } from "@tanstack/react-query";
 
-import { markInboxReadByTypeRequest, markInboxReadRequest } from "../../api/client";
+import { inboxMarksRequest } from "../../api/client";
 import {
   inboxThreadsQuery,
   myInboxCountQuery,
@@ -9,7 +9,7 @@ import {
   userAgentStateQuery,
 } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { InboxReadResponse, MyRepliesResponse, MyReplyRow } from "../../api/types";
+import type { MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { inboxThreadsWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -91,7 +91,7 @@ export function useMarkAllRead({
     body !== undefined &&
     rows.some((row) => row.kind === "thread" && marksThread(row.thread, body));
 
-  const write = useKeyedWrite<InboxReadResponse, MarkAllReadBody, MarkAllRollback>({
+  const write = useKeyedWrite<MarkUpdatesV2, MarkAllReadBody, MarkAllRollback>({
     holds: () => ({ endsOn: inboxThreadsWritten, keys: [threadsKey, countKey] }),
     inline: true,
     label: () => "Inbox marked read",
@@ -125,8 +125,7 @@ export function useMarkAllRead({
       return { count, threads };
     },
     onSuccess: readAgain,
-    request: (input) =>
-      input.type === undefined ? markInboxReadRequest(input) : markInboxReadByTypeRequest(input),
+    request: ({ read_through, ...scope }) => inboxMarksRequest(scope, { read_through }),
     target: () => "inbox:read",
   });
   const failed = useRefusalOfSubject(write, (input) => sameWriteScope(input, scope));

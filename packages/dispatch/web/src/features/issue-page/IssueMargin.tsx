@@ -723,10 +723,8 @@ export function IssueMarginPanel({
       </PropertySection>
       <DetailsFocusedNode issue={issue} state={state} />
       <IssuePins
-        dismissed={
-          state === undefined ? undefined : (stateForIssue(state, issue.key).dismissed ?? [])
-        }
         issueKey={issue.key}
+        pinnedItems={state === undefined ? undefined : stateForIssue(state, issue.key).pinned_items}
       />
       <DetailsHistory issue={issue} state={state} />
     </div>

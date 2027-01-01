@@ -57,13 +57,10 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/me/replies", () => Response.json({ rows: [], total: 0, limit: 50, offset: 0 })),
   http.get("/api/v1/inbox", () => Response.json([])),
   http.get("/api/v1/me/answers", () => Response.json({ rows: [], total: 0, limit: 50, offset: 0 })),
-  http.get("/api/v1/me/agreements", () =>
-    Response.json({ rows: [], total: 0, limit: 200, offset: 0 })
-  ),
   http.get("/api/v1/credential-requests", () => Response.json({ pending: [] })),
   http.get("/api/v1/projects/:key/asks/waiting-count", () => Response.json({ count: 0 })),
   http.get("/api/v1/me/asks/by-session", () => Response.json({ sessions: [] })),
-  http.get("/api/v1/me/agents/state", () => Response.json({})),
+  http.get("/api/v2/me/marks", () => Response.json({ items: [], limit: 200, offset: 0, total: 0 })),
   http.get(
     "/api/v2/asks/:id/rewrites/stream",
     () =>

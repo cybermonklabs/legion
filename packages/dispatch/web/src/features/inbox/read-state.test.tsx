@@ -13,6 +13,7 @@ import {
   answerAgentStates,
   answerInboxDismisses,
   answerThreadReads,
+  type MarksAnswered,
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -265,7 +266,7 @@ test.each([
   const client = seeded(rows);
   mockCommentReads();
   spy("listMyReplies", threadsRead(rows.slice(1)));
-  const answer = Promise.withResolvers<{ dismissed: number }>();
+  const answer = Promise.withResolvers<MarksAnswered>();
   const dismissed = answerInboxDismisses().mockReturnValue(answer.promise);
   const narrow = pane ? widenToReadingPane() : undefined;
   renderInbox(client, { pane });
@@ -289,7 +290,7 @@ test.each([
     expect(next).toHaveFocus();
   } finally {
     stopFocusFixup();
-    await act(async () => answer.resolve({ dismissed: 1 }));
+    await act(async () => answer.resolve({ updated: 1 }));
     cleanup();
     narrow?.();
     client.clear();
@@ -427,7 +428,7 @@ function message(id: string, body: string, overrides: Partial<Message> = {}): Me
 
 test("an Agent thread is read by reply id, and moves no session read mark", async () => {
   const viewport = installIntersectionObserver();
-  const state = answerAgentStates().mockResolvedValue({ unread_replies: 0 });
+  const state = answerAgentStates().mockResolvedValue({ updated: 1 });
   const threadMark = answerThreadReads().mockResolvedValue(undefined);
   restores.push(
     spyOn(api, "listAgents").mockResolvedValue([session]),
@@ -716,7 +717,7 @@ test("a question's thread with neither a reply nor an answer is read once the qu
 
 test("an Agent thread marks the unread replies on screen at the dwell, and a later one after its own dwell", async () => {
   const viewport = installIntersectionObserver();
-  const state = answerAgentStates().mockResolvedValue({ unread_replies: 1 });
+  const state = answerAgentStates().mockResolvedValue({ updated: 1 });
   restores.push(
     spyOn(api, "listAgents").mockResolvedValue([session]),
     spyOn(api, "listAgentStates").mockImplementation(statesOf([session]))

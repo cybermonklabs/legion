@@ -18,6 +18,7 @@ import {
   answerAskSnoozes,
   answerInboxDismisses,
   answerIssuePatches,
+  type MarksAnswered,
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { inboxQuery, myRepliesKey } from "../../api/queries";
@@ -890,12 +891,12 @@ function serveThreads(): { restore: () => Promise<void> } {
   });
   const getIssue = mockIssueReads();
   const getComment = mockCommentThreadReads([]);
-  const settle = Promise.withResolvers<{ dismissed: number }>();
+  const settle = Promise.withResolvers<MarksAnswered>();
   answerInboxDismisses().mockReturnValue(settle.promise);
   return {
     restore: async () => {
       await act(async () => {
-        settle.resolve({ dismissed: 1 });
+        settle.resolve({ updated: 1 });
       });
       getComment.mockRestore();
       getIssue.mockRestore();
@@ -1228,17 +1229,17 @@ function serveHeldDismiss() {
   );
   const getIssue = mockIssueReads();
   const getComment = mockCommentThreadReads([]);
-  const answer = Promise.withResolvers<{ dismissed: number }>();
+  const answer = Promise.withResolvers<MarksAnswered>();
   answerInboxDismisses().mockImplementation(async (body) => {
     const taken = await answer.promise;
-    const named = new Set(body.threads);
-    inbox = inbox.filter((row) => !named.has(`reply:${row.thread_id}`));
+    const named = new Set(body.items?.map(({ id }) => id));
+    inbox = inbox.filter((row) => !named.has(row.thread_id));
     return taken;
   });
   return {
     land: () =>
       act(async () => {
-        answer.resolve({ dismissed: 2 });
+        answer.resolve({ updated: 2 });
         await answer.promise;
       }),
     refuse: () =>

@@ -1,5 +1,13 @@
 import { type Mock, mock, spyOn } from "bun:test";
-import type { CommentBodyInput, CommentBodyV2, MarkV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  AgentMarkV2Input,
+  CommentBodyInput,
+  CommentBodyV2,
+  IssueMarkV2Input,
+  MarkItemV2,
+  MarksPatchV2Input,
+  MarkUpdatesV2,
+} from "@legion/contracts/dispatch-api-v2";
 
 import {
   ApiError,
@@ -10,7 +18,6 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../api/client";
-import type { Body, Result } from "../api/paths";
 import type {
   AnswerAskInput,
   ArtifactReview,
@@ -18,20 +25,11 @@ import type {
   Comment,
   CreateAgentMessageInput,
   CreateCommentInput,
-  InboxDismissRequest,
-  InboxDismissResponse,
-  InboxReadRequest,
-  InboxReadResponse,
-  InboxTypedDismissRequest,
-  InboxTypedReadRequest,
   Issue,
   Message,
   PatchPriorityInput,
   Priority,
   UpdateIssueInput,
-  UserAgentState,
-  UserAgentStateInput,
-  UserIssueState,
 } from "../api/types";
 
 export interface SendAnswers {
@@ -76,6 +74,7 @@ interface Route {
   readonly method: WriteMethod;
   readonly path: RegExp;
   readonly accepts: (body: unknown) => boolean;
+  readonly given: (body: unknown) => readonly unknown[];
   readonly answer: RouteCall;
 }
 
@@ -85,7 +84,8 @@ let routing: { restore: () => void } | undefined;
 export function answerRoute<F extends RouteAnswer>(
   method: WriteMethod,
   path: string,
-  accepts: (body: unknown) => boolean = () => true
+  accepts: (body: unknown) => boolean = () => true,
+  given: (body: unknown) => readonly unknown[] = (body) => [body]
 ): Mock<F> {
   const pattern = new RegExp(
     `^${path
@@ -97,7 +97,7 @@ export function answerRoute<F extends RouteAnswer>(
   const unanswered = (async () => undefined) as unknown as F;
   const answer = mock<F>(unanswered);
   const call = answer as unknown as RouteCall;
-  const route: Route = { accepts, answer: call, method, path: pattern };
+  const route: Route = { accepts, answer: call, given, method, path: pattern };
   routes.unshift(route);
   if (routing === undefined) {
     const real = api.send.bind(api);
@@ -106,11 +106,11 @@ export function answerRoute<F extends RouteAnswer>(
       bounds: WriteBounds,
       timingRoute?: Parameters<typeof api.send>[2]
     ) => {
-      for (const { accepts: takes, answer: answered, method: on, path: at } of routes) {
+      for (const { accepts: takes, answer: answered, given: gives, method: on, path: at } of routes) {
         const matched = request.method === on && takes(request.body) ? at.exec(request.path) : null;
         if (matched === null) continue;
         bounds.sent?.(request);
-        return answered(...matched.slice(1).map(decodeURIComponent), request.body, bounds);
+        return answered(...matched.slice(1).map(decodeURIComponent), ...gives(request.body), bounds);
       }
       return real(request, bounds, timingRoute);
     }) as typeof api.send);
@@ -150,43 +150,64 @@ export function namesStored(
   return Array.isArray(expected) ? expected.includes(stored) : expected === stored;
 }
 
-export const answerIssueStates = () =>
-  answerRoute<
-    (key: string, input: Partial<UserIssueState>, bounds: WriteBounds) => Promise<UserIssueState>
-  >("PUT", "/api/v1/me/issues/*/state");
+const MARKS = "/api/v2/me/marks";
 
-export const answerAgentStates = () =>
-  answerRoute<
-    (session: string, input: UserAgentStateInput, bounds: WriteBounds) => Promise<UserAgentState>
-  >("PUT", "/api/v1/me/agents/*/state");
+export type MarksAnswered = MarkUpdatesV2 | undefined;
+
+function markItems(body: unknown): readonly MarkItemV2[] {
+  return (body as MarksPatchV2Input | undefined)?.items ?? [];
+}
+
+function answerMarks<Input>(kind: MarkItemV2["kind"], writes: (item: MarkItemV2) => boolean) {
+  return answerRoute<(id: string, input: Input, bounds: WriteBounds) => Promise<MarksAnswered>>(
+    "PATCH",
+    MARKS,
+    (body) => {
+      const [item, ...more] = markItems(body);
+      return item?.kind === kind && more.length === 0 && writes(item);
+    },
+    (body) => markItems(body).flatMap(({ id, kind: _kind, ...input }) => [id, input])
+  );
+}
+
+export const answerIssueStates = () => answerMarks<IssueMarkV2Input>("issue", () => true);
+
+export const answerAgentStates = () => answerMarks<AgentMarkV2Input>("agent", () => true);
+
+export const answerDocumentReads = () =>
+  answerMarks<{ read_version: number }>("artifact", () => true);
 
 export const answerThreadReads = () =>
-  answerRoute<
-    (id: string, body: { read_through: string }, bounds: WriteBounds) => Promise<unknown>
-  >("PUT", "/api/v1/me/threads/*/read");
+  answerMarks<{ read_through: string }>("thread", (item) => "read_through" in item);
 
-export const answerInboxReads = () =>
-  answerRoute<(body: InboxReadRequest, bounds: WriteBounds) => Promise<InboxReadResponse>>(
-    "POST",
-    "/api/v1/me/inbox/read"
-  );
+type InboxRoute = (body: MarksPatchV2Input, bounds: WriteBounds) => Promise<MarksAnswered>;
 
-export const answerInboxDismisses = () =>
-  answerRoute<(body: InboxDismissRequest, bounds: WriteBounds) => Promise<InboxDismissResponse>>(
-    "POST",
-    "/api/v1/me/inbox/dismiss"
+type InboxTypedRoute = (
+  types: string,
+  body: MarksPatchV2Input,
+  bounds: WriteBounds
+) => Promise<MarksAnswered>;
+
+function readsThrough(body: unknown): boolean {
+  return (body as MarksPatchV2Input).set?.read_through !== undefined;
+}
+
+function dismisses(body: unknown): boolean {
+  return (
+    (body as MarksPatchV2Input).set?.dismissed_through !== undefined ||
+    markItems(body).some((item) => "dismissed" in item)
   );
+}
+
+export const answerInboxReads = () => answerRoute<InboxRoute>("PATCH", MARKS, readsThrough);
+
+export const answerInboxDismisses = () => answerRoute<InboxRoute>("PATCH", MARKS, dismisses);
 
 export const answerInboxReadsByType = () =>
-  answerRoute<(body: InboxTypedReadRequest, bounds: WriteBounds) => Promise<InboxReadResponse>>(
-    "POST",
-    "/api/v1/me/inbox/read-by-type"
-  );
+  answerRoute<InboxTypedRoute>("PATCH", `${MARKS}?type=*`, readsThrough);
 
 export const answerInboxDismissesByType = () =>
-  answerRoute<
-    (body: InboxTypedDismissRequest, bounds: WriteBounds) => Promise<InboxDismissResponse>
-  >("POST", "/api/v1/me/inbox/dismiss-by-type");
+  answerRoute<InboxTypedRoute>("PATCH", `${MARKS}?type=*`, dismisses);
 
 export const answerAskAnswers = () =>
   answerRoute<(id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>>(
@@ -220,32 +241,16 @@ export const answerArtifactReviews = () => {
   return answer;
 };
 
-export type AskSnoozeMark = Pick<MarkV2, "snoozed_until">;
-
-function unsnoozes(body: unknown): boolean {
-  return (body as { readonly snoozed_until?: unknown } | undefined)?.snoozed_until === null;
+function unsnoozes(item: MarkItemV2): boolean {
+  return item.kind === "ask" && item.snoozed_until === null;
 }
 
 export const answerAskSnoozes = () =>
-  answerRoute<
-    (id: string, body: { snoozed_until: string }, bounds: WriteBounds) => Promise<AskSnoozeMark>
-  >("PATCH", "/api/v2/me/marks/ask/*", (body) => !unsnoozes(body));
+  answerMarks<{ snoozed_until: string }>("ask", (item) => !unsnoozes(item));
 
-export const answerAgreements = () =>
-  answerRoute<
-    (
-      id: string,
-      body: Body<"/api/v1/asks/{id}/agreement", "put">,
-      bounds: WriteBounds
-    ) => Promise<Result<"/api/v1/asks/{id}/agreement", "put">>
-  >("PUT", "/api/v1/asks/*/agreement");
+export const answerAskUnsnoozes = () => answerMarks<{ snoozed_until: null }>("ask", unsnoozes);
 
-export const answerAskUnsnoozes = () =>
-  answerRoute<(id: string, body: { snoozed_until: null }, bounds: WriteBounds) => Promise<unknown>>(
-    "PATCH",
-    "/api/v2/me/marks/ask/*",
-    unsnoozes
-  );
+export const answerAgreements = () => answerMarks<{ agreed: boolean }>("answer", () => true);
 
 export const answerAskHandOns = () =>
   answerRoute<(id: string, body: { asked_of: string }, bounds: WriteBounds) => Promise<Ask>>(

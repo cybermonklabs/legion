@@ -243,7 +243,7 @@ function openLiveView(
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
-    answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    answerAgentStates().mockResolvedValue({ updated: 1 }),
     history
   );
   const client = new QueryClient({

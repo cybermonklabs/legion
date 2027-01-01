@@ -58,7 +58,7 @@ function newQueryClient(): QueryClient {
 }
 
 function issueState(lastReadSeq = 0): UserIssueState {
-  return { dismissed: [], last_read_seq: lastReadSeq, pinned: false, seq: 0 };
+  return { pinned_items: [], last_read_seq: lastReadSeq, pinned: false, seq: 0 };
 }
 
 function renderTab(state: UserState, queryClient: QueryClient = newQueryClient()) {
@@ -79,7 +79,7 @@ test("ActivityTab lists the issue's events under its own label and writes no rea
   ]);
   const putIssueState = spyOn(api, "putIssueState");
   const view = renderTab({
-    "CORE-1": { dismissed: [], last_read_seq: 2, pinned: false, seq: 0 },
+    "CORE-1": { pinned_items: [], last_read_seq: 2, pinned: false, seq: 0 },
   });
 
   try {
@@ -259,24 +259,23 @@ test("ActivityTab names a session author by its registered title", async () => {
 // If this test fails because it is brittle, delete it.
 test("a pin the server refuses shows refused in the store, and Retry re-sends it", async () => {
   const user = userEvent.setup();
-  const originalGetMyState = api.getMyState;
+  const originalGetIssueState = api.getIssueState;
   const originalPutIssueState = api.putIssueState;
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([message(1)]);
-  const writes: string[][] = [];
+  const writes: unknown[] = [];
   let refuse = true;
   let unmount: (() => void) | undefined;
   const queryClient = newQueryClient();
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
 
   try {
-    api.getMyState = async () => ({ "CORE-1": issueState(9) });
+    api.getIssueState = async () => issueState(9);
     api.putIssueState = async (_issueKey, input) => {
-      const dismissed = input.dismissed ?? [];
-      writes.push(dismissed);
+      writes.push(input);
       if (refuse) {
         throw new ApiError(409, { code: "PIN_REFUSED", error: "refused" });
       }
-      return { ...issueState(9), dismissed, seq: input.seq ?? 1 };
+      return { updated: 1 };
     };
     unmount = renderTab({ "CORE-1": issueState(9) }, queryClient).unmount;
     await user.click(await screen.findByRole("button", { name: "Pin" }));
@@ -293,10 +292,11 @@ test("a pin the server refuses shows refused in the store, and Retry re-sends it
     refuse = false;
     act(() => writesOf(queryClient).retry(writesOf(queryClient).rows()[0]?.id ?? 0));
     await waitFor(() => expect(writesOf(queryClient).rows()).toEqual([]));
-    expect(writes).toEqual([["pinned_items:event:1"], ["pinned_items:event:1"]]);
+    const pinned = { pinned_items: [{ id: "1", kind: "event" }], seq: 1 };
+    expect(writes).toEqual([pinned, pinned]);
   } finally {
     unmount?.();
-    api.getMyState = originalGetMyState;
+    api.getIssueState = originalGetIssueState;
     api.putIssueState = originalPutIssueState;
     getIssueEvents.mockRestore();
   }

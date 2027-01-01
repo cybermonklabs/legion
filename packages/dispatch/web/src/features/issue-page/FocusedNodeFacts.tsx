@@ -47,7 +47,7 @@ import {
 } from "../conversation/delivery";
 import { AskRecipients } from "../inbox/AskRecipients";
 import { writePin } from "../issue/pin-write";
-import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";
+import { conversationItemId, isPinned, stateForIssue } from "../issue/pins";
 import { type PressWatch, watchPresses } from "../margin/details-focus-keeper";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
@@ -331,7 +331,7 @@ function ItemControls({
     write: (delivery: Delivery, bounds) => delivery.retry(bounds),
   });
   const pinId = conversationItemId(item.kind, item.id);
-  const pinned = isPinnedConversation(stateForIssue(state, issueKey).dismissed ?? [], pinId);
+  const pinned = isPinned(stateForIssue(state, issueKey).pinned_items, pinId);
   const comment =
     item.kind === "comment" ? comments.data?.find((one) => one.id === item.id) : undefined;
   const message =
@@ -424,9 +424,9 @@ function ItemControls({
       <p className={`flex flex-wrap items-center gap-2 ${pressClearance}`} data-focused-controls="">
         <PageButton
           onClick={() =>
-            writePin(queryClient, issueKey, (dismissed) => ({
+            writePin(queryClient, issueKey, (pinnedItems) => ({
               id: pinId,
-              op: isPinnedConversation(dismissed, pinId) ? "unpin" : "pin",
+              op: isPinned(pinnedItems, pinId) ? "unpin" : "pin",
             }))
           }
           ref={pinControl}

@@ -45,7 +45,17 @@ import {
   WEB_CAPABILITY_SEND_AT_COMMIT,
   WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "@legion/contracts/dispatch-api-limits";
-import type { CommentBodyInput, CommentBodyV2, MeInbox } from "@legion/contracts/dispatch-api-v2";
+import type {
+  AgentMarkV2Input,
+  CommentBodyInput,
+  CommentBodyV2,
+  InboxThreadFilters,
+  IssueMarkV2Input,
+  MarkItemV2,
+  MarkSetV2,
+  MarkV2,
+  MeInbox,
+} from "@legion/contracts/dispatch-api-v2";
 import { everyRow, type ListPage } from "@legion/contracts/whole-list";
 
 import {
@@ -79,6 +89,7 @@ import {
 import { reachable, routeOf, unreachable } from "./reachability";
 import { readContext, sameRead } from "./read-purpose";
 import { type WebRead, webRequestHeaders } from "./request-context";
+import { wholeList } from "./whole-list";
 
 import type {
   Actor,
@@ -95,6 +106,7 @@ import type {
   DispatchUser,
   DuplicateCandidate,
   IDCandidate,
+  InboxThreadType,
   IssueAskRow,
   IssueAskThreadRow,
   IssueReferencesAnswer,
@@ -106,7 +118,10 @@ import type {
   RecordResponse,
   StatusChangeEntry,
   TargetCandidate,
+  UserAgentState,
+  UserAgentStates,
   UserIssueState,
+  UserState,
 } from "./types";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
@@ -154,7 +169,7 @@ interface ErrorPayload {
   code?: string;
   error?: string;
   cause?: unknown;
-  state?: UserIssueState;
+  state?: MarkV2;
   candidates?: readonly ErrorCandidate[];
   changes_reason?: string;
   refusal?: string;
@@ -168,7 +183,7 @@ interface ErrorPayload {
 export class ApiError extends Error {
   readonly code: string | undefined;
   readonly status: number;
-  readonly state: UserIssueState | undefined;
+  readonly state: MarkV2 | undefined;
   readonly candidates: readonly ErrorCandidate[] | undefined;
   readonly issues: readonly ParentStatusConflictIssue[] | undefined;
   readonly changed: readonly StatusChangeEntry[] | undefined;
@@ -687,19 +702,30 @@ export function projectAccessPersonRequest(key: string, email: string, listed: b
   return writeRequest(listed ? "put" : "delete", path, { key, email });
 }
 
-const marksPrefix = "/api/v2/me/marks/";
+const marksPath = "/api/v2/me/marks";
 
-export function askSnoozeRequest(id: string, snoozedUntil: string | null) {
-  return writeRequest(
-    "patch",
-    `${marksPrefix}{kind}/{id}`,
-    { id, kind: "ask" },
-    { snoozed_until: snoozedUntil }
-  );
+export function markItemsRequest(items: MarkItemV2[]) {
+  const nameless = items.find(({ id }) => id === "");
+  if (nameless !== undefined) throw new Error(`${marksPath} has no id for the ${nameless.kind} mark`);
+  return writeRequest("patch", marksPath, {}, { items });
 }
 
-export function agreementRequest(askId: string, input: Body<"/api/v1/asks/{id}/agreement", "put">) {
-  return writeRequest("put", "/api/v1/asks/{id}/agreement", { id: askId }, input);
+export function inboxMarksRequest(
+  { type, ...filter }: InboxThreadFilters & { readonly type?: readonly InboxThreadType[] },
+  set: MarkSetV2
+) {
+  return {
+    ...writeRequest("patch", marksPath, {}, { filter, set }),
+    path: routeUrl(marksPath, {}, { type: type?.join(",") }),
+  };
+}
+
+export function askSnoozeRequest(id: string, snoozedUntil: string | null) {
+  return markItemsRequest([{ id, kind: "ask", snoozed_until: snoozedUntil }]);
+}
+
+export function agreementRequest(answerEventId: number, agreed: boolean) {
+  return markItemsRequest([{ agreed, id: String(answerEventId), kind: "answer" }]);
 }
 
 export function unsubscribeIssueRequest(key: string, sessionId: string): WriteRequest<void> {
@@ -767,51 +793,19 @@ export function deleteCommentRequest(id: string) {
 }
 
 export function threadReadRequest(threadId: string, readThrough: string) {
-  return writeRequest(
-    "put",
-    "/api/v1/me/threads/{id}/read",
-    { id: threadId },
-    { read_through: readThrough }
-  );
-}
-
-export function markInboxReadRequest(body: Body<"/api/v1/me/inbox/read", "post">) {
-  return writeRequest("post", "/api/v1/me/inbox/read", {}, body);
-}
-
-export function inboxDismissRequest(body: Body<"/api/v1/me/inbox/dismiss", "post">) {
-  return writeRequest("post", "/api/v1/me/inbox/dismiss", {}, body);
-}
-
-export function markInboxReadByTypeRequest(body: Body<"/api/v1/me/inbox/read-by-type", "post">) {
-  return writeRequest("post", "/api/v1/me/inbox/read-by-type", {}, body);
-}
-
-export function inboxDismissByTypeRequest(body: Body<"/api/v1/me/inbox/dismiss-by-type", "post">) {
-  return writeRequest("post", "/api/v1/me/inbox/dismiss-by-type", {}, body);
+  return markItemsRequest([{ id: threadId, kind: "thread", read_through: readThrough }]);
 }
 
 export function documentReadRequest(id: string, version: number) {
-  return writeRequest("put", "/api/v1/me/documents/{id}/read", { id }, { version });
+  return markItemsRequest([{ id, kind: "artifact", read_version: version }]);
 }
 
-export function issueStateRequest(
-  key: string,
-  input: Body<"/api/v1/me/issues/{key}/state", "put">
-) {
-  return writeRequest("put", "/api/v1/me/issues/{key}/state", { key }, input);
+export function issueStateRequest(key: string, input: IssueMarkV2Input) {
+  return markItemsRequest([{ ...input, id: key, kind: "issue" }]);
 }
 
-export function agentStateRequest(
-  sessionID: string,
-  input: Body<"/api/v1/me/agents/{session_id}/state", "put">
-) {
-  return writeRequest(
-    "put",
-    "/api/v1/me/agents/{session_id}/state",
-    { session_id: sessionID },
-    input
-  );
+export function agentStateRequest(sessionID: string, input: AgentMarkV2Input) {
+  return markItemsRequest([{ ...input, id: sessionID, kind: "agent" }]);
 }
 
 export function commentBodyRequest(
@@ -1127,6 +1121,29 @@ function everyListRow<Row>(
   return everyRow((page) => same(() => readPage(page)), keyOf, LIST_KEPT_CHANGING);
 }
 
+function commaList<T extends string>(values: readonly T[]): T[] {
+  return [values.join(",") as T];
+}
+
+export function issueStateOf(mark: MarkV2 | undefined): UserIssueState {
+  return {
+    last_read_seq: mark?.last_read_seq ?? 0,
+    pinned: mark?.pinned ?? false,
+    pinned_items: mark?.pinned_items ?? [],
+    seq: mark?.seq ?? 0,
+  };
+}
+
+const MARKS_PAGE = 200;
+
+const wholeMarkList = wholeList<Json200<Op<typeof marksPath, "get">>, MarkV2>({
+  keyOf: ({ id }) => id,
+  limit: MARKS_PAGE,
+  pageSlot: (read) => read(),
+  rowsOf: ({ items }) => items,
+  walks: 2,
+});
+
 export class DispatchApiClient {
   constructor(
     private readonly fetchImpl: FetchImplementation,
@@ -1385,7 +1402,7 @@ export class DispatchApiClient {
     const form = body instanceof FormData ? body : undefined;
     const json = body === undefined || form !== undefined ? undefined : JSON.stringify(body);
     const keepalive =
-      (method === "DELETE" || method === "PUT" || path.startsWith(marksPrefix) || pageGoing) &&
+      (method === "DELETE" || method === "PUT" || path.startsWith(marksPath) || pageGoing) &&
       (json === undefined || utf8.encode(json).byteLength < maxKeepaliveBodyBytes);
     const init: RequestInit = {
       ...(form !== undefined ? { body: form } : json !== undefined ? { body: json } : {}),
@@ -1925,8 +1942,13 @@ export class DispatchApiClient {
     return this.read("/api/v1/me/answers", {}, page, { signal });
   }
 
-  listMyAgreements(query: Query<"/api/v1/me/agreements", "get">) {
-    return this.read("/api/v1/me/agreements", {}, query);
+  async #marksOn(kind: MarkV2["kind"], ids: readonly string[]): Promise<readonly MarkV2[]> {
+    const query = { ids: commaList(ids), kind, limit: MARKS_PAGE };
+    return (await this.read(marksPath, {}, query)).items ?? [];
+  }
+
+  listMyAgreements(answerEventIds: readonly number[]): Promise<readonly MarkV2[]> {
+    return this.#marksOn("answer", answerEventIds.map(String));
   }
 
   listPersonNodes(person: string, page: { limit: number; offset: number }, signal?: AbortSignal) {
@@ -2294,8 +2316,9 @@ export class DispatchApiClient {
     );
   }
 
-  getDocumentRead(id: string) {
-    return this.read("/api/v1/me/documents/{id}/read", { id });
+  async getDocumentRead(id: string): Promise<{ readonly version: number | null }> {
+    const [mark] = await this.#marksOn("artifact", [id]);
+    return { version: mark?.read_version ?? null };
   }
 
   async putDocumentRead(id: string, version: number, bounds: WriteBounds) {
@@ -2539,27 +2562,36 @@ export class DispatchApiClient {
     await this.send(unsubscribeIssueRequest(key, sessionId), bounds);
   }
 
-  getMyState() {
-    return this.read("/api/v1/me/state", {});
+  async getIssueState(key: string): Promise<UserIssueState> {
+    const [mark] = await this.#marksOn("issue", [key]);
+    return issueStateOf(mark);
   }
 
-  async putIssueState(
-    key: string,
-    input: Body<"/api/v1/me/issues/{key}/state", "put">,
-    bounds: WriteBounds
-  ) {
+  async getMyState(): Promise<UserState> {
+    const { rows } = await wholeMarkList((page) =>
+      this.read(marksPath, {}, { kind: "issue", ...page })
+    );
+    return Object.fromEntries(rows.map((mark) => [mark.id, issueStateOf(mark)]));
+  }
+
+  async putIssueState(key: string, input: IssueMarkV2Input, bounds: WriteBounds) {
     return this.send(issueStateRequest(key, input), bounds);
   }
 
-  getMyAgentState() {
-    return this.read("/api/v1/me/agents/state", {});
+  async getMyAgentState(): Promise<UserAgentStates> {
+    const has = commaList(["pinned", "unread_replies"] as const);
+    const { rows } = await wholeMarkList((page) =>
+      this.read(marksPath, {}, { has, kind: "agent", ...page })
+    );
+    return Object.fromEntries(rows.map((mark) => [mark.id, mark]));
   }
 
-  async putAgentState(
-    sessionID: string,
-    input: Body<"/api/v1/me/agents/{session_id}/state", "put">,
-    bounds: WriteBounds
-  ) {
+  async getAgentState(sessionID: string): Promise<UserAgentState> {
+    const [mark] = await this.#marksOn("agent", [sessionID]);
+    return mark ?? {};
+  }
+
+  async putAgentState(sessionID: string, input: AgentMarkV2Input, bounds: WriteBounds) {
     return this.send(agentStateRequest(sessionID, input), bounds);
   }
 

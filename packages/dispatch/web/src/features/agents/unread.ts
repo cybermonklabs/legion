@@ -1,17 +1,11 @@
 import type { AgentConversationRead } from "@legion/contracts";
-import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { AgentMarkV2Input } from "@legion/contracts/dispatch-api-v2";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { agentStateRequest } from "../../api/client";
 import { userAgentStateQuery } from "../../api/queries";
-import { replaceQueryData } from "../../api/query-client";
-import type {
-  Message,
-  MessageRead,
-  UserAgentState,
-  UserAgentStateInput,
-  UserAgentStates,
-} from "../../api/types";
+import type { Message, MessageRead } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 
@@ -57,29 +51,19 @@ export function useUnreadAtOpen(
   return next.unread;
 }
 
-export function storeAgentState(
-  queryClient: QueryClient,
-  sessionId: string,
-  next: UserAgentState
-): void {
-  replaceQueryData<UserAgentStates>(queryClient, userAgentStateQuery().queryKey, (current) => ({
-    ...current,
-    [sessionId]: next,
-  }));
-}
-
 function useSendReadMark<V>(
   sessionId: string,
   value: V | undefined,
   dedupeKey: (value: V) => string,
-  input: (value: V) => UserAgentStateInput
+  input: (value: V) => AgentMarkV2Input
 ): void {
   const queryClient = useQueryClient();
   const unread = useQuery(userAgentStateQuery()).data?.[sessionId]?.unread_replies ?? 0;
   useSendMarkOnce({
     mark: value === undefined ? undefined : { key: dedupeKey(value), value: input(value) },
-    onSuccess: (next) => storeAgentState(queryClient, sessionId, next),
-    request: (body: UserAgentStateInput) => agentStateRequest(sessionId, body),
+    onSuccess: () =>
+      void queryClient.invalidateQueries({ queryKey: userAgentStateQuery().queryKey }),
+    request: (body: AgentMarkV2Input) => agentStateRequest(sessionId, body),
     shouldSend: unread !== 0,
     target: `read:agent:${sessionId}`,
     wake: unread,
@@ -88,11 +72,11 @@ function useSendReadMark<V>(
 
 const ownString = (value: string): string => value;
 
-const readThrough = (newest: string): UserAgentStateInput => ({ read_through: newest });
+const readThrough = (newest: string): AgentMarkV2Input => ({ read_through: newest });
 
 const joinedIds = (ids: readonly string[]): string => ids.join(" ");
 
-const readReplies = (ids: readonly string[]): UserAgentStateInput => ({ read_replies: [...ids] });
+const readReplies = (ids: readonly string[]): AgentMarkV2Input => ({ read_replies: [...ids] });
 
 export function useMarkRepliesRead(
   sessionId: string,

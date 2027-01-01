@@ -1,3 +1,4 @@
+import type { MarkV2 } from "@legion/contracts/dispatch-api-v2";
 import type {
   AskAnswer,
   MyAnswerRow,
@@ -48,6 +49,17 @@ export function replyEntry(overrides: Partial<MyAnswerRow> = {}): MyAnswerRow {
     ref: "/issues/CORE-1/asks/ask-1",
     reply: { body: "Is Hold safer?", id: "comment-9" },
     ...overrides,
+  };
+}
+
+export function agreementMark(eventId: number, fields: Partial<MarkV2> = {}): MarkV2 {
+  return {
+    agreed: true,
+    agreed_at: "2026-10-08T07:00:00Z",
+    current: true,
+    id: String(eventId),
+    kind: "answer",
+    ...fields,
   };
 }
 

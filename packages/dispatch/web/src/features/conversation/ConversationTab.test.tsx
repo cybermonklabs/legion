@@ -84,6 +84,7 @@ import type {
   Message,
   MessageDelivery,
   MessageRead,
+  PinnedItemV2,
   UserIssueState,
   UserState,
 } from "../../api/types";
@@ -118,8 +119,8 @@ beforeEach(() => {
   setSystemTime(new Date(now));
 });
 
-function issueState(dismissed: string[] = [], lastReadSeq = 0): UserIssueState {
-  return { dismissed, last_read_seq: lastReadSeq, pinned: false, seq: 0 };
+function issueState(pinned_items: PinnedItemV2[] = [], lastReadSeq = 0): UserIssueState {
+  return { last_read_seq: lastReadSeq, pinned: false, pinned_items, seq: 0 };
 }
 
 function comment(id: string, overrides: Partial<Comment> = {}): Comment {
@@ -575,7 +576,7 @@ test("a message reply that names a passage quotes it, and says so once the passa
 // If this test fails because it is brittle, delete it.
 test("each refused pin is retried on its own, over the state Dispatch holds", async () => {
   const user = userEvent.setup();
-  const originalGetMyState = api.getMyState;
+  const originalGetIssueState = api.getIssueState;
   const originalPutIssueState = api.putIssueState;
   const stub = stubLists({
     messages: [
@@ -585,19 +586,19 @@ test("each refused pin is retried on its own, over the state Dispatch holds", as
   });
   const queryClient = newQueryClient();
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  let saved: string[] = [];
+  let saved: PinnedItemV2[] = [];
   let failures = 2;
   let unmount: (() => void) | undefined;
 
   try {
-    api.getMyState = async () => ({ "CORE-1": issueState(saved) });
+    api.getIssueState = async () => issueState(saved);
     api.putIssueState = async (_issueKey, input) => {
       if (failures > 0) {
         failures -= 1;
         throw new ApiError(409, { code: "PIN_REFUSED", error: "refused" });
       }
-      saved = input.dismissed ?? [];
-      return issueState(saved);
+      saved = input.pinned_items ?? [];
+      return { updated: 1 };
     };
 
     unmount = render(tab({ "CORE-1": issueState() }, true, queryClient)).unmount;
@@ -619,13 +620,13 @@ test("each refused pin is retried on its own, over the state Dispatch holds", as
     ).toBe(true);
     for (const write of writes.rows()) act(() => writes.retry(write.id));
     await waitFor(() => expect(writes.rows()).toEqual([]));
-    expect([...saved].sort()).toEqual([
-      "pinned_items:message:message-1",
-      "pinned_items:message:message-2",
+    expect(saved.map(({ id, kind }) => `${kind} ${id}`).sort()).toEqual([
+      "comment message-1",
+      "comment message-2",
     ]);
   } finally {
     unmount?.();
-    api.getMyState = originalGetMyState;
+    api.getIssueState = originalGetIssueState;
     api.putIssueState = originalPutIssueState;
     stub.restore();
   }
@@ -4537,7 +4538,7 @@ interface ThreadsPage {
 function renderThreads(lists: Lists, unread: readonly string[], focusItemId?: string): ThreadsPage {
   const viewport = installIntersectionObserver();
   const stub = stubLists(lists);
-  const putIssueState = answerIssueStates().mockImplementation(async () => issueState());
+  const putIssueState = answerIssueStates().mockResolvedValue({ updated: 1 });
   const mark = answerThreadReads().mockResolvedValue(undefined);
   const scrollIntoView = stubScrollIntoView();
   const queryClient = newQueryClient();
@@ -4748,7 +4749,7 @@ test("the read mark writes the issue's head seq as the reader, and retries an un
   const putIssueState = answerIssueStates().mockImplementation(async (_key, input) => {
     writes += 1;
     if (writes === 1) throw new ApiError(503, { code: "UNAVAILABLE", error: "down" });
-    return issueState([], input.last_read_seq ?? 0);
+    return { updated: 1 };
   });
   const queryClient = newQueryClient();
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -4789,9 +4790,7 @@ test("while the handoffs are read again, and after that read failed, an older co
     head: [headEvent(7)],
   });
   const listHandoffs = api.listHandoffs as Mock<typeof api.listHandoffs>;
-  const putIssueState = answerIssueStates().mockImplementation(async (_key, input) =>
-    issueState([], input.last_read_seq ?? 0)
-  );
+  const putIssueState = answerIssueStates().mockResolvedValue({ updated: 1 });
   const client = newQueryClient();
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const view = render(tab({ "CORE-1": issueState([], 1) }, true, client));
@@ -4856,9 +4855,7 @@ test("a read asked before the read mark answered does not put back the mark it r
     asked.push(read);
     return read.promise;
   });
-  const putIssueState = answerIssueStates().mockImplementation(async (_key, input) =>
-    issueState([], input.last_read_seq ?? 0)
-  );
+  const putIssueState = answerIssueStates().mockResolvedValue({ updated: 1 });
   const queryClient = newQueryClient();
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const lastReadSeq = () =>

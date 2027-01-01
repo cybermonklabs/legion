@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { MarkUpdatesV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   hashKey,
   QueryClient,
@@ -655,7 +656,7 @@ function renderHeader(client: QueryClient, ui: ReactNode, initialSubscribers: Su
     reads.push(read);
     return read.promise;
   });
-  const pinSave = Promise.withResolvers<UserIssueState>();
+  const pinSave = Promise.withResolvers<MarkUpdatesV2>();
   const putIssueState = spyOn(api, "putIssueState").mockReturnValue(pinSave.promise);
   const view = render(ui, {
     wrapper: ({ children }: { children: ReactNode }) => (
@@ -1341,7 +1342,7 @@ test("Pin issue keeps the focus while the pin write runs", async () => {
   } finally {
     try {
       await act(async () => {
-        view.pinSave.resolve(pinnedState);
+        view.pinSave.resolve({ updated: 1 });
       });
       await waitFor(() => expect(client.isMutating()).toBe(0));
     } finally {
@@ -1668,7 +1669,7 @@ test("a read of the state asked while the header's pin is out does not put back 
     await waitFor(() => expect(view.getMyState).toHaveBeenCalledTimes(2));
 
     await act(async () => {
-      view.pinSave.resolve(pinnedState);
+      view.pinSave.resolve({ updated: 1 });
     });
     await waitFor(() => expect(client.isMutating()).toBe(0));
     await act(async () => {
@@ -1712,7 +1713,7 @@ test("a read of the state asked while the header's pin is out waits for its answ
     expect(view.q.getByRole("button", { name: "Unpin issue" })).toBeInTheDocument();
 
     await act(async () => {
-      view.pinSave.resolve(pinnedState);
+      view.pinSave.resolve({ updated: 1 });
     });
     await waitFor(() => expect(view.getMyState).toHaveBeenCalledTimes(2));
     view.getMyState.mockResolvedValue({ [issue.key]: after });

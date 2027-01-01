@@ -106,7 +106,7 @@ function renderBroadcast(
     attempt({ attempt: 2, state: "sent" })
   );
   const getMyAgentState = spyOn(api, "getMyAgentState").mockResolvedValue(agentState);
-  const putAgentState = answerAgentStates().mockResolvedValue({ unread_replies: 0 });
+  const putAgentState = answerAgentStates().mockResolvedValue({ updated: 1 });
   const view = render(
     <MemoryRouter initialEntries={[{ pathname: "/agents/broadcasts/broadcast-1", state }]}>
       <QueryClientProvider client={queryClient}>

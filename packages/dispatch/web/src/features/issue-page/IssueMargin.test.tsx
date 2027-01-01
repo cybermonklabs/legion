@@ -51,7 +51,7 @@ import { AssigneeControl, assigneeControlName } from "../issue/AssigneeControl";
 import { dueDateControlName, dueDateTextControlName } from "../issue/DueDateControl";
 import { COMPONENT_CHIP, componentsControlName } from "../issue/IssueComponentsLine";
 import { labelsControlName } from "../issue/IssueLabels";
-import { conversationItemId, eventItemId, pinnedItemMarker, stateForIssue } from "../issue/pins";
+import { conversationItemId, eventItemId, pinnedItemOf, stateForIssue } from "../issue/pins";
 import { repoControlName, repoTextControlName } from "../issue/RepoControl";
 import { type DocumentBridge, MarginProvider, useMargin } from "../margin/margin-context";
 import { issue as marginIssue, specArtifact } from "../margin/margin-fixture";
@@ -6047,7 +6047,7 @@ test("Pinned says no None until the reader's state has answered, and None once i
       CONTROL_LABELS.none
     );
     await act(async () =>
-      state.resolve({ "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 } })
+      state.resolve({ "CORE-1": { pinned_items: [], last_read_seq: 0, pinned: false, seq: 0 } })
     );
     await waitFor(() =>
       expect(
@@ -6095,7 +6095,7 @@ test("with a pin, a window focus past 30 s reads none of Pinned's questions, com
 
 function pinnedState(...ids: string[]): UserState {
   return {
-    "CORE-1": { dismissed: ids.map(pinnedItemMarker), last_read_seq: 0, pinned: false, seq: 0 },
+    "CORE-1": { last_read_seq: 0, pinned: false, pinned_items: ids.map(pinnedItemOf), seq: 0 },
   };
 }
 
@@ -6461,11 +6461,9 @@ test("Unpin gives the focus to the next pin, else the one before, else the Pinne
   ] as const;
   getMyState.mockResolvedValue({
     "CORE-1": {
-      dismissed: [first, second, third].map((id) =>
-        pinnedItemMarker(conversationItemId("comment", id))
-      ),
       last_read_seq: 0,
       pinned: false,
+      pinned_items: [first, second, third].map((id) => ({ id, kind: "comment" as const })),
       seq: 0,
     },
   });

@@ -149,7 +149,7 @@ async function openAgents(): Promise<Page> {
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
   ];
-  answerAgentStates().mockImplementation(async () => ({ unread_replies: 0 }));
+  answerAgentStates().mockImplementation(async () => ({ updated: 1 }));
   const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(REFUSAL);
   const createComment = spyOn(api, "createComment").mockRejectedValue(REFUSAL);
   let unmount = () => {};

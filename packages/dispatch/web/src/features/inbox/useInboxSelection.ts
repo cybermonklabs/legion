@@ -145,6 +145,9 @@ export function useInboxSelection({
   const pressedHere = useRef<Set<string>>(new Set());
   const takenHere = useRef<Set<string>>(new Set());
   const dismissWrite = useInboxDismiss({
+    onGone: (ids) => {
+      if (ids.length > 1) setMarked((current) => new Set([...current, ...ids]));
+    },
     onSettled: (ids, refused) => {
       for (const id of ids) {
         if (refused) pressedHere.current.delete(id);

@@ -4,7 +4,7 @@ import { useState } from "react";
 import { api, issueStateRequest } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
 import type { UserState } from "../../api/types";
-import { stateForIssue } from "../issue/pins";
+import { stateForIssue, withIssueState } from "../issue/pins";
 import { type DwellRef, useDwell } from "../shell/useDwell";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 
@@ -30,11 +30,10 @@ export function useIssueReadMark(issueKey: string, ready: boolean): DwellRef {
   });
   useSendMarkOnce({
     mark: read === undefined ? undefined : { key: `${read.issueKey} ${read.seq}`, value: read },
-    onSuccess: (next, mark) =>
-      queryClient.setQueryData<UserState>(userStateQuery().queryKey, (current) => ({
-        ...current,
-        [mark.issueKey]: next,
-      })),
+    onSuccess: (_updated, mark) =>
+      queryClient.setQueryData<UserState>(userStateQuery().queryKey, (current) =>
+        withIssueState(current, mark.issueKey, { last_read_seq: mark.seq })
+      ),
     request: (mark: { issueKey: string; seq: number }) =>
       issueStateRequest(mark.issueKey, { last_read_seq: mark.seq }),
     shouldSend: read !== undefined && read.seq > lastReadSeq,

@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { MarkUpdatesV2 } from "@legion/contracts/dispatch-api-v2";
 import { deadlineFor } from "@legion/test-fixtures/deadline";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
@@ -169,7 +170,7 @@ let stubbedIssue: IssueDetails = issue;
 
 function stubHeader(
   nextIssue: IssueDetails,
-  state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 }
+  state: UserIssueState = { pinned_items: [], last_read_seq: 0, pinned: false, seq: 0 }
 ): () => void {
   const originalGetIssue = api.getIssue;
   const originalGetMyState = api.getMyState;
@@ -304,7 +305,7 @@ test("the header follows issue and user-state cache updates after a preset-only 
     expect(screen.getByRole("menuitem", { name: CONTROL_LABELS.pin_issue })).toBeInTheDocument();
     act(() => {
       queryClient.setQueryData(userStateQuery().queryKey, {
-        [issue.key]: { dismissed: [], last_read_seq: 0, pinned: true, seq: 1 },
+        [issue.key]: { pinned_items: [], last_read_seq: 0, pinned: true, seq: 1 },
       });
     });
     await screen.findByRole("menuitem", { name: CONTROL_LABELS.unpin_issue });
@@ -703,7 +704,7 @@ test("the header keeps the primary document's chip when no gated step reviews it
 
 test("the header's pin says what its press does once the issue is pinned", async () => {
   const restore = stubHeader(issue, {
-    dismissed: [],
+    pinned_items: [],
     last_read_seq: 0,
     pinned: true,
     seq: 0,
@@ -804,7 +805,7 @@ test("a stopped pin's line goes once the shell's Retry of it lands", async () =>
       within(view.container).queryByText(/^Dispatch has not confirmed the pin status/)
     ).not.toBeNull();
     const stoppedTries = putIssueState.mock.calls.length;
-    putIssueState.mockResolvedValue({ dismissed: [], last_read_seq: 0, pinned: true, seq: 1 });
+    putIssueState.mockResolvedValue({ updated: 1 });
     const [row] = writesOf(queryClient).rows();
     act(() => writesOf(queryClient).retry(row?.id ?? 0));
     await tick(1_000);
@@ -876,7 +877,7 @@ test("a keyboard Retry of the refused pin leaves the focus on Issue actions once
       user,
       "the pin's",
       () => putIssueState.mock.calls.length,
-      () => landing.resolve({ dismissed: [], last_read_seq: 0, pinned: true, seq: 1 })
+      () => landing.resolve({ updated: 1 })
     );
   } finally {
     view.unmount();
@@ -917,8 +918,7 @@ test("a keyboard Retry of the refused title leaves the focus on Issue actions on
 test("the header's pin refreshes the sidebar's pinned list once the pin is saved", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
-  const saved = { dismissed: [], last_read_seq: 0, pinned: true, seq: 1 };
-  const putIssueState = spyOn(api, "putIssueState").mockResolvedValue(saved);
+  const putIssueState = spyOn(api, "putIssueState").mockResolvedValue({ updated: 1 });
   const queryClient = headerClient();
   queryClient.setQueryData(["issues", "pinned"], []);
   const view = renderHeader("/issues/CORE-1/conversation", queryClient);
@@ -1162,12 +1162,7 @@ function keyApplies(id: string): boolean | undefined {
 test("Shift+P is offered with the actions menu shut, and pins the issue", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
-  const putIssueState = spyOn(api, "putIssueState").mockResolvedValue({
-    dismissed: [],
-    last_read_seq: 0,
-    pinned: true,
-    seq: 1,
-  });
+  const putIssueState = spyOn(api, "putIssueState").mockResolvedValue({ updated: 1 });
   const view = renderHeader();
 
   try {
@@ -1199,12 +1194,7 @@ test("0 to 3 set the priority and Shift+P pins while the outline's Focus branch 
     ...issue,
     priority: input.priority ?? null,
   }));
-  const putIssueState = spyOn(api, "putIssueState").mockResolvedValue({
-    dismissed: [],
-    last_read_seq: 0,
-    pinned: true,
-    seq: 1,
-  });
+  const putIssueState = spyOn(api, "putIssueState").mockResolvedValue({ updated: 1 });
   const root: TreeNode = {
     alsoUnder: [],
     children: [],
@@ -1266,7 +1256,7 @@ test("0 to 3 set the priority and Shift+P pins while the outline's Focus branch 
 test("Shift+P is off while the pin's write is out", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
-  const saved = Promise.withResolvers<UserIssueState>();
+  const saved = Promise.withResolvers<MarkUpdatesV2>();
   const putIssueState = spyOn(api, "putIssueState").mockImplementation(() => saved.promise);
   const view = renderHeader();
 
@@ -1289,7 +1279,7 @@ test("Shift+P is off while the pin's write is out", async () => {
     await user.click(pin);
     expect(putIssueState).toHaveBeenCalledTimes(1);
   } finally {
-    saved.resolve({ dismissed: [], last_read_seq: 0, pinned: true, seq: 1 });
+    saved.resolve({ updated: 1 });
     view.unmount();
     putIssueState.mockRestore();
     restore();
@@ -3081,8 +3071,7 @@ test.each([
   async (_key, held) => {
     const user = userEvent.setup();
     const restore = stubHeader(issue);
-    const saved = { dismissed: [], last_read_seq: 0, pinned: true, seq: 1 };
-    const putIssueState = spyOn(api, "putIssueState").mockResolvedValue(saved);
+      const putIssueState = spyOn(api, "putIssueState").mockResolvedValue({ updated: 1 });
     const view = renderHeader();
 
     try {

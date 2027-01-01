@@ -46,8 +46,6 @@ import type {
   IssueCheckResults,
   IssueDetails,
   LegionIssueResponse,
-  MyAgreementRow,
-  MyAgreementsResponse,
   MyRepliesResponse,
   PageOfArtifactV2,
   PrioritiesV2,
@@ -468,6 +466,12 @@ export const userAgentStateQuery = () =>
     queryFn: () => api.getMyAgentState(),
   });
 
+export const agentStateQuery = (sessionId: string) =>
+  queryOptions({
+    queryKey: [...userAgentStateQuery().queryKey, sessionId],
+    queryFn: () => api.getAgentState(sessionId),
+  });
+
 export const myRepliesKey = ["me", "replies"] as const;
 
 export const artifactQueryOptions = (artifactId: string) =>
@@ -835,27 +839,10 @@ export const myAnswersQuery = () =>
 
 export const myAgreementsKey = ["me", "agreements"] as const;
 
-export const MY_AGREEMENTS_PAGE = 200;
-export const myAgreementsQuery = (askIds: readonly string[]) =>
+export const myAgreementsQuery = (answerEventIds: readonly number[]) =>
   queryOptions({
-    queryKey: [...myAgreementsKey, askIds],
-    queryFn: async (): Promise<MyAgreementsResponse> => {
-      const same = sameRead();
-      const ask = askIds.join(",");
-      const rows: MyAgreementRow[] = [];
-      let page = await api.listMyAgreements({ ask, limit: MY_AGREEMENTS_PAGE, offset: 0 });
-      for (;;) {
-        const pageRows = page.rows ?? [];
-        rows.push(...pageRows);
-        const next = nextOffsetPage(page);
-        if (next === undefined || pageRows.length === 0) {
-          return { limit: MY_AGREEMENTS_PAGE, offset: 0, rows, total: rows.length };
-        }
-        page = await same(() =>
-          api.listMyAgreements({ ask, limit: MY_AGREEMENTS_PAGE, offset: next })
-        );
-      }
-    },
+    queryKey: [...myAgreementsKey, answerEventIds],
+    queryFn: () => api.listMyAgreements(answerEventIds),
   });
 
 const wholeProjectDocumentList = wholeList<PageOfArtifactV2, ArtifactV2>({

@@ -267,7 +267,7 @@ function askChange(card: IssueSummary, opened: boolean): DispatchEvent {
 }
 
 const heldClaim = { actor: person, at: eventTime } as const;
-const readState = { pinned: false, last_read_seq: 4, dismissed: [], seq: 3 };
+const readState = { pinned: false, last_read_seq: 4, pinned_items: [], seq: 3 };
 
 interface MembershipCase {
   readonly name: string;
@@ -651,8 +651,8 @@ test("board shows all nine columns when the edges are expanded", async () => {
 
 test("board cards show the unread dot when events are newer than the viewer's last read", async () => {
   const { cleanup } = renderBoard({
-    "CORE-1": { dismissed: [], last_read_seq: 1, pinned: false, seq: 0 },
-    "CORE-2": { dismissed: [], last_read_seq: 2, pinned: false, seq: 0 },
+    "CORE-1": { pinned_items: [], last_read_seq: 1, pinned: false, seq: 0 },
+    "CORE-2": { pinned_items: [], last_read_seq: 2, pinned: false, seq: 0 },
   });
   try {
     const board = await screen.findByRole("region", { name: "Project board" });
@@ -2762,8 +2762,8 @@ test("Unread keeps only issues with events past last_read_seq and lives in the U
       issue({ key: "CORE-2", last_seq: 3, title: "Read" }),
     ],
     {
-      "CORE-1": { dismissed: [], last_read_seq: 3, pinned: false, seq: 0 },
-      "CORE-2": { dismissed: [], last_read_seq: 3, pinned: false, seq: 0 },
+      "CORE-1": { pinned_items: [], last_read_seq: 3, pinned: false, seq: 0 },
+      "CORE-2": { pinned_items: [], last_read_seq: 3, pinned: false, seq: 0 },
     }
   );
 

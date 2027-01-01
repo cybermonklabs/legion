@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn } from "bun:test";
-import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
+import type { MarkUpdatesV2, PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import { http, type RequestHandler } from "msw";
@@ -10,7 +10,6 @@ import { api } from "../api/client";
 import type {
   Artifact,
   ArtifactText,
-  DocumentRead,
   IssueAskRow,
   IssueDecisions,
 } from "../api/types";
@@ -54,21 +53,9 @@ export function decisionsAndReadMarkHandlers(): RequestHandler[] {
         open_questions: [],
       } satisfies IssueDecisions)
     ),
-    http.get("/api/v1/me/documents/:id/read", ({ params }) =>
-      Response.json({
-        artifact_id: String(params.id),
-        read_at: null,
-        version: null,
-      } satisfies DocumentRead)
+    http.patch("/api/v2/me/marks", () =>
+      Response.json({ updated: 1 } satisfies MarkUpdatesV2)
     ),
-    http.put("/api/v1/me/documents/:id/read", async ({ params, request }) => {
-      const { version } = (await request.json()) as { version: number };
-      return Response.json({
-        artifact_id: String(params.id),
-        read_at: "2026-09-09T00:00:00Z",
-        version,
-      } satisfies DocumentRead);
-    }),
   ];
 }
 

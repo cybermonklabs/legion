@@ -274,7 +274,7 @@ export function endAsAReload(end: () => void): void {
 }
 
 export const NOTHING_READ: UserState = {
-  "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
+  "CORE-1": { pinned_items: [], last_read_seq: 0, pinned: false, seq: 0 },
 };
 
 export function tab(

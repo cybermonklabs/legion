@@ -6,11 +6,15 @@ import { isText } from "../api/artifact-version";
 import {
   AnswerNotKeptError,
   ApiError,
+  agentStateRequest,
+  agreementRequest,
   apiErrorMessage,
   askSnoozeRequest,
   commentBodyRequest,
   createApiClient,
+  documentReadRequest,
   type FetchImplementation,
+  inboxMarksRequest,
   isArtifactDeleted,
   isCredentialFeatureOff,
   isDocumentNewerContent,
@@ -22,9 +26,11 @@ import {
   isRetryableQueryError,
   isSearchTimeout,
   isUnauthorized,
+  issueStateRequest,
   NetworkError,
   REQUEST_DEADLINE_MS,
   RequestTimeoutError,
+  threadReadRequest,
   UnreadableAnswerError,
   type UploadImplementation,
   type WriteBounds,
@@ -2285,7 +2291,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/me/replies?limit=50"],
     ["GET", "/api/v1/me/replies?issue=CORE-1&limit=200"],
     ["GET", "/api/v1/me/replies?artifact=artifact-1&limit=200"],
-    ["PUT", "/api/v1/me/threads/comment-1/read"],
+    ["PATCH", "/api/v2/me/marks"],
     ["POST", "/api/v1/issues/CORE-1/comments"],
     ["POST", "/api/v1/comments/comment-1/resolve"],
     ["POST", "/api/v1/comments/comment-1/accept"],
@@ -2304,10 +2310,10 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["POST", "/api/v1/artifacts/artifact-1/versions"],
     ["GET", "/api/v1/artifacts/artifact-1/reviews"],
     ["POST", "/api/v1/artifacts/artifact-1/versions/3/reviews"],
-    ["GET", "/api/v1/me/state"],
-    ["PUT", "/api/v1/me/issues/CORE-1/state"],
-    ["GET", "/api/v1/me/agents/state"],
-    ["PUT", "/api/v1/me/agents/planner-session/state"],
+    ["GET", "/api/v2/me/marks?kind=issue&limit=200&offset=0"],
+    ["PATCH", "/api/v2/me/marks"],
+    ["GET", "/api/v2/me/marks?has=pinned%2Cunread_replies&kind=agent&limit=200&offset=0"],
+    ["PATCH", "/api/v2/me/marks"],
     ["GET", "/auth/whoami"],
     ["POST", "/auth/logout"],
     ["GET", "/api/github/rest/repos/acme/dispatch"],
@@ -2630,10 +2636,10 @@ test("API client lists an issue's handoffs and reads one handoff by id", async (
 test("API client keeps only small idempotent /me/ writes alive during navigation", async () => {
   const stub = stubFetch();
   const api = createApiClient(stub.fetch);
-  const oversizedDismissed = Array.from(
-    { length: 3_000 },
-    (_unused, index) => `pinned_items:event:${index}`
-  );
+  const oversizedPins = Array.from({ length: 3_000 }, (_unused, index) => ({
+    id: String(index),
+    kind: "event" as const,
+  }));
 
   await api.putIssueState("CORE-1", { pinned: true }, keyed("put-1"));
   await api.putAgentState(
@@ -2643,7 +2649,7 @@ test("API client keeps only small idempotent /me/ writes alive during navigation
   );
   await api.revokeAgentToken("token-1", keyed("delete-1"));
   await api.createAgentToken({ name: "planner" }, keyed("write-1"));
-  await api.putIssueState("CORE-1", { dismissed: oversizedDismissed }, keyed("put-3"));
+  await api.putIssueState("CORE-1", { pinned_items: oversizedPins }, keyed("put-3"));
   await api.send(askSnoozeRequest("ask-1", "2027-06-01T09:00:00.000Z"), keyed("patch-1"));
   await api.send(askSnoozeRequest("ask-1", null), keyed("patch-2"));
 
@@ -2715,29 +2721,123 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
   ]);
 });
 
-test("API client exposes the current state with a stale state-write conflict", async () => {
-  const staleState = {
-    dismissed: ["pinned_items:event:1"],
-    last_read_seq: 0,
-    pinned: false,
-    seq: 2,
-  };
+test("API client exposes the stored mark with a stale pin write's refusal", async () => {
+  const pins = [{ id: "1", kind: "event" as const }];
+  const staleState = { id: "CORE-1", kind: "issue", pinned_items: pins, seq: 2 };
   const stub = stubFetch(() =>
     Response.json(
-      { code: "STATE_STALE", error: "user state was updated by another write", state: staleState },
+      { code: "PRECONDITION_FAILED", error: "the mark changed", state: staleState },
       { status: 409 }
     )
   );
   const api = createApiClient(stub.fetch);
 
   const error = await api
-    .putIssueState("CORE-1", { dismissed: ["pinned_items:event:1"], seq: 1 }, keyed("put-1"))
+    .putIssueState("CORE-1", { pinned_items: pins, seq: 1 }, keyed("put-1"))
     .then(
       () => undefined,
       (caught) => caught
     );
 
-  expect(error).toMatchObject({ code: "STATE_STALE", state: staleState, status: 409 });
+  expect(error).toMatchObject({ code: "PRECONDITION_FAILED", state: staleState, status: 409 });
+});
+
+test("each write of a mark is one PATCH that names the mark's kind and id, or its filter", async () => {
+  const at = "2026-09-15T20:51:00.000Z";
+  const filter = { priority: ["P1"] };
+  const stub = stubFetch(() => Response.json({ updated: 1 }));
+  const api = createApiClient(stub.fetch);
+  const writes = [
+    threadReadRequest("comment-1", at),
+    documentReadRequest("artifact-1", 3),
+    issueStateRequest("CORE-1", { last_read_seq: 7 }),
+    agentStateRequest("planner-session", { read_replies: ["reply-1"] }),
+    agreementRequest(41, true),
+    askSnoozeRequest("ask-1", null),
+    inboxMarksRequest(filter, { read_through: at }),
+    inboxMarksRequest({ ...filter, type: ["reply", "ask"] }, { dismissed_through: at }),
+  ];
+  for (const write of writes) await api.send(write, keyed("press-1"));
+
+  const sent = stub.requests.map(({ init, path }) => [
+    init?.method,
+    path,
+    JSON.parse(String(init?.body)),
+  ]);
+  const item = (fields: Record<string, unknown>) => ["PATCH", "/api/v2/me/marks", { items: [fields] }];
+  expect(sent).toEqual([
+    item({ id: "comment-1", kind: "thread", read_through: at }),
+    item({ id: "artifact-1", kind: "artifact", read_version: 3 }),
+    item({ id: "CORE-1", kind: "issue", last_read_seq: 7 }),
+    item({ id: "planner-session", kind: "agent", read_replies: ["reply-1"] }),
+    item({ agreed: true, id: "41", kind: "answer" }),
+    item({ id: "ask-1", kind: "ask", snoozed_until: null }),
+    ["PATCH", "/api/v2/me/marks", { filter, set: { read_through: at } }],
+    [
+      "PATCH",
+      "/api/v2/me/marks?type=reply%2Cask",
+      { filter, set: { dismissed_through: at } },
+    ],
+  ]);
+});
+
+test("a read of named marks asks for their kind and ids, and a mark not held reads as its defaults", async () => {
+  const stub = stubFetch(() => Response.json({ items: null, limit: 200, offset: 0, total: 0 }));
+  const api = createApiClient(stub.fetch);
+  const read = [
+    await api.listMyAgreements([41, 42]),
+    await api.getDocumentRead("artifact-1"),
+    await api.getIssueState("CORE-1"),
+    await api.getAgentState("planner-session"),
+  ];
+  expect(read).toEqual([
+    [],
+    { version: null },
+    { last_read_seq: 0, pinned: false, pinned_items: [], seq: 0 },
+    {},
+  ]);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/me/marks?ids=41%2C42&kind=answer&limit=200",
+    "/api/v2/me/marks?ids=artifact-1&kind=artifact&limit=200",
+    "/api/v2/me/marks?ids=CORE-1&kind=issue&limit=200",
+    "/api/v2/me/marks?ids=planner-session&kind=agent&limit=200",
+  ]);
+});
+
+function issueMarksServed(totals: readonly number[], held: number) {
+  let asked = 0;
+  return stubFetch(({ path }) => {
+    const query = new URL(path, "http://dispatch.test").searchParams;
+    const offset = Number(query.get("offset"));
+    const limit = Number(query.get("limit"));
+    const total = totals[asked] ?? totals.at(-1) ?? held;
+    asked += 1;
+    const items = Array.from({ length: held }, (_unused, index) => ({
+      id: `CORE-${index}`,
+      kind: "issue",
+      last_read_seq: index,
+    })).slice(offset, offset + limit);
+    return Response.json({ items, limit, offset, total });
+  });
+}
+
+test("the issue marks past the first page are read at once and merged by the issue's key", async () => {
+  const stub = issueMarksServed([450], 450);
+  const states = await createApiClient(stub.fetch).getMyState();
+  expect(stub.requests.map(({ path }) => path.replace(/.*offset=/, ""))).toEqual([
+    "0",
+    "199",
+    "398",
+  ]);
+  expect(Object.keys(states)).toHaveLength(450);
+  expect(states["CORE-449"]?.last_read_seq).toBe(449);
+});
+
+test("issue marks whose total changes between two pages are read once more, and never a third time", async () => {
+  const stub = issueMarksServed([300, 301, 300, 301], 300);
+  const states = await createApiClient(stub.fetch).getMyState();
+  expect(stub.requests).toHaveLength(4);
+  expect(Object.keys(states)).toHaveLength(300);
 });
 
 test("a read with trees false sends no tree header, and every other read sends one", async () => {

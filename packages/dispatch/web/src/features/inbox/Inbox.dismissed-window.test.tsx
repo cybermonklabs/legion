@@ -9,7 +9,10 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { rest, travel } from "../../__tests__/inbox-send-fixture";
 import { watchMoves } from "../../__tests__/laid-out-rows";
 import { endWindowScroll } from "../../__tests__/scroll-box";
-import { answerInboxDismisses } from "../../__tests__/send-answers";
+import {
+  answerInboxDismisses,
+  type MarksAnswered,
+} from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { dismissedThreadsQuery } from "../../api/queries";
 import type { Comment, MyReplyRow } from "../../api/types";
@@ -536,11 +539,11 @@ describe("the Dismissed window", () => {
   test("Move to Inbox with an unticked last mark waits for its undrawn row to leave the motion-held list before drawing and focusing the row after it", async () => {
     let held = dismissedThreads(60);
     const view = openDismissed(() => [held]);
-    const answer = Promise.withResolvers<{ dismissed: number }>();
+    const answer = Promise.withResolvers<MarksAnswered>();
     const moved = answerInboxDismisses().mockImplementation(async (body) => {
       const taken = await answer.promise;
-      const named = new Set(body.threads);
-      held = held.filter((thread) => !named.has(`reply:${thread.thread_id}`));
+      const named = new Set(body.items?.map(({ id }) => id));
+      held = held.filter((thread) => !named.has(thread.thread_id));
       return taken;
     });
     const user = userEvent.setup();
@@ -569,11 +572,13 @@ describe("the Dismissed window", () => {
         act(() => move.focus());
         await user.keyboard("{Enter}");
         await waitFor(() => expect(moved).toHaveBeenCalledTimes(1));
-        expect(moved.mock.calls[0]?.[0]).toEqual({ restore: true, threads: [marked] });
+        expect(moved.mock.calls[0]?.[0]).toEqual({
+          items: [{ dismissed: false, id: marked.replace("reply:", ""), kind: "thread" }],
+        });
         const stop = screen.getByTestId("inbox-list");
         await waitFor(() => expect(stop).toHaveFocus());
         await act(async () => {
-          answer.resolve({ dismissed: 1 });
+          answer.resolve({ updated: 1 });
           await answer.promise;
         });
         await afterFrameAndTasks();
@@ -660,7 +665,7 @@ describe("the Dismissed window", () => {
 
   test("Move to Inbox of the last row from the reading column's head puts the focus on the list's own stop", async () => {
     const view = openDismissed(() => [dismissedThreads(1)]);
-    const answer = Promise.withResolvers<{ dismissed: number }>();
+    const answer = Promise.withResolvers<MarksAnswered>();
     answerInboxDismisses().mockReturnValue(answer.promise);
     const user = userEvent.setup();
     try {
@@ -676,7 +681,7 @@ describe("the Dismissed window", () => {
       expect(document.activeElement).toBe(screen.getByTestId("inbox-list"));
     } finally {
       await act(async () => {
-        answer.resolve({ dismissed: 1 });
+        answer.resolve({ updated: 1 });
       });
       view.close();
     }

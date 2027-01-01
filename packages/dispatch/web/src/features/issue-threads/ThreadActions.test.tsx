@@ -367,31 +367,19 @@ test("a reply offers no action, and the root of a closed issue's thread or of a 
 test("Pin on a thread's root pins that thread on the issue, and the pinned thread offers Unpin", async () => {
   const user = userEvent.setup();
   const client = seeded(ROOT, { closed_at: null });
-  spyOn(api, "getMyState").mockResolvedValue({});
-  const put = spyOn(api, "putIssueState").mockImplementation(async (_key, state) => ({
-    dismissed: state.dismissed ?? null,
-    last_read_seq: 0,
-    pinned: false,
-    seq: state.seq ?? 0,
-  }));
+  const put = spyOn(api, "putIssueState").mockResolvedValue({ updated: 1 });
   drawActions(client);
   await user.click(screen.getByRole("button", { name: "Pin" }));
   await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
   expect(put.mock.calls[0]?.[0]).toBe(ISSUE);
-  expect(put.mock.calls[0]?.[1].dismissed).toEqual([`pinned_items:comment:${ROOT.id}`]);
+  expect(put.mock.calls[0]?.[1].pinned_items).toEqual([{ id: ROOT.id, kind: "comment" }]);
   expect(await screen.findByRole("button", { name: "Unpin" })).toBeInTheDocument();
 });
 
 test("Pin on a handoff or an ask pins that item on the issue", async () => {
   const user = userEvent.setup();
   const client = seeded(ROOT);
-  spyOn(api, "getMyState").mockResolvedValue({});
-  const put = spyOn(api, "putIssueState").mockImplementation(async (_key, state) => ({
-    dismissed: state.dismissed ?? null,
-    last_read_seq: 0,
-    pinned: false,
-    seq: state.seq ?? 0,
-  }));
+  const put = spyOn(api, "putIssueState").mockResolvedValue({ updated: 1 });
   render(
     <QueryClientProvider client={client}>
       <ConversationPin id="handoff-1" issueKey={ISSUE} kind="handoff" />
@@ -404,21 +392,15 @@ test("Pin on a handoff or an ask pins that item on the issue", async () => {
   await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
   await user.click(ask);
   await waitFor(() => expect(put).toHaveBeenCalledTimes(2));
-  expect(put.mock.calls.map((call) => call[1].dismissed)).toEqual([
-    ["pinned_items:handoff:handoff-1"],
-    ["pinned_items:ask:ask-1"],
+  expect(put.mock.calls.map((call) => call[1].pinned_items)).toEqual([
+    [{ id: "handoff-1", kind: "handoff" }],
+    [{ id: "ask-1", kind: "ask" }],
   ]);
 });
 
 test("Pin in the head's More menu pins the question, shuts the menu and then reads Unpin", async () => {
   const user = userEvent.setup();
-  spyOn(api, "getMyState").mockResolvedValue({});
-  const put = spyOn(api, "putIssueState").mockImplementation(async (_key, state) => ({
-    dismissed: state.dismissed ?? null,
-    last_read_seq: 0,
-    pinned: false,
-    seq: state.seq ?? 0,
-  }));
+  const put = spyOn(api, "putIssueState").mockResolvedValue({ updated: 1 });
   const shut = jest.fn();
   render(
     <QueryClientProvider client={seeded(ROOT)}>
@@ -429,7 +411,7 @@ test("Pin in the head's More menu pins the question, shuts the menu and then rea
   );
   await user.click(screen.getByRole("menuitem", { name: "Pin" }));
   await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
-  expect(put.mock.calls[0]?.[1].dismissed).toEqual(["pinned_items:ask:ask-1"]);
+  expect(put.mock.calls[0]?.[1].pinned_items).toEqual([{ id: "ask-1", kind: "ask" }]);
   expect(shut).toHaveBeenCalledTimes(1);
   expect(await screen.findByRole("menuitem", { name: "Unpin" })).toBeInTheDocument();
 });

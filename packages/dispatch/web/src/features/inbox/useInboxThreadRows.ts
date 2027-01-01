@@ -1,15 +1,23 @@
-import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
+import type { MarkV2 } from "@legion/contracts/dispatch-api-v2";
+import {
+  type QueryClient,
+  useInfiniteQuery,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { type RefObject, useLayoutEffect, useMemo, useRef } from "react";
 
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
+  myAgreementsKey,
   myAgreementsQuery,
   myAnswersQuery,
   whoAmIQuery,
 } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
-import type { MyAgreementRow, MyReplyRow } from "../../api/types";
+import type { MyReplyRow } from "../../api/types";
 import { isHuman } from "../../hooks/useIsHuman";
 import type { InboxShow } from "../refs/routes";
 import { doneRows } from "./done";
@@ -20,7 +28,7 @@ const NO_THREADS: readonly MyReplyRow[] = [];
 const NO_ROWS: readonly InboxListRow[] = [];
 
 export interface DoneMarks {
-  readonly byEvent: ReadonlyMap<number, MyAgreementRow>;
+  readonly byEvent: ReadonlyMap<number, MarkV2>;
   readonly error: Error | undefined;
   readonly known: boolean;
 }
@@ -43,17 +51,19 @@ const NO_RETRY = retryOf([]);
 
 function marksByAnswer(
   results: readonly (RetriedRead & {
-    readonly data?: { readonly rows?: readonly MyAgreementRow[] | null };
+    readonly data?: readonly MarkV2[];
     readonly error: Error | null;
   })[]
 ): { readonly marks: DoneMarks; readonly marksRetry: ReadRetry } {
   if (results.length === 0) return { marks: NO_MARKS, marksRetry: NO_RETRY };
-  const byEvent = new Map<number, MyAgreementRow>();
+  const byEvent = new Map<number, MarkV2>();
   let error: Error | undefined;
   let known = true;
   for (const result of results) {
-    for (const mark of result.data?.rows ?? []) {
-      if (mark.through_token === undefined) byEvent.set(mark.answer_event_id, mark);
+    for (const mark of result.data ?? []) {
+      if (mark.agreed === true && mark.through_token === undefined) {
+        byEvent.set(Number(mark.id), mark);
+      }
     }
     if (result.error !== null) error ??= result.error;
     if (result.data === undefined && (result.error !== null || result.fetchStatus !== "idle")) {
@@ -64,6 +74,17 @@ function marksByAnswer(
     marks: { byEvent, error, known },
     marksRetry: retryOf(results.filter((result) => result.error !== null)),
   };
+}
+
+function heldAgreements(
+  client: QueryClient,
+  answerEventIds: readonly number[]
+): readonly MarkV2[] | undefined {
+  const reads = client
+    .getQueriesData<readonly MarkV2[]>({ queryKey: myAgreementsKey })
+    .flatMap(([, marks]) => (marks === undefined ? [] : [marks]));
+  if (reads.length === 0) return undefined;
+  return reads.flat().filter(({ id }) => answerEventIds.includes(Number(id)));
 }
 
 export interface ReadRetry {
@@ -123,6 +144,7 @@ export function useInboxThreadRows({
   listRef: RefObject<HTMLElement | null>;
   show: InboxShow;
 }): InboxThreadRows {
+  const queryClient = useQueryClient();
   const threadsError = useFailedRead(inboxThreadsQuery().queryKey)?.error;
   const dismissedError = useFailedRead(dismissedThreadsQuery().queryKey)?.error;
   const answersError = useFailedRead(myAnswersQuery().queryKey)?.error;
@@ -142,8 +164,14 @@ export function useInboxThreadRows({
   const { marks, marksRetry } = useQueries({
     combine: marksByAnswer,
     queries: (readsDone ? (answerPages ?? []) : []).map((page) => {
-      const askIds = [...new Set((page.rows ?? []).map((row) => row.ask_id))].sort();
-      return { ...myAgreementsQuery(askIds), enabled: askIds.length > 0 };
+      const answerEventIds = (page.rows ?? [])
+        .flatMap((row) => row.event_id ?? [])
+        .sort((left, right) => left - right);
+      return {
+        ...myAgreementsQuery(answerEventIds),
+        enabled: answerEventIds.length > 0,
+        placeholderData: () => heldAgreements(queryClient, answerEventIds),
+      };
     }),
   });
   const paged = useMemo(() => pages?.flatMap((page) => page.rows ?? []), [pages]);

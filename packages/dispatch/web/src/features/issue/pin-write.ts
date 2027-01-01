@@ -1,11 +1,11 @@
 import type { QueryClient } from "@tanstack/react-query";
 
-import { ApiError, api, type WriteBounds } from "../../api/client";
+import { ApiError, api, issueStateOf, type WriteBounds } from "../../api/client";
 import { holdBackReads, replaceQueryData } from "../../api/query-client";
-import type { UserIssueState, UserState } from "../../api/types";
+import type { PinnedItemV2, UserIssueState, UserState } from "../../api/types";
 import { type Shape, shape } from "../writes/tab-storage";
 import { defineWriteKind, isLive, ofKind, type Writes, writesOf } from "../writes/write-store";
-import { pinnedItemMarker, stateForIssue } from "./pins";
+import { isPinned, pinnedItemOf, stateForIssue, withIssueState } from "./pins";
 
 export type PinStateOperation = { readonly id: string; readonly op: "pin" | "unpin" };
 
@@ -20,30 +20,34 @@ const keptPin = shape.record({
 }) satisfies Shape<PinWrite>;
 
 export function applyPinStateOperation(
-  dismissed: readonly string[],
-  operation: PinStateOperation
-): string[] {
-  const marker = pinnedItemMarker(operation.id);
-  if (operation.op === "unpin") return dismissed.filter((item) => item !== marker);
-  return dismissed.includes(marker) ? [...dismissed] : [...dismissed, marker];
+  pinnedItems: readonly PinnedItemV2[],
+  { id, op }: PinStateOperation
+): PinnedItemV2[] {
+  if (op === "unpin") return pinnedItems.filter((item) => !isPinned([item], id));
+  return isPinned(pinnedItems, id) ? [...pinnedItems] : [...pinnedItems, pinnedItemOf(id)];
 }
 
 const authoritative = new Map<string, UserIssueState>();
 
 function staleState(error: unknown): UserIssueState | undefined {
-  return error instanceof ApiError && error.code === "STATE_STALE" ? error.state : undefined;
+  return error instanceof ApiError &&
+    error.code === "PRECONDITION_FAILED" &&
+    error.state !== undefined
+    ? issueStateOf(error.state)
+    : undefined;
 }
 
 function pinAttempt({ issueKey, operation }: PinWrite) {
   return async (bounds: WriteBounds): Promise<UserIssueState> => {
-    let base = authoritative.get(issueKey) ?? stateForIssue(await api.getMyState(), issueKey);
+    let base = authoritative.get(issueKey) ?? (await api.getIssueState(issueKey));
     for (let stale = 0; ; stale += 1) {
+      const pins = {
+        pinned_items: applyPinStateOperation(base.pinned_items, operation),
+        seq: base.seq + 1,
+      };
       try {
-        const next = await api.putIssueState(
-          issueKey,
-          { dismissed: applyPinStateOperation(base.dismissed ?? [], operation), seq: base.seq + 1 },
-          bounds
-        );
+        await api.putIssueState(issueKey, pins, { ...bounds, key: `${bounds.key}.${pins.seq}` });
+        const next = { ...base, ...pins };
         authoritative.set(issueKey, next);
         return next;
       } catch (error) {
@@ -73,10 +77,10 @@ const pinWrite = defineWriteKind<PinWrite>({
       void client.invalidateQueries({ queryKey: ["user-state"] });
       return;
     }
-    replaceQueryData<UserState>(client, ["user-state"], (current) => ({
-      ...current,
-      [issueKey]: answer as UserIssueState,
-    }));
+    const { pinned_items, seq } = answer as UserIssueState;
+    replaceQueryData<UserState>(client, ["user-state"], (current) =>
+      withIssueState(current, issueKey, { pinned_items, seq })
+    );
   },
   name: "pin",
   reset: () => authoritative.clear(),
@@ -90,20 +94,16 @@ const pinWrite = defineWriteKind<PinWrite>({
 export function writePin(
   client: QueryClient,
   issueKey: string,
-  operation: PinStateOperation | ((dismissed: string[]) => PinStateOperation)
+  operation: PinStateOperation | ((pinnedItems: readonly PinnedItemV2[]) => PinStateOperation)
 ): void {
   let applied: PinStateOperation | undefined;
   const release = holdBackReads(client, { keys: [["user-state"]] });
   replaceQueryData<UserState>(client, ["user-state"], (current) => {
-    const state = stateForIssue(current, issueKey);
-    applied = typeof operation === "function" ? operation(state.dismissed ?? []) : operation;
-    return {
-      ...current,
-      [issueKey]: {
-        ...state,
-        dismissed: applyPinStateOperation(state.dismissed ?? [], applied),
-      },
-    };
+    const { pinned_items } = stateForIssue(current, issueKey);
+    applied = typeof operation === "function" ? operation(pinned_items) : operation;
+    return withIssueState(current, issueKey, {
+      pinned_items: applyPinStateOperation(pinned_items, applied),
+    });
   });
   if (applied === undefined) {
     release();
@@ -117,7 +117,7 @@ export function writePin(
       label: `${applied.op === "pin" ? "Pin" : "Unpin"} on ${issueKey}`,
       presentation: "indicator",
       target: `pin:${issueKey}`,
-      method: "PUT",
+      method: "PATCH",
       write: pinAttempt(detail),
     })
     .catch(() => {})

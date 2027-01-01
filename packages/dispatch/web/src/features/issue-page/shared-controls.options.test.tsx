@@ -2773,7 +2773,7 @@ const closedFieldIssue: IssueDetails = {
   status: "done",
 };
 
-const fieldState: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
+const fieldState: UserIssueState = { pinned_items: [], last_read_seq: 0, pinned: false, seq: 0 };
 
 const FIELD_EDITORS = [
   ["route", PROPERTY_LABELS.route, CONTROL_LABELS.save_route],

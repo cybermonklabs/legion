@@ -461,7 +461,7 @@ test("a stopped pin's line goes once the shell's Retry of it lands", async () =>
       "Dispatch has not confirmed the pin status"
     );
     const stoppedTries = pin.mock.calls.length;
-    pin.mockResolvedValue({ dismissed: [], last_read_seq: 0, pinned: true, seq: 1 });
+    pin.mockResolvedValue({ updated: 1 });
     const [row] = writesOf(view.client).rows();
     act(() => writesOf(view.client).retry(row?.id ?? 0));
     await tick(1_000);

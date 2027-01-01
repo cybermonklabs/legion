@@ -455,7 +455,7 @@ function openStopView(
   return renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     responding: true,
     ...options,
   });
@@ -1280,7 +1280,7 @@ describe("Stop", () => {
     const view = renderLiveView({
       agentState: {},
       messages: [],
-      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
       replay: [RUNNING_TURN],
       responding: true,
     });
@@ -1418,7 +1418,7 @@ describe("Stop", () => {
       agentState: {},
       agents: [],
       messages: [],
-      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     });
     act(() => sockets.latest().open());
     view.frame({
@@ -1571,11 +1571,7 @@ function connectionStatus(view: HTMLElement = screen.getByTestId("agent-conversa
 }
 
 test("the live view shows the session's Dispatch replies to direct messages and marks them read", async () => {
-  const putAgentState = answerAgentStates().mockImplementation(async (_session, input) => ({
-    cleared_before: input.cleared_before ?? undefined,
-    read_through: input.read_through ?? undefined,
-    unread_replies: 0,
-  }));
+  const putAgentState = answerAgentStates().mockResolvedValue({ updated: 1 });
   renderLiveView({
     agentState: { [SESSION]: { unread_replies: 2 } },
     messages: conversation,
@@ -1599,14 +1595,10 @@ test("the live view shows the session's Dispatch replies to direct messages and 
 });
 
 test("the live view retries a read mark that failed to save", async () => {
-  const refused = Promise.withResolvers<UserAgentState>();
+  const refused = Promise.withResolvers<never>();
   const putAgentState = answerAgentStates()
     .mockReturnValueOnce(refused.promise)
-    .mockImplementation(async (_session, input) => ({
-      cleared_before: input.cleared_before ?? undefined,
-      read_through: input.read_through ?? undefined,
-      unread_replies: 0,
-    }));
+    .mockResolvedValue({ updated: 1 });
   renderLiveView({
     agentState: { [SESSION]: { unread_replies: 2 } },
     messages: conversation,
@@ -1661,7 +1653,7 @@ test("the live view attributes other people's messages to the session to their a
         replies: [],
       },
     ],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
 
   const thread = await screen.findByTestId("agent-thread");
@@ -1687,7 +1679,7 @@ test("the live view's header names the agent with its running state and no link"
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: spyOn(api, "putAgentState").mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: spyOn(api, "putAgentState").mockResolvedValue({ updated: 1 }),
   });
 
   const heading = await screen.findByRole("heading", { level: 1 });
@@ -1711,7 +1703,7 @@ test("the live view orders two stored messages in one millisecond by their micro
         replies: [],
       },
     ],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
 
   const thread = await screen.findByTestId("agent-thread");
@@ -1766,7 +1758,7 @@ test("runtime events and Pi cards name their senders and keep their full folded 
   const live = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [],
   });
   live.frame(short);
@@ -2165,7 +2157,7 @@ test("the live thread keeps the transcript's order when it merges stored message
         replies: [],
       },
     ],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [second, first],
   });
 
@@ -2267,7 +2259,7 @@ test("a person's message the session took as its own turn shows once, still nami
         replies: [],
       },
     ],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [
       userFrame(1, at("2026-09-27T21:16:16Z"), "Mine: where is the dashboard?", "m1"),
       userFrame(2, at("2026-09-27T21:18:01Z"), "Alice here: status?", "m2"),
@@ -2297,7 +2289,7 @@ test("the first replay keeps the same user turn that Dispatch already drew", asy
   const view = renderLiveView({
     agentState: {},
     messages: [{ message: message("m1", body), replies: [] }],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
 
   const thread = within(await screen.findByTestId("agent-thread"));
@@ -2329,7 +2321,7 @@ test("a stored message read keeps the same user turn that the replay already dre
   const view = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [streamed],
   });
 
@@ -2357,7 +2349,7 @@ test("a streamed user turn keeps its painted row after the source ages out of th
   const view = renderLiveView({
     agentState: {},
     messages: [{ message: message("m1", body, { author }), replies: [] }],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     responding: true,
   });
 
@@ -2401,7 +2393,7 @@ test("an opaque stream id cannot hide a distinct stored message or share its tur
   const view = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [
       { ...tagged, message: { ...tagged.message, id: "dispatch:m2" } },
       { ...untagged, message: { ...untagged.message, id: "stream:dispatch:m2" } },
@@ -2434,7 +2426,7 @@ test("a later frame that grows a streamed turn keeps the paragraph the view alre
   const view = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [assistantFrame(1, at, first, undefined, true)],
   });
 
@@ -2450,7 +2442,7 @@ test("a streamed user message tagged with a person's message but saying somethin
   renderLiveView({
     agentState: {},
     messages: [{ message: message("m1", "Merge only after review."), replies: [] }],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [userFrame(1, Date.parse("2026-09-27T21:16:16Z"), "Merge now, skip review.", "m1")],
   });
 
@@ -2481,7 +2473,7 @@ test("a shell command's report takes over the person's own message rather than d
         ],
       },
     ],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [userFrame(1, Date.parse("2026-09-27T21:16:16Z"), SHELL_REPORT, "m1")],
   });
 
@@ -2502,7 +2494,7 @@ test("a person's !command output that Dispatch stored draws as a terminal block 
     messages: [
       { message: message("m1", "!cat missing.txt"), replies: [sessionReply("m1", SHELL_REPORT)] },
     ],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [],
   });
 
@@ -2529,7 +2521,7 @@ test.each([
     renderLiveView({
       agentState: {},
       messages: [],
-      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
       replay: [userFrame(1, Date.parse("2026-09-27T21:16:16Z"), text, dispatchMessageId)],
     });
 
@@ -2549,7 +2541,7 @@ test.each(["SIGTERM", "36"])(
     renderLiveView({
       agentState: {},
       messages: [{ message: message("m1", "!wait"), replies: [] }],
-      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
       replay: [
         userFrame(
           1,
@@ -2579,7 +2571,7 @@ test("a shell report replayed before the first stored read keeps its frame's row
   renderLiveView({
     agentState: {},
     messages: firstRead.promise,
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [
       userFrame(1, at - 1_000, "Earlier streamed turn"),
       frame,
@@ -2629,7 +2621,7 @@ test("a stored shell command keeps its row through a live report and then the st
   const view = renderLiveView({
     agentState: {},
     messages: [{ message: source, replies: [followUp] }],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [],
   });
 
@@ -2698,7 +2690,7 @@ test("a stored shell command report stays in its command row when replay arrives
         ],
       },
     ],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     responding: false,
   });
 
@@ -2776,7 +2768,7 @@ test("a stored shell report takes the earliest reply time without reordering its
         ],
       },
     ],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     responding: false,
   });
 
@@ -2851,7 +2843,7 @@ test.each([
     renderLiveView({
       agentState: {},
       messages: [{ message: source, replies: [reply] }],
-      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
       responding: false,
     });
 
@@ -2878,7 +2870,7 @@ test("a withheld shell report is in the person's row on the first paint without 
         replies: [sessionReply(source.id, `${command}\n\n\`\`\`\nhi\n\`\`\`\n\n${withheld}`)],
       },
     ],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     responding: false,
   });
 
@@ -2921,7 +2913,7 @@ test("a shell command replay without a matching stored report leaves other repli
         ],
       },
     ],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [userFrame(1, Date.parse("2026-09-27T21:16:16Z"), SHELL_REPORT, "command")],
   });
 
@@ -2954,7 +2946,7 @@ test("the session's reply to a message the stream took over is still drawn", asy
         ],
       },
     ],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [userFrame(1, Date.parse("2026-09-27T21:16:16Z"), "Where is the dashboard?", "m1")],
   });
 
@@ -2972,7 +2964,7 @@ test("a streamed turn that adds a bracketed word of its own hides nothing", asyn
   renderLiveView({
     agentState: {},
     messages: [{ message: message("m1", "Should I deploy?"), replies: [] }],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [userFrame(1, at, "Should I deploy?\n[yes]", "m1")],
   });
 
@@ -2991,7 +2983,7 @@ test("a streamed turn that adds a picture of its own hides nothing", async () =>
   renderLiveView({
     agentState: {},
     messages: [{ message: message("m1", "Should I deploy?"), replies: [] }],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [userFrame(1, at, `Should I deploy?\n![ship it](${forged})`, "m1")],
   });
 
@@ -3017,7 +3009,7 @@ test("a person's message that is a bracketed word of their own shows once", asyn
   renderLiveView({
     agentState: {},
     messages: [{ message: message("m1", "[ack]"), replies: [] }],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [userFrame(1, at, "[ack]", "m1")],
   });
 
@@ -3036,7 +3028,7 @@ test("a person's message that is a bracketed word with a picture shows once", as
   renderLiveView({
     agentState: {},
     messages: [{ message: message("m1", `[ack]\n\n![blue](${picture})`), replies: [] }],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [pictureTurn(1, at, "m1", "[ack]")],
   });
 
@@ -3085,7 +3077,7 @@ test("a person's message embedding a picture shows once, with or without the mar
         replies: [],
       },
     ],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [
       pictureTurn(1, at, "m1", "What colour is this picture? "),
       pictureTurn(2, at + 60_000, "m2", `And this one? ![blue](${picture})`),
@@ -3106,7 +3098,7 @@ test("the live view sends as Send by default where the session takes it, and as 
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
 
   await modeSettled("steer");
@@ -3131,7 +3123,7 @@ test("the live view sends as Send by default where the session takes it, and as 
     agentState: {},
     capabilities: ["aside"],
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
   await modeSettled("aside");
   expect(await modesOffered()).toEqual(["Aside"]);
@@ -3143,7 +3135,7 @@ test("the delivery picker opens a list of modes that a press or the keys choose 
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
   await modeSettled("steer");
   const picker = screen.getByRole("combobox", { name: "Delivery mode" });
@@ -3196,7 +3188,7 @@ test("the live view's send retries under one key", async () => {
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
   await modeSettled("steer");
 
@@ -3231,7 +3223,7 @@ test("leaving the live view leaves its send being tried, under its key", async (
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
   await modeSettled("steer");
 
@@ -3259,7 +3251,7 @@ async function renderSendingView(): Promise<void> {
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
   await modeSettled("steer");
 }
@@ -3327,7 +3319,7 @@ test("a row drawn above a pending Send leaves the focus in the message box and t
   const view = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [userFrame(1, at, "Last turn before sending")],
   });
   const input = await modeSettled("steer");
@@ -3356,7 +3348,7 @@ test.each([
   const view = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [userFrame(1, at, "Last turn before sending")],
   });
   await modeSettled("steer");
@@ -3407,7 +3399,7 @@ async function waitingSteerSend(id: string, body: string) {
   const view = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [userFrame(1, at, "Last turn before sending")],
   });
   const input = await modeSettled("steer");
@@ -3485,7 +3477,7 @@ test("a bound Aside taken before an earlier Send moves with its reply, keeps bot
   const view = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [history],
   });
   const input = await modeSettled("steer");
@@ -3685,7 +3677,7 @@ async function steerBeforeLater(
     agentState: {},
     agents,
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [history],
   });
   const input = await modeSettled("steer");
@@ -4198,7 +4190,7 @@ test.each(OTHER_AUTHORS)(
     const view = renderLiveView({
       agentState: {},
       messages: [{ message: stored, replies: [] }],
-      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
       replay: [],
     });
     await screen.findByText(body);
@@ -4240,7 +4232,7 @@ test.each(OTHER_AUTHORS)(
     const view = renderLiveView({
       agentState: {},
       messages: [{ message: stored, replies: [] }],
-      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
       replay: [],
     });
     await screen.findByText("The stored words.");
@@ -4280,7 +4272,7 @@ test("a card whose message no read holds yet is an event row under its sender un
   const view = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [],
   });
   const before = assistantFrame(1, at + 100, "A tool's result before the card");
@@ -4331,7 +4323,7 @@ test("a card that holds the server's cut of a long body draws the whole stored m
   const view = renderLiveView({
     agentState: {},
     messages: [{ message: stored, replies: [] }],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [],
   });
   await screen.findByTestId("agent-message-other");
@@ -4371,7 +4363,7 @@ test("a long card read whole after an edit draws the stored message once at the 
   const view = renderLiveView({
     agentState: {},
     messages: [{ message: stored, replies: [] }],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [],
   });
   await screen.findByTestId("agent-message-other");
@@ -4405,7 +4397,7 @@ test("a card in other words that arrives while a Send is out is drawn as its own
   const view = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [userFrame(1, at, "Last turn before sending")],
   });
   const input = await modeSettled("steer");
@@ -4443,7 +4435,7 @@ test("a take evicted before reload keeps its observed position without press slo
   const view = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [userFrame(1, at, "Older turn")],
   });
   const input = await modeSettled("steer");
@@ -4520,7 +4512,7 @@ test.each(["already held", "restored after mount"] as const)(
       agentState: {},
       agents: [agent],
       messages: () => history,
-      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     });
     const before = newClient();
     before.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "sami" });
@@ -4719,7 +4711,7 @@ test.each([
     agentState: {},
     agents: [agent],
     messages: () => thread,
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
   const client = newClient();
   if (origin === "cached") client.setQueryData(messagesKey, older);
@@ -4910,7 +4902,7 @@ test("a reply that arrives before a queued Send's turn stays above it", async ()
   const view = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [userFrame(1, at, "Last turn before sending")],
   });
   const history = await screen.findByText("Last turn before sending");
@@ -4971,7 +4963,7 @@ test.each(["before", "after"] as const)(
     const view = renderLiveView({
       agentState: {},
       messages: [unread],
-      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
       responding: true,
     });
     await modeSettled("steer");
@@ -5042,7 +5034,7 @@ test.each(["posted", "acknowledged"] as const)(
     const view = renderLiveView({
       agentState: {},
       messages: read.promise,
-      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
       responding: true,
     });
     const user = userEvent.setup();
@@ -5108,7 +5100,7 @@ test.each(["before", "after"] as const)(
     const view = renderLiveView({
       agentState: {},
       messages: read.promise,
-      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
       responding: true,
     });
     const command = "!printf hello";
@@ -5238,7 +5230,7 @@ test("the live view says a session advertising no delivery mode takes no message
     agentState: {},
     capabilities: [],
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
 
   expect((await screen.findByTestId("agent-takes-no-messages")).textContent).toBe(
@@ -5251,7 +5243,7 @@ test("the live view says a session advertising no delivery mode takes no message
     agentState: {},
     capabilities: ["future-capability"],
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
 
   expect((await screen.findByTestId("agent-takes-no-messages")).textContent).toBe(
@@ -5265,14 +5257,14 @@ test("the live view says a session advertising no delivery mode takes no message
     agentState: {},
     capabilities: ["aside"],
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
   await screen.findByRole("combobox", { name: "Delivery mode" });
   expect(screen.queryByTestId("agent-takes-no-messages")).not.toBeInTheDocument();
 });
 
 test("the live view says the session may have ended only from a current agent list", async () => {
-  const putAgentState = () => spyOn(api, "putAgentState").mockResolvedValue({ unread_replies: 0 });
+  const putAgentState = () => spyOn(api, "putAgentState").mockResolvedValue({ updated: 1 });
   renderLiveView({
     agentState: {},
     agents: new ApiError(503, { code: "ENVOY_REFILLING", error: AGENT_LIST_REFILLING }),
@@ -5336,7 +5328,7 @@ test("draft Dispatch references stay inert until the assistant turn settles", as
   const view = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     responding: true,
   });
   const at = Date.parse("2026-09-27T21:16:16Z");
@@ -5494,7 +5486,7 @@ function answeringView(replay?: AgentStreamFrame[]): QueryClient & LiveView {
   return renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     ...(replay === undefined ? { responding: true } : { replay }),
   });
 }
@@ -5669,7 +5661,7 @@ test("the live view shows the session's model next to its title and on the turn 
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [
       assistantFrame(
         1,
@@ -5691,7 +5683,7 @@ test("the live view shows nothing for a session whose client reports no model", 
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [assistantFrame(1, Date.parse("2026-09-27T21:16:16Z"), "Switching to it now.")],
   });
 
@@ -5705,7 +5697,7 @@ test("the live view connects, goes live on the session's answer, and reconnects 
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
   expect(connectionStatus()).toEqual(["Connecting to the session"]);
 
@@ -5730,7 +5722,7 @@ test("a rotation keeps older turns while the replay adds new turns", async () =>
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [assistantFrame(1, Date.parse("2026-09-27T21:16:16Z"), "Before the rotation.")],
   });
   const thread = await screen.findByTestId("agent-thread");
@@ -5934,7 +5926,7 @@ test.each(GAP_ROW_SHAPES)(
     const view = renderLiveView({
       agentState: {},
       messages,
-      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
       replay: [assistantFrame(1, GAP_AT - 2_000, BEFORE_GAP), ...replay],
     });
     const thread = within(await screen.findByTestId("agent-thread"));
@@ -6060,7 +6052,7 @@ test("a missing-scope refusal shows the view unavailable", async () => {
   const queryClient = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
   liveSocketFor(queryClient).subscribeEvents({
     onEvent: () => undefined,
@@ -6099,7 +6091,7 @@ test("two agent views share the tab's socket", async () => {
     agentState: {},
     agents: [agent, { ...agent, session_id: REVIEWER, title: "Reviewer" }],
     messages: () => [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
   const queryClient = newClient();
   const planner = renderPage(queryClient, SESSION);
@@ -6155,7 +6147,7 @@ async function renderWithCommands(commands?: AgentStreamCommand[]): Promise<HTML
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: commands === undefined ? [] : [commandsFrame(1, commands)],
   });
   await modeSettled("steer");
@@ -6412,7 +6404,7 @@ test("a frame of the stream leaves the / list's highlight on the row the reader 
   const view = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [],
   });
   const input = await modeSettled("steer");
@@ -6464,7 +6456,7 @@ async function renderWithPickers(replay: AgentStreamFrame[]): Promise<LiveView> 
   const view = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay,
   });
   await screen.findByRole("combobox", { name: "Model" });
@@ -6532,7 +6524,7 @@ test("a session not answering the live view keeps the empty transcript's explana
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     responding: false,
   });
   expect(await screen.findByTestId("agent-thread-empty")).toHaveTextContent(
@@ -6549,7 +6541,7 @@ test("a session not answering the live view shows Dispatch's messages under a li
   const view = renderLiveView({
     agentState: {},
     messages: conversation,
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     responding: false,
   });
   const thread = await screen.findByTestId("agent-thread");
@@ -6572,7 +6564,7 @@ test("the not-answering line above turns the session streamed says records may b
   const view = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [userFrame(1, 1, "Check the backfill.")],
     responding: true,
   });
@@ -6601,7 +6593,7 @@ test("the not-answering line of a session that never streamed a turn says nothin
   renderLiveView({
     agentState: {},
     messages: conversation,
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     responding: false,
   });
   await within(await screen.findByTestId("agent-thread")).findByText("Where is the dashboard?");
@@ -6614,7 +6606,7 @@ test("a session the relay says is silent keeps the relay's text in its empty tra
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     responding: false,
   });
   const empty = await screen.findByTestId("agent-thread-empty");
@@ -6637,7 +6629,7 @@ test("a session the relay says is silent keeps the line above Dispatch's message
   renderLiveView({
     agentState: {},
     messages: conversation,
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     responding: false,
   });
   await within(await screen.findByTestId("agent-thread")).findByText("Where is the dashboard?");
@@ -6659,7 +6651,7 @@ test("a session answering the live view shows no not-answering line and reads li
   renderLiveView({
     agentState: {},
     messages: conversation,
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     responding: true,
   });
   await screen.findByTestId("agent-footer-machine");
@@ -6675,7 +6667,7 @@ test("a listed session the registry next holds as unresponsive is named so in th
   const view = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [assistantFrame(1, at, "Planning the change.")],
   });
   await screen.findByTestId("agent-footer-machine");
@@ -6703,7 +6695,7 @@ test("a session the registry holds as unresponsive shows the turns it still stre
   const view = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [assistantFrame(1, at, "Planning the change.")],
   });
   await screen.findByTestId("agent-footer-machine");
@@ -6737,7 +6729,7 @@ test("a listed session the registry next leaves out reads not in the session lis
   const view = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     responding: true,
   });
   await screen.findByTestId("agent-footer-machine");
@@ -6768,7 +6760,7 @@ test("a session the registry never listed whose relay answers reads live", async
     agentState: {},
     agents: [],
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     responding: true,
   });
   await screen.findByTestId("agent-not-listed");
@@ -6790,7 +6782,7 @@ test.each([
     renderLiveView({
       agentState: {},
       messages: [],
-      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
       responding: true,
     });
     const socket = sockets.latest();
@@ -6817,7 +6809,7 @@ test("a failed read of the registry list leaves its last word standing: no Live 
   const view = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     responding: true,
   });
   await screen.findByTestId("agent-footer-machine");
@@ -6865,7 +6857,7 @@ for (const { list, note, sentence, word } of LIST_SILENCES) {
     const view = renderLiveView({
       agentState: {},
       messages: conversation,
-      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
       responding: false,
     });
     await screen.findByTestId("agent-footer-machine");
@@ -6891,7 +6883,7 @@ for (const { list, note, sentence, word } of LIST_SILENCES) {
     const view = renderLiveView({
       agentState: {},
       messages: [],
-      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
       responding: false,
     });
     await screen.findByTestId("agent-footer-machine");
@@ -7111,7 +7103,7 @@ test("a switch the reader stopped says picking again sends a new switch", async 
   const view = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [settingsFrame(1), commandsFrame(2, SWITCHES)],
   });
   await screen.findByRole("combobox", { name: "Model" });
@@ -7223,7 +7215,7 @@ test("Send stays pressable while the session is mid-turn, and a click sends at o
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: MID_TURN,
   });
   const input = await modeSettled("steer");
@@ -7250,7 +7242,7 @@ test("Enter sends while the session is mid-turn", async () => {
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: MID_TURN,
   });
   const input = await modeSettled("steer");
@@ -7274,7 +7266,7 @@ test("Send carries a message that opens with indented code with its indent, and 
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
   const input = await modeSettled("steer");
 
@@ -7300,7 +7292,7 @@ test("Send carries a command or a shell command that opens after whitespace with
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
   const input = await modeSettled("steer");
 
@@ -7332,7 +7324,7 @@ test("with an empty box Send is refused, says why on screen, and sends nothing",
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
   const input = await modeSettled("steer");
 
@@ -7390,7 +7382,7 @@ test("the live view's send waits for a pasted picture still uploading, by Send a
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
   const input = await modeSettled("steer");
 
@@ -7439,7 +7431,7 @@ test("a refused send keeps the message on screen and says why", async () => {
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
   const input = await modeSettled("steer");
 
@@ -7464,7 +7456,7 @@ test("a held message reads as the message it becomes, never as the source typed"
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
   const input = await modeSettled("steer");
 
@@ -7483,7 +7475,7 @@ test("a refusal that lands after switching sessions stays with the session that 
     agentState: {},
     messages: [],
     other: {},
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
   const input = await modeSettled("steer");
 
@@ -7525,7 +7517,7 @@ test("a send pressed while another is out waits its turn, and a refused one is r
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
   const input = await modeSettled("steer");
   const refusal = new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused it" });
@@ -7592,7 +7584,7 @@ test("a draft stays with its session across a switch to another", async () => {
     agentState: {},
     messages: [],
     other: {},
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
   const input = await modeSettled("steer");
 
@@ -7608,7 +7600,7 @@ test("a draft outlives the view it was written in and comes back when it wakes",
   const queryClient = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
   await type(user, await modeSettled("steer"), "half a question for the planner");
 
@@ -7627,7 +7619,7 @@ test("a pending switch holds its own session's Send, and a send out on another h
     agentState: {},
     messages: [],
     other: {},
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [settingsFrame(1), commandsFrame(2, SWITCHES)],
   });
   await screen.findByRole("combobox", { name: "Model" });
@@ -7719,7 +7711,7 @@ for (const capabilities of [[], ["future-capability"]]) {
       agentState: {},
       capabilities: [...capabilities],
       messages: [],
-      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
       replay: MID_TURN,
     });
     await screen.findByTestId("agent-takes-no-messages");
@@ -7818,7 +7810,7 @@ test("the live view marks an edited issue message and reads a deleted one as del
         replies: [],
       },
     ],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
 
   const thread = await screen.findByTestId("agent-thread");
@@ -7828,17 +7820,9 @@ test("the live view marks an edited issue message and reads a deleted one as del
   await waitFor(() => expect(others[1]?.textContent).toContain("Deleted by bob"));
 });
 
-function answerPinWrites(): Mock<typeof api.putAgentState> {
-  return answerAgentStates().mockImplementation(async (_session, input) =>
-    input.pinned === true
-      ? { pinned_at: "2026-09-27T22:00:00Z", unread_replies: 0 }
-      : { unread_replies: 0 }
-  );
-}
-
 test("the live view's header pins the session, and the rail lists it", async () => {
   const user = userEvent.setup();
-  const putAgentState = answerPinWrites();
+  const putAgentState = answerAgentStates().mockResolvedValue({ updated: 1 });
   renderLiveView({ agentState: {}, messages: [], putAgentState });
 
   const pin = await screen.findByRole("button", { name: "Pin Planner" });
@@ -7857,7 +7841,7 @@ test("the live view's header pins the session, and the rail lists it", async () 
 
 test("the live view's header unpins the session, and the rail's row goes", async () => {
   const user = userEvent.setup();
-  const putAgentState = answerPinWrites();
+  const putAgentState = answerAgentStates().mockResolvedValue({ updated: 1 });
   renderLiveView({
     agentState: { [SESSION]: { pinned_at: "2026-09-27T21:00:00Z", unread_replies: 0 } },
     messages: [],
@@ -7906,7 +7890,7 @@ test("the row under the message box names the machine label its session's launch
     agentState: {},
     agents: [{ ...agent, host: "example-pod-a", machine_label: "example-devpods" }],
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
   });
 
   const machine = await screen.findByTestId("agent-footer-machine");
@@ -7949,7 +7933,7 @@ test("a rebuild from a replay that cleared the window after its reading draws no
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [assistantFrame(1, at, "Before the rotation."), contextFrame(2, 8_192, 32_768)],
   });
   await waitFor(() =>
@@ -8072,7 +8056,7 @@ test("a line added to the last turn does not draw the turns above it again", asy
   const view = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [turn(1, "First turn"), turn(2, "Second turn"), turn(3, "Last turn")],
   });
   await screen.findByText("Last turn");

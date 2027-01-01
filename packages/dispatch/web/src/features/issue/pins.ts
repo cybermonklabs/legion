@@ -1,28 +1,16 @@
-import type { DispatchEvent, UserIssueState, UserState } from "../../api/types";
-
-const pinnedItemPrefix = "pinned_items:";
+import type {
+  DispatchEvent,
+  MessageRead,
+  PinnedItemV2,
+  UserIssueState,
+  UserState,
+} from "../../api/types";
 
 export function eventItemId(event: Pick<DispatchEvent, "id">): string {
   return `event:${event.id}`;
 }
 
-export function pinnedItemMarker(id: string): string {
-  return `${pinnedItemPrefix}${id}`;
-}
-
-export function isPinnedEvent(dismissed: string[], eventId: number): boolean {
-  return dismissed.includes(pinnedItemMarker(eventItemId({ id: eventId })));
-}
-
-export function pinnedEventIds(dismissed: string[]): string[] {
-  const prefix = `${pinnedItemPrefix}event:`;
-  return dismissed
-    .filter((item) => item.startsWith(prefix))
-    .map((item) => item.slice(prefix.length));
-}
-
-export const CONVERSATION_PIN_KINDS = ["ask", "comment", "message", "handoff"] as const;
-export type ConversationPinKind = (typeof CONVERSATION_PIN_KINDS)[number];
+export type ConversationPinKind = Exclude<PinnedItemV2["kind"], "event"> | "message";
 
 export interface PinnedConversation {
   readonly kind: ConversationPinKind;
@@ -33,24 +21,47 @@ export function conversationItemId(kind: ConversationPinKind, id: string): strin
   return `${kind}:${id}`;
 }
 
-export function isPinnedConversation(dismissed: string[], conversationId: string): boolean {
-  return dismissed.includes(pinnedItemMarker(conversationId));
+export function pinnedItemOf(itemId: string): PinnedItemV2 {
+  const separator = itemId.indexOf(":");
+  const kind = itemId.slice(0, separator);
+  return {
+    id: itemId.slice(separator + 1),
+    kind: kind === "message" ? "comment" : (kind as PinnedItemV2["kind"]),
+  };
 }
 
-export function pinnedConversations(dismissed: string[]): PinnedConversation[] {
-  const pinned: PinnedConversation[] = [];
-  for (const item of dismissed) {
-    if (!item.startsWith(pinnedItemPrefix)) continue;
-    const marker = item.slice(pinnedItemPrefix.length);
-    const separator = marker.indexOf(":");
-    const kind = CONVERSATION_PIN_KINDS.find(
-      (candidate) => candidate === marker.slice(0, separator)
-    );
-    if (kind !== undefined) pinned.push({ id: marker.slice(separator + 1), kind });
-  }
-  return pinned;
+export function isPinned(pinnedItems: readonly PinnedItemV2[], itemId: string): boolean {
+  const { id, kind } = pinnedItemOf(itemId);
+  return pinnedItems.some((item) => item.kind === kind && item.id === id);
+}
+
+export function pinnedEventIds(pinnedItems: readonly PinnedItemV2[]): string[] {
+  return pinnedItems.filter(({ kind }) => kind === "event").map(({ id }) => id);
+}
+
+export function pinnedConversations(
+  pinnedItems: readonly PinnedItemV2[],
+  messages: readonly MessageRead[] | undefined
+): PinnedConversation[] {
+  const messageIds = new Set(
+    (messages ?? []).flatMap(({ message, replies }) =>
+      [message, ...(replies ?? [])].map(({ id }) => id)
+    )
+  );
+  return pinnedItems.flatMap(({ id, kind }): PinnedConversation[] => {
+    if (kind === "event") return [];
+    return [{ id, kind: kind === "comment" && messageIds.has(id) ? "message" : kind }];
+  });
 }
 
 export function stateForIssue(state: UserState | undefined, issueKey: string): UserIssueState {
-  return state?.[issueKey] ?? { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
+  return state?.[issueKey] ?? { last_read_seq: 0, pinned: false, pinned_items: [], seq: 0 };
+}
+
+export function withIssueState(
+  states: UserState | undefined,
+  issueKey: string,
+  written: Partial<UserIssueState>
+): UserState {
+  return { ...states, [issueKey]: { ...stateForIssue(states, issueKey), ...written } };
 }

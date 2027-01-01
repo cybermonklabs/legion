@@ -40,7 +40,7 @@ export function seedInbox(
   restores.push(spyOn(api, "listMyReplies").mockResolvedValue(threadsRead(rows)));
   restores.push(spyOn(api, "listMyAnswers").mockResolvedValue(answers));
   restores.push(
-    spyOn(api, "listMyAgreements").mockResolvedValue({ limit: 200, offset: 0, rows: [], total: 0 })
+    spyOn(api, "listMyAgreements").mockResolvedValue([])
   );
   restores.push(spyOn(api, "getMyAgentState").mockResolvedValue({}));
   restores.push(

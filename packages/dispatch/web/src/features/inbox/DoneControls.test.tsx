@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { MarkUpdatesV2, MarkV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -9,10 +10,9 @@ import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { seedChunk } from "../../__tests__/registry-states";
 import { answerAgreements } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import type { Result } from "../../api/paths";
 import { myAgreementsQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { MyAgreementRow, MyAnswerRow } from "../../api/types";
+import type { MyAnswerRow } from "../../api/types";
 import { namesValues } from "../refs/agent-registry";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
@@ -25,7 +25,13 @@ import {
   useDoneView,
 } from "./DoneControls";
 import { REQUEST_CHANGES } from "./done";
-import { answerEntry, answeredAsk, replyEntry, throughToken } from "./done-fixture";
+import {
+  agreementMark,
+  answerEntry,
+  answeredAsk,
+  replyEntry,
+  throughToken,
+} from "./done-fixture";
 import type { AnsweredAsk } from "./list-row";
 import type { DoneMarks } from "./useInboxThreadRows";
 
@@ -57,7 +63,7 @@ function handledParts(): string[] {
 }
 
 function view(
-  byEvent: ReadonlyMap<number, MyAgreementRow> = new Map(),
+  byEvent: ReadonlyMap<number, MarkV2> = new Map(),
   { error, known = true }: { error?: Error; known?: boolean } = {}
 ) {
   const marks: DoneMarks = { byEvent, error, known };
@@ -105,8 +111,10 @@ const OTHER_QUESTION = answeredAsk([answerEntry({ ask_id: "ask-2", event_id: 201
 const AGREE_REFUSED = [{ label: "Answer agreed", status: "refused" as const }];
 
 function MarkedLine({ answered }: { answered: AnsweredAsk }): ReactNode {
-  const marks = useQuery(myAgreementsQuery([answered.id]));
-  const byEvent = new Map((marks.data?.rows ?? []).map((mark) => [mark.answer_event_id, mark]));
+  const marks = useQuery(
+    myAgreementsQuery(answered.entries.flatMap(({ event_id }) => event_id ?? []))
+  );
+  const byEvent = new Map((marks.data ?? []).map((mark) => [Number(mark.id), mark]));
   return (
     <DoneViewContext value={view(byEvent, { known: marks.data !== undefined }).done}>
       <DoneActLine answered={answered} />
@@ -130,49 +138,26 @@ test("Done is a toggle, pressed while Done shows, and one press asks for the oth
 test("Agree marks the current answer by its event id, reads the mark back, and a second press takes it off", async () => {
   const user = userEvent.setup();
   const answered = answeredAsk([answerEntry({ event_id: 101 })]);
-  let stored: MyAgreementRow[] = [];
-  const reads = spyOn(api, "listMyAgreements").mockImplementation(async () => ({
-    limit: 200,
-    offset: 0,
-    rows: stored,
-    total: stored.length,
-  }));
+  let stored: MarkV2[] = [];
+  const reads = spyOn(api, "listMyAgreements").mockImplementation(async () => stored);
   restores.push(reads);
-  const agreements = answerAgreements().mockImplementation(async (id, body) => {
-    stored = body.agreed
-      ? [
-          {
-            agreed_at: "2026-10-08T07:00:00Z",
-            answer_at: answered.entries[0].at,
-            answer_event_id: body.answer_event_id ?? 0,
-            ask_id: id,
-            current: true,
-          },
-        ]
-      : [];
-    return {
-      agreed: body.agreed === true,
-      agreed_at: body.agreed ? "2026-10-08T07:00:00Z" : null,
-      answer_event_id: body.answer_event_id ?? 0,
-      ask_id: id,
-    };
+  const agreements = answerAgreements().mockImplementation(async (id, { agreed }) => {
+    stored = agreed ? [agreementMark(Number(id))] : [];
+    return { updated: 1 };
   });
   render(
     <QueryClientProvider client={client()}>
       <MarkedLine answered={answered} />
     </QueryClientProvider>
   );
-  await waitFor(() => expect(reads).toHaveBeenCalledWith({ ask: "ask-1", limit: 200, offset: 0 }));
+  await waitFor(() => expect(reads).toHaveBeenCalledWith([101]));
   const agree = () => document.querySelector<HTMLElement>('[data-done-agree="101"]') as HTMLElement;
   expect(agree()).toHaveAttribute("aria-pressed", "false");
   expect(agree().textContent).toBe("Agree");
 
   await user.click(agree());
   await waitFor(() => expect(agreements).toHaveBeenCalledTimes(1));
-  expect(agreements.mock.calls[0]?.slice(0, 2)).toEqual([
-    "ask-1",
-    { agreed: true, answer_event_id: 101 },
-  ]);
+  expect(agreements.mock.calls[0]?.slice(0, 2)).toEqual(["101", { agreed: true }]);
   await waitFor(() => expect(agree()).toHaveAttribute("aria-pressed", "true"));
   await waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
   expect(agree().textContent).toBe("Agreed");
@@ -180,10 +165,7 @@ test("Agree marks the current answer by its event id, reads the mark back, and a
 
   await user.click(agree());
   await waitFor(() => expect(agreements).toHaveBeenCalledTimes(2));
-  expect(agreements.mock.calls[1]?.slice(0, 2)).toEqual([
-    "ask-1",
-    { agreed: false, answer_event_id: 101 },
-  ]);
+  expect(agreements.mock.calls[1]?.slice(0, 2)).toEqual(["101", { agreed: false }]);
   await waitFor(() => expect(reads).toHaveBeenCalledTimes(3));
   expect(agree()).toHaveAttribute("aria-pressed", "false");
   expect(agree().textContent).toBe("Agree");
@@ -203,23 +185,11 @@ test("Agree holds its press while the reads of the marks have not answered", asy
 });
 
 test("a mark on a replaced answer draws no mark on the answer that replaced it", () => {
-  const replaced: MyAgreementRow = {
-    agreed_at: "2026-10-08T04:00:00Z",
-    answer_at: "2026-10-08T03:00:00Z",
-    answer_event_id: 101,
-    ask_id: "ask-1",
-    change: {
-      answer_event_id: 102,
-      at: "2026-10-08T05:00:00Z",
-      by: { id: "alice", kind: "user" },
-    },
-    current: false,
-  };
   const answered = answeredAsk([
     answerEntry({ at: "2026-10-08T05:00:00Z", event_id: 102 }),
     answerEntry({ current: false, event_id: 101 }),
   ]);
-  renderLine(answered, view(new Map([[101, replaced]])).done);
+  renderLine(answered, view(new Map([[101, agreementMark(101, { current: false })]])).done);
   const agree = document.querySelector('[data-done-agree="102"]');
   expect(agree).toHaveAttribute("aria-pressed", "false");
   expect(agree?.textContent).toBe("Agree");
@@ -233,7 +203,7 @@ test("an Agree still being saved for one answer draws no mark on the answer that
     answerEntry({ at: "2026-10-08T05:00:00Z", event_id: 105 }),
     answerEntry({ current: false, event_id: 101 }),
   ]);
-  const held = Promise.withResolvers<Result<"/api/v1/asks/{id}/agreement", "put">>();
+  const held = Promise.withResolvers<MarkUpdatesV2>();
   const agreements = answerAgreements().mockReturnValue(held.promise);
   const queryClient = client();
   const line = linesIn(queryClient);
@@ -259,12 +229,7 @@ test("an Agree still being saved for one answer draws no mark on the answer that
     expect(screen.queryByRole("alert")).toBeNull();
     expect(pendingChanges(queryClient)).toEqual(AGREE_REFUSED);
   } finally {
-    held.resolve({
-      agreed: true,
-      agreed_at: "2026-10-08T07:00:00Z",
-      answer_event_id: 101,
-      ask_id: "ask-1",
-    });
+    held.resolve({ updated: 1 });
     rendered.unmount();
     queryClient.clear();
   }
@@ -306,7 +271,7 @@ test.each([
   },
 ])("an Agree refused in the moment the page draws $shows is still told", async ({ next }) => {
   const user = userEvent.setup();
-  const held = Promise.withResolvers<Result<"/api/v1/asks/{id}/agreement", "put">>();
+  const held = Promise.withResolvers<MarkUpdatesV2>();
   const agreements = answerAgreements().mockReturnValueOnce(held.promise);
   const queryClient = client();
   const line = linesIn(queryClient);
@@ -376,32 +341,14 @@ test("an Agree refused twice is told once when its answer leaves", async () => {
 });
 
 function savedFromTheRow() {
-  const stored: { rows: MyAgreementRow[] } = { rows: [] };
-  const reads = spyOn(api, "listMyAgreements").mockImplementation(async () => ({
-    limit: 200,
-    offset: 0,
-    rows: stored.rows,
-    total: stored.rows.length,
-  }));
+  let stored: MarkV2[] = [];
+  const reads = spyOn(api, "listMyAgreements").mockImplementation(async () => stored);
   restores.push(reads);
   const agreements = answerAgreements()
     .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "not your question" }))
-    .mockImplementation(async (id, body) => {
-      stored.rows = [
-        {
-          agreed_at: "2026-10-08T07:00:00Z",
-          answer_at: "2026-10-08T04:00:00Z",
-          answer_event_id: body.answer_event_id ?? 0,
-          ask_id: id,
-          current: true,
-        },
-      ];
-      return {
-        agreed: true,
-        agreed_at: "2026-10-08T07:00:00Z",
-        answer_event_id: body.answer_event_id ?? 0,
-        ask_id: id,
-      };
+    .mockImplementation(async (id) => {
+      stored = [agreementMark(Number(id))];
+      return { updated: 1 };
     });
   const queryClient = client();
   const answered = answeredAsk([answerEntry({ event_id: 101 })]);
@@ -525,14 +472,6 @@ test("an Agree refused in the row and in the pane is told nowhere once a Retry i
   }
 });
 
-const markOn = (current: boolean): MyAgreementRow => ({
-  agreed_at: "2026-10-08T07:00:00Z",
-  answer_at: "2026-10-08T04:00:00Z",
-  answer_event_id: 101,
-  ask_id: "ask-1",
-  current,
-});
-
 test.each<{ left: string[]; retried: string }>([
   { left: ["Agree taken off"], retried: "Answer agreed" },
   { left: [], retried: "Agree taken off" },
@@ -558,7 +497,7 @@ test.each<{ left: string[]; retried: string }>([
       both.leaveDone();
       expect(retries()).toHaveLength(1);
 
-      both.reads.mockResolvedValue({ limit: 200, offset: 0, rows: [markOn(true)], total: 1 });
+      both.reads.mockResolvedValue([agreementMark(101)]);
       both.returnToDone();
       await waitFor(() => expect(both.agreeIn("Row")).toHaveAttribute("aria-pressed", "true"));
       await user.click(both.agreeIn("Row"));
@@ -577,9 +516,9 @@ test.each<{ left: string[]; retried: string }>([
 );
 
 const READ_MARKS = {
-  "the mark is there": { byEvent: new Map([[101, markOn(true)]]), known: true },
+  "the mark is there": { byEvent: new Map([[101, agreementMark(101)]]), known: true },
   "the mark is there, on an answer replaced since": {
-    byEvent: new Map([[101, markOn(false)]]),
+    byEvent: new Map([[101, agreementMark(101, { current: false })]]),
     known: true,
   },
   "the marks are not read": { byEvent: new Map(), known: false },
@@ -630,7 +569,7 @@ test.each([
 
 test("an Agree still being saved for one question leaves the next question's Agree free, and its refusal is still told", async () => {
   const user = userEvent.setup();
-  const held = Promise.withResolvers<Result<"/api/v1/asks/{id}/agreement", "put">>();
+  const held = Promise.withResolvers<MarkUpdatesV2>();
   const agreements = answerAgreements().mockReturnValueOnce(held.promise);
   const queryClient = client();
   const line = linesIn(queryClient);

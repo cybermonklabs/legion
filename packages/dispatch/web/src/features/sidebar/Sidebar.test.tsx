@@ -9,7 +9,7 @@ import { installCountingStorage } from "../../__tests__/counting-storage";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { statesOf } from "../../__tests__/registry-states";
-import { answerAgentStates } from "../../__tests__/send-answers";
+import { answerAgentStates, type MarksAnswered } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Agent, UserAgentStates } from "../../api/types";
@@ -101,11 +101,7 @@ function renderRail({
     spyOn(api, "listAgentStates").mockImplementation(statesOf(listed)),
     getMyAgentState
   );
-  const putAgentState = answerAgentStates().mockImplementation(async (session, input) => {
-    const { pinned_at: held, ...rest } =
-      (agentState instanceof Error ? {} : agentState)[session] ?? {};
-    return input.pinned === true ? { ...rest, pinned_at: "2026-09-14T12:00:00Z" } : rest;
-  });
+  const putAgentState = answerAgentStates().mockResolvedValue({ updated: 1 });
   spies.push(putAgentState);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   clients.push(queryClient);
@@ -398,7 +394,7 @@ test("Unpin hands the focus on at its press", async () => {
   const user = userEvent.setup();
   const restoreWidth = stubViewport(DESKTOP_WIDTH);
   const stopFocusFixup = emulateChromiumFocusFixup();
-  const saved = Promise.withResolvers<UserAgentStates[string]>();
+  const saved = Promise.withResolvers<MarksAnswered>();
   const { putAgentState } = renderRail({ agentState: pins });
   putAgentState.mockReturnValue(saved.promise);
   try {
@@ -410,9 +406,9 @@ test("Unpin hands the focus on at its press", async () => {
     expect(button).not.toBeInTheDocument();
     await afterFrameAndTasks();
     expect(document.activeElement).toBe(prior);
-    await act(async () => saved.resolve({ unread_replies: 0 }));
+    await act(async () => saved.resolve({ updated: 1 }));
   } finally {
-    await act(async () => saved.resolve({ unread_replies: 0 }));
+    await act(async () => saved.resolve({ updated: 1 }));
     stopFocusFixup();
     restoreWidth();
   }

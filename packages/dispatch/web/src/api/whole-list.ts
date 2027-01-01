@@ -19,6 +19,7 @@ interface WholeListRules<Page, Row> {
   readonly rowsMoveUp?: boolean;
   readonly rowsOf: (page: Page) => readonly Row[] | null | undefined;
   readonly sameRow?: (before: Row, after: Row) => boolean;
+  readonly walks?: number;
 }
 
 export function pageSlots(): PageSlot {
@@ -51,6 +52,7 @@ export function wholeList<Page extends { readonly total: number }, Row>({
   rowsMoveUp = false,
   rowsOf,
   sameRow = () => true,
+  walks = WALKS,
 }: WholeListRules<Page, Row>) {
   return async (
     readPage: (page: PageRequest) => Promise<Page>
@@ -70,7 +72,7 @@ export function wholeList<Page extends { readonly total: number }, Row>({
       });
     let lastOrder: string | undefined;
     let lastWalk: { first: Page; rows: Row[] } | undefined;
-    for (let walk = 0; walk < WALKS || (walk === WALKS && lastOrder !== undefined); walk += 1) {
+    for (let walk = 0; walk < walks || (walk === walks && lastOrder !== undefined); walk += 1) {
       const first = await read(0);
       const offsets: number[] = [];
       for (let offset = limit - 1; offset + 1 < first.total; offset += limit - 1) {

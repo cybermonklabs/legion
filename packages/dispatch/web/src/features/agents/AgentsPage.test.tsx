@@ -307,8 +307,11 @@ function renderAgents({
       unread_replies: 0,
     };
     served[session] = state;
-    return state;
+    return { updated: 1 };
   });
+  const getAgentState = spyOn(api, "getAgentState").mockImplementation(
+    async (session) => served[session] ?? {}
+  );
   const view = render(
     <MemoryRouter initialEntries={[initialEntry]}>
       <QueryClientProvider client={queryClient}>

@@ -11,10 +11,12 @@ import {
   reloadWith,
   signedInClient,
 } from "../../__tests__/reloaded-write";
-import { answerInboxDismisses } from "../../__tests__/send-answers";
+import {
+  answerInboxDismisses,
+  type MarksAnswered,
+} from "../../__tests__/send-answers";
 import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
-import { ApiError, api, inboxDismissRequest } from "../../api/client";
-import type { InboxDismissResponse } from "../../api/types";
+import { ApiError, api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { InboxShow } from "../refs/routes";
 import { replyRow } from "../threads/replies-fixture";
@@ -25,7 +27,7 @@ import { AS_OF, renderInbox, seedInbox } from "./dismiss-fixture";
 import {
   dismissKeptText,
   dismissThreadRow,
-  inboxDismissBody,
+  inboxDismissRequest,
   useInboxDismiss,
 } from "./useInboxDismiss";
 
@@ -41,6 +43,8 @@ afterEach(() => {
   cleanup();
   for (const mock of restores.splice(0)) mock.mockRestore();
 });
+
+const DISMISS_C1 = inboxDismissRequest({ rows: [dismissThreadRow(replyRow("c1"))] });
 
 const S3_DISMISS =
   "Dispatch has not confirmed the dismissal of 1 thread: it may have been made. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be made twice.";
@@ -109,16 +113,13 @@ test("nothing went out: a dismissal a reload interrupted before its request went
       )
     ).toBeInTheDocument();
     expect(within(corner).queryByRole("alert")).toBeNull();
-    const landed = Promise.withResolvers<InboxDismissResponse>();
+    const landed = Promise.withResolvers<MarksAnswered>();
     dismissed.mockImplementation(() => landed.promise);
     await userEvent.setup().click(within(line).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
-    expect(dismissed.mock.calls[0]?.[0]).toEqual({
-      seen_replies: { "reply:c1": { version: replyRow("c1").version } },
-      threads: ["reply:c1"],
-    });
+    expect(dismissed.mock.calls[0]?.[0]).toEqual(DISMISS_C1.body);
     expect(dismissed.mock.calls[0]?.[1].key).toBe(key);
-    await act(async () => landed.resolve({ dismissed: 1 } as InboxDismissResponse));
+    await act(async () => landed.resolve({ updated: 1 }));
     await waitFor(() => expect(document.querySelector("[data-inbox-dismiss-kept]")).toBeNull());
     expect(screen.queryByTestId("pending-writes")).toBeNull();
   } finally {
@@ -138,7 +139,7 @@ test("unknown outcome: a dismissal a reload interrupted after its request went o
     await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
     key = dismissed.mock.calls[0]?.[1].key ?? "";
     kept = keptWriteOf(key);
-    expect(kept.carried).toBe("POST");
+    expect(kept.carried).toBe("PATCH");
     expect(kept.subject).toBe("dismiss:inbox");
   } finally {
     first.unmount();
@@ -156,12 +157,12 @@ test("unknown outcome: a dismissal a reload interrupted after its request went o
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
     expect(within(corner).getByText(/^Not confirmed: Threads dismissed — /)).toBeInTheDocument();
     expect(within(corner).queryByRole("alert")).toBeNull();
-    const landed = Promise.withResolvers<InboxDismissResponse>();
+    const landed = Promise.withResolvers<MarksAnswered>();
     dismissed.mockImplementation(() => landed.promise);
     await userEvent.setup().click(within(line).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(2));
     expect(dismissed.mock.calls[1]?.[1].key).toBe(key);
-    await act(async () => landed.resolve({ dismissed: 1 } as InboxDismissResponse));
+    await act(async () => landed.resolve({ updated: 1 }));
     await waitFor(() => expect(document.querySelector("[data-inbox-dismiss-kept]")).toBeNull());
     expect(screen.queryByTestId("pending-writes")).toBeNull();
   } finally {
@@ -217,8 +218,8 @@ test("a kept dismissal's refused own Retry is the list's one alert, in Dispatch'
 
 test("nothing went out: a Move to Inbox under the narrowing a reload interrupted says Not sent of every selected thread", () => {
   expect(
-    dismissKeptText(inboxDismissBody({ filters: {}, restore: true, through: AS_OF }), {
-      method: "POST",
+    dismissKeptText(inboxDismissRequest({ filters: {}, restore: true, through: AS_OF }).body, {
+      method: "PATCH",
       refusal: new SendInterruptedError(),
     })
   ).toBe(
@@ -250,7 +251,7 @@ test("a Dismiss of another thread while a kept dismissal is out waits behind it 
     writesOf(before).clear();
   }
 
-  const keptLanded = Promise.withResolvers<InboxDismissResponse>();
+  const keptLanded = Promise.withResolvers<MarksAnswered>();
   dismissed.mockImplementation(() => keptLanded.promise);
   window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(kept));
   const client = seededPage(signedInClient());
@@ -262,7 +263,7 @@ test("a Dismiss of another thread while a kept dismissal is out waits behind it 
     expect(dismissed.mock.calls[1]?.[1].key).toBe(key);
     expect(writes.rows()).toMatchObject([{ key, resumed: true, status: "sending" }]);
 
-    const pressLanded = Promise.withResolvers<InboxDismissResponse>();
+    const pressLanded = Promise.withResolvers<MarksAnswered>();
     dismissed.mockImplementation(() => pressLanded.promise);
     const press = dismissThreadRow(replyRow("c9"));
     await act(async () => hook.result.current.submit({ rows: [press] }));
@@ -275,16 +276,16 @@ test("a Dismiss of another thread while a kept dismissal is out waits behind it 
     );
     expect(dismissed).toHaveBeenCalledTimes(2);
 
-    await act(async () => keptLanded.resolve({ dismissed: 1 } as InboxDismissResponse));
+    await act(async () => keptLanded.resolve({ updated: 1 }));
     await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(3));
     expect(dismissed.mock.calls.slice(1).map(([body]) => body)).toEqual([
-      inboxDismissBody({ rows: [dismissThreadRow(replyRow("c1"))] }),
-      inboxDismissBody({ rows: [press] }),
+      DISMISS_C1.body,
+      inboxDismissRequest({ rows: [press] }).body,
     ]);
     expect(dismissed.mock.calls[2]?.[1].key).not.toBe(key);
     expect(hook.result.current.pending).toEqual(new Set(["reply:c9"]));
 
-    await act(async () => pressLanded.resolve({ dismissed: 1 } as InboxDismissResponse));
+    await act(async () => pressLanded.resolve({ updated: 1 }));
     await waitFor(() => expect(hook.result.current.pending.size).toBe(0));
     expect(dismissed).toHaveBeenCalledTimes(3);
     expect(writes.rows()).toEqual([]);
@@ -323,13 +324,15 @@ test("Done takes up a reload-kept move back under its stored subject and retries
   try {
     await waitFor(() => expect(second.result.current.kept).toBeDefined());
     expect(second.result.current.kept?.note).toContain("the move of 1 thread back to the Inbox");
-    const landed = Promise.withResolvers<InboxDismissResponse>();
+    const landed = Promise.withResolvers<MarksAnswered>();
     dismissed.mockImplementation(() => landed.promise);
     await act(async () => second.result.current.kept?.retry?.());
     await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
-    expect(dismissed.mock.calls[0]?.[0]).toEqual({ restore: true, threads: ["reply:c1"] });
+    expect(dismissed.mock.calls[0]?.[0]).toEqual({
+      items: [{ dismissed: false, id: "c1", kind: "thread" }],
+    });
     expect(dismissed.mock.calls[0]?.[1].key).toBe(key);
-    await act(async () => landed.resolve({ dismissed: 1 } as InboxDismissResponse));
+    await act(async () => landed.resolve({ updated: 1 }));
     await waitFor(() => expect(second.result.current.kept).toBeUndefined());
     expect(writes.rows()).toEqual([]);
   } finally {
@@ -344,7 +347,7 @@ test.each([...KEPT_ORDERS])(
     const sent = answerInboxDismisses().mockImplementation(() => new Promise<never>(() => {}));
     const { key, kept } = await keptBeforeReload({
       label: "Threads dismissed",
-      request: inboxDismissRequest({ threads: ["reply:c1"] }),
+      request: DISMISS_C1,
       subject: "dismiss:inbox",
     });
     const { client, writes } = reloadWith(key, kept);

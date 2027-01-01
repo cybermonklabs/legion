@@ -127,7 +127,6 @@ export type {
   DispatchScope,
   DispatchTokenScope,
   DisplayTree,
-  DocumentRead,
   DocumentReferenceSummary,
   DocumentRole,
   DuplicateCandidate,
@@ -150,17 +149,10 @@ export type {
   HandoffBody,
   HandoffSummary,
   IDCandidate,
-  InboxDismissRequest,
-  InboxDismissResponse,
-  InboxDismissSeen,
   InboxDocument,
   InboxListState,
-  InboxReadRequest,
-  InboxReadResponse,
   InboxRow,
   InboxThreadType,
-  InboxTypedDismissRequest,
-  InboxTypedReadRequest,
   Issue,
   IssueAskRow,
   IssueAskThreadRow,
@@ -216,9 +208,6 @@ export type {
   MessageEventPayload,
   MessageRead,
   MessageWithTrees,
-  MyAgreementChange,
-  MyAgreementRow,
-  MyAgreementsResponse,
   MyAnswerRow,
   MyAnswersResponse,
   MyAnswerToken,
@@ -259,11 +248,6 @@ export type {
   TextWording,
   TmuxPlace,
   UpdateIssueInput,
-  UserAgentState,
-  UserAgentStateInput,
-  UserAgentStates,
-  UserIssueState,
-  UserState,
   Version,
   WithWriteRecipients,
   WriteRecipient,
@@ -294,6 +278,7 @@ export type {
   PageOfPersonNode,
   PatchPriorityInput,
   PersonNode,
+  PinnedItemV2,
   PrioritiesV2,
   Priority,
   PriorityAct,
@@ -310,9 +295,22 @@ export type {
 } from "@legion/contracts/dispatch-api-v2";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
-import type { SignedInUserV2 } from "@legion/contracts/dispatch-api-v2";
+import type { MarkV2, SignedInUserV2 } from "@legion/contracts/dispatch-api-v2";
 
 export type DispatchUser = Pick<SignedInUserV2, "login">;
+
+export type UserIssueState = Required<
+  Pick<MarkV2, "last_read_seq" | "pinned" | "pinned_items" | "seq">
+>;
+
+export type UserState = Readonly<Record<string, UserIssueState>>;
+
+export type UserAgentState = Pick<
+  MarkV2,
+  "cleared_before" | "pinned_at" | "read_through" | "unread_replies"
+>;
+
+export type UserAgentStates = Readonly<Record<string, UserAgentState>>;
 
 export interface ProjectDefaultAssignee {
   readonly assignee: string;
