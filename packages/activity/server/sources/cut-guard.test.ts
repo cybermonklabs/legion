@@ -603,6 +603,36 @@ test("a short poll after a long one keeps the long one as the bound of the next 
   expect(clock.now()).toBe(start + 7_600);
 });
 
+// Fails if only the first poll of each wait is timed: after a 0.1 s poll and a 1.5 s one of the
+// same wait, a third poll sent with 2.3 s left would take 1.5 s and end 1.4 s past the end.
+test("a slow later poll of one wait bounds the next poll of that wait", async () => {
+  const clock = waitClock();
+  const start = clock.now();
+  // The check takes no time and finds load 4 open; it stays open. The first poll takes 0.1 s and
+  // each later one 1.5 s.
+  const store = timedStore(clock, [[committed("a", 3), open("a", 4)]], [0, 100, 1_500]);
+  const waitEndsAt = start + 14_000;
+  const guard = cutGuard(store.read, {
+    observedAt,
+    depends: { messages: true },
+    wait: clock.wait,
+    waitEndsAt,
+  });
+  expect(await guard.before([key("a", "s1")], signal)).toEqual({
+    proven: false,
+    hosts: [{ host: "a", status: "open_load" }],
+    sessions: [],
+    waitedMs: 14_000,
+  });
+  // Polls end at 5.1 s and 11.6 s. The third sleeps the 0.9 s that leaves it 1.5 s, and ends at
+  // the end exactly.
+  expect(store.calls.length).toBe(4);
+  expect(clock.now()).toBe(waitEndsAt);
+  expect(clock.lines).toEqual([
+    "Activity stopped waiting at the cut for the load of a (batch 4) to commit after 14 s: the read has no time left to wait.",
+  ]);
+});
+
 // Fails if the after-check bounds its polls by its own first statement alone: with a 0.7 s
 // before-check and a 10 ms after-check, its poll would end 0.69 s past the end.
 test("the after-check bounds its polls by the before-check's longer host statement", async () => {
@@ -661,8 +691,9 @@ test("an after-check with less time left than its own host statement refuses at 
 });
 
 // Fails if a later check forgets an earlier check's slower host statement: a second `before` of
-// 10 ms, or a `before` of 0.1 s after a `hosts` check of 2 s, would bound its polls by its own
-// statement and end its last poll 0.69 s or 1.1 s past the end.
+// 10 ms, a `before` of 0.1 s after a `hosts` check of 2 s, or a `hosts` check of 10 ms after a
+// `before` of 0.7 s, would bound its polls by its own statement and end its last poll 0.69 s,
+// 1.1 s or 0.69 s past the end.
 test("a later check bounds its polls by an earlier check's longer host statement", async () => {
   // A `before` of host a takes 0.7 s. A `before` of host b takes 10 ms and finds b's load open,
   // and its polls take 0.7 s.
@@ -716,6 +747,32 @@ test("a later check bounds its polls by an earlier check's longer host statement
   // The `before` ends at 2.1 s; it sleeps 3.9 s and its 2 s poll ends at the end exactly.
   expect(hostsFirst.calls.length).toBe(3);
   expect(later.now()).toBe(endsAt);
+  // A `before` of host a takes 0.7 s. A `hosts` check of host b takes 10 ms and finds b's load
+  // open, and its polls take 0.7 s.
+  const third = waitClock();
+  const at = third.now();
+  const beforeFirst = timedStore(
+    third,
+    [[committed("a", 3), committed("b", 3), open("b", 4)]],
+    [700, 10, 700]
+  );
+  const thirdEndsAt = at + 700 + 10 + 4_800;
+  const beforeGuard = cutGuard(beforeFirst.read, {
+    observedAt,
+    depends: { messages: true },
+    wait: third.wait,
+    waitEndsAt: thirdEndsAt,
+  });
+  expect(await beforeGuard.before([key("a", "s1")], signal)).toEqual({ proven: true });
+  expect(await beforeGuard.hosts(["b"], signal)).toEqual({
+    proven: false,
+    hosts: [{ host: "b", status: "open_load" }],
+    sessions: [],
+    waitedMs: 4_800,
+  });
+  // The `hosts` check ends at 0.71 s; it sleeps 4.1 s and its 0.7 s poll ends at the end exactly.
+  expect(beforeFirst.calls.length).toBe(3);
+  expect(third.now()).toBe(thirdEndsAt);
 });
 
 // Fails if the polls of a later wait are not timed: the third wait would bound its poll by the

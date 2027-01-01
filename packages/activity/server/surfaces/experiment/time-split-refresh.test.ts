@@ -734,7 +734,10 @@ async function openLoadRefresh(commitsAfterMs: number, atFirstCheck = false) {
   const wait: OpenLoadWait = {
     ...openLoadWait,
     now: Date.now,
+    // The guard sleeps only while time is left, so each sleep is above 0 ms. A sleep of 0 ms or
+    // less would poll again at the same frozen time, or move the clock back, and never end.
     sleep: async (ms) => {
+      if (!(ms > 0)) throw new RangeError(`The cut guard asked to sleep ${ms} ms.`);
       setSystemTime(new Date(Date.now() + ms));
       if (Date.now() >= budgetEndsAt) step.abort(new Error("the step's budget ended"));
       step.signal.throwIfAborted();
@@ -880,7 +883,9 @@ async function lateCommitRefresh(commitsAfterMs: number, readMs: number) {
   const wait: OpenLoadWait = {
     ...openLoadWait,
     now: Date.now,
+    // As in openLoadRefresh: each sleep is above 0 ms, and one of 0 ms or less would never end.
     sleep: async (ms) => {
+      if (!(ms > 0)) throw new RangeError(`The cut guard asked to sleep ${ms} ms.`);
       setSystemTime(new Date(Date.now() + ms));
       expire();
     },
