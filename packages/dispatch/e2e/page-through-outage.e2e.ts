@@ -355,7 +355,7 @@ test("while a version is compared with the current text and that text's later re
     (pathname) => pathname === `/api/v1/artifacts/${artifact.id}/text`
   );
   await page.goto(`/projects/CORE/documents/${artifact.slug}?version=${version}`);
-  const compare = page.getByRole("button", { exact: true, name: "Diff vs current" });
+  const compare = page.getByRole("button", { exact: true, name: "Compare" });
   await compare.click();
   await expect(page.getByTestId("change-view")).toContainText("The runbook of the lanterns.");
   await reads.begin();
@@ -365,7 +365,7 @@ test("while a version is compared with the current text and that text's later re
   await expect(line).toBeVisible();
   const approve = page.getByRole("button", { exact: true, name: "Approve" });
   await expect(approve).toHaveAccessibleDescription(MAY_BE_OLD);
-  await page.getByRole("button", { exact: true, name: "Show version" }).click();
+  await page.getByRole("button", { exact: true, name: "Close comparison" }).click();
   await expect(line).toHaveCount(0);
   await expect(approve).not.toHaveAttribute("aria-disabled", "true");
   await compare.click();
