@@ -1452,7 +1452,8 @@ func TestPlanDependencyUsesTheContainingIssuesProtectedFinalization(t *testing.T
 // proof that the merged head holds the reported commit: a comparison of the two, or a carry of the
 // report onto that head. Here it lands through a pull request of another issue, so no outcome of
 // its own ends the wait first. A row that differs from the proof in one column proves nothing. The
-// repository has capital letters in the report and the recorded heads, and none in the proofs.
+// repository has capital letters in the stored report and the recorded heads, and none in the
+// proofs.
 func TestPlanDependencyNeedsProofThatAMovedHeadHoldsTheReport(t *testing.T) {
 	const (
 		comparison = `insert into workflow_merge_inclusions (repo, reported_sha, head_sha, merge_sha, accepted_attempt,
@@ -1492,6 +1493,9 @@ func TestPlanDependencyNeedsProofThatAMovedHeadHoldsTheReport(t *testing.T) {
 			w.repo = "Acme/Widgets"
 			w.report(t, "first", 70, reported)
 			w.report(t, "second", 71, secondHead)
+			apitest.SeedExec(t, tour.Database, "store the reports' repository in the letter case an import keeps", `
+				update workflow_run_reports set result_pull_request = jsonb_set(result_pull_request, '{repository}', to_jsonb($2::text))
+				where issue_key = $1`, w.producer.Issue.Key, w.repo)
 			w.land(t, 71, secondHead, "main", secondMerge, true)
 			containing := tour.Issue(t).Key
 			w.writeContaining(t, containing, joined, "", false)
