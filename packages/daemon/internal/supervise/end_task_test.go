@@ -79,7 +79,7 @@ func TestEveryEndOfASessionKeepsOrRetiresThePhaseTaskByWhoEndsIt(t *testing.T) {
 			return h, held
 		}, kept: true},
 		{name: "a relaunch the tree's lifecycle refuses", end: func(t *testing.T) (*harness, string) {
-			store := &epochStore{epoch: 1}
+			store := &lifecycleStore{}
 			h := lifecycleHarness(t, store, queuedClaim())
 			held := readyWithAPhaseTask(t, h)
 			for range testLimits().PromptFailures - 1 {

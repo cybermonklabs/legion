@@ -55,7 +55,7 @@ func raceTwoWriters(t *testing.T, advance, revisionOf string, start int64) {
 		_, err := second.Exec(ctx, advance)
 		done <- err
 	}()
-	if err, early := awaitBlockedBy(t, db, first.Conn().PgConn().PID(), second.Conn().PgConn().PID(), done); early {
+	if err, early := awaitBlockedBy(t, db, BackendPID(first), BackendPID(second), done); early {
 		t.Fatalf("the second writer from revision %d answered %v while the first had not committed, want it to wait on the first", start, err)
 	}
 	if err := first.Commit(ctx); err != nil {

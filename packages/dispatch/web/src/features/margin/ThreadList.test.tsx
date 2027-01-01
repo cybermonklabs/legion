@@ -1,14 +1,20 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, within } from "@testing-library/react";
+import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import type { ComponentProps } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { answerRequests } from "../../__tests__/network";
+import { sentRequest } from "../../__tests__/stop-late-write";
+import { ApiError, api } from "../../api/client";
 import type { Comment } from "../../api/types";
+import { heldSends } from "../conversation/held-sends";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { marginReplySendKey } from "./margin-context";
 import { ThreadList } from "./ThreadList";
 import type { CommentActionFailure } from "./useCommentActionQueue";
 import type { Thread } from "./useMarginItems";
@@ -55,12 +61,19 @@ function thread(id: string, resolved = false): Thread {
     root: { comment: root, kind: "comment" },
   };
 }
-function list(overrides: Partial<ComponentProps<typeof ThreadList>> = {}) {
-  const open = thread("open");
-  const resolved = thread("resolved", true);
-  const queryClient = new QueryClient({
+
+function listClient(): QueryClient {
+  return new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+}
+
+function list(
+  overrides: Partial<ComponentProps<typeof ThreadList>> = {},
+  queryClient = listClient()
+) {
+  const open = thread("open");
+  const resolved = thread("resolved", true);
   return (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -392,5 +405,228 @@ test("an anchored card's placement ignores the margin's own scroll", () => {
     rect.mockRestore();
     mark.remove();
     scrollport.remove();
+  }
+});
+
+const nested: Comment = {
+  ...comment("nested", "The nested post"),
+  anchor: null,
+  author: { id: "bob", kind: "user" },
+  reply_to: "held",
+};
+
+async function refuseReplyToNested(queryClient: QueryClient): Promise<MutationKey> {
+  const replyKey = marginReplySendKey(nested.id);
+  act(() => {
+    heldSends(queryClient).send(
+      replyKey,
+      sentRequest("Refused words", {
+        actor: nested.author,
+        excerpt: "",
+        id: nested.id,
+        parentKind: "comment",
+      })
+    );
+  });
+  await waitFor(() => expect(heldSends(queryClient).get(replyKey)?.status).toBe("refused"));
+  return replyKey;
+}
+
+test("a thread that leaves Resolved while its reply lands keeps the post it answers and takes no focus", async () => {
+  const user = userEvent.setup();
+  const createComment = spyOn(api, "createComment").mockRejectedValue(
+    new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
+  );
+  const queryClient = listClient();
+  const held = (resolved: boolean): Thread => ({
+    ...thread("held", resolved),
+    lastReplyAt: nested.created_at,
+    replies: [nested],
+  });
+  const replyKey = await refuseReplyToNested(queryClient);
+  const page = (overrides: Partial<ComponentProps<typeof ThreadList>>) => (
+    <>
+      <textarea aria-label="Your answer" />
+      {list({ expandedThreadKey: "held", showResolved: true, ...overrides }, queryClient)}
+    </>
+  );
+  const view = render(page({ resolvedThreads: [held(true)], threads: [] }));
+  const card = () => screen.getByTestId("margin-comment-held");
+  const answers = () =>
+    card().querySelector("[data-thread-reply-editor]")?.getAttribute("data-thread-reply-editor");
+  try {
+    expect(
+      within(screen.getByRole("region", { name: "Resolved" })).getByRole("textbox")
+    ).toHaveValue("Refused words");
+    expect(answers()).toBe(nested.id);
+    const other = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" });
+    await user.type(other, "I started ");
+
+    act(() => {
+      heldSends(queryClient).discard(replyKey);
+    });
+    view.rerender(page({ resolvedThreads: [], threads: [held(false)] }));
+    expect(screen.queryByRole("region", { name: "Resolved" })).toBeNull();
+    expect(document.activeElement, "the card's move took the focus").toBe(other);
+    await user.keyboard("this");
+    expect({ answers: answers(), other: other.value }).toEqual({
+      answers: nested.id,
+      other: "I started this",
+    });
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
+
+for (const accepted of [true, false]) {
+  for (const deleted of ["while the card shows them", "before the page opens"] as const) {
+    test(`words refused under a nested post deleted ${deleted} stay once the suggestion is ${accepted ? "accepted" : "rejected"}`, async () => {
+      const createComment = spyOn(api, "createComment").mockRejectedValue(
+        new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
+      );
+      const suggestion = (post: Comment, decision: boolean | null): Thread => {
+        const base = thread("held", decision !== null);
+        return {
+          ...base,
+          lastReplyAt: post.created_at,
+          replies: [post],
+          root: {
+            comment: {
+              ...base.root.comment,
+              suggestion: { accepted: decision, replace_with: "swift" },
+            },
+            kind: "comment",
+          },
+        };
+      };
+      const gone: Comment = {
+        ...nested,
+        body: "",
+        deleted_at: "2026-09-10T00:01:00Z",
+        deleted_by: nested.author,
+      };
+      answerRequests(
+        http.get("/api/v2/comments/held", () =>
+          Response.json({
+            ...suggestion(gone, accepted).root.comment,
+            replies: [],
+            suggestion_decision: {
+              actor: { id: "alice", kind: "user" },
+              at: "2026-09-10T00:02:00Z",
+            },
+          })
+        )
+      );
+      const queryClient = listClient();
+      await refuseReplyToNested(queryClient);
+      const page = (current: Thread) =>
+        list(
+          {
+            expandedThreadKey: current.key,
+            resolvedThreads: current.resolved ? [current] : [],
+            showResolved: true,
+            threads: current.resolved ? [] : [current],
+          },
+          queryClient
+        );
+      const card = () => within(screen.getByTestId("margin-comment-held"));
+      const shown = deleted === "while the card shows them";
+      const view = render(page(suggestion(shown ? nested : gone, null)));
+      try {
+        if (shown) {
+          expect(card().getByRole("textbox", { name: "Reply" })).toHaveValue("Refused words");
+          view.rerender(page(suggestion(gone, null)));
+        }
+        expect(card().getByText("Refused words")).toBeVisible();
+        const box = card().getByRole("textbox", { name: "Reply" });
+        expect(box).toHaveValue("");
+        expect(box.closest("[data-thread-reply-editor='held']")).not.toBeNull();
+
+        view.rerender(page(suggestion(gone, accepted)));
+        const label = accepted ? "Accepted" : "Rejected";
+        expect(await card().findByText(new RegExp(`${label} by alice`))).toBeVisible();
+        expect(card().getByText("Refused words")).toBeVisible();
+        expect(card().getByRole("button", { name: "Discard my draft" })).toBeVisible();
+      } finally {
+        view.unmount();
+        createComment.mockRestore();
+      }
+    });
+  }
+}
+
+for (const sender of ["the reader", "another person"] as const) {
+  test(`a reply by ${sender} that reopens a resolved thread leaves the reader in its reply box`, async () => {
+    const user = userEvent.setup();
+    const reply: Comment = {
+      ...comment("reply", "It is not settled yet"),
+      anchor: null,
+      author: { id: sender === "the reader" ? "alice" : "bob", kind: "user" },
+      reply_to: "held",
+    };
+    const createComment = spyOn(api, "createComment").mockResolvedValue(reply);
+    const queryClient = listClient();
+    const page = (overrides: Partial<ComponentProps<typeof ThreadList>>) =>
+      list({ expandedThreadKey: "held", showResolved: true, ...overrides }, queryClient);
+    const view = render(page({ resolvedThreads: [thread("held", true)], threads: [] }));
+    const box = (section: string) =>
+      within(screen.getByRole("region", { name: section })).getByRole<HTMLTextAreaElement>(
+        "textbox",
+        { name: "Reply" }
+      );
+    try {
+      const left = box("Resolved");
+      await user.click(left);
+      if (sender === "another person") {
+        await user.keyboard("It is settled");
+        left.setSelectionRange("It is ".length, "It is ".length);
+      } else {
+        await user.keyboard("It is not settled yet{Control>}{Enter}{/Control}");
+        await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(left).toHaveValue(""));
+      }
+
+      const reopened = { ...thread("held"), lastReplyAt: reply.created_at, replies: [reply] };
+      view.rerender(page({ resolvedThreads: [], threads: [reopened] }));
+      expect(left).not.toBeInTheDocument();
+      expect(box("Anchored comments")).toHaveFocus();
+      await user.keyboard("not ");
+      expect(box("Anchored comments")).toHaveValue(
+        sender === "the reader" ? "not " : "It is not settled"
+      );
+    } finally {
+      view.unmount();
+      createComment.mockRestore();
+    }
+  });
+}
+
+test("pressing a folded thread's toggle opens its reply with the focus in it", async () => {
+  const user = userEvent.setup();
+  let expanded: string | undefined;
+  const queryClient = listClient();
+  const page = () =>
+    list(
+      {
+        expandedThreadKey: expanded,
+        onToggle: (key) => {
+          expanded = key;
+          view.rerender(page());
+        },
+        threads: [thread("open"), thread("other")],
+      },
+      queryClient
+    );
+  const view = render(page());
+  try {
+    for (const key of ["open", "other"]) {
+      const card = screen.getByTestId(`margin-comment-${key}`);
+      await user.click(within(card).getByRole("button", { expanded: false }));
+      expect(within(card).getByRole("textbox", { name: "Reply" })).toHaveFocus();
+    }
+    expect(screen.getAllByRole("textbox", { name: "Reply" })).toHaveLength(1);
+  } finally {
+    view.unmount();
   }
 });

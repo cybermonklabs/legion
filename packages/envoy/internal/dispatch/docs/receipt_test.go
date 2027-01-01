@@ -190,7 +190,7 @@ func (w *answerWatch) requireClosedWithNoAnswer(t *testing.T, who string, code i
 
 func parkedOnlyEdit(client crdt.ClientID, text string) []byte {
 	other := crdt.New(crdt.WithClientID(client))
-	otherText := other.GetText("t")
+	otherText := other.GetText(marksMapName)
 	other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 0, "base", nil) })
 	atBase := other.StateVector()
 	other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 4, text, nil) })
@@ -199,14 +199,14 @@ func parkedOnlyEdit(client crdt.ClientID, text string) []byte {
 
 func parkedEditBase(client crdt.ClientID) []byte {
 	other := crdt.New(crdt.WithClientID(client))
-	otherText := other.GetText("t")
+	otherText := other.GetText(marksMapName)
 	other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 0, "base", nil) })
 	return crdt.EncodeStateAsUpdateV1(other, nil)
 }
 
 func parkedDeletion(client crdt.ClientID) []byte {
 	other := crdt.New(crdt.WithClientID(client))
-	otherText := other.GetText("t")
+	otherText := other.GetText(marksMapName)
 	other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 0, "gone", nil) })
 	inserted := other.StateVector()
 	other.Transact(func(txn *crdt.Transaction) { otherText.Delete(txn, 0, 4) })
@@ -215,7 +215,7 @@ func parkedDeletion(client crdt.ClientID) []byte {
 
 func parkedDeletionTarget(client crdt.ClientID) []byte {
 	other := crdt.New(crdt.WithClientID(client))
-	otherText := other.GetText("t")
+	otherText := other.GetText(marksMapName)
 	other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 0, "gone", nil) })
 	return crdt.EncodeStateAsUpdateV1(other, nil)
 }

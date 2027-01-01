@@ -39,7 +39,7 @@ export interface HandOver extends Row<RoleItem> {
   readonly endings: readonly Ending[];
   readonly endedInRead: ReadonlySet<string>;
   readonly toldNewer: ReadonlySet<string>;
-  readonly savedGap: number;
+  readonly shownGaps: ReadonlySet<number>;
   readonly heldAtGap: ReadonlySet<string>;
   readonly reading: boolean;
   readonly next: bigint | undefined;
@@ -58,7 +58,7 @@ export function newHandOver(): HandOver {
     endings: [],
     endedInRead: NONE,
     toldNewer: NONE,
-    savedGap: 0,
+    shownGaps: new Set(),
     heldAtGap: NONE,
     reading: false,
     next: undefined,
@@ -136,8 +136,10 @@ export function takePage(
   readonly newer: readonly NewerCopy[];
   readonly isDropped: boolean;
 } {
-  const state = putGap(before, page.gap_at);
-  const isDropped = after !== 0n && state !== before;
+  const { gap_at } = page;
+  const isNewGap = gap_at !== null && !before.shownGaps.has(gap_at);
+  const state = isNewGap ? putGap(before, gap_at) : before;
+  const isDropped = isNewGap && after !== 0n;
   if (after !== 0n && (isDropped || state.owed)) {
     const again = { ...state, reading: false, next: undefined, owed: true };
     return { state: again, refusals: [], newer: [], isDropped };
@@ -193,12 +195,14 @@ export function takePage(
   };
 }
 
-function putGap(state: HandOver, at: number | null): HandOver {
-  const key = `gap ${at}`;
-  if (at === null || at <= state.savedGap) return state;
-  if (state.entries.some((entry) => entry.key === key)) return state;
-  const row = put(state, [{ key, item: { kind: "gap", at } }], () => false);
-  return { ...state, ...row, heldAtGap: new Set(state.entries.map((entry) => entry.key)) };
+function putGap(state: HandOver, at: number): HandOver {
+  const row = put(state, [{ key: `gap ${at}`, item: { kind: "gap", at } }], () => false);
+  return {
+    ...state,
+    ...row,
+    shownGaps: new Set([...state.shownGaps, at]),
+    heldAtGap: new Set(state.entries.map((entry) => entry.key)),
+  };
 }
 
 export function giveNext(
@@ -236,10 +240,7 @@ export function takeAnswer(
       state: { ...answered, ...forgetFrom(left, index, isCopy), next: undefined, owed: true },
     };
   }
-  if (item.kind === "gap") {
-    return { state: { ...answered, savedGap: Math.max(state.savedGap, item.at) } };
-  }
-  if (state.isOfOther) return { state: answered };
+  if (item.kind === "gap" || state.isOfOther) return { state: answered };
   const { copy, seq } = item.mail;
   const reason = item.kind === "unreadable" ? { kind: item.kind } : refusalOf(word);
   const end: Ending =

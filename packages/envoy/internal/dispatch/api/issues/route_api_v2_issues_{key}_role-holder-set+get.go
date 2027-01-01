@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -18,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).getIssueRoleHolders,
 		Resource: "role-holder-set", Kind: core.KindSingletonForAPI,
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: issueRoleHolders{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal},
 		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -59,6 +61,14 @@ func NewCloseRigWithNoGitHubReader(t *testing.T, project string) CloseRig {
 	return newCloseRig(t, project, TestServerOptions{})
 }
 
+// NewAfterMergeCloseRig is a CloseRig whose GitHub stand-in answers for the commits each branch
+// carries and the commits that hold each merge, so that a close can follow more than one merge.
+func NewAfterMergeCloseRig(t *testing.T, project string) (CloseRig, *apitest.AfterMergeGitHub) {
+	t.Helper()
+	options, github := AfterMergeGitHubOptions(t, nil)
+	return newCloseRig(t, project, options), github
+}
+
 func newCloseRig(t *testing.T, project string, options TestServerOptions) CloseRig {
 	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
@@ -86,6 +96,39 @@ func (rig CloseRig) CloseWith(t *testing.T, caller TourCaller, body map[string]a
 	return rig.Serve(rig.Request(t, route, TourRequest{As: caller, Body: body}, ""))
 }
 
+// CloseAcrossGatedStepsWrite sends a close while a write of the project's gated steps holds the
+// project's owner lock, as the gated-steps route takes it. The write commits steps once the close
+// waits for that lock: after the close compared its check inputs under the issue's lock and before
+// it writes.
+func (rig CloseRig) CloseAcrossGatedStepsWrite(t *testing.T, caller TourCaller, request string, revision int, steps []string) *httptest.ResponseRecorder {
+	t.Helper()
+	hold, err := rig.Database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the write of the gated steps of %s: %v", rig.Project, err)
+	}
+	defer func() { _ = hold.Rollback(t.Context()) }()
+	if err := store.LockOwner(t.Context(), hold, store.ProjectOwner(rig.Project)); err != nil {
+		t.Fatalf("take the owner lock of %s: %v", rig.Project, err)
+	}
+	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/issues/" + rig.Issue + "/close"}})
+	sent := rig.Request(t, route, TourRequest{As: caller, Body: map[string]any{"request_id": request, "expected_revision": revision}}, "")
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- rig.Serve(sent) }()
+	testwait.UntilBeforeAnswer(t, "the close waits for the owner lock of "+rig.Project, "the close", answered, func() (bool, bool) {
+		var waits bool
+		err := hold.QueryRow(t.Context(), `select exists (select from pg_locks
+			where locktype = 'advisory' and not granted and pg_backend_pid() = any(pg_blocking_pids(pid)))`).Scan(&waits)
+		return waits, err == nil && waits
+	})
+	if _, err := hold.Exec(t.Context(), `update projects set gated_steps = $2 where key = $1`, rig.Project, steps); err != nil {
+		t.Fatalf("write the gated steps %v of %s: %v", steps, rig.Project, err)
+	}
+	if err := hold.Commit(t.Context()); err != nil {
+		t.Fatalf("commit the gated steps %v of %s: %v", steps, rig.Project, err)
+	}
+	return testwait.Receive(t, "the close's answer", answered)
+}
+
 func (rig CloseRig) Revision(t *testing.T) int {
 	t.Helper()
 	return apitest.ReadMarkedIssueState(t, rig.Database, rig.Issue).LastSeq
@@ -93,7 +136,12 @@ func (rig CloseRig) Revision(t *testing.T) int {
 
 func (rig CloseRig) ProtectedMerge(t *testing.T, number int) {
 	t.Helper()
-	apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, number, apitest.HeadCommit, rig.Issue, "main", apitest.MergeCommit)
+	rig.ProtectedMergeAt(t, number, apitest.HeadCommit, apitest.MergeCommit)
+}
+
+func (rig CloseRig) ProtectedMergeAt(t *testing.T, number int, head, merge string) {
+	t.Helper()
+	apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, number, head, rig.Issue, "main", merge)
 	apitest.VerifyFixturePullRepository(t, rig.Database, apitest.CloseRepo, number)
 }
 
@@ -219,6 +267,12 @@ func (rig CloseRig) PutPlan(t *testing.T, id string, body map[string]any) *httpt
 
 func (rig CloseRig) SeedAttempt(t *testing.T, task, attempt, receipt, pullRequest string) {
 	t.Helper()
+	rig.SeedAttemptAt(t, task, attempt, receipt, pullRequest, apitest.HeadCommit)
+}
+
+// SeedAttemptAt seeds a reported attempt of task whose report names pullRequest at commit.
+func (rig CloseRig) SeedAttemptAt(t *testing.T, task, attempt, receipt, pullRequest, commit string) {
+	t.Helper()
 	var pull report.ResultPullRequest
 	if err := json.Unmarshal([]byte(pullRequest), &pull); err != nil {
 		t.Fatal(err)
@@ -239,7 +293,7 @@ func (rig CloseRig) SeedAttempt(t *testing.T, task, attempt, receipt, pullReques
 		{"its report", `insert into workflow_run_reports
 			(id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, result_pull_request, pull_repository_id, pull_request_id)
 			values ($3, $1, $2, 1, 'The work.', 'pass', $4, '{}', $5::jsonb, $6, $7)`,
-			[]any{rig.Issue, attempt, receipt, apitest.HeadCommit, pullRequest, repositoryID, pullID}},
+			[]any{rig.Issue, attempt, receipt, commit, pullRequest, repositoryID, pullID}},
 		{"the slot's attempt", `update workflow_task_slots set attempt = $3 where issue_key = $1 and task_key = $2`, []any{rig.Issue, key, attempt}},
 	} {
 		apitest.SeedExec(t, rig.Database, step.what, step.query, step.args...)

@@ -14,6 +14,8 @@ const (
 	sessionName   = `[a-z0-9][a-z0-9/_=,-]{0,63}`
 	fixedName     = `[^\s*>]{1,200}`
 	brokerSession = `legion-daemon:(?:` + projectKey + `|[a-z0-9_-]{1,39}/[a-z0-9_-]{1,40})|ci-results:` + repository + `/` + workflow
+	fixedSession  = `(?:` + sessionName + `|` + brokerSession + `)`
+	orSession     = " or "
 	repository    = `[A-Za-z0-9._-]{1,39}/[A-Za-z0-9._-]{1,40}`
 	workflow      = `\.github/workflows/[A-Za-z0-9._-]{1,40}`
 	webAddress    = `https?://[A-Za-z0-9.-]{1,100}(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~/-]{0,100})?`
@@ -28,8 +30,9 @@ var refusalSlots = map[string]string{
 	"audience":     webAddress + `|[a-z0-9][a-z0-9-]{0,62}`,
 	"bytes":        `[0-9]{1,6}`,
 	"days":         `[0-9]{1,4}`,
-	"fixedSession": sessionName + `|` + brokerSession,
+	"fixedSession": fixedSession,
 	"identity":     kubeAccount + `|` + repository + `/` + workflow + `|` + emailAddress,
+	"key":          projectKey,
 	"keys":         projectKey + `(?: ` + projectKey + `){0,16}`,
 	"list":         projectKey + `|public(?:,` + projectKey + `){0,16}`,
 	"machine":      `[a-z0-9][a-z0-9-]{0,62}`,
@@ -40,8 +43,8 @@ var refusalSlots = map[string]string{
 	"ref":          `refs/[A-Za-z0-9._/-]{1,60}`,
 	"refs":         `refs/[A-Za-z0-9._/*-]{1,60}(?:, refs/[A-Za-z0-9._/*-]{1,60}){0,9}`,
 	"repository":   repository,
-	"session":      sessionName + `|` + brokerSession,
-	"sessions":     sessionName + `(?: or ` + sessionName + `){0,14}|` + brokerSession,
+	"session":      fixedSession,
+	"sessions":     fixedSession + `(?:` + orSession + fixedSession + `){0,14}`,
 	"url":          webAddress,
 	"workflow":     workflow,
 }
@@ -115,8 +118,8 @@ var refusalTemplates = []refusalTemplate{
 	{text: entrySession + "{mailbox}" + tokensSession + "{fixedSession}.", general: true},
 	{text: entrySession + "{repository}/{workflow}" + tokensSession + "{fixedSession}.", general: true},
 	{text: needSession + "{repository}/{workflow} is listed with no session of its own, so the request names one.", general: true},
-	{text: otherProjects + "{repository}/{workflow} writes the project {keys} that its entry names, and the request named {keys}.", general: true},
-	{text: otherProjects + "{repository}/{workflow}'s entry gives its token the projects {list}, and the request named {keys}, which that list does not name.", general: true},
+	{text: otherProjects + "{repository}/{workflow} writes the project {key} that its entry names, and the request named {keys}.", general: true},
+	{text: otherProjects + "{repository}/{workflow}'s entry gives its token the projects {list}, and the request named {key}, which that list does not name.", general: true},
 	{text: badSession + "the registration of {account} names" + daemonOnly, general: true},
 	{text: badSession + "{account} named" + daemonOnly, general: true},
 	{text: badSession + "{mailbox} named" + daemonOnly, general: true},
@@ -157,6 +160,8 @@ var refusalTemplates = []refusalTemplate{
 	{text: subjectRefusal + "its entry names no project, and its person {person} is a restricted member, who sees only the projects that name them."},
 	{text: "Dispatch could not be asked whether the token's person sees the projects it names; try again."},
 	{text: "Dispatch could not be asked whether the token's person sees every public project; try again."},
+	{text: "Access to a project was lost while this request was decided; try again."},
+	{text: "The sign-in names no project, and its person {person} is a restricted member, who sees only the projects that name them: set AGENT_SECRETS_PROJECTS to those that this session works on, or send them as 'projects'."},
 	{text: "Claim 'iss' from token names no issuer this broker's exchange takes."},
 	{text: "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again."},
 	{text: subjectRefusal + "the pod acts for {person}, a restricted member, and a person's pod's token acts as its person, which a restricted member's token never does; run the restricted member's agents on their own machine login, held to one project."},
@@ -218,7 +223,7 @@ var refusalTemplates = []refusalTemplate{
 	{text: claimAbsent + "the subject token's {claim} claim is not 40 lowercase hex characters, or 64 for a SHA-256 repository."},
 	{text: claimAbsent + "the subject token's {claim} claim is not a positive decimal number a signed 64-bit integer holds."},
 	{text: otherProjects + "{identity}'s entry names no project, and the request named {keys}."},
-	{text: otherProjects + "{account}'s entry gives its token the projects {list}, and the request named {keys}, which that list does not name."},
+	{text: otherProjects + "{account}'s entry gives its token the projects {list}, and the request named {key}, which that list does not name."},
 	{text: policyRefusal + "a restricted member's machine login names exactly one project: {person} is a restricted member, who sees only the projects that name them, and the trade asked for {bytes}; set AGENT_SECRETS_PROJECTS to the one project this session works on."},
 	{text: policyRefusal + "the machine login's approver is of no member kind the decision was told: {person}'s machine login was decided with member kind {bytes}."},
 	{text: policyRefusal + "a restricted member's Dispatch sign-in is given no token: {person} is a restricted member, whose machine's token is held to one project, and a Dispatch sign-in acts in every project its person may reach; sign in to Dispatch in a browser instead."},
@@ -338,23 +343,24 @@ func printableFixedSession(value string) bool {
 		(!fixedSessionUserPassword.MatchString(value) || daemonProjectSession.MatchString(value))
 }
 
-func brokersRefusal(text string) (prints, known bool) {
+func refusalPrints(text string) bool {
 	for _, form := range refusalForms() {
 		slots := form.FindStringSubmatch(text)
 		if slots == nil {
 			continue
 		}
 		for _, value := range slots[1:] {
-			names := strings.Split(value, " or ")
+			names := strings.Split(value, orSession)
 			if slices.ContainsFunc(names, valueHoldsToken) {
-				// A list of plain names prints by its words, also where one holds more digits than a slot may.
-				return false, len(names) == 1
+				return (len(names) > 1 || plainNames.MatchString(value)) && plainWords(text)
 			}
 		}
-		return true, true
+		return true
 	}
-	return false, false
+	return plainWords(text)
 }
+
+var plainNames = regexp.MustCompile(`^[a-z0-9/_-]+(?:,[a-z0-9/_-]+)+$`)
 
 var uuidOrIPv4Host = regexp.MustCompile(`[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|^https?://[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?::[0-9]{1,5})?`)
 

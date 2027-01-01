@@ -83,6 +83,8 @@ type IntakeFailure struct {
 
 func (f IntakeFailure) GivenUp() bool { return !f.GivenUpAt.IsZero() }
 
+func (f IntakeFailure) OnRecord() bool { return f.ID != 0 }
+
 type OpenFailure struct {
 	ID        int64
 	StreamSeq uint64
@@ -265,21 +267,21 @@ func (s *Postgres) NoteFailure(ctx context.Context, tx pgx.Tx, message IntakeMes
 		now, delivered, storetext.FarSideError(lastError))...)
 }
 
-// NoteOpenFailure notes a later failure of a message whose failure is on record, and nothing where
-// no record of it stands: a second delivery of the message can have ended and deleted it.
-func (s *Postgres) NoteOpenFailure(ctx context.Context, tx pgx.Tx, message IntakeMessage, delivered int, lastError string, now time.Time) (IntakeFailure, bool, error) {
+// NoteOpenFailure notes a later failure of a message whose failure is on record. Where no record of
+// it stands, it writes nothing and answers the zero IntakeFailure: a second delivery of the message
+// can have ended and deleted the record.
+func (s *Postgres) NoteOpenFailure(ctx context.Context, tx pgx.Tx, message IntakeMessage, delivered int, lastError string, now time.Time) (IntakeFailure, error) {
 	var id int64
 	err := tx.QueryRow(ctx, `select id from intake_failures
 		where project = $1 and consumer = $2 and stream_seq = $3 and stored_at = $4 for update`,
 		message.Project, message.Consumer, int64(message.StreamSeq), message.StoredAt.Truncate(time.Microsecond)).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return IntakeFailure{}, false, nil
+		return IntakeFailure{}, nil
 	}
 	if err != nil {
-		return IntakeFailure{}, false, fmt.Errorf("lock the record of %s's message %d: %w", message.Consumer, message.StreamSeq, err)
+		return IntakeFailure{}, fmt.Errorf("lock the record of %s's message %d: %w", message.Consumer, message.StreamSeq, err)
 	}
-	failure, err := s.NoteFailure(ctx, tx, message, delivered, lastError, now)
-	return failure, err == nil, err
+	return s.NoteFailure(ctx, tx, message, delivered, lastError, now)
 }
 
 func LockHeldReview(ctx context.Context, tx pgx.Tx, reviewID int64, project string) error {
@@ -538,7 +540,10 @@ func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, c
 	err := tx.QueryRow(ctx, `select held_review_id from intake_failures
 		where project = $1 and consumer = $2 and stream_seq = $3 and stored_at = $4 and given_up_at is null`,
 		project, consumer, int64(streamSeq), storedAt).Scan(&held)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
 		return false, fmt.Errorf("read the hold of %s's message %d: %w", consumer, streamSeq, err)
 	}
 	if held != nil {

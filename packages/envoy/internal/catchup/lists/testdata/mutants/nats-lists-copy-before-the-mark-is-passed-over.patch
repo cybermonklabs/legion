@@ -1,0 +1,14 @@
+# nats-lists-copy-before-the-mark-is-passed-over: the comparison writes the copy after a call has looked for it and before the call reads that all lists are compared, and the call says that no list counts.
+# package: ./internal/catchup/lists/
+# must fail: TestACopyThatComesBeforeTheMarkIsReadIsTheSessionsList
+--- a/packages/envoy/internal/catchup/lists/settle.go
++++ b/packages/envoy/internal/catchup/lists/settle.go
+@@ -148,7 +148,7 @@
+ 			if err != nil {
+ 				return err
+ 			}
+-			if came {
++			if came && ctx.Err() != nil {
+ 				return ErrChanged
+ 			}
+ 			r.counts = true

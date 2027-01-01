@@ -142,6 +142,16 @@ function emptyGraph(kind: string): { node: { kind: string; id: string }; edges: 
   return { node: { kind, id: "node" }, edges: [] };
 }
 
+function summarySide(
+  deliberate: readonly ReferenceLinkRow[],
+  mentions: readonly ReferenceLinkRow[],
+  total = mentions.length
+) {
+  return { deliberate, mentions: { items: mentions, total, limit: 50, offset: 0 } };
+}
+
+const EMPTY_SUMMARY = { links: summarySide([], []), linked_from: summarySide([], []) };
+
 function answerShape(answer: unknown): string[] {
   const shape = new Set<string>();
   const walk = (value: unknown, prefix: readonly string[]) => {
@@ -172,7 +182,10 @@ function mainShape(read: string): string[] {
 
 type FixtureNode = Pick<GraphNode, "kind" | "id"> & Partial<GraphNode>;
 
-type ReferenceLinkRow = Omit<ReferenceLink, "node"> & { readonly node: FixtureNode };
+type ReferenceLinkRow = Omit<ReferenceLink, "node"> & {
+  readonly node: FixtureNode;
+  readonly also_references?: boolean;
+};
 
 interface ReferencesAnswer {
   readonly members:
@@ -651,7 +664,7 @@ describe("executeDispatchTool", () => {
       );
       const notPrinted = `the configured Dispatch URL ${URL_NOT_PRINTED}`;
 
-      expect(requested[0]?.toLowerCase()).toStartWith(`${withUserinfo.url}/api/v1/`.toLowerCase());
+      expect(requested[0]?.toLowerCase()).toStartWith(`${withUserinfo.url}/api/`.toLowerCase());
       expect(read).toContain("\nLink: dispatch://DSP-42\n");
       expect(answers).toBe(
         `This Dispatch (${notPrinted}) has no answers route yet: its build is older than the answers route.`
@@ -1947,6 +1960,7 @@ describe("executeDispatchTool", () => {
     kind: "doc",
     versions: [],
   };
+  const C_SHARP_NOTES = { ...RUNBOOK, id: "doc-2", slug: "c-notes-md", name: "C# notes.md" };
   const TWIN_COMMENT = "6f1d2c3b-0000-4f60-8b7c-9d0e1f2a3b4c";
   const OTHER_COMMENT = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
   const DOCUMENT_COMMENT = "6f1d2c3b-4a6f-4f60-8b7c-9d0e1f2a3b4c";
@@ -1969,6 +1983,8 @@ describe("executeDispatchTool", () => {
           return listed({ issue_key: "DSP-42" }, NAMED_COMMENT, TWIN_COMMENT);
         case "GET /api/v1/artifacts/doc-1/comments":
           return listed({ artifact_id: "doc-1" }, DOCUMENT_COMMENT, DOCUMENT_TWIN);
+        case "GET /api/v1/artifacts/doc-2/comments":
+          return listed({ artifact_id: "doc-2" }, DOCUMENT_COMMENT, DOCUMENT_TWIN);
         case "GET /api/v1/issues/LEGION-3/comments":
           return response([commentAt(SESSION_ISSUE_COMMENT, { issue_key: "LEGION-3" })]);
         case "POST /api/v1/issues/LEGION-3/comments":
@@ -1976,18 +1992,22 @@ describe("executeDispatchTool", () => {
         case "GET /api/v1/projects/CORE/artifacts/runbook.md":
         case "GET /api/v1/projects/CORE/artifacts/runbook-md":
           return response(RUNBOOK);
+        case "GET /api/v1/projects/CORE/artifacts/C%23%20notes.md":
+          return response(C_SHARP_NOTES);
         case "POST /api/v1/issues/DSP-42/comments":
           return response({ id: "comment-2", issue_key: "DSP-42", ask_id: null }, 201);
         case "POST /api/v2/artifacts/doc-1/comments":
+        case "POST /api/v2/artifacts/doc-2/comments":
           return response({ id: "comment-2", issue_key: null, ask_id: null }, 201);
       }
       if (path.startsWith("/api/v2/projects/CORE/artifacts")) {
-        return response({ items: [RUNBOOK], limit: 200, offset: 0, total: 1 });
+        return response({ items: [RUNBOOK, C_SHARP_NOTES], limit: 200, offset: 0, total: 2 });
       }
       throw new Error(`unexpected request: ${method} ${path}`);
     });
   const ON_ISSUE = { path: "/api/v1/issues/DSP-42/comments", id: NAMED_COMMENT };
   const ON_DOCUMENT = { path: "/api/v2/artifacts/doc-1/comments", id: DOCUMENT_COMMENT };
+  const ON_C_SHARP_NOTES = { path: "/api/v2/artifacts/doc-2/comments", id: DOCUMENT_COMMENT };
 
   test.each([
     ["a unique start", { issue: "DSP-42", reply_to: "6f1d2c3b-4a" }, ON_ISSUE, undefined],
@@ -2049,6 +2069,18 @@ describe("executeDispatchTool", () => {
       "a block of a project document's comment",
       { reply_to: "dispatch://CORE/artifact/runbook-md/comment/6f1d2c3b-4a#b-b2" },
       ON_DOCUMENT,
+      "b2",
+    ],
+    [
+      "a comment reference by a document's name that holds #",
+      { reply_to: `dispatch://CORE/artifact/C# notes.md/comment/${DOCUMENT_COMMENT}` },
+      ON_C_SHARP_NOTES,
+      undefined,
+    ],
+    [
+      "a block of a comment by a document's name that holds #",
+      { reply_to: "dispatch://CORE/artifact/C# notes.md/comment/6f1d2c3b-4a#b-b2" },
+      ON_C_SHARP_NOTES,
       "b2",
     ],
   ])(
@@ -2796,7 +2828,7 @@ describe("executeDispatchTool", () => {
         fetchImpl: fetchImpl as typeof fetch,
       });
     const cut =
-      "Each kind lists only its best 100 matches, so 120 of the 250 can be paged to; narrow the query or name a project to reach the rest.";
+      "The pages reach only the best matches, 120 of the 250; narrow the query or name a project to reach the rest.";
 
     const page = await search({ query: "astrolabe", limit: 2, offset: 20 });
     expect(page.text).toBe(
@@ -4002,8 +4034,8 @@ describe("executeDispatchTool", () => {
           });
         }
         if (target.pathname === "/api/v1/issues/DSP-1/events") return response([]);
-        if (target.pathname === "/api/v1/issues/DSP-1/references") {
-          return response({ members: [], truncated: false });
+        if (target.pathname === "/api/v2/issues/DSP-1/reference-summary") {
+          return response(EMPTY_SUMMARY);
         }
         if (target.pathname === "/api/v1/references") {
           return response(emptyGraph("issue"));
@@ -4096,8 +4128,8 @@ describe("executeDispatchTool", () => {
         });
       }
       if (target.pathname === "/api/v1/issues/DSP-1/events") return response([]);
-      if (target.pathname === "/api/v1/issues/DSP-1/references") {
-        return response({ members: [], truncated: false });
+      if (target.pathname === "/api/v2/issues/DSP-1/reference-summary") {
+        return response(EMPTY_SUMMARY);
       }
       if (target.pathname === "/api/v1/references") return response(emptyGraph("issue"));
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -4567,8 +4599,9 @@ describe("executeDispatchTool", () => {
           return response([{ session_id: "ses-sre", title: "SRE on call" }]);
         }
         if (pathname === "/api/v1/issues/DSP-42/events") return response([]);
-        if (pathname === "/api/v1/issues/DSP-42/references" || pathname === "/api/v1/references") {
-          return response({ node: { kind: "issue", id: "DSP-42" }, edges: [], members: [] });
+        if (pathname === "/api/v2/issues/DSP-42/reference-summary") return response(EMPTY_SUMMARY);
+        if (pathname === "/api/v1/references") {
+          return response({ node: { kind: "issue", id: "DSP-42" }, edges: [] });
         }
         throw new Error(`unexpected request: ${pathname}`);
       };
@@ -4683,8 +4716,9 @@ describe("executeDispatchTool", () => {
           return response(coverage);
         }
         if (pathname === "/api/v1/issues/DSP-7/events") return response([]);
-        if (pathname === "/api/v1/issues/DSP-7/references" || pathname === "/api/v1/references") {
-          return response({ node: { kind: "issue", id: "DSP-7" }, edges: [], members: [] });
+        if (pathname === "/api/v2/issues/DSP-7/reference-summary") return response(EMPTY_SUMMARY);
+        if (pathname === "/api/v1/references") {
+          return response({ node: { kind: "issue", id: "DSP-7" }, edges: [] });
         }
         throw new Error(`unexpected request: ${pathname}`);
       };
@@ -4737,6 +4771,26 @@ describe("executeDispatchTool", () => {
       gaps: ["the spec marks no requirements"],
     });
     expect(unmarked).toContain("Coverage: the spec marks no requirements\nExternal links:");
+
+    for (const [more, others] of [
+      [1, "The index of 1 other document is behind its text"],
+      [2, "The indexes of 2 other documents are behind their text"],
+    ] as const) {
+      const behind = await read({
+        issue: "DSP-7",
+        spec_artifact_id: "artifact-7",
+        has_plan: true,
+        requirements: [],
+        gaps: ["r1 has no check"],
+        index_owed: {
+          documents: [{ artifact_id: "artifact-8", issue: "DSP-7", slug: "verification-md" }],
+          more,
+        },
+      });
+      expect(behind).toContain(
+        `Coverage: r1 has no check\nThe index of dispatch://DSP-7/artifact/verification-md is behind its text; this answer can be old.\n${others}; this answer can be old.\nExternal links:`
+      );
+    }
 
     const covered = await read({
       issue: "DSP-7",
@@ -5779,8 +5833,9 @@ describe("executeDispatchTool", () => {
           });
         }
         if (pathname === "/api/v1/issues/DSP-42/events") return response([]);
-        if (pathname === "/api/v1/issues/DSP-42/references" || pathname === "/api/v1/references") {
-          return response({ node: { kind: "issue", id: "DSP-42" }, edges: [], members: [] });
+        if (pathname === "/api/v2/issues/DSP-42/reference-summary") return response(EMPTY_SUMMARY);
+        if (pathname === "/api/v1/references") {
+          return response({ node: { kind: "issue", id: "DSP-42" }, edges: [] });
         }
         throw new Error(`unexpected request: ${pathname}`);
       };
@@ -6982,6 +7037,165 @@ describe("executeDispatchTool", () => {
     await expect(closeCall(server.fetchImpl, { target: "ACME-176", sequence: 17 })).rejects.toThrow(
       "repeat the same fold with --expected-sequence 17"
     );
+  });
+
+  const endedCall = (fetchImpl: typeof fetch, extra: Record<string, unknown> = {}) =>
+    executeDispatchTool({
+      tool: "dispatch_issue_update",
+      args: {
+        issue: "ACME-175",
+        status: "done",
+        reason: "The work ended without delivery.",
+        ended: true,
+        expected_sequence: 31,
+        ...extra,
+      },
+      cwd: "/workspace",
+      host: "omp",
+      sessionId: "session-42",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl,
+      writeRetry,
+    });
+
+  function closeServer(answer: () => Response) {
+    const requests: Array<{ method: string; pathname: string; body?: unknown }> = [];
+    const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const method = init?.method ?? "GET";
+      const pathname = new URL(String(url)).pathname;
+      requests.push({
+        method,
+        pathname,
+        ...(init?.body === undefined ? {} : { body: JSON.parse(String(init.body)) }),
+      });
+      if (method === "POST" && pathname === "/api/v2/issues/ACME-175/close") return answer();
+      throw new Error(`unexpected request: ${method} ${pathname}`);
+    }) as typeof fetch;
+    return { requests, fetchImpl };
+  }
+
+  const closeRecord = (outcome: string, reason: string) => ({
+    issue: "ACME-175",
+    request_id: "01234567-0000-4000-8000-000000000175",
+    expected_revision: 31,
+    actor: { kind: "session", id: "session-42" },
+    outcome,
+    code: null,
+    reason,
+    revision: 32,
+    answered_at: "2026-12-31T08:00:00Z",
+  });
+
+  test("an ended close posts one close request with a new request_id, the reason and the revision, and no message", async () => {
+    const server = closeServer(() =>
+      response(closeRecord("closed", "The work ended without delivery."))
+    );
+    const result = await endedCall(server.fetchImpl);
+    expect(server.requests.map(({ method, pathname }) => `${method} ${pathname}`)).toEqual([
+      "POST /api/v2/issues/ACME-175/close",
+    ]);
+    expect(server.requests[0]?.body).toEqual({
+      request_id: expect.stringMatching(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+      ),
+      expected_revision: 31,
+      reason: "The work ended without delivery.",
+    });
+    expect(result.text).toContain("ACME-175 closed as cancelled");
+    expect(result.details).toMatchObject({ outcome: "closed", disposition: "cancelled" });
+  });
+
+  test("an ended close prints a verified close, and an issue that was already closed", async () => {
+    const verified = await endedCall(
+      closeServer(() => response(closeRecord("closed", ""))).fetchImpl
+    );
+    expect(verified.text).toContain("ACME-175 closed as verified");
+    const already = await endedCall(
+      closeServer(() => response(closeRecord("already_closed", ""))).fetchImpl
+    );
+    expect(already.text).toContain("ACME-175 was already closed");
+  });
+
+  test("an ended close prints Dispatch's refusal with its code and reason", async () => {
+    const server = closeServer(() =>
+      response(
+        {
+          ...closeRecord("refused", "ACME-175 stays open: its children ACME-176 are not done."),
+          code: "CLOSE_CHILD_OPEN",
+          error: "ACME-175 stays open: its children ACME-176 are not done.",
+        },
+        409
+      )
+    );
+    await expect(endedCall(server.fetchImpl)).rejects.toThrow(
+      /CLOSE_CHILD_OPEN: ACME-175 stays open: its children ACME-176 are not done\..*ACME-175 was not closed/
+    );
+  });
+
+  test("an ended close with no definitive reply tells the caller to read the issue before a new close", async () => {
+    const server = closeServer(() => {
+      throw Object.assign(new TypeError("fetch failed"), { code: "ECONNRESET" });
+    });
+    const refused = await endedCall(server.fetchImpl).then(
+      () => "",
+      (error: unknown) => (error instanceof Error ? error.message : String(error))
+    );
+    expect(refused).toContain(
+      "the close of ACME-175 may already have taken effect. Read the issue: if it is not closed, run the command again"
+    );
+    expect(refused).not.toContain("was not closed");
+    expect(new Set(server.requests.map(({ method, pathname }) => `${method} ${pathname}`))).toEqual(
+      new Set(["POST /api/v2/issues/ACME-175/close"])
+    );
+  });
+
+  test("an ended close answered 502 or 504 by a gateway tells the caller the close may have taken effect", async () => {
+    for (const status of [502, 504]) {
+      const server = closeServer(
+        () =>
+          new Response("<html><body>gateway error</body></html>", {
+            status,
+            headers: { "content-type": "text/html" },
+          })
+      );
+      const refused = await endedCall(server.fetchImpl).then(
+        () => "",
+        (error: unknown) => (error instanceof Error ? error.message : String(error))
+      );
+      expect(refused, String(status)).toContain(
+        "may already have taken effect. Read the issue: if it is not closed, run the command again"
+      );
+      expect(refused, String(status)).not.toContain("was not closed");
+    }
+  });
+
+  test("ended is refused before any request with folded_into, another field, or without status done, a reason or an expected sequence", async () => {
+    for (const [change, refusal] of [
+      [
+        { folded_into: "ACME-176" },
+        /ended goes with status done, reason and expected_sequence alone/,
+      ],
+      [{ title: "A new title" }, /ended goes with status done, reason and expected_sequence alone/],
+      [
+        { status: "retro", reason: undefined },
+        /ended goes with status done, reason and expected_sequence alone/,
+      ],
+      [{ reason: undefined }, /status done requires a nonblank reason/],
+      [{ reason: "\u200b\u00ad\u2060" }, /an ended close's reason needs a visible character/],
+      [
+        { include_children: true },
+        /ended goes with status done, reason and expected_sequence alone/,
+      ],
+      [{ expected_sequence: undefined }, /A fold or an ended close requires --expected-sequence/],
+    ] as const) {
+      const server = closeServer(() => {
+        throw new Error("the close must not be sent");
+      });
+      await expect(endedCall(server.fetchImpl, change)).rejects.toThrow(refusal);
+      expect(server.requests).toEqual([]);
+    }
   });
 
   test("dispatch_issue_update posts the reason as a message, then closes the issue", async () => {
@@ -8492,7 +8706,7 @@ describe("executeDispatchTool", () => {
             attributes: [
               { name: "steps", kind: "string", value: "implementer" },
               { name: "skills", kind: "string[]", value: "[developing-ci]" },
-              { name: "docs", kind: "string[]", value: '["README.md",\n"docs/testing.md"]' },
+              { name: "docs", kind: "string[]", value: '["README.md",\n"CONTRIBUTING.md"]' },
             ],
           },
         ]
@@ -8505,7 +8719,7 @@ describe("executeDispatchTool", () => {
           "Document: dispatch://CORE-1/spec",
           "steps: implementer",
           'skills: "[developing-ci]"',
-          'docs: ["README.md","docs/testing.md"]',
+          'docs: ["README.md","CONTRIBUTING.md"]',
           "Changed in version: 2",
           "Text:",
           "Build the parser.",
@@ -9003,6 +9217,10 @@ describe("executeDispatchTool", () => {
         const absent = () => notFound(`no block "b9" in comment ${comment}`);
         await expect(readBlock(`${commentRef}#b-b9`, absent, absent).result).rejects.toThrow(
           new Error(`No block b9 in ${commentRef}.`)
+        );
+        const named = "dispatch://CORE/artifact/C# notes.md";
+        await expect(readBlock(`${named}#b-b9`, absent, absent).result).rejects.toThrow(
+          new Error(`No block b9 in ${named}.`)
         );
       });
 
@@ -11820,7 +12038,11 @@ describe("executeDispatchTool", () => {
 
   // If this test fails because it is brittle, delete it.
   test("dispatch_request_approval prints the spec's coverage, nothing for a covered spec, says when it was not read, and asks for requirement blocks only on an issue that does not work in its conversation tree", async () => {
-    const request = async (coverage: readonly string[], unread = false, tree?: boolean) => {
+    const request = async (
+      coverage: readonly string[],
+      more: Record<string, unknown> = {},
+      tree?: boolean
+    ) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
         if (target.pathname === "/api/v1/issues/DSP-42") {
@@ -11858,7 +12080,7 @@ describe("executeDispatchTool", () => {
                 artifact_id: "artifact-42",
                 version: 3,
                 coverage,
-                ...(unread ? { coverage_unread: true } : {}),
+                ...more,
               },
               201
             ),
@@ -11889,18 +12111,26 @@ describe("executeDispatchTool", () => {
     expect(unmarked).toStartWith("Approval requested for spec.md");
     expect(unmarked).toEndWith(`\nCoverage of spec.md: the spec marks no requirements. ${advice}`);
     expect(await request([])).not.toContain("Coverage of spec.md");
-    const unread = await request([], true);
+    const behind = await request([], {
+      index_owed: {
+        documents: [{ artifact_id: "artifact-8", issue: "DSP-42", slug: "verification-md" }],
+      },
+    });
+    expect(behind).toEndWith(
+      "\nThe index of dispatch://DSP-42/artifact/verification-md is behind its text; this answer can be old."
+    );
+    const unread = await request([], { coverage_unread: true });
     expect(unread).toStartWith("Approval requested for spec.md");
     expect(unread).toEndWith(
       "\nCoverage of spec.md: unread. Dispatch could not read what the spec's requirements lack, so no line here says there is no gap; the request is recorded either way. Read the coverage again with dispatch read --issue, and mark each requirement the spec states with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts."
     );
-    expect(await request(["r1 has no check"], false, false)).toEndWith(
+    expect(await request(["r1 has no check"], {}, false)).toEndWith(
       `\nCoverage of spec.md: r1 has no check. ${advice}`
     );
-    const tree = await request(["the spec marks no requirements"], false, true);
+    const tree = await request(["the spec marks no requirements"], {}, true);
     expect(tree).toEndWith("\nCoverage of spec.md: the spec marks no requirements.");
     expect(tree).not.toContain("requirement block");
-    const treeUnread = await request([], true, true);
+    const treeUnread = await request([], { coverage_unread: true }, true);
     expect(treeUnread).toEndWith(
       "\nCoverage of spec.md: unread. Dispatch could not read what the spec's requirements lack, so no line here says there is no gap; the request is recorded either way. Read the coverage again with dispatch read --issue."
     );
@@ -13386,8 +13616,8 @@ describe("executeDispatchTool", () => {
       }
       if (target.pathname === "/api/v1/issues/DSP-42/events") return response([]);
       if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
-      if (target.pathname === "/api/v1/issues/DSP-42/references") {
-        return response({ members: [], truncated: false });
+      if (target.pathname === "/api/v2/issues/DSP-42/reference-summary") {
+        return response(EMPTY_SUMMARY);
       }
       if (target.pathname === "/api/v1/issues/DSP-42/coverage") {
         return response({
@@ -19261,10 +19491,13 @@ describe("executeDispatchTool", () => {
     const fetchImpl = (() => {
       throw new Error("network must not be called");
     }) as unknown as typeof fetch;
-    const problems = async (replyTo: string) => {
+    const problems = async (
+      replyTo: string,
+      owner: { readonly issue?: string } = { issue: "DSP-1" }
+    ) => {
       const error = await executeDispatchTool({
         tool: "dispatch_comment",
-        args: { issue: "DSP-1", body: "Yes", reply_to: replyTo },
+        args: { ...owner, body: "Yes", reply_to: replyTo },
         cwd: "/workspace",
         host: "omp",
         config,
@@ -19288,6 +19521,13 @@ describe("executeDispatchTool", () => {
     ]);
     expect(await problems(`dispatch://DSP-1/comment/${parent}#b-b2@v1`)).toEqual([
       `reply_to dispatch://DSP-1/comment/${parent}#b-b2@v1 names revision 1 of the block, but a reply answers the block whatever its text becomes: drop @v1`,
+    ]);
+    const named = `dispatch://CORE/artifact/C# notes.md/comment/${parent}#b-b2@v1`;
+    expect(await problems(named, {})).toEqual([
+      `reply_to ${named} names revision 1 of the block, but a reply answers the block whatever its text becomes: drop @v1`,
+    ]);
+    expect(await problems("dispatch://CORE/artifact/C# notes.md#b-goal")).toEqual([
+      "reply_to dispatch://CORE/artifact/C# notes.md#b-goal names a block of a document, but a comment reply answers a block of a comment (dispatch://KEY/comment/<id>#b-<block id>)",
     ]);
     const part = `dispatch://DSP-1/ask/${parent}#b-b3`;
     expect(await problems(part)).toEqual([
@@ -20217,6 +20457,15 @@ describe("executeDispatchTool", () => {
           .map((edge) => row(edge.from, edge.kind, { kind: "issue", id: key })),
       };
     };
+    const split = (listed: readonly ReferenceLinkRow[] | null | undefined) => {
+      const rows = listed ?? [];
+      const mentioned = ({ kinds }: ReferenceLinkRow) =>
+        (kinds ?? []).every((kind) => kind === "mentions");
+      return summarySide(
+        rows.filter((row) => !mentioned(row)),
+        rows.filter(mentioned)
+      );
+    };
     const readIssue = async (key: string, answer = issueReferences(key)) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
@@ -20241,7 +20490,9 @@ describe("executeDispatchTool", () => {
           });
         }
         if (target.pathname === `/api/v1/issues/${key}/events`) return response([]);
-        if (target.pathname === `/api/v1/issues/${key}/references`) return response(answer);
+        if (target.pathname === `/api/v2/issues/${key}/reference-summary`) {
+          return response({ links: split(answer.links), linked_from: split(answer.linked_from) });
+        }
         if (target.pathname === "/api/v1/references") return response(references(target));
         return response({ error: "missing", code: "NOT_FOUND" }, 404);
       };
@@ -21092,16 +21343,24 @@ describe("executeDispatchTool", () => {
         });
       }
       if (target.pathname === "/api/v1/issues/DSP-42/events") return response([]);
-      if (target.pathname === "/api/v1/issues/DSP-42/references") {
+      if (target.pathname === "/api/v2/issues/DSP-42/reference-summary") {
         return response({
-          members: [
-            {
-              artifact: { project: "CORE", slug: "runbook-md", name: "Runbook.md" },
-              depth: 1,
-              via: { kind: "comment", id: "comment-1" },
-            },
-          ],
-          truncated: false,
+          ...EMPTY_SUMMARY,
+          links: summarySide(
+            [],
+            [
+              {
+                kinds: ["mentions"],
+                node: {
+                  kind: "artifact",
+                  id: "CORE/runbook-md",
+                  ref: "dispatch://CORE/runbook-md",
+                },
+                name: "Runbook.md",
+                via: { kind: "comment", id: "comment-1" },
+              },
+            ]
+          ),
         });
       }
       if (
@@ -21175,7 +21434,9 @@ describe("executeDispatchTool", () => {
 
     expect(result.details).toEqual({ issue: "DSP-42" });
     expect(followedAsk(result.details)).toBeNull();
-    expect(result.text).toContain("References:\n- CORE/runbook-md · depth 1 via comment comment-1");
+    expect(result.text).toContain(
+      "References:\n- mentions artifact dispatch://CORE/runbook-md · via comment comment-1"
+    );
     expect(result.text).toContain("Labels: frontend, urgent");
     expect(result.text).toContain("Priority: P1");
     expect(result.text).toContain("Status: open\nAssignee: alice\n");
@@ -21193,7 +21454,6 @@ describe("executeDispatchTool", () => {
       result.text.endsWith(
         [
           "Referenced by:",
-          "- mentions from artifact dispatch://OPS/artifact/design-notes (The plan lives in dispatch://DSP-42 and nowhere else. · 2026-09-11T10:00:00Z)",
           "- parent of issue dispatch://DSP-43 (Child work · 2026-09-10T10:00:00Z)",
           "Links:",
           "- none",
@@ -21227,7 +21487,10 @@ describe("executeDispatchTool", () => {
         });
       }
       if (pathname === "/api/v1/issues/DSP-42/events") return response([]);
-      if (pathname === "/api/v1/issues/DSP-42/references" || pathname === "/api/v1/references") {
+      if (
+        pathname === "/api/v2/issues/DSP-42/reference-summary" ||
+        pathname === "/api/v1/references"
+      ) {
         return new Response(JSON.stringify({ error: "missing", code: "NOT_FOUND" }), {
           status: 404,
           headers: { "Content-Type": "application/json" },
@@ -21426,6 +21689,29 @@ describe("executeDispatchTool", () => {
       row(nodes.theirs, "See the parser's plan.", ["mentions"], viaComment),
     ];
 
+    const purposefulKinds =
+      "child_of,blocked_by,part_of,followed_by,affects,depends_on,has_kind,triggered_by,constrained_by,prevented_by";
+    const smallSummary = {
+      links: summarySide(
+        [links[2]],
+        [links[5], links[4], links[3], { ...links[1], also_references: true }, links[0]]
+      ),
+      linked_from: summarySide([], [linkedFrom[3], linkedFrom[2], linkedFrom[1]]),
+    };
+    const mentionRows = (direction: "in" | "out", count: number) =>
+      Array.from({ length: count }, (_, index) =>
+        row(
+          {
+            ...nodes.theirs,
+            id: `${direction}-${String(count - index).padStart(3, "0")}`,
+            ref: `dispatch://DSP-50/comment/${direction}-${String(count - index).padStart(3, "0")}`,
+          },
+          "See the parser.",
+          ["mentions"],
+          direction === "in" ? { kind: "issue", id: "DSP-42" } : viaComment
+        )
+      );
+
     const between = [
       "Events:",
       "- none",
@@ -21438,9 +21724,18 @@ describe("executeDispatchTool", () => {
       "- child_of issue dispatch://DSP-40 (Parent work · 2026-09-01T10:00:00Z)",
     ];
 
-    async function readIssue(references: () => Response, edgesInto: readonly EdgeIn[] = edgesIn) {
+    const summaryPath = "/api/v2/issues/DSP-42/reference-summary";
+    const wholePath = "/api/v1/issues/DSP-42/references";
+    const pagePath = "/api/v2/issues/DSP-42/references";
+
+    async function readIssue(
+      references: Readonly<Record<string, Response>>,
+      edgesInto: readonly EdgeIn[] = edgesIn,
+      args: Record<string, unknown> = {}
+    ) {
       const requests: string[] = [];
       const graphIn: string[] = [];
+      const referenceReads: string[] = [];
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
         requests.push(target.pathname);
@@ -21488,7 +21783,16 @@ describe("executeDispatchTool", () => {
           });
         }
         if (target.pathname === "/api/v1/issues/DSP-42/events") return response([]);
-        if (target.pathname === "/api/v1/issues/DSP-42/references") return references();
+        if ([summaryPath, wholePath, pagePath].includes(target.pathname)) {
+          referenceReads.push(`${target.pathname}${target.search}`);
+          return (
+            references[target.pathname] ??
+            response(
+              { code: "NO_ROUTE", error: `no route for GET ${target.pathname}`, retryable: false },
+              404
+            )
+          );
+        }
         if (target.pathname === "/api/v1/issues/DSP-42/coverage") {
           return response({
             issue: "DSP-42",
@@ -21539,7 +21843,7 @@ describe("executeDispatchTool", () => {
       };
       const result = await executeDispatchTool({
         tool: "dispatch_read",
-        args: { issue: "DSP-42" },
+        args: { issue: "DSP-42", ...args },
         cwd: "/workspace",
         host: "omp",
         config,
@@ -21548,11 +21852,34 @@ describe("executeDispatchTool", () => {
         fetchImpl: fetchImpl as typeof fetch,
       });
       return {
+        result,
+        referenceReads,
         requests,
         graphIn,
         sections: result.text.slice(result.text.indexOf("\nReferences:\n") + 1),
       };
     }
+
+    const wholeReferencesLines = [
+      `- mentions artifact dispatch://CORE/artifact/a-md · via comment ${ownComment}`,
+      `- mentions artifact dispatch://CORE/artifact/c-md · via comment ${ownComment} · also references this issue`,
+      "- mentions,serves artifact dispatch://DSP-40/artifact/r-md · via artifact artifact-checks",
+      `- mentions issue dispatch://DSP-50 · via comment ${ownComment}`,
+    ];
+    const wholeReferencedByLines = [
+      "- mentions from artifact dispatch://CORE/artifact/e-md · to artifact DSP-42/checks-md",
+      "- mentions from artifact dispatch://OPS/artifact/design-notes · to issue DSP-42",
+      `- mentions from comment dispatch://DSP-50/comment/${theirComment} · to comment ${ownComment}`,
+    ];
+    const wholeSections = [
+      "References:",
+      ...wholeReferencesLines,
+      ...between,
+      "Referenced by:",
+      ...wholeReferencedByLines,
+      ...structuralInLines,
+      ...linksSection,
+    ].join("\n");
 
     // If this test fails because it is brittle, delete it.
     test("prints each node the issue links to under References and each node that links to it under Referenced by, each once", async () => {
@@ -21567,25 +21894,13 @@ describe("executeDispatchTool", () => {
         linked_from: linkedFrom,
       };
 
-      const { graphIn, sections } = await readIssue(() => response(answer));
+      const { graphIn, referenceReads, sections } = await readIssue({
+        [wholePath]: response(answer),
+      });
 
-      expect(sections).toBe(
-        [
-          "References:",
-          `- mentions artifact dispatch://CORE/artifact/a-md · via comment ${ownComment}`,
-          `- mentions artifact dispatch://CORE/artifact/c-md · via comment ${ownComment} · also references this issue`,
-          "- mentions,serves artifact dispatch://DSP-40/artifact/r-md · via artifact artifact-checks",
-          `- mentions issue dispatch://DSP-50 · via comment ${ownComment}`,
-          ...between,
-          "Referenced by:",
-          "- mentions from artifact dispatch://CORE/artifact/e-md · to artifact DSP-42/checks-md",
-          "- mentions from artifact dispatch://OPS/artifact/design-notes · to issue DSP-42",
-          `- mentions from comment dispatch://DSP-50/comment/${theirComment} · to comment ${ownComment}`,
-          ...structuralInLines,
-          ...linksSection,
-        ].join("\n")
-      );
-      expect(graphIn).toEqual(["child_of,blocked_by"]);
+      expect(sections).toBe(wholeSections);
+      expect(referenceReads).toEqual([summaryPath, `${wholePath}?versions=latest`]);
+      expect(graphIn).toEqual([purposefulKinds]);
     });
 
     test("reads links and linked_from of null as lists with no row", async () => {
@@ -21596,10 +21911,10 @@ describe("executeDispatchTool", () => {
         linked_from: null,
       };
 
-      const { sections } = await readIssue(
-        () => response(answer),
-        [...mentionsIn, ...ownContentIn]
-      );
+      const { sections } = await readIssue({ [wholePath]: response(answer) }, [
+        ...mentionsIn,
+        ...ownContentIn,
+      ]);
 
       expect(sections).toBe(
         ["References:", "- none", ...between, "Referenced by:", "- none", ...linksSection].join(
@@ -21672,10 +21987,10 @@ describe("executeDispatchTool", () => {
         linked_from: list === "linked_from" ? [corrected] : [],
       };
 
-      const { sections } = await readIssue(
-        () => response(answer),
-        [...mentionsIn, ...ownContentIn]
-      );
+      const { sections } = await readIssue({ [wholePath]: response(answer) }, [
+        ...mentionsIn,
+        ...ownContentIn,
+      ]);
 
       expect(sections).toBe(
         [
@@ -21699,7 +22014,7 @@ describe("executeDispatchTool", () => {
         truncated: true,
       };
 
-      const { graphIn, sections } = await readIssue(() => response(answer));
+      const { graphIn, sections } = await readIssue({ [wholePath]: response(answer) });
 
       expect(sections).toBe(
         [
@@ -21713,7 +22028,7 @@ describe("executeDispatchTool", () => {
           ...linksSection,
         ].join("\n")
       );
-      expect(graphIn).toEqual(["child_of,blocked_by", ""]);
+      expect(graphIn).toEqual([purposefulKinds, ""]);
     });
 
     const lens = "eeeeeeee-0000-4000-8000-000000000060";
@@ -21755,8 +22070,8 @@ describe("executeDispatchTool", () => {
     test.each(refusedCases)(
       "after a refused references read prints the refusal, the edges set on purpose into the issue from one read of those kinds, and that it read no link from text (%s)",
       async (_case, edgesInto, setOnPurpose) => {
-        const { graphIn, requests, sections } = await readIssue(
-          () => response({ code: "REFERENCES_TIMEOUT", error: refusal }, 503),
+        const { graphIn, referenceReads, sections } = await readIssue(
+          { [summaryPath]: response({ code: "REFERENCES_TIMEOUT", error: refusal }, 503) },
           edgesInto
         );
 
@@ -21771,15 +22086,298 @@ describe("executeDispatchTool", () => {
             ...linksSection,
           ].join("\n")
         );
-        expect(requests.filter((path) => path === "/api/v1/issues/DSP-42/references")).toEqual([
-          "/api/v1/issues/DSP-42/references",
-        ]);
-        expect(graphIn).toEqual([
-          "child_of,blocked_by",
-          "child_of,blocked_by,part_of,followed_by,affects,depends_on,has_kind,triggered_by,constrained_by,prevented_by",
-        ]);
+        expect(referenceReads).toEqual([summaryPath]);
+        expect(graphIn).toEqual([purposefulKinds]);
       }
     );
+
+    test.each([["mentions"], ["serves"]])(
+      "a summary keeps a node the issue's text links to (%s) under References when it is set on the issue too",
+      async (kind) => {
+        const lensRow = row(partOfIn.node, "Trade-off lens", [kind], viaComment);
+        const links = kind === "mentions" ? summarySide([], [lensRow]) : summarySide([lensRow], []);
+        const { sections } = await readIssue(
+          { [summaryPath]: response({ links, linked_from: summarySide([], []) }) },
+          [partOfIn]
+        );
+
+        expect(sections).toBe(
+          [
+            "References:",
+            `- ${kind} lens dispatch://lens/${lens} · via comment ${ownComment}`,
+            ...between,
+            "Referenced by:",
+            partOfInLine,
+            ...linksSection,
+          ].join("\n")
+        );
+      }
+    );
+
+    test("a summary with at most fifty mentions each way prints exactly the whole read's sections", async () => {
+      const { referenceReads, graphIn, requests, sections } = await readIssue({
+        [summaryPath]: response(smallSummary),
+      });
+
+      expect(sections).toBe(wholeSections);
+      expect(referenceReads).toEqual([summaryPath]);
+      expect(graphIn).toEqual([purposefulKinds]);
+      expect(requests.filter((path) => path === "/api/v1/references")).toHaveLength(2);
+    });
+
+    test("a summary prints every kind set on purpose into the issue", async () => {
+      const kinds = [
+        "followed_by",
+        "affects",
+        "depends_on",
+        "has_kind",
+        "triggered_by",
+        "constrained_by",
+        "prevented_by",
+      ];
+      const extra = kinds.map((kind, index) =>
+        edgeIn(kind, issueOf(`DSP-${60 + index}`), { text: kind }, "2026-09-13T10:00:00Z")
+      );
+      const { graphIn, sections } = await readIssue({ [summaryPath]: response(smallSummary) }, [
+        ...edgesIn,
+        partOfIn,
+        ...extra,
+      ]);
+
+      expect(sections).toBe(
+        [
+          "References:",
+          ...wholeReferencesLines,
+          ...between,
+          "Referenced by:",
+          ...wholeReferencedByLines,
+          ...structuralInLines,
+          partOfInLine,
+          "- follows issue dispatch://DSP-60 (followed_by · 2026-09-13T10:00:00Z)",
+          "- affects from issue dispatch://DSP-61 (affects · 2026-09-13T10:00:00Z)",
+          "- depends_on from issue dispatch://DSP-62 (depends_on · 2026-09-13T10:00:00Z)",
+          "- has_kind from issue dispatch://DSP-63 (has_kind · 2026-09-13T10:00:00Z)",
+          "- triggered_by from issue dispatch://DSP-64 (triggered_by · 2026-09-13T10:00:00Z)",
+          "- constrained_by from issue dispatch://DSP-65 (constrained_by · 2026-09-13T10:00:00Z)",
+          "- prevented_by from issue dispatch://DSP-66 (prevented_by · 2026-09-13T10:00:00Z)",
+          ...linksSection,
+        ].join("\n")
+      );
+      expect(graphIn).toEqual([purposefulKinds]);
+    });
+
+    test("a cut summary prints deliberate closure rows whole, merged kinds once, and newest mentions before the exact cut lines", async () => {
+      const out = mentionRows("out", 50);
+      const incoming = mentionRows("in", 50);
+      const deliberate = ["attests", "needs", "parent", "serves", "shaped"].map((kind, index) =>
+        row(
+          {
+            ...nodes.r,
+            id: `deliberate-${index}`,
+            ref: `dispatch://DSP-40/artifact/deliberate-${index}`,
+          },
+          kind,
+          ["mentions", kind],
+          { kind: "artifact", id: "artifact-checks" }
+        )
+      );
+      const answer = {
+        links: summarySide(deliberate, out, 1204),
+        linked_from: summarySide([], incoming, 14032),
+      };
+      const { sections } = await readIssue({ [summaryPath]: response(answer) });
+
+      expect(sections).toBe(
+        [
+          "References:",
+          ...["attests", "needs", "parent", "serves", "shaped"].map(
+            (kind, index) =>
+              `- mentions,${kind} artifact dispatch://DSP-40/artifact/deliberate-${index} · via artifact artifact-checks`
+          ),
+          ...out.map((link) => `- mentions comment ${link.node.ref} · via comment ${ownComment}`),
+          "- mentions: 50 of 1204 listed here, newest first. The rest: dispatch read --issue DSP-42 --references out --offset 50",
+          ...between,
+          "Referenced by:",
+          ...incoming.map((link) => `- mentions from comment ${link.node.ref} · to issue DSP-42`),
+          ...structuralInLines,
+          "- mentions: 50 of 14032 listed here, newest first. The rest: dispatch read --issue DSP-42 --references in --offset 50",
+          ...linksSection,
+        ].join("\n")
+      );
+    });
+
+    test("a successful summary with more than two hundred mentions still prints an older blocked_by", async () => {
+      const incoming = mentionRows("in", 50);
+      const answer = {
+        links: summarySide([], []),
+        linked_from: summarySide([], incoming, 201),
+      };
+      const { sections, graphIn } = await readIssue({ [summaryPath]: response(answer) }, [
+        ...mentionsOfOthers,
+        olderBlock,
+      ]);
+
+      expect(sections).toBe(
+        [
+          "References:",
+          "- none",
+          ...between,
+          "Referenced by:",
+          ...incoming.map((link) => `- mentions from comment ${link.node.ref} · to issue DSP-42`),
+          "- blocks issue dispatch://DSP-45 (Waiting work · 2026-08-01T10:00:00Z)",
+          "- mentions: 50 of 201 listed here, newest first. The rest: dispatch read --issue DSP-42 --references in --offset 50",
+          ...linksSection,
+        ].join("\n")
+      );
+      expect(graphIn).toEqual([purposefulKinds]);
+    });
+
+    test("a summary cut uses the server total and offset fifty after the elsewhere filter drops rows", async () => {
+      const visible = mentionRows("out", 48);
+      const answer = {
+        links: summarySide([], [links[3], links[4], ...visible], 1204),
+        linked_from: summarySide([], []),
+      };
+      const { sections } = await readIssue({ [summaryPath]: response(answer) });
+
+      expect(sections).toBe(
+        [
+          "References:",
+          ...visible.map(
+            (link) => `- mentions comment ${link.node.ref} · via comment ${ownComment}`
+          ),
+          "- mentions: 50 of 1204 listed here, newest first. The rest: dispatch read --issue DSP-42 --references out --offset 50",
+          ...between,
+          "Referenced by:",
+          ...structuralInLines,
+          ...linksSection,
+        ].join("\n")
+      );
+    });
+
+    test("a rest page asks once for a hundred newest mentions and advances by the returned server rows", async () => {
+      const items = mentionRows("in", 100);
+      const { result, requests, referenceReads } = await readIssue(
+        {
+          [pagePath]: response({
+            items,
+            total: 14032,
+            limit: 100,
+            offset: 50,
+          }),
+        },
+        [],
+        { references: "in", offset: 50 }
+      );
+
+      expect(result.text).toBe(
+        [
+          "Referenced by, mentions 51 to 150 of 14032, newest first:",
+          ...items.map((link) => `- mentions from comment ${link.node.ref} · to issue DSP-42`),
+          "- the rest: dispatch read --issue DSP-42 --references in --offset 150",
+        ].join("\n")
+      );
+      expect(result.refused).not.toBe(true);
+      expect(referenceReads).toEqual([`${pagePath}?relation=mentions_in&limit=100&offset=50`]);
+      expect(requests).toEqual([pagePath]);
+    });
+
+    test("an outgoing rest page keeps also_references and uses a short server page to find the next offset", async () => {
+      const items = [links[0], { ...links[1], also_references: true }, links[5]];
+      const { result, referenceReads } = await readIssue(
+        {
+          [pagePath]: response({
+            items,
+            total: 100,
+            limit: 100,
+            offset: 50,
+          }),
+        },
+        [],
+        { references: "out", offset: 50 }
+      );
+
+      expect(result.text).toBe(
+        [
+          "References, mentions 51 to 53 of 100, newest first:",
+          `- mentions artifact dispatch://CORE/artifact/a-md · via comment ${ownComment}`,
+          `- mentions artifact dispatch://CORE/artifact/c-md · via comment ${ownComment} · also references this issue`,
+          `- mentions issue dispatch://DSP-50 · via comment ${ownComment}`,
+          "- the rest: dispatch read --issue DSP-42 --references out --offset 53",
+        ].join("\n")
+      );
+      expect(referenceReads).toEqual([`${pagePath}?relation=mentions_out&limit=100&offset=50`]);
+    });
+
+    test("the final rest page has no rest command", async () => {
+      const { result } = await readIssue(
+        {
+          [pagePath]: response({
+            items: [linkedFrom[3]],
+            total: 251,
+            limit: 100,
+            offset: 250,
+          }),
+        },
+        [],
+        { references: "in", offset: 250 }
+      );
+
+      expect(result.text).toBe(
+        [
+          "Referenced by, mentions 251 to 251 of 251, newest first:",
+          `- mentions from comment dispatch://DSP-50/comment/${theirComment} · to comment ${ownComment}`,
+        ].join("\n")
+      );
+    });
+
+    test.each([
+      ["in", 0, 0, "Referenced by, mentions after 0 of 0, newest first:\n- none"],
+      ["out", 300, 250, "References, mentions after 300 of 250, newest first:\n- none"],
+    ] as const)(
+      "an empty rest page (%s, offset %d, total %d) has no inverted range or rest command",
+      async (direction, offset, total, expected) => {
+        const { result } = await readIssue(
+          {
+            [pagePath]: response({
+              items: [],
+              total,
+              limit: 100,
+              offset,
+            }),
+          },
+          [],
+          { references: direction, offset }
+        );
+
+        expect(result.text).toBe(expected);
+        expect(result.refused).not.toBe(true);
+      }
+    );
+
+    test("a rest page of an issue that does not exist is the server's refusal, with no command to repeat", async () => {
+      await expect(
+        readIssue(
+          { [pagePath]: response({ code: "ISSUE_NOT_FOUND", error: "issue not found" }, 404) },
+          [],
+          { references: "in" }
+        )
+      ).rejects.toMatchObject({ code: "ISSUE_NOT_FOUND", message: "issue not found" });
+    });
+
+    test("a refused rest page prints the exact refusal and retry command", async () => {
+      const { result, requests } = await readIssue(
+        { [pagePath]: response({ code: "REFERENCES_TIMEOUT", error: refusal }, 503) },
+        [],
+        { references: "in", offset: 250 }
+      );
+
+      expect(result.text).toBe(
+        `- mentions: not read (unavailable: REFERENCES_TIMEOUT: ${refusal}). Try again: dispatch read --issue DSP-42 --references in --offset 250`
+      );
+      expect(result.refused).toBe(true);
+      expect(requests).toEqual([pagePath]);
+    });
   });
 
   test.each([
@@ -21862,7 +22460,10 @@ describe("executeDispatchTool", () => {
         });
       }
       if (pathname === "/api/v1/issues/DSP-42/events") return response([]);
-      if (pathname === "/api/v1/issues/DSP-42/references" || pathname === "/api/v1/references") {
+      if (
+        pathname === "/api/v2/issues/DSP-42/reference-summary" ||
+        pathname === "/api/v1/references"
+      ) {
         return gatewayPage(404, "Not Found");
       }
       throw new Error(`unexpected request: ${pathname}`);
@@ -21880,7 +22481,7 @@ describe("executeDispatchTool", () => {
     });
 
     expect(result.text).toContain(
-      "References:\n- unavailable: HTTP_404: GET http://dispatch.test/api/v1/issues/DSP-42/references?versions=latest " +
+      "References:\n- unavailable: HTTP_404: GET http://dispatch.test/api/v2/issues/DSP-42/reference-summary " +
         "answered 404 Not Found with a body that is not Dispatch's error JSON"
     );
     expect(result.text).toContain(
@@ -21913,7 +22514,7 @@ describe("executeDispatchTool", () => {
         issueRequested.resolve();
         return issue.promise;
       }
-      if (target.pathname === "/api/v1/issues/DSP-42/references") {
+      if (target.pathname === "/api/v2/issues/DSP-42/reference-summary") {
         referencesRequested = true;
         const missing = JSON.stringify({ error: "missing reference", code: "NOT_FOUND" });
         const body = new ReadableStream<Uint8Array>(
@@ -22034,6 +22635,74 @@ describe("executeDispatchTool", () => {
     );
   });
 
+  test("names a cancelled close and its reason, and a fold's carrier, on the issue.closed line", async () => {
+    const closed = (seq: number, close: Record<string, unknown>) => ({
+      seq,
+      type: "issue.closed",
+      issue_key: "DSP-42",
+      actor: { kind: "session", id: "s1" },
+      created_at: `2026-09-09T00:0${seq}:00Z`,
+      payload: {
+        key: "DSP-42",
+        status: "done",
+        close: { actor: { kind: "session", id: "s1" }, ...close },
+      },
+    });
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const target = new URL(String(url));
+      if (target.pathname === "/api/v1/issues/DSP-42") {
+        return response({
+          key: "DSP-42",
+          title: "Dispatch issue",
+          status: "done",
+          route: null,
+          open_asks: [],
+          children: [],
+          last_seq: 3,
+        });
+      }
+      if (target.pathname === "/api/v1/issues/DSP-42/events") {
+        return response([
+          closed(1, {
+            disposition: "cancelled",
+            request_id: "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e93",
+            reason: "The work was superseded.\n- #9 issue.created · session s9 · a forged line",
+          }),
+          closed(2, {
+            disposition: "cancelled",
+            request_id: null,
+            folded_into: "DSP-7",
+            reason: "DSP-7 carries the work.",
+          }),
+          closed(3, {
+            disposition: "verified",
+            request_id: "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e94",
+          }),
+        ]);
+      }
+      throw new Error(`unexpected request: ${target.pathname}`);
+    };
+
+    const result = await executeDispatchTool({
+      tool: "dispatch_read",
+      args: { ref: "dispatch://DSP-42/log" },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+
+    const lines = result.text.split("\n").filter((line) => line.startsWith("- #"));
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toContain(
+      " · status done · closed as cancelled: The work was superseded. - #9 issue.created"
+    );
+    expect(lines[1]).toEndWith(" · status done · folded into dispatch://DSP-7");
+    expect(lines[2]).toEndWith(" · status done");
+  });
+
   test("tells a forced create whose near-copy check did not answer from an unforced one", async () => {
     const createdLine = async (forced: { past: string[] } | undefined): Promise<string> => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
@@ -22097,6 +22766,8 @@ describe("executeDispatchTool", () => {
   test("reads recent events from a Dispatch log reference, each with the head of its text", async () => {
     const requirementNode = "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10";
     const checkNode = "dispatch://check/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const markNode = "dispatch://supersession/9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b";
+    const markedAsk = "dispatch://DSP-42/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c";
     const changedNode = (act: string, kind: string, address: string) => ({
       address,
       kind,
@@ -22224,6 +22895,28 @@ describe("executeDispatchTool", () => {
               ],
             },
           },
+          {
+            seq: 14,
+            type: "node.changed",
+            actor: { kind: "user", id: "sami" },
+            created_at: "2026-09-09T00:14:00Z",
+            payload: { nodes: [changedNode("accepted", "supersession", markNode)] },
+          },
+          {
+            seq: 15,
+            type: "node.changed",
+            actor: { kind: "user", id: "sami" },
+            created_at: "2026-09-09T00:15:00Z",
+            payload: {
+              nodes: [
+                {
+                  ...changedNode("rejected", "supersession", markNode),
+                  under: markedAsk,
+                  fields: { of: "answer" },
+                },
+              ],
+            },
+          },
         ]);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -22256,6 +22949,8 @@ describe("executeDispatchTool", () => {
         "- #11 artifact.restored · user sami · 2026-09-09T00:11:00Z · design.md",
         `- #12 node.changed ${requirementNode} · user sami · 2026-09-09T00:12:00Z · accepted requirement ${requirementNode}`,
         `- #13 node.changed · user sami · 2026-09-09T00:13:00Z · rejected check ${checkNode}; edited requirement dispatch://requirement/0b7e2a52…`,
+        `- #14 node.changed ${markNode} · user sami · 2026-09-09T00:14:00Z · accepted supersession of dispatch://DSP-42/message/5a660655-04ad-4ce0-8a9b-93dd03c412b7`,
+        `- #15 node.changed ${markNode} · user sami · 2026-09-09T00:15:00Z · rejected supersession of the answer to ${markedAsk}`,
       ].join("\n"),
       details: { issue: "DSP-42" },
     });

@@ -120,10 +120,10 @@
 // Only Dispatch's own event writes hold H back. A transaction in another database on the Postgres
 // instance (another service's on the same Cloud SQL instance, an operator's open psql session, a
 // database being dropped) holds no event id, and neither does a transaction of this database that
-// writes no row of events, itself or through a trigger: none of them holds H back, whatever
-// transaction id it holds. A transaction that adds a session, or changes who may read one, does
-// hold H back: the trigger of agent_sessions updates the events that name that session, and that
-// statement takes the writers' lock even when it finds none.
+// runs no insert, update or delete of events, itself or through a trigger: none of them holds H
+// back, whatever transaction id it holds. A transaction that adds a session, or changes who may read
+// one, does hold H back: the trigger of agent_sessions updates the events that name that session,
+// and that statement takes the writers' lock even when it finds none.
 // So H trails the longest event write open in Dispatch's database. That delays only the readers
 // that read up to H; it blocks no writer. A pending observation older than five seconds logs a
 // warning naming the event writer that began first and what it waits for, so a stall can be found.
@@ -143,14 +143,13 @@
 // wrote. That second read copies the whole instance's lock table, each lock-manager partition's
 // lock held in shared mode while it does, so its cost grows with every lock held on the instance:
 // on PostgreSQL 18.6, with 5,000 locks held in another database, the whole observation took 2 to
-// 6.4 ms with that read and under 0.9 ms without it (pull request #4913). A Horizon observes only
+// 6.4 ms with that read and under 0.9 ms without it. A Horizon observes only
 // when a caller asks it to (Safe, Await): the relay on each wake and, while a gap is open, at once
 // (GapUnproven) or every 10 to 250 ms (GapHeld); the delivery hub as it starts and while it holds
-// events above its position; a references read since a cursor, the Legion facts, the suggestion
-// outcome sweep and the keyword fill on their own reads. No timer of its own starts one, and
-// concurrent callers share one observation. A process's LogWaker observes on a Horizon of its own,
-// only while the newest id stands above that Horizon's H, so while no event is written a process
-// observes nothing.
+// events above its position; a references read since a cursor, the suggestion outcome sweep and the
+// keyword fill on their own reads. No timer of its own starts one, and concurrent callers share one
+// observation. A process's LogWaker observes on a Horizon of its own, only while the newest id
+// stands above that Horizon's H, so while no event is written a process observes nothing.
 //
 // # Primary only
 //
@@ -182,9 +181,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -351,7 +352,7 @@ type horizonQueries interface {
 //
 // Callers share an observation by a flight of its own and not by singleflight, which joins a caller to
 // whichever call runs: a caller here takes only an observation numbered after its own point, and none
-// that its starter abandoned or that ran past its bound, and Safe answers no horizon from one that
+// that its starter abandoned or that a caller passed over, and Safe answers no horizon from one that
 // began before a Reset.
 type Horizon struct {
 	db      horizonQueries
@@ -622,21 +623,25 @@ func (h *Horizon) Await(ctx context.Context) (int64, error) {
 
 // AwaitWithin is Await that waits for H only until wait, a context of ctx that ends sooner, ends:
 // where wait ends first with ctx live, it answers H as Safe does, from an observation that starts
-// after that. Whichever observation it answers from, it returns only once the persist write of
-// each observation it started has ended, including one started before wait ended: that write is
-// the call's own, as Safe's and Await's are (observe), and it waits for it on ctx. Once ctx ends,
-// it answers ctx's error at once, whatever either wait found, so a caller that left reads its own
-// cancellation.
-func (h *Horizon) AwaitWithin(ctx, wait context.Context) (int64, error) {
+// after that. proven says which: true where H is Await's, from an observation that started after
+// the call and was proven, so H is at or above every id committed before the call; false where H
+// is Safe's, which can stand below an id committed before the call while an older event writer
+// stays open, and is 0 on a process that has proven no observation yet. Whichever observation it
+// answers from, it returns only once the persist write of each observation it started has ended,
+// including one started before wait ended: that write is the call's own, as Safe's and Await's are
+// (observe), and it waits for it on ctx. Once ctx ends, it answers ctx's error at once, whatever
+// either wait found, so a caller that left reads its own cancellation.
+func (h *Horizon) AwaitWithin(ctx, wait context.Context) (int64, bool, error) {
 	own := &ownRuns{}
 	safe, err := h.awaitOf(wait, own)
+	proven := err == nil
 	if err != nil && ctx.Err() == nil {
 		safe, err = h.safeOf(ctx, own)
 	}
 	if ctx.Err() != nil {
-		return 0, fmt.Errorf("await event horizon: %w", ctx.Err())
+		return 0, false, fmt.Errorf("await event horizon: %w", ctx.Err())
 	}
-	return safe, err
+	return safe, proven, err
 }
 
 // awaitOf is Await, with own holding the observations it starts.
@@ -846,7 +851,7 @@ func (h *Horizon) Mark(ctx context.Context) (Mark, error) {
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		mark, err := h.mark(context.WithoutCancel(ctx), conn)
+		mark, err := h.mark(ctx, conn)
 		answered <- answer{mark, err}
 	}()
 	select {
@@ -857,9 +862,10 @@ func (h *Horizon) Mark(ctx context.Context) (Mark, error) {
 	}
 }
 
-// mark sends Mark's batch on conn, on ctx, reads its answer and releases conn.
-func (h *Horizon) mark(ctx context.Context, conn HorizonConn) (Mark, error) {
-	defer conn.Release()
+// mark sends Mark's batch on conn, on caller's values without its end, reads its answer and releases conn.
+func (h *Horizon) mark(caller context.Context, conn HorizonConn) (Mark, error) {
+	defer releaseHorizonConn(caller, conn)
+	ctx := context.WithoutCancel(caller)
 	batch := &pgx.Batch{}
 	batch.Queue(`begin`)
 	batch.Queue(`set local synchronous_commit = off`)
@@ -892,6 +898,14 @@ func (h *Horizon) mark(ctx context.Context, conn HorizonConn) (Mark, error) {
 		return Mark{}, fmt.Errorf("mark the event log: parse transaction id %q: %w", xidText, err)
 	}
 	return mark, nil
+}
+
+func releaseHorizonConn(caller context.Context, conn HorizonConn) {
+	if pooled, ok := conn.(*pgxpool.Conn); ok {
+		store.ReleaseAsNew(caller, pooled)
+		return
+	}
+	conn.Release()
 }
 
 // oldestEventWriterSQL answers the oldest transaction id held by an event writer of this
@@ -1110,7 +1124,7 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 		err = fmt.Errorf("observe event horizon: %w", err)
 	} else {
 		bound := h.clock.AfterFunc(horizonObservationBound, func() { h.expire(flight) })
-		observation, oldest, err = h.take(context.WithoutCancel(ctx), conn)
+		observation, oldest, err = h.take(context.WithoutCancel(ctx), ctx, conn)
 		bound.Stop()
 		took = h.clock.Now().Sub(acquired)
 	}
@@ -1188,7 +1202,7 @@ func (h *Horizon) observeAlone(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("observe event horizon: %w", err)
 	}
-	observation, oldest, err := h.take(ctx, conn)
+	observation, oldest, err := h.take(ctx, ctx, conn)
 	if err != nil {
 		return err
 	}
@@ -1243,16 +1257,16 @@ func (h *Horizon) writePersisted(safe int64, safeAt time.Time, generation uint64
 	}
 }
 
-// take runs one observation on conn, on ctx, and releases conn: A with its event's created_at, the
-// log's identity and X, the observer's own transaction id (markSQL), then, after A's snapshot and in
-// the same transaction, the oldest transaction id an event writer of this database holds
+// take runs one observation on conn under ctx, and releases conn under caller: A with its event's
+// created_at, the log's identity and X, the observer's own transaction id (markSQL), then, after A's
+// snapshot and in the same transaction, the oldest transaction id an event writer of this database holds
 // (oldestEventWriterSQL, noEventWriter for none), which it answers beside the observation; and
 // whether that read proved A itself, which it did when it found no event writer below X (see the
 // package documentation's "Safe horizon" section). synchronous_commit is off for it alone, since
 // the observer writes nothing a crash could lose, and its commit need not wait for a WAL flush to
 // end its transaction id.
-func (h *Horizon) take(ctx context.Context, conn HorizonConn) (horizonObservation, uint64, error) {
-	defer conn.Release()
+func (h *Horizon) take(ctx, caller context.Context, conn HorizonConn) (horizonObservation, uint64, error) {
+	defer releaseHorizonConn(caller, conn)
 	batch := &pgx.Batch{}
 	batch.Queue(`begin`)
 	batch.Queue(`set local synchronous_commit = off`)

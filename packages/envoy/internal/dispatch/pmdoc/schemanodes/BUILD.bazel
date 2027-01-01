@@ -8,7 +8,6 @@ go_library(
         "install.go",
         "nohooks.go",
         "schemanodes.go",
-        "store_types.go",
         "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes",

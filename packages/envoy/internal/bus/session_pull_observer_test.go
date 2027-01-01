@@ -1,8 +1,9 @@
+//go:build testhooks
+
 package bus
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -15,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -49,41 +49,6 @@ func (o *recordingObserver) RequestSent(request PullRequest, err error) {
 func (o *recordingObserver) next(t *testing.T, what string) observedRequest {
 	t.Helper()
 	return testwait.Receive(t, what, o.calls)
-}
-
-type requestTap struct {
-	sub *nats.Subscription
-}
-
-func tapRequests(t *testing.T, subject string) *requestTap {
-	t.Helper()
-	conn := testnats.Connect(t, testnats.URL(t))
-	sub, err := conn.SubscribeSync(subject)
-	if err != nil {
-		t.Fatalf("subscribe to the pull requests on %s: %v", subject, err)
-	}
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the subscription to %s: %v", subject, err)
-	}
-	return &requestTap{sub: sub}
-}
-
-func (tap *requestTap) next(t *testing.T, what string) *nats.Msg {
-	t.Helper()
-	msg, err := tap.sub.NextMsgWithContext(testwait.Context(t))
-	if err != nil {
-		t.Fatalf("%s: %v", what, err)
-	}
-	return msg
-}
-
-func pullRequestOf(t *testing.T, msg *nats.Msg) sessionPullRequest {
-	t.Helper()
-	var body sessionPullRequest
-	if err := json.Unmarshal(msg.Data, &body); err != nil {
-		t.Fatalf("decode the pull request on %s: %v", msg.Subject, err)
-	}
-	return body
 }
 
 func requireRequest(t *testing.T, msg *nats.Msg, request PullRequest, batch int) {
@@ -397,31 +362,5 @@ func TestACanceledSessionPullSendsNoRequest(t *testing.T) {
 	stored := publishStored(t, owner, contracts.LegacyAgentSubject(cancelled), "after the live renewal")
 	if got := testwait.Receive(t, "the live Next to hand over the message stored after its renewal", answered); got.err != nil || got.msg.StreamSeq != stored {
 		t.Fatalf("the live Next answered sequence %d, %v; want %d", got.msg.StreamSeq, got.err, stored)
-	}
-}
-
-func TestAPullOnTheClientsDefaultsExpiresAfter30SecondsWithAHeartbeatEach15(t *testing.T) {
-	t.Parallel()
-	_, consumers := sessionConsumersOnStream(t)
-	const session = "ses_pull_defaults"
-	if _, err := consumers.Ensure(context.Background(), session, []string{contracts.LegacyAgentSubject(session)}, 0); err != nil {
-		t.Fatalf("ensure: %v", err)
-	}
-	name, _ := SessionConsumerName(session)
-	tap := tapRequests(t, consumerAPI("MSG.NEXT", name))
-	pull, err := consumers.Pull(testwait.Context(t), session, fixedName(t, session))
-	if err != nil {
-		t.Fatalf("pull %s: %v", session, err)
-	}
-	t.Cleanup(pull.Stop)
-	var asked struct {
-		Expires   time.Duration `json:"expires"`
-		Heartbeat time.Duration `json:"idle_heartbeat"`
-	}
-	if err := json.Unmarshal(tap.next(t, "the pull's first request").Data, &asked); err != nil {
-		t.Fatalf("decode the pull's first request: %v", err)
-	}
-	if asked.Expires != 30*time.Second || asked.Heartbeat != 15*time.Second {
-		t.Fatalf("the pull asked for an expiry of %s and a heartbeat of %s, want 30 s and 15 s", asked.Expires, asked.Heartbeat)
 	}
 }

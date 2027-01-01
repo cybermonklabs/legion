@@ -36,15 +36,51 @@ func TestRunRefusesArgumentsThatNameNoWholeRun(t *testing.T) {
 		{"a short play of the smoke", with("-short-play=5s"), "short play"},
 		{"a wait for steady disks shorter than one window", with("-steady-p99=5ms", "-steady-within=10s"), "-steady-window"},
 		{"a rate that no number of writers makes", with("-steady-p99=5ms", "-steady-rate=301"), "-steady-rate"},
+		{"a median without the p99", with("-steady-median=2ms"), "-steady-median"},
+		{"servers to slow by no time", with("-slow=n1", "-steady-p99=5ms"), "-slow-by"},
+		{"a time to slow no server by", with("-slow-by=3ms", "-steady-p99=5ms"), "-slow-by"},
+		{"servers to slow whose disks nobody times first", with("-slow=n1", "-slow-by=3ms"), "-steady-p99"},
+		{"a server to slow that is none", with("-slow=n1,log-n1", "-slow-by=3ms", "-steady-p99=5ms"), "-slow names"},
+		{"a server to slow twice", with("-slow=n1,n1", "-slow-by=3ms", "-steady-p99=5ms"), "-slow names"},
+		{"no time by which the clocks can differ", with("-steady-clocks=0s"), "-steady-clocks is 0s"},
 		{"a figure without its name", with("-disk-writes=15800"), "disk-writes"},
 		{"half of what a server may use", with("-server-cores=5"), "-server-cores-high"},
 		{"a lead for a server that is none", with("-lead=n4"), "-lead"},
+		{"a limit that the mailboxes and the bucket do not fit in", with("-store-limit=33GiB"), "want at least 34GiB"},
+		{"a limit without its unit", with("-store-limit=300"), "-store-limit: want a whole number of GiB"},
+		{"no quiet copy at a time", with("-quiet-open=0"), "-quiet-open"},
 		{"a replica without time to start", with("-standing-within=0s"), "-standing-within"},
 		{"a control run on empty stores", with("-control", "-arrangement=busiest-2m", "-judge-quiet", "-job-ends=2026-12-30T12:00:00Z"), "-mailboxes=filled"},
 		{"a control run of another load", with("-control", "-mailboxes=filled", "-arrangement=burst", "-judge-quiet", "-job-ends=2026-12-30T12:00:00Z"), "-arrangement=busiest-2m"},
 		{"a control run that leaves out its quiet copies", with("-control", "-mailboxes=filled", "-arrangement=busiest-2m", "-job-ends=2026-12-30T12:00:00Z"), "-judge-quiet"},
 		{"a control run as a second time", with("-control", "-mailboxes=filled", "-arrangement=busiest-2m", "-judge-quiet", "-repeated", "-job-ends=2026-12-30T12:00:00Z"), "-repeated"},
 		{"a word that is no argument", with("burst"), "burst"},
+		{"members of the log beside servers of this process", with("-log-members=d,e,f"), "-members and -log-members go together"},
+		{"two programs for the log's servers", with("-log-nats-server=s", "-log-server-archive=a", "-log-server-sha256=0"), "only one of -log-nats-server"},
+		{"an archive of the log's servers without its checksum", with("-log-server-archive=a"), "-log-server-sha256"},
+		{"a commit of the log's servers, of which there are none", with("-log-server-commit=abc"), "-log-server-commit"},
+	} {
+		var stderr bytes.Buffer
+		if code := run(t.Context(), c.args, &stderr, &stderr); code != 2 || !strings.Contains(stderr.String(), c.names) {
+			t.Errorf("%s: exit %d with %q, want 2 and %q", c.name, code, stderr.String(), c.names)
+		}
+	}
+}
+
+func TestRunRefusesMembersThatMakeNoTwoSets(t *testing.T) {
+	t.Setenv(wordVariable, "the word")
+	with := func(more ...string) []string {
+		return append([]string{"-replay=r", "-out=o", "-members=a,b,c"}, more...)
+	}
+	for _, c := range []struct {
+		name  string
+		args  []string
+		names string
+	}{
+		{"servers of this process for the log beside members", with("-log-nats-server=s"), "-members and -log-members go together"},
+		{"members of the log beside a program for them", with("-log-members=d,e,f", "-log-nats-server=s"), "-log-nats-server"},
+		{"two members for the log", with("-log-members=d,e"), "-log-members names 2"},
+		{"one member in both sets", with("-log-members=d,c,f"), "c is in both"},
 	} {
 		var stderr bytes.Buffer
 		if code := run(t.Context(), c.args, &stderr, &stderr); code != 2 || !strings.Contains(stderr.String(), c.names) {

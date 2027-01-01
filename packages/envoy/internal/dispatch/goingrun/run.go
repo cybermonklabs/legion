@@ -35,8 +35,9 @@ const (
 
 // visibleRun holds every read and lock of a run for a caller, whose parameters readBy binds. A run answers with all that
 // the credential which started it may read, whichever project it was asked in. So once a project is private, the run goes
-// only to its person at their own sign-in and to the personal token that asked it, and only while they see each project
-// that it, or a run that it continues, names.
+// only to its person at their own sign-in and to the agent or the personal token that asked it, and only while they see
+// each project that it, or a run that it continues, names. Its reply can hold the words of a project that nothing names,
+// so an agent or a token also loses it while its own list names a project that it doesn't see.
 var visibleRun = keptRun + ` and (
 	with recursive reading as materialized (
 		select ` + access.ResolveArgumentSQL("$4") + ` as viewer
@@ -47,7 +48,8 @@ var visibleRun = keptRun + ` and (
 		from conversation left join going_runs earlier on earlier.id = conversation.continues
 		where conversation.continues is not null
 	)
-	select not ` + access.ViewerFlag("reading.viewer", "private") + ` or (($5::boolean or r.asked_by = $6::text) and not exists (
+	select not ` + access.ViewerFlag("reading.viewer", "private") + ` or (($5::boolean
+			or (r.asked_by = $6::text and not ` + access.MissesListedProjectClause("reading.viewer") + `)) and not exists (
 		select 1 from conversation where not conversation.stored
 			or ` + access.ProjectKeyHiddenClause("conversation.context->>'project'", "reading.viewer") + `
 			or ` + access.IssueKeyHiddenClause("conversation.context->>'issue'", "reading.viewer") + `))
@@ -71,10 +73,10 @@ var (
 	ErrIssueUnseen   = errors.New("the asker sees no issue of that name")
 )
 
-// RequireSeen holds what a run or a question is about, each empty where it names none, to what its asker sees, once a
-// project is private. A name that nobody made counts as unseen: what is about a hidden project isn't there for its own
-// asker, and what is about a project that nobody made would be, so an asker of both could tell which of them exists.
-func RequireSeen(ctx context.Context, q store.Queryer, viewer model.Viewer, project, issue string) error {
+// requireSeen holds what a run is about, each empty where it names none, to what its asker sees, once a project is
+// private. A name that nobody made counts as unseen: a run about a hidden project isn't there for its own asker, and one
+// about a project that nobody made would be, so an asker of both could tell which of them exists.
+func requireSeen(ctx context.Context, q store.Queryer, viewer model.Viewer, project, issue string) error {
 	switch {
 	case !viewer.AnyPrivate:
 		return nil
@@ -84,8 +86,7 @@ func RequireSeen(ctx context.Context, q store.Queryer, viewer model.Viewer, proj
 		return nil
 	}
 	var seen bool
-	if err := q.QueryRow(ctx, `select exists (select 1 from issues where key = $1 and `+access.ProjectClause("project_key", "$2")+`)`,
-		issue, access.VisibilityArgument(viewer)).Scan(&seen); err != nil {
+	if err := q.QueryRow(ctx, `select `+access.IssueProjectClause("$1::text", "$2"), issue, access.VisibilityArgument(viewer)).Scan(&seen); err != nil {
 		return fmt.Errorf("read whether the asker sees %s: %w", issue, err)
 	}
 	if !seen {
@@ -180,14 +181,15 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	}
 	var queued int
 	var followed bool
+	var at time.Time
 	// The first child is enough to disqualify its parent. Unlike a timestamp comparison,
 	// this also holds if two start transactions began in a different order than they locked.
 	if err := store.AsOwnerIn(ctx, tx, store.OwnerChecksGoingRunLimits, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
 			select (select count(*) from going_runs where author_login = $1 and state = 'queued'),
-			  exists (select 1 from going_runs where author_login = $1 and continues = $2::uuid),
+			  exists (select 1 from going_runs where author_login = $1 and continues = $2::uuid), now(),
 			  case when $3::boolean then `+access.ResolveArgumentSQL("$4")+` end
-		`, login, run.Continues, about, credential).Scan(&queued, &followed, &sees)
+		`, login, run.Continues, about, credential).Scan(&queued, &followed, &at, &sees)
 	}); err != nil {
 		return Run{}, fmt.Errorf("check the limits on the person's runs: %w", err)
 	}
@@ -199,7 +201,7 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 		if err != nil {
 			return Run{}, err
 		}
-		if err := RequireSeen(ctx, tx, viewer, project, issue); err != nil {
+		if err := requireSeen(ctx, tx, viewer, project, issue); err != nil {
 			return Run{}, err
 		}
 	}
@@ -231,19 +233,19 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 		}
 		chip = encoded
 	}
+	if err := writeGoingRunInteraction(ctx, tx, run.ID, login, project, conversation, at); err != nil {
+		return Run{}, err
+	}
 	written, err := scanRun(tx.QueryRow(ctx, `
-		insert into going_runs as r (id, author_login, words, context, conversation_id, continues, kind, level, mode,
+		insert into going_runs as r (id, author_login, created_at, conversation_id, words, context, continues, kind, level, mode,
 		  line, state, shape, client, caller_kind, caller_id, asked_by)
-		values ($1::uuid, $2, $3, $4::jsonb, $5::uuid, $6::uuid, nullif($7, ''), $8, $9, nullif($10, ''),
-		  'queued', $11, $12, $13, $14, nullif($15, ''))
+		values ($1::uuid, null, null, null, $2, $3::jsonb, $4::uuid, nullif($5, ''), $6, $7, nullif($8, ''),
+		  'queued', $9, $10, $11, $12, nullif($13, ''))
 		returning `+runColumns,
-		run.ID, login, run.Words, chip, conversation, run.Continues, run.Kind, run.Level, run.Mode, run.Line, Shape,
+		run.ID, run.Words, chip, run.Continues, run.Kind, run.Level, run.Mode, run.Line, Shape,
 		run.Origin.Client(), run.Origin.CallerKind(), run.Origin.CallerID(), access.WriterMark(run.Asker)))
 	if err != nil {
 		return Run{}, fmt.Errorf("record the run: %w", err)
-	}
-	if err := writeGoingRunInteraction(ctx, tx, written.ID, login, project, written.Conversation, written.CreatedAt); err != nil {
-		return Run{}, err
 	}
 	if err := store.AsOwner(ctx, tx, store.OwnerRecordsGoingRunGrant, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `

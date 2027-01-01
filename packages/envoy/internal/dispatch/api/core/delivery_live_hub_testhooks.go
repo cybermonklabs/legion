@@ -52,7 +52,7 @@ func (h *DeliveryHub) catchUpNow() {
 	var done <-chan struct{}
 	g.inbox.put(func(heard *hubHeard) {
 		heard.changes = true
-		done = g.ask()
+		done = g.hooks.ask()
 	})
 	select {
 	case <-done:

@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -97,12 +98,24 @@ func TestAKeptCarryOrDryRunOfAHiddenCheckIsNotRepeated(t *testing.T) {
 		keeps(other, *write)
 	}
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
+	unlisted := agentOfThePerson(t, rig, "an agent whose token lists nothing")
 	for _, write := range writes {
 		keeps(person, write)
-		requireWithheld(t, other, write.path, write.body, write.key, write.status)
-		if again := other.send(t, write.path, write.body, write.key); write.status == http.StatusOK && !strings.Contains(again.Body.String(), "the request wrote nothing") {
-			t.Errorf("%s: %s repeats a dry run: %s, want to read that it wrote nothing", write.path, other.name, again.Body.String())
+		for _, agent := range []repeatSender{other, unlisted} {
+			requireWithheld(t, agent, write.path, write.body, write.key, write.status)
+			if again := agent.send(t, write.path, write.body, write.key); write.status == http.StatusOK && !strings.Contains(again.Body.String(), "the request wrote nothing") {
+				t.Errorf("%s: %s repeats a dry run: %s, want to read that it wrote nothing", write.path, agent.name, again.Body.String())
+			}
 		}
+	}
+	apitest.SeedExec(t, rig.Database, "the person leaves HIDDEN", `with gone as (delete from project_access where project_key = $1)
+		update projects set owner = 'stranger@example.com' where key = $1`, repeatsHidden)
+	limited := agentHolding(t, rig, "a token limited to the project that its person left", func(says *ciphertoken.Introspection) {
+		says.ProjectScope, says.Projects = ciphertoken.ProjectScopeNamed, []string{repeatsHidden}
+	})
+	for _, write := range writes {
+		requireWithheld(t, limited, write.path, write.body, write.key, write.status)
+		requireWithheld(t, person, write.path, write.body, write.key, write.status)
 	}
 }
 
@@ -290,23 +303,25 @@ func TestAKeptPlanNamesNoHiddenIssue(t *testing.T) {
 	route := tour.StepRoute(t, steps[at])
 	tour, request := steps[at].SetupMethod(t, tour)
 	hidden := tour.Issue(t).Key
-	const later, firstTask = `{"later_member":true,`, `"tasks":[{`
-	plants := []struct{ name, key, held, want string }{{name: "a child issue"}, {name: "a need"}}
+	const later, firstTask, noNeeds = `{"later_member":true,`, `"tasks":[{`, `"needs":null`
+	plants := []struct {
+		name, in, with, left string
+		key, held, want      string
+	}{
+		{name: "a child issue", in: firstTask, with: firstTask + `"child_issue":"` + hidden + `",`, left: firstTask},
+		{name: "a need", in: noNeeds, with: `"needs":["own","` + hidden + `#a"],"qualified_needs":[{"reference":"` + hidden + `#a","issue":"` + hidden + `","task":"a"}]`,
+			left: `"needs":["own"]`},
+	}
 	for at := range plants {
 		plant := &plants[at]
 		plant.key = uuid.NewString()
 		first := tour.Send(t, route, request, plant.key)
 		requireWritten(t, "a plan", first, http.StatusOK)
 		whole := later + first.Body.String()[1:]
-		plant.held, plant.want = strings.Replace(whole, firstTask, firstTask+`"child_issue":"`+hidden+`",`, 1), whole
-		if plant.name == "a need" {
-			const none = `"needs":null`
-			if !strings.Contains(whole, none) {
-				t.Fatalf("the plan's task has needs already: %s", whole)
-			}
-			plant.held = strings.Replace(whole, none, `"needs":["own","`+hidden+`#a"],"qualified_needs":[{"reference":"`+hidden+`#a","issue":"`+hidden+`","task":"a"}]`, 1)
-			plant.want = strings.Replace(whole, none, `"needs":["own"]`, 1)
+		if !strings.Contains(whole, plant.in) {
+			t.Fatalf("the plan has no place for %s: %s", plant.name, whole)
 		}
+		plant.held, plant.want = strings.Replace(whole, plant.in, plant.with, 1), strings.Replace(whole, plant.in, plant.left, 1)
 		apitest.SeedExec(t, tour.Database, "the kept plan holds "+plant.name+" of another project",
 			`update request_keys set response = convert_to($2, 'UTF8') where idempotency_key = $1`, plant.key, plant.held)
 		if again := tour.Send(t, route, request, plant.key); !isKeptAnswer(again, http.StatusOK) || again.Body.String() != plant.held {

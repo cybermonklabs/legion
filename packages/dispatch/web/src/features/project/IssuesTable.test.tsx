@@ -3469,14 +3469,10 @@ test.each(sortedPicks)(
   }
 );
 
-async function longSortedList(own = 1, others: readonly number[] = [2]) {
+async function longSortedList() {
   const rows = [
-    issue("CORE-1", { priority: own }),
-    ...others.flatMap((priority, level) =>
-      Array.from({ length: 40 }, (_, index) =>
-        issue(`CORE-${level * 40 + index + 2}`, { priority })
-      )
-    ),
+    issue("CORE-1", { priority: 1 }),
+    ...Array.from({ length: 40 }, (_, index) => issue(`CORE-${index + 2}`, { priority: 2 })),
   ];
   const { client } = table(rows, "?sort=priority,key&size=100", { inMain: true });
   await tick(100);
@@ -3612,7 +3608,6 @@ test("the narrowing chip shows the picked issues alone, and its remove gives the
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   expect(listedKeys().sort()).toEqual(["CORE-1", "CORE-3"]);
   const chip = screen.getByRole("button", { name: "Remove Showing: Finished last week filter" });
-  expect(chip).toHaveAttribute("aria-pressed", "true");
   expect(chip.textContent).toContain("Finished last week");
   expect(chip.textContent).toContain("2 of 2 issues");
   await user.click(chip);

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
@@ -419,9 +418,8 @@ func TestShutdownLeavesASettlementWhoseCursorLockIsHeldToResume(t *testing.T) {
 			if len(causes) != 1 {
 				t.Fatalf("Shutdown logged %d lines leaving the settlement to the held cursor lock, want one: %v", len(causes), causes)
 			}
-			var refused *pgconn.PgError
-			switch cause := causes[0]; {
-			case errors.As(cause, &refused):
+			switch cause, refused := causes[0], store.ReadSQLState(causes[0]).PgError(); {
+			case refused != nil:
 				t.Errorf("the settlement left at shutdown names SQLSTATE %s (%s), want the held lock: the end of the wait's savepoint was refused in the transaction the wait aborted",
 					refused.Code, refused.Message)
 			case cause == nil || cause.Error() != "document cursor lock remained held during shutdown":
@@ -456,14 +454,9 @@ func TestAShutdownSettlementsCursorLockWaitHandsItsTransactionBack(t *testing.T)
 				{"the lock is held, on a connection that ended a wait that took the lock", true, true},
 			} {
 				t.Run(row.name, func(t *testing.T) {
-					pooled, err := service.store.Pool.Acquire(ctx)
-					if err != nil {
-						t.Fatalf("acquire the settlement's connection: %v", err)
-					}
-					conn := pooled.Hijack()
-					defer conn.Close(context.Background())
+					single := storetest.SingleConnection(t, service.store)
 					if row.warmed {
-						warm, err := conn.Begin(ctx)
+						warm, err := single.Pool.Begin(ctx)
 						if err != nil {
 							t.Fatalf("begin the warming transaction: %v", err)
 						}
@@ -475,17 +468,17 @@ func TestAShutdownSettlementsCursorLockWaitHandsItsTransactionBack(t *testing.T)
 						}
 					}
 					var prepared bool
-					if err := conn.QueryRow(ctx, `select exists(select 1 from pg_prepared_statements where statement = $1)`,
-						`release savepoint shutdown_settlement_lock`).Scan(&prepared); err != nil {
-						t.Fatalf("read whether the connection holds the release prepared: %v", err)
+					if err := single.Pool.QueryRow(ctx, `select exists(select 1 from pg_prepared_statements where statement = $1)`,
+						`select set_config('lock_timeout', '100ms', true)`).Scan(&prepared); err != nil {
+						t.Fatalf("read whether the connection holds the wait's statements prepared: %v", err)
 					}
 					if prepared != row.warmed {
-						t.Fatalf("the connection holds the release prepared = %v, want %v", prepared, row.warmed)
+						t.Fatalf("the connection holds the wait's statements prepared = %v, want %v", prepared, row.warmed)
 					}
 					if row.held {
 						defer holdDocumentLock(t, service.store, artifactID)()
 					}
-					tx, err := conn.Begin(ctx)
+					tx, err := single.Pool.Begin(ctx)
 					if err != nil {
 						t.Fatalf("begin the settlement's transaction: %v", err)
 					}
@@ -495,13 +488,13 @@ func TestAShutdownSettlementsCursorLockWaitHandsItsTransactionBack(t *testing.T)
 					}
 
 					err = service.lockSettlementCursor(ctx, tx, artifactID)
-					var refused *pgconn.PgError
+					refused := store.ReadSQLState(err).PgError()
 					switch {
 					case !row.held && err != nil:
 						t.Fatalf("the wait for a free lock answered %v, want nil", err)
 					case row.held && err == nil:
 						t.Fatal("the wait took the lock another connection holds")
-					case row.held && errors.As(err, &refused):
+					case row.held && refused != nil:
 						t.Errorf("the wait for a held lock failed with SQLSTATE %s (%s), want the held lock's answer", refused.Code, refused.Message)
 					}
 					var after string
