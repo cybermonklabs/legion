@@ -37,7 +37,8 @@ func (e *Engine) childArchitectStopped(ctx context.Context, tx pgx.Tx, fact inta
 
 // tellTaskWorkersTheOwner tells each live worker with an open task for which the lost architect of child answered, on
 // child and beneath it, who answers now. A worker that an earlier loss sent to this architect is so told again.
-// It reports false where no such worker runs, and where the architect runs again or a start of it is queued.
+// It reports false where no such worker runs, and where the architect runs again or a start of it is queued. While a stop
+// of the architect holds, a queued start does not count.
 func (e *Engine) tellTaskWorkersTheOwner(ctx context.Context, tx pgx.Tx, child record.Issue, lost string, fields []any) (bool, error) {
 	project, err := claim.ProjectToken(child.Project)
 	if err != nil {

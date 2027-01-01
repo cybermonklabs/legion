@@ -272,7 +272,7 @@ func (s *Postgres) IssueClaims(ctx context.Context, tx pgx.Tx, project, issue st
 	return claims, nil
 }
 
-// TaskWorker is the claim of a worker that holds an open task of Issue.
+// TaskWorker is the claim of a worker that stands on Issue, the issue of its team, and holds an open task.
 type TaskWorker struct {
 	Issue string
 	Claim claim.Token
