@@ -107,7 +107,10 @@ class Stores {
     const { state } = await this.manager.streams.info(stream);
     const found: Entry[] = [];
     for (let seq = state.first_seq; seq <= state.last_seq && seq > 0; seq += 1) {
-      const stored = await this.manager.streams.getMessage(stream, { seq }).catch(() => null);
+      const stored = await this.manager.streams.getMessage(stream, { seq }).catch((error: unknown) => {
+        if (/no message found|10037/i.test(String(error))) return null;
+        throw error;
+      });
       if (!stored?.subject.startsWith(prefix) || !new TextDecoder().decode(stored.data).includes(words)) continue;
       const headers = stored.header;
       found.push({ seq, at: stored.time.getTime(), subject: stored.subject, headers: Object.fromEntries((headers?.keys() ?? []).map((key) => [key, headers.get(key)])) });
@@ -552,7 +555,7 @@ export async function piClearsAgainOnNative(scenarios: PiScenarios, dir: string)
   await Bun.sleep(Number(process.env.HOST_RECORDS_SERVICES_AGE_MS ?? "0"));
   const times: Json[] = [];
   const rowsIn = async (of: string, words: string): Promise<number> => matching(asJsonl(piRows(await host.journal(of), of)), of, words).length;
-  const rowsInAll = async (words: string): Promise<number> => (await Promise.all(sessions.map((each) => rowsIn(each, words).catch(() => 0)))).reduce((sum, rows) => sum + rows, 0);
+  const rowsInAll = async (words: string): Promise<number> => (await Promise.all(sessions.map((each) => rowsIn(each, words)))).reduce((sum, rows) => sum + rows, 0);
   for (let number = 1; number <= CLEARS + CLEARS_WITH_MAIL; number += 1) {
     const old = sessions.at(-1)!;
     const listed = (await before.newest())?.seq ?? 0;
@@ -578,16 +581,23 @@ export async function piClearsAgainOnNative(scenarios: PiScenarios, dir: string)
     );
     const words = marker(`first-after-clear-${number}`);
     const { ack } = await scenarios.relay.publish(session, words);
-    const wasUnread = leftSeq === undefined ? undefined : ((await before.confirmed())?.seq ?? 0) < leftSeq;
-    const shownAt = await until(
-      `the new conversation to show ${words}`,
-      async () => ((await rowsIn(session, words).catch(() => 0)) > 0 ? Date.now() : undefined),
-      180_000,
-      () => host.programLog().slice(-3_000)
-    );
-    if (left !== undefined)
-      await until(`a conversation to show ${left}`, async () => ((await rowsInAll(left)) > 0 ? true : undefined), 180_000, () => host.programLog().slice(-3_000));
-    const leftShownAt = Date.now();
+    const placeOfTheOld = leftSeq === undefined ? undefined : await before.confirmed().then((place) => place?.seq ?? "none", (error: unknown) => `not read: ${String(error).slice(0, 200)}`);
+    const [shownAt, leftShownAt] = await Promise.all([
+      until(
+        `the new conversation to show ${words}`,
+        async () => ((await rowsIn(session, words).catch(() => 0)) > 0 ? Date.now() : undefined),
+        180_000,
+        () => host.programLog().slice(-3_000)
+      ),
+      left === undefined
+        ? undefined
+        : until(
+            `a conversation to show ${left}`,
+            async () => ((await rowsInAll(left).catch(() => 0)) > 0 ? Date.now() : undefined),
+            180_000,
+            () => host.programLog().slice(-3_000)
+          ),
+    ]);
     await answered;
     const firstHandover = (await before.lists()).find(({ seq, isHandover }) => seq > listed && isHandover === true);
     assert(firstHandover !== undefined, `The log holds no handover of ${old} any more`);
@@ -609,8 +619,9 @@ export async function piClearsAgainOnNative(scenarios: PiScenarios, dir: string)
       shownSinceOwnListMs: shownAt - listedAt,
       storedSinceOwnListMs: logged.at - listedAt,
       left,
-      wasUnread,
-      leftSinceHandoverMs: left === undefined ? undefined : leftShownAt - handover.at,
+      leftSeq,
+      placeOfTheOld,
+      leftSinceHandoverMs: leftShownAt === undefined ? undefined : leftShownAt - handover.at,
       registeredAfterMs,
       mailboxCopies: (await fresh.copies(words)).length,
     };
@@ -620,8 +631,10 @@ export async function piClearsAgainOnNative(scenarios: PiScenarios, dir: string)
     await until(
       `the session to confirm ${words} and be free`,
       async () => {
+        const toCome = left !== undefined && (await rowsIn(session, left)) > 0 ? [words, left] : [words];
+        if (toCome.some((each) => scenarios.door.requests(each).length === 0)) return undefined;
         const { streaming, settled, queued } = await host.state();
-        const isFree = streaming === false && settled === true && queued === 0 && scenarios.door.requests(words).length > 0;
+        const isFree = streaming === false && settled === true && queued === 0;
         return isFree && ((await fresh.confirmed().catch(() => undefined))?.seq ?? 0) >= logged.seq ? true : undefined;
       },
       120_000,
@@ -633,18 +646,19 @@ export async function piClearsAgainOnNative(scenarios: PiScenarios, dir: string)
   await host.capture("final-native");
   for (const [place, session] of sessions.entries()) writeFileSync(join(host.dir, `conversation-${place}.jsonl`), await host.journal(session), { mode: 0o600 });
   const counts = await Promise.all(times.map(async ({ session, words }) => ({ inItsOwn: await rowsIn(session, words), elsewhere: (await Promise.all(sessions.filter((each) => each !== session).map((each) => rowsIn(each, words)))).reduce((sum, rows) => sum + rows, 0) })));
-  const under = await Promise.all(times.filter(({ left }) => left !== undefined).map(async ({ left, wasUnread, shownSinceHandoverMs, leftSinceHandoverMs }) => ({ rows: await rowsInAll(left), wasUnread, shownSinceHandoverMs, leftSinceHandoverMs })));
+  const under = await Promise.all(times.filter(({ left }) => left !== undefined).map(async ({ left, leftSeq, placeOfTheOld, shownSinceHandoverMs, leftSinceHandoverMs }) => ({ rows: await rowsInAll(left), leftSeq, placeOfTheOld, shownSinceHandoverMs, leftSinceHandoverMs })));
   console.log(`native-clears-with-mail ${JSON.stringify(under)}`);
   const shown = times.slice(0, CLEARS).map(({ shownSinceHandoverMs }) => shownSinceHandoverMs as number);
   console.log(`native-clears-again ${JSON.stringify({ counts, shownSinceHandoverMs: shown, storedSinceHandoverMs: times.map(({ storedSinceHandoverMs }) => storedSinceHandoverMs), shownSinceOwnListMs: times.map(({ shownSinceOwnListMs }) => shownSinceOwnListMs) })}`);
   assert(counts.every(({ inItsOwn, elsewhere }) => inItsOwn === 1 && elsewhere === 0), `A first message does not show once in its own conversation alone: ${JSON.stringify(counts)}`);
   const sent = times.flatMap(({ words, left }) => (left === undefined ? [words] : [words, left]) as string[]);
+  if (scenarios.relay.failure) throw scenarios.relay.failure;
   const relayFrames = scenarios.relay.deliveries.filter((row) => sessions.includes(row.session) && sent.some((each) => String(row.data).includes(each))).length;
   assert(relayFrames === 0 && times.every(({ mailboxCopies }) => mailboxCopies > 0), `The messages did not come by the mailbox alone: ${JSON.stringify({ relayFrames, copies: times.map(({ mailboxCopies }) => mailboxCopies) })}`);
   assert(under.every(({ rows }) => rows === 1), `A message under way at a /clear does not show once: ${JSON.stringify(under)}`);
   const late = times.slice(0, CLEARS).filter(({ shownSinceStoredMs }) => shownSinceStoredMs > FIRST_MAIL_MS).length;
   assert.equal(late, 0, `${late} of ${CLEARS} first messages showed more than ${FIRST_MAIL_MS} ms after they were sent`);
-  if (times.some(({ storedSinceHandoverMs }) => storedSinceHandoverMs > SENT_LATE_MS)) throw new Refusal(`The driver sent a message later than ${SENT_LATE_MS} ms after the handover`);
+  if (times.slice(0, CLEARS).some(({ storedSinceHandoverMs }) => storedSinceHandoverMs > SENT_LATE_MS)) throw new Refusal(`The driver sent a message later than ${SENT_LATE_MS} ms after the handover`);
   const slow = shown.filter((ms) => ms > FIRST_MAIL_MS).length;
   assert.equal(slow, 0, `${slow} of ${CLEARS} first messages showed more than ${FIRST_MAIL_MS} ms after the handover`);
 }
