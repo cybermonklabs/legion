@@ -3,13 +3,17 @@
 package launcher
 
 import (
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/sjawhar/legion/daemon/internal/launchreport"
+	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -690,4 +694,104 @@ func TestLaunchIdentityController(t *testing.T) {
 			t.Errorf("the receiver took %v from a slot that only closed", later)
 		}
 	})
+}
+
+// TestPodClassifierTakesTheAgentFromTheReportDecision checks the classes the pod classifier gives a
+// role whose generation reports. A report that names a live agent gives that agent, the slot's child,
+// the agent's bits. A report that decided and names no live agent gives them to no process. A report
+// that has not decided, and a launch without a report, keep the rule of a launch without a report: the
+// shim's child that runs the agent's executable. The process table is a fixture and the report state is
+// built directly; its descriptors name this test process and its parent, which live for the whole test,
+// so no process starts and no other test's processes are read.
+func TestPodClassifierTakesTheAgentFromTheReportDecision(t *testing.T) {
+	t.Parallel()
+	const agentExe = "/opt/legion/agent/bin/omp"
+	// PIDs from guardSelf (1<<22, the kernel's PID limit) up never name a real process.
+	const (
+		initPID = guardSelf + 1 + iota
+		shimPID
+		lookalikePID
+	)
+	slotPID, agentPID := os.Getppid(), os.Getpid()
+	slotFD, agentFD := reportPidfd(t, slotPID), reportPidfd(t, agentPID)
+	exe := launcherExe(t)
+	role := memoryguard.Class{Role: "tester"}
+	held := memoryguard.Class{Role: "tester", Protected: true, Session: true}
+	agent := memoryguard.Class{Role: "tester", Protected: true, Session: true, Agent: true}
+	for _, tc := range []struct {
+		name string
+		// decision is the report's decision; noReport is a launch without a report.
+		decision launchDecision
+		noReport bool
+		// runs is the executable the table shows for the reported agent.
+		runs                 string
+		wantAgent, wantAlike memoryguard.Class
+	}{
+		{name: "reported-live", decision: decisionReported, runs: agentExe, wantAgent: agent, wantAlike: held},
+		{name: "refused", decision: decisionRefused, runs: agentExe, wantAgent: role, wantAlike: held},
+		{name: "reported-agent-changed", decision: decisionReported, runs: "/bin/sh", wantAgent: role, wantAlike: held},
+		{name: "pending", decision: decisionPending, runs: agentExe, wantAgent: role, wantAlike: agent},
+		{name: "fell-back", decision: decisionFallback, runs: agentExe, wantAgent: role, wantAlike: agent},
+		{name: "no-report", noReport: true, runs: agentExe, wantAgent: role, wantAlike: agent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pod := newGuardPod(t)
+			pod.addLauncher(exe, 0)
+			pod.add(
+				guardProcess{pid: initPID, ppid: guardSelf, exe: exe, args: []string{"legion", "launcher", "role-init"}},
+				guardProcess{pid: shimPID, ppid: initPID, exe: exe, args: []string{"legion", shimArgument}},
+				guardProcess{pid: slotPID, ppid: shimPID, exe: exe, args: []string{"legion", "launch-slot"}},
+				guardProcess{pid: agentPID, ppid: slotPID, exe: tc.runs, args: []string{tc.runs}},
+				guardProcess{pid: lookalikePID, ppid: shimPID, exe: agentExe, args: []string{agentExe}},
+			)
+			generation := &child{pid: initPID, agent: agentExe}
+			if !tc.noReport {
+				state := newLaunchState(1, func() (int64, error) { return 0, nil })
+				state.decision, state.slot, state.slotPID, state.prepared, state.childPID = tc.decision, slotFD, slotPID, agentFD, agentPID
+				generation.report = &launchReceiver{generation: 1, state: state}
+			}
+			m := &manager{cfg: Config{peerProc: pod.proc}, role: "tester", child: generation}
+			classes := newPodClassifier(t.TempDir(), []*manager{m}, &pidGuard{}, guardSelf).classify(scanTable(t, pod))
+			for _, want := range []struct {
+				what  string
+				pid   int
+				class memoryguard.Class
+			}{
+				{"role-init", initPID, held},
+				{"shim", shimPID, held},
+				{"slot", slotPID, held},
+				{"reported agent", agentPID, tc.wantAgent},
+				{"shim's child that runs the agent's executable", lookalikePID, tc.wantAlike},
+			} {
+				if got := classes[want.pid]; got != want.class {
+					t.Errorf("the %s (pid %d) is %+v, want %+v", want.what, want.pid, got, want.class)
+				}
+			}
+			var agents []int
+			for pid, class := range classes {
+				if class.Agent {
+					agents = append(agents, pid)
+				}
+			}
+			if len(agents) > 1 {
+				t.Errorf("%d processes have the agent's bits: %v", len(agents), agents)
+			}
+		})
+	}
+}
+
+// reportPidfd opens a PID descriptor of a live process for a report state fixture.
+func reportPidfd(t *testing.T, pid int) *os.File {
+	t.Helper()
+	fd, err := unix.PidfdOpen(pid, 0)
+	if err != nil {
+		t.Fatalf("open a PID descriptor of pid %d: %v", pid, err)
+	}
+	file := os.NewFile(uintptr(fd), "pidfd:"+strconv.Itoa(pid))
+	t.Cleanup(func() { _ = file.Close() })
+	if _, err := launchreport.IdentifyProcess(file); err != nil {
+		t.Fatalf("the PID descriptor of pid %d names no live process: %v", pid, err)
+	}
+	return file
 }
