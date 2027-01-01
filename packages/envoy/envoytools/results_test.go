@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -18,9 +19,10 @@ import (
 	"github.com/sjawhar/envoy/envoytools/envoytoolstest"
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/slackpost/slackposttest"
 )
 
-func callWithoutArguments(t *testing.T, options envoytools.Options, name string) (string, bool) {
+func rawCaller(t *testing.T, options envoytools.Options) func(params string) *jsonrpc.Response {
 	t.Helper()
 	server, err := envoytools.NewServer(options)
 	if err != nil {
@@ -59,9 +61,17 @@ func callWithoutArguments(t *testing.T, options envoytools.Options, name string)
 	if err := conn.Write(t.Context(), &jsonrpc.Request{Method: "notifications/initialized", Params: json.RawMessage(`{}`)}); err != nil {
 		t.Fatalf("notifications/initialized: %v", err)
 	}
-	response := exchange("2", "tools/call", `{"name":"`+name+`"}`)
+	calls := 1
+	return func(params string) *jsonrpc.Response {
+		calls++
+		return exchange(strconv.Itoa(calls), "tools/call", params)
+	}
+}
+
+func toolResult(t *testing.T, name string, response *jsonrpc.Response) (string, bool) {
+	t.Helper()
 	if response.Error != nil {
-		t.Fatalf("%s without arguments: protocol error %v", name, response.Error)
+		t.Fatalf("%s: protocol error %v", name, response.Error)
 	}
 	var result struct {
 		Content []struct {
@@ -70,9 +80,51 @@ func callWithoutArguments(t *testing.T, options envoytools.Options, name string)
 		IsError bool `json:"isError"`
 	}
 	if err := json.Unmarshal(response.Result, &result); err != nil || len(result.Content) != 1 {
-		t.Fatalf("%s without arguments: result %s (%v), want one text", name, response.Result, err)
+		t.Fatalf("%s: result %s (%v), want one text", name, response.Result, err)
 	}
 	return result.Content[0].Text, result.IsError
+}
+
+func callWithoutArguments(t *testing.T, call func(params string) *jsonrpc.Response, name string) (string, bool) {
+	t.Helper()
+	return toolResult(t, name+" without arguments", call(`{"name":"`+name+`"}`))
+}
+
+func TestACallWithNoArgumentsOrNullArgumentsIsRefusedBeforeAnyRequest(t *testing.T) {
+	slack := slackposttest.NewSlack(t, slackposttest.Fixed(slackposttest.Posted()), nil)
+	r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
+	scriptListenerWrites(r)
+	r.Socket.Script(http.MethodPost, "/unsubscribe", agentsockettest.Answer{Body: `{"removed":["notifications.team.example"],"kept":[]}`})
+	options, broker := slackOptions(t, r, slack.URL)
+	call := rawCaller(t, options)
+	records := func() string {
+		return fmt.Sprintf("listener %d, socket %d, agent-secrets %d, Slack %d", len(r.Listener.Requests()), len(r.Socket.Requests()), len(broker.Calls(t)), len(slack.Reads())+len(slack.Calls()))
+	}
+	tools := everyTool(t)
+	if len(tools) == 0 {
+		t.Fatal("no tool to call: UNKNOWN")
+	}
+	for _, name := range tools {
+		before := records()
+		text, failed := callWithoutArguments(t, call, name)
+		if want := fmt.Sprintf("%s was not called: %d problem", name, 1) + "\n-  is required (object)"; !failed || text != want {
+			t.Errorf("%s with no arguments member: %q (error %t); want the tool error %q, the header of R17 P6 (a) and the line that formatZodIssues in tool-input-errors.ts at ae66beb1fd56 gives for today's issue of capture (b), invalid_type at path [] expecting object", name, text, failed, want)
+		}
+		response := call(`{"name":"` + name + `","arguments":null}`)
+		if response.Error == nil || len(response.Result) != 0 {
+			t.Errorf("%s with null arguments: result %s, error %v; want a JSON-RPC error and no result, as today's capture (c) and the ruling on null give", name, response.Result, response.Error)
+		}
+		if after := records(); after != before {
+			t.Errorf("%s with no or null arguments made requests: %s before, %s after; want none", name, before, after)
+		}
+	}
+	before := records()
+	if text, failed := toolResult(t, "envoy_unsubscribe with {}", call(`{"name":"envoy_unsubscribe","arguments":{}}`)); failed {
+		t.Errorf("control: envoy_unsubscribe with {} failed with %q; want today's result of capture (d), which removes every topic", text)
+	}
+	if after := records(); after == before {
+		t.Errorf("control: envoy_unsubscribe with {} left the records at %s, so a request would not show: UNKNOWN", after)
+	}
 }
 
 func listed(t *testing.T, session *mcp.ClientSession) []string {
