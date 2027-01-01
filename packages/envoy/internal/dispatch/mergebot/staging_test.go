@@ -800,3 +800,29 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 		})
 	}
 }
+
+// TestMergeBotStagesAGroupOnAMainSetBackToTheBaseOfALandingMerge: a main set back to the base of a
+// landing merge, as after a reset, is the main there is. The bot stages a group that the merge
+// window judged on it: spec R6 holds back only a group that a landing merge moved main past.
+func TestMergeBotStagesAGroupOnAMainSetBackToTheBaseOfALandingMerge(t *testing.T) {
+	t.Parallel()
+	r, g := newLandingRig(t)
+	landUntilLanded(t, r, g, 8)
+	requireLanded(t, r, g, "merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4")
+	actions, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+	if err != nil || len(actions) != 4 || actions[3].Main == "" || actions[3].Main == g.main {
+		t.Fatalf("journal = %+v, %v; want #4's merge on the main its last judgment saw", actions, err)
+	}
+	reset := actions[3].Main
+	g.mu.Lock()
+	g.main = reset
+	g.mu.Unlock()
+	r.group.Members, r.group.BaseSHA = []mergebot.Member{{Number: 5, Head: "head-5"}}, reset
+	r.recordGroup(t)
+	r.step(t)
+	all := r.all(t)
+	if len(all) != 2 || !slices.ContainsFunc(all, func(s mergebot.Staging) bool { return s.BaseSHA == reset }) {
+		t.Fatalf("main set back to %s, the base of #4's merge, and judged there: the bot started %d stagings, want 1 on it: %+v",
+			reset, len(all)-1, all)
+	}
+}
