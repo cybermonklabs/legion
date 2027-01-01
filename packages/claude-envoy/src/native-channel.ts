@@ -94,7 +94,7 @@ export interface NativeChannelHost {
   readonly recordOf: (session: string) => Promise<OpenRecord | undefined>
   readonly openRelay: (runtime: ClaudeRecordRuntime, link: NativeRelayLink) => Promise<void>
   readonly closeRelay: (link: NativeRelayLink) => Promise<void>
-  readonly began: (topics: readonly string[]) => void
+  readonly began: NativeRegistryOptions["began"]
   readonly ended: (topics: readonly string[]) => void
   readonly knownTopics: () => readonly string[]
   readonly asked: () => readonly string[]
@@ -155,7 +155,6 @@ export interface NativeChannel {
   relayReopened(connection: ChannelConnection): void
   changed(topics: readonly string[], kind: "follow" | "unfollow"): void
   waiting(): { savedIn(topics: readonly string[]): void }
-  takeSaved(): Promise<ReadonlyMap<string, number>>
   register(topics: () => readonly string[]): Promise<void>
   answeredByListener(topics: readonly string[]): void
   saveFollows(runtime: ClaudeRecordRuntime): Promise<void>
@@ -248,9 +247,9 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       listener: host.listener,
       wasNative: (other) => nativeSessions.has(other),
       clock,
-      began(topics) {
+      began(topics, times) {
         const came = topics.filter((topic) => !isWaiting(topic, "unfollow"))
-        if (came.length > 0) host.began(came)
+        if (came.length > 0) host.began(came, times)
       },
       ended(topics) {
         const left = topics.filter((topic) => !isWaiting(topic, "follow"))
@@ -375,12 +374,6 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
           for (const change of changes) if (agrees(topics, change)) savedHere.add(change)
         },
       }
-    },
-    async takeSaved() {
-      const current = standing()
-      const view = current && (await takeSaved(current))
-      if (view === undefined) throw new Error("the session's path to Envoy changed")
-      return savedFollows(view).addedAt
     },
     async register(topics) {
       const current = standing()

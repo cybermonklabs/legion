@@ -101,7 +101,7 @@ test("an unsubscribe that waits for its own save is sent although the saved list
   const envoy = new StandInEnvoy()
   const channel = channelFor(envoy, { knownTopics: () => [TOPIC] })
   channel.changed([TOPIC], "unfollow")
-  channel.waiting()
+  channel.waiting().savedIn([TOPIC])
   channel.open(runtime)
   await until("the native path to open", () => channel.stands())
   await channel.register(() => [])

@@ -1232,14 +1232,6 @@ test("a follow that waits for its turn stands over an older removal, is overtake
   expect(seen()).toEqual([false, true]);
 });
 
-test("a topic counts as followed since an unsubscribe only from the millisecond on that it was asked for", () => {
-  const turns = createTopicTurns();
-  turns.takeOver(TOPIC, ASKED);
-  const since = (askedAt: number) => turns.isFollowedSince(TOPIC, askedAt);
-  expect([ASKED - 1, ASKED, ASKED + 1].map(since)).toEqual([true, true, false]);
-  expect(turns.isFollowedSince(TEAM, ASKED)).toBe(false);
-});
-
 test("a removal that ends after a newer one of its topic leaves the newer one's number", () => {
   const turns = createTopicTurns();
   const older = turns.waitToRemove([TOPIC, TEAM]);

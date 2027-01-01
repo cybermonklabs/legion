@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, spyOn, test } from "bun:test"
+import { beforeEach, describe, expect, test } from "bun:test"
 import { appendFile, readFile, rm } from "node:fs/promises"
 import {
   AGENT_STREAM_INTERRUPT_ANSWER_MS,
@@ -131,15 +131,6 @@ const isListedBy = async (run: NativeRun, topic: string): Promise<boolean> =>
 const firstList = (...topics: readonly string[]) => ({
   list: { topics, leavesOut: [], at: { logId: "log-a", listSeq: 1n, write: "a" } },
 })
-
-async function atClock<T>(now: number, act: () => Promise<T>): Promise<T> {
-  const clock = spyOn(Date, "now").mockReturnValue(now)
-  try {
-    return await act()
-  } finally {
-    clock.mockRestore()
-  }
-}
 
 function signingIn(): { readonly envoy: StandInEnvoy; readonly signIn: () => Promise<void> } {
   const envoy = new StandInEnvoy()
@@ -644,6 +635,7 @@ test.each([
   const second = await startNative({ machine: first.machine })
   await tool(second, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
   await tool(first, "envoy_subscribe", { topics: [wide, TEAM_TOPIC] })
+  await tool(second, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
   if (row.isRestarted) {
     await first.process.kill()
     await second.process.kill()
@@ -655,41 +647,62 @@ test.each([
   })
 })
 
-test.each([
-  { what: "names it beside one of its own", topics: [OTHER_TEAM_TOPIC, TEAM_TOPIC] },
-  { what: "names no topic", topics: undefined },
-])("an unsubscribe that $what ends a topic that only another process of the session follows", async (row) => {
+test("an unsubscribe ends a topic that another process of the session follows, once this one has read it", async () => {
   const first = await startNative()
   const second = await startNative({ machine: first.machine })
-  await tool(second, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
   await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
-  const { removed } = await second.process.session.unfollow(row.topics)
-  expect(removed.toSorted()).toEqual([TEAM_TOPIC, OTHER_TEAM_TOPIC])
+  await tool(second, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
+  expect(await tool(second, "envoy_unsubscribe", { topics: [TEAM_TOPIC] })).toEqual({
+    removed: [TEAM_TOPIC],
+    kept: [],
+  })
   expect(asksOf(second)).toContain(`unfollow ${TEAM_TOPIC}`)
   await tool(first, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
   expect(await isListedBy(first, TEAM_TOPIC)).toBe(false)
 })
 
-test.each([
-  { how: "a second before an unsubscribe of it ends", askedAfterMs: 1_000, stays: false },
-  { how: "a millisecond after an unsubscribe of it stays", askedAfterMs: -1, stays: true },
-])("a topic that another process follows on the native path $how for both", async (row) => {
+test("a removal by Dispatch from before another process followed the topic again leaves it, where this process had followed it first and is on the relay by now", async () => {
   const first = await startNative()
   const second = await startNative({ machine: first.machine })
+  const { session } = second.process
+  await tool(second, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
+  await tool(first, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
+  await tool(first, "envoy_unsubscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
   await tool(second, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
-  await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
-  const followedAt = await first.machine.followedAt(TEAM_TOPIC)
-  const { removed } = await atClock(followedAt + row.askedAfterMs, () =>
-    second.process.session.unfollow([OTHER_TEAM_TOPIC, TEAM_TOPIC]),
-  )
+  const isLeft = !session.topics().includes(ISSUE_MESSAGE_TOPIC)
+  const askedAt = Date.now()
   await tool(first, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
-  expect({
-    removed: removed.toSorted(),
-    listed: [await isListedBy(first, TEAM_TOPIC), await isListedBy(second, TEAM_TOPIC)],
-  }).toEqual({
-    removed: row.stays ? [OTHER_TEAM_TOPIC] : [TEAM_TOPIC, OTHER_TEAM_TOPIC],
-    listed: [row.stays, row.stays],
+  await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+  await second.envoy.moveToRelay()
+  await relayOpens(second.envoy)
+  const by = { kind: "user", id: "alice" }
+  const payload = { session_id: SESSION, by, topics: [ISSUE_MESSAGE_TOPIC] }
+  const { relay } = second.envoy
+  relay.emitRelay(SESSION, {
+    subject: legacyAgentSubject(SESSION),
+    seq: 1,
+    reply: "_INBOX.removal",
+    storedAt: new Date(askedAt).toISOString(),
+    raw: JSON.stringify({
+      event_id: "removal",
+      source: "dispatch",
+      topic: legacyAgentSubject(SESSION),
+      issued_at: 1,
+      payload: JSON.stringify({
+        issue_key: "CORE-1",
+        type: "subscription.removed",
+        actor: by,
+        payload,
+      }),
+    }),
   })
+  await relay.settled("_INBOX.removal")
+  const told = await second.machine.texts()
+  expect({
+    isLeft,
+    isUnknownMail: told.some((text) => text.includes("unrecognised")),
+    isFollowed: session.topics().includes(ISSUE_MESSAGE_TOPIC),
+  }).toEqual({ isLeft: true, isUnknownMail: false, isFollowed: true })
 })
 
 describe("a topic that one process is asked for while another one signs in", () => {
