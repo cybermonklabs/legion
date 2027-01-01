@@ -276,6 +276,7 @@ func newWritersRig(t *testing.T, options writersRigOptions) *writersRig {
 	rig.AnswersFixture = &testserver.AnswersFixture{Handler: handler, Database: database, Deps: deps, Served: served, Issue: issue.Key, Title: title}
 	rig.document = issue.PrimaryArtifactID
 	rig.rebase(t)
+	rig.auditFirstRead(t)
 	return rig
 }
 
@@ -402,6 +403,7 @@ func (rig *writersRig) checkWith(t *testing.T, step string, repeats repeatRule) 
 		full := rig.fullRead(t, reader)
 		rig.requireClientHolds(t, step, reader, full)
 		if settled {
+			t.Logf("answers-fixture-I3 %q %q", step, reader.String())
 			rig.requireListAgrees(t, step, reader, full)
 		}
 	}
@@ -2198,5 +2200,28 @@ func eachWriterKeepsAfterReadsWhole(t *testing.T, rows []answersWriterRow) {
 			t.Parallel()
 			row.run(t)
 		})
+	}
+}
+
+func (rig *writersRig) auditFirstRead(t *testing.T) {
+	t.Helper()
+	var owed, unpublished, recipients, intents, comments, messages int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select (select count(*) from doc_settlements_pending),
+		       (select count(*) from event_delivery where published_at is null and (payload->>'pending') is distinct from 'true'),
+		       (select count(*) from event_delivery where published_at is not null),
+		       (select count(*) from delivery_intents where state = 'pending'),
+		       (select count(*) from comment_deliveries where state = 'pending'),
+		       (select count(*) from message_deliveries where state = 'pending')
+	`).Scan(&owed, &unpublished, &recipients, &intents, &comments, &messages); err != nil {
+		t.Fatalf("audit the first answer read's durable state: %v", err)
+	}
+	for _, reader := range rig.readers {
+		full := rig.read[reader]
+		cursor, err := sessionanswers.ParseCursor(full.cursor)
+		if err != nil {
+			t.Fatalf("audit the first cursor of %s: %v", reader, err)
+		}
+		t.Logf("answers-fixture-first %q items=%d cursor=%d owed=%d unpublished=%d published=%d intents=%d comments=%d messages=%d", reader.String(), len(full.items), cursor.ID, owed, unpublished, recipients, intents, comments, messages)
 	}
 }
