@@ -228,7 +228,7 @@ func checkNothingOwed(ctx context.Context, label, databaseURL string, head []pgm
 		findings = append(findings, finding{"pending", fmt.Sprintf("%s owes %s", label, strings.Join(check.Pending, ", "))})
 	}
 	if len(check.Missing) > 0 {
-		findings = append(findings, finding{"pending", fmt.Sprintf("%s lacks %d versions that the newest baseline covers and of which the set holds no file, the first %d", label, len(check.Missing), check.Missing[0])})
+		findings = append(findings, finding{"pending", fmt.Sprintf("%s lacks versions that the newest baseline covers and of which the set holds no file (%d, the first %d)", label, len(check.Missing), check.Missing[0])})
 	}
 	for _, refusal := range check.Refusals {
 		findings = append(findings, finding{"pending", fmt.Sprintf("%s: the runner refuses %v", label, refusal)})

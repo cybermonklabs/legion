@@ -751,7 +751,7 @@ func (s *Store) refuseUncovered(ctx context.Context, tx pgx.Tx, migrations []pgm
 		return fmt.Errorf("migrations refused, none applied: %s, and this build holds no file of it: if a release before legion-envoy-v79.6.0 created this database, first take the steps of \"To upgrade an existing database\" in the guide Running Dispatch; then run release %s on it until it owes no index build, then this build", what, ReleasesWithCoveredFiles)
 	}
 	if missing := pgmigrate.MissingCovers(migrations, recorded); len(missing) > 0 {
-		return refusal(fmt.Sprintf("%s lacks %d versions that this build's baseline covers, the first %d", versionTable, len(missing), missing[0]))
+		return refusal(fmt.Sprintf("%s lacks versions that this build's baseline covers (%d, the first %d)", versionTable, len(missing), missing[0]))
 	}
 	declared, err := s.declaredIndexes(ctx, tx)
 	if err != nil {

@@ -126,7 +126,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 		lacking := copyDatabase(t, server, c)
 		execOn(t, lacking.URL(), "delete from schema_migrations where version = 4")
 		findings, err := checkNothingOwed(ctx, "C", lacking.URL(), head.without("0004_reads.up.sql").load(t))
-		if err != nil || !hasFinding(findings, "pending", "C lacks 1 versions", "the first 4") {
+		if err != nil || !hasFinding(findings, "pending", "C lacks versions", "(1, the first 4)") {
 			t.Errorf("checkNothingOwed answers the error %v and does not name version 4; findings:%s", err, findingsOf(findings))
 		}
 	})
