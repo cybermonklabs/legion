@@ -13,11 +13,11 @@
       {
         "name": "limit",
         "in": "query",
-        "description": "1 to 20 (default 20) with include=steps, which renders each listed row.",
+        "description": "0 to 20 (default 20) with include=steps, which renders each listed row.",
         "schema": {
           "default": 50,
           "maximum": 250,
-          "minimum": 1,
+          "minimum": 0,
           "type": "integer"
         }
       },
@@ -92,7 +92,9 @@
             "status",
             "-status",
             "rank",
-            "-rank"
+            "-rank",
+            "created",
+            "-created"
           ],
           "type": "string"
         }
@@ -383,7 +385,7 @@
     "x-list": {
       "default_limit": 50,
       "max_limit": 250,
-      "min_limit": 1
+      "min_limit": 0
     },
     "x-refusal-codes": {
       "ACTOR_SESSION_MISMATCH": 403,

@@ -136,7 +136,7 @@ func (s *Server) answerIssueListV2AtCut(w http.ResponseWriter, r *http.Request, 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, page), false, "")
+	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, page, nil), false, "")
 }
 
 func (s *Server) readIssueListV2AtCut(ctx context.Context, cut asof.Cut, order v2Order, shared []any, keys []string, page core.PageQuery) ([]issueListItemV2, int, error) {
