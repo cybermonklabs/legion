@@ -50,6 +50,12 @@ const FAULTS: Partial<Record<Play["calls"], Fault>> = {
   "request lost": { request: "lost" },
 };
 
+const TOLD: Record<Play["project"], string> = {
+  stays: "",
+  goes: "project-lost",
+  "comes back": "project-lost,project-back",
+};
+
 export const nameOf = ({ lies, word, moves, says, cuts, calls, project, isGivenAgain }: Play) =>
   [
     `m1 in ${lies}${isGivenAgain ? " again" : ""}`,
@@ -86,7 +92,8 @@ export async function play(of: Play): Promise<readonly string[]> {
   };
   const opening = bench.opening(C);
   const replaced = [{ session: A }, { session: B }];
-  const mail = openSessionMail({ ...opening, start: { ...opening.start, replaced } });
+  const start = { ...opening.start, projectRecord: "none", replaced } as const;
+  const mail = openSessionMail({ ...opening, start });
   await bench.run(3_000);
   if (of.isGivenAgain) {
     isHeld = false;
@@ -102,7 +109,8 @@ export async function play(of: Play): Promise<readonly string[]> {
     await bench.run(1_500);
   };
   const say = async (): Promise<void> => {
-    const verb = of.word === "never" || of.word === "unreadable" ? "refuse" : "receipt";
+    const isRefusal = of.word === "never" || of.word === "unreadable";
+    const verb = isRefusal && !of.isGivenAgain ? "refuse" : "receipt";
     const fault = FAULTS[of.calls];
     if (fault !== undefined) bench.service.plan(verb, fault, fault, fault);
     if (of.calls === "unavailable") bench.service.settings.unavailable = 30_000;
@@ -111,12 +119,12 @@ export async function play(of: Play): Promise<readonly string[]> {
     else faults.push("the host did not have m1 open");
     await bench.run(500);
     delete bench.service.settings.unavailable;
+    await cutIf("after the word");
   };
   const settle = () => bench.run(of.says === "at once" ? 20_000 : 95_000);
 
   await cutIf("before the word");
   if (of.says === "before") await say();
-  await cutIf("after the word");
   if (of.moves.startsWith("A")) bench.service.predecessor(A, "live", ALL);
   if (of.moves === "B" || of.moves === "A and B") bench.service.predecessor(B, "live", ALL);
   if (of.project !== "stays") bench.rights(["ACME"]);
@@ -141,15 +149,28 @@ export async function play(of: Play): Promise<readonly string[]> {
   if (missing.length > 0) faults.push(`${missing.length} of ${BEHIND} did not come`);
   const twice = texts.filter((text) => came(text) > times);
   if (twice.length > 0) faults.push(`${twice.length} came once more`);
-  const order = bench.seen.filter((text) => text !== first && text !== "gap").slice(0, BEHIND);
-  if (missing.length === 0 && order.join() !== texts.join()) faults.push("not in their order");
+  const order = bench.seen.filter((text) => text !== first && text !== "gap");
+  const inOrder = Array.from({ length: times }, () => texts).flat();
+  if (missing.length + twice.length === 0 && order.join() !== inOrder.join())
+    faults.push("not in their order");
+  const runs = {
+    A: of.moves.startsWith("A") && of.moves !== "A, gone",
+    B: of.moves.includes("B"),
+    C: false,
+  };
+  const isStillRead = boxes.some((box) => !runs[box]);
   const most = times + (of.word === "not-now" ? 1 : 0);
-  if (came(first) < times || came(first) > most) faults.push(`m1 came ${came(first)} times`);
+  const least = isStillRead && of.project === "stays" ? most : times;
+  if (came(first) < least || came(first) > most) faults.push(`m1 came ${came(first)} times`);
+  const told = bench.news.flatMap(({ notices = [] }) => notices.map(({ kind }) => kind)).join();
+  if (told !== TOLD[of.project]) faults.push(`the host was told: ${told || "nothing"}`);
   const { records, mailboxes } = bench.service.snapshot();
   const record = records.sessions.get(behind);
   const at = behind === C ? record?.place.seq : record?.others_place?.seq;
   const last = mailboxes.entries.get(behind)?.at(-1)?.seq;
   if (at !== last) faults.push(`the place stays at ${at} of ${last}`);
+  if ([A, B, C].some((session) => records.sessions.get(session)?.given_again !== undefined))
+    faults.push("what was given again is never confirmed");
   const refusals = bench.calls("refuse").length;
   if (refusals > MOST_REFUSALS) faults.push(`${refusals} refusals went out`);
   await mail.close(0);

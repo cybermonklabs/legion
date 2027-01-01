@@ -55,21 +55,25 @@ describe("a message of a replaced session is refused around the time that its se
 });
 
 describe("the host says something else of it", () => {
+  const cases = LIES.flatMap((lies) =>
+    (["before", "at once", "after"] as const).flatMap((says) =>
+      (["stays", "goes", "comes back"] as const).map((project) => ({ lies, says, project }))
+    )
+  );
   const each = (["handled", "not-now", "unreadable"] as const).flatMap((word) =>
     MOVES.map((moves) => ({ word, moves }))
   );
-  test.each(each)("$word, and these sessions run again: $moves", async ({ word, moves }) => {
-    const plays = LIES.flatMap((lies) =>
-      (["before", "at once", "after"] as const).flatMap((says) =>
-        (["stays", "goes", "comes back"] as const).map((project, n): Play => {
-          const calls = CALLS[(n + lies.length + says.length) % CALLS.length] ?? "in time";
-          const cuts = CUTS[(n + moves.length) % CUTS.length] ?? [];
-          return { lies, word, moves, says, cuts, calls, project };
-        })
-      )
-    );
-    expect(await faultsOf(plays)).toEqual([]);
-  });
+  test.each(each.map((row, at) => ({ ...row, from: at * cases.length })))(
+    "$word, and these sessions run again: $moves",
+    async ({ word, moves, from }) => {
+      const plays = cases.map((one, at): Play => {
+        const calls = CALLS[(from + at) % CALLS.length] ?? "in time";
+        const cuts = CUTS[Math.floor((from + at) / CALLS.length) % CUTS.length] ?? [];
+        return { ...one, word, moves, cuts, calls };
+      });
+      expect(await faultsOf(plays)).toEqual([]);
+    }
+  );
 });
 
 describe("it is open because an operator gave it again", () => {
