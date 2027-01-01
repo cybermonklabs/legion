@@ -213,6 +213,34 @@ func TestAKeyOf32DigitsWithoutAGrantIsRefusedBeforeAnySend(t *testing.T) {
 	}
 }
 
+func TestAnUpperCaseUUIDKeyIsRefusedBeforeAnySend(t *testing.T) {
+	const upper, lower = "019B1D2E-0000-7000-8000-0000000000C1", "019b1d2e-0000-7000-8000-0000000000c1"
+	for _, rig := range []struct {
+		name string
+		r    func() *envoyopstest.Rig
+	}{
+		{"with a socket", func() *envoyopstest.Rig { return envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, "")) }},
+		{"under Oh My Pi without a socket", func() *envoyopstest.Rig { return envoyopstest.New(t).UnderOhMyPi(sessionA) }},
+	} {
+		t.Run(rig.name, func(t *testing.T) {
+			r := rig.r()
+			scriptListenerWrites(r)
+			session := open(t, r)
+			text, failed := call(t, session, "envoy_send", map[string]any{"session_id": sessionB, "message": "hi", "idempotency_key": upper})
+			if sends := r.Requests(sendRoute); !failed || len(sends) != 0 {
+				t.Errorf("a send under the upper-case UUID %s: %q (error %t) with %d sends; want it refused before any send (row P6 (b))", upper, text, failed, len(sends))
+			}
+			if failed {
+				problemLines(t, text, "envoy_send", [][]string{{"idempotency_key", upper}})
+			}
+			succeed(t, session, "envoy_send", map[string]any{"session_id": sessionB, "message": "hi", "idempotency_key": lower})
+			if keys := sendKeys(t, r.Requests(sendRoute)); len(keys) != 1 || keys[0] != lower {
+				t.Errorf("control: a send under the lower-case UUID %s made sends under keys %q; want one under it, so a refused send would show", lower, keys)
+			}
+		})
+	}
+}
+
 func TestATerminalAndAToolClientOnOneSocketMakeOneRegistration(t *testing.T) {
 	for _, k := range socketKinds() {
 		t.Run(k.name, func(t *testing.T) {
