@@ -6324,18 +6324,22 @@ test("a Labels pick keeps the threads carrying every picked label, counts beside
   const { unmount } = renderInbox("/?group=none");
   try {
     await waitFor(() => expect(rowIds()).toHaveLength(3));
-    const [first, second] = rowIds();
+    const of = (...threadIds: string[]) =>
+      rowIds().filter((id) => threadIds.some((thread) => id.endsWith(thread)));
+    const frontend = of("c1", "c2");
+    expect(frontend).toHaveLength(2);
     expect(await markAllOffered()).toBe(true);
 
     let options = await labelOptions();
-    expect(optionNames(options)).toEqual(["Backend1", "Frontend2", "ops1"]);
+    expect(optionNames(options)).toEqual(["Backend, 1 rows", "Frontend, 2 rows", "ops, 1 rows"]);
     await user.click(within(options).getByRole("option", { name: /^Frontend/ }));
-    await waitFor(() => expect(rowIds()).toEqual([first, second]));
+    await waitFor(() => expect(rowIds()).toEqual(frontend));
     expect(filterAddress()).toBe("/?group=none&label=Frontend");
     options = await labelOptions();
-    expect(optionNames(options)).toEqual(["Backend0", "Frontend2", "ops1"]);
+    expect(optionNames(options)).toEqual(["Backend, 0 rows", "Frontend, 2 rows", "ops, 1 rows"]);
     await user.click(within(options).getByRole("option", { name: /^ops/ }));
-    await waitFor(() => expect(rowIds()).toEqual([first]));
+    await waitFor(() => expect(rowIds()).toEqual(of("c1")));
+    expect(rowIds()).toHaveLength(1);
     expect(filterAddress()).toBe("/?group=none&label=Frontend&label=ops");
     expect(screen.getByRole("button", { name: "Filter · 2" })).toBeTruthy();
     await user.keyboard("{Escape}");

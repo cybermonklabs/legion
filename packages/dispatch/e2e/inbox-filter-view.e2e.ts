@@ -14,6 +14,7 @@ const INBOX_FIELDS = [
   "Filter by urgency",
   "Filter by type",
   "Filter by project",
+  "Filter by label",
   "Filter by assignee",
 ];
 
