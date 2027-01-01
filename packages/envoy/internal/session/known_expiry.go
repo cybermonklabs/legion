@@ -191,6 +191,17 @@ type ExpiryReport struct {
 	Notices []ExpiryKey `json:"notices,omitempty"`
 }
 
+// ExpiryRun is the messages of one stream from First through Last, with none left out.
+type ExpiryRun struct {
+	StreamID string `json:"stream_id"`
+	First    uint64 `json:"first"`
+	Last     uint64 `json:"last"`
+}
+
+func (r ExpiryRun) holds(key ExpiryKey) bool {
+	return r.StreamID == key.StreamID && r.First <= key.Sequence && key.Sequence <= r.Last
+}
+
 // FirstMessage is the lowest number of a lost message that the report names, and 0 where it knows of a loss only from
 // the front that moved.
 func (r ExpiryReport) FirstMessage() (first uint64) {
@@ -212,13 +223,16 @@ func ExpiryReportKey(revision uint64) ExpiryKey {
 // access facts, and Open the sets of which more can wait. Owed also holds each message that has a mark (Shown), of any
 // age. Settled are saved positions, which settle the messages they span. Confirmed is, for each key stream, the last
 // confirmed notice that no message stood behind. One of the stream's front counts as the session's position against the
-// stream's first sequence, and settles nothing. Notices are those still to be confirmed. ToldUnder is the consumer that
-// the session had when it was last told of a new notice, by the time at which that consumer was made. A notice that
-// leaves out mail which the session may not read does not set it. Told says that the session was told of a loss and has
-// answered no message since, and Stopped that it has stopped since its last notice and its last answer. Judged is the
-// last sequence that had left the stream when a loss was last recorded: each loss through it is on the record, so a
-// message of it that a server hands out all the same is not lost again. Confirming and Returning are only for a
-// registration's request: the notice that it confirms, and that the session is back after a stop.
+// stream's first sequence, and settles nothing. ConfirmedLosses is the last run of messages of which the session has
+// confirmed that each was lost. In that same comparison it carries a position right before it, or in it, to its end, and
+// it settles nothing either. An earlier run is not kept: between the two lies a message that no confirmed notice named,
+// so the front's gap over both is told whatever the earlier one says. Notices are those still to be confirmed. ToldUnder
+// is the consumer that the session had when it was last told of a new notice, by the time at which that consumer was
+// made. A notice that leaves out mail which the session may not read does not set it. Told says that the session was told
+// of a loss and has answered no message since, and Stopped that it has stopped since its last notice and its last answer.
+// Judged is the last sequence that had left the stream when a loss was last recorded: each loss through it is on the
+// record, so a message of it that a server hands out all the same is not lost again. Confirming and Returning are only
+// for a registration's request: the notice that it confirms, and that the session is back after a stop.
 type KnownExpiry struct {
 	StreamID        string            `json:"stream_id"`
 	RegisteredAfter uint64            `json:"registered_after,omitempty"`
@@ -228,6 +242,7 @@ type KnownExpiry struct {
 	Open            []ExpiryOpenSet   `json:"open,omitempty"`
 	Settled         []ExpirySettled   `json:"settled,omitempty"`
 	Confirmed       []ExpiryKey       `json:"confirmed,omitempty"`
+	ConfirmedLosses ExpiryRun         `json:"confirmed_losses,omitzero"`
 	Notices         []ExpiryKey       `json:"notices,omitempty"`
 	Reports         []ExpiryReport    `json:"reports,omitempty"`
 	Told            bool              `json:"told,omitempty"`

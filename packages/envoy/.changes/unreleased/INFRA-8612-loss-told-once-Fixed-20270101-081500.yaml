@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The listener tells a session of one lost message once. Before, a session whose client confirmed the
+  notice of a lost message could get a second notice for the same message after its next answer or
+  after a restart. The log then had two `listener tells a session of missing messages` lines for one
+  loss, the first with `known_by` `message` and the second with `front`. If other messages that no
+  notice named also left the stream after the session's position, the session still gets the second
+  notice. During a rolling deploy, a listener of the earlier build can still cause a second notice.
+time: 2027-01-01T08:15:00Z
+custom:
+    Issue: INFRA-8612

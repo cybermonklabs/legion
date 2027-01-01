@@ -594,27 +594,61 @@ func (e *KnownExpiry) confirmedUnder(keyStream string) uint64 {
 }
 
 // EffectivePosition is position, or the last sequence before the front in a front gap that the session has confirmed,
-// where that is later. confirming is the notice that the registration at hand confirms: the record still holds its
-// report, and without it the answer would tell the session the very gap that it confirms.
+// where that is later, moved on over each message right behind it whose loss the session has confirmed. It stops before
+// the first message that no confirmed notice named, since the session can have lost that one unheard. confirming is the
+// notice that the registration at hand confirms: the record still holds its report, and without it the answer would tell
+// the session the very gap that it confirms.
 func (e *KnownExpiry) EffectivePosition(streamID string, position uint64, confirming *ExpiryKey) uint64 {
 	position = max(position, e.ConfirmedPosition(streamID))
-	if confirming == nil {
-		return position
-	}
-	if confirming.StreamID == FrontKeyStream(streamID) {
+	if confirming != nil && confirming.StreamID == FrontKeyStream(streamID) {
 		position = max(position, confirming.Sequence)
 	}
 	if e == nil {
 		return position
 	}
+	var losses []ExpiryKey
 	for _, report := range e.Reports {
+		if confirming == nil || report.Key != *confirming {
+			continue
+		}
+		losses = report.Losses
 		for _, notice := range report.Notices {
-			if report.Key == *confirming && notice.StreamID == FrontKeyStream(streamID) {
+			if notice.StreamID == FrontKeyStream(streamID) {
 				position = max(position, notice.Sequence)
 			}
 		}
 	}
+	for {
+		next := ExpiryKey{StreamID: streamID, Sequence: position + 1}
+		switch {
+		case e.ConfirmedLosses.holds(next):
+			position = e.ConfirmedLosses.Last
+		case slices.Contains(losses, next):
+			position = next.Sequence
+		default:
+			return position
+		}
+	}
+}
+
+// ToldPosition is EffectivePosition, moved on as well over each message whose loss the session is still told of: that
+// notice is given again until the session confirms it, so the stream's front has nothing to add. A loss that permits
+// forbids does not count, since its notice is silent and the session may never have heard it. Nor does one whose report
+// tells a gap of the front as well: the frame that carries that gap asks whether the gap still stands, and its own report
+// must not answer that it does not.
+func (e *KnownExpiry) ToldPosition(streamID string, position uint64, confirming *ExpiryKey, permits func(ExpiryAccessFacts) bool) uint64 {
+	position = e.EffectivePosition(streamID, position, confirming)
+	for e.tellsLoss(ExpiryKey{StreamID: streamID, Sequence: position + 1}, permits) {
+		position = e.EffectivePosition(streamID, position+1, confirming)
+	}
 	return position
+}
+
+func (e *KnownExpiry) tellsLoss(loss ExpiryKey, permits func(ExpiryAccessFacts) bool) bool {
+	return e != nil && slices.ContainsFunc(e.Reports, func(report ExpiryReport) bool {
+		return slices.Contains(report.Losses, loss) &&
+			!slices.ContainsFunc(report.Notices, func(notice ExpiryKey) bool { return notice.StreamID == FrontKeyStream(loss.StreamID) })
+	}) && slices.ContainsFunc(e.Lost, func(lost ExpiryCandidate) bool { return lost.Key() == loss && permits(lost.AccessFacts) })
 }
 
 // FrontNoticed reports whether the record keeps a gap of the stream's front past position until the session confirms
@@ -636,6 +670,34 @@ func (e *KnownExpiry) keepConfirmed(key ExpiryKey) {
 		}
 	}
 	e.Confirmed = append(e.Confirmed, key)
+}
+
+func (e *KnownExpiry) keepConfirmedLosses(losses []ExpiryKey) {
+	held, run := e.ConfirmedLosses, ExpiryRun{StreamID: e.StreamID}
+	if held.StreamID == e.StreamID {
+		run.Last = held.Last
+	}
+	for _, loss := range losses {
+		if loss.StreamID == e.StreamID {
+			run.Last = max(run.Last, loss.Sequence)
+		}
+	}
+	if run.Last == 0 {
+		return
+	}
+	run.First = run.Last
+	for {
+		before := ExpiryKey{StreamID: e.StreamID, Sequence: run.First - 1}
+		switch {
+		case held.holds(before):
+			run.First = held.First
+		case slices.Contains(losses, before):
+			run.First = before.Sequence
+		default:
+			e.ConfirmedLosses = run
+			return
+		}
+	}
 }
 
 // Notice owes the session one notice that no message stands behind. Of one stream only the newest waits, since its
@@ -660,7 +722,7 @@ func (e *KnownExpiry) Notice(key ExpiryKey) {
 
 // Confirm clears exactly what the report under key covers. A front gap goes out under its own key before the record
 // holds it, so its confirmation can come first, and then it takes that gap off those that wait and keeps the later write
-// from telling it again.
+// from telling it again. The losses that it clears stay known as told, so that the front does not tell them again.
 func (e *KnownExpiry) Confirm(key ExpiryKey) {
 	at := slices.IndexFunc(e.Reports, func(report ExpiryReport) bool { return report.Key == key })
 	if at < 0 {
@@ -674,6 +736,7 @@ func (e *KnownExpiry) Confirm(key ExpiryKey) {
 	for _, told := range report.Notices {
 		e.keepConfirmed(told)
 	}
+	e.keepConfirmedLosses(report.Losses)
 	e.Reports = slices.Delete(e.Reports, at, at+1)
 }
 

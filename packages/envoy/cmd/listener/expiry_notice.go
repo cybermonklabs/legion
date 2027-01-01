@@ -27,7 +27,7 @@ func (m *sessionRelays) frontGap(sessionID, streamID string, position, first uin
 	if m != nil && m.cfg.known != nil {
 		record, held = m.cfg.known.Get(sessionID)
 	}
-	position = record.Expiry.EffectivePosition(streamID, position, confirming)
+	position = record.Expiry.ToldPosition(streamID, position, confirming, m.permitsExpiry(sessionID))
 	if first == 0 || position >= first-1 {
 		return false
 	}

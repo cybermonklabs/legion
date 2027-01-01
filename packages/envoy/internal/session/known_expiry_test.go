@@ -126,16 +126,17 @@ func TestAWriteFromAnOlderCopyKeepsWhatTheExpiryWalkRecorded(t *testing.T) {
 			private := ExpiryAccessFacts{Projects: []string{"PRIV"}}
 			expiry := KnownExpiry{
 				StreamID: "stream-a", RegisteredAfter: 7,
-				Follows:   []ExpiryFollow{{Topic: layout.topics[0], AfterSequence: 41}},
-				Owed:      []ExpiryCandidate{{StreamID: "stream-a", Sequence: 57, AccessFacts: private, Noted: true, Behind: []ExpiryBehind{{Sequence: 58, StoredAt: 6}}}},
-				Lost:      []ExpiryCandidate{lost},
-				Open:      []ExpiryOpenSet{{StreamID: "stream-a", Sequence: 44, StoredAt: 5, AccessFacts: private}},
-				Settled:   []ExpirySettled{{StreamID: "stream-a", FirstSequence: 3, Sequence: 40}},
-				Confirmed: []ExpiryKey{{StreamID: FrontKeyStream("stream-a"), Sequence: 2}},
-				Notices:   []ExpiryKey{{StreamID: DamagedRecordStream, Sequence: 9}},
-				Reports:   []ExpiryReport{{Key: lost.Key(), Losses: []ExpiryKey{lost.Key()}}},
-				ToldUnder: time.Date(2026, 12, 28, 12, 0, 0, 13, time.UTC),
-				Told:      true, Stopped: true, Judged: ExpiryKey{StreamID: "stream-a", Sequence: 11},
+				Follows:         []ExpiryFollow{{Topic: layout.topics[0], AfterSequence: 41}},
+				Owed:            []ExpiryCandidate{{StreamID: "stream-a", Sequence: 57, AccessFacts: private, Noted: true, Behind: []ExpiryBehind{{Sequence: 58, StoredAt: 6}}}},
+				Lost:            []ExpiryCandidate{lost},
+				Open:            []ExpiryOpenSet{{StreamID: "stream-a", Sequence: 44, StoredAt: 5, AccessFacts: private}},
+				Settled:         []ExpirySettled{{StreamID: "stream-a", FirstSequence: 3, Sequence: 40}},
+				Confirmed:       []ExpiryKey{{StreamID: FrontKeyStream("stream-a"), Sequence: 2}},
+				ConfirmedLosses: ExpiryRun{StreamID: "stream-a", First: 4, Last: 6},
+				Notices:         []ExpiryKey{{StreamID: DamagedRecordStream, Sequence: 9}},
+				Reports:         []ExpiryReport{{Key: lost.Key(), Losses: []ExpiryKey{lost.Key()}}},
+				ToldUnder:       time.Date(2026, 12, 28, 12, 0, 0, 13, time.UTC),
+				Told:            true, Stopped: true, Judged: ExpiryKey{StreamID: "stream-a", Sequence: 11},
 			}
 			unknown := map[string]json.RawMessage{"of_a_newer_build": json.RawMessage(`{"kept":true}`)}
 			registered := func(sessionID, principal string) KnownSession {

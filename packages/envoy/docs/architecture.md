@@ -2326,6 +2326,12 @@ A `stream_seq` below `consumer_start` is a message that this consumer never sent
   That is no untold loss: the notice names no message, and the client showed it after that message had gone.
   The key of a confirmed front gap also counts as the session's position, from the registration that confirms it on, in the comparison with the stream's front alone: it settles no recorded loss, not even one before it.
   The key of such a start is only a sign that the session was told, and moves no position.
+  A loss that is told by its message's number counts in that comparison too, for that number alone, so one lost message is not told once by its number and again by the front.
+  It counts while its notice waits for the confirmation and the session may read it (`KnownExpiry.ToldPosition`), and after the confirmation (`KnownExpiry.EffectivePosition`).
+  A position right before such a message moves to it, and on over each told message that follows without a break.
+  It stops before the first number that no notice named, and the front then tells its gap whole.
+  The record keeps the last unbroken run of confirmed losses (`KnownExpiry.ConfirmedLosses`), which settles nothing.
+  In a rolling deploy, a listener of an earlier build does not know that field and drops it when it writes the record, so one loss can be told a second time then.
   A front gap has a notice of its own beside one that is silent.
 
 - Any other client is told once: the notice ends when the frame is published, or when the answer has left the listener with the client still connected (`writeToldAnswer`).
