@@ -2218,6 +2218,50 @@ test("on a touch screen 1366 px wide, a touch near one button of the tokens a lo
         dateIsUnder,
       }));
     expect(await read(), "21 px above and below each button's middle").toEqual(own(false));
+
+    await list.evaluate((drawn) => {
+      const pressed: string[] = [];
+      Object.assign(drawn, { pressed });
+      drawn.addEventListener(
+        "click",
+        (press) => {
+          press.stopPropagation();
+          const buttons = [...drawn.querySelectorAll("button")];
+          const at = buttons.findIndex((button) => button.contains(press.target as Node));
+          pressed.push(at === -1 ? "no button" : `button ${at + 1}`);
+        },
+        { capture: true }
+      );
+    });
+    for (const shift of [0, 0.5]) {
+      await list.evaluate((drawn, top) => {
+        Object.assign(drawn.style, { position: "relative", top: `${top}px` });
+        drawn.scrollIntoView({ block: "center" });
+      }, shift);
+      for (const at of [1, 2, 3]) {
+        for (const down of [-21.5, -21, 21, 21.5]) {
+          for (const across of [-20, 0, 20]) {
+            const box = await offers.nth(at - 1).boundingBox();
+            if (box === null) throw new Error(`UNKNOWN: button ${at} is not drawn`);
+            await list.evaluate((drawn) => {
+              (drawn as HTMLElement & { pressed: string[] }).pressed.length = 0;
+            });
+            await page.touchscreen.tap(
+              box.x + box.width / 2 + across,
+              box.y + box.height / 2 + down
+            );
+            await expect
+              .poll(
+                () =>
+                  list.evaluate((drawn) => (drawn as HTMLElement & { pressed: string[] }).pressed),
+                `a tap ${down} px below and ${across} px beside the middle of button ${at}, the list ${shift} px lower`
+              )
+              .toEqual([`button ${at}`]);
+          }
+        }
+      }
+    }
+
     await list.evaluate((drawn) => {
       drawn.style.width = "200px";
     });
