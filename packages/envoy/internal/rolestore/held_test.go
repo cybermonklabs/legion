@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
@@ -156,11 +157,14 @@ func blockDoesNotOpen(t *testing.T, r *rig) {
 		for _, h := range answer.Holders {
 			held = append(held, h.Session)
 		}
+		for _, role := range answer.Unreadable {
+			held = append(held, "unreadable: "+role.Project+"."+role.Role)
+		}
 		slices.Sort(held)
 		return held
 	}
 	whole := []string{string(native.RoleHoldersResultPage), "ses_1", "ses_2", "ses_3"}
-	unknown := []string{string(native.RoleHoldersResultUnavailable)}
+	named := []string{string(native.RoleHoldersResultPage), "ses_3", "unreadable: ACME.architect", "unreadable: ACME.reviewer", "unreadable: _.filler"}
 	var engines []*roleservice.Engine
 	for _, scene := range []struct {
 		name             string
@@ -168,9 +172,9 @@ func blockDoesNotOpen(t *testing.T, r *rig) {
 		brokenBringsCopy bool
 		want             []string
 	}{
-		{"it leads and brings the copy", broken, true, unknown},
+		{"it leads and brings the copy", broken, true, named},
 		{"it brings the copy and a healthy server leads", healthy, true, whole},
-		{"it leads and a healthy server brings the copy", broken, false, unknown},
+		{"it leads and a healthy server brings the copy", broken, false, named},
 	} {
 		t.Run(scene.name, func(t *testing.T) {
 			r.cluster.MoveStreamLeader(t, leasesStream, scene.leader)
@@ -209,5 +213,30 @@ func blockDoesNotOpen(t *testing.T, r *rig) {
 		if err := engine.Pass(testwait.Context(t)); err != nil {
 			t.Errorf("a pass once a healthy server leads: %v", err)
 		}
+	}
+}
+
+// The watch keeps the row of a lease whose newer one the leader cannot read, so that row can name a former holder.
+func TestTheCopyOfTheLeasesPassesNoOlderLeaseForOneThatTheLeaderCannotRead(t *testing.T) {
+	t.Parallel()
+	older, damaged := storetest.Record("older"), string(storetest.Record("damaged"))
+	conn := kvwatchtest.StartDamagedBucket(t, bus.RoleLeasesBucket, damaged,
+		[2]string{"ACME.architect", string(storetest.Record("held"))}, [2]string{"ACME.reviewer", damaged})
+	leases, err := rolestore.OpenBucket(testwait.Context(t), conn, bus.RoleLeasesBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, end, err := rolestore.FollowAfter(testwait.Context(t), leases, "ACME.reviewer", older, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(end)
+	copied := testwait.Until(t, "the copy to be whole beside the writes of one role", func() (map[string][]byte, bool) {
+		rolestoretest.Put(t, conn, bus.RoleLeasesBucket, "ACME.writer", storetest.Record("held"))
+		copied, err := all(testwait.Context(t))
+		return copied, err == nil
+	})
+	if value, named := copied["ACME.reviewer"]; !named || value != nil || len(copied) != 3 {
+		t.Errorf("the copy has %q, want three roles, with no value under ACME.reviewer", copied)
 	}
 }

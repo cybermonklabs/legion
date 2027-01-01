@@ -3833,7 +3833,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A header can also have the server delete other values before anybody judges it, so these stores allow no roll-up and no life of a single message.
   A key is deleted by a purge at the leader then, which leaves no marker and tells no watch.
   The list of held leases comes from a watch, which cannot tell a copied record from the record, so a process reads each new value of it once at the leader.
-  A watch says nothing of what its server cannot read either, so the leader's own list of the leases says which ones are missing, and one that the leader does not return leaves the whole list unknown.
+  A watch says nothing of what its server cannot read either, so the leader's own list of the leases says which ones are missing, and a role whose lease the leader does not return is named as one that nobody can read.
   The text of a lease or a link counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
   A group's record is spoiled if this release cannot read it (`roles.DecodeGroup`), so that none without a number hides the good one under it.
   One that a later release wrote is not spoiled: it stops the group, whatever lies under it.
