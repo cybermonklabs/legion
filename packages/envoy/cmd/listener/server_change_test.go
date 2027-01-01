@@ -10,7 +10,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/http/httptrace"
+	"net/http/httputil"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -109,17 +112,20 @@ type soakDisruption struct {
 }
 
 type serverChangeSoak struct {
-	cluster *testnats.Cluster
-	holder  *listenerProcess
-	sender  *listenerProcess
-	via     *listenerProcess
-	gates   []*testnats.Gate
-	standIn *natsgo.Conn
-	js      natsgo.JetStreamContext
-	streams natsgo.JetStreamContext
-	copied  []string
-	client  *http.Client
-	stopped chan struct{}
+	cluster          *testnats.Cluster
+	holder           *listenerProcess
+	sender           *listenerProcess
+	via              *listenerProcess
+	gates            []*testnats.Gate
+	standIn          *natsgo.Conn
+	js               natsgo.JetStreamContext
+	streams          natsgo.JetStreamContext
+	copied           []string
+	client           *http.Client
+	stopped          chan struct{}
+	plantListenPort  int
+	plantRecoveredAt time.Time
+	plantRefusals    int
 
 	dropped     chan time.Time
 	reconnected chan string
@@ -230,6 +236,7 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	s.startStandIn(t)
 	s.awaitStandInSeenBySenders(t)
 
+	s.startDelayedRefusal(t)
 	stopSending := make(chan struct{})
 	var senders sync.WaitGroup
 	sendStart := time.Now()
@@ -240,6 +247,11 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	moves := 2 * serverChangeDisruptionsOfEachKind
 	for move := range moves {
 		s.disrupt(t, move%2 == 0, move == moves/2)
+		if move == 0 {
+			s.mu.Lock()
+			s.plantRecoveredAt = time.Now()
+			s.mu.Unlock()
+		}
 		settledThrough = s.quietSending(t, settledThrough)
 	}
 	close(stopSending)
@@ -635,6 +647,35 @@ func (s *serverChangeSoak) sendEvery(kind int, stop <-chan struct{}) {
 	}
 }
 
+func (s *serverChangeSoak) startDelayedRefusal(t *testing.T) {
+	t.Helper()
+	upstream := &url.URL{Scheme: "http", Host: "127.0.0.1:" + strconv.Itoa(s.via.port)}
+	proxy := httputil.NewSingleHostReverseProxy(upstream)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		s.mu.Lock()
+		elapsed := time.Since(s.plantRecoveredAt)
+		refuse := !s.plantRecoveredAt.IsZero() && elapsed >= 2*time.Second && elapsed < 4*time.Second
+		if refuse {
+			s.plantRefusals++
+			if s.plantRefusals == 1 {
+				t.Logf("delayed refusal control: first HTTP 503 at %s", elapsed)
+			}
+		}
+		s.mu.Unlock()
+		if refuse {
+			http.Error(w, "delayed refusal after move 1", http.StatusServiceUnavailable)
+			return
+		}
+		proxy.ServeHTTP(w, req)
+	}))
+	t.Cleanup(server.Close)
+	port, err := strconv.Atoi(strings.TrimPrefix(server.URL, "http://127.0.0.1:"))
+	if err != nil {
+		t.Fatalf("read the delayed refusal control's listener port: %v", err)
+	}
+	s.plantListenPort = port
+}
+
 func (s *serverChangeSoak) publish(message *soakMessage) {
 	defer close(message.done)
 	kind := serverChangeKinds[message.kind]
@@ -650,7 +691,7 @@ func (s *serverChangeSoak) publish(message *soakMessage) {
 		s.mu.Unlock()
 	}
 	for attempt := 1; attempt <= 2; attempt++ {
-		status, answer, err := s.call(s.via.port, http.MethodPost, "/v1/messages/publish", body, serverChangeAttemptTimeout, wrote)
+		status, answer, err := s.call(s.plantListenPort, http.MethodPost, "/v1/messages/publish", body, serverChangeAttemptTimeout, wrote)
 		switch {
 		case err == nil && status == http.StatusOK:
 			message.failure = ""
@@ -762,6 +803,12 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 	var held *soakFrame
 	if registersAgain {
 		held = s.holdFrameBeforeDrop(t)
+	}
+	if len(s.disruptions) == 1 {
+		s.mu.Lock()
+		t.Logf("delayed refusal control: ended after %s with %d HTTP 503 responses", time.Since(s.plantRecoveredAt), s.plantRefusals)
+		s.plantRecoveredAt = time.Time{}
+		s.mu.Unlock()
 	}
 	for _, gate := range s.gates {
 		gate.Close()
