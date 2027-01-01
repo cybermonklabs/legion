@@ -852,7 +852,7 @@ bun_script_test(
 
 bun_test(
     name = "ratchets_test",
-    size = "small",
+    size = "medium",
     srcs = ["scripts/ratchets.test.ts"],
     bun_args = ["scripts/ratchets.test.ts"],
     data = [

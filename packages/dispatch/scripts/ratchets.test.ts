@@ -3,6 +3,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { withoutGitVariables } from "../web/scripts/census/git";
+import {
+  entriesOf,
+  judge,
+  type RatchetEntry,
+  type RatchetReader,
+  type Read,
+} from "../web/scripts/ratchets/ratchets";
 import biomeIgnore from "../web/scripts/ratchets/readers/biome-ignore";
 import biomeLimits from "../web/scripts/ratchets/readers/biome-limits";
 import eslintSuppressions from "../web/scripts/ratchets/readers/eslint-suppressions";
@@ -82,86 +89,114 @@ function staged(root: string, files: Record<string, string>) {
   return ratchets(root, ["--base", "HEAD"]);
 }
 
-describe("the ratchets command against a commit", () => {
-  const ONE = { rule: "zz", owner: "INFRA-1", key: "a" };
-
-  test("an unchanged tree prints one row per rule and owner with both counts, and passes", () => {
-    const root = repository({
-      [ENTRIES]: entries(ONE, { ...ONE, key: "b" }, { ...ONE, owner: null }),
-    });
-    const { status, output } = ratchets(root, ["--base", "HEAD"]);
-    expect(status).toBe(0);
-    expect(output).toContain("| zz-probe | zz | INFRA-1 | 2 | 2 | same |");
-    expect(output).toContain("| zz-probe | zz | none | 1 | 1 | same |");
-    expect(output).toContain("ratchets: PASS, 2 rows of 1 reader");
+describe("judge", () => {
+  const ONE: RatchetEntry = { rule: "zz", owner: "INFRA-1", key: "a" };
+  const read = (base: RatchetEntry[] | null, head: RatchetEntry[] | null): Read => ({
+    name: "zz-probe",
+    base,
+    head,
   });
 
-  test("a count above its base fails and names the rule", () => {
-    const root = repository({ [ENTRIES]: entries(ONE) });
-    const { status, output } = staged(root, { [ENTRIES]: entries(ONE, { ...ONE, key: "b" }) });
-    expect(status).toBe(1);
-    expect(output).toContain(
-      "fail (count above the base): zz-probe | zz | INFRA-1: base 1, head 2"
+  test("the same entries print one row per rule and owner with both counts, and pass", () => {
+    const list = [ONE, { ...ONE, key: "b" }, { ...ONE, owner: null }];
+    const { status, lines } = judge([read(list, list)], []);
+    expect(status).toBe(0);
+    expect(lines).toContain("| zz-probe | zz | INFRA-1 | 2 | 2 | same |");
+    expect(lines).toContain("| zz-probe | zz | none | 1 | 1 | same |");
+    expect(lines.at(-1)).toBe("ratchets: PASS, 2 rows of 1 reader, none above its base");
+  });
+
+  test("a count above its base fails and names the rule, move or no move", () => {
+    for (const moves of [[], ["tools/moves/registry/zz"]]) {
+      const { status, lines } = judge([read([ONE], [ONE, { ...ONE, key: "b" }])], moves);
+      expect(status).toBe(1);
+      expect(lines).toContain(
+        "fail (count above the base): zz-probe | zz | INFRA-1: base 1, head 2"
+      );
+    }
+  });
+
+  test("an entry with no equal at the base fails, unless a move applies", () => {
+    const moved = read([ONE], [{ ...ONE, key: "b" }]);
+    const still = judge([moved], []);
+    expect(still.status).toBe(1);
+    expect(still.lines).toContain(
+      "fail (entry with no equal at the base): zz-probe | zz | b: base 0, head 1"
     );
-  });
-
-  test("an entry with no equal at the base fails, unless the head adds a move", () => {
-    const root = repository({ [ENTRIES]: entries(ONE) });
-    const moved = staged(root, { [ENTRIES]: entries({ ...ONE, key: "b" }) });
-    expect(moved.status).toBe(1);
-    expect(moved.output).toContain("fail (entry with no equal at the base): zz-probe | zz | b");
-    const { status, output } = staged(root, { "tools/moves/registry/zz-probe/README.md": "zz\n" });
-    expect(status).toBe(0);
-    expect(output).toContain("move: applies, the head adds tools/moves/registry/zz-probe");
-  });
-
-  test("a move does not let a count grow", () => {
-    const root = repository({ [ENTRIES]: entries(ONE) });
-    const { status } = staged(root, {
-      [ENTRIES]: entries(ONE, { ...ONE, key: "b" }),
-      "tools/moves/registry/zz-probe/README.md": "zz\n",
-    });
-    expect(status).toBe(1);
+    expect(judge([moved], ["tools/moves/registry/zz"]).status).toBe(0);
   });
 
   test("a size above its base fails, and a smaller one passes", () => {
-    const root = repository({ [ENTRIES]: entries({ ...ONE, size: 400 }) });
-    const larger = staged(root, { [ENTRIES]: entries({ ...ONE, size: 401 }) });
+    const larger = judge([read([{ ...ONE, size: 400 }], [{ ...ONE, size: 401 }])], []);
     expect(larger.status).toBe(1);
-    expect(larger.output).toContain(
+    expect(larger.lines).toContain(
       "fail (size above the base): zz-probe | zz | a: base 400, head 401"
     );
-    expect(staged(root, { [ENTRIES]: entries({ ...ONE, size: 399 }) }).status).toBe(0);
+    expect(judge([read([{ ...ONE, size: 400 }], [{ ...ONE, size: 399 }])], []).status).toBe(0);
   });
 
-  test("a rule and key given twice while an entry of them has a size is refused and named", () => {
-    const root = repository({ [ENTRIES]: entries(ONE) });
-    const { status, output } = staged(root, {
-      [ENTRIES]: entries({ ...ONE, key: "k", size: 400 }, { ...ONE, key: "k", size: 500 }),
-    });
-    expect(status).toBe(2);
-    expect(output).toContain("the reader zz-probe gave 2 entries of the rule zz and the key k");
-  });
-
-  test("a reader that reads nothing at the base prints new and passes; one that reads nothing at the head fails", () => {
-    const root = repository({});
-    const fresh = staged(root, { [ENTRIES]: entries(ONE) });
+  test("a reader that read nothing at the base prints new and passes; nothing at the head fails", () => {
+    const fresh = judge([read(null, [ONE])], []);
     expect(fresh.status).toBe(0);
-    expect(fresh.output).toContain("| zz-probe | zz | INFRA-1 | - | 1 | new |");
-    const gone = repository({ [ENTRIES]: entries() });
-    git(gone, "rm", "-q", ENTRIES);
-    const { status, output } = ratchets(gone, ["--base", "HEAD"]);
-    expect(status).toBe(1);
-    expect(output).toContain(
+    expect(fresh.lines).toContain("| zz-probe | zz | INFRA-1 | - | 1 | new |");
+    const gone = judge([read([], null)], []);
+    expect(gone.status).toBe(1);
+    expect(gone.lines).toContain(
       "fail (reader read nothing at the head): zz-probe: base 0 entries, head null"
     );
   });
 
-  test("0 rules is UNKNOWN, and a bad command line or a ref that names no commit exits 2", () => {
+  test("0 rules is UNKNOWN", () => {
+    const { status, lines } = judge([read([], []), read(null, null)], []);
+    expect(status).toBe(2);
+    expect(lines.at(-1)).toContain("UNKNOWN");
+  });
+
+  test("entriesOf refuses one rule and key given twice while an entry of them has a size", async () => {
+    const reader: RatchetReader = {
+      name: "zz-probe",
+      read: async () => [
+        { ...ONE, key: "k", size: 400 },
+        { ...ONE, key: "k", size: 500 },
+      ],
+    };
+    await expect(entriesOf(reader, scratch(), "head")).rejects.toThrow(
+      "the reader zz-probe gave 2 entries of the rule zz and the key k over the head"
+    );
+  });
+});
+
+describe("the ratchets command against a commit", () => {
+  const ONE = { rule: "zz", owner: "INFRA-1", key: "a" };
+
+  test("an unchanged head prints its rows and passes", () => {
+    const { status, output } = ratchets(repository({ [ENTRIES]: entries(ONE) }), [
+      "--base",
+      "HEAD",
+    ]);
+    expect(status).toBe(0);
+    expect(output).toContain("| zz-probe | zz | INFRA-1 | 1 | 1 | same |");
+  });
+
+  test("a staged growth fails and names the rule", () => {
+    const root = repository({ [ENTRIES]: entries(ONE) });
+    const { status, output } = staged(root, { [ENTRIES]: entries(ONE, { ...ONE, key: "b" }) });
+    expect(status).toBe(1);
+    expect(output).toContain("fail (count above the base): zz-probe | zz | INFRA-1");
+  });
+
+  test("a staged registry directory is a move, so a new key passes", () => {
+    const root = repository({ [ENTRIES]: entries(ONE) });
+    const { status, output } = staged(root, {
+      [ENTRIES]: entries({ ...ONE, key: "b" }),
+      "tools/moves/registry/zz-probe/README.md": "zz\n",
+    });
+    expect(status).toBe(0);
+    expect(output).toContain("move: applies, the head adds tools/moves/registry/zz-probe");
+  });
+
+  test("a bad command line or a ref that names no commit exits 2", () => {
     const root = repository({ [ENTRIES]: entries() });
-    const none = ratchets(root, ["--base", "HEAD"]);
-    expect(none.status).toBe(2);
-    expect(none.output).toContain("UNKNOWN");
     expect(ratchets(root, ["--base"]).status).toBe(2);
     expect(ratchets(root, ["HEAD"]).status).toBe(2);
     const missing = ratchets(root, ["--base", "zz-no-such-ref"]);
@@ -177,7 +212,6 @@ describe("the ratchets command against a change base", () => {
     if (files !== undefined) {
       const staging = join(repository, "files");
       write(staging, files);
-      git(repository, "init", "-q");
       const tar = Bun.spawnSync(["tar", "-cf", join(repository, "files.tar"), "-C", staging, "."]);
       expect(tar.exitCode).toBe(0);
       rmSync(staging, { recursive: true });

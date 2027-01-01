@@ -516,6 +516,8 @@
           "(^|/)node_modules/@types/react-dom/",
           "^packages/dispatch/web/src/(components|theme)/",
           "^packages/dispatch/web/src/ui/",
+          "^@legion/design/ui(/|$)",
+          "^packages/design/src/ui/",
           "^packages/dispatch/web/src/.*/ui/",
           "Page\\.tsx?$"
         ]

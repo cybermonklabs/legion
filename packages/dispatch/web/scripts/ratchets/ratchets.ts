@@ -63,7 +63,7 @@ const USAGE = `usage: bun run ratchets -- --base <ref>, or bun run ratchets with
 
 type Side = "base" | "head";
 
-interface Read {
+export interface Read {
   readonly name: string;
   readonly base: readonly RatchetEntry[] | null;
   readonly head: readonly RatchetEntry[] | null;
@@ -178,7 +178,7 @@ function keyed(entries: readonly RatchetEntry[]): Map<string, Keyed> {
 
 // What reader gives over the tree at root; throws where the reader throws, and where it gives one
 // rule and key more than once while an entry of them has a size.
-async function entriesOf(reader: RatchetReader, root: string, side: Side) {
+export async function entriesOf(reader: RatchetReader, root: string, side: Side) {
   let entries: RatchetEntry[] | null;
   try {
     entries = await reader.read(root);
@@ -273,15 +273,19 @@ function tableOf(rows: readonly Row[]): string[] {
   ];
 }
 
-// Prints the move line, the table, the failures and the summary, and answers the exit status.
-function report(reads: readonly Read[], moves: readonly string[]): number {
+// The move line, the table, the failures and the summary over what each reader gave, where the
+// head adds the registry directories moves, and the exit status.
+export function judge(
+  reads: readonly Read[],
+  moves: readonly string[]
+): { status: number; lines: string[] } {
   const moved = moves.length > 0;
   const perReader = reads.map((read) => ({ read, rows: rowsOf(read) }));
   const rows = perReader.flatMap((each) => each.rows).sort(byRow);
   const failures = perReader.flatMap((each) => failuresOf(each.read, each.rows, moved));
   const readers = counted(reads.length, "reader", "readers");
   const counts = `${counted(rows.length, "row", "rows")} of ${readers}`;
-  const status = rows.length === 0 ? 2 : failures.length > 0 ? 1 : 0;
+  const status = failures.length > 0 ? 1 : rows.length === 0 ? 2 : 0;
   const summary = [
     `PASS, ${counts}, none above its base`,
     `FAIL, ${counted(failures.length, "failure", "failures")} over ${counts}`,
@@ -291,8 +295,7 @@ function report(reads: readonly Read[], moves: readonly string[]): number {
     ? `move: applies, the head adds ${moves.join(", ")}, so an entry with no equal at the base passes`
     : `move: does not apply, the head adds no directory under ${REGISTRY}`;
   const table = rows.length > 0 ? tableOf(rows) : [];
-  console.log([move, ...table, ...failures, `ratchets: ${summary}`].join("\n"));
-  return status;
+  return { status, lines: [move, ...table, ...failures, `ratchets: ${summary}`] };
 }
 
 async function compare(head: string, base: BaseTree, readers: readonly RatchetReader[]) {
@@ -307,7 +310,9 @@ async function compare(head: string, base: BaseTree, readers: readonly RatchetRe
       base: await entriesOf(reader, base.tree, "base"),
     });
   }
-  return report(reads, await movesOf(head, base.registry));
+  const { status, lines } = judge(reads, await movesOf(head, base.registry));
+  console.log(lines.join("\n"));
+  return status;
 }
 
 // Compares against a detached worktree of the commit ref names, which it removes.
