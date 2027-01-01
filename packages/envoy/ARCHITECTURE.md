@@ -3022,6 +3022,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A listener without a list judges such a copy too.
   An edge socket takes the scope subject only in the one form the relay writes, judges the copy's scope from it with that function, and strips every case of the header before its host.
 
+- A copy that fan-out stores is judged two times by `internal/visible`: `route` cuts its text when it is stored, and the read service judges the stored text again when it gives it out, since the reader's rights can have changed.
+  The stored text no longer says which project recorded a check's result or holds a changed ask, because it goes to the session as it is.
+  So the copy names those projects beside its text (`source_projects`), and only where fan-out knew all of them: without the list the second look takes them for unknown and keeps none of those results and asks.
+
 - The first-handling proof of a direct Send is two stream records that the listener writes apart from the Send, so either can land after the session asks Dispatch to accept the Send.
   The session's accept names in `Prefer: wait` how long it still waits, and Dispatch waits for the records until one second before that end and accepts nothing by them after it, because a session that has given up already shows the Send as a card.
   The session sends it on every try, and after a lost answer it asks again at the latest halfway to that end.
@@ -4143,9 +4147,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A copy with no sender produces no sender notice.
 
 - `internal/copyform` gives a message of the log the form in which every reader gets it: its id and digest, publisher, project and text, or the word that the text was too large.
-  A copy is judged two times: `route` cuts its text when it is stored, and the read service judges the stored text again when it gives it out, since the reader's rights can have changed.
-  The stored text no longer says which project recorded a check's result or holds a changed ask, because it goes to the session as it is.
-  So the copy names those projects beside its text (`source_projects`), and only where fan-out knew all of them: without the list the second look takes them for unknown and keeps none of those results and asks.
   Whoever shows a stored message takes the form from there, so a session that gets one message by mail and by a page of stored messages sees one id.
   It takes only a message that `copyrules.ReadStoredFrame` admitted, and makes a copy of no other.
   It imports no NATS and nothing of fan-out, and judges no reader: its caller says which text the reader may see.
