@@ -66,6 +66,19 @@ func judgedMixLine(t *testing.T, change func(*mixRecord)) (report, string) {
 	return rep, ""
 }
 
+// TestTheReportNamesItsWindow: REPORT.md's head gives the start, the end and the length of the window that the run was
+// judged in, so that a reader of the servers' own logs cuts them at the same times.
+func TestTheReportNamesItsWindow(t *testing.T) {
+	t.Parallel()
+	rep, _ := judgedMixLine(t, func(*mixRecord) {})
+	md := renderReportMarkdown(rep)
+	window := rep.Run.Window
+	want := "Window " + window.From.Format(time.RFC3339Nano) + " to " + window.To.Format(time.RFC3339Nano) + ", " + window.To.Sub(window.From).String() + " long"
+	if !window.To.After(window.From) || !strings.Contains(md, want) {
+		t.Errorf("REPORT.md does not say %q:\n%s", want, md[:min(len(md), 600)])
+	}
+}
+
 // TestTheMixLineNamesTheDayTheUploadSizesAreOf: REPORT.md's mix line and report.json's run name
 // how many uploads the run's upload sizes are drawn from, the window they are dated in on the copy
 // and the reason for that day. A summary from before the reason was recorded still names the
