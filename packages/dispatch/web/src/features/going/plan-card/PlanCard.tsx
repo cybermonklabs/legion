@@ -1239,6 +1239,13 @@ function PlanRowItem({
         {row.reason === undefined || row.state === "waiting" ? null : (
           <p className={`text-xs ${failed ? dangerText : textMutedOnSurfaceMuted}`}>{row.reason}</p>
         )}
+        {failed && row.retry !== true && model.replaced !== true ? (
+          <span>
+            <Button data-plan-instead="" onClick={model.toBox} variant="link">
+              Say what to do instead
+            </Button>
+          </span>
+        ) : null}
         {undoneInPart.map((message) => (
           <p className={`text-xs ${textMutedOnSurface}`} key={message}>
             {message}
