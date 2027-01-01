@@ -1493,6 +1493,162 @@ describe("a role that a Pi session holds", () => {
       afterTheStop: undefined,
     });
   });
+
+  const claimingOn = (scheduler: Scheduler, host: PiHost) => {
+    let claims = 0;
+    return async (role: string): Promise<boolean> => {
+      claims += 1;
+      const { pending } = await act(scheduler, host, `claim-${claims}`, () =>
+        host.tool("envoy_role_set", { role })
+      );
+      const isClaimed = pending.then(
+        ({ isError }) => isError !== true,
+        () => false
+      );
+      return await onItsClock(scheduler, host, `claim of ${role}`, isClaimed);
+    };
+  };
+
+  const unsubscribeLate = (listener: ListenerModel, body: string) =>
+    listener.fetchFor("late")("http://listener/v1/interests/unsubscribe", { method: "POST", body });
+
+  test.each(["moves to another role", "stops"] as const)(
+    "a role is free once the session %s, though the last claim of it landed without an answer",
+    async (end) => {
+      const sessionID = `ses_rows_unanswered_claim_${end.length}`;
+      const listener = createListenerModel();
+      const processes = useSimProcesses(listener, entry, { seed: 501 });
+      const { scheduler } = processes;
+      const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+        sessionID,
+        entries: [],
+      });
+      const claim = claimingOn(scheduler, host);
+      const beat = async (): Promise<void> => {
+        await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+        await takeDueTimers(scheduler, "p1");
+      };
+      expect(await claim(ROLE)).toBe(true);
+      await unsubscribeLate(
+        listener,
+        JSON.stringify({
+          session_id: sessionID,
+          client_instance_id: listener.roleClaim(ROLE)?.clientInstanceID,
+          topics: [ROLE_TOPIC],
+        })
+      );
+      expect(listener.roleClaim(ROLE)).toBeUndefined();
+
+      let isLosing = true;
+      let lost = 0;
+      listener.holdEvery(
+        ({ op }) => op === "claim",
+        "after-apply",
+        (hold) => {
+          if (!isLosing) return hold.release();
+          lost += 1;
+          hold.drop();
+        }
+      );
+      for (let each = 0; each < 3 && lost === 0; each += 1) await beat();
+      await scheduler.advance(30_000);
+      await takeDueTimers(scheduler, "p1");
+      isLosing = false;
+      await beat();
+      await beat();
+      const again = listener.roleClaim(ROLE)?.holder;
+
+      if (end === "stops") await onItsClock(scheduler, host, "shutdown", host.shutdown());
+      else expect(await claim("writer")).toBe(true);
+      await scheduler.settle();
+      const left = listener.roleClaim(ROLE)?.holder;
+      if (end !== "stops") await onItsClock(scheduler, host, "shutdown", host.shutdown());
+
+      expect({ isLost: lost > 0, again, left }).toEqual({
+        isLost: true,
+        again: sessionID,
+        left: undefined,
+      });
+    }
+  );
+
+  test.each([
+    ["a 408", 408],
+    ["a 429 after a try without an answer", 429],
+    ["a 503", 503],
+  ] as const)(
+    "a role that the session took back stays its own when the old hand-back lands late, where the repeat of that hand-back ended with %s",
+    async (_, status) => {
+      const sessionID = `ses_rows_repeat_${status}`;
+      const model = createListenerModel();
+      const handBacks: string[] = [];
+      const listener: ListenerModel = {
+        ...model,
+        fetchFor: (process) => {
+          const inner = model.fetchFor(process);
+          return Object.assign(
+            (...[input, init]: Parameters<typeof fetch>) => {
+              const body = typeof init?.body === "string" ? init.body : "";
+              if (String(input).endsWith("/unsubscribe") && body.includes("notifications.role.")) {
+                handBacks.push(body);
+              }
+              return inner(input, init);
+            },
+            { preconnect: fetch.preconnect }
+          );
+        },
+      };
+      const processes = useSimProcesses(listener, entry, { seed: 502 });
+      const { scheduler } = processes;
+      const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+        sessionID,
+        entries: [],
+      });
+      const claim = claimingOn(scheduler, host);
+      let answer: "none" | "status" | "real" = "none";
+      let tries = 0;
+      listener.holdEvery(
+        ({ op, topics }) =>
+          op === "unsubscribe" && topics.some((topic) => topic.startsWith("notifications.role.")),
+        "before-apply",
+        (hold) => {
+          if (answer === "real") return hold.release();
+          tries += 1;
+          if (answer === "none" || (status === 429 && tries === 1)) return hold.drop();
+          hold.fail(status);
+        }
+      );
+      try {
+        expect(await claim(ROLE)).toBe(true);
+        expect(await claim("writer")).toBe(true);
+        await scheduler.settle();
+        const old = handBacks.length;
+        answer = "status";
+        tries = 0;
+        const isClaimedWhileOpen = await claim(ROLE);
+        const open = handBacks.slice();
+        for (const body of open) await unsubscribeLate(listener, body);
+        answer = "real";
+        if (!isClaimedWhileOpen) expect(await claim(ROLE)).toBe(true);
+        for (const body of open) await unsubscribeLate(listener, body);
+
+        expect({
+          hadHandBack: old > 0,
+          hadRepeat: open.length > old,
+          isClaimedWhileOpen,
+          holder: listener.roleClaim(ROLE)?.holder,
+        }).toEqual({
+          hadHandBack: true,
+          hadRepeat: true,
+          isClaimedWhileOpen: false,
+          holder: sessionID,
+        });
+      } finally {
+        answer = "real";
+        await onItsClock(scheduler, host, "shutdown", host.shutdown());
+      }
+    }
+  );
 });
 
 describe("a follow that waits for its turn, and a topic that the agent asked for by its own name", () => {

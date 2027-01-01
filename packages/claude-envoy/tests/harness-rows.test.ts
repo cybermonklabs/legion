@@ -5,7 +5,11 @@ import {
   mockScheduledFileWatch,
   mockScheduledTimers,
 } from "@legion/envoy-client/test/harness-scheduler"
-import { type Arrival, createListenerModel } from "@legion/envoy-client/test/listener-model"
+import {
+  type Arrival,
+  createListenerModel,
+  type ListenerModel,
+} from "@legion/envoy-client/test/listener-model"
 import { readReplayState, replayStateFile } from "../src/replay-state"
 import { FakeNotifier, useScratchState } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
@@ -939,6 +943,121 @@ describe("a follow in a second process of the session, after the first process l
         }).toEqual({ written: 0, shown: 1 })
       } finally {
         await stopped(scheduler, claude, session)
+      }
+    },
+  )
+})
+
+describe("a role that a Claude session holds", () => {
+  test.each([
+    ["a 408", 408],
+    ["a 429 after a try without an answer", 429],
+    ["a 503", 503],
+  ] as const)(
+    "a role that the session took back stays its own when the old hand-back lands late, where the repeat of that hand-back ended with %s",
+    async (_, status) => {
+      const sessionID = `ses_rows_repeat_${status}`
+      const model = createListenerModel()
+      const handBacks: string[] = []
+      let instance = ""
+      const listener: ListenerModel = {
+        ...model,
+        fetchFor: (process) => {
+          const inner = model.fetchFor(process)
+          return Object.assign(
+            (...[input, init]: Parameters<typeof fetch>) => {
+              const body = typeof init?.body === "string" ? init.body : ""
+              instance ||= /"client_instance_id":"([^"]+)"/.exec(body)?.[1] ?? ""
+              if (String(input).endsWith("/unsubscribe") && body.includes("notifications.role."))
+                handBacks.push(body)
+              return inner(input, init)
+            },
+            { preconnect: fetch.preconnect },
+          )
+        },
+      }
+      const { scheduler, start } = scheduledClaude(listener, { seed: 601, product })
+      const first = start("p1", { offset: 1_000 })
+      const session = await started(scheduler, first, scratchState(), sessionID)
+      const onItsClock = <T>(what: string, pending: Promise<T>): Promise<T> =>
+        scheduler.drive(
+          `p1's ${what}`,
+          pending,
+          (choice) => choice.kind === "advance" || choicesOf("p1", "write", "timer")(choice),
+        )
+      let claims = 0
+      const claim = async (role: string): Promise<boolean> => {
+        claims += 1
+        const { pending } = await act(scheduler, first, `claim-${claims}-${role}`, () =>
+          session.whileClaiming(role, async () => {
+            const answer = await first.client.setRole({
+              sessionID,
+              role,
+              clientInstanceID: instance,
+            })
+            if (!answer.claimed) throw new Error(`held by ${answer.holder}`)
+            await session.rememberRole(role, undefined, answer.holderEpoch)
+          }),
+        )
+        return await onItsClock(
+          `claim of ${role}`,
+          pending.then(
+            () => true,
+            () => false,
+          ),
+        )
+      }
+      const late = (body: string) =>
+        listener.fetchFor("late")("http://listener/v1/interests/unsubscribe", {
+          method: "POST",
+          body,
+        })
+      let answer: "none" | "status" | "real" = "none"
+      let tries = 0
+      listener.holdEvery(
+        ({ op, topics }) =>
+          op === "unsubscribe" && topics.some((topic) => topic.startsWith("notifications.role.")),
+        "before-apply",
+        (hold) => {
+          if (answer === "real") return hold.release()
+          tries += 1
+          if (answer === "none" || (status === 429 && tries === 1)) return hold.drop()
+          hold.fail(status)
+        },
+      )
+      try {
+        expect(await claim("reviewer")).toBe(true)
+        expect(await claim("writer")).toBe(true)
+        for (let each = 0; each < 3 && handBacks.length === 0; each += 1) {
+          await onItsClock(
+            "wait",
+            new Promise((resolve) => first.process.run(() => setTimeout(resolve, 95_000))),
+          )
+        }
+        const old = handBacks.length
+        answer = "status"
+        tries = 0
+        const isClaimedWhileOpen = await claim("reviewer")
+        const open = handBacks.slice()
+        for (const body of open) await late(body)
+        answer = "real"
+        if (!isClaimedWhileOpen) expect(await claim("reviewer")).toBe(true)
+        for (const body of open) await late(body)
+
+        expect({
+          hadHandBack: old > 0,
+          hadRepeat: open.length > old,
+          isClaimedWhileOpen,
+          holder: listener.roleClaim("reviewer")?.holder,
+        }).toEqual({
+          hadHandBack: true,
+          hadRepeat: true,
+          isClaimedWhileOpen: false,
+          holder: sessionID,
+        })
+      } finally {
+        answer = "real"
+        await stopped(scheduler, first, session)
       }
     },
   )
