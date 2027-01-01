@@ -728,7 +728,7 @@ func TestAForwardWhoseNoticeFailsLeavesItsCopyUnconfirmed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read role %s's drain cursor: %v", role, err)
 	}
-	if want := (bus.KeptRoleCursor{ForwardUnconfirmed: kept.sequence}); released.Cursor != want {
+	if want := (bus.KeptRoleCursor{ForwardUnconfirmed: kept.sequence}); !reflect.DeepEqual(released.Cursor, want) {
 		t.Fatalf("the walk's release left the drain cursor %+v, want %+v: the copy named as one whose forward may have reached the holder", released.Cursor, want)
 	}
 }
