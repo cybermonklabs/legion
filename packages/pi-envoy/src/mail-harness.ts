@@ -246,6 +246,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
           delivery,
           mayBeRepeat: lines.length > 0,
           isCommand,
+          isNative: true,
         });
         const typed = host.typeInput(
           { messageId: id, body: [body, ...lines].join("\n"), mode },
