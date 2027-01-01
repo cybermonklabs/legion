@@ -200,6 +200,43 @@ func TestAWaitThatBeginsWhileTheDaemonAsksForTheTextsHoldsEachMessage(t *testing
 	}
 }
 
+func TestTheWaitInATaskOfAnotherIssueHoldsTheMessageToo(t *testing.T) {
+	t.Parallel()
+	r := newWaitingAgentRig(t)
+	const elsewhere = "OTHER-1"
+	waits, held := r.snapshot, r.snapshot.People.Waits[0].TaskWait
+	launches := []store.SavedTaskLaunch{r.other, {Session: held.Session,
+		TaskLaunch: claim.TaskLaunch{Issue: elsewhere, Task: held.Task, Attempt: held.Attempt, Launch: held.Launch}}}
+	away := errors.New("Dispatch returned 503")
+	for name, c := range map[string]struct {
+		issues map[string]dispatch.WorkflowSnapshot
+		errs   map[string]error
+		want   bool
+		err    error
+	}{
+		"the other issue has the wait": {issues: map[string]dispatch.WorkflowSnapshot{elsewhere: waits}, want: true},
+		"the team's issue is gone": {issues: map[string]dispatch.WorkflowSnapshot{elsewhere: waits},
+			errs: map[string]error{custodyTestIssue: &dispatch.Error{Status: 404, Code: "ISSUE_NOT_FOUND"}}, want: true},
+		"the other issue cannot be read":                             {errs: map[string]error{elsewhere: away}, err: away},
+		"the wait is in a task of the same name on the team's issue": {issues: map[string]dispatch.WorkflowSnapshot{custodyTestIssue: waits}},
+	} {
+		r.w.dispatch = &waitsByIssue{deadWaitDispatch: r.board, issues: c.issues, errs: c.errs}
+		if stands, err := r.w.declaredWaitStands(r.ctx, launches); stands != c.want || !errors.Is(err, c.err) {
+			t.Errorf("%s: a wait of the agent stands %t, %v; want %t, %v", name, stands, err, c.want, c.err)
+		}
+	}
+}
+
+type waitsByIssue struct {
+	*deadWaitDispatch
+	issues map[string]dispatch.WorkflowSnapshot
+	errs   map[string]error
+}
+
+func (d *waitsByIssue) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	return d.issues[issue], d.errs[issue]
+}
+
 type unreadWaits struct {
 	*deadWaitDispatch
 	err   error
