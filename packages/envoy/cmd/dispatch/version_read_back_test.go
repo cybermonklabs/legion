@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -287,7 +286,7 @@ func answerDifference(read versionRead, base, other versionAnswer, builds readin
 		case !carried:
 			return fmt.Sprintf("it carries no header %s, where the manifest's answer carries %q", name, baseHeader[name]), nil
 		case !slices.Equal(values, baseHeader[name]):
-			if builds == acrossBuilds && name == "Link" && namesTheSpecFormSuccessor(read.route, baseHeader[name], values) {
+			if builds == acrossBuilds && name == "Link" && namesTheSpecFormSuccessor(read, baseHeader[name], values) {
 				continue
 			}
 			return fmt.Sprintf("its header %s is %q, where the manifest holds %q", name, values, baseHeader[name]), nil
@@ -1124,7 +1123,6 @@ func TestPastVersionTreesDifferAcrossBuildsOnlyByTheOrdinaryBlocksIDsAndTheCompr
 	}
 }
 
-// Each route's answers vary on a request header that the previous release does not name.
 var gainedVary = map[string]string{
 	"GET /api/v1/issues/{key}/results": "Dispatch-Check-Applicability",
 	"GET /api/v2/issues/{key}/checks":  "Dispatch-Check-Applicability",
@@ -1161,6 +1159,7 @@ func TestPreviousComparisonAllowsOnlyTheVaryMemberThatARouteGained(t *testing.T)
 	}{
 		{"v1 gains one member", v1, acrossBuilds, more, body, true},
 		{"v2 gains one member", v2, acrossBuilds, more, body, true},
+		{"the gained member stands between two known ones", v2, acrossBuilds, []string{"Accept-Encoding", member, "Dispatch-Trees"}, body, true},
 		{"the read of several records gains the asks", reads, acrossBuilds, []string{"Accept-Encoding", "Dispatch-Trees", asks}, body, true},
 		{"the read of several records gains another route's member", reads, acrossBuilds, more, body, false},
 		{"same build changes", v2, oneBuild, more, body, false},
@@ -1214,19 +1213,19 @@ func TestReadBackComparesNoValueOfAHeaderThatEachAnswerGivesItsOwn(t *testing.T)
 	}
 }
 
-var specFormSuccessorLink = regexp.MustCompile(`^</api/v2/artifacts/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/spec-form>; rel="successor-version"$`)
-
-func namesTheSpecFormSuccessor(route string, previous, current []string) bool {
-	return route == "GET /api/v1/artifacts/{id}/spec-form" &&
+func namesTheSpecFormSuccessor(read versionRead, previous, current []string) bool {
+	successor, _, _ := strings.Cut(strings.Replace(read.target, "/api/v1/", "/api/v2/", 1), "?")
+	return read.route == "GET /api/v1/artifacts/{id}/spec-form" &&
 		slices.Equal(previous, []string{`</api/v2>; rel="successor-version"`}) &&
-		len(current) == 1 && specFormSuccessorLink.MatchString(current[0])
+		slices.Equal(current, []string{"<" + successor + `>; rel="successor-version"`})
 }
 
 func TestReadBackAllowsOnlyTheSpecFormSuccessorLink(t *testing.T) {
 	t.Parallel()
 	const route = "GET /api/v1/artifacts/{id}/spec-form"
 	const index = `</api/v2>; rel="successor-version"`
-	const successor = `</api/v2/artifacts/0b6f8d3e-5c1a-4f2e-9a7b-3d4c5e6f7a8b/spec-form>; rel="successor-version"`
+	const document, another = "0b6f8d3e-5c1a-4f2e-9a7b-3d4c5e6f7a8b", "1c7f9e4f-6d2b-4a3f-8b8c-4e5d6f7a8b9c"
+	const successor = `</api/v2/artifacts/` + document + `/spec-form>; rel="successor-version"`
 	for _, row := range []struct {
 		name, route string
 		builds      readingBuilds
@@ -1238,6 +1237,7 @@ func TestReadBackAllowsOnlyTheSpecFormSuccessorLink(t *testing.T) {
 		{"the route gains its successor", route, acrossBuilds, index, []string{successor}, `{"version":1}`, true},
 		{"same build changes", route, oneBuild, index, []string{successor}, `{"version":1}`, false},
 		{"different route", "GET /api/v1/artifacts/{id}/text", acrossBuilds, index, []string{successor}, `{"version":1}`, false},
+		{"the successor of another document", route, acrossBuilds, index, []string{strings.Replace(successor, document, another, 1)}, `{"version":1}`, false},
 		{"another successor", route, acrossBuilds, index, []string{strings.Replace(successor, "/spec-form", "/versions", 1)}, `{"version":1}`, false},
 		{"a second link", route, acrossBuilds, index, []string{successor, index}, `{"version":1}`, false},
 		{"the successor lost", route, acrossBuilds, successor, []string{index}, `{"version":1}`, false},
@@ -1246,7 +1246,7 @@ func TestReadBackAllowsOnlyTheSpecFormSuccessorLink(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			base := versionAnswer{status: http.StatusOK, body: []byte(`{"version":1}`), header: http.Header{"Content-Type": {"application/json"}, "Link": {row.previous}}}
 			current := versionAnswer{status: base.status, body: []byte(row.body), header: http.Header{"Content-Type": {"application/json"}, "Link": row.current}}
-			if difference, _ := answerDifference(versionRead{route: row.route}, base, current, row.builds); (difference == "") != row.equal {
+			if difference, _ := answerDifference(versionRead{route: row.route, target: "/api/v1/artifacts/" + document + "/spec-form?version=1"}, base, current, row.builds); (difference == "") != row.equal {
 				t.Errorf("comparison = %q, want equal %t", difference, row.equal)
 			}
 		})

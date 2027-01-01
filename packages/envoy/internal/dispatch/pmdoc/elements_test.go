@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -447,4 +448,27 @@ func BenchmarkWalk(b *testing.B) {
 		})
 	}
 	b.ReportMetric(float64(visited)/float64(b.N*nodes), "visits/node")
+}
+
+func TestLostElementsAreFoundInWorkProportionalToTheirCount(t *testing.T) {
+	t.Parallel()
+	const count = 300_000
+	line := func(html string) *Node {
+		parsed, err := Parse("a " + html + " b\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		element := parsed.Children[0].Children[1]
+		if element.Type != "html" {
+			t.Fatalf("%s is read as %q, want html", html, element.Type)
+		}
+		return &Node{Type: "paragraph", Children: slices.Repeat([]*Node{element}, count)}
+	}
+	held, quoted := inlineElements(line("<br>")), Spelling{elements: inlineElements(line("<wbr>"))}
+	if lost := LostElements(held, quoted, line("<hr>")); !slices.Equal(lost, held) {
+		t.Errorf("%d of %d elements are lost, want each of them", len(lost), len(held))
+	}
+	if lost := LostElements(held, Spelling{}, line("<br>")); len(lost) != 0 {
+		t.Errorf("%d elements that the new text holds are lost, want none", len(lost))
+	}
 }

@@ -7,8 +7,6 @@ package documents
 
 type DocumentSocketForTest = DocumentSocket
 
-const PremortemConvertRouteForTest = premortemConvertRoute
-
 type ResidentRoomsForTest = residentRooms
 
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it

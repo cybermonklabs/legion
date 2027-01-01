@@ -247,11 +247,12 @@ var (
 	IDAmbiguous = both(contracts.IDAmbiguous, http.StatusConflict, "An id prefix the request names matches several items and none exactly. The answer lists the candidates, and more of the id picks one.")
 	//carry:part identity_codes.go
 
-	// AsOfNotServed refuses an as_of sent to a row that holds no history (asOfGate), or a
-	// parameter that a read at a cut cannot answer (apiform.RefuseFormAtCut). A row whose query the
+	// AsOfNotServed refuses an as_of sent to a row that holds no history (asOfGate), a form of a
+	// read that a read at a cut cannot answer (apiform.RefuseFormAtCut), or a list at a cut of an
+	// agent's files that names no slug (refuseListWithoutSlugAtCut). A row whose query the
 	// decoder reads and that answers no past time refuses as_of as it refuses any key it does not
 	// declare (QueryKeyUnknown).
-	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest, "The read does not answer as_of, or it was sent with a parameter that a read at a cut cannot answer; send it without that parameter.")
+	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest, "The read does not answer as_of: send it without as_of. Or it answers as_of, but not in the form that the error names: send it without that parameter or value, and send a list of an agent's files with slug.")
 	//carry:part legion_codes.go
 
 	AnswerNotKept = statusFromCall(contracts.IdempotencyAnswerNotKept, "Answer Not Kept", "A repeat of a keyed write whose first answer is not replayed, for example because it was too large to keep or a delete has since ended what it names. It answers with the status that first answer had.")

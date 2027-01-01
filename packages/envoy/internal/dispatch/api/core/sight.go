@@ -77,6 +77,13 @@ func cachedViewerFrom(ctx context.Context, includeWriteScope bool) (model.Viewer
 	return lazy.Viewer, true
 }
 
+func withReadSight(ctx context.Context) context.Context {
+	if viewer, read := cachedViewerFrom(ctx, false); read {
+		return WithHeldViewer(ctx, viewer)
+	}
+	return ctx
+}
+
 func HoldListed(lazy *LazyViewer, token *model.Credential, viewer model.Viewer, listed string) {
 	lazy.listed.Store(&listed)
 	if access.SeesEveryRow(viewer) {
@@ -273,7 +280,7 @@ func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *s
 			named = append(named, finding.Issue)
 		}
 	}
-	hidden, err := HiddenIssueKeys(ctx, q, named)
+	hidden, err := HiddenIssueKeys(withReadSight(ctx), q, named)
 	if err != nil {
 		return nil, nil, SpecFormList{}, err
 	}

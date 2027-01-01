@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -152,7 +151,7 @@ func convertPremortem(ctx context.Context, database *store.Store, issue, artifac
 	var report documents.PremortemReport
 	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		var err error
-		report, _, err = documents.ConvertPremortem(ctx, tx, documents.PremortemConverter, documents.PremortemConverter, model.ServerReader, issue, artifact, entries, dryRun)
+		report, err = documents.ConvertPremortem(ctx, tx, issue, artifact, entries, dryRun)
 		return err
 	})
 	return report, err

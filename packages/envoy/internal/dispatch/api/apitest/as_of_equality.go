@@ -446,12 +446,14 @@ func MeInboxWindow(_ asof.Cut, then, asOf any) []string {
 	return problems
 }
 
-// AsOfDocumentsRemoved is how many documents each list of documents of the fixture loses after the cut.
+// AsOfDocumentsRemoved is how many documents the list of the fixture's parent issue and that of its project each
+// lose after the cut. The list of its child issue loses none.
 const AsOfDocumentsRemoved = 1
 
 // PageWindow sets the total of a page read at the cut to the one that a read as of the cut answers. A
 // document removed since the cut leaves its list and the list's total. So a page that holds the
-// whole list counts the elements left of it, and a page of a part counts AsOfDocumentsRemoved fewer.
+// whole list counts the elements left of it, and a page of a part, which is of the parent issue's or the
+// project's list, counts AsOfDocumentsRemoved fewer.
 func PageWindow(_ asof.Cut, then, _ any) []string {
 	page, _ := then.(map[string]any)
 	items, listed := page["items"].([]any)
