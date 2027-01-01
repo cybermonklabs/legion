@@ -1,6 +1,7 @@
 package workflowstore
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strconv"
@@ -397,24 +398,43 @@ func (w *TaskWorkflow) AwaitsJoinedApproval(source *TaskAttempt, pull *TaskPull)
 		slices.Contains(w.pullFacts(pull).carriedReceipts, source.Report.ID) && !w.HasJoinedApproval(pull, source.Report.ID)
 }
 
+type forwardMergeManualResultsKey struct{}
+
+// WithForwardMergeManualResults is ctx with DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on or off, as each
+// read of a task workflow from ctx applies it (forwardMergeAwaitsDecisions). The setting is the
+// server's, and every reader of the workflow that decides whether the merger may start must agree
+// on it: the routes, the check states settler, the merge bot gate and the notice passes each read
+// under a context that holds it (core.Deps.WorkflowContext). A context without it reads as off.
+func WithForwardMergeManualResults(ctx context.Context, on bool) context.Context {
+	return context.WithValue(ctx, forwardMergeManualResultsKey{}, on)
+}
+
+func forwardMergeManualResultsOf(ctx context.Context) bool {
+	on, _ := ctx.Value(forwardMergeManualResultsKey{}).(bool)
+	return on
+}
+
 // forwardMergeAwaitsDecisions applies R41 to the merger's check hold (PullChecksAllowMerge). With
 // DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, after a merge of the base into the pull request,
 // Dispatch counts no pass at an earlier head by itself: a check that CI does not run holds no
 // result at the new head until its decider records a new result or a carry (result-carries), and
 // the merger is that decider when it made the merge. So once the gate proved that the source's
 // receipt carries to this head (carriedReceipts) and either recorded the source's joined approval
-// there or kept its carry while such checks wait (keptReceipts), a scoped check with no CI case and
-// no result here does not hold the merger, also after a handoff or a restart: the merger gets its
-// task and can record the decision. The gate fails that check at this head and records no joined
-// approval until every check passed, so the protected write waits; with the setting on, the merge
-// bot's interim waiver of a check that names no branch and holds no result (NoBranchNoResult) no
-// longer lets such a check through either. The gate keeps a carry only with the setting on; with
-// it off, the rule needs the joined approval (R27). A recorded failure, a CI check that did not
-// pass, and a scope not yet published for this head still hold the merger.
+// there or, with the setting on, kept its carry while such checks wait (keptReceipts), a scoped
+// check with no CI case and no result here does not hold the merger, also after a handoff or a
+// restart: the merger gets its task and can record the decision. The gate fails that check at this
+// head and records no joined approval until every check passed, so the protected write waits; with
+// the setting on, the merge bot's interim waiver of a check that names no branch and holds no result
+// (NoBranchNoResult) no longer lets such a check through either. The gate keeps a carry only with
+// the setting on, and the rule counts a kept carry only while the setting is on, as the read's
+// context gives it (WithForwardMergeManualResults): with it off, also after it was on, the rule
+// needs the joined approval (R27), as when the setting was never on. A recorded failure, a CI check
+// that did not pass, and a scope not yet published for this head still hold the merger.
 func (w *TaskWorkflow) forwardMergeAwaitsDecisions(source *TaskAttempt, pull *TaskPull) bool {
 	facts := w.pullFacts(pull)
+	kept := w.forwardMergeManualResults && source.Report != nil && slices.Contains(facts.keptReceipts, source.Report.ID)
 	if source.Report == nil || pull.Head == source.Report.Commit || !slices.Contains(facts.carriedReceipts, source.Report.ID) ||
-		!w.HasJoinedApproval(pull, source.Report.ID) && !slices.Contains(facts.keptReceipts, source.Report.ID) {
+		!w.HasJoinedApproval(pull, source.Report.ID) && !kept {
 		return false
 	}
 	set := w.checkSet(w.pullCheckRepository(pull), pull.Head)

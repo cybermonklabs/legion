@@ -23,7 +23,11 @@ var ghWorkflowDispatches = regexp.MustCompile(`^(/repos/[^/]+/[^/]+)/actions/wor
 const ghRunsPage = 20
 
 type ghDispatch struct {
-	repo, workflow, ref string
+	repo, workflow, ref, path string
+}
+
+func (d *ghDispatch) branch() string {
+	return strings.TrimPrefix(strings.TrimPrefix(d.ref, "refs/heads/"), "refs/tags/")
 }
 
 const ghRunDetailsVersion = "2022-11-28"
@@ -99,11 +103,12 @@ func (w *ghKeyedWrites) declares(r *ghRelay, upstream *http.Request, dispatch *g
 	}); err != nil {
 		return false, err
 	}
-	if kept != nil {
-		return *kept, nil
-	}
 	if path == "" && (strings.HasSuffix(dispatch.workflow, ".yml") || strings.HasSuffix(dispatch.workflow, ".yaml")) {
 		path = ".github/workflows/" + dispatch.workflow
+	}
+	dispatch.path = path
+	if kept != nil {
+		return *kept, nil
 	}
 	if path == "" {
 		body, err := ghKeyedRead(r, upstream, http.MethodGet, dispatch.repo+"/actions/workflows/"+dispatch.workflow, nil)
@@ -117,6 +122,7 @@ func (w *ghKeyedWrites) declares(r *ghRelay, upstream *http.Request, dispatch *g
 			return false, errGhKeyedRead
 		}
 		path = read.Path
+		dispatch.path = path
 	}
 	body, err := ghKeyedRead(r, upstream, http.MethodGet,
 		dispatch.repo+"/contents/"+strings.ReplaceAll(url.PathEscape(path), "%2F", "/")+"?ref="+url.QueryEscape(dispatch.ref), nil)
@@ -249,7 +255,7 @@ func ghYAMLMember(mapping *yaml.Node, name string) *yaml.Node {
 }
 
 func (k *ghKeyedWrite) recoverDispatch(r *ghRelay, upstream *http.Request) (int, []byte, error) {
-	branch := strings.TrimPrefix(strings.TrimPrefix(k.dispatch.ref, "refs/heads/"), "refs/tags/")
+	branch := k.dispatch.branch()
 	created := ">=" + k.floor().UTC().Format(time.RFC3339)
 	type run struct {
 		ID           int64  `json:"id"`
