@@ -11,8 +11,6 @@ The lock order is learned from what runs, by the method of the Linux kernel's lo
 With `DISPATCH_LOCK_ORDER_RECORD` set to a directory, the registry of a test binary records each take of a traced connection with the classes that connection holds (`recorder_testhooks.go`).
 Only a build with the `testhooks` tag holds the recorder and the graph, so the production server has neither.
 A test binary that imports `store/storetest` hands the variable's value to the registry before its tests (`RecordTo`, in `storetest/lockorder.go`).
-Package `store`'s `TestMain` does the same for its tests.
-`.github/scripts/dispatch-lock-order.sh` runs the tests that take registry locks with that directory set, then the order tests over its records, and then checks that one planted inversion fails them.
 
 The order tests (`order_test.go`) read the records of that directory, build the graph of "taken after" between classes, and fail on each of these:
 
@@ -38,8 +36,17 @@ A class that a try took orders the takes after it, as any held class does.
 The recorder sees the holds of one connection.
 So a wait between two connections, through a row lock or a pool, is not in the graph.
 
-A create and a board PATCH that moves an issue take `issue-rank` before their owner locks (`boardrank.Lock`), so no cycle runs through `issue-rank`, and `KnownCycles` lists none.
-A cycle that a later change removes is listed in `KnownCycles` with the writes that close it, and the checks leave out the edge it names (`Exempt`) until that change lands.
+One cycle is known and listed in `KnownCycles`:
+
+- a create takes `owner-lock/project`, then `issue-rank`;
+
+- a board PATCH that moves an issue takes `issue-rank`, then `owner-lock/issue`;
+
+- an `/api/v1` read mark takes `owner-lock/issue`, then `owner-lock/project`.
+
+One project and one issue of it meet all three writes, so the cycle can deadlock.
+The change that `KnownCycles` names in `RemovedBy` removes the cycle at the board PATCH.
+`Order` and the checks take out that write's edge, `issue-rank` to `owner-lock/issue`.
 
 A write that takes one owner after another takes the project whose event it appends last, as `putThreadRead` takes its thread's owner and then the project's.
 A project document's upload, rename and removal take `project-artifacts` before `owner-lock/artifact` (`docs.LockProjectArtifacts`, then the document's owner lock), so no taker makes the reverse edge that would let two writes wait on each other.
@@ -56,7 +63,7 @@ A reversal that waits for that lock holds no deploy key, so the call in flight c
 
 A close that reads live checks takes its deploy advisory keys before any owner or row lock and locks no deploy row.
 Each closing step of a status change closes one issue in a transaction of its own, so it takes the keys of that issue's checks and gives them back at its commit.
-`PUT /api/v2/issues/{key}/state` closes its issues in one transaction, so it takes the keys of all their checks together, each key once: first the program-set key of each repository that needs one, in Go string order, then the program keys, repository by repository in Go string order.
+`PUT /api/v2/issues/{key}/state` closes its issues in one transaction, so it takes the keys of all their checks together: repository by repository in Go string order, and each key once.
 Where every live check of a repository names its program, the close takes the shared key of each, in Go string order.
 Where one names no program, the close takes the repository's program-set key exclusively, then the shared key of the sampled program if the repository has exactly one program.
 Such a check has no standing pass when the repository has no program or several programs.
@@ -106,10 +113,10 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `agent-artifacts`
 - `repository-default-branch`
 - `pull-request-link-read`
-- `issue-rank`
 - `owner-lock/artifact`
 - `owner-lock/issue`
 - `owner-lock/project`
+- `issue-rank`
 - `project-copies`
 - `document-room`
 - `spec-terms`
@@ -172,24 +179,18 @@ So each of these takes waits past the default: those of `access` (`access-group-
 Two of docs' waits lift the default the same way through `store`'s `QueueLockWait` rather than a take of this package: the owner lock that `lockArtifactOwner` takes through `store.HoldOwnerAndRead` (in a turn's opening it is a try, and the queue does the waiting), and the settlement's row fence (`lockSettlementFence`, a `for no key update` read of the document's block versions).
 A third, the lock of a project's documents (`project-artifacts`, through `LockProjectArtifacts`), lifts it through `store.LockAdvisory`, which is a try in a turn's opening too.
 Delivery's locks of a head write and of the pass over stored pull requests go the same way: `repository-default-branch` (through `LockRepositoryHeadWrites`, and exclusive in the write of the branch) and `pull-request-link-read` (through `lockHeadLinkReadOf` and `lockStoredPullRequestHeads`).
-A write of a project's proven-sessions setting takes `proven-sessions` exclusive the same way, through `store.LockAdvisory` in its turn's opening (access's `lockProvenSessions`); an issue's status or parent write takes it shared through this package (`LockProvenSessions`).
+A write of a project's proven-sessions setting takes `proven-sessions` exclusive the same way, through `store.LockAdvisory` in its turn's opening (access's `lockProvenSessions`); an issue's status or parent write takes it shared through `store.ExecLockWait` (core's `lockProvenSessionsShared`).
 The registry times no take that goes through `store`.
 
 - `delivery-change-log`: a group write, which only a `testhooks` build has, queues its take ahead of the write, on the write's own batch, and tracks it there (`Batch.Track`, through delivery's `queueLockChanges`), so the registry times the take and records its hold as it does for a take sent alone.
 
 - `document-room`: a settlement during the document service's shutdown waits for the room's lock at most 100 ms, under a `lock_timeout` of its own that it sets in a savepoint and gives back after the take, and answers an error while the lock stays held (`docs`' `lockSettlementCursor`); outside a shutdown a settlement waits for the lock as any take does.
 
-- `legion-fence-gate`: a daemon write's step before its commit takes it shared only where its transaction wrote at read committed (`LockLegionFenceGateIfWrote`, through `legion.TransactionStep`), in a batch beside its read of the fence.
-  Where it takes nothing, its statement answers no row, so the take answers no clock, observes no wait and records no hold and no take.
-
 - `search-coverage-counts`: the counts loop's fold and each group's recount take it inside a transaction of their own (`embedqueue`), each holding the lock through that whole transaction; the issue-state refresh before a recount takes no `search-coverage-counts` lock.
 
-In a turn's opening the queue tries each key that the opening takes, owners and advisory keys, in the mode in which the opening takes it, so each row that an opening takes lists a try in that mode (`Row.Tries`), a try that takes its key shared apart from one that takes it exclusive.
-`TestEveryKeyATurnOpeningTakesHasItsRowsTry` (`internal/textcheck`) reads `store`'s exported functions that call `lockAdvisories`, with each mode each of them passes there, and the modes of `store`'s owner lock levels (`ownerLockLevel`); then it reads each direct call of such a function in `internal/dispatch` and `cmd/dispatch`, in an opening or not, with the key it names, and fails for a row without a try in each mode in which it is taken.
 - A statement over keys of several takes: store's turn queue tries, or waits for, the keys of several takes of one row, or of the three owner rows together, in one statement, and learns which key was busy.
   It reads each take's keys from the take (`Take.Keys`): each `TakeKey` names its key in `Text`, the same for every spelling of it, and gives it in `SQL` as an advisory lock function's arguments, built from the row's key form, which takes the key the row's statements take (`TestEveryTakeKeyTakesItsRowsKey`).
   The registry builds the statement (`TryKeys`, `WaitKeys`) from the row's key form, over an array of the keys' inputs, so each row has one text for its wait and one for each mode it tries in, whatever the number of keys.
-  `Take.Keys`, `TryKeys` and `WaitKeys` serve transaction keys only: a session lock, such as an index build's key, is taken one registry take per key.
   The three owner rows share those texts: each row's key hashes the owner's kind and key (`issue:ACME-1`) under one namespace, so one statement binds and hashes that whole key, and takes an issue's, an artifact's and a project's keys together, as `owner_lock` does.
   A try takes its keys in the order given, in one mode, and goes on past a busy key; a row's exclusive try is the try its statements make, and its shared try a try of its statements that takes its key shared, as the owner rows, repository-default-branch and pull-request-link-read list.
   A wait sorts its keys by their numbers, the owner keys of the three rows together, exclusive before shared on equal numbers, in a materialized common table expression, which Postgres neither flattens nor reorders, and takes them in that order, exclusive and shared mixed.
@@ -214,7 +215,7 @@ In a turn's opening the queue tries each key that the opening takes, owners and 
 The registry times each take it sends (`timers.go`): `envoy_dispatch_advisory_lock_wait_seconds{lock}` and `envoy_dispatch_advisory_lock_hold_seconds{lock}`, labelled by the row's name alone.
 `cmd/dispatch` registers the timers (`Instrument`) before it opens the store, so the takes of its boot are timed too.
 A try, or a statement that embeds a take, sent on its own is timed by the client, from its send to its answer.
-A polled try (`PollTry`, which `store.pollSessionKey` sends) is the exception: its refused tries record nothing, and its grant records one wait from its first try's start through the grant, retry pauses included.
+A polled try (`PollTry`) is the exception: its refused tries record nothing, and its grant records one wait from its first try's start through the grant, retry pauses included.
 A try of several receipts' `ci-loss` keys (`TryCILosses`) times, holds and records the key of each receipt it answers.
 A select that embeds a try of `backlink-counts-ask` for each of its rows (`TryBacklinkCountsMarkedAsks`, `TryBacklinkCountsAsksToFill`) does the same for each ask it answers.
 Such a select holds only the keys of the rows it answers when it applies its try after its other conditions.

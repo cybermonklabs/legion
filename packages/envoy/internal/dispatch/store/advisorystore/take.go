@@ -173,20 +173,6 @@ func timedStatement(sql string) string {
 	return `select clock_timestamp(), * from (` + sql + ` offset 0) as taken`
 }
 
-// OwnerLocks takes the owner locks of keys (store.Owner.LockKey), of one or several kinds, in one
-// statement in mode: each key is timed, held and recorded as its own kind's row.
-func OwnerLocks(mode Mode, keys []string) Take {
-	t := take(&OwnerIssue, mode, Transaction, "", OwnerLockNamespace, keys)
-	t.keys, t.owners = keys, true
-	return t
-}
-
-func LockMachineLoginApprovals(email string, mode Mode) Take {
-	t := take(&MachineLoginApprovals, mode, Transaction, strings.ToLower(strings.Trim(email, " ")), email)
-	t.spelled = email
-	return t
-}
-
 func LockMigration() Take { return take(&Migration, Tried, Session, "", MigrationKey) }
 
 func ownerOf(key string) *Row {
@@ -254,15 +240,9 @@ func TryIssueRanks(projects []string) Take {
 	return t
 }
 
-func LockSpecTerms(root string) Take { return TakeOf(&SpecTerms, Exclusive, Transaction, root) }
-
 // LockLensKind takes the lock of lens kind id, as the catalogue's add does before it reads
 // whether it holds that id (graphstore.AddLensKind).
 func LockLensKind(id string) Take { return TakeOf(&LensKind, Exclusive, Transaction, id) }
-
-func LockPersonMarks(login string, mode Mode) Take {
-	return take(&PersonMarks, mode, Transaction, login, PersonMarksNamespace, login)
-}
 
 func LockDashboardAssets(mode Mode) Take {
 	return take(&DashboardAssets, mode, Transaction, "", DashboardAssetsName)
@@ -407,12 +387,6 @@ func TryGoingRuns(login string) Take {
 	return take(&GoingRuns, Tried, Transaction, login, login)
 }
 
-// LockExternalLink takes the link lock of one GitHub issue, named by link: its repository in
-// lower case, then '#' and its number.
-func LockExternalLink(link string) Take {
-	return take(&ExternalLink, Exclusive, Transaction, link, link)
-}
-
 // LockExternalIssueCreation serializes imports of the same external reference before their link reservation.
 func LockExternalIssueCreation(reference string) Take {
 	return take(&IssueCreateExternal, Exclusive, Transaction, reference, reference)
@@ -434,14 +408,6 @@ func LockMeaningVectorIndexBuild() Take {
 // LockMeaningGraphBuilds takes the meaning graph builds' key shared for the session.
 func LockMeaningGraphBuilds() Take {
 	return take(&MeaningGraphBuilds, Shared, Session, "", MeaningGraphBuildsKey)
-}
-
-// FillMeaningVectorsBatch calls meaning_vectors_fill_batch(limit), which tries the owner key of
-// each owner of its batch in SQL, untimed, and answers how many copies it wrote and whether the
-// fill is done or paused.
-func FillMeaningVectorsBatch(ctx context.Context, q RowQuerier, limit int) (written int64, done, paused bool, err error) {
-	err = q.QueryRow(ctx, meaningVectorsFillBatchSQL, limit).Scan(&written, &done, &paused)
-	return written, done, paused, err
 }
 
 // LockMergeBotStagingStart takes the lock of the start of repo's merge bot staging.

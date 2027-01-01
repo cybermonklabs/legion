@@ -261,7 +261,7 @@ var (
 	LegionFenceGate = Row{
 		Name: "legion-fence-gate", Key: pair(literal(int64(FenceGateNamespace)), hashInput("")),
 		Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "One project's Legion fence: a raise to a higher epoch holds it exclusive while it reads and writes the fence (legion.RaiseFence), so it waits for each daemon write that passed its check under an older epoch. Each daemon write's transaction that wrote at read committed holds it shared from its step before its commit (legion.TransactionStep), whose take takes it only in such a transaction, and in any other answers no row and records no take.",
+		Guards:        "One project's Legion fence: a raise to a higher epoch holds it exclusive while it reads and writes the fence (legion.RaiseFence), so it waits for each daemon write that passed its check under an older epoch. Each daemon write's transaction that wrote at read committed holds it shared from its step before its commit (legion.TransactionStep).",
 		ChanceMeeting: chance32 + " Two projects whose keys share a gate share their raises' waits and their writers' holds.",
 		KeyCapturedAt: "316a5f91",
 		Statements:    []Statement{{Exclusive, Transaction, fenceGateExclusive}, {Shared, Transaction, fenceGateIfWrote}},
@@ -375,7 +375,7 @@ var (
 		Guards:            "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads, the walk of stored merged pull requests (delivery.AttributePullRequests) and the binding of a plan's tasks to their pull requests each take it before they read the pull request's rows, so one commits before the other reads them.",
 		ChanceMeeting:     chance64,
 		KeyCapturedAt:     "7481eb71",
-		Statements:        []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}, {Tried, Transaction, pullRequestLinkReadSharedTry}, {Tried, Transaction, pullRequestLinkReadTry}},
+		Statements:        []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}, {Tried, Transaction, pullRequestLinkReadTry}, {Tried, Transaction, pullRequestLinkReadSharedTry}},
 		StatementCaptures: []StatementCapture{{Tried | Shared, Transaction, "e54d6530"}, {Tried, Transaction, "a2ce8e9a"}},
 	}
 	MergeWindowPostBudget = Row{
@@ -482,7 +482,7 @@ var (
 	}
 	// No take of this registry takes MeaningVectorsOwner's key: the functions that take it run in the
 	// triggers of embeddings, in the fill's batch, meaning_vectors_fill_batch, which
-	// FillMeaningVectorsBatch calls, in the marking of repeats, meaning_vectors_set_repeats, and in the
+	// store's FillMeaningVectorsBatch calls, in the marking of repeats, meaning_vectors_set_repeats, and in the
 	// delete of a hidden owner's copies, meaning_vectors_delete_copies, and a move of a project's
 	// vectors, the owner repair, the repeat pass and the stale sweep each try it in a statement of
 	// their own.
