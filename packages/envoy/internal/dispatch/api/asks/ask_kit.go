@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -16,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -42,14 +40,6 @@ func (k AskKit) Answer(w http.ResponseWriter, status int, body any) {
 
 func (k AskKit) Refuse(w http.ResponseWriter, r *http.Request, err error) {
 	k.WriteHandlerError(w, r, err)
-}
-
-func (k AskKit) LogUnread(r *http.Request, what string, code apicode.Code, err error) {
-	if core.BodyRefused(err) {
-		return
-	}
-	k.Log().Warn("dispatch: "+what+" could not be read",
-		append([]any{"operation", core.RouteName(r.Context()), "code", code.Name()}, apirefusal.LogFields(err)...)...)
 }
 
 func (k AskKit) Caller(r *http.Request) (askroutes.Caller, error) {
@@ -270,11 +260,6 @@ func (s *Server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 func (s *Server) putAskRewrite(w http.ResponseWriter, r *http.Request) {
 	input, body := core.V2Body[askroutes.AskRewriteInput](r), core.V2BodyBytes(r)
 	s.AskRoutes().PutRewrite(w, r, input, body, core.UndeclaredMembers(&input, body))
-}
-
-func (s *Server) rewriteAskWithInstructions(w http.ResponseWriter, r *http.Request) {
-	input, body := core.V2Body[askroutes.AskRewriteInput](r), core.V2BodyBytes(r)
-	s.AskRoutes().RewriteWithInstructions(w, r, input, body, core.UndeclaredMembers(&input, body))
 }
 
 func (s *Server) askIssue(r *http.Request) askroutes.Owner {

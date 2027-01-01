@@ -32,7 +32,7 @@ import (
 func openAnswerStream(t *testing.T, handler http.Handler, bounds httpanswer.Bounds, logger *slog.Logger, path string) (*bufio.Reader, *http.Response, <-chan time.Time) {
 	t.Helper()
 	server, closed := apitest.AnswerSocketServer(t, handler, httpanswer.Options{Bounds: bounds, Logger: logger})
-	response, err := http.ReadResponse(bufio.NewReader(apitest.SendAnswerRequest(t, server, path)), nil)
+	response, err := http.ReadResponse(bufio.NewReader(apitest.SendAnswerRequest(t, server, path, apitest.EventStream)), nil)
 	if err != nil || response.StatusCode != 200 {
 		t.Fatalf("stream %s = %v %v", path, response, err)
 	}
@@ -231,7 +231,7 @@ func TestHTTPAnswerModelDraftStreamOutlivesWholeAndCutsABlockedFrame(t *testing.
 			block.WriteString(line)
 		}
 	}
-	path := func(id string) string { return "/api/v2/asks/" + id + "/rewrites/stream" }
+	path := func(id string) string { return "/api/v2/asks/" + id + "/rewrite" }
 
 	setDraft(steady, "draft 0")
 	reader, _, _ := openAnswerStream(t, rig.Handler, bounds, logger, path(steady))

@@ -22,8 +22,6 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/issues/{key}/asks":                {postCall: v1PostCall("POST /api/v1/issues/{key}/asks")},
 	"POST /api/v2/artifacts/{id}/asks":              {postCall: v1PostCall("POST /api/v1/artifacts/{id}/asks")},
 	"POST /api/v2/artifacts/{id}/approval-requests": {postCall: v1PostCall("POST /api/v1/artifacts/{id}/approval-requests")},
-	"POST /api/v2/asks/{id}/instructed-rewrites":    {postCall: noObject},
-	"POST /api/v2/asks/{id}/rewrites":               {postCall: noObject},
 })
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
@@ -47,18 +45,9 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	"PATCH /api/v2/asks/{id}": {
 		{Name: "a reword made over words a later reword replaced", Change: refusalRewordOverOlderWords, Code: apicode.NodeChanged},
 	},
-	"POST /api/v2/asks/{id}/rewrites": {
-		{Name: "an ask id that is no UUID", Change: refusalPath("id", "not-a-uuid"), Code: apicode.AskIDInput},
-	},
-	"POST /api/v2/asks/{id}/instructed-rewrites": {
-		{Name: "an ask id that is no UUID", Change: refusalPath("id", "not-a-uuid"), Code: apicode.AskIDInput},
-	},
 	"PUT /api/v2/asks/{id}/rewrite": {
 		{Name: "an ask id that is no UUID", Change: refusalPath("id", "not-a-uuid"), Code: apicode.AskNotFound},
 		{Name: "instructions past their bound", Change: refusalBody("instructions", strings.Repeat("x", askroutes.MaxInstructions+1)), Code: apicode.CapExceeded},
-	},
-	"GET /api/v2/asks/{id}/rewrites/stream": {
-		{Name: "an ask id that is no UUID", Change: refusalPath("id", "not-a-uuid"), Code: apicode.AskIDInput},
 	},
 })
 

@@ -509,7 +509,7 @@ func TestADefinitionStreamRefusesAReaderWhoseProjectAccessWasRemoved(t *testing.
 		apitest.KeyedRequest(t, rig.Handler, http.MethodPost, path, input, apitest.ListedPerson, key), http.StatusCreated)
 	id := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, posted).ID
 	target := path + "/" + id
-	apitest.WantStatus(t, "the listed person subscribes", apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target+"/stream", nil, apitest.ListedPerson), http.StatusOK)
+	apitest.WantStatus(t, "the listed person subscribes", apitest.StreamRequest(t, rig.Handler, target, apitest.ListedPerson), http.StatusOK)
 	writeDraft := func(meaning string) {
 		t.Helper()
 		if _, err := rig.Database.Pool.Exec(t.Context(), `update definitions set finished_at = null, heartbeat_at = now(),
@@ -539,10 +539,10 @@ func TestADefinitionStreamRefusesAReaderWhoseProjectAccessWasRemoved(t *testing.
 	}
 	apitest.WantStatus(t, "the removed person cannot read the document",
 		apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/artifacts/"+rig.Private.Document, nil, apitest.ListedPerson), http.StatusNotFound)
-	for _, url := range []string{target + "/stream", target} {
-		apitest.WantStatus(t, "the removed person cannot read "+url,
-			apitest.DispatchRequest(t, rig.Handler, http.MethodGet, url, nil, apitest.ListedPerson), http.StatusNotFound)
-	}
+	apitest.WantStatus(t, "the removed person cannot open the stream again",
+		apitest.StreamRequest(t, rig.Handler, target, apitest.ListedPerson), http.StatusNotFound)
+	apitest.WantStatus(t, "the removed person cannot read the definition",
+		apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, apitest.ListedPerson), http.StatusNotFound)
 	if _, err := rig.Database.Pool.Exec(t.Context(), `update definitions set heartbeat_at = now() - interval '20 seconds' where id = $1`, id); err != nil {
 		t.Fatal(err)
 	}
