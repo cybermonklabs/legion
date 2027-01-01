@@ -52,14 +52,16 @@ Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md`, which th
 
 - Use the daemon Go build Job to run named Go tests and the guard scripts of `scripts/e2e` on the build cluster.
 
+- To try a change to Dispatch, the listener or the broker on running servers or in a browser, run `packages/envoy/scripts/dev-stack-pod.sh up <name>`: it starts [a stack of your own checkout](docs/testing/a-dispatch-of-your-own-branch.md), with no approval and no slot to wait for.
+
 ## Pull requests and merging
 
 - `CONTRIBUTING.md` holds the pull request process: the title, changelog fragments, the daemon API's version, Bun and the CI images and tools, `bun.lock` after a merge, and where deploys come from.
 
 ## Conventions
 
-- This repository is public: no name of the private infrastructure it deploys into (an account id, IAM role, secret-store id, bucket or alert channel) goes in a file, a path, a commit or a pull request.
-  Use placeholders (`example/<service>/<name>`), and make a value a live script needs a required input.
+- This repository is public: no credential (a token, key or password), no customer's name and no private code goes in a file, a path, a commit or a pull request.
+  Names of companies, repositories, hosts, buckets and cloud projects are not private.
 
 - For portability, require Theorem deployment resource identifiers as configuration wherever executable code or a deployment manifest needs them.
   Put examples or placeholders in the local test rig.

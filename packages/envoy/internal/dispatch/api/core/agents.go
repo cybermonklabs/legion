@@ -20,13 +20,15 @@ type AgentResponse struct {
 	LastActivity *string `json:"last_activity"`
 }
 
+// AnsweredRoster returns the listener's answer with every session, whoever asks, or answers the request
+// with why there is none. Its callers leave out the sessions that the caller of r may not see.
 func (s *Server) AnsweredRoster(w http.ResponseWriter, r *http.Request) (RouteRoster, bool) {
 	if s.Deps.Envoy == nil {
 		WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return RouteRoster{}, false
 	}
 
-	roster, err := s.ReadRouteRoster(r.Context())
+	roster, err := s.sendRouteRoster(r.Context()).whole(r.Context(), s, true)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return RouteRoster{}, false
