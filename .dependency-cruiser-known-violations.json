@@ -1862,19 +1862,7 @@
   {
     "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/components/list-pane/pane-selection.ts",
-    "to": "packages/dispatch/web/src/features/inbox/inbox-route.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list-pane/pane-selection.ts",
     "to": "packages/dispatch/web/src/features/inbox/inbox-row.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list-pane/pane-selection.ts",
-    "to": "packages/dispatch/web/src/features/inbox/list-row.ts",
     "owner": "INFRA-7732"
   },
   {
