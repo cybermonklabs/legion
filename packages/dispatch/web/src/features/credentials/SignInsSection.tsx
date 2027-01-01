@@ -1,4 +1,4 @@
-import type { PersonSignInResp } from "@legion/contracts";
+import type { PersonSignInResp } from "@legion/contracts/dispatch-api-v2";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { api, revokeSignInRequest } from "../../api/client";

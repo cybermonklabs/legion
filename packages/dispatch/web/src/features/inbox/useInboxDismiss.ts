@@ -13,6 +13,7 @@ import type { MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { inboxDismissByTypeRequest, inboxDismissRequest } from "../../api/client";
+import { withUnreadTaken } from "../../api/inbox-one-read";
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
@@ -28,7 +29,6 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { type KeptEnding, keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
-import { withUnreadTaken } from "./one-read";
 import { type InboxWriteScope, inboxWriteScope, inWriteScope } from "./write-scope";
 
 export interface InboxDismissRow {

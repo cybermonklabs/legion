@@ -1138,6 +1138,7 @@ function statesOfList(
       return {
         capabilities: agent.capabilities,
         dir: agent.dir,
+        ...(agent.from_record === undefined ? {} : { from_record: agent.from_record }),
         host: agent.host,
         last_seen: unresponsive ? agent.last_seen : null,
         machine_id: agent.machine_id,

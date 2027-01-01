@@ -3,10 +3,10 @@ import { useQuery } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { artifactQueryOptions } from "../../api/queries";
+import { useNearScreen } from "../../hooks/useQueriesOnScreen";
 import { pageMutedText } from "../../theme/shell-classes";
 import { approvalDocuments } from "../doc/approval-documents";
 import { documentItemPath } from "../refs/routes";
-import { useNearScreen } from "../shell/useQueriesOnScreen";
 import { ASK_APPROVAL_WORDS } from "./ask-body-words";
 import { authored, type TextMarks } from "./ask-text";
 

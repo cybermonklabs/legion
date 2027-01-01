@@ -304,7 +304,7 @@ test("a request for changes names the version its dialog was opened on until the
     await submitChanges(user);
     await waitFor(() => expect(served.sent.map(({ version }) => version)).toEqual(sent));
     expect((await dialog().findByRole("alert")).textContent).toBe(READ_THEN_REQUEST);
-    expect(title().getAllByRole("alert")).toHaveLength(1);
+    expect(title().queryByRole("alert", { hidden: true })).toBeNull();
     expect(dialog().getByLabelText("Reason")).toHaveValue(REASON);
   }
   expect(served.recorded).toEqual([]);

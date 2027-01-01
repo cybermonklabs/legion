@@ -1,5 +1,5 @@
-import type { LauncherCredentialResp } from "@legion/contracts";
 import { signInScopes } from "@legion/contracts/dispatch-api-constants";
+import type { LauncherCredentialResp } from "@legion/contracts/dispatch-api-v2";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { api, revokeMachineLoginRequest } from "../../api/client";

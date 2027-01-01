@@ -3075,6 +3075,41 @@ test("a direct message to a session whose capabilities hold no delivery mode war
   }
 });
 
+test("a plain message to a session known by its record alone, with no capabilities, goes as a Send with no warning", async () => {
+  const user = userEvent.setup();
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue(createdMessage);
+  const session: Agent = {
+    ...worker,
+    capabilities: [],
+    from_record: true,
+    state: "unresponsive",
+  };
+  const { view } = renderComposer({
+    agents: [session],
+    owner: { kind: "session", sessionId: "B" },
+  });
+
+  try {
+    const field = screen.getByLabelText("Comment");
+    await user.click(field);
+    await user.keyboard("{Control>}a{/Control}");
+    await user.paste("Ship it.");
+    expect(screen.queryByText(/so sending it records a failed attempt/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(createAgentMessage).toHaveBeenCalledWith(
+        "B",
+        { body: "Ship it.", delivery: "steer" },
+        keyedAttempt,
+        undefined
+      )
+    );
+  } finally {
+    view.unmount();
+    createAgentMessage.mockRestore();
+  }
+});
+
 for (const capabilities of [["aside"], ["aside", "btw"]]) {
   test(`a plain message to a session advertising ${capabilities.join(" and ")} goes as an Aside`, async () => {
     const user = userEvent.setup();

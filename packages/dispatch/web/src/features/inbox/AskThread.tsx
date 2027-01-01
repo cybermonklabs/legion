@@ -17,7 +17,9 @@ import {
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
+import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { useSending } from "../../hooks/useSending";
+import { appendToDraft, appendUploadText } from "../../lib/textarea-edit";
 import { textPrimaryOnSurface, textPrimaryOnSurfaceMuted } from "../../theme/classes";
 import {
   borderDefault,
@@ -42,8 +44,6 @@ import {
   type MentionFieldHandle,
   sharedDraftKey,
 } from "../conversation/MentionField";
-import { appendToDraft, appendUploadText } from "../conversation/textarea-edit";
-import { resetTextareaHistory } from "../conversation/textarea-history";
 import { AgentName, Avatar } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody } from "../refs/PostBody";

@@ -22,6 +22,7 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { api } from "../api/client";
+import { credentialPendingQuery } from "../api/credential-pending";
 import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { legionIssueQuery } from "../api/legion-issue";
 import { liveSocketFor } from "../api/live-socket";
@@ -29,7 +30,6 @@ import { GITHUB, inboxQuery, issueAsksQuery, issueDocumentAsksQuery } from "../a
 import * as queryClientModule from "../api/query-client";
 import { DispatchQueryClient } from "../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS } from "../api/query-refresh";
-import { credentialPendingQuery } from "../features/credentials/pending";
 import planningBody from "../features/dashboard/fixtures/legion-issue/planning.json";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { DeploymentResilience } from "../features/shell/DeploymentResilience";

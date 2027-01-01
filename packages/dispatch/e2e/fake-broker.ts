@@ -6,13 +6,10 @@ import {
   type CredentialPendingRow,
   type DecisionResponse,
   type DismissResponse,
-  type LauncherCredentialResp,
-  type LauncherCredentialsResponse,
-  type PersonSignInResp,
-  type PersonSignInsResponse,
   type RecordResponse,
   type StateResponse,
 } from "@legion/contracts";
+import type { LauncherCredentialResp, PersonSignInResp } from "@legion/contracts/dispatch-api-v2";
 import {
   type ExchangeState,
   emptyExchangeState,
@@ -346,7 +343,7 @@ const server = Bun.serve({
     }
     if (request.method === "GET" && url.pathname === "/v1/launcher-credentials") {
       const approver = url.searchParams.get("approver");
-      const body: LauncherCredentialsResponse = {
+      const body: { credentials: LauncherCredentialResp[] } = {
         credentials: state.launcherCredentials
           .filter(
             (row) =>
@@ -468,7 +465,7 @@ const server = Bun.serve({
       if ((person ?? "") === "") {
         return brokerError(400, "PERSON_REQUIRED", "person is required");
       }
-      const body: PersonSignInsResponse = {
+      const body: { signins: PersonSignInResp[] } = {
         signins: liveSignIns()
           .filter((row) => row.person === person)
           .map(({ person: _, ...row }) => row),

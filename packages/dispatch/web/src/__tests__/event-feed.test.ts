@@ -9,6 +9,7 @@ import {
 } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
+import { hasPendingAskThreadInvalidation } from "../api/ask-thread-freshness";
 import { api } from "../api/client";
 import { subscribeReload } from "../api/event-compatibility";
 import {
@@ -42,7 +43,6 @@ import {
   userStateQuery,
 } from "../api/queries";
 import { ownQuery, refreshQueries } from "../api/query-refresh";
-import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
 import { knownSessionQuery } from "../features/refs/known-sessions";

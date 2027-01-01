@@ -11,7 +11,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressWithoutConnection } from "../../__tests__/held-press";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
-import { PERSON_PATH } from "../../app-route-paths";
+import { PERSON_PATH } from "../../lib/app-route-paths";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { PersonPage } from "./PersonPage";
