@@ -29,6 +29,10 @@ const (
 	kindsRestatement          = "20261222162113_component_depends_kind"
 )
 
+// graphEdgesFromFacts is the migration after which the documents of a comment and of an ask and the
+// followers of an ask come from the tuples alone.
+const graphEdgesFromFacts = 20270101000300
+
 // The ids of the rows writeEveryGraphEdgesArm writes that the tests read back.
 const (
 	restatedSpec            = "aaaaaaaa-0000-4000-8000-000000000001"
@@ -91,6 +95,7 @@ func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 		}
 		defer tx.Rollback(ctx)
 		writeEveryGraphEdgesArm(t, tx)
+		stateTheFactsOfEveryRow(t, tx)
 		edges := graphEdgeAnswers(t, tx)
 		requireGraphEdgeRelationships(t, edges)
 		return edges
@@ -109,7 +114,7 @@ func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 func TestTheKindsRestatementAnswersWhatTheProbeRestatementAnswered(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openTestStore(t)
+	database := openMigratedTestStore(t, migrationBefore(t, graphEdgesFromFacts))
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
@@ -129,6 +134,73 @@ func TestTheKindsRestatementAnswersWhatTheProbeRestatementAnswered(t *testing.T)
 	}
 }
 
+func TestTheViewFromTheFactsAnswersWhatTheViewBeforeItAnswered(t *testing.T) {
+	t.Parallel()
+	database := openMigratedTestStore(t, migrationBefore(t, graphEdgesFromFacts))
+	text, _ := migrationText(t, database, graphEdgesFromFacts)
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+	writeEveryGraphEdgesArm(t, tx)
+	stateTheFactsOfEveryRow(t, tx)
+	read := func() (edges []string, rights string, kinds map[string]int) {
+		t.Helper()
+		answers := graphEdgeAnswers(t, tx)
+		requireGraphEdgeRelationships(t, answers)
+		kinds = map[string]int{}
+		for _, edge := range answers {
+			edges = append(edges, strings.Join(edge.identity[:], " ")+" "+edge.provenance)
+			kinds[edge.identity[0]+" "+edge.identity[2]+" "+edge.identity[3]]++
+		}
+		if err := tx.QueryRow(t.Context(), `
+			select concat_ws(' ', relowner::regrole, relacl, reloptions) from pg_class where oid = 'public.graph_edges'::regclass`).Scan(&rights); err != nil {
+			t.Fatal(err)
+		}
+		return edges, rights, kinds
+	}
+	before, rightsBefore, kinds := read()
+	if _, err := tx.Exec(t.Context(), text); err != nil {
+		t.Fatalf("replace the view: %v", err)
+	}
+	after, rightsAfter, _ := read()
+	if !slices.Equal(before, after) {
+		t.Errorf("the view answered %d edges and answers %d\nonly before: %q\nonly after: %q",
+			len(before), len(after), rowsMissingFrom(before, after), rowsMissingFrom(after, before))
+	}
+	if rightsAfter != rightsBefore {
+		t.Errorf("the owner, the rights and the options of the view are\n%s\nwant\n%s", rightsAfter, rightsBefore)
+	}
+	requireEveryGraphEdgesArmAnswers(t, tx)
+	t.Logf("%d edges compared, by kind: %v", len(before), kinds)
+}
+
+// stateTheFactsOfEveryRow gives each comment, each ask and each follower that names no node its node
+// and its facts, as 20270101000200 finds them in a database that it accepts.
+func stateTheFactsOfEveryRow(t *testing.T, tx pgx.Tx) {
+	t.Helper()
+	if _, err := tx.Exec(t.Context(), `
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		select item.kind, item.id::text, item.kind, 'project', 'live', item.created_at, item.author, 0
+		from (select 'comment' as kind, id, created_at, author from comments where node_kind is null
+			union all select 'ask', id, created_at, author from asks where node_kind is null) item;
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		select item.kind, item.id::text, stated.relation, 'artifact', document.ref_key, item.created_at, item.author, 0
+		from (select 'comment' as kind, id, created_at, author, (anchor ->> 'artifact_id')::uuid as quoted, artifact_id from comments where node_kind is null
+			union all select 'ask', id, created_at, author, coalesce(block_artifact_id, (anchor ->> 'artifact_id')::uuid), artifact_id
+			from asks where node_kind is null) item
+		cross join lateral (values ('anchored_to', item.quoted), ('owned_by', item.artifact_id)) stated (relation, document)
+		join artifacts document on document.id = stated.document;
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		select 'ask', ask_id::text, 'followed_by', 'session', session_id, since, '{}', 0 from ask_followers where node_kind is null;
+		update comments set node_kind = 'comment', node_address = id::text where node_kind is null;
+		update asks set node_kind = 'ask', node_address = id::text where node_kind is null;
+		update ask_followers set node_kind = 'ask', node_address = ask_id::text where node_kind is null`); err != nil {
+		t.Fatalf("state the facts of the rows that name no node: %v", err)
+	}
+}
+
 func requireGraphEdgeRelationships(t *testing.T, edges []graphEdgeAnswer) {
 	t.Helper()
 	for _, row := range [][5]string{
@@ -138,8 +210,7 @@ func requireGraphEdgeRelationships(t *testing.T, edges []graphEdgeAnswer) {
 		{"block", restatedStoredBlock, "depends_on", "issue", "CORE-1"},
 		{"comment", restatedStoredAnchored, "anchored_to", "artifact", "CORE-1/spec"},
 		{"comment", restatedStoredOwned, "owned_by", "artifact", "CORE/notes"},
-		// An ask's relations, from the tuple arm for the ask whose row names its node and from
-		// the asks and ask_followers arms for the asks whose rows name none.
+		// An ask's relations.
 		{"ask", restatedStoredAsk, "anchored_to", "artifact", "CORE/notes"},
 		{"ask", restatedStoredAsk, "owned_by", "artifact", "CORE/notes"},
 		{"ask", restatedStoredAsk, "followed_by", "session", restatedStoredFollower},
