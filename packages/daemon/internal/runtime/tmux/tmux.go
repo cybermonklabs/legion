@@ -44,6 +44,7 @@ type Options struct {
 	DaemonURL               string
 	EnvoyURL                string
 	NatsURLs                []string
+	NativeNatsURLs          []string
 	DispatchURL             string
 	DispatchTokenFile       string
 	DispatchTokenBroker     bool
@@ -86,6 +87,7 @@ type Runtime struct {
 	daemonURL               string
 	envoyURL                string
 	natsURLs                []string
+	nativeNatsURLs          []string
 	dispatchURL             string
 	dispatchToken           string
 	newGitHubBundles        func() *appauth.Bundles
@@ -245,6 +247,7 @@ func New(opts Options) (*Runtime, error) {
 		daemonURL:               opts.DaemonURL,
 		envoyURL:                opts.EnvoyURL,
 		natsURLs:                opts.NatsURLs,
+		nativeNatsURLs:          opts.NativeNatsURLs,
 		dispatchURL:             opts.DispatchURL,
 		dispatchToken:           opts.DispatchTokenFile,
 		newGitHubBundles:        opts.GitHubBundles,
