@@ -5,8 +5,10 @@ body: |-
   record of that move was damaged, the listener kept the record from before the move and showed the session's id
   and topics to callers who may not see the project. A lookup of such a session now answers them 503, and the
   lists of sessions and of interests leave it out. Callers who may see every session still get the old record.
+  A message to such a session, once it has stopped, answers 503 too, also to a caller who may see its project.
   This lasts only as long as the record stays damaged: until it is written again, or is gone when the listener
-  next reads the whole bucket. The listener's WARN names the bucket and the key to repair.
+  next reads the whole bucket. The session cannot write it again by itself: each of its registrations answers
+  503 `answer_unrecorded`. The listener's WARN names the bucket and the key to repair.
 time: 2027-01-01T15:20:00Z
 custom:
   Issue: INFRA-7052
