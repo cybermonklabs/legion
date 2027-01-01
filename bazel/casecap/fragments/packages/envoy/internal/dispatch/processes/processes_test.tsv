@@ -18,7 +18,6 @@
 ["TestKeywordRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas"]	300
 ["TestLiveCountsAHeartbeatWithinFifteenSecondsOfTheDatabaseClock"]	300
 ["TestLiveGoingRunShapeSerializesWithRegistration"]	300
-["TestMergeableBarrierFollowsRegistryAdmissionAndCleanup"]	300
 ["TestNarrowingKeywordVersionsNamesTheLiveProcessesOfThisBuild"]	300
 ["TestPruneAnswersTheProcessRowsItDeletesWithTheirVersionFormsRows"]	300
 ["TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes"]	300
