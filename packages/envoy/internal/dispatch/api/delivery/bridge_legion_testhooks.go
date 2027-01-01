@@ -3,7 +3,6 @@
 package delivery
 
 import (
-	"context"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -48,9 +47,7 @@ var GateReaderReturnUncarriedTaskHeadsForTest = (*GateReader).returnUncarriedTas
 
 var GateReaderSettleJoinedTaskMergesForTest = (*GateReader).settleJoinedTaskMerges
 
-func GateReaderReadJoinedBaseTipForTest(g *GateReader, ctx context.Context, issue, repo, branch string) (string, error) {
-	return g.readJoinedBaseTip(ctx, repo, branch, time.Now())
-}
+var GateReaderReadJoinedBaseTipForTest = (*GateReader).readJoinedBaseTip
 
 func HeadStatesPullChecksForTest(v *headStates) *[]workflowstore.PullCheckScope { return &v.pullChecks }
 

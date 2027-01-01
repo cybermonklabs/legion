@@ -1393,8 +1393,8 @@ func (h *Harness) PushMain(before, after string) {
 }
 
 // MoveMain moves the head of the default branch that the fake GitHub answers to head and delivers
-// no push, as GitHub moves the branch of a repository that the merge window does not read: no push
-// of it reaches Dispatch.
+// no push. For a repository that the merge window does not read, Dispatch records no head of that
+// branch from its pushes, so a test of one needs none.
 func (h *Harness) MoveMain(head string) {
 	h.t.Helper()
 	h.GitHub.mu.Lock()

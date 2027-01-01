@@ -71,11 +71,7 @@ type RunLaunch struct {
 	Placement               *report.Placement
 	EndResult               string
 	ReadinessRevision       int64
-	// DefaultHead is the head of the placement repository's default branch that Dispatch read from
-	// GitHub before the launch's transaction, or "" where it read none. A first launch takes it as
-	// its review base where neither its pull request nor the merge window gives one
-	// (ConfirmTaskLaunch). It is not stored apart from that base.
-	DefaultHead string
+	DefaultHead             string
 }
 
 const launchColumns = `run_id::text, session, binding_id::text, launch, start_no, retired, coalesce(end_result, ''), coalesce(readiness_revision, 0), durable_reports`

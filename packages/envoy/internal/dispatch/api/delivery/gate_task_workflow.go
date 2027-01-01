@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -200,23 +201,14 @@ func (g *GateReader) settleJoinedTaskMerges(ctx context.Context, issue string) e
 	return err
 }
 
-// settleJoinedTaskMergesOnce settles each stored pull request of issue on its repository's default
-// branch. The base of a gate read is the merge window's base_sha of the repository, and, for a
-// repository that the window does not read, the head of its default branch that GitHub answers
-// now, which readJoinedBaseTip records first as the newest commit of that branch that Dispatch
-// knows: recordTaskCarry, confirmJoinedApproval and the workflow's open-pull carry read
-// (store.RecordedDefaultBranchTip) compare a carry with it, as they compare one with base_sha
-// inside the window. No push of that branch reaches Dispatch, so a carry there stands at the head
-// that a settle read last until a later settle reads another.
 func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue string) error {
 	type candidate struct {
 		repo, head, base, branch string
 		number                   int
 		outside                  bool
-		readAt                   time.Time
 	}
 	rows, err := g.S.Deps.Store.Pool.Query(ctx, `
-		select h.repo, h.head_sha, coalesce(r.base_sha, ''), h.base_ref, h.number, r.repo is null, clock_timestamp()
+		select h.repo, h.head_sha, coalesce(r.base_sha, ''), h.base_ref, h.number, r.repo is null
 		from pull_request_heads h
 		left join merge_window_repositories r on r.repo = lower(h.repo)
 		left join repository_default_branches b on b.repo = lower(h.repo)
@@ -229,7 +221,7 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 	}
 	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
 		var c candidate
-		err := row.Scan(&c.repo, &c.head, &c.base, &c.branch, &c.number, &c.outside, &c.readAt)
+		err := row.Scan(&c.repo, &c.head, &c.base, &c.branch, &c.number, &c.outside)
 		return c, err
 	})
 	if err != nil || len(candidates) == 0 {
@@ -244,6 +236,7 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 		return nil
 	}
 	openJoined := legionkit.HasJoinedMerge(w)
+	var unread error
 	for _, c := range candidates {
 		pull := w.Pull(c.repo, c.number)
 		if pull == nil || pull.Head != c.head {
@@ -281,28 +274,30 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 		}
 		base := c.base
 		if c.outside {
-			if base, err = g.readJoinedBaseTip(ctx, c.repo, c.branch, c.readAt); err != nil {
-				return err
+			var err error
+			if base, err = g.readJoinedBaseTip(ctx, issue, c.repo, c.branch); err != nil {
+				unread = errors.Join(unread, fmt.Errorf("read the head of %s's %s: %w", c.repo, c.branch, err))
+				continue
 			}
 		}
 		if _, err := g.ResultsAt(ctx, issue, c.head, c.repo, base, c.number); err != nil {
 			return err
 		}
 	}
-	return nil
+	return unread
 }
 
-// readJoinedBaseTip reads the head of branch, the default branch of repo, a repository that the
-// merge window does not read, from GitHub, and records it as the newest commit of that branch that
-// Dispatch knows (workflow_task_readiness_base_tips), unless a read that started after readAt, the
-// start of this one, recorded another. It answers the head it read.
-func (g *GateReader) readJoinedBaseTip(ctx context.Context, repo, branch string, readAt time.Time) (string, error) {
+func (g *GateReader) readJoinedBaseTip(ctx context.Context, issue, repo, branch string) (string, error) {
 	owner, name, ok := strings.Cut(repo, "/")
 	if !ok {
 		return "", fmt.Errorf("read the default branch's head: %q is not a repository", repo)
 	}
 	token, err := g.contentsToken(ctx, owner, name, repo)
 	if err != nil {
+		return "", err
+	}
+	var readAt time.Time
+	if err := g.S.Deps.Store.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&readAt); err != nil {
 		return "", err
 	}
 	tip, err := g.S.Deps.GitHub.Branch(ctx, token, owner, name, branch)
@@ -312,12 +307,27 @@ func (g *GateReader) readJoinedBaseTip(ctx context.Context, repo, branch string,
 	if !commitid.Valid(tip) {
 		return "", fmt.Errorf("GitHub answered %q as the head of %s's %s, which is not a commit", tip, repo, branch)
 	}
-	_, err = g.S.Deps.Store.Pool.Exec(ctx, `
-		insert into workflow_task_readiness_base_tips as held (repo, base_ref, sha, observed_at)
-		values (lower($1), $2, $3, $4)
-		on conflict (repo, base_ref) do update set sha = excluded.sha, observed_at = excluded.observed_at
-		where held.observed_at < excluded.observed_at`, repo, branch, tip, readAt)
-	return tip, err
+	tx, err := g.S.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	repo = strings.ToLower(repo)
+	moved, err := delivery.RecordTaskBaseTip(ctx, tx, repo, branch, tip, readAt)
+	if err != nil {
+		return "", err
+	}
+	if moved {
+		if err := delivery.OweOpenTaskPullIssues(ctx, tx, repo, branch, issue); err != nil {
+			return "", err
+		}
+	}
+	var held string
+	if err := tx.QueryRow(ctx, `select sha from workflow_task_readiness_base_tips where repo = $1 and base_ref = $2`,
+		repo, branch).Scan(&held); err != nil {
+		return "", err
+	}
+	return held, tx.Commit(ctx)
 }
 
 // settleMergedJoinedInputs proves, after the protected merge, the joined inputs that the merged
@@ -429,9 +439,7 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 			return err
 		}
 	}
-	// On the default branch the recorded base must still be the base the decision read: the merge
-	// window's base_sha, or, for a repository the window does not read, the head of the default
-	// branch that the joined settle read from GitHub and recorded (readJoinedBaseTip). Dispatch
+	// On the default branch the recorded base must still be the base the decision read. Dispatch
 	// records no tip of another base: the decision read it from its caller (the bot's judged head of
 	// that branch), so only the stored head, base branch and state are compared there.
 	var eligible, recorded int
@@ -446,16 +454,14 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 			join pull_request_heads p on p.issue_key = a.issue_key and lower(p.repo) = lower($3) and p.number = $4
 			left join merge_window_repositories b on b.repo = lower(p.repo)
 			left join repository_default_branches d on d.repo = lower(p.repo)
-			left join workflow_task_readiness_base_tips tip on tip.repo = lower(p.repo) and tip.base_ref = p.base_ref
 			where r.issue_key = $1 and r.id = any($2::text[]::uuid[]) and r.state in ('accepted', 'applied') and r.task_decision = 'pass'
 			  and not s.cancelled and p.attribution_complete and p.head_sha = $6
 			  and (s.closed_at is null or not exists (
 			      select from workflow_task_failure_rounds round
 			      where round.issue_key = s.issue_key and round.merged_into is null and a.id = any(round.failed)
 			  ))
-			  and p.state = 'open' and p.base_ref = $7
-			  and (b.repo is not null and (b.default_branch <> p.base_ref or b.base_sha = $5)
-			    or b.repo is null and (d.default_branch <> p.base_ref or tip.sha = $5))
+			  and p.state = 'open' and p.base_ref = $7 and (b.repo is not null or d.repo is not null)
+			  and (coalesce(b.default_branch, d.default_branch) <> p.base_ref or `+store.RecordedDefaultBranchTipOf("b", "d")+` = $5)
 		), recorded as (
 			insert into workflow_task_carried_heads (issue_key, receipt_id, repository, pull_request, base_ref, base_sha, head_sha, joined_scopes)
 			select e.issue_key, e.receipt_id, e.repository, e.pull_request, e.base_ref, $5, e.head_sha,
