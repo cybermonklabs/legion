@@ -544,9 +544,11 @@ only within two hours of its end.
 **A 503 `DATABASE_UNAVAILABLE` means: send the call again**, until it answers 200. Its text says what is
 not confirmed: the routes, the hub, or neither of the two. Where the routes are not confirmed, they can
 refuse the ended one and its sessions already, while some of its machine logins and sessions are not
-cleaned up yet: one call goes on with that for 2 seconds, and the same call again goes on from there. While one of the two
-databases cannot be read, no end is stored, and the text names neither the routes nor the hub. Before you
-end the last good pod of the broker, start another one: an ended one cuts nothing.
+cleaned up yet: one call goes on with that for 2 seconds, and the same call again goes on from there.
+In a rare case the ended pod, or a session that is not cleaned up yet, still gets its secrets until the
+call answers 200, or until its lease runs out, `BROKER_LEASE_SECONDS` after its last renewal. While one of
+the two databases cannot be read, no end is stored, and the text names neither the routes nor the hub.
+Before you end the last good pod of the broker, start another one: an ended one cuts nothing.
 
 **A refused caller** gets 403 `service_ended` from the routes, `invalid_grant` from the token endpoint
 and `service_ended` at the hub, which `broker_nats_callout_decisions_total` counts. An ended pod that
