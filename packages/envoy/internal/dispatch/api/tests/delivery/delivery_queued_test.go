@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -20,124 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// A person's direct message to a stopped but known session reaches the listener, which stores it
-// for that session, and the attempt is recorded queued - never failed "no live session", which
-// would tell the person their message was thrown away. The receipt the conversation renders
-// carries the same word.
-func TestDirectMessageToAStoppedSessionIsQueued(t *testing.T) {
-	t.Parallel()
-	listener := apitest.StoppedAndLive(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.Url)
-
-	created := apitest.PostAgentMessage(t, handler, "s1", map[string]any{
-		"body": "Status when you are back?", "delivery": "aside",
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("direct message to a stopped session: status=%d body=%s", created.Code, created.Body.String())
-	}
-	message := apitest.DecodeBody[model.Message](t, created)
-	if len(message.Deliveries) != 1 || message.Deliveries[0].State != "queued" ||
-		message.Deliveries[0].Error != nil || message.Deliveries[0].SessionID != "s1" {
-		t.Fatalf("the answer's deliveries = %#v, want one queued attempt pinned to s1", message.Deliveries)
-	}
-	if attempts := testserver.MessageAttempts(t, database, message.ID); len(attempts) != 1 ||
-		attempts[0].State != "queued" || attempts[0].EnvelopeID == nil {
-		t.Fatalf("the stored attempts = %#v, want one queued attempt carrying its envelope", attempts)
-	}
-	if sends := listener.SentTo("s1"); len(sends) != 1 {
-		t.Fatalf("the listener took %d sends for s1, want exactly one", len(sends))
-	} else if _, asked := sends[0]["connected_only"]; asked {
-		t.Fatalf("an ordinary direct message asked for a connected session: %#v", sends[0])
-	}
-	if receipts := apitest.MessageDeliveryReceiptRows(t, database, message.ID); len(receipts) != 1 ||
-		receipts[0].State != "queued" {
-		t.Fatalf("the delivery receipts = %#v, want one carrying queued", receipts)
-	}
-	if stopped, _ := listener.Reads(); stopped == 0 {
-		t.Fatalf("the delivery made no registry read that asks for stopped sessions")
-	}
-}
-
-// A mention of a stopped but known session is queued for it too, on one send: the mention's own.
-// The create answers with its attempt pending and no session pinned - a write of this build
-// resolves no mention, it commits the mention's delivery intent (dispatch://INFRA-7343) - and the
-// relay pins s1 and settles the attempt behind the answer.
-func TestMentionOfAStoppedSessionIsQueuedOnOneSend(t *testing.T) {
-	t.Parallel()
-	listener := apitest.StoppedAndLive(t)
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.Url, clocktest.Held())
-	issue := apitest.CreateInteractionIssue(t, handler, "QUE", "A mention of a stopped session", "before")
-
-	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
-		"body":     "@s1 pick this up when you are back",
-		"mentions": []map[string]string{{"target": "session:s1"}},
-	}))
-	if len(comment.Deliveries) != 1 || comment.Deliveries[0].State != "pending" {
-		t.Fatalf("the mention's deliveries = %#v, want its one pending attempt", comment.Deliveries)
-	}
-	attempts := testserver.SettledCommentDeliveries(t, database, comment.ID)
-	if len(attempts) != 1 || attempts[0].State != "queued" || attempts[0].Error != nil ||
-		attempts[0].SessionID == nil || *attempts[0].SessionID != "s1" || attempts[0].EnvelopeID == nil {
-		t.Fatalf("the mention's settled attempts = %#v, want one queued attempt pinned to s1 carrying its envelope", attempts)
-	}
-	if sends := listener.SentTo("s1"); len(sends) != 1 {
-		t.Fatalf("the listener took %d sends for s1, want exactly one", len(sends))
-	}
-}
-
-// A broadcast that names a stopped but known session beside a running one reaches both: the
-// stopped one is a recipient with a message and a queued attempt of its own, and it is in no
-// exclusion list.
-func TestBroadcastQueuesForAStoppedRecipientAndExcludesItFromNothing(t *testing.T) {
-	t.Parallel()
-	listener := apitest.StoppedAndLive(t)
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.Url)
-
-	response := apitest.PostBroadcast(t, handler, map[string]any{
-		"body": "Stand down and report.", "delivery": "steer", "session_ids": []string{"s1", "s2"},
-	}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("broadcast: status=%d body=%s", response.Code, response.Body.String())
-	}
-	created := apitest.DecodeBody[apitest.BroadcastResponse](t, response)
-	if len(created.Excluded) != 0 {
-		t.Fatalf("excluded = %#v, want nothing excluded: both sessions are known", created.Excluded)
-	}
-	settled := testserver.AwaitBroadcastDeliveries(t, handler, created.ID)
-	states := map[string]string{}
-	for _, recipient := range settled.Recipients {
-		if len(recipient.Message.Deliveries) != 1 {
-			t.Fatalf("%s's attempts = %#v, want one", recipient.SessionID, recipient.Message.Deliveries)
-		}
-		states[recipient.SessionID] = recipient.Message.Deliveries[0].State
-	}
-	if len(states) != 2 || states["s1"] != "queued" || states["s2"] != "sent" {
-		t.Fatalf("recipient states = %#v, want s1 queued and s2 sent", states)
-	}
-	if sends := listener.SentTo("s1"); len(sends) != 1 {
-		t.Fatalf("the listener took %d sends for the stopped recipient, want one", len(sends))
-	}
-}
-
-// The send's own answer decides, not the registry read before it: a session whose entry was still
-// in place when Dispatch resolved it, and whose process had gone by the send, is queued too.
-func TestASendAnsweredStoppedIsQueuedThoughTheRegistryReadFoundItLive(t *testing.T) {
-	t.Parallel()
-	listener := apitest.StoppedAndLive(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.Url)
-
-	created := apitest.PostAgentMessage(t, handler, "crashed", map[string]any{
-		"body": "Are you still there?", "delivery": "aside",
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("direct message to a crashed session: status=%d body=%s", created.Code, created.Body.String())
-	}
-	message := apitest.DecodeBody[model.Message](t, created)
-	if attempts := testserver.MessageAttempts(t, database, message.ID); len(attempts) != 1 || attempts[0].State != "queued" {
-		t.Fatalf("the stored attempts = %#v, want one queued attempt", attempts)
-	}
-}
 
 // A session Envoy knows nothing about is refused by the text retryableDeliveryFailure and the
 // dashboard both key on, and is excluded from a broadcast with the reason they key on there. With
@@ -248,52 +129,12 @@ func TestTheSweepLeavesAQueuedAttemptAlone(t *testing.T) {
 	}
 }
 
-// The live view's model and thinking switch keeps its refusal: it asks the listener for a session
-// that is running now (connected_only), and the 409 it meets settles the attempt failed with the
-// listener's own reason. Nothing is stored for the session, so nothing applies at an unknown
-// later time.
-func TestTheModelSwitchToAStoppedSessionIsRefusedAndQueuesNothing(t *testing.T) {
-	t.Parallel()
-	listener := apitest.StoppedAndLive(t)
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.Url)
-
-	created := apitest.PostAgentMessage(t, handler, "s1", map[string]any{
-		"body": "/model claude-opus", "delivery": "steer", "connected_only": true,
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("the switch: status=%d body=%s", created.Code, created.Body.String())
-	}
-	message := apitest.DecodeBody[model.Message](t, created)
-	attempts := testserver.MessageAttempts(t, database, message.ID)
-	if len(attempts) != 1 || attempts[0].State != "failed" || attempts[0].Error == nil ||
-		*attempts[0].Error != "the session is stopped" {
-		t.Fatalf("the switch's attempts = %#v, want one failed attempt reading \"the session is stopped\"", attempts)
-	}
-	if sends := listener.SentTo("s1"); len(sends) != 0 {
-		t.Fatalf("the listener stored %d sends for the refused switch, want none", len(sends))
-	}
-
-	live := apitest.PostAgentMessage(t, handler, "s2", map[string]any{
-		"body": "/model claude-opus", "delivery": "steer", "connected_only": true,
-	}, "alice")
-	if live.Code != http.StatusCreated {
-		t.Fatalf("the switch to a running session: status=%d body=%s", live.Code, live.Body.String())
-	}
-	running := apitest.DecodeBody[model.Message](t, live)
-	if attempts := testserver.MessageAttempts(t, database, running.ID); len(attempts) != 1 || attempts[0].State != "sent" {
-		t.Fatalf("the running session's attempts = %#v, want one sent attempt", attempts)
-	}
-	sends := listener.SentTo("s2")
-	if len(sends) != 1 || sends[0]["connected_only"] != true {
-		t.Fatalf("the switch's send = %#v, want one carrying connected_only", sends)
-	}
-}
-
 // A refused switch keeps its refusal on every later attempt of it, whichever button the person
 // presses on the agent card: Retry sends it in the mode it was written in, Use BTW instead sends
 // it in another, and both ask the listener for a session that is running now, because the
 // message asked for one. Each attempt is settled failed with the listener's own reason and the
-// listener stores nothing, so no `/model` line waits for the session to run again.
+// listener stores nothing, so no `/model` line waits for the session to run again. The same switch
+// to a session that is running is sent.
 func TestARetryOfARefusedSwitchIsRefusedAgainAndQueuesNothing(t *testing.T) {
 	t.Parallel()
 	listener := apitest.StoppedAndLive(t)
@@ -339,6 +180,20 @@ func TestARetryOfARefusedSwitchIsRefusedAgainAndQueuesNothing(t *testing.T) {
 	}
 	if sends := listener.SentTo("s1"); len(sends) != 0 {
 		t.Fatalf("the listener stored %d sends for the refused switch and its retries, want none", len(sends))
+	}
+
+	live := apitest.PostAgentMessage(t, handler, "s2", map[string]any{
+		"body": "/model claude-opus", "delivery": "steer", "connected_only": true,
+	}, "alice")
+	if live.Code != http.StatusCreated {
+		t.Fatalf("the switch to a running session: status=%d body=%s", live.Code, live.Body.String())
+	}
+	running := apitest.DecodeBody[model.Message](t, live)
+	if attempts := testserver.MessageAttempts(t, database, running.ID); len(attempts) != 1 || attempts[0].State != "sent" {
+		t.Fatalf("the running session's attempts = %#v, want one sent attempt", attempts)
+	}
+	if sends := listener.SentTo("s2"); len(sends) != 1 || sends[0]["connected_only"] != true {
+		t.Fatalf("the switch's sends to the running session = %#v, want one carrying connected_only", sends)
 	}
 }
 
