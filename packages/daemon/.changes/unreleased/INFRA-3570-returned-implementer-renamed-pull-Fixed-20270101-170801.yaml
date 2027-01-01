@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    An implementer can start a new round after its pull request's repository is renamed. If the planned name has no verified head and the same pull has one under the new name, the daemon asks Dispatch to confirm the placement. When the daemon already knows the head under the planned name, it sends that exact commit to Dispatch.
+time: 2027-01-01T17:08:01Z
+custom:
+    Issue: INFRA-3570

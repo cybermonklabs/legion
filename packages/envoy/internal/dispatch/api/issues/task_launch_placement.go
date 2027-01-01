@@ -224,8 +224,10 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	if boundLegacyOpening != nil {
 		assigned = boundLegacyOpening
 	}
-	plannedCheck := !production && opening == nil && assigned != nil && workflowstore.PlanTask(a.Definition).Checking()
-	if plannedCheck {
+	task := workflowstore.PlanTask(a.Definition)
+	plannedPull := !production && opening == nil && assigned != nil &&
+		(task.Checking() || task.Role == "implementer" || task.Type == "implementation")
+	if plannedPull {
 		identity, err := workflowstore.TaskBoundPullIdentity(ctx, tx, workflow.Issue, a.TaskKey, assigned.Repository, assigned.Number)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
@@ -311,7 +313,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		active := !latest.Retired && latest.Number == turn.Number && latest.Session != "" && latest.Session == input.Session
 		legacyProduction := production && p.RepositoryID == 0 && p.PullID == 0
 		legacyOpening := boundLegacyOpening != nil && p.RepositoryID == 0 && p.PullID == 0
-		legacyPlanned := plannedCheck && assigned.RepositoryID > 0 && assigned.PullID > 0 && p.RepositoryID == 0 && p.PullID == 0 &&
+		legacyPlanned := plannedPull && assigned.RepositoryID > 0 && assigned.PullID > 0 && p.RepositoryID == 0 && p.PullID == 0 &&
 			strings.EqualFold(p.Repository, assigned.Repository) &&
 			(turn.Next || sameLaunchBinding && strings.EqualFold(p.Repository, currentRepository) &&
 				(sameBinding || p.Revision == currentHead))

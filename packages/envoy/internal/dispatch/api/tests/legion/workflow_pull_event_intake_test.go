@@ -185,6 +185,77 @@ func checkSignedPullHead(t *testing.T, rig testserver.TaskWorkflowRig, repositor
 	}
 }
 
+func TestBoundImplementerUsesTheProvedHeadAfterARename(t *testing.T) {
+	t.Parallel()
+	const original, renamed, number = apitest.SettlementRepo, "acme/widgets-renamed", apitest.SettlementPull
+	repositoryID, pullID := apitest.TestPullIDs(original, number)
+	rig := testserver.NewTaskWorkflowRig(t)
+	observe := startSignedPullIntake(t, rig)
+	at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	body := "Dispatch: " + rig.Issue.Key
+	observe(original, number, repositoryID, pullID, at, "opened", body)
+	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "pull_request": number})
+
+	apitest.SeedExec(t, rig.Database, "retain the original pre-upgrade repository observation", `
+		update pull_request_heads set verified_repository_pull_repository_id = null, verified_repository_pull_request_id = null
+		where repo = $1 and number = $2`, original, number)
+	ctx, now := t.Context(), time.Now()
+	originalOffer := func() *delivery.PullRequestHead {
+		t.Helper()
+		offers, err := delivery.StalePullRequestHeads(ctx, rig.Database.Pool, 50, now, now.Add(-delivery.ReconcileInterval/2))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, offer := range offers {
+			if offer.Repo == original && offer.Number == number {
+				return &offer
+			}
+		}
+		return nil
+	}
+	if offer := originalOffer(); offer == nil || offer.PullRepositoryID != repositoryID || offer.PullRequestID != pullID {
+		t.Fatalf("reconciliation offer = %+v, want %s#%d with repository and pull IDs %d/%d", offer, original, number, repositoryID, pullID)
+	}
+	observe(renamed, number, repositoryID, pullID, at.Add(time.Second), "edited", body)
+	checkSignedPullHead(t, rig, renamed, number, repositoryID, pullID, "open", rig.Issue.Key, true, false)
+	var oldHead, newHead string
+	var oldSeen bool
+	for _, pull := range testserver.ReadOriginalPullWorkflow(t, rig).PullRequests {
+		if pull.Repository == original && pull.Number == number {
+			oldHead = pull.Head
+			oldSeen = true
+		}
+		if pull.Repository == renamed && pull.Number == number {
+			newHead = pull.Head
+		}
+	}
+	if !oldSeen || oldHead != "" || newHead != apitest.TaskWorkflowHead {
+		t.Fatalf("projected heads under the old and new names = %q (present %t) and %q", oldHead, oldSeen, newHead)
+	}
+	if offer := originalOffer(); offer != nil {
+		t.Fatalf("reconciliation unexpectedly offers the superseded spelling: %+v", offer)
+	}
+
+	team := uuid.NewString()
+	attempt := rig.Take(t, "work", team)
+	worker := rig.Worker(t, "session-renamed-implementer")
+	binding := report.Binding{TeamRun: team, Session: worker.Token, BindingID: uuid.NewString(),
+		ReadinessRevision: rig.LaunchRevision(t, attempt), Repository: original, PullRequest: number}
+	path := "/runs/" + attempt + "/launches/1" + apitest.DurableReportBind
+	response := rig.Call(t, http.MethodPut, path, rig.Daemon, binding)
+	confirmation := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm implementation on the proved renamed pull", response, http.StatusOK))
+	if p := confirmation.Placement; p == nil || p.Repository != renamed || p.PullRequest != number ||
+		p.Revision != newHead || p.RepositoryID != repositoryID || p.PullID != pullID {
+		t.Fatalf("implementation placement = %+v, want %s#%d at %s with IDs %d/%d", p, renamed, number, newHead, repositoryID, pullID)
+	}
+	binding.Repository, binding.Revision = renamed, newHead
+	response = rig.Call(t, http.MethodPut, path, rig.Daemon, binding)
+	replay := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the exact placement before starting the implementer", response, http.StatusOK))
+	if replay.Placement == nil || *replay.Placement != *confirmation.Placement {
+		t.Fatalf("implementation placement changed on confirmation: %+v", replay.Placement)
+	}
+}
+
 func TestDefaultCheckerLaunchUsesOpenPullIdentityAfterRename(t *testing.T) {
 	testDefaultCheckerLaunchAfterRename(t, false)
 }
