@@ -1,11 +1,11 @@
 kind: Fixed
 body: |-
   In the live view of a Claude Code session, after a restart and in earlier turns, a task
-  notification that Claude Code stored with no origin, such as the notice of a background agent that
-  did not finish before the previous session ended, shows as a Claude Code task notification with
-  its summary. Before, it showed as a prompt with the notice's raw words, its output file's path
-  included. A task notification that Claude Code queued during a turn also shows there now, where
-  before it was missing.
+  notification with a summary that Claude Code stored with no origin, such as the notice of a
+  background agent that did not finish before the previous session ended, shows as a Claude Code task
+  notification with that summary. Before, it showed as a prompt with the notice's raw words, its
+  output file's path included. A task notification with a summary that Claude Code queued during a
+  turn also shows there now, where before it was missing.
 time: 2027-01-01T18:35:53Z
 custom:
   Issue: LINUX-2501

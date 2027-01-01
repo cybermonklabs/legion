@@ -674,7 +674,6 @@ test.each([
     "<summary>Wrote </summary> in the log.\nDone.</summary>\n",
     "Wrote </summary> in the log.\nDone.",
   ],
-  ["an empty summary", "<task-notification>\n<summary></summary>\n</task-notification>", ""],
 ] as const)(
   "a task notification shows the words of %s",
   (_label, content, summary) => {
@@ -705,6 +704,11 @@ test.each([
     "<task-notification>\n<summary>Still running.\n</task-notification>",
   ],
   ["a summary whose close tag ends no line", "<summary>Done.</summary> and more"],
+  ["an empty summary", "<task-notification>\n<summary></summary>\n</task-notification>"],
+  [
+    "a summary of only spaces",
+    "<task-notification>\n<summary> \t\n  </summary>\n</task-notification>",
+  ],
 ] as const)(
   "a task notification that holds %s shows no words",
   (_label, content) => {
@@ -1764,15 +1768,30 @@ test("an engine task notification that Claude Code stores with no origin shows o
   }
 })
 
+const summarised = (words?: string) => (text: string) =>
+  text.replace(/<summary>.*<\/summary>/, words === undefined ? "" : `<summary>${words}</summary>`)
+
 test.each([
-  ["a list of blocks", (text: string) => [{ text, type: "text" }]],
-  ["no prompt", () => undefined],
-  ["an empty prompt", () => ""],
-  ["a prompt without its summary", (text: string) => text.replace(/<summary>.*<\/summary>/, "")],
-  ["a prompt with an empty summary", (text: string) => text.replace(/<summary>.*</, "<summary><")],
+  ["a queued task notification", "a list of blocks", (text: string) => [{ text, type: "text" }]],
+  ["a queued task notification", "no prompt", () => undefined],
+  ["a queued task notification", "an empty prompt", () => ""],
+  ["a queued task notification", "a prompt without its summary", summarised()],
+  ["a queued task notification", "a prompt with an empty summary", summarised("")],
+  ["a queued task notification", "a prompt whose summary is only spaces", summarised(" \t\n  ")],
+  ["an engine task notification with words after it", "no origin and no summary", summarised()],
+  [
+    "an engine task notification with words after it",
+    "no origin and an empty summary",
+    summarised(""),
+  ],
+  [
+    "an engine task notification with words after it",
+    "no origin and a summary of only spaces",
+    summarised(" \t\n  "),
+  ],
 ] as const)(
-  "a queued task notification that Claude Code stores with %s keeps the summary that its mod reported",
-  async (_stored, stored) => {
+  "%s that Claude Code stores with %s keeps the summary that its mod reported",
+  async (kind, _stored, stored) => {
     const configDir = await transcriptState()
     const path = transcriptPath(configDir, SESSION)
     await mkdir(dirname(path), { recursive: true })
@@ -1781,17 +1800,21 @@ test.each([
       now: () => 90_000,
       transcript: { configDir, sessionId: SESSION },
     })
-    const queued = DELIVERIES["a queued task notification"]("unread", 1_001)
-    const row = JSON.parse(queued.line)
-    row.attachment.prompt = stored(row.attachment.prompt)
+    const delivery = DELIVERIES[kind]("unread", 1_001)
+    const row = JSON.parse(delivery.line)
+    if (row.type === "attachment") row.attachment.prompt = stored(row.attachment.prompt)
+    else {
+      row.message.content = stored(row.message.content)
+      row.origin = undefined
+    }
     try {
       await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
-      live.mod.push(queued.report)
+      live.mod.push(delivery.report)
       await settle()
       await appendFile(path, `${JSON.stringify(row)}\n`)
       await appendFile(path, contextLine("after", "unread", 1_002))
       await waitFor(async () => placesById(live.frames(SESSION)).has("e:after"), "the row after it")
-      expect(lastShown(live.frames(SESSION), "e:unread")).toEqual([...queued.shown])
+      expect(lastShown(live.frames(SESSION), "e:unread")).toEqual([...delivery.shown])
     } finally {
       live.runner.stop()
       live.mod.close()

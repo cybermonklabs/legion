@@ -375,7 +375,10 @@ export function taskSummary(notification: string): string | undefined {
   let close = text.indexOf(SUMMARY_CLOSE, start)
   while (close !== -1) {
     const end = close + SUMMARY_CLOSE.length
-    if (end === text.length || endsLine(text, end)) return text.slice(start, close)
+    if (end === text.length || endsLine(text, end)) {
+      const summary = text.slice(start, close)
+      return summary.trim() === "" ? undefined : summary
+    }
     close = text.indexOf(SUMMARY_CLOSE, end)
   }
   return undefined
@@ -411,7 +414,10 @@ function taskNotificationText(row: Record<string, unknown>, child: boolean): str
   if (origin === "task-notification") {
     return child || (system && row["turnOrigin"] === "task_notification") ? content : undefined
   }
-  return system && UNNAMED_ORIGINS.has(origin) && carriesTaskNotification(content)
+  return system &&
+    UNNAMED_ORIGINS.has(origin) &&
+    carriesTaskNotification(content) &&
+    taskSummary(content)
     ? content
     : undefined
 }
