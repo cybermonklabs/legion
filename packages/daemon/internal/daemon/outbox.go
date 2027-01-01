@@ -3530,7 +3530,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err != nil {
 			return err
 		}
-		if stopped && payload.WaitID != "" && !carriesPersonWait(payload) {
+		if false && stopped && payload.WaitID != "" && !carriesPersonWait(payload) {
 			current, err := r.waitTimeCurrent(ctx, issue.Key, token, payload.WaitID)
 			if err != nil {
 				return err
