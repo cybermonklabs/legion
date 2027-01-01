@@ -17,12 +17,11 @@ import {
   EnvoyApiError,
   EnvoyStoppingError,
   EnvoyUnreachedError,
-  expandSubscriptionTopics,
   listenerRoleKey,
   roleClaimMayLand,
   type UnsubscribeInput,
 } from "../transport";
-import { endedTopics, type FollowedTopics, noLongerFollowed } from "./followed-topics";
+import { endedTopics, noLongerFollowed, removalTopics } from "./followed-topics";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "./follows";
 import {
   type Binding,
@@ -60,7 +59,6 @@ export interface RemovalHost {
   readonly signal: AbortSignal;
   readonly followsBack?: Promise<void>;
   dispatch(timeoutMs: number): Promise<RemovalDispatch | undefined>;
-  readonly followed: Pick<FollowedTopics, "endedBy">;
   readonly turns: TopicTurns;
   isFollowed(topic: string): boolean;
   isFollowedAfter(topic: string, askedAt: number): boolean;
@@ -68,6 +66,7 @@ export interface RemovalHost {
   takeOut(topics: readonly string[], named: readonly string[], askedAt?: number): Promise<void>;
   save(removal: Removal): Promise<void>;
   inTurn<T>(topics: readonly string[], ask: () => Promise<T>): Promise<T>;
+  inChange<T>(topics: readonly string[], change: () => Promise<T>): Promise<T>;
   unfollow(topics: readonly string[]): Promise<UnfollowAnswer>;
   cleared(topics: readonly string[]): Promise<unknown>;
   tell(text: string, eventId: string): Promise<void>;
@@ -77,40 +76,19 @@ export interface RemovalHost {
   readonly random?: () => number;
 }
 
-export interface WaitingFollow {
-  readonly turn: number;
-  isOvertaken(topic: string): boolean;
-  end(): readonly string[];
-}
-
-export interface WaitingRemoval {
-  readonly turn: number;
-  end(removed: readonly string[]): void;
-}
-
-export interface AskedUnfollow {
-  readonly named: readonly string[];
-  readonly askedAt?: number | undefined;
-}
-
 export interface TopicTurns {
   moveTo(sessionID: string, isContinued: boolean): void;
+  ask(): number;
   follow(topics: readonly string[], at?: number, asked?: number): void;
   takeOver(topic: string, at: number): void;
-  wait(named: readonly string[], at: number): WaitingFollow;
-  waitToRemove(topics: readonly string[], asked?: AskedUnfollow): WaitingRemoval;
-  askToUnfollow(): number;
-  unfollow(topics: readonly string[], named: readonly string[], asked: number): readonly string[];
-  remove(topics: readonly string[]): number;
-  removeUnawaited(topics: readonly string[]): void;
+  unfollow(topics: readonly string[], asked: number): readonly string[];
+  remove(topics: readonly string[]): void;
   newest(): number;
   forgetFollowTimes(): void;
   isFollowedAgain(topic: string, turn: number): boolean;
+  isLeftSince(topic: string, turn: number): boolean;
   isFollowedAfter(topic: string, askedAt: number): boolean;
   expectLateCall(sessionID: string, topics: readonly string[]): void;
-  awaited(): readonly string[];
-  isAwaited(topic: string): boolean;
-  leftToWaiting(): readonly string[];
   returned(row: readonly string[]): readonly string[];
 }
 
@@ -174,8 +152,6 @@ export function removalClaim(binding: Binding, removal: Removal, now: number): R
   };
 }
 
-const OVERTAKEN = -1;
-
 interface TopicWish {
   readonly followed: number;
   readonly asked?: number;
@@ -184,27 +160,8 @@ interface TopicWish {
   readonly isTakenOver?: true;
 }
 
-interface AskedFollow {
-  readonly topics: readonly string[];
-  readonly names: readonly string[];
-  readonly turn: number;
-  readonly turns: Map<string, number>;
-  readonly at: number;
-  readonly keeps: Map<string, number>;
-}
-
-type Spares = (follow: AskedFollow, interest: string) => boolean;
-
-interface AskedRemoval {
-  readonly interests: ReadonlySet<string>;
-  readonly turn: number;
-  readonly spares: Spares;
-}
-
 interface SessionTurns {
   readonly wishes: Map<string, TopicWish>;
-  readonly waiting: Set<AskedFollow>;
-  readonly removing: Set<AskedRemoval>;
   readonly lateCallsUntil: Map<string, number>;
 }
 
@@ -213,12 +170,7 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
   const turnsOf = (sessionID: string): SessionTurns => {
     const known = sessions.get(sessionID);
     if (known !== undefined) return known;
-    const turns: SessionTurns = {
-      wishes: new Map(),
-      waiting: new Set(),
-      removing: new Set(),
-      lateCallsUntil: new Map(),
-    };
+    const turns: SessionTurns = { wishes: new Map(), lateCallsUntil: new Map() };
     sessions.set(sessionID, turns);
     return turns;
   };
@@ -228,65 +180,26 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
     const name = normalizeSubscriptionTopic(topic);
     return legacyTwin(name) ?? name;
   };
-  const wishFor = (topic: string, { wishes } = open): TopicWish =>
-    wishes.get(interestOf(topic)) ?? { followed: 0, removed: 0 };
-  const waitingFor = (topic: string, { waiting } = open): readonly AskedFollow[] =>
-    [...waiting].filter(({ turns }) => turns.has(interestOf(topic)));
-  const turnFor = ({ turn, turns }: AskedFollow, topic: string): number =>
-    turns.get(interestOf(topic)) ?? turn;
-  const standing = (topic: string, session = open): readonly AskedFollow[] =>
-    waitingFor(topic, session).filter(
-      (follow) => turnFor(follow, topic) >= wishFor(topic, session).removed
-    );
-  const keptBy = (
-    { keeps }: AskedFollow,
-    session = open
-  ): readonly (readonly [topic: string, leftAt: number])[] =>
-    [...keeps].filter(([topic, leftAt]) => {
-      const { followed, removed } = wishFor(topic, session);
-      return Math.max(followed, removed) <= leftAt;
-    });
-  const sparedBy = ({ named, askedAt = Number.POSITIVE_INFINITY }: AskedUnfollow): Spares => {
-    const names = new Set(named.map(interestOf));
-    return (follow, interest) =>
-      askedAt < follow.at - FOLLOW_CLOCK_ALLOWANCE_MS ||
-      (!names.has(interest) && follow.names.includes(interest));
-  };
-  const isFollowedSince = (topic: string, asked: number): boolean =>
-    Math.max(wishFor(topic).followed, ...waitingFor(topic).map((follow) => follow.turn)) > asked;
-  const removeAt = (
-    topics: readonly string[],
-    asked: number,
-    spares: Spares,
-    session = open
-  ): void => {
-    const { wishes, lateCallsUntil } = session;
+  const wishFor = (topic: string): TopicWish =>
+    open.wishes.get(interestOf(topic)) ?? { followed: 0, removed: 0 };
+  const remove = (topics: readonly string[]): void => {
+    const { wishes, lateCallsUntil } = open;
+    turn += 1;
     for (const interest of new Set(topics.map(interestOf))) {
-      const { followed, removed } = wishFor(interest, session);
-      for (const follow of waitingFor(interest, session)) {
-        if (follow.turn > asked) continue;
-        if (!spares(follow, interest)) follow.turns.set(interest, OVERTAKEN);
-        else if (turnFor(follow, interest) >= removed) {
-          follow.turns.set(interest, Math.max(removed, asked));
-        }
-      }
-      if (removed > asked) continue;
-      wishes.set(interest, { followed, removed: asked });
+      wishes.set(interest, { followed: wishFor(interest).followed, removed: turn });
       if (now() >= (lateCallsUntil.get(interest) ?? 0)) lateCallsUntil.delete(interest);
     }
   };
-  const remove = (topics: readonly string[]): number => {
-    turn += 1;
-    removeAt(topics, turn, () => false);
-    return turn;
-  };
-  const isAwaited = (topic: string): boolean => standing(topic).length > 0;
   return {
     moveTo(sessionID, isContinued) {
       const { wishes } = open;
       open = turnsOf(sessionID);
       if (!isContinued) return;
       for (const [interest, wish] of wishes) open.wishes.set(interest, wish);
+    },
+    ask() {
+      turn += 1;
+      return turn;
     },
     follow(topics, at = now(), asked = 0) {
       turn += 1;
@@ -306,86 +219,19 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
       if (wish.followed > wish.removed) return;
       open.wishes.set(interestOf(topic), { ...wish, followedAt: at, isTakenOver: true });
     },
-    wait(named, at) {
-      turn += 1;
-      const topics = expandSubscriptionTopics(named);
-      const asked: AskedFollow = {
-        topics,
-        names: named.map(interestOf),
-        turn,
-        turns: new Map(topics.map((topic) => [interestOf(topic), turn])),
-        at,
-        keeps: new Map(),
-      };
-      const session = open;
-      session.waiting.add(asked);
-      return {
-        turn: asked.turn,
-        isOvertaken: (topic) =>
-          wishFor(topic, session).removed > turnFor(asked, topic) ||
-          [...session.removing].some(
-            (removal) =>
-              removal.turn > asked.turn &&
-              removal.interests.has(interestOf(topic)) &&
-              !removal.spares(asked, interestOf(topic))
-          ),
-        end() {
-          session.waiting.delete(asked);
-          return keptBy(asked, session).flatMap(([topic, leftAt]) => {
-            const heirs = standing(topic, session);
-            for (const { keeps } of heirs) keeps.set(topic, leftAt);
-            return heirs.length === 0 ? [topic] : [];
-          });
-        },
-      };
-    },
-    waitToRemove(topics, unfollow = { named: topics }) {
-      turn += 1;
-      const asked: AskedRemoval = {
-        interests: new Set(topics.map(interestOf)),
-        turn,
-        spares: sparedBy(unfollow),
-      };
-      const session = open;
-      session.removing.add(asked);
-      return {
-        turn: asked.turn,
-        end(removed) {
-          session.removing.delete(asked);
-          removeAt(removed, asked.turn, asked.spares, session);
-        },
-      };
-    },
-    askToUnfollow() {
-      turn += 1;
-      return turn;
-    },
-    unfollow(topics, named, asked) {
-      const spares = sparedBy({ named });
-      const ended = topics.filter((topic) => {
-        const interest = interestOf(topic);
-        for (const follow of waitingFor(topic)) {
-          if (follow.turn > asked || spares(follow, interest)) continue;
-          follow.turns.set(interest, OVERTAKEN);
-        }
-        if ((wishFor(topic).asked ?? 0) > asked) return false;
-        const heirs = standing(topic);
-        for (const { keeps } of heirs) keeps.set(topic, turn);
-        return heirs.length === 0;
-      });
+    unfollow(topics, asked) {
+      const ended = topics.filter((topic) => (wishFor(topic).asked ?? 0) <= asked);
       remove(ended);
       return ended;
     },
     remove,
-    removeUnawaited(topics) {
-      remove(topics.filter((topic) => !isAwaited(topic)));
-    },
     newest: () => turn,
     forgetFollowTimes() {
       const { wishes } = open;
       for (const [interest, { followedAt: _, ...wish }] of wishes) wishes.set(interest, wish);
     },
-    isFollowedAgain: (topic, asked) => wishFor(topic).followed > asked,
+    isFollowedAgain: (topic, since) => wishFor(topic).followed > since,
+    isLeftSince: (topic, since) => wishFor(topic).removed > since,
     isFollowedAfter(topic, askedAt) {
       const { followedAt = Number.NEGATIVE_INFINITY, isTakenOver } = wishFor(topic);
       return isTakenOver === true
@@ -396,18 +242,14 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
       const { lateCallsUntil } = turnsOf(sessionID);
       for (const topic of topics) lateCallsUntil.set(interestOf(topic), now() + CALL_MAX_MS);
     },
-    awaited: () => [...open.waiting].flatMap(({ topics }) => topics).filter(isAwaited),
-    isAwaited,
-    leftToWaiting: () =>
-      [...open.waiting].flatMap((follow) => keptBy(follow)).map(([topic]) => topic),
     returned(row) {
       const { lateCallsUntil } = open;
       const left = new Set<string>();
       for (const [interest, until] of lateCallsUntil) {
         if (now() < until) continue;
         lateCallsUntil.delete(interest);
-        const { removed } = wishFor(interest);
-        if (removed > 0 && !isFollowedSince(interest, removed)) left.add(interest);
+        const { followed, removed } = wishFor(interest);
+        if (removed > followed) left.add(interest);
       }
       return row.filter((topic) => left.has(interestOf(topic)) && !isInboxOrRoleTopic(topic));
     },
@@ -835,30 +677,21 @@ export function createRemovals(
     askedAt: number | undefined
   ): Promise<void> => {
     await host.followsBack;
-    host.signal.throwIfAborted();
-    const isNewer = (topic: string): boolean =>
-      askedAt !== undefined && host.isFollowedAfter(topic, askedAt);
-    const { turn, end } = host.turns.waitToRemove(
-      host.followed.endedBy(named).filter((topic) => !isNewer(topic)),
-      { named, askedAt }
-    );
-    const isFollowedSince = (topic: string): boolean => host.turns.isFollowedAgain(topic, turn);
-    let ended: readonly string[] = [];
-    let claimed: Removal;
-    try {
-      claimed = await host.claim(
-        { eventId, topics: named },
-        (topic) => isNewer(topic) || isFollowedSince(topic)
-      );
-      ended = claimed.topics.filter((topic) => !isFollowedSince(topic));
-    } finally {
-      end(ended);
-    }
-    host.signal.throwIfAborted();
-    known.set(claimed.eventId, claimed);
-    const dropped = host.takeOut(ended, named, askedAt);
-    if (claimed.state !== "reported") run(claimed);
-    await dropped;
+    await host.inChange(removalTopics(named), async () => {
+      host.signal.throwIfAborted();
+      const began = host.turns.newest();
+      const isKept = (topic: string): boolean =>
+        host.turns.isFollowedAgain(topic, began) ||
+        (askedAt !== undefined && host.isFollowedAfter(topic, askedAt));
+      const claimed = await host.claim({ eventId, topics: named }, isKept);
+      const ended = claimed.topics.filter((topic) => !host.turns.isFollowedAgain(topic, began));
+      host.turns.remove(ended);
+      host.signal.throwIfAborted();
+      known.set(claimed.eventId, claimed);
+      const dropped = host.takeOut(ended, named, askedAt);
+      if (claimed.state !== "reported") run(claimed);
+      await dropped;
+    });
   };
 
   const carryOut = async ({ eventId, topics, askedAt }: RemovalRequest): Promise<void> => {
@@ -951,7 +784,7 @@ export function createRemovals(
   return {
     start() {
       for (const removal of known.values()) {
-        if (isUnconfirmed(removal)) host.turns.removeUnawaited(removal.topics);
+        if (isUnconfirmed(removal)) host.turns.remove(removal.topics);
         if (removal.state !== "reported") run(removal);
       }
       ask();
