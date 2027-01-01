@@ -6,7 +6,8 @@ import { MemoryRouter } from "react-router-dom";
 import { renderWithQueries } from "../../../__tests__/query-provider";
 import { clockWords } from "../../../lib/clock-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { type RunModel, TurnView } from "./PlanCard";
+import { endWords } from "../run-states";
+import { type RunModel, RunView, TurnView } from "./PlanCard";
 import { changePlan, planRow } from "./plan-fixture";
 
 beforeAll(async () => {
@@ -181,4 +182,54 @@ test('an earlier turn\'s applied plan folds to one line with its Undo, and opens
     `Applied 1 change · ${clockWords(endedAt)}`
   );
   expect(turn.querySelector("[data-plan-row]")).not.toBeNull();
+});
+
+test("a run stopped at its level's time limit is a grey pause that counts what it read, with Continue and Continue in Deep", async () => {
+  const user = userEvent.setup();
+  const carryOn = jest.fn(() => undefined);
+  const inDeep = jest.fn(() => undefined);
+  const ending = endWords(
+    "stopped_bound",
+    "TIME_BUDGET: the run's model time ran out",
+    "standard",
+    ""
+  );
+  if (ending === undefined) throw new Error("a bound stop has no words");
+  expect(ending.continueInDeep).toBe(true);
+  const read = {
+    count: undefined,
+    failed: undefined,
+    kind: "read" as const,
+    label: "Read DEMO-15",
+    noun: undefined,
+  };
+  const { container } = renderWithQueries(
+    <MemoryRouter>
+      <RunView
+        model={turnModel({
+          failure: {
+            action: { label: "Continue", run: carryOn },
+            bound: true,
+            deep: { label: "Continue in Deep", run: inDeep },
+            own: false,
+            text: ending.text,
+          },
+          phase: "failure",
+          steps: Array.from({ length: 14 }, () => read),
+        })}
+        viewRef={null}
+      />
+    </MemoryRouter>
+  );
+  const end = container.querySelector<HTMLElement>("[data-plan-end]");
+  if (end === null) throw new Error("the stopped card is not drawn");
+  expect(end.getAttribute("data-plan-end")).toBe("bound");
+  expect(end.className).not.toContain("danger");
+  expect(
+    within(end).getByText("Stopped at Standard's time limit · read 14 items so far")
+  ).toBeDefined();
+  await user.click(within(end).getByRole("button", { name: "Continue" }));
+  await user.click(within(end).getByRole("button", { name: "Continue in Deep" }));
+  expect(carryOn).toHaveBeenCalledTimes(1);
+  expect(inDeep).toHaveBeenCalledTimes(1);
 });
