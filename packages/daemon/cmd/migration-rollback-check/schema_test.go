@@ -612,12 +612,15 @@ func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *te
 // of an index that one string of the source creates and then drops, since the daemon can stop between
 // the two, that of an index that one string creates on a table in another schema and then moves to
 // public with its table, and the name that a string creates after another statement, such as a DROP
-// or a LOCK. The controls pass: a table of a new name, one of a name that the source only drops, one of
-// a name that only a test file of the source creates, and one of a name that only a Go file under
-// testdata creates, which the go tool ignores. So does a file that the go tool ignores and that is not
-// Go: one under testdata, or under a directory whose name starts with _ or with a dot. A previous
-// daemon with no Go source, or with only a test file, fails the check, which then cannot read these
-// names.
+// or a LOCK, and the names in the other forms that a string can take: an upper-case CREATE after white
+// space, a + of constants, a CREATE in public, an ALTER ... RENAME TO, and an ALTER ... SET SCHEMA
+// public. The controls pass: a table of a new name, one of a name that the source only drops, one of a
+// name that only a test file of the source creates, one of a name that only a Go file under testdata
+// creates, which the go tool ignores, one of the name that the rename takes away, one of a name that a
+// string creates in another schema or as a temporary table, and one of a name in a string that does not
+// parse, which the check cannot read. So does a file that the go tool ignores and that is not Go: one
+// under testdata, or under a directory whose name starts with _ or with a dot. A previous daemon with no
+// Go source, or with only a test file, fails the check, which then cannot read these names.
 func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 	const previous = daemon + "/internal/store/migrations/20260101000000_previous.up.sql"
 	const source = "package store\n\n" +
@@ -635,6 +638,17 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 		"const stage = `create index claims_staged_token on staging.claims_staged (token); alter table staging.claims_staged set schema public`\n\n" +
 		"const redo = `drop index if exists claims_redo; create index claims_redo on claims (token)`\n\n" +
 		"const locked = `lock table claims in share mode; create table claims_locked (id integer)`\n"
+	const forms = "package store\n\n" +
+		"const spaced = \"\\n\\t  CREATE INDEX claims_spaced ON claims (token)\"\n\n" +
+		"const indexStart = `create index `\n\n" +
+		"const indexName = `claims_joined`\n\n" +
+		"const joined = indexStart + indexName + ` on claims (token)`\n\n" +
+		"const qualified = `create table public.claims_public (id integer)`\n\n" +
+		"const rename = `alter index claims_old rename to claims_renamed`\n\n" +
+		"const move = `alter table side.claims_moved set schema public`\n\n" +
+		"const elsewhere = `create table side.claims_side (id integer)`\n\n" +
+		"const temporary = `create temp table claims_temporary (id integer)`\n\n" +
+		"const template = `create index claims_template on claims ({{.Column}})`\n"
 	const testOnly = "package store\n\nconst probe = `create table claims_probe (id integer)`\n"
 	const notGo = "this is not Go\n"
 	const architect = "create table claims_architect (id integer);"
@@ -643,6 +657,8 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 	const staged = "create table claims_staged_token (id integer);"
 	const redo = "create table claims_redo (id integer);"
 	const locked = "create table claims_locked (id integer);"
+	table := func(name string) string { return "create table " + name + " (id integer);" }
+	refuses := func(name string) []refusal { return []refusal{{"CREATE", table(name), takesName(name)}} }
 	for _, tc := range []struct {
 		name, sql string
 		// source is whether the previous release has the Go source.
@@ -658,6 +674,15 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 		{"a table of the name of an index that one string moves to public with its table", staged, true, []refusal{{"CREATE", staged, takesName("claims_staged_token")}}, "", nil},
 		{"a table of the name of an index that a string creates after a DROP", redo, true, []refusal{{"CREATE", redo, takesName("claims_redo")}}, "", nil},
 		{"a table of the name of a table that a string creates after a LOCK", locked, true, []refusal{{"CREATE", locked, takesName("claims_locked")}}, "", nil},
+		{"a table of the name that an upper-case CREATE after white space gives", table("claims_spaced"), true, refuses("claims_spaced"), "", nil},
+		{"a table of the name in a + of constants", table("claims_joined"), true, refuses("claims_joined"), "", nil},
+		{"a table of a name that a string creates in public", table("claims_public"), true, refuses("claims_public"), "", nil},
+		{"a table of the name that an ALTER ... RENAME TO gives", table("claims_renamed"), true, refuses("claims_renamed"), "", nil},
+		{"a table of the name of a table that an ALTER ... SET SCHEMA moves to public", table("claims_moved"), true, refuses("claims_moved"), "", nil},
+		{"control: a table of the name that an ALTER ... RENAME TO takes away", table("claims_old"), true, nil, "", nil},
+		{"control: a table of a name that a string creates in another schema", table("claims_side"), true, nil, "", nil},
+		{"control: a table of the name of a temporary table", table("claims_temporary"), true, nil, "", nil},
+		{"control: a table of a name in a string that does not parse", table("claims_template"), true, nil, "", nil},
 		{"control: a table of a new name", "create table probe_rows (id integer);", true, nil, "", nil},
 		{"control: a table of a name that the source only drops", "create table claims_leftover (id integer);", true, nil, "", nil},
 		{"control: a table of a name that only a test of the source creates", "create table claims_probe (id integer);", true, nil, "", nil},
@@ -678,6 +703,7 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 			if tc.source {
 				maps.Copy(before, claimsReader)
 				before[daemon+"/internal/store/claim_indexes.go"] = source
+				before[daemon+"/internal/store/forms.go"] = forms
 				before[daemon+"/internal/store/claim_indexes_test.go"] = testOnly
 			}
 			maps.Copy(before, tc.extra)
