@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	gws "github.com/gorilla/websocket"
 
@@ -43,9 +44,9 @@ func newSessionPersonRig(t *testing.T) sessionPersonRig {
 	return newSessionPersonRigOn(t, testserver.TestServerOptions{})
 }
 
-func newSessionPersonRigOn(t *testing.T, serving testserver.TestServerOptions) sessionPersonRig {
+func newSessionPersonRigOn(t *testing.T, serving testserver.TestServerOptions, options ...func(*ciphertoken.Options)) sessionPersonRig {
 	t.Helper()
-	rig := testserver.NewBrokerTokenRigOn(t, serving)
+	rig := testserver.NewBrokerTokenRigOn(t, serving, options...)
 	caller := testserver.NewBrokerCaller(t)
 	const token = "alices-session-broker-token"
 	rig.Broker.Says(token, apitest.PersonScopedTokenAnswer(caller.Jkt))
@@ -288,7 +289,10 @@ func (p sessionPersonRig) brokerSays(token string, caller *testserver.BrokerCall
 // older than that.
 func TestAnEarlierPersonsTokenLeavesTheSessionWithItsNewPerson(t *testing.T) {
 	t.Parallel()
-	p := newSessionPersonRig(t)
+	started := time.Now()
+	p := newSessionPersonRigOn(t, testserver.TestServerOptions{}, func(options *ciphertoken.Options) {
+		options.Now = func() time.Time { return started }
+	})
 	bob, alice := p.tokens(t, []string{})
 	bobsCaller := testserver.NewBrokerCaller(t)
 	const bobs, fromGrant = "bobs-token-after-the-handover", "alices-token-from-a-grant-of-before-it"
@@ -343,12 +347,9 @@ func TestATokenIsRefusedWhereTheBrokerDoesNotSayWhoHoldsItsSession(t *testing.T)
 	p.brokerSays(alices, p.caller, apitest.BrokerTestPerson, session, false)
 	p.proves(t, "alice", p.caller, alices)
 	p.proves(t, "bob", bobsCaller, bobs)
-	ties := func() (count int) {
+	ties := func() int64 {
 		t.Helper()
-		if err := p.rig.Database.Pool.QueryRow(t.Context(), `select count(*) from session_owners where session_id = $1`, session).Scan(&count); err != nil {
-			t.Fatal(err)
-		}
-		return count
+		return apitest.CountRows(t, p.rig.Database, `select count(*) from session_owners where session_id = $1`, session)
 	}
 	before := ties()
 	p.rig.Broker.Answers(alices, func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) })
