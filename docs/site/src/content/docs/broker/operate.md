@@ -426,7 +426,9 @@ new link of it, the operator's end of a pod or an account (below), the loss of a
 Dispatch tells the broker, the revocation of a token, a machine login or a person's sign-in, or the
 move of a registered session to another instance ("Accept an OIDC workload issuer", below). A
 machine login that a new one replaces ends in the same way: its sessions lose their
-connections at once and come back with a new token. The cut is in force once every broker process of the
+connections at once and come back with a new token. When an attested person's pod takes a legacy
+session name (`BROKER_LEGACY_SESSION_MOVE_ACCOUNT`), the take ends each token the legacy account holds
+under that name, and the brokers cut the connections those tokens opened. The cut is in force once every broker process of the
 stack runs with both settings. An end that was stored before that is not lost: the first look finds it.
 A new link that an older broker gave is not among them, so the answer to a move within 12 minutes of it
 can say too early that the old path has ended. A right that an older broker revoked is not among them
