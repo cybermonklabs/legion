@@ -2,9 +2,16 @@
 # One case of "Legion notices that an agent is stuck" on staging, with a real agent.
 #
 #   agent-restart.sh --program NAME --case CASE --spec-file FILE --run-dir DIR
+#   agent-restart.sh --runtime tmux --config LEGION_YAML --program NAME --case daemon-restart --spec-file FILE --run-dir DIR
 #   agent-restart.sh --self-test
 #
 # CASE is:
+#   daemon-restart  with --runtime tmux alone, where the daemon and its panes run on this machine: the daemon of
+#                 LEGION_YAML is killed with SIGKILL while the implementer runs a command, a person's message goes to the
+#                 implementer, and a minute after the kill the daemon starts again with `legion start`. FILE asks the
+#                 implementer to run, as one tool call, `end=$(($(date +%s) + 900)); while [ "$(date +%s)" -lt "$end" ];
+#                 do date +%s.%N >>{{TURN}}; sleep 1; done`, and then to report. The script puts a file of its own for
+#                 {{TURN}}
 #   save-failure  the store that keeps the agent's conversation outside its pod refuses each write, first for
 #                 30 seconds and then for 3 minutes, while the agent works. FILE asks for work of 15 minutes or more
 #
@@ -19,11 +26,283 @@
 #                               notice about a conversation that is not saved, to the architect of ISSUE and to
 #                               anybody else, the controller and people among them
 #
+# and in the case daemon-restart, with the same "work" call, as
+#   FAULT read daemon-restart ISSUE   prints {"session": ID of the implementer's conversation, "heard": [TEXT...] of
+#                               each person's message that this conversation holds}
+# The person's own dispatch login sends the message, as in agent-stop.sh.
+#
 # Exit 0: the case holds. Exit 1: it does not. Exit 2: UNKNOWN, the run did not show the case.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 unknown() { printf 'UNKNOWN %s\n' "$*" >&2; exit 2; }
+
+runtime=pods config='' down='' turn_dir=''
+
+# start_of PID prints the start time of a process that runs, field 22 of /proc/PID/stat, and nothing for one that ended.
+start_of() {
+  local state
+  state=$(cat "/proc/$1/stat" 2>/dev/null) || return 0
+  # shellcheck disable=SC2086
+  set -- ${state##*) }
+  case $1 in [XZ]) return 0 ;; esac
+  printf '%s\n' "${20}"
+}
+
+parent_of() {
+  local state
+  state=$(cat "/proc/$1/stat" 2>/dev/null) || state='x) X 0'
+  # shellcheck disable=SC2086
+  set -- ${state##*) }
+  printf '%s\n' "$2"
+}
+
+# daemon_of CONFIG prints PID:START of the one legiond of this machine that runs with --config CONFIG.
+daemon_of() {
+  local want each exe path i
+  local -a argv found=()
+  want=$(realpath -e -- "$1") || return 1
+  for each in /proc/[0-9]*; do
+    exe=$(readlink "$each/exe" 2>/dev/null) || continue
+    [[ $exe == */legiond || $exe == */legiond' (deleted)' ]] || continue
+    mapfile -d '' -t argv 2>/dev/null <"$each/cmdline" || continue
+    for ((i = 1; i < ${#argv[@]}; i++)); do
+      case ${argv[i]} in
+        --config) path=${argv[i + 1]:-} ;;
+        --config=*) path=${argv[i]#--config=} ;;
+        *) continue ;;
+      esac
+      [[ $path == /* ]] || path=$each/cwd/$path
+      [ "$(realpath -e -- "$path" 2>/dev/null)" != "$want" ] || found+=("${each#/proc/}")
+    done
+  done
+  [ "${#found[@]}" = 1 ] || return 1
+  printf '%s:%s\n' "${found[0]}" "$(start_of "${found[0]}")"
+}
+
+# writer_chain FILE prints one JSON line for each process from the deepest one whose command names FILE up to the
+# tmux server of its pane: {"pid", "start", "name", "command"}. It fails where no such process runs in a pane.
+writer_chain() {
+  local each pid command best='' depth=0 n
+  for each in /proc/[0-9]*; do
+    command=$(tr '\0' ' ' 2>/dev/null <"$each/cmdline") || continue
+    [[ $command == *"$1"* ]] || continue
+    pid=${each#/proc/} n=0
+    while [ "$pid" -gt 1 ] 2>/dev/null; do
+      n=$((n + 1))
+      pid=$(parent_of "$pid")
+    done
+    [ "$n" -le "$depth" ] || { best=${each#/proc/} depth=$n; }
+  done
+  pid=$best
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; do
+    command=$(tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline") || return 1
+    jq -cn --argjson pid "$pid" --arg start "$(start_of "$pid")" --arg name "$(cat "/proc/$pid/comm" 2>/dev/null)" \
+      --arg command "${command:0:300}" '{pid: $pid, start: ($start | tonumber), name: $name, command: $command}' || return 1
+    case $(cat "/proc/$pid/comm" 2>/dev/null) in tmux*) return 0 ;; esac
+    pid=$(parent_of "$pid")
+  done
+  return 1
+}
+
+# again starts the killed daemon as it was started: the legion beside its legiond, with the same arguments,
+# directory and environment, in a session of its own, and writing where it wrote.
+again() {
+  down=''
+  (cd "$daemon_dir" && exec env -i "${daemon_environ[@]}" setsid -f "$daemon_legion" "${daemon_argv[@]:1}" \
+    >>"$daemon_log" 2>&1 </dev/null)
+}
+
+# restart_judge reads restart.json of the case daemon-restart. It prints one line for each observation that is
+# missing, else one for each thing that is wrong.
+# shellcheck disable=SC2016
+restart_judge='
+  def seconds: . * 10 | floor / 10 | if . < 0 then "\(-.) seconds before the kill" else "\(.) seconds after the kill" end;
+  def wrong:
+    (.killed // 0) as $killed | (.answered // 0) as $answered |
+    ([$killed - 10] + [.lines[]? | numbers | select(. >= $killed - 10 and . <= $answered + 60)] + [$answered + 60] | sort) as $at |
+    ([range(1; $at | length) | {from: $at[. - 1], for: ($at[.] - $at[. - 1])}] | max_by(.for)) as $gap |
+    [
+      (if (.chain | type) != "array" or (.chain | length) < 2 or (.chain[-1].name // "" | startswith("tmux") | not)
+        then "UNKNOWN the command of the implementer runs in no tmux pane" else empty end),
+      (if (.daemon.before // "") == "" then "UNKNOWN no daemon of the config was found" else empty end),
+      (if .killed == null then "UNKNOWN the daemon was not killed" else empty end),
+      (if .answered == null then "UNKNOWN the daemon did not answer after its start" else empty end),
+      (if .daemon.before != null and .daemon.after == .daemon.before
+        then "UNKNOWN the daemon did not start anew: it is still the process \(.daemon.before)" else empty end),
+      (if (.sent.text // "") == "" then "UNKNOWN no message was sent while the daemon was down"
+        elif .killed != null and .answered != null and (.sent.at < .killed or .sent.at > .answered)
+        then "UNKNOWN the message was sent when the daemon was not down" else empty end),
+      (if [.alive, .lines, .heard, .reported | type] != ["array", "array", "array", "boolean"]
+        then "UNKNOWN what runs, what the agent wrote, what it heard or whether it reported is missing" else empty end)
+    ] as $missing |
+    if $missing != [] then $missing[] else
+    (.alive as $alive | .chain[] | select("\(.pid):\(.start)" | IN($alive[]) | not) |
+      "the process \(.pid) of the agent does not run on after the restart: \(.command)"),
+    (if $gap.for > 10 then "the command of the agent wrote no line for \($gap.for * 10 | floor / 10) seconds, from \($gap.from - $killed | seconds)" else empty end),
+    (.sent.text as $text | if any(.heard[]; contains($text)) then empty else "the message sent while the daemon was down did not reach the agent" end),
+    (if .reported then empty else "the turn of the agent did not end with its report" end)
+    end;'
+
+judge_restart() { jq -r "$restart_judge"' wrong' "$1"; }
+
+# It prints one line for each change of a good run that the judge does not judge as it must.
+self_test_restart() {
+  jq -rn "$restart_judge"'
+    def good:
+      {chain: [{pid: 40, start: 900, name: "bash", command: "bash -c end=... date +%s.%N >>/tmp/a/turn"},
+          {pid: 30, start: 800, name: "claude", command: "claude"}, {pid: 20, start: 700, name: "legion", command: "legion worker-shim launcher"},
+          {pid: 10, start: 100, name: "tmux: server", command: "/usr/bin/tmux -L legion-x new-session"}],
+        alive: ["40:900", "30:800", "20:700", "10:100"], daemon: {before: "5:50", after: "6:1071"},
+        killed: 1000, answered: 1070, lines: [range(0; 141) | 990.5 + .],
+        sent: {at: 1010, text: "agent-restart X-1 ab12"}, heard: ["A person wrote: agent-restart X-1 ab12"], reported: true};
+    def says($want; change):
+      [good | change | wrong] | join("; ") |
+      select(if $want == "" then . != "" else contains($want) | not end) | "want \"\($want)\", got \"\(.)\"";
+    says(""; .),
+    says(""; .lines -= [range(1; 10) | 1005.5 + .]),
+    says(""; .sent.at = 1069.9),
+    says("the process 30 of the agent does not run on after the restart: claude"; .alive -= ["30:800"]),
+    says("the process 20 of the agent does not run on"; .alive = ["40:900", "30:800", "20:701", "10:100"]),
+    says("the process 10 of the agent does not run on"; .alive -= ["10:100"]),
+    says("wrote no line for 11 seconds, from 5.5 seconds after the kill"; .lines -= [range(1; 11) | 1005.5 + .]),
+    says("wrote no line for 60 seconds, from 5.5 seconds after the kill"; .lines -= [range(1; 60) | 1005.5 + .]),
+    says("wrote no line for 29.5 seconds, from 100.5 seconds after the kill"; .lines |= map(select(. <= 1100.5))),
+    says("wrote no line for 10.5 seconds, from 10 seconds before the kill"; .lines |= map(select(. >= 1000.5))),
+    says("wrote no line for 140 seconds, from 10 seconds before the kill"; .lines = []),
+    says("did not reach the agent"; .heard = []),
+    says("did not reach the agent"; .heard = ["agent-restart X-1 cd34"]),
+    says("did not end with its report"; .reported = false),
+    says("UNKNOWN the command of the implementer runs in no tmux pane"; .chain[-1].name = "systemd"),
+    says("UNKNOWN the command of the implementer runs in no tmux pane"; .chain = []),
+    says("UNKNOWN no daemon of the config was found"; .daemon.before = null),
+    says("UNKNOWN the daemon was not killed"; .killed = null),
+    says("UNKNOWN the daemon did not answer after its start"; .answered = null),
+    says("UNKNOWN the daemon did not start anew: it is still the process 5:50"; .daemon.after = "5:50"),
+    says("UNKNOWN no message was sent"; .sent = null),
+    says("UNKNOWN the message was sent when the daemon was not down"; .sent.at = 1080),
+    says("UNKNOWN the message was sent when the daemon was not down"; .sent.at = 999),
+    says("UNKNOWN what runs"; .alive = null),
+    says("UNKNOWN what runs"; .lines = null),
+    says("UNKNOWN what runs"; .heard = null),
+    says("UNKNOWN what runs"; .reported = null)'
+}
+
+# later SECONDS AT sleeps until SECONDS after the Unix time AT.
+later() { sleep "$(awk -v s="$1" -v a="$2" -v n="$(date +%s.%N)" 'BEGIN { d = a + s - n; print (d > 0 ? d : 0) }')"; }
+
+# restart_on_tmux does the case daemon-restart on this machine and exits with its verdict. It keeps what it saw in
+# DIR: chain.jsonl, the daemon's start again in the daemon's own log, sent.txt, turn.txt, read.json, workflow.json
+# and restart.json, which the judge reads.
+restart_on_tmux() {
+  local port text scratch end session before pid start each killed sent='' answered='' after reported=false wrong
+  local -a alive=()
+  port=$(awk -F: '$1 == "port" { gsub(/[ "'\'']/, "", $2); print $2; exit }' "$config")
+  [[ $port =~ ^[0-9]+$ ]] || unknown "$config names no port, so nobody can ask the daemon whether it answers"
+  daemon_of "$config" >/dev/null || unknown "not one legiond of this machine runs with --config $config"
+  text=$(cat "$spec")
+  [[ $text == *'{{TURN}}'* ]] || unknown "$spec names no {{TURN}}, so the implementer's command writes nowhere that the script reads"
+  turn_dir=$(mktemp -d /tmp/agent-restart.XXXXXXXX)
+  chmod 1777 "$turn_dir"
+  scratch=$(mktemp -d)
+  printf '%s\n' "${text//'{{TURN}}'/$turn_dir/turn}" >"$scratch/spec.md"
+  runner create --case "agent-restart-$program-$case" --spec-file "$scratch/spec.md" || unknown "the issue was not made"
+  rm -rf -- "$scratch"
+  issue=$(jq -er .issue "$dir/manifest.json") || unknown "the issue was not made"
+  runner start || unknown "the issue was not started"
+  end=$((SECONDS + 3600))
+  until works; do
+    [ "$SECONDS" -lt "$end" ] || unknown "no implementer started"
+    sleep 5
+  done
+  end=$((SECONDS + 1800))
+  until [ "$(wc -l 2>/dev/null <"$turn_dir/turn" || echo 0)" -ge 10 ]; do
+    [ "$SECONDS" -lt "$end" ] || unknown "the implementer did not run the command that writes $turn_dir/turn"
+    sleep 5
+  done
+  writer_chain "$turn_dir/turn" >"$dir/chain.jsonl" || unknown "no process that writes $turn_dir/turn runs in a tmux pane"
+  fault read >"$dir/read-before.json" || unknown "nobody can read the run"
+  session=$(jq -er '.session | strings | select(. != "")' "$dir/read-before.json") ||
+    unknown "nobody names the conversation of the implementer"
+
+  before=$(daemon_of "$config") || unknown "not one legiond of this machine runs with --config $config"
+  pid=${before%:*}
+  if ! daemon_exe=$(readlink "/proc/$pid/exe") || ! daemon_dir=$(readlink "/proc/$pid/cwd") ||
+    ! mapfile -d '' -t daemon_argv <"/proc/$pid/cmdline" || ! mapfile -d '' -t daemon_environ <"/proc/$pid/environ"; then
+    unknown "the arguments, the environment or the directory of the daemon $pid cannot be read"
+  fi
+  daemon_legion=$(dirname "${daemon_exe% (deleted)}")/legion
+  [ -x "$daemon_legion" ] || unknown "there is no legion beside $daemon_exe to start the daemon again"
+  for each in "${daemon_environ[@]}"; do
+    [[ $each != LEGION_LISTEN_FD=* ]] ||
+      unknown "the daemon took its socket from another process (LEGION_LISTEN_FD), which this script cannot give a new daemon"
+  done
+  daemon_log=$(readlink "/proc/$pid/fd/1" 2>/dev/null) || daemon_log=''
+  [ -f "$daemon_log" ] && [ -w "$daemon_log" ] || daemon_log=$dir/daemon.log
+  killed=$(date +%s.%N)
+  down=yes
+  kill -KILL "$pid" || unknown "the daemon $pid could not be killed"
+  end=$((SECONDS + 10))
+  while [ "$(start_of "$pid")" = "${before#*:}" ]; do
+    [ "$SECONDS" -lt "$end" ] || unknown "the daemon $pid still runs 10 seconds after SIGKILL"
+    sleep 0.2
+  done
+  text="agent-restart $issue $(od -An -N6 -tx1 /dev/urandom | tr -d ' \n'): a person writes while the daemon is down. Go on with your task."
+  if dispatch send-to-agent --session "$session" --delivery aside --body "$text" >"$dir/sent.txt" 2>&1; then sent=$(date +%s.%N); fi
+  later 60 "$killed"
+  again || unknown "legion start did not run; see $daemon_log"
+  end=$((SECONDS + 120))
+  while [ "$SECONDS" -lt "$end" ]; do
+    if curl -fsS --max-time 5 "http://127.0.0.1:$port/healthz" >/dev/null 2>&1; then
+      answered=$(date +%s.%N)
+      break
+    fi
+    sleep 1
+  done
+  later 60 "${answered:-$(date +%s.%N)}"
+  while read -r pid start; do
+    [ "$(start_of "$pid")" != "$start" ] || alive+=("$pid:$start")
+  done < <(jq -r '"\(.pid) \(.start)"' "$dir/chain.jsonl")
+  after=$(daemon_of "$config") || after=''
+  cp -- "$turn_dir/turn" "$dir/turn.txt"
+
+  end=$((SECONDS + 600))
+  while :; do
+    fault read >"$dir/read.json" || unknown "nobody can read the run"
+    if jq -e --arg text "$text" 'any(.heard[]?; contains($text))' "$dir/read.json" >/dev/null || [ "$SECONDS" -ge "$end" ]; then break; fi
+    sleep 10
+  done
+  end=$((SECONDS + 3600))
+  while :; do
+    fault work >"$dir/workflow.json" || unknown "nobody can read the workflow of $issue"
+    if jq -e 'any(.attempts[]; .definition.role == "implementer" and (.launches | length) > 0 and .report != null)' "$dir/workflow.json" >/dev/null; then
+      reported=true
+      break
+    fi
+    [ "$SECONDS" -lt "$end" ] || break
+    sleep 30
+  done
+
+  jq -n --slurpfile chain "$dir/chain.jsonl" --rawfile lines "$dir/turn.txt" --slurpfile read "$dir/read.json" \
+    --arg before "$before" --arg after "$after" --arg killed "$killed" --arg answered "$answered" --arg sent "$sent" \
+    --arg text "$text" --argjson reported "$reported" --args '
+    def number: if . == "" then null else tonumber end;
+    {chain: $chain, alive: $ARGS.positional, daemon: {before: $before, after: (if $after == "" then null else $after end)},
+      killed: ($killed | number), answered: ($answered | number),
+      lines: [$lines | splits("\n") | select(test("^[0-9]+([.][0-9]+)?$")) | tonumber],
+      sent: (if $sent == "" then null else {at: ($sent | tonumber), text: $text} end),
+      heard: $read[0].heard, reported: $reported}' ${alive[@]+"${alive[@]}"} >"$dir/restart.json"
+  wrong=$(judge_restart "$dir/restart.json") || unknown "the observations cannot be read"
+  case $wrong in
+    '') printf 'ok %s %s\n' "$program" "$case" ;;
+    UNKNOWN*) unknown "$program $case: ${wrong#UNKNOWN }" ;;
+    *)
+      printf 'FAIL %s %s\n%s\n' "$program" "$case" "$wrong" >&2
+      exit 1
+      ;;
+  esac
+  exit 0
+}
 
 # judge DIR reads what the store refused and who was told: refused-short.json and told-short.json after the
 # 30 seconds, refused.json and told.json after the 3 minutes. It prints one line for each observation that is
@@ -56,6 +335,12 @@ judge() {
 
 self_test() {
   local faults=0
+  local restart
+  restart=$(self_test_restart) || restart='the judge of daemon-restart does not run'
+  if [ -n "$restart" ]; then
+    printf 'FAIL self-test of daemon-restart: %s\n' "$restart" >&2
+    faults=1
+  fi
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
   local text='the agent legion-x-1-implementer is not saved: read-only store'
@@ -107,6 +392,8 @@ program='' case='' spec='' dir=''
 while [ $# -gt 0 ]; do
   case $1 in
     --self-test) self_test; exit ;;
+    --runtime) runtime=$2; shift 2 ;;
+    --config) config=$2; shift 2 ;;
     --program) program=$2; shift 2 ;;
     --case) case=$2; shift 2 ;;
     --spec-file) spec=$2; shift 2 ;;
@@ -114,9 +401,10 @@ while [ $# -gt 0 ]; do
     *) unknown "argument $1" ;;
   esac
 done
-[ "$case" = save-failure ] || unknown "case '$case'"
+case $runtime:$case in pods:save-failure | tmux:daemon-restart) ;; *) unknown "case '$case' with --runtime $runtime" ;; esac
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
 [ -x "${AGENT_RESTART_FAULT:-}" ] || unknown "AGENT_RESTART_FAULT names no executable"
+[ "$runtime" != tmux ] || [ -r "$config" ] || unknown "--runtime tmux needs --config, the legion.yaml of the daemon of this machine"
 
 self_test >/dev/null || unknown "the judge does not see its own faults"
 trap - EXIT
@@ -144,6 +432,11 @@ finish() {
   local status=$?
   trap '' INT TERM HUP
   if [ -n "$faulty" ] && ! fault off; then printf 'the fault is still on for %s\n' "$issue" >&2; fi
+  if [ -n "$down" ] && ! again; then printf 'the daemon is still down: start it with legion start --config %s\n' "$config" >&2; fi
+  if [ -n "$turn_dir" ]; then
+    [ ! -d "$dir" ] || cp -- "$turn_dir/turn" "$dir/turn.txt" 2>/dev/null || true
+    rm -rf -- "$turn_dir"
+  fi
   if [ -e "$dir/manifest.json" ]; then
     runner capture --label end >/dev/null || true
     runner cleanup --abort || printf 'cleanup of the issue in %s failed\n' "$dir/manifest.json" >&2
@@ -151,6 +444,7 @@ finish() {
   exit "$status"
 }
 trap finish EXIT
+[ "$runtime" != tmux ] || restart_on_tmux
 
 runner create --case "agent-restart-$program-$case" --spec-file "$spec" || unknown "the issue was not made"
 issue=$(jq -er .issue "$dir/manifest.json") || unknown "the issue was not made"
