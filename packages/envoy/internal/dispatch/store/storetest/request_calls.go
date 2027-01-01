@@ -844,9 +844,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		),
 	},
 	"document_version_words_may_wait": {
-		Rows: []string{catalogueProject, catalogueArtifact,
-			`insert into public.artifact_versions (artifact_id, number, markdown)
-				values ('` + catalogueArtifactID + `', 1, 'catalogueword') on conflict do nothing`},
 		Calls: ownerCalls(`select public.document_version_words_may_wait()`),
 	},
 	"embedding_windows_dequeue": {

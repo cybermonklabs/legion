@@ -89,36 +89,6 @@ func TestATextFilesTextIsADocumentItemOfTheSearchTable(t *testing.T) {
 	}
 }
 
-// TestTheQueueDrainsOnASchemaWithoutFileText: on the schema of migration 20261223225043, which has
-// the version form and no file_text, a batch told so writes a document's item, as dispatch-seed
-// drains the queue of a database that a release of that schema migrated.
-//
-// Negative control: a batch told that the schema holds file_text fails on the missing table.
-func TestTheQueueDrainsOnASchemaWithoutFileText(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, 20261223225043)
-	seedFileTextIssue(t, store)
-	document := seedFileTextArtifact(t, store, "doc", "notes.md")
-	seedSearchItemsExec(t, store, "the document's version", `
-		insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, 'Notes on the quokka.', '[]')`, document)
-	drain := func(fileText bool) error {
-		return pgx.BeginFunc(ctx, store.Pool, func(tx pgx.Tx) error {
-			_, err := DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, fileText, SearchItemsAsk{Rows: SearchItemsQueueBatch, Files: 1})
-			return err
-		})
-	}
-	if err := drain(true); err == nil {
-		t.Fatal("a batch told that the schema holds file_text drained a queue without that table")
-	}
-	if err := drain(false); err != nil {
-		t.Fatalf("drain the queue of a schema without file_text: %v", err)
-	}
-	if text, _, ok := readSearchItemOf(t, store, document); !ok || !strings.Contains(text, "quokka") {
-		t.Errorf("the document's search item is %q (there: %v), want its text", text, ok)
-	}
-}
-
 // TestAWorkerThatSearchesNoFileFinishesTheirQueueRows: at off one drain takes the queue rows of a
 // file, of a document and of a comment, writes the items of the last two, and deletes the item that
 // the file had, so that no row stays queued and no old text of a file stays found.

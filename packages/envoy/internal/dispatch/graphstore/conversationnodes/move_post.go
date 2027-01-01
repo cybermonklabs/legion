@@ -106,7 +106,7 @@ func (b *batch) movePost(ctx context.Context, op NodeOperation, key nodeKey) err
 			stays = true
 			continue
 		}
-		changes = append(changes, b.tuple(key, graphstore.TuplePartOf, was.ToKind, was.ToID, false))
+		changes = append(changes, b.link(key, graphstore.LinkPartOf, was.ToKind, was.ToID, false))
 	}
 	stays = stays || root && parent.kind == graphstore.KindIssue
 	if stays {
@@ -119,9 +119,9 @@ func (b *batch) movePost(ctx context.Context, op NodeOperation, key nodeKey) err
 		return err
 	}
 	if !stays {
-		changes = append(changes, b.tuple(key, graphstore.TuplePartOf, parent.kind, parent.id, true))
+		changes = append(changes, b.link(key, graphstore.LinkPartOf, parent.kind, parent.id, true))
 	}
-	changes = append(changes, b.tuple(key, graphstore.AttributePlace, graphstore.KindValue, position, true))
+	changes = append(changes, b.value(key, graphstore.AttributePlace, position, true))
 	b.placed[parent] = true
 	return b.write(nil, changes)
 }

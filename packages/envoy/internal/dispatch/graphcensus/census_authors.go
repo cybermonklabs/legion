@@ -264,7 +264,7 @@ var writtenHistory = `select writer.kind, writer.id, writer.made_at
 	where writer.kind in ('` + graphstore.KindPerson + `', '` + graphstore.KindSession + `') and exists (
 		select 1 from graph_tuples t
 		where t.to_kind = writer.kind and t.to_kind <> '` + graphstore.KindValue + `' and t.to_id = writer.id
-		  and t.kind in ('` + graphstore.TupleDecidedBy + `', '` + graphstore.TupleAuthoredBy + `', '` + refs.TupleKeptBy + `')
+		  and t.kind in ('` + graphstore.TupleDecidedBy + `', '` + graphstore.TupleAuthoredBy + `', '` + graphstore.TupleKeptBy + `')
 		  and t.from_kind = '` + refs.BlockNodeKind + `')`
 
 // currentAuthors is the author every node held of graph_nodes that holders selects states now:

@@ -226,7 +226,7 @@ func (r *seedRun) askStoreWrite(batch []askRow) ([]graphstore.Node, []graphstore
 	people := map[[2]string]struct{}{}
 	addPeople := func(made []graphstore.Node) {
 		for _, node := range made {
-			key := [2]string{node.Kind, node.ID}
+			key := [2]string{node.Type.Kind(), node.ID}
 			if _, held := people[key]; held {
 				continue
 			}

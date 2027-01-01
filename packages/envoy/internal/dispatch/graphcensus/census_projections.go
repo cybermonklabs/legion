@@ -47,7 +47,7 @@ var projections = []projection{{
 	rows: `
 		select 'block ' || d.node_id, d.node_kind, d.node_address,
 		       md5(d.node_id || '|' || ` + statedLinks(
-		`'`+refs.TupleInDocument+`>artifact:' || a.ref_key`,
+		`'`+graphstore.TupleInDocument+`>artifact:' || a.ref_key`,
 		`'`+graphstore.TuplePartOf+`>' || case when d.parent_block_id is null then 'artifact:' || a.ref_key
 		      else '`+refs.BlockNodeKind+`:' || a.ref_key || '#' || d.parent_block_id end`,
 	) + `)
@@ -220,11 +220,11 @@ var projections = []projection{{
 		select count(*) from unnest($1::text[]) r (name)
 		where octet_length('` + graphstore.KindRole + `/' || r.name) > ` + addressBound,
 },
-	tieProjection(refs.TupleShaped,
+	tieProjection(graphstore.TupleShaped,
 		"a decision's shaped, and an ask's, which hangs on the ask's node: the row side is every shaped row of"+
 			" block_refs as the triple of the node it names, shaped and its block, against every shaped tuple a"+
 			" block or ask node not gone states now", refs.BlockNodeKind, graphstore.KindAsk),
-	tieProjection(refs.TupleFromAsk,
+	tieProjection(graphstore.TupleFromAsk,
 		"a decision's from_ask: the row side is every from_ask row of block_refs as the triple of the"+
 			" decision's node, from_ask and its ask, against every from_ask a block node not gone states now", refs.BlockNodeKind),
 	tieProjection(graphstore.TupleDecidedBy,
@@ -329,16 +329,16 @@ var projections = []projection{{
 		pastBound:   askPastBound,
 		emptyAgrees: true,
 	},
-	edgeProjection(refs.TupleShaped+edgeSuffix, refs.TupleShaped,
+	edgeProjection(graphstore.TupleShaped+edgeSuffix, graphstore.TupleShaped,
 		"graph_edges' shaped: the row side is every shaped edge graph_edges answers out of a block or ask node not"+
 			" gone, read node by node, as the triple of that node, shaped and its far end, against every shaped tuple"+
 			" a block or ask node not gone states now, an edge the old arm answers from a row past the bound aside",
-		tieEdgePastBound, tiePastBound(refs.TupleShaped), refs.BlockNodeKind, graphstore.KindAsk),
-	edgeProjection(refs.TupleFromAsk+edgeSuffix, refs.TupleFromAsk,
+		tieEdgePastBound, tiePastBound(graphstore.TupleShaped), refs.BlockNodeKind, graphstore.KindAsk),
+	edgeProjection(graphstore.TupleFromAsk+edgeSuffix, graphstore.TupleFromAsk,
 		"graph_edges' from_ask: the row side is every from_ask edge graph_edges answers out of a block node not"+
 			" gone, read node by node, as the triple of that node, from_ask and its ask, against every from_ask a"+
 			" block node not gone states now, an edge the old arm answers from a row past the bound aside",
-		tieEdgePastBound, tiePastBound(refs.TupleFromAsk), refs.BlockNodeKind),
+		tieEdgePastBound, tiePastBound(graphstore.TupleFromAsk), refs.BlockNodeKind),
 	edgeProjection(graphstore.TupleDecidedBy+edgeSuffix, graphstore.TupleDecidedBy,
 		"graph_edges' decided_by: the row side is every decided_by edge graph_edges answers out of a block node"+
 			" not gone, read node by node, as the triple of that node, decided_by and its person or session, against"+
@@ -373,9 +373,9 @@ var addressBound = strconv.Itoa(graphstore.MaxAddressBytes)
 
 var (
 	commentLinkKinds    = []string{graphstore.TupleAnchoredTo, graphstore.TupleOwnedBy, graphstore.TupleAuthoredBy}
-	blockPlacementKinds = []string{refs.TupleInDocument, graphstore.TuplePartOf}
+	blockPlacementKinds = []string{graphstore.TupleInDocument, graphstore.TuplePartOf}
 	runLinkKinds        = []string{graphstore.TupleAuthoredBy}
-	tieKinds            = []string{refs.TupleShaped, refs.TupleFromAsk, graphstore.TupleDecidedBy}
+	tieKinds            = []string{graphstore.TupleShaped, graphstore.TupleFromAsk, graphstore.TupleDecidedBy}
 )
 
 var blockRefKinds = `select linked.kind from (` + refs.BlockRefKindsSQL + `) linked (kind)
