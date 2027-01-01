@@ -1,11 +1,10 @@
-diff --git a/packages/envoy/internal/copyform/copyform.go b/packages/envoy/internal/copyform/copyform.go
 --- a/packages/envoy/internal/copyform/copyform.go
 +++ b/packages/envoy/internal/copyform/copyform.go
-@@ -160,7 +160,6 @@
+@@ -167,7 +167,6 @@
  }
  
  func publisherOf(subject string) string {
 -	subject = contracts.PublicForm(subject)
- 	switch {
- 	case strings.HasPrefix(subject, contracts.GithubRateTopicPrefix):
- 		return native.CopyPublisherLegionDaemon
+ 	for _, publisher := range publishersWithLanes {
+ 		if native.PublisherSourceAllowed(publisher, subject) {
+ 			return publisher

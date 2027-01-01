@@ -229,11 +229,32 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A position that a restart found past the stream's end stays judged so for the retries of its create and for a deregistration after a failed restart, since the restart's own record moves the stream's end.
   A retry that finds a consumer which ends that memory, as the one that a create without an answer made does, keeps that consumer.
   In the fresh naming mode a restart writes no resume record, since the session's selection record holds the new start before the restart deletes anything.
+  In the fixed naming mode a restart deletes only the consumer that it read: it reads the consumer a second time right before its delete, and where another call made it again meanwhile, it deletes nothing and starts over from the new one.
+  Where that read fails, the restart fails too and deletes nothing.
+  Where it finds the consumer of the first read, the new one starts after the floor of that first read, so what the session confirmed between the two reads is delivered again.
+  The later floor can lie past a message that the session never got: a consumer passes over the messages of a topic that it does not follow, and its floor with them, and another listener can take a topic from it and give it back between the two reads.
+  The server deletes by name alone, so a session that stops and returns through another listener after that second read can still lose its new consumer to the delete.
+  So between its delete and its create the restart reads the session's record at the bucket's leader, and where a registration came after its last read of the consumer, it creates the consumer no later than the start that the record names (`sessionRelays.owedSince`).
+  A registration that writes its record after that read confirms its consumer after the restart's delete, and a consumer that starts later than the record's start is then made again at that start (`sessionDelivery.confirmRegistered`, `bus.SessionConsumers.EnsureNoLater`).
+  A registration can be answered before it knows its consumer: NATS still makes it, or the one that the registration's create met starts later than the session was told.
+  Such a registration marks its start in the session's record as a promise (`consumer_unconfirmed`, `session.SessionEntry.PromisedStart`).
+  The listener does not keep it for the unchanged path, which looks for no consumer, so the session's next heartbeat takes the full path (`listenerDeps.keepRegistration`).
+  Until a later registration finds its consumer, each registration of the session, at any listener, starts the consumer no later than that start (`sessionDelivery.promisedStart`).
+  A registration that replaces the record without having read the promise carries it over in the same write (`session.stampClaim`).
+  The mark names its registration and its start, so it no longer counts once a listener of an earlier build has registered the session, though that listener keeps the field.
+  The promise ends with the record, at the session's stop.
+  Both checks tell the consumers of a session apart by their creation time (`session.SessionEntry.ConsumerOrder`), as a late delete's repair does.
+  A session that returns with a resume point and finds a consumer that starts later, while the bucket holds no registration of it or one with such a mark, gets the consumer made again at its own start (`sessionDelivery.owedBefore`).
+  A registration can take more than one pass, and that check of a later pass reads the record that an earlier pass wrote.
+  So the registration remembers the consumer that its last pass left and the place of it, and a later pass that finds another consumer makes it again where it starts after both that place and the start that the session asks for (`passPlace`).
+  A session that returns with no resume point, while the bucket holds no registration of it, asks for the start after its resume record's floor, so that neither a create that is still to be made nor a consumer that was made after its stop skips what it has not confirmed (`sessionDelivery.returnStart`).
   A delete goes by name, so on the second of two listeners it can take the consumer of a session that has registered again meanwhile.
   The listener then creates that consumer again at the start that the session's record names, and after the recorded floor only where that record, read at the bucket's leader, names the creation time of the consumer that the floor was read from (`consumer_created_at`).
   Where the session has come back from another path and the start in its record can belong to another stream (`sessionpath.Answer.NoPlace`), that start never counts: the consumer starts after the floor where the floor counts, and else only at a place in the session's resume record or in this listener's memory.
   A relay restart that makes the consumer again leaves that time as it was until the session's next registration, so a late delete before then starts the consumer at the record's own start, which can repeat messages and skips none.
   A resume record, a restart's too, only lowers a start that a registration or a repair asks for.
+  The start that a failed restart left does the same, except one past the stream's end, which replaces the start asked for.
+  It counts for the session's registrations until the stream holds a later resume record of the session from another writer (`bus.SessionConsumers.latestPendingStart`).
   The inactive threshold (`inactiveThresholdFor`, `bus.InactiveThresholdFor`) is the longer of the session record's lifetime and the gone horizon, plus one reap interval, one sweep interval and `inactiveThresholdMargin`, with a floor of `bus.SessionConsumerInactiveThreshold`.
   That threshold lets the server remove a consumer the listener did not delete. That removal records no resume floor; only the listener records one, before a delete of its own.
   When a session registers from a stopped interest row with no resume point, pending start or resume record for this stream, its new consumer starts at the stream's first sequence so it receives retained messages on its kept topics.
@@ -745,6 +766,7 @@ probe fails is a read to try again, never an absent holder. A row either view bu
 session's known-session record says so (`from_record`). Dispatch exempts a row with no
 capabilities from the mode check where it carries that field or its state is `stopped`, never for an
 empty `machine_id`, which a legacy entry can carry too.
+Its agents lists and its states read answer the field under the same name, and its web app judges a mode by the same rule (`deliveryCapabilities` in `packages/dispatch/web/src/features/conversation/delivery.ts`).
 
 The list, registry read and send authorize the same known-session record snapshot that supplies
 their answer's metadata, delivery capabilities and `last_seen`: the `UpdatedAt` of an entry past
@@ -2208,6 +2230,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   No cycle asks about a session whose consumer is still being made, or whose relay waits for its first message (`sessionRelays.expiryStarting`).
   Nor does the walk: what lies at or before the floor that such a session's consumer starts from is read, and what lies after it is owed (`sessionRelays.expiryStartFloor`).
   A create that brought no answer counts as one still being made.
+  Neither counts once the session's record names a consumer that another call made since: the walk then reads the session's place from that one.
   The walk does ask about a live session that has no relay yet.
   A front gap goes out with the first frame, under its own key, and the write of the record runs beside it.
   A registration that tells that gap alone has the same key on its answer, whichever of the two comes first and on whichever listener, so a client shows the gap once ("Gap notices", below, says when it has another key).
@@ -2464,8 +2487,14 @@ While one is under way (`bus.SessionConsumers.CreateUnderWay`), this listener se
 Both ask first which path serves the session: where another one does, the registration is refused with `path_elsewhere` and the relay ends.
 The first look comes 2 to 3 s after the listener stopped to wait, at a time that depends on the session's id, and each next wait is twice as long, up to 30 s.
 The looks end when the consumer is there or the session has ended, and a consumer that is there is delivered to at once.
+A consumer with another start than the create's is another call's, so it does not show that the create has ended.
+Where it starts no later than the create, the session gets its messages from it at once.
+The listener makes no such consumer again until 60 s after the create was sent, since that would send a second create beside the first.
 A create counts as lost once a look finds no consumer 60 s or more after it was sent; an earlier "not found" proves nothing, since the server also gives it for a consumer that it is still making.
-That look sends the create again, at the start that the lost one carried, so the session needs no new registration and gets every message from the start that it was told.
+That look sends the create again, at the start that the lost one carried or at an earlier one that a failed restart had left, so the session needs no new registration and gets every message from the start that it was told.
+Where the lost create started after a loss of messages and no answer 200 to a registration left while it was under way, a message of the new consumer tells the session of the gap (`bus.SessionConsumers.LossTold`).
+A registration that asks for an earlier start than the create's is answered with its own start.
+Before the relay delivers from the consumer that it finds, it compares the consumer's start with the one in the session's record, and makes the consumer again where the record promises an earlier one (`bus.SessionConsumers.SetPromised`).
 A create that was cut off with its connection after it was sent is held to the same 60 s, and so is one whose time ended while it was written; one that never left the listener is not.
 A registration whose own create was cut off with its connection is answered with the create's start and the same warning, not refused.
 Where NATS refuses the listener that look, for want of the grant to manage consumers, a registration is refused with `no_grant`, and the relay ends until the session's next registration.
@@ -2542,17 +2571,17 @@ The `reason` is one of these:
   No alert reads this reason.
 
 - `lost`: the relay, or a registration or a repair of this listener, had found no consumer while no replacement was open.
-  A restart that read the consumer and then found it gone at an update found none.
+  A restart that read the consumer and then found it gone, at an update or at its last read before the delete, found none.
   It counts one, also where another process had made the consumer again before the restart made its own.
   With fresh names, the listener reads the session's record again before it says so (`gone`, in `consumernames/names.go`), since a replacement by another process between its two reads looks the same.
 
-- `repair`: this listener's repair made the consumer.
+- `repair`: this listener's repair made the consumer, or a registration made a consumer again that starts later than the session asks, than its resume record says or than the registration's last pass left the session (`owedBefore`, `passPlace`).
 
 - `other`: a restart of the relay began to replace a consumer with nothing awaiting, such as one whose next sequence was past the stream's end or one with a waiting pull request of a lost connection (`RestartAtFloorDroppingRequests`), or something else than this listener replaced it, as at a hand-over between two processes.
   A replacement that another process began and a call of this listener finished counts here too, since that call read no missing consumer, and where the call is a pass of the relay, the record names that pass.
 
 A start that keeps its consumer (`keepAtFloor`, `KeepListed`) counts nothing, whether or not it had messages put back.
-Each restart that deletes and creates the consumer writes one INFO line before its delete, `a relay restart makes the session's consumer again`, whose `cause` is `waiting_request`, `filter_changed`, `past_stream_end` or `consumer_gone`.
+Each restart that deletes and creates the consumer writes one INFO line before its delete, `a relay restart makes the session's consumer again`, whose `cause` is `waiting_request`, `filter_changed`, `past_stream_end`, `consumer_gone` or `starts_later`.
 A restart that begins again because another process wrote the session's resume record first writes that line again where it again replaces a consumer that it read.
 
 The count is an estimate, because a listener knows only what it found.
@@ -3527,7 +3556,7 @@ of a missing consumer (`sendCreate`). Its start and gap are fixed under the sess
 waits for it at most 500 ms, or what is left of its budget. A create that ends in that time is
 answered as before; one still in flight is answered 200 with the start and gap it was fixed at and
 lands at exactly that start. While it is in flight, a registration of the same session answers
-with that start and sends no create; its gap is that start's, or its own resume point's when that
+with that start, or with the earlier one that it asks for, and sends no create; its gap is that start's, or its own resume point's when that
 point names another stream or lies past the stream's end (`resumeGap`), and a registration whose
 second stream read for that fails is refused. A relay restart pauses, and a delete waits for the
 create within its bound before it reads the bucket. The landing repairs the consumer under the
@@ -3535,7 +3564,7 @@ session's lock, as a registration's confirm does, and then starts the relay, unl
 was deleted meanwhile (`land`). A create that fails after its answer is logged at WARN. The
 session's next registration warns of the failure and either adopts a consumer that appeared
 meanwhile or creates it at the answered start, reporting a gap if that start aged out
-(`keptCreate`). The fresh naming mode creates synchronously.
+(`promisedStart`, `createFailure`). The fresh naming mode creates synchronously.
 
 ## Request body limits
 

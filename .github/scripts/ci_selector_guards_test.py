@@ -197,7 +197,11 @@ case "$*" in
                 ;;
         esac
         ;;
-    *'kind(".* rule$", $pool)'*) cat present ;;
+    *'kind(".* rule$", $pool)'*)
+        rules=results
+        if [ -f present ]; then rules=present; fi
+        QUERY="$*" awk 'match($0, /"name": "[^":]*:/) && index(ENVIRON["QUERY"], substr($0, RSTART + 9, RLENGTH - 9) "*")' "$rules"
+        ;;
     *) exit 2 ;;
 esac
 exit "${STATUS:-0}"
@@ -1343,7 +1347,7 @@ class StoreCheckTest(RequiredFixture):
     def test_only_a_suffix_that_the_go_test_macro_gives_a_shard_names_one(self):
         public_test = runpy.run_path(str(SCRIPT))['public_test']
         for label, test in (('//p:t_shard_2', '//p:t'), ('//p:t_shard_10', '//p:t'), ('//p:t_shard_38', '//p:t'),
-                            ('//p:t_shard_1', '//p:t_shard_1'), ('//p:t_shard_02', '//p:t_shard_02'),
+                            ('//p:t_shard_1', '//p:t'), ('//p:t_shard_02', '//p:t_shard_02'),
                             ('//p:t_shard_', '//p:t_shard_'), ('//p:t', '//p:t')):
             with self.subTest(label=label):
                 self.assertEqual(test, public_test(label))

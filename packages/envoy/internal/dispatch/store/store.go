@@ -423,14 +423,13 @@ func Migrations() fs.FS {
 	return migrationFiles
 }
 
-// EmbeddedMigrations is the one set that this process loads and that Migrate applies, so a caller must
-// not write to it.
 func EmbeddedMigrations() ([]pgmigrate.Migration, error) {
-	return embeddedMigrations()
+	set, err := embeddedMigrations()
+	return slices.Clone(set), err
 }
 
 func (s *Store) migrationSet() ([]pgmigrate.Migration, error) {
-	embedded, err := EmbeddedMigrations()
+	embedded, err := embeddedMigrations()
 	if err != nil {
 		return nil, err
 	}

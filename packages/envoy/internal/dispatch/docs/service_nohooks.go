@@ -83,8 +83,6 @@ func (*serviceSeams) runBeforeObserveUpdate(string) {}
 
 func (*serviceSeams) runBeforeFlushMeasure(string) {}
 
-func (*serviceSeams) runAfterBackfillRead(string) {}
-
 func (*serviceSeams) runAfterPublishRefused(string) {}
 
 func (*serviceSeams) runAfterStateLookup(string) {}

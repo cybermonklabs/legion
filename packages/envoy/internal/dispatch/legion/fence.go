@@ -55,17 +55,6 @@ const (
 	FenceActivationKey       int32 = 0
 )
 
-// The SQLSTATEs with which the trigger of migration 20261208055908 refuses the registration of a
-// process of a build that does not check the fence (one that registered no row in
-// server_process_fence_protocols at 1), in the class LF, which none of PostgreSQL's takes:
-// SQLStateActivationIsolation for one at an isolation level other than read committed, whatever
-// the fences, and SQLStateActivationBesideAFence for one while any fence stands, its message naming
-// the first fence by project.
-const (
-	SQLStateActivationIsolation    = "LF001"
-	SQLStateActivationBesideAFence = "LF002"
-)
-
 // RaiseLockTimeout bounds each lock wait of a raise (RaiseFence): the activation lock, the gate and
 // the fence's row. It is the lock wait Dispatch gives a migration's statements (pgmigrate.LockTimeout,
 // spelled again here). A raise whose wait

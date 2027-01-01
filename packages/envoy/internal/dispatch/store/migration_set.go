@@ -8,11 +8,14 @@ import (
 )
 
 var embeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
-	files, err := fs.Sub(Migrations(), "migrations")
+	set, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
 	if err != nil {
 		return nil, err
 	}
-	return LoadMigrations(files)
+	if err := pgmigrate.RecordEarlierTexts(set, earlierTexts); err != nil {
+		return nil, err
+	}
+	return set, nil
 })
 
 // LoadMigrations is the set of the directory fsys: each file whose earlier text this build lists names that text as
