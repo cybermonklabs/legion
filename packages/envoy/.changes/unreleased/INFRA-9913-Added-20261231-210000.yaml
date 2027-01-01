@@ -1,0 +1,26 @@
+kind: Added
+body: |-
+  The listener knows who serves a role, itself or the role service. It reads the record of each group of
+  roles about every two seconds and acts by it: for a role of the role service it passes a send, a claim,
+  a release and a lookup on, and answers in today's form, so an agent with today's client need not know
+  where a role is served. While a group moves, or while nobody can say who serves it, each such call
+  hears "try again" and nothing is stored. The list of a session's roles holds the roles of both sides.
+  On a hub without a role service nothing changes.
+  A listener that signs in with a credential of its own (`NATS_SERVICE_TOKEN_FILE` or
+  `NATS_SERVICE_GOOGLE_AUDIENCE`) reads the records, and ends at its start where the auth service does
+  not grant that: release the auth service first. The listener beside Dispatch needs an entry of kind
+  `dispatch-listener` before it moves to this release.
+  It ends there too, and says so, where its own `ENVOY_EDGE_PROJECTS`, or for a listener of every project its
+  `ENVOY_MACHINE_ID`, is not that of its entry in `BROKER_NATS_SERVICES`.
+  On the role service the options `keep_for`, `keep: false` (but for a Legion daemon's own send) and
+  `if_claim_revision` are refused, and the answer names the field.
+  New series: `envoy_listener_role_group_number`, `envoy_listener_role_group_read_age_seconds`,
+  `envoy_listener_role_group_store`, `envoy_listener_role_try_again_total`,
+  `envoy_listener_role_lane_messages_elsewhere_total` and
+  `envoy_listener_role_sends_too_large_for_service_total`. The alert `envoy_role_group_listeners_differ`
+  fires when two listeners follow different records for a minute. The main connection of a listener is
+  named `envoy-listener <instance> role-rules=<number> role-keys=<yes or no>`, and the image's label
+  `org.cybermonklabs.envoy.role-rules` is 1.
+time: 2026-12-31T21:00:00Z
+custom:
+  Issue: INFRA-9913

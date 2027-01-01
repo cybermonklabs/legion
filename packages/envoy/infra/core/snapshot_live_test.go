@@ -68,9 +68,13 @@ func snapshotRequests(t *testing.T, kind core.UserKind, githubWebhook bool) []ap
 	return nil
 }
 
+// staticRequestsOfKind leaves out what the auth service alone gives an entry of the kind, beside the grant that a
+// static user of it has too.
 func staticRequestsOfKind(t *testing.T, kind string) []apiRequest {
 	t.Helper()
-	return slices.DeleteFunc(reviewedRequestsOfKind(t, kind), func(r apiRequest) bool { return r.stream == "KV_envoy_private_projects" })
+	return slices.DeleteFunc(reviewedRequestsOfKind(t, kind), func(r apiRequest) bool {
+		return r.stream == "KV_envoy_private_projects" || slices.Contains(natsgrant.RoleServiceStores(), r.stream)
+	})
 }
 
 func reviewedRequestsOfKind(t *testing.T, kind string) []apiRequest {

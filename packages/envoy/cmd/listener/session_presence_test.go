@@ -652,8 +652,18 @@ func TestTheListenerProgramWritesAndDeletesPresence(t *testing.T) {
 	}
 	records := &presenceRecords{js: js}
 	records.makeBucket(t)
-	listener := startListenerProcess(t, heldRequestWaitListenerBinary(t), url, "presence-program")
+	binary := heldRequestWaitListenerBinary(t)
+	beside := startListenerProcess(t, binary, url, "presence-beside", bus.NoSessionConsumerGrantEnvVar+"=true")
+	beside.WaitForOutput(t, recordNotWrittenLine)
+	if entry, err := records.kv.Get(native.ListenersKey); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("beside Dispatch the program wrote the listeners' record %+v (%v), want none", entry, err)
+	}
+	listener := startListenerProcess(t, binary, url, "presence-program")
 	listener.WaitForOutput(t, readyLine)
+	testwait.Eventually(t, "the program to write the listeners' record with no session", func() bool {
+		_, err := records.kv.Get(native.ListenersKey)
+		return err == nil
+	})
 	_, scrape := callListener(t, listener.port, http.MethodGet, "/metrics", "")
 	for _, outcome := range []string{presenceWritten, presenceFailed, presenceUnkeyable} {
 		if want := presenceWritesMetric + `{outcome="` + outcome + `"} 0`; !strings.Contains(scrape, want) {

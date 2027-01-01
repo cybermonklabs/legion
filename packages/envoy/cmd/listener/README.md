@@ -32,6 +32,11 @@ Every pod of a machine id, active or standby:
 - takes the role sends that the role service hands over, unless it is an edge listener or signs in to NATS with no service credential (`takesNoRolePass`, `role_pass.go`):
   it starts once its `/v1` is open, whether or not it holds the delivery lease, answers each as its own publish route answers one, and leaves the queue group (`native.RolePassQueue`), of which NATS gives each send to one pod, before its HTTP server stops;
 
+- writes the record that says that the listeners of its stack run (key `_listeners` in the bucket `envoy_presence`, `listeners_record.go`), unless it is the listener beside Dispatch:
+  from the moment its `/v1` is open it writes every 15 seconds while it reaches the store, also with no session, and all listeners share the one record, so a stop shows only once none of them has written for 90 seconds;
+  the listener beside Dispatch serves no session, so its record would hide a stop of the others;
+  a pod whose NATS grant lacks the key logs `listeners' record refused` once, stays ready, and tries again when it signs in to NATS again;
+
 - runs the self-health monitor over its caches and its own role lane; an inactive role lane is logged at each probe and is never a reason to rebuild or restart the pod (`isUnrecoverableSelfHealthFailure`);
 
 - reports the Legion wakes the routes it serves raise

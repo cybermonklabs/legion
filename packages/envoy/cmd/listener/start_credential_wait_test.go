@@ -33,7 +33,6 @@ import (
 
 const (
 	listenerTryInstance = "start-try"
-	listenerTryName     = "envoy-listener " + listenerTryInstance
 )
 
 const streamInfoSubject = "$JS.API.STREAM.INFO." + bus.Stream
@@ -414,7 +413,7 @@ func listenerTries(t *testing.T, server *testnats.Server) []*natsserver.ConnInfo
 	t.Helper()
 	var tries []*natsserver.ConnInfo
 	for _, connection := range server.Connections(t) {
-		if connection.Name == listenerTryName {
+		if connection.Name == listenerConnectionName(listenerTryInstance, noSettings) {
 			tries = append(tries, connection)
 		}
 	}
