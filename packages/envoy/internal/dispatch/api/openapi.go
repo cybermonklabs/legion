@@ -1293,12 +1293,13 @@ func v2QueryParameters(route core.ApiRoute) ([]openapi31.ParameterOrReference, e
 	}
 	fields := slices.Clone(query.Fields)
 	slices.SortFunc(fields, func(left, right core.QueryField) int { return slices.Compare(left.Index, right.Index) })
+	list := core.RouteIndexListOf(route)
 	parameters := make([]openapi31.ParameterOrReference, 0, len(fields))
 	for _, field := range fields {
 		parameter := &openapi31.Parameter{
 			Name:   field.Key,
 			In:     openapi31.ParameterInQuery,
-			Schema: openAPIQueryFieldSchema(field, route.List),
+			Schema: openAPIQueryFieldSchema(field, list),
 		}
 		if field.Required {
 			parameter.WithRequired(true)
@@ -1315,13 +1316,15 @@ func v2QueryParameters(route core.ApiRoute) ([]openapi31.ParameterOrReference, e
 	return parameters, nil
 }
 
-func openAPIQueryFieldSchema(field core.QueryField, bounds core.ListBoundsForAPI) map[string]any {
+func openAPIQueryFieldSchema(field core.QueryField, list *core.RouteIndexList) map[string]any {
 	switch field.Kind {
 	case core.QueryLimit:
-		least, fallback, most := bounds.Limits()
-		schema := map[string]any{"type": "integer", "minimum": least}
-		if !bounds.Whole {
-			schema["maximum"], schema["default"] = most, fallback
+		schema := map[string]any{"type": "integer", "minimum": list.MinLimit}
+		if list.MaxLimit != nil {
+			schema["maximum"] = *list.MaxLimit
+		}
+		if list.DefaultLimit != nil {
+			schema["default"] = *list.DefaultLimit
 		}
 		return schema
 	case core.QueryOffset:

@@ -33,18 +33,31 @@ func RouteIndexPositionOf(route ApiRoute) *RouteIndexPosition {
 	return &RouteIndexPosition{Field: route.Position.Field, Type: string(route.Position.Type)}
 }
 
+// RouteIndexListOf are the bounds of the page that route serves, or nil where it serves none. Of a
+// route with cases they are the largest limit that a case takes, and the default that the cases
+// share, if they do.
 func RouteIndexListOf(route ApiRoute) *RouteIndexList {
-	query, err := CompileV2Query(route.Query)
-	if err != nil {
-		return nil
-	}
-	if _, pages := query.Field("limit"); !pages {
-		return nil
-	}
-	least, fallback, most := route.List.Limits()
-	list := &RouteIndexList{MinLimit: least}
-	if !route.List.Whole {
-		list.DefaultLimit, list.MaxLimit = &fallback, &most
+	var list *RouteIndexList
+	for answering := range AnsweringRoutes([]ApiRoute{route}) {
+		query, err := CompileV2Query(answering.Query)
+		if err != nil {
+			continue
+		}
+		if _, pages := query.Field("limit"); !pages {
+			continue
+		}
+		least, fallback, most := answering.List.Limits()
+		switch {
+		case list == nil && answering.List.Whole:
+			list = &RouteIndexList{MinLimit: least}
+		case list == nil:
+			list = &RouteIndexList{DefaultLimit: &fallback, MaxLimit: &most, MinLimit: least}
+		case list.MaxLimit != nil:
+			*list.MaxLimit = max(*list.MaxLimit, most)
+			if list.DefaultLimit != nil && *list.DefaultLimit != fallback {
+				list.DefaultLimit = nil
+			}
+		}
 	}
 	return list
 }

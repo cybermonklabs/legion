@@ -1104,6 +1104,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A right stands on the entry and never beside `Cases`, so no kind takes the rule of another.
   An entry keeps the name that its own address has or had, so an `Idempotency-Key` and the check for hidden things know a write by one name at both addresses, and the server does not start while two rows of one name differ in a rule.
   Of a rule that is a function, it compares only whether both rows state one.
+  An entry also keeps the default and the largest limit of its own page, and the API's document states them for each case as `x-list` in `x-cases`.
   The switch asks the gates of the cases before it looks anything up or reads the body, and a limited token that only some cases admit gets one refusal for each thing that is not for it, whether the thing is missing, hidden or of another kind.
   The limits are those of `RefuseLimitedToken`: a caller whom another rule refuses gets the refusal of that rule once the case is known.
 

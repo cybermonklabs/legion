@@ -112,8 +112,13 @@ func TestTheServerStartsWithNoRouteWhoseEntriesReadAnotherRequest(t *testing.T) 
 		{name: "a limit of the body beside the cases", row: faultPosts, change: func(row *core.RouteRowForTest) {
 			row.BodyLimit = core.BodyLimitOf(300, core.ErrJSONTooLarge)
 		}, words: []string{"it states Cases and BodyLimit"}},
-		{name: "an entry with bounds of a list that the route has not", row: faultList, change: ofEntry("all", func(entry *core.RouteRow) { entry.List = testserver.MadeUpRow().List }),
-			words: []string{"the case all: its entry and the route differ in List"}},
+		{name: "an entry with a page of its own", row: faultList, change: ofEntry("all", func(entry *core.RouteRow) { entry.List = testserver.MadeUpRow().List })},
+		{name: "a route with the bounds of a page that no entry has", row: faultList, change: func(row *core.RouteRowForTest) { row.List = testserver.MadeUpRow().List },
+			words: []string{"it states the bounds of a page in List, and no entry of it has them"}},
+		{name: "an entry that serves its whole list at once", row: faultList, change: ofEntry("all", func(entry *core.RouteRow) { entry.List.Whole = true }),
+			words: []string{"the case all: its entry and the route differ in List.Whole"}},
+		{name: "an entry that takes a limit of none", row: faultList, change: ofEntry("all", func(entry *core.RouteRow) { entry.List.Counts = true }),
+			words: []string{"the case all: its entry and the route differ in List.Counts"}},
 		{name: "an entry whose answers have no ETag", row: faultList, change: ofEntry("all", func(entry *core.RouteRow) { entry.Shape.NoETag = "its answer changes with each read" }),
 			words: []string{"the case all: its entry and the route differ in Shape.NoETag"}},
 		{name: "a route without an ETag whose entries all have one", row: faultList, change: func(row *core.RouteRowForTest) { row.Shape.NoETag = "its answer changes with each read" },

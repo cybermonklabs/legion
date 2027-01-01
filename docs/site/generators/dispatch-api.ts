@@ -162,9 +162,9 @@ function readRoutesV2(): RouteV2[] {
     }
     const list = route.list as Record<string, unknown> | null;
     if (list !== null) {
-      const bounds = [list?.default_limit, list?.max_limit];
-      const whole = bounds.every((bound) => bound === null);
-      if (!whole && !bounds.every((bound) => typeof bound === "number")) {
+      const readable = (bound: unknown) => bound === null || typeof bound === "number";
+      const defaultAlone = list?.max_limit === null && list?.default_limit !== null;
+      if (defaultAlone || !readable(list?.default_limit) || !readable(list?.max_limit)) {
         throw new Error(`${where} has unreadable list ${JSON.stringify(list)}`);
       }
     }
@@ -279,7 +279,9 @@ function routeLinesV2(route: RouteV2): string[] {
     lines.push(
       route.list.max_limit === null
         ? "- **Page:** every item, unless the request names a `limit`"
-        : `- **Page:** ${route.list.default_limit} items when the request names no \`limit\`, at most ${route.list.max_limit}`
+        : route.list.default_limit === null
+          ? `- **Page:** at most ${route.list.max_limit} items, and without a \`limit\` as many as the case of the request gives`
+          : `- **Page:** ${route.list.default_limit} items when the request names no \`limit\`, at most ${route.list.max_limit}`
     );
   }
   if (route.cross_project) {
