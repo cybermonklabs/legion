@@ -2,8 +2,9 @@
 set -euo pipefail
 
 if [[ ! ${1-} =~ ^[0-9a-f]{40}$ ]] ||
-  ! { [[ $# == 1 ]] || [[ $# == 3 && $2 == --record ]] || [[ $# -ge 4 && $2 == --replay ]]; }; then
-  printf 'Usage: %s BASE_SHA [--record DIR | --replay DIR LABEL...]\n' "$0" >&2
+  ! { [[ $# == 1 ]] || [[ $# == 3 && $2 == --record ]] || [[ $# == 4 && $2 == --record && $4 == --reverse-dependents ]] ||
+    [[ $# -ge 4 && $2 == --replay ]]; }; then
+  printf 'Usage: %s BASE_SHA [--record DIR [--reverse-dependents] | --replay DIR LABEL...]\n' "$0" >&2
   exit 2
 fi
 base=$1
@@ -37,6 +38,11 @@ if ! ci_tools_fetch bazel "$bazel" || ! chmod 755 "$bazel"; then
   printf 'UNKNOWN: could not prepare the pinned Bazel executable\n' >&2
   exit 1
 fi
+# One Bazel server for the selector's queries and the test, with a heap that holds a batch of hundreds of labels: the
+# train's batch on main ran out of the .bazelrc heap of 1 GiB.
+printf '#!/usr/bin/env bash\nexec %q --host_jvm_args=-Xmx16g "$@"\n' "$bazel" > "$work/bazel-heap"
+chmod 755 "$work/bazel-heap"
+bazel=$work/bazel-heap
 
 /work/bin/rt-npm-cache bun install --frozen-lockfile --ignore-scripts
 snapshots=$work/snapshots
@@ -54,7 +60,11 @@ if [[ $mode == --replay ]]; then
   printf '%s\n' "${@:4}" > "$work/labels"
 else
   code=0
-  BAZEL="$bazel" python3 -I "$work/selector/.github/scripts/ci-required.py" "$base" "$head" medium \
+  selection=(medium)
+  if [[ $mode == --record && ${4-} == --reverse-dependents ]]; then
+    selection+=(--reverse-dependents)
+  fi
+  BAZEL="$bazel" python3 -I "$work/selector/.github/scripts/ci-required.py" "$base" "$head" "${selection[@]}" \
     > "$work/labels" 2> "$work/selector.log" || code=$?
   cat "$work/selector.log" >&2
   sed -n 's/^Not run in train pod: //p' "$work/selector.log" > "$work/skipped"

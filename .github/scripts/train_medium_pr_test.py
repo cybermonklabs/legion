@@ -40,6 +40,7 @@ if replay:
 else:
     assert subprocess.check_output(['git', 'show', '-s', '--format=%P', head], text=True).strip() == base
     assert Path('head.txt').read_text() == 'change'
+    Path(os.environ['RUNNER_TEMP'], 'record-args.json').write_text(json.dumps(args))
     label = '//pkg:go_test_shard_2'
     if variant == 'dirty-squash':
         Path('input.txt').write_text('green')
@@ -286,13 +287,25 @@ class TrainMediumPRTest(unittest.TestCase):
         cls.git('config', 'user.name', 'Fixture')
         cls.git('config', 'user.email', 'fixture@example.invalid')
         (cls.repo / 'input.txt').write_text('red')
-        cls.git('add', 'input.txt')
+        selector = cls.repo / '.github/scripts/ci-required.py'
+        selector.parent.mkdir(parents=True)
+        selector.write_text("# takes BASE HEAD medium --reverse-dependents\n")
+        cls.git('add', 'input.txt', str(selector))
         cls.git('commit', '-qm', 'main')
         cls.base = cls.git('rev-parse', 'HEAD')
         (cls.repo / 'head.txt').write_text('change')
         cls.git('add', 'head.txt')
         cls.git('commit', '-qm', 'head')
         cls.head = cls.git('rev-parse', 'HEAD')
+        # A main base whose selector is from before --reverse-dependents, as at the batch that first carries it.
+        cls.git('checkout', '-q', '--detach', cls.base)
+        selector.write_text('# takes BASE HEAD medium\n')
+        cls.git('commit', '-qam', 'older selector')
+        cls.older_base = cls.git('rev-parse', 'HEAD')
+        (cls.repo / 'head.txt').write_text('change')
+        cls.git('add', 'head.txt')
+        cls.git('commit', '-qm', 'head on the older selector')
+        cls.older_head = cls.git('rev-parse', 'HEAD')
         cls.git('checkout', '-q', '--detach', cls.base)
         runner = tools / 'train-medium.sh'
         runner.write_text(RUNNER)
@@ -304,14 +317,19 @@ class TrainMediumPRTest(unittest.TestCase):
     def git(cls, *args):
         return subprocess.check_output(['git', *args], cwd=cls.repo, text=True).strip()
 
-    def run_pr(self, variant, verdict, code):
-        result = subprocess.run([sys.executable, self.command, '123', self.head, self.base],
+    def run_pr(self, variant, verdict, code, *, flags=(), head=None, base=None):
+        head, base = head or self.head, base or self.base
+        if base != self.base:
+            self.git('checkout', '-q', '--detach', base)
+            self.addCleanup(self.git, 'checkout', '-q', '--detach', self.base)
+        result = subprocess.run([sys.executable, self.command, *flags, '123', head, base],
                                 cwd=self.repo, env=self.env | {'FIXTURE': variant}, capture_output=True, text=True)
         self.assertEqual(result.returncode, code, (result.stdout, result.stderr))
+        self.stderr = result.stderr
         record = json.loads(result.stdout)
-        self.assertEqual((record['pr'], record['head'], record['main_base']), (123, self.head, self.base))
-        self.assertEqual(self.git('show', '-s', '--format=%P', record['squash_commit']), self.base)
-        self.assertEqual(self.git('rev-parse', 'HEAD'), self.base)
+        self.assertEqual((record['pr'], record['head'], record['main_base']), (123, head, base))
+        self.assertEqual(self.git('show', '-s', '--format=%P', record['squash_commit']), base)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), base)
         self.assertEqual(record['verdict'], verdict)
         self.assertTrue(record['reason'])
         return record
@@ -324,6 +342,22 @@ class TrainMediumPRTest(unittest.TestCase):
         self.assertEqual(row['verdict'], 'BLOCK')
         self.assertEqual(row['failing_tests'], [CASE])
         self.assertEqual(row['also_failing_on_main'], [])
+
+    def test_the_reverse_dependents_flag_reaches_the_squash_selection_alone(self):
+        # The fake runner asserts that main's replay gets exactly the selected label, so the flag cannot reach it.
+        for flags in ((), ('--reverse-dependents',)):
+            with self.subTest(flags=flags):
+                record = self.run_pr('regression', 'BLOCK', 1, flags=flags)
+                self.assertEqual(record['selected_labels'], [LABEL])
+                self.assertEqual(json.loads(Path(self.env['RUNNER_TEMP'], 'record-args.json').read_text()),
+                                 list(flags))
+
+    def test_a_main_base_whose_selector_predates_the_flag_selects_without_it(self):
+        record = self.run_pr('regression', 'BLOCK', 1, flags=('--reverse-dependents',),
+                             head=self.older_head, base=self.older_base)
+        self.assertEqual(record['selected_labels'], [LABEL])
+        self.assertEqual(json.loads(Path(self.env['RUNNER_TEMP'], 'record-args.json').read_text()), [])
+        self.assertIn(f'The selector at {self.older_base} does not take --reverse-dependents', self.stderr)
 
     def test_a_failing_label_never_passes(self):
         # A failure that main already has can hide a test that the pull request changed. The moved subtest sits

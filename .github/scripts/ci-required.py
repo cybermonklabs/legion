@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Run ci-required.py BASE_SHA TESTED_SHA [required|larger|medium] from the tested checkout.
+"""Run ci-required.py BASE_SHA TESTED_SHA [required|larger|medium [--reverse-dependents]] from the tested checkout.
 
-Required mode needs GITHUB_WORKSPACE to point to the comparison base checkout.
+Required mode needs GITHUB_WORKSPACE to point to the comparison base checkout. With --reverse-dependents, a medium
+selection also takes the medium tests of any package that Bazel's graph shows reading a changed file (medium_readers).
 
 ci-required.py graph-key SHA prints the key of SHA's inputs of the Bazel graph of the tests that the selection takes
 from a graph (dispatch_graph), and ci-required.py graph-saved SHA prints true when the graph in the file that
@@ -337,6 +338,12 @@ def is_guide(path, package):
                                        (package == 'scripts' and path.startswith('scripts/e2e/docs/')))))
 
 
+def is_document(path, package):
+    """Whether a medium selection leaves out a change of the file: a guide, a README or a page of docs."""
+    return (is_guide(path, package) or PurePosixPath(path).name == 'README.md' or
+            (path.startswith('docs/') and path.endswith(('.md', '.mdx'))))
+
+
 def is_broker_input(path):
     return path.startswith(('packages/daemon/internal/dispatch/', 'packages/envoy/dispatchbody/',
                             'packages/envoy/dispatchwire/')) or path in {
@@ -429,8 +436,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
             if not re.fullmatch(r'[a-zA-Z0-9_./+-]*', package) or '...' in package:
                 sys.exit(f'Cannot query package {package!r} safely')
             guide = is_guide(path, package)
-            if exclude_docs and (guide or PurePosixPath(path).name == 'README.md' or
-                                 (path.startswith('docs/') and path.endswith(('.md', '.mdx')))):
+            if exclude_docs and is_document(path, package):
                 continue
             packages.add(package)
             if declaration and (parents[0] if boundary else package) in BROKER_DECLARATION_PACKAGES:
@@ -754,8 +760,8 @@ def head_name(label, base_tests, head_tests):
 def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     changed = packages
     packages = packages | {label[2:].partition(':')[0] for label in related}
-    patterns = [f'//{package}:*' for package in sorted(packages)]
-    patterns.extend(sorted(extra_tests))
+    patterns = [query_word(f'//{package}:*') for package in sorted(packages)]
+    patterns.extend(query_word(label) for label in sorted(extra_tests))
     if not patterns:
         return set()
     pool = f'set({" ".join(patterns)})'
@@ -803,6 +809,78 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     return labels
 
 
+# A file name or path that a medium selection's query can quote. A file with another name stands for its package.
+QUERY_NAME = re.compile(r'[a-zA-Z0-9_./+=@,-]+')
+
+
+def query_word(pattern):
+    """A target pattern as one word of a Bazel query: quoted where it holds a character, such as +, that the query
+    language reads as an operator."""
+    if re.fullmatch(r'[A-Za-z0-9/_.:*-]+', pattern):
+        return pattern
+    if '"' in pattern:
+        sys.exit(f'Cannot query {pattern!r} safely')
+    return f'"{pattern}"'
+
+
+def medium_inputs(base, head, packages, old_tree, new_tree):
+    """What a medium selection asks the tested commit's Bazel graph for the readers of. For each changed package of the
+    tested commit: the names in it of the files that the change adds or edits, or None for the whole package, where
+    the change deletes a file that a glob may have taken, changes a file's type, or changes a BUILD file (then also for
+    the package that held the files before). And the Starlark files that the change adds, edits or changes the type
+    of, which the packages that load them read. It leaves out what the selection leaves out: guides, READMEs and pages of docs."""
+    inputs, loads = {}, set()
+    files = git('diff', '--name-status', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
+    fields = iter(files.split('\0')[:-1])
+    for status, path in zip(fields, fields, strict=True):
+        parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
+        package = next((parent for parent in parents if parent in new_tree), None)
+        entry = CHANGELOG_ENTRY.fullmatch(path)
+        if package not in packages or is_document(path, package) or (entry and entry[1] in CHANGELOG_PACKAGES):
+            continue
+        name = path.removeprefix(package + '/') if package else path
+        boundary = PurePosixPath(path).name in ('BUILD', 'BUILD.bazel')
+        if status not in ('A', 'M') or boundary or not QUERY_NAME.fullmatch(name):
+            inputs[package] = None
+            if boundary and (before := next((parent for parent in parents if parent in old_tree), None)) in packages:
+                inputs[before] = None
+        elif inputs.get(package, ()) is not None:
+            inputs.setdefault(package, set()).add(name)
+        if status in ('A', 'M', 'T') and path.endswith(('.bzl', '.scl')):
+            if not QUERY_NAME.fullmatch(path):
+                sys.exit(f'Cannot query the packages that load {path!r} safely')
+            loads.add(path)
+    return inputs, loads
+
+
+def medium_readers(inputs, loads):
+    """The medium test rules that the tested commit's Bazel graph shows reading a changed input (medium_inputs): the
+    tests that depend on a changed file, or on a target of a whole package, and those of the packages that load a
+    changed Starlark file. rbuildfiles needs Bazel's universe query, so the query names //... as its universe. The query
+    goes to Bazel in a file, since a batch of many changes makes it longer than one argument can be."""
+    starts = []
+    if whole := sorted(package for package, names in inputs.items() if names is None):
+        starts.append(f'set({" ".join(query_word(f"//{package}:*") for package in whole)})')
+    for package in sorted(inputs):
+        if inputs[package] is not None:
+            pattern = '|'.join(re.escape(name) for name in sorted(inputs[package]))
+            starts.append(f'filter("^//{re.escape(package)}:({pattern})$", {query_word(f"//{package}:*")})')
+    starts.extend(f'siblings(rbuildfiles("{path}"))' for path in sorted(loads))
+    if not starts:
+        return set()
+    query = (f'let changed = {" + ".join(starts)} in '
+             'attr(size, "^medium$", kind(".*_test rule$", rdeps(//..., $changed)))')
+    readers = set()
+    for row, entry in query_rows(query, flags=('--lockfile_mode=error', '--universe_scope=//...'), query_file=True):
+        rule = entry.get('rule') if isinstance(entry, dict) else None
+        label = rule.get('name') if isinstance(rule, dict) else None
+        if (not isinstance(entry, dict) or entry.get('type') != 'RULE' or not isinstance(label, str)
+                or not re.fullmatch(r'//[^\s:*]*:[^\s:*]+', label)):
+            sys.exit(f'Unexpected Bazel result: {row!r}')
+        readers.add(label)
+    return readers
+
+
 def comparison_workspace(base):
     workspace = os.environ.get('GITHUB_WORKSPACE')
     if not workspace or git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
@@ -823,15 +901,26 @@ def refuse_missing_extra_tests(missing):
                  'while keeping the old one. Remove the old test in a second merge.')
 
 
-def query_rows(query, *, cwd=None, attrs='', rule_inputs=False, flags=()):
+def query_rows(query, *, cwd=None, attrs='', rule_inputs=False, flags=(), query_file=False):
     """Bazel's rows for a query, each as its text and its object: from the comparison base's Bazel when cwd is the
-    base's checkout, else from the tested checkout's Bazel with Build and test's startup options (head_startup)."""
+    base's checkout, else from the tested checkout's Bazel with Build and test's startup options (head_startup). With
+    query_file, Bazel reads the query from a file (--query_file)."""
     bazel = (os.environ.get('LEGION_TARGET_BAZEL') if cwd else None) or os.environ.get('BAZEL') or 'bazel'
-    rows = subprocess.check_output([
-        bazel, *([] if cwd else head_startup()), 'query', '--package_path=%workspace%', '--nokeep_going',
-        '--order_output=no', '--output=streamed_jsonproto', f'--proto:output_rule_attrs={attrs}',
-        *([] if rule_inputs else ['--noproto:rule_inputs_and_outputs']), *flags, query,
-    ], cwd=cwd, text=True)
+
+    def run(argument):
+        return subprocess.check_output([
+            bazel, *([] if cwd else head_startup()), 'query', '--package_path=%workspace%', '--nokeep_going',
+            '--order_output=no', '--output=streamed_jsonproto', f'--proto:output_rule_attrs={attrs}',
+            *([] if rule_inputs else ['--noproto:rule_inputs_and_outputs']), *flags, argument,
+        ], cwd=cwd, text=True)
+
+    if query_file:
+        with tempfile.NamedTemporaryFile('w', prefix='ci-required-query.', suffix='.txt') as file:
+            file.write(query)
+            file.flush()
+            rows = run(f'--query_file={file.name}')
+    else:
+        rows = run(query)
     return [(row, json.loads(row)) for row in rows.splitlines()]
 
 
@@ -1432,7 +1521,7 @@ def mutants_changed(base, head, paths):
     return not (changed.isdisjoint(files) and removed.isdisjoint(directories))
 
 
-def select(base, head, mode='required'):
+def select(base, head, mode='required', *, reverse_dependents=False):
     status_pipe = vet_status_pipe() if mode != 'medium' else None
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
      notes_changed, path_patterns, dispatch_inputs, script_tests) = changed_inputs(
@@ -1442,6 +1531,11 @@ def select(base, head, mode='required'):
     extra_tests = set()
     if mode == 'larger':
         whole = api_subject_tests(before | packages, new_tree)
+    if mode == 'medium' and reverse_dependents and packages:
+        # The required selection's readers of a change (related, guarded and reached below) are small tests, so the
+        # medium selection asks Bazel's graph for the medium tests in any package that read a changed file.
+        reached = medium_readers(*medium_inputs(base, head, packages, old_tree, new_tree))
+        print(f'Medium tests of the Bazel graph that read a changed file: {len(reached)}', file=sys.stderr)
     if mode == 'required':
         triggered = {GAZELLE_TEST: build_changed or gazelle_changed(base, head), NOTE_CHECK: notes_changed}
         extra_tests = {label for label, selected in triggered.items() if selected}
@@ -1531,12 +1625,13 @@ if __name__ == '__main__':
         print(graph_inputs(full_hash(sys.argv[2]))[1])
     elif len(sys.argv) == 3 and sys.argv[1] == 'graph-saved':
         print('true' if saved_graph_serves(sys.argv[2]) else 'false')
-    elif len(sys.argv) != 3 and not (len(sys.argv) == 4 and sys.argv[3] in ('required', 'larger', 'medium')):
+    elif len(sys.argv) != 3 and not (len(sys.argv) == 4 and sys.argv[3] in ('required', 'larger', 'medium')) and \
+            sys.argv[3:] != ['medium', '--reverse-dependents']:
         sys.exit(__doc__)
     else:
         try:
-            select(*sys.argv[1:])
+            select(*sys.argv[1:4], reverse_dependents=sys.argv[4:] == ['--reverse-dependents'])
         except (SystemExit, OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError) as error:
-            if sys.argv[3:] != ['medium']:
+            if sys.argv[3:4] != ['medium']:
                 raise
             sys.exit(f'UNKNOWN: {error}')
