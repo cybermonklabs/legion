@@ -203,3 +203,15 @@ func TestAScopedOwnerThatFailsAtItsAcceptanceIsNotStartedAgainWithoutBound(t *te
 		r.wantRanOut("a child's architect whose every launch is refused at its acceptance", r.launches()-launched, 0)
 	})
 }
+
+// A root architect at its acceptance with no hold is its owner too. Its failures after each ready for a provider
+// error that cannot clear spend its launch budget in boundLimit starts, as they do wherever the root stands, and the
+// failure that then ends its claim as its launch failures ran out is not started again at its acceptance with a new
+// budget: that start would spend the whole budget again, and again, for as long as the issue is open.
+func TestARootArchitectAtItsAcceptanceThatFailsAfterEachReadyIsNotStartedAgainWithoutBound(t *testing.T) {
+	t.Parallel()
+	root := boundRoot(phase.Accepting)
+	r := newBoundRig(t, boundLimit, root.Key, root)
+	restarts := r.failsAfterEachReady(boundFailures)
+	r.wantRanOut("a root architect that fails at its acceptance after each ready", restarts, boundLimit)
+}
