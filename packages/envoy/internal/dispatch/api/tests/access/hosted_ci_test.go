@@ -104,8 +104,8 @@ func (rig hostedCIRig) seedServedRun(t *testing.T) {
 	t.Helper()
 	apitest.SeedExec(t, rig.database, "the CI copy lane's position and coverage", `
 		insert into ci_event_positions (durable, worker, last_applied_seq, last_applied_published_at, last_commit_at, fetched_seq,
-			stream_epoch, coverage_since, coverage_seq)
-		values ('dispatch-ci-copies', 0, 2, clock_timestamp(), clock_timestamp(), 2, 1, clock_timestamp() - interval '1 hour', 2)`)
+			stream_epoch, coverage_since, coverage_commit_at)
+		values ('dispatch-ci-copies', 0, 2, clock_timestamp(), now(), 2, 1, clock_timestamp() - interval '1 hour', now())`)
 	apitest.SeedExec(t, rig.database, "a completed run the CI copy lane stored", `
 		insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, path, event, head_branch, status, conclusion,
 			run_started_at, updated_at, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)

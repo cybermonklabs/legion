@@ -92,8 +92,8 @@ func applyCopies(ctx context.Context, db *store.Pool, messages ...seeded) error 
 func cover(t *testing.T, db *store.Pool, since time.Time) {
 	t.Helper()
 	if _, err := db.Exec(t.Context(), `insert into ci_event_positions (durable, worker, last_applied_seq,
-			last_applied_published_at, last_commit_at, fetched_seq, stream_epoch, coverage_since, coverage_seq)
-		values ($1, 0, 0, $2, $2, 0, $3, $4, 0)`, bus.DispatchCICopiesPosition, morning.Add(time.Hour), copyEpoch, since); err != nil {
+			last_applied_published_at, last_commit_at, fetched_seq, stream_epoch, coverage_since, coverage_commit_at)
+		values ($1, 0, 0, $2, $2, 0, $3, $4, $2)`, bus.DispatchCICopiesPosition, morning.Add(time.Hour), copyEpoch, since); err != nil {
 		t.Fatal(err)
 	}
 }

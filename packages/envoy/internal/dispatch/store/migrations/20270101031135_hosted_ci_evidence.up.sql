@@ -15,11 +15,14 @@
 -- attempt (of the same job) named different conclusions. Only the lane sets them, and nothing clears
 -- a run's; a job's is cleared with the rest of its state when a newer attempt takes the row.
 --
--- ci_event_positions.coverage_since and coverage_seq are the coverage of the copy lane's row
--- (dispatch-ci-copies): the time from which this release applied every message, and the last stream
--- sequence that this release applied or moved the position to. A release before this one moves
--- last_applied_seq and not coverage_seq, and may skip a left-out body or a conflict; so this release
--- starts the coverage again at its next apply that finds last_applied_seq past coverage_seq.
+-- ci_event_positions.coverage_since and coverage_commit_at are the coverage of the copy lane's row
+-- (dispatch-ci-copies): the time from which this release applied every message, and the
+-- last_commit_at that this release wrote with its last move of the position. Each release, this one
+-- and every one before it, sets last_commit_at when it applies a batch or moves the position to a new
+-- stream; only this release sets coverage_commit_at with it. So the coverage holds while the two are
+-- equal. Once a release before this one applies copies (it may skip a left-out body or a conflict),
+-- the two differ: the facts read no coverage, and this release starts the coverage again at its next
+-- apply.
 --
 -- ci_event_parked gains the reason body_omitted: a workflow_run or workflow_job copy whose body the
 -- listener left out. The lane still applies such a marker (so its receipt is covered, as before) and
@@ -54,7 +57,7 @@ alter table ci_workflow_jobs
 
 alter table ci_event_positions
   add column coverage_since timestamptz,
-  add column coverage_seq bigint;
+  add column coverage_commit_at timestamptz;
 
 alter table ci_event_parked
   -- squawk-ignore ban-drop-constraint
@@ -111,7 +114,7 @@ begin
   end if;
   grant select (attempt_started_at, conflict) on public.ci_workflow_runs to dispatch_reader;
   grant select (conflict) on public.ci_workflow_jobs to dispatch_reader;
-  grant select (coverage_since, coverage_seq) on public.ci_event_positions to dispatch_reader;
+  grant select (coverage_since, coverage_commit_at) on public.ci_event_positions to dispatch_reader;
   grant select (id, repo, workflow, branch, event, producer_request_id, created_at, deadline_at, receipt, receipt_sha256,
     published_at) on public.hosted_ci_censuses to dispatch_reader;
   grant select (id, repo, workflow, branch, event, grant_name, principal, caller_repository_id, caller_run_id,

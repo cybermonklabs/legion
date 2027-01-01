@@ -526,10 +526,13 @@ func storable(s string) string {
 // stays.
 //
 // For the CI copy lane (bus.DispatchCICopiesPosition) it also keeps the hosted CI facts' coverage:
-// coverage_seq is the newest sequence the lane has read without a break it did not record, and
-// coverage_since is when that reading began. Coverage begins again, now, where none is held (as on
-// the first batch after the columns came) or where the position moved past coverage_seq by a path
-// that kept no coverage.
+// coverage_since is the time from which this release applied every message, and coverage_commit_at
+// is the last_commit_at that this release wrote with it. Every release sets last_commit_at when it
+// applies a batch, and the gap watch sets it when it moves the position to a new stream; so where the
+// two differ, a release before this one (which may skip a left-out body or a conflict) wrote since,
+// and the coverage begins again, now. It begins too where none is held (as on the first batch after
+// the columns came). A batch of another epoch than the stored one leaves the two different: the gap
+// watch then begins the coverage at the new stream.
 func RecordApplied(ctx context.Context, tx pgx.Tx, durable string, epoch int64, seq uint64, published time.Time, acknowledged []time.Time, open time.Time) error {
 	_, err := tx.Exec(ctx, `update ci_event_positions set
 			last_applied_seq = case when stream_epoch = $2 then greatest(last_applied_seq, $3) else last_applied_seq end,
@@ -539,10 +542,9 @@ func RecordApplied(ctx context.Context, tx pgx.Tx, durable string, epoch int64, 
 			oldest_open_published_at = null,
 			behind_since = case when stream_epoch = $2 and behind_since = any($5) then $6 else behind_since end,
 			coverage_since = case when $7 and stream_epoch = $2 and
-				(coverage_since is null or coverage_seq is null or last_applied_seq > coverage_seq) then now()
+				(coverage_since is null or coverage_commit_at is distinct from last_commit_at) then now()
 				else coverage_since end,
-			coverage_seq = case when $7 and stream_epoch = $2 then greatest(coalesce(coverage_seq, 0), last_applied_seq, $3)
-				else coverage_seq end
+			coverage_commit_at = case when $7 and stream_epoch = $2 then now() else coverage_commit_at end
 		where durable = $1 and worker = 0`, durable, epoch, int64(seq), published, acknowledged, open, durable == bus.DispatchCICopiesPosition)
 	return err
 }

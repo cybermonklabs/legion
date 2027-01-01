@@ -227,8 +227,8 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 	if finding.first {
 		_, err = tx.Exec(ctx, `insert into ci_event_positions
 				(durable, worker, last_applied_seq, last_applied_published_at, last_commit_at, fetched_seq, stream_epoch, consumer_created, behind_since,
-				coverage_since, coverage_seq)
-			values ($1, 0, $2, $3, now(), $2, $4, $5, $6, case when $7 then now() end, case when $7 then $2::bigint end)`,
+				coverage_since, coverage_commit_at)
+			values ($1, 0, $2, $3, now(), $2, $4, $5, $6, case when $7 then now() end, case when $7 then now() end)`,
 			positionKey, int64(finding.position.lastAppliedSeq), finding.position.lastAppliedPublishedAt, finding.position.epoch,
 			finding.position.consumerCreated, finding.position.behindSince, watchLoss)
 	} else if finding.position != stored {
@@ -239,7 +239,7 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 			oldest_open_published_at = case when $8 then null else oldest_open_published_at end,
 			last_commit_at = case when $8 or $9 then $7 else last_commit_at end,
 			coverage_since = case when $8 and $10 then now() else coverage_since end,
-			coverage_seq = case when $8 and $10 then $4::bigint else coverage_seq end
+			coverage_commit_at = case when $8 and $10 then $7 else coverage_commit_at end
 			where durable = $1 and worker = 0`,
 			positionKey, finding.position.epoch, int64(finding.position.fetchedSeq), int64(finding.position.lastAppliedSeq),
 			finding.position.consumerCreated, finding.position.behindSince, finding.position.lastAppliedPublishedAt, finding.recreated,

@@ -285,24 +285,28 @@ func TestAReplayedMarkerKeepsItsRecord(t *testing.T) {
 	}
 }
 
+// coverageRow is a position's coverage: its start, whether a coverage_commit_at is stored, and
+// whether it is the position's last_commit_at (the coverage holds).
 type coverageRow struct {
-	since *time.Time
-	seq   *int64
+	since        *time.Time
+	marked, held bool
 }
 
 func readCoverage(t *testing.T, pool *store.Pool, durable string) coverageRow {
 	t.Helper()
 	var r coverageRow
-	if err := pool.QueryRow(t.Context(), `select coverage_since, coverage_seq from ci_event_positions where durable = $1 and worker = 0`,
-		durable).Scan(&r.since, &r.seq); err != nil {
+	if err := pool.QueryRow(t.Context(), `select coverage_since, coverage_commit_at is not null,
+			coalesce(coverage_commit_at = last_commit_at, false) from ci_event_positions where durable = $1 and worker = 0`,
+		durable).Scan(&r.since, &r.marked, &r.held); err != nil {
 		t.Fatal(err)
 	}
 	return r
 }
 
-// RecordApplied keeps the CI copy lane's coverage: it begins where none is held, moves its sequence
-// on with each batch, begins again where the position moved past it by a path that kept none, and
-// leaves every other lane's row without coverage.
+// RecordApplied keeps the CI copy lane's coverage: it begins where none is held, holds through each
+// batch of the stored stream, begins again after any write of the position by an older release (a
+// batch it applied, a move to a new stream at a lower sequence, a batch of a stale stream), and leaves
+// every other lane's row without coverage.
 func TestRecordAppliedKeepsTheCopyLanesCoverage(t *testing.T) {
 	t.Parallel()
 	pool, ctx := testPool(t)
@@ -334,30 +338,47 @@ func TestRecordAppliedKeepsTheCopyLanesCoverage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	check := func(step string, wantOld bool, wantSeq int64) {
+	check := func(step string, wantOld, wantHeld bool) {
 		t.Helper()
 		got := readCoverage(t, pool, bus.DispatchCICopiesPosition)
-		if got.since == nil || got.since.Equal(long) != wantOld || got.seq == nil || *got.seq != wantSeq {
-			t.Fatalf("%s: the coverage is since %v through %v, want the old start %v through %d", step, got.since, got.seq, wantOld, wantSeq)
+		if got.since == nil || got.since.Equal(long) != wantOld || got.held != wantHeld {
+			t.Fatalf("%s: the coverage is since %v, held %v; want the old start %v, held %v", step, got.since, got.held, wantOld, wantHeld)
 		}
+	}
+	age := func() {
+		exec(`update ci_event_positions set coverage_since = '2000-01-01T00:00:00Z' where durable = $1`)
 	}
 	record(bus.DispatchCICopiesPosition, 5, 10)
 	record(other, 5, 10)
-	check("the first batch", false, 10)
-	if got := readCoverage(t, pool, other); got.since != nil || got.seq != nil {
-		t.Errorf("another lane's row has the coverage %v through %v, want none", got.since, got.seq)
+	check("the first batch", false, true)
+	if got := readCoverage(t, pool, other); got.since != nil || got.marked {
+		t.Errorf("another lane's row has the coverage %+v, want none", got)
 	}
-	exec(`update ci_event_positions set coverage_since = '2000-01-01T00:00:00Z' where durable = $1`)
+	age()
 	record(bus.DispatchCICopiesPosition, 5, 12)
-	check("the next batch", true, 12)
+	check("the next batch", true, true)
 	record(bus.DispatchCICopiesPosition, 5, 11)
-	check("a batch redelivered behind the coverage", true, 12)
+	check("a batch redelivered behind the position", true, true)
 	record(bus.DispatchCICopiesPosition, 4, 30)
-	check("a batch of another epoch", true, 12)
-	exec(`update ci_event_positions set last_applied_seq = 20 where durable = $1`)
-	record(bus.DispatchCICopiesPosition, 5, 21)
-	check("a batch after the position moved past the coverage", false, 21)
-	exec(`update ci_event_positions set coverage_since = null, coverage_seq = null where durable = $1`)
-	record(bus.DispatchCICopiesPosition, 5, 22)
-	check("a batch after a release that kept no coverage", false, 22)
+	check("a batch of another epoch", true, false)
+	record(bus.DispatchCICopiesPosition, 5, 31)
+	check("the next batch of the stored stream", false, true)
+	// An older release's writes, which set last_commit_at and never coverage_commit_at.
+	age()
+	exec(`update ci_event_positions set last_applied_seq = 40, last_commit_at = last_commit_at + interval '1 second' where durable = $1`)
+	check("a batch an older release applied", true, false)
+	record(bus.DispatchCICopiesPosition, 5, 41)
+	check("a batch after an older release applied one", false, true)
+	age()
+	exec(`update ci_event_positions set stream_epoch = 6, last_applied_seq = 3, last_commit_at = last_commit_at + interval '1 second'
+		where durable = $1`)
+	record(bus.DispatchCICopiesPosition, 6, 4)
+	check("a batch after an older release moved the position to a new stream below the coverage", false, true)
+	age()
+	exec(`update ci_event_positions set last_commit_at = last_commit_at + interval '1 second' where durable = $1`)
+	record(bus.DispatchCICopiesPosition, 6, 5)
+	check("a batch after an older release applied a batch of a stale stream", false, true)
+	exec(`update ci_event_positions set coverage_since = null, coverage_commit_at = null where durable = $1`)
+	record(bus.DispatchCICopiesPosition, 6, 6)
+	check("a batch after a release that kept no coverage", false, true)
 }

@@ -93,7 +93,8 @@ func readFactsOnce(ctx context.Context, db DB, request FactsRequest) (facts Fact
 	var coveredSince, appliedThrough *time.Time
 	var named bool
 	err = tx.QueryRow(ctx, `select
-			(select p.coverage_since from ci_event_positions p where p.durable = $1 and p.worker = 0),
+			(select case when p.coverage_commit_at = p.last_commit_at then p.coverage_since end
+				from ci_event_positions p where p.durable = $1 and p.worker = 0),
 			(select p.last_applied_published_at from ci_event_positions p where p.durable = $1 and p.worker = 0),
 			exists (select from ci_workflow_runs r where lower(r.repo) = $2 and r.repo = $2 and not r.stub)`,
 		bus.DispatchCICopiesPosition, request.Repository).Scan(&coveredSince, &appliedThrough, &named)

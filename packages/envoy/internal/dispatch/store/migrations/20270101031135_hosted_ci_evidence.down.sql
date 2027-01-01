@@ -9,7 +9,7 @@ alter table ci_event_parked
   add constraint ci_event_parked_reason_check
     check (reason in ('undecodable', 'no_handler', 'poison', 'lock_conflict')) not valid;
 alter table ci_event_positions
-  drop column coverage_seq,
+  drop column coverage_commit_at,
   drop column coverage_since;
 alter table ci_workflow_jobs
   drop column conflict;

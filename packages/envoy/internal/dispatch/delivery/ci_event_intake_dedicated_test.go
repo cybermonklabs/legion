@@ -397,15 +397,15 @@ func TestTheCopyLanesCoverageBeginsAtItsFirstWatchAndAgainOnANewStream(t *testin
 			t.Fatal(err)
 		}
 	}
-	coverage := func(key string) (*time.Time, *int64) {
+	// coverage is the position's coverage start, whether it stores a coverage_commit_at, and whether
+	// that is its last_commit_at (the coverage holds).
+	coverage := func(key string) (since *time.Time, marked, held bool) {
 		t.Helper()
-		var since *time.Time
-		var seq *int64
-		if err := pool.QueryRow(ctx, `select coverage_since, coverage_seq from ci_event_positions where durable = $1 and worker = 0`, key).
-			Scan(&since, &seq); err != nil {
+		if err := pool.QueryRow(ctx, `select coverage_since, coverage_commit_at is not null, coalesce(coverage_commit_at = last_commit_at, false)
+			from ci_event_positions where durable = $1 and worker = 0`, key).Scan(&since, &marked, &held); err != nil {
 			t.Fatal(err)
 		}
-		return since, seq
+		return since, marked, held
 	}
 	age := func() {
 		t.Helper()
@@ -416,11 +416,11 @@ func TestTheCopyLanesCoverageBeginsAtItsFirstWatchAndAgainOnANewStream(t *testin
 	}
 	watch(envoybustest.DispatchCICopiesPosition)
 	watch(envoybustest.DispatchCIDurable)
-	if since, seq := coverage(envoybustest.DispatchCICopiesPosition); since == nil || seq == nil || *seq != 10 {
-		t.Fatalf("after the first watch the copy lane's coverage is since %v through %v, want since now through 10", since, seq)
+	if since, _, held := coverage(envoybustest.DispatchCICopiesPosition); since == nil || !held {
+		t.Fatalf("after the first watch the copy lane's coverage is since %v, held %v; want since now, held", since, held)
 	}
-	if since, seq := coverage(envoybustest.DispatchCIDurable); since != nil || seq != nil {
-		t.Errorf("another lane's position has the coverage since %v through %v, want none", since, seq)
+	if since, marked, _ := coverage(envoybustest.DispatchCIDurable); since != nil || marked {
+		t.Errorf("another lane's position has the coverage since %v (commit stored %v), want none", since, marked)
 	}
 	age()
 	tx, err := pool.Begin(ctx)
@@ -434,13 +434,13 @@ func TestTheCopyLanesCoverageBeginsAtItsFirstWatchAndAgainOnANewStream(t *testin
 		t.Fatal(err)
 	}
 	watch(envoybustest.DispatchCICopiesPosition)
-	if since, seq := coverage(envoybustest.DispatchCICopiesPosition); since == nil || !since.Equal(long) || seq == nil || *seq != 12 {
-		t.Fatalf("after a batch and a watch of the same stream the coverage is since %v through %v, want since %s through 12", since, seq, long)
+	if since, _, held := coverage(envoybustest.DispatchCICopiesPosition); since == nil || !since.Equal(long) || !held {
+		t.Fatalf("after a batch and a watch of the same stream the coverage is since %v, held %v; want since %s, held", since, held, long)
 	}
 	reading.epoch, reading.consumerCreated, reading.firstSeq, reading.lastSeq, reading.ackFloor = 102, 102, 1, 3, 3
 	reading.now = now.Add(time.Minute)
 	watch(envoybustest.DispatchCICopiesPosition)
-	if since, seq := coverage(envoybustest.DispatchCICopiesPosition); since == nil || !since.After(long) || seq == nil || *seq != 3 {
-		t.Fatalf("after the stream was created again the coverage is since %v through %v, want since now through 3", since, seq)
+	if since, _, held := coverage(envoybustest.DispatchCICopiesPosition); since == nil || !since.After(long) || !held {
+		t.Fatalf("after the stream was created again the coverage is since %v, held %v; want since now, held", since, held)
 	}
 }
