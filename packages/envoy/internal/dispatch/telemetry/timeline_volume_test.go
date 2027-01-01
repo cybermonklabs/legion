@@ -252,6 +252,9 @@ func (v *readsOneIssue) refreshesAfterTheFill() {
 	if written != 1 {
 		t.Errorf("a refresh after one new event of TL-1 wrote %d timeline rows, want one", written)
 	}
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "TRUNCATE TABLE events.issue_timeline_rows"); err != nil {
+		t.Fatalf("plant: empty the stored timeline rows: %v", err)
+	}
 	// Compare TL's stored rows with the live views directly after this refresh, as the one case
 	// did: checkTimelineRefreshMark refreshes TL-1 again, which would repair a wrong row this
 	// refresh stored. refreshesFollowTheViews compares them again after that refresh.
