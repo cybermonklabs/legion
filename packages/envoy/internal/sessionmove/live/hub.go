@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -166,7 +165,6 @@ func (h *Hub) asked(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 // request goes out as Hub says: on the hub's connection, and a read that is safe to send twice also, or
 // only, on a connection of its own.
 func (h *Hub) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
-	msg = &nats.Msg{Subject: msg.Subject, Header: maps.Clone(msg.Header), Data: slices.Clone(msg.Data)}
 	if strings.HasPrefix(msg.Subject, recordSubject) {
 		return h.recordWrite(ctx, msg)
 	}
