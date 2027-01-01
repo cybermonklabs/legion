@@ -919,10 +919,11 @@ func TestTaskMergeRequiresIndependentPassForEveryContributor(t *testing.T) {
 	}
 	aAgain := check("a-again", "a")
 	aAgain["needs"] = []string{"joined"}
+	aReviewed := apitest.WithFields(check("a-reviewed", "a"), map[string]any{"role": "architect"})
 	rig.SetPlan(t, map[string]any{"id": "a", "role": "implementer", "merges": false},
 		map[string]any{"id": "b", "role": "implementer", "merges": false},
 		map[string]any{"id": "joined", "role": "joiner", "needs": []string{"a", "b"}, "merges": true},
-		aAgain, check("b-reviewed", "b"), check("joined-reviewed", "joined"), check("a-aliased", "a"), check("a-reviewed", "a"))
+		aAgain, check("b-reviewed", "b"), check("joined-reviewed", "joined"), check("a-aliased", "a"), aReviewed)
 	team := uuid.NewString()
 	run := func(task, agent, session, commit, verdict string, pullNumber int) {
 		t.Helper()
@@ -945,7 +946,7 @@ func TestTaskMergeRequiresIndependentPassForEveryContributor(t *testing.T) {
 			t.Fatalf("confirm %s at %s#%d head %s base %s: %+v, placement=%+v", task, repo, pullNumber, commit, base, confirmed, place)
 		}
 		body := "{}"
-		if task == "joined" {
+		if task == "joined" || task == "a-reviewed" {
 			body = ""
 		}
 		apitest.WantStatus(t, "report "+task, rig.Submit(t, attempt, binding, worker,
@@ -967,7 +968,7 @@ func TestTaskMergeRequiresIndependentPassForEveryContributor(t *testing.T) {
 	if err != nil || !aliased.Read || !slices.Equal(aliased.Failing, []string{"task_check:a-reviewed", "independent_pass:a"}) {
 		t.Fatalf("the same architect under both historical keys made its own contribution independent: %+v, err=%v", aliased, err)
 	}
-	run("a-reviewed", "reviewer-a", "session-review-a", a, "pass", aPull)
+	run("a-reviewed", "architect-checker-a", "session-review-a", a, "pass", aPull)
 	passing, err := gate.ResultsAt(t.Context(), rig.Issue.Key, head, repo, base, joinedPull)
 	if err != nil || !passing.Read || passing.EvidenceHead != head || len(passing.Failing) != 0 {
 		t.Fatalf("merge with an independent pass for each contribution: %+v, err=%v", passing, err)
