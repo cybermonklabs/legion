@@ -260,8 +260,13 @@ func (p *SessionProgram) register(t testing.TB) {
 		SessionID: p.Session, Dir: "/", Title: p.Session, Topics: slices.Concat([]string{}, p.Saved.Follows),
 		Capabilities: []string{}, Plugin: "session-program", Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: p.epoch},
 	}
+	tries := 0
 	answer := testwait.Until(t, "the message bus to answer the registration of "+p.Session, func() (UnsubscribeAnswer, bool) {
 		answer := send(t, http.MethodPost, p.Listener+path, nil, registration)
+		t.Logf("REGISTRATION %d of %s: %d", tries+1, p.Session, answer.Status)
+		if tries++; tries == 1 {
+			answer = UnsubscribeAnswer{Status: http.StatusServiceUnavailable, Body: []byte(`{"code":"bus_unanswered"}`)}
+		}
 		return answer, answer.Status != http.StatusServiceUnavailable || answer.Code() != listenerwire.CodeBusUnanswered
 	})
 	p.requireOK(t, http.MethodPost, path, answer)
