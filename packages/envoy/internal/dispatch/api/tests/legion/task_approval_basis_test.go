@@ -8,10 +8,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -28,7 +28,7 @@ func TestTaskDraftKeepsStandingSourceApproval(t *testing.T) {
 			"gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": rig.Issue.Document, "holds": true}},
 			"open":  open,
 		}}, "")
-		published := apitest.DecodeBody[api.IssueDesignGatesForTest](t, apitest.WantStatus(t, "publish the daemon's gate display", rig.Serve(request), http.StatusOK))
+		published := apitest.DecodeBody[issues.IssueDesignGatesForTest](t, apitest.WantStatus(t, "publish the daemon's gate display", rig.Serve(request), http.StatusOK))
 		if published.Open == nil || *published.Open != open {
 			t.Fatalf("expected gate display open=%t, got %+v", open, published)
 		}
@@ -98,6 +98,30 @@ func TestTaskScopeRequestInvalidatesReadiness(t *testing.T) {
 	rig.Take(t, "take", team)
 	confirm["readiness_revision"] = rig.LaunchRevision(t, grant)
 	apitest.WantStatus(t, "the current revision can confirm after the requested scope is approved", rig.Call(t, http.MethodPut, launchPath, rig.Daemon, confirm), http.StatusOK)
+}
+
+func TestARenewedScopeRequestInvalidatesReadinessForItsNewVersion(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.SetPlan(t, map[string]any{"id": "take", "role": "implementer"})
+	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
+	approved := apitest.ApproveAdviceDocument(t, rig.Handler, rig.Issue.Document)
+	testserver.SupersededByEdit(t, rig.Handler, rig.Issue.Document, "The proposed scope now includes a second deliverable.", approved)
+	request := testserver.OpenApprovalAsk(t, rig.Handler, rig.Issue.Document)
+	replied := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue.Key+"/comments",
+		map[string]any{"ask_id": request, "body": "Please name the second deliverable."}, "alice")
+	if replied.Code != http.StatusCreated {
+		t.Fatalf("reply to the request: status=%d body=%s", replied.Code, replied.Body.String())
+	}
+	testserver.EditAdviceDocument(t, rig.Handler, rig.Issue.Document, "The second deliverable is the report.")
+	before := rig.Revision(t, "take")
+
+	if renewed := testserver.OpenApprovalAsk(t, rig.Handler, rig.Issue.Document); renewed != request {
+		t.Fatalf("the second request opened %s, want the open request %s renewed", renewed, request)
+	}
+	if got := rig.Revision(t, "take"); got <= before {
+		t.Fatalf("the renewed request for a newer version did not advance the take revision: got %d after %d", got, before)
+	}
 }
 
 func TestTaskApprovalIgnoresShadowedSourceDocument(t *testing.T) {

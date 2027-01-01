@@ -8,13 +8,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const crShipBlock = ":::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on&#13;Monday?\n\n- Yes: Mon&#13;day.\n- Not&#13;yet: Later.\n:::\n"
 
-func storeRawCRs(t *testing.T, service *Service, document string, ask model.Ask) model.Ask {
+func storeRawCRs(t *testing.T, service *Service, document string, ask asks.Ask) asks.Ask {
 	t.Helper()
 	question := "Ship on\rMonday?"
 	options, err := json.Marshal([]model.AskOption{{Label: "Yes", Description: "Mon\rday."}, {Label: "Not\ryet", Description: "Later."}})
@@ -32,7 +33,7 @@ func storeRawCRs(t *testing.T, service *Service, document string, ask model.Ask)
 	return stored
 }
 
-func versionAgreesWithItsRow(t *testing.T, service *Service, document string, row model.Ask) bool {
+func versionAgreesWithItsRow(t *testing.T, service *Service, document string, row asks.Ask) bool {
 	t.Helper()
 	tree, err := pmdoc.Parse(latestVersionMarkdown(t, service, document))
 	if err != nil {

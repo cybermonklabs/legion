@@ -59,9 +59,9 @@ func readRoutes(src *source, funcs funcTable) ([]route, error) {
 		if !ok || !strings.HasPrefix(method.Sel.Name, "Method") {
 			return nil, fmt.Errorf("%s: a route's method is an http.Method constant", src.at(row))
 		}
-		pattern, ok := strLit(row.Elts[1])
+		pattern, ok := src.routePattern(row.Elts[1], map[string]bool{})
 		if !ok {
-			return nil, fmt.Errorf("%s: a route's pattern is a string literal", src.at(row))
+			return nil, fmt.Errorf("%s: a route's pattern is a string literal or a concatenation of string constants", src.at(row))
 		}
 		call, ok := row.Elts[2].(*ast.CallExpr)
 		if !ok || len(call.Args) == 0 {

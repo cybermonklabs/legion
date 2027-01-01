@@ -63,14 +63,24 @@ func TestAHandoffIsAcknowledgedOnlyOnceTheLoopRecordedIt(t *testing.T) {
 
 	var got Handoff
 	var raw []byte
-	second := first.deliveredAgain(2)
-	if !deliverHandoff(context.Background(), second, run, func(_ context.Context, h Handoff, published []byte) (bool, error) {
+	recorded := func(_ context.Context, h Handoff, published []byte) (bool, error) {
 		got, raw = h, published
 		return false, nil
-	}) {
+	}
+	accept := refuseFailureDeletes(t, pool)
+	second := first.deliveredAgain(2)
+	if deliverHandoff(context.Background(), second, run, recorded) {
+		t.Fatal("a hand-off left its consumer while the store kept its open failure")
+	}
+	if acks, terms, naks := second.asked(); acks != 0 || terms != 0 || len(naks) != 1 {
+		t.Fatalf("a hand-off whose open failure the store kept asked %d acks, %d terms and naks %v, want one nak", acks, terms, naks)
+	}
+	accept()
+	third := first.deliveredAgain(3)
+	if !deliverHandoff(context.Background(), third, run, recorded) {
 		t.Fatal("a hand-off the loop recorded did not leave its consumer")
 	}
-	if acks, terms, naks := second.asked(); acks != 1 || terms != 0 || len(naks) != 0 {
+	if acks, terms, naks := third.asked(); acks != 1 || terms != 0 || len(naks) != 0 {
 		t.Fatalf("a recorded hand-off asked %d acks, %d terms and naks %v, want one ack", acks, terms, naks)
 	}
 	if got.TargetSession != "ses_tester" || got.Envelope.SourceSession != "ses_asker" || string(raw) != string(data) {
@@ -200,26 +210,14 @@ func TestAHandoffTheLoopAlwaysFailsOnIsGivenUpVisibly(t *testing.T) {
 	}
 	given, found := intakeRecordOf(t, pool, consumer, seq)
 	if !found || given.GiveUpReason != record.GiveUpBound || given.Deliveries != run.spec.GiveUpDeliveries || !given.GivenUpAt.Equal(clock.Now()) ||
-		!given.FirstFailedAt.Equal(first) || given.LastError != errAlwaysFails.Error() || given.EventID != "evt-1" || given.NoticeID == 0 {
-		t.Fatalf("the record = %+v (found %t), want the hand-off given up at the bound at %s, its first failure at %s, counted in a notice", given, found, clock.Now(), first)
+		!given.FirstFailedAt.Equal(first) || given.LastError != errAlwaysFails.Error() || given.EventID != "evt-1" || given.NoticeID != 0 {
+		t.Fatalf("the record = %+v (found %t), want the hand-off given up at the bound at %s, its first failure at %s, told in no notice", given, found, clock.Now(), first)
 	}
 	if age := given.GivenUpAt.Sub(given.FirstFailedAt); age < run.spec.GiveUpAfter {
 		t.Fatalf("given up %s after its first failure, want %s or more", age, run.spec.GiveUpAfter)
 	}
-
-	if notices, count := giveUpNotices(t, pool); notices != 1 || count != 1 {
-		t.Fatalf("%d intake-gave-up notices, the highest counting %d, want one counting the hand-off", notices, count)
-	}
-	var named []record.NoticeGiveUp
-	var namedJSON []byte
-	if err := pool.QueryRow(ctx, `select payload->'giveUps' from outbox where id = $1`, given.NoticeID).Scan(&namedJSON); err != nil {
-		t.Fatalf("read the notice's give-ups: %v", err)
-	}
-	if err := json.Unmarshal(namedJSON, &named); err != nil {
-		t.Fatalf("decode the notice's give-ups %s: %v", namedJSON, err)
-	}
-	if want := []record.NoticeGiveUp{{ID: given.ID, Consumer: consumer, Subject: subject}}; !slices.Equal(named, want) {
-		t.Fatalf("the notice names %+v, want %+v", named, want)
+	if queued := queuedNotices(t, pool); len(queued) != 0 {
+		t.Fatalf("the give-up of the hand-off queued the notices %q, want none: its record and the give-up line keep it for an operator", queued)
 	}
 	var shown record.IntakeGiveUps
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {

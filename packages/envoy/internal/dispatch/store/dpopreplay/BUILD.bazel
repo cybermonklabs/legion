@@ -1,8 +1,13 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "dpopreplay",
-    srcs = ["dpop_proofs.go"],
+    srcs = [
+        "dpop_proofs.go",
+        "testhooks.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [

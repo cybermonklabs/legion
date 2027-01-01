@@ -11,8 +11,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -27,9 +26,9 @@ const replicasTestClientID = "Iv1.replicas"
 func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	client := bustest.Client(t, cluster.URL(), bustest.AnsweredOnTheWallClock(t, bus.WithEnvironment(bootEnvironment(nil).lookup))...)
+	client := envoybustest.TestClient(t, cluster.URL(), envoybustest.AnsweredOnTheWallClock(t, envoybustest.WithEnvironment(bootEnvironment(nil).lookup))...)
 	conn := client.Connection()
-	buckets, err := conn.JetStream(natsgo.MaxWait(bus.RequestTimeout))
+	buckets, err := conn.JetStream(natsgo.MaxWait(envoybustest.RequestTimeout))
 	if err != nil {
 		t.Fatalf("open the JetStream context the earlier sweep's start uses: %v", err)
 	}
@@ -42,9 +41,9 @@ func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testi
 		}
 		t.Fatalf("create the R1 redelivery bucket: %v (the call took %s)", err, elapsed.Round(time.Millisecond))
 	}
-	cluster.AwaitBucket(t, bus.WebhookRedeliveryBucket)
+	cluster.AwaitBucket(t, envoybustest.WebhookRedeliveryBucket)
 	js := cluster.JetStream(t)
-	stream := "KV_" + bus.WebhookRedeliveryBucket
+	stream := "KV_" + envoybustest.WebhookRedeliveryBucket
 	if info := testnats.AwaitSettledStream(t, js, stream); testnats.Copies(info.Cluster) != 1 {
 		t.Fatalf("the redelivery bucket has %d copies, want 1", testnats.Copies(info.Cluster))
 	}
@@ -76,7 +75,7 @@ func TestADefaultDispatchStartCreatesOnlyTheRedeliveryBucket(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	writes := testnats.WatchStreamWrites(t, url)
 	github := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(github.Close)
@@ -85,7 +84,7 @@ func TestADefaultDispatchStartCreatesOnlyTheRedeliveryBucket(t *testing.T) {
 	})
 	p.waitHealthy(t)
 	_, js := streamCheckBus(t, url)
-	stream := "KV_" + bus.WebhookRedeliveryBucket
+	stream := "KV_" + envoybustest.WebhookRedeliveryBucket
 	if info := testnats.AwaitSettledStream(t, js, stream); info.Config.Replicas != 1 {
 		t.Fatalf("redelivery bucket has %d replicas, want 1", info.Config.Replicas)
 	}

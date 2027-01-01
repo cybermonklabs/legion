@@ -92,9 +92,16 @@ async function recordMonitoringOutcome(
     const session = proxySession();
     const at = active ? latest.at : new Date().toISOString();
     if (!active) {
-      await ledger.append(newEntry({
-        kind: "proxy", type: "report", monitoring_open: condition, session, actor: session, at,
-      }));
+      await ledger.append(
+        newEntry({
+          kind: "proxy",
+          type: "report",
+          monitoring_open: condition,
+          session,
+          actor: session,
+          at,
+        })
+      );
     }
     const notice = {
       type: action === "heartbeat" ? "heartbeat_failed" : "downtime_failed",
@@ -120,7 +127,10 @@ export async function runMonitoring<T>(
   try {
     result = await operation();
   } catch (error) {
-    if (error instanceof WakeDeadlineExceeded || error instanceof DispatchCreateCommittedUnattributed)
+    if (
+      error instanceof WakeDeadlineExceeded ||
+      error instanceof DispatchCreateCommittedUnattributed
+    )
       throw error;
     const message = error instanceof Error ? error.message : "Datadog call failed";
     const failure = new Error(`${action} for owner-proxy-${config.owner.github}: ${message}`);

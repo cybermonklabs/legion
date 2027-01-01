@@ -4,9 +4,18 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
+
+func attachLabel(ctx context.Context, db *Store) error {
+	return pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
+		_, err := attachMeaningVectorPartitionInTx(ctx, tx, "LABL", meaningVectorMoveBatch)
+		return err
+	})
+}
 
 func TestMeaningVectorAttachRepairsConcurrentSourceRemoval(t *testing.T) {
 	t.Parallel()
@@ -57,7 +66,7 @@ func TestMeaningVectorAttachRepairsConcurrentSourceRemoval(t *testing.T) {
 					when tag in ('ALTER TABLE') execute function public.test_pause_vector_attach()`)
 				attached := make(chan error, 1)
 				go func() {
-					attached <- db.attachMeaningVectorPartition(ctx, "LABL", "meaning_vectors_p_labl")
+					attached <- attachLabel(ctx, db)
 				}()
 				testwait.Eventually(t, "real attach to reach the DDL gate after moving the row", func() bool {
 					var waiting bool
@@ -147,7 +156,7 @@ func TestMeaningVectorAttachQueuesDistinctMovedOwnersAndRollsBack(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := attachMeaningVectorPartitionInTx(ctx, tx, "LABL", "meaning_vectors_p_labl"); err != nil {
+		if _, err := attachMeaningVectorPartitionInTx(ctx, tx, "LABL", meaningVectorMoveBatch); err != nil {
 			tx.Rollback(context.Background())
 			t.Fatal(err)
 		}
@@ -179,7 +188,7 @@ func TestMeaningVectorAttachQueuesDistinctMovedOwnersAndRollsBack(t *testing.T) 
 			}
 		}
 	}
-	if err := db.attachMeaningVectorPartition(ctx, "LABL", "meaning_vectors_p_labl"); err != nil {
+	if err := attachLabel(ctx, db); err != nil {
 		t.Fatal(err)
 	}
 	if got := repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs`); got != 6 {

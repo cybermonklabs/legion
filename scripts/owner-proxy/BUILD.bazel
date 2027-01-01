@@ -1,10 +1,12 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
 _DATA = glob(
     ["**"],
     exclude = ["**/*.test.ts"],
 ) + [
+    "//packages/dispatch-client:dispatch_cli",
+    "//packages/envoy-client:srcs",
     "//packages/test-fixtures:srcs",
     "//skills:owner_proxy_files",
     "//skills:owner_proxy_reader_skills",
@@ -15,72 +17,22 @@ _CHECK_DATA = glob(["**"]) + [
     "//skills:owner_proxy_files",
 ]
 
-_ROW_DEADLINE = [
-    "--preload",
-    "./packages/test-fixtures/src/row-deadline.ts",
-]
-
-_SEPARATE_TESTS = [
-    "heartbeat-reports",
-    "judge-live-stages",
-    "judge-processes",
-    "ledger-switch",
-    "lifecycle-config",
-    "lifecycle-route-cli",
-    "lifecycle-start-boundary",
-    "lifecycle-start-cli",
-    "lifecycle-stop-cli",
-    "lifecycle-write-grants",
-    "wake-report-limit",
-    "wake-source-reports",
-]
-
-_GROUPED_TEST_FILES = {
-    "judge-processes": [
-        "__tests__/judge-decision-support.test.ts",
-        "__tests__/judge-resume-ledger.test.ts",
-    ],
-    "lifecycle-config": [
-        "__tests__/ledger-file.test.ts",
-        "__tests__/lifecycle-config.test.ts",
-    ],
-}
-
-_SEPARATE_TEST_FILES = {
-    name: _GROUPED_TEST_FILES.get(
-        name,
-        ["__tests__/%s.test.ts" % name],
-    )
-    for name in _SEPARATE_TESTS
-}
-
-bun_test(
-    name = "bun_test",
-    size = "small",
-    srcs = glob(
-        ["**/*.test.ts"],
-        exclude = [test_file for test_files in _SEPARATE_TEST_FILES.values() for test_file in test_files],
-    ),
-    bun_args = _ROW_DEADLINE + ["scripts/owner-proxy/"],
-    data = _DATA + [
-        "//packages/envoy-client:dispatch_cli",
-        "//packages/envoy-client:srcs",
-    ],
-    directory = "",
-    script = None,
-)
-
 [
     bun_test(
-        name = "bun_test_" + name.replace("-", "_"),
+        name = "bun_test_" + test_file.removeprefix("__tests__/").removesuffix(".test.ts").replace("/", "_").replace("-", "_"),
         size = "small",
-        srcs = _SEPARATE_TEST_FILES[name],
-        bun_args = _ROW_DEADLINE + ["scripts/owner-proxy/" + test_file for test_file in _SEPARATE_TEST_FILES[name]],
+        srcs = [test_file],
+        bun_args = [
+            "--preload",
+            "./scripts/owner-proxy/test-environment.ts",
+            "scripts/owner-proxy/" + test_file,
+        ] + (["--max-concurrency=8"] if test_file == "__tests__/judge-live-stages.test.ts" else []),
         data = _DATA,
         directory = "",
+        env = {"OWNER_PROXY_TEST_UNRECOGNIZED": "fixture-unknown"},
         script = None,
     )
-    for name in _SEPARATE_TESTS
+    for test_file in glob(["**/*.test.ts"])
 ]
 
 bun_script_test(
@@ -114,8 +66,9 @@ bun_script_test(
         "-p",
         "scripts/owner-proxy",
     ],
-    data = _CHECK_DATA,
+    data = _CHECK_DATA + ["//packages/envoy-client:srcs"],
     directory = "",
+    overlay = API_GENERATED,
     tools = ["node"],
 )
 

@@ -1,8 +1,9 @@
+import type { DailyReviewEvidence } from "./daily-review-evidence.ts";
 import { hashVerdict } from "./entry.ts";
 import { asObject } from "./json.ts";
 
 export const REVISION_PROMPT =
-  "The first verdict is fixed. Use the same JSON fields. If the argument reveals a mandatory hold or a matching always_ask entry, return that hold and quote the triggering evidence. For any other change, describe the new fact in new_fact and put an exact contiguous excerpt from the argument supporting it in new_fact_span. In a revised question answer, selected may contain the exact labels of offered options.";
+  "The first verdict is fixed. Use the same JSON fields. When revising an act, preserve its review field. If the argument reveals a mandatory hold or a matching always_ask entry, return that hold and quote the triggering evidence. For any other change, describe the new fact in new_fact and put an exact contiguous excerpt from the argument supporting it in new_fact_span. In a revised question answer, selected may contain the exact labels of offered options.";
 
 export interface Evidence {
   link: string;
@@ -10,10 +11,19 @@ export interface Evidence {
 }
 
 export type JudgeVerdict = { evidence: Evidence[] } & (
-  | { verdict: "act"; act_text: string; action?: string; selected?: string[] }
+  | {
+      verdict: "act";
+      act_text: string;
+      action?: string;
+      reason?: string;
+      selected?: string[];
+      review?: DailyReviewEvidence;
+    }
   | { verdict: "hold"; hold_reason: string }
   | { verdict: "cannot_judge"; cannot_judge_reason: string }
 );
+
+export type UnreadableVerdict = Extract<JudgeVerdict, { verdict: "cannot_judge" }>;
 
 export class LateStageUnavailable extends Error {}
 
@@ -23,7 +33,7 @@ export interface LateJudgement {
   new_fact_span?: string;
 }
 
-interface StagedJudgement extends LateJudgement {
+export interface StagedJudgement extends LateJudgement {
   verdict_before: JudgeVerdict;
   verdict_before_at: string;
   verdict_before_hash: string;
@@ -52,6 +62,10 @@ interface Stages {
   initialReads?: () => string;
   now?: () => Date;
   resume?: FixedVerdict;
+  unreadableFact?: string;
+  unreadableLateVerdict?: (fallback: UnreadableVerdict, before: JudgeVerdict) => JudgeVerdict;
+  finishAfterFirst?: () => boolean;
+  skipEmptyLateArgument?: boolean;
 }
 
 export async function judgeInStages(stages: Stages): Promise<StagedJudgement> {
@@ -71,21 +85,32 @@ export async function judgeInStages(stages: Stages): Promise<StagedJudgement> {
     verdict_before_at: at,
     verdict_before_hash: hash,
   };
+  const cannotJudge = (reason: string): StagedJudgement => {
+    const fallback: UnreadableVerdict = {
+      verdict: "cannot_judge",
+      cannot_judge_reason: reason,
+      evidence: [],
+    };
+    return {
+      ...recorded,
+      verdict: stages.unreadableLateVerdict?.(fallback, before) ?? fallback,
+    };
+  };
+  if (stages.finishAfterFirst?.()) return { ...recorded, verdict: before };
+  if (stages.resume && stages.unreadableFact) return cannotJudge(stages.unreadableFact);
   if (before.verdict !== "act") return { ...recorded, verdict: before };
 
   let argument: string;
   let revised: LateJudgement;
   try {
     argument = await stages.readArgument();
+    if (stages.skipEmptyLateArgument && argument.trim() === "") {
+      return { ...recorded, verdict: before };
+    }
     revised = await stages.final(argument, before);
   } catch (error) {
     if (!(error instanceof LateStageUnavailable)) throw error;
-    const verdict: JudgeVerdict = {
-      verdict: "cannot_judge",
-      cannot_judge_reason: error.message,
-      evidence: [],
-    };
-    return { ...recorded, verdict };
+    return cannotJudge(error.message);
   }
   if (revised.verdict.verdict !== "act") return { ...recorded, verdict: revised.verdict };
 
@@ -99,21 +124,36 @@ export async function judgeInStages(stages: Stages): Promise<StagedJudgement> {
       (text) =>
         !firstReads.includes(text) && !firstReads.includes(JSON.stringify(text).slice(1, -1))
     );
-  const verification = candidate
-    ? asObject(
-        await stages
-          .verifyNewFact({ fact, span, firstReads, before, after: revised.verdict })
-          .catch(() => null)
-      )
-    : null;
-  const changed =
-    verification?.span === span &&
-    verification?.supported === true &&
-    verification.novel === true &&
-    verification.explains_revision === true;
-  return {
-    ...recorded,
-    verdict: changed ? revised.verdict : before,
-    ...(changed && fact && span ? { new_fact: fact, new_fact_span: span } : {}),
-  };
+  if (!candidate) return { ...recorded, verdict: before };
+
+  let reply: unknown;
+  try {
+    reply = await stages.verifyNewFact({ fact, span, firstReads, before, after: revised.verdict });
+  } catch (error) {
+    throw new Error(
+      error instanceof SyntaxError
+        ? "Late fact verification returned invalid JSON"
+        : "Late fact verification did not complete",
+      { cause: error }
+    );
+  }
+  const verification = asObject(reply);
+  if (!verification) throw new Error("The late verifier did not return a JSON object");
+
+  const { supported, novel, explains_revision } = verification;
+  if (verification.span !== span)
+    throw new Error("The late fact verification response did not echo the quoted excerpt");
+  if (
+    typeof supported !== "boolean" ||
+    typeof novel !== "boolean" ||
+    typeof explains_revision !== "boolean"
+  )
+    throw new Error("The late verifier did not return all three boolean assessments");
+
+  if (!supported || !novel || !explains_revision) return { ...recorded, verdict: before };
+  const verdict =
+    revised.verdict.review || !before.review
+      ? revised.verdict
+      : { ...revised.verdict, review: before.review };
+  return { ...recorded, verdict, new_fact: fact, new_fact_span: span };
 }

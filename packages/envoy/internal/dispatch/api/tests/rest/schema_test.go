@@ -7,20 +7,16 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The schema route answers the block schema this process installed, member for member, so a
-// reader of the block schema alone reads what it always read; and beside it the store's types
-// that declare no block type, with their attributes in order, and the lens catalogue, read from
-// the store.
-func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing.T) {
+// The schema route answers the block schema this process installed, member for member, and the lens
+// kinds route the lens catalogue, read from the store.
+func TestTheSchemaRoutesServeTheInstalledSchemaAndTheLensCatalogue(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	read, body := testserver.ReadBlockSchemaRoute(t, handler)
+	body := testserver.ReadBlockSchemaRoute(t, handler)
 
 	var served, installed pmdoc.BlockSchema
 	if err := json.Unmarshal(body, &served); err != nil {
@@ -47,9 +43,19 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if served.Version != pmdoc.BuiltSchemaVersion() {
 		t.Fatalf("schema = version %d, want %d, this build's", served.Version, pmdoc.BuiltSchemaVersion())
 	}
+	const linkedImages = 26
+	imageAt := slices.IndexFunc(served.Nodes, func(node pmdoc.BlockSchemaNode) bool { return node.Name == "image" })
+	if imageAt < 0 {
+		t.Fatal("the served schema declares no image node")
+	}
+	if image := served.Nodes[imageAt]; image.Since > 1 || image.CreatableSince > 1 ||
+		image.AttributeVersions["link"] != (pmdoc.BlockElementVersions{Since: linkedImages, CreatableSince: linkedImages}) ||
+		image.AttributeVersions["linkTitle"] != (pmdoc.BlockElementVersions{Since: linkedImages, CreatableSince: linkedImages}) || len(image.AttributeVersions) != 2 {
+		t.Fatalf("image node = %+v, want it read from version 1 with link and linkTitle read and created from version %d", image, linkedImages)
+	}
 	wantNames := []string{"callout", "ask", "requirement", "plan_task", "check", "decision", "reading", "plan_role", "component", "conclusion"}
-	if served.Version != 25 || !slices.Equal(names, wantNames) {
-		t.Fatalf("schema = version %d, types %v; want version 25 and types %v", served.Version, names, wantNames)
+	if served.Version != 26 || !slices.Equal(names, wantNames) {
+		t.Fatalf("schema = version %d, types %v; want version 26 and types %v", served.Version, names, wantNames)
 	}
 	for _, row := range []struct {
 		block, name string
@@ -58,11 +64,11 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 		reads       int
 		creates     int
 	}{
-		{"requirement", "kind", pmdoc.BlockAttributeEnum, []string{"behavior", "structure", "property"}, 23, 26},
-		{"check", "statement", pmdoc.BlockAttributeString, nil, 23, 26},
-		{"conclusion", "difference", pmdoc.BlockAttributeEnum, []string{"files_differ", "code_breaks", "check_wrong", "statement_wrong"}, 23, 26},
-		{"plan_task", "fixes_defect", pmdoc.BlockAttributeString, nil, 24, 25},
-		{"plan_task", "role", pmdoc.BlockAttributeString, nil, 25, 25},
+		{"requirement", "kind", pmdoc.BlockAttributeEnum, []string{"behavior", "structure", "property"}, 23, 27},
+		{"check", "statement", pmdoc.BlockAttributeString, nil, 23, 27},
+		{"conclusion", "difference", pmdoc.BlockAttributeEnum, []string{"files_differ", "code_breaks", "check_wrong", "statement_wrong"}, 23, 27},
+		{"plan_task", "fixes_defect", pmdoc.BlockAttributeString, nil, 24, 27},
+		{"plan_task", "role", pmdoc.BlockAttributeString, nil, 25, 27},
 	} {
 		typ := served.Types[slices.Index(names, row.block)]
 		attr, declared := typ.Attributes.Lookup(row.name)
@@ -70,21 +76,11 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 			t.Errorf("%s.%s = %+v, want %s %v, readable from %d and creatable from %d", row.block, row.name, attr, row.kind, row.choices, row.reads, row.creates)
 		}
 	}
-	types := map[string][]api.StoreAttributeReadForTest{}
-	for _, typ := range read.StoreTypes {
-		types[typ.Name] = typ.Attributes
-		if slices.Contains(names, typ.Name) {
-			t.Errorf("store_types lists %s, which is a block type of the schema", typ.Name)
-		}
+	kinds := testserver.ReadLensKindsRoute(t, handler)
+	if len(kinds) < 10 {
+		t.Fatalf("the route answers %d lens kinds, want the catalogue's", len(kinds))
 	}
-	want := []api.StoreAttributeReadForTest{{Name: "verdict", Kind: "string"}, {Name: "artifact_id", Kind: "string"}}
-	if held, listed := types[graphstore.KindLens]; !listed || !slices.Equal(held, want) {
-		t.Errorf("store_types lists %s with %v (listed %t), want %v", graphstore.KindLens, held, listed, want)
-	}
-	if len(read.LensKinds) < 10 {
-		t.Fatalf("the route answers %d lens kinds, want the catalogue's", len(read.LensKinds))
-	}
-	for _, kind := range read.LensKinds {
+	for _, kind := range kinds {
 		if kind.Ref != "dispatch://lens_kind/"+kind.ID || kind.Words == "" || len(kind.Sources) != 1 {
 			t.Errorf("lens kind %+v, want its address, its words and one source", kind)
 			continue

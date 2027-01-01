@@ -12,8 +12,10 @@ interface ActiveWake {
 }
 
 interface WakeHooks {
+  onPeriodicWake?(input: ActiveWake): Promise<void>;
+  onStoppedPeriodicWake?(input: ActiveWake): Promise<void>;
   beforeModes?(input: ActiveWake): Promise<void>;
-  beforeWork?(input: ActiveWake): Promise<void>;
+  beforeWork?(input: ActiveWake, state?: WakeState): Promise<void> | Promise<readonly string[]>;
   scheduledWork?(input: {
     config: ProxyConfig;
     records: readonly ProxyEntry[];
@@ -27,7 +29,7 @@ type DecisionObserver = (
   event: SourceEvent,
   scope: WakeScope,
   config: ProxyConfig
-) => Promise<void>;
+) => Promise<boolean | undefined> | Promise<void>;
 type OverdueWork = (state: WakeState, config: ProxyConfig) => Promise<ReadonlySet<string>>;
 
 export const wakeHooks: WakeHooks[] = [];
@@ -64,6 +66,10 @@ export async function observeDispatchDecision(
 ): Promise<boolean> {
   const config = state.runtime.config;
   if (!config) return false;
-  for (const { handler } of decisionObservers) await handler(state, event, scope, config);
-  return decisionObservers.some(({ handlesOwnerAnswer }) => handlesOwnerAnswer);
+  let handled = false;
+  for (const { handler, handlesOwnerAnswer } of decisionObservers) {
+    const result = await handler(state, event, scope, config);
+    if (handlesOwnerAnswer || result === true) handled = true;
+  }
+  return handled;
 }

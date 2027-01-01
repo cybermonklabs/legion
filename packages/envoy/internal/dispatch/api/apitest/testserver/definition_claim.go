@@ -4,13 +4,17 @@ package testserver
 
 import (
 	"context"
+	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -20,13 +24,18 @@ func (rig *RewriteRig) StoppedDefinition() string {
 	askID := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
 	defined := rig.Define("alice", map[string]any{"ask_id": askID, "words": []string{"store"}})
 	testwait.Returns(rig.T, "the first run to end", api.ServerDetachedForTest(rig.Served).Wait)
-	if _, err := rig.Database.Pool.Exec(context.Background(), `
+	StopDefinition(rig.T, rig.Database, defined.ID)
+	return defined.ID
+}
+
+// StopDefinition leaves the run of definition id as a process that stopped leaves it: with no
+// answer, and past the lapse of its heartbeat.
+func StopDefinition(t testing.TB, database *store.Store, id string) {
+	t.Helper()
+	apitest.SeedExec(t, database, "a stopped run of definition "+id, `
 		update definitions set started_at = now() - $2::interval, heartbeat_at = now() - $2::interval,
 			finished_at = null, definitions = '[]' where id = $1::uuid`,
-		defined.ID, core.IntervalOfForTest(core.RunHeartbeatLapseForTest+time.Second)); err != nil {
-		rig.T.Fatalf("stop definition %s's run: %v", defined.ID, err)
-	}
-	return defined.ID
+		id, conversationkit.IntervalOfForTest(askrows.RewriteHeartbeatLapse+time.Second))
 }
 
 func (rig *RewriteRig) HeldDefinition(id string) pgx.Tx {

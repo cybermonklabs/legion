@@ -32,6 +32,7 @@ const PHONE_BOX_BELOW = 640;
 
 export interface ColumnFit {
   readonly most?: number;
+  readonly phoneOnly?: boolean;
 }
 
 export interface LayoutColumns extends StoredColumns {
@@ -43,7 +44,7 @@ export interface LayoutColumns extends StoredColumns {
   readonly trailing?: number;
   readonly fits?: Readonly<Partial<Record<string, ColumnFit>>>;
   readonly yields?: Readonly<Partial<Record<string, number>>>;
-  readonly wrappedHeaders?: readonly string[];
+  readonly wholeHeaders?: readonly string[];
 }
 
 export interface TableLayoutModel {
@@ -168,7 +169,7 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     const { fitted, headerFloors } = measured;
     const widths: ColumnSizingState = Object.fromEntries(
       ids.flatMap((id): [string, number][] => {
-        const fit = fitted[id]?.width;
+        const fit = columns.fits?.[id]?.phoneOnly === true ? undefined : fitted[id]?.width;
         const width = sizing[id] ?? fit ?? sizes[id];
         return width === undefined ? [] : [[id, Math.max(minimums[id] ?? 0, fit ?? 0, width)]];
       })
@@ -217,7 +218,9 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
       pinned.reduce((sum, id) => sum + (widths[id] ?? 0), 0);
     const flexibleWidth = widths[flexible];
     if (!desktop) {
-      Object.assign(widths, phone.widths);
+      for (const [id, width] of Object.entries(phone.widths)) {
+        widths[id] = Math.max(width, fitted[id]?.width ?? 0);
+      }
       const room = Math.min(boxWidth * phone.share, Math.floor(boxWidth - boxEdge));
       const spare = room - covered(phone.columns.filter((id) => id !== flexible));
       if (flexibleWidth !== undefined)
@@ -298,17 +301,17 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
   }, [above, box, fitHeight, measure]);
 
   const fit = useCallback((): Measured | undefined => {
-    const { fits, wrappedHeaders } = columns;
+    const { fits, wholeHeaders } = columns;
     const box = scrollRef.current;
-    if ((fits === undefined && wrappedHeaders === undefined) || box === null) return undefined;
+    if ((fits === undefined && wholeHeaders === undefined) || box === null) return undefined;
     const fitsColumn = (id: string) => fits?.[id] !== undefined;
-    const wrapsHeader = (id: string) => wrappedHeaders?.includes(id) === true;
+    const keepsHeader = (id: string) => wholeHeaders?.includes(id) === true;
     const { headers, rows } = needs.current;
     const held = pageRows.current;
     if (held !== undefined) for (const row of rows.keys()) if (!held.has(row)) rows.delete(row);
     const shown = [...box.querySelectorAll<HTMLTableCellElement>("thead th[data-column]")].filter(
       (header) =>
-        fitsColumn(header.dataset.column ?? "") || wrapsHeader(header.dataset.column ?? "")
+        fitsColumn(header.dataset.column ?? "") || keepsHeader(header.dataset.column ?? "")
     );
     if (shown.length === 0 || shown.every((header) => header.offsetWidth === 0)) return undefined;
     const windowWidth = window.innerWidth;
@@ -322,7 +325,7 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
       if (headerRead?.markup !== markup || headerRead.windowWidth !== windowWidth)
         unread.push({
           cell: header,
-          narrowest: wrapsHeader(id),
+          narrowest: keepsHeader(id),
           keep: (need) => headers.set(id, { markup, need, windowWidth }),
         });
       if (!fitsColumn(id)) continue;
@@ -370,7 +373,7 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
         })
       ),
       headerFloors: Object.fromEntries(
-        ids.filter(wrapsHeader).map((id) => [id, Math.ceil(headers.get(id)?.need.narrowest ?? 0)])
+        ids.filter(keepsHeader).map((id) => [id, Math.ceil(headers.get(id)?.need.narrowest ?? 0)])
       ),
     };
   }, [columns, rowAttribute]);
@@ -399,13 +402,19 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     [fit, keepFit]
   );
   useLayoutEffect(() => {
-    if ((columns.fits === undefined && columns.wrappedHeaders === undefined) || box === null)
-      return;
+    if ((columns.fits === undefined && columns.wholeHeaders === undefined) || box === null) return;
     keepFit(fit());
     const refit = () => {
       if (window.innerWidth !== readWidth.current) keepFit(fit());
     };
     window.addEventListener("resize", refit);
+    const fonts = "fonts" in document ? document.fonts : undefined;
+    const readAgain = () => {
+      needs.current.headers.clear();
+      needs.current.rows.clear();
+      keepFit(fit());
+    };
+    fonts?.addEventListener("loadingdone", readAgain);
     const observer = new MutationObserver(() => {
       const next = fit();
       if (next !== undefined) flushSync(() => keepFit(next));
@@ -419,10 +428,11 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     drawn.current = observer;
     return () => {
       window.removeEventListener("resize", refit);
+      fonts?.removeEventListener("loadingdone", readAgain);
       observer.disconnect();
       drawn.current = null;
     };
-  }, [box, columns.fits, columns.wrappedHeaders, fit, keepFit]);
+  }, [box, columns.fits, columns.wholeHeaders, fit, keepFit]);
 
   return {
     attachAbove,

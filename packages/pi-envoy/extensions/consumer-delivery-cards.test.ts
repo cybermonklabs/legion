@@ -23,17 +23,28 @@ useExtensionHarness();
 describe("consumer delivery", () => {
   // If this test fails because it is brittle, delete it.
   test(
-    "a late BTW is shown as a card that starts no turn, and runs no side turn",
+    "a late BTW is shown as a card that starts no turn and asks for no answer, and runs no side turn",
     inRow(async () => {
       let sideTurns = 0;
       const session = await bootConsumer("consumer-late-btw", {
+        dispatch: (url) =>
+          url.pathname.includes("/messages/")
+            ? response({
+                message: { body: "Can this ship?", id: "11111111-1111-4111-8111-111111111111" },
+                replies: [],
+              })
+            : undefined,
         runEphemeralTurn: async () => {
           sideTurns += 1;
           return { replyText: "too late" };
         },
       });
 
-      const inbox = session.relay(9, targetedDispatchEnvelope("btw", "late-btw"), { delivered: 2 });
+      const question = JSON.stringify({
+        ...JSON.parse(targetedDispatchEnvelope("btw", "late-btw")),
+        expects_reply: "required",
+      });
+      const inbox = session.relay(9, question, { delivered: 2 });
       await until(
         "the late BTW's done",
         rowProbe(() => session.replies(inbox).includes("done"))
@@ -42,6 +53,7 @@ describe("consumer delivery", () => {
       const cards = session.cards("dispatch-late-btw");
       expect(cards).toHaveLength(1);
       expect(cards[0]?.content).toContain("runs no side turn");
+      expect(cards[0]?.content).not.toMatch(/^ *(?:expects_reply|reply_with):/m);
       expect(cards[0]?.options).toEqual({ deliverAs: "steer", triggerTurn: false });
       expect(cards[0]?.details).toMatchObject({ handOver: "inert" });
       expect(session.events.indexOf("written dispatch-late-btw")).toBeLessThan(
@@ -226,9 +238,11 @@ describe("consumer delivery", () => {
 
         await clock.run("the interrupt", session.interrupt());
         expect(session.replies(inbox)).toEqual(["received"]);
-        expect(
-          session.entries().filter((entry) => JSON.stringify(entry).includes("evt-cleared"))
-        ).toEqual([]);
+        const naming = session
+          .entries()
+          .map((entry) => JSON.stringify(entry))
+          .filter((entry) => entry.includes("evt-cleared"));
+        expect(naming.filter((entry) => !entry.includes('"kind":"hand-over"'))).toEqual([]);
 
         await session.tick(clock);
         await clock.hold("the frame's done", () => session.replies(inbox).includes("done"));

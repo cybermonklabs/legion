@@ -13,7 +13,10 @@ const markerBodies = () =>
 
 export function installHeartbeatTransport() {
   const workloadToken = "fixture-workload-token";
-  globalThis.fetch = async (url, init) => {
+  const fixtureFetch = async (
+    url: Parameters<typeof fetch>[0],
+    init?: Parameters<typeof fetch>[1]
+  ) => {
     const headers = new Headers(init?.headers);
     if (
       url ===
@@ -39,8 +42,15 @@ export function installHeartbeatTransport() {
     if (process.env.FIXTURE_PUBLISH_FAIL === marker[2]) return new Response(null, { status: 503 });
     return Response.json({ messageIds: ["demo-publication"] });
   };
+  globalThis.fetch = Object.assign(fixtureFetch, { preconnect: globalThis.fetch.preconnect });
 
-  const reports: { id: string; issue_key: string; body: string; artifact_id: null; author: unknown }[] = [];
+  const reports: {
+    id: string;
+    issue_key: string;
+    body: string;
+    artifact_id: null;
+    author: unknown;
+  }[] = [];
   installCommandFixture(([command, ...args], env, input) => {
     const [subcommand, , destination] = args;
     const routeIssue = "ALERTS-92";
@@ -124,7 +134,9 @@ export function installHeartbeatTransport() {
         const receipt = indexedMarkers().find((marker) => marker.body === body);
         return { stdout: JSON.stringify({ status: replay ? "replayed" : "created", receipt }) };
       }
-      const reportIssue = /^\/api\/v1\/issues\/(ALERTS-9[13])\/comments$/.exec(destination ?? "")?.[1];
+      const reportIssue = /^\/api\/v1\/issues\/(ALERTS-9[13])\/comments$/.exec(
+        destination ?? ""
+      )?.[1];
       if (subcommand === "api" && reportIssue) {
         if (args[3] !== "--method")
           return { stdout: JSON.stringify(reports.filter((row) => row.issue_key === reportIssue)) };

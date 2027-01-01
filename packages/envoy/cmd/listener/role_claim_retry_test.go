@@ -59,11 +59,13 @@ func newRoleClaimRetryRig(t *testing.T, url string, clk clock.Clock, sessionIDs 
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
 	for _, sessionID := range sessionIDs {
 		if err := sessions.Put(sessionID, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine"}); err != nil {
@@ -74,6 +76,7 @@ func newRoleClaimRetryRig(t *testing.T, url string, clk clock.Clock, sessionIDs 
 	if err != nil {
 		t.Fatalf("open the registry the interloping claim is made through: %v", err)
 	}
+	t.Cleanup(outside.StopWatch)
 	waitForRegistry(t, outside)
 	deps := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
 	if clk == nil {
@@ -270,13 +273,13 @@ func TestARoleClaimTheGuardDidNotWriteCanBeRetriedWithoutAHolderCondition(t *tes
 					if fault.err == bus.ErrUnreadableSubject {
 						url, _ = testnats.StartRefusingAtZero(t, "$KV."+bus.RoleClaimBucket+"."+role)
 					}
-					proxy := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO.KV_"+bus.RoleClaimBucket)
+					proxy := testnats.StartUnansweredSubjectInfoRelayOn(t, url, "KV_"+bus.RoleClaimBucket, "$KV."+bus.RoleClaimBucket+"."+role)
 					rig := newRoleClaimRetryRig(t, proxy.URL(), nil, claimant)
 					if fault.err == bus.ErrNoLeaderAnswer {
 						conn := testnats.Connect(t, url)
 						t.Cleanup(conn.Close)
 						if _, err := conn.Subscribe("leaderless.claim.guard", func(msg *natsgo.Msg) {
-							_ = msg.Respond([]byte(`{"config":{"num_replicas":3},"state":{"messages":0},"cluster":{}}`))
+							_ = msg.Respond([]byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"` + "KV_" + bus.RoleClaimBucket + `","num_replicas":3},"state":{"messages":0},"cluster":{}}`))
 						}); err != nil {
 							t.Fatal(err)
 						}
@@ -342,7 +345,7 @@ func TestAConditionalRoleClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeC
 					t.Parallel()
 					url := testnats.URL(t)
 					infoSubject := "$JS.API.STREAM.INFO.KV_" + bus.RoleClaimBucket
-					guardProxy := testnats.StartUnansweredRelayOn(t, url, infoSubject)
+					guardProxy := testnats.StartUnansweredSubjectInfoRelayOn(t, url, "KV_"+bus.RoleClaimBucket, "$KV."+bus.RoleClaimBucket+"."+role)
 					writeProxy := testnats.StartUnansweredRelayOn(t, guardProxy.URL(), "$KV."+bus.RoleClaimBucket+"."+role)
 					rig := newRoleClaimRetryRig(t, writeProxy.URL(), nil, claimant, other)
 					for _, sessionID := range []string{claimant, other} {
@@ -365,7 +368,7 @@ func TestAConditionalRoleClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeC
 						snapshot, err := conn.RequestWithContext(t.Context(), infoSubject, msg.Data)
 						if err != nil {
 							t.Errorf("read the guard's stream snapshot: %v", err)
-							_ = msg.Respond([]byte(`{"error":{"code":503,"err_code":10008,"description":"stream snapshot failed"}}`))
+							_ = msg.Respond([]byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10008,"description":"stream snapshot failed"}}`))
 							return
 						}
 						var page struct {
@@ -387,9 +390,9 @@ func TestAConditionalRoleClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeC
 							committed <- winner
 						}
 						if fault.leaderless {
-							snapshot.Data = []byte(`{"config":{"num_replicas":3},"state":{"messages":0},"cluster":{}}`)
+							snapshot.Data = []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"` + "KV_" + bus.RoleClaimBucket + `","num_replicas":3},"state":{"messages":0},"cluster":{}}`)
 						} else if last && fault.unreadInfo {
-							snapshot.Data = []byte(`{"error":{"code":503,"err_code":10008,"description":"guard unavailable"}}`)
+							snapshot.Data = []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10008,"description":"guard unavailable"}}`)
 						}
 						_ = msg.Respond(snapshot.Data)
 					}); err != nil {

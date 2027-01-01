@@ -9,8 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -71,15 +70,7 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 	role := legionclaim.RoleToken("infra", "INFRA-301", "planner")
 	control := legionclaim.RoleToken("infra", "INFRA-302", "planner")
 
-	broker := ciphertokentest.NewStubBroker(t)
-	accountFile := filepath.Join(t.TempDir(), "listener-account-token")
-	if err := os.WriteFile(accountFile, []byte("listener-account-token\n"), 0o600); err != nil {
-		t.Fatalf("write the listener's own account token: %v", err)
-	}
-	tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: accountFile, Origin: listenerBrokerOrigin})
-	if err := tokens.open(t.Context(), d.client.Conn, 1); err != nil {
-		t.Fatalf("open the spent-proof bucket: %v", err)
-	}
+	tokens, broker := stubBrokerTokens(t, d.client)
 	issuer := newClusterIssuer(t)
 	routes := http.NewServeMux()
 	routes.Handle("/v1/messages/publish", publishHandler(d, listenerRigLogger(t, "listener")))
@@ -499,7 +490,7 @@ func TestADeliverysNoticeKeepsWhatItsClaimSaidWhenAnotherWalkTakesTheClaimOver(t
 func TestADeliverysNoticeClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 	t.Parallel()
 	const role = "delivery-claimed-role"
-	stored := bus.StoredMessage{Sequence: 7, Time: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)}
+	stored := bus.StoredMessage{Subject: bus.KeptRoleSubject(role), Sequence: 7, Time: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)}
 	data, err := json.Marshal(contracts.Envelope{
 		EventID: "evt_delivery", Source: "dispatch", SourceEventID: bus.DispatchPostEventID(deliveredPost),
 		DedupeKey: bus.PublishDedupePrefix + "claimed", Payload: `{"delivery":{"mode":"steer"}}`,
@@ -622,7 +613,7 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 				if tc.forwarded {
 					wantCursor.ForwardUnconfirmed = kept.sequence
 				}
-				if released.Cursor != wantCursor {
+				if !reflect.DeepEqual(released.Cursor, wantCursor) {
 					t.Errorf("the walk's release left the drain cursor %+v, want %+v: nothing claimed, and the copy named as one whose forward may have reached the holder exactly when the stream may hold that forward",
 						released.Cursor, wantCursor)
 				}

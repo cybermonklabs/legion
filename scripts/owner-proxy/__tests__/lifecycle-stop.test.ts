@@ -59,6 +59,16 @@ test("stop cancels an intent whose send phase never began", async () => {
   expect(pending).toEqual([]);
 });
 
+test("a stopped intent is cancelled with its original request binding", async () => {
+  const { records, store } = scenario("intent");
+  const intent = records.at(-1);
+  if (!intent) throw new Error("Expected a saved intent");
+  const binding = { arrived: at, revision_arrived: "2026-01-01T00:01:00.000Z" };
+  Object.assign(intent, binding);
+  expect(await stopLifecycle(store, "Owner requested stop")).toEqual([]);
+  expect(records.at(-1)).toMatchObject({ ...binding, type: "cancelled", intent_id: intent.id });
+});
+
 test("stop does not reopen a confirmed write", async () => {
   const { records, store } = scenario("confirmed");
   const pending = await stopLifecycle(store, "Owner requested stop");

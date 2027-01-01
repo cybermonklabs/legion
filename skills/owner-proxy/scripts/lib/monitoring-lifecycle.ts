@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
 import type { ProxyConfig } from "./config.ts";
 import { withDispatchCreateLock } from "./dispatch-create-attempt.ts";
-import { proveDowntime, provenLegacyStop, publishDowntime, routeHeartbeat } from "./downtime-request.ts";
+import {
+  proveDowntime,
+  provenLegacyStop,
+  publishDowntime,
+  routeHeartbeat,
+} from "./downtime-request.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { proxySession, type ReportConfig } from "./failure-report.ts";
 import { registerHeartbeatCommands, runMonitoring, sendHeartbeat } from "./heartbeat.ts";
@@ -21,29 +26,44 @@ function transitionNonce(entry: ProxyEntry) {
 
 function published(records: readonly ProxyEntry[], nonce: string) {
   return records.some(
-    (entry) => entry.kind === "proxy" && entry.type === "report" && entry.downtime_published === nonce
+    (entry) =>
+      entry.kind === "proxy" && entry.type === "report" && entry.downtime_published === nonce
   );
 }
 
 async function publishAndRecord(config: ReportConfig, ledger: Ledger, nonce: string) {
   await publishDowntime(config.owner.github.toLowerCase(), nonce);
   const session = proxySession();
-  await ledger.append(newEntry({
-    type: "report", kind: "proxy", session, actor: session, downtime_published: nonce,
-  }));
+  await ledger.append(
+    newEntry({
+      type: "report",
+      kind: "proxy",
+      session,
+      actor: session,
+      downtime_published: nonce,
+    })
+  );
 }
 
-async function pulse(config: ProxyConfig, history: History, start: ProxyEntry, session: string, now: number) {
+async function pulse(
+  config: ProxyConfig,
+  history: History,
+  start: ProxyEntry,
+  session: string,
+  now: number
+) {
   const { records, ledger } = history;
-  const nonce = typeof start.downtime_nonce === "string" ? start.downtime_nonce : transitionNonce(start);
+  const nonce =
+    typeof start.downtime_nonce === "string" ? start.downtime_nonce : transitionNonce(start);
   const sessions = new Set([session, start.session]);
   const ready = published(records, nonce);
-  const lifecycle = await runMonitoring(config, history, "route", () => routeHeartbeat(config, sessions, history))
-    .catch((error: unknown) => {
-      if (error instanceof WakeDeadlineExceeded || !ready) throw error;
-      console.error(String(error));
-      return undefined;
-    });
+  const lifecycle = await runMonitoring(config, history, "route", () =>
+    routeHeartbeat(config, sessions, history)
+  ).catch((error: unknown) => {
+    if (error instanceof WakeDeadlineExceeded || !ready) throw error;
+    console.error(String(error));
+    return undefined;
+  });
   await sendHeartbeat(config, history, session, now);
   await runMonitoring(config, history, "start", async () => {
     if (ready) {
@@ -56,9 +76,16 @@ async function pulse(config: ProxyConfig, history: History, start: ProxyEntry, s
 }
 
 function legacyRequest(records: readonly ProxyEntry[], start: ProxyEntry | undefined) {
-  const request = records.findLast((row) => row.kind === "proxy" && row.type === "report" &&
-    typeof row.stop_nonce === "string" && (!start || row.id > start.id));
-  return typeof request?.stop_nonce === "string" ? { nonce: request.stop_nonce, session: request.session } : undefined;
+  const request = records.findLast(
+    (row) =>
+      row.kind === "proxy" &&
+      row.type === "report" &&
+      typeof row.stop_nonce === "string" &&
+      (!start || row.id > start.id)
+  );
+  return typeof request?.stop_nonce === "string"
+    ? { nonce: request.stop_nonce, session: request.session }
+    : undefined;
 }
 
 async function monitorStop(
@@ -82,7 +109,13 @@ async function monitorStop(
   let proved = false;
   try {
     await runMonitoring(config, history, "stop", async () => {
-      await proveDowntime(config, "stop", nonce, new Set([session, legacy?.session ?? stop.session]), history);
+      await proveDowntime(
+        config,
+        "stop",
+        nonce,
+        new Set([session, legacy?.session ?? stop.session]),
+        history
+      );
       proved = true;
       await publishAndRecord(config, ledger, nonce);
     });
@@ -100,22 +133,35 @@ interface MonitoringInput {
   session: string;
 }
 
-async function runDuringMonitoring<T>(input: MonitoringInput, phase: (history: History) => Promise<T>) {
+async function runDuringMonitoring<T>(
+  input: MonitoringInput,
+  phase: (history: History) => Promise<T>
+) {
   const { config, ledger } = input;
-  return withDispatchCreateLock(config.ledger, `monitoring:${config.owner.github.toLowerCase()}`, async () => {
-    return phase({ ledger, records: await ledger.readDays() });
-  });
+  return withDispatchCreateLock(
+    config.ledger,
+    `monitoring:${config.owner.github.toLowerCase()}`,
+    async () => {
+      return phase({ ledger, records: await ledger.readDays() });
+    }
+  );
 }
 
 async function monitorStart(input: MonitoringInput) {
   await runDuringMonitoring(input, async (history) => {
     const { active, start } = lifecycleState(history.records);
-    if (active && start) await pulse(input.config, history, start, input.session, input.now.getTime());
+    if (active && start)
+      await pulse(input.config, history, start, input.session, input.now.getTime());
   });
 }
 
 function monitoringInput(config: ProxyConfig): MonitoringInput {
-  return { config, ledger: openLedger(requireCurrentLedger(config)), session: proxySession(), now: new Date() };
+  return {
+    config,
+    ledger: openLedger(requireCurrentLedger(config)),
+    session: proxySession(),
+    now: new Date(),
+  };
 }
 
 export function registerOwnerProxyMonitoring(): void {
@@ -123,7 +169,9 @@ export function registerOwnerProxyMonitoring(): void {
   registerStartHook((config) => monitorStart(monitoringInput(config)));
   registerStopHook((config) => {
     const input = monitoringInput(config);
-    return runDuringMonitoring(input, (history) => monitorStop(config, history, input.session, input.now.getTime(), true));
+    return runDuringMonitoring(input, (history) =>
+      monitorStop(config, history, input.session, input.now.getTime(), true)
+    );
   });
   registerWakeHooks({
     async onPeriodicWake(input) {

@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  Dispatch's read-only database role, `dispatch_reader`, no longer reads an `Idempotency-Key`.
+  `request_keys.idempotency_key` was closed to it already, but the same key stood readable in
+  `request_key_steps.idempotency_key` and, in a row that a release before 63.1.0 wrote, in
+  `request_keys.headers`. So did the key of a message's send in
+  `message_send_request_keys.send_request_key`, and the key and digest of an invocation in
+  `request_invocations.invocation_id` and `request_invocations.digest`. `dpop_proofs.htu`, the URL
+  of a signed request, can hold the key of a request or of an invocation. It and
+  `request_invocation_steps.physical_key`, the stored key of an invocation's step, are closed with
+  them. So are `request_invocation_steps.step_key` and `request_keys.response`: a login may use one
+  text as a plain key and as a step's key, and the stored answer of a refused invocation names its
+  earlier steps. A query of an operator that names one of these columns, or selects every column of
+  one of these tables, now ends with permission denied.
+time: 2026-12-30T10:20:00Z
+custom:
+    Issue: INFRA-7159

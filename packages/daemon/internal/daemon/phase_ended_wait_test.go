@@ -19,7 +19,7 @@ const phaseEndedUndeliveredLine = "outbox phase-ended message finished undeliver
 func unheldTesterRunner(t *testing.T) (*outbox, *supervisor, *store.Pool, *holderPublisher, string, *syncBuffer) {
 	t.Helper()
 	publisher := &holderPublisher{}
-	runner, sup, pool := hookRunner(t, publisher)
+	runner, sup, pool := waitingRunner(t, publisher)
 	logs := &syncBuffer{}
 	runner.log = slog.New(slog.NewJSONHandler(logs, nil))
 	topic := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleTester))
@@ -80,14 +80,14 @@ func TestAPhaseEndedMessagePastItsHourEndsWithItsLogLine(t *testing.T) {
 	phaseEndedRowMadeAt(t, runner, pool, time.Now().Add(-time.Hour-time.Minute))
 
 	drainAt(t, runner, 0, "the row's first attempt, past its hour")
-	if attempts, delivered := publisher.snapshot(); attempts != 0 || len(delivered) != 0 {
-		t.Fatalf("publish attempts = %d with %d delivered, want none for a message past its hour", attempts, len(delivered))
+	if attempts, delivered := publisher.snapshot(); attempts != 1 || len(delivered) != 0 {
+		t.Fatalf("publish attempts = %d with %d delivered, want the one that the listener refused, since only an answer ends a message past its hour", attempts, len(delivered))
 	}
 	if left := rowsOf(t, pool, record.OutboxKindPhaseEnded); left != 0 {
 		t.Fatalf("phase-ended rows left = %d, want the row ended at its hour", left)
 	}
 	ended := endedLines(logs)
-	if len(ended) != 1 || !strings.Contains(ended[0], "the hour after the phase ended passed") {
+	if len(ended) != 1 || !strings.Contains(ended[0], "the hour after the phase ended passed and no session of the role took the message") {
 		t.Fatalf("the row's end lines are %q, want one naming the hour", ended)
 	}
 	if held := heldMessages(t, pool); len(held) != 0 {

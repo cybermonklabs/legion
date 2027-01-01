@@ -76,7 +76,7 @@ func crashRelayOfTheReleaseBefore(t *testing.T) {
 		t.Parallel()
 		rig, event, toB := twoSessionStart(t, "15")
 		const a, b, role = "ses_cr15_a", "ses_cr15_b", "cr15"
-		pull, err := rig.consumers.Pull(rig.ctx, a, fixedConsumerName(t, a))
+		pull, err := rig.consumers.Pull(rig.ctx, a, fixedConsumerName(t, a), nil)
 		if err != nil {
 			t.Fatalf("pull %s's session consumer as the release before's relay does: %v", a, err)
 		}
@@ -185,7 +185,7 @@ func crashTakeBackCopyIsTheSameEvent(t *testing.T) {
 	for _, frame := range copies {
 		copied := frame.item
 		copied.DedupeKey = strings.TrimPrefix(copied.DedupeKey, contracts.RoleForwardDedupePrefix)
-		if !strings.HasPrefix(copied.DedupeKey, takenFrameKeyPrefix) || copied.DedupeKey == unread.DedupeKey || !contracts.DedupeKeyNamesTheUpstreamEvent(copied) {
+		if !strings.HasPrefix(copied.DedupeKey, contracts.TakeoverKeyPrefix) || copied.DedupeKey == unread.DedupeKey || !contracts.DedupeKeyNamesTheUpstreamEvent(copied) {
 			t.Fatalf("the copy A received carries dedupe key %q, want a minted key of its own, apart from the message's %q", frame.item.DedupeKey, unread.DedupeKey)
 		}
 	}

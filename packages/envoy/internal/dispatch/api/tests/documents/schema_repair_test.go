@@ -13,9 +13,9 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -23,19 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
-
-func loadStoredDocument(t *testing.T, database *store.Store, artifactID string) *crdt.Doc {
-	t.Helper()
-	loaded, err := docs.NewPgVersioned(database).Load(context.Background(), artifactID)
-	if err != nil {
-		t.Fatalf("load stored document: %v", err)
-	}
-	doc := crdt.New()
-	if err := crdt.ApplyUpdateV1(doc, loaded.Update, nil); err != nil {
-		t.Fatalf("decode stored document: %v", err)
-	}
-	return doc
-}
 
 func appendStringEmbed(ctx context.Context, database *store.Store, artifactID string) error {
 	return docs.AppendStoredChangeForTest(ctx, database, artifactID, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
@@ -50,7 +37,7 @@ func appendStringEmbed(ctx context.Context, database *store.Store, artifactID st
 
 func storedBlockID(t *testing.T, database *store.Store, artifactID string) string {
 	t.Helper()
-	for _, child := range loadStoredDocument(t, database, artifactID).GetXmlFragment("prosemirror").Children() {
+	for _, child := range apitest.LoadStoredDocument(t, database, artifactID).GetXmlFragment("prosemirror").Children() {
 		if element, ok := child.(*crdt.YXmlElement); ok {
 			if id, ok := element.GetAttribute(pmdoc.BlockIDAttr); ok && id != "" {
 				return id
@@ -93,14 +80,14 @@ func TestEveryRouteAnswersAStoredTreeOutsideTheSchemaAlike(t *testing.T) {
 				t.Fatalf("resolve before corruption: status=%d body=%s", response.Code, response.Body.String())
 			}
 			testserver.CorruptDocument(t, database, deps, artifact.ID, test.Corrupt)
-			base := "/api/v1/artifacts/" + artifact.ID
+			base := "/api/v2/artifacts/" + artifact.ID
 			blockID := storedBlockID(t, database, artifact.ID)
 			for _, route := range []struct {
 				name, method, path string
 				body               any
 			}{
-				{"text", http.MethodGet, base + "/text", nil},
-				{"blocks", http.MethodGet, base + "/blocks", nil},
+				{"text", http.MethodGet, base + "?include=text", nil},
+				{"blocks", http.MethodGet, base + "?include=blocks", nil},
 				{"block path", http.MethodGet, base + "/blocks/" + blockID, nil},
 				{"versions", http.MethodPost, base + "/versions", map[string]string{"summary": "checkpoint"}},
 				{"comment reply", http.MethodPost, "/api/v1/issues/" + issue.Key + "/comments", map[string]any{
@@ -125,7 +112,7 @@ func TestEveryRouteAnswersAStoredTreeOutsideTheSchemaAlike(t *testing.T) {
 					if response.Code != http.StatusOK {
 						t.Fatalf("%s %s: status=%d body=%s, want 200: the edit writes the block id the typed block lacks", route.method, route.name, response.Code, response.Body.String())
 					}
-					if text := apitest.DispatchRequest(t, handler, http.MethodGet, base+"/text", nil, "alice"); text.Code != http.StatusOK {
+					if text := apitest.DispatchRequest(t, handler, http.MethodGet, base+"?include=text", nil, "alice"); text.Code != http.StatusOK {
 						t.Fatalf("GET text after the edit: status=%d body=%s, want 200", text.Code, text.Body.String())
 					}
 					continue
@@ -145,22 +132,24 @@ func TestEveryRouteAnswersAStoredTreeOutsideTheSchemaAlike(t *testing.T) {
 		handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
 		issue := apitest.CreateArtifactIssue(t, handler)
 		artifact := testserver.CreateCorruptedDocument(t, handler, database, deps, issue.Key, "routes.md", appendStringEmbed)
-		base := "/api/v1/artifacts/" + artifact.ID
-		text := apitest.DispatchRequest(t, handler, http.MethodGet, base+"/text", nil, "alice")
-		blocks := apitest.DispatchRequest(t, handler, http.MethodGet, base+"/blocks", nil, "alice")
+		base := "/api/v2/artifacts/" + artifact.ID
+		text := apitest.DispatchRequest(t, handler, http.MethodGet, base+"?include=text", nil, "alice")
+		blocks := apitest.DispatchRequest(t, handler, http.MethodGet, base+"?include=blocks", nil, "alice")
 		if text.Code != http.StatusOK || blocks.Code != http.StatusOK {
-			t.Fatalf("read a text holding a string embed: /text %d %s, /blocks %d %s, want 200 each", text.Code, text.Body.String(), blocks.Code, blocks.Body.String())
+			t.Fatalf("read a text holding a string embed: ?include=text %d %s, ?include=blocks %d %s, want 200 each", text.Code, text.Body.String(), blocks.Code, blocks.Body.String())
 		}
 		document := apitest.DecodeBody[struct {
 			Markdown string `json:"markdown"`
 			Version  int    `json:"version"`
 		}](t, text)
 		if document.Markdown != "embedded before\n" || document.Version != 1 {
-			t.Fatalf("GET /text of a text holding a string embed: %s, want the embed's string before the text, version 1", text.Body.String())
+			t.Fatalf("GET ?include=text of a text holding a string embed: %s, want the embed's string before the text, version 1", text.Body.String())
 		}
-		read := apitest.DecodeBody[[]model.ArtifactBlock](t, blocks)
+		read := apitest.DecodeBody[struct {
+			Blocks []model.ArtifactBlock `json:"blocks"`
+		}](t, blocks).Blocks
 		if len(read) != 1 || read[0].ID != storedBlockID(t, database, artifact.ID) || read[0].Type != "paragraph" || read[0].From != 0 || read[0].To != len("embedded before") {
-			t.Fatalf("GET /blocks of a text holding a string embed: %s, want its one paragraph over the embed and the text", blocks.Body.String())
+			t.Fatalf("GET ?include=blocks of a text holding a string embed: %s, want its one paragraph over the embed and the text", blocks.Body.String())
 		}
 	})
 }
@@ -175,23 +164,23 @@ func TestOutsideSchemaArtifactIsRepairableThroughUpload(t *testing.T) {
 			issue := apitest.CreateArtifactIssue(t, handler)
 			artifact := testserver.CreateCorruptedDocument(t, handler, database, deps, issue.Key, "repair.md", test.Corrupt)
 
-			text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/text", nil, "alice")
+			text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifact.ID+"?include=text", nil, "alice")
 			if text.Code != http.StatusConflict || !strings.Contains(text.Body.String(), `"code":"DOC_SCHEMA"`) {
 				t.Fatalf("read outside-schema document: status=%d body=%s, want 409 DOC_SCHEMA", text.Code, text.Body.String())
 			}
-			repaired := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "repair.md"}, "repair.md", "text/markdown", []byte("repaired\n"), "alice")
+			repaired := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{"name": "repair.md"}, "repair.md", "text/markdown", []byte("repaired\n"), "alice")
 			if repaired.Code != http.StatusCreated {
 				t.Fatalf("repair document upload: status=%d body=%s", repaired.Code, repaired.Body.String())
 			}
 			for _, counter := range []struct {
 				name string
 				want int
-			}{{api.DocumentRepairsMetricForTest, 1}, {api.UnguardedReplacementsMetricForTest, 0}} {
+			}{{documents.DocumentRepairsMetricForTest, 1}, {documents.UnguardedReplacementsMetricForTest, 0}} {
 				if sample, want := apitest.CounterSampleLine(t, registry, counter.name), fmt.Sprintf("%s %d", counter.name, counter.want); sample != want {
 					t.Errorf("after the repair the counter reads %q, want %q", sample, want)
 				}
 			}
-			text = apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/text", nil, "alice")
+			text = apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifact.ID+"?include=text", nil, "alice")
 			if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), `"markdown":"repaired\n"`) {
 				t.Fatalf("read repaired document: status=%d body=%s", text.Code, text.Body.String())
 			}

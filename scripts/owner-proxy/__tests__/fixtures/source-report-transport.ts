@@ -3,7 +3,13 @@ import { appendFileSync } from "node:fs";
 import { installCommandFixture } from "./cli-transport.ts";
 
 export function installSourceReportTransport() {
-  const comments: { id: string; body: string; issue_key: string; artifact_id: null; author: unknown }[] = [];
+  const comments: {
+    id: string;
+    body: string;
+    issue_key: string;
+    artifact_id: null;
+    author: unknown;
+  }[] = [];
   installCommandFixture(([command, ...args], env, input) => {
     const [subcommand, option, path] = args;
     if (command === "agent-secrets") {
@@ -20,7 +26,12 @@ export function installSourceReportTransport() {
       }
     }
     if (command === "envoy") return { stdout: env.OMP_SESSION_ID };
-    if (command === "dispatch" && subcommand === "api" && option === "--path" && path === "/api/v1/issues/FIXTURE-9/comments") {
+    if (
+      command === "dispatch" &&
+      subcommand === "api" &&
+      option === "--path" &&
+      path === "/api/v1/issues/FIXTURE-9/comments"
+    ) {
       if (args[3] !== "--method") return { stdout: JSON.stringify(comments) };
       assert.equal(args[4], "POST");
       assert.equal(args[5], "--idempotency-key");

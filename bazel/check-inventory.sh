@@ -8,11 +8,32 @@ elif (( $# != 0 )); then
   echo 'usage: bazel/check-inventory.sh [--base-rules ABSOLUTE_FILE]' >&2
   exit 2
 fi
+# Seconds each inventory may run. The inventory beside Build and test (.github/workflows/ci.yaml)
+# shares the runner's CPUs with the build, so that step gives a longer limit.
+time_limit=${LEGION_INVENTORY_TIME_LIMIT:-360}
+if [[ ! $time_limit =~ ^[1-9][0-9]{0,3}$ ]]; then
+  printf '::error::LEGION_INVENTORY_TIME_LIMIT must be 1 to 9999 seconds, not %s.\n' "$time_limit" >&2
+  exit 2
+fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 readonly COMPLETE='test inventory: complete'
 base=$(git rev-parse --verify "${LEGION_BASE_SHA:?Missing CI comparison base}^{commit}")
 head=$(git rev-parse --verify 'HEAD^{commit}')
+main_push=false
+if [[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == refs/heads/main && ${LEGION_BASE_KIND:-} == merged-range ]]; then
+  main_push=true
+fi
+# On a push to main the inventory has a base of its own (.github/scripts/main-cache-inventory-base.sh).
+if [[ $main_push == true && -n ${LEGION_INVENTORY_BASE_SHA:-} ]]; then
+  inventory_base=$(git rev-parse --verify "$LEGION_INVENTORY_BASE_SHA^{commit}")
+  if [[ $inventory_base != "$base" ]]; then
+    printf 'The inventory is compared with %s; test selection still starts at %s.\n' "$inventory_base" "$base"
+    base=$inventory_base
+    # The rules that the caller read are those of the other base.
+    base_rules=
+  fi
+fi
 export LEGION_BASE_SHA=$base
 bazel=${BAZEL:-bazel}
 if [[ $bazel == */* && $bazel != /* ]]; then
@@ -28,6 +49,16 @@ cleanup() {
   for pid in "${replay_pids[@]}"; do
     wait "$pid" || true
   done
+  # On a push to main the runner is thrown away after this job, so the trees stay: removing them took up to 108 s
+  # of this step's time. Only their Bazel servers are asked to shut down, since each holds memory.
+  if [[ $main_push == true ]]; then
+    local stop_started=$SECONDS failed=0
+    for tree in "${own_trees[@]}"; do
+      (cd "$tree" && timeout --kill-after=1s 10s "$bazel" shutdown) > /dev/null 2>&1 || failed=$((failed + 1))
+    done
+    ((${#own_trees[@]} == 0)) || printf 'test inventory: ran bazel shutdown in %s trees in %s s; failed or cut after 10 s: %s\n' "${#own_trees[@]}" "$((SECONDS - stop_started))" "$failed"
+    return
+  fi
   for tree in "${own_trees[@]}"; do
     (cd "$tree" && "$bazel" clean --expunge) > /dev/null 2>&1 || true
     git worktree remove --force "$tree" > /dev/null 2>&1 || true
@@ -112,8 +143,8 @@ run_inventory() {
   local -a timeout_flags=(--kill-after=10s)
   # The warm workflow owns this process group and reaps it on cancellation or failure.
   if [[ -n $base_rules ]]; then timeout_flags+=(--foreground); fi
-  (cd "$tree" && TMPDIR=$result_dir LEGION_INVENTORY_FINDINGS=$records PYTHONSAFEPATH=1 \
-    timeout "${timeout_flags[@]}" 360 bash bazel/test-inventory.sh "$@") > "$log" 2>&1 || status=$?
+  (cd "$tree" && TMPDIR=$result_dir LEGION_INVENTORY_FINDINGS=$records PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1 \
+    timeout "${timeout_flags[@]}" "$time_limit" bash bazel/test-inventory.sh "$@") > "$log" 2>&1 || status=$?
   printf '::group::Test inventory on %s, exit %s, elapsed %s s\n' "$where" "$status" "$((SECONDS - started))"
   if [[ $name == head ]]; then
     cat "$log"
@@ -159,18 +190,31 @@ unknown() {
 }
 
 start=$SECONDS
-git diff --no-renames --name-only -z "$base" "$head" -- bazel/ | checker_paths > "$scratch/changed" ||
+# A push to main is compared with the newest commit whose run passed, whose checker lacks each repair made
+# since. The commit before the push holds those repairs, and no change that the push itself makes.
+checker=$base
+if [[ $main_push == true ]]; then
+  checker=$(git rev-parse --verify "$(jq -r .before "$GITHUB_EVENT_PATH")^{commit}") ||
+    unknown 'could not read the commit before the push'
+  printf 'Second checker: that of %s, the commit before the push. Earlier limits: those of %s.\n' "$checker" "$base"
+fi
+# Neither replay runs or reads this script, so a change to it alone starts none.
+git diff --no-renames --name-only -z "$checker" "$head" -- bazel/ ':(exclude)bazel/check-inventory.sh' |
+  checker_paths > "$scratch/changed" ||
   unknown 'could not compare the committed checker paths'
-checker_changed=false
-if [[ -s $scratch/changed ]]; then
-  checker_changed=true
+if [[ $main_push == true && -f bazel/test-size-exceptions.tsv && -f bazel/slow-tests.tsv ]]; then
+  python3 -IB bazel/ratchet_moves.py "$base" "$head" "$scratch" || unknown 'could not check repeated test moves'
+fi
+replay=false
+if [[ -s $scratch/changed || -s $scratch/intermediates ]]; then
+  replay=true
   head_tree=$scratch/head-tree
   graph_for_head=$scratch/candidate.rules
   graph_for_base=$scratch/comparison.rules
   base_tree=$scratch/base-tree
-  git worktree add --quiet --detach "$head_tree" "$head" || unknown 'could not check out the candidate'
+  GIT_LFS_SKIP_SMUDGE=1 git worktree add --quiet --detach "$head_tree" "$head" || unknown 'could not check out the candidate'
   own_trees+=("$head_tree")
-  git worktree add --quiet --detach "$base_tree" "$base" || unknown 'could not check out the comparison base'
+  GIT_LFS_SKIP_SMUDGE=1 git worktree add --quiet --detach "$base_tree" "$base" || unknown 'could not check out the comparison base'
   own_trees+=("$base_tree")
   base_bazel=$scratch/base-bazel
   printf 'common "--repo_contents_cache=%s"\n' "$scratch/base-repo-contents" > "$scratch/base.bazelrc"
@@ -191,8 +235,8 @@ exec "$bazel" "${cache[@]}" "$@"
 SH
   } > "$base_bazel"
   chmod +x "$base_bazel"
-  git show "$base:bazel/bazel_patterns.py" > "$scratch/base-graph-reader.py" ||
-    unknown "the comparison base has no graph reader"
+  git show "$checker:bazel/bazel_patterns.py" > "$scratch/base-graph-reader.py" ||
+    unknown "$checker has no graph reader"
   graph_started=$SECONDS
   capture_graph "$head_tree" "$graph_for_head" > "$scratch/candidate-query.log" 2>&1 &
   replay_pids+=("$!")
@@ -207,52 +251,50 @@ SH
   if [[ -f bazel/bazel_patterns.py ]] && cmp -s bazel/bazel_patterns.py "$scratch/base-graph-reader.py"; then
     graph_compatible=true
   fi
-  { git ls-tree -rz --name-only "$base" -- bazel/ &&
-    git ls-tree -rz --name-only "$head" -- bazel/; } |
+  checker_trees=("$head_tree")
+  [[ $checker == "$base" ]] || checker_trees+=("$base_tree")
+  for commit in "$checker" "$base" "$head"; do git ls-tree -rz --name-only "$commit" -- bazel/ || exit 1; done |
     checker_paths | LC_ALL=C sort -zu > "$scratch/checkers" || unknown 'could not enumerate checker paths'
-  while IFS= read -r -d '' path; do
-    parent=$head_tree/${path%/*}
-    while [[ $parent != "$head_tree" ]]; do
-      [[ ! -L $parent ]] || unknown "the replay checker path $path has a symlink parent"
-      parent=${parent%/*}
-    done
-    rm -f -- "$head_tree/$path"
-    mode=$(git --literal-pathspecs ls-tree "$base" -- "$path" | cut -d' ' -f1)
-    [[ -n $mode ]] || continue
-    [[ $mode == 100644 || $mode == 100755 ]] || unknown "the base checker path $path is not a regular file"
-    mkdir -p "$head_tree/${path%/*}"
-    git show "$base:$path" > "$head_tree/$path" || unknown "could not read $path at $base"
-    [[ $mode != 100755 ]] || chmod +x "$head_tree/$path"
-  done < "$scratch/checkers"
-  shard_base=2121ea9672b281b644972373e0ce0eab79e9347c
-  shard_change=face9e6d26dc98f7212fa80f733cd1439d54cde8
-  shard_blob=7851135139275001dbfdd85dc9a451a5468ee48f
-  if [[ $base == "$shard_base" ]]; then
-    if git merge-base --is-ancestor "$shard_change" "$head"; then
-      git show "$shard_change:bazel/slow_tests.py" > "$scratch/shard-checker" ||
-        unknown 'could not read the merged slow-test checker for moved shards'
-      [[ $(git hash-object "$scratch/shard-checker") == "$shard_blob" ]] ||
-        unknown 'the moved-shard checker does not match its reviewed contents'
-      for tree in "$head_tree" "$base_tree"; do
-        cp "$scratch/shard-checker" "$tree/bazel/slow_tests.py" || unknown 'could not install the moved-shard checker'
+  for tree in "${checker_trees[@]}"; do
+    while IFS= read -r -d '' path; do
+      parent=$tree/${path%/*}
+      while [[ $parent != "$tree" ]]; do
+        [[ ! -L $parent ]] || unknown "the replay checker path $path has a symlink parent"
+        parent=${parent%/*}
       done
-      printf 'test inventory: replay moved shards with bazel/slow_tests.py from %s on both trees; comparison base %s\n' "$shard_change" "$base"
-    elif (( $? != 1 )); then
-      unknown 'could not check the ancestry of the moved-shard checker'
-    fi
-  fi
-  base_blob=$(git rev-parse --verify "$base:bazel/test-inventory.sh") ||
-    unknown "the inventory of $base has no committed script"
-  git cat-file blob "$base_blob" > "$scratch/base-inventory" || unknown "could not read the inventory of $base"
+      rm -f -- "$tree/$path"
+      mode=$(git --literal-pathspecs ls-tree "$checker" -- "$path" | cut -d' ' -f1)
+      [[ -n $mode ]] || continue
+      [[ $mode == 100644 || $mode == 100755 ]] || unknown "the base checker path $path is not a regular file"
+      mkdir -p "$tree/${path%/*}"
+      git show "$checker:$path" > "$tree/$path" || unknown "could not read $path at $checker"
+      [[ $mode != 100755 ]] || chmod +x "$tree/$path"
+    done < "$scratch/checkers"
+  done
+  base_blob=$(git rev-parse --verify "$checker:bazel/test-inventory.sh") ||
+    unknown "the inventory of $checker has no committed script"
+  git cat-file blob "$base_blob" > "$scratch/base-inventory" || unknown "could not read the inventory of $checker"
   grep -qxF "echo \"$COMPLETE\"" "$scratch/base-inventory" ||
-    unknown "the inventory of $base has no trusted completion marker"
+    unknown "the inventory of $checker has no trusted completion marker"
   grep -qF 'LEGION_INVENTORY_FINDINGS' "$scratch/base-inventory" ||
-    unknown "the inventory of $base writes no finding records"
+    unknown "the inventory of $checker writes no finding records"
 fi
-readonly checker_changed
+readonly replay
+
+candidate_tree=$PWD
+if [[ -s $scratch/intermediates ]]; then
+  python3 -IB bazel/ratchet_moves.py --verify "$scratch" || unknown 'could not verify intermediate tests'
+  candidate_tree=$scratch/candidate-tree
+  GIT_LFS_SKIP_SMUDGE=1 git worktree add --quiet --detach "$candidate_tree" "$head" || unknown 'could not copy the candidate for repeated moves'
+  own_trees+=("$candidate_tree")
+  for tree in "$candidate_tree" "$head_tree"; do
+    [[ ! -L $tree/bazel ]] || unknown 'the inventory directory is a symlink'
+    cp --remove-destination "$scratch/"{test-size-exceptions,slow-tests}.tsv "$tree/bazel/"
+  done
+fi
 
 new_findings=
-if [[ $checker_changed == true ]]; then
+if [[ $replay == true ]]; then
   replay_base=()
   if grep -qF -- '--base-rules)' "$scratch/base-inventory"; then
     replay_base=(--base-rules "$graph_for_base")
@@ -274,33 +316,38 @@ readonly new_findings
 candidate_matches_head() {
   local extra
   [[ $(git rev-parse --verify HEAD) == "$head" ]] &&
-    git diff --quiet "$head" -- &&
-    extra=$(git ls-files --others --exclude=node_modules --exclude=/.jj --exclude=/.worktrees \
-      --exclude='**/__pycache__/*.pyc') && [[ -z $extra ]]
+    git ls-files -v | LC_ALL=C awk '!/^H / { exit 1 }' &&
+    git ls-files -z | git check-attr -z --stdin --all | LC_ALL=C awk -v RS='\0' 'NR % 3 == 2 && $0 == "filter" { exit 1 }' &&
+    git -c core.fsmonitor=false -c core.checkStat=default -c core.trustctime=true diff --quiet "$head" -- &&
+    extra=$(git ls-files --others --exclude=node_modules/ --exclude=/.jj/ --exclude=/.worktrees/) &&
+    [[ -z $extra ]]
 }
 
 candidate_scratch=$(mktemp -d)
 head_arguments=()
-if [[ $checker_changed == true && $graph_compatible == true ]] && candidate_matches_head; then
+if [[ $replay == true && $graph_compatible == true ]] && candidate_matches_head; then
   mv -- "$graph_for_head" "$graph_for_base" "$candidate_scratch/"
   head_arguments=(--rules "$candidate_scratch/candidate.rules" --base-rules "$candidate_scratch/comparison.rules")
-elif [[ $checker_changed == false && -n $base_rules ]]; then
+elif [[ $replay == false && -n $base_rules ]]; then
   head_arguments=(--base-rules "$base_rules")
 fi
-run_inventory "$PWD" 'the candidate tree' head "$candidate_scratch" "${head_arguments[@]}"
-if [[ ${head_arguments[0]:-} == --rules ]] && ! candidate_matches_head; then
+if [[ $candidate_tree != "$PWD" ]] && ! candidate_matches_head; then
+  unknown 'the candidate changed before checking repeated moves'
+fi
+run_inventory "$candidate_tree" 'the candidate tree' head "$candidate_scratch" "${head_arguments[@]}"
+if [[ ${head_arguments[0]:-} == --rules || $candidate_tree != "$PWD" ]] && ! candidate_matches_head; then
   echo '::error::The candidate changed during inventory. Run the check again.' >&2
   exit 1
 fi
 head_status=$inventory_status
-if [[ $checker_changed == false ]]; then
+if [[ $replay == false ]]; then
   printf 'test inventory: the checker is unchanged; elapsed %s s\n' "$((SECONDS - start))"
   exit "$head_status"
 fi
 
 if [[ -n $new_findings ]]; then
-  jq -r --arg base "$base" '
-    "The checker of the change base (\($base)) finds in this tree: "
+  jq -r --arg base "$base" --arg checker "$checker" '
+    "The checker of \($checker) finds in this tree, compared with \($base): "
     + (if .file == "" then "" else "\(.file): " end) + .message
     | "::error::" + (gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A"))
   ' <<< "$new_findings"

@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -48,8 +51,8 @@ func storedBodies(t *testing.T, database *store.Store, bodies []string) []bool {
 	return held
 }
 
-//nolint:paralleltest // it holds a quiet window (the span below), which the parallel tests' load could stretch past a fill that started anyway and so pass with the defect present.
 func TestDispatchTextTreeFillOffDefersTheFillAndOnTakesItUpAtItsCursor(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	bodies := make([]string, 6)
@@ -71,7 +74,7 @@ func TestDispatchTextTreeFillOffDefersTheFillAndOnTakesItUpAtItsCursor(t *testin
 	paused := readTextTreeFillCursor(t, database)
 	above, below := bodies[:3], bodies[3:]
 
-	off := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_TEXT_TREE_FILL": "off"}})
+	off := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_TEXT_TREE_FILL": "off", "DISPATCH_PPROF_PORT": "0"}})
 	off.waitHealthy(t)
 	awaitRegistryAdmission(t, database, off)
 	var recordedVersion int
@@ -81,9 +84,14 @@ func TestDispatchTextTreeFillOffDefersTheFillAndOnTakesItUpAtItsCursor(t *testin
 	if recordedVersion != pmdoc.DisplayTreeVersionNow() {
 		t.Errorf("unstamped serving build recorded version %d, want %d", recordedVersion, pmdoc.DisplayTreeVersionNow())
 	}
-	testwait.Span(t, 2*time.Second, "No test state can show that the fill never started: the off path "+
-		"writes nothing a later action could read. A fill that started anyway takes its lease and its "+
-		"first batch at its first tick, at the moment the process starts its loops, well inside this span.")
+	if started := off.startedJobs(t); slices.Contains(started, jobs[jobDisplayTreeFill].name) {
+		t.Errorf("with DISPATCH_TEXT_TREE_FILL=off the process started its fill: %q", started)
+	}
+	if filling := off.goroutinesIn(t, functionName(texttreefill.Run)); len(filling) != 0 {
+		t.Errorf("with DISPATCH_TEXT_TREE_FILL=off the process runs the fill:\n%s", strings.Join(filling, "\n\n"))
+	}
+	off.Terminate(t)
+	off.WaitExit(t, "SIGTERM")
 	if held := storedBodies(t, database, bodies); fmt.Sprint(held) != fmt.Sprint(make([]bool, len(bodies))) {
 		t.Errorf("with the fill off the table holds trees of the broadcasts %v, want none", held)
 	}
@@ -93,14 +101,18 @@ func TestDispatchTextTreeFillOffDefersTheFillAndOnTakesItUpAtItsCursor(t *testin
 	if lines := off.linesMatching(textTreeFillDeferral); len(lines) != 1 {
 		t.Errorf("the process logged the deferral %d times, want once:\n%s", len(lines), off.Output.String())
 	}
-	off.Terminate(t)
-	off.WaitExit(t, "SIGTERM")
 
-	on := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_TEXT_TREE_FILL": "on"}})
+	on := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_TEXT_TREE_FILL": "on", "DISPATCH_PPROF_PORT": "0"}})
 	on.waitHealthy(t)
 	testwait.Until(t, "the resumed fill to record its pass done", func() (fmt.Stringer, bool) {
 		return on.Output, readTextTreeFillCursor(t, database).done
 	})
+	if started := on.startedJobs(t); !slices.Contains(started, jobs[jobDisplayTreeFill].name) {
+		t.Errorf("the jobs of a process that fills name no fill, so the list of the process with the fill off shows nothing: %q", started)
+	}
+	if filling := on.goroutinesIn(t, functionName(texttreefill.Run)); len(filling) == 0 {
+		t.Error("the goroutines of a process that fills name no fill, so the read of the process with the fill off shows nothing")
+	}
 	if held := storedBodies(t, database, below); fmt.Sprint(held) != "[true true true]" {
 		t.Errorf("the resumed fill stored trees of the broadcasts below the cursor %v, want all three", held)
 	}

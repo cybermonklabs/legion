@@ -1,0 +1,20 @@
+# nats-mailrules-noted-loss-ignores-saved-place: a connection behind the saved place is refused at a loss or a gap entry that the place has already passed.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAConnectionBehindTheSavedPlacePassesALossThatThePlaceHasPassed
+# must fail: TestANotedFanoutGapCoversOnlyItsOwnNumber/a_saved_place_that_passed_it
+--- a/packages/envoy/internal/catchup/mailrules/stretch.go
++++ b/packages/envoy/internal/catchup/mailrules/stretch.go
+@@ -99,11 +99,11 @@
+ 				return Stretch{}, errors.New("mailrules: missing copy has no matching gap")
+ 			}
+ 		case "noted_fanout_gap":
+-			if step.Gap != nil || !GapAlreadyNoted(GapCauseFacts{MailboxID: mailboxID, RecordMailboxID: mailboxID, Fanout: &step.Position, Place: place, PageStart: after.Seq, NotedLost: notedLost}) {
++			if step.Gap != nil || !GapAlreadyNoted(GapCauseFacts{MailboxID: mailboxID, RecordMailboxID: mailboxID, Fanout: &step.Position, Place: after.Seq, PageStart: after.Seq, NotedLost: notedLost}) {
+ 				return Stretch{}, errors.New("mailrules: fan-out gap entry is not covered by noted ranges")
+ 			}
+ 		case "noted_lost":
+-			if step.Gap != nil || !GapAlreadyNoted(GapCauseFacts{MailboxID: mailboxID, RecordMailboxID: mailboxID, Previous: step.Before, LostThrough: step.Position.Seq, Place: place, PageStart: after.Seq, NotedLost: notedLost}) {
++			if step.Gap != nil || !GapAlreadyNoted(GapCauseFacts{MailboxID: mailboxID, RecordMailboxID: mailboxID, Previous: step.Before, LostThrough: step.Position.Seq, Place: after.Seq, PageStart: after.Seq, NotedLost: notedLost}) {
+ 				return Stretch{}, errors.New("mailrules: lost step is not covered by noted ranges")
+ 			}
+ 		default:

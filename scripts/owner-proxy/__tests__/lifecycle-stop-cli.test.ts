@@ -53,7 +53,11 @@ test("a definite Dispatch refusal of a stop marker leaves no work and is never r
   const attempts = () => fixture.markerAttempts().filter(({ body }) => body.includes(" stop "));
   expect(attempts()).toHaveLength(1);
   const before = fixture.trace().length;
-  expect((await fixture.run("wake")).output).toMatchObject({ stopped: true, sources: {}, work: [] });
+  expect((await fixture.run("wake")).output).toMatchObject({
+    stopped: true,
+    sources: {},
+    work: [],
+  });
   expect(attempts()).toHaveLength(1);
   expect(fixture.trace().slice(before)).toEqual(["heartbeat:0"]);
   expect(fixture.comments()).toBe("");

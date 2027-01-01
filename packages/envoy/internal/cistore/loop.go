@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -26,9 +28,8 @@ type Publisher interface {
 	Publish(contracts.Envelope) error
 }
 
-type SummaryObserver interface {
-	SummaryScheduled(key string, revision uint64, reason string)
-	SummaryPassEnded()
+type settlementCopiesPublisher interface {
+	PublishEachWithin(context.Context, contracts.Envelope, func(string, bool, bool)) error
 }
 
 func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce, tick time.Duration, held *metrics.Gauge, logger *logging.Logger) <-chan struct{} {
@@ -40,7 +41,6 @@ func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce
 	clk := store.clock
 	start := clk.Now()
 	z := newSummarizer(store, debounce)
-	z.observer = store.summaryObserver
 	backlog := &backlogHeld{gauge: held}
 	done := make(chan struct{})
 	go func() {
@@ -70,9 +70,7 @@ func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce
 				if ok {
 					arm(max(passed+1, gridIndexAtOrAfter(clk.Now(), start, tick, next)))
 				}
-				if z.observer != nil {
-					z.observer.SummaryPassEnded()
-				}
+				store.summaryPassEnded()
 			}
 		}
 	}()
@@ -186,32 +184,8 @@ func (r scheduleReason) verdict() verdict {
 	}
 }
 
-func (r scheduleReason) String() string {
-	switch r {
-	case reasonIdle:
-		return "idle"
-	case reasonRetry:
-		return "retry"
-	case reasonNotReady:
-		return "not-ready"
-	case reasonDebounce:
-		return "debounce"
-	case reasonHeld:
-		return "held"
-	case reasonStuck:
-		return "stuck"
-	case reasonClaim:
-		return "claim"
-	case reasonVerify:
-		return "verify"
-	case reasonAttempt:
-		return "attempt"
-	}
-	return "unknown"
-}
-
 func schedule(st cachedRecord, now int64, debounce time.Duration) (scheduleReason, int64) {
-	if st.SettledEmitted {
+	if st.SettledEmitted && !st.owesCensus && !st.owesResult {
 		return reasonIdle, 0
 	}
 	if verifyStopped(st, now) {
@@ -220,7 +194,7 @@ func schedule(st cachedRecord, now int64, debounce time.Duration) (scheduleReaso
 		}
 		return reasonRetry, st.VerifyRetryAt
 	}
-	if !st.ready {
+	if !st.ready || st.SettledEmitted {
 		if at := heldLineAt(st); now < at {
 			return reasonNotReady, at
 		}
@@ -301,7 +275,6 @@ func (q *deadlineQueue) remove(key string) {
 type summarizer struct {
 	store    *Store
 	debounce time.Duration
-	observer SummaryObserver
 
 	mu         sync.Mutex
 	queue      deadlineQueue
@@ -314,8 +287,8 @@ type summarizer struct {
 }
 
 type heldMark struct {
-	snapshot                    [sha256.Size]byte
-	overflowed, legacy, claimed bool
+	snapshot                             [sha256.Size]byte
+	overflowed, refused, legacy, claimed bool
 }
 
 type owedLine struct {
@@ -410,9 +383,7 @@ func (z *summarizer) fileLocked(key string, now int64) (cachedRecord, bool) {
 		return cachedRecord{}, false
 	}
 	reason, at := schedule(st, now, z.debounce)
-	if z.observer != nil {
-		z.observer.SummaryScheduled(key, st.Revision, reason.String())
-	}
+	z.store.summaryScheduled(key, st.Revision, reason)
 	switch reason.verdict() {
 	case verdictIdle:
 		delete(z.heldLogged, key)
@@ -423,7 +394,9 @@ func (z *summarizer) fileLocked(key string, now int64) (cachedRecord, bool) {
 			z.oweReadLocked(key, st, now)
 		}
 	case verdictStuck:
-		z.oweHeldLocked(key, st)
+		if !st.SettledEmitted {
+			z.oweHeldLocked(key, st)
+		}
 		z.oweReadLocked(key, st, now)
 	case verdictHeld:
 		z.held[key] = struct{}{}
@@ -441,7 +414,7 @@ func (z *summarizer) fileLocked(key string, now int64) (cachedRecord, bool) {
 const heldRunningNamed = 20
 
 func (z *summarizer) oweHeldLocked(key string, r cachedRecord) {
-	mark := heldMark{snapshot: r.snapshot, overflowed: r.Overflowed, legacy: r.Schema == 0, claimed: r.Claim != nil}
+	mark := heldMark{snapshot: r.snapshot, overflowed: r.Overflowed, refused: r.refused, legacy: r.Schema == 0, claimed: r.Claim != nil}
 	if z.heldLogged[key] == mark {
 		return
 	}
@@ -480,6 +453,7 @@ func (line owedLine) headFields() []slog.Attr {
 		slog.String("sha", line.row.SHA),
 		slog.Uint64("generation", line.row.Generation),
 		slog.Bool("overflowed", line.row.Overflowed),
+		slog.Bool("event_refused", line.mark.refused),
 		slog.Bool("legacy", line.mark.legacy),
 		slog.Bool("claimed", line.mark.claimed),
 	}
@@ -487,13 +461,10 @@ func (line owedLine) headFields() []slog.Attr {
 
 func logHeld(logger *logging.Logger, line owedLine, st State, verdictApp string) {
 	running := make([]string, 0)
-	for name, check := range st.Checks {
-		switch classify(check) {
-		case catRunning, catQueued:
-			if check.Name != "" {
-				name = check.Name
-			}
-			running = append(running, name+":"+check.Status)
+	runs := observedRuns(st, currentRuns(st))
+	for _, run := range runs {
+		if run.holds() {
+			running = append(running, run.Name+":"+run.Status)
 		}
 	}
 	sort.Strings(running)
@@ -521,7 +492,7 @@ func logHeld(logger *logging.Logger, line owedLine, st State, verdictApp string)
 	if everyCheckFinished {
 		level = slog.LevelWarn
 	}
-	gaps := suiteGaps(st, verdictApp)
+	gaps := membershipGaps(st, runs, verdictApp)
 	held := make([]string, len(gaps))
 	for i, gap := range gaps {
 		held[i] = gap.suite + " " + string(gap.reason)
@@ -533,7 +504,7 @@ func logHeld(logger *logging.Logger, line owedLine, st State, verdictApp string)
 		slog.Int("running_count", runningCount),
 		slog.Any("suites", suites),
 		slog.Any("held", held),
-		slog.Bool("no_run_id", !hasCheckRunID(st)),
+		slog.Bool("no_run_id", !hasCheckRunID(runs)),
 	)...)
 }
 
@@ -549,7 +520,9 @@ func (z *summarizer) settle(ctx context.Context, pub Publisher, logger *logging.
 				return
 			}
 			if taken {
-				z.ask(ctx, logger, key, state.head(), now, waitFor(state, now))
+				wait := waitFor(state, now)
+				wait.recovering = true
+				z.ask(ctx, logger, key, state.head(), now, wait)
 			}
 			return
 		}
@@ -584,18 +557,30 @@ type publishOutcome int
 const (
 	publishEnded publishOutcome = iota
 	publishUnread
+	publishRetry
 	publishRefused
 )
 
 func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha string, generation uint64, snapshot string, claimedAt int64, requested uint64, now int64) publishOutcome {
 	store := z.store
 	var claimID string
+	var publication settlementPublication
 	if requested != 0 {
 		wait, waiting := z.waitOf(key)
 		if !waiting || wait.requested != requested || wait.generation != generation || wait.hash != snapshot || wait.claimID == "" {
 			return publishRefused
 		}
 		claimID = wait.claimID
+		if wait.prepared {
+			read, cancel := store.clock.WithTimeout(context.Background(), RecordWait)
+			var err error
+			publication, err = store.preparedPublication(read, claimID)
+			cancel()
+			if err != nil {
+				logger.Warn("checks prepared publication not read", slog.String("error", err.Error()), slog.String("sha", sha))
+				return publishRetry
+			}
+		}
 	}
 	state, held, err := store.ClaimStillHeld(key, generation, snapshot, claimID, claimedAt, requested, now, z.debounce)
 	if err != nil {
@@ -605,35 +590,81 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 	if !held {
 		return publishRefused
 	}
-	env, err := settlementEnvelope(state, contracts.NowMillis())
-	if err != nil {
-		logger.Error("checks payload failed", slog.String("error", err.Error()))
-		return publishEnded
+	retrying := publication.revision != 0
+	env := publication.Envelope
+	if !retrying {
+		env, err = settlementEnvelope(state, contracts.NowMillis())
+		if err != nil {
+			logger.Error("checks payload failed", slog.String("error", err.Error()))
+			return publishEnded
+		}
+		if requested != 0 {
+			env.EventID = claimID
+		}
 	}
-	if err := env.Validate(); err != nil {
+	if retrying {
+		err = publication.validateFor(state, requested)
+	} else {
+		err = env.Validate()
+	}
+	if err != nil {
 		logger.Error("checks invalid envelope", slog.String("error", err.Error()))
 		if _, releaseErr := store.ReleaseClaim(key, state.Generation, claimID, claimedAt); releaseErr != nil {
 			logger.Warn("checks release failed", slog.String("error", releaseErr.Error()), slog.String("sha", state.SHA))
 		}
 		return publishEnded
 	}
-	if err := pub.Publish(env); err != nil {
-		if errors.Is(err, bus.ErrRefused) {
+	size, err := envelopeSize(env)
+	if err == nil {
+		err = settlementRefusal(key, size)
+	}
+	if err == nil && requested != 0 && !retrying {
+		write, cancel := store.clock.WithTimeout(context.Background(), RecordWait)
+		publication, err = store.preparePublication(write, state, requested, env)
+		cancel()
+		if err != nil {
+			logger.Warn("checks publication not prepared", slog.String("error", err.Error()), slog.String("sha", sha))
+			return publishRetry
+		}
+		current, held, err := store.ClaimStillHeld(key, generation, snapshot, claimID, claimedAt, requested, store.clock.Now().UnixMilli(), z.debounce)
+		if err != nil {
+			logger.Warn("checks claim verification failed", slog.String("error", err.Error()), slog.String("sha", sha))
+			return publishRetry
+		}
+		if !held {
+			return publishRetry
+		}
+		state = current
+	}
+	if err == nil && requested != 0 && store.reportHash(state) != publication.ReportHash {
+		logger.Warn("checks prepared settlement differs from the record, so it is made again", slog.String("sha", state.SHA))
+		if _, releaseErr := store.ReleaseClaim(key, state.Generation, claimID, claimedAt); releaseErr != nil {
+			logger.Warn("checks release failed", slog.String("error", releaseErr.Error()), slog.String("sha", state.SHA))
+		}
+		return publishEnded
+	}
+	confirmed := false
+	if err == nil {
+		confirmed, err = store.sendSettlement(pub, env, requested != 0)
+	}
+	refused := errors.Is(err, bus.ErrRefused) && !errors.Is(err, bus.ErrUnacknowledged)
+	if confirmed && refused {
+		logger.Error("checks settlement former-topic copy refused",
+			slog.String("error", err.Error()), slog.String("topic", env.Topic), slog.String("sha", state.SHA))
+	} else if err != nil {
+		if refused {
 			logger.Error("checks settlement refused",
-				slog.String("error", err.Error()),
-				slog.String("topic", env.Topic),
-				slog.String("sha", state.SHA),
-			)
-			if err := store.markOverflowed(key); err != nil {
-				logger.Warn("checks overflow not recorded", slog.String("error", err.Error()), slog.String("sha", state.SHA))
+				slog.String("error", err.Error()), slog.String("topic", env.Topic), slog.String("sha", state.SHA))
+			if err := store.refuseSettlement(key, state); err != nil {
+				logger.Warn("checks refusal not recorded", slog.String("error", err.Error()), slog.String("sha", state.SHA))
 			}
 			return publishEnded
 		}
 		logger.Warn("checks publish failed",
-			slog.String("error", err.Error()),
-			slog.String("topic", env.Topic),
-			slog.String("sha", state.SHA),
-		)
+			slog.String("error", err.Error()), slog.String("topic", env.Topic), slog.String("sha", state.SHA))
+		if requested != 0 && (confirmed || errors.Is(err, bus.ErrUnacknowledged) || retrying) {
+			return publishRetry
+		}
 		if _, releaseErr := store.ReleaseClaim(key, state.Generation, claimID, claimedAt); releaseErr != nil {
 			logger.Warn("checks release failed", slog.String("error", releaseErr.Error()), slog.String("sha", state.SHA))
 		}
@@ -649,9 +680,12 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		slog.Bool("superseded", state.EmittedCount > 0),
 		slog.Uint64("verify_request", requested),
 	)
-	marked, err := store.MarkSettled(key, state)
+	marked, err := store.markSettled(key, state, publication)
 	if err != nil {
 		logger.Warn("checks mark-settled failed", slog.String("error", err.Error()), slog.String("sha", state.SHA))
+		if requested != 0 {
+			return publishRetry
+		}
 		return publishEnded
 	}
 	if !marked {
@@ -663,28 +697,43 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 			slog.Uint64("generation", state.Generation),
 		)
 	}
+	if marked && publication.revision != 0 {
+		cleanup, cancel := store.clock.WithTimeout(context.Background(), RecordWait)
+		defer cancel()
+		if err := store.clearPublication(cleanup, claimID, publication); err != nil {
+			logger.Warn("checks prepared publication not deleted", slog.String("error", err.Error()), slog.String("sha", state.SHA))
+		}
+	}
 	return publishEnded
 }
 
+func (s *Store) sendSettlement(pub Publisher, env contracts.Envelope, verified bool) (confirmed bool, err error) {
+	copies, ok := pub.(settlementCopiesPublisher)
+	if !verified || !ok {
+		err := pub.Publish(env)
+		return err == nil, err
+	}
+	ctx, cancel := s.clock.WithTimeout(context.Background(), bus.PublishBound)
+	defer cancel()
+	err = copies.PublishEachWithin(ctx, env, func(topic string, _, _ bool) {
+		confirmed = confirmed || topic == env.Topic
+	})
+	return confirmed, err
+}
+
 func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error) {
-	sum := SummaryOf(state)
+	sum := settledSummary(state)
 	payload, err := json.Marshal(sum)
 	if err != nil {
 		return contracts.Envelope{}, err
 	}
+	topic, dedupe := settlementAddress(state.head(), state.Generation)
 	return contracts.Envelope{
-		EventID:       id.New(),
-		Source:        "github",
-		SourceEventID: id.New(),
-		Topic:         contracts.GithubSubject(state.Owner, state.Repo, "pr."+state.Number+".checks"),
-		DedupeKey: fmt.Sprintf(
-			"github.checks.%s/%s.pr.%s.%s.g%d",
-			state.Owner,
-			state.Repo,
-			state.Number,
-			state.SHA,
-			state.Generation,
-		),
+		EventID:        id.New(),
+		Source:         "github",
+		SourceEventID:  id.New(),
+		Topic:          topic,
+		DedupeKey:      dedupe,
 		IssuedAt:       issuedAt,
 		PayloadSummary: settledPayloadSummary(sum),
 		Payload:        string(payload),
@@ -692,14 +741,128 @@ func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error)
 	}, nil
 }
 
+func settledSummary(state State) Summary {
+	sum, reported, current := summaryOf(state)
+	sum.groupUnfinishedNames(reported, observedRuns(state, current))
+	return sum
+}
+
+func (s *Summary) groupUnfinishedNames(runs, eligible []projectedRun) {
+	untold := map[string]bool{}
+	for _, run := range eligible {
+		untold[run.Name] = untold[run.Name] || run.ended
+		for _, named := range run.possible {
+			untold[named.Name] = untold[named.Name] || run.ended
+		}
+	}
+	names := slices.Concat(s.Running.Checks, s.Queued.Checks)
+	s.Running, s.Queued = group(nil), group(nil)
+	for _, refs := range [][]CheckRunRef{s.CheckRuns, s.CheckRunsByApp} {
+		for i := range refs {
+			refs[i].Status = ""
+		}
+	}
+	for _, name := range s.Passed.Checks {
+		if untold[name] {
+			names = append(names, name)
+		}
+	}
+	s.Passed = group(slices.DeleteFunc(s.Passed.Checks, func(name string) bool { return untold[name] }))
+	for i, run := range s.CheckRuns {
+		if untold[run.Name] && classify(Check{Status: "completed", Conclusion: run.Conclusion}) == catPassed {
+			s.CheckRuns[i].Conclusion = ""
+		}
+	}
+	for _, name := range names {
+		of := catSkipped
+		for _, run := range runs {
+			next := classify(*run.Check)
+			if run.Name != name || next == catRunning || next == catQueued || next == catPassed && (run.unresolved || untold[name]) {
+				continue
+			}
+			if of != catFailed && (of != catCancelled || next == catFailed) {
+				of = next
+			}
+		}
+		into := s.groupOf(of)
+		*into = group(append(slices.Clone(into.Checks), name))
+	}
+}
+
+func (s *Summary) groupOf(of category) *StatusGroup {
+	switch of {
+	case catPassed:
+		return &s.Passed
+	case catFailed:
+		return &s.Failed
+	case catCancelled:
+		return &s.Cancelled
+	default:
+		return &s.Skipped
+	}
+}
+
+func settlementAddress(head contracts.CIHead, generation uint64) (topic, dedupe string) {
+	return contracts.GithubSubject(head.Owner, head.Repo, "pr."+head.Number+".checks"),
+		fmt.Sprintf("github.checks.%s/%s.pr.%s.%s.g%d", head.Owner, head.Repo, head.Number, head.SHA, generation)
+}
+
+func (p settlementPublication) validateFor(state State, requested uint64) error {
+	if err := p.validateClaim(state.Claim.ID); err != nil {
+		return err
+	}
+	if err := p.Envelope.Validate(); err != nil {
+		return err
+	}
+	head := state.head()
+	topic, dedupe := settlementAddress(head, state.Generation)
+	if p.Requested != requested || p.Envelope.Source != "github" || p.Envelope.Topic != topic || p.Envelope.DedupeKey != dedupe {
+		return errors.New("cistore: prepared settlement has different routing or request")
+	}
+	type strictSummary Summary
+	var summary strictSummary
+	if err := jsonv2.Unmarshal([]byte(p.Envelope.Payload), &summary, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return fmt.Errorf("cistore: decode prepared settlement payload: %w", err)
+	}
+	if summary.Kind != "checks" || summary.Repo != head.Owner+"/"+head.Repo || summary.Number != head.Number ||
+		summary.SHA != head.SHA || summary.Generation != state.Generation || summary.Snapshot != state.Claim.Hash {
+		return errors.New("cistore: prepared settlement payload does not match the verified head")
+	}
+	if (summary.RepositoryID != "" && summary.RepositoryID != state.RepositoryID) ||
+		(summary.RepositoryNodeID != "" && summary.RepositoryNodeID != state.RepositoryNodeID) {
+		return errors.New("cistore: prepared settlement payload names a different repository ID")
+	}
+	return nil
+}
+
 func settledPayloadSummary(sum Summary) string {
-	summary := fmt.Sprintf(
-		"checks settled on %s#%s @ %s: %d passed, %d failed, %d cancelled, %d skipped",
-		sum.Repo, sum.Number, sha7(sum.SHA), sum.Passed.Count, sum.Failed.Count,
-		sum.Cancelled.Count, sum.Skipped.Count,
-	)
-	if sum.Failed.Count > 0 {
-		summary += "; failing: " + strings.Join(sum.Failed.Checks, ", ")
+	summary := fmt.Sprintf("checks settled on %s#%s @ %s: ", sum.Repo, sum.Number, sha7(sum.SHA))
+	counts := countsOf(sum.CheckRunDetails)
+	if counts == nil {
+		summary += "check-run result unknown"
+	} else {
+		failing := map[string][]string{}
+		for _, detail := range sum.CheckRunDetails {
+			if detail.Group == catFailed.name() {
+				failing[detail.Disposition] = append(failing[detail.Disposition], detail.Name)
+			}
+		}
+		if counts.Unresolved > 0 {
+			summary += fmt.Sprintf("incomplete, %d unresolved; ", counts.Unresolved)
+		}
+		summary += fmt.Sprintf("%d passed, %d failed, %d cancelled, %d skipped", counts.Passed, counts.Failed, counts.Cancelled, counts.Skipped)
+		if counts.Running > 0 {
+			summary += fmt.Sprintf(", %d running", counts.Running)
+		}
+		if counts.Queued > 0 {
+			summary += fmt.Sprintf(", %d queued", counts.Queued)
+		}
+		if names := failing[dispositionCurrent]; len(names) > 0 {
+			summary += "; failing: " + strings.Join(names, ", ")
+		}
+		if names := failing[dispositionUnresolved]; len(names) > 0 {
+			summary += "; observed failing: " + strings.Join(names, ", ")
+		}
 	}
 	if len(sum.Statuses) > 0 {
 		var failing []string

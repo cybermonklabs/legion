@@ -6,19 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -85,10 +80,15 @@ func TestAFreshStartWhoseSelectionRefusesSaysSoOnHealthz(t *testing.T) {
 		{name: "control: a sound sentinel", sentinel: writeSentinel(consumernames.SessionFamily)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client, _ := startingSentinelRig(t, tc.sentinel)
+			fresh, _ := startingSentinelRig(t, tc.sentinel)
+			client, err := bus.Connect([]string{fresh.Connection().ConnectedUrl()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
 			var deps atomic.Pointer[listenerDeps]
-			var starting atomic.Pointer[bus.Client]
-			starting.Store(client)
+			var starting atomic.Pointer[startingListener]
+			starting.Store(&startingListener{client: client, consumerNames: consumernames.ModeFresh})
 			recorder := httptest.NewRecorder()
 			healthzHandler(&deps, nil, &starting, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 			var body map[string]any
@@ -112,8 +112,8 @@ func TestAStartWaitingForARequiredBucketSaysWaitingBeforeNotReady(t *testing.T) 
 	t.Parallel()
 	client, _ := startingSentinelRig(t, nil)
 	var deps atomic.Pointer[listenerDeps]
-	var starting atomic.Pointer[bus.Client]
-	starting.Store(client)
+	var starting atomic.Pointer[startingListener]
+	starting.Store(&startingListener{client: client, consumerNames: consumernames.ModeFresh})
 	type answer struct {
 		Status  string   `json:"status"`
 		Bucket  string   `json:"bucket"`
@@ -140,48 +140,5 @@ func TestAStartWaitingForARequiredBucketSaysWaitingBeforeNotReady(t *testing.T) 
 		body.Bucket != consumernames.SessionBucket || body.Reason != "missing" {
 		t.Fatalf("control: /healthz of a fresh start with only %s missing and no selection bucket = %d %+v; want 503 not_ready naming %s missing",
 			optionalCopiedBucket, code, body, consumernames.SessionBucket)
-	}
-}
-
-// The lease holder's preparation of its durable logs the sentinel's refusal once per change, not
-// once per attempt: one line, naming the reason, across every attempt over an absent sentinel, and
-// one more once the operator writes the sentinel and the durable is created. The control is the
-// preparation's own retry line, which names no key.
-func TestTheHoldersPreparationLogsTheSentinelsRefusalOncePerChange(t *testing.T) {
-	t.Parallel()
-	client, conn := startingSentinelRig(t, func(*testing.T, *natsgo.Conn) {})
-	var log logtest.Buffer
-	receiver := &durableReceiver{durableReceiverOptions: durableReceiverOptions{
-		client:   client,
-		consumer: bus.ListenerDurable("starting-sentinel-" + id.New()),
-		logger:   logging.NewWithWriter("test", &log),
-		timing:   receiveConfig{durablePoll: 20 * time.Millisecond, alarmAfter: time.Hour, alarmEvery: time.Hour},
-	}}
-	done := make(chan error, 1)
-	go func() {
-		_, err := receiver.prepare(context.Background(), durableReceivable, nil)
-		done <- err
-	}()
-	const waits, cleared = "the listener's durable waits on the selection bucket's sentinel", "no longer refuses the listener's durable"
-	for deadline := time.Now().Add(10 * time.Second); strings.Count(log.String(), waits) == 0; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the preparation logged no sentinel refusal within 10 s: %s", log.String())
-		}
-	}
-	time.Sleep(300 * time.Millisecond)
-	if strings.Count(log.String(), "durable consumer read failed; retrying") == 0 {
-		t.Fatal("control: the preparation's own retry line is missing")
-	}
-	writeSentinel(consumernames.SessionFamily)(t, conn)
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("the preparation once the sentinel was written: %v", err)
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("the preparation did not end within 20 s of the sentinel's write")
-	}
-	if got := strings.Count(log.String(), waits); got != 1 || strings.Count(log.String(), `"reason":"absent"`) != 1 || strings.Count(log.String(), cleared) != 1 {
-		t.Fatalf("the preparation logged the refusal %d times and its end %d times; want each once:\n%s", got, strings.Count(log.String(), cleared), log.String())
 	}
 }

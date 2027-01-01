@@ -5,7 +5,7 @@ import { holdSecret } from "@legion/contracts/held-secrets";
 import type { DpopKey } from "./dpop";
 import { readErrorCode } from "./error-text";
 import type { BrokerToken } from "./token-client";
-import { TOKEN_TYPE_DPOP } from "./wire";
+import { isPathPlace, knownListParts, TOKEN_TYPE_DPOP } from "./wire";
 
 export const TOKEN_FILE_VAR = "CIPHER_TOKEN_FILE";
 
@@ -88,7 +88,9 @@ export class TokenFileClient {
       unknown
     >;
     const path = rest["envoy_path"] ?? "";
+    const pathPlace = rest["envoy_path_place"] ?? null;
     const pathProblem = rest["envoy_path_problem"] ?? "";
+    const listDiffers = rest["envoy_list_differs"] ?? "";
     if (
       typeof access_token !== "string" ||
       !ACCESS_TOKEN.test(access_token) ||
@@ -96,7 +98,9 @@ export class TokenFileClient {
       typeof expires_at !== "string" ||
       !RFC3339.test(expires_at) ||
       typeof path !== "string" ||
-      typeof pathProblem !== "string"
+      (pathPlace !== null && !isPathPlace(pathPlace)) ||
+      typeof pathProblem !== "string" ||
+      typeof listDiffers !== "string"
     )
       throw malformed();
     const expiry = Date.parse(expires_at);
@@ -114,7 +118,9 @@ export class TokenFileClient {
       credentialExpiresAt: null,
       approveRequest: null,
       path,
+      pathPlace,
       pathProblem,
+      listDiffers: knownListParts(listDiffers),
       authority: null,
     };
   }

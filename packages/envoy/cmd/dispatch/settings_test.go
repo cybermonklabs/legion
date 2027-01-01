@@ -21,7 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -545,11 +545,11 @@ func natsConnect(values map[string]string, url string) error {
 	if err != nil {
 		return err
 	}
-	credential, err := busCredential(boot.NATSCredential)
+	credential, err := envoybustest.WithProcessCredential(boot.NATSCredential)
 	if err != nil {
 		return err
 	}
-	client, err := bus.Connect([]string{url}, bus.WithEnvironment(env.lookup), credential)
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithEnvironment(env.lookup), credential)
 	if err == nil {
 		client.Close()
 	}
@@ -575,7 +575,7 @@ func envoyJSON(t *testing.T, values map[string]string) (*config.EnvoyConfig, err
 	return loadEnvoyConfig(envGetter(values), config.LoadOptions{CWD: t.TempDir(), HomeDir: envoyJSONHome(t)})
 }
 
-//nolint:paralleltest
+//nolint:paralleltest // Some reader cases call t.Setenv or logtest.SetDefault.
 func TestSettingsReachTheirReaders(t *testing.T) {
 	for _, name := range slices.Sorted(maps.Keys(settingReaderCases)) {
 		t.Run(name, settingReaderCases[name])
@@ -799,8 +799,8 @@ func TestDocumentDepsReadLinksAsTheAPIDoes(t *testing.T) {
 	}
 }
 
-func documentCapReachesTheService(t *testing.T, name string, capOf func(rooms, connections int) int) {
-	t.Helper()
+func documentConnectionCapReachesTheService(t *testing.T) {
+	const name = "DISPATCH_MAX_DOC_CONNECTIONS"
 	for value, want := range map[string]int{"": 1000, " 25 ": 25} {
 		boot := resolveWith(t, map[string]string{name: value})
 		documents, _ := newDocumentService(boot, "", docs.Deps{})
@@ -809,7 +809,7 @@ func documentCapReachesTheService(t *testing.T, name string, capOf func(rooms, c
 				t.Errorf("shut the document service down: %v", err)
 			}
 		})
-		requireDocumentCap(t, documents, capOf, name, value, want)
+		requireDocumentCap(t, documents, name, value, want)
 	}
 	for _, invalid := range []string{"0", "-5", "+3", "1.5", "lots"} {
 		refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q (expected a positive integer)", name, invalid))

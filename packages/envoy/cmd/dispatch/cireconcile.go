@@ -1,7 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7179
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
-//envoyboundary:allow handle bus.Client.Connection dispatch://INFRA-7179
-//envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7179
 package main
 
 import (
@@ -50,7 +46,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	if err != nil || github == nil {
 		return nil, err
 	}
-	logger := logging.New("ci-reconcile")
+	logger := ciReconcileLogger()
 	windowApp := ""
 	if app.ID > 0 {
 		windowApp = strconv.FormatInt(app.ID, 10)
@@ -106,7 +102,11 @@ func (s ciRecordStamps) Stamp(ctx context.Context, owner, repo, number, sha stri
 const ciVerifyWatchEnd = 5 * time.Second
 
 func newCIVerifyWatch() *cistore.VerifyWatch {
-	return cistore.NewVerifyWatch(logging.New("ci-reconcile"))
+	return cistore.NewVerifyWatch(ciReconcileLogger())
+}
+
+func ciReconcileLogger() *logging.Logger {
+	return logging.NewWithHandler("ci-reconcile", slog.Default().Handler())
 }
 
 func endCIVerifyWatch(clk clock.Clock, end func(context.Context), exitDeadline time.Time) {

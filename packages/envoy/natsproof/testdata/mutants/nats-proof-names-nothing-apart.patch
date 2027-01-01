@@ -1,0 +1,16 @@
+# nats-proof-names-nothing-apart: what one look alone showed is not named.
+# package: ./natsproof/
+# must fail: TestLiveAccountsThatDifferAreReadOnceMore
+# must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/beside_one_at_the_end
+# must fail: TestLiveAccountsStandAfterEverySequenceOfReadings
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -81,7 +81,7 @@
+ 	last := readings[len(readings)-1]
+ 	uncompared := last.cause
+ 	if len(once) > 0 {
+-		uncompared = beside(uncompared, errors.New("no second reading shows again that "+byServer(once)))
++		uncompared = beside(uncompared, errors.New("one reading alone shows a difference"))
+ 	}
+ 	if len(counted) > 0 {
+ 		differing = append(differing, byServer(counted))

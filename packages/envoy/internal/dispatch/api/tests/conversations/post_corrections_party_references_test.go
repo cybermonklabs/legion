@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -30,11 +31,11 @@ import (
 
 func partiesNamedBy(t *testing.T, body string) []string {
 	t.Helper()
-	parties, err := core.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(body, apitest.TestOrigins))
+	parties, err := conversationkit.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(body, apitest.TestOrigins))
 	if err != nil {
 		t.Fatalf("read the parties %q names: %v", body, err)
 	}
-	return core.CommentPartiesTargetsForTest(&parties)
+	return parties.Targets
 }
 
 type mentionLedger struct {
@@ -100,7 +101,7 @@ func referencedBy(t *testing.T, handler http.Handler, documentID, kind, id strin
 
 func editMentionedComment(t *testing.T, handler http.Handler, id, body string) apitest.MentionedCommentRead {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+id, map[string]any{"body": body}, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+id, map[string]any{"body": body}, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("edit comment %s: status=%d body=%s", id, response.Code, response.Body.String())
 	}
@@ -187,7 +188,7 @@ func TestACommentEditThatAddsAReferenceThatIsNoDeliveryTargetStoresItAndSendsNot
 	before := readMentionLedger(t, database, created.ID)
 
 	body := "Ask [w](dispatch://agent/a(b)c)tail to re-run it."
-	if _, err := core.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(body, apitest.TestOrigins)); err == nil {
+	if _, err := conversationkit.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(body, apitest.TestOrigins)); err == nil {
 		t.Fatalf("the body %q names only parties a delivery route takes; this row needs one no route takes", body)
 	}
 	edited := editMentionedComment(t, handler, created.ID, body)
@@ -231,7 +232,7 @@ func TestACommentEditThatRemovesAPartyReferenceNamesNobodyAndDropsTheRecordEdge(
 		t.Fatalf("sends after the create = %#v, want one", sends())
 	}
 	before := readMentionLedger(t, database, created.ID)
-	message := createSessionIssueMessage(t, handler, issue.Key, "Please read "+designRef+".")
+	message := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "Please read "+designRef+".")
 	messageRef := "dispatch://" + issue.Key + "/message/" + message.ID
 	for _, post := range []struct{ kind, id, ref string }{{"comment", created.ID, commentRef}, {"message", message.ID, messageRef}} {
 		if cited := citedDocuments(t, handler, post.ref); !slices.Equal(cited, []string{designRef}) ||
@@ -275,7 +276,7 @@ func TestADeletedPostLeavesTheGraphAndTheReferencedByRead(t *testing.T) {
 	design := testserver.CreateProjectDocument(t, handler, "TEST", "Design notes", "# Design\n")
 	designRef := projectDocumentRef(design)
 	comment := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "Please read "+designRef+".")
-	message := createSessionIssueMessage(t, handler, issue.Key, "Please read "+designRef+".")
+	message := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "Please read "+designRef+".")
 	posts := []struct{ kind, id, ref string }{
 		{"comment", comment.ID, "dispatch://" + issue.Key + "/comment/" + comment.ID},
 		{"message", message.ID, "dispatch://" + issue.Key + "/message/" + message.ID},

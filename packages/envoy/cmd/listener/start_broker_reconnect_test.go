@@ -173,19 +173,8 @@ func presentSigned(ctx context.Context, port int, signed *http.Request, body str
 
 func awaitMainConnection(t *testing.T, listener *listenerProcess, message string) {
 	t.Helper()
-	testwait.Until(t, "the listener's main connection to log "+message, func() (string, bool) {
-		output := listener.Output.String()
-		select {
-		case <-listener.Exited:
-			t.Fatalf("the listener exited before its main connection logged %q:\n%s", message, output)
-		default:
-		}
-		for line := range strings.SplitSeq(output, "\n") {
-			if strings.Contains(line, message) && strings.Contains(line, `"envoy-listener pod-`) {
-				return line, true
-			}
-		}
-		return lastOutputLine(output), false
+	waitReconnectOutput(t, listener, 0, "its main connection to log "+message, func(line string) bool {
+		return strings.Contains(line, message) && strings.Contains(line, `"envoy-listener pod-`)
 	})
 }
 
@@ -234,7 +223,7 @@ func TestBrokerTokensAreServedAfterTheServerRefusedTheListenersCredential(t *tes
 		}
 		for line := range strings.SplitSeq(listener.Output.String(), "\n") {
 			if strings.Contains(line, "envoy nats reconnected") &&
-				strings.Contains(line, `name="envoy-listener pod-`+machineID+`"`) {
+				strings.Contains(line, `name="`+listenerConnectionName("pod-"+machineID, noSettings)+`"`) {
 				return true
 			}
 		}

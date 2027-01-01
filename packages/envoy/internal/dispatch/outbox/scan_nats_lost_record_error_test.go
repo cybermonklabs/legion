@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -45,9 +46,9 @@ type recordPastItsTimeout struct {
 	statementTracer
 }
 
-func (r *recordPastItsTimeout) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	ctx = r.statementTracer.TraceQueryStart(ctx, conn, data)
-	if !strings.Contains(data.SQL, batchRecord) {
+func (r *recordPastItsTimeout) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	ctx = r.statementTracer.TraceBatchStart(ctx, conn, data)
+	if !slices.ContainsFunc(data.Batch.QueuedQueries, func(query *pgx.QueuedQuery) bool { return strings.Contains(query.SQL, batchRecord) }) {
 		return ctx
 	}
 	ended, cancel := context.WithDeadline(ctx, time.Time{})
@@ -77,7 +78,7 @@ func TestABatchThatFoundNATSLostEndsTheTurnAsNATSLostWhenItsRecordFails(t *testi
 	seedIssue(t, database, "T-1", nil)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "sent on a silent connection"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "sent on a silent connection"}},
 	})
 	publisher := &silentConnection{}
 	tracer := &recordPastItsTimeout{}

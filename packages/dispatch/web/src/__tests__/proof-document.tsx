@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, spyOn } from "bun:test";
+import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import { http, type RequestHandler } from "msw";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { api } from "../api/client";
@@ -93,6 +94,9 @@ export function documentSurfaceHandlers({
   return [
     artifactRecordHandler((id) => (id === artifact.id ? artifact : undefined)),
     http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
+    http.get("/api/v2/dashboard-builds", () =>
+      Response.json({ items: [], limit: 50, offset: 0, total: 0 } satisfies PageOfDashboardBuildV2)
+    ),
     http.get("/api/v1/issues/:key/asks", () => Response.json(asks())),
     ...decisionsAndReadMarkHandlers(),
   ];
@@ -125,6 +129,7 @@ interface ProbedMargin {
   focusBlock(blockId: string): void;
   documentBridge:
     | {
+        focusComment?(anchor: ComposerAnchor): void;
         focusMark(markId: string): void;
         setActiveMarks(markIds: string[]): void;
         whenSent(timeoutMs: number): Promise<void>;
@@ -148,6 +153,7 @@ interface RenderedProofDocument extends FakeDocumentRuntime {
   margin: { current: ProbedMargin | undefined };
   placed(): Promise<void>;
   rerender(next: {
+    document?: Artifact;
     highlightTerm?: string;
     isClosed?: boolean;
     showDiff?: boolean;
@@ -160,11 +166,13 @@ interface RenderedProofDocument extends FakeDocumentRuntime {
 }
 
 export function renderProofDocument({
+  anchoredThread,
   document = artifact,
   fake = fakeDocumentRuntime({ text: "The live document" }),
   highlightTerm,
   isClosed = false,
   onAskAnswered,
+  onBusy,
   onUnavailable,
   owner = { key: "CORE-1", kind: "issue" },
   queryClient = createQueryClient(),
@@ -173,11 +181,13 @@ export function renderProofDocument({
   version,
   wrapPage = (page) => page,
 }: {
+  anchoredThread?: ComponentProps<typeof ProofDocument>["anchoredThread"];
   document?: Artifact;
   fake?: FakeDocumentRuntime;
   highlightTerm?: string;
   isClosed?: boolean;
   onAskAnswered?(askId: string): void;
+  onBusy?(): void;
   onUnavailable?(reason: string): void;
   owner?: MarginOwner;
   queryClient?: QueryClient;
@@ -199,7 +209,13 @@ export function renderProofDocument({
     return null;
   };
   const renderDocument = (
-    next: { highlightTerm?: string; isClosed?: boolean; showDiff?: boolean; version?: number } = {}
+    next: {
+      document?: Artifact;
+      highlightTerm?: string;
+      isClosed?: boolean;
+      showDiff?: boolean;
+      version?: number;
+    } = {}
   ) => (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -209,18 +225,20 @@ export function renderProofDocument({
             <MarginProbe />
             {wrapPage(
               <ProofDocument
-                artifact={document}
+                anchoredThread={anchoredThread}
+                artifact={next.document ?? document}
                 highlight={undefined}
                 highlightTerm={next.highlightTerm ?? highlightTerm}
                 isClosed={next.isClosed ?? isClosed}
                 onAskAnswered={onAskAnswered}
+                onBusy={onBusy}
                 onToolbarChange={onToolbarChange}
                 onUnavailable={onUnavailable}
                 owner={owner}
                 onVersionChange={onVersionChange}
                 showDiff={next.showDiff ?? showDiff}
                 surface={surface}
-                user={{ event_head: "0", kind: "user", login: "alice" }}
+                user={{ kind: "user", login: "alice" }}
                 version={next.version ?? version}
               />
             )}
@@ -252,6 +270,7 @@ export function renderProofDocument({
         "the margin's initial placement report"
       ),
     rerender(next: {
+      document?: Artifact;
       highlightTerm?: string;
       isClosed?: boolean;
       showDiff?: boolean;

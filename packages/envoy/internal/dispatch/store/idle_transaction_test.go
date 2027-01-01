@@ -63,7 +63,7 @@ func TestAStoreReportsEachSessionEndedForSittingIdle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: begin: %v", end.name, err)
 		}
-		want := EndedSession{Pool: end.name, PID: tx.Conn().PgConn().PID()}
+		want := EndedSession{Pool: end.name, PID: BackendPID(tx)}
 		end.stop(t, tx, want.PID)
 		testwait.Until(t, "the session of "+end.name+" to end", func() (int, bool) {
 			var live int
@@ -129,5 +129,21 @@ func TestAWaitingTransactionMaySitIdleForTheWorksLimitAnd15Seconds(t *testing.T)
 			}
 			requireBound("after AllowIdle for 1m", "75s")
 		})
+	}
+}
+
+// A caller past its own limit still leaves its transaction IdleTransactionTimeout to sit idle.
+// PostgreSQL reads a bound of 0 as no bound, and refuses one below it.
+func TestAnIdleBoundPastItsLimitIsTheTimeoutAlone(t *testing.T) {
+	t.Parallel()
+	for limit, want := range map[time.Duration]string{
+		time.Minute:                 "75000",
+		0:                           "15000",
+		-IdleTransactionTimeout:     "15000",
+		-4 * IdleTransactionTimeout: "15000",
+	} {
+		if got := AllowIdleSetting(limit); got != "set local idle_in_transaction_session_timeout = "+want {
+			t.Errorf("with %s left the setting is %q, want a bound of %s ms", limit, got, want)
+		}
 	}
 }

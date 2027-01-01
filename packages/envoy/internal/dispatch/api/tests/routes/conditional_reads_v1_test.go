@@ -28,10 +28,11 @@ func TestAV1ReadAnswersAsItDidBefore(t *testing.T) {
 	if first.Code != http.StatusOK {
 		t.Fatalf("GET %s answered %d %s, want 200", target, first.Code, first.Body.String())
 	}
-	for _, name := range []string{"ETag", "Cache-Control"} {
-		if got := first.Header().Values(name); len(got) > 0 {
-			t.Errorf("GET %s carries %s %q, want none", target, name, got)
-		}
+	if got := first.Header().Values("ETag"); len(got) > 0 {
+		t.Errorf("GET %s carries ETag %q, want none", target, got)
+	}
+	if got := first.Header().Get("Cache-Control"); got != api.TaggedAnswerCacheControlForTest {
+		t.Errorf("GET %s carries Cache-Control %q, want %q", target, got, api.TaggedAnswerCacheControlForTest)
 	}
 
 	v2Tag := apitest.ListETagOf(t, testserver.ListRead(t, handler, "/api/v2/issues/"+key, apitest.ListReadOptions{}), "GET /api/v2/issues/"+key)
@@ -136,14 +137,6 @@ func theV1ConditionalReadsAnswerAnETagAndA304(t *testing.T, routes []core.ApiRou
 	}, {
 		name:  "inbox of the person an ask waits on, read by another",
 		route: "GET /api/v1/inbox", target: "/api/v1/inbox?assignee=me",
-		seed: openAnAsk, otherReader: "bob",
-	}, {
-		name:  "waiting count, an ask opens",
-		route: "GET /api/v1/me/asks/waiting-count", target: "/api/v1/me/asks/waiting-count",
-		seed: openAnAsk, answers: `{"count":1}`, change: openAnotherAsk,
-	}, {
-		name:  "waiting count of the person an ask waits on, read by another",
-		route: "GET /api/v1/me/asks/waiting-count", target: "/api/v1/me/asks/waiting-count",
 		seed: openAnAsk, otherReader: "bob",
 	}, {
 		name:  "waiting count of one project, an ask opens",

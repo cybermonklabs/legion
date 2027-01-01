@@ -85,8 +85,8 @@ mapfile -t template_names < <(sed -nE 's/^ *- (\{name: |name: )"?([A-Z_][A-Z0-9_
 declare -A owned=() built=()
 for owned_name in LEGION_TEST_PG_DSN LEGION_E2E_PG_DSN LEGION_E2E_CASE_RECEIPTS LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL \
   LEGION_TEST_NATS_IMAGE_HELPER LEGION_TEST_IMAGE_HELPER_ABSENT LEGION_PREPUSH_STRACE DISPATCH_TEST_DATABASE_URL \
-  DISPATCH_TEST_DATABASE_URL_FROM DISPATCH_PG_STAT_DATABASE_URL BROKER_TEST_DATABASE_URL JOB_NATS_SERVER RUNFILES_DIR \
-  CGO_ENABLED GOTOOLCHAIN PATH DATABASE_URL BUILD_IO_BUCKET "${template_names[@]}"; do
+  BROKER_TEST_DATABASE_URL JOB_NATS_SERVER RUNFILES_DIR \
+  CGO_ENABLED GOTOOLCHAIN PATH DATABASE_URL BUILD_IO_BUCKET LEGION_TEST_WAIT_LIST_CHILDREN "${template_names[@]}"; do
   owned[$owned_name]=1
 done
 build_json='[]'
@@ -380,7 +380,7 @@ pg_command=$("$root/.github/scripts/postgres-service-settings.sh" --command)
 bazel=bazel
 if ! command -v "$bazel" >/dev/null; then
   bazel=bazelisk
-  command -v "$bazel" >/dev/null || refuse 'Bazel or Bazelisk is required to read the test and PostgreSQL targets'
+  command -v "$bazel" >/dev/null || refuse 'Bazel or Bazelisk is required to read the test targets'
 fi
 printf '%s\n' "$step_json" > "$work/requested.json"
 python3 "$here/lib/daemon-go-job-bazel.py" query "$query_root" "$work/requested.json" \
@@ -390,17 +390,16 @@ python3 "$here/lib/daemon-go-job-bazel.py" query "$query_root" "$work/requested.
   cd "$query_root"
   "$bazel" --batch "--output_base=$work/bazel" query --query_file="$work/bazel.query" \
     --output=streamed_jsonproto --noproto:locations --noproto:rule_inputs_and_outputs \
-    --noproto:flatten_selects --proto:output_rule_attrs=env,args,service,services > "$work/rules.jsonl"
+    --noproto:flatten_selects --proto:output_rule_attrs=service,services > "$work/rules.jsonl"
 ) || {
   jq -r '.[] | (.packages // {}) | to_entries[] | "Go package \(.value.spec): //\(.key):*"' "$work/resolved.json" >&2
-  refuse 'cannot read evaluated Bazel test and PostgreSQL targets'
+  refuse 'cannot read evaluated Bazel test targets'
 }
 route=$(python3 "$here/lib/daemon-go-job-bazel.py" route "$query_root" "$work/resolved.json" "$work/rules.jsonl" "$pg_command" "$race") ||
-  refuse 'cannot route the requested tests to their PostgreSQL servers'
+  refuse 'cannot route the requested tests to their PostgreSQL logins'
 step_json=$(jq -c .steps <<<"$route")
 job_steps=$(jq length <<<"$step_json")
 pg_settings=$(jq -c .postgres_settings <<<"$route")
-pg_stat_settings=$(jq -c .postgres_pg_stat_settings <<<"$route")
 bucket=$(jq -r .bucket <<<"$settings")
 project=$(jq -r .project <<<"$settings")
 label_domain=$(jq -r .labelDomain <<<"$settings")
@@ -615,11 +614,14 @@ if [ "$dry" = false ]; then
     GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$nats_tree/" -- "$nats_mod" "$nats_sum" ||
       refuse "the tree the Job tests holds no $nats_mod and $nats_sum to build its nats-server from"
     mkdir -p "$nats_tree/packages/envoy"
+    mapfile -t nats_stamp < <(GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -- packages/envoy/scripts/nats-server-stamp.sh bazel/go/nats_server_stamp.bzl)
+    GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$nats_tree/" -- "${nats_stamp[@]}" ||
+      refuse "could not write the tested tree's nats-server stamp"
     nats_recipe=$({ declare -f daemon_go_nats_copy; bash -c '. "$1" && declare -f daemon_go_nats_build' _ "$here/lib/daemon-go-job-run.sh"; }) ||
       refuse "lib/daemon-go-job-run.sh defines no daemon_go_nats_build"
     nats_go=$(GOWORK=off go -C "$nats_tree/$nats_dir" env GOVERSION) ||
       refuse "go could not name the Go release that builds nats-server from the tested tree's $nats_mod (go's error is above)"
-    nats_key=$({ printf '%s\n%s\n' "$nats_recipe" "$nats_go"; cat "$nats_tree/$nats_mod" "$nats_tree/$nats_sum"; } | sha256sum | cut -d ' ' -f1)
+    nats_key=$({ printf '%s\n%s\n' "$nats_recipe" "$nats_go"; cat "$nats_tree/$nats_mod" "$nats_tree/$nats_sum" "${nats_stamp[@]/#/$nats_tree/}"; } | sha256sum | cut -d ' ' -f1)
     nats_object="gs://$bucket/out/builds/$project/nats-server/$nats_key/nats-server"
     nats_copy=$(daemon_go_shared "$nats_object" "$work/nats-server" fixed daemon_go_nats_copy) ||
       refuse "no copy of nats-server at $nats_object"
@@ -630,7 +632,7 @@ fi
 patch_sha=none
 [ -z "$patch" ] || patch_sha=$(sha256sum <"$patch" | cut -d ' ' -f1)
 echo "patch sha256=$patch_sha"
-jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson postgres "$pg_settings" --argjson pg_stat "$pg_stat_settings" --argjson prepush_strace "$prepush_strace" --argjson nats_server "$nats_server" --argjson jj "$jj_tool" --argjson build_dispatch "$build_json" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,postgres_settings:$postgres,postgres_pg_stat_settings:$pg_stat,prepush_strace:$prepush_strace,nats_server:$nats_server,jj:$jj,build_dispatch:$build_dispatch}' <<<"$step_json" > "$work/config.json"
+jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson postgres "$pg_settings" --argjson prepush_strace "$prepush_strace" --argjson nats_server "$nats_server" --argjson jj "$jj_tool" --argjson build_dispatch "$build_json" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,postgres_settings:$postgres,prepush_strace:$prepush_strace,nats_server:$nats_server,jj:$jj,build_dispatch:$build_dispatch}' <<<"$step_json" > "$work/config.json"
 cp "$work/config.json" "$out/config.json"
 config_sha=$(sha256sum <"$work/config.json" | cut -d ' ' -f1)
 main=none source_gen=none source_sha=none snapshot=none snapshot_gen=none snapshot_sha=none modules=none modules_gen=none modules_sha=none
@@ -688,8 +690,7 @@ if [ "$dry" = false ]; then
   config_gen=$(retry daemon_go_io "$gcloud_timeout" storage objects describe "$input/config.json" --format='value(generation)')
 fi
 PG_ARGS=$(jq -c '["postgres"] + [.[] | "-c", .]' <<<"$pg_settings")
-PG_STAT_ARGS=$(jq -c '["postgres"] + [.[] | "-c", .] + ["-c", "port=5433"]' <<<"$pg_stat_settings")
-export NAMESPACE="$namespace" OWNER="$owner" PROJECT="$project" LABEL_DOMAIN="$label_domain" RUN_LABEL="$run" SESSION="$session" SESSION_TITLE="$title" DEADLINE="$deadline" NODE_SELECTOR="$node_selector" CLUSTER="$cluster" IMAGE="$image" INPUT="$input" OUTPUT="$output" REF="$ref" MAIN="$main" SOURCE_GENERATION="$source_gen" SOURCE_SHA256="$source_sha" SNAPSHOT="$snapshot" MODULES="$modules" PATCH_GENERATION="$patch_gen" PATCH_SHA256="$patch_sha" TOOLS_GENERATION="$tools_gen" TOOLS_SHA256="$tools_sha" CONFIG_GENERATION="$config_gen" CONFIG_SHA256="$config_sha" CPU="$cpu" MEMORY="$memory" DISK="$disk" SCRATCH="$scratch" PG_ARGS PG_STAT_ARGS
+export NAMESPACE="$namespace" OWNER="$owner" PROJECT="$project" LABEL_DOMAIN="$label_domain" RUN_LABEL="$run" SESSION="$session" SESSION_TITLE="$title" DEADLINE="$deadline" NODE_SELECTOR="$node_selector" CLUSTER="$cluster" IMAGE="$image" INPUT="$input" OUTPUT="$output" REF="$ref" MAIN="$main" SOURCE_GENERATION="$source_gen" SOURCE_SHA256="$source_sha" SNAPSHOT="$snapshot" MODULES="$modules" PATCH_GENERATION="$patch_gen" PATCH_SHA256="$patch_sha" TOOLS_GENERATION="$tools_gen" TOOLS_SHA256="$tools_sha" CONFIG_GENERATION="$config_gen" CONFIG_SHA256="$config_sha" CPU="$cpu" MEMORY="$memory" DISK="$disk" SCRATCH="$scratch" PG_ARGS
 cp "$here/daemon-go-job.yaml" "$work/daemon-go-job.yaml" || exit 3
 daemon_go_submit() {
   local managed
@@ -703,7 +704,7 @@ if cluster and s.count(marker) != 1:
     sys.exit("daemon-go-job: the Job template has no unique place for the worker cluster annotation")
 annotation = "        ${LABEL_DOMAIN}/cluster: " + json.dumps(cluster) + "\n" if cluster else ""
 s = s.replace(marker, annotation, 1)
-raw = {"LABEL_DOMAIN", "DEADLINE", "NODE_SELECTOR", "PG_ARGS", "PG_STAT_ARGS"}
+raw = {"LABEL_DOMAIN", "DEADLINE", "NODE_SELECTOR", "PG_ARGS"}
 s = re.sub(r"\$\{([A-Z0-9_]+)\}", lambda m: os.environ[m[1]] if m[1] in raw else json.dumps(os.environ[m[1]], ensure_ascii=False), s)
 print(s, end="")
 ' "$work/daemon-go-job.yaml" > "$work/job.yaml" || exit 3

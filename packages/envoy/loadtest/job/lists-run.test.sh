@@ -118,7 +118,8 @@ wait_for_quiet_box
 step=$LOADTEST_ROOT/runs/lists
 mkdir -p -- "$step"
 if [ "${TEST_COMMAND_FAILURE:-}" != gzip ]; then
-  printf '%s\n' 'time=2026-12-19T10:00:00.000Z level=INFO msg="dispatch: request" method=GET route=/api/v1/agents path=/api/v1/agents status=200 bytes=100 elapsed_ms=2' >"$step/dispatch.log"
+  printf '%s\n' '{"time":"2026-12-19T10:00:00Z","severity":"INFO","message":"dispatch: request","method":"GET","route":"/api/v2/agents","path":"/api/v2/agents","status":200,"bytes":200,"elapsed_ms":2}' \
+    'time=2026-12-19T10:00:00.000Z level=INFO msg="dispatch: request" method=GET route=/api/v2/agents path=/api/v2/agents status=200 bytes=100 elapsed_ms=2' >"$step/dispatch.log"
 fi
 printf '%s\n' '{"window_start":"2026-12-19T10:00:00Z","window_end":"2026-12-19T10:00:01Z"}' >"$step/meta.json"
 printf '{}\n' >"$step/summary.json"
@@ -243,6 +244,8 @@ case_run() (
     [ -f "$LISTS_WORK/extracted/root/pg/log/postgres.log" ] || fail "$name omitted PostgreSQL logs"
     grep -qxF 'final buffered listener marker' "$LISTS_WORK/extracted/root/logs/listener.out" || fail "$name missed the writer's final marker"
     if [ "$want" != 4 ]; then
+      grep -qF 'GET /api/v2/agents answered 200 2 times, a median 100 bytes' "$LISTS_WORK/runner.log" ||
+        fail "$name did not read the agents request of each log form"
       [ -f "$TEST_UPLOADS/report.md" ] && [ -f "$TEST_UPLOADS/summary.json" ] || fail "$name lost the inner run evidence"
       grep -qxF "inner_exit_status=$verdict" "$TEST_UPLOADS/collection.txt" || fail "$name lost the inner verdict"
       (sha256sum -c <(sed -n '/^[0-9a-f]\{64\}  /p' "$TEST_UPLOADS/collection.txt")) || fail "$name recorded an incorrect digest"

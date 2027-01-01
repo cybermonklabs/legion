@@ -1,185 +1,290 @@
-import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeAll, expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
+import { deadlineFor, markRow } from "@legion/test-fixtures/deadline";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
-const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
+const cliSource = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url)
+  .pathname;
 const session = "00000000-0000-0000-0000-000000000001";
+const dir = temporaryDirectory("owner-proxy-report-limit", { root: memoryRoot() });
+const modules = temporaryDirectory("owner-proxy-report-limit-modules", { root: bunModuleRoot() });
+const cli = join(modules, "owner-proxy.js");
+const preload = join(modules, "wake-fixture.ts");
+const now = Date.parse("2026-02-01T12:00:01.000Z");
 
-test("a wake caps attempted Dispatch report posts across retries and new failures", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "owner-proxy-report-limit-"));
+const wakeFixture = `
+import { appendFileSync, readFileSync } from "node:fs";
+
+const now = Number(process.env.REPORT_LIMIT_NOW);
+Date.now = () => now;
+globalThis.Date = new Proxy(Date, {
+  construct(target, args) {
+    return Reflect.construct(target, args.length ? args : [now]);
+  },
+});
+
+async function reply([command, ...args], stdin) {
+  if (command === "agent-secrets") {
+    if (args[0] === "self") return [0, '{"grants":[],"pending_requests":[]}'];
+    if (args[0] === "DATADOG_HOST_INTAKE=DD_API_KEY") return [0, ""];
+    const path = args.at(-1);
+    if (path === "/auth/whoami") return [0, '{"event_head":"0"}'];
+    if (path.startsWith("/api/v1/events/log?")) return [0, "[]"];
+    if (path.startsWith("/api/v1/inbox?")) {
+      return [0, readFileSync(process.env.REPORT_LIMIT_INBOX, "utf8")];
+    }
+    return [2, ""];
+  }
+  const [action, pathFlag, path, methodFlag, method] = args;
+  if (action !== "api" || pathFlag !== "--path") return [2, ""];
+  if (path.startsWith("/api/v1/issues/FIXTURE-8/events?")) {
+    return [0, '[{"type":"comment.created","issue_key":"FIXTURE-8","actor":{"kind":"session","id":"${session}","proven":true},"payload":{"body":"owner-proxy example-owner route 00000000-0000-0000-0000-000000000002 FIXTURE-9"}}]'];
+  }
+  if (path !== "/api/v1/issues/FIXTURE-9/comments") return [2, ""];
+  if (methodFlag !== "--method" || method !== "POST") return [0, "[]"];
+  const request = await stdin.text();
+  const { body } = JSON.parse(request);
+  const keyIndex = args.indexOf("--idempotency-key");
+  const key = keyIndex === -1 ? undefined : args[keyIndex + 1];
+  const posts = process.env.REPORT_LIMIT_POSTS;
+  const first = readFileSync(posts).length === 0;
+  appendFileSync(posts, JSON.stringify({ path, key, request }) + "\\n");
+  if (first && body.includes("first post will be rejected")) return [1, ""];
+  return [0, JSON.stringify({ status: "created", receipt: { id: crypto.randomUUID(), body } })];
+}
+
+const spawn = Bun.spawn;
+Bun.spawn = (...args) => {
+  const first = args[0];
+  const [cmd, options] = Array.isArray(first) ? args : [first.cmd, first];
+  if (cmd[0] !== "agent-secrets" && cmd[0] !== "dispatch") {
+    return Reflect.apply(spawn, Bun, args);
+  }
+  const response = reply(cmd, options?.stdin);
+  return {
+    exited: response.then(([code]) => code),
+    stdout: new ReadableStream({
+      async start(controller) {
+        const [, text] = await response;
+        controller.enqueue(Buffer.from(text));
+        controller.close();
+      },
+    }),
+    stderr: new Blob().stream(),
+    kill() {},
+  };
+};
+`;
+
+beforeAll(async () => {
+  const result = await Bun.build({
+    entrypoints: [cliSource],
+    target: "bun",
+    format: "esm",
+    outdir: modules,
+    naming: "owner-proxy.js",
+  });
+  if (!result.success) throw new Error(`Could not bundle owner-proxy: ${result.logs.join("\n")}`);
+  writeFileSync(preload, wakeFixture);
+});
+
+type WirePost = { path: string; key?: string; request: string };
+
+test("a wake counts historical failures in its final summary and retries only the started notice", async () => {
+  markRow();
+  const started = performance.now();
   const config = join(dir, "owner-proxy.yaml");
   const ledgerPath = join(dir, "ledger.md");
   const postsPath = join(dir, "posts.jsonl");
   const rowsPath = join(dir, "inbox.json");
-  try {
-    const now = Date.now();
-    writeFileSync(
-      config,
-      JSON.stringify({
-        owner: { email: "owner@example.com", github: "example-owner" },
-        model: "example-model",
-        ledger: ledgerPath,
-        report_to: "dispatch://FIXTURE-9",
-        credentials: { dispatch: "EXAMPLE_DISPATCH" },
-        kinds: {
-          approvals: "off",
-          questions: "shadow",
-          code_owner_reviews: "off",
-          deployments: "off",
-        },
-      })
-    );
-    writeFileSync(postsPath, "");
-    writeFileSync(
-      rowsPath,
-      JSON.stringify(
-        Array.from({ length: 5 }, (_, index) => ({
-          id: `ask-${index}`,
-          kind: "question",
-          issue_key: "FIXTURE-1",
-          created_at: new Date(now).toISOString(),
-        }))
-      )
-    );
-    const ledger = openLedger(ledgerPath);
-    await ledger.append(
+  const settings = {
+    owner: { email: "owner@example.com", github: "example-owner" },
+    model: "example-model",
+    ledger: ledgerPath,
+    report_to: "dispatch://FIXTURE-9",
+    credentials: { dispatch: "EXAMPLE_DISPATCH" },
+    kinds: {
+      approvals: "off",
+      questions: "shadow",
+      code_owner_reviews: "off",
+      deployments: "off",
+    },
+  };
+  writeFileSync(config, JSON.stringify(settings));
+  writeFileSync(postsPath, "");
+  writeFileSync(
+    rowsPath,
+    JSON.stringify(
+      Array.from({ length: 5 }, (_, index) => ({
+        id: `ask-${index}`,
+        kind: "question",
+        issue_key: "FIXTURE-1",
+        created_at: new Date(now).toISOString(),
+      }))
+    )
+  );
+  const ledger = openLedger(ledgerPath);
+  const retries = [
+    ["session_only", "prior session retry"],
+    ["source_unreadable", "first post will be rejected"],
+    ["notice_from_new_kind", "first unknown type"],
+    ["missed_event", "earlier missed event"],
+    ["another_unrecognized_type", "second unknown type"],
+  ];
+  await ledger.appendBatch([
+    newEntry({
+      type: "start",
+      kind: "proxy",
+      state: "running",
+      session,
+      actor: session,
+      at: new Date(now - 6_000).toISOString(),
+      event_cursor: 0,
+      grants: [],
+    }),
+    ...retries.map(([type, message], index) =>
       newEntry({
-        type: "start",
+        type: "report",
         kind: "proxy",
-        state: "running",
+        state: index === 0 ? "reported" : "delivery_failed",
         session,
         actor: session,
-        at: new Date(now - 6_000).toISOString(),
-        event_cursor: 0,
-        grants: [],
+        at: new Date(now - 5_000 + index).toISOString(),
+        failure_type: type,
+        message,
+        attempted_key: `fixture-retry-${index}`,
+        delivery_pending: [index === 0 ? "session" : "owner"],
       })
-    );
-    const retries = [
-      ["session_only", "prior session retry"],
-      ["source_unreadable", "first post will be rejected"],
-      ["notice_from_new_kind", "first unknown type"],
-      ["missed_event", "earlier missed event"],
-      ["another_unrecognized_type", "second unknown type"],
-    ];
-    for (const [index, [type, message]] of retries.entries()) {
-      await ledger.append(
-        newEntry({
-          type: "report",
-          kind: "proxy",
-          state: index === 0 ? "reported" : "delivery_failed",
-          session,
-          actor: session,
-          at: new Date(now - 5_000 + index).toISOString(),
-          failure_type: type,
-          message,
-          attempted_key: `fixture-retry-${index}`,
-          delivery_pending: [index === 0 ? "session" : "owner"],
-        })
-      );
-    }
+    ),
+  ]);
 
-    writeFileSync(
-      join(dir, "agent-secrets"),
-      `#!/bin/bash
-if [[ "$1" == "self" ]]; then
-  printf '%s\\n' '{"grants":[],"pending_requests":[]}'
-  exit 0
-fi
-if [[ "$1" == "DATADOG_HOST_INTAKE=DD_API_KEY" ]]; then
-  cat >/dev/null
-  exit 0
-fi
-case "\${!#}" in
-  /auth/whoami) printf '%s\\n' '{"event_head":"0"}' ;;
-  /api/v1/events/log\\?*) printf '%s\\n' '[]' ;;
-  /api/v1/inbox\\?*) cat "$REPORT_LIMIT_INBOX" ;;
-  *) exit 2 ;;
-esac
-`,
-      { mode: 0o700 }
+  const attestation = attestDispatchFixture(dir, "http://127.0.0.1:32579");
+  const wake = async (at = now) => {
+    const deadline = deadlineFor(started, "the owner proxy wake");
+    const child = Bun.spawn(
+      [process.execPath, "--no-env-file", "--preload", preload, cli, "wake", "--config", config],
+      {
+        cwd: dir,
+        env: {
+          ...bunCacheOff,
+          HOME: dir,
+          PATH: "/usr/bin:/bin",
+          XDG_STATE_HOME: dir,
+          ...attestation,
+          OWNER_PROXY_DOWNTIME_ISSUE: "FIXTURE-8",
+          OMP_SESSION_ID: session,
+          REPORT_LIMIT_INBOX: rowsPath,
+          REPORT_LIMIT_POSTS: postsPath,
+          REPORT_LIMIT_NOW: String(at),
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+        signal: AbortSignal.timeout(Math.max(1, Math.floor(deadline.at - performance.now()))),
+        killSignal: "SIGKILL",
+      }
     );
-    writeFileSync(join(dir, "envoy"), `#!/bin/sh\nprintf '%s\\n' '${session}'\n`, { mode: 0o700 });
-    writeFileSync(
-      join(dir, "dispatch"),
-      `#!/bin/bash
-if [[ "$1" == api && "$3" == /api/v1/issues/FIXTURE-8/events\\?* ]]; then
-  printf '%s\\n' '[{"type":"comment.created","issue_key":"FIXTURE-8","actor":{"kind":"session","id":"${session}","proven":true},"payload":{"body":"owner-proxy example-owner route 00000000-0000-0000-0000-000000000002 FIXTURE-9"}}]'
-  exit 0
-fi
-if [[ "$1" != comment || "$2" != --ref || "$3" != dispatch://FIXTURE-9 ]]; then
-  exit 2
-fi
-body=$(cat)
-first=0
-if [[ ! -s "$REPORT_LIMIT_POSTS" ]]; then first=1; fi
-printf '%s\\000' "$body" >> "$REPORT_LIMIT_POSTS"
-if [[ "$first" == 1 && "$body" == *"first post will be rejected"* ]]; then exit 1; fi
-if [[ "$body" == *omitted* ]]; then exit 1; fi
-`,
-      { mode: 0o700 }
-    );
-
-    const clock = join(dir, "clock.ts");
-    const wake = (at = now) => {
-      writeFileSync(clock, `Date.now = () => ${at};\n`);
-      const result = Bun.spawnSync(
-        [process.execPath, "--preload", clock, cli, "wake", "--config", config],
-        {
-          env: {
-            ...process.env,
-            PATH: `${dir}:/usr/bin:/bin`,
-            XDG_STATE_HOME: dir,
-            ...attestDispatchFixture(dir, "http://127.0.0.1:32579"),
-            OWNER_PROXY_DOWNTIME_ISSUE: "FIXTURE-8",
-            OMP_SESSION_ID: session,
-            REPORT_LIMIT_INBOX: rowsPath,
-            REPORT_LIMIT_POSTS: postsPath,
-          },
-        }
-      );
-      if (result.exitCode !== 0)
-        throw new Error(result.stdout.toString() + result.stderr.toString());
-      return JSON.parse(result.stdout.toString());
-    };
-    const posts = () => readFileSync(postsPath, "utf8").split("\0").filter(Boolean);
-
-    expect(wake()).toMatchObject({ sources: { questions: { ok: true, count: 5 } } });
-    expect(posts()).toEqual([
-      expect.stringContaining("first post will be rejected"),
-      expect.stringContaining("first unknown type"),
-      expect.stringContaining("earlier missed event"),
+    const [code, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
     ]);
-    const records = await ledger.readDays();
-    expect(
-      records.filter((entry) => entry.type === "report" && typeof entry.failure_item === "string")
-    ).toHaveLength(5);
-    const unknown = records.findLast((entry) => entry.failure_type === "another_unrecognized_type");
-    expect(unknown?.delivery_pending).toEqual([]);
-    expect(unknown?.delivery_omitted).toBe(true);
-    const journalPath = join(dir, "legion", "owner-proxy", "reports.jsonl");
-    const receipts = () =>
-      readFileSync(journalPath, "utf8")
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line));
-    expect(receipts().filter((row) => row.type === "report_post_refused")).toHaveLength(6);
+    if (code !== 0) throw new Error(`owner-proxy wake exited ${code}\n${stdout}${stderr}`);
+    return JSON.parse(stdout);
+  };
+  const posts = () =>
+    readFileSync(postsPath, "utf8")
+      .trimEnd()
+      .split("\n")
+      .filter(Boolean)
+      .map((line): WirePost => JSON.parse(line));
 
-    expect(wake(now + 5 * 60_000)).toMatchObject({
-      sources: { questions: { ok: true, count: 5 } },
-    });
-    expect(
-      receipts().filter(
-        ({ type }) => type.startsWith("report_omission") || type === "report_posts_omitted"
-      )
-    ).toEqual([
-      expect.objectContaining({ type: "report_posts_omitted", count: 6 }),
-      expect.objectContaining({ type: "report_omission_post_failed", count: 6 }),
-    ]);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+  expect(await wake()).toMatchObject({ sources: { questions: { ok: true, count: 5 } } });
+  const written = posts();
+  const messages = written.map(({ request }) => JSON.parse(request).body as string);
+  expect(written[0]?.key).toMatch(/^owner-proxy:[a-f0-9]{64}$/);
+  expect(messages).toEqual([
+    expect.stringContaining("first post will be rejected"),
+    expect.stringContaining("first unknown type"),
+    expect.stringContaining("earlier missed event"),
+  ]);
+  const records = await ledger.readDays();
+  expect(
+    records.filter((entry) => entry.type === "report" && typeof entry.failure_item === "string")
+  ).toHaveLength(5);
+  const unknown = records.findLast((entry) => entry.failure_type === "another_unrecognized_type");
+  expect(unknown?.state).toBe("observed");
+  expect(messages[2]).toContain("second unknown type");
+  for (const { failure_item } of records.filter(
+    (entry) => typeof entry.failure_item === "string"
+  )) {
+    expect(messages[2]).toContain(failure_item as string);
   }
-}, 90_000);
+  const journalPath = join(dir, "legion", "owner-proxy", "reports.jsonl");
+  const receipts = () =>
+    readFileSync(journalPath, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+  expect(receipts().filter((row) => row.type === "report_post_refused")).toEqual([]);
+
+  const nextWake = now + 5 * 60_000;
+  const fresh = [
+    { item: "dispatch://FIXTURE-10/ask/fresh-a", message: "Fresh judgment failure A" },
+    { item: "dispatch://FIXTURE-11/ask/fresh-b", message: "Fresh judgment failure B" },
+  ];
+  writeFileSync(config, JSON.stringify({ ...settings, report_ceiling: 1 }));
+  await ledger.appendBatch(
+    fresh.map(({ item, message }, index) =>
+      newEntry({
+        type: "report",
+        kind: "proxy",
+        state: "delivery_failed",
+        session,
+        actor: session,
+        at: new Date(nextWake - 2 + index).toISOString(),
+        failure_type: "cannot_judge",
+        failure_item: item,
+        message,
+        attempted_key: `fixture-fresh-${index}`,
+        delivery_pending: ["owner"],
+      })
+    )
+  );
+  expect(await wake(nextWake)).toMatchObject({
+    sources: { questions: { ok: true, count: 5 } },
+  });
+  const posted = posts();
+  expect(posted).toEqual([
+    ...written,
+    written[0],
+    expect.objectContaining({
+      path: "/api/v1/issues/FIXTURE-9/comments",
+      key: expect.stringMatching(/^owner-proxy:[a-f0-9]{64}$/),
+    }),
+  ]);
+  const freshPost = posted.at(-1);
+  expect(written.map(({ key }) => key)).not.toContain(freshPost?.key);
+  for (const { item, message } of fresh) {
+    expect(freshPost?.request).toContain(item);
+    expect(freshPost?.request).toContain(message);
+  }
+  const saved = await ledger.readDays();
+  for (const key of [written[2]?.key, freshPost?.key]) {
+    const batch = saved.findLast(
+      (entry) => entry.failure_type === "failure_summary" && entry.delivery_key === key
+    );
+    expect(batch).toMatchObject({
+      owner_delivered: true,
+      owner_receipt: expect.any(String),
+      delivery_pending: [],
+    });
+  }
+  expect(receipts().filter(({ type }) => type === "report_posts_omitted")).toEqual([]);
+});

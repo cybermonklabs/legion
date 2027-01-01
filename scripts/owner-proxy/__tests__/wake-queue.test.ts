@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { planQueue, type QueueItem } from "../../../skills/owner-proxy/scripts/lib/wake-queue.ts";
+import {
+  judgeActivity,
+  planQueue,
+  type QueueItem,
+} from "../../../skills/owner-proxy/scripts/lib/wake-queue.ts";
 
 const minute = 60_000;
 const epoch = Date.parse("2026-12-29T10:00:00Z");
@@ -26,6 +30,40 @@ describe("wake queue", () => {
 
     expect(queue.work.map(({ id }) => id)).toEqual(["older", "newer"]);
     expect(queue.ready).toEqual([{ id: "older", slot: 1, freeAt: time(11) }]);
+  });
+
+  test("a renewed owner wait releases the preceding judge's occupied slot", () => {
+    const claim = {
+      id: "approval claim",
+      type: "judging",
+      kind: "approvals",
+      item: "dispatch://TEST-42/ask/approval",
+      revision: "same document",
+      request_seq: 1,
+      at: new Date(time(0)).toISOString(),
+      judge_session: "earlier judge",
+      slot: 1,
+    };
+    const sealed = {
+      ...claim,
+      id: "sealed approval",
+      type: "verdict_before",
+      at: new Date(time(4)).toISOString(),
+    };
+    const held = {
+      ...claim,
+      id: "owner hold",
+      type: "owner_wait",
+      request_seq: 2,
+      at: new Date(time(8)).toISOString(),
+      judge_session: "new request",
+    };
+    const others = busy(0, [null, null, null, null]).filter(({ slot }) => slot !== 1);
+    const next = [item("next", 3)];
+    const ready = (records: (typeof claim)[]) =>
+      planQueue(next, [...others, ...judgeActivity(records).values()], time(10)).ready;
+    expect(ready([claim, sealed])).toEqual([]);
+    expect(ready([claim, sealed, held])).toEqual([{ id: "next", slot: 1, freeAt: time(8) }]);
   });
 
   test("uses arrival when a slot was already free", () => {

@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/eventidtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/functionlist"
@@ -40,8 +43,15 @@ func TestTheMigrationsFunctionListIsTheMigrations(t *testing.T) {
 
 func TestTheFunctionListIsTheMigratedDatabases(t *testing.T) {
 	t.Parallel()
+	var parserCompile errgroup.Group
+	parserCompile.Go(func() error { return eventidtest.Walk("select 1", eventidtest.Visitor{}) })
+	t.Cleanup(func() { _ = parserCompile.Wait() })
 	db := openMigratedTestStore(t, latestVersion)
-	for _, difference := range functionListDifferences(t, db.Pool, migrationFunctions(t, "")) {
+	list := migrationFunctions(t, "")
+	if err := parserCompile.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	for _, difference := range functionListDifferences(t, db.Pool, list) {
 		t.Error(difference)
 	}
 }
@@ -49,22 +59,25 @@ func TestTheFunctionListIsTheMigratedDatabases(t *testing.T) {
 func TestAFunctionMadeByAnExecuteDiffersFromTheList(t *testing.T) {
 	t.Parallel()
 	db := openMigratedTestStore(t, latestVersion)
-	for _, row := range []struct{ name, create, want string }{
+	for _, row := range []struct{ name, function, create, want string }{
 		{
-			name: "a reading function replaced by a writing one",
+			name:     "a reading function replaced by a writing one",
+			function: "request_keys_wire_answer",
 			create: `create or replace function request_keys_wire_answer() returns trigger language plpgsql as $f$
 				begin insert into request_key_steps values (new.login); return new; end $f$`,
 			want: "request_keys_wire_answer: the list says Read, the database Write",
 		},
 		{
-			name:   "a writing overload of a reading function",
-			create: `create function request_keys_wire_answer(n int) returns int language sql as $f$delete from things returning n$f$`,
-			want:   "request_keys_wire_answer: the list says Read, the database Write",
+			name:     "a writing overload of a reading function",
+			function: "request_keys_wire_answer",
+			create:   `create function request_keys_wire_answer(n int) returns int language sql as $f$delete from things returning n$f$`,
+			want:     "request_keys_wire_answer: the list says Read, the database Write",
 		},
 		{
-			name:   "a function that the list lacks",
-			create: `create function fixture_unlisted() returns int language sql as $f$select 1$f$`,
-			want:   "fixture_unlisted: the list lacks it, the database Read",
+			name:     "a function that the list lacks",
+			function: "fixture_unlisted",
+			create:   `create function fixture_unlisted() returns int language sql as $f$select 1$f$`,
+			want:     "fixture_unlisted: the list lacks it, the database Read",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -74,22 +87,23 @@ func TestAFunctionMadeByAnExecuteDiffersFromTheList(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer tx.Rollback(t.Context())
-			if _, err := tx.Exec(t.Context(), fixture); err != nil {
+			if _, err := pgxConnOf(tx).Exec(t.Context(), fixture); err != nil {
 				t.Fatal(err)
 			}
-			if got := functionListDifferences(t, tx, migrationFunctions(t, fixture)); !slices.Equal(got, []string{row.want}) {
+			if got := functionListDifferences(t, tx, migrationFunctions(t, fixture), row.function); !slices.Equal(got, []string{row.want}) {
 				t.Errorf("differences %q, want %q", got, row.want)
 			}
 		})
 	}
 }
 
-func functionListDifferences(t *testing.T, db Queryer, list map[string]Class) []string {
+func functionListDifferences(t *testing.T, db Queryer, list map[string]Class, only ...string) []string {
 	t.Helper()
 	rows, err := db.Query(t.Context(), `
 		select proname::text as name, pg_get_functiondef(oid) as definition from pg_proc
 		where pronamespace = 'public'::regnamespace and prokind in ('f', 'p')
-		  and not exists (select from pg_depend where classid = 'pg_proc'::regclass and objid = pg_proc.oid and deptype = 'e')`)
+		  and (cardinality($1::text[]) = 0 or proname = any($1))
+		  and not exists (select from pg_depend where classid = 'pg_proc'::regclass and objid = pg_proc.oid and deptype = 'e')`, append([]string{}, only...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,13 +111,26 @@ func functionListDifferences(t *testing.T, db Queryer, list map[string]Class) []
 	if err != nil {
 		t.Fatal(err)
 	}
+	classes := make([]Class, len(functions))
+	var nested sync.Map
+	var reading errgroup.Group
+	reading.SetLimit(runtime.GOMAXPROCS(0))
+	for i, function := range functions {
+		reading.Go(func() error {
+			class, err := definitionClass(function.Definition, list, &nested)
+			if err != nil {
+				return fmt.Errorf("read %s: %w", function.Name, err)
+			}
+			classes[i] = class
+			return nil
+		})
+	}
+	if err := reading.Wait(); err != nil {
+		t.Fatal(err)
+	}
 	database := make(map[string]Class)
-	for _, function := range functions {
-		class, err := definitionClass(function.Definition, list)
-		if err != nil {
-			t.Fatalf("read %s: %v", function.Name, err)
-		}
-		database[function.Name] = max(database[function.Name], class)
+	for i, function := range functions {
+		database[function.Name] = max(database[function.Name], classes[i])
 	}
 	var differences []string
 	for name, class := range database {
@@ -114,7 +141,7 @@ func functionListDifferences(t *testing.T, db Queryer, list map[string]Class) []
 		}
 	}
 	for name, listed := range list {
-		if _, held := database[name]; !held {
+		if _, held := database[name]; !held && (len(only) == 0 || slices.Contains(only, name)) {
 			differences = append(differences, fmt.Sprintf("%s: the list says %v, the database lacks it", name, listed))
 		}
 	}
@@ -122,10 +149,17 @@ func functionListDifferences(t *testing.T, db Queryer, list map[string]Class) []
 	return differences
 }
 
-func definitionClass(definition string, list map[string]Class) (Class, error) {
+var errDefinitionWrites = errors.New("the definition writes")
+
+type nestedClass struct {
+	class Class
+	err   error
+}
+
+func definitionClass(definition string, list map[string]Class, nested *sync.Map) (Class, error) {
 	class := Read
 	err := eventidtest.Walk(definition, eventidtest.Visitor{
-		SQLNode: func(kind string, body json.RawMessage, _ string, _ int) error {
+		SQLNode: func(kind string, body json.RawMessage, _ string) error {
 			switch kind {
 			case "FuncCall":
 				fields, _ := eventidtest.ObjectFields(body)
@@ -134,22 +168,64 @@ func definitionClass(definition string, list map[string]Class) (Class, error) {
 					return fmt.Errorf("a call with no name: %s", body)
 				}
 				class = max(class, sqlclass.Call(eventidtest.RawStringValue(names[len(names)-1]), func(name string) Class { return list[name] }))
+				if class == Write {
+					return errDefinitionWrites
+				}
 			case "LockingClause", "LockStmt":
 				class = max(class, Lock)
 			case "CreateFunctionStmt", "ReturnStmt", "SelectStmt", "VariableSetStmt", "VariableShowStmt":
 			default:
 				if strings.HasSuffix(kind, "Stmt") {
 					class = Write
+					return errDefinitionWrites
 				}
 			}
 			return nil
 		},
 		DynamicSQL: func(eventidtest.DynamicEvent) error {
 			class = Write
-			return nil
+			return errDefinitionWrites
+		},
+		NestedSQL: func(sql string, walk func() error) error {
+			read, held := nested.Load(sql)
+			if !held {
+				outer := class
+				class = Read
+				err := walk()
+				read, class = nestedClass{class, err}, outer
+				nested.Store(sql, read)
+			}
+			text := read.(nestedClass)
+			class = max(class, text.class)
+			return text.err
 		},
 	})
+	if errors.Is(err, errDefinitionWrites) {
+		return Write, nil
+	}
 	return class, err
+}
+
+func TestFunctionsThatHoldOneTextHaveItsClass(t *testing.T) {
+	t.Parallel()
+	var nested sync.Map
+	for _, row := range []struct {
+		body string
+		want Class
+	}{
+		{"delete from things;", Write},
+		{"execute 'delete from things';", Write},
+		{"perform pg_advisory_xact_lock(1);", Lock},
+		{"new.seen := exists (select from things for update);", Lock},
+		{"new.seen := exists (select from things);", Read},
+	} {
+		for _, name := range []string{"first", "second"} {
+			definition := "create function " + name + "() returns trigger language plpgsql as $f$ begin " + row.body + " return new; end $f$"
+			if class, err := definitionClass(definition, nil, &nested); err != nil || class != row.want {
+				t.Errorf("the %s function of %q: %v, %v, want %v", name, row.body, class, err, row.want)
+			}
+		}
+	}
 }
 
 func TestTheFunctionListReadsEveryDefinitionForm(t *testing.T) {

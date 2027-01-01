@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
-	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
@@ -15,23 +13,6 @@ import (
 )
 
 var movedParentsShareLine = regexp.MustCompile(`(?m)^census: sizing share kind=block_parent_moved moved_by=\S+ writes_in_window=\d+ share_of_tuples=\S+ versions_read=(\d+) versions_unreadable=(\d+)`)
-
-func subcommandOf(t *testing.T, binary, databaseURL string, args ...string) (int, string) {
-	t.Helper()
-	home := t.TempDir()
-	command := exec.Command(binary, args...)
-	command.Dir = home
-	command.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home, "DATABASE_URL=" + databaseURL, "DISPATCH_NATS_DISABLED=1"}
-	out, err := command.CombinedOutput()
-	var exit *exec.ExitError
-	switch {
-	case errors.As(err, &exit):
-		return exit.ExitCode(), string(out)
-	case err != nil:
-		t.Fatalf("run %v: %v\n%s", args, err, out)
-	}
-	return 0, string(out)
-}
 
 func TestTheSizingCensusCountsADeclaredNewerVersionUnreadable(t *testing.T) {
 	t.Parallel()
@@ -105,8 +86,8 @@ func TestTheSizingCensusCountsADeclaredNewerVersionUnreadable(t *testing.T) {
 				t.Fatalf("declare version 2's schema version: %v", err)
 			}
 
-			code, out := subcommandOf(t, binary, database.Pool.Config().ConnString(), "census", "--store", "--sizing")
-			if code == 2 || !strings.Contains(out, "\ncensus: sizing ok\n") {
+			code, out := runDispatchCommand(t, binary, database.Pool.Config().ConnString(), "census", "--store", "--sizing")
+			if code == 2 || !strings.Contains(out+"\n", "\ncensus: sizing ok\n") {
 				t.Fatalf("census --store --sizing exited %d without its growth pass's `census: sizing ok`, want the census taken:\n%s", code, out)
 			}
 			match := movedParentsShareLine.FindStringSubmatch(out)

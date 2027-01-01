@@ -1,16 +1,22 @@
 import { isDeepStrictEqual } from "node:util";
 import { captureCommand } from "./commands.ts";
 import { KINDS, type Kind, type ProxyConfig } from "./config.ts";
-import { modeForGrantRequests } from "./config-mode.ts";
+import {
+  githubGrantCredential,
+  githubGrantOrganizations,
+  modeForGrantRequests,
+} from "./config-mode.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
 import { planGrants, requestGrant } from "./lifecycle-grants.ts";
+import { readProjectRepositories } from "./lifecycle-projects.ts";
 import { type GrantReceipt, grantRequestsFor, liveGrants } from "./lifecycle-status.ts";
 import type { WakeState } from "./wake-state.ts";
 
 const DAY_MS = 24 * 60 * 60_000;
 const TIMEOUT_MS = 30_000;
 const run = (command: string[]) => captureCommand(command, { timeoutMs: TIMEOUT_MS });
+const githubKinds = ["code_owner_reviews", "deployments"] as const;
 
 export function configuredDispatchDecide(kind: "approvals" | "questions", config?: ProxyConfig) {
   return (
@@ -23,7 +29,7 @@ function expires(grant: GrantReceipt): number {
   return grant.expires_at === null ? Infinity : Date.parse(grant.expires_at);
 }
 
-async function usableGrant(grants: GrantReceipt[]) {
+async function usableGrant(grants: GrantReceipt[], permission: "read" | "write") {
   let unavailable = false;
   let refused: { grant: GrantReceipt; detail: string } | undefined;
   for (const grant of grants.sort((a, b) => expires(b) - expires(a))) {
@@ -33,7 +39,7 @@ async function usableGrant(grants: GrantReceipt[]) {
       grant.grant_id,
       `${grant.secret}=OWNER_PROXY_GRANT_CHECK`,
       "--reason",
-      "Check the owner proxy's write grant before scheduling work.",
+      `Check the owner proxy's ${permission} grant before scheduling work.`,
       "--",
       "/bin/true",
     ]);
@@ -60,6 +66,9 @@ export async function refreshWriteGrants(
   const holds: Partial<Record<Kind, string>> = {};
   const usable: Record<string, string> = {};
   const expiries: Record<string, string | null> = {};
+  const readGrants: Record<string, string> = {};
+  const readExpiries: Record<string, string | null> = {};
+  let repos: Readonly<Record<string, string>> = {};
   const denied: Array<{
     secret: string;
     reason: string;
@@ -73,6 +82,9 @@ export async function refreshWriteGrants(
       isDeepStrictEqual(holds, previous.write_holds) &&
       isDeepStrictEqual(usable, previous.write_grants) &&
       isDeepStrictEqual(expiries, previous.write_grant_expiries) &&
+      isDeepStrictEqual(readGrants, previous.read_grants) &&
+      isDeepStrictEqual(readExpiries, previous.read_grant_expiries) &&
+      isDeepStrictEqual(repos, previous.github_project_repositories) &&
       isDeepStrictEqual(latest, previous.last_live_grants)
     )
       return;
@@ -84,12 +96,25 @@ export async function refreshWriteGrants(
       write_holds: holds,
       write_grants: usable,
       write_grant_expiries: expiries,
+      read_grants: readGrants,
+      read_grant_expiries: readExpiries,
+      github_project_repositories: repos,
       last_live_grants: latest,
     });
   };
-  let repos: Readonly<Record<string, string>>;
   try {
     repos = await readProjects();
+    if (
+      typeof config.credentials.github === "object" &&
+      !Object.values(config.projects).some(({ kinds }) =>
+        githubKinds.some((kind) => kinds?.[kind] !== undefined)
+      ) &&
+      githubKinds.some(
+        (kind) => mode(kind) === "decide" && githubGrantOrganizations(config, kind).size > 1
+      )
+    ) {
+      repos = await readProjectRepositories();
+    }
   } catch (error) {
     const reason = `Write grant scope could not be read: ${String(error)}`;
     for (const kind of KINDS) holds[kind] = reason;
@@ -102,30 +127,70 @@ export async function refreshWriteGrants(
     return;
   }
   const plan = planGrants(config, mode, repos, records);
+  const githubReaders = new Map<string, Kind>();
+  for (const kind of githubKinds) {
+    for (const organization of githubGrantOrganizations(config, kind)) {
+      const writer = githubGrantCredential(config, "write", organization);
+      const reader = githubGrantCredential(config, "read", organization);
+      if (writer && reader && plan.get(writer)?.writeKinds.has(kind)) {
+        githubReaders.set(reader, kind);
+      }
+    }
+  }
   const observed = await liveGrants(start, records, plan.size > 0, state.runtime.session);
   const now = state.runtime.now.valueOf();
   const receipts = observed.grants?.filter((grant) => expires(grant) > now) ?? [];
   const checked = new Map<string, GrantReceipt>();
+  const checkedReads = new Map<string, GrantReceipt>();
   for (const [secret, { writeKinds }] of plan) {
-    if (writeKinds.size === 0) continue;
+    const writeKind = [...writeKinds][0];
+    const readKind = githubReaders.get(secret);
+    if (!writeKind && !readKind) continue;
     const candidates = receipts.filter((grant) => grant.secret === secret);
-    const { grant, unavailable, refused } = await usableGrant(candidates);
-    if (grant) {
-      checked.set(secret, grant);
-      latest[secret] = grant.grant_id;
-      usable[secret] = grant.grant_id;
-      expiries[secret] = grant.expires_at;
-      continue;
+    const write = writeKind
+      ? await usableGrant(
+          candidates.filter(({ permissions }) => permissions.includes("write")),
+          "write"
+        )
+      : undefined;
+    const read = readKind
+      ? write?.grant?.permissions.includes("read")
+        ? write
+        : await usableGrant(
+            candidates.filter(({ permissions }) => permissions.includes("read")),
+            "read"
+          )
+      : undefined;
+    if (write?.grant) {
+      checked.set(secret, write.grant);
+      latest[secret] = write.grant.grant_id;
+      usable[secret] = write.grant.grant_id;
+      expiries[secret] = write.grant.expires_at;
     }
+    if (read?.grant) {
+      checkedReads.set(secret, read.grant);
+      if (!write?.grant) latest[secret] = read.grant.grant_id;
+      readGrants[secret] = read.grant.grant_id;
+      readExpiries[secret] = read.grant.expires_at;
+    }
+    const deniedWrite = write && !write.grant;
+    const failure = deniedWrite ? write : read && !read.grant ? read : undefined;
+    const kind = deniedWrite ? writeKind : readKind;
+    if (!kind || !failure) continue;
+    const permission = deniedWrite ? "write" : "read";
+    const { refused, unavailable } = failure;
     const unknown = observed.grants === null || unavailable;
     const reason = unknown
-      ? `Could not verify the write grant for ${secret}`
-      : `No usable write grant for ${secret}${refused?.detail ? `: ${refused.detail}` : ""}`;
-    for (const kind of writeKinds) holds[kind] = reason;
-    const kind = [...writeKinds][0];
-    if (kind) denied.push({ secret, reason, kind, unknown, predecessor: refused?.grant.grant_id });
+      ? `Could not verify the ${permission} grant for ${secret}`
+      : `No usable ${permission} grant for ${secret}${refused?.detail ? `: ${refused.detail}` : ""}`;
+    if (deniedWrite) {
+      for (const dispatchKind of ["approvals", "questions"] as const) {
+        if (writeKinds.has(dispatchKind)) holds[dispatchKind] = reason;
+      }
+    }
+    denied.push({ secret, reason, kind, unknown, predecessor: refused?.grant.grant_id });
   }
-  if (checked.size || denied.length || previous) await persist();
+  if (checked.size || checkedReads.size || denied.length || previous) await persist();
   if (!observed.grants) {
     await state.report({
       type: "grant_unavailable",
@@ -154,7 +219,11 @@ export async function refreshWriteGrants(
   }
   for (const [secret, grant] of longest) {
     const write = plan.get(secret)?.writeKinds.size;
-    const live = write ? checked.get(secret) : grant;
+    const live = write
+      ? checked.get(secret)
+      : githubReaders.has(secret)
+        ? checkedReads.get(secret)
+        : grant;
     if (!live || expires(live) - now >= DAY_MS) continue;
     const renewal = write ? await renew(secret, live.grant_id, live.grant_id) : "";
     await state.report({

@@ -1,8 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7401
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7401
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/kvwatch dispatch://INFRA-7401
-//envoyboundary:allow handle bus.Client.Connection dispatch://INFRA-7401
-//envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7401
 package delivery
 
 import (
@@ -35,6 +30,10 @@ const (
 	recordWatchLastRetry  = 30 * time.Second
 )
 
+func recordWatchBackoff() *duty.Backoff {
+	return &duty.Backoff{First: recordWatchFirstRetry, Max: recordWatchLastRetry}
+}
+
 const recordWatchForgetEvery = time.Hour
 
 type recordWatch struct {
@@ -45,7 +44,7 @@ type recordWatch struct {
 }
 
 func (w *recordWatch) run(ctx context.Context) {
-	backoff := duty.Backoff{First: recordWatchFirstRetry, Max: recordWatchLastRetry}
+	backoff := recordWatchBackoff()
 	wait := backoff.Next()
 	failing := ""
 	for {
@@ -104,13 +103,11 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 		eventline.APIError("recordWatch.watch", "CONSUMER.DELETE", watcher.Stop())
 		go bus.DrainWatcher(watcher)
 	}()
-	seen, err := refillRecordFacts(ctx, kv)
+	seen, err := refillRecordFacts(ctx, kv, w.tuning.clock)
 	if err != nil {
 		return err
 	}
-	if hook := w.tuning.recordWatchAttached.Load(); hook != nil {
-		(*hook)()
-	}
+	w.tuning.runAfterRecordWatchAttach()
 	if err := markOpenHeads(ctx, w.pool); err != nil {
 		return err
 	}
@@ -152,7 +149,7 @@ var recordWatchWrite = `
 	` + recordedPullRequestOwed("$5::boolean")
 
 func recordedPullRequestOwed(gate string) string {
-	return `select check_states_owe_pull_request(owed.repo, owed.number) from (
+	return `select check_states_owe_ci_pull_request(owed.repo, owed.number) from (
 		select $1::text as repo, $2::integer as number where ` + gate + `
 		union all
 		select h.repo, h.number from pull_request_heads h
@@ -225,10 +222,10 @@ func runsDigest(runs map[string][]cistore.Check) uint64 {
 	return digest
 }
 
-func refillRecordFacts(ctx context.Context, kv bus.KeyValue) (recordFacts, error) {
+func refillRecordFacts(ctx context.Context, kv bus.KeyValue, idleClock intakeClock) (recordFacts, error) {
 	reading, stop := context.WithCancel(ctx)
 	defer stop()
-	watcher, err := kv.WatchKeys(reading, recordWatchKeys, jetstream.IgnoreDeletes())
+	watcher, err := kv.WatchKeys(reading, recordWatchKeys)
 	if err != nil {
 		return nil, fmt.Errorf("read the CI records' suites: %w", err)
 	}
@@ -237,16 +234,24 @@ func refillRecordFacts(ctx context.Context, kv bus.KeyValue) (recordFacts, error
 		go bus.DrainWatcher(watcher)
 	}()
 	seen := recordFacts{}
+	silent := idleClock.NewTimer(kvwatch.BackoffScanIdleTimeout)
+	defer silent.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-silent.C():
+			return nil, fmt.Errorf("the read of the CI records' suites delivered nothing for %s before its end marker: %w", kvwatch.BackoffScanIdleTimeout, kvwatch.ErrScanTimedOut)
 		case entry, open := <-watcher.Updates():
 			if !open {
 				return nil, errors.New("the read of the CI records' suites ended before it had read every record")
 			}
 			if entry == nil {
 				return seen, nil
+			}
+			silent.Reset(kvwatch.BackoffScanIdleTimeout)
+			if entry.Operation() != jetstream.KeyValuePut {
+				continue
 			}
 			if st, kept, err := cistore.DecodeState(kvwatch.JetStreamEntry(entry)); err == nil && kept {
 				seen.see(entry.Key(), st, entry.Created())

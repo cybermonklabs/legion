@@ -13,7 +13,7 @@ export function ownerProxyWorker(
   env: Record<string, string>,
   fixture: "heartbeat" | "source-reports"
 ) {
-  let pending: PromiseWithResolvers<Reply> | undefined;
+  let pending: ReturnType<typeof Promise.withResolvers<Reply>> | undefined;
   let ended: Error | undefined;
   const child = Bun.spawn(
     [process.execPath, "--no-install", "--no-env-file", fileURLToPath(import.meta.url), fixture],

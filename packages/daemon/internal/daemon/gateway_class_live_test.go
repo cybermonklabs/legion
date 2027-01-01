@@ -1286,14 +1286,20 @@ func (r *markLive) base() string { return "http://127.0.0.1:" + strconv.Itoa(r.c
 func (r *markLive) state(t *testing.T) api.State {
 	t.Helper()
 	client := &http.Client{Timeout: 10 * time.Second}
-	response, err := operatorGet(context.Background(), client, r.base()+"/legion/v1/state")
-	if err != nil {
-		t.Fatalf("GET /legion/v1/state: %v", err)
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
-	if err != nil || response.StatusCode != http.StatusOK {
-		t.Fatalf("GET /legion/v1/state = %d %s (%v)", response.StatusCode, body, err)
+	status, body := untilStateAnswers(t, func() (int, []byte) {
+		response, err := operatorGet(context.Background(), client, r.base()+"/legion/v1/state")
+		if err != nil {
+			t.Fatalf("GET /legion/v1/state: %v", err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("GET /legion/v1/state = %d %s (%v)", response.StatusCode, body, err)
+		}
+		return response.StatusCode, body
+	})
+	if status != http.StatusOK {
+		t.Fatalf("GET /legion/v1/state = %d %s", status, body)
 	}
 	var state api.State
 	if err := json.Unmarshal(body, &state); err != nil {
@@ -1890,7 +1896,7 @@ type gatewayClassBoard struct {
 }
 
 func (b gatewayClassBoard) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	if req.Method != http.MethodGet || !strings.HasPrefix(req.URL.Path, "/api/v1/issues") && !strings.HasPrefix(req.URL.Path, "/api/v2/issues/") {
+	if req.Method != http.MethodGet || !strings.HasPrefix(req.URL.Path, "/api/v2/issues") {
 		b.board.ServeHTTP(w, req)
 		return
 	}
@@ -1918,6 +1924,7 @@ func (b gatewayClassBoard) rewrite(decoded any) {
 		if _, ok := value["resolved_repo"]; ok {
 			value["resolved_repo"] = b.repo
 		}
+		b.rewrite(value["items"])
 	case []any:
 		for _, item := range value {
 			b.rewrite(item)

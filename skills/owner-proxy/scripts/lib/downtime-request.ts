@@ -6,7 +6,6 @@ import {
   dispatchCreateKey,
   getOk,
 } from "./commands.ts";
-import { recordDispatchCommittedUnattributed } from "./dispatch-committed-unattributed.ts";
 import { isDispatchCreateReplayable } from "./dispatch-create-attempt.ts";
 import { DispatchCreateRefused, decodeDispatchCreateOutcome } from "./dispatch-create-outcome.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
@@ -15,6 +14,7 @@ import { proxySession, type ReportConfig } from "./failure-report.ts";
 import { field, stringField } from "./json.ts";
 import type { Ledger } from "./ledger.ts";
 import { reportUnknownDispatchCreate } from "./report-unknown-create.ts";
+import { appendRunReportOnce } from "./run-report-file.ts";
 
 const metadata =
   "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token";
@@ -208,15 +208,33 @@ async function writeMarker(
   const verifyCommit = async () => {
     if (await verify()) return;
     if (write.state === "committed") {
-      await recordDispatchCommittedUnattributed(ledger, {
-        key,
-        item: `dispatch://${issue}`,
-        operation: "lifecycle_marker",
-        session,
-      });
       const item = `dispatch://${issue}`;
-      if (action !== "stop") await reportUnknownDispatchCreate(config, { key, target: item, committed: true });
-      throw new DispatchCreateCommittedUnattributed(`Dispatch did not show the proven ${action} marker`);
+      const failureType = "dispatch_committed_unattributed";
+      const prior = records.find(
+        (row) => row.failure_type === failureType && row.failure_key === key
+      );
+      const audit =
+        prior ??
+        (await ledger.append(
+          newEntry({
+            type: "report",
+            kind: "proxy",
+            session,
+            actor: session,
+            state: "committed_unattributed",
+            failure_type: failureType,
+            failure_key: key,
+            failure_item: item,
+            write_operation: "lifecycle_marker",
+            downtime_marker: write,
+          })
+        ));
+      await appendRunReportOnce({ ...audit, failure_key: key });
+      if (action !== "stop")
+        await reportUnknownDispatchCreate(config, { key, target: item, committed: true });
+      throw new DispatchCreateCommittedUnattributed(
+        `Dispatch did not show the proven ${action} marker`
+      );
     }
     throw new Error(`Dispatch did not show the proven ${action} marker`);
   };

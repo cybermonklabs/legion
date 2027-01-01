@@ -1,8 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Mode } from "./config.ts";
-import { type ProxyEntry, utcTime } from "./entry.ts";
+import { isLifecycleEntry, type ProxyEntry, utcTime } from "./entry.ts";
 import { asObject } from "./json.ts";
 import type { Revision } from "./judge-packet.ts";
+import { requestMicros } from "./judge-request.ts";
+import type { JudgeReplayGuidance } from "./judge-spec-guidance.ts";
 
 export { stopIsCurrent } from "./ledger.ts";
 
@@ -16,6 +18,8 @@ export interface JudgeWork {
   entry_id: string | null;
   revision: Revision;
   arrived: string | null;
+  revision_arrived?: string;
+  request_seq?: number;
   observed_at?: string;
   observation_source?: string;
   free_at: string | null;
@@ -34,6 +38,8 @@ export interface JudgeJob {
   started: string;
   standalone: boolean;
   standaloneLedgerBase?: string;
+  sealedPacketLost?: true;
+  replayGuidance?: JudgeReplayGuidance;
 }
 
 export function readWork(value: unknown): JudgeWork {
@@ -48,6 +54,18 @@ export function readWork(value: unknown): JudgeWork {
     throw new Error("The item has no supported judge kind");
   }
   const { kind, item, entry_id, revision, arrived, free_at, project, mode, slot, packetDir } = raw;
+  const { revision_arrived, request_seq } = raw;
+  if (
+    (revision_arrived !== undefined &&
+      (typeof revision_arrived !== "string" || requestMicros(revision_arrived) === undefined)) ||
+    (request_seq !== undefined &&
+      (kind !== "approvals" ||
+        typeof request_seq !== "number" ||
+        !Number.isSafeInteger(request_seq) ||
+        request_seq < 1))
+  ) {
+    throw new Error("The judge work item has an invalid Dispatch request binding");
+  }
   if (
     typeof item !== "string" ||
     typeof project !== "string" ||
@@ -93,6 +111,8 @@ export function readWork(value: unknown): JudgeWork {
     project,
     mode,
     arrived: arrived === null ? null : utcTime(arrived, "arrived"),
+    ...(revision_arrived === undefined ? {} : { revision_arrived }),
+    ...(request_seq === undefined ? {} : { request_seq }),
     ...(observed && {
       observed_at: observed.observed_at,
       observation_source: observed.observation_source as string,
@@ -105,6 +125,7 @@ export function readWork(value: unknown): JudgeWork {
 
 export function matchesWork(entry: ProxyEntry, work: JudgeWork) {
   return (
+    isLifecycleEntry(entry) &&
     entry.kind === work.kind &&
     entry.item === work.item &&
     isDeepStrictEqual(entry.revision, work.revision)
@@ -119,6 +140,8 @@ export function judgeFields(job: JudgeJob): Record<string, unknown> {
     project,
     mode,
     arrived,
+    revision_arrived,
+    request_seq,
     observed_at,
     observation_source,
     free_at,
@@ -131,6 +154,8 @@ export function judgeFields(job: JudgeJob): Record<string, unknown> {
     project,
     mode,
     arrived,
+    revision_arrived,
+    request_seq,
     observed_at,
     observation_source,
     free_at,

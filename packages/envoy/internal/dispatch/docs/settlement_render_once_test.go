@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -12,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -132,7 +135,7 @@ func TestSettlementVersionsTheTreeOfAStampThatMintedNothing(t *testing.T) {
 	requireLatestVersionMarkdown(t, service, artifactID, markdown)
 }
 
-func stampFixture(t *testing.T) (*Service, string, model.Ask, model.Actor) {
+func stampFixture(t *testing.T) (*Service, string, asks.Ask, model.Actor) {
 	t.Helper()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
@@ -151,7 +154,7 @@ func stampFixture(t *testing.T) (*Service, string, model.Ask, model.Actor) {
 	return service, artifactID, ask, bob
 }
 
-func settleWithAnEditAfterTheFirstRead(t *testing.T, service *Service, artifactID string, ask model.Ask, bob model.Actor, edit func() (release func())) (version int, release func()) {
+func settleWithAnEditAfterTheFirstRead(t *testing.T, service *Service, artifactID string, ask asks.Ask, bob model.Actor, edit func() (release func())) (version int, release func()) {
 	t.Helper()
 	service.afterSettleRead = func(room string) {
 		if room == artifactID && release == nil {

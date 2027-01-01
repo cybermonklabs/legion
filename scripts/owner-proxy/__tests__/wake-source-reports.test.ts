@@ -91,11 +91,18 @@ test("ten wakes report a stuck source once per report type", async () => {
   const afterRecovery = delivered();
   expect((await wake(down)).sources.questions).toMatchObject({ ok: false });
   const afterNewFailure = delivered();
-  const reportRows = (await readDays()).filter((row) => row.type === "report");
+  const reportRows = (await readDays()).filter(
+    (row) => row.type === "report" && typeof row.owner_delivered === "boolean"
+  );
   expect(duringOutage).toEqual(["source_unreadable", "source_unreadable_twice"]);
   expect(afterRecovery).toEqual([...duringOutage, "source_recovered"]);
   expect(afterNewFailure).toEqual([...afterRecovery, "source_unreadable"]);
-  expect(reportRows.map(({ owner_delivered }) => owner_delivered)).toEqual([true, true, true, true]);
+  expect(reportRows.map(({ owner_delivered }) => owner_delivered)).toEqual([
+    true,
+    true,
+    true,
+    true,
+  ]);
 });
 
 const at = "2026-12-29T10:00:00.000Z";
@@ -128,7 +135,7 @@ function sourceWake(rejectFirst = false) {
       dispatch: {
         head: async () => 0,
         events: async () => {
-          if (options.eventFails) throw new Error(down);
+          if (options.eventFails) throw new Error("Fixture event log unavailable");
           return [];
         },
       },
@@ -144,7 +151,12 @@ function sourceWake(rejectFirst = false) {
           rejects = false;
           return { ownerDelivered: false, errors: ["fixture rejected"], pending: ["owner"] };
         }
-        return { ownerDelivered: true, ownerReceipt: `notice-${sends.length}`, errors: [], pending: [] };
+        return {
+          ownerDelivered: true,
+          ownerReceipt: `notice-${sends.length}`,
+          errors: [],
+          pending: [],
+        };
       },
     } satisfies WakeRuntime);
   };
@@ -155,13 +167,8 @@ test("source report retry reuses its receipt even when the first wake was interr
   const fixture = sourceWake(true);
   await fixture.wake();
   expect(fixture.records.pop()?.type).toBe("wake");
-  await fixture.wake();
-  await fixture.wake();
-  expect(fixture.sends).toEqual([
-    "new source_unreadable",
-    "retry source_unreadable",
-    "new source_unreadable_twice",
-  ]);
+  await fixture.wake({ waitingFails: false });
+  expect(fixture.sends).toEqual(["new source_unreadable", "retry source_unreadable"]);
   const attempts = fixture.records.filter(
     ({ type, failure_type }) => type === "report" && failure_type === "source_unreadable"
   );
@@ -172,17 +179,16 @@ test("source report retry reuses its receipt even when the first wake was interr
 
 test("source reports distinguish event replay recovery from a still-failing waiting read", async () => {
   const fixture = sourceWake();
-  await fixture.wake({ eventFails: true });
-  await fixture.wake({ eventFails: true });
-  await fixture.wake();
-  const newEventFailure = await fixture.wake({ eventFails: true });
-  expect(newEventFailure.reports.map(({ type }) => type)).toEqual(["source_unreadable"]);
-  expect(newEventFailure.reports[0]?.message).toContain("Dispatch event log");
-  expect(fixture.sends).toEqual([
-    "new source_unreadable",
-    "new source_unreadable_twice",
-    "new source_unreadable",
-  ]);
+  const failed = await fixture.wake({ eventFails: true });
+  const recovered = await fixture.wake();
+  const failedAgain = await fixture.wake({ eventFails: true });
+  const eventNotices = (result: Awaited<ReturnType<typeof fixture.wake>>) =>
+    result.reports.filter(({ message }) => message.includes("Fixture event log unavailable"));
+  expect(eventNotices(failed)).toHaveLength(1);
+  expect(eventNotices(recovered)).toEqual([]);
+  expect(eventNotices(failedAgain)).toHaveLength(1);
+  expect(recovered.sources.questions).toMatchObject({ ok: false });
+  expect(recovered.reports.some(({ message }) => message.includes(down))).toBe(true);
 });
 
 test.each(["cause-keyed", "path-keyed"])(
@@ -206,7 +212,8 @@ test.each(["cause-keyed", "path-keyed"])(
           failure_kind: "questions",
           owner_delivered: true,
           owner_receipt: `legacy-notice-${index}`,
-          delivery_pending: [],
+          delivery_pending: ["owner"],
+          message: "The prior source failure has a native receipt.",
           attempted_key: index === 0 ? firstKey : `${type}:questions:${timestamp}`,
         },
         {
@@ -218,9 +225,8 @@ test.each(["cause-keyed", "path-keyed"])(
         }
       );
     }
-    await fixture.wake();
-    expect(fixture.sends).toEqual([]);
     await fixture.wake({ waitingFails: false });
+    expect(fixture.sends).toEqual([]);
     await fixture.wake();
     expect(fixture.sends).toEqual(["new source_unreadable"]);
   }

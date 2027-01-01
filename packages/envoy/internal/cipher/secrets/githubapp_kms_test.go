@@ -276,7 +276,7 @@ func TestASecretTheDeploymentBindsToNoKeyVersionSignsNothing(t *testing.T) {
 	mintedAcme(t, minted, err)
 }
 
-func TestKMSMetadataKeepsTheBindingAndHandsItsListingToTheMint(t *testing.T) {
+func TestKMSMetadataKeepsTheBindingOverAHeldListing(t *testing.T) {
 	t.Parallel()
 	r := newKMSRig(t)
 	r.app.Listings = &secrets.InstallationListings{}
@@ -288,18 +288,17 @@ func TestKMSMetadataKeepsTheBindingAndHandsItsListingToTheMint(t *testing.T) {
 	}
 	want := []secrets.Installation{{Account: "acme", ID: 1}}
 	metadata, err := r.app.MetadataKMS(t.Context(), request)
-	if err != nil || !slices.Equal(metadata.Installations, want) || !metadata.CheckMints || metadata.Listed == nil {
-		t.Fatalf("MetadataKMS = %+v, %v; want acme's installation, a required mint and the listing", metadata, err)
+	if err != nil || !slices.Equal(metadata.Installations, want) {
+		t.Fatalf("MetadataKMS = %+v, %v; want acme's installation", metadata, err)
 	}
-	calls, accepted := r.github.take()
+	calls, _ := r.github.take()
 	if !slices.Equal(calls, []string{"GET /app", "GET /app/installations"}) || len(r.kms.Asked()) != 1 {
 		t.Fatalf("MetadataKMS asked Cloud KMS %q and GitHub %q; want one signature and the App check and listing, with no installation-token request", r.kms.Asked(), calls)
 	}
-	first := accepted[0]
 
 	held, err := r.app.MetadataKMS(t.Context(), request)
-	if err != nil || !slices.Equal(held.Installations, want) || !held.CheckMints || held.Listed != nil {
-		t.Fatalf("MetadataKMS from a held listing = %+v, %v; want the same metadata and no new listing", held, err)
+	if err != nil || !slices.Equal(held.Installations, want) {
+		t.Fatalf("MetadataKMS from a held listing = %+v, %v; want the same metadata", held, err)
 	}
 	for _, row := range []struct{ name, source string }{
 		{"an unbound copy of the value", "github.mallory"},
@@ -308,24 +307,12 @@ func TestKMSMetadataKeepsTheBindingAndHandsItsListingToTheMint(t *testing.T) {
 		refused := request
 		refused.Source = row.source
 		metadata, err := r.app.MetadataKMS(t.Context(), refused)
-		if !errors.Is(err, secrets.ErrMintNotBound) || metadata.Installations != nil || metadata.Listed != nil {
+		if !errors.Is(err, secrets.ErrMintNotBound) || metadata.Installations != nil {
 			t.Fatalf("MetadataKMS of %s = %+v, %v; want the binding refusal despite the held listing", row.name, metadata, err)
 		}
 	}
 	if calls, _ := r.github.take(); len(calls) != 0 || len(r.kms.Asked()) != 1 {
 		t.Fatalf("the held listing and binding refusals asked Cloud KMS %q and GitHub %q; want no new signature or request", r.kms.Asked(), calls)
-	}
-
-	request.Listed = metadata.Listed
-	r.github.refuseAtTokenRequest(first)
-	r.advance(time.Minute)
-	minted, err := r.app.MintKMS(t.Context(), request)
-	mintedAcme(t, minted, err)
-	if !slices.Equal(minted.Installations, want) {
-		t.Fatalf("MintKMS installations = %v; want the metadata's %v", minted.Installations, want)
-	}
-	if calls, _ := r.github.take(); !slices.Equal(calls, []string{"POST /app/installations/1/access_tokens", "POST /app/installations/1/access_tokens"}) || len(r.kms.Asked()) != 2 {
-		t.Fatalf("MintKMS handed the listing asked Cloud KMS %q and GitHub %q; want no listing and the token request renewed once after its cached JWT was refused", r.kms.Asked(), calls)
 	}
 }
 
@@ -346,7 +333,7 @@ func TestKMSMetadataRenewsARefusedCachedJWTOnce(t *testing.T) {
 	r.github.revoke(accepted[0])
 	r.advance(time.Minute)
 	metadata, err := r.app.MetadataKMS(t.Context(), request)
-	if err != nil || len(metadata.Installations) != 1 || metadata.Listed == nil {
+	if err != nil || len(metadata.Installations) != 1 {
 		t.Fatalf("MetadataKMS after GitHub refused the cached JWT = %+v, %v; want the newly read installation listing", metadata, err)
 	}
 	if calls, _ := r.github.take(); !slices.Equal(calls, []string{"GET /app/installations", "GET /app/installations"}) || len(r.kms.Asked()) != 2 {

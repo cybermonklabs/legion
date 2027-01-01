@@ -6,6 +6,7 @@ import { ROW_MARKER } from "../../components/row-marker";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
+  pressClearance,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
@@ -33,7 +34,7 @@ export function PendingSendTurn({
       {...ROW_MARKER}
     >
       <div
-        className={`max-w-[80%] rounded-xl px-3 py-2 text-sm opacity-80 ${surfaceMutedBg} ${textPrimaryOnCanvas}`}
+        className={`max-w-[80%] rounded-lg px-3 py-2 text-sm opacity-80 ${surfaceMutedBg} ${textPrimaryOnCanvas}`}
       >
         <PendingSendLabel />
         <MarkdownBody
@@ -60,7 +61,9 @@ export function PendingSendStatus({
   sends: Pick<SessionSends, "discard" | "retry" | "stop">;
 }): ReactNode {
   return (
-    <div className="flex max-w-[80%] flex-wrap items-center justify-end gap-x-3 gap-y-1">
+    <div
+      className={`flex max-w-[80%] flex-wrap items-center justify-end gap-x-3 gap-y-1 ${pressClearance}`}
+    >
       {held.status === "refused" ? (
         <>
           <p className={`text-sm ${dangerText}`} data-testid="agent-send-error">

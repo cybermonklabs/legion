@@ -72,6 +72,7 @@ export type HistoryPress = "top" | "line";
 interface HistoryRun {
   readonly read: ReadonlySet<string>;
   readonly next?: string;
+  readonly pressed: boolean;
   readonly top: boolean;
   readonly retry: boolean;
 }
@@ -682,6 +683,25 @@ function directTop(top: HistoryTop): PageableTop | undefined {
       : undefined;
 }
 
+export function rowsSince(
+  history: AgentHistory,
+  messages: readonly AgentStreamMessage[],
+  conversation: string | undefined,
+  sessionID: string
+): number | undefined {
+  if (history.beforeReplay !== undefined || history.pendingGap !== undefined) return undefined;
+  const first = conversation === `session:${sessionID}`;
+  if (!first && conversation?.startsWith("reset:") !== true) return undefined;
+  let since: number | undefined =
+    first && history.top.kind === "start" ? Number.NEGATIVE_INFINITY : undefined;
+  if (since === undefined) {
+    for (const { at } of messages) since = since === undefined ? at : Math.min(since, at);
+  }
+  if (since === undefined) return undefined;
+  for (const gap of history.gaps) since = Math.max(since, gap.newer.at);
+  return since;
+}
+
 export function historyTopControl(history: AgentHistory, hasTurns = false): HistoryTopControl {
   const { top, gaps, pendingGap } = history;
   if (top.kind === "start") return undefined;
@@ -722,9 +742,11 @@ function runOf(
 ): HistoryRun {
   const { before } = read.cursor;
   if (press === undefined && run?.next === before) {
-    return { read: new Set(run.read).add(before), retry: run.retry, top: run.top };
+    const { pressed, retry, top } = run;
+    return { pressed, read: new Set(run.read).add(before), retry, top };
   }
   return {
+    pressed: press !== undefined,
     read: new Set([before]),
     retry: press !== undefined && read.kind !== "top" && read.cursor.error,
     top: press === "top" || read.kind !== "gap",

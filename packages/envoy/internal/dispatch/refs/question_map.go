@@ -127,6 +127,8 @@ type QuestionMapMeta struct {
 	NoTagUnbackedCopy    bool
 
 	document      string
+	version       int
+	declared      []pmdoc.QuestionBlock
 	pendingCopies []pendingCopy
 }
 
@@ -200,6 +202,7 @@ type documentQuestionsRead struct {
 	queued        bool
 	blocks        []pmdoc.QuestionBlock
 	cachedByNum   map[int32]cachedVersionBlocks
+	generation    uint64
 	sql           string
 	args          []any
 	row           pgx.Row
@@ -241,7 +244,7 @@ func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model
 	if read.queued {
 		latestSelect = `null::integer, 0::bigint, false, null::text`
 	} else {
-		cachedNumbers, cachedStamps, read.cachedByNum = cache.snapshot(read.cacheKey)
+		cachedNumbers, cachedStamps, read.cachedByNum, read.generation = cache.snapshot(read.cacheKey, pmdoc.ServedSchema())
 		numParam := args.param(cachedNumbers)
 		stampParam := args.param(cachedStamps)
 		skipped := `not dv.visible`
@@ -360,14 +363,16 @@ func (r documentQuestionsRead) scan(row pgx.Row) (QuestionMapMeta, error) {
 		if versionNumber == nil {
 			return meta, nil
 		}
+		meta.version = int(*versionNumber)
 		var err error
-		if blocks, err = r.cache.versionBlocks(r.cacheKey, *versionNumber, versionStamp, storedMarkdown, !versionOwn && stored, r.cachedByNum); err != nil {
+		if blocks, err = r.cache.versionBlocks(r.cacheKey, *versionNumber, versionStamp, storedMarkdown, !versionOwn && stored, r.cachedByNum, r.generation); err != nil {
 			return QuestionMapMeta{}, err
 		}
 		if len(blocks) == 0 {
 			return meta, nil
 		}
 	}
+	meta.declared = blocks
 	questions := map[string]text.Ref{}
 	if stored {
 		declared := make(map[string]struct{}, len(blocks))

@@ -4,7 +4,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -145,7 +144,7 @@ func builtInBlockNode(value BlockSchema, name string) bool {
 	if isInlineNodeType(name) {
 		return false
 	}
-	return slices.ContainsFunc(value.Nodes, func(node BlockSchemaElement) bool { return node.Name == name })
+	return slices.ContainsFunc(value.Nodes, func(node BlockSchemaNode) bool { return node.Name == name })
 }
 
 func validBlockContentRule(rule BlockContentRule) bool {
@@ -292,7 +291,7 @@ func validateAttributeValue(typeName, name string, attr BlockAttributeSchema, va
 		if !ok {
 			return fmt.Errorf("must be an array of block references, got %T", value)
 		}
-		if err := validateBlockPointerValues(items, planNeedAttribute(typeName, name, attr)); err != nil {
+		if err := validateBlockPointerValues(items, planNeedAttribute(typeName, name, attr), planServesAttribute(typeName, name)); err != nil {
 			return err
 		}
 		return parentCount(name, items)
@@ -331,11 +330,7 @@ func validateIssueReference(value string) error {
 	return nil
 }
 
-func ParseBlockPointerValue(raw string) ([]string, error) {
-	return parseBlockPointerValue(raw, false)
-}
-
-func parseBlockPointerValue(raw string, allowIssueNeeds bool) ([]string, error) {
+func parseBlockPointerValue(raw string, allowIssueNeeds, allowRequirementNodes bool) ([]string, error) {
 	if raw == "" {
 		return []string{}, nil
 	}
@@ -343,13 +338,15 @@ func parseBlockPointerValue(raw string, allowIssueNeeds bool) ([]string, error) 
 		return nil, fmt.Errorf("%q must be block references separated by exactly one space, with none leading or trailing", raw)
 	}
 	values := strings.Split(raw, " ")
-	if err := validateBlockPointerValues(values, allowIssueNeeds); err != nil {
+	if err := validateBlockPointerValues(values, allowIssueNeeds, allowRequirementNodes); err != nil {
 		return nil, err
 	}
 	return values, nil
 }
 
-func validateBlockPointerValues(values []string, allowIssueNeeds bool) error {
+const blockReferenceForms = "dispatch://<ISSUE>/spec#b-<id>, or dispatch://<ISSUE or PROJECT>/artifact/<slug>#b-<id>, the id percent-encoded in upper-case hex except ASCII letters, digits and -, optionally pinned @v<N>"
+
+func validateBlockPointerValues(values []string, allowIssueNeeds, allowRequirementNodes bool) error {
 	seen := make(map[string]struct{}, len(values))
 	for _, value := range values {
 		if ref, ok := text.ParseRef(value, text.Origins{}); ok && ref.Kind == "block" && ref.Item != "" {
@@ -360,12 +357,17 @@ func validateBlockPointerValues(values []string, allowIssueNeeds bool) error {
 			return fmt.Errorf("%q is a block of %s %s: a block[] attribute points only at a block of a document", value, article, ref.Item)
 		}
 		if _, block := text.CanonicalBlockRef(value); !block {
-			if allowIssueNeeds {
+			_, node := RequirementNodeID(value)
+			switch {
+			case allowRequirementNodes && node:
+			case allowRequirementNodes:
+				return fmt.Errorf("%q is not a block reference as Dispatch writes one: %s, nor a requirement of an issue's conversation tree: dispatch://requirement/<uuid>, the uuid in lower case", value, blockReferenceForms)
+			case allowIssueNeeds:
 				if _, issue := issuePlanNeedTarget(value); !issue {
 					return fmt.Errorf("%q must name a canonical document block, issue, or default task (dispatch://<ISSUE>/tasks/default/<task>)", value)
 				}
-			} else {
-				return fmt.Errorf("%q is not a block reference as Dispatch writes one: dispatch://<ISSUE>/spec#b-<id>, or dispatch://<ISSUE or PROJECT>/artifact/<slug>#b-<id>, the id percent-encoded in upper-case hex except ASCII letters, digits and -, optionally pinned @v<N>", value)
+			default:
+				return fmt.Errorf("%q is not a block reference as Dispatch writes one: %s", value, blockReferenceForms)
 			}
 		}
 		if _, repeated := seen[value]; repeated {
@@ -432,7 +434,7 @@ func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, 
 		}
 		return value, nil
 	case BlockAttributeBlockList:
-		pointers, err := parseBlockPointerValue(text, planNeedAttribute(typeName, name, attr))
+		pointers, err := parseBlockPointerValue(text, planNeedAttribute(typeName, name, attr), planServesAttribute(typeName, name))
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrBlockPointer, err)
 		}
@@ -492,38 +494,24 @@ func writtenDefault(typ BlockTypeSchema, attr BlockAttribute) (any, bool) {
 }
 
 func hasWrittenDefault(typ BlockTypeSchema, attr BlockAttribute) bool {
-	return attr.Default != nil && !attr.Server && creatable(Element{Kind: AttributeElement, Block: typ.Name, Name: attr.Name})
+	return active.Load().writesDefault(typ.Name, attr)
 }
 
 func nullReadsAbsent(typ BlockTypeSchema, attr BlockAttribute, value any) bool {
 	return value == nil && !hasWrittenDefault(typ, attr)
 }
 
-func withWrittenDefaults(typ BlockTypeSchema, attrs BlockValues) BlockValues {
+func (m *compiledManifest) withWrittenDefaults(typ BlockTypeSchema, attrs BlockValues) BlockValues {
 	for _, attr := range typ.Attributes {
-		if _, present := attrs[attr.Name]; present {
+		if _, present := attrs[attr.Name]; present || !m.writesDefault(typ.Name, attr) {
 			continue
 		}
-		if value, ok := writtenDefault(typ, attr); ok {
-			if attrs == nil {
-				attrs = make(BlockValues, len(typ.Attributes))
-			}
-			attrs[attr.Name] = value
+		if attrs == nil {
+			attrs = make(BlockValues, len(typ.Attributes))
 		}
+		attrs[attr.Name] = cloneSchemaValue(attr.Default)
 	}
 	return attrs
-}
-
-func TypedBlockAttributes(node *Node) []blockwire.BlockAttributeValue {
-	typ, ok := typedBlock(node.Type)
-	if !ok {
-		return nil
-	}
-	values, err := typedAttributeValues(node, typ)
-	if err != nil {
-		return nil
-	}
-	return values
 }
 
 func (a BlockAttributeSchema) InMarkdown() bool {
@@ -572,36 +560,9 @@ func renderTypedAttributes(n *Node, typ BlockTypeSchema) (string, []blockwire.Bl
 	parts := make([]string, 0, len(values)+1)
 	parts = append(parts, TypedBlockIDAttribute(id))
 	for _, value := range values {
-		parts = append(parts, formatDirectiveAttribute(value.Name, value.Value))
+		parts = append(parts, TypedBlockAttribute(value.Name, value.Value))
 	}
 	return strings.Join(parts, " "), values, nil
-}
-
-func RenderTypedDirectiveAttributes(blockType string, attrs BlockValues) string {
-	parts := make([]string, 0, len(attrs))
-	if id, _ := attrs[BlockIDAttr].(string); id != "" {
-		parts = append(parts, TypedBlockIDAttribute(id))
-	}
-	typ, _ := typedBlock(blockType)
-	for _, attribute := range typ.Attributes {
-		if value, ok := attrs[attribute.Name].(string); ok {
-			parts = append(parts, formatDirectiveAttribute(attribute.Name, value))
-		}
-	}
-	if len(parts) != len(attrs) {
-		for _, name := range slices.Sorted(maps.Keys(attrs)) {
-			if name != BlockIDAttr && !typ.Attributes.Has(name) {
-				if value, ok := attrs[name].(string); ok {
-					parts = append(parts, formatDirectiveAttribute(name, value))
-				}
-			}
-		}
-	}
-	return strings.Join(parts, " ")
-}
-
-func formatDirectiveAttribute(name, value string) string {
-	return name + `="` + escapeDirectiveAttribute(value) + `"`
 }
 
 func encodeTypedAttribute(blockType, name string, definition BlockAttributeSchema, value any) (string, error) {

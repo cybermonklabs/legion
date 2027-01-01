@@ -44,8 +44,8 @@ func SessionStop(actor string) bool {
 type StopCause string
 
 const (
-	// StopBacklog is a move of the issue to backlog, icebox or triage by a person or the
-	// project's controller, its verification park included.
+	// StopBacklog is a move of the issue to backlog, icebox or triage that Dispatch accepted, by a
+	// person, the project's controller or a session, the controller's verification park included.
 	StopBacklog StopCause = "backlog"
 	// StopLabelRemoved is the removal of the issue's legion label.
 	StopLabelRemoved StopCause = "label_removed"
@@ -53,17 +53,30 @@ const (
 	StopCancelled StopCause = "cancelled"
 )
 
+// HiddenAncestor stands for the stopped issue in a stop whose source Dispatch does not show this
+// daemon. It is no issue key, so such a stop acts as the stop of an issue of another project does. The
+// record stores it, and a text that names the source of a stop prints it, so it keeps these words.
+//
+// Two ancestors that Dispatch does not show are one source to ClaimStopSeen, since no notice tells
+// them apart. A notice of one of them that is applied after a newer notice of the other is not taken,
+// where that of a named ancestor would be. If a person's todo has lifted the newer stop by then, the
+// issue is not held again.
+const HiddenAncestor = "an ancestor that Dispatch does not show"
+
 // StopInput names one issue a stop reaches, the issue whose stop it is, and what caused it. By may
-// name an issue of another project, which is why it is a key rather than a record.
+// name an issue of another project, which is why it is a key rather than a record, or HiddenAncestor.
+// Actor names who made the stop where the caller knows it (a stop actor, as MarkStoppedBy takes it),
+// so that a session's stop the custody write marked keeps that session's name; empty names none.
 type StopInput struct {
 	Issue string
 	By    string
 	Cause StopCause
 
 	// BySeq is the Dispatch sequence of By's own event that made the stop, in By's own project: the
-	// by_seq Dispatch's notice of the stop carries to each open descendant of By. A stop that knows
-	// it claims (issue, By, BySeq) on each issue it marks or releases, so the same stop reaching an
-	// issue again by another route applies nothing there. Zero where the entry does not know it.
+	// by_seq Dispatch's notice of the stop carries to each open descendant of By. For HiddenAncestor
+	// it is the sequence of the notice in this issue's own log. A stop that knows it claims (issue,
+	// By, BySeq) on each issue it marks or releases, so the same stop reaching an issue again by
+	// another route applies nothing there. Zero where the entry does not know it.
 	BySeq int64
 
 	// LeaveStatus is set when the caller owns the named issue's leave.
@@ -75,4 +88,6 @@ type StopInput struct {
 	SparesIssue bool
 
 	Alone bool
+
+	Actor string
 }

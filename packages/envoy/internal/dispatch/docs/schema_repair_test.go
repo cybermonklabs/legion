@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,6 +29,7 @@ func newSchemaRepairService(database *store.Store) *Service {
 		Events:  events.NewBroker(),
 		Origins: testOrigins,
 		Settle:  20 * time.Millisecond,
+		Rooms:   roombus.None(),
 	})
 }
 
@@ -168,6 +170,22 @@ func TestLoggedFaultKeepsOnlyFixedClassesAndDatabaseMetadata(t *testing.T) {
 			}),
 			fields: map[string]string{"sqlstate": pgerrcode.UniqueViolation, "constraint": "document_versions_pkey"},
 			types:  []string{"*fmt.wrapError", "*pgconn.PgError"},
+		},
+		{
+			name: "a bare 57014, as an operator's cancel or a statement's bound ends a load",
+			err: fmt.Errorf("load %s: %w", address, &pgconn.PgError{
+				Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request",
+			}),
+			fields: map[string]string{"sqlstate": pgerrcode.QueryCanceled},
+			types:  []string{"*fmt.wrapError", "*pgconn.PgError"},
+		},
+		{
+			name: "a 57014 marked with context.Canceled, as a docs reader returns a client's close",
+			err: errors.Join(context.Canceled, &pgconn.PgError{
+				Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request",
+			}),
+			fields: map[string]string{"sentinel": context.Canceled.Error(), "sqlstate": pgerrcode.QueryCanceled},
+			types:  []string{"*errors.joinError", "*errors.errorString", "*pgconn.PgError"},
 		},
 		{
 			name:   "a wrapped typed ask refusal",
