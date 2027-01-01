@@ -5,7 +5,7 @@
  *  words of its People, Where it sits, Review and About rows. Re-record after a change to a
  *  seed or to what the page reads: `bun run e2e:stub:record -- issue-page-drawer.stub`. */
 import { readFileSync } from "node:fs";
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator, type Page, type Route } from "@playwright/test";
 
 import { designFindings } from "./design-audits";
 import { listTrigger } from "./filters";
@@ -603,9 +603,14 @@ const REVIEW_PARTS = {
   chip: "#issue-property-group-review [data-approval-artifact]",
 };
 
-async function holdReads(page: Page, issue: string): Promise<() => void> {
+interface HeldReads {
+  readonly end: () => Promise<void>;
+  readonly release: () => void;
+}
+
+async function holdReads(page: Page, issue: string): Promise<HeldReads> {
   const { promise, resolve } = Promise.withResolvers<void>();
-  await page.route("**/api/**", async (route) => {
+  const hold = async (route: Route) => {
     const url = new URL(route.request().url());
     if (
       route.request().method() !== "GET" ||
@@ -617,8 +622,9 @@ async function holdReads(page: Page, issue: string): Promise<() => void> {
     }
     await promise;
     await route.fallback();
-  });
-  return resolve;
+  };
+  await page.route("**/api/**", hold);
+  return { end: () => page.unroute("**/api/**", hold), release: resolve };
 }
 
 async function expectStill(
@@ -667,30 +673,30 @@ drawerTest(`${ROWS.moves} at 1440 and 1024 px`, async ({ page, scene }) => {
     2_500
   );
   for (const load of ["a load", "a reload"]) {
-    const release = await holdReads(page, scene.issue);
+    const held = await holdReads(page, scene.issue);
     if (load === "a load") await page.goto(`/issues/${scene.issue}`);
     else await page.reload();
     await expect(page.locator(REVIEW_HEADING)).toBeVisible();
     await page.waitForTimeout(1_500);
-    release();
+    held.release();
     await expectStill(page, watched, `at 1440 px on ${load}`, [
       "chip",
       "approve",
       "changes",
       "body",
     ]);
-    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await held.end();
   }
   await page.setViewportSize(viewportAt(1024));
   for (const load of ["a load", "a reload"]) {
-    const release = await holdReads(page, scene.issue);
+    const held = await holdReads(page, scene.issue);
     if (load === "a load") await page.goto(`/issues/${scene.issue}`);
     else await page.reload();
     await openByControl(page);
     await page.waitForTimeout(1_500);
-    release();
+    held.release();
     await expectStill(page, watched, `at 1024 px on ${load}`, ["chip", "approve", "changes"]);
-    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await held.end();
   }
 });
 
@@ -699,16 +705,16 @@ drawerTest(`${ROWS.moves} at 390 px with touch @phone @phone-only`, async ({ pag
   const watched = await watchBoxes(page, REVIEW_PARTS);
   await page.setViewportSize(viewportAt(390));
   for (const load of ["a load", "a reload"]) {
-    const release = await holdReads(page, scene.issue);
+    const held = await holdReads(page, scene.issue);
     if (load === "a load") await page.goto(`/issues/${scene.issue}`);
     else await page.reload();
     await expect(detailsControl(page)).toBeVisible();
     await detailsControl(page).tap();
     await expect(phoneSheet(page)).toBeVisible();
     await page.waitForTimeout(1_500);
-    release();
+    held.release();
     await expectStill(page, watched, `at 390 px on ${load}`, ["chip", "approve", "changes"]);
-    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await held.end();
   }
 });
 
