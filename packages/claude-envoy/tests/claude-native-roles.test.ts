@@ -1,4 +1,4 @@
-import { beforeEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, test } from "bun:test"
 import { writeFile } from "node:fs/promises"
 import { Timeline } from "@legion/envoy-client/test/timeline"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
@@ -14,11 +14,13 @@ import {
 } from "./native-session"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { StandInEnvoy } from "./stand-in-envoy"
-import { ELSEWHERE, Machine, SESSION } from "./stopped-session"
+import { ELSEWHERE, hangMark, Machine, SESSION } from "./stopped-session"
 import { askAllTheTime, OTHER_PROCESS, ROLE, THIRD, WatchedService } from "./watched-service"
 
 isolatePaneEnvironment()
 beforeEach(() => useRowGuard(30_000))
+beforeEach(() => hangMark("row begins"))
+afterEach(() => hangMark("row over"))
 
 const LATER = "77777777-7777-4777-8777-777777777777"
 const LAST = "88888888-8888-4888-8888-888888888888"
@@ -299,17 +301,22 @@ test("a role asked for just before a kill, which another session has now, is tol
   service.isSilentTo = (text) => text.startsWith("claim ")
   tool(killed, "envoy_role_set", { role: ROLE }).catch(() => undefined)
   await reach("the claim to go out", () => service.asked.some(({ verb }) => verb === "claim"))
+  hangMark("claim is out")
   await killed.process.kill()
+  hangMark("killed")
   service.give("reviewer", THIRD, OTHER_PROCESS)
   service.isSilentTo = () => false
 
   const libraries = envoy.libraries.length
   await startSession({ envoy, machine, client: recordingClient([]) })
+  hangMark("second session started")
   const told = async (): Promise<readonly string[]> =>
     (await machine.texts()).filter((text) => text.includes("reviewer"))
   await reach("the agent to read of the role", async () => (await told()).length > 0)
+  hangMark("told")
   expect(envoy.libraries).toHaveLength(libraries + 1)
   for (const name of ["later-a", "later-b"]) {
+    hangMark(name)
     expect(await envoy.library.give(name, agentMail(name))).toBe("handled")
   }
   expect(await told()).toEqual([expect.stringContaining(`Session ${THIRD} holds it now.`)])
