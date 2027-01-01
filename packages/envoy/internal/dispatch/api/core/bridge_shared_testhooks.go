@@ -243,11 +243,9 @@ func CheckStatesScheduleRetryForTest(v *CheckStatesSchedule) *time.Duration { re
 
 func CheckStatesScheduleRoundsForTest(v *CheckStatesSchedule) *int { return &v.Rounds }
 
-const CloseOutcomeClosedForTest = CloseOutcomeClosed
+const CloseOutcomeClosedForTest = closeOutcomeClosed
 
 const CloseOutcomeRefusedForTest = closeOutcomeRefused
-
-var CollectDeclaredMembersForTest = collectDeclaredMembers
 
 type CommentInputForTest = CommentInput
 
@@ -320,8 +318,6 @@ func DeliveryHubNoteViewForTest(v *deliveryHubNote) string { return v.view }
 func DeliveryHubNoteWhatForTest(v *deliveryHubNote) string { return v.what }
 
 func DeliveryHubObserveForTest(v *DeliveryHub) *func(deliveryHubNote) { return &v.hooks.observe }
-
-func DeliveryHubWaitFuncForTest(v *DeliveryHub) func() { return v.Wait }
 
 func DeliveryLiveClassesListsForTest(v *deliveryLiveClasses) []string { return v.lists }
 
@@ -419,6 +415,8 @@ var EventDisplayTreesForTest = eventDisplayTrees
 const EventSelectForTest = EventSelect
 
 var EveryReaderForTest = EveryReader
+
+var GitHubSnippetFilesInitForTest = (*GitHubSnippetFiles).init
 
 type GoingActionV2ForTest = GoingActionV2
 
@@ -651,7 +649,7 @@ func NewParentStatusRuleForTest(f ParentStatusRuleFieldsForTest) *ParentStatusRu
 }
 
 func NewPastAnswerForTest(f PastAnswerFieldsForTest) *PastAnswer {
-	return &PastAnswer{ResponseWriter: f.ResponseWriter, Absent: f.Absent, Cut: f.Cut, Misnamed: f.Misnamed, Route: f.Route}
+	return &PastAnswer{ResponseWriter: f.ResponseWriter, Absent: f.Absent, Cut: f.Cut, decided: f.Decided, Misnamed: f.Misnamed, Route: f.Route}
 }
 
 func NewReceivingKeyForTest(f ReceivingKeyFieldsForTest) *ReceivingKey {
@@ -763,6 +761,7 @@ type PastAnswerFieldsForTest struct {
 	ResponseWriter http.ResponseWriter
 	Absent         []asof.AbsentField
 	Cut            asof.Cut
+	Decided        bool
 	Misnamed       func(route string, problem string)
 	Route          string
 }
@@ -800,6 +799,8 @@ const ProjectPathProjectForTest = ProjectPathProjectForAPI
 const ProjectPathResultForTest = ProjectPathResultForAPI
 
 const ProjectPathSessionForTest = ProjectPathSessionForAPI
+
+const PullRequestIssuesSQLForTest = pullRequestIssuesSQL
 
 type QueryerForTest = Queryer
 

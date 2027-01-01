@@ -140,10 +140,8 @@ func TestTheOneListWaitsForTheFillOfTheStoredTerms(t *testing.T) {
 		{"not done", `update search_items_bm25_terms_fill set done = false, completed_at = null`, "", "wide"},
 		{"not done, one project", `update search_items_bm25_terms_fill set done = false, completed_at = null`, "HOME", "narrow"},
 		{"no record", `delete from search_items_bm25_terms_fill`, "", "wide"},
-		{"done, without search_items_unwritten", `do $$ begin
-			insert into search_items_bm25_terms_fill (done, completed_at) values (true, now());
-			alter table search_items_unwritten rename to search_items_unwritten_away;
-		end $$`, "", "wide"},
+		{"done, without search_items_unwritten", `insert into search_items_bm25_terms_fill (done, completed_at) values (true, now());
+			alter table search_items_unwritten rename to search_items_unwritten_away`, "", "wide"},
 		{"done, with search_items_unwritten", `alter table search_items_unwritten_away rename to search_items_unwritten`, "", pathOneWide},
 		{"reopened after this process saw it done", `update search_items_bm25_terms_fill set done = false, completed_at = null`, "", pathOneWide},
 	} {

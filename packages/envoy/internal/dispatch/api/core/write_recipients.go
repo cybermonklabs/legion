@@ -13,12 +13,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -250,8 +250,7 @@ func (s *Server) subjectInterests(envoy func() context.Context, selected []model
 	limited := envoy()
 	var mu sync.Mutex
 	answered := make(map[string][]listenerwire.InterestRow, len(subjects))
-	var group errgroup.Group
-	group.SetLimit(writeSubjectsAtOnce)
+	group, _ := duty.NewGroup(limited, writeSubjectsAtOnce)
 	for _, subject := range subjects {
 		group.Go(func() error {
 			interests, err := s.Deps.Envoy.ListInterests(limited, subject)
@@ -267,14 +266,40 @@ func (s *Server) subjectInterests(envoy func() context.Context, selected []model
 	return answered
 }
 
-func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
-	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: ids}
-	if answer.EventIDs == nil {
-		answer.EventIDs = []int64{}
+const writeEventProjects = `select e.id, coalesce(e.project_key, i.project_key, ar.project_key, '')` + eventFrom + ` where e.id = any($1)`
+
+func (s *Server) seenWriteEvents(ctx context.Context, ids []int64) ([]int64, error) {
+	if len(ids) == 0 || !ViewerHidesRows(ctx) {
+		return ids, nil
 	}
-	if len(ids) == 0 {
+	defer AuthTimeOf(ctx).Span()()
+	rows, err := s.Deps.Store.Pool.Query(ctx, writeEventProjects, ids)
+	if err != nil {
+		return nil, err
+	}
+	var id int64
+	var project string
+	sees, seen := ProjectSeen(ctx), make(map[int64]bool, len(ids))
+	if _, err := pgx.ForEachRow(rows, []any{&id, &project}, func() error {
+		seen[id] = sees(project)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(ids), func(id int64) bool { return !seen[id] }), nil
+}
+
+func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
+	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: []int64{}}
+	visible, err := s.seenWriteEvents(ctx, ids)
+	if err != nil {
+		slog.Warn("dispatch: read which of a write's events its caller sees", "events", ids, "error", err)
+		answer.Known = false
+	}
+	if len(visible) == 0 {
 		return answer
 	}
+	ids, answer.EventIDs = visible, visible
 	if s.Deps.ResolveWriteDestinations == nil {
 		answer.Known = false
 		return answer
@@ -286,7 +311,8 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 		slog.Warn("dispatch: read whom a write's events reach", "events", ids, "error", err)
 	}
 	subscribed := s.subjectInterests(envoy, selected)
-	viewer, limited := RestrictedPersonViewer(ctx)
+	viewer, unread := s.RequestViewer(ctx)
+	limited := unread != nil || !viewer.Open
 	answer.Known = err == nil && !limited
 	var gathered []gatheredRecipient
 	filter := namedPeopleFilter{ctx: ctx, q: s.Deps.Store.Pool, viewer: viewer}

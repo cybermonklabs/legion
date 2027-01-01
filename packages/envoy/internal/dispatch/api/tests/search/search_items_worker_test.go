@@ -1303,15 +1303,19 @@ func TestEachSearchableWriteLogsItsCommitOnceItHasReturned(t *testing.T) {
 		}
 	}
 
-	apitest.SeedExec(t, database, "set the database's client_min_messages to warning", `do $$ begin execute format('alter database %I set client_min_messages = warning', current_database()); end $$`)
+	if err := storetest.RunScript(ctx, database.Pool, `do $$ begin execute format('alter database %I set client_min_messages = warning', current_database()); end $$`); err != nil {
+		t.Fatalf("set the database's client_min_messages to warning: %v", err)
+	}
 	quiet := storetest.SecondProcess(t, database)
 	heard := searchItemKey{"comment", uuid.NewString()}
-	if err := pgx.BeginFunc(ctx, quiet.Pool, func(tx pgx.Tx) error {
-		if err := searchItemsRun(ctx, tx, []searchItemsStatement{insertSearchComment(heard.id, "A comment on a quiet database.")}); err != nil {
-			return err
-		}
-		return pgmigrate.Exec(ctx, tx, pgmigrate.Migration{Version: 1, Name: "0001_warns.up.sql",
-			SQL: `do $$ begin raise warning 'two transactions are still open'; end $$;`}, nil)
+	if err := quiet.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
+		return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+			if err := searchItemsRun(ctx, tx, []searchItemsStatement{insertSearchComment(heard.id, "A comment on a quiet database.")}); err != nil {
+				return err
+			}
+			return pgmigrate.Exec(ctx, tx, pgmigrate.Migration{Version: 1, Name: "0001_warns.up.sql",
+				SQL: `do $$ begin raise warning 'two transactions are still open'; end $$;`}, nil)
+		})
 	}); err != nil {
 		t.Fatalf("write a comment, then run a migration that warns, on a database that sends no notice: %v", err)
 	}

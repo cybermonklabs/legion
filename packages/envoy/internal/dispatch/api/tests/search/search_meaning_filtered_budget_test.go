@@ -135,7 +135,7 @@ func (r *filteredBudgetRun) beforeItem(_ context.Context, seen core.MeaningItemS
 			r.w.clock.Advance(step.advance)
 		}
 		if step.lock {
-			extra = append(extra, fmt.Sprintf("select pg_advisory_xact_lock(%d)", filteredBudgetLockKey))
+			extra = append(extra, "select public.filtered_budget_wait()")
 		}
 		if step.sleep > 0 {
 			extra = append(extra, fmt.Sprintf("select pg_sleep(%.3f)", step.sleep.Seconds()))
@@ -296,6 +296,8 @@ func filteredOnOtherHelper(w *filteredWorld) {
 
 func holdFilteredBudgetLock(t *testing.T, w *filteredWorld) {
 	t.Helper()
+	apitest.SeedExec(t, w.database, "a read that waits for the lock", fmt.Sprintf(`create function public.filtered_budget_wait() returns void
+		language plpgsql as $$ begin perform pg_advisory_xact_lock(%d); end $$`, filteredBudgetLockKey))
 	conn, err := pgx.ConnectConfig(t.Context(), w.database.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect to hold the advisory lock: %v", err)

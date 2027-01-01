@@ -21,6 +21,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 
 	"github.com/sjawhar/envoy/poolguard"
@@ -131,6 +133,13 @@ func (s *Server) WriteSocketRefusal(w http.ResponseWriter, r *http.Request, err 
 // life, since its first check waits for that signal.
 func (s *Server) WhileCallerResolves(stillResolves, readsRoom func(*http.Request) error, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.SocketHandlers.Begin(1) {
+			s.WriteHandlerError(w, r, core.ErrShuttingDown)
+			return
+		}
+		defer s.SocketHandlers.Done()
+		var checking duty.Work
+		defer checking.Wait()
 		ctx, closeConnection := context.WithCancelCause(r.Context())
 		defer closeConnection(nil)
 		end := &apiaccess.SocketCheckEnd{}
@@ -148,7 +157,7 @@ func (s *Server) WhileCallerResolves(stillResolves, readsRoom func(*http.Request
 				closeConnection(nil)
 			}
 		}
-		go func() {
+		checking.Go(func() {
 			check = check.WithContext(core.WithoutAuthTime(check.Context()))
 			// The check runs on the server's clock, so a test that drives a fake decides when
 			// the caller is resolved again rather than shortening the interval.
@@ -222,7 +231,7 @@ func (s *Server) WhileCallerResolves(stillResolves, readsRoom func(*http.Request
 				reads.ResetAt(readAt)
 				s.Hooks.RunAfterRoomReadStart()
 				// A mark of its own for the pool, since the checks go on beside it.
-				roomRead = s.startBoundedCheck(check.WithContext(poolguard.ForConcurrentWorker(check.Context())), readsRoom)
+				roomRead = s.StartBoundedCheck(check.WithContext(poolguard.ForConcurrentWorker(check.Context())), readsRoom)
 			}
 			// A read due by a check's moment starts before that check where no read is in flight,
 			// whatever order their timers fired in.
@@ -270,7 +279,7 @@ func (s *Server) WhileCallerResolves(stillResolves, readsRoom func(*http.Request
 					// alone rather than the proof the upgrade already spent
 					// (brokerTokenCheck). Its context is the socket's child, so a close the
 					// project read decides ends it.
-					checked = s.startBoundedCheck(check, stillResolves)
+					checked = s.StartBoundedCheck(check, stillResolves)
 				case err := <-checked:
 					checked = nil
 					if err == nil {
@@ -286,7 +295,7 @@ func (s *Server) WhileCallerResolves(stillResolves, readsRoom func(*http.Request
 					}
 				}
 			}
-		}()
+		})
 		handler(w, r.WithContext(context.WithValue(ctx, apiaccess.SocketCheckEndKey{}, end)))
 	}
 }
@@ -297,13 +306,13 @@ func (s *Server) WhileCallerResolves(stillResolves, readsRoom func(*http.Request
 // clock with no answer, or with an answer the bound's end caused. The context check runs on ends at
 // the bound, so a read it waits on stops then; a check that does not read it still leaves its
 // socket's loop at the bound.
-func (s *Server) startBoundedCheck(r *http.Request, check func(*http.Request) error) <-chan error {
+func (s *Server) StartBoundedCheck(r *http.Request, check func(*http.Request) error) <-chan error {
 	answered := make(chan error, 1)
-	go func() {
+	s.SocketHandlers.GoHeld(func() {
 		ctx, cancel := context.WithTimeoutCause(r.Context(), cmp.Or(s.SocketCheckBound, requestkit.DefaultSocketCheckBound), apiaccess.ErrCheckPastBound)
 		defer cancel()
 		answer := make(chan error, 1)
-		go func() { answer <- check(r.WithContext(ctx)) }()
+		s.SocketHandlers.GoHeld(func() { answer <- check(r.WithContext(ctx)) })
 		select {
 		case err := <-answer:
 			if err != nil && errors.Is(context.Cause(ctx), apiaccess.ErrCheckPastBound) {
@@ -313,6 +322,6 @@ func (s *Server) startBoundedCheck(r *http.Request, check func(*http.Request) er
 		case <-ctx.Done():
 			answered <- context.Cause(ctx)
 		}
-	}()
+	})
 	return answered
 }

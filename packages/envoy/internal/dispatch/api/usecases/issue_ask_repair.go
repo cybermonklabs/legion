@@ -29,6 +29,7 @@ const IssueAskRepairLease = "issue-ask-repair"
 func RunIssueAskRepair(ctx context.Context, deps core.Deps, leases duty.Leases, retry, interval time.Duration) {
 	interval = cmp.Or(interval, IssueAskRepairInterval)
 	s := &Server{Server: &core.Server{Deps: deps}}
+	defer s.Detached.Close()
 	var markedSince *time.Time
 	var unrepaired []string
 	pass := func(ctx context.Context) {

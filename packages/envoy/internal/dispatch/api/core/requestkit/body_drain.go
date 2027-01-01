@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -18,7 +19,7 @@ import (
 
 const bodyDrainLimit = time.Minute
 
-func (s *Server) readFor(w http.ResponseWriter) (lift func()) {
+func (s *Server) ReadFor(w http.ResponseWriter) (lift func()) {
 	controller := http.NewResponseController(w)
 	drains := cmp.Or[clock.Clock](s.Deps.BodyDrainClock, clock.Real())
 	if err := controller.SetReadDeadline(drains.Now().Add(bodyDrainLimit)); err != nil {
@@ -43,6 +44,7 @@ func (s *Server) DrainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc
 		}
 		body := &drainedBody{ReadCloser: fixedTextFor(form, r.Body), ask: s.LateBodyAsk(r)}
 		r.Body = body
+		ctx, staleEpoch := core.WithStaleEpochAnswered(r.Context())
 		handler(&drainingWriter{
 			ResponseWriter: w,
 			req:            r,
@@ -51,12 +53,13 @@ func (s *Server) DrainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc
 			limit:          limit,
 			tooLarge:       tooLarge,
 			askedContinue:  ExpectsContinue(r),
-			readFor:        s.readFor,
+			staleEpoch:     staleEpoch,
+			readFor:        s.ReadFor,
 			refuse: func(refusal error) {
 				core.ForgetEndedCaller(r.Context(), w.Header(), refusal)
 				s.WriteAuthenticationError(w, r, refusal)
 			},
-		}, r)
+		}, r.WithContext(ctx))
 	}
 }
 
@@ -79,6 +82,7 @@ type drainedBody struct {
 	read    int64
 	touched bool
 	ended   bool
+	failed  bool
 }
 
 func (b *drainedBody) Read(p []byte) (int, error) {
@@ -98,8 +102,11 @@ func (b *drainedBody) receive(p []byte) (int, error) {
 	b.touched = true
 	n, err := b.ReadCloser.Read(p)
 	b.read += int64(n)
-	if err != nil {
+	switch {
+	case errors.Is(err, io.EOF):
 		b.ended = true
+	case err != nil:
+		b.failed = true
 	}
 	return n, err
 }
@@ -156,6 +163,7 @@ type drainingWriter struct {
 	limit         int64
 	tooLarge      *apicode.Refused
 	askedContinue bool
+	staleEpoch    *atomic.Bool
 	readFor       func(http.ResponseWriter) (lift func())
 	begun         bool
 	replaced      bool
@@ -168,7 +176,7 @@ func (w *drainingWriter) begin(status int) {
 	w.begun = true
 	body := w.body
 	var err error
-	unread := !body.ended && body.read <= w.limit && (!w.askedContinue || body.touched)
+	unread := !body.ended && !body.failed && body.read <= w.limit && (!w.askedContinue || body.touched)
 	if unread {
 		lift := w.readFor(w.ResponseWriter)
 		_, err = io.CopyN(io.Discard, drainedRest{body}, w.limit-body.read+1)
@@ -176,13 +184,12 @@ func (w *drainingWriter) begin(status int) {
 			lift()
 		}
 	}
-	lost := err != nil && !errors.Is(err, io.EOF)
 	switch {
 	case body.refusal != nil:
-		w.replace(func() { w.refuse(body.refusal) }, lost)
-	case lost:
+		w.replace(func() { w.refuse(body.refusal) }, body.failed)
+	case body.failed:
 		w.ResponseWriter.Header().Set("Connection", "close")
-	case unread && err == nil && !bodyBoundKeepsStatus(status):
+	case unread && err == nil && !bodyBoundKeepsStatus(status) && !w.staleEpoch.Load():
 		w.replace(func() {
 			apirefusal.WriteAt(w.ResponseWriter, w.req, w.form, w.tooLarge.Code, 0, w.tooLarge.Message)
 		}, false)

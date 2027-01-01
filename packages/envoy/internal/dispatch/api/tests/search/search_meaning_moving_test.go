@@ -250,7 +250,7 @@ func TestASearchThatLosesItsReaderToAMoveSaysSo(t *testing.T) {
 	const (
 		detach   = `alter table public.meaning_vectors detach partition public.meaning_vectors_p_vault`
 		loseIt   = `select pg_terminate_backend(pg_backend_pid())`
-		waitLong = `select pg_advisory_xact_lock(7302)`
+		waitLong = `select from public.waited_for limit 0`
 	)
 	f := testserver.SeedProjectAccess(t, true)
 	deps := api.ServerDepsForTest(f.Served)
@@ -266,15 +266,7 @@ func TestASearchThatLosesItsReaderToAMoveSaysSo(t *testing.T) {
 			t.Fatalf("move VAULT's vectors: %v", err)
 		}
 	}
-	holder, err := f.Database.Pool.Acquire(t.Context())
-	if err != nil {
-		t.Fatalf("take the session that holds a lock: %v", err)
-	}
-	defer holder.Release()
-	if _, err := holder.Exec(t.Context(), `select pg_advisory_lock(7302)`); err != nil {
-		t.Fatalf("take the lock an item waits for: %v", err)
-	}
-	defer func() { _, _ = holder.Exec(context.Background(), `select pg_advisory_unlock(7302)`) }()
+	apitest.SeedExec(t, f.Database, "create the table an item waits for", `create table public.waited_for ()`)
 	type answer struct {
 		body, degraded, cause string
 		vault                 []string
@@ -333,6 +325,9 @@ func TestASearchThatLosesItsReaderToAMoveSaysSo(t *testing.T) {
 			before := read(t, target, row.login)
 			if before.degraded != "" || (len(before.vault) == 0) != (row.login == "bob") {
 				t.Fatalf("control: before the move the search finds %q of VAULT, marked %q", before.vault, before.degraded)
+			}
+			if row.atItsItem == waitLong {
+				apitest.HoldLock(t, f.Database, `lock table public.waited_for in access exclusive mode`)
 			}
 
 			ended, atItsItem := 0, row.atItsItem != ""

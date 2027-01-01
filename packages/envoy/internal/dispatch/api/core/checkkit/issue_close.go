@@ -26,18 +26,18 @@ func ConfiguresPostMergeWork(checks []displaymodel.CheckBlock) bool {
 	})
 }
 
-// OpenCheckDefectIDs returns the failing results of the issue's after_merge checks that Dispatch keeps
+// OpenCheckDefects returns the failing results of the issue's after_merge checks that Dispatch keeps
 // as defects of the open issue: each recorded while the issue was open, on an issue whose workflow
 // has task slots, at a commit that the results comparison of checks places at the issue's
 // after-merge subject merge (model.CommitAtBasis), or that a task slot of the issue names in
 // fixes_defect. The second holds a defect whose fix is planned: the plan can change the subject
 // merge, as a child's planned fix does for the merge of its parent that delivered it. checks are
 // the issue's checks as its verified close reads them (CheckDefectChecks). A failure recorded after
-// a verified close is RetainedCheckDefectIDs' instead. named limits the answer to those results;
+// a verified close is RetainedCheckDefects' instead. named limits the answer to those results;
 // includeRetracted keeps retracted results.
-func OpenCheckDefectIDs(
+func OpenCheckDefects(
 	ctx context.Context, q core.Queryer, issue string, checks []displaymodel.CheckBlock, named []string, includeRetracted bool,
-) ([]string, error) {
+) ([]core.CloseReasonDetail, error) {
 	var atBasis []string
 	for _, check := range checks {
 		if check.When != CheckWhenAfterMerge {
@@ -50,7 +50,7 @@ func OpenCheckDefectIDs(
 		}
 	}
 	rows, err := q.Query(ctx, `
-		select result.id::text
+		select result.id::text, result.issue_key
 		from check_results result
 		join events recorded on recorded.issue_key = result.check_issue_key and recorded.seq = result.event_seq
 			and recorded.type = 'result.recorded' and recorded.payload->>'result_id' = result.id::text
@@ -72,5 +72,5 @@ func OpenCheckDefectIDs(
 	if err != nil {
 		return nil, fmt.Errorf("read the check failures kept as defects of open %s: %w", issue, err)
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	return pgx.CollectRows(rows, core.ScanDefect)
 }

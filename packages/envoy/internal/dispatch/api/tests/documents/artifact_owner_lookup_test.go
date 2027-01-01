@@ -161,8 +161,9 @@ func TestAProjectsUnlinkedListReadsOnlyItsOwnArtifacts(t *testing.T) {
 
 			var statements []explaintest.Statement
 			for _, sent := range rig.Trace.Of(target) {
-				if strings.Contains(sent.SQL, "where project_key = $1 and not is_primary") {
-					statements = append(statements, explaintest.Statement{SQL: sent.SQL, Args: sent.Args})
+				query, declared := apitest.SplitCursorDeclare(sent.SQL)
+				if declared && strings.Contains(query, "where project_key = $1 and not is_primary") {
+					statements = append(statements, explaintest.Statement{SQL: query, Args: sent.Args})
 				}
 			}
 			if len(statements) != 1 {

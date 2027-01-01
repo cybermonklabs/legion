@@ -44,7 +44,7 @@ func DeliveryHubLifetimeForTest(v *DeliveryHub) context.Context { return v.Lifet
 
 func DeliveryHubNoteThroughForTest(v *deliveryHubNote) int64 { return v.through }
 
-func DeliveryHubRunningForTest(v *DeliveryHub) *duty.Work { return &v.running }
+func DeliveryHubRunningForTest(v *DeliveryHub) *duty.Work { return &v.Running }
 
 func DeliveryLiveClassesWithChangesOfForTest(v deliveryLiveClasses) []string { return v.withChanges }
 

@@ -1,10 +1,12 @@
 package requestkit
 
 import (
+	"context"
 	"errors"
 
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -40,7 +43,6 @@ const (
 	raiseOutcomeUnchanged  = "unchanged"
 	raiseOutcomeBusy       = "busy"
 	raiseOutcomeNotChecked = "not_checked"
-	raiseOutcomeInput      = "input"
 )
 
 const LegionFenceRefusedMessage = "dispatch: the Legion fence refused a daemon's write"
@@ -84,7 +86,7 @@ func ParseLegionEpoch(header http.Header, project string) (epoch int64, named bo
 	}
 	if key != project {
 		return 0, false, core.Errorf(apicode.EpochInput,
-			"%s %q names project %s, and this write's credential proves the session of the Legion daemon of %s, whose epoch it names on every write",
+			"%s %q names project %s, and this is a write of the Legion daemon of %s, which names its own project and epoch on every write",
 			contracts.LegionEpochHeader, values[0], key, project)
 	}
 	return epoch, true, nil
@@ -95,7 +97,7 @@ func (s *Server) LegionDaemonProject(r *http.Request) (project string, daemon bo
 	if err != nil || !broker {
 		return "", false, err
 	}
-	project, daemon = core.DaemonSessionProject(actor)
+	project, daemon = core.DaemonWriteProject(actor)
 	return project, daemon, nil
 }
 
@@ -119,47 +121,6 @@ func JudgeLegionEpoch(project string, epoch int64, named bool, fence int64) (str
 	return legion.OutcomePassed, nil
 }
 
-func (s *Server) RefuseFenceInput(handler http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if input := core.V2Body[PutLegionFenceInput](r); input.Epoch < 1 {
-			s.JudgedRaise(r.PathValue("key"), raiseOutcomeInput, "code", apicode.FenceInput.Name())
-			core.WriteError(w, r, apicode.FenceInput, "epoch must be a whole number from 1 to 9223372036854775807")
-			return
-		}
-		handler(w, r)
-	}
-}
-
-type PutLegionFenceInput struct {
-	Epoch fenceEpoch `json:"epoch" required:"true"`
-}
-
-type fenceEpoch int64
-
-// UnmarshalJSON reads data, any JSON value, as an epoch: an integer literal that int64 holds and
-// that is 1 or more is that epoch, and every other value is 0. It refuses nothing.
-func (e *fenceEpoch) UnmarshalJSON(data []byte) error {
-	value, err := strconv.ParseInt(string(data), 10, 64)
-	if err != nil || value < 1 {
-		value = 0
-	}
-	*e = fenceEpoch(value)
-	return nil
-}
-
-// JSONSchemaBytes is the schema the OpenAPI emitter writes for the epoch (jsonschema-go's
-// RawExposer): an integer of 1 or more. RefuseFenceInput holds a value to less than the schema
-// says, an integer literal that int64 holds (UnmarshalJSON), so 1.0, 1e0 and a value past
-// 9223372036854775807 answer 400 FENCE_INPUT too.
-func (fenceEpoch) JSONSchemaBytes() ([]byte, error) {
-	return []byte(`{"type":"integer","minimum":1}`), nil
-}
-
-// InlineJSONSchema marks the schema to be written where the epoch stands rather than declared
-// under a name of its own (jsonschema-go's SchemaInliner): an epoch is an integer, and no client
-// imports a name for it.
-func (fenceEpoch) InlineJSONSchema() {}
-
 type LegionFenceAnswer struct {
 	Project  string     `json:"project"`
 	Epoch    int64      `json:"epoch"`
@@ -178,7 +139,7 @@ const (
 
 func (s *Server) PutLegionFence(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("key")
-	epoch := int64(core.V2Body[PutLegionFenceInput](r).Epoch)
+	epoch := int64(core.V2Body[core.PutLegionFenceInput](r).Epoch)
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
@@ -229,4 +190,15 @@ func (s *Server) GetLegionFence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, answerLegionFence(fence))
+}
+
+func (s *Server) refuseUnseenProject(ctx context.Context, actor model.Actor, key string) error {
+	viewer, err := s.ViewerAt(ctx, actor)
+	if err != nil {
+		return err
+	}
+	if _, sees := slices.BinarySearch(viewer.Sees, key); !sees {
+		return core.ErrProjectNotFound()
+	}
+	return nil
 }

@@ -134,7 +134,7 @@ func TestTheTesterAndReviewerRecordTheResultOfTheirCheckoutThroughDispatch(t *te
 			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
 			session := "ses-" + role
 			testserver.HoldRole(t, handler, issue.Key, role, session)
-			checkout, git := resultGitFixture(t)
+			checkout, git := apitest.ResultGitFixture(t)
 			if err := os.WriteFile(checkout+"/check.sh", []byte("test \"$(cat version)\" = ready\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -185,27 +185,6 @@ func TestTheTesterAndReviewerRecordTheResultOfTheirCheckoutThroughDispatch(t *te
 			}
 		})
 	}
-}
-
-func resultGitFixture(t *testing.T) (string, func(...string) string) {
-	t.Helper()
-	checkout := t.TempDir()
-	git := func(args ...string) string {
-		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "git", append([]string{
-			"-c", "user.name=Dispatch fixture", "-c", "user.email=fixture@example.com",
-			"-c", "commit.gpgsign=false",
-		}, args...)...)
-		cmd.Dir = checkout
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + checkout, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	git("init", "-q", "--object-format=sha1")
-	return checkout, git
 }
 
 func TestAgentResultForAnAbsentJobIsBoundToItsRepository(t *testing.T) {

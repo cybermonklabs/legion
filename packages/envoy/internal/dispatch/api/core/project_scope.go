@@ -65,17 +65,13 @@ func (tie ProjectTie) Named() string {
 }
 
 // Credential is what the binding covers for reader, the person of token as the request reads them. A
-// token that writes by its list alone (WritesByItsListAlone) reaches its project whether or not reader
+// token that writes by its list alone (access.WritesByItsListAlone) reaches its project whether or not reader
 // sees it. Token is nil where reader already holds such a token's project (HoldListed).
 func (tie ProjectTie) Credential(reader model.Viewer, token *model.Credential) access.Credential {
 	if tie.gone {
 		return access.Credential{Lost: true, Restricted: reader.Restricted}
 	}
-	return access.Credential{
-		Listed:     []string{tie.project},
-		Restricted: reader.Restricted,
-		Unseen:     !WritesByItsListAlone(token) && !reader.Reads(tie.project),
-	}
+	return access.CredentialOf(token, reader, tie.project)
 }
 
 // TieOf is the project that an admitted caller's credential is bound to. Of the tokens that lost
@@ -199,7 +195,8 @@ func Unaddressed(err error) bool {
 // whose project turned private after withinProjectScope, so each answers as for a target that does
 func OutsideProjectScopeError(covers ProjectTie) *apicode.Refused {
 	return Errorf(apicode.ProjectScope,
-		"this request's credential names %s, and this write resolves to no project", covers.Named())
+		"this request's credential names %s, and this write resolves to no project that it may write: the target does not exist, "+
+			"or the person the credential acts for is not on its project's list, which the project's owner can change", covers.Named())
 }
 
 func SignInRefusal(actor model.Actor, broker bool) error {

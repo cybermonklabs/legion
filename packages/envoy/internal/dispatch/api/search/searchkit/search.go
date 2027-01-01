@@ -26,6 +26,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -1081,20 +1082,22 @@ func (p SearchParameters) readScan(scan []string) []string {
 	return append(slices.Clip(scan), searchBM25ReadPlanSettings)
 }
 
-func (p SearchParameters) countScan() (set []string, reset string) {
+func (p SearchParameters) countScan(plansAfter string) (set, reset []string) {
 	switch {
+	case p.countsAuthorFirst() && p.builtin:
+		return searchAuthorCountScan, []string{searchCountWorkMemReset}
 	case p.countsAuthorFirst():
 		return searchAuthorCountScan, searchAuthorCountReset
 	case p.lists == core.SearchOneKeywordList:
-		set = []string{"savepoint " + core.SearchListCountSavepoint, searchCustomPlans}
+		set, reset = []string{searchCustomPlans}, []string{cmp.Or(plansAfter, core.SearchDefaultPlans)}
 		if p.namesProjects() {
-			set = append(set, searchCountWorkMem)
+			set, reset = append(set, searchCountWorkMem), append(reset, searchCountWorkMemReset)
 		}
-		return set, "rollback to savepoint " + core.SearchListCountSavepoint
+		return set, reset
 	case p.namesProjects():
-		return []string{searchCountWorkMem}, searchCountWorkMemReset
+		return []string{searchCountWorkMem}, []string{searchCountWorkMemReset}
 	}
-	return nil, ""
+	return nil, nil
 }
 
 const searchCountWorkMemSize = "16MB"
@@ -1103,8 +1106,6 @@ const (
 	searchCountWorkMem      = `set local work_mem = '` + searchCountWorkMemSize + `'`
 	searchCountWorkMemReset = `set local work_mem to default`
 )
-
-var presentSearchTx = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 
 func searchScanSettings(scan []string, bound time.Duration) []string {
 	settings := make([]string, 0, len(scan)+1)
@@ -1115,7 +1116,7 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 func (s *Server) BeginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
 	settings := searchScanSettings(scan, bound)
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+		tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -1130,7 +1131,7 @@ func (s *Server) BeginSearchScan(ctx context.Context, scan []string, bound time.
 		}
 		return tx, nil
 	}
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, presentSearchTx)
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1756,17 +1757,23 @@ func (s *Server) runHedgedMeaningSearch(ctx context.Context, parameters SearchPa
 				return
 			}
 			keywordCtx, cancel := clock.WithDeadline(keywordRead, deadline)
-			cancelKeyword = cancel
-			go func() {
+			if !s.ReadWork.Go(func() {
 				keywordTrace := &SearchTrace{steps: make([]SearchStep, 0, 3)}
 				response, err := s.RunKeywordSearch(WithSearchTrace(keywordCtx, keywordTrace), parameters, bound)
 				read <- hedgedKeywordRead{response: response, err: err, outcome: searchKeywordFallbackOutcome(ctx, keywordCtx, err), steps: keywordTrace.steps}
-			}()
+			}) {
+				cancel()
+				return
+			}
+			cancelKeyword = cancel
 		})
 	}
-	hedge := clock.AfterFunc(s.Deps.SearchHedgeAfter, startKeyword)
+	stopHedge := core.JoinedCallback(func(run func()) func() bool {
+		return clock.AfterFunc(s.Deps.SearchHedgeAfter, run).Stop
+	}, startKeyword)
+	defer stopHedge()
 	response, err := s.RunMeaningSearch(meaningCtx, parameters, embedding)
-	hedge.Stop()
+	stopHedge()
 	if !answersByKeywords(ctx, err) || embedding.unavailable() {
 		start.Do(func() {})
 		if cancelKeyword != nil {
@@ -2004,6 +2011,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		if err != nil {
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 		}
+		read.plansAfter = searchCustomPlans
 		read, err = countBM25Recorded(ctx, tx, parameters, read, outcome)
 		if err != nil {
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
@@ -2294,6 +2302,7 @@ type QueryEmbedding struct {
 	us       int64
 	recorded bool
 	panicked any
+	running  duty.Work
 }
 
 func (s *Server) startQueryEmbedding(ctx context.Context, parameters SearchParameters) *QueryEmbedding {
@@ -2307,12 +2316,12 @@ func (s *Server) startQueryEmbedding(ctx context.Context, parameters SearchParam
 	}
 	ctx, embedding.cancel = context.WithCancel(embed.WithCallLog(ctx, embedding.calls))
 	started := time.Now()
-	go func() {
+	embedding.running.Go(func() {
 		defer close(embedding.done)
 		defer func() { embedding.panicked = recover() }()
 		embedding.vector, embedding.reason, embedding.err = s.embedQueryBounded(ctx, parameters.Text)
 		embedding.us = time.Since(started).Microseconds()
-	}()
+	})
 	return embedding
 }
 
@@ -2390,6 +2399,7 @@ func (e *QueryEmbedding) finish() {
 }
 
 func (e *QueryEmbedding) record() {
+	e.running.Wait()
 	e.recorded = true
 	if e.panicked != nil {
 		panic(e.panicked)

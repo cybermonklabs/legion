@@ -275,7 +275,7 @@ func DecidePatchP0(ctx context.Context, q core.Queryer, writer core.IssueWriter,
 		return patchP0NoController, err
 	}
 	if role == "" {
-		return patchP0NoController, patchP0Refusal(key, write, move, decision)
+		return patchP0NoController, patchP0Refusal(ctx, key, write, move, decision)
 	}
 	return decision, nil
 }
@@ -291,13 +291,13 @@ func RecheckPatchP0(ctx context.Context, q core.Queryer, matches func(context.Co
 		return "", err
 	}
 	if !matched {
-		return "", patchP0Refusal(key, write, move, decision)
+		return "", patchP0Refusal(ctx, key, write, move, decision)
 	}
 	return core.ControllerRoleName, nil
 }
 
 // patchP0Refusal is shared by the read phase and a write phase that finds the binding moved.
-func patchP0Refusal(key string, write core.P0Write, move PriorityMove, decision patchP0Decision) error {
+func patchP0Refusal(ctx context.Context, key string, write core.P0Write, move PriorityMove, decision patchP0Decision) error {
 	if decision == patchP0OwnNeedsController {
 		return core.MissingScopeError(model.ScopeP0, p0ScopeRefusal)
 	}
@@ -306,7 +306,11 @@ func patchP0Refusal(key string, write core.P0Write, move PriorityMove, decision 
 	}
 	// A clear leaves key no priority of its own, so the P0 after it comes from key's parent, or
 	// from the issue that parent takes it from: the refusal names that issue.
-	return core.MissingScopeError(model.ScopeP0, p0ClearRefusal(key, *move.after.from))
+	from := *move.after.from
+	if !core.IssueKeySeen(ctx)(from) {
+		from = core.HiddenAncestor
+	}
+	return core.MissingScopeError(model.ScopeP0, p0ClearRefusal(key, from))
 }
 
 // RefuseP0BeforeSettlement is the p0 checks of a PATCH that closes the issue key, asked before the

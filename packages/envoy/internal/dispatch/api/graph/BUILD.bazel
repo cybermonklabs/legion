@@ -90,6 +90,7 @@ go_library(
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/draftstream",
+        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
@@ -106,6 +107,5 @@ go_library(
         "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@org_golang_x_sync//errgroup",
     ],
 )

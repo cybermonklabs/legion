@@ -7,18 +7,13 @@ import (
 )
 
 type ProjectsDepsInput struct {
-	// Admins and AccessAccounts are DISPATCH_ADMINS and DISPATCH_ACCESS_ACCOUNTS; see Deps.
-	Admins         []string
-	AccessAccounts []core.ServiceSubject
-	// PrivacyStores is the configured service-account-to-store list. See Deps.
-	PrivacyStores      core.PrivacyStores
-	PrivateSwitch      []string
-	AwaitPrivateListed func(ctx context.Context, project string) (visibility string, err error)
-	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
-	// Deps.ProjectRepositoryReaders.
+	Admins                   []string
+	AccessAccounts           []core.ServiceSubject
+	PrivacyStores            core.PrivacyStores
+	PrivateSwitch            []string
+	AwaitPrivateListed       func(ctx context.Context, project string) (visibility string, err error)
 	ProjectRepositoryReaders []core.ServiceSubject
-	// SessionMoveConsumers is DISPATCH_SESSION_MOVE_CONSUMERS. See Deps.SessionMoveConsumers.
-	SessionMoveConsumers   []core.ServiceSubject
-	SessionMoveLegacy      core.SessionMoveLegacy
-	ExclusionRosterReaders map[string]string
+	SessionMoveConsumers     []core.ServiceSubject
+	SessionMoveLegacy        core.SessionMoveLegacy
+	ExclusionRosterReaders   map[string]string
 }

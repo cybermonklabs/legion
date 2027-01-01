@@ -3,15 +3,12 @@ package conversationkit
 import (
 	"cmp"
 	"context"
-
 	"errors"
 	"fmt"
-
 	"sync"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
@@ -32,8 +29,7 @@ func (s *Server) ResolveBroadcastSessions(
 	var mu sync.Mutex
 	live := make(map[string]dispatchenvoy.Session, len(requested))
 	decided := 0
-	group, groupCtx := errgroup.WithContext(ctx)
-	group.SetLimit(broadcastResolveConcurrency)
+	group, groupCtx := duty.NewGroup(ctx, broadcastResolveConcurrency)
 	for _, sessionID := range requested {
 		if groupCtx.Err() != nil {
 			break

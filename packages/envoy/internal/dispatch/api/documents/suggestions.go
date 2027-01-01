@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -40,7 +41,7 @@ func (s *Server) DecisionBlockChecks(
 	})
 	checks := make([]displaymodel.DecisionBlockCheck, len(blocks))
 	var overflow []searchkit.RelatedCheckRecord
-	var running sync.WaitGroup
+	var running duty.Work
 	for index, block := range blocks {
 		source := searchkit.SuggestionSource{Kind: "decision_block", BlockID: block.ID, Actor: actor}
 		if artifact.IssueKey != nil {

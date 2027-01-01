@@ -51,7 +51,7 @@ func (h *resultsTestHooks) BeforeStoredHeadsRead(ctx context.Context, repo, sha 
 	return h.StoredHeadsReadContext(ctx, repo, sha)
 }
 
-func (h *resultsTestHooks) BeforeResultsLearningWait(ctx context.Context, issue string) {
+func (h *resultsTestHooks) beforeResultsLearningWait(ctx context.Context, issue string) {
 	if h.ResultsLearningWait != nil {
 		h.ResultsLearningWait(ctx, issue)
 	}

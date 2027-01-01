@@ -39,7 +39,7 @@ const MeaningOneProjectJoinedForTest = meaningOneProjectJoined
 type MeaningProjectScopeForTest = meaningProjectScope
 
 func NewRelatedInputForTest(f RelatedInputFieldsForTest) *RelatedInput {
-	return &RelatedInput{ExcludeIssues: f.ExcludeIssues, KeywordsOnly: f.KeywordsOnly, Project: f.Project, Question: f.Question, Record: f.Record, Source: f.Source, Text: f.Text, Title: f.Title, Viewer: f.Viewer}
+	return &RelatedInput{Embedding: f.Embedding, ExcludeIssues: f.ExcludeIssues, KeywordsOnly: f.KeywordsOnly, Project: f.Project, Question: f.Question, Record: f.Record, Source: f.Source, Text: f.Text, Title: f.Title, Viewer: f.Viewer}
 }
 
 func NewSearchParametersForTest(f SearchParametersFieldsForTest) *SearchParameters {
@@ -61,6 +61,7 @@ const RelatedCheckAllowanceForTest = relatedCheckAllowance
 const RelatedFoundForTest = RelatedFound
 
 type RelatedInputFieldsForTest struct {
+	Embedding     *RelatedEmbedding
 	ExcludeIssues []string
 	KeywordsOnly  bool
 	Project       string
@@ -174,7 +175,9 @@ func SearchParametersBm25ReadForTest(p SearchParameters, path searchBM25Path) (r
 
 func SearchParametersBuiltinForTest(v *SearchParameters) *bool { return &v.builtin }
 
-var SearchParametersCountScanForTest = SearchParameters.countScan
+func SearchParametersCountScanForTest(parameters SearchParameters) (set, reset []string) {
+	return parameters.countScan("")
+}
 
 type SearchParametersFieldsForTest struct {
 	Author         string

@@ -24,7 +24,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"wait, or its wait for a server process's registration, passed 5 s, and 503 FENCE_NOT_CHECKED with Retry-After: 30, naming each process, while a server " +
 			"process of a build that does not check the fence may still serve: neither changes the fence, and a " +
 			"repeat under the same Idempotency-Key runs again. A raise of one project moves no other project's fence. " +
-			"Every other write of the daemon, to an issue of its own project or of another one, carries " +
+			"Every other write of the daemon, to an issue of its own project or of another one, and with its own token or " +
+			"with one that the broker traded for another session's, carries " +
 			"Legion-Epoch: <project>/<epoch>, which Dispatch compares with this fence before the write has any " +
 			"effect and again before each of its transactions that wrote commits: 409 STALE_EPOCH below it, or with none once " +
 			"it is above 0; 409 EPOCH_NOT_RAISED above it; 400 EPOCH_INPUT for one that does not parse or that names " +
@@ -32,7 +33,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:     requestkit.Of((&Server{Server: s}).Server).PutLegionFence,
 		GoingExempt: "the project's Legion daemon raises its own fence, which no agent's command does",
 		Resource:    "fence", Kind: core.KindSingletonForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: requestkit.PutLegionFenceInput{}},
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.PutLegionFenceInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: requestkit.LegionFenceAnswer{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI,
 		Refusals: []apicode.Refusal{

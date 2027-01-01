@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 )
@@ -55,7 +55,7 @@ func (s *Server) changePlanner(ctx context.Context) *AgentListener {
 
 func (a *AgentListener) planChanges(ctx context.Context) {
 	s, instance := a.S, "change-planner:"+uuid.NewString()
-	var working sync.WaitGroup
+	var working duty.Work
 	for ctx.Err() == nil {
 		claim, refusal := a.claimChange(ctx, instance)
 		if refusal != nil {
@@ -127,7 +127,7 @@ type changeWork struct {
 func (a *AgentListener) workChange(process context.Context, instance string, run agentwire.ClaimedRun) {
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(process, changeRunTime)
-	var holding sync.WaitGroup
+	var holding duty.Work
 	defer holding.Wait()
 	defer cancel()
 	holding.Go(func() { a.holdChange(ctx, cancel, instance, run) })

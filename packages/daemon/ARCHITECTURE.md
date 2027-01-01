@@ -90,6 +90,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A long tool call does not stop the answer, so only a program that hangs shows so.
   When the adapter answers that the program behind it has ended, the runner ends the run, also when no turn runs.
   An agent has the same user as the launcher, so the mode of the socket does not protect it: it is in the roles directory, over which each role's mount namespace has an empty file system.
+  The controller's pod is built as the pod of one role, so this holds for the controller too.
   A launcher without `--roles-dir` has no such place, so nobody can join its agent, and its log says so.
   The commands in `beside` of the agent order run outside the role's namespaces, get the path of the socket, and start again when they end.
   After the end of the run they have up to 5 seconds to finish their work and exit, then the launcher kills them.
@@ -190,13 +191,19 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - `intake.ApplyFact` commits a processed event mark in the same transaction as its handlers' changes before the delivery is acknowledged.
   Delivery is at least once and unordered across topics.
   An unspent fact or a refused production-check report leaves no processed mark, so a later delivery is judged again.
+  The workflow engine names every fact type that a handler takes, also one that only admission or another handler acts on (`Engine.apply`, `internal/workflow/engine.go`).
+  It answers a fact of a type it does not name in the same way and says so (`Result.Unnamed`): a missing name does not say whether another handler took the fact.
+  `intake.ApplyFact` then writes one ERROR line for that event, with its type, its issue, its source and its ID, once the transaction commits.
   This path takes the pool's fact gate before it borrows a connection.
   It takes the exclusive project barrier after the transaction's opening batch establishes its identity and reads the leader epoch under the leader gate's shared key.
   The exclusive barrier also takes the older database-wide lock to exclude older daemons during an upgrade.
 
-- Each durable consumer of the daemon has at most one open pull, and none while a message is in hand, so the hub delivers it one message at a time: the time a message has to be acknowledged starts at its delivery.
+- Each reader of a durable consumer opens one pull at a time, for one message, so the time a message has to be acknowledged starts at its delivery.
+  It opens the next pull once it has handled the message or handed it on, so it can have several in hand.
+  The Dispatch reader hands its messages to two workers, and a reader that gets a kept role wake hands it to the queue of its issue.
   The NATS client forgets an open pull, without ending it, when its connection breaks or it misses the hub's heartbeats.
-  So `consumeOwn` (`internal/intake/consume.go`) ends the reading there, once the message in hand is handled, and begins a new one on an inbox of its own; the hub drops a pull whose inbox nobody hears.
+  So `consumeOwn` (`internal/intake/own_reading.go`) ends the reading there, once the message in hand is handled, and begins a new one on an inbox of its own.
+  The hub drops a pull whose inbox nobody hears, but after a silent death of the network it can hold the old pull for up to 30 seconds beside the new one; a pull that it refuses with 400 was never open.
   Before each new reading it asks the hub for the consumer: the client asks by itself only after two unanswered pulls of one reading, and a reading here ends after the first.
   The reader ends with an error when the hub says that the consumer or its stream is gone, or when its connection is closed; it asks again after every other answer, such as a starting hub's refusal, and after none.
 
@@ -238,7 +245,6 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - Outside a fact and a pass of admission, a transaction that writes a person's kept decisions or the approval kept for a root takes the exclusive project barrier and then the lock of admission before its first row (`store.TransactKept`).
   A fact and a project-wide pass hold the first of the two locks, and the second too where they ask for admission; a pass of admission holds the second alone.
   Each can lock these rows and the claims of several trees in an order of its own, so a write outside both locks could wait for the pass while the pass waits for it.
-  These locks keep such a write apart from both.
   A claim's task request chooses its locks from a read before its transaction, so a request that read its issue as a child starts no root's architect, even when the issue has become a root meanwhile; the architect's next request does.
   One write needs neither lock: `parkDecision` keeps a single decision and locks no claim and no approval, so it never holds what a pass waits for while it waits for the pass.
   A task write of the supervisor takes them only where its task or the stored one names some of these rows, or its claim holds some (`store.TransactTask`).
@@ -249,9 +255,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   `asksAdmission` names these facts.
   A fact that only writes an issue is not one of them: the count of the row's writes keeps it and a pass from undoing each other.
   A project-wide pass takes the same lock before its first row.
-  Every other fact, such as the confirmation of a task, takes the project barrier alone on its first run, with two exceptions.
+  Every other fact, such as the confirmation of a task, takes the project barrier alone on its first run, with one exception.
   The handler of the stored notice of a message that nobody read (`intake.KeptNotice`) takes the lock of admission with `store.TransactKept`, before it gives back what the message named.
-  The approving completion of a reviewer takes it once it has written the issue's row (`oweSlot` in `internal/workflow/engine_transition.go`), before the admission gives back the slot that the approval settled (`restoreSettledSlots` in `internal/admit/admit.go`).
 
 - One daemon is meant to serve a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
   `store.ProjectLock` is a session's advisory lock, so once the first daemon's session ends a second daemon can take it while the first still runs.
@@ -383,8 +388,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - The retained phase workflow accepts worker requests through `handoff_complete` and `request_backward_move`.
   It refuses both where the worker's claim serves an earlier run of the issue, since that turn's step belongs to a run that is over.
   People and controllers may move issues through their authorized Dispatch status writes.
-  An architect uses `sign_off`, `release_children`, `rerun_child`, `close_root` or, from accepting, `request_backward_move`.
-  Only an architect grant permits `release_children`, `rerun_child`, `sign_off` or `close_root`; the first two reach only issues beneath that architect's issue.
+  An architect uses `sign_off`, `close_root` or, from accepting, `request_backward_move`.
+  Only an architect grant permits `sign_off` or `close_root`.
+  An architect starts a child it manages that never started by adding the child's own `legion` label and writing `todo` in Dispatch itself; `release_children` and `rerun_child` answer `410 ROUTE_REMOVED`.
+  Where Dispatch proves the managing architect's session, that architect can park its started child in `backlog` and, from the same session, move it back to `todo` when the parent is unchanged and the child can run; a person or the project's controller restarts a started child in any other case.
 
 - A session's status write is not a phase decision; the daemon can record the Dispatch status and leave the retained run in its own phase.
   A controller may park merged verification and resume its own project's stopped child with `todo`, without dropping its checks.
@@ -400,7 +407,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Neither a session nor a controller can close it with a status write.
   A person's manual close does not record a check pass.
 
-- Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
+- Dispatch replays an idempotency key only on the route that kept it, so a daemon that moves a keyed status write to another route gives the write a key of its own there.
+  `expected_sequence` then refuses a write that the earlier release landed, and the daemon reads the issue again.
+  An admission whose own-write row stood before the refusal takes the daemon's own move to `in_progress` as the admission that landed; a person's move still ends it.
+
+- Legion admits a root, an orphan as a root of its own, or a child only when that issue itself carries the `legion` label, so it can share a Dispatch project with people and other agents; a parent's label does not carry to its child.
   Under the main admission rule, P0 issues hold slots outside `admission_cap`, under a bound of their own where `admission_p0_bound` sets one.
   Dispatch's typed answer alone decides whether a native issue takes a slot.
   Its visible unfinished blockers and their source revision are kept separately for display; no admission decision reads that copy.
@@ -761,7 +772,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The sweep reads the issue's claims again before it replaces the pod, and a pause that it finds then holds the round (`readReplacement` in `internal/daemon/podupdate.go`).
   A launch into the round's pod checks the pause as well, and a pause keeps the pod (`launchRoundPodEnds`).
   Moving an issue to Backlog in Dispatch stops its local team.
-  An operation that ends an issue's work, such as `close_root`, stops its agents except those that a retro or a production check keeps.
+  An operation that ends an issue's work, such as `close_root`, stops its agents except those that a retro keeps.
 
 - A failed role-lane delivery starts no worker recovery task.
   `noticeAnswered` in `internal/daemon/notice_exceptions.go` decides whether to retry a notice, leave it waiting or end it.
@@ -829,7 +840,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
     That event names an entry and no run, so an entry that also has a run from before the hook does not count there.
     A run that reported and was stopped before its step ended leaves no such event: once its step has started again, the daemon sends the prompt.
 
-  - A new run is one that started after the message was queued (`run_retros.started_at`), or whose first step did (`RunBeganAfter` in `internal/record/run_retro.go`).
+  - A new run is one that started after the message was queued (`run_retros.started_at`), or whose first step did.
+    `RunBeganAfter` in `internal/record/run_retro.go` holds the whole rule.
     A first step whose start has no date counts as one from before the message.
     The date of the run alone does not say so, since a merge that the record learned late dates the run back to that merge.
     The number of the run alone does not say so either, since a child that is admitted again as a root of its own gets a new number and goes on with the run it had, whose row it carries along (`CarryRunRetro`).
@@ -848,7 +860,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Each effect that says who holds a role still compares and raises in its own transaction, since a newer holder can be seen between the answer and the effect: the clear of a claim's session, and the record of whom a message reached (`store.RaiseRoleEpoch`).
   Where the raise at the answer fails, the caller still gets the answer, since a send that was taken must not go out again for it.
   The role service repeats a recorded answer for 72 hours, so a repeated answer can name a former holder after a newer one has been seen, also after a restart.
-  The daemon takes no epoch from the listener's own answers, so while the listener serves the roles the table stays empty and this check refuses nothing.
+  The daemon takes no epoch from the listener's own answers, so without `role_service` the table stays empty and this check refuses nothing.
   The epoch of a clear travels with the claim to the one write that carries the clear and leaves the claim there, so a newer holder never stops a later write of the claim.
 
 - Each attempt of a role send has one key: a send takes a new key after a refusal of the side that serves the roles, and once after a take by another session; every other retry keeps the key.
@@ -864,6 +876,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The outbox's one publish path makes each outbox attempt's key (`record.SendKey`) and counts each refusal on the row under its lease before the executor decides on it, and the executor of a held role message counts a take the same way, so no outbox executor makes another key.
   The executor of the notice about a closed child's failed check makes that same key itself, when it keeps the notice's first message with the architect it goes to.
   The answer loop derives its forward key from its question's durable refusal count and raises that count on a recorded refusal, without an outbox lease.
+  A forwarded question may be stored for its agent, so the loop starts no answer to it until the side says what became of the forward: it sends the same key again, also once the agent has stopped.
+  Only a refusal, or the end of the message before its agent read it, gives the question back to the loop, and the write that counts a refusal gives it back.
+  Where a listener serves the role, a refusal proves less: the listener looks for a copy that it keeps, and not for one that a former holder got, so the person who asked can then get an answer from the agent and one from the loop.
+  The role service refuses a wrong setup before it looks for a stored message, so the same can happen after such a refusal.
+  A repeat can be the first copy that is stored, for a stopped agent that still counts as live or for a new session of the role: the question is then with that session, the loop never answers it, and the person waits for that session.
   Every retry of one row under one key sends the bytes the first attempt of that row under it kept, and a counted refusal or take drops them, so the first attempt under the next key keeps what its executor composes then; a copy that an earlier release queued is a row of its own, which normally goes out first under the copied attempt's key with the bytes it composes.
   The state lane's message, a direct message to a session and an alert are no role sends, and keep their keys.
 
@@ -982,7 +999,7 @@ Any other word appears as a number, with the query that finds it.
 These losses it cannot see: a row that a migration adds wrongly outside the protected classes, a new column with a wrong value, an entry whose condition, decision or cited fact is wrong, and work that stands only in Dispatch, in GitHub or in a runtime.
 The [store check image workflow](../../.github/workflows/store-check-image.yaml) builds its image, and publishes it from `main` alone.
 
-An issue's agents run as tmux panes on one host (`docs/deployment.md`) or in one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
+An issue's agents run as tmux panes on one host or in one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
 
 ## Where to start
 

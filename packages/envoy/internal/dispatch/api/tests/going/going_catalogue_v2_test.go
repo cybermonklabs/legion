@@ -219,7 +219,7 @@ func undeclaredGoingMembers(body map[string]any, t reflect.Type, prefix string) 
 		t = t.Elem()
 	}
 	if t.Kind() == reflect.Struct {
-		core.CollectDeclaredMembersForTest(t, func(name string, field reflect.Type) { fields[name] = field })
+		core.EachDeclaredMember(t, func(name string, field reflect.Type) { fields[name] = field })
 	}
 	var undeclared []string
 	for name, value := range body {

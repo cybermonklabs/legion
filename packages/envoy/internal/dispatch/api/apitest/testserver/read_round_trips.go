@@ -156,9 +156,9 @@ type ReadWireRig struct {
 	AnchoredRoot   bool
 }
 
-func (r ReadWireRig) Acquire(t *testing.T) *pgxpool.Conn {
+func (r ReadWireRig) Acquire(t *testing.T) *store.JudgedConn {
 	t.Helper()
-	conn, err := r.pool.Acquire(t.Context())
+	conn, err := r.pool.AcquireJudged(t.Context())
 	if err != nil {
 		t.Fatalf("acquire a request connection: %v", err)
 	}

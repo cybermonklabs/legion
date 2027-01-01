@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/google/go-github/v93/github"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -23,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -845,8 +845,7 @@ func (s *Server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, a
 	ctx, cancel := s.CiReadBound(ctx)
 	defer cancel()
 	reads := make([]core.CiHeadRead, len(heads))
-	group, groupCtx := errgroup.WithContext(ctx)
-	group.SetLimit(ciHeadReadConcurrency)
+	group, groupCtx := duty.NewGroup(ctx, ciHeadReadConcurrency)
 	for index, head := range heads {
 		if !ordinaryHeads[ciHeadKeyOf(head.Repo, head.HeadSHA)] {
 			continue

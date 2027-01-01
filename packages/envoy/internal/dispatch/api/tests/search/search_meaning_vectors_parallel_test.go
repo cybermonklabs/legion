@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -32,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -89,16 +89,13 @@ func (w *armsWorld) inline(t *testing.T, target string) string {
 func (w *armsWorld) warmPool(t *testing.T) {
 	t.Helper()
 	pool := (*api.ServerDepsForTest(w.served)).Store.Pool
-	first, err := pool.Acquire(context.Background())
-	if err != nil {
-		t.Fatalf("open a connection of the server's pool: %v", err)
+	for range 2 {
+		open, err := pool.Snapshot(context.Background())
+		if err != nil {
+			t.Fatalf("open two connections of the server's pool: %v", err)
+		}
+		defer func() { _ = open.Rollback(context.Background()) }()
 	}
-	defer first.Release()
-	second, err := pool.Acquire(context.Background())
-	if err != nil {
-		t.Fatalf("open a second connection of the server's pool: %v", err)
-	}
-	second.Release()
 }
 
 func (w *armsWorld) beside(t *testing.T, target string) string {
@@ -188,8 +185,6 @@ func TestAQueueOnItsHelpersAnswersConn0sRows(t *testing.T) {
 	})
 }
 
-var armsSnapshotClause = regexp.MustCompile(`set transaction snapshot '[^']*'; `)
-
 // A hide committed after the search exported its snapshot and before a helper's transaction began
 // changes no item: the helper imports the snapshot the keyword read and the page read, so the
 // answer is the one the search answered just before the hide. The hide deletes the copies of the
@@ -198,9 +193,9 @@ var armsSnapshotClause = regexp.MustCompile(`set transaction snapshot '[^']*'; `
 // the document's items. The one search run after the hide no longer answers the document, so the
 // race was hit.
 //
-// The control is the same search with the helper's transaction taking a snapshot of its own (the
-// import taken out of its opening statement): it misses the document the page statement's snapshot
-// still holds, and its answer differs from the answer before the hide.
+// The control is the same search with the helper importing a snapshot exported after the hide: it
+// misses the document the page statement's snapshot still holds, and its answer differs from the
+// answer before the hide.
 func TestAHideBetweenTheExportAndAHelperChangesNoItem(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -208,7 +203,7 @@ func TestAHideBetweenTheExportAndAHelperChangesNoItem(t *testing.T) {
 		imports bool
 	}{
 		{"the helper imports the snapshot", true},
-		{"the control: the helper takes a snapshot of its own", false},
+		{"the control: the helper imports a snapshot exported after the hide", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -219,16 +214,16 @@ func TestAHideBetweenTheExportAndAHelperChangesNoItem(t *testing.T) {
 				t.Fatalf("before the hide %s answered %s, without the document %s, so the hide changes nothing", target, before, w.document)
 			}
 			var hides int
-			w.served.BeforeMeaningArmsOpen = func(open string) string {
+			w.served.BeforeMeaningArmsOpen = func(snapshot, settings string) (string, string) {
 				hides++
 				if _, err := w.database.Pool.Exec(context.Background(),
 					`delete from meaning_vectors where project_key = 'PRAC' and kind = 'document_block' and owner_id = $1`, w.document); err != nil {
 					t.Errorf("hide the document's copies: %v", err)
 				}
 				if !row.imports {
-					return armsSnapshotClause.ReplaceAllString(open, "")
+					return exportedSnapshot(t, w.database), settings
 				}
-				return open
+				return snapshot, settings
 			}
 			beside := w.beside(t, target)
 			w.served.BeforeMeaningArmsOpen = nil
@@ -242,10 +237,24 @@ func TestAHideBetweenTheExportAndAHelperChangesNoItem(t *testing.T) {
 				t.Errorf("with the hide committed between the export and the helper the search answered:\n%s\nwhere conn 0 alone on the same data answered:\n%s", beside, before)
 			}
 			if !row.imports && beside == before {
-				t.Errorf("control: with the helper on a snapshot of its own the search answered what conn 0 alone answered before the hide, so this test cannot see the race:\n%s", beside)
+				t.Errorf("control: with the helper on a snapshot from after the hide the search answered what conn 0 alone answered before the hide, so this test cannot see the race:\n%s", beside)
 			}
 		})
 	}
+}
+
+func exportedSnapshot(t *testing.T, database *store.Store) (snapshot string) {
+	t.Helper()
+	exporter, err := database.Pool.Snapshot(context.Background())
+	if err != nil {
+		t.Errorf("open a transaction to export its snapshot: %v", err)
+		return ""
+	}
+	testcleanup.Add(t, func() { _ = exporter.Rollback(context.Background()) })
+	if err := exporter.QueryRow(context.Background(), searchkit.MeaningArmsExportSQLForTest).Scan(&snapshot); err != nil {
+		t.Errorf("export a snapshot: %v", err)
+	}
+	return snapshot
 }
 
 func (w *armsWorld) holdPool(t *testing.T) func() {
@@ -306,7 +315,7 @@ func TestASearchWhoseExportFailsServesItsQueueAlone(t *testing.T) {
 	}
 	t.Run("the control: the failed export aborts its transaction", func(t *testing.T) {
 		ctx := context.Background()
-		tx, err := w.database.Pool.BeginTx(ctx, searchkit.PresentSearchTxForTest)
+		tx, err := w.database.Pool.Snapshot(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -373,21 +382,26 @@ func TestMeaningQueueStopWaitsForItsHelpers(t *testing.T) {
 	}
 }
 
-type refusingMeaningConn struct{ err error }
+type refusingMeaningTx struct {
+	pgx.Tx
+	err error
+}
 
-func (c refusingMeaningConn) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+func (c refusingMeaningTx) Begin(context.Context) (pgx.Tx, error) { return nil, c.err }
+
+func (c refusingMeaningTx) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
 	return pgconn.CommandTag{}, c.err
 }
 
-func (c refusingMeaningConn) Query(context.Context, string, ...any) (pgx.Rows, error) {
+func (c refusingMeaningTx) Query(context.Context, string, ...any) (pgx.Rows, error) {
 	return nil, c.err
 }
 
-func (c refusingMeaningConn) QueryRow(context.Context, string, ...any) pgx.Row {
+func (c refusingMeaningTx) QueryRow(context.Context, string, ...any) pgx.Row {
 	return apitest.ErrorRow{Err: c.err}
 }
 
-func (c refusingMeaningConn) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
+func (c refusingMeaningTx) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
 	return apitest.ErrorBatch{Err: c.err}
 }
 
@@ -400,7 +414,7 @@ func testColdBudgetDropRecordsTheFullCountAndABoundedSample(t *testing.T) {
 	q := searchkit.ServerNewMeaningQueueForTest(served.Server, parameters, []*searchkit.MeaningVectorArmKindForTest{searchkit.MeaningVectorIssueArmForTest, searchkit.MeaningVectorAskArmForTest, searchkit.MeaningVectorMessageArmForTest},
 		nil, fake.Now().Add(time.Minute), "", nil)
 	(*searchkit.MeaningQueueColdSpentForTest(q)) = searchkit.MeaningColdBudgetForTest
-	refusing := refusingMeaningConn{errors.New("the item was sent, want it dropped")}
+	refusing := refusingMeaningTx{err: errors.New("the item was sent, want it dropped")}
 	var dropped [][2]string
 	for index := range 13 {
 		arm := searchkit.MeaningQueueArmsFieldForTest(q)[index%len(searchkit.MeaningQueueArmsFieldForTest(q))]
@@ -472,10 +486,17 @@ func TestItemsAHelperFailsRunOnConn0(t *testing.T) {
 	if !strings.Contains(reference, w.document) || !strings.Contains(reference, w.comment) {
 		t.Fatalf("control: conn 0 alone answered %s, without the comment %s and the document %s only the arms find", reference, w.comment, w.document)
 	}
-	w.served.BeforeMeaningArmsOpen = func(open string) string { return open + armsFailOnOpen }
+	var opened atomic.Int64
+	w.served.BeforeMeaningArmsOpen = func(snapshot, settings string) (string, string) {
+		opened.Add(1)
+		return snapshot, settings + armsFailOnOpen
+	}
 	w.warmPool(t)
 	answer := w.search(t, target)
 	w.served.BeforeMeaningArmsOpen = nil
+	if opened.Load() == 0 {
+		t.Error("the search opened no helper, so no item failed on one")
+	}
 	if answer != reference {
 		t.Errorf("with its helper failing the search answered:\n%s\nwhere conn 0 alone answered:\n%s", answer, reference)
 	}
@@ -493,7 +514,7 @@ func TestAHelperEndedAtTheBoundEndsTheSearchThere(t *testing.T) {
 	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PBND"}})
 	api.ServerDetachedForTest(w.served).Wait()
 	testserver.EndSearchStatementsAt(t, w.served, armsBoundForTest)
-	w.served.BeforeMeaningArmsOpen = func(open string) string { return open + armsSleepOnOpen }
+	w.served.BeforeMeaningArmsOpen = func(snapshot, settings string) (string, string) { return snapshot, settings + armsSleepOnOpen }
 	w.warmPool(t)
 	started := time.Now()
 	response := apitest.ServeSearch(w.handler, apitest.SearchAs(target, "alice", ""))
@@ -525,8 +546,8 @@ func TestAnItemEndsAtTheSearchsBoundAfterAPause(t *testing.T) {
 	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PRBD"}})
 	api.ServerDetachedForTest(w.served).Wait()
 	testserver.EndSearchStatementsAt(t, w.served, armsBoundForTest)
-	w.served.BeforeMeaningArmsOpen = func(open string) string {
-		return open + "; set local lock_timeout = 0; select pg_sleep(" + pause + ")"
+	w.served.BeforeMeaningArmsOpen = func(snapshot, settings string) (string, string) {
+		return snapshot, settings + "; set local lock_timeout = 0; select pg_sleep(" + pause + ")"
 	}
 	release := apitest.HoldMeaningStatements(t, w.database)
 	defer release()

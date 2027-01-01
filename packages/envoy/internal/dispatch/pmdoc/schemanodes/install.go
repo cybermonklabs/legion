@@ -9,13 +9,14 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
 const RetryInterval = 30 * time.Second
 
 type Installer struct {
-	Store    Beginner
+	Store    store.Snapshots
 	Wake     <-chan struct{}
 	Retry    time.Duration
 	Clock    clock.Clock
@@ -26,7 +27,7 @@ func RegisterWake(hub *pglisten.Hub) <-chan struct{} {
 	return hub.Wake(Channel)
 }
 
-func InstallFromStore(ctx context.Context, db Beginner) error {
+func InstallFromStore(ctx context.Context, db store.Snapshots) error {
 	value, err := Read(ctx, db)
 	if err != nil {
 		return err

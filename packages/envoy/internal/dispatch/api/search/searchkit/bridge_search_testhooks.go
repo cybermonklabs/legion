@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	apidisplaymodel "github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -539,6 +540,10 @@ const SearchStepAsksAtCutForTest = searchStepAsksAtCut
 
 const SearchStepDisplayForTest = searchStepDisplay
 
+var ServerRunMeaningSearchWithFallbackForTest = func(s *core.Server, ctx apicontext.Context, parameters SearchParameters, embedding *QueryEmbedding) (apidisplaymodel.SearchResponse, error) {
+	return Of(s).runMeaningSearchWithFallback(ctx, parameters, embedding)
+}
+
 var ServerSearchAsksAtTheCutForTest = func(s *core.Server, ctx apicontext.Context, reads apistore.Queryer, results []apidisplaymodel.SearchResult, asks []string, trees bool) error {
 	return Of(s).searchAsksAtTheCut(ctx, reads, results, asks, trees)
 }
@@ -616,19 +621,17 @@ var (
 
 	FillRelatedItemsForTest = fillRelatedItems
 
-	PresentSearchTxForTest                  = presentSearchTx
-	RelatedAskStatesForTest                 = relatedAskStates
-	RelatedKeywordMatchesQueryForTest       = relatedKeywordMatchesQuery
-	RelatedMatchArgumentsForTest            = relatedMatchArguments
-	RelatedMatchKeywordsForTest             = relatedMatchKeywords
-	RelatedMatchesArgumentsForTest          = RelatedMatches.arguments
-	RelatedMeaningScopedExcludingForTest    = relatedMeaningScopedStatement.excluding
-	RelatedMeaningScopedQueryForTest        = relatedMeaningScopedStatement.plain
-	RelatedOpenerForTest                    = relatedOpener
-	RelatedPickFoundForTest                 = (*RelatedPick).found
-	RelatedRawStatusCommentExclusionForTest = relatedRawStatusCommentExclusion
-	RelatedTermCountsSQLForTest             = relatedTermCountsSQL
-
+	RelatedAskStatesForTest                  = relatedAskStates
+	RelatedKeywordMatchesQueryForTest        = relatedKeywordMatchesQuery
+	RelatedMatchArgumentsForTest             = relatedMatchArguments
+	RelatedMatchKeywordsForTest              = relatedMatchKeywords
+	RelatedMatchesArgumentsForTest           = RelatedMatches.arguments
+	RelatedMeaningScopedExcludingForTest     = relatedMeaningScopedStatement.excluding
+	RelatedMeaningScopedQueryForTest         = relatedMeaningScopedStatement.plain
+	RelatedOpenerForTest                     = relatedOpener
+	RelatedPickFoundForTest                  = (*RelatedPick).found
+	RelatedRawStatusCommentExclusionForTest  = relatedRawStatusCommentExclusion
+	RelatedTermCountsSQLForTest              = relatedTermCountsSQL
 	RelatedTermSetSQLForTest                 = relatedTermSetSQL
 	SearchAsOfMeaningQueryForTest            = searchAsOfMeaningQuery
 	SearchAsOfMeaningScopedQueryForTest      = searchAsOfMeaningScopedQuery
@@ -762,7 +765,7 @@ var MeaningQueueStopForTest = (*meaningQueue).stop
 
 var MeaningQueueTimingHoldForTest = (*meaningQueue).timingHold
 
-func MeaningQueueWaitForTest(v *meaningQueue) *sync.WaitGroup { return &v.wait }
+func MeaningQueueWaitForTest(v *meaningQueue) *duty.Work { return &v.wait }
 
 var MeaningQueueWalkDepthForTest = (*meaningQueue).walkDepth
 
@@ -1020,10 +1023,6 @@ var MeaningGraphKindForTest = meaningGraphKind
 type MeaningItemForTest = meaningItem
 
 var MeaningItemMarkerForTest = meaningItemMarker
-
-const MeaningItemReleaseForTest = meaningItemRelease
-
-const MeaningItemSavepointForTest = meaningItemSavepoint
 
 const MeaningKeptItemForTest = meaningKeptItem
 

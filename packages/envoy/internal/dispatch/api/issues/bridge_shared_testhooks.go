@@ -25,11 +25,7 @@ var DecisionEntriesReadForTest = decisionEntriesRead
 
 type DecisionEntryForTest = decisionEntry
 
-type DeliveryRankDecisionForTest = deliveryRankDecision
-
 type DeliveryRankOrderRequestForTest = deliveryRankOrderRequest
-
-type DeliveryRankRequestForTest = deliveryRankRequest
 
 var EntryFactKindsForTest = entryFactKinds
 

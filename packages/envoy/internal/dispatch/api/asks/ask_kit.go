@@ -19,6 +19,7 @@ import (
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -166,7 +167,15 @@ type askKit struct {
 	server *apicore.Server
 }
 
-func (k askKit) RunRewrite(ctx context.Context, person model.Actor, route string, requested asking.RunRequested, with reviewer.Model) {
+func (k askKit) ReserveRewrite() (*duty.Reservation, error) {
+	worker, admitted := k.Detached.Reserve()
+	if !admitted {
+		return nil, core.ErrShuttingDown
+	}
+	return worker, nil
+}
+
+func (k askKit) RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, route string, requested asking.RunRequested, with reviewer.Model) {
 	if run := requested.Run; run != nil {
 		k.Publish(ctx, requested.Events...)
 		conversationkit.PartialWriteRecipients(ctx)
@@ -174,7 +183,7 @@ func (k askKit) RunRewrite(ctx context.Context, person model.Actor, route string
 		if asked := run.Waiting; asked != nil {
 			started.waiting = &waitingSideQuestion{message: asked.Message, question: asked.Question, deadline: asked.Until}
 		}
-		k.Detached.Go(func() { Of(k.server).runAskRewrite(conversationkit.Of(k.AskKit.Server).PostContext(), started) })
+		worker.Go(func() { Of(k.server).runAskRewrite(conversationkit.Of(k.AskKit.Server).PostContext(), started) })
 	}
 	Of(k.server).recordRewriteRequest(person, requested.Project, route)
 }

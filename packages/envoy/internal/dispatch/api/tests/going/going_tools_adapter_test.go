@@ -221,6 +221,8 @@ func TestGoingCandidateReadsGrantNoWrite(t *testing.T) {
 	for _, call := range []struct{ name, args, reason string }{
 		{"dispatch_read", `{"ref":"https://untrusted.example/issues/TEST-1"}`, "reference does not name a candidate of this tool"},
 		{"dispatch_read", `{"issue":"TEST-1","project":"TEST"}`, "name an issue or a project, not both"},
+		{"dispatch_read", `{"issue":"TEST-1","references":"in"}`, "candidate issue reads name one issue or its children"},
+		{"dispatch_read", `{"issue":"TEST-1","offset":50}`, "candidate issue reads name one issue or its children"},
 		{"dispatch_search", `{"query":"harbour","as_of":"2026-01-01T00:00:00Z"}`, "candidate reads use the current records, not as_of"},
 		{"dispatch_search", `{"query":"harbour","limit":50.5}`, "limit must be a whole number within its bounds"},
 		{"dispatch_search", `{"query":"harbour","limit":9007199254740993}`, "limit must be a whole number within its bounds"},

@@ -16,6 +16,7 @@ func (s *Server) DecideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 			handler(w, r)
 			return
 		}
+		r = core.WithBorrowedToken(r)
 		timed := core.AuthTimeOf(r.Context())
 		timed.Start()
 		timed.Name(core.CredentialBrokerToken, nil, r)

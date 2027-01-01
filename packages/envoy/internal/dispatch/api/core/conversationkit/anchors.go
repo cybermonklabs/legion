@@ -46,11 +46,11 @@ func (s *Server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner core.Owner,
 		}
 	} else {
 		anchor.MarkID = *input.MarkID
-		anchored, err = s.Deps.Docs.VerifyMark(ctx, artifact.ID, kind, anchor.MarkID)
-		if err != nil {
+		if anchored, err = s.Deps.Docs.VerifyMark(ctx, artifact.ID, kind, anchor.MarkID); err != nil {
 			return nil, "", err
 		}
-		if err := s.Deps.Docs.JoinWrite(ctx, artifact.ID); err != nil {
+		anchored, err = s.Deps.Docs.JoinMark(ctx, artifact.ID, kind, anchor.MarkID, anchored)
+		if err != nil {
 			return nil, "", err
 		}
 	}

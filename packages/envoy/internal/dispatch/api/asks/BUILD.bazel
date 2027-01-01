@@ -9,6 +9,7 @@ go_library(
         "ask_rewrite_stream.go",
         "ask_threads.go",
         "bridge_documents_testhooks.go",
+        "bridge_github_testhooks.go",
         "bridge_inbox_testhooks.go",
         "bridge_rest_testhooks.go",
         "bridge_shared_testhooks.go",

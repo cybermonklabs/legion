@@ -453,6 +453,38 @@ func TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 	}
 }
 
+// TestABorrowedTokensCheckPassesTheFenceBeforeItsTransaction judges one check of a token that a
+// Legion daemon borrowed. Its one read of that daemon's fence, and its records of the session's use
+// and of the session's person, each with the fence's step, belong to finding out who the caller is.
+// Each change makes one or more of the three a fault.
+func TestABorrowedTokensCheckPassesTheFenceBeforeItsTransaction(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{Tracer: apitest.RequestTracer{}})
+	class := apitest.CredentialClassNamed(t, rig.Classes, "delegated")
+	targets, policy := titleUpdate(apitest.CapabilityTitled, "Renamed by the borrowed check")
+	faults := rig.BorrowedCheckFaults(t, class, apitest.CapabilityRequest(class, "dispatch_issue_update", targets, policy))
+	fence, use, person := "from legion_fences where project_key = $1\"", "insert into public.agent_sessions", "insert into session_owners"
+	for change, want := range map[string]map[string]bool{
+		"none":                         {fence: false, use: false, person: false},
+		"no daemon borrowed the token": {fence: true, use: true, person: true},
+		"another project's daemon borrowed the token":     {fence: true, use: true, person: true},
+		"a second read of the fence":                      {fence: true, use: false, person: false},
+		"a record of the use without the fence's step":    {fence: false, use: true, person: true},
+		"a record of the person without the fence's step": {fence: false, use: false, person: true},
+	} {
+		listsEveryStatement := func(fault string) bool { return strings.Contains(fault, ": [{Sql:") }
+		found := strings.Join(slices.DeleteFunc(slices.Clone(faults[change]), listsEveryStatement), "\n")
+		for statement, refused := range want {
+			if strings.Contains(strings.ToLower(found), statement) != refused {
+				t.Errorf("%s: a fault names %q is %t, want %t:\n%s", change, statement, !refused, refused, found)
+			}
+		}
+		if (len(faults[change]) == 0) != (change == "none") {
+			t.Errorf("%s: the check has %d faults:\n%s", change, len(faults[change]), found)
+		}
+	}
+}
+
 func TestEveryReadOfACloseCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 	fillCapabilityMatrixAlone(t, "issues")
 	t.Parallel()

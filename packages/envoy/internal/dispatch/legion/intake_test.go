@@ -1636,8 +1636,8 @@ func TestEachAppliedBatchRecordsTheProjectsThatItNames(t *testing.T) {
 }
 
 // TestEachAppliedBatchWakesTheProjectsBoard: each batch the intake applies is announced on
-// StateChannel with its project, which is what wakes an open Legion board (api/core/requestkit/delivery_live_hub.go),
-// as a whole read is.
+// StateChannel with the number of its new row, which is what wakes an open Legion board
+// (api/core/delivery_live_hub_intake.go), as a whole read is.
 func TestEachAppliedBatchWakesTheProjectsBoard(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)

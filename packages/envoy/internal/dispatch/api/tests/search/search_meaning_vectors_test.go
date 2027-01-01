@@ -89,7 +89,7 @@ func (w *vectorArmWorld) meaningItemOf(t *testing.T, parameters searchkit.Search
 func runMeaningItem(t *testing.T, database *store.Store, item explaintest.Statement, settings []string) (bool, []searchkit.MeaningRowForTest) {
 	t.Helper()
 	ctx := t.Context()
-	tx, err := database.Pool.BeginTx(ctx, searchkit.PresentSearchTxForTest)
+	tx, err := database.Pool.Snapshot(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

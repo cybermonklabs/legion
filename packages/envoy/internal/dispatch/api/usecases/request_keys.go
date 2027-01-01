@@ -150,6 +150,11 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 
 		prepared.Handler = handler
 		key.Echo(w)
+		if !s.Detached.Begin(1) {
+			s.RefuseKeyed(w, r, route, core.ErrShuttingDown, nil)
+			return
+		}
+		defer s.Detached.Done()
 		claim, answered := s.ClaimRequestKey(w, r, login, key.Logical, prepared.Digest, mounted, route)
 		if answered {
 			return
@@ -158,8 +163,6 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			requestkit.Of(s.Server).ReleaseRequestKey(r.Context(), claim)
 			return
 		}
-		s.Detached.Begin(1)
-		defer s.Detached.Done()
 		detached, stop := s.Clock().WithTimeout(context.WithoutCancel(r.Context()), (&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
 		defer stop()
 		stopRenewing := requestkit.Of(s.Server).RenewRequestKeyLease(detached, claim)

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"io"
@@ -52,7 +53,12 @@ func (s *Server) ListenAgentAtItsDirectory(runtime string) (*AgentListener, erro
 	ctx, cancel := context.WithCancel(context.WithoutCancel(s.Lifetime))
 	a := &AgentListener{S: s.Server, Dir: dir, Listener: listener, SecretForAPI: secret, Ctx: ctx,
 		Cancel: cancel, Closed: make(chan struct{}), Slots: make(chan struct{}, goingCallSlots)}
-	go a.Accept()
+	if !s.AgentListeners.Go(a.Accept) {
+		cancel()
+		_ = listener.Close()
+		_ = os.Remove(dir)
+		return nil, core.ErrShuttingDown
+	}
 	return a, nil
 }
 
@@ -72,7 +78,7 @@ type AgentListener struct {
 	SecretForAPI []byte             `json:"-" dispatch:"private"`
 	Ctx          context.Context    `json:"-" dispatch:"private"`
 	Cancel       context.CancelFunc `json:"-" dispatch:"private"`
-	wg           sync.WaitGroup
+	calls        duty.Work
 	Closed       chan struct{} `json:"-" dispatch:"private"`
 	mu           sync.Mutex
 	closeIn      func()
@@ -127,7 +133,7 @@ func (a *AgentListener) Close(c clock.Clock, by time.Time) {
 func (a *AgentListener) Accept() {
 	defer close(a.Closed)
 	defer os.Remove(a.Dir)
-	defer a.wg.Wait()
+	defer a.calls.Wait()
 	for {
 		conn, err := a.Listener.Accept()
 		if err != nil {
@@ -136,9 +142,9 @@ func (a *AgentListener) Accept() {
 			}
 			return
 		}
-		a.wg.Go(func() {
+		a.calls.Go(func() {
 			defer conn.Close()
-			closeOnStop := context.AfterFunc(a.Ctx, func() { _ = conn.Close() })
+			closeOnStop := core.OnContextEnd(a.Ctx, func() { _ = conn.Close() })
 			defer closeOnStop()
 			a.serve(conn)
 		})
@@ -180,11 +186,16 @@ func (a *AgentListener) serve(conn net.Conn) {
 	_ = conn.SetReadDeadline(time.Time{})
 	ctx, cancel := context.WithCancel(a.Ctx)
 	defer cancel()
-	go func() {
+	var probeWork duty.Work
+	defer func() {
+		_ = conn.Close()
+		probeWork.Wait()
+	}()
+	probeWork.Go(func() {
 		var probe [1]byte
 		_, _ = conn.Read(probe[:])
 		cancel()
-	}()
+	})
 	body, refusal := a.dispatch(ctx, request)
 	a.answer(conn, request.Call, body, refusal)
 }

@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
@@ -1050,7 +1051,7 @@ func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 	setIssueStreamBound(served, 2*time.Second)
 	logged := apitest.CaptureLog(t)
 
-	ts := httptest.NewServer(handler)
+	ts := httptest.NewServer(httpanswer.Wrap(handler, httpanswer.Options{}))
 	testcleanup.Add(t, ts.Close)
 
 	conn, err := net.Dial("tcp", ts.Listener.Addr().String())
@@ -1131,7 +1132,7 @@ func TestListStreamsReleaseTheirConnectionsAtTheRequestDeadline(t *testing.T) {
 			setIssueStreamBound(served, bound)
 			issuestest.RequireStreamPoolClean(t, database, 0)
 			logged := apitest.CaptureLog(t)
-			ts := httptest.NewServer(handler)
+			ts := httptest.NewServer(httpanswer.Wrap(handler, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: listingAnswerWhole}}))
 			defer ts.Close()
 
 			conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", ts.Listener.Addr().String())
@@ -1171,8 +1172,8 @@ func TestListStreamsReleaseTheirConnectionsAtTheRequestDeadline(t *testing.T) {
 			}
 			hold, _ := horizontest.Field(line, "stream_hold_ms")
 			ms, err := strconv.ParseInt(hold, 10, 64)
-			if err != nil || ms <= 0 || ms > (bound+time.Second).Milliseconds() {
-				t.Errorf("list request held its connection for %q ms, want a hold within one second of the %s bound: %s", hold, bound, line)
+			if err != nil || ms < (2*listingAnswerWhole).Milliseconds() || ms > (bound+time.Second).Milliseconds() {
+				t.Errorf("list request held its connection for %q ms, want at least twice the %s bound of a whole answer and at most one second past its own %s bound: %s", hold, listingAnswerWhole, bound, line)
 			}
 		})
 	}
@@ -1232,7 +1233,7 @@ func TestABrokenScaleStreamEndsBeforeItsLastByte(t *testing.T) {
 				line, panicked, _ := serve(t, rec, newRequest(context.Background()), func(served *api.ServerForTest) {
 					setIssueStreamBeforeFetch(served, func(_ context.Context, fetch int, tx pgx.Tx) error {
 						if fetch == middle {
-							if _, err := database.Pool.Exec(context.Background(), "select pg_terminate_backend($1)", tx.Conn().PgConn().PID()); err != nil {
+							if _, err := database.Pool.Exec(context.Background(), "select pg_terminate_backend($1)", store.BackendPID(tx)); err != nil {
 								t.Errorf("terminate backend: %v", err)
 							}
 						}
@@ -1365,7 +1366,7 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		setIssueStreamBlockSize(served, 2)
 		setIssueStreamBeforeFetch(served, func(_ context.Context, fetch int, tx pgx.Tx) error {
 			if fetch == 1 {
-				_, _ = database.Pool.Exec(context.Background(), "select pg_terminate_backend($1)", tx.Conn().PgConn().PID())
+				_, _ = database.Pool.Exec(context.Background(), "select pg_terminate_backend($1)", store.BackendPID(tx))
 			}
 			return nil
 		})
@@ -1653,7 +1654,7 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		setIssueStreamBlockSize(served, 2)
 		setIssueStreamBeforeFetch(served, func(_ context.Context, fetch int, tx pgx.Tx) error {
 			if fetch == 2 {
-				if _, err := database.Pool.Exec(context.Background(), "select pg_terminate_backend($1)", tx.Conn().PgConn().PID()); err != nil {
+				if _, err := database.Pool.Exec(context.Background(), "select pg_terminate_backend($1)", store.BackendPID(tx)); err != nil {
 					t.Errorf("terminate backend: %v", err)
 				}
 			}
@@ -2394,7 +2395,7 @@ func TestAStreamDoesNotCompleteAfterItsFinalCommitContextEnds(t *testing.T) {
 			setIssueStreamBound(served, 2*time.Second)
 			setIssueStreamBeforeFetch(served, func(_ context.Context, fetch int, tx pgx.Tx) error {
 				if fetch == 2 {
-					trace.backend.Store(tx.Conn().PgConn().PID())
+					trace.backend.Store(store.BackendPID(tx))
 				}
 				return nil
 			})
@@ -3179,6 +3180,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 		t.Fatalf("seed routes on %s: %v", corpus.PublicProject, err)
 	}
 	recordCorpusAgents(t, database, corpus.PublicProject)
+	apitest.SeedSession(t, database, "ses-sre", corpus.PublicProject)
 	roster := &apitest.FakeRoster{}
 	roster.Set("ses-sre", "sre")
 	listenerURL := streamFakeListener(t, roster)
@@ -3430,7 +3432,7 @@ func unsetFields(of reflect.Type, at string, set map[string]bool) []string {
 		return []string{at}
 	}
 	var unset []string
-	core.CollectDeclaredMembersForTest(of, func(name string, field reflect.Type) {
+	core.EachDeclaredMember(of, func(name string, field reflect.Type) {
 		unset = append(unset, unsetFields(field, at+"."+name, set)...)
 	})
 	return unset

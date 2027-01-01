@@ -18,7 +18,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -76,9 +76,9 @@ func (s *Server) RenewRequestKeyLease(run context.Context, claim core.RequestKey
 	if s.RequestKeyRenewal > 0 {
 		every = s.RequestKeyRenewal
 	}
-	stopped, finished := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(finished)
+	stopped := make(chan struct{})
+	var renewing duty.Work
+	renewing.Go(func() {
 		ticker := clock.NewTicker(s.Clock(), every, false)
 		defer ticker.Stop()
 		for {
@@ -95,10 +95,10 @@ func (s *Server) RenewRequestKeyLease(run context.Context, claim core.RequestKey
 				ticker.Next()
 			}
 		}
-	}()
+	})
 	return sync.OnceFunc(func() {
 		close(stopped)
-		<-finished
+		renewing.Wait()
 	})
 }
 
@@ -333,7 +333,7 @@ func (s *Server) discardKeyedRequest(
 	target, flush := bodyDigest(digest, r.Header.Get("Content-Type"))
 	read := &keyedDigestReader{Reader: io.TeeReader(io.LimitReader(r.Body, mounted.BodyLimit.Bytes+1), target)}
 	r.Body = io.NopCloser(read)
-	lift := s.readFor(w)
+	lift := s.ReadFor(w)
 	established = true
 	if inspect != nil {
 		established, refusal = inspect(r, true)
@@ -831,13 +831,7 @@ func MarkRequestKeyCommitted(claim core.RequestKeyClaim, running *atomic.Bool, c
 		var wrote, marked bool
 		if err := tx.QueryRow(ctx, `
 			with wrote as (
-				select txid_current_if_assigned() is not null and exists (
-					select 1 from pg_locks l join pg_class c on c.oid = l.relation
-					where l.pid = pg_backend_pid() and l.locktype = 'relation' and l.mode = 'RowExclusiveLock'
-					  and c.relkind in ('r', 'p') and c.oid not in (
-					      'request_keys'::regclass, 'request_key_steps'::regclass,
-					      'request_invocations'::regclass, 'request_invocation_steps'::regclass)
-				) as yes
+				select txid_current_if_assigned() is not null as yes
 			), marked as (
 				update request_keys set committed_at = coalesce(committed_at, now()), charged_session = nullif($4, '')
 				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $5 and (select yes from wrote)

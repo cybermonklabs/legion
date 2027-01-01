@@ -158,7 +158,7 @@ func (s *Server) StartRelatedEmbedding(ctx context.Context, text string) *Relate
 	clk := s.Clock()
 	embedCtx, stop := context.WithCancel(ctx)
 	embedding := &RelatedEmbedding{done: make(chan struct{}), stop: stop}
-	s.GoReadWorker(func() {
+	if !s.GoReadWorker(func() {
 		defer close(embedding.done)
 		slot := relatedMeaningSlot{slots: s.MeaningSearchSlots()}
 		defer slot.release()
@@ -168,7 +168,10 @@ func (s *Server) StartRelatedEmbedding(ctx context.Context, text string) *Relate
 		embedding.mark(&embedding.called, clk.Now())
 		embedding.vector, embedding.err = s.embedQuery(embedCtx, text)
 		embedding.mark(&embedding.answered, clk.Now())
-	})
+	}) {
+		embedding.err = core.ErrShuttingDown
+		close(embedding.done)
+	}
 	return embedding
 }
 
@@ -347,7 +350,7 @@ func (s *Server) RunRelatedCheck(
 	stagesStarted := clk.Now()
 	pick := &RelatedPick{ready: make(chan struct{}), matched: make(chan struct{})}
 	keyword := make(chan RelatedStage, 1)
-	s.GoReadWorker(func() {
+	if !s.GoReadWorker(func() {
 		var stage RelatedStage
 		if stage.err = s.DrainSearchItemsBeforeSearch(keywordCtx); stage.err != nil {
 			pick.chose(RelatedTerms{}, stage.err)
@@ -356,7 +359,10 @@ func (s *Server) RunRelatedCheck(
 		}
 		stage.took = clk.Now().Sub(stagesStarted)
 		keyword <- stage
-	})
+	}) {
+		pick.chose(RelatedTerms{}, core.ErrShuttingDown)
+		keyword <- RelatedStage{err: core.ErrShuttingDown}
+	}
 
 	meaningAllowance := min(cmp.Or(s.MeaningBound, relatedMeaningAllowance), allowance)
 	defer input.Embedding.End()
@@ -395,11 +401,14 @@ func (s *Server) RunRelatedCheck(
 			crossRead = read
 		}
 		meaning = make(chan RelatedStage, 1)
-		s.GoReadWorker(func() {
+		if !s.GoReadWorker(func() {
 			stage := s.RelatedMeaningStage(meaningRead, crossRead, project, input.Text, input.Embedding, viewer, pick, excluded, input.Trees)
 			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage
-		})
+		}) {
+			meaning = nil
+			reason = RelatedReasonMeaningFailed
+		}
 	}
 
 	select {
@@ -546,7 +555,7 @@ func (s *Server) RelatedMeaningStage(
 	if crossRead != nil {
 		cross = make(chan []displaymodel.SearchResult, 1)
 		leg = &CrossProjectLeg{started: s.Clock().Now()}
-		s.GoReadWorker(func() {
+		if !s.GoReadWorker(func() {
 			results, err := s.RelatedOtherProjects(crossRead, vector, project, s.Deps.Embedder.Identity(), viewer, leg)
 			leg.took = s.Clock().Now().Sub(leg.started)
 			if err != nil {
@@ -555,7 +564,10 @@ func (s *Server) RelatedMeaningStage(
 					"reason", crossProjectDropWords[leg.reason], "error", err)
 			}
 			cross <- results
-		})
+		}) {
+			leg.reason = CrossProjectReadFailed
+			cross <- nil
+		}
 	}
 	select {
 	case <-pick.matched:
@@ -1062,14 +1074,17 @@ func (s *Server) RetryRecord(request context.Context, err error, write func(cont
 		s.Log().Warn(message+": too many records are already being retried", logged(err)...)
 		return
 	}
-	s.Detached.Go(func() {
+	if !s.Detached.Go(func() {
 		defer s.RelatedRecordRetrying.Add(-1)
 		ctx, cancel := s.Clock().WithTimeout(store.WithFenceStep(s.Lifetime, store.FenceStepOf(request)), RelatedRecordRetryTimeout)
 		defer cancel()
 		if err := write(ctx); err != nil {
 			s.Log().Warn(message, logged(err)...)
 		}
-	})
+	}) {
+		s.RelatedRecordRetrying.Add(-1)
+		s.Log().Warn(message, logged(err)...)
+	}
 }
 
 // ExecRecord runs one statement that records what a request did, in a transaction of its own

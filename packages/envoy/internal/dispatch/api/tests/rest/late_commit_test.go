@@ -530,7 +530,8 @@ func TestAWriteThatCommitsInTimeAsksNothing(t *testing.T) {
 					})
 					if err := pgx.BeginFunc(ctx, pair.B.Database.Pool, func(tx pgx.Tx) error {
 						fake.Advance(row.open)
-						return tx.QueryRow(ctx, `select 1`).Scan(new(int))
+						_, err := tx.Exec(ctx, `update people set email = email where email = $1`, apitest.CheckPerson)
+						return err
 					}); err != nil {
 						t.Fatalf("commit after %s: %v", row.open, err)
 					}

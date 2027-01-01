@@ -3301,11 +3301,11 @@
       "file": "project.controller_changed-writer-cleared.json",
       "event_type": "project.controller_changed",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/project_controller.go",
+      "source_path": "packages/envoy/internal/dispatch/api/project_controller.go",
       "source_symbol": "server.storeProjectController",
       "additional_sources": [
         {
-          "path": "packages/envoy/internal/dispatch/api/core/requestkit/project_controller.go",
+          "path": "packages/envoy/internal/dispatch/api/project_controller.go",
           "symbol": "projectControllerChange"
         }
       ]
@@ -3314,11 +3314,11 @@
       "file": "project.controller_changed-writer-first-controller.json",
       "event_type": "project.controller_changed",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/project_controller.go",
+      "source_path": "packages/envoy/internal/dispatch/api/project_controller.go",
       "source_symbol": "server.storeProjectController",
       "additional_sources": [
         {
-          "path": "packages/envoy/internal/dispatch/api/core/requestkit/project_controller.go",
+          "path": "packages/envoy/internal/dispatch/api/project_controller.go",
           "symbol": "projectControllerChange"
         }
       ]
@@ -3327,11 +3327,11 @@
       "file": "project.controller_changed-writer.json",
       "event_type": "project.controller_changed",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/project_controller.go",
+      "source_path": "packages/envoy/internal/dispatch/api/project_controller.go",
       "source_symbol": "server.storeProjectController",
       "additional_sources": [
         {
-          "path": "packages/envoy/internal/dispatch/api/core/requestkit/project_controller.go",
+          "path": "packages/envoy/internal/dispatch/api/project_controller.go",
           "symbol": "projectControllerChange"
         }
       ]

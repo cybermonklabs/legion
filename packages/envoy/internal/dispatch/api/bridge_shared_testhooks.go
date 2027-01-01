@@ -33,7 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apirequestkit "github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
@@ -62,6 +62,8 @@ import (
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
+
+const BackgroundExitWarningForTest = backgroundExitWarning
 
 type CommentRelayFieldsForTest struct {
 	Actor   model.Actor
@@ -257,7 +259,7 @@ func ServerDepsForTest(v *server) *core.Deps { return &v.Deps }
 
 func ServerDetachedForTest(v *server) *duty.Work { return &v.Detached }
 
-var ServerDocumentSocketHandlerForTest = func(s *server, socket documents.DocumentSocket) apihttp.Handler {
+var ServerDocumentSocketHandlerForTest = func(s *server, socket apidocuments.DocumentSocket) apihttp.Handler {
 	return apiusecases.Of(s.Server).DocumentSocketHandler(socket)
 }
 
@@ -518,6 +520,8 @@ func ServerSlotWaitForTest(v *server) *time.Duration { return &v.SlotWait }
 func ServerSocketAccessForTest(v *server) *store.AccessChanges { return &v.SocketAccess }
 
 func ServerSocketCheckBoundForTest(v *server) *time.Duration { return &v.SocketCheckBound }
+
+func ServerSocketHandlersForTest(v *server) *duty.Work { return &v.SocketHandlers }
 
 func ServerStartEventsSubscriptionForTest(v *server, ctx context.Context, stream core.LiveStreamer, sub string, since *int64) core.LiveSubscription {
 	return (&apiaccess.Server{Server: v.Server}).StartEventsSubscription(model.WithSocketReader(ctx, model.ServerReader), stream, sub, since)

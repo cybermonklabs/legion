@@ -15,7 +15,7 @@ import (
 
 // WithFencedWrite marks ctx as a write that the fence of project let through at epoch.
 func WithFencedWrite(ctx context.Context, project string, epoch int64) context.Context {
-	return context.WithValue(ctx, core.FencedWriteKey{}, core.FencedWrite{Project: project, Epoch: epoch})
+	return context.WithValue(ctx, core.FencedWriteKey{}, &core.FencedWrite{Project: project, Epoch: epoch})
 }
 
 func (s *Server) FenceDaemonWrites(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
@@ -24,9 +24,11 @@ func (s *Server) FenceDaemonWrites(route core.ApiRoute, handler http.HandlerFunc
 	if refuses := core.CallerKindFactsOf(route.Caller.Kind).FenceRefuses; refuses != nil {
 		return requestkit.Of(s.Server).RefusingGate(route, refuses, handler)
 	}
-	judgedTransaction := func(outcome string, stale *legion.StaleEpochError) {
+	admitted := s.RecordBorrowedSession(handler)
+	judgedTransaction := func(ctx context.Context, outcome string, stale *legion.StaleEpochError) {
 		requestkit.Of(s.Server).CountFenceCheck(requestkit.FenceCheckTransaction, outcome)
 		if stale != nil {
+			core.KeepFenceRefusal(ctx, stale)
 			slog.Info(requestkit.LegionFenceRefusedMessage, "route", name, "project", stale.Project, "epoch", stale.Epoch, "named", stale.Epoch > 0,
 				"fence", stale.Fence, "code", apicode.StaleEpoch.Name(), "check", requestkit.FenceCheckTransaction)
 		}
@@ -65,9 +67,11 @@ func (s *Server) FenceDaemonWrites(route core.ApiRoute, handler http.HandlerFunc
 			s.WriteHandlerError(w, r, refusal)
 			return
 		}
-		fenced := r.WithContext(WithFencedWrite(store.WithFenceStep(r.Context(),
-			legion.TransactionStep(project, epoch, judgedTransaction, s.FenceStepHooks)), project, epoch))
+		write := WithFencedWrite(r.Context(), project, epoch)
+		fenced := r.WithContext(store.WithFenceStep(write, legion.TransactionStep(project, epoch, func(outcome string, stale *legion.StaleEpochError) {
+			judgedTransaction(write, outcome, stale)
+		}, s.FenceStepHooks)))
 		s.Hooks.RunAfterFenceCheck()
-		handler(w, fenced)
+		admitted(w, fenced)
 	}
 }

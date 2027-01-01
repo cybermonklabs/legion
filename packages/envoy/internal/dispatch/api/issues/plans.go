@@ -28,7 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -305,12 +305,17 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	var reasons map[string]string
+	var passesOver bool
 	if taskForm {
 		if err := s.bindPlanTaskIdentities(ctx, tx, key, document, tasks); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if previous != nil && previous.Source == workflowstore.PlanSourceOwner &&
+		if passesOver, err = daemonPassesOverOwnerPlan(ctx, tx, writer, project, key, previous, input); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if !passesOver && previous != nil && previous.Source == workflowstore.PlanSourceOwner &&
 			input.Source != nil && *input.Source == workflowstore.PlanSourceDefault &&
 			input.Generation != nil && previous.Generation >= *input.Generation {
 			if len(input.Transfers) != 0 {
@@ -355,7 +360,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		if previous.TaskForm() {
-			if previous.Group != input.PlanGroup {
+			if previous.Group != input.PlanGroup && !passesOver {
 				core.WriteError(w, r, apicode.PlanInput, "the recorded plan experiment group is fixed")
 				return
 			}
@@ -369,6 +374,11 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			input.Source == nil || *input.Source != workflowstore.PlanSourceDefault) {
 			core.WriteError(w, r, apicode.RunReportForbidden, "only the issue's daemon may record its owner-alone experiment assignment")
 			return
+		} else if input.PlanGroup == "owner-alone" && len(tasks) == 1 {
+			if err := refuseAnotherOpeningPull(ctx, tx, key, tasks[0]); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
 		}
 	}
 	written, set, err := workflowstore.PutPlan(r.Context(), tx, workflowstore.PlanWrite{
@@ -376,6 +386,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		Generation: input.Generation, Document: document, Tasks: tasks, Group: input.PlanGroup,
 		ProductionCheckRole: input.ProductionCheckRole,
 		CancelAll:           len(tasks) == 0 && len(reasons) != 0,
+		PassesOverOwner:     passesOver,
 	}, actor, time.Now())
 	var cancelledWorkers, obsoletePulls []legionkit.TaskNoticeMessage
 	if err == nil && len(reasons) != 0 && len(set) != 0 {
@@ -395,7 +406,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		core.WriteError(w, r, apicode.PlanInput, err.Error())
 		return
 	case errors.Is(err, workflowstore.ErrPlanOtherIssue):
-		core.WriteError(w, r, apicode.PlanOtherIssue, err.Error())
+		core.WriteError(w, r, apicode.PlanOtherIssue, otherIssueText(ctx, err))
 		return
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
@@ -824,6 +835,10 @@ func (s *Server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 }
 
 func importedPlanTextReply(ctx context.Context, tx pgx.Tx, selected workflowstore.Plan) (model.PlanRecord, error) {
+	selected.Tasks = slices.Clone(selected.Tasks)
+	if err := RedactVisiblePlanVersions(ctx, tx, []workflowstore.MadePlan{{Plan: selected}}); err != nil {
+		return model.PlanRecord{}, err
+	}
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, selected.Issue)
 	if err != nil {
 		return model.PlanRecord{}, err
@@ -859,8 +874,38 @@ func importedPlanTextReply(ctx context.Context, tx pgx.Tx, selected workflowstor
 	return record, nil
 }
 
+func daemonPassesOverOwnerPlan(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, project, issue string, previous *workflowstore.Plan, input core.PlanRecordInput) (bool, error) {
+	if previous == nil || previous.Source != workflowstore.PlanSourceOwner || !previous.TaskForm() || previous.FixedGroup() ||
+		previous.Document == nil || input.PassesOverVersion == nil || *input.PassesOverVersion != previous.Document.Version ||
+		input.Generation == nil || *input.Generation != previous.Generation ||
+		input.Source == nil || *input.Source != workflowstore.PlanSourceDefault || input.PlanGroup != "default" ||
+		!writer.ProvesProjectDaemon(project) {
+		return false, nil
+	}
+	if started, err := workflowstore.IssueHasTaskAttempts(ctx, tx, issue); err != nil || started {
+		return false, err
+	}
+	steps, err := workflowstore.IssueSteps(ctx, tx, issue)
+	return len(steps) == 0, err
+}
+
+func refuseAnotherOpeningPull(ctx context.Context, tx pgx.Tx, issue string, task workflowstore.PlanTask) error {
+	repository, err := refs.IssueRepository(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	opening, err := workflowstore.ReadOpeningGitHubReference(ctx, tx, issue, repository)
+	if err != nil {
+		return err
+	}
+	if pull := opening.PullRequest(); pull == nil || task.PullRequest != pull.Number || !strings.EqualFold(task.Repository, pull.Repository) {
+		return core.Errorf(apicode.PlanInput, "task %s of the owner-alone plan must merge the pull request %s was opened from", task.ID, issue)
+	}
+	return nil
+}
+
 // readCheckDefectChecks reads the issue's checks as its verified close compares them when a task
-// names a failed check result in fixes_defect: OpenCheckDefectIDs judges such a result from them,
+// names a failed check result in fixes_defect: OpenCheckDefects judges such a result from them,
 // and the comparison cannot run in the plan's transaction.
 func (s *Server) readCheckDefectChecks(ctx context.Context, issue string, tasks []workflowstore.PlanTask) ([]displaymodel.CheckBlock, error) {
 	var named []string
@@ -905,16 +950,17 @@ func refusePlanDefectsAndCancellations(
 		}
 		unbound := slices.DeleteFunc(slices.Clone(named), func(id string) bool { return slices.Contains(recorded, strings.ToLower(id)) })
 		if len(unbound) > 0 {
-			checks, err := issuekit.RetainedCheckDefectIDs(ctx, tx, issue, unbound, true)
+			checks, err := core.RetainedCheckDefects(ctx, tx, issue, unbound, true)
 			if err != nil {
 				return nil, err
 			}
-			recorded = append(recorded, checks...)
-			open, err := checkkit.OpenCheckDefectIDs(ctx, tx, issue, defectChecks, unbound, true)
+			open, err := checkkit.OpenCheckDefects(ctx, tx, issue, defectChecks, unbound, true)
 			if err != nil {
 				return nil, err
 			}
-			recorded = append(recorded, open...)
+			for _, defect := range slices.Concat(checks, open) {
+				recorded = append(recorded, defect.Key)
+			}
 		}
 		for _, task := range tasks {
 			if task.FixesDefect != "" && !slices.Contains(recorded, strings.ToLower(task.FixesDefect)) {

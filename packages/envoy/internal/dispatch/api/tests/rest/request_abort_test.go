@@ -897,7 +897,7 @@ func (rig *clientCloseRig) awaitConnectionsAtRest(t *testing.T, held *heldReques
 			if pid := conn.Conn().PgConn().PID(); slices.Contains(backends, pid) && conn.Conn().Ping(context.Background()) == nil {
 				answers = append(answers, pid)
 			}
-			conn.Release()
+			store.ReleaseAsNew(context.Background(), conn)
 		}
 		moving := slices.DeleteFunc(backends, func(pid uint32) bool { return slices.Contains(answers, pid) || rig.cancels.cleanedUp(pid) })
 		return moving, len(moving) == 0

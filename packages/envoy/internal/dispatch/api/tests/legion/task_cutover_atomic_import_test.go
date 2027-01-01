@@ -723,6 +723,28 @@ func TestTaskCutoverImportedPlanTextPreservesAttemptsAndCancelledSlots(t *testin
 	if !reflect.DeepEqual(reply.PlanRecord, want) || !reflect.DeepEqual(reply.Attempts, []custody{waiting}) {
 		t.Errorf("replay after retiring the launch = %+v, want the exact selection and waiting attempt %+v", reply, waiting)
 	}
+
+	hidden := testserver.DefaultDependencyIssue(t, rig.RouteTour)
+	apitest.SeedExec(t, rig.Database, "bind a task of the plan to a child of another project", `
+		update workflow_nodes set attributes = jsonb_set(attributes, '{tasks,1,child_issue}', to_jsonb($2::text)) where id = $1`, planID, hidden.Issue.Key)
+	makeSightProjectPrivate(t, rig.RouteTour, core.LegionProjectOfForTest(hidden.Issue.Key))
+	for _, edit := range []struct {
+		what     string
+		from, to int
+	}{{"the repeat of the edit", 1, 3}, {"an edit", 3, 4}} {
+		answer := apitest.WantStatus(t, edit.what, put(edit.from, edit.to, rig.Daemon), http.StatusOK).Body.String()
+		if strings.Contains(answer, hidden.Issue.Key) {
+			t.Errorf("%s names the child %s to a daemon that does not see it: %s", edit.what, hidden.Issue.Key, answer)
+		}
+		if stored := read().Plan.Tasks[1].ChildIssue; stored != hidden.Issue.Key {
+			t.Errorf("after %s the plan binds the child %q, want %s", edit.what, stored, hidden.Issue.Key)
+		}
+	}
+	var event string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select payload::text from events where payload->>'issue' = $1 and type = $2 order by id desc limit 1`,
+		issue, model.PlanRecordedEventType).Scan(&event); err != nil || !strings.Contains(event, hidden.Issue.Key) {
+		t.Errorf("the event of the edit is %s (%v), want the whole plan with the child %s", event, err, hidden.Issue.Key)
+	}
 }
 
 func TestKeyedImportedPlanTextReplayChecksTheCurrentHolder(t *testing.T) {

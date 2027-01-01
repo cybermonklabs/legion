@@ -234,7 +234,9 @@ func ValidateIssueParent(ctx context.Context, q core.Queryer, key string, caller
 	chain := append([]string{parent}, above...)
 	for index, ancestor := range chain {
 		if ancestor == key {
-			path := key + " → " + strings.Join(chain[:index+1], " → ")
+			seen := core.IssueKeySeen(ctx)
+			pathKeys := slices.DeleteFunc(slices.Clone(chain[:index+1]), func(ancestor string) bool { return !seen(ancestor) })
+			path := key + " → " + strings.Join(pathKeys, " → ")
 			return core.Errorf(apicode.ParentCycle, "would create a cycle: %s", path)
 		}
 	}

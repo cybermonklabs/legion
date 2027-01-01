@@ -1,6 +1,14 @@
 /** @stack real margin replies in flight with server refusals */
-import { createComment, createIssue, createProject, resolveComment } from "./api";
-import { documentEditor, marginCard, openSpec } from "./editor";
+import {
+  createArtifactComment,
+  createComment,
+  createIssue,
+  createProject,
+  createProjectDocument,
+  resolveComment,
+} from "./api";
+import { connectedDot, documentEditor, marginCard, openSpec } from "./editor";
+import { nextFrames } from "./frames";
 import {
   distinctKeys,
   dropFirstAnswer,
@@ -320,3 +328,63 @@ test("a margin thread expanded a second time from the keyboard has its reply fie
     await alice.close();
   }
 });
+
+for (const sender of ["the reader", "another person"] as const) {
+  // SLOW(>=2s): opens a live project document and waits for a reply to move its thread.
+  test(`on a project document's page, a reply by ${sender} that reopens a resolved thread leaves the reader in its reply box`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "HOLD", name: "Margin replies" });
+    const { artifact } = await createProjectDocument("HOLD", {
+      content: spec,
+      name: "reopened.md",
+    });
+    const root = await createArtifactComment(artifact.id, {
+      anchor: { artifact: artifact.slug, quote: "brown" },
+      body: "On brown",
+    });
+    await resolveComment(root.id, { login: "bob" });
+    const alice = await asUser(browser, "alice");
+
+    try {
+      const page = await alice.newPage();
+      await page.goto(`/projects/HOLD/documents/${artifact.slug}`);
+      await expect(connectedDot(page)).toHaveText("connected");
+      const margin = page.getByTestId("margin-sheet");
+      await margin.getByRole("button", { exact: true, name: "Resolved (1)" }).click();
+      const card = await openThread(page, root.id);
+      const field = card.getByRole("textbox", { name: "Reply" });
+      await expect(field).toBeFocused();
+      const words = "This needs one more look";
+      await page.keyboard.type(words);
+      await expect(field).toHaveValue(words);
+
+      const own = sender === "the reader";
+      const theirs = "Bob is not done with it";
+      if (own) await page.keyboard.press("Control+Enter");
+      else {
+        await createArtifactComment(
+          artifact.id,
+          { body: theirs, reply_to: root.id },
+          { login: "bob" }
+        );
+      }
+      await expect(
+        margin
+          .getByRole("region", { exact: true, name: "Anchored comments" })
+          .locator(`[data-margin-item="${root.id}"]`)
+          .getByRole("list", { name: "Replies" })
+      ).toContainText(own ? words : theirs);
+      const kept = own ? "" : words;
+      await expect(field).toHaveValue(kept);
+      await expect(field).toBeEditable();
+      await nextFrames(page);
+      await expect(field).toBeFocused();
+      const rest = " / next words";
+      await page.keyboard.type(rest);
+      await expect(field).toHaveValue(kept + rest);
+    } finally {
+      await alice.close();
+    }
+  });
+}

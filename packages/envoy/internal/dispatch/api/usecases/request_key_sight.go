@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
@@ -28,6 +29,7 @@ const (
 	KeptQuestion
 	keptNoProject
 	keptBroadcast
+	keptMarks
 	KeptCheck
 	keptDryRun
 	KeptRun
@@ -37,10 +39,12 @@ const (
 // keptAnswers says what the kept success of a write names, for each keyed write whose path names no row of a project
 // and whose sight class lets it answer one. KeptQuestion names the project that a question was asked of, or none.
 // keptNoProject is a write whose answer holds the caller's own things, what the request sent, or rows that every full
-// member reads. keptBroadcast is one of these whose refusal names sessions by their titles. keptRun is the caller's own
-// command run, which can be about a project that they no longer see. The path of a result names the issue alone, and its
-// check can stand on the issue's parent, in another project: keptCheck names that issue, and keptDryRun is the dry run,
-// which doesn't say where its check stands. keptAgent holds what the agent of the path said.
+// member reads. keptBroadcast is one of these whose refusal names sessions by their titles. keptMarks is one whose request
+// names targets that its caller can lose sight of, so each kept answer, a refusal too, goes only to a caller who still
+// sees them. keptRun is the caller's own command run, which can be about a project that they no longer see. The path of a
+// result names the issue alone, and its check can stand on the issue's parent, in another project: keptCheck names that
+// issue, and keptDryRun is the dry run, which doesn't say where its check stands. keptAgent holds what the agent of the
+// path said.
 var keptAnswers = map[string]keptAnswer{
 	"POST /issues":         KeptIssue,
 	"POST /projects":       KeptProject,
@@ -69,8 +73,8 @@ var keptAnswers = map[string]keptAnswer{
 	"POST /me/inbox/dismiss-by-type":           keptNoProject,
 	"POST /me/inbox/read":                      keptNoProject,
 	"POST /me/inbox/read-by-type":              keptNoProject,
-	"PATCH /me/marks":                          keptNoProject,
-	"PATCH /me/marks/{kind}/{id}":              keptNoProject,
+	"PATCH /me/marks":                          keptMarks,
+	"PATCH /me/marks/{kind}/{id}":              keptMarks,
 	"PUT /members/{email}":                     keptNoProject,
 	"POST /priorities":                         keptNoProject,
 	"PATCH /priorities/{id}":                   keptNoProject,
@@ -91,25 +95,27 @@ func KeptAnswerOf(route core.ApiRoute) keptAnswer {
 
 var (
 	errKeptUnjudged   = errors.New("you may no longer see what it names")
-	errKeptForAnother = errors.New("this agent did not write it, and it names no project to judge it by")
+	ErrKeptForAnother = errors.New("this agent did not write it, and it names no project to judge it by")
 )
 
-// The sight gate in front has refused a caller who doesn't see the row of the path, except where it only marks that row
-// as hidden and leaves the refusal to the handler. There the handler answers the repeat too, in its own words for a
+// The sight gate in front has refused a caller who doesn't see the row of the path, except whoever removed the document
+// that it names (ownRemovalFirst), and except where it only marks that row as hidden and leaves the refusal to the handler. There the handler answers the repeat too, in its own words for a
 // missing row. An answer to somebody who didn't see the row either goes back as it is, since the kept answer for a row
 // that doesn't exist does too, and any difference would tell the two apart. So does a kept 404 of a route whose target
 // that gate judges, and of a result: it says only that the row of the path isn't there.
 func (s *Server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.ApiRoute, route core.KeyedRoute, held core.HeldRequestKey) bool {
+	names, refused := KeptAnswerOf(mounted), held.Status != nil && !held.Succeeded()
+	if names == keptMarks && !(&apiinbox.Server{Server: s.Server}).SeesMarked(&core.ReplayedRefusal{ResponseWriter: w, Hidden: true}, r) {
+		return false
+	}
 	missing := (&apiaccess.Server{Server: s.Server}).MissingTargetAnswer(mounted)
 	if missing != nil && !held.AnsweredBeforeReadCheck && hidesPathTarget(r) {
 		if prepared := requestkit.PreparedKeyedRequestOf(r); prepared != nil && prepared.Handler != nil {
 			missing = prepared.Handler
 		}
-		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-		missing(w, r)
+		missing(&core.ReplayedRefusal{ResponseWriter: w, Hidden: true}, r)
 		return false
 	}
-	names, refused := KeptAnswerOf(mounted), held.Status != nil && !held.Succeeded()
 	ofResult := names == KeptCheck || names == keptDryRun
 	notThere := (missing != nil || ofResult) && held.Status != nil && *held.Status == http.StatusNotFound
 	var err error
@@ -124,7 +130,7 @@ func (s *Server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 	switch {
 	case err == nil:
 		return true
-	case !errors.Is(err, errKeptUnjudged) && !errors.Is(err, errKeptForAnother):
+	case !errors.Is(err, errKeptUnjudged) && !errors.Is(err, ErrKeptForAnother):
 		if refused := (*apicode.Refused)(nil); errors.As(err, &refused) && refused.Code == apicode.GoingRunNotFound {
 			w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 		}
@@ -152,8 +158,8 @@ func (s *Server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 	if refused && names == keptBroadcast {
 		return s.refuseTitles(r)
 	}
-	if names == keptNoProject || names == keptBroadcast || names == KeptRun || names == keptAgent || refused {
-		if err := s.refuseOtherWriter(r, held); err != nil || refused {
+	if names == keptNoProject || names == keptBroadcast || names == keptMarks || names == KeptRun || names == keptAgent || refused {
+		if err := s.RefuseOtherWriter(r, held); err != nil || refused {
 			return err
 		}
 		switch {
@@ -202,7 +208,7 @@ func (s *Server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 		return err
 	case KeptQuestion:
 		if named.Project == "" {
-			return s.refuseOtherWriter(r, held)
+			return s.RefuseOtherWriter(r, held)
 		}
 		// A private project's daemon asks by its list, so its repeat is judged by it too, whoever its person is.
 		if err := s.HoldOwnListedProject(r); err != nil {
@@ -259,7 +265,7 @@ func (s *Server) refuseTitles(r *http.Request) error {
 // about. So it goes to the person at their own sign-in, and to an agent only if the agent itself wrote it. A service, a
 // CI run and a delegated session have keys of their own (requestKeyLogin). A personal token can name any session as the
 // charged one, so that one counts only where the answer holds no mark.
-func (s *Server) refuseOtherWriter(r *http.Request, held core.HeldRequestKey) error {
+func (s *Server) RefuseOtherWriter(r *http.Request, held core.HeldRequestKey) error {
 	caller, _, admitted := core.AdmittedCallerOf(r)
 	if !admitted || caller.Credential == nil || access.AtOwnSignIn(caller) || caller.Credential.Delegated || caller.Owner == nil {
 		return nil
@@ -269,7 +275,7 @@ func (s *Server) refuseOtherWriter(r *http.Request, held core.HeldRequestKey) er
 	}
 	_, hides, err := s.ViewerHidingRows(r, caller)
 	if hides {
-		return errKeptForAnother
+		return ErrKeptForAnother
 	}
 	return err
 }

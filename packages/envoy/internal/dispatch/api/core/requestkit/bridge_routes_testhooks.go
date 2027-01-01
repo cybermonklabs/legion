@@ -32,6 +32,8 @@ var CallerKindNameForTest = CallerKindName
 
 var CallerRuleAlternativeForTest = CallerRuleAlternative
 
+const ContextEndLineForTest = contextEndLine
+
 const KeyedLeaseRenewalForTest = keyedLeaseRenewal
 
 var LinkSuccessorForTest = LinkSuccessor
@@ -57,6 +59,8 @@ func RouteIndexV2PageForTest(v *RouteIndexV2) core.Page[core.RouteIndexV2Entry] 
 var ServeAtCutForTest = ServeAtCut
 
 var ShapelessRoutesForTest = ShapelessRoutes
+
+var TagAnswersForTest = TagAnswers
 
 var TakeFilePickerUploadForTest = TakeFilePickerUpload
 

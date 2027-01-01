@@ -5,7 +5,6 @@ package rest_test
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -121,7 +120,7 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 	const patch, upload, edits, commentEdit = "PATCH /api/v2/issues/{key}", "POST /api/v2/issues/{key}/artifacts", "POST /api/v2/artifacts/{id}/edits", "PATCH /api/v2/comments/{id}"
 	title := `{"title":"A new title"}`
 	outsideScope := requestkit.DeniedStepForTest(*requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Code: apicode.ProjectScope.Name(),
-		Message: fmt.Sprintf("this request's credential names project %s, and this write resolves to no project", apitest.BrokerTestProject)}))
+		Message: core.OutsideProjectScopeError(core.TiedTo(apitest.BrokerTestProject)).Error()}))
 
 	expect("a read-only token about a missing issue",
 		verdictOf("read-only", readOnlyCaller, planned(patch, core.StepPathForTest{"key": apitest.MissingIssue}, title)),
@@ -191,7 +190,7 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 	expect("a token that names the private project for a person who does not read it",
 		verdictOf("scoped unlisted", hiddenScoped, planned(patch, core.StepPathForTest{"key": private}, title)),
 		requestkit.DeniedStepForTest(*requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Code: apicode.ProjectScope.Name(),
-			Message: fmt.Sprintf("this request's credential names project %s, and this write resolves to no project", apitest.PrivateTestProject)})))
+			Message: core.OutsideProjectScopeError(core.TiedTo(apitest.PrivateTestProject)).Error()})))
 	if judge.calls != 0 {
 		t.Errorf("the route's judge ran %d times for a token whose person does not read the private project, want none", judge.calls)
 	}

@@ -27,6 +27,8 @@ func (write P0Write) MovesOrClears() bool {
 	return (write.NamesParent && write.Parent != nil) || (write.NamesPriority && write.Priority == nil)
 }
 
+const HiddenAncestor = "an ancestor"
+
 // specWriterArchitectRole is the role of parent's issue_role_session_holders row whose session files a new
 // issue with no priority of its own under a P0 parent without the p0 scope
 // (RefuseNewChildP0WithoutScope): the architect, the first role of legionclaim.Roles.

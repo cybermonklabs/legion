@@ -176,7 +176,7 @@ func TestTheSuggestionSweepMakesNoStatementWithNoEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the counted connection before the bubble: %v", err)
 	}
-	conn.Release()
+	store.ReleaseAsNew(t.Context(), conn)
 	before := int(counter.Count())
 	testwait.Bubble(t, func(t testing.TB) {
 		schedule := apiasks.SuggestionOutcomeScheduleForTest
