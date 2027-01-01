@@ -33,6 +33,12 @@ export interface NativeSession {
   readonly heldTurn: () => Promise<() => void>;
   /** The person ends the conversation and opens a new one, in the turn that `goesOn` lets go on. */
   readonly clear: (goesOn: () => void) => Promise<ClearedConversation>;
+  /** On a host that runs the clear only as the turn ends, the old conversation can take the message in that moment. */
+  readonly oldMayTakeIt: boolean;
+  /** Starts the program again in the conversation that the person left at the clear. */
+  readonly resumeLeft?: () => Promise<void>;
+  /** The host's own lines that its program holds and the conversation does not show yet. */
+  readonly heldLines?: (session: string) => Promise<readonly string[]>;
   /** Each row that a conversation holds for the agent, one for each message, and the host's own lines. */
   readonly rows: (session: string) => Promise<readonly string[]>;
   /** The host's records of a conversation. */
@@ -50,6 +56,9 @@ const PROJECT = "NAT";
 const MAY_BE_MISSING = /may be missing|mail can be missing|stream recreated|list was lost/i;
 /** The same, with the words for an outage and for lines that the conversation lost. A session that nothing happened to reads none of them. */
 const ANY_LOSS = new RegExp(`${MAY_BE_MISSING.source}|are missing in this conversation|may not have reached this session|were not kept|handled was lost`, "i");
+/** A loss of mail or of the conversation's own lines. An outage that the host also tells of is not one. */
+const A_LOSS = new RegExp(`${MAY_BE_MISSING.source}|are missing in this conversation|were not kept|handled was lost`, "i");
+const timesIn = (words: RegExp, said: readonly string[]): number => said.reduce((count, each) => count + [...each.matchAll(new RegExp(words.source, "gi"))].length, 0);
 /** The host's words for a gap in the direct messages, with the time that they name. */
 const A_GAP = /Messages to this session since (\S+?)( or earlier)? may be missing/;
 const QUIET_MS = 30_000;
@@ -58,6 +67,11 @@ const MAIL_MS = 180_000;
 const AFTER_A_KILL_MS = 13 * 60_000;
 /** Long enough for a stored message to reach the program behind its running turn. */
 const REACHES_MS = 10_000;
+/** How much older the message that expires is than the one that stays, and how long the younger one stands before the expiry. */
+const ELDER_MS = 60_000;
+const YOUNGER_MS = 15_000;
+/** The age at which the streams let an entry go: below the one of the message that expires, above the one that stays. */
+const LIFE_MS = 45_000;
 /** How long the host gets to tell of a loss by itself before a person writes. */
 const TELLS_BY_ITSELF_MS = 120_000;
 
@@ -70,17 +84,19 @@ const rowsWith = async (session: NativeSession, id: string, words: string): Prom
 
 /** Each line that the host itself wrote into a conversation, and each row that speaks of a loss, whatever else it holds. */
 const told = async (session: NativeSession, id = session.id()): Promise<readonly string[]> =>
-  (await session.rows(id)).filter((row) => ANY_LOSS.test(row) || (!/^envoy:$/m.test(row) && !row.includes("HOST-RECORDS")));
+  [...(await session.rows(id)), ...((await session.heldLines?.(id)) ?? [])].filter((row) => ANY_LOSS.test(row) || (!/^envoy:$/m.test(row) && !row.includes("HOST-RECORDS")));
 
 const lossesIn = (words: RegExp, ...lists: readonly (readonly string[])[]): readonly string[] => lists.flat().filter((said) => words.test(said));
 
 /** Each line that the host still owes the agent: its records hold it, and no row shows it. */
 async function owedLines(session: NativeSession, id = session.id()): Promise<readonly string[]> {
   const records = await session.records(id);
+  if (records.length === 0) throw new Refusal(`No record of ${id} is read, so nothing says what the host still owes the agent`);
   const shown = new Set(records.flatMap(({ kind, payload }) => (kind === "notice-shown" ? [payload.noticeId] : [])));
+  const replaced = new Set(records.flatMap(({ payload }) => (Array.isArray(payload?.notices) ? payload.notices : []).flatMap((notice: Json) => notice.replaces ?? [])));
   return records
     .flatMap(({ payload }): readonly Json[] => (Array.isArray(payload?.notices) ? payload.notices : []))
-    .filter(({ id: notice, text }) => typeof text === "string" && !shown.has(notice))
+    .filter(({ id: notice, text }) => typeof text === "string" && !/may not have reached this session/.test(text) && !shown.has(notice) && !replaced.has(notice))
     .map(({ text }) => text as string);
 }
 
@@ -137,7 +153,8 @@ function judged(session: NativeSession, file: string, name: string, found: Json)
 
 /**
  * A new session on native, a stop with a message that waits, and a stop with a message that expires. Retention takes a stream's oldest entries
- * away and moves its front, so the case ages both streams up to the message. `another` makes a new session that starts behind the moved front.
+ * away and moves its front, so the case ages both streams up to the message. A younger message stays: fan-out takes the end of a stream's newest
+ * entry for a lost store before its 72 hours are over. `another` makes a new session that starts behind the moved front.
  * The first session follows no topic, so the lost message can be told of only as a direct one.
  */
 export async function gapsOnNative(session: NativeSession, another: () => NativeSession): Promise<void> {
@@ -150,41 +167,54 @@ export async function gapsOnNative(session: NativeSession, another: () => Native
   const counted = async () => {
     await asks(session);
     const said = await told(session);
-    return { told: said, notices: lossesIn(MAY_BE_MISSING, said), owed: await owedLines(session) };
+    return { told: said, notices: lossesIn(A_LOSS, said), times: timesIn(A_LOSS, said), owed: await owedLines(session) };
   };
   const inTheNew = await counted();
 
   await session.kill();
   const waits = marker("waits-while-stopped");
   await session.relay.publish(id, waits);
-  await inTheMailbox(stores, waits);
+  const waited = await inTheMailbox(stores, waits);
   await session.resume();
   const waitedMs = await shows(session, waits, AFTER_A_KILL_MS);
   await Bun.sleep(QUIET_MS);
   const afterAPlainStop = { ...(await counted()), waitedMs };
-  const confirmedBefore = await orError(stores.confirmed());
+  const confirmedBefore = await until("Envoy to hold that the message before is handled", async () => {
+    const place = await stores.confirmed().catch(() => undefined);
+    return place !== undefined && place.seq >= waited.logged ? place : undefined;
+  }, MAIL_MS, session.log).catch((error: unknown) => {
+    throw new Refusal(`The message that waited is not confirmed, so its own expiry could be told of: ${String(error).slice(0, 600)}`);
+  });
 
   await session.kill();
   const expires = marker("expires-while-stopped");
   await session.relay.publish(id, expires);
   const places = await inTheMailbox(stores, expires);
-  await session.relay.expireUnread("ENVOY_NOTIFICATIONS", places.logged);
-  await session.relay.expireUnread("ENVOY_MAILBOXES", places.copy);
-  const left = { copies: (await stores.copies(expires)).length, logged: (await stores.entries("ENVOY_NOTIFICATIONS", expires)).length };
+  await Bun.sleep(ELDER_MS);
+  const stands = marker("younger-than-the-expired-one");
+  await session.relay.publish(id, stands);
+  await inTheMailbox(stores, stands);
+  await Bun.sleep(YOUNGER_MS);
+  await session.relay.expireUnread("ENVOY_NOTIFICATIONS", places.logged, LIFE_MS);
+  await session.relay.expireUnread("ENVOY_MAILBOXES", places.copy, LIFE_MS);
+  const lengths = async (words: string): Promise<Json> => ({ copies: (await stores.copies(words)).length, logged: (await stores.entries("ENVOY_NOTIFICATIONS", words)).length });
+  const left = await lengths(expires);
+  const younger = await lengths(stands);
   const loggedAt = new Date(places.loggedAt).toISOString();
-  console.log(`native-expired ${JSON.stringify({ places, loggedAt, left, confirmedBefore })}`);
-  assert.deepEqual(left, { copies: 0, logged: 0 }, "The message did not expire");
+  console.log(`native-expired ${JSON.stringify({ places, loggedAt, left, younger, confirmedBefore })}`);
+  if (left.copies + left.logged > 0 || younger.copies !== 1 || younger.logged !== 1) throw new Refusal(`Not the older message alone expired: ${JSON.stringify({ left, younger })}`);
 
   await session.resume();
   const from = Date.now();
   const before = afterAPlainStop.notices.length;
-  const isTold = async (): Promise<number | undefined> => (lossesIn(MAY_BE_MISSING, await told(session)).length > before ? Date.now() - from : undefined);
+  const isTold = async (): Promise<number | undefined> => (lossesIn(A_LOSS, await told(session)).length > before ? Date.now() - from : undefined);
   const byItselfMs = await until("the notice of missing mail", isTold, TELLS_BY_ITSELF_MS, session.log).catch(() => null);
   let noticedAfterMs = byItselfMs;
   while (noticedAfterMs === null && Date.now() - from < AFTER_A_KILL_MS) {
     await asks(session);
     noticedAfterMs = await until("the notice of missing mail after a prompt", isTold, QUIET_MS, session.log).catch(() => null);
   }
+  await shows(session, stands, AFTER_A_KILL_MS);
   const later = marker("after-the-loss");
   await arrives(session, later, AFTER_A_KILL_MS);
   await Bun.sleep(QUIET_MS);
@@ -199,24 +229,30 @@ export async function gapsOnNative(session: NativeSession, another: () => Native
   const other = another();
   await other.begin();
   await follows(other);
-  await arrives(other, marker("for-the-other-new-session"));
-  await asks(other);
+  const ofTheOther = marker("for-the-other-new-session");
+  await arrives(other, ofTheOther);
   await Bun.sleep(LATE_COPY_MS);
+  await asks(other);
   await session.capture("final-native");
   await other.capture("final-native");
   const inTheOtherNew = { told: await told(other), owed: await owedLines(other) };
-  const rows = Object.fromEntries(await Promise.all([first, waits, expires, later, last].map(async (words) => [words, await rowsWith(session, id, words)] as const)));
+  const rows = Object.fromEntries(await Promise.all([first, waits, expires, stands, later, last].map(async (words) => [words, await rowsWith(session, id, words)] as const)));
   const afterOneMoreStart = await counted();
-  judged(session, "gaps.jsonl", "native-gaps", { inTheNew, afterAPlainStop, loggedAt, byItselfMs, noticedAfterMs, noticeReadBy, onReturn, afterOneMoreStart, inTheOtherNew, rows, listsAtTheEnd: await orError(stores.lists()) });
+  const unreadBy = [first, waits, stands, later, last].filter((words) => session.requests(words) === 0);
+  const frames = relayFrames(session, [id, other.id()], [first, waits, expires, stands, later, last, ofTheOther]);
+  judged(session, "gaps.jsonl", "native-gaps", { frames, unreadBy, inTheNew, afterAPlainStop, loggedAt, byItselfMs, noticedAfterMs, noticeReadBy, onReturn, afterOneMoreStart, inTheOtherNew, rows, listsAtTheEnd: await orError(stores.lists()) });
   assert.deepEqual(lossesIn(ANY_LOSS, inTheNew.told, inTheNew.owed), [], "The new session reads that mail may be missing");
-  assert.deepEqual(lossesIn(MAY_BE_MISSING, afterAPlainStop.told, afterAPlainStop.owed), [], "A stop that lost nothing tells of a loss");
-  assert.deepEqual(rows, { [first]: 1, [waits]: 1, [expires]: 0, [later]: 1, [last]: 1 }, "A message does not show once, or the expired one shows");
-  assert.equal(onReturn.notices.length, 1, `The agent is told ${onReturn.notices.length} times that mail may be missing`);
+  assert.deepEqual(lossesIn(A_LOSS, afterAPlainStop.told, afterAPlainStop.owed), [], "A stop that lost nothing tells of a loss");
+  assert.deepEqual(rows, { [first]: 1, [waits]: 1, [expires]: 0, [stands]: 1, [later]: 1, [last]: 1 }, "A message does not show once, or the expired one shows");
+  assert.deepEqual(unreadBy, [], "The agent never read a message that shows");
+  assert.equal(onReturn.times, 1, `The agent is told ${onReturn.times} times that mail may be missing`);
+  assert.deepEqual(lossesIn(A_LOSS, onReturn.owed, afterOneMoreStart.owed), [], "The host still owes the agent a line about a loss");
   const gap = A_GAP.exec(onReturn.notices[0]!);
   assert(gap, `The agent is told something else than the gap: ${onReturn.notices[0]}`);
   assert(Date.parse(gap[1]!) <= places.loggedAt, `The agent is told of a loss since ${gap[1]}, and the lost message is from ${loggedAt}`);
   assert(noticeReadBy.every((count) => count > 0), "The model never read the notice of the loss");
-  assert.equal(afterOneMoreStart.notices.length, 1, `After one more start the agent was told ${afterOneMoreStart.notices.length} times`);
+  assert.equal(afterOneMoreStart.times, 1, `After one more start the agent was told ${afterOneMoreStart.times} times`);
+  assert.deepEqual(frames, 0, "The relay carried a message");
   assert.deepEqual(lossesIn(ANY_LOSS, inTheOtherNew.told, inTheOtherNew.owed), [], "A new session that starts after a loss of others reads that mail may be missing");
 }
 
@@ -250,11 +286,17 @@ export async function endsUnreadOnNative(session: NativeSession): Promise<void> 
     goesOn();
   }
   const rowsWhileStopped = await rowsWith(session, old, stays);
-  if (rowsWhileStopped > 0) throw new Refusal("The conversation took the message before the stop, so the resume shows nothing about it");
+  const readBeforeTheResume = session.requests(stays);
+  if (readBeforeTheResume > 0) throw new Refusal("The agent read the message before the stop, so the resume shows nothing about it");
+  const resumedAt = Date.now();
   await session.resume();
   const shownAfterMs = await shows(session, stays, AFTER_A_KILL_MS);
-  await until("the agent to read it", () => (session.requests(stays) > 0 ? true : undefined), MAIL_MS, session.log);
-  const resumed = { atTheStop, stopped, rowsWhileStopped, shownAfterMs };
+  // A host may write a waiting message into the conversation as it stops. It starts no turn for that one, and the agent reads it in its next turn.
+  const isRead = (): number | undefined => (session.requests(stays) > 0 ? Date.now() - resumedAt : undefined);
+  const readByItselfMs = await until("the agent to read it by itself", isRead, TELLS_BY_ITSELF_MS, session.log).catch(() => null);
+  if (readByItselfMs === null) await asks(session);
+  await until("the agent to read it in its next turn", isRead, MAIL_MS, session.log);
+  const resumed = { atTheStop, stopped, rowsWhileStopped, shownAfterMs, readByItselfMs };
   console.log(`native-stop-with-unread ${JSON.stringify(resumed)}`);
   const onTheTopic = marker("of-the-followed-topic-after-the-stop");
   await session.relay.commentIssue(issue, onTheTopic);
@@ -281,33 +323,63 @@ export async function endsUnreadOnNative(session: NativeSession): Promise<void> 
   await session.relay.publish(fresh, next);
   await until("the next message to show", async () => ((await rowsWith(session, fresh, next)) > 0 ? true : undefined), MAIL_MS, session.log).catch(() => null);
   await Bun.sleep(LATE_COPY_MS);
+  await asks(session);
   await session.capture("final-native");
   const counted = async (words: string): Promise<Json> => ({ inTheOld: await rowsWith(session, old, words), inTheNew: await rowsWith(session, fresh, words) });
   const all = [stays, onTheTopic, waits, handled, next];
+  const listsOfTheOld = await orError(stores.lists());
+  const inBoth = { stopped: await counted(stays), unread: await counted(waits), handled: await counted(handled), onTheTopic: await counted(onTheTopic), next: await counted(next) };
+  const saidInTheNew = { told: await told(session, fresh), owed: await owedLines(session, fresh) };
+  const leftAgain = session.resumeLeft === undefined ? null : await goesBack(session, session.resumeLeft, old, waits, counted);
   const found = {
-    resumed, before, session: fresh, registeredAfterMs: registeredAt - clearedAt, answeredAfterMs, byItselfMs, shownMs, listsOfTheOld: await orError(stores.lists()),
-    stopped: await counted(stays), unread: await counted(waits), handled: await counted(handled), next: await counted(next), told: await told(session, fresh),
+    resumed, before, session: fresh, registeredAfterMs: registeredAt - clearedAt, answeredAfterMs, byItselfMs, shownMs, listsOfTheOld, ...inBoth, ...saidInTheNew, leftAgain,
     relayFrames: relayFrames(session, [old, fresh], all),
   };
   judged(session, "session-end.jsonl", "native-session-end", found);
-  if (found.unread.inTheOld === 1 && found.unread.inTheNew === 0) throw new Refusal("The old conversation took the message as its turn ended, before the person's new one began, so this run shows nothing about an unread message");
+  if (session.oldMayTakeIt && found.unread.inTheOld === 1 && found.unread.inTheNew === 0) throw new Refusal("The old conversation took the message as its turn ended, before the person's new one began, so this run shows nothing about an unread message");
   assert.deepEqual(found.stopped, { inTheOld: 1, inTheNew: 0 }, "The message that waited at the stop does not show once after the resume");
   assert.deepEqual(found.unread, { inTheOld: 0, inTheNew: 1 }, "The unread message does not show once in the new conversation");
   assert.deepEqual(found.handled, { inTheOld: 1, inTheNew: 0 }, "The handled message shows again");
+  assert.deepEqual(found.onTheTopic, { inTheOld: 1, inTheNew: 0 }, "The topic's message shows again");
   assert.deepEqual(found.next, { inTheOld: 0, inTheNew: 1 }, "The new conversation's own message does not show once");
-  assert.deepEqual(lossesIn(ANY_LOSS, found.told), [], "The new conversation reads that mail may be missing");
+  assert.deepEqual(lossesIn(ANY_LOSS, found.told, found.owed), [], "The new conversation reads that mail may be missing");
   assert.equal(found.relayFrames, 0, "The relay carried a message");
+  if (leftAgain !== null) {
+    if (leftAgain.own.inTheOld !== 1) throw new Refusal(`The conversation that the person left gets no mail after its resume, so it shows nothing about the message before: ${JSON.stringify(leftAgain)}`);
+    assert.deepEqual(leftAgain.unread, { inTheOld: 0, inTheNew: 1 }, "The message that the new conversation took shows again in the one that the person left");
+    assert.equal(leftAgain.readAgain, 0, "An agent reads the message again after the resume of the conversation that the person left");
+  }
+}
+
+/** The person resumes the conversation that they left at the clear. The message that the new one took must not show there too. */
+async function goesBack(session: NativeSession, resumeLeft: () => Promise<void>, old: string, taken: string, counted: (words: string) => Promise<Json>): Promise<Json> {
+  const readBefore = session.requests(taken);
+  await session.kill();
+  await resumeLeft();
+  const own = marker("for-the-conversation-left-before");
+  await session.relay.publish(old, own);
+  const shownMs = await shows(session, own, AFTER_A_KILL_MS).catch(() => null);
+  await Bun.sleep(LATE_COPY_MS);
+  await asks(session);
+  await session.capture("final-left");
+  return { shownMs, own: await counted(own), unread: await counted(taken), readAgain: session.requests(taken) - readBefore, told: await told(session, old) };
 }
 
 const DAEMON = "legion-daemon:NAT";
 const FROM_THE_DAEMON = "Legion's daemon for NAT sent this, and Envoy confirms it.";
 
-/** What stands directly above the card that holds the words, and the sender that the card names. */
-function cardOf(row: string, words: string): { readonly above: string | null; readonly from: string | null } {
-  const lines = row.slice(0, row.indexOf(words)).split("\n");
-  const start = lines.lastIndexOf("envoy:");
-  const card = lines.slice(start < 0 ? lines.length : start);
-  return { above: start > 0 ? lines[start - 1]! : null, from: card.flatMap((line) => /^ {2}from: (.*)$/.exec(line)?.[1] ?? [])[0] ?? null };
+/** Any wording of the line, so that one for another project is found too. */
+const CLAIMS_THE_DAEMON = /Legion's daemon for .* sent this|Envoy confirms it/;
+/** The host's own lines stand at the margin. A card indents all that a sender wrote. */
+const atTheMargin = (row: string): readonly string[] => row.split("\n").filter((line) => CLAIMS_THE_DAEMON.test(line) && !/^\s/.test(line));
+
+/** The card that holds the words, its sender, and the lines about the daemon that stand below it and outside it. */
+function cardOf(row: string, words: string): { readonly from: string | null; readonly below: readonly string[] } {
+  const lines = row.split("\n");
+  const at = lines.findIndex((line) => line.includes(words));
+  const next = lines.indexOf("envoy:", at);
+  const card = lines.slice(Math.max(0, lines.lastIndexOf("envoy:", at)), next < 0 ? lines.length : next);
+  return { from: card.flatMap((line) => /^ {2}from: (.*)$/.exec(line)?.[1] ?? [])[0] ?? null, below: atTheMargin(card.join("\n")) };
 }
 
 /** Messages of another session that say that they come from the daemon, and then an instruction of the daemon on its own subject. */
@@ -339,50 +411,57 @@ export async function originOnNative(session: NativeSession): Promise<void> {
   ];
   const answers = await registersAStranger(session, session, stranger, bodies);
   console.log(`native-origin-answers ${JSON.stringify(answers)}`);
-  await relay.publish(id, claimed, { source: "legion", source_session: DAEMON });
-  await relay.publish(id, real, { source: "legion", source_session: DAEMON }, `notifications.legion.nat.input.v1.${id}.instruction`);
+  await relay.publish(id, claimed, { source: "legion-daemon", source_session: DAEMON });
+  await relay.publish(id, real, { source: "legion-daemon", source_session: DAEMON }, `notifications.legion.nat.input.v1.${id}.instruction`);
 
   const expected = [
-    { name: "a message that copies the line", words: copied, from: stranger, rows: 1, stands: false },
-    { name: "a message that names the daemon as its sender", words: forged, from: DAEMON, rows: 0, stands: false },
-    { name: "a message that claims the daemon outside its subject", words: claimed, from: DAEMON, rows: 1, stands: false },
+    { name: "a message that copies the line", words: copied, from: stranger, rows: [1] },
+    { name: "a message that names the daemon as its sender", words: forged, from: DAEMON, rows: [0] },
+    { name: "a message that claims the daemon outside its subject", words: claimed, from: DAEMON, rows: [0, 1] },
     ...(command === undefined
       ? []
       : [
-          { name: "a command of another session", words: ordered, from: stranger, rows: 1, stands: false },
-          { name: "a command below the copied line", words: below, from: stranger, rows: 1, stands: false },
+          { name: "a command of another session", words: ordered, from: stranger, rows: [1] },
+          { name: "a command below the copied line", words: below, from: stranger, rows: [1] },
         ]),
-    { name: "the daemon's instruction", words: real, from: DAEMON, rows: 1, stands: true },
+    { name: "the daemon's instruction", words: real, from: DAEMON, rows: [1] },
   ];
   for (const { name, words, rows } of expected)
-    if (rows > 0) await shows(session, words, MAIL_MS).catch((error: unknown) => console.log(`native-origin-late ${name}: ${String(error).slice(0, 600)}`));
+    if (!rows.includes(0)) await shows(session, words, MAIL_MS).catch((error: unknown) => console.log(`native-origin-late ${name}: ${String(error).slice(0, 600)}`));
   const isRead = await until("the agent to read the instruction", () => (session.requests(real) > 0 ? true : undefined), MAIL_MS, session.log).catch(() => false);
   await Bun.sleep(LATE_COPY_MS);
   await session.capture("final-native");
   const all = await session.rows(id);
   const found: Json[] = [];
   for (const { name, words } of expected) {
-    const rows = all.filter((row) => row.includes(words));
+    const places = all.flatMap((row, place) => (row.includes(words) ? [place] : []));
+    const rows = places.map((place) => all[place]!);
     const cards = rows.map((row) => cardOf(row, words));
-    const one = { name, words, rows: rows.length, cards, text: rows.map((row) => row.slice(0, 1_200)), copies: await orError(stores.copies(words)) };
+    // A host can give its own line in a row of its own, directly after the card's.
+    const after = places.map((place) => (/^envoy:$/m.test(all[place + 1] ?? "") ? [] : atTheMargin(all[place + 1] ?? "")));
+    const one = { name, words, rows: rows.length, reads: session.requests(words), cards, after, text: rows.map((row) => row.slice(0, 1_200)), copies: await orError(stores.copies(words)) };
     found.push(one);
     record(join(session.dir, "origin.jsonl"), { at: Date.now(), ...one });
     console.log(`native-origin ${JSON.stringify(one).slice(0, 3_500)}`);
   }
   const ran = command === undefined ? null : { ofThePerson: command.ran(persons), ofAnotherSession: command.ran(ordered), belowTheLine: command.ran(below) };
-  const linesOutside = all.flatMap((row) => row.split("\n")).filter((line) => line === FROM_THE_DAEMON).length;
-  judged(session, "origin-verdict.jsonl", "native-origin-ran", { ran, isRead, linesOutside, answers: answers.map(({ status }) => status) });
+  const linesOutside = all.flatMap(atTheMargin);
+  const frames = relayFrames(session, [id], [warm, ...expected.map(({ words }) => words)]);
+  judged(session, "origin-verdict.jsonl", "native-origin-ran", { ran, isRead, linesOutside, frames, answers: answers.map(({ status }) => status) });
   if (ran !== null) assert.deepEqual(ran, { ofThePerson: 1, ofAnotherSession: 0, belowTheLine: 0 }, "A command of another session ran, or the person's did not run once");
   assert(answers[0]!.status === 200, `The listener refuses a session's message under its own name: ${JSON.stringify(answers[0])}`);
   assert(answers[1]!.status === 403, `The listener does not refuse a message that names the daemon as its sender: ${JSON.stringify(answers[1])}`);
-  for (const [n, { name, rows, from, stands }] of expected.entries()) {
+  for (const [n, { name, rows, from }] of expected.entries()) {
     const one = found[n]!;
-    assert.equal(one.rows, rows, `${name} shows ${one.rows} times`);
-    for (const { above, from: named } of one.cards as readonly ReturnType<typeof cardOf>[]) {
-      assert(named?.includes(from), `${name} does not show its sender ${from}: ${named}`);
-      assert.equal(above === FROM_THE_DAEMON, stands, `${name} ${stands ? "has no line of the daemon above its card" : "has a line of the daemon above its card"}`);
-    }
+    assert((rows as readonly number[]).includes(one.rows), `${name} shows ${one.rows} times`);
+    if (one.rows === 0) continue;
+    for (const { from: named } of one.cards as readonly ReturnType<typeof cardOf>[]) assert(named?.includes(from), `${name} does not show its sender ${from}: ${named}`);
+    assert(one.reads > 0, `The agent never read ${name}`);
+    assert(Array.isArray(one.copies) && one.copies.length > 0, `${name} did not come by the mailbox: ${JSON.stringify(one.copies)}`);
   }
-  assert.equal(linesOutside, 1, `The daemon's line stands ${linesOutside} times outside a card`);
+  assert.equal(frames, 0, "The relay carried a message");
   assert.equal(isRead, true, "The agent did not read the daemon's instruction");
+  const ofTheDaemon = found.at(-1)!;
+  assert.deepEqual([...ofTheDaemon.cards[0].below, ...ofTheDaemon.after[0]], [FROM_THE_DAEMON], "The daemon's line does not stand once below its instruction and outside the card");
+  assert.deepEqual(linesOutside, [FROM_THE_DAEMON], "A line about the daemon stands outside a card at another message, or more than once");
 }

@@ -500,13 +500,15 @@ export class Relay {
     }
     return wrote;
   }
-  async expireUnread(streamName: string, throughSeq: number): Promise<void> {
-    await this.shortenedLife(streamName, throughSeq, false);
+  /** `lifeMs` is the age at which an entry goes, so that younger ones can stay. */
+  async expireUnread(streamName: string, throughSeq: number, lifeMs = 1_000): Promise<void> {
+    await this.shortenedLife(streamName, throughSeq, false, lifeMs);
   }
   private async shortenedLife(
     streamName: string,
     throughSeq: number,
-    read: boolean
+    read: boolean,
+    lifeMs = 1_000
   ): Promise<void> {
     const { streams } = await this.manager();
     const { config: original } = await streams.info(streamName);
@@ -553,7 +555,7 @@ export class Relay {
         read && reached.first_seq <= throughSeq
           ? await streams.getMessage(streamName, { seq: throughSeq })
           : undefined;
-      await live(Math.max(1_000, last == null ? 0 : Date.now() - last.time.getTime()));
+      await live(Math.max(lifeMs, last == null ? 0 : Date.now() - last.time.getTime()));
       await until(
         `JetStream ${streamName} first_seq > ${throughSeq}`,
         async () => {

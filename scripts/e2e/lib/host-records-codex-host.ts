@@ -429,6 +429,10 @@ export class CodexHost {
   async screen(): Promise<string> {
     return this.runTmux(["capture-pane", "-p", "-J", "-t", "codex"]);
   }
+  /** How the terminal's program ended, as tmux tells it. The pane's own wrapper answers a signal's number below 256. */
+  async paneEnd(): Promise<string> {
+    return (await this.runTmux(["display-message", "-p", "-t", "codex", "#{pane_dead} #{pane_dead_status} #{pane_dead_signal}"])).trim();
+  }
   private async sendKeys(...keys: string[]): Promise<void> {
     await this.runTmux(["send-keys", "-t", "codex", ...keys]);
   }
@@ -727,6 +731,17 @@ export class CodexHost {
     const ended = await this.registeredBefore();
     await this.type("/new");
     await Bun.sleep(1_000);
+    let screen = "";
+    await until(
+      "Codex to take the /new",
+      async () => {
+        screen = await this.screen();
+        const held = await this.composerText();
+        return held === "" || held?.startsWith("Ask Codex") ? true : undefined;
+      },
+      30_000,
+      () => screen
+    );
     await meanwhile?.();
     await this.begin(known, waitForRegistration, ended);
     assert.notEqual(this.thread, previous, "/new did not start a distinct Codex thread");

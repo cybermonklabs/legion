@@ -24,7 +24,7 @@ async function stopsInOrder(host: CodexHost): Promise<Json> {
     await until("the plugin's process to end by itself", () => (host.pluginProcesses().length === 0 ? true : undefined), ENDS_MS).catch((error: unknown) => {
       throw new Refusal(`The plugin's process outlives Codex: ${String(error).slice(0, 600)}`);
     });
-    const ended = { ms: Date.now() - from };
+    const ended = { ms: Date.now() - from, pane: await host.paneEnd().catch(String) };
     console.log(`native-stop-in-order ${JSON.stringify(ended)}`);
     return ended;
   } finally {
@@ -86,6 +86,7 @@ function codexNative(scenarios: CodexScenarios, dir: string): NativeSession {
       const answeredAfterMs = Date.now() - clearedAt;
       return { session, clearedAt, registeredAt: await registers(), answeredAfterMs };
     },
+    oldMayTakeIt: false,
     rows: async (session) => shownRows(host.allRollouts().filter(({ thread }) => thread === session), "").map(({ text }) => text),
     records: async (session) => (session === host.thread ? host.records() : []),
     requests,

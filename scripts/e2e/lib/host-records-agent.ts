@@ -301,6 +301,7 @@ const server = Bun.serve({
         session,
         terminal,
         prompt: /for shortcuts|shift\+tab|❯/.test(output),
+        screen: terminal ? output.slice(-4_000) : undefined,
         records: recordsFile,
       });
     }

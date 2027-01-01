@@ -26,7 +26,8 @@ async function stopsInOrder(host: PiHost, log: () => string): Promise<Json> {
     });
     const ended = { ms: Date.now() - from, exited: end.exited, signal: end.signal };
     console.log(`native-stop-in-order ${JSON.stringify(ended)}`);
-    if (typeof end.signal === "string") throw new Refusal(`The signal ended the program before it could stop in order: ${JSON.stringify(ended)}`);
+    // Oh My Pi answers the signal with its own end, by the exit code of a program that ended at a SIGTERM.
+    if (typeof end.signal === "string" || ![0, 143].includes(end.exited)) throw new Refusal(`The signal ended the program before it could stop in order: ${JSON.stringify(ended)}`);
     return ended;
   } finally {
     await host.kill();
@@ -61,7 +62,7 @@ function piNative(scenarios: PiScenarios, dir: string): NativeSession {
     id: () => now,
     begin: async () => {
       await host.start(false, undefined, false);
-      await prompt("HOST-RECORDS-START-1");
+      await prompt(marker("begins"));
     },
     resume: () => host.start(true, undefined, false),
     prompt,
@@ -85,6 +86,11 @@ function piNative(scenarios: PiScenarios, dir: string): NativeSession {
       now = session;
       return { session, clearedAt, registeredAt: await registered, answeredAfterMs: await answered };
     },
+    resumeLeft: async () => {
+      now = host.id;
+      await host.start(true, undefined, false);
+    },
+    oldMayTakeIt: false,
     rows: async (session) =>
       piEntries(await journalOf(session))
         .filter(({ type, message }) => type === "custom_message" || (type === "message" && message?.role === "user"))

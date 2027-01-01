@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { reportsItsSessions, serversOf, sessionEndsOf, sessionNamedAtTheClear } from "./host-records-claude-early-end";
 import { PLUGIN_DIR_DATA } from "./host-records-claude-sessions";
@@ -44,8 +45,9 @@ function claudeNative(scenarios: Scenarios, dir: string): NativeSession {
   host.pluginData = PLUGIN_DIR_DATA;
   reportsItsSessions(host, host.dir);
   let now = host;
+  let cleared: Host | undefined;
   const requests = (words: string): number => model.requests.filter(({ input }) => JSON.stringify(input.messages).includes(words)).length;
-  const of = (session: string): Host => (session === host.id ? host : now);
+  const of = (session: string): Host => (session === host.id ? host : (cleared ?? now));
   const transcriptOf = (session: string): Promise<string> => (session === host.id ? host.stored("transcript") : of(session).stored("transcript").catch(() => ""));
   const prompt = async (words: string): Promise<void> => {
     const before = jsonl(await transcriptOf(now.id)).length;
@@ -54,7 +56,7 @@ function claudeNative(scenarios: Scenarios, dir: string): NativeSession {
       `the turn of ${words} to end`,
       async () => {
         const rows = jsonl(await transcriptOf(now.id)).slice(before);
-        const from = rows.findIndex((row) => JSON.stringify(row).includes(words));
+        const from = rows.findIndex((row) => row.type !== "queue-operation" && JSON.stringify(row).includes(words));
         return from >= 0 && rows.slice(from).some((row) => row.subtype === "turn_duration") ? true : undefined;
       },
       120_000
@@ -92,27 +94,36 @@ function claudeNative(scenarios: Scenarios, dir: string): NativeSession {
     clear: async (goesOn) => {
       const clearedAt = Date.now();
       // The terminal takes the typed words in the running turn, and Claude Code runs them as the turn ends.
+      const isOnTheScreen = async (): Promise<true | undefined> => (((await host.state()).screen ?? "").includes("/clear") ? true : undefined);
       await host.press("-l", "/clear");
-      await Bun.sleep(1_000);
+      await until("the terminal to show the typed /clear", isOnTheScreen, 20_000);
       await host.press("Enter");
       await Bun.sleep(TAKES_IT_MS);
+      await until("the terminal to hold the /clear behind the turn", isOnTheScreen, 20_000);
       goesOn();
       const session = await sessionNamedAtTheClear(host.dir);
       const answeredAfterMs = Date.now() - clearedAt;
       const registeredAt = await registersForThePodOf(rig.realServices!, host, session);
-      now = scenarios.host(join(host.dir, "after-clear"), true, session, undefined, host.root);
-      now.pluginData = host.pluginData;
+      cleared = scenarios.host(join(host.dir, "after-clear"), true, session, undefined, host.root);
+      cleared.pluginData = host.pluginData;
+      now = cleared;
       return { session, clearedAt, registeredAt, answeredAfterMs };
     },
-    rows: async (session) => {
-      const raw = await transcriptOf(session);
-      return [...matching(raw, session, "").map(rowText), ...heldNotes(raw)];
+    resumeLeft: async () => {
+      now = host;
+      await host.start(true, undefined, false);
     },
+    oldMayTakeIt: true,
+    rows: async (session) => matching(await transcriptOf(session), session, "").map(rowText),
+    heldLines: async (session) => heldNotes(await transcriptOf(session)),
     records: async (session) => hostRecords(await of(session).stored("records").catch(() => "")),
     requests,
     command: { marks, text: (mark) => `/hr-native-${mark}`, ran: (mark) => model.ran(mark) },
     log: () => "",
-    capture: (label) => host.capture(label),
+    capture: async (label) => {
+      await host.capture(label);
+      if (cleared !== undefined) writeFileSync(join(host.dir, `${label}-transcript-of-the-new-conversation.jsonl`), await cleared.stored("transcript").catch(() => ""), { mode: 0o600 });
+    },
   };
 }
 
