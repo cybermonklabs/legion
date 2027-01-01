@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 )
 
@@ -116,6 +119,7 @@ func TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead(t *testing.T) {
 	}
 	stored := apitest.LoadStoredIssues(t, database)
 	issues := loadBoardIssues(t, stored, query)
+	defer profileBoardStatements(t, database)()
 
 	type filter struct {
 		name, query string
@@ -341,5 +345,59 @@ func TestTheQFilterAnswersWhatTheICUFoldAnswers(t *testing.T) {
 				t.Errorf("%s: %d items (total %d), want the oracle's %d\nextra %v\nmissing %v", target, len(got), total, len(want), keysOnlyIn(got, want), keysOnlyIn(want, got))
 			}
 		}
+	}
+}
+
+func profileBoardStatements(t *testing.T, database *store.Store) func() {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := database.Pool.Exec(ctx, `create extension if not exists pg_stat_statements`); err != nil {
+		t.Fatalf("create statement statistics extension: %v", err)
+	}
+	where := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if where == "" {
+		t.Fatal("statement statistics output directory is missing")
+	}
+	var controlled int
+	if err := database.Pool.QueryRow(ctx, `select 7492 as issue_board_profile_control from pg_sleep(0.05)`).Scan(&controlled); err != nil || controlled != 7492 {
+		t.Fatalf("statement statistics control returned %d, error=%v", controlled, err)
+	}
+	var calls, plans int64
+	var plan, exec float64
+	if err := database.Pool.QueryRow(ctx, `
+		select calls, plans, total_plan_time, total_exec_time
+		from pg_stat_statements
+		where dbid = (select oid from pg_database where datname = current_database())
+		  and toplevel and query like 'select % as issue_board_profile_control from pg_sleep(%)'
+	`).Scan(&calls, &plans, &plan, &exec); err != nil || calls != 1 || plans != 1 || plan <= 0 || exec < 45 {
+		t.Fatalf("statement statistics control: calls=%d plans=%d planning=%.3fms execution=%.3fms error=%v", calls, plans, plan, exec, err)
+	}
+	t.Logf("issue board profile control: calls=%d plans=%d planning=%.3fms execution=%.3fms", calls, plans, plan, exec)
+	snapshotBoardStatements(t, database, filepath.Join(where, "issue-board-stats-before.json"))
+	return func() {
+		snapshotBoardStatements(t, database, filepath.Join(where, "issue-board-stats-after.json"))
+	}
+}
+
+func snapshotBoardStatements(t *testing.T, database *store.Store, path string) {
+	t.Helper()
+	var raw []byte
+	if err := database.Pool.QueryRow(t.Context(), `
+		select json_build_object('dealloc', (select dealloc from pg_stat_statements_info),
+		    'statements', json_agg(s order by s.queryid))
+		from (
+		    select queryid::text, sum(calls)::bigint as calls, sum(plans)::bigint as plans,
+		           sum(total_plan_time)::float8 as plan_ms, sum(total_exec_time)::float8 as exec_ms,
+		           sum(shared_blks_hit)::bigint as hits, sum(shared_blks_read)::bigint as reads,
+		           min(query) as query
+		    from pg_stat_statements
+		    where dbid = (select oid from pg_database where datname = current_database()) and toplevel
+		    group by queryid
+		) s
+	`).Scan(&raw); err != nil {
+		t.Fatalf("capture statement statistics: %v", err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatalf("write statement statistics: %v", err)
 	}
 }
