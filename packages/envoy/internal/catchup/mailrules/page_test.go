@@ -9,13 +9,13 @@ import (
 func TestAPageNamesWhatItCouldNotRead(t *testing.T) {
 	start := Position{3, "l", 30}
 	gap := Gap{ID: gapOne, Kind: "lost", Session: "a", MailboxID: "m", LastLost: 5, Since: 100}
-	steps := []PageStep{{Position: Position{5, "l", 50}, Before: 3, Disposition: "lost", Gap: &gap}, {Position: Position{8, "l", 80}, Before: 5, Disposition: "copy", AnswerBytes: 100}}
-	stretch, err := NewStretch("a", "m", 0, start, Position{8, "l", 80}, steps, StretchComplete, nil, nil)
+	steps := []PageStep{{Position: Position{5, "l", 50}, Before: 3, Disposition: "noted_lost"}, {Position: Position{8, "l", 80}, Before: 5, Disposition: "copy", AnswerBytes: 100}}
+	stretch, err := NewStretch("a", "m", 0, start, Position{8, "l", 80}, steps, StretchComplete, []NumberRange{{4, 5}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	steps[1].Before = 0
-	page, err := BuildPage(PageFacts{Own: "a", MailboxID: "m", EnvelopeBytes: 100, RetryAfterMS: 5000}, []Stretch{stretch})
+	page, err := BuildPage(PageFacts{Own: "a", MailboxID: "m", EnvelopeBytes: 100, RetryAfterMS: 5000, MailboxGaps: map[string][]PageRecordGap{"a": {{Gap: gap}}}}, []Stretch{stretch})
 	if err != nil || page.More || page.RetryAfterMS != 0 || len(page.Gaps) != 1 || len(page.Copies) != 1 || page.Through[0].Position.Seq != 8 {
 		t.Fatalf("got %+v, %v", page, err)
 	}
@@ -26,7 +26,8 @@ func TestAPageNamesWhatItCouldNotRead(t *testing.T) {
 	}{
 		{"unspoken missing copy", []PageStep{{Position: Position{8, "l", 80}, Before: 5, Disposition: "copy"}}, Position{8, "l", 80}},
 		{"jump at end", []PageStep{{Position: Position{5, "l", 50}, Before: 3, Disposition: "hidden"}}, Position{8, "l", 80}},
-		{"loss without gap", []PageStep{{Position: Position{5, "l", 50}, Before: 3, Disposition: "lost"}}, Position{5, "l", 50}},
+		{"loss that nobody noted", []PageStep{{Position: Position{5, "l", 50}, Before: 3, Disposition: "noted_lost"}}, Position{5, "l", 50}},
+		{"negative cost", []PageStep{{Position: Position{5, "l", 50}, Before: 3, Disposition: "copy", AnswerBytes: -1}}, Position{5, "l", 50}},
 		{"nonpositive", []PageStep{{Position: Position{3, "l", 30}, Before: 3, Disposition: "copy"}}, Position{3, "l", 30}},
 		{"unknown judgement", []PageStep{{Position: Position{5, "l", 50}, Before: 3, Disposition: "unknown"}}, Position{5, "l", 50}},
 	} {
@@ -101,6 +102,56 @@ func TestAPageHasMoreOrAWaitButNeverBoth(t *testing.T) {
 	}
 }
 
+func TestAStretchThatGoesOnGivesMore(t *testing.T) {
+	t.Parallel()
+	start, end := Position{3, "l", 30}, Position{5, "l", 50}
+	copied := []PageStep{{Position: end, Before: 3, Disposition: "copy", AnswerBytes: 10}}
+	stretch := func(session string, steps []PageStep, stop StretchStop) Stretch {
+		t.Helper()
+		through := start
+		if len(steps) != 0 {
+			through = steps[len(steps)-1].Position
+		}
+		s, err := NewStretch(session, "m", 0, start, through, steps, stop, []NumberRange{{4, 5}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	lost := []PageStep{{Position: end, Before: 3, Disposition: "noted_lost"}}
+	for _, tc := range []struct {
+		name      string
+		stretches []Stretch
+		through   []MailboxPlace
+		more      bool
+	}{
+		{"behind_a_copy", []Stretch{stretch("a", copied, StretchCut)}, []MailboxPlace{{"a", end}}, true},
+		{"behind_a_gap", []Stretch{stretch("a", lost, StretchCut)}, []MailboxPlace{{"a", end}}, true},
+		{"with_nothing_before_it", []Stretch{stretch("a", nil, StretchCut)}, []MailboxPlace{{"a", start}}, false},
+		{"in_a_replaced_mailbox", []Stretch{stretch("p", copied, StretchCut), stretch("a", copied, StretchComplete)}, []MailboxPlace{{"p", end}}, true},
+		{"in_a_replaced_mailbox_behind_a_gap", []Stretch{stretch("p", lost, StretchCut)}, []MailboxPlace{{"p", end}}, true},
+		{"in_a_replaced_mailbox_with_nothing_before_it", []Stretch{stretch("p", nil, StretchCut), stretch("a", copied, StretchComplete)}, []MailboxPlace{{"p", start}}, false},
+		{"in_the_own_mailbox_behind_a_copy_of_another", []Stretch{stretch("p", copied, StretchComplete), stretch("a", nil, StretchCut)}, []MailboxPlace{{"p", end}, {"a", start}}, true},
+		{"beside_a_mailbox_that_is_fetched", []Stretch{stretch("p", nil, StretchFetching), stretch("q", copied, StretchCut)}, []MailboxPlace{{"p", start}, {"q", end}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wait := int64(5000)
+			if tc.more {
+				wait = 0
+			}
+			page, err := BuildPage(PageFacts{Own: "a", MailboxID: "m", RetryAfterMS: 5000}, tc.stretches)
+			if err != nil || page.More != tc.more || page.RetryAfterMS != wait || !slices.Equal(page.Through, tc.through) {
+				t.Fatalf("got %+v, %v", page, err)
+			}
+		})
+	}
+	told := PageFacts{Own: "a", MailboxID: "m", RetryAfterMS: 5000, MailboxGaps: map[string][]PageRecordGap{"a": {{Gap: Gap{ID: gapTwo, Kind: "lost", Session: "a", MailboxID: "m"}, AnswerBytes: 10}}}}
+	page, err := BuildPage(told, []Stretch{stretch("a", nil, StretchCut)})
+	if err != nil || len(page.Gaps) != 1 || page.More || page.RetryAfterMS != 5000 {
+		t.Fatalf("a gap of the record without a risen number: %+v, %v", page, err)
+	}
+}
+
 func TestOwnMailWaitsAtMostOneMinute(t *testing.T) {
 	for _, tc := range []struct {
 		at                    int64
@@ -114,11 +165,11 @@ func TestOwnMailWaitsAtMostOneMinute(t *testing.T) {
 
 func TestAFirstGapCanAdvanceThroughWithoutALogNumber(t *testing.T) {
 	gap := Gap{ID: gapOne, Kind: "lost", Session: "a", MailboxID: "m", Since: 100}
-	first, err := NewStretch("a", "m", 0, Position{}, Position{Seq: 1}, []PageStep{{Position: Position{Seq: 1}, Disposition: "fanout_gap", Gap: &gap}}, StretchComplete, nil, nil)
+	first, err := NewStretch("a", "m", 0, Position{}, Position{Seq: 1}, []PageStep{{Position: Position{Seq: 1}, Disposition: "noted_fanout_gap"}}, StretchComplete, []NumberRange{{1, 1}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	page, err := BuildPage(PageFacts{Own: "a", MailboxID: "m"}, []Stretch{first})
+	page, err := BuildPage(PageFacts{Own: "a", MailboxID: "m", MailboxGaps: map[string][]PageRecordGap{"a": {{Gap: gap}}}}, []Stretch{first})
 	if err != nil || len(page.Through) != 1 || page.Through[0].Position != (Position{Seq: 1}) || len(page.Gaps) != 1 || page.More || page.RetryAfterMS != 0 {
 		t.Fatalf("first gap: %+v, %v", page, err)
 	}
@@ -138,19 +189,6 @@ func TestAFirstGapCanAdvanceThroughWithoutALogNumber(t *testing.T) {
 	}
 }
 
-func TestAStretchRejectsInvalidGapByteCosts(t *testing.T) {
-	gap := Gap{ID: gapOne, Kind: "lost", Session: "a", MailboxID: "m", Since: 100}
-	for _, step := range []PageStep{
-		{Position: Position{Seq: 1}, Disposition: "lost", Gap: &gap, AnswerBytes: 10, GapBytes: -1},
-		{Position: Position{Seq: 1}, Disposition: "lost", Gap: &gap, AnswerBytes: 10, GapBytes: 11},
-		{Position: Position{1, "l", 1}, Disposition: "copy", AnswerBytes: 10, GapBytes: 1},
-	} {
-		if _, err := NewStretch("a", "m", 0, Position{}, step.Position, []PageStep{step}, StretchComplete, nil, nil); err == nil {
-			t.Fatalf("invalid gap cost accepted: %+v", step)
-		}
-	}
-}
-
 func TestAGapOnlyReceiptAllowsAPagePastTheNotedLoss(t *testing.T) {
 	after := Position{3, "l", 30}
 	lost := Position{5, "l", 50}
@@ -162,19 +200,20 @@ func TestAGapOnlyReceiptAllowsAPagePastTheNotedLoss(t *testing.T) {
 		t.Fatalf("the initial loss has no gap and range: %+v", noted)
 	}
 	record = noted.Record
-	first, err := NewStretch("a", "m", 0, after, lost, []PageStep{{Position: lost, Before: 3, Disposition: "lost", Gap: &record.Gaps[0]}}, StretchComplete, nil, nil)
+	first, err := NewStretch("a", "m", 0, after, lost, []PageStep{{Position: lost, Before: 3, Disposition: "noted_lost"}}, StretchComplete, record.NotedLost, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	page, err := BuildPage(PageFacts{Own: "a", MailboxID: "m"}, []Stretch{first})
+	page, err := BuildPage(PageFacts{Own: "a", MailboxID: "m", MailboxGaps: map[string][]PageRecordGap{"a": {{Gap: record.Gaps[0]}}}}, []Stretch{first})
 	if err != nil || !slices.Equal(page.Gaps, record.Gaps) {
 		t.Fatalf("the first page did not deliver the gap: %+v, %v", page, err)
 	}
-	receipt := ApplyReceipt(ReceiptFacts{MailboxID: "m", ContextID: "c", Gaps: record.Gaps, Mailboxes: []ReceiptMailbox{{Session: "a", Place: after, Read: true, Newest: 8}}}, Receipt{MailboxID: "m", ContextID: "c", Gaps: gapReceipts(page.Gaps...)})
-	if receipt.Status != "stored" || len(receipt.Gaps) != 0 || receipt.Mailboxes[0].Place != after {
-		t.Fatalf("the gap-only receipt changed place: %+v", receipt)
+	receipt := ApplyReceipt(ReceiptFacts{MailboxID: "m", ContextID: "c", Mailboxes: []ReceiptMailbox{{Session: "a", Place: after, Read: true, Newest: 8}}}, Receipt{MailboxID: "m", ContextID: "c", Gaps: gapReceipts(page.Gaps...)})
+	left := ConfirmGaps(record.Gaps, gapReceipts(page.Gaps...))
+	if receipt.Status != "stored" || len(left) != 0 || receipt.Places[0].Position != after {
+		t.Fatalf("the gap-only receipt changed place: %+v, %+v", receipt, left)
 	}
-	record.Gaps, record.Place = receipt.Gaps, receipt.Mailboxes[0].Place
+	record.Gaps, record.Place = left, receipt.Places[0].Position
 	again := NoteMailboxLoss(record, record.Place, MailboxLossFacts{ID: gapTwo, JoinedID: gapOne, Losses: []MailboxLoss{loss}})
 	if again.Write || len(again.Record.Gaps) != 0 || !slices.Equal(again.Record.NotedLost, []NumberRange{{4, 5}}) {
 		t.Fatalf("the confirmed loss got a second gap: %+v", again)
@@ -198,19 +237,20 @@ func TestAConfirmedFanoutGapIsPassedByItsOwnNumber(t *testing.T) {
 		t.Fatalf("the gap entry was not noted by its own number: %+v", noted)
 	}
 	record := noted.Record
-	first, err := NewStretch("a", "m", 0, Position{}, entry, []PageStep{{Position: entry, Disposition: "fanout_gap", Gap: &record.Gaps[0]}}, StretchComplete, record.NotedLost, nil)
+	first, err := NewStretch("a", "m", 0, Position{}, entry, []PageStep{{Position: entry, Disposition: "noted_fanout_gap"}}, StretchComplete, record.NotedLost, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	page, err := BuildPage(PageFacts{Own: "a", MailboxID: "m"}, []Stretch{first})
+	page, err := BuildPage(PageFacts{Own: "a", MailboxID: "m", MailboxGaps: map[string][]PageRecordGap{"a": {{Gap: record.Gaps[0]}}}}, []Stretch{first})
 	if err != nil || !slices.Equal(page.Gaps, record.Gaps) {
 		t.Fatalf("the first page did not deliver the gap: %+v, %v", page, err)
 	}
-	receipt := ApplyReceipt(ReceiptFacts{MailboxID: "m", ContextID: "c", Gaps: record.Gaps, Mailboxes: []ReceiptMailbox{{Session: "a", Read: true, Newest: 9}}}, Receipt{MailboxID: "m", ContextID: "c", Gaps: gapReceipts(page.Gaps...)})
-	if receipt.Status != "stored" || len(receipt.Gaps) != 0 || receipt.Mailboxes[0].Place != (Position{}) {
-		t.Fatalf("the gap-only receipt changed place: %+v", receipt)
+	receipt := ApplyReceipt(ReceiptFacts{MailboxID: "m", ContextID: "c", Mailboxes: []ReceiptMailbox{{Session: "a", Read: true, Newest: 9}}}, Receipt{MailboxID: "m", ContextID: "c", Gaps: gapReceipts(page.Gaps...)})
+	left := ConfirmGaps(record.Gaps, gapReceipts(page.Gaps...))
+	if receipt.Status != "stored" || len(left) != 0 || receipt.Places[0].Position != (Position{}) {
+		t.Fatalf("the gap-only receipt changed place: %+v, %+v", receipt, left)
 	}
-	record.Gaps = receipt.Gaps
+	record.Gaps = left
 	if again := NoteMailboxLoss(record, Position{}, MailboxLossFacts{ID: gapTwo, JoinedID: gapThree, Losses: []MailboxLoss{loss}}); again.Write {
 		t.Fatalf("the confirmed gap entry got a second gap: %+v", again)
 	}
@@ -226,27 +266,24 @@ func TestAConfirmedFanoutGapIsPassedByItsOwnNumber(t *testing.T) {
 }
 
 func TestANotedFanoutGapCoversOnlyItsOwnNumber(t *testing.T) {
-	gap := Gap{ID: gapOne, Kind: "lost", Session: "a", MailboxID: "m"}
 	for _, tc := range []struct {
 		name        string
 		disposition string
 		place       uint64
-		gap         *Gap
 		noted       []NumberRange
 		want        bool
 	}{
-		{"its_own_number", "noted_fanout_gap", 0, nil, []NumberRange{{7, 7}}, true},
-		{"a_wider_range", "noted_fanout_gap", 0, nil, []NumberRange{{1, 9}}, true},
-		{"no_evidence", "noted_fanout_gap", 0, nil, nil, false},
-		{"the_number_below", "noted_fanout_gap", 0, nil, []NumberRange{{1, 6}}, false},
-		{"the_number_above", "noted_fanout_gap", 0, nil, []NumberRange{{8, 8}}, false},
-		{"an_open_gap", "noted_fanout_gap", 0, &gap, []NumberRange{{7, 7}}, false},
-		{"missing_copies_below_it", "noted_lost", 0, nil, []NumberRange{{7, 7}}, false},
-		{"a_saved_place_below_it", "noted_fanout_gap", 6, nil, nil, false},
-		{"a_saved_place_that_passed_it", "noted_fanout_gap", 7, nil, nil, true},
+		{"its_own_number", "noted_fanout_gap", 0, []NumberRange{{7, 7}}, true},
+		{"a_wider_range", "noted_fanout_gap", 0, []NumberRange{{1, 9}}, true},
+		{"no_evidence", "noted_fanout_gap", 0, nil, false},
+		{"the_number_below", "noted_fanout_gap", 0, []NumberRange{{1, 6}}, false},
+		{"the_number_above", "noted_fanout_gap", 0, []NumberRange{{8, 8}}, false},
+		{"missing_copies_below_it", "noted_lost", 0, []NumberRange{{7, 7}}, false},
+		{"a_saved_place_below_it", "noted_fanout_gap", 6, nil, false},
+		{"a_saved_place_that_passed_it", "noted_fanout_gap", 7, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			step := PageStep{Position: Position{Seq: 7}, Disposition: tc.disposition, Gap: tc.gap}
+			step := PageStep{Position: Position{Seq: 7}, Disposition: tc.disposition}
 			stretch, err := NewStretch("a", "m", tc.place, Position{}, step.Position, []PageStep{step}, StretchComplete, tc.noted, nil)
 			if (err == nil) != tc.want {
 				t.Fatalf("coverage %v: stretch %+v, error %v", tc.noted, stretch, err)
@@ -297,14 +334,6 @@ func TestANotedLostStepRequiresCoverageOfItsWholeLoss(t *testing.T) {
 				t.Fatalf("coverage %v: stretch %+v, error %v", tc.noted, stretch, err)
 			}
 		})
-	}
-	for _, step := range []PageStep{
-		{Position: Position{5, "l", 50}, Before: 3, Disposition: "lost"},
-		{Position: Position{5, "l", 50}, Before: 3, Disposition: "noted_lost", Gap: &Gap{ID: gapOne, Kind: "lost", Session: "a", MailboxID: "m"}},
-	} {
-		if _, err := NewStretch("a", "m", 0, Position{3, "l", 30}, step.Position, []PageStep{step}, StretchComplete, []NumberRange{{4, 5}}, nil); err == nil {
-			t.Fatalf("the noted ranges allowed an invalid loss form: %+v", step)
-		}
 	}
 	if _, err := NewStretch("a", "m", 0, Position{}, Position{}, nil, StretchStop("unknown"), nil, nil); err == nil {
 		t.Fatal("an unknown stretch stop was accepted")

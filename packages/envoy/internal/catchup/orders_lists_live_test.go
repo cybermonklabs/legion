@@ -277,7 +277,7 @@ func TestTheOrdersOfListsThatTheLibraryKnows(t *testing.T) {
 		last := o.lastEntry(orderSession)
 		require.EqualValues(t, 2, last.seq)
 		require.Equal(t, two, last.List.Topics)
-		o.oneGap(false)
+		o.oneGap(true)
 	})
 	t.Run("both stores from before the session's record still ask for the whole list", func(t *testing.T) {
 		o := startOrder(t)
