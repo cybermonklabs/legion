@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -48,6 +49,24 @@ func copyRecord(c rolemailbox.Copy) (rolelease.CopyRecord, error) {
 	}
 	return record, nil
 }
+
+// CopyOf is the copy that Send stores for ask, but for the random ids of its notice. A listener measures with it
+// (rolestore.SendBytes) a message that it takes itself, before the role's group is on this side.
+func CopyOf(by rolelease.Caller, ask SendRequest, public rolelease.Public) (rolemailbox.Copy, error) {
+	role, err := rolelease.NewRole(ask.Project, ask.Role)
+	if err != nil {
+		return rolemailbox.Copy{}, fmt.Errorf("%w: %w", ErrInvalidSend, err)
+	}
+	m, err := newMessage(by, role, public, ask, time.Now())
+	if err != nil {
+		return rolemailbox.Copy{}, err
+	}
+	meta, err := copyMeta(m.record)
+	return rolemailbox.Copy{Ref: rolemailbox.Ref{ID: rolemailbox.ID(m.id)}, Meta: meta, Body: m.body}, err
+}
+
+// PageBytes is what an answer takes that hands out c alone.
+func PageBytes(c rolemailbox.Copy) int { return native.RolePageMetadataMaxBytes + pageBytes(c) }
 
 func pageBytes(c rolemailbox.Copy) int {
 	record, _ := copyRecord(c)
