@@ -613,9 +613,6 @@ func fillWriteMatrixIssues(t *testing.T, fill writeMatrixFill) error {
 				return fmt.Errorf("claim %s: %w", matrixIssue(number), err)
 			}
 		}
-		if _, err := tx.Exec(fill.ctx, `set local legion.role_holders_by_session = 'on'`); err != nil {
-			return err
-		}
 		for _, holder := range []struct {
 			key    string
 			proven bool
@@ -624,11 +621,8 @@ func fillWriteMatrixIssues(t *testing.T, fill writeMatrixFill) error {
 			{matrixProvenIssue(matrixUnprovenArchitectRoot), false},
 			{matrixProvenIssue(matrixProvenArchitectRoot), true},
 		} {
-			if _, err := tx.Exec(fill.ctx, `with published as (
-				insert into issue_role_session_holders (issue_key, role, session, daemon_proven)
-				values ($1, 'architect', $2, $3)
-			)
-			insert into issue_role_holders (issue_key, role, session) values ($1, 'architect', $2)`,
+			if _, err := tx.Exec(fill.ctx, `insert into issue_role_session_holders (issue_key, role, session, daemon_proven)
+				values ($1, 'architect', $2, $3)`,
 				holder.key, apitest.BrokerTestSession, holder.proven); err != nil {
 				return fmt.Errorf("publish the architect of %s: %w", holder.key, err)
 			}
