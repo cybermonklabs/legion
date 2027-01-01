@@ -2,8 +2,11 @@ kind: Changed
 body: |-
   A Legion daemon reads its project's report subject, `notifications.legion.<project>.reports`,
   with a new durable, `legion-go-<project>-reports` (`natsgrant.DaemonConsumers`,
-  `consumernames.DaemonReports`). A scoped daemon grant now allows that consumer's create, info,
-  next and ack, and the protected inventory names it. Deploy the account gate with this change
+  `consumernames.DaemonReports`). The daemon grant now allows that consumer's create, info, next
+  and ack. The durable is a protected consumer, so every other grant the auth service signs, and
+  every static user a hub builds from `natsgrant`, loses its calls on it. Login level 8 promises
+  that: it is level 7 with the calls of `legion-go-<project>-reports` added. The new denies roll a
+  hub that has a listener or daemon static user once. Deploy the NATS auth service with this change
   before a daemon that opens the consumer, or the daemon's consumers do not open.
 time: 2027-01-01T11:47:30Z
 custom:

@@ -1929,6 +1929,13 @@ Also deny it the stream's bare create, `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATI
 through it such a user can replace the durable's configuration.
 A user that needs the bare create keeps that reach.
 
+The release that protects the daemon's report durable, `legion-go-<project>-reports` (`consumernames.DaemonReports`),
+adds a deny of its calls to each such user whose allow reaches them, in the same way: a listener user's create, pull, acknowledgement, delete, pause and reset of it,
+and a daemon user's delete, pause and reset.
+A daemon user keeps the create, pull and acknowledgement of the durable, and a scoped daemon grant gets them for each of its projects.
+Its upgrade restarts or replaces a hub that has such a user once, as above.
+A hand-written `permissions` user gets no deny from it: give one whose allow reaches the durable's calls an explicit deny of each, as above.
+
 ### The stream barriers' release
 
 The release that adds the stream barriers' deny changes every grant built on the listener grant (above), and from it every hub refuses to render a static user whose publish rules admit either stream barrier or either flow-control form of `envoy_context_records` without an explicit deny of each ([The hub's users](#the-hubs-users)).
@@ -3103,6 +3110,12 @@ The watch's grant, `natsgrant.SessionWatch()`, is: create and read one named dur
 The lookup is there because a session whose token lists a private project is not suspended until the watch can read that project's private wakes.
 How the watch reads a key, and when its list is complete, is in [the auth service's README](../../cmd/cipherd/README.md).
 
+The report durable's level, level 8, is the first whose record denies `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-reports`.
+It is level 7 with the calls of each project's `legion-go-<project>-reports` on ENVOY_NOTIFICATIONS added: its create, pull and acknowledgements are exempt for the daemon's grants alone,
+and its delete, pause and reset for no grant.
+A daemon opens that durable whatever the hub's level, once the auth service that signs it in runs the release that grants it.
+Raise the hub to level 8 once every auth service that answers it offers that level.
+
 **Before you raise the level,** check these:
 
 - The pin of `envoy-infra` holds the record of the new level.
@@ -3184,6 +3197,7 @@ Below that level the watch's durable loses its protection, which the checks of s
 
 On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4 or higher to a level below 4 and for a step from any level to 0.
 Never take one there.
+From level 8 to 7 it passes: level 7 lacks only the denies of the daemons' report durables.
 From level 7 to 6 it passes where no auth service lists a `session-watch` entry and no stored stream captures the subjects of the session watch's durable: level 6 lacks only the denies of that durable.
 From level 6 to 5 it passes: level 5 lacks only the denies of fan-out's 24 readers.
 From level 6 or 5 to 4 it passes too: level 4 also lacks the denies of Dispatch's consumer `delivery-pull-requests`.

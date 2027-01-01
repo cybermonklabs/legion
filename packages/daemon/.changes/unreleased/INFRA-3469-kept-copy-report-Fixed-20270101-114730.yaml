@@ -9,8 +9,8 @@ body: |-
   undelivered, as the daemon ends a prompt that no session takes in its hour on the listener bearer:
   the comment on the issue for a hook prompt, and the log line for a phase-ended message and a kept
   prompt to a task agent. A take receipt, or no report in that time, ends the row as before. Such a
-  row does not keep the issue's pod from its idle release. The Envoy account gate must grant the new
-  consumer before the daemon runs, or its consumers do not open.
+  row does not keep the issue's pod from its idle release. The NATS auth service must run the Envoy
+  release that grants the new consumer before the daemon runs, or its consumers do not open.
 time: 2027-01-01T11:47:30Z
 custom:
   Issue: INFRA-3469
