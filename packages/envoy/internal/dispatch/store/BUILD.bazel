@@ -36,6 +36,9 @@ _BY_SERVICE = {
 }
 
 # keep
+_OWN_SERVER = ["TestContentSchemaProducersGrantOnlyNamedReaderColumns"]
+
+# keep
 _READS_REST_ON = ["TestNoTwoDocumentsHoldOneAddress"]
 
 # keep
@@ -54,7 +57,18 @@ _TABLE_CLASSES = [
 ]
 
 # keep
-_OWN_SERVER = ["TestContentSchemaProducersGrantOnlyNamedReaderColumns"]
+_ONE_SOURCE = [
+    "TestEachCopiedColumn",
+    "TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges",
+    "TestOneSourceFactsHoldWhereTheNodeIsReplacedOrNotCommittedYet",
+    "TestOneSourceFactsLetTheSecondOfTwoWritersSeeTheFirst",
+    "TestOneSourceFactsPassWhereBothSidesAgree",
+    "TestOneSourceFactsRefuseAFixedSnapshot",
+    "TestOneSourceFactsRefusedWhereOneSideChangesAlone",
+    "TestOneSourceFactsStartNoFunctionForAnotherItem",
+    "TestOneSourceFactsStopTheMigrationAtARowThatDiffers",
+    "TestOneSourceFactsWaitForNoWriterOfTheNodeOrTheRow",
+]
 
 # keep
 _GENERATED_SQL = [
@@ -124,11 +138,11 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _OWN_SERVER + _GENERATED_SQL + _CALIBRATION + [
+        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _GENERATED_SQL + _CALIBRATION + _ONE_SOURCE + [
             test
             for _, tests in _BY_SERVICE.values()
             for test in tests
-        ]),
+        ] + _OWN_SERVER),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -246,6 +260,23 @@ go_test(
 
 # keep
 go_test_part(
+    name = "store_reader_grants_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_OWN_SERVER),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+    tools = ["postgresql_server"],
+)
+
+# keep
+go_test_part(
     name = "store_reads_rest_on_test",
     size = "small",
     timeout = "short",
@@ -278,19 +309,18 @@ go_test_part(
 
 # keep
 go_test_part(
-    name = "store_reader_grants_test",
+    name = "store_one_source_test",
     size = "small",
     timeout = "short",
     of = "store_test",
     args = [
         "-test.run",
-        anchored(_OWN_SERVER),
+        anchored(_ONE_SOURCE),
     ],
     deadline = 60,
     services = ["postgres"],
     shared = True,
     tags = ["cpu:3"],
-    tools = ["postgresql_server"],
 )
 
 # keep

@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type contentPolicyProbe struct {
@@ -354,7 +356,12 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 	if err != nil {
 		t.Fatalf("prepare %s policy marker %d: %v", table.name, side, err)
 	}
-	if _, err := conn.Exec(ctx, statement, args...); err != nil {
+	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, statement, args...); err != nil {
+			return err
+		}
+		return facts.Follow(ctx, tx)
+	}); err != nil {
 		t.Fatalf("seed %s policy marker %d from its source: %v", table.name, side, err)
 	}
 }
