@@ -196,6 +196,6 @@ func (s *Server) appendMainFailureRows(ctx context.Context, artifact model.Artif
 	if err := ledger.Commit(ctx); err != nil {
 		return err
 	}
-	s.Publish(ctx, core.AppendedEvents(published)...)
+	s.PublishAt(ctx, ledger.CommittedAt(), core.AppendedEvents(published)...)
 	return nil
 }

@@ -257,7 +257,7 @@ func (s *Server) ResumeDefinition(ctx context.Context, id, person string) error 
 		return core.OwnTime(fmt.Errorf("claim a stopped Define: %w", err))
 	}
 	if !ended {
-		worker.Go(func() { s.RunDefinition(run, nil, model.Actor{}) })
+		core.GoReserved(ctx, worker, func() { s.RunDefinition(run, nil, model.Actor{}) })
 	}
 	return nil
 }

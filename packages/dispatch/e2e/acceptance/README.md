@@ -95,7 +95,7 @@ that the table names, and a case whose key is absent is `UNKNOWN`:
   to read it and the second viewer must not, or the case is `UNKNOWN`. Make the case in this order
   and record each time: create the project as public; start the session with a token that names
   the project; suspend the session, and set `suspended_since` to the value that `GET
-  /api/v1/agents` reads for it; read `GET /api/v1/projects/<project>/access` as `"visibility":
+  /api/v1/agents` reads for it; read `GET /api/v2/projects/<project>/access` as `"visibility":
   "public"`, and set `read_public_at` to the time of that read; then make the project private, and
   set `made_private_at` to the time of that change.
 - `unreadable_projects.owner` is the login of the session's own person: their lowercase email, as

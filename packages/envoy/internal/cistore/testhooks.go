@@ -83,6 +83,10 @@ func (h *revisionsTestHooks) afterWatch(err error) {
 	}
 }
 
+type searchLooks struct{ looks int }
+
+func (l *searchLooks) look() { l.looks++ }
+
 func (r scheduleReason) String() string {
 	switch r {
 	case reasonIdle:

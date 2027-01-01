@@ -67,7 +67,7 @@ func (p sightPlanter) plantNearCopy() {
 func (p sightPlanter) plantPriority() {
 	p.t.Helper()
 	const id = "a-visible-priority"
-	if _, wrote := p.wrote("a priority", p.as("alice", http.MethodPost, "/api/v1/priorities", map[string]any{"id": id, "title": "A priority every member may read"}), http.StatusCreated); !wrote {
+	if _, wrote := p.wrote("a priority", p.as("alice", http.MethodPost, "/api/v2/priorities", map[string]any{"id": id, "title": "A priority every member may read"}), http.StatusCreated); !wrote {
 		return
 	}
 	p.f.DriveValues["priority"] = id

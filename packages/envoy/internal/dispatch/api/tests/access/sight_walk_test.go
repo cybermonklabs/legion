@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var sightEchoedProject = []string{"GET /api/v1/related-checks", "GET /api/v2/related-check-stats"}
@@ -35,7 +36,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/dashboard/builds":                       "the builds of the page that the server hands out, no project's row",
 	"GET /api/v1/github/app-installation/{owner}/{repo}": "the GitHub App's installation on a repository, no project's row",
 	"GET /api/v1/going/capability":                       "the server's own setup, the same for every caller: no project's row",
-	"GET /api/v1/issues/{key}/legion":                    "the state that the project's daemon gives the issue, which the walk's daemon gives none; TestTheLegionReadOfASeenIssueNamesNoHiddenIssue holds it",
 	"GET /api/v1/limits":                                 "the server's own setup, the same for every caller: no project's row",
 	"GET /api/v1/me/agent-tokens":                        "the caller's own tokens alone, which name a project by its key",
 	"GET /api/v1/me/documents/{id}/read":                 "the caller's own mark, a version number and a time: no text and no id beyond the document the call names",
@@ -43,7 +43,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/projects/{key}/asks/waiting-count":      "a number of the one project that the call names; TestTheCountReadsAgreeWithTheInbox holds it to the Inbox, which this walk reads",
 	"GET /api/v1/related-checks":                         "how often the search for near work ran for the one project that the call names, in numbers",
 	"GET /api/v1/request-keys/{key}/received":            "how many bytes of the caller's own upload have arrived, no project's row",
-	"GET /api/v1/search/coverage":                        "the number of searchable items of every project: whoever may not read every project is refused 404 before anything is read",
 }
 
 func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.ProjectFixture {
@@ -226,6 +225,7 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	}
 	testserver.AwaitBackgroundWrites(t, f.Rig.Served)
 	embedSightMeaning(t, tour)
+	storetest.TakeKeysAway(t, tour.Database)
 	t.Logf("part %d of %d seeded in %.1f s, its server's start included", part+1, sightWalkParts, time.Since(began).Seconds())
 	if w.routed.visible.Key == "" || w.routed.above.Key == "" || w.routed.below.Key == "" || w.routed.waiting.Key == "" {
 		t.Fatalf("seed the issues that a visible write reaches: %+v, want all four", w.routed)

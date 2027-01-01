@@ -18,7 +18,6 @@ import {
   leavePassedNumbers,
   reread,
   saveGap,
-  shownAt,
 } from "./mailbox";
 import {
   boxOfCopy,
@@ -50,7 +49,7 @@ import { awaitsText } from "./session-ci";
 import { hearRemovals, isOfLost } from "./session-lost";
 import { changedStore, forgetOwnMail, isOwnMail, othersFirst } from "./session-moves";
 import { isGapBeingSaved } from "./session-news";
-import { refusalOf, remember, restore as restoreRefusals, seen } from "./session-refusals";
+import { refusalOf, remember, seen } from "./session-refusals";
 import { later, type Queued, type Session, type Turn, update } from "./session-state";
 
 const openCalls = (state: Session): number =>
@@ -108,13 +107,7 @@ function refuse(
   store: string,
   reason: SessionRefuseReason
 ): void {
-  const { mailbox } = turn.state;
-  let refusals = remember(turn.state.refusals, mail.message_id, store, reason, turn.now);
-  if (mailboxOf(turn.state, store) === undefined) {
-    refusals = restoreRefusals(refusals, mailbox.store ?? "", turn.now);
-    if (shownAt(mailbox, mail.message_id) !== undefined && mailbox.store !== undefined)
-      refusals = seen(refusals, mail.message_id, mailbox.store, turn.now);
-  }
+  const refusals = remember(turn.state.refusals, mail.message_id, store, reason, turn.now);
   const isRefused = (id: string): boolean => id === mail.message_id;
   update(turn, {
     refusals,

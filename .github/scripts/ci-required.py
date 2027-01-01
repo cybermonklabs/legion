@@ -58,7 +58,7 @@ CHANGELOG_TEST = '//:changelog_fragments_test'
 GAZELLE_TEST = '//:gazelle_test'
 
 GUIDES = {
-    'AGENTS.md', 'CONTRIBUTING.md', 'docs/kubernetes.md', 'docs/testing.md', 'scripts/e2e/README.md',
+    'AGENTS.md', 'CONTRIBUTING.md', 'docs/testing.md', 'scripts/e2e/README.md',
     'packages/envoy/AGENTS.md', 'packages/envoy/cmd/dispatch/README.md',
 }
 GUIDE_DIRS = {'docs/kubernetes', 'docs/rollbacks', 'docs/testing', 'docs/site/src/content/docs/dispatch/server'}
@@ -84,7 +84,7 @@ GAZELLE_INPUTS = (
 
 DEMOTION_EXCEPTIONS = {
     f'//packages/envoy/internal/dispatch/api/tests/access:sight_walk_{part}_test' for part in range(1, 13)
-}
+} | {'//packages/dispatch:lint'}
 
 DISPATCH = 'packages/envoy/internal/dispatch'
 DISPATCH_API = DISPATCH + '/api'
@@ -175,6 +175,7 @@ ENVOY = 'packages/envoy'
 MOUNTS_ROUTES = (API, DISPATCH + '/routes', DISPATCH + '/app', DISPATCH + '/platform/routing', ENVOY + '/cmd/dispatch')
 DEAD_CODE = ENVOY + '/checks/dead-code'
 SUBJECT_ORDER = ENVOY + '/checks/subject-order'
+ENVOY_CHECKS = {ENVOY + '/checks/graph-kinds', SUBJECT_ORDER}
 RELEASE_LISTS = {'.github/agent-secrets-client-targets.json', '.github/go-release-targets.json'}
 PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
 BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
@@ -197,7 +198,21 @@ API_DOCUMENT_READERS = {
 }
 MIGRATION = re.compile(DISPATCH + '/store/migrations/.+')
 MIGRATION_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_previous_schema_test'}, CENSUS: {'source_guards_test'}}
-PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS}
+# Each of these reads Go files across the module. pgchannels_test also reads the functions that the migrations leave.
+CHANNEL_READERS = {DISPATCH + '/pgchannels': {'pgchannels_test'}}
+MODULE_READERS = {
+    **CHANNEL_READERS,
+    ENVOY + '/internal/lastseqfault/window/faultcases': {'faultcases_test'},
+    ENVOY + '/internal/orbitimports': {'orbitimports_test'},
+    ENVOY + '/internal/textcheck': {'textcheck_test'},
+    ENVOY + '/natslayout/verify': {'verify_test'},
+}
+# scripts/e2e has no BUILD file of its own, and the type check one package below compiles its files.
+E2E_PROGRAM = re.compile(r'scripts/e2e/[^/]+\.ts')
+E2E_PROGRAM_READERS = {'scripts/e2e/lib': TYPECHECK}
+PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS, E2E_PROGRAM: E2E_PROGRAM_READERS}
+PATH_READERS[re.compile(ENVOY + r'/.+\.go')] = MODULE_READERS
+PATH_READERS[re.compile(MIGRATION.pattern + r'\.sql')] = CHANNEL_READERS
 # What the server's operations are declared in, and the versions of the modules that render them.
 PATH_READERS[re.compile(ENVOY + r'/go\.mod|' + API + r'/.+(?<!_test)\.go')] = {
     ENVOY + '/cmd/dispatch': API_DOCUMENT_READERS[ENVOY + '/cmd/dispatch']}
@@ -214,11 +229,13 @@ RELATED_TESTS = {
     'packages/daemon': {'worker_omp_pin_test'},
     'packages/daemon/cmd/legiond': {'legiond_test'},
     'packages/envoy/infra/core': {'core_test'},
-    'packages/envoy/infra/gcp': {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'},
+    'packages/envoy/infra/gcp': {'gcp_test'},
     CENSUS: {'issue_key_census_test'} | MIGRATION_READERS[CENSUS],
     SIGHT_WALK: {f'sight_walk_{part}_test' for part in range(1, 13)},
     DEAD_CODE: {'deadcode_test', 'unused_test'},
+    **MODULE_READERS,
     **API_DOCUMENT_READERS,
+    **E2E_PROGRAM_READERS,
     **{plugin: SCHEMAS_AT_IMPORT | TYPECHECK | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
     ENVOY + '/cmd/dispatch': set().union(*(readers[ENVOY + '/cmd/dispatch'] for readers in (
         API_DOCUMENT_READERS, MIGRATION_READERS, REMOVED_ROUTE_READERS))),
@@ -1438,7 +1455,7 @@ def select(base, head, mode='required'):
      notes_changed, path_patterns, dispatch_inputs, script_tests) = changed_inputs(
          base, head, exclude_docs=mode == 'medium')
     related, previous, guarded, whole, reached = set(), set(), set(), set(), set()
-    order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
+    order = ENVOY_CHECKS if mode == 'required' and changes_envoy_module(before | packages) else set()
     extra_tests = set()
     if mode == 'larger':
         whole = api_subject_tests(before | packages, new_tree)

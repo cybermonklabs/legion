@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/serverlog"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/processor"
@@ -34,6 +35,8 @@ func prepareStartup(build buildOptions) *startupState {
 	setDefaultLogger(log)
 	env := processSettings()
 	slog.Info("dispatch: starting", "processor", processor.Name())
+	memory, goLimit := memorybudget.SetGoLimit(env.get("GOMEMLIMIT"))
+	slog.Info("dispatch: memory limits", "memory_bytes", memory, "go_memory_limit_bytes", goLimit)
 	boot, err := resolveBootConfig(env)
 	if err != nil {
 		slog.Error("dispatch: resolve boot config", "error", err)

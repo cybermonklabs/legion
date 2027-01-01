@@ -11,7 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -321,7 +321,7 @@ func credentialTourSteps() []TourStep {
 			Method: http.MethodGet, Pattern: "/machine-logins", Status: http.StatusOK,
 			Setup: func(_ *testing.T, tour *RouteTour) TourRequest {
 				tour.Secrets.Answer(http.MethodGet, "/v1/launcher-credentials", http.StatusOK,
-					wire.LauncherCredentialsResponse{Credentials: apitest.TourMachineLogins("alice")})
+					cipherwire.LauncherCredentialsResponse{Credentials: apitest.TourMachineLogins("alice")})
 				return TourRequest{As: alice}
 			},
 		},

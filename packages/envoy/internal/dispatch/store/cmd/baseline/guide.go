@@ -457,9 +457,9 @@ func (c *nextCut) calibrationSteps(baseline pgmigrate.Migration, done progress, 
 
 var calibratedText = steps(`
 The checkout holds the new calibration of {{.name}}.
-In the calibration, a cold migration took {{.blocks}} blocks. The bound is {{.bound}} blocks, and the 12 s figure is {{.twelve}} blocks.
+In the calibration, a cold migration took {{.blocks}} blocks. The bound is {{.bound}} blocks, and the {{.mark}} s figure is {{.due}} blocks.
 {{- if .full}}
-The count is not below the 12 s figure, so a new cut is due. To start it, run this command without --calibration:
+The count is not below the {{.mark}} s figure, so a new cut is due. To start it, run this command without --calibration:
      {{.command}}
 {{- end}}
 Commit the calibration with the change that needs it:
@@ -472,8 +472,9 @@ func figuresOf(record calibration.Record) map[string]any {
 		"name":    record.Baseline,
 		"blocks":  record.Set.Blocks,
 		"bound":   record.Bound(),
-		"twelve":  record.Figure(12),
-		"full":    record.Set.Blocks >= record.Figure(12),
+		"mark":    calibration.Mark,
+		"due":     record.Figure(calibration.Mark),
+		"full":    record.Set.Blocks >= record.Figure(calibration.Mark),
 		"record":  calibration.Path,
 		"command": calibration.CutCommand,
 		"job":     record.Job,
@@ -486,12 +487,12 @@ func calibratedAlone(record calibration.Record) string {
 
 var lastText = steps(`
 The checkout holds the new baseline and its calibration.
-In the calibration, a cold migration took {{.blocks}} blocks. The bound is {{.bound}} blocks, and the 12 s figure is {{.twelve}} blocks.
+In the calibration, a cold migration took {{.blocks}} blocks. The bound is {{.bound}} blocks, and the {{.mark}} s figure is {{.due}} blocks.
 {{- with .older}}
-The calibration of main is of {{.name}}. In it, a cold migration took {{.blocks}} blocks. Its bound is {{.bound}} blocks, and its 12 s figure is {{.twelve}} blocks.
+The calibration of main is of {{.name}}. In it, a cold migration took {{.blocks}} blocks. Its bound is {{.bound}} blocks, and its {{.mark}} s figure is {{.due}} blocks.
 {{- end}}
 {{- if .full}}
-The count is not below the 12 s figure, so this cut leaves too little room before the bound. Do not finish it. Undo it:
+The count is not below the {{.mark}} s figure, so this cut leaves too little room before the bound. Do not finish it. Undo it:
 {{.undo}}
    If a pull request holds the cut, close it.
 Wait for a deploy that runs more files of main. Then make a new cut.

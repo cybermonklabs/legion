@@ -11,9 +11,6 @@ type Seam = seam
 // MonitorAnswerBound is how long an answer of the monitoring port may be.
 const MonitorAnswerBound = monitorAnswerBound
 
-// StoresAnswerBound is how long an answer with all stores and readers of a server may be.
-const StoresAnswerBound = storesAnswerBound
-
 // WithSeam is o with s as its seam. It keeps o's Owed where s sets none.
 func WithSeam(o Options, s Seam) Options {
 	if s.Owed == nil {
