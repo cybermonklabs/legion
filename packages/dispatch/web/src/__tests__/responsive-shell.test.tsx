@@ -993,7 +993,6 @@ function answerGoToPages(): void {
     dispatch_sign_in: false,
     machine_code_page: false,
   });
-  api.getDeliverySettings = async () => null;
   api.getLegionDaemon = async () => null;
   api.getProjectAccess = () => new Promise<never>(() => {});
   api.getPushPublicKey = async () => ({ public_key: null });

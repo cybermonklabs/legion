@@ -204,7 +204,7 @@ for (const { after, savedBefore } of READS) {
     await withIssuePage(page.context(), "alice");
     const reads = await refuseReadsAfterWrite(page, `/api/v1/issues/${key}`, { savedBefore });
     await page.goto(`/issues/${key}`);
-    const status = page.getByRole("combobox", { exact: true, name: "Status" });
+    const status = page.getByRole("combobox", { name: /^Status / });
     await pickFromList(status, "In progress");
     const back = page.getByRole("link", { exact: true, name: "Back to inbox" });
     await expect(back).toBeVisible();
@@ -218,10 +218,8 @@ async function pressPriorityKey(page: Page): Promise<void> {
   await page.keyboard.press("1");
 }
 
-async function closeFromMenu(page: Page): Promise<void> {
-  await page.getByRole("button", { exact: true, name: "Issue actions" }).focus();
-  await page.keyboard.press("Enter");
-  await page.getByRole("menuitem", { exact: true, name: "Close issue" }).focus();
+async function pressCloseIssue(page: Page): Promise<void> {
+  await page.getByRole("button", { exact: true, name: "Close issue" }).focus();
   await page.keyboard.press("Enter");
 }
 
@@ -232,11 +230,11 @@ interface PageSave {
 }
 
 const SAVES: Record<string, PageSave> = {
-  "Close issue in the actions menu": { press: closeFromMenu },
+  "Close issue in the head": { press: pressCloseIssue },
   "Move them with it, in the dialog that closing a parent opens,": {
     child: true,
     press: async (page) => {
-      await closeFromMenu(page);
+      await pressCloseIssue(page);
       const choice = page.getByRole("button", { exact: true, name: "Move them with it" });
       await expect(choice, "the dry run leaves the choice ready").toBeEnabled();
       await choice.focus();
