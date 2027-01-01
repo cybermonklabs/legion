@@ -1095,7 +1095,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		var unread, ledgerErr error
 		var ledgered dedupe.Attempt
 		judged := judgeKeptRoleCopy(cfg, role, holder, entry, stored, claim, now, func(key bus.MsgKey, recipient string) bool {
-			ledgered, ledgerErr = cfg.ledger.Attempt(key.String(), recipient)
+			ledgered, ledgerErr = cfg.ledger.Attempt(key.String(), recipient, keptIntent(stored, role, recipient)...)
 			if ledgerErr != nil || ledgered.Verdict != dedupe.Delivered {
 				return false
 			}
