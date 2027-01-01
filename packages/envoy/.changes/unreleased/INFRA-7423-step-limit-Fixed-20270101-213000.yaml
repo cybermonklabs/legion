@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The time limit of a background step counts from its first lock. Before, it began only after the step had taken all its locks, so a step that did its work in that phase did all of it, and then the limit threw the work away.
+time: 2027-01-01T21:30:00Z
+custom:
+  Issue: INFRA-7423
