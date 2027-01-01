@@ -68,7 +68,7 @@ export interface SessionMailOptions {
 }
 
 export interface ListDebts {
-  readonly start?: number;
+  readonly start?: number | undefined;
   readonly rights?: number;
 }
 
