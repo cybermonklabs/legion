@@ -32,6 +32,9 @@ func endQueuedSession(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	if !owed {
+		if request := ev.(RequestEnd); !endFenced(m.claim, request) && !m.endNamesAnotherStart(request) && !m.pauseEnded(request) {
+			m.dropTaskStartAsk("the end of the queued claim's session")
+		}
 		return nothingToDo(m, ctx, ev)
 	}
 	return endSession(m, ctx, ev)
@@ -56,6 +59,7 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 		m.log.Info("supervise: the pause this end names has ended; nothing is ended", "pause", request.Pause, "reason", reason)
 		return fmt.Errorf("end %s for pause %d: %w", m.claim.Token, request.Pause, ErrPauseEnded)
 	}
+	m.dropTaskStartAsk("the end of the claim's session")
 	kind, cut := daemonEnd, "the daemon ended the session in its turn: "+reason
 	if request.ProjectRelease {
 		kind, cut = releaseEnd, "the daemon ended the session in its turn: the project release's bound passed"

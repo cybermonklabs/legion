@@ -2548,9 +2548,10 @@ func (m *Machine) taskStartAskStands() bool {
 // roster's pass starts a task worker's process (startTaskProcess), so a start row's start, or any other start
 // the machine would make, only asks the roster to pass over the claim's task again; the pass starts what it owes, and
 // leaves a worker whose stop still holds. The machine keeps a start it was asked for until the pass answers whether
-// the pass asked it to start the claim's task process (AnswerTaskStart). A claim whose process still runs asks for
-// nothing, and so does a launch that nobody asked for (a relaunch the machine makes itself), as before the machine
-// asked the roster for starts: the roster's own passes start a task worker's process.
+// the pass asked it to start the claim's task process (AnswerTaskStart), a process of the claim starts, or a request's
+// end of the claim's session acts (dropTaskStartAsk). A claim whose process still runs asks for nothing, and so does a
+// launch that nobody asked for (a relaunch the machine makes itself), as before the machine asked the roster for
+// starts: the roster's own passes start a task worker's process.
 //
 // A start asked of a failed or exhausted claim (a start row's retry, say) queues the claim again first, as an
 // operator's retry of a failed or exhausted task worker does (PrepareTaskRetry): the retry has cleared the claim's
@@ -2728,6 +2729,21 @@ func (m *Machine) handedBackLaunchUnderWay() bool {
 // back is a new start, which asks the roster again (askTaskStart).
 func (m *Machine) endHandedBackStart() {
 	if asked := m.taskStartAsked; asked != nil && asked.handedBack && !m.handedBackLaunchUnderWay() {
+		m.taskStartAsked = nil
+	}
+}
+
+// dropTaskStartAsk ends a start the machine asked the task roster for (askTaskStart) when a request's end of the
+// claim's session acts: an end (endSession, endQueuedSession), or a stop or a close (end). The end is newer than the
+// start, as the outbox acts on an end row only when no newer start row has run (workflow.StopActs), so the roster's
+// answer must start nothing after it. An end of a queued claim changes nothing else, and the start would still stand
+// for the claim (taskStartStands). The machine's fences keep an end that is not the claim's from acting (endFenced,
+// endNamesAnotherStart), and so from dropping the start. An end the machine makes on its own (an exit or a death over a
+// process that ended, a pause's gate, a fresh session) does not come here and keeps the start.
+func (m *Machine) dropTaskStartAsk(why string) {
+	if asked := m.taskStartAsked; asked != nil {
+		m.log.Info("supervise: an end of the claim's session ends the start the machine asked the task roster for; the roster's answer starts nothing",
+			"why", why, "cause", asked.cause, "handedBack", asked.handedBack, "state", m.claim.State)
 		m.taskStartAsked = nil
 	}
 }

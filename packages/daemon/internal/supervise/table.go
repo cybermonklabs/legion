@@ -2352,6 +2352,7 @@ func (m *Machine) treeClosable(ctx context.Context) (bool, error) {
 }
 
 func (m *Machine) end(ctx context.Context, kind endKind) error {
+	m.dropTaskStartAsk("a stop or a close of the claim")
 	if err := m.release(ctx); err != nil {
 		return err
 	}
