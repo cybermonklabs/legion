@@ -1,6 +1,7 @@
 import {
   hashKey,
   type QueryKey,
+  queryOptions,
   type UseQueryOptions,
   useQuery,
   useQueryClient,
@@ -10,7 +11,6 @@ import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { isInvalidQuery, isMissingOrForbidden } from "../../api/client";
 import {
   donePageQuery,
-  donePartsServedQuery,
   everyDoneIssueQuery,
   type FactsByKey,
   factsOf,
@@ -19,11 +19,25 @@ import {
 import { projectsQuery } from "../../api/queries";
 import { readAfresh } from "../../api/query-client";
 import { type ClosedWindow, holdsNoMoment, readWindow } from "../../lib/closed-window";
+import { readDeployment } from "../shell/DeploymentResilience";
 import type { ListingRead } from "./issues-table-data";
 import { columnFilterSpec, narrowsNothing, type View } from "./issues-table-model";
 import { DONE_SORT } from "./issues-table-view";
 
 const NO_FACTS: FactsByKey = {};
+const ASK_AGAIN_MS = 60_000;
+
+const donePartsServedQuery = () =>
+  queryOptions({
+    queryKey: ["done-parts-served"],
+    queryFn: () =>
+      readDeployment().then(
+        (deployment) => deployment === "same",
+        () => false
+      ),
+    refetchInterval: ({ state }) => (state.data === false ? ASK_AGAIN_MS : false),
+    staleTime: ({ state }) => (state.data === true ? Number.POSITIVE_INFINITY : 0),
+  });
 
 function inServerOrder(view: View, flagged: boolean): boolean {
   return (

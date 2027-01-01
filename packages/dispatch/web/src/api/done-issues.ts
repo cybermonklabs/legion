@@ -1,7 +1,6 @@
 import type { IssueListItemV2, PlanFacts } from "@legion/contracts/dispatch-api-v2";
 import { queryOptions } from "@tanstack/react-query";
 
-import { readDeployment } from "../features/shell/DeploymentResilience";
 import { type ClosedWindow, windowEnds } from "../lib/closed-window";
 import { api, isReadRefusal } from "./client";
 import type { Query } from "./paths";
@@ -10,7 +9,6 @@ import { queryRetry } from "./query-client";
 import { sameRead } from "./read-purpose";
 
 const PART_ROWS = 50;
-const ASK_AGAIN_MS = 60_000;
 
 type IssuesRead = Omit<Query<"/api/v2/issues", "get">, "project">;
 
@@ -134,15 +132,3 @@ export const factsOf = (rows: readonly IssueListItemV2[]): FactsByKey =>
   Object.fromEntries(
     rows.flatMap(({ key, plan_facts: facts }) => (facts === undefined ? [] : [[key, facts]]))
   );
-
-export const donePartsServedQuery = () =>
-  queryOptions({
-    queryKey: ["done-parts-served"],
-    queryFn: () =>
-      readDeployment().then(
-        (deployment) => deployment === "same",
-        () => false
-      ),
-    refetchInterval: ({ state }) => (state.data === false ? ASK_AGAIN_MS : false),
-    staleTime: ({ state }) => (state.data === true ? Number.POSITIVE_INFINITY : 0),
-  });
