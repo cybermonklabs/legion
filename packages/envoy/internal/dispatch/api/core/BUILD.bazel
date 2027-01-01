@@ -511,6 +511,7 @@ go_library(
         "write_advice.go",
         "write_attempts.go",
         "write_conflict_hook.go",
+        "write_conflict_hook_nohooks.go",
         "write_credential.go",
         "write_pause_test_hooks.go",
         "write_pause_test_hooks_nohooks.go",
