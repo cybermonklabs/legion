@@ -1669,9 +1669,9 @@ describe("renderInbound dispatch events", () => {
       const branch =
         "The branch is that node with everything under it and the later posts that respond to it.";
       const waits =
-        "It is superseded now, unless a requirement stands in it: then the mark waits until a person agrees.";
+        "It is superseded now, unless a statement stands in it: then the mark waits until a person agrees.";
       const superseded =
-        "Its requirements and checks are out of the spec: build on what takes its place, not on the branch.";
+        "Its statements and checks are out of the spec: build on what takes its place, not on the branch.";
       const place = `To find what takes its place: ${tree}`;
       const answer = `To answer, while that node is there: dispatch comment --issue DSP-1 --under ${post} --body ...`;
 
@@ -1810,7 +1810,7 @@ describe("renderInbound dispatch events", () => {
           "",
           `On DSP-1, alice agreed to the mark dispatch://supersession/9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b: the branch at the answer to dispatch://ACME-1/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c is superseded.`,
           "The branch is that answer with everything under it and the later posts that respond to it.",
-          "Its requirements and checks are out of the spec: build on what takes its place, not on the branch.",
+          "Its statements and checks are out of the spec: build on what takes its place, not on the branch.",
           `To find what takes its place: ${tree}`,
         ].join("\n")
       );

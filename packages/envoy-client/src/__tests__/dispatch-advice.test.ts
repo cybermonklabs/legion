@@ -494,7 +494,7 @@ describe("Dispatch write advice", () => {
     const result = await executeWrite(tool, args, rawAdvice);
 
     expect(result.text).toEndWith(
-      "Posted. You've sent 3 messages on DSP-42 with no human response. Progress ledger or scratchpad? If so, stop. See the `using-dispatch` skill."
+      "Posted. You've sent 3 messages on DSP-42 with no reply from a person. Progress ledger or scratchpad? If so, stop. See the `using-dispatch` skill."
     );
     expect(result.details["advice"]).toEqual(rawAdvice);
   });
@@ -509,7 +509,7 @@ describe("Dispatch write advice", () => {
     );
 
     expect(result.text).toEndWith(
-      "Posted. You've sent 6 messages on DSP-42 with no human response. Stop posting here until a human replies or your next check-in reminder comes. Then post what you held back. See the `using-dispatch` skill."
+      "Posted. You've sent 6 messages on DSP-42 with no reply from a person. Stop posting here until a person replies or your next check-in reminder comes. Then post what you held back. See the `using-dispatch` skill."
     );
     expect(result.details["advice"]).toEqual(rawAdvice);
   });
@@ -526,7 +526,7 @@ describe("Dispatch write advice", () => {
     );
 
     expect(result.text).toEndWith(
-      `Posted. You've sent ${sent} on DSP-42 with no human response. Stop posting here until a human replies or your next check-in reminder comes. Then post what you held back. See the \`using-dispatch\` skill.`
+      `Posted. You've sent ${sent} on DSP-42 with no reply from a person. Stop posting here until a person replies or your next check-in reminder comes. Then post what you held back. See the \`using-dispatch\` skill.`
     );
   });
 
@@ -546,7 +546,7 @@ describe("Dispatch write advice", () => {
       const rawAdvice = advice({ session_writes_since_human: 6 });
       const result = await executeWrite(tool, args, rawAdvice, undefined, legionChain);
 
-      expect(result.text).not.toContain("no human response");
+      expect(result.text).not.toContain("no reply from a person");
       expect(result.details["advice"]).toEqual(rawAdvice);
     }
   );
@@ -566,7 +566,7 @@ describe("Dispatch write advice", () => {
       );
 
       expect(result.text).toContain(
-        "Posted. You've sent 6 messages on DSP-42 with no human response."
+        "Posted. You've sent 6 messages on DSP-42 with no reply from a person."
       );
     }
   );
@@ -583,7 +583,7 @@ describe("Dispatch write advice", () => {
       }
     );
 
-    expect(result.text).toContain("no human response");
+    expect(result.text).toContain("no reply from a person");
   });
 
   test("prints the cadence line when the read of an issue above is refused", async () => {
@@ -596,7 +596,7 @@ describe("Dispatch write advice", () => {
     );
 
     expect(result.text).toStartWith("Posted message message-1");
-    expect(result.text).toContain("no human response");
+    expect(result.text).toContain("no reply from a person");
   });
 
   test("reads no issue for a post that prints no cadence line", async () => {
@@ -625,7 +625,7 @@ describe("Dispatch write advice", () => {
       requestPaths
     );
 
-    expect(result.text).not.toContain("no human response");
+    expect(result.text).not.toContain("no reply from a person");
     expect(requestPaths).not.toContain("/api/v1/issues/DSP-42");
   });
 
@@ -765,7 +765,7 @@ describe("Dispatch write advice", () => {
     );
 
     expect(result.text).toBe(
-      `Replied on ask ${ownAsk} (comment comment-1; ask now waiting on human). ` +
+      `Replied on ask ${ownAsk} (comment comment-1; ask now waiting on person). ` +
         "You follow this ask: its answer and replies reach you directly. " +
         "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP.DSP-42.>"
     );
@@ -2094,7 +2094,7 @@ describe("dispatch_related", () => {
       [
         "Related items (searched by meaning and keywords):",
         "- DSP-7 [backlog] Webhook retries → http://dispatch.test/issues/DSP-7",
-        "Answered questions in other projects:",
+        "Answered asks in other projects:",
         "- OPS: OPS-9 [done] Webhook retries → http://dispatch.test/issues/OPS-9#ask-a9",
         "  Answered. Open the link to read the answer.",
       ].join("\n")
@@ -2138,7 +2138,7 @@ describe("the answered questions of other projects", () => {
       [
         askedLine,
         ...ownLines,
-        "Answered questions in other projects:",
+        "Answered asks in other projects:",
         ...opsAnswerLines,
         "- WEB: WEB-3 [done] Webhook retries → http://dispatch.test/issues/WEB-3#ask-a3",
         "  Answered by sami at 2026-09-03T00:00:00Z · options chosen: none",
@@ -2181,7 +2181,7 @@ describe("the answered questions of other projects", () => {
       [
         askedLine,
         ...ownLines,
-        "Answered questions in other projects:",
+        "Answered asks in other projects:",
         "- Delivery runbook (OPS/delivery-runbook) → http://dispatch.test/projects/OPS/documents/delivery-runbook?ask=a7",
         "  Answered by sami at 2026-09-07T00:00:00Z · options chosen: none",
         "  Answer text: Page the owner.",
@@ -2229,7 +2229,7 @@ describe("the answered questions of other projects", () => {
         "Ask block ask-block-1:",
         "Related items (searched by meaning and keywords):",
         "- DSP-7 [backlog] Webhook retries → http://dispatch.test/issues/DSP-7",
-        "Answered questions in other projects:",
+        "Answered asks in other projects:",
         ...opsLines,
         "Document token: sha256:edited",
       ].join("\n")
@@ -2280,7 +2280,7 @@ describe("the answered questions of other projects", () => {
       [
         askedLine,
         ...ownLines,
-        "Answered questions in other projects:",
+        "Answered asks in other projects:",
         ...opsAnswerLines,
         decisionSupportLine,
         followsLine,
@@ -2307,7 +2307,7 @@ describe("the answered questions of other projects", () => {
       [
         askedLine,
         "Related-item check searched (meaning and keywords) and found nothing.",
-        "Answered questions in other projects:",
+        "Answered asks in other projects:",
         ...opsAnswerLines,
         decisionSupportLine,
         followsLine,
@@ -2400,7 +2400,7 @@ describe("the check asked again by meaning", () => {
   const meaningLines = [
     meaningHeader,
     "- DSP-9 [backlog] Says it in other words → http://dispatch.test/issues/DSP-9",
-    "Answered questions in other projects:",
+    "Answered asks in other projects:",
     "- OPS: OPS-9 [done] Webhook retries → http://dispatch.test/issues/OPS-9#ask-a9",
   ];
 
@@ -2624,7 +2624,7 @@ describe("the check asked again by meaning", () => {
       );
       expect(elsewhere.text, tool).toContain(
         `\n${wordsHeader}\n- DSP-7 [backlog] Found by its words → http://dispatch.test/issues/DSP-7\n` +
-          "Answered questions in other projects:\n- OPS: OPS-9 ["
+          "Answered asks in other projects:\n- OPS: OPS-9 ["
       );
 
       const nothing: Suggestions = { ...byMeaning([]), outcome: "none" };

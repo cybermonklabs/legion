@@ -1144,7 +1144,7 @@ func TestARewriteThatEndsAfterItsIssueClosedSaysThatTheQuestionClosed(t *testing
 	}
 	release()
 
-	if reason := rig.WaitRewrite(id, model.RewriteFailed); reason != "the question was answered or closed while it was rewritten" {
+	if reason := rig.WaitRewrite(id, model.RewriteFailed); reason != "the ask was answered or closed while it was rewritten" {
 		t.Errorf("the rewrite failed with %q, want the words for a question that closed", reason)
 	}
 	if got := rig.Question(id); got != apitest.RewriteQuestion {
@@ -2009,7 +2009,7 @@ func TestARewriteIsNotAppliedOverTheAgentsEdit(t *testing.T) {
 	if edit.Code != http.StatusOK {
 		t.Fatalf("the agent's edit: %d %s", edit.Code, edit.Body.String())
 	}
-	if reason := rig.WaitRewrite(id, model.RewriteFailed); reason != "the asking agent changed the question while it was rewritten" {
+	if reason := rig.WaitRewrite(id, model.RewriteFailed); reason != "the asking agent changed the ask while it was rewritten" {
 		t.Fatalf("the rewrite failed with %q", reason)
 	}
 	if got := rig.Question(id); got != agentsEdit {

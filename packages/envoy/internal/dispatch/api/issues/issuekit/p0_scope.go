@@ -26,7 +26,7 @@ const p0ControllerClause = ". The project's registered controller can also make 
 // p0ScopeRefusal is the message of the 403 OAUTH_SCOPE_REQUIRED a write that makes an issue's own
 // priority 0 (P0) is refused with, where its credential does not hold the p0 scope. It names the
 // scope and says how to get it, since the command prints it as it is.
-const p0ScopeRefusal = "this request's credential does not hold the p0 scope, which a priority of 0 needs: " +
+const p0ScopeRefusal = "this request's credential does not hold the p0 scope, which priority level P0 needs: " +
 	"a person sets P0 at a browser, " + p0GrantClause + p0ControllerClause
 
 // p0MoveRefusal is the message of the 403 OAUTH_SCOPE_REQUIRED that refuses a move of the issue key
@@ -35,8 +35,8 @@ const p0ScopeRefusal = "this request's credential does not hold the p0 scope, wh
 // and it names the issue the move is under, since that issue is where the P0 comes from.
 func p0MoveRefusal(key, parent string) string {
 	return fmt.Sprintf("this request's credential does not hold the p0 scope, which a move that makes work P0 needs: "+
-		"under %s, which reads P0, %s would take priority 0, and so would each issue under it that takes its priority from it. "+
-		"Give %s a priority from 1 to 3 before the move, or ask a person with p0: a person moves it at a browser, %s"+p0ControllerClause,
+		"under %s, which reads P0, %s would take priority level P0, and so would each issue under it that takes its level from it. "+
+		"Give %s a priority level from 1 to 3 before the move, or ask a person with p0: a person moves it at a browser, %s"+p0ControllerClause,
 		parent, key, key, p0GrantClause)
 }
 
@@ -45,8 +45,8 @@ func p0MoveRefusal(key, parent string) string {
 // that takes its priority from it (DecidePatchP0).
 func p0ClearRefusal(key, from string) string {
 	return fmt.Sprintf("this request's credential does not hold the p0 scope, which a clear that makes work P0 needs: "+
-		"with no priority of its own, %s would take priority 0 from %s, and so would each issue under it that takes its priority from it. "+
-		"Set a priority from 1 to 3 in place of the clear, or ask a person with p0: a person clears it at a browser, %s"+p0ControllerClause,
+		"with no priority level of its own, %s would take P0 from %s, and so would each issue under it that takes its level from it. "+
+		"Set a priority level from 1 to 3 in place of the clear, or ask a person with p0: a person clears it at a browser, %s"+p0ControllerClause,
 		key, from, p0GrantClause)
 }
 
@@ -54,9 +54,9 @@ func p0ClearRefusal(key, from string) string {
 // priority of its own under parent, which reads P0, from a writer that is not parent's architect
 // (RefuseNewChildP0WithoutScope). It says the three ways to proceed.
 func p0NewChildRefusal(parent string) string {
-	return fmt.Sprintf("this request's credential does not hold the p0 scope, which a new issue with no priority under a P0 issue needs: "+
-		"%s reads P0, so the new issue would take priority 0 from it. "+
-		"Give it a priority from 1 to 3, file it as the architect of %s, or ask a person with p0: a person files it at a browser, %s"+p0ControllerClause,
+	return fmt.Sprintf("this request's credential does not hold the p0 scope, which a new issue with no priority level under a P0 issue needs: "+
+		"%s reads P0, so the new issue would take priority level P0 from it. "+
+		"Give it a priority level from 1 to 3, file it as the architect of %s, or ask a person with p0: a person files it at a browser, %s"+p0ControllerClause,
 		parent, parent, p0GrantClause)
 }
 

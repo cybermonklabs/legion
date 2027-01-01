@@ -34,9 +34,9 @@ func assertNoWaitPath(ctx context.Context, q core.Queryer, holder treelocks.Hold
 		return err
 	}
 	if slices.ContainsFunc(path, func(node workflowstore.DependencyNode) bool { return node.TaskKey != "" }) {
-		return core.Errorf(apicode.DependencyCycle, "%s would wait on itself through issue and plan dependencies", goal.Issue)
+		return core.Errorf(apicode.DependencyCycle, "%s would need itself through the needs of issues and plan tasks", goal.Issue)
 	}
-	return core.Errorf(apicode.DependencyCycle, "%s would wait on itself through blocked_by and parent links", goal.Issue)
+	return core.Errorf(apicode.DependencyCycle, "%s would need itself through needs and parent links", goal.Issue)
 }
 
 func planIssueVisible(ctx context.Context, tx pgx.Tx, caller core.ProjectTie) func(string) (bool, error) {

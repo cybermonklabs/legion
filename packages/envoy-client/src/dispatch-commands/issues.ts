@@ -545,7 +545,11 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
         ]),
     ...(priority === undefined
       ? []
-      : [after.priority === null ? "priority cleared" : `priority -> P${after.priority}`]),
+      : [
+          after.priority === null
+            ? "priority level cleared"
+            : `priority level -> P${after.priority}`,
+        ]),
     ...(assignee === undefined
       ? []
       : [after.assignee === null ? "assignee cleared" : `assignee -> ${after.assignee}`]),

@@ -337,8 +337,8 @@ export function inboxThreadRow(row: MyReplyRow): MyReplyThreadRow | MyReplyAgent
  *  decision: a pending row, which a broker older than the expired rows sends with no `state` at
  *  all. An expired row - its deadline passed before anybody decided it, so the broker refuses
  *  every decision of it - stays listed until somebody dismisses it, but nothing waits on the
- *  viewer there: no `Needs you` count holds it, on the page or in `dispatch inbox`, and it does
- *  not keep the Inbox from saying that nothing needs them. */
+ *  viewer there: no `Asks waiting on you` count holds it, on the page or in `dispatch inbox`, and
+ *  it does not keep the Inbox from saying that nothing is waiting on them. */
 export function awaitsDecision(row: Pick<CredentialPendingRow, "state">): boolean {
   return row.state !== "expired";
 }

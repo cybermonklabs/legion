@@ -159,14 +159,14 @@ describe("dispatch inbox reads the one Inbox read", () => {
     );
     expect(inboxReads).toEqual(["GET /api/v2/me/inbox?state=unread"]);
     expect(stdout.trimEnd().split("\n")).toEqual([
-      "Needs you 2",
+      "Asks waiting on you 2",
       "- DSP-1 · P- · question · Which store? · dispatch://DSP-1/ask/11111111-1111-4111-8111-111111111111",
       "- DSP-2 · P- · question · Keep the cache? · dispatch://DSP-2/ask/22222222-2222-4222-8222-222222222222",
       "",
       "Waiting on agents 1",
       "- DSP-3 · P- · approval · Approve spec.md? · dispatch://DSP-3/ask/33333333-3333-4333-8333-333333333333",
       "",
-      "Later 0",
+      "Snoozed 0",
       "",
       "Unread threads 1",
       "- DSP-6 · comment · Alice, can you look at the disk? · user bob@example.com · 1m · /issues/DSP-6/comments/66666666-6666-4666-8666-666666666666",

@@ -23,7 +23,7 @@ export function dispatch_delivery_rank() {
             returned: z
               .array(z.string())
               .optional()
-              .describe("Issue keys of work that returned, in line order; required with project."),
+              .describe("Issue keys of work that returned, in queue order; required with project."),
             starting: z
               .array(z.string())
               .optional()

@@ -154,9 +154,9 @@ func TestTwoBuildsKeepADependencyBothWays(t *testing.T) {
 			output                 []string
 		}{
 			{"add_missing", "add", absent, []string{target, removable, absent}, []string{"added " + absent}},
-			{"add_existing", "add", removable, seed, []string{"added none", "already blocked by " + removable}},
+			{"add_existing", "add", removable, seed, []string{"added none", "already needed " + removable}},
 			{"remove_existing", "remove", removable, want, []string{"removed " + removable}},
-			{"remove_missing", "remove", absent, seed, []string{"removed none", "not blocked by " + absent}},
+			{"remove_missing", "remove", absent, seed, []string{"removed none", "not needed " + absent}},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				reset(t)

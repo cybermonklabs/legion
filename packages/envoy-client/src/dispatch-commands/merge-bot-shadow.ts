@@ -5,6 +5,7 @@ import type {
   MergeBotShadowRunV2,
   MergeBotShadowV2,
 } from "@legion/contracts/dispatch-api-v2";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import type { DispatchToolResult, SessionContext } from "./context";
 import { optionalBoolean, stringArg } from "./context";
 import { refusalWithCode } from "./failures";
@@ -14,7 +15,10 @@ function rankText(rank: MergeBotRankV2): string {
     return rank.unread === "" ? "rank unknown" : `rank unknown: ${rank.unread} not read`;
   if (!rank.has_issue) return "no issue";
   if (rank.issue_key === "") return "an issue you do not see";
-  const priority = rank.resolved_priority === null ? "no priority" : `P${rank.resolved_priority}`;
+  const priority =
+    rank.resolved_priority === null
+      ? DISPATCH_NAMES.no_priority_level.toLowerCase()
+      : `P${rank.resolved_priority}`;
   return `${rank.issue_key}, ${priority}, board rank ${rank.board_rank}`;
 }
 

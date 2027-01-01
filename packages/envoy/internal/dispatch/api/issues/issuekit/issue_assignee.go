@@ -75,9 +75,9 @@ func MayNotBeAsked(ctx context.Context, named *string, person string) error {
 	case named != nil && restricted:
 		return notAvailable(*named)
 	case named != nil:
-		return core.Errorf(apicode.AssigneeNotAllowed, "%q can't read this project, so the question would never reach them: name somebody who can", strings.TrimSpace(*named))
+		return core.Errorf(apicode.AssigneeNotAllowed, "%q can't read this project, so the ask would never reach them: name somebody who can", strings.TrimSpace(*named))
 	case restricted:
-		return core.Errorf(apicode.AssigneeNotAllowed, "the question names nobody, and the person it would wait on can't read this project: name somebody who can in asked_of")
+		return core.Errorf(apicode.AssigneeNotAllowed, "the ask names nobody, and the person it would wait on can't read this project: name somebody who can in asked_of")
 	}
-	return core.Errorf(apicode.AssigneeNotAllowed, "the question names nobody, and %q, whom it would wait on, can't read this project: name somebody who can in asked_of", person)
+	return core.Errorf(apicode.AssigneeNotAllowed, "the ask names nobody, and %q, whom it would wait on, can't read this project: name somebody who can in asked_of", person)
 }

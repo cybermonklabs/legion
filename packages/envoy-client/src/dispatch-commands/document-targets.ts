@@ -8,6 +8,7 @@ import {
   ProjectDocumentsMovedError,
 } from "../dispatch-http";
 import { dispatchDocumentRef, type Owner } from "../dispatch-owner";
+import { turnWord } from "../stored-words";
 import { ToolInputError } from "../tool-input-errors";
 import { orLeftOut, type Reading } from "./as-of";
 import { ownerConflictProblems, resolveOwnerArguments } from "./check";
@@ -572,7 +573,8 @@ export function approvalLine(
   const approver = approverName(by, approval.kind);
   switch (approval.state) {
     case "awaiting": {
-      const turn = approval.waiting_on === undefined ? "" : `, waiting on ${approval.waiting_on}`;
+      const turn =
+        approval.waiting_on === undefined ? "" : `, waiting on ${turnWord(approval.waiting_on)}`;
       return `Approval: awaiting${turn} (requested by ${approval.requested_by?.id ?? "unknown"}, ask ${approval.ask_id ?? "?"})`;
     }
     case "approved":
@@ -595,7 +597,7 @@ export function approvalLine(
       if (approval.kind === "parent_owner") {
         return `${changed} - the parent architect can approve the new version if it divides approved work and keeps each approved check unchanged${content}`;
       }
-      return `${changed} - request approval again once the human has agreed to every point in this version, with a --summary naming what changed since v${approval.version}${content}`;
+      return `${changed} - request approval again once the person has agreed to every point in this version, with a --summary naming what changed since v${approval.version}${content}`;
     }
     case "changes_requested":
       return `Approval: changes requested on v${approval.version} by ${by}: ${approval.reason ?? ""}${content}`;

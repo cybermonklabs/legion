@@ -10,6 +10,7 @@ import type {
   IssueReferencesAnswer,
 } from "@legion/contracts";
 import type { ReferenceSummaryV2 } from "@legion/contracts/dispatch-api-v2";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { actorText, deletedMark, editedMark, withEditedMark } from "../actor-text";
 import { textHead } from "../ask-answer";
 import {
@@ -20,6 +21,7 @@ import {
 } from "../dispatch-http";
 import { ITEM_KINDS, type ItemKind, type ParsedDispatchRef } from "../dispatch-owner";
 import { messageFor } from "../errors";
+import { nodeKindWord } from "../stored-words";
 import { LEFT_OUT, type LeftOutPart, type ReadCut } from "./as-of";
 import { dispatchAnswered } from "./failures";
 import { attributeValueText } from "./one-line-json";
@@ -33,16 +35,27 @@ function referenceLines(read: GraphReferences | string, direction: EdgeDirection
   return edges.map((edge) => edgeLine(edge, direction));
 }
 
-const INVERSE_KINDS: ReadonlyMap<GraphEdgeKind, string> = new Map([
-  ["blocked_by", "blocks"],
-  ["child_of", "parent of"],
-  ["owned_by", "owns"],
-  ["followed_by", "follows"],
-]);
+const EDGE_WORDS: Readonly<Record<EdgeDirection, ReadonlyMap<GraphEdgeKind, string>>> = {
+  out: new Map([["blocked_by", DISPATCH_NAMES.needs.toLowerCase()]]),
+  in: new Map([
+    ["blocked_by", DISPATCH_NAMES.needed_by.toLowerCase()],
+    ["child_of", "parent of"],
+    ["owned_by", "owns"],
+    ["followed_by", "follows"],
+  ]),
+};
 
-export function inboundWords(kinds: readonly GraphEdgeKind[]): string {
-  const words = kinds.map((kind) => INVERSE_KINDS.get(kind) ?? kind).join(",");
-  return kinds.some((kind) => !INVERSE_KINDS.has(kind)) ? `${words} from` : words;
+export function edgeWords(
+  kinds: readonly GraphEdgeKind[],
+  direction: EdgeDirection,
+  dependencyKind?: string
+): string {
+  const named = EDGE_WORDS[direction];
+  const words = kinds.map((kind) => named.get(kind) ?? kind).join(",");
+  const detailed = dependencyKind === undefined ? words : `${words} (${dependencyKind})`;
+  return direction === "in" && kinds.some((kind) => !named.has(kind))
+    ? `${detailed} from`
+    : detailed;
 }
 
 function isItemKind(kind: string | undefined): kind is ItemKind {
@@ -51,9 +64,7 @@ function isItemKind(kind: string | undefined): kind is ItemKind {
 
 export function edgeLine(edge: GraphEdge, direction: EdgeDirection): string {
   const { node } = edge;
-  const relation =
-    edge.dependency_kind === undefined ? edge.kind : `${edge.kind} (${edge.dependency_kind})`;
-  const words = direction === "out" ? relation : inboundWords([relation]);
+  const words = edgeWords([edge.kind], direction, edge.dependency_kind);
   const head = edge.excerpt === undefined ? "" : `${textHead(edge.excerpt.text)} · `;
   const excerpt =
     node.deleted_at == null
@@ -69,7 +80,7 @@ export function edgeLine(edge: GraphEdge, direction: EdgeDirection): string {
       : undefined;
   const source =
     item === undefined
-      ? `${node.kind} ${node.ref ?? node.id}`
+      ? `${nodeKindWord(node.kind)} ${node.ref ?? node.id}`
       : `${item.kind} ${item.ref ?? item.id} block ${node.block_id ?? node.id}`;
   return `- ${words} ${source} (${excerpt}${edge.created_at})${block}`;
 }
@@ -161,9 +172,9 @@ function nodeLine(node: GraphNode): string[] {
   const partOf =
     parent == null
       ? ""
-      : ` · part of ${parent.ref ?? `${parent.kind} ${parent.id}`}${node.parent_version == null ? "" : ` (${isItemKind(parent.kind) ? "revision" : "version"} ${node.parent_version})`}`;
+      : ` · part of ${parent.ref ?? `${nodeKindWord(parent.kind)} ${parent.id}`}${node.parent_version == null ? "" : ` (${isItemKind(parent.kind) ? "revision" : "version"} ${node.parent_version})`}`;
   return [
-    `Node: ${node.kind} ${node.ref ?? node.id} · made by ${made} · changed by ${changed}${partOf}`,
+    `Node: ${nodeKindWord(node.kind)} ${node.ref ?? node.id} · made by ${made} · changed by ${changed}${partOf}`,
   ];
 }
 

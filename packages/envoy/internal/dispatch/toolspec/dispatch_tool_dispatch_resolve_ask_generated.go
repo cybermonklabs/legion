@@ -7,11 +7,11 @@ import "encoding/json"
 
 var _ = declareTool(800, DispatchTool{
 	Name:        "dispatch_resolve_ask",
-	Description: "Close an open ask without recording a person's answer. Dispatch also closes its ask block, if any. A session with write access may close another session's ordinary ask by its full ID. Only the author or the person may close an approval request. To close an approval request as the person, use a person-scope credential that is not a pod credential. Resolve an issue's ask only while the issue is open. Closing the issue withdraws its open asks. After reopening the issue, check that the ask reopened before resolving it.",
+	Description: "Close an open ask without recording a person's answer. Dispatch also closes its ask block, if any. An agent with write access may close another agent's ordinary ask by its full ID. Only the author or the person may close an approval request. To close an approval request as the person, use a person-scope credential that is not a pod credential. Resolve an issue's ask only while the issue is open. Closing the issue withdraws its open asks. After reopening the issue, check that the ask reopened before resolving it.",
 	Arguments: []ToolField{
 		{Name: "ask", Kind: ToolFieldString, Required: true, Description: "Full ask ID or dispatch:// ask link. An 8+ hex prefix must identify one of your open asks."},
-		{Name: "kind", Kind: ToolFieldEnum, Required: true, Description: "Use retracted when the question no longer applies. Use resolved when you found the answer.", Values: []string{"retracted", "resolved"}},
+		{Name: "kind", Kind: ToolFieldEnum, Required: true, Description: "Use retracted when the ask no longer applies. Use resolved when you found the answer.", Values: []string{"retracted", "resolved"}},
 		{Name: "reason", Kind: ToolFieldString, Required: true, Description: "Say why no reply is needed. Dispatch reserves the prefix \"removed from the document in version\".", Min: new(float64(1))},
 	},
-	Example: json.RawMessage("{\"ask\":\"01234567-0000-4000-8000-000000000001\",\"kind\":\"retracted\",\"reason\":\"A newer question supersedes this one.\"}"),
+	Example: json.RawMessage("{\"ask\":\"01234567-0000-4000-8000-000000000001\",\"kind\":\"retracted\",\"reason\":\"A newer ask supersedes this one.\"}"),
 })

@@ -734,7 +734,7 @@ func (s *Server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 }
 
 func checkInReminderOtherSession(id string) error {
-	return core.Errorf(apicode.CheckInOtherSession, "check-in %s names another session, and only that session records its reminders", id)
+	return core.Errorf(apicode.CheckInOtherSession, "check-in %s names another agent, and only that agent records its reminders", id)
 }
 
 func checkInReminderMissing(id string) error {

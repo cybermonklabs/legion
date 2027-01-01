@@ -6,9 +6,9 @@ export function dispatch_open_asks() {
     order: 5500,
     example: {},
     description:
-      "List open asks by whose turn it is. Each group lists higher priority first, then older asks first. " +
+      "List open asks by whose turn it is. Each group lists the higher priority level first, then older asks first. " +
       "Check this list before reporting that you need a person's reply. " +
-      "Without --project, it lists only this session's own asks.",
+      "Without --project, it lists only your own asks.",
     arguments: (z) => ({
       project: z
         .string()

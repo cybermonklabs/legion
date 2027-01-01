@@ -1,4 +1,5 @@
 import type { WhoamiResponse } from "@legion/contracts";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import type { AsOfRead } from "../dispatch-http";
 import { ToolInputError } from "../tool-input-errors";
 import { type DispatchToolResult, optionalString, type SessionContext } from "./context";
@@ -7,7 +8,7 @@ export const LEFT_OUT = {
   graph: "the reference graph now",
   issueReferences: "the issue's references now",
   coverage: "the spec's coverage now",
-  liveness: "whether a session runs now",
+  liveness: "whether an agent runs now",
   unreadThreads: "unread threads",
   credentialRequests: "credential requests",
   blockChanged: "the version in which the block last changed",
@@ -49,7 +50,7 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   route_status_reason: "why the route stands as it does now",
   holder_state: "whether the claim's holder runs now",
   last_seen: "when the claim's holder was last seen",
-  takeable_at: "when another session may take the claim",
+  takeable_at: "when another agent may take the claim",
   claim_liveness: "the liveness of the claim's holder now",
   design_gates: "the design gates",
   pull_request: "the pull request",
@@ -57,7 +58,7 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   "children/*/plan_needs": "what each child's plan needs of other issues",
   plan_needed_by: "the tasks of other issues that need the issue",
   referenced_by_count: "how many nodes reference each item now",
-  conversation_nodes: "whether the issue's conversation holds a requirement or a check",
+  conversation_nodes: "whether the issue's conversation holds a statement or a check",
   last_event_id: "the id of each issue's last event",
   "components/ids": "the component ids",
   "components/unknown": "the unknown components",
@@ -73,7 +74,7 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   approval: "the approval of each document whose kind no record gives",
   "versions/*/token": "the version tokens of each document whose kind no record gives",
   question: "the question of each ask whose wording a restore changed",
-  "/items": "the session's answers list",
+  "/items": "the agent's answers list",
   "/total": "the total count",
   question_tree: "the question tree of each ask whose wording a restore changed",
   options: "the options of each ask whose wording a restore changed",
@@ -94,12 +95,12 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   "deliveries/*/created_at": "the time of each delivery",
   "deliveries/*/requested_by": "who asked for each delivery",
   "deliveries/*/delivery": "the delivery mode of each delivery",
-  "deliveries/*/session_id": "the session of each delivery",
+  "deliveries/*/session_id": "the agent of each delivery",
   snoozed_until: "snoozes",
   "/items/*/thread": "the threads",
   "/counts/asks_waiting": "the waiting ask count",
   "/counts/threads_unread": "the unread thread count",
-  "/counts/needs_you": "the Needs you count",
+  "/counts/needs_you": `the count of ${DISPATCH_NAMES.asks_waiting_on_you}`,
   "/counts/by_type": "the counts by type",
   priority_rank: "the priority rank of each entry",
   "/token": "the document token",

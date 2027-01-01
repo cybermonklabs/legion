@@ -213,14 +213,14 @@ describe("dispatch answer", () => {
       status: 409,
       code: "ASK_EDITED",
       error:
-        "the question changed after you reviewed it; review the latest version and confirm your answer",
+        "the ask changed after you reviewed it; review the latest version and confirm your answer",
     };
 
     const { code, stdout } = await run(ANSWER);
 
     expect(code).toBe(1);
     expect(stdout).toStartWith(
-      "ASK_EDITED: the question changed after you reviewed it; review the latest version and confirm your answer"
+      "ASK_EDITED: the ask changed after you reviewed it; review the latest version and confirm your answer"
     );
     expect(stdout).toContain(
       `ask ${ASK_ID} changed after you read it at edited_at null (never edited), so nothing was recorded`

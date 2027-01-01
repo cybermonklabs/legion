@@ -144,7 +144,7 @@ func TestTheEvaluatorRanksByTheLoadersEffectiveRank(t *testing.T) {
 	h.Pass()
 	posted := w.require(t, "L at the rank of OTHER-10, which waits on it", create(l, "success", freeTitle(1)), create(k, "failure", "Held by #1"))
 	for _, p := range posted {
-		if p.Head == k && !strings.Contains(p.Summary, "#1 (ACME-90 at board rank 0090, inheriting the rank of OTHER-10 at board rank 0010, which waits on it through blocked_by;") {
+		if p.Head == k && !strings.Contains(p.Summary, "#1 (ACME-90 at board rank 0090, inheriting the rank of OTHER-10 at board rank 0010, which needs it;") {
 			t.Fatalf("K's summary %q does not name the rank L inherits", p.Summary)
 		}
 	}
@@ -217,8 +217,8 @@ func TestTheCheckRunNamesNothingOfAPrivateProjectsPlace(t *testing.T) {
 			own:          issue{"ACME-90", "ACME", "R0090"},
 			waiter:       issue{"PRIV-10", "PRIV", "R0010"},
 			forbidden:    []string{"PRIV", "R0010"},
-			whilePrivate: "#1 (ACME-90 at board rank R0090, inheriting a higher rank from an unfinished issue that waits on it through blocked_by;",
-			oncePublic:   "#1 (ACME-90 at board rank R0090, inheriting the rank of PRIV-10 at board rank R0010, which waits on it through blocked_by;",
+			whilePrivate: "#1 (ACME-90 at board rank R0090, inheriting a higher rank from an unfinished issue that needs it;",
+			oncePublic:   "#1 (ACME-90 at board rank R0090, inheriting the rank of PRIV-10 at board rank R0010, which needs it;",
 		},
 		{
 			// The check run writes a pull request's own issue of a private project as an issue of a
@@ -232,8 +232,8 @@ func TestTheCheckRunNamesNothingOfAPrivateProjectsPlace(t *testing.T) {
 			own:          issue{"PRIV-20", "PRIV", "R0020"},
 			waiter:       issue{"ACME-10", "ACME", "R0010"},
 			forbidden:    []string{"PRIV", "R0020"},
-			whilePrivate: "#1 (an issue of a private project, inheriting the rank of ACME-10 at board rank R0010, which waits on it through blocked_by;",
-			oncePublic:   "#1 (PRIV-20 at board rank R0020, inheriting the rank of ACME-10 at board rank R0010, which waits on it through blocked_by;",
+			whilePrivate: "#1 (an issue of a private project, inheriting the rank of ACME-10 at board rank R0010, which needs it;",
+			oncePublic:   "#1 (PRIV-20 at board rank R0020, inheriting the rank of ACME-10 at board rank R0010, which needs it;",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {

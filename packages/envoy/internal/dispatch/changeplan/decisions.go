@@ -47,13 +47,13 @@ type operation struct {
 var operations = []operation{
 	{"create", "Does `request` ask for one or more new issues to be created, filed, opened, logged, made or added, such as a new bug, task, follow-up or sub-issue, or for an issue to be split into new ones?", "", nil},
 	{"status", "Does `request` ask to change the status of an issue, such as to move it to a named status, start it, close it, finish it or reopen it?", "the status", []string{"status"}},
-	{"priority", "Does `request` ask to set, raise, lower or clear the priority of an existing issue?", "the priority", []string{"priority"}},
+	{"priority", "Does `request` ask to set, raise, lower or clear the priority of an existing issue?", "the priority level", []string{"priority"}},
 	{"assignee", "Does `request` ask to assign, give or hand an existing issue to a person, or to take a person off it?", "the assignee", []string{"assignee"}},
 	{"label_add", "Does `request` ask to add a label or tag to an existing issue?", "a label to add", []string{"labels", "labels_add"}},
 	{"label_remove", "Does `request` ask to take a label or tag off an existing issue?", "a label to remove", []string{"labels"}},
 	{"parent", "Does `request` ask to move or put existing issues or sub-issues under another issue, existing or new, or to take them out from under their parent?", "the parent", []string{"parent"}},
 	{"block", "Does `request` say that one issue is, or should be marked as, blocked by, waiting for or dependent on another issue, or that one issue blocks or is to block another, such as: make this block A-1, this blocks A-1, A-1 is stuck on this?", "", nil},
-	{"unblock", "Does `request` ask to remove a blocker or a dependency between two issues, so that one no longer waits for the other?", "a blocker to remove", []string{"dispatch_issue_blocker_remove"}},
+	{"unblock", "Does `request` ask to remove a blocker or a dependency between two issues, so that one no longer waits for the other?", "an issue it no longer needs", []string{"dispatch_issue_blocker_remove"}},
 	{"title", "Does `request` ask to rename an existing issue or change its title?", "the title", []string{"title"}},
 	{"due", "Does `request` ask to set, move or clear the due date or deadline of an existing issue?", "the due date", []string{"due_date"}},
 	{"release", "Does `request` ask to release, drop or clear the claim that someone holds on an existing issue, such as: release A-1?", "the claim", []string{"dispatch_claim"}},
@@ -588,13 +588,13 @@ func (p *planner) blocks(asked intent) error {
 			p.waits[best.key] = []string{best.other}
 			doubted = slices.DeleteFunc(doubted, func(two pair) bool { return two == best })
 		} else if !asked.fields["unblock"] {
-			if err := p.source.Note(p.ctx, "Left out: I could not tell which issue blocks which"); err != nil {
+			if err := p.source.Note(p.ctx, "Left out: I could not tell which issue needs which"); err != nil {
 				return err
 			}
 		}
 	}
 	for _, two := range doubted {
-		if err := p.source.Note(p.ctx, "Left out: I was not sure that "+p.called(two.other)+" blocks "+p.called(two.key)); err != nil {
+		if err := p.source.Note(p.ctx, "Left out: I was not sure that "+p.called(two.key)+" needs "+p.called(two.other)); err != nil {
 			return err
 		}
 	}
@@ -707,7 +707,7 @@ func (p *planner) createValues() error {
 		for _, other := range slices.Sorted(slices.Values(p.waits[id])) {
 			made := needed(other)
 			if len(made) != 0 && made[0] > index {
-				if err := p.source.Note(p.ctx, fmt.Sprintf("Left out: “%s” cannot wait for “%s”, which this plan makes after it", issue.Title, p.created[made[0]].Title)); err != nil {
+				if err := p.source.Note(p.ctx, fmt.Sprintf("Left out: “%s” cannot need “%s”, which this plan makes after it", issue.Title, p.created[made[0]].Title)); err != nil {
 					return err
 				}
 				continue

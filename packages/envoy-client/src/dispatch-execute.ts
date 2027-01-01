@@ -25,7 +25,7 @@ export type {
 } from "./dispatch-commands/context";
 export { asObject } from "./dispatch-commands/context";
 export {
-  OPEN_BLOCK_ASK_THE_HUMAN,
+  OPEN_BLOCK_ASK_THE_PERSON,
   OPEN_BLOCK_SETTLES,
   OPEN_BLOCK_WAIVED,
   refuseOpenDecisionBlocks,

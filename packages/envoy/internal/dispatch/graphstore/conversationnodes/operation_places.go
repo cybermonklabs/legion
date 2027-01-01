@@ -88,7 +88,7 @@ func afterRefused(key nodeKey, under, after string) error {
 }
 
 // AfterRefused is the refusal of an after that names no node standing right under the node under
-// names, for a write of what ("an ask", "a requirement"). A malformed address, a missing node, a
+// names, for a write of what ("an ask", "a statement"). A malformed address, a missing node, a
 // node of another issue or under another node, the node itself and a node the writer cannot read
 // get the same words, so the refusal cannot show which.
 func AfterRefused(what, under, after string) string {

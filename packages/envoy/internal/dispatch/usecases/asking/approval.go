@@ -184,7 +184,7 @@ func renewalOf(open asks.Ask, documents []model.AskApprovalDocument, summary, wa
 	changed := summary != stands || len(documents) != len(open.Approval.Documents)
 	if waitsOn == "human" && changed {
 		return renewal{}, apicode.Refuse(apicode.ApprovalWaitsOnHuman,
-			"the approval request already waits on the human, asking %q, and a different summary or another document would rewrite the card they are reading, so nothing was changed; raise what changed with the human first, in the request's thread or as an ask block in the document, and once they have agreed to every point in it and a reply or a new version leaves the request waiting on you, hand it back with the new summary",
+			"the approval request already waits on the person, asking %q, and a different summary or another document would rewrite the card they are reading, so nothing was changed; raise what changed with the person first, in the request's thread or as an ask block in the document, and once they have agreed to every point in it and a reply or a new version leaves the request waiting on you, hand it back with the new summary",
 			open.Question)
 	}
 	return renewal{documents: documents, summary: summary, waitsOn: waitsOn, changed: changed}, nil

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The Dispatch skills use one word for each thing: a spec has "statements", each still written as a `:::requirement` block, a question put to a person is an "ask", and one issue "needs" another.
+  The outline of a new spec has the part `Statements` in place of `Requirements`. A spec that stands keeps its own.
+time: 2027-01-01T19:00:00Z
+custom:
+  Issue: INFRA-10508

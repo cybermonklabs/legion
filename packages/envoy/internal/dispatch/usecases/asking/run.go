@@ -85,7 +85,7 @@ func (a *Asks) StartRun(ctx context.Context, asked NewRun, who model.Actor) (Run
 		return requested, apicode.Refuse(apicode.AskKindFixed,
 			"an approval request is not rewritten: its question is Dispatch's own, and the document under approval is what its reader reads")
 	case ask.State != asks.StateOpen:
-		return requested, apicode.Refuse(apicode.AskNotOpen, "only an open question is rewritten")
+		return requested, apicode.Refuse(apicode.AskNotOpen, "only an open ask is rewritten")
 	}
 	run := Run{Rewriting: asks.Rewriting{AskID: ask.ID, Run: uuid.NewString()}, By: who, Viewer: asked.Viewer, Instructions: asked.Instructions}
 	// The lookup comes after the row's lock, so it reads a side question whose store holds the row

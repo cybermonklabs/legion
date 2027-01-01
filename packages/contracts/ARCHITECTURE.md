@@ -100,6 +100,10 @@ The side that defines a shape holds its source; the other side is generated from
 - Which `PUT` and `DELETE` routes of `/api/v2` read no `Idempotency-Key` is decided by the route rows of the Dispatch server; `UNKEYED_V2_ROUTES` in `src/dispatch-api-constants.ts` copies them by hand, so that a client promises no single write where the server drops the key.
   `src/request-keys.test.ts` holds the copy to the server's OpenAPI document.
 
+- The name of a kind, a state or a property that more than one file of the web app or of the `dispatch` command shows is in `src/dispatch-names.ts`, so that both show one name for one thing.
+  The module holds no sentence, and no name that one file alone shows.
+  No Go is generated from it: the Dispatch server, whose refusals print one of these names, "statement", keeps that word in `graphstore/reasoning.go`, and `scripts/gen-go.ts` writes a copy of the module once a Go `dispatch` shows the others.
+
 The Go that `gen-go.ts` writes, `src/block-schema.generated.ts`, `src/launcher.generated.ts` and the `schemas/dispatch-openapi*/` trees are committed.
 The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so two branches that each add a route never edit one generated file; neither is `dist/`.
 

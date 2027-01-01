@@ -70,6 +70,7 @@ var (
 	limitedTokenRoutesNamed     = messageChange{Kind: "limited-token message", PullRequest: 6997}
 	introspectionRoutesNamed    = messageChange{Kind: "limited-token message", PullRequest: 10744}
 	parentStatusRuleRestated    = messageChange{Kind: "parent-status rule's message", PullRequest: 9762}
+	wordsUnified                = messageChange{Kind: "the one word Dispatch gives each thing", PullRequest: 21393}
 )
 
 type apiRefusalRows map[string]apiRefusalBytes
@@ -427,7 +428,7 @@ func apiIssueRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler
 	claimHandler, claimDB, _ := testserver.ClaimHandlerOn(t, live, testserver.TestServerOptions{Store: database, IssuesTestOptions: apitest.IssuesTestOptions{ClaimWalkBound: apitest.PastTheRun}})
 	apitest.SeedExec(t, claimDB, "an existing claim at a fixed time", `update issues set claimed_by = '{"kind":"session","id":"session-one"}', claimed_at = $1 where key = $2`, refusalFixtureTime, parent)
 	for version, method := range map[string]string{"v1": http.MethodPost, "v2": http.MethodPut} {
-		rows.Record(t, version+"/issue-claimed", "ISSUE_CLAIMED", 409, apitest.BearerRequest(t, claimHandler, method, "/api/"+version+"/issues/"+parent+"/claim", map[string]any{
+		rows.RecordChanged(t, wordsUnified, version+"/issue-claimed", "ISSUE_CLAIMED", 409, apitest.BearerRequest(t, claimHandler, method, "/api/"+version+"/issues/"+parent+"/claim", map[string]any{
 			"actor": apitest.ClaimActorBody("session-two", "Second agent"),
 		}))
 	}
@@ -692,7 +693,7 @@ func apiBroadcastRefusalRows(t *testing.T, rows apiRefusalRows, database *store.
 		return true
 	})
 	broadcast, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: recipients.URL, Relay: true, Store: database})
-	rows.RecordChanged(t, upstreamTextReplaced, "v1/broadcast-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable, apitest.PostBroadcast(t, broadcast, map[string]any{
+	rows.RecordChanged(t, wordsUnified, "v1/broadcast-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable, apitest.PostBroadcast(t, broadcast, map[string]any{
 		"body": "Status?", "delivery": "steer", "session_ids": []string{"planner", "tester"},
 	}, "alice"))
 }

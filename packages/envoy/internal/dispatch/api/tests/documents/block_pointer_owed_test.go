@@ -297,7 +297,7 @@ func TestAPointerNoIndexCanMakeValidIsRefusedForGoodWhileItsTargetIsOwed(t *test
 			func() *httptest.ResponseRecorder {
 				return upload("issues/"+rig.Issue, apitest.CheckServing("c1", requirement)+"\n"+apitest.PlanTaskServing("t1", treeRequirement))
 			},
-			[]string{`"serves"`, treeRequirement, "names no requirement of the conversation tree of " + rig.Issue}},
+			[]string{`"serves"`, treeRequirement, "names no statement of the conversation tree of " + rig.Issue}},
 		{"an owed pointer beside a decision shaped by another issue", "INVALID_MARKDOWN",
 			besideOwed("shaped", foreign), []string{`"shaped"`, foreign, "its own issue"}},
 		{"an owed pointer beside a decision from another issue's ask", "INVALID_MARKDOWN",

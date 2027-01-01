@@ -6,7 +6,7 @@ export function dispatch_answers() {
     order: 5600,
     example: {},
     description:
-      "Read what people wrote to this session in the last 72 hours, newest first. " +
+      "Read what people wrote to you in the last 72 hours, newest first. " +
       "It includes answers, messages and their replies, mentions, and replies in your ask and comment threads. " +
       "It also includes comments on your documents and comments on issues routed to you. " +
       "Read the sender, time, item kind, and full text of posts that still have a body. " +

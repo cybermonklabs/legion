@@ -240,11 +240,11 @@ func TestAPlanNamesEachRequestedChangeItHasNoRowFor(t *testing.T) {
 	}{
 		"a block it is not sure of": {
 			scores: map[string]float64{"op:block": 1, "wait:DEMO-1:DEMO-2": 0.95, "wait:DEMO-3:DEMO-2": 0.69},
-			want:   "Left out: I was not sure that DEMO-2 blocks DEMO-3",
+			want:   "Left out: I was not sure that DEMO-3 needs DEMO-2",
 		},
 		"a value it is not sure of": {
 			scores: map[string]float64{"op:block": 1, "wait:DEMO-1:DEMO-2": 0.95, "op:priority": 0.9, "op:due": 0.9},
-			want:   "Left out: I found nothing to change for the priority and the due date",
+			want:   "Left out: I found nothing to change for the priority level and the due date",
 		},
 		"a change it hardly heard": {
 			scores: map[string]float64{"op:block": 1, "wait:DEMO-1:DEMO-2": 0.95, "op:priority": 0.6},

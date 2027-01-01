@@ -50,7 +50,7 @@ export async function projectCommand(context: CommandContext): Promise<DispatchT
         `Created project ${project.key} (${project.name}) at ${project.created_at}: ${href}` +
         (projectDefault === undefined
           ? ""
-          : `\nIts unowned work lands on ${projectDefault}: a question without an explicit recipient on an issue nobody holds reaches them.`),
+          : `\nIts unowned work lands on ${projectDefault}: an ask without an explicit recipient on an issue nobody holds reaches them.`),
       details: {
         project: project.key,
         name: project.name,

@@ -307,7 +307,7 @@ test("dispatch project prints the person the new project names", async () => {
     default_assignee: ASSIGNEE,
   });
   expect(named.stdout).toContain(
-    `Its unowned work lands on ${ASSIGNEE}: a question without an explicit recipient on an issue nobody holds reaches them.`
+    `Its unowned work lands on ${ASSIGNEE}: an ask without an explicit recipient on an issue nobody holds reaches them.`
   );
 
   requests.length = 0;

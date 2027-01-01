@@ -43,7 +43,7 @@ describe("what a write about to ask is told of the issue's declined asks", () =>
     const lines = declinedAskLines(advice([transport, region]), ISSUE_KEY, CONFIG_URL);
 
     expect(lines).toEqual([
-      "This issue holds 2 questions a person declined to answer. Ask one again only if the facts have changed:",
+      "This issue holds 2 asks a person declined to answer. Ask one again only if the facts have changed:",
       "- Declined: Which transport ships first? → http://dispatch.test/issues/CORE-7/asks/ask-1",
       "  Their note: Whoever builds it decides.",
       "- Declined: Which region goes first? → http://dispatch.test/issues/CORE-7/asks/ask-2",
@@ -51,7 +51,7 @@ describe("what a write about to ask is told of the issue's declined asks", () =>
     expect(lines.join("\n")).not.toMatch(/answered|answer:/iu);
 
     expect(declinedAskLines(advice([transport]), ISSUE_KEY, CONFIG_URL)[0]).toBe(
-      "This issue holds a question a person declined to answer. Ask it again only if the facts have changed:"
+      "This issue holds an ask a person declined to answer. Ask it again only if the facts have changed:"
     );
 
     const sentCut: AdviceDeclinedAsk = {
@@ -60,7 +60,7 @@ describe("what a write about to ask is told of the issue's declined asks", () =>
       note: `${"word ".repeat(80).trim()}…`,
     };
     expect(declinedAskLines(advice([sentCut]), ISSUE_KEY, CONFIG_URL)).toEqual([
-      "This issue holds a question a person declined to answer. Ask it again only if the facts have changed:",
+      "This issue holds an ask a person declined to answer. Ask it again only if the facts have changed:",
       `- Declined: ${sentCut.question} → http://dispatch.test/issues/CORE-7/asks/ask-3`,
       `  Their note: ${sentCut.note}`,
     ]);

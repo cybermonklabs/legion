@@ -312,7 +312,7 @@ describe("dispatch inbox", () => {
     expect(stderr).toBe("");
     expect(code).toBe(0);
     expect(stdout.trimEnd().split("\n")).toEqual([
-      "Needs you 4",
+      "Asks waiting on you 4",
       "- DSP-1 · P1 · question · Which store do we keep? · dispatch://DSP-1/ask/11111111-1111-4111-8111-111111111111",
       `- DSP-2 · P2 · approval · Approve spec.md (version 3)? ${"x".repeat(51)}… · dispatch://DSP-2/ask/22222222-2222-4222-8222-222222222222`,
       "",
@@ -320,7 +320,7 @@ describe("dispatch inbox", () => {
       "- DSP-4 · P0 · question · Running the migration now. · dispatch://DSP-4/ask/44444444-4444-4444-8444-444444444444",
       "- design-notes · P- · question · Is this still the plan? · dispatch://CORE/artifact/design-notes/ask/55555555-5555-4555-8555-555555555555",
       "",
-      "Later 1",
+      "Snoozed 1",
       `- DSP-3 · P3 · question · Does the export still need its nightly run? · dispatch://DSP-3/ask/${SNOOZED_ID}`,
       "",
       "Unread threads 2",
@@ -349,10 +349,10 @@ describe("dispatch inbox", () => {
     expect(stderr).toBe(
       "dispatch: warning: credential requests could not be read: BROKER_UNAVAILABLE the secrets broker did not answer\n"
     );
-    expect(stdout).toContain("Needs you 2\n");
+    expect(stdout).toContain("Asks waiting on you 2\n");
     expect(stdout.trimEnd().endsWith("Credential requests 0")).toBe(true);
     expect(stdout).toContain("Waiting on agents 2\n");
-    expect(stdout).toContain("Later 1\n");
+    expect(stdout).toContain("Snoozed 1\n");
   });
 
   test("a Dispatch with no secrets broker counts 0 requests and gives no warning", async () => {
@@ -362,7 +362,7 @@ describe("dispatch inbox", () => {
 
     expect(stderr).toBe("");
     expect(code).toBe(0);
-    expect(stdout).toContain("Needs you 2\n");
+    expect(stdout).toContain("Asks waiting on you 2\n");
     expect(stdout.trimEnd().endsWith("Credential requests 0")).toBe(true);
   });
 
@@ -391,14 +391,14 @@ describe("dispatch inbox", () => {
 
     expect(stderr).toBe("");
     expect(code).toBe(0);
-    expect(stdout).toContain("Needs you 203\n");
+    expect(stdout).toContain("Asks waiting on you 203\n");
     expect(stdout.trimEnd().split("\n").slice(-202)).toEqual([
       "Credential requests 201",
       ...hosts.map((host) => `- launcher_credential · ${host} · 2026-11-02T10:00:00Z`),
     ]);
   });
 
-  test("an expired request with no deadline is marked expired alone, and Needs you counts none of a list of expired requests", async () => {
+  test("an expired request with no deadline is marked expired alone, and the asks waiting on you count none of a list of expired requests", async () => {
     pendingAnswer = [
       {
         record_id: "rec-9",
@@ -413,7 +413,7 @@ describe("dispatch inbox", () => {
 
     expect(stderr).toBe("");
     expect(code).toBe(0);
-    expect(stdout).toContain("Needs you 2\n");
+    expect(stdout).toContain("Asks waiting on you 2\n");
     expect(
       stdout
         .trimEnd()
@@ -503,7 +503,7 @@ describe("dispatch inbox", () => {
       expect(code).toBe(1);
       expect(stdout).toContain("OAUTH_SCOPE_REQUIRED");
       expect(stdout).toContain("does not hold the person scope");
-      expect(stdout).not.toContain("Needs you");
+      expect(stdout).not.toContain("Asks waiting on you");
     }
   });
 
@@ -656,7 +656,7 @@ describe("dispatch inbox", () => {
 
     expect(code).toBe(1);
     expect(stdout).toContain("INTERNAL");
-    expect(stdout).not.toContain("Needs you");
+    expect(stdout).not.toContain("Asks waiting on you");
   });
 
   test("a scope refusal from the Inbox read exits 1 naming the code and the scope", async () => {
@@ -667,6 +667,6 @@ describe("dispatch inbox", () => {
     expect(code).toBe(1);
     expect(stdout).toContain("OAUTH_SCOPE_REQUIRED");
     expect(stdout).toContain("does not hold the person scope");
-    expect(stdout).not.toContain("Needs you");
+    expect(stdout).not.toContain("Asks waiting on you");
   });
 });

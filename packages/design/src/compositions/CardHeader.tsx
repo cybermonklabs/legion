@@ -240,7 +240,7 @@ function PriorityPlace({
   const { level, source, write, chevron = true, onPriorityChange } = value;
   const sourceId = useId();
   const pending = write?.kind === "pending";
-  const word = level === null ? "No priority" : `P${level}`;
+  const word = level === null ? "No priority level" : `P${level}`;
   const selected = source !== undefined || level === null ? "Unset" : (`P${level}` as const);
   return (
     <Combobox<(typeof PRIORITIES)[number]>
@@ -253,7 +253,7 @@ function PriorityPlace({
       <ComboboxTrigger
         aria-busy={pending || undefined}
         aria-describedby={source === undefined ? undefined : sourceId}
-        aria-label={`${issueKey === undefined ? "Priority" : `Priority of ${issueKey}`}: ${word}`}
+        aria-label={`${issueKey === undefined ? "Priority level" : `Priority level of ${issueKey}`}: ${word}`}
         className={`${buttonLook("ghost", false)} gap-1! px-1! font-semibold md:-mx-2 md:border-0 md:px-2! md:@max-card-head-tight/cardhead:-mr-1 ${afterMark ? AFTER_MARK : ""} ${
           reading ? "@max-card-head-tight/cardhead:max-md:px-0!" : ""
         } ${pending ? "opacity-50" : ""}`}
@@ -296,9 +296,9 @@ function PriorityPlace({
         </span>
       )}
       <ComboboxPopup align="start" className="w-48" initialFocus>
-        <ComboboxInput aria-label="Search priorities" placeholder="Search priorities" />
-        <ComboboxEmpty>No priority matches that.</ComboboxEmpty>
-        <ComboboxList aria-label="Priorities">
+        <ComboboxInput aria-label="Search priority levels" placeholder="Search priority levels" />
+        <ComboboxEmpty>No priority level matches that.</ComboboxEmpty>
+        <ComboboxList aria-label="Priority levels">
           {(option: (typeof PRIORITIES)[number]) => (
             <ComboboxItem key={option} value={option}>
               {option}

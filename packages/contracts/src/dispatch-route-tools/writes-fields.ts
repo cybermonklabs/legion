@@ -11,7 +11,7 @@ import { ISSUE_STATUSES } from "../dispatch-tools-constants";
 import type { SchemaApi, SchemaNode } from "../tool-schema";
 
 const CREATE_INHERITED_P0_RULE =
-  "Without its own priority, the new issue inherits from the nearest ancestor with a priority. " +
+  "Without its own priority level, the new issue inherits from the nearest ancestor with one. " +
   "Inheriting P0 from a parent requires the p0 scope unless the controller of the new issue's project or the parent's managing architect files it. " +
   "The controller must use a broker credential that proves its registered session. " +
   "The new issue's project daemon must use dispatch_token_broker with controller_p0 on. " +
@@ -71,7 +71,7 @@ export const issueFieldWrites = ({
         blocked_by: z
           .array(z.string({ min: 1 }), { max: MAX_ISSUE_BLOCKERS })
           .describe(
-            "Issue keys this issue must wait for, from any project. Dispatch refuses cycles. After creation, use dispatch issue blocker add or dispatch issue blocker remove."
+            "Keys of the issues this issue needs, from any project. Dispatch refuses cycles. After creation, use dispatch issue blocker add or dispatch issue blocker remove."
           )
           .optional(),
         advances: z
@@ -112,7 +112,7 @@ export const issueFieldWrites = ({
         priority: z
           .number({ int: true, min: 0, max: 3 })
           .describe(
-            "Set priority from 0 (P0, highest) to 3 (P3, lowest). " +
+            "Set the priority level from 0 (P0, highest) to 3 (P3, lowest). " +
               PRIORITY_SCHEDULING +
               "Setting P0 requires the p0 scope or the new issue's registered project controller. " +
               "P1 through P3 need no p0 scope. " +
@@ -153,7 +153,7 @@ export const issueFieldWrites = ({
         "If --label breaks a label limit, the dry run reads the issue, since the issue's own imported repository label is exempt. " +
         "If it cannot read the issue, it refuses any other label over a limit, and passes with a warning if that exemption could cover the rest.",
       description:
-        "Update at least one field on an issue. Change blockers with dispatch issue blocker add or dispatch issue blocker remove. " +
+        "Update at least one field on an issue. Change the issues it needs with dispatch issue blocker add or dispatch issue blocker remove. " +
         "Legion's daemon records ordinary progress. To stop a local team and keep its plan tasks, a person or the proven project controller can move its issue to backlog. " +
         "A proven managing architect can move an active child in its tree to backlog. The controller orders the board. " +
         "Closing withdraws open asks. Reopening restores eligible withdrawn asks. Check the open asks after reopening. " +
@@ -234,7 +234,7 @@ export const issueFieldWrites = ({
               "and prints Dispatch's answer: closed as cancelled, closed as verified, or the refusal with its code. " +
               "Dispatch refuses it with 409 CLOSE_CHILD_OPEN while a direct child of the issue is not done. When nothing blocks a verified close, Dispatch closes the issue as verified. " +
               "Otherwise it records a cancelled close with the request_id and the reason, never a pass, and keeps the check results. " +
-              "Dispatch counts a cancelled blocker as met, so work that waits on the child can start after the close: before the close, move or remove the link of each issue that waits on the child. " +
+              "Dispatch counts a need for a cancelled issue as met, so work that needs the child can start after the close: before the close, move or remove the link of each issue that needs the child. " +
               "Give ended with status done, a reason and expected_sequence alone, and without folded_into."
           )
           .optional(),
@@ -282,9 +282,9 @@ export const issueFieldWrites = ({
           .nullable()
           .optional()
           .describe(
-            "Set priority from 0 (P0) to 3 (P3). Clear with --clear-priority in the CLI or JSON null in a tool call. " +
+            "Set the priority level from 0 (P0) to 3 (P3). Clear with --clear-priority in the CLI or JSON null in a tool call. " +
               PRIORITY_SCHEDULING +
-              "Changing the issue's priority to P0 or clearing a non-P0 priority to inherit P0 needs the p0 scope or a broker credential. " +
+              "Changing the issue's priority level to P0 or clearing a non-P0 level to inherit P0 needs the p0 scope or a broker credential. " +
               "The broker credential must prove the project's registered controller session. The daemon must use dispatch_token_broker with controller_p0 on. " +
               "Clearing the issue's own P0 needs neither."
           ),
@@ -324,7 +324,7 @@ export const issueFieldWrites = ({
           .describe(
             "Parent issue key, in any project. Remove it with --clear-parent in the CLI or JSON null in a tool call. " +
               "A parent in another project passes on no repository, components or legion label. " +
-              "Without its own priority, the issue takes the nearest ancestor's priority across projects. " +
+              "Without its own priority level, the issue takes the nearest ancestor's across projects. " +
               "A move from non-P0 to inherited P0 requires the p0 scope or a broker credential that proves the moved issue's registered project controller session. " +
               "The daemon must use dispatch_token_broker with controller_p0 on for the controller to qualify."
           ),
@@ -392,13 +392,13 @@ export const issueFieldWrites = ({
       order: 300,
       example: { issue: "DSP-1", blocked_by: ["DSP-2"] },
       description:
-        "Make an issue wait for the named issues. Concurrent writes to other links are preserved. " +
-        "The result lists all blockers, the keys added, and the keys already present. " +
-        `On BLOCKED_BY_INPUT, check for an invalid, hidden or self-reference. The write may not leave more than ${MAX_ISSUE_BLOCKERS} blockers that you can see. ` +
-        "On ISSUE_CYCLE, choose links that do not make the issue wait on itself, and whose check reads at most 1,024 issue trees. " +
+        "Record that an issue needs the named issues. Concurrent writes to other links are preserved. " +
+        "The result lists all the issues it needs, the keys added, and the keys already present. " +
+        `On BLOCKED_BY_INPUT, check for an invalid, hidden or self-reference. The write may not leave the issue with more than ${MAX_ISSUE_BLOCKERS} needed issues that you can see. ` +
+        "On ISSUE_CYCLE, choose links that do not make the issue need itself, and whose check reads at most 1,024 issue trees. " +
         "On ISSUE_CLOSED, reopen the issue first. A refusal leaves all links unchanged. " +
         "An older server without this command leaves all links unchanged and exits 1. " +
-        "To replace a blocker, add the new one before running dispatch issue blocker remove. If the cap prevents the addition, keep the old link.",
+        "To replace a needed issue, add the new one before running dispatch issue blocker remove. If the cap prevents the addition, keep the old link.",
       arguments: (z) => ({
         issue: z.string().describe(ISSUE_REFERENCE),
         blocked_by: z
@@ -414,11 +414,11 @@ export const issueFieldWrites = ({
       order: 400,
       example: { issue: "DSP-1", blocked_by: ["DSP-2"] },
       description:
-        "Remove only the named blockers. Dispatch does not check whether a removed key names an issue. Concurrent writes to other links are preserved. " +
-        "The result lists all remaining blockers, the keys removed, and the keys already absent. " +
+        "Record that an issue no longer needs the named issues. Dispatch does not check whether a removed key names an issue. Concurrent writes to other links are preserved. " +
+        "The result lists the issues it still needs, the keys removed, and the keys already absent. " +
         "On ISSUE_CLOSED, reopen the issue first. A refusal leaves all links unchanged. " +
         "An older server without this command leaves all links unchanged and exits 1. " +
-        "To replace a blocker, run dispatch issue blocker add before removing the old one. If the cap prevents the addition, keep the old link.",
+        "To replace a needed issue, run dispatch issue blocker add before removing the old one. If the cap prevents the addition, keep the old link.",
       arguments: (z) => ({
         issue: z.string().describe(ISSUE_REFERENCE),
         blocked_by: z
@@ -435,14 +435,14 @@ export const issueFieldWrites = ({
       example: { issue: "DSP-1" },
       description:
         "Claim an issue before implementing it. Release it when you stop. " +
-        "Dispatch records your session as the holder. Claiming or releasing does not change status. " +
+        "Dispatch records you as the holder. Claiming or releasing does not change status. " +
         "The result says whether to use dispatch issue-update or leave the status to Legion. " +
-        "On ISSUE_CLAIMED, contact the named session. If a person holds the claim, ask them on the issue instead of taking it. " +
+        "On ISSUE_CLAIMED, contact the named agent. If a person holds the claim, ask them on the issue instead of taking it. " +
         "On CLAIM_CONTENDED, this call applied nothing. The holder changed twice, so read the issue before retrying. " +
-        "Take or release another session's claim when the registry reports it gone. " +
+        "Take or release another agent's claim when the registry reports it gone. " +
         `If unresponsive, wait until its last known heartbeat is more than ${ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS / 60_000} minutes old. If its last heartbeat is unknown, wait. ` +
         "Dispatch records a takeover and notifies the old holder. The holder or a person can release a claim without waiting. " +
-        "The holder receives a person's answers, comments and untargeted messages directly. Messages aimed at a session or role skip that copy. " +
+        "The holder receives a person's answers, comments and untargeted messages directly. Messages aimed at an agent or role skip that copy. " +
         "A successful mention of the holder replaces its direct copy. If that mention fails, the comment still arrives. A receipt timeout can send both copies. " +
         "Subscribe for other issue events. Following an ask delivers others' answers, hand-backs, and ask edits or resolutions that are not quiet. " +
         "It also delivers new thread comments and their edits, deletions, resolutions and reopens.",
@@ -469,13 +469,13 @@ export const askFollowerWrites = ({
       order: 1200,
       example: { ask: "01234567-0000-4000-8000-000000000001" },
       description:
-        `Follow an ask or comment thread from this session. ${FOLLOW_TARGET_RULE} ` +
+        `Follow an ask or comment thread. ${FOLLOW_TARGET_RULE} ` +
         "Opening or replying to an ask also follows it. You get answers, replies, and edits or resolutions that notify followers. " +
         "Silent edits include later version changes while approval already waits on an agent. " +
         "Posting in a comment thread also follows it. You receive a person's replies and their edits and deletions. " +
         "Comment followers get no resolution or reopening notice just for following. " +
-        "When a person resolves or reopens the thread, Dispatch notifies the session that wrote the first comment unless it left. " +
-        "The issue's claim holder and routed session also get the notice. " +
+        "When a person resolves or reopens the thread, Dispatch notifies the agent that wrote the first comment unless it left. " +
+        "The issue's claim holder and routed agent also get the notice. " +
         "On ASK_THREAD, pass the ask ID to --ask instead. " +
         "Subscribe to the issue with envoy_subscribe notifications.dispatch.issue.<KEY>.>",
       arguments: followTargetArguments,
@@ -487,13 +487,13 @@ export const askFollowerWrites = ({
       order: 1300,
       example: { comment: "01234567-0000-4000-8000-000000000001" },
       description:
-        `Unfollow an ask or comment thread from this session. ${FOLLOW_TARGET_RULE} ` +
+        `Unfollow an ask or comment thread. ${FOLLOW_TARGET_RULE} ` +
         "This stops updates you receive as a follower. " +
         "For a comment thread, it also stops updates you receive as a document or spec writer. " +
-        "Mentions of this session still reach it. Posting in the thread rejoins it. " +
+        "Mentions of you still reach you. Posting in the thread rejoins it. " +
         "If you hold the claim or the issue's route names you, a person's comment replies, resolutions, and reopenings still reach you. " +
-        "If you hold the issue's session claim or route, you also receive a person's answer or reply to an ask. " +
-        "An issue with no route or session claim sends a person's ask replies, but not answers, to its spec writers. " +
+        "If you hold the issue's claim or route, you also receive a person's answer or reply to an ask. " +
+        "An issue with no route that no agent claims sends a person's ask replies, but not answers, to its spec writers. " +
         "On ASK_THREAD, pass the ask ID to --ask instead. Use dispatch follow to rejoin.",
       arguments: followTargetArguments,
       validation: followTargetValidation,

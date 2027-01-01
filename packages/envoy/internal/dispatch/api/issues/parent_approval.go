@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -380,7 +381,7 @@ func (s *Server) judgeParentDocument(ctx context.Context, q core.Queryer, parent
 	for _, id := range slices.Sorted(maps.Keys(previous.blocks)) {
 		now := current.blocks[id]
 		if now == nil {
-			return refuse("The new version removes the approved %s %q.", kind, id)
+			return refuse("The new version removes the approved %s %q.", graphstore.KindWord(kind), id)
 		}
 		if kind == "check" && !docs.CheckKeepsApprovedAssertion(previous.blocks[id], now) {
 			return refuse("Dispatch cannot confirm that the edited check %q is still as strong.", id)
@@ -406,10 +407,10 @@ func (s *Server) judgeParentDocument(ctx context.Context, q core.Queryer, parent
 		ref, ok := text.ParseRef(string(links[id]), s.Deps.Origins)
 		if !ok || ref.Kind != "block" || ref.Item != "" || ref.IssueKey != parent ||
 			ref.ID != refName || ref.Pin != 0 && ref.Pin != approvedParent || targets.blocks[ref.Block] == nil {
-			return refuse("The %s %q does not name an approved parent %s.", kind, id, kind)
+			return refuse("The %s %q does not name an approved parent %s.", graphstore.KindWord(kind), id, graphstore.KindWord(kind))
 		}
 		if current.blocks[id] == nil {
-			return refuse("The child does not have the mapped %s %q.", kind, id)
+			return refuse("The child does not have the mapped %s %q.", graphstore.KindWord(kind), id)
 		}
 		if kind == "check" && !docs.CheckKeepsApprovedAssertion(targets.blocks[ref.Block], current.blocks[id]) {
 			return refuse("Dispatch cannot confirm that the child check %q is as strong as the mapped parent check.", id)
@@ -421,7 +422,7 @@ func (s *Server) judgeParentDocument(ctx context.Context, q core.Queryer, parent
 	if kind == "requirement" {
 		for _, id := range slices.Sorted(maps.Keys(current.blocks)) {
 			if links[id] == "" && (previous.blocks[id] == nil || !current.blocks[id].Equal(previous.blocks[id])) {
-				return refuse("The changed requirement %q names no approved parent requirement.", id)
+				return refuse("The changed statement %q names no approved parent statement.", id)
 			}
 		}
 	}
@@ -465,7 +466,7 @@ func readParentApprovalContent(ctx context.Context, q core.Queryer, doc model.Ar
 		return !invalid
 	})
 	if invalid {
-		return parentApprovalContent{}, unreadable("each " + kind + " needs a distinct block ID.")
+		return parentApprovalContent{}, unreadable("each " + graphstore.KindWord(kind) + " needs a distinct block ID.")
 	}
 	return parentApprovalContent{tree: tree, blocks: blocks}, nil
 }

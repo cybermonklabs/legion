@@ -133,7 +133,7 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 				s.Log().Warn("dispatch: the Envoy listener did not answer for every session a broadcast names",
 					append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(r.Context())}, apirefusal.LogFields(err)...)...)
 			}
-			core.WriteError(w, r, apicode.EnvoyUnavailable, "the Envoy listener did not answer for every session the broadcast names, so nothing was sent; send it again")
+			core.WriteError(w, r, apicode.EnvoyUnavailable, "the Envoy listener did not answer for every agent the broadcast names, so nothing was sent; send it again")
 			return
 		}
 		s.WriteHandlerError(w, r, err)
@@ -159,7 +159,7 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	if len(recipients) == 0 {
 		core.WriteError(w, r, apicode.BroadcastEmpty,
-			"no selected session can receive this message: "+excludedSummary(excluded))
+			"no selected agent can receive this message: "+excludedSummary(excluded))
 		return
 	}
 
@@ -201,11 +201,11 @@ func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]strin
 		requested = append(requested, trimmed)
 	}
 	if len(requested) == 0 {
-		return nil, core.Errorf(apicode.BroadcastInput, "session_ids must name at least one session")
+		return nil, core.Errorf(apicode.BroadcastInput, "session_ids must name at least one agent")
 	}
 	if len(requested) > contracts.MaxBroadcastRecipients {
 		return nil, core.Errorf(apicode.BroadcastInput,
-			"a broadcast reaches at most %d sessions (%d selected)", contracts.MaxBroadcastRecipients, len(requested))
+			"a broadcast reaches at most %d agents (%d selected)", contracts.MaxBroadcastRecipients, len(requested))
 	}
 	return requested, nil
 }

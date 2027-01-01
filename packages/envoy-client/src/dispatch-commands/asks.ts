@@ -109,9 +109,9 @@ export async function movedApprovalLine(
     summaryVersion: firstMoved.requested_version,
   });
   return (
-    "The reply did not hand the ask to the human: it is an open approval request, and " +
+    "The reply did not hand the ask to the person: it is an open approval request, and " +
     `${movedApprovalClauses(moved)}. No reply hands a moved approval request back. Once the ` +
-    `human has agreed to every point in it, run: ${command}`
+    `person has agreed to every point in it, run: ${command}`
   );
 }
 
@@ -471,7 +471,7 @@ export async function setAskFollow(
   const answer = await client.followAsk(ask, sessionId, actor);
   return withWriteRecipients(
     {
-      text: `Following ask ${ask}: its answer and replies reach this session directly.`,
+      text: `Following ask ${ask}: its answer and replies reach you directly.`,
       details: await followedAskDetails(client, read.ask),
     },
     answer

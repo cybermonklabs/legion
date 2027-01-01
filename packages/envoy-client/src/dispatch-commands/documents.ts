@@ -22,6 +22,7 @@ import { dispatchDocumentRef, documentLabel, issueTopic } from "../dispatch-owne
 import { PICTURE_UPLOAD_MAX_BYTES, readPictureHead } from "../dispatch-pictures";
 import { messageFor } from "../errors";
 import { decisionBlockLines, declinedAskLines } from "../related-check";
+import { coverageGapWords } from "../stored-words";
 import { ToolInputError } from "../tool-input-errors";
 import { otherAdviceLines, renderAdvice } from "./advice";
 import { leftOutAt, leftOutWords } from "./as-of";
@@ -43,7 +44,7 @@ import {
   stringArg,
 } from "./context";
 import {
-  OPEN_BLOCK_ASK_THE_HUMAN,
+  OPEN_BLOCK_ASK_THE_PERSON,
   OPEN_BLOCK_WAIVED,
   refuseOpenDecisionBlocks,
   refuseRemovingOpenDecisionBlocks,
@@ -552,13 +553,13 @@ const APPROVAL_REQUEST_OPEN_BLOCKS = {
   // kept for one release: stored-ask-state
   decidedBy: "live",
   effect:
-    "Approving the document means agreeing to every point in it, and an open block is a question the human has not decided yet.",
+    "Approving the document means agreeing to every point in it, and an open block is an ask the person has not decided yet.",
   remedy:
-    "Do not request approval over an open block, even when a human asked for it. " +
-    OPEN_BLOCK_ASK_THE_HUMAN +
-    " Their answer is held on the ask, not in the text: Dispatch records its state, and who answered and when, on the block's opening line, which settles into a version on its own about two seconds later and changes no word of the text, so once every block is answered, request approval of the latest version, after any version a line above says to wait for. When the answer changes design text outside the block, rewrite that text (never to restate the answer), then request approval once the human has agreed to every point in the new version, with a one-sentence --summary naming what changed since any earlier approval. " +
+    "Do not request approval over an open block, even when a person asked for it. " +
+    OPEN_BLOCK_ASK_THE_PERSON +
+    " Their answer is held on the ask, not in the text: Dispatch records its state, and who answered and when, on the block's opening line, which settles into a version on its own about two seconds later and changes no word of the text, so once every block is answered, request approval of the latest version, after any version a line above says to wait for. When the answer changes design text outside the block, rewrite that text (never to restate the answer), then request approval once the person has agreed to every point in the new version, with a one-sentence --summary naming what changed since any earlier approval. " +
     OPEN_BLOCK_WAIVED +
-    ", write their decision into the text with dispatch doc-edit, then request approval again once the human has agreed to every point in the new version. The call opens the request, or hands an open one back to the human.",
+    ", write their decision into the text with dispatch doc-edit, then request approval again once the person has agreed to every point in the new version. The call opens the request, or hands an open one back to the person.",
 } as const;
 
 export async function requestApprovalCommand(context: CommandContext): Promise<DispatchToolResult> {
@@ -585,12 +586,12 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
   const blocksAdvised = resolved.issue?.conversation_nodes !== true;
   const coverageLines = result.coverage_unread
     ? [
-        `Coverage of ${resolved.artifact.name}: unread. Dispatch could not read what the spec's requirements lack, so no line here says there is no gap; the request is recorded either way. ${blocksAdvised ? "Read the coverage again with dispatch read --issue, and mark each requirement the spec states with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts." : "Read the coverage again with dispatch read --issue."}`,
+        `Coverage of ${resolved.artifact.name}: unread. Dispatch could not read what the spec's statements lack, so no line here says there is no gap; the request is recorded either way. ${blocksAdvised ? "Read the coverage again with dispatch read --issue, and mark each statement of the spec with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts." : "Read the coverage again with dispatch read --issue."}`,
       ]
     : gaps.length === 0
       ? []
       : [
-          `Coverage of ${resolved.artifact.name}: ${gaps.map((gap) => `${gap}.`).join(" ")}${blocksAdvised ? " Mark each requirement the spec states with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts." : ""}`,
+          `Coverage of ${resolved.artifact.name}: ${gaps.map((gap) => `${coverageGapWords(gap)}.`).join(" ")}${blocksAdvised ? " Mark each statement of the spec with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts." : ""}`,
         ];
   const trailing = [
     ...approvalFormLines(result, resolved.artifact.name),
@@ -601,7 +602,7 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
     return withWriteRecipients(
       {
         text: [
-          `${resolved.artifact.name} (document id ${resolved.artifact.id}) is already approved at version ${result.version} by ${result.approval.by?.id ?? "unknown"}; no new request was opened. A change outside the ask blocks after approval makes it stale, so request again only for such a version, once the human has agreed to every point in it, with a --summary naming what changed since version ${result.version}. A human's answer to an ask block, or its resolve or decline, writes one version. When the answer, resolve or decline is that version's whole change, the version changes only the block's state, and who answered and when, and the approval carries across it. The version carries the approval only when the person's answer, resolve or decline is its whole change. If text that a person was editing in the browser is settled into the same version, the approval does not carry, and the request goes back to its agent.`,
+          `${resolved.artifact.name} (document id ${resolved.artifact.id}) is already approved at version ${result.version} by ${result.approval.by?.id ?? "unknown"}; no new request was opened. A change outside the ask blocks after approval makes it stale, so request again only for such a version, once the person has agreed to every point in it, with a --summary naming what changed since version ${result.version}. A person's answer to an ask block, or its resolve or decline, writes one version. When the answer, resolve or decline is that version's whole change, the version changes only the block's state, and who answered and when, and the approval carries across it. The version carries the approval only when the person's answer, resolve or decline is its whole change. If text that a person was editing in the browser is settled into the same version, the approval does not carry, and the request goes back to its agent.`,
           ...trailing,
         ].join("\n"),
         details: {
@@ -618,12 +619,12 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
   const details = await followedAskDetails(client, result.ask, resolved.artifact);
   const outcome = result.recorded
     ? `Approval requested for ${resolved.artifact.name} (document id ${resolved.artifact.id}) at version ${result.version} (ask ${result.ask.id}).`
-    : `The approval request for ${resolved.artifact.name} (document id ${resolved.artifact.id}) at version ${result.version} (ask ${result.ask.id}) already waits on the human, so this call changed nothing: nothing since it last reached the human (a newer version, a human's reply in its thread, or your progress note) left it waiting on you.`;
+    : `The approval request for ${resolved.artifact.name} (document id ${resolved.artifact.id}) at version ${result.version} (ask ${result.ask.id}) already waits on the person, so this call changed nothing: nothing since it last reached the person (a newer version, a person's reply in its thread, or your progress note) left it waiting on you.`;
   const waitsOn = waitsOnPerson(result.ask);
   return withWriteRecipients(
     {
       text: [
-        `${outcome}${waitsOn === undefined ? "" : ` It waits on ${waitsOn}.`} The human's Inbox asks: ${JSON.stringify(result.ask.question)}. The answer arrives as artifact.approved or artifact.changes_requested. An edit before the answer moves this request to the new version and leaves it waiting on you, and a change outside the ask blocks after approval makes the approval stale: either way, request again for the new version once the human has agreed to every point in it, which hands this request back or opens a new one, with a --summary naming what changed since the earlier approval. A human's answer to an ask block, or its resolve or decline, writes one version. When the answer, resolve or decline is that version's whole change, the version changes only the block's state, and who answered and when: an approval carries across it, and this request stays with whoever holds its turn. The version carries an approval only when the person's answer, resolve or decline is its whole change. If text that a person was editing in the browser is settled into the same version, the approval does not carry, and the request goes back to its agent.`,
+        `${outcome}${waitsOn === undefined ? "" : ` It waits on ${waitsOn}.`} The person's Inbox asks: ${JSON.stringify(result.ask.question)}. The answer arrives as artifact.approved or artifact.changes_requested. An edit before the answer moves this request to the new version and leaves it waiting on you, and a change outside the ask blocks after approval makes the approval stale: either way, request again for the new version once the person has agreed to every point in it, which hands this request back or opens a new one, with a --summary naming what changed since the earlier approval. A person's answer to an ask block, or its resolve or decline, writes one version. When the answer, resolve or decline is that version's whole change, the version changes only the block's state, and who answered and when: an approval carries across it, and this request stays with whoever holds its turn. The version carries an approval only when the person's answer, resolve or decline is its whole change. If text that a person was editing in the browser is settled into the same version, the approval does not carry, and the request goes back to its agent.`,
         ...trailing,
       ].join("\n"),
       details: { ...details, artifact: resolved.artifact.id, version: result.version },

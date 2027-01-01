@@ -14,7 +14,7 @@ export function dispatch_parent_approve() {
     description:
       "Use this command when you lead a parent issue as its architect and a child's spec or test plan is ready for approval.\n" +
       "Use it only when both issues belong to the same project.\n" +
-      "You can approve requirements that only divide work already approved for the parent.\n" +
+      "You can approve statements that only divide work already approved for the parent.\n" +
       "You can approve a test plan that keeps the child's last approved checks at least as strong.\n" +
       "The test plan can add new checks.\n" +
       "A person must approve work outside the parent's approved scope, removal of approved child work, or a weaker check.\n" +
@@ -47,11 +47,11 @@ export function dispatch_parent_approve() {
         .unknown()
         .optional()
         .describe(
-          "Give one entry for each requirement added or changed since the child's last approved spec.\n" +
-            "If the child has no approved spec, include every requirement.\n" +
-            "Use the child requirement's block ID as the key.\n" +
-            "Use the link to the approved parent requirement it helps deliver as the value.\n" +
-            "Omit this map if no requirements are new or changed.\n" +
+          "Give one entry for each statement added or changed since the child's last approved spec.\n" +
+            "If the child has no approved spec, include every statement.\n" +
+            "Use the child statement's block ID as the key.\n" +
+            "Use the link to the approved parent statement it helps deliver as the value.\n" +
+            "Omit this map if no statements are new or changed.\n" +
             "If you give this map, also give the child's spec version."
         ),
       carries: z

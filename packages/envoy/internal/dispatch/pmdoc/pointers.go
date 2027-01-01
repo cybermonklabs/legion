@@ -201,9 +201,9 @@ func CheckRequirementNodes(tree, prior *Node, resolve func(ids []string) (issue 
 	for _, pointer := range introduced {
 		switch {
 		case issue == "":
-			return fmt.Errorf("%w: %s; a document no issue holds names no requirement of a conversation tree", ErrBlockPointer, at(pointer))
+			return fmt.Errorf("%w: %s; a document no issue holds names no statement of a conversation tree", ErrBlockPointer, at(pointer))
 		case !held[pointer.id]:
-			return fmt.Errorf("%w: %s, which names no requirement of the conversation tree of %s or of an issue above it, or names a deleted one", ErrBlockPointer, at(pointer), issue)
+			return fmt.Errorf("%w: %s, which names no statement of the conversation tree of %s or of an issue above it, or names a deleted one", ErrBlockPointer, at(pointer), issue)
 		}
 	}
 	return nil

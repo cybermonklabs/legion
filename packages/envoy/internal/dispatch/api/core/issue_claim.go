@@ -125,9 +125,9 @@ func (c *ClaimConflict) Error() string {
 
 func (c *ClaimConflict) said(by model.Actor, hidden bool) string {
 	holder, at := ClaimHolder(by, c.LiveTitle), c.Claim.At.UTC().Format(time.RFC3339)
-	alternative := "or any human can"
+	alternative := "or any person can"
 	if c.Forcible {
-		alternative = "or a human can force the claim"
+		alternative = "or a person can force the claim"
 	}
 	if by.Kind == "system" {
 		return fmt.Sprintf("%s claimed this issue at %s; %s", holder, at, strings.TrimPrefix(alternative, "or "))
@@ -137,25 +137,25 @@ func (c *ClaimConflict) said(by model.Actor, hidden bool) string {
 			holder, at, by.ID, alternative)
 	}
 	if hidden {
-		return fmt.Sprintf("session %s claimed this issue at %s and still holds it; ask that session to release it, %s",
+		return fmt.Sprintf("session %s claimed this issue at %s and still holds it; ask that agent to release it, %s",
 			by.ID, at, alternative)
 	}
 	switch {
 	case c.State == envoy.StateUnresponsive && c.LastSeen.IsZero():
 		return fmt.Sprintf(
-			"%s claimed this issue at %s and is unresponsive, not gone; ask that session to release it, %s",
+			"%s claimed this issue at %s and is unresponsive, not gone; ask that agent to release it, %s",
 			holder, at, alternative,
 		)
 	case c.State == envoy.StateUnresponsive:
 		return fmt.Sprintf(
 			"%s claimed this issue at %s and is unresponsive since %s, not gone: it keeps the claim until %s; "+
-				"ask that session to release it, %s",
+				"ask that agent to release it, %s",
 			holder, at,
 			c.LastSeen.UTC().Format(time.RFC3339), c.TakeableAt.UTC().Format(time.RFC3339), alternative,
 		)
 	}
 	return fmt.Sprintf(
-		"%s claimed this issue at %s and is still running; ask that session to release it, %s",
+		"%s claimed this issue at %s and is still running; ask that agent to release it, %s",
 		holder, at, alternative,
 	)
 }

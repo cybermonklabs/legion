@@ -6,6 +6,7 @@ import {
   signInScopes,
 } from "@legion/contracts";
 import type { CredentialPendingRow, MeInbox } from "@legion/contracts/dispatch-api-v2";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { actorText, deletedMark, editedMark } from "../actor-text";
 import { textHead } from "../ask-answer";
 import { answeredByOlderBuild, type DispatchClient, DispatchServiceError } from "../dispatch-http";
@@ -35,7 +36,7 @@ export async function answersCommand(
     });
   if (cut !== undefined && sessionAnswersWereLeftOut(response, cut)) {
     return {
-      text: `People's answers for this session were ${leftOutWords(cut.asOf)}.`,
+      text: `People's answers for you were ${leftOutWords(cut.asOf)}.`,
       details: { session: sessionId, since: response.since },
     };
   }
@@ -288,16 +289,16 @@ function formatInboxSummary(
   }
   const asOf = "asOf" in time ? time.asOf : undefined;
   return [
-    `Needs you ${sections.human.length + (requests ?? []).filter(awaitsDecision).length}`,
+    `${DISPATCH_NAMES.asks_waiting_on_you} ${sections.human.length + (requests ?? []).filter(awaitsDecision).length}`,
     ...sections.human.map((row) => inboxAskLine(row, asOf)),
     "",
     `Waiting on agents ${sections.agent.length}`,
     ...sections.agent.map((row) => inboxAskLine(row, asOf)),
     "",
     ...("asOf" in time
-      ? [`Later ${leftOutAt(time.asOf)}`]
+      ? [`Snoozed ${leftOutAt(time.asOf)}`]
       : [
-          `Later ${sections.later.length}`,
+          `Snoozed ${sections.later.length}`,
           ...sections.later.map((row) => inboxAskLine(row, asOf)),
         ]),
     ...(threads === undefined || !("now" in time)

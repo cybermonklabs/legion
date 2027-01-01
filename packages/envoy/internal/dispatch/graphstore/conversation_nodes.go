@@ -99,10 +99,10 @@ type ConversationPermissionError struct{ Kind, ID, From, To string }
 
 func (e *ConversationPermissionError) Error() string {
 	if e.From == "" {
-		return fmt.Sprintf("this credential may not write the %s %s %s: only a credential that holds approve writes one settled", e.Kind, e.ID, e.To)
+		return fmt.Sprintf("this credential may not write the %s %s %s: only a credential that holds approve writes one accepted", KindWord(e.Kind), e.ID, StateWord(e.To))
 	}
-	return fmt.Sprintf("this credential may not move the %s %s from %s to %s: a credential that holds approve settles, unsettles, "+
-		"deletes and restores any of them, and another only deletes a proposal it wrote itself that was never settled, and restores what it deleted", e.Kind, e.ID, e.From, e.To)
+	return fmt.Sprintf("this credential may not move the %s %s from %s to %s: a credential that holds approve accepts any of them, takes the acceptance back, "+
+		"deletes and restores it, and another only deletes a proposal it wrote itself that was never accepted, and restores what it deleted", KindWord(e.Kind), e.ID, StateWord(e.From), StateWord(e.To))
 }
 
 // ConversationMoveError refuses a state no write gives a requirement or a check from the one it
@@ -111,9 +111,9 @@ type ConversationMoveError struct{ Kind, ID, From, To string }
 
 func (e *ConversationMoveError) Error() string {
 	if e.From == "" {
-		return fmt.Sprintf("the store holds no %s %s, so no write moves it to %s", e.Kind, e.ID, e.To)
+		return fmt.Sprintf("the store holds no %s %s, so no write moves it to %s", KindWord(e.Kind), e.ID, StateWord(e.To))
 	}
-	return fmt.Sprintf("the %s %s is %s, and no write moves it to %s", e.Kind, e.ID, e.From, e.To)
+	return fmt.Sprintf("the %s %s is %s, and no write moves it to %s", KindWord(e.Kind), e.ID, StateWord(e.From), StateWord(e.To))
 }
 
 // ConversationLinkError refuses a part_of or a serves from a node IsConversationKind names to a node
@@ -127,7 +127,7 @@ type ConversationLinkError struct{ Kind, ID, Link, ToKind, ToID string }
 
 func (e *ConversationLinkError) Error() string {
 	if e.Link == TupleServes {
-		return fmt.Sprintf("the check %s may serve only a requirement of its issue that is not gone, and %s/%s is none", e.ID, e.ToKind, e.ToID)
+		return fmt.Sprintf("the check %s may serve only a statement of its issue that is not gone, and %s/%s is none", e.ID, e.ToKind, e.ToID)
 	}
 	if e.Kind == KindSupersession {
 		return fmt.Sprintf("a supersession needs as under an ask, a comment or a message of its own issue that every reader "+
@@ -135,8 +135,8 @@ func (e *ConversationLinkError) Error() string {
 	}
 	return fmt.Sprintf("the %s %s needs a source of its own issue, and %s/%s is none: an ask a person answered, a person's comment "+
 		"or message, on a document's text or not, an agent's comment or message a person replied to, a constraint every reader "+
-		"of the issue sees, or for a check a requirement it serves; a deleted comment or message does not count",
-		e.Kind, e.ID, e.ToKind, e.ToID)
+		"of the issue sees, or for a check a statement it serves; a deleted comment or message does not count",
+		KindWord(e.Kind), e.ID, e.ToKind, e.ToID)
 }
 
 var conversationHeldSQL = `
@@ -500,8 +500,8 @@ func queueConversationShape(b *store.WriteBatch, changes []conversationChange) {
 type CheckUnservedError struct{ ID, Requirement string }
 
 func (e *CheckUnservedError) Error() string {
-	return fmt.Sprintf("the check %s stands under the requirement %s, which it does not serve: "+
-		"a check stands under a requirement only one it serves", e.ID, e.Requirement)
+	return fmt.Sprintf("the check %s stands under the statement %s, which it does not serve: "+
+		"a check stands under no statement but one it serves", e.ID, e.Requirement)
 }
 
 // ChecksServingNothingError refuses a write that leaves checks of Issue that are not gone serving
@@ -514,7 +514,7 @@ type ChecksServingNothingError struct {
 }
 
 func (e *ChecksServingNothingError) Error() string {
-	return fmt.Sprintf("the write leaves checks of %s that serve no requirement that is not gone: %s", e.Issue, strings.Join(e.Checks, ", "))
+	return fmt.Sprintf("the write leaves checks of %s that serve no statement that is not gone: %s", e.Issue, strings.Join(e.Checks, ", "))
 }
 
 var checksUnservedSQL = `

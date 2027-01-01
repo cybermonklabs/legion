@@ -7,7 +7,7 @@ import "encoding/json"
 
 var _ = declareTool(900, DispatchTool{
 	Name:        "dispatch_answer",
-	Description: "Answer an open ask only if the person authorized you to answer for them. Use their credential with the person scope. Dispatch refuses pod credentials and credentials limited to approvals. Dispatch records their answer and the session that gave it. Supply options, text, or both. The command refuses approval requests. Have the person review the version on the document page in Dispatch. The answer reaches the ask's current followers. The asking session follows by default.",
+	Description: "Answer an open ask only if the person authorized you to answer for them. Use their credential with the person scope. Dispatch refuses pod credentials and credentials limited to approvals. Dispatch records their answer and the agent that gave it. Supply options, text, or both. The command refuses approval requests. Have the person review the version on the document page in Dispatch. The answer reaches the ask's current followers. The agent that asked follows by default.",
 	Arguments: []ToolField{
 		{Name: "ask", Kind: ToolFieldString, Required: true, Description: "Full ask ID or a dispatch://KEY/ask/<id> or dispatch://PROJECT/artifact/<slug>/ask/<id> link with the full ID."},
 		{Name: "options", Kind: ToolFieldArray, Description: "Copy each selected label from Options in dispatch read, without its description. Give at most one label for a single-choice ask.", Max: new(float64(8)), Item: &ToolField{Kind: ToolFieldString, Required: true, Min: new(float64(1))}},

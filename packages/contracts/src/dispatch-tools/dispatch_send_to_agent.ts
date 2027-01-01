@@ -12,7 +12,7 @@ export function dispatch_send_to_agent() {
     description:
       "Send a message to one agent in its own conversation. Use a credential with the person scope. " +
       "Send once. A pending attempt can still deliver, and a new call can send a duplicate. " +
-      "Check the latest attempt. The session can receive a queued message if it runs again within the time shown. " +
+      "Check the latest attempt. The agent can receive a queued message if it runs again within the time shown. " +
       "Use the returned ID with dispatch read --message <id> to check the conversation and any reply. " +
       "To post on an issue, use dispatch message --issue.",
     arguments: (z) => ({
@@ -28,8 +28,8 @@ export function dispatch_send_to_agent() {
         .enum(["btw", "aside", "steer"])
         .describe(
           "Use btw for a side question with a separate reply, not a work request. On Oh My Pi it cannot use tools. " +
-            "Use aside to add a note alongside the session's work or steer to direct it. The host may accept either as user input. " +
-            "Use a mode the target session advertises. Dispatch does not fall back to another delivery mode."
+            "Use aside to add a note alongside the agent's work or steer to direct it. The host may accept either as user input. " +
+            "Use a mode the target agent advertises. Dispatch does not fall back to another delivery mode."
         ),
       in_reply_to: z
         .string()

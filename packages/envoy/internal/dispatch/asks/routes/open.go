@@ -292,7 +292,7 @@ func askKind(value string) (string, error) {
 	case "approval":
 		return "", apicode.Refuse(apicode.AskKindInput, "approval asks are server-created only")
 	case "action":
-		return "", apicode.Refuse(apicode.AskKindInput, "the action ask kind was removed; open a question with the options you want, such as Done / Can't")
+		return "", apicode.Refuse(apicode.AskKindInput, "the action ask kind was removed; open an ask with the options you want, such as Done / Can't")
 	}
 	return "", apicode.Refuse(apicode.AskKindInput, "ask kind must be question")
 }

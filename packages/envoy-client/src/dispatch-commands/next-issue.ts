@@ -15,7 +15,7 @@ export async function nextIssueCommand(context: CommandContext): Promise<Dispatc
     .filter((issue) => issue.eligible && !waitingOnAsk.has(issue.key))
     .map((issue) => issue.key);
   if (candidates.length === 0) {
-    const notice = `No todo issue in ${project} is free of open asks and unfinished blockers.`;
+    const notice = `No todo issue in ${project} is free of open asks and of issues it needs that are not done.`;
     return printsJson(args)
       ? {
           text: JSON.stringify({ order: [] }, null, 2),

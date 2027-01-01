@@ -43,14 +43,14 @@ func (b *batch) madeAddress(field, address, kind string) (string, error) {
 	}
 	made := b.made[n-1]
 	if kind != "" && made.kind != kind {
-		return "", refuse(apicode.NodeOperationInput, "%s names %q, the %s op %d made, and takes only a %s", field, address, made.kind, n, kind)
+		return "", refuse(apicode.NodeOperationInput, "%s names %q, the %s op %d made, and takes only a %s", field, address, graphstore.KindWord(made.kind), n, graphstore.KindWord(kind))
 	}
 	return Address(made.kind, made.id), nil
 }
 
 func (b *batch) parseSource(key nodeKey, address string) (nodeKey, error) {
 	if address == "" {
-		return nodeKey{}, refuse(apicode.NodeOperationInput, "the %s needs under, the address of its source", key.kind)
+		return nodeKey{}, refuse(apicode.NodeOperationInput, "the %s needs under, the address of its source", graphstore.KindWord(key.kind))
 	}
 	if node, ok := b.treeNode(address); ok {
 		return node, nil

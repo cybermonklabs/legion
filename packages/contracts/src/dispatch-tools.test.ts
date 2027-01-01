@@ -1888,7 +1888,7 @@ describe("dispatchToolSpecs", () => {
       const parsed = schema.safeParse(call);
       expect(parsed.success, JSON.stringify(call)).toBe(false);
       expect(parsed.error?.issues.map((issue) => issue.message)).toEqual([
-        "Name exactly one of comment and issue: comment for the sessions that follow a comment thread, issue for the sessions subscribed to an issue.",
+        "Name exactly one of comment and issue: comment for the agents that follow a comment thread, issue for the agents subscribed to an issue.",
       ]);
     }
   });

@@ -27,6 +27,7 @@ import {
   POINTER_KINDS,
 } from "@legion/contracts";
 import type { ReferenceDirectionV2, ReferenceSummaryV2 } from "@legion/contracts/dispatch-api-v2";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { actorText, deletedMark, withEditedMark } from "../actor-text";
 import { askAnswerText, textHead } from "../ask-answer";
 import { commandLine } from "../dispatch-command";
@@ -34,6 +35,7 @@ import type { DispatchClient } from "../dispatch-http";
 import { dispatchIssueRef } from "../dispatch-owner";
 import { humanEditHead } from "../human-edit";
 import { nodeChangeHead } from "../node-change";
+import { coverageGapWords, nodeKindWord } from "../stored-words";
 import { LEFT_OUT, leftOutAt, orLeftOut, type ReadCut } from "./as-of";
 import { approvalLine, documentListLines } from "./document-targets";
 import { indexOwedLines } from "./index-owed";
@@ -41,9 +43,9 @@ import { linkFor } from "./links";
 import {
   type EdgeDirection,
   edgeLine,
+  edgeWords,
   graphReferences,
   graphSectionLines,
-  inboundWords,
 } from "./render-graph";
 
 function componentsLine(components: IssueComponents, asOf: string | undefined): string {
@@ -209,10 +211,10 @@ export function routeText(
     live: routeHeldBySession(issue) && holder !== null ? ` (held by ${holderLabel})` : "",
     holder_unresponsive: issue.route.startsWith("role:")
       ? ` (its holder${holderLabel === null ? "" : ` ${holderLabel}`} is unresponsive: messages wait for it)`
-      : " (that session is unresponsive: messages wait for it)",
+      : " (that agent is unresponsive: messages wait for it)",
     no_holder: issue.route.startsWith("role:")
       ? " (nobody holds it right now)"
-      : " (that session is not running right now)",
+      : " (that agent is not running right now)",
     unknown:
       issue.route_status_reason === "refilling"
         ? " (the Envoy listener's agent list is refilling, so whether it reaches anyone is unknown; try again in a moment)"
@@ -225,7 +227,8 @@ export function routeText(
 export function progressText(progress: IssueProgress | undefined, sep: string): string {
   if (progress === undefined) return "";
   const parts: string[] = [];
-  if (progress.tasks !== null) parts.push(`tasks ${progress.tasks.done}/${progress.tasks.total}`);
+  if (progress.tasks !== null)
+    parts.push(`checklist ${progress.tasks.done}/${progress.tasks.total}`);
   if (progress.children !== null) {
     parts.push(`children ${progress.children.done}/${progress.children.total}`);
   }
@@ -357,8 +360,8 @@ export function referenceLinkLine({ kinds, node, via }: ReferenceLink, near: "vi
     node.deleted_at == null
       ? withEditedMark(address, node.edited_at)
       : `${address} · ${deletedMark(node.deleted_at, node.deleted_by)}`;
-  const words = near === "to" ? inboundWords(kinds ?? []) : (kinds ?? []).join(",");
-  return `- ${words} ${node.kind} ${target} · ${near} ${via.kind} ${via.id}`;
+  const words = edgeWords(kinds ?? [], near === "to" ? "in" : "out");
+  return `- ${words} ${nodeKindWord(node.kind)} ${target} · ${near} ${via.kind} ${via.id}`;
 }
 
 interface ReferenceRow extends ReferenceLink {
@@ -521,7 +524,7 @@ export function issueSummary(
     `Status: ${issue.status}`,
     `Assignee: ${issue.assignee ?? "unassigned"}`,
     `Claimed by: ${issue.claim === null ? "nobody" : claimText(issue.claim, agents, { read: issue, asOf })}`,
-    ...(priority === undefined ? [] : [`Priority: ${priority}`]),
+    ...(priority === undefined ? [] : [`${DISPATCH_NAMES.priority_level}: ${priority}`]),
     `Labels: ${labels.length === 0 ? "none" : labels.join(", ")}`,
     componentsLine(issue.components, asOf),
     advancesLine(issue),
@@ -535,14 +538,14 @@ export function issueSummary(
     ...(typeof coverage === "string"
       ? [`Coverage: ${coverage}`]
       : [
-          ...(coverage.gaps ?? []).map((gap) => `Coverage: ${gap}`),
+          ...(coverage.gaps ?? []).map((gap) => `Coverage: ${coverageGapWords(gap)}`),
           ...indexOwedLines(coverage.index_owed),
         ]),
     "External links:",
     ...(links.length === 0
       ? ["- none"]
       : links.map((link) => `- ${link.url}${link.kind === undefined ? "" : ` (${link.kind})`}`)),
-    "Documents:",
+    "Artifacts:",
     ...documentListLines(issue.artifacts ?? [], asOf),
     "Open asks:",
     ...(asks.length === 0

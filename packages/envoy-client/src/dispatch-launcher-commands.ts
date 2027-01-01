@@ -12,9 +12,9 @@ export const LAUNCHER_COMMANDS = [
   },
   {
     name: TASK_START_COMMAND,
-    sentence: "Read this session's task assignment from Dispatch",
+    sentence: "Read your task assignment from Dispatch",
     help: () =>
-      "dispatch task start\n\nRead this session's task assignment from Dispatch.\nPrints the task text to stdout on success.\nWrites task.json to the saved directory.\nRequires ENVOY_LAUNCHER_SOCKET.",
+      "dispatch task start\n\nRead your task assignment from Dispatch.\nPrints the task text to stdout on success.\nWrites task.json to the saved directory.\nRequires ENVOY_LAUNCHER_SOCKET.",
   },
   {
     name: DECLARE_WAIT_COMMAND,

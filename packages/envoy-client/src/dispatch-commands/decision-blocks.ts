@@ -33,8 +33,8 @@ export interface OpenDecisionBlockRefusal {
   readonly remedy: string;
 }
 
-export const OPEN_BLOCK_ASK_THE_HUMAN =
-  "Tell the human which block is open and ask them to answer it or to waive it.";
+export const OPEN_BLOCK_ASK_THE_PERSON =
+  "Tell the person which block is open and ask them to answer it or to waive it.";
 
 const SETTLES_ON_ITS_OWN = "it settles into a version on its own in about two seconds";
 
@@ -255,13 +255,13 @@ export async function refuseRemovingOpenDecisionBlocks(
   const asks = await blockAsks(client, resolved, "open");
   const open = asks.filter((ask) => removed.has(ask.block_id));
   if (open.length === 0) return;
-  const [what, question] =
+  const [what, asked] =
     open.length === 1
-      ? ["an ask block whose ask is", "question"]
-      : [`${open.length} ask blocks whose asks are`, "questions"];
+      ? ["an ask block whose ask is", "ask"]
+      : [`${open.length} ask blocks whose asks are`, "asks"];
   throw new Error(
     [
-      `dispatch ${commandName(tool)} was not called: it would remove ${what} still open, and the human's ${question} would leave their Inbox unanswered.`,
+      `dispatch ${commandName(tool)} was not called: it would remove ${what} still open, and the person's ${asked} would leave their Inbox unanswered.`,
       ...open.map(
         (ask) => `- ${JSON.stringify(ask.question)} (block ${ask.block_id}, ask ${ask.id})`
       ),

@@ -37,7 +37,7 @@ export function dispatch_comment() {
       under: z
         .string()
         .describe(
-          "Pass the dispatch:// address of the issue, or of an ask, comment, message, requirement or check of it, to write under that node of the issue's conversation tree: under an ask, comment or message the comment is a reply."
+          "Pass the dispatch:// address of the issue, or of an ask, comment, message, statement or check of it, to write under that node of the issue's conversation tree: under an ask, comment or message the comment is a reply."
         )
         .optional(),
       after: z
@@ -74,7 +74,7 @@ export function dispatch_comment() {
             "or a reference: dispatch://KEY/comment/<id> or dispatch://PROJECT/artifact/<document>/comment/<id>. " +
             "Add #b-<block id> to a reference to reply to a passage. " +
             "Give a whole ID without issue, project, artifact, quote or ref to post in that comment's conversation, including a direct conversation. " +
-            "Replies can reach thread participants and the issue's routed session. Use --reply-to-ask to reply directly to an ask."
+            "Replies can reach thread participants and the issue's routed agent. Use --reply-to-ask to reply directly to an ask."
         )
         .optional(),
       reply_to_ask: z
@@ -92,7 +92,7 @@ export function dispatch_comment() {
         .enum(["agent", "human"])
         .describe(
           "With --reply-to-ask on an open ask, use agent to wait on the agent or human (the default) to wait on the person. " +
-            "Neither changes an active snooze. The ask stays under Snoozed in the web Inbox and Later in dispatch inbox. " +
+            "Neither changes an active snooze. The ask stays under Snoozed in the web Inbox and in dispatch inbox. " +
             "If a new version moved an approval request to you, only dispatch request-approval returns it to the person."
         )
         .optional(),

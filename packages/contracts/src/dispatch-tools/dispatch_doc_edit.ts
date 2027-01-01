@@ -31,7 +31,7 @@ export function dispatch_doc_edit() {
       "Use retype to change a paragraph or typed block to a supported typed block. " +
       "Use delete_row or delete_column with a table ID and zero-based index from dispatch doc-read --blocks. " +
       "The table keeps its ID. Dispatch refuses removal of cells with open asks or unresolved comments. Resolve them first. " +
-      "Dispatch refuses removal or retyping of open ask blocks. A session without the person scope also gets ANSWERED_ASK_KEPT for an answered block. Keep the answer in the document.\n\n" +
+      "Dispatch refuses removal or retyping of open ask blocks. An agent without the person scope also gets ANSWERED_ASK_KEPT for an answered block. Keep the answer in the document.\n\n" +
       `${ASK_BLOCK_FORM}\n\n` +
       "Each operation sees the previous operations' changes. A block delete removes its original descendants but keeps blocks inserted or moved there earlier in the batch. " +
       "If the block field names a block deleted earlier by ID, INVALID_OP identifies that delete. Reorder only if that still makes the intended edit. " +
@@ -62,7 +62,7 @@ export function dispatch_doc_edit() {
       "The first five new asks share up to five seconds for related-item checks. Later asks report no check, not no matches. " +
       "If a search by meaning runs out of time, the dispatch command runs those checks once more, for up to five seconds together and writing nothing, and shows each list that was searched by meaning. " +
       "Use {#id} block IDs of at most 256 bytes. Dispatch stores longer IDs but cannot resolve references to them. " +
-      `Put requirements, design and decisions in the spec. Record progress separately and put work in the plan, an issue or an ask. ${SPEC_WRITING_POINTER}`,
+      `Put statements, design and decisions in the spec. Record progress separately and put work in the plan, an issue or an ask. ${SPEC_WRITING_POINTER}`,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z.string().describe("Project key owning the document.").optional(),
@@ -84,7 +84,7 @@ export function dispatch_doc_edit() {
                 .describe(
                   "Quote text as rendered for replace or delete. Use balanced inline Markdown to name formatting. After '# ', quote the whole heading at any level. " +
                     "If a quote starting with a list marker like '- ' or '5. ' finds no literal match, match the start of an item of that list kind. " +
-                    "The item number does not matter. A checkbox must match the task's state. Quote within one block or cell. Edit multiple cells with one operation per cell. " +
+                    "The item number does not matter. A checkbox must match the item's state. Quote within one block or cell. Edit multiple cells with one operation per cell. " +
                     "Use block to delete a whole block. Deleting a cell's full text leaves the cell. " +
                     "Deleting a list item's full text can keep its nested items. Match the list marker to delete the item and its nested items. " +
                     "Dispatch removes a list when no items remain."
@@ -96,7 +96,7 @@ export function dispatch_doc_edit() {
                   'Give each replace op, find and with, plus optional occurrence. On REPLACE_FIELDS, supply with and remove extra keys. Use "" to delete the match. A nonempty value that renders no text is refused. An emptied paragraph stays if it is the only child of a list item, quote, typed block or footnote.\n\n' +
                     "In a code block, give literal code. A read omits trailing line breaks. Elsewhere give Markdown. Carriage returns and CRLF become line feeds. One paragraph replaces just the match in its block. Other Markdown replaces the match with blocks and keeps none of the matching text's inline formatting. Use one replace for multiple paragraphs or a list.\n\n" +
                     "Use one line of replacement text in a heading or table cell. These blocks cannot hold other blocks or hard line breaks. In a cell's replacement text, write | unescaped, including in code. Code with an odd number of backslashes immediately before | is refused. If a typed block cannot hold the replacement blocks, edit its text alone. Insert the blocks beside its own block:<id>.\n\n" +
-                    "Escape prose that starts like a Markdown block, for example '4\\. Design'. A marker that repeats the target block's kind is refused, except in a heading rename or list-marker match. For a heading rename, include a heading marker in find. To change the level, name its actual level instead of using the generic '# ' selector. For a list-marker match, you can repeat the marker and supply new text. A marker alone is refused. To set a task checkbox, match from the start of the item text and begin with '[x] ' or '[ ] '. In other text those prefixes stay literal.\n\n" +
+                    "Escape prose that starts like a Markdown block, for example '4\\. Design'. A marker that repeats the target block's kind is refused, except in a heading rename or list-marker match. For a heading rename, include a heading marker in find. To change the level, name its actual level instead of using the generic '# ' selector. For a list-marker match, you can repeat the marker and supply new text. A marker alone is refused. To set a checkbox, match from the start of the item text and begin with '[x] ' or '[ ] '. In other text those prefixes stay literal.\n\n" +
                     "A literal match inside a block takes priority over Markdown. The occurrence field does not switch to markup matches. " +
                     "A literal find of '2*3*4' replaces the text without removing surrounding italics. " +
                     "When find matches by markup instead, with controls the matched span's formatting. " +

@@ -459,7 +459,7 @@ func tokenScopes(w http.ResponseWriter, r *http.Request, actor model.Actor, requ
 	}
 	if slices.Contains(scopes, model.ScopeApprove) && !slices.Contains(scopes, model.ScopePerson) {
 		core.WriteError(w, r, apicode.TokenScopesInput, fmt.Sprintf(
-			"a token holding %s holds %s too: settling what a person settles needs a credential that acts as that person",
+			"a token holding %s holds %s too: accepting or approving what a person decides needs a credential that acts as that person",
 			model.ScopeApprove, model.ScopePerson))
 		return nil, false
 	}

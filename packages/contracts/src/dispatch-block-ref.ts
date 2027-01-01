@@ -238,7 +238,7 @@ export function blockPointersProblem(
       !(allowRequirementNodes && isRequirementNodeAddress(value))
     ) {
       if (allowRequirementNodes) {
-        return `${JSON.stringify(value)} is not a block reference as Dispatch writes one: ${BLOCK_REFERENCE_FORMS}, nor a requirement of an issue's conversation tree: dispatch://requirement/<uuid>, the uuid in lower case`;
+        return `${JSON.stringify(value)} is not a block reference as Dispatch writes one: ${BLOCK_REFERENCE_FORMS}, nor a statement of an issue's conversation tree: dispatch://requirement/<uuid>, the uuid in lower case`;
       }
       if (allowIssueNeeds) {
         return `${JSON.stringify(value)} must name a canonical document block, issue, or default task (dispatch://<ISSUE>/tasks/default/<task>)`;

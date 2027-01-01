@@ -243,7 +243,7 @@ func TestARefusalOfAParentOrAPriorityNamesNoHiddenIssue(t *testing.T) {
 			t.Errorf("a clear of %s by %v answers %d, want 403", issue, fields, patched.Code)
 		}
 		said = patched.Body.String()
-		if !strings.Contains(said, "would take priority 0 from "+from+",") {
+		if !strings.Contains(said, "would take P0 from "+from+",") {
 			t.Errorf("a clear of %s by %v is refused by %s, want it to name %s", issue, fields, said, from)
 		}
 		return said

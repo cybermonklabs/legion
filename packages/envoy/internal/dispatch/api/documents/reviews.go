@@ -434,7 +434,7 @@ func ApprovalSummaryOf(sent *string) (string, error) {
 	}
 	summary := strings.TrimSpace(pmdoc.LineFeeds(*sent))
 	if summary == "" {
-		return "", core.Errorf(apicode.SummaryInput, "summary is blank; say what the human is approving, or omit it")
+		return "", core.Errorf(apicode.SummaryInput, "summary is blank; say what the person is approving, or omit it")
 	}
 	return summary, nil
 }

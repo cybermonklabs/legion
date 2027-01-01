@@ -52,7 +52,7 @@ export function dispatch_ask() {
       under: z
         .string()
         .describe(
-          "Pass the dispatch:// address of the issue, or of an ask, comment, message, requirement or check of it, to write the ask under that node of the issue's conversation tree."
+          "Pass the dispatch:// address of the issue, or of an ask, comment, message, statement or check of it, to write the ask under that node of the issue's conversation tree."
         )
         .optional(),
       after: z

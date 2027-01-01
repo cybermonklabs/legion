@@ -276,18 +276,19 @@ async function run(argv: readonly string[]): Promise<{
 describe("the command prints the priority an issue takes, and where it comes from", () => {
   test("dispatch read prints an inherited priority with its issue, an own one alone, and none for none", async () => {
     for (const [key, reading, line] of [
-      ["ACME-2", "a P0 it takes from ACME-1", "Priority: P0 (from ACME-1)"],
-      ["ACME-3", "a P2 of its own", "Priority: P2"],
+      ["ACME-2", "a P0 it takes from ACME-1", "Priority level: P0 (from ACME-1)"],
+      ["ACME-3", "a P2 of its own", "Priority level: P2"],
       ["ACME-4", "no priority on its chain", undefined],
-      ["ACME-5", "an older Dispatch's own P1, with no resolved_priority", "Priority: P1"],
+      ["ACME-5", "an older Dispatch's own P1, with no resolved_priority", "Priority level: P1"],
     ] as const) {
       const { code, stdout, stderr } = await run(["read", "--issue", key]);
 
       expect(code, `${key}: ${stderr}${stdout}`).toBe(0);
-      const printed = stdout.split("\n").filter((text) => text.startsWith("Priority:"));
-      expect(printed, `the Priority line dispatch read prints for ${key}, ${reading}`).toEqual(
-        line === undefined ? [] : [line]
-      );
+      const printed = stdout.split("\n").filter((text) => text.startsWith("Priority level:"));
+      expect(
+        printed,
+        `the priority level line dispatch read prints for ${key}, ${reading}`
+      ).toEqual(line === undefined ? [] : [line]);
     }
   });
 

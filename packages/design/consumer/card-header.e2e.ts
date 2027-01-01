@@ -471,7 +471,7 @@ test("priority is pressable even on a closed card; urgency is the open card's na
 }) => {
   let card = await open(page, 1440);
   const priority = (target: Locator) =>
-    target.getByRole("combobox", { name: /Priority of CORE-1/ });
+    target.getByRole("combobox", { name: /Priority level of CORE-1/ });
   const picker = page.getByRole("listbox");
   await expect(place(card, "urgency").getByRole("img", { name: "Urgency: High" })).toBeVisible();
   await expect(priority(card).locator("[data-priority-chevron]")).toBeVisible();
@@ -490,7 +490,7 @@ test("inherited priority names and links its source and selecting Unset leaves i
   page,
 }) => {
   const card = await open(page, 1440, "closed&priority=inherited");
-  const priority = card.getByRole("combobox", { name: "Priority of CORE-1: P0" });
+  const priority = card.getByRole("combobox", { name: "Priority level of CORE-1: P0" });
   const source = place(card, "urgency").getByRole("link", { name: "CORE-2" });
   await expect(priority).toHaveText("P0");
   await expect(source).toBeVisible();
@@ -519,28 +519,28 @@ test("an inherited source without a destination is visible as text, not a link",
 
 test("pending Unset keeps the prior priority and leaves the picker available", async ({ page }) => {
   const card = await open(page, 1440, "outside&priority=pending");
-  const priority = card.getByRole("combobox", { name: "Priority of CORE-1: P1" });
+  const priority = card.getByRole("combobox", { name: "Priority level of CORE-1: P1" });
   await priority.press("Enter");
   await page.getByRole("option", { name: "Unset" }).click();
   await expect(priority).toHaveAttribute("aria-busy", "true");
   await expect(priority).toHaveCSS("opacity", "0.5");
   await priority.press("Enter");
   await expect(page.getByRole("listbox")).toBeVisible();
-  await expect(priority).toHaveAccessibleName("Priority of CORE-1: P1");
+  await expect(priority).toHaveAccessibleName("Priority level of CORE-1: P1");
 });
 
 test("failed Unset keeps the prior priority, shows the refusal and can be retried", async ({
   page,
 }) => {
   const card = await open(page, 1440, "outside&priority=retry");
-  const priority = card.getByRole("combobox", { name: /Priority of CORE-1/ });
+  const priority = card.getByRole("combobox", { name: /Priority level of CORE-1/ });
   await priority.press("Enter");
   await page.getByRole("option", { name: "Unset" }).click();
-  await expect(priority).toHaveAccessibleName("Priority of CORE-1: P1");
+  await expect(priority).toHaveAccessibleName("Priority level of CORE-1: P1");
   const failure = card.getByRole("alert");
-  await expect(failure).toContainText("Could not update the priority of CORE-1.");
+  await expect(failure).toContainText("Could not update the priority level of CORE-1.");
   await failure.getByRole("button", { name: "Retry" }).click();
-  await expect(priority).toHaveAccessibleName("Priority of CORE-1: No priority");
+  await expect(priority).toHaveAccessibleName("Priority level of CORE-1: No priority level");
   await expect(failure).toHaveCount(0);
 });
 

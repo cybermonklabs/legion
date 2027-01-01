@@ -42,7 +42,7 @@ import { bearerCredential } from "../bearer";
 import { cliRefusals } from "../dispatch-cli";
 import { closeAccount } from "../dispatch-commands/failures";
 import { linkFor } from "../dispatch-commands/links";
-import { edgeLine, graphSectionLines, inboundWords } from "../dispatch-commands/render-graph";
+import { edgeLine, edgeWords, graphSectionLines } from "../dispatch-commands/render-graph";
 import { withWriteRecipients } from "../dispatch-commands/results";
 import { uploadIsDocument } from "../dispatch-commands/upload-checks";
 import type { ExecFn } from "../dispatch-cwd";
@@ -1546,9 +1546,9 @@ describe("executeDispatchTool", () => {
       );
 
     expect(await said({ state: "queued" })).toBe(
-      "that session is stopped, so its delivery is queued: it gets the message if it runs again within 72 hours"
+      "that agent is stopped, so its delivery is queued: it gets the message if it runs again within 72 hours"
     );
-    expect(await said({ state: "sent" })).toBe("it reached that session as aside");
+    expect(await said({ state: "sent" })).toBe("it reached that agent as aside");
     expect(await said({ state: "pending" })).toBe("its delivery is still on its way");
     expect(await said({ state: "failed", error: "no live session" })).toBe(
       "its delivery failed: no live session"
@@ -2525,7 +2525,7 @@ describe("executeDispatchTool", () => {
     expect(failure).toMatchObject({ code: "REPLY_FORBIDDEN", status: 403 });
     expect(messageFor(failure)).toContain(words);
     expect(messageFor(failure)).toContain(
-      "dispatch comment --reply-to answers a direct post only for the session it was sent to, and this call runs as session ses_reader"
+      "dispatch comment --reply-to answers a direct post only for the agent it was sent to, and this call runs as session ses_reader"
     );
   });
 
@@ -2543,7 +2543,7 @@ describe("executeDispatchTool", () => {
 
     expect(dispatch.calls).toEqual([{ method: "GET", path: `/api/v1/comments/${NAMED_COMMENT}` }]);
     expect(messageFor(failure)).toBe(
-      "dispatch comment --reply-to answers a direct post only for the session it was sent to, and this call names no session"
+      "dispatch comment --reply-to answers a direct post only for the agent it was sent to, and this call names no session"
     );
   });
 
@@ -3334,7 +3334,7 @@ describe("executeDispatchTool", () => {
     });
     expect(result.text).toBe(
       "Created project CORE (Core) at 2026-10-11T00:00:00Z: http://dispatch.test/projects/CORE\n" +
-        "Its unowned work lands on alice@example.com: a question without an explicit recipient on an issue nobody holds reaches them."
+        "Its unowned work lands on alice@example.com: an ask without an explicit recipient on an issue nobody holds reaches them."
     );
     expect(result.details).toEqual({
       project: "CORE",
@@ -3490,7 +3490,7 @@ describe("executeDispatchTool", () => {
       text: [
         "2 unanswered asks you authored on active issues and project documents.",
         "",
-        "Waiting on human (1):",
+        "Waiting on person (1):",
         `- 1m 5s · P0 · LEGION-1: Reminder · asked of alice@example.com · ${releaseQuestion} · http://dispatch.test/issues/LEGION-1/asks/ask-1`,
         "",
         "Waiting on agent (1):",
@@ -3537,7 +3537,7 @@ describe("executeDispatchTool", () => {
       })
     ).resolves.toEqual({
       text: [
-        "There are no unanswered asks for this session.",
+        "You have no unanswered asks.",
         "Scope: active open asks you authored on open issues and project documents.",
       ].join("\n"),
       details: {
@@ -3644,7 +3644,7 @@ describe("executeDispatchTool", () => {
       [
         "1 unanswered ask on the CORE project's active issues and documents, whoever authored them.",
         "",
-        "Waiting on human (1):",
+        "Waiting on person (1):",
         "- 2h · CORE / Runbook · asked of dana@example.com · Which region? · http://dispatch.test/projects/CORE/documents/runbook?ask=ask-3",
         "",
         "Waiting on agent (0):",
@@ -4012,7 +4012,7 @@ describe("executeDispatchTool", () => {
   // If this test fails because it is brittle, delete it.
   test("a refused dispatch_claim reaches the caller with the code it must act on", async () => {
     const refusal =
-      "session session-two (worker session-two) claimed this issue at 2026-09-24T06:00:00Z and is still running; ask that session to release it, or a human can force the claim";
+      "session session-two (worker session-two) claimed this issue at 2026-09-24T06:00:00Z and is still running; ask that agent to release it, or a person can force the claim";
     const fetchImpl = async (_url: RequestInfo | URL): Promise<Response> =>
       new Response(JSON.stringify({ code: "ISSUE_CLAIMED", error: refusal }), {
         status: 409,
@@ -4720,9 +4720,7 @@ describe("executeDispatchTool", () => {
       route_status: "no_holder",
       route_holder: null,
     });
-    expect(gone.text).toContain(
-      "Route: session:ses-gone (that session is not running right now)\n"
-    );
+    expect(gone.text).toContain("Route: session:ses-gone (that agent is not running right now)\n");
     const blind = await read({
       route: "role:sre",
       route_status: "unknown",
@@ -4864,7 +4862,7 @@ describe("executeDispatchTool", () => {
       requirements: [],
       gaps: ["the spec marks no requirements"],
     });
-    expect(unmarked).toContain("Coverage: the spec marks no requirements\nExternal links:");
+    expect(unmarked).toContain("Coverage: the spec marks no statements\nExternal links:");
 
     for (const [more, others] of [
       [1, "The index of 1 other document is behind its text"],
@@ -7995,9 +7993,9 @@ describe("executeDispatchTool", () => {
       });
 
     const set = await run(1);
-    expect(set.text).toContain("priority -> P1");
+    expect(set.text).toContain("priority level -> P1");
     const cleared = await run(null);
-    expect(cleared.text).toContain("priority cleared");
+    expect(cleared.text).toContain("priority level cleared");
     expect(patches).toEqual([
       expect.objectContaining({ priority: 1 }),
       expect.objectContaining({ priority: null }),
@@ -12271,13 +12269,13 @@ describe("executeDispatchTool", () => {
     };
 
     const advice =
-      "Mark each requirement the spec states with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts.";
+      "Mark each statement of the spec with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts.";
     expect(await request(["r1 has no check", "r3 has no check"])).toEndWith(
       `\nCoverage of spec.md: r1 has no check. r3 has no check. ${advice}`
     );
     const unmarked = await request(["the spec marks no requirements"]);
     expect(unmarked).toStartWith("Approval requested for spec.md");
-    expect(unmarked).toEndWith(`\nCoverage of spec.md: the spec marks no requirements. ${advice}`);
+    expect(unmarked).toEndWith(`\nCoverage of spec.md: the spec marks no statements. ${advice}`);
     expect(await request([])).not.toContain("Coverage of spec.md");
     const behind = await request([], {
       index_owed: {
@@ -12290,17 +12288,17 @@ describe("executeDispatchTool", () => {
     const unread = await request([], { coverage_unread: true });
     expect(unread).toStartWith("Approval requested for spec.md");
     expect(unread).toEndWith(
-      "\nCoverage of spec.md: unread. Dispatch could not read what the spec's requirements lack, so no line here says there is no gap; the request is recorded either way. Read the coverage again with dispatch read --issue, and mark each requirement the spec states with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts."
+      "\nCoverage of spec.md: unread. Dispatch could not read what the spec's statements lack, so no line here says there is no gap; the request is recorded either way. Read the coverage again with dispatch read --issue, and mark each statement of the spec with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts."
     );
     expect(await request(["r1 has no check"], {}, false)).toEndWith(
       `\nCoverage of spec.md: r1 has no check. ${advice}`
     );
     const tree = await request(["the spec marks no requirements"], {}, true);
-    expect(tree).toEndWith("\nCoverage of spec.md: the spec marks no requirements.");
+    expect(tree).toEndWith("\nCoverage of spec.md: the spec marks no statements.");
     expect(tree).not.toContain("requirement block");
     const treeUnread = await request([], { coverage_unread: true }, true);
     expect(treeUnread).toEndWith(
-      "\nCoverage of spec.md: unread. Dispatch could not read what the spec's requirements lack, so no line here says there is no gap; the request is recorded either way. Read the coverage again with dispatch read --issue."
+      "\nCoverage of spec.md: unread. Dispatch could not read what the spec's statements lack, so no line here says there is no gap; the request is recorded either way. Read the coverage again with dispatch read --issue."
     );
     expect(treeUnread).not.toContain("requirement block");
   });
@@ -12361,7 +12359,7 @@ describe("executeDispatchTool", () => {
     });
 
     expect(result.text).toStartWith(
-      "The approval request for spec.md (document id artifact-42) at version 3 (ask ask-8) already waits on the human, so this call changed nothing: nothing since it last reached the human (a newer version, a human's reply in its thread, or your progress note) left it waiting on you."
+      "The approval request for spec.md (document id artifact-42) at version 3 (ask ask-8) already waits on the person, so this call changed nothing: nothing since it last reached the person (a newer version, a person's reply in its thread, or your progress note) left it waiting on you."
     );
     expect(result.text).not.toContain("Approval requested");
     expect(result.text).toContain(
@@ -12542,7 +12540,7 @@ describe("executeDispatchTool", () => {
       );
       const lines = refusal.split("\n");
       expect(lines.slice(0, 4)).toEqual([
-        "dispatch request-approval was not called: spec.md (version 4) has 4 open ask blocks. Approving the document means agreeing to every point in it, and an open block is a question the human has not decided yet.",
+        "dispatch request-approval was not called: spec.md (version 4) has 4 open ask blocks. Approving the document means agreeing to every point in it, and an open block is an ask the person has not decided yet.",
         '- "Question of b-1?" (block b-1, ask ask-b-1)',
         "- block b-2, whose ask Dispatch has not opened yet",
         "- block b-3, which version 4 does not hold yet",
@@ -12551,7 +12549,7 @@ describe("executeDispatchTool", () => {
       expect(cliRefusals(refusal)).toEqual([{ line: lines[0], command: "request-approval" }]);
       expect(lines[4]).toContain("answered but still open in version 4");
       expect(lines[4]).not.toContain("doc-edit");
-      expect(refusal).toContain("even when a human asked for it");
+      expect(refusal).toContain("even when a person asked for it");
       expect(refusal).toContain("ask them to answer it or to waive it");
       expect(refusal).toContain(
         "Dispatch records its state, and who answered and when, on the block's opening line, which settles into a version on its own about two seconds later and changes no word of the text"
@@ -13001,7 +12999,7 @@ describe("executeDispatchTool", () => {
         (error: Error) => error.message
       );
       expect(refusal.split("\n").slice(0, 2)).toEqual([
-        "dispatch request-approval was not called: spec.md (version 4) has 1 open ask block. Approving the document means agreeing to every point in it, and an open block is a question the human has not decided yet.",
+        "dispatch request-approval was not called: spec.md (version 4) has 1 open ask block. Approving the document means agreeing to every point in it, and an open block is an ask the person has not decided yet.",
         '- "Question of b-1?" (block b-1, ask ask-b-1)',
       ]);
       expect(posts).toEqual([]);
@@ -13118,7 +13116,7 @@ describe("executeDispatchTool", () => {
         (error: Error) => error.message
       );
       expect(refusal.split("\n").slice(0, 2)).toEqual([
-        "dispatch request-approval was not called: spec.md (version 4) has 1 open ask block. Approving the document means agreeing to every point in it, and an open block is a question the human has not decided yet.",
+        "dispatch request-approval was not called: spec.md (version 4) has 1 open ask block. Approving the document means agreeing to every point in it, and an open block is an ask the person has not decided yet.",
         '- "Question of b-1?" (block b-1, ask ask-b-1)',
       ]);
       expect(refusal).not.toContain("block b-2");
@@ -13240,7 +13238,7 @@ describe("executeDispatchTool", () => {
         (error: Error) => error.message
       );
       expect(refusal.split("\n").slice(0, 2)).toEqual([
-        "dispatch request-approval was not called: spec.md (version 4) has 1 open ask block. Approving the document means agreeing to every point in it, and an open block is a question the human has not decided yet.",
+        "dispatch request-approval was not called: spec.md (version 4) has 1 open ask block. Approving the document means agreeing to every point in it, and an open block is an ask the person has not decided yet.",
         '- "Question of b-1?" (block b-1, ask ask-b-1), answered but still open in version 4: it settles into a version on its own in about two seconds; wait for that version',
       ]);
       expect(refusal).not.toContain("block b-2");
@@ -13360,7 +13358,7 @@ describe("executeDispatchTool", () => {
       ]) {
         const { outcome, reads, edits } = edit(ops);
         expect((await outcome).split("\n")).toEqual([
-          "dispatch doc-edit was not called: it would remove an ask block whose ask is still open, and the human's question would leave their Inbox unanswered.",
+          "dispatch doc-edit was not called: it would remove an ask block whose ask is still open, and the person's ask would leave their Inbox unanswered.",
           '- "Where should the nightly file be written?" (block b-1, ask ask-b-1)',
           "An answered ask block stays in its document (an agent's removal or retype of one is refused 409 ANSWERED_ASK_KEPT); only a resolved one may be removed. While an ask is open, reword its block with replace, relocate it with move, or change its question, options, urgency or multiple with dispatch edit-ask if you asked it; each keeps it.",
         ]);
@@ -13877,7 +13875,7 @@ describe("executeDispatchTool", () => {
     });
 
     expect(result.text).toBe(
-      "# Spec\n\nApproval: approved v2 by sjawhar, changed since (now v4) - request approval again once the human has agreed to every point in this version, with a --summary naming what changed since v2"
+      "# Spec\n\nApproval: approved v2 by sjawhar, changed since (now v4) - request approval again once the person has agreed to every point in this version, with a --summary naming what changed since v2"
     );
   });
 
@@ -14015,7 +14013,7 @@ describe("executeDispatchTool", () => {
       }).then((result) => result.text);
 
     expect(await read()).toBe(
-      "# Current text\n\nApproval: awaiting, waiting on human (requested by session-1, ask ask-9)"
+      "# Current text\n\nApproval: awaiting, waiting on person (requested by session-1, ask ask-9)"
     );
     expect(await read(10)).toBe(
       "# Approved text\n\nApproval: approved v10 by alice at 2026-10-01T12:30:00Z"
@@ -15671,7 +15669,7 @@ describe("executeDispatchTool", () => {
 
     expect(result.text.split("\n")).toEqual([
       "Project: CORE",
-      "Documents:",
+      "Artifacts:",
       ...Array.from({ length: 200 }, (_, index) => `- runbook-${index} (Runbook ${index}, doc)`),
       "- chart-png (chart.png, image)",
     ]);
@@ -18667,7 +18665,7 @@ describe("executeDispatchTool", () => {
     });
 
     expect(result.text).toBe(
-      `Replied on ask ${askID} (comment comment-1; ask now waiting on human). ` +
+      `Replied on ask ${askID} (comment comment-1; ask now waiting on person). ` +
         "You follow this ask: its answer and replies reach you directly. " +
         "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP.DSP-42.>"
     );
@@ -18839,9 +18837,9 @@ describe("executeDispatchTool", () => {
       [
         `Replied on ask ${askID} (comment comment-3; ask now waiting on agent). ` +
           "You follow this ask: its answer and replies reach you directly.",
-        "The reply did not hand the ask to the human: it is an open approval request, and " +
+        "The reply did not hand the ask to the person: it is an open approval request, and " +
           "spec.md asked about version 36 and is now version 37. No reply hands a moved " +
-          "approval request back. Once the human has agreed to every point in it, run: " +
+          "approval request back. Once the person has agreed to every point in it, run: " +
           "dispatch request-approval --issue DSP-42 --summary '<what changed since version 36>'",
       ].join("\n")
     );
@@ -18929,9 +18927,9 @@ describe("executeDispatchTool", () => {
       [
         `Replied on ask ${askID} (comment comment-5; ask now waiting on agent). ` +
           "You follow this ask: its answer and replies reach you directly.",
-        "The reply did not hand the ask to the human: it is an open approval request, and " +
+        "The reply did not hand the ask to the person: it is an open approval request, and " +
           "verification.md asked about version 16 and is now version 17. No reply hands a moved " +
-          "approval request back. Once the human has agreed to every point in it, run: " +
+          "approval request back. Once the person has agreed to every point in it, run: " +
           "dispatch request-approval --issue DSP-42 --include-verification " +
           "--summary '<what changed since version 16>'",
       ].join("\n")
@@ -19321,7 +19319,7 @@ describe("executeDispatchTool", () => {
       });
       if (tool === "dispatch_follow") {
         expect(result.text).toBe(
-          `Following ask ${askUuid}: its answer and replies reach this session directly.`
+          `Following ask ${askUuid}: its answer and replies reach you directly.`
         );
         expect(result.details).toEqual({
           issue: "DSP-42",
@@ -19414,8 +19412,8 @@ describe("executeDispatchTool", () => {
       expect(followedAsk(result.details)).toBeNull();
       expect(result.text).toBe(
         tool === "dispatch_follow"
-          ? `Following the thread of comment ${commentUuid}: its replies reach this session directly.`
-          : `Left the thread of comment ${commentUuid}: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim keeps getting every reply until it releases the claim (dispatch claim --release), and a session the issue is routed to keeps getting them while the route names it.`
+          ? `Following the thread of comment ${commentUuid}: its replies reach you directly.`
+          : `Left the thread of comment ${commentUuid}: its replies no longer reach you; a reply that mentions you still does, the agent that holds the issue's claim keeps getting every reply until it releases the claim (dispatch claim --release), and an agent the issue is routed to keeps getting them while the route names it.`
       );
     }
   );
@@ -20782,20 +20780,20 @@ describe("executeDispatchTool", () => {
     });
 
     test.each([
-      ["blocked_by", "blocks"],
-      ["child_of", "parent of"],
-      ["owned_by", "owns"],
-      ["followed_by", "follows"],
-      ["mentions", "mentions from"],
-      ["attached_to", "attached_to from"],
-      ["anchored_to", "anchored_to from"],
-      ["replies_to", "replies_to from"],
-      ["answers", "answers from"],
-      ["part_of", "part_of from"],
-      ["depends_on", "depends_on from"],
-      ["affects", "affects from"],
-      ["serves", "serves from"],
-    ] as const)("an inbound %s edge reads %p, an outbound one its kind", (kind, inbound) => {
+      ["blocked_by", "needed by", "needs"],
+      ["child_of", "parent of", "child_of"],
+      ["owned_by", "owns", "owned_by"],
+      ["followed_by", "follows", "followed_by"],
+      ["mentions", "mentions from", "mentions"],
+      ["attached_to", "attached_to from", "attached_to"],
+      ["anchored_to", "anchored_to from", "anchored_to"],
+      ["replies_to", "replies_to from", "replies_to"],
+      ["answers", "answers from", "answers"],
+      ["part_of", "part_of from", "part_of"],
+      ["depends_on", "depends_on from", "depends_on"],
+      ["affects", "affects from", "affects"],
+      ["serves", "serves from", "serves"],
+    ] as const)("an inbound %s edge reads %p, an outbound one %p", (kind, inbound, outbound) => {
       const edge = (direction: "in" | "out"): GraphEdge => ({
         kind,
         direction,
@@ -20818,18 +20816,18 @@ describe("executeDispatchTool", () => {
         `- ${inbound} issue dispatch://DSP-2 (2026-10-22T00:00:00Z)`
       );
       expect(edgeLine(edge("out"), "out")).toBe(
-        `- ${kind} issue dispatch://DSP-2 (2026-10-22T00:00:00Z)`
+        `- ${outbound} issue dispatch://DSP-2 (2026-10-22T00:00:00Z)`
       );
     });
 
     test.each([
-      [["blocked_by"], "blocks"],
+      [["blocked_by"], "needed by"],
       [["mentions"], "mentions from"],
       [["mentions", "serves"], "mentions,serves from"],
-      [["blocked_by", "mentions"], "blocks,mentions from"],
+      [["blocked_by", "mentions"], "needed by,mentions from"],
       [[], ""],
     ] as const)("the inbound kinds %p read %p", (kinds, words) => {
-      expect(inboundWords(kinds)).toBe(words);
+      expect(edgeWords(kinds, "in")).toBe(words);
     });
 
     test("a depends_on edge prints its kind from either end, and an edge with no kind as before", () => {
@@ -21606,17 +21604,17 @@ describe("executeDispatchTool", () => {
       "References:\n- mentions artifact dispatch://CORE/runbook-md · via comment comment-1"
     );
     expect(result.text).toContain("Labels: frontend, urgent");
-    expect(result.text).toContain("Priority: P1");
+    expect(result.text).toContain("Priority level: P1");
     expect(result.text).toContain("Status: open\nAssignee: alice\n");
     expect(result.text).toContain("Claimed by: Implementer since 2026-09-13T01:00:00Z");
     expect(result.text).toContain(
-      "Labels: frontend, urgent\nComponents: web (inherited from DSP-40) (retired: legacy-ui)\nAdvances: ship-the-daemon (own), legion-first (inherited); revision 12\nRoute: none\nRepository: acme/widgets (inherited or project default)\nDue date: none\nProgress: tasks 1/4\n"
+      "Labels: frontend, urgent\nComponents: web (inherited from DSP-40) (retired: legacy-ui)\nAdvances: ship-the-daemon (own), legion-first (inherited); revision 12\nRoute: none\nRepository: acme/widgets (inherited or project default)\nDue date: none\nProgress: checklist 1/4\n"
     );
     expect(result.text).toContain(
-      "Progress: tasks 1/4\nExternal links:\n- https://github.com/owner/repo/pull/7 (github_pr)\n- https://example.com/runs/3\nDocuments:"
+      "Progress: checklist 1/4\nExternal links:\n- https://github.com/owner/repo/pull/7 (github_pr)\n- https://example.com/runs/3\nArtifacts:"
     );
     expect(result.text).toContain(
-      "Documents:\n- spec (spec.md, doc)\n- chart-png (chart.png, image)\nOpen asks:"
+      "Artifacts:\n- spec (spec.md, doc)\n- chart-png (chart.png, image)\nOpen asks:"
     );
     expect(
       result.text.endsWith(

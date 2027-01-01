@@ -167,7 +167,7 @@ describe("dispatch comment --under", () => {
     ]);
     expect(code, stdout).toBe(0);
     expect(stdout).toStartWith(
-      `Replied on ask ${ASK} (comment comment-1; ask now waiting on human)`
+      `Replied on ask ${ASK} (comment comment-1; ask now waiting on person)`
     );
     const [comment] = posted();
     expect(comment?.path).toBe("/api/v1/issues/DSP-1/comments");

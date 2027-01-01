@@ -186,7 +186,7 @@ func (s *Server) RefuseRetractionBy(
 		return nil
 	}
 	return core.Errorf(apicode.RetractionForbidden,
-		"three callers retract this result: the session that recorded it, the session holding the Dispatch claim of %s, and a person. Take that claim, or send the request with a personal token.",
+		"three callers retract this result: the agent that recorded it, the agent holding the Dispatch claim of %s, and a person. Take that claim, or send the request with a personal token.",
 		result.IssueKey)
 }
 

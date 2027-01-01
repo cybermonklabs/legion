@@ -235,7 +235,7 @@ function askLine(
   const fields = [
     openAskAge(ask.age_seconds),
     ask.kind === "approval" ? "approval" : "question",
-    ask.waiting_on === "agent" ? "waiting on agent" : "waiting on human",
+    ask.waiting_on === "agent" ? "waiting on agent" : "waiting on person",
     ...(owner === "" ? [] : [owner]),
     `"${sanitizeAskQuestionHead(ask.question, QUESTION_CHARS)}"`,
     `ask ${ask.id}`,
@@ -248,7 +248,7 @@ function headerText(dueCount: number, askCount: number, thresholdSeconds: number
   const verb = dueCount === 1 ? "is" : "are";
   return (
     "Before you end this turn, check the old asks you have open in Dispatch. " +
-    `Of the ${askCount} open ${askCount === 1 ? "ask" : "asks"} this session authored, ` +
+    `Of the ${askCount} open ${askCount === 1 ? "ask" : "asks"} you authored, ` +
     `${dueCount} ${verb} at least ${openAskAge(thresholdSeconds)} old and due for a check: for ` +
     "each, decide whether to rewrite it, hand it back, close it or leave it open, following the " +
     "cases its tag names below."
@@ -258,7 +258,7 @@ function headerText(dueCount: number, askCount: number, thresholdSeconds: number
 function closingText(thresholdSeconds: number): string {
   return (
     "An ask you leave open because its facts still hold is named here again only after another " +
-    `${openAskAge(thresholdSeconds)}. This list holds only the asks this session authored.`
+    `${openAskAge(thresholdSeconds)}. This list holds only the asks you authored.`
   );
 }
 

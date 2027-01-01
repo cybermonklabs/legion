@@ -430,7 +430,7 @@ func TestATieToANewIssueMustBeFirm(t *testing.T) {
 
 func TestABlockThatIsLeftOutIsSaid(t *testing.T) {
 	t.Parallel()
-	const unclear = "Left out: I could not tell which issue blocks which"
+	const unclear = "Left out: I could not tell which issue needs which"
 	for name, tc := range map[string]struct {
 		words string
 		yes   map[string]bool
@@ -481,7 +481,7 @@ func TestANewIssueCannotWaitForALaterOne(t *testing.T) {
 	if want := []string{`{"project":"DEMO","title":"Ship it"}`, `{"project":"DEMO","title":"Test it"}`}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
-	if want := "Left out: “Ship it” cannot wait for “Test it”, which this plan makes after it"; !slices.Contains(notes, want) {
+	if want := "Left out: “Ship it” cannot need “Test it”, which this plan makes after it"; !slices.Contains(notes, want) {
 		t.Fatalf("notes = %q, want %q", notes, want)
 	}
 }

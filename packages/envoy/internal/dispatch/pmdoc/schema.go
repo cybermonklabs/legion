@@ -361,7 +361,7 @@ func validateBlockPointerValues(values []string, allowIssueNeeds, allowRequireme
 			switch {
 			case allowRequirementNodes && node:
 			case allowRequirementNodes:
-				return fmt.Errorf("%q is not a block reference as Dispatch writes one: %s, nor a requirement of an issue's conversation tree: dispatch://requirement/<uuid>, the uuid in lower case", value, blockReferenceForms)
+				return fmt.Errorf("%q is not a block reference as Dispatch writes one: %s, nor a statement of an issue's conversation tree: dispatch://requirement/<uuid>, the uuid in lower case", value, blockReferenceForms)
 			case allowIssueNeeds:
 				if _, issue := issuePlanNeedTarget(value); !issue {
 					return fmt.Errorf("%q must name a canonical document block, issue, or default task (dispatch://<ISSUE>/tasks/default/<task>)", value)

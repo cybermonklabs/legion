@@ -22,6 +22,7 @@ import {
   type Owner,
   parseDispatchRef,
 } from "../dispatch-owner";
+import { turnWord } from "../stored-words";
 import { ToolInputError } from "../tool-input-errors";
 import { legionRunsPostedIssue, renderAdvice } from "./advice";
 import { movedApprovalLine, resolveReplyToAsk, setAskFollow } from "./asks";
@@ -262,7 +263,7 @@ async function setFollow(context: CommandContext, follow: boolean): Promise<Disp
     const answer = await client.unfollowCommentThread(id, sessionId, actor).catch(missing);
     return withWriteRecipients(
       {
-        text: `Left the thread of comment ${id}: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim keeps getting every reply until it releases the claim (dispatch claim --release), and a session the issue is routed to keeps getting them while the route names it.`,
+        text: `Left the thread of comment ${id}: its replies no longer reach you; a reply that mentions you still does, the agent that holds the issue's claim keeps getting every reply until it releases the claim (dispatch claim --release), and an agent the issue is routed to keeps getting them while the route names it.`,
         details: { comment: id },
       },
       answer
@@ -271,7 +272,7 @@ async function setFollow(context: CommandContext, follow: boolean): Promise<Disp
   const answer = await client.followCommentThread(id, sessionId, actor).catch(missing);
   return withWriteRecipients(
     {
-      text: `Following the thread of comment ${id}: its replies reach this session directly.`,
+      text: `Following the thread of comment ${id}: its replies reach you directly.`,
       details: { comment: id },
     },
     answer
@@ -515,7 +516,7 @@ async function replyParent(context: CommandContext, id: string): Promise<ReplyPa
 }
 
 const ANSWERS_FOR_ITS_SESSION =
-  "dispatch comment --reply-to answers a direct post only for the session it was sent to";
+  "dispatch comment --reply-to answers a direct post only for the agent it was sent to";
 
 async function directReplyCommand(
   context: CommandContext,
@@ -709,7 +710,9 @@ async function ownedComment(
   });
   if (askReplied !== undefined) {
     const askState =
-      comment.ask_waiting_on === undefined ? "" : `; ask now waiting on ${comment.ask_waiting_on}`;
+      comment.ask_waiting_on === undefined
+        ? ""
+        : `; ask now waiting on ${turnWord(comment.ask_waiting_on)}`;
     const moved =
       requestedTurn !== "agent" && comment.ask_waiting_on === "agent"
         ? await movedApprovalLine(client, askReplied)
@@ -908,9 +911,9 @@ function arrivalText(attempt: MessageDelivery | undefined): string {
   }
   if (attempt.state === "pending") return "its delivery is still on its way";
   if (attempt.state === "queued") {
-    return `that session is stopped, so its delivery is queued: it gets the message if it runs again within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours`;
+    return `that agent is stopped, so its delivery is queued: it gets the message if it runs again within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours`;
   }
-  return `it reached that session as ${attempt.delivery}`;
+  return `it reached that agent as ${attempt.delivery}`;
 }
 
 export async function sendToAgentCommand(context: CommandContext): Promise<DispatchToolResult> {

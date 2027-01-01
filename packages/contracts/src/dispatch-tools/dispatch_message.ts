@@ -40,7 +40,7 @@ export function dispatch_message() {
           "For an issue reply, give --issue and either the message ID or a dispatch://KEY/message/<id> link. " +
             "Append #b-<block id> to the link to reply to one passage. " +
             "To answer a person's Agents-page message with no issue, pass its bare message ID and omit --issue. " +
-            "Dispatch skips a final body this session already posted in reply to that direct message. New bodies follow the first reply. " +
+            "Dispatch skips a final body you already posted in reply to that direct message. New bodies follow the first reply. " +
             "Repeating an image upload can add a new version link and post another reply. " +
             `Read the conversation with dispatch read --message <id>. ${WRITE_RECIPIENTS_RULE}`
         )

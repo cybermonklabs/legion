@@ -21,7 +21,7 @@ export function dispatch_config() {
       "new-issue takes a JSON object with string label and session; unset restores the environment defaults. " +
       "Enable proven-sessions only after the project's daemon " +
       "and pods use their own tokens: enabling it earlier blocks role-holder publications using " +
-      "the shared token, stops an architect on that token from filing a child with no priority " +
+      "the shared token, stops an architect on that token from filing a child with no priority level " +
       "under a P0 parent, and records results made with that token without a role.",
     arguments: (z) => ({
       action: z.enum(["list", "get", "set", "unset"]).describe("Action to take."),

@@ -59,7 +59,7 @@ func article(kind string) string {
 	if kind == graphstore.KindAsk {
 		return "an " + kind
 	}
-	return "a " + kind
+	return "a " + graphstore.KindWord(kind)
 }
 
 func (b *batch) movePost(ctx context.Context, op NodeOperation, key nodeKey) error {
@@ -67,7 +67,7 @@ func (b *batch) movePost(ctx context.Context, op NodeOperation, key nodeKey) err
 	switch {
 	case op.Op != OpMove:
 		return refuse(apicode.NodeOperationInput,
-			"%s is %s, and an ask or a comment takes only a move: %s writes a requirement or a check", address, article(key.kind), op.Op)
+			"%s is %s, and an ask or a comment takes only a move: %s writes a statement or a check", address, article(key.kind), op.Op)
 	case op.Text != "" || op.Serves != nil || op.InformedBy != nil || op.Fields != nil:
 		return refuse(apicode.NodeOperationInput, "move takes node, under, after and revision alone")
 	}
@@ -173,7 +173,7 @@ func (b *batch) postParent(ctx context.Context, key nodeKey, under string) (node
 	switch {
 	case ok && comment && parent.kind == graphstore.KindMessage:
 		return nodeKey{}, refuse(apicode.UnderInput,
-			"under names the message %s, and a comment cannot stand under a message: move the comment under the issue, an ask, a comment, a requirement or a check", under)
+			"under names the message %s, and a comment cannot stand under a message: move the comment under the issue, an ask, a comment, a statement or a check", under)
 	case ok && parent.kind != graphstore.KindConstraint:
 		shown, err := treeParentShown(ctx, b.tx, b.issue, parent)
 		if err != nil {
@@ -183,9 +183,9 @@ func (b *batch) postParent(ctx context.Context, key nodeKey, under string) (node
 			return parent, nil
 		}
 	}
-	nodes := "an ask, a comment, a message, a requirement or a check"
+	nodes := "an ask, a comment, a message, a statement or a check"
 	if comment {
-		nodes = "an ask, a comment, a requirement or a check"
+		nodes = "an ask, a comment, a statement or a check"
 	}
 	return nodeKey{}, refuse(apicode.UnderInput,
 		"under names no node %[1]s of %[2]s can stand under: give the issue itself, dispatch://%[2]s, or the dispatch:// address of "+

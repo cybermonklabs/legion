@@ -157,7 +157,7 @@ func TestEachRefusalOfANeedsChangeLeavesTheLinksAndTheSequenceAsTheyWere(t *test
 		{
 			name: "the issue itself", version: "v1", subject: subject,
 			body:   map[string]any{"needs_add": []string{subject}},
-			status: http.StatusBadRequest, code: "BLOCKED_BY_INPUT", text: subject + " cannot be blocked by itself",
+			status: http.StatusBadRequest, code: "BLOCKED_BY_INPUT", text: subject + " cannot need itself",
 		},
 		{
 			name: "a key no issue holds", version: "v1", subject: subject,

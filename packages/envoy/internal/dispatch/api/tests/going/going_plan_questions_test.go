@@ -474,7 +474,7 @@ func TestThePlansRefusalOfAClearedPriorityNamesNoHiddenParent(t *testing.T) {
 			apitest.RequireTaken(t, "stop the run", apitest.DispatchRequest(t, w.Bob, http.MethodPut, path+"/state", map[string]string{"state": "stopped"}, ""), http.StatusOK)
 		}
 		requireNamed := func(what, said string) {
-			if !strings.Contains(said, "would take priority 0 from "+row.named+",") || strings.Contains(said, hidden) {
+			if !strings.Contains(said, "would take P0 from "+row.named+",") || strings.Contains(said, hidden) {
 				t.Errorf("%s: %s is refused by %q, want it to name %s and never %s", row.title, what, said, row.named, hidden)
 			}
 		}

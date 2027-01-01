@@ -51,7 +51,7 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 		return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "the conversation cursor names no node of this issue any longer: read the first page again")
 	}
 	if after != nil && query.Cursor.Placement != page.Placement {
-		return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "a requirement or check of this issue was made or moved since the cursor's page: read the first page again")
+		return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "a statement or check of this issue was made or moved since the cursor's page: read the first page again")
 	}
 	mayWrite, maySettle, err := s.mayWriteConversation(r, tx, key)
 	if err != nil {

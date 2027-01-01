@@ -408,19 +408,19 @@ func (s *Server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 		return
 	case !direct:
 		core.WriteError(w, r, apicode.AcceptNotDirect,
-			"only a direct message to this session, on no issue and from no broadcast, is taken as its turn")
+			"only a direct message to this agent, on no issue and from no broadcast, is taken as its turn")
 		return
 	case !byPerson:
 		core.WriteError(w, r, apicode.AcceptNotWrittenByPerson,
-			"only a message a person wrote is taken as the session's turn")
+			"only a message a person wrote is taken as the agent's turn")
 		return
 	case byAgent:
 		core.WriteError(w, r, apicode.AcceptWrittenByAgent,
-			"this message was written by an agent acting for the person, so it is shown as a card rather than taken as the session's turn")
+			"this message was written by an agent acting for the person, so it is shown as a card rather than taken as the agent's turn")
 		return
 	case delivery != "aside" && delivery != "steer":
 		core.WriteError(w, r, apicode.AcceptNotAsideOrSteer,
-			fmt.Sprintf("attempt %d is a %s, and only a Send or an Aside is taken as the session's turn", number, delivery))
+			fmt.Sprintf("attempt %d is a %s, and only a Send or an Aside is taken as the agent's turn", number, delivery))
 		return
 	case taken != nil:
 		core.WriteError(w, r, apicode.AcceptAlreadyAccepted,
@@ -440,7 +440,7 @@ func (s *Server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 		return
 	case state != model.DeliveryStatePending && !model.DeliveryTaken(state):
 		core.WriteError(w, r, apicode.AcceptFailed,
-			fmt.Sprintf("attempt %d failed, and only a pending, sent or queued attempt is taken as the session's turn", number))
+			fmt.Sprintf("attempt %d failed, and only a pending, sent or queued attempt is taken as the agent's turn", number))
 		return
 	}
 	if !fresh {

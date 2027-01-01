@@ -20,9 +20,9 @@ export function dispatch_read() {
       "Use issue alone for its summary, or add artifact to summarize one document. Project alone lists documents not attached to an issue. " +
       "Add artifact to project for one document. Use ref to name a specific item. " +
       "Use comment alone to read a comment thread or a direct conversation by its root ID. " +
-      "Documents lists artifacts. Progress shows completed and total spec checkboxes, including nested ones, and direct children. " +
-      "Priority shows the resolved level, with (from KEY) only if inherited. No resolved priority means no line. " +
-      "Coverage reports missing checks for marked requirements other than proposals. Once there is a plan, it also reports missing plan tasks. " +
+      "Artifacts lists documents, pictures and files. Progress shows completed and total lines of the spec's checklist, including nested ones, and direct children. " +
+      "Priority level shows the resolved one, with (from KEY) only if inherited. No resolved priority level means no line. " +
+      "Coverage reports missing checks for marked statements other than proposals. Once there is a plan, it also reports missing plan tasks. " +
       "It counts checks and tasks from readable descendant documents as well as this issue. Proposed checks and tasks do not fill gaps. " +
       "Coverage gaps do not fail the read. A document summary gives its version count and any approval. " +
       "Nested comment replies name their parent with Answers. Edits show when they occurred. Deletions show who deleted the post and when. " +
@@ -41,9 +41,9 @@ export function dispatch_read() {
       "Open pictures listed by reference with dispatch doc-read. For a picture over 3,750,000 bytes, use the printed download path with dispatch api --path. " +
       "Use --view plan with issue alone to read every page of its Plan in place of the issue summary. " +
       "Each task line gives the task's issue, block and text. Tasks follow the tasks they need. Each issue has a line for its start and done positions. " +
-      "Use --view conversation with issue alone to read every page of the issue's conversation tree as an outline before you write a requirement or check. " +
+      "Use --view conversation with issue alone to read every page of the issue's conversation tree as an outline before you write a statement or check. " +
       "Each node gives its kind, state, address, writer, revision where it has one, and words, indented under the node it stands under. " +
-      "An ask is open or answered, with the answer. A rejected requirement or check keeps its place, with what stands under it. " +
+      "An ask is open or answered, with the answer. A rejected statement or check keeps its place, with what stands under it. " +
       "In an issue summary, References and Referenced by list every link set on purpose, and at most the newest 50 mentions each way. " +
       "Where there are more, a line gives their count and the command for the rest, which uses --references.",
     arguments: (z) => ({
@@ -102,7 +102,7 @@ export function dispatch_read() {
           "Use plan with issue alone to read its Plan and the Plans of its descendants. " +
             "Each task appears once with its issue, after the tasks it needs. Each issue shows its start and done positions. " +
             "The read groups and labels tasks in a cycle. Unscheduled tasks have no position. " +
-            "Use conversation with issue alone to read the issue's conversation tree as an outline: its asks, comments and messages, and the requirements and checks under them."
+            "Use conversation with issue alone to read the issue's conversation tree as an outline: its asks, comments and messages, and the statements and checks under them."
         )
         .optional(),
       references: z

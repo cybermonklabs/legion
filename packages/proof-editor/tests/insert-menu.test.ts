@@ -259,9 +259,8 @@ test("A7: slash opens on the empty line, not at the start of an existing line", 
 test("A8: the query matches the start of an item's name regardless of case", async () => {
   await inEmptyLine(({ view }) => {
     typeText(view, "/");
-    typeText(view, "T");
-    typeText(view, "a");
-    expect(labels(view)).toEqual(["Table", "Task list"]);
+    typeText(view, "C");
+    expect(labels(view)).toEqual(["Checklist", "Code block"]);
   });
 });
 
@@ -327,7 +326,7 @@ for (const gesture of ["Enter", "click"] as const) {
     await inEmptyLine(({ press, view }) => {
       typeText(view, "/");
       typeText(view, "ta");
-      expect(labels(view)).toEqual(["Table", "Task list"]);
+      expect(labels(view)).toEqual(["Table"]);
       expect(view.state.doc.child(1).textContent).toBe("/ta");
       if (gesture === "Enter") expect(key(view, "Enter")).toBe(true);
       else menu(view)?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.click();

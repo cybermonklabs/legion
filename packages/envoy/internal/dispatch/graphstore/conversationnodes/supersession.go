@@ -94,6 +94,6 @@ func (b *batch) refuseSecondSupersession(ctx context.Context, key nodeKey) error
 		return fmt.Errorf("read the other supersessions of the head of %s: %w", key.id, err)
 	}
 	return refuse(apicode.SupersessionExists,
-		"the supersession %s stands on this head, and a head takes one that is not gone: settle that one to agree to it, or delete it first",
+		"the supersession %s stands on this head, and a head takes one that is not gone: agree to that one, or delete it first",
 		Address(key.kind, other))
 }
