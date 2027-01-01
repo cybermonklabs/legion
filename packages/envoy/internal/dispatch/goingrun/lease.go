@@ -258,6 +258,20 @@ func savedSteps(ctx context.Context, tx pgx.Tx, id string) ([]SavedStep, bool, e
 
 // Renew extends a still-live lease belonging to instance. Expiry cannot be undone by renewal.
 func Renew(ctx context.Context, pool *store.Pool, id, instance, token string) (time.Time, error) {
+	return holdFor(ctx, pool, id, instance, token, leaseTerm)
+}
+
+// GiveUp ends the live lease its holder gives up, so the holder saves no step and makes no call
+// under it, and the next claim takes the run and counts that stop of its work as it counts any
+// lease that ran out. A lease that already ended gives up nothing.
+func GiveUp(ctx context.Context, pool *store.Pool, id, instance, token string) error {
+	if _, err := holdFor(ctx, pool, id, instance, token, 0); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	return nil
+}
+
+func holdFor(ctx context.Context, pool *store.Pool, id, instance, token string, term time.Duration) (time.Time, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return time.Time{}, err
@@ -283,20 +297,10 @@ func Renew(ctx context.Context, pool *store.Pool, id, instance, token string) (t
 		update going_runs set lease_ends_at = statement_timestamp() + make_interval(secs => $3)
 		where id = $1::uuid and lease_owner = $2 and lease_ends_at > statement_timestamp()
 		returning lease_ends_at
-	`, id, instance, leaseTerm.Seconds()).Scan(&until); err != nil {
+	`, id, instance, term.Seconds()).Scan(&until); err != nil {
 		return time.Time{}, err
 	}
 	return until, tx.Commit(ctx)
-}
-
-// GiveUp ends the live lease its holder gives up, so the holder saves no step and makes no call
-// under it, and the next claim takes the run and counts that stop of its work as it counts any
-// lease that ran out.
-func GiveUp(ctx context.Context, pool *store.Pool, id, instance, token string) error {
-	_, err := pool.Exec(ctx, `update going_runs set lease_ends_at = statement_timestamp()
-		where id = $1::uuid and lease_owner = $2 and lease_token = $3::uuid and state = 'working'
-		  and lease_ends_at > statement_timestamp()`, id, instance, token)
-	return err
 }
 
 // Acquire the row before checking the deadline so lock waits do not let an expired worker write.
