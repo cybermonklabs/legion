@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -83,10 +84,11 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 		return apitest.CreateIssueMessage(t, handler, issue, body, "alice").ID
 	}
 	for _, test := range []struct {
-		name   string
-		write  write
-		states string
-		want   []string
+		name       string
+		write      write
+		credential string
+		states     string
+		want       []string
 	}{
 		{
 			name: "a direct post that no hidden project protects", states: hidden,
@@ -128,14 +130,8 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 			},
 		},
 		{
-			name: "a direct post on a credential of a private project", states: hidden, want: []string{"OTHER"},
-			write: func(t *testing.T, handler http.Handler, database *store.Store, _ string) string {
-				id := post(t, handler, "s2", map[string]any{})
-				storeKeys(t, database, `
-					update events set subject_project = 'OTHER', owner = null
-					where type = 'comment.created' and payload ->> 'id' = $1`, id)
-				return id
-			},
+			name: "a direct post that quotes what its agent answered on a credential of a private project, before it moved", states: hidden, want: []string{"OTHER"},
+			credential: "OTHER",
 		},
 		{
 			name: "a direct post from an agent of a private project to an agent that no store holds", states: hidden, want: []string{"OTHER"},
@@ -163,14 +159,15 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 			},
 		},
 		{
-			name: "a stored message of two projects", states: hidden, want: []string{"OTHER", "SOON"},
+			name: "a direct post of two projects from the release before", states: hidden, want: []string{"OTHER", "SOON"},
 			write: func(t *testing.T, _ http.Handler, database *store.Store, _ string) string {
 				var id string
 				if err := database.Pool.QueryRow(t.Context(), `
-					insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'Please look.', 'session:s2')
+					insert into comments (author, body, direct_session_id, moved) values ('{"kind":"user","id":"alice"}', 'Please look.', 's2', true)
 					returning id::text`).Scan(&id); err != nil {
-					t.Fatalf("store the message: %v", err)
+					t.Fatalf("store the post: %v", err)
 				}
+				apitest.SeedExec(t, database, "its addressee", `insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, 'session:s2', 'steer', 's2')`, id)
 				apitest.SeedExec(t, database, "its event", `
 					insert into events (seq, type, actor, payload, notify)
 					values (0, 'message.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $1::text), false)`, id)
@@ -178,8 +175,8 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 					update events set owner = 'user:alice', target_project_keys = '{SOON,OPEN,BACK,OTHER}', copied_project_keys = '{}'
 					where type = 'message.created' and payload ->> 'id' = $1`, id)
 				apitest.SeedExec(t, database, "its waiting attempt", `
-					insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-					values ($1, 1, 'steer', 's2', 'pending', '{"kind":"user","id":"alice"}')`, id)
+					insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by)
+					values ($1, 'session:s2', 1, 'steer', 's2', 'pending', '{"kind":"user","id":"alice"}')`, id)
 				apitest.SeedExec(t, database, "its intent", `
 					insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
 					values ($1, $2::uuid, 'session:s2', 1, null, 'agent:s2', 0, 's2', 'direct', 'steer', false, $2::uuid::text || ':steer', null)`, model.IntentPostMessage, id)
@@ -217,10 +214,25 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			listener := apitest.StoppedAndLive(t)
-			handler, database, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{EnvoyURL: listener.Url})
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.Url, TakeoverWindow: conversations.ListenerTakeoverWindowForTest})
+			handler, database, deps := rig.Handler, rig.Database, rig.Deps
 			issue := testserver.CreateTestIssue(t, handler, "TEST", "Rebuild the quay")
 			apitest.SeedExec(t, database, "the other projects", projects)
-			id := test.write(t, handler, database, issue)
+			write := test.write
+			if test.credential != "" {
+				write = func(t *testing.T, handler http.Handler, database *store.Store, _ string) string {
+					caller := testserver.NewBrokerCaller(t)
+					token := apitest.LiveNamedToken(caller.Jkt)
+					token.Session, token.Projects = "s2", []string{test.credential}
+					rig.Broker.Says("a-token-of-one-project", token)
+					answered := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/comments/"+post(t, handler, "s2", map[string]any{})+"/direct-replies", "a-token-of-one-project",
+						map[string]any{"actor": map[string]any{"kind": "session", "id": "s2"}, "attempt": 1, "body": "Done."}))
+					answer := apitest.DecodeBody[model.Comment](t, apitest.WantStatus(t, "answer the direct post", answered, http.StatusCreated)).ID
+					place(t, database, "s2", "OPEN", true)
+					return post(t, handler, "s2", map[string]any{"in_reply_to": answer, "in_reply_to_block": "b1"})
+				}
+			}
+			id := write(t, handler, database, issue)
 			if test.states != "" {
 				apitest.SeedExec(t, database, "the state of the projects", test.states)
 			}

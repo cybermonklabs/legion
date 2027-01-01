@@ -56,7 +56,6 @@ const AbsentRowsStatement = `select coalesce(array_agg(named.id), '{}') from unn
 		and not exists (select from artifacts where id::text = named.id)
 		and not exists (select from asks where id::text = named.id)
 		and not exists (select from comments where id::text = named.id)
-		and not exists (select from messages where id::text = named.id)
 		and not exists (select from check_results where id::text = named.id)
 		and not exists (select from graph_nodes where id = named.id)`
 
