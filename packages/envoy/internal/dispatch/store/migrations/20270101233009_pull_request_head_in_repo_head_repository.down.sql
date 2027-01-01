@@ -1,5 +1,5 @@
 -- Run it once no process of this release serves, and before the down file of
--- 20270101170006_pull_request_head_repo, which drops the function and the column this body reads. It
+-- 20270101233006_pull_request_head_repo, which drops the function and the column this body reads. It
 -- puts back pull_request_head_in_repo as 20261222072730_pull_request_head_in_repo made it: without the
 -- row's own answer.
 create or replace function pull_request_head_in_repo(p_repo text, p_number integer)

@@ -1,6 +1,31 @@
--- Run it once no process of this release serves, and before the down file of
--- 20270101170006_pull_request_head_repo. It puts back ci_repair_needs as
--- 20261230123000_ci_repair_gap_reads made it: without the arms of a fork's head.
+-- 20270101233007_ci_repair_needs_fork_heads.up.sql
+--
+-- ci_repair_needs as 20261230123000_ci_repair_gap_reads made it (need 12, and the named columns of
+-- held_runs, held_suites and held_attempts), with the arms of a fork's head (INFRA-3663). A pull
+-- request of a fork's parent is keyed under the parent while its head is the fork's commit
+-- (pull_request_heads.head_repo, 20270101233006, or read_via on a row the release before wrote), so
+-- the fork's record at that head was never listed. askable and quiet_heads each gain, beside every
+-- arm that selects (lower(h.repo), h.head_sha), the arm
+-- (lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)), h.head_sha) where that is
+-- not lower(h.repo), written as one arm on head_repo and one on read_via where head_repo is null so
+-- each reads by its partial index on head_sha (pull_request_heads_cross_head,
+-- pull_request_heads_read_via_head) for one head's read; quiet_heads' former-heads test names a
+-- former head through its row's head repository too. Need 12 stays as 20261230123000 wrote it.
+--
+-- Its number is above every migration of the set it was merged into: the runner applies each file a
+-- database has not recorded in version order (pgmigrate.PlanRun), so a file numbered below
+-- 20261230123000 that replaced the view would run after it on a database that recorded it, and
+-- need 12 would be lost. Its own migration: a reader of ci_repair_needs locks the view and then
+-- pull_request_heads, and 20270101233006 locks the table first, so one migration that did both could
+-- close a lock cycle.
+--
+-- The view keeps its columns in their order and answers a superset of 20261230123000's rows, so the
+-- release before, which reads it, reads it unchanged. Rolling back past this migration is an image
+-- rollback (internal/dispatch/store/README.md, "Rolling releases"); its down file puts back the view
+-- of 20261230123000. A view alone, so no row is rewritten.
+--
+-- The change waits for the open reads of the view, and later reads wait behind it, so a try gives up
+-- after three seconds and the runner tries again.
 set local lock_timeout = '3s';
 
 create or replace view ci_repair_needs with (security_invoker = on) as
@@ -10,9 +35,26 @@ with askable as not materialized (
     where h.state = 'open'
         or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days')
     union
+    select lower(h.head_repo), h.head_sha
+    from pull_request_heads h
+    where (h.state = 'open'
+            or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days'))
+        and h.head_repo is not null and lower(h.head_repo) <> lower(h.repo)
+    union
+    select lower(h.read_via), h.head_sha
+    from pull_request_heads h
+    where (h.state = 'open'
+            or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days'))
+        and h.read_via is not null and h.head_repo is null and lower(h.read_via) <> lower(h.repo)
+    union
     select lower(f.repo), f.head_sha
     from pull_request_former_heads f
     join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
+    union
+    select lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)), f.head_sha
+    from pull_request_former_heads f
+    join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
+    where lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) <> lower(h.repo)
 ),
 quiet_heads as not materialized (
     select q.repo, q.head_sha from (
@@ -20,6 +62,18 @@ quiet_heads as not materialized (
         from pull_request_heads h
         where h.state = 'open'
             or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days')
+        union
+        select lower(h.head_repo), h.head_sha
+        from pull_request_heads h
+        where (h.state = 'open'
+                or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days'))
+            and h.head_repo is not null and lower(h.head_repo) <> lower(h.repo)
+        union
+        select lower(h.read_via), h.head_sha
+        from pull_request_heads h
+        where (h.state = 'open'
+                or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days'))
+            and h.read_via is not null and h.head_repo is null and lower(h.read_via) <> lower(h.repo)
         union
         select lower(w.repo), w.head_sha
         from ci_workflow_runs w
@@ -31,7 +85,7 @@ quiet_heads as not materialized (
     where not exists (
         select 1 from pull_request_former_heads f
         join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
-        where lower(f.repo) = q.repo and f.head_sha = q.head_sha)
+        where (lower(f.repo) = q.repo or lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) = q.repo) and f.head_sha = q.head_sha)
 ),
 held_runs as not materialized (
     select r.check_run_id, r.repository_id, r.repo, r.head_sha, r.name, r.app_id, r.app_slug,
