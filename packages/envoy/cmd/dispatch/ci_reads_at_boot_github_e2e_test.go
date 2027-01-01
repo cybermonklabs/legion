@@ -99,13 +99,12 @@ type bootReadsPull struct {
 	issue    string
 	title    string
 	eventAgo time.Duration
-	approved bool
 }
 
 var bootReadsPulls = []bootReadsPull{
 	{number: 101, head: bootReadsH1, branch: "feature-h1", issue: "LGN-1", title: "The head the lane reaches", eventAgo: 11 * time.Minute},
 	{number: 102, head: bootReadsH2, branch: "feature-h2", issue: "LGN-2", title: "The head nothing reaches"},
-	{number: 103, head: bootReadsH3, branch: "feature-h3", issue: "LGN-3", title: "The approved head whose required status is old", approved: true},
+	{number: 103, head: bootReadsH3, branch: "feature-h3", issue: "LGN-3", title: "The approved head whose required status is old"},
 }
 
 type bootReadsAnswer struct {

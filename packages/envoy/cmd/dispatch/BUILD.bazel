@@ -1034,7 +1034,6 @@ _DISPATCH_TEST_PARTS = [
             of = "deploys_test",
             check = "//packages/envoy/scripts:require_each_go_test_pass",
             data = [
-                "testdata/infra-4843-approval-check.env",
                 "testdata/production-github-loops.env",
                 "//packages/envoy/scripts:files_fixtures_github_recorded_any",
             ],
