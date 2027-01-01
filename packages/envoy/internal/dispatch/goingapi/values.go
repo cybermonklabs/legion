@@ -50,9 +50,10 @@ func (o Operation) Says() string {
 // call sends, its own value or the route's default, in the order the route declares them. A body
 // member is editable where the route's schema gives it a type a value of the row can take, a
 // string, a number, a boolean or a list of them, and it fills neither the member that picks the
-// operation nor an earlier row's result (Refers, with needs the earlier rows the call needs); a
-// query value where its schema gives it a type and no body member has its name. A body text of the
-// shape $N that names no row of needs is the text itself, and the value shows it so.
+// operation nor an earlier row's result (Refers, with the rows of needs, the earlier rows the call
+// needs, that NeedsOf lets the member name); a query value where its schema gives it a type and no
+// body member has its name. A body text of the shape $N that names none of those rows is the text
+// itself, and the value shows it so.
 func (c Catalogue) Values(operation Operation, call Call, path map[string]string, needs []int) []Value {
 	var values []Value
 	for _, name := range slices.Sorted(maps.Keys(path)) {
@@ -85,11 +86,12 @@ func (c Catalogue) Values(operation Operation, call Call, path map[string]string
 				}
 			}
 		}
-		if value.Shown == "" && literal(call.Body[name], needs) {
-			value.Shown = bodyWords(call.Body[name], needs)
+		bound := NeedsOf(name, needs)
+		if value.Shown == "" && literal(call.Body[name], bound) {
+			value.Shown = bodyWords(call.Body[name], bound)
 		}
 		_, picks := operation.Picks[name]
-		value.Editable = value.Type != "" && !picks && !Refers(call.Body[name], needs)
+		value.Editable = value.Type != "" && !picks && !Refers(call.Body[name], bound)
 		values = append(values, value)
 	}
 	for _, parameter := range operation.Query {
@@ -176,9 +178,22 @@ func (c Catalogue) valueType(schema map[string]any) (string, []any) {
 	return "", nil
 }
 
+// NeedsOf is the rows of needs, the earlier rows a call needs, whose result a body member of the
+// call may name: each of them for a member that names the parent or the blockers of an issue
+// (parent, blocked_by, needs, needs_add, needs_remove), and none for any other member, such as a
+// title, a spec or a comment's words, whose text $N is only the text.
+func NeedsOf(member string, needs []int) []int {
+	switch member {
+	case "parent", "blocked_by", "needs", "needs_add", "needs_remove":
+		return needs
+	}
+	return nil
+}
+
 // Refers is whether a body value of a call names the result of an earlier row of its plan: a
-// text $N, or a list that holds one, where needs, the earlier rows the call needs, hold N. A text of
-// that shape that needs does not name is only the text.
+// text $N, or a list that holds one, where needs, the earlier rows the call needs whose result the
+// value's member may name (NeedsOf), hold N. A text of that shape that needs does not name is only
+// the text.
 func Refers(value any, needs []int) bool {
 	switch typed := value.(type) {
 	case string:
