@@ -15,6 +15,7 @@ go_test(
         [
             "testdata/**",
             "test_membership/caller_writes_*/*",
+            "test_membership/keyed_writes_*/*",
         ],
         allow_empty = True,
     ) + API_DATA + [
