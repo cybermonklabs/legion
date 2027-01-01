@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  A task wait starts an admission pass only when the issue gave back its slot and has work ready to run.
+  A skipped release of a cancelled task no longer triggers another Dispatch workflow read.
+time: 2027-01-01T05:47:06Z
+custom:
+    Issue: INFRA-3570

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +22,10 @@ import (
 type listing struct {
 	FileStore int64         `json:"fileStore"`
 	Stores    []listedStore `json:"stores"`
+	Readers   []struct {
+		Stream    string   `json:"stream"`
+		Consumers []string `json:"consumers"`
+	} `json:"readers"`
 }
 
 type listedStore struct {
@@ -52,10 +57,6 @@ func listTopology(t *testing.T, extra ...string) listing {
 	return got
 }
 
-// `list --json` prints, with no hub, the file store a hub member needs for every row's byte limit
-// with its Raft room, and every row in order with its kind, owner, limits, copies, durables and subjects;
-// the CI events row comes out with its 72-hour age, three copies, its byte limit and ClickHouse's
-// durable.
 func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -83,6 +84,25 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 			t.Errorf("topology list includes an unmanaged stream: %s", listed.Stores[i].Name)
 		}
 	}
+	var made, consumers []string
+	for _, line := range madeLines() {
+		if consumer, ok := strings.CutPrefix(line, "made consumer "); ok {
+			durable, stream, _ := strings.Cut(consumer, " on stream ")
+			made = append(made, stream+"."+durable)
+		}
+	}
+	for _, store := range listed.Stores {
+		for _, consumer := range store.Consumers {
+			consumers = append(consumers, store.Name+"."+consumer)
+		}
+	}
+	for _, readers := range listed.Readers {
+		require.False(t, slices.ContainsFunc(declared, func(store topology.Store) bool { return store.Name() == readers.Stream }), "readers names %s, a stream of stores", readers.Stream)
+		for _, consumer := range readers.Consumers {
+			consumers = append(consumers, readers.Stream+"."+consumer)
+		}
+	}
+	require.Equal(t, made, consumers, "the listing's consumers are not those that apply makes")
 	privateProjects := listed.Stores[3]
 	require.Equal(t, "KV_envoy_private_projects", privateProjects.Name)
 	require.Equal(t, "bucket", privateProjects.Kind)
@@ -115,14 +135,18 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 		{"KV_envoy_webhook_redelivery", "bucket", "dispatch://INFRA-7173", "72h0m0s", -1, 3, []string{}},
 		{"KV_envoy_presence", "stream", "dispatch://INFRA-7053", "1h0m0s", -1, 3, []string{}},
 	}, after)
-	copies := listed.Stores[len(listed.Stores)-2]
+	byName := map[string]int{}
+	for i, store := range listed.Stores {
+		byName[store.Name] = i
+	}
+	copies := listed.Stores[byName["ENVOY_CI_COPIES"]]
 	require.Equal(t, "ENVOY_CI_COPIES", copies.Name)
 	require.Equal(t, "stream", copies.Kind)
 	require.Equal(t, "12h0m0s", copies.MaxAge)
 	require.Equal(t, 3, copies.Replicas)
 	require.Equal(t, int64(1_002_000_000_000), copies.MaxBytes)
 	require.Equal(t, []string{"dispatch-ci"}, copies.Consumers)
-	receipts := listed.Stores[len(listed.Stores)-1]
+	receipts := listed.Stores[byName["ENVOY_CI_RECEIPTS"]]
 	require.Equal(t, "ENVOY_CI_RECEIPTS", receipts.Name)
 	require.Equal(t, "72h0m0s", receipts.MaxAge)
 	require.Equal(t, 3, receipts.Replicas)
