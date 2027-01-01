@@ -99,6 +99,71 @@ func TestAHolderWithFewerRightsReadsAMessageThatNamesNoProject(t *testing.T) {
 	}
 }
 
+func protectedEventIn(t *testing.T, id, list string) func(*roleservice.SendRequest) {
+	return func(ask *roleservice.SendRequest) {
+		ask.Envelope = envelopeOf(t, func(item *contracts.Envelope) {
+			item.Source, item.DedupeKey, item.EventID = "dispatch", id, "event-of-"+id
+			item.Payload = strings.Replace(eventOn("ACME-1", "comment.created", `{"body":"one"}`), "{",
+				`{"`+contracts.ProtectedProjectsField+`":`+list+`,`, 1)
+		})
+	}
+}
+
+func TestNobodyReadsACopyWhoseListOfProtectingProjectsCannotBeRead(t *testing.T) {
+	everything := agent(sessionA)
+	everything.SeesAll = true
+	for _, row := range []struct {
+		what    string
+		private map[string]rolelease.Answer
+		by      rolelease.Caller
+	}{
+		{"no project is private", nil, agent(sessionA)},
+		{"a project is private", map[string]rolelease.Answer{"SECRET": rolelease.No}, agent(sessionA)},
+		{"no project is private, for a reader of everything", nil, everything},
+		{"a project is private, for a reader of everything", map[string]rolelease.Answer{"SECRET": rolelease.No}, everything},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			s := plainScene(t)
+			s.holds(row.by)
+			for project, public := range row.private {
+				s.world.Private(project, public)
+			}
+			s.send(dispatch, "m-1", protectedEventIn(t, "m-1", `{"projects":["ACME"]}`))
+			s.send(dispatch, "m-2", protectedEventIn(t, "m-2", `["ACME"]`))
+			if s.read(row.by); len(s.copies) != 1 || eventOf(t, s.copies[0].Body) != "event-of-m-2" {
+				t.Errorf("the holder reads %+v, want the copy with a readable list alone", s.copies)
+			}
+		})
+	}
+}
+
+func TestEachHolderReadsACopyOnlyIfItSeesTheProjectsThatProtectIt(t *testing.T) {
+	s, a := plainScene(t), agent(sessionA)
+	s.holds(a)
+	s.world.Private("HIDE", rolelease.No)
+	s.world.Private("SECRET", rolelease.No)
+	s.send(dispatch, "m-1", protectedEventIn(t, "m-1", `["HIDE","SECRET"]`))
+	for _, holder := range []struct {
+		sees   []string
+		copies int
+	}{
+		{[]string{"ACME", "HIDE", "SECRET"}, 1},
+		{[]string{"ACME", "HIDE"}, 0},
+		{[]string{"ACME", "SECRET"}, 0},
+	} {
+		a.Projects = holder.sees
+		s.read(a)
+		if len(s.copies) != holder.copies {
+			t.Errorf("a holder of %q reads %+v, want %d copies", holder.sees, s.copies, holder.copies)
+		}
+		for _, c := range s.copies {
+			if !strings.Contains(c.Body, "one") || strings.Contains(c.Body, contracts.ProtectedProjectsField) {
+				t.Errorf("a holder of %q reads %s, want the comment without the projects that protect it", holder.sees, c.Body)
+			}
+		}
+	}
+}
+
 func TestAnEventIsCutForItsReader(t *testing.T) {
 	const blockers = `{"blocked_by":["SECRET-7","ACME-1"]}`
 	for _, row := range []struct {
