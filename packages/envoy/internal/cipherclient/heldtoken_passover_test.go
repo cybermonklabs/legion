@@ -434,6 +434,9 @@ func TestHeldStateFollowsEachEvent(t *testing.T) {
 		{"refused for good, the identity read fails and may recover", heldMetadataRow(heldRefused, func(w *heldWorld) {
 			w.metadata.mode.Store(metadataFails)
 		}), heldOutcome{failed: true}},
+		{"another selection's refill failed, the identity read fails and may recover", heldMetadataRow(heldOtherSelectionFailed, func(w *heldWorld) {
+			w.metadata.mode.Store(metadataFails)
+		}), heldOutcome{failed: true, cacheKeepsHeld: true}},
 		{"held fresh, the origin refuses the token as not active", heldMetadataRow(heldFresh, func(w *heldWorld) {
 			w.refuseSent(0)
 		}), heldOutcome{status: http.StatusOK, sends: 2, tokenPosts: 1}},
@@ -469,6 +472,7 @@ type heldBroker struct {
 	url    string
 	posts  atomic.Int32
 	refuse atomic.Bool
+	outage atomic.Bool
 }
 
 func newHeldBroker(t *testing.T) *heldBroker {
@@ -481,6 +485,11 @@ func newHeldBroker(t *testing.T) *heldBroker {
 		}
 		n := int(b.posts.Add(1))
 		w.Header().Set("Content-Type", "application/json")
+		if b.outage.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":"temporarily_unavailable"}`)
+			return
+		}
 		if b.refuse.Load() {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
@@ -615,6 +624,7 @@ const (
 	heldFresh heldState = iota
 	heldPastRenewal
 	heldRefused
+	heldOtherSelectionFailed
 )
 
 func heldMetadataRow(state heldState, change func(*heldWorld)) func(*testing.T) heldOutcome {
@@ -632,6 +642,15 @@ func heldMetadataRow(state heldState, change func(*heldWorld)) func(*testing.T) 
 			if _, err := w.request(t); !IsFinalRefusal(err) || w.sends() != 1 {
 				t.Fatalf("setup refill gave error %v after %d sends; want a final refusal and no send", err, w.sends()-1)
 			}
+		}
+		if state == heldOtherSelectionFailed {
+			writeRoleKey(t, env[KeyDirVar], testKey(t))
+			w.broker.outage.Store(true)
+			var outage *UnavailableError
+			if _, err := w.request(t); !errors.As(err, &outage) || IsFinalRefusal(err) || w.sends() != 1 {
+				t.Fatalf("setup refill for another selection gave error %v after %d sends; want the broker's outage and no send", err, w.sends()-1)
+			}
+			w.broker.outage.Store(false)
 		}
 		return w.event(t, func() { change(w) })
 	}
