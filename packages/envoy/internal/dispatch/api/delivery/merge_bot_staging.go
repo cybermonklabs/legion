@@ -22,6 +22,9 @@ type mergeBotStagingsV2 struct {
 	Stagings []mergeBotStagingV2 `json:"stagings" nullable:"false"`
 }
 
+// mergeBotStagingV2 is one staging. TestedAt is merge_bot_stagings.tested_at as stored: the
+// database time at which the bot stored a passed verdict, null where it stored none, including a
+// passed staging that an earlier build ended without it.
 type mergeBotStagingV2 struct {
 	ID        string                    `json:"id"`
 	GroupID   string                    `json:"group_id"`
@@ -31,6 +34,7 @@ type mergeBotStagingV2 struct {
 	Tree      string                    `json:"tree"`
 	StartedAt time.Time                 `json:"started_at"`
 	EndedAt   *time.Time                `json:"ended_at"`
+	TestedAt  *time.Time                `json:"tested_at"`
 	Verdict   string                    `json:"verdict"`
 	Members   []mergeBotMemberV2        `json:"members" nullable:"false"`
 	Pushes    []mergeBotStagingPushV2   `json:"pushes" nullable:"false"`
@@ -238,7 +242,7 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 		row := mergeBotStagingV2{
 			ID: staging.ID.String(), GroupID: staging.Group.String(), HalfOf: mergeBotID(staging.HalfOf),
 			BaseSHA: staging.BaseSHA, SHA: staging.SHA, Tree: staging.Tree,
-			StartedAt: staging.StartedAt.UTC(), EndedAt: mergeBotTime(staging.EndedAt), Verdict: string(staging.Verdict),
+			StartedAt: staging.StartedAt.UTC(), EndedAt: mergeBotTime(staging.EndedAt), TestedAt: mergeBotTime(staging.TestRecordedAt), Verdict: string(staging.Verdict),
 			Members: make([]mergeBotMemberV2, len(staging.Members)),
 			Pushes:  make([]mergeBotStagingPushV2, len(staging.Pushes)),
 			Cancels: make([]mergeBotStagingCancelV2, 0, len(staging.Cancels)),
