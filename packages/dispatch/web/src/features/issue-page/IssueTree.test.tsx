@@ -26,6 +26,7 @@ import {
   type ReactNode,
   Suspense,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -239,13 +240,15 @@ function IssueScope(): ReactNode {
   return null;
 }
 
-function AddressProbe({ seen }: { seen: { path?: string } }): ReactNode {
-  seen.path = useLocation().pathname;
+function AddressProbe({ hand }: { hand: (path: string) => void }): ReactNode {
+  const path = useLocation().pathname;
+  useLayoutEffect(() => hand(path), [hand, path]);
   return null;
 }
 
-function FocusedNodeProbe({ seen }: { seen: { node?: FocusedNode } }): ReactNode {
-  seen.node = useFocusedNode();
+function FocusedNodeProbe({ hand }: { hand: (node: FocusedNode | undefined) => void }): ReactNode {
+  const node = useFocusedNode();
+  useLayoutEffect(() => hand(node), [hand, node]);
   return null;
 }
 
@@ -285,16 +288,21 @@ function HandedStandIn({
 
 function EditedDocument({
   editor,
-  held,
+  hand,
 }: {
   editor: StandInEditor;
-  held: { set?: OnEditing };
+  hand: (set: OnEditing) => void;
 }): ReactNode {
   const [edited, setEdited] = useState<
     { artifactId: string; handlers?: RowEditorHandlers } | undefined
   >(undefined);
-  held.set = (artifactId, handlers) =>
-    setEdited(artifactId === undefined ? undefined : { artifactId, handlers });
+  useLayoutEffect(
+    () =>
+      hand((artifactId, handlers) =>
+        setEdited(artifactId === undefined ? undefined : { artifactId, handlers })
+      ),
+    [hand]
+  );
   const handlers = edited?.handlers ?? takesNoEditor;
   return edited === undefined ? null : (
     <DocumentStage artifactId={edited.artifactId}>
@@ -349,7 +357,11 @@ function renderTree(
   const focused: { node?: FocusedNode } = {};
   const draw = () => (
     <MemoryRouter>
-      <AddressProbe seen={seen} />
+      <AddressProbe
+        hand={(path) => {
+          seen.path = path;
+        }}
+      />
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <MarginProvider>
@@ -357,7 +369,11 @@ function renderTree(
               <DocumentAdmissionProvider>
                 <DocumentStages>
                   <IssueScope />
-                  <FocusedNodeProbe seen={focused} />
+                  <FocusedNodeProbe
+                    hand={(node) => {
+                      focused.node = node;
+                    }}
+                  />
                   <Publisher published={names.published} />
                   <IssueTree
                     artifacts={new Map(artifacts.map((artifact) => [artifact.slug, artifact]))}
@@ -379,7 +395,12 @@ function renderTree(
                     rootRow
                   />
                   {editor === undefined ? null : (
-                    <EditedDocument editor={editor} held={editedDocument} />
+                    <EditedDocument
+                      editor={editor}
+                      hand={(set) => {
+                        editedDocument.set = set;
+                      }}
+                    />
                   )}
                 </DocumentStages>
               </DocumentAdmissionProvider>
@@ -434,29 +455,43 @@ function FollowedTree({ children }: { children: (acts: PageActs) => ReactNode })
 
 type PageActs = ReturnType<typeof useFollowingReaderActs>;
 
+function ActsProbe({
+  acts,
+  hand,
+}: {
+  acts: PageActs | undefined;
+  hand: (held: PageHold) => void;
+}): null {
+  useLayoutEffect(() => hand({ acts }), [hand, acts]);
+  return null;
+}
+
 function PageBody({
   committed,
   drawn,
   following = false,
-  held,
+  hand,
 }: {
   committed?: () => void;
   drawn: TreeNode;
   following?: boolean;
-  held: PageHold;
+  hand: (held: PageHold) => void;
 }): ReactNode {
-  held.ask = useAskOutline();
-  held.focusBranch = useFocusBranch()[1];
-  held.writer = useOutlineWriter();
+  const ask = useAskOutline();
+  const focusBranch = useFocusBranch()[1];
+  const writer = useOutlineWriter();
   const request = useOutlineRequest();
   const [shown, setShown] = useState(true);
-  held.show = setShown;
+  useLayoutEffect(
+    () => hand({ ask, focusBranch, show: setShown, writer }),
+    [hand, ask, focusBranch, writer]
+  );
   const published = useMemo(() => publishedTree(drawn), [drawn]);
   usePublishReferenceNames(published);
   if (!shown) return null;
-  const tree = (addressActs?: PageActs): ReactNode => {
-    held.acts = addressActs;
-    return (
+  const tree = (addressActs?: PageActs): ReactNode => (
+    <>
+      <ActsProbe acts={addressActs} hand={hand} />
       <IssueTree
         {...(addressActs === undefined ? {} : { addressActs })}
         artifacts={new Map()}
@@ -473,8 +508,8 @@ function PageBody({
         root={drawn}
         rootRow
       />
-    );
-  };
+    </>
+  );
   const drawnTree = following ? (
     <FollowingReaderActsProvider>
       <FollowedTree>{tree}</FollowedTree>
@@ -514,6 +549,9 @@ function renderPageTree(
   client.setQueryData(["comments", KEY], [...comments]);
   client.setQueryData(["issue-messages", KEY], [...messages]);
   const held: PageHold = {};
+  const hand = (part: PageHold): void => {
+    Object.assign(held, part);
+  };
   const draw = (drawn: TreeNode) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -526,7 +564,7 @@ function renderPageTree(
                   {...(committed === undefined ? {} : { committed })}
                   drawn={drawn}
                   following={following}
-                  held={held}
+                  hand={hand}
                 />
               </OutlineRequestProvider>
             </OutlineWriterProvider>
@@ -4892,10 +4930,16 @@ interface Remake {
   gone?: () => void;
 }
 
-function RemadeStandIn({ remake }: { remake: Remake }): ReactNode {
+function RemadeStandIn({ hand }: { hand: (remake: Remake) => void }): ReactNode {
   const [made, setMade] = useState({ count: 0, drawn: true });
-  remake.again = () => setMade(({ count }) => ({ count: count + 1, drawn: true }));
-  remake.gone = () => setMade(({ count }) => ({ count, drawn: false }));
+  useLayoutEffect(
+    () =>
+      hand({
+        again: () => setMade(({ count }) => ({ count: count + 1, drawn: true })),
+        gone: () => setMade(({ count }) => ({ count, drawn: false })),
+      }),
+    [hand]
+  );
   return made.drawn ? (
     <div contentEditable key={made.count} suppressContentEditableWarning />
   ) : null;
@@ -4908,7 +4952,13 @@ test("an editor made again while the row is edited takes the caret back only onc
   const remake: Remake = {};
   const { editable, view } = await enterBeforeDrawn(user, (handlers) => {
     handOver = handlers;
-    return <RemadeStandIn remake={remake} />;
+    return (
+      <RemadeStandIn
+        hand={(made) => {
+          Object.assign(remake, made);
+        }}
+      />
+    );
   });
   const [row] = rowsFor(view.container, "spec#b-r1");
   const first = standInView();
@@ -4954,7 +5004,13 @@ test("an editor that draws the node's block and goes unhanded leaves the row wai
   const remake: Remake = {};
   const { editable, view } = await enterBeforeDrawn(user, (handlers) => {
     handOver = handlers;
-    return <RemadeStandIn remake={remake} />;
+    return (
+      <RemadeStandIn
+        hand={(made) => {
+          Object.assign(remake, made);
+        }}
+      />
+    );
   });
   const [row] = rowsFor(view.container, "spec#b-r1");
   const handed = standInView();
@@ -8762,17 +8818,18 @@ test("an outline drawn after the reader acted since following its address opens 
 
 function AddressedBody({
   details = false,
-  held,
+  hand,
   issue,
   Slot,
 }: {
   details?: boolean;
-  held: { navigate?: NavigateFunction };
+  hand: (navigate: NavigateFunction) => void;
   issue: IssueDetails;
   Slot: (props: SlotProps) => ReactNode;
 }): ReactNode {
   const { pathname, search } = useLocation();
-  held.navigate = useNavigate();
+  const navigate = useNavigate();
+  useLayoutEffect(() => hand(navigate), [hand, navigate]);
   const route = parseIssuePath(pathname, search) ?? ({ key: KEY, kind: "issue" } as const);
   return (
     <FollowingReaderActsProvider>
@@ -8813,7 +8870,13 @@ function renderAddressedBody(
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <MarginProvider>
-            <AddressedBody held={held} issue={drawn} Slot={Slot} />
+            <AddressedBody
+              hand={(navigate) => {
+                held.navigate = navigate;
+              }}
+              issue={drawn}
+              Slot={Slot}
+            />
           </MarginProvider>
         </KeymapProvider>
       </QueryClientProvider>
@@ -8996,23 +9059,29 @@ test("a folded question the page opens on is held and taken back under the page'
   }
 });
 
-function Suspending({ hold }: { hold: { pending?: Promise<void>; set?: () => void } }): null {
+function Suspending({
+  hand,
+  hold,
+}: {
+  hand: (set: () => void) => void;
+  hold: { pending?: Promise<void> };
+}): null {
   const [, set] = useState(0);
-  hold.set = () => set((count) => count + 1);
+  useLayoutEffect(() => hand(() => set((count) => count + 1)), [hand]);
   if (hold.pending !== undefined) throw hold.pending;
   return null;
 }
 
 function ShellMain({
   children,
-  landing,
+  hand,
 }: {
   children: ReactNode;
-  landing: { land?: (blurAfterFocus?: boolean) => void };
+  hand: (land: (blurAfterFocus?: boolean) => void) => void;
 }): ReactNode {
   const main = useRef<HTMLElement>(null);
   const [arrival, setArrival] = useState<{ readonly blurAfterFocus: boolean }>();
-  landing.land = (blurAfterFocus = false) => setArrival({ blurAfterFocus });
+  useLayoutEffect(() => hand((blurAfterFocus = false) => setArrival({ blurAfterFocus })), [hand]);
   useEffect(() => {
     const page = main.current;
     if (arrival === undefined || page === null) return;
@@ -9061,10 +9130,26 @@ function renderBodyUnderFallback(
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <MarginShell>
-            <ShellMain landing={landing}>
+            <ShellMain
+              hand={(land) => {
+                landing.land = land;
+              }}
+            >
               <Suspense fallback={<p data-testid="fallback">Loading</p>}>
-                <AddressedBody details={details} held={held} issue={issue} Slot={BodySlot} />
-                <Suspending hold={hold} />
+                <AddressedBody
+                  details={details}
+                  hand={(navigate) => {
+                    held.navigate = navigate;
+                  }}
+                  issue={issue}
+                  Slot={BodySlot}
+                />
+                <Suspending
+                  hand={(set) => {
+                    hold.set = set;
+                  }}
+                  hold={hold}
+                />
               </Suspense>
             </ShellMain>
           </MarginShell>
@@ -9286,17 +9371,18 @@ type MainBlurLanding =
   | "the addressed comment";
 
 function MainBlurOutline({
+  hand,
   landing,
-  navigation,
   targetPending,
 }: {
+  readonly hand: (navigate: NavigateFunction) => void;
   readonly landing: MainBlurLanding;
-  readonly navigation: { navigate?: NavigateFunction };
   readonly targetPending: boolean;
 }): ReactNode {
   const acts = useFollowingReaderActs();
   const { key, pathname, search } = useLocation();
-  navigation.navigate = useNavigate();
+  const navigate = useNavigate();
+  useLayoutEffect(() => hand(navigate), [hand, navigate]);
   const route = parseIssuePath(pathname, search);
   const first = node({ id: "head-a", type: "comment" });
   const addressed = node({ id: "head-b", type: "comment" });
@@ -9366,16 +9452,27 @@ function renderMainBlurOutline(landing: MainBlurLanding, startsPending = false) 
               <OutlineWriterProvider issueKey={KEY} openAsks={[]}>
                 <OutlineRequestProvider>
                   <IssueScope />
-                  <ShellMain landing={shell}>
+                  <ShellMain
+                    hand={(land) => {
+                      shell.land = land;
+                    }}
+                  >
                     <Suspense fallback={<p data-testid="fallback">Loading</p>}>
                       <FollowingReaderActsProvider>
                         <MainBlurOutline
+                          hand={(navigate) => {
+                            navigation.navigate = navigate;
+                          }}
                           landing={landing}
-                          navigation={navigation}
                           targetPending={targetPending}
                         />
                       </FollowingReaderActsProvider>
-                      <Suspending hold={hold} />
+                      <Suspending
+                        hand={(set) => {
+                          hold.set = set;
+                        }}
+                        hold={hold}
+                      />
                     </Suspense>
                   </ShellMain>
                 </OutlineRequestProvider>
