@@ -11,6 +11,7 @@ export interface PagerOptions {
   readonly allRows?: number;
   readonly testId: string;
   readonly total?: false;
+  readonly turning?: "next" | "other" | "previous" | undefined;
 }
 
 export interface PagerProps<TData> extends PagerOptions {
@@ -34,6 +35,7 @@ export function Pager<TData>({
   table,
   testId,
   total: totals,
+  turning,
   unread,
 }: PagerProps<TData>): ReactNode {
   const [choosing, setChoosing] = useState(false);
@@ -68,24 +70,27 @@ export function Pager<TData>({
       </span>
       <StepButton
         onClick={() => table.previousPage()}
+        pending={turning !== undefined}
         refused={table.getCanPreviousPage() ? undefined : "This is the first page."}
       >
-        ‹ Previous
+        {turning === "previous" ? "Loading previous page…" : "‹ Previous"}
       </StepButton>
       <span>
-        Page {pageIndex + 1}
-        {loading ? null : ` of ${Math.max(table.getPageCount(), 1)}`}
+        {turning === "other" ? "Loading page…" : `Page ${pageIndex + 1}`}
+        {loading || turning === "other" ? null : ` of ${Math.max(table.getPageCount(), 1)}`}
       </span>
       <StepButton
         onClick={() => table.nextPage()}
-        pending={loading && unread === undefined && !table.getCanNextPage()}
+        pending={
+          turning !== undefined || (loading && unread === undefined && !table.getCanNextPage())
+        }
         refused={
           table.getCanNextPage()
             ? undefined
             : (unread ?? (loading ? undefined : "This is the last page."))
         }
       >
-        Next ›
+        {turning === "next" ? "Loading next page…" : "Next ›"}
       </StepButton>
       <MultiSelect
         emptyMessage="No page size matches."

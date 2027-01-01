@@ -11,6 +11,7 @@ import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 
 import { isInvalidQuery, isMissingOrForbidden } from "../../api/client";
 import {
+  type DrawnPage,
   donePageQuery,
   everyDoneIssueQuery,
   type FactsByKey,
@@ -18,6 +19,7 @@ import {
   planFactsQuery,
 } from "../../api/done-issues";
 import { type PageRead, type ReadState, usePageRead } from "../../api/page-error";
+import { readOut } from "../../hooks/read-button";
 import { type ClosedWindow, holdsNoMoment, readWindow } from "../../lib/closed-window";
 import { readDeployment } from "../shell/DeploymentResilience";
 import type { ListingRead } from "./issues-table-data";
@@ -115,8 +117,29 @@ function useNotReadable(
 ): void {
   const refused = isMissingOrForbidden(error);
   useLayoutEffect(() => {
-    if (refused) onNotReadable?.(query);
+    if (refused) onNotReadable?.({ ...query, enabled: true });
   });
+}
+
+export interface TurnedPage {
+  readonly from: { readonly pageIndex: number; readonly pageSize: number };
+  readonly reading: "next" | "other" | "previous" | undefined;
+}
+
+function turnedPage(
+  shown: DrawnPage | undefined,
+  asked: { readonly limit: number; readonly offset: number },
+  out: boolean
+): TurnedPage | undefined {
+  if (shown === undefined || (shown.limit === asked.limit && shown.offset === asked.offset)) {
+    return undefined;
+  }
+  const { limit, offset } = shown;
+  const step = asked.limit !== limit ? "other" : asked.offset > offset ? "next" : "previous";
+  return {
+    from: { pageIndex: Math.floor(offset / limit), pageSize: limit },
+    reading: out ? step : undefined,
+  };
 }
 
 export interface DoneIssues {
@@ -124,6 +147,7 @@ export interface DoneIssues {
   readonly factsServed: boolean;
   readonly read: ListingRead | undefined;
   readonly serverPage: { readonly rowCount: number } | undefined;
+  readonly turned: TurnedPage | undefined;
   readonly uncounted: PageRead | undefined;
 }
 
@@ -154,13 +178,8 @@ export function useDoneIssues(
   const readsEvery = asks && (!ordered || (parts !== undefined && !served) || counting);
   const within = hashKey([project, window]);
 
-  const pageQuery = {
-    ...donePageQuery(project, window, {
-      limit: view.pageSize,
-      offset: view.page * view.pageSize,
-    }),
-    enabled: paging,
-  };
+  const asking = { limit: view.pageSize, offset: view.page * view.pageSize };
+  const pageQuery = { ...donePageQuery(project, window, asking), enabled: paging };
   const { read: page, shown } = useLastShown(pageQuery, within);
   const everyQuery = { ...everyDoneIssueQuery(project, window), enabled: readsEvery };
   const everyAnswer = useQuery(everyQuery);
@@ -220,6 +239,7 @@ export function useDoneIssues(
         }
       : undefined,
     serverPage: rowCount === undefined ? undefined : { rowCount },
+    turned: whole ? undefined : turnedPage(shown, asking, readOut(page)),
     uncounted,
   };
 }

@@ -1,6 +1,12 @@
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import type { FilterFn, RowSelectionState } from "@tanstack/react-table";
+import {
+  type FilterFn,
+  functionalUpdate,
+  type PaginationState,
+  type RowSelectionState,
+  type Updater,
+} from "@tanstack/react-table";
 import {
   type FocusEvent,
   type ReactNode,
@@ -207,6 +213,18 @@ function FocusBeforeRemoval({
   return null;
 }
 
+function FailedRead({
+  onRemoval,
+  ...error
+}: QueryErrorProps & { onRemoval: (focused: HTMLElement) => void }): ReactNode {
+  return (
+    <div className={ERROR_LINE}>
+      <FocusBeforeRemoval onRemoval={onRemoval} />
+      <QueryError {...error} />
+    </div>
+  );
+}
+
 /**
  * A table of issues: a project's, or the work advancing one priority. Its groups, in this order,
  * each on a line of its own: Notices (a read that failed, the closed issues loading), Statuses
@@ -299,7 +317,6 @@ export function IssuesTable({
   const address = usePageAddress();
   const navigate = useAddressNavigate();
   const { sorting, grouping, filters, search } = view;
-  const pagination = { pageIndex: view.page, pageSize: view.pageSize };
   // Whether the table draws a row's actions after its columns - the cell for its Start next -
   // and the width it draws them at: where the listing can hold a row a reader starts next
   // (`listsQueued`) and its layout does not leave them out (`rowActions`). A fault list of the
@@ -364,6 +381,16 @@ export function IssuesTable({
     openFilter,
     view,
   });
+  const pagination = done.turned?.from ?? { pageIndex: view.page, pageSize: view.pageSize };
+  const turnPage = (update: Updater<PaginationState>) => {
+    if (done.turned === undefined) {
+      setPagination(update);
+      return;
+    }
+    const next = functionalUpdate(update, done.turned.from);
+    if (next.pageIndex !== view.page || next.pageSize !== view.pageSize) setPagination(next);
+    else void done.read?.refetch();
+  };
   const { allItems, doneLoaded, everyIssue, issues, listingError, registry } = useIssueTableItems(
     listing,
     { openRead: done.read ?? openRead, readsRegistry, wantsDone }
@@ -447,7 +474,7 @@ export function IssuesTable({
     onGroupingChange: setGrouping,
     onColumnFiltersChange: setFilters,
     onGlobalFilterChange: setSearch,
-    onPaginationChange: setPagination,
+    onPaginationChange: turnPage,
     viewKey: params.toString(),
     selection: inDone
       ? undefined
@@ -537,6 +564,16 @@ export function IssuesTable({
     left.isConnected || failed || !focusLost()
       ? undefined
       : stopUnlessPressed(left, sectionRef.current)
+  );
+  const refreshLine = useCallback(
+    (line: HTMLDivElement | null) =>
+      line === null
+        ? undefined
+        : () => {
+            const focused = document.activeElement;
+            if (focused instanceof HTMLElement && line.contains(focused)) handFocusOn(focused);
+          },
+    [handFocusOn]
   );
   const noteFocus = useFocusPlace(
     (element) => {
@@ -724,27 +761,26 @@ export function IssuesTable({
         {loaded ? (
           <>
             {missing === undefined ? null : (
-              <div className={ERROR_LINE}>
-                <QueryError
-                  error={missing.error}
-                  message={`Could not load ${missingWhat}.`}
-                  onRetry={() => void missing.refetch()}
-                  {...retryLoading(missingWhat, [missing])}
-                />
-              </div>
+              <FailedRead
+                error={missing.error}
+                message={`Could not load ${missingWhat}.`}
+                onRetry={() => void missing.refetch()}
+                {...retryLoading(missingWhat, [missing])}
+                onRemoval={handFocusOn}
+              />
             )}
             {inDone && planFacts.read.replaced ? (
-              <div className={ERROR_LINE}>
-                <QueryError
-                  error={planFacts.read.error}
-                  message="Could not load plans and ratings."
-                  onRetry={() => void planFacts.read.refetch()}
-                  {...retryLoading("plans and ratings", [planFacts.read])}
-                />
-              </div>
+              <FailedRead
+                error={planFacts.read.error}
+                message="Could not load plans and ratings."
+                onRetry={() => void planFacts.read.refetch()}
+                {...retryLoading("plans and ratings", [planFacts.read])}
+                onRemoval={handFocusOn}
+              />
             ) : null}
             <RefreshFailed
               reads={[issues, marksRead, planFacts.read].filter((read) => read !== missing)}
+              ref={refreshLine}
               what="the issues"
             />
             {wantsDone && everyIssue.kind === "loading" ? (
@@ -811,18 +847,17 @@ export function IssuesTable({
 
       {loading ? <LoadingSkeleton label="Loading issues" /> : null}
       {failed ? (
-        <div className={ERROR_LINE}>
-          <QueryError
-            error={replaced[0]?.error}
-            errorControl={errorControl}
-            message={ISSUES_NOT_LOADED}
-            onRetry={() => {
-              for (const read of replaced) void read.refetch();
-            }}
-            retryRef={retryLeft}
-            {...retryLoading("issues", replaced)}
-          />
-        </div>
+        <FailedRead
+          error={replaced[0]?.error}
+          errorControl={errorControl}
+          message={ISSUES_NOT_LOADED}
+          onRetry={() => {
+            for (const read of replaced) void read.refetch();
+          }}
+          retryRef={retryLeft}
+          {...retryLoading("issues", replaced)}
+          onRemoval={handFocusOn}
+        />
       ) : null}
       {loaded ? (
         <AllInContext.Provider value={issues.allIn}>
@@ -851,7 +886,11 @@ export function IssuesTable({
                 noun={ISSUE_TABLE_NOUN}
                 onOpenFilterChange={setOpenFilter}
                 openFilter={openFilter}
-                pager={onCount === undefined ? drawn.pager : { ...drawn.pager, total: false }}
+                pager={{
+                  ...drawn.pager,
+                  ...(onCount === undefined ? {} : { total: false }),
+                  turning: done.turned?.reading,
+                }}
                 scrollTestId="issues-table-scroll"
                 size="compact"
                 stackColumns={drawn.stackColumns}

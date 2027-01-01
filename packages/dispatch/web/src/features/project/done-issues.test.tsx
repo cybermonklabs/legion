@@ -16,6 +16,7 @@ import {
 } from "../../__tests__/done-reads";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pickNamed } from "../../__tests__/list-picks";
 import { runningPage } from "../../__tests__/running-page";
 import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -504,6 +505,41 @@ test("the tab Open pressed in Done lists the open issues for a reader who prefer
   expect(screen.getByRole("tab", { name: "Open 1" })).toHaveFocus();
 });
 
+test.each(["the key Enter", "the mouse"] as const)(
+  "the tab Done, pressed with %s, gives the focus to Back to inbox when its first read is refused",
+  async (pressedWith) => {
+    const server = answerDoneReads({
+      issues: [doneIssue(1), doneIssue(2, { closed_at: null, status: "todo" })],
+    });
+    openProject("/projects/CORE/issues");
+    const user = userEvent.setup();
+    await waitFor(() => expect(keysShown()).toEqual(["CORE-2"]));
+    const tab = await screen.findByRole("tab", { name: "Done 1" });
+    server.access = { status: 403 };
+    if (pressedWith === "the mouse") await user.click(tab);
+    else {
+      act(() => tab.focus());
+      await user.keyboard("{Enter}");
+    }
+    const back = await screen.findByRole("link", { name: "Back to inbox" });
+    await waitFor(() => expect(back).toHaveFocus());
+  }
+);
+
+test("the tab Open keeps the focus when the first read of the open issues is refused", async () => {
+  const server = answerDoneReads({
+    issues: [doneIssue(1), doneIssue(2, { closed_at: null, status: "todo" })],
+  });
+  openProject();
+  const user = userEvent.setup();
+  await rowShown("CORE-1");
+  const tab = await screen.findByRole("tab", { name: "Open 1" });
+  server.access = { status: 403 };
+  await user.click(tab);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not load issues.");
+  expect(screen.getByRole("tab", { name: /^Open/ })).toHaveFocus();
+});
+
 const openCountAnswered = (client: DispatchQueryClient) =>
   waitFor(() =>
     expect(client.getQueryData(issueCountQuery("CORE", openIssueStatuses).queryKey)).toBeDefined()
@@ -691,37 +727,121 @@ test("a lost connection keeps the rows of Done and the focus until they are read
   }
 });
 
-test("Next page of Done keeps the rows and the focus while its read is out, and when that read gets no answer", async () => {
+test("Next page of Done is held, says that it loads and keeps the rows, their numbers and the focus while its read is out, and when that read gets no answer", async () => {
   const server = answerDoneReads({ issues: doneIssues(60) });
   const stopFixup = emulateChromiumFocusFixup();
   const user = userEvent.setup();
-  const answer = Promise.withResolvers<void>();
   openProject();
   try {
     await waitFor(() => expect(keysShown()[0]).toBe("CORE-60"));
     const next = nextPage();
+    const pager = within(screen.getByTestId("issues-table-pager"));
     act(() => next.focus());
-    server.hold = { pages: answer.promise };
     server.failing = true;
-    await user.keyboard("{Enter}");
-    await afterFrameAndTasks();
-    expect(keysShown()[0]).toBe("CORE-60");
-    expect(next).toHaveFocus();
+    for (const press of ["the first press", "a press after no answer"]) {
+      const answer = Promise.withResolvers<void>();
+      server.hold = { pages: answer.promise };
+      const asked = pagesAsked(server).length;
+      await user.keyboard("{Enter}{Enter}");
+      await waitFor(() => expect(next, press).toHaveTextContent(/^Loading next page…$/));
+      await afterFrameAndTasks();
+      expect(next).toHaveAttribute("aria-disabled", "true");
+      expect(next).toHaveFocus();
+      expect(pagesAsked(server).slice(asked)).toEqual([["50", "50"]]);
+      expect(keysShown()[0]).toBe("CORE-60");
+      expect(pager.getByText("Rows 1–50")).toBeVisible();
+      expect(pager.getByText("Page 1 of 2")).toBeVisible();
 
-    await act(async () => answer.resolve());
-    expect(await screen.findByText(DONE_OLD)).toBeVisible();
-    expect(keysShown()[0]).toBe("CORE-60");
-    expect(next).toHaveFocus();
+      await act(async () => answer.resolve());
+      await waitFor(() => expect(next).toHaveTextContent(/^Next ›$/));
+      expect(screen.getByText(DONE_OLD)).toBeVisible();
+      expect(next).not.toHaveAttribute("aria-disabled");
+      expect(next).toHaveFocus();
+      expect(keysShown()[0]).toBe("CORE-60");
+      expect(pager.getByText("Rows 1–50")).toBeVisible();
+    }
 
     server.failing = false;
     await user.click(screen.getByRole("button", { name: /^Retry/ }));
     await waitFor(() => expect(keysShown()[0]).toBe("CORE-10"));
+    expect(pager.getByText("Rows 51–60")).toBeVisible();
+    expect(pager.getByText("Page 2 of 2")).toBeVisible();
     expect(screen.queryByText(DONE_OLD)).toBeNull();
     expect(document.body).not.toHaveFocus();
   } finally {
-    answer.resolve();
     stopFixup();
   }
+});
+
+test("Previous page and a page size of Done say that they load", async () => {
+  const server = answerDoneReads({ issues: doneIssues(60) });
+  openProject("/projects/CORE/issues?view=done&page=2");
+  const user = userEvent.setup();
+  await waitFor(() => expect(keysShown()[0]).toBe("CORE-10"));
+  const pager = within(screen.getByTestId("issues-table-pager"));
+  const first = Promise.withResolvers<void>();
+  server.hold = { pages: first.promise };
+  const previous = screen.getByRole("button", { name: "‹ Previous" });
+  await user.click(previous);
+  await waitFor(() => expect(previous).toHaveTextContent("Loading previous page…"));
+  expect(pager.getByText("Page 2 of 2")).toBeVisible();
+  first.resolve();
+  await waitFor(() => expect(keysShown()[0]).toBe("CORE-60"));
+  expect(previous).toHaveFocus();
+
+  await user.click(nextPage());
+  await waitFor(() => expect(keysShown()[0]).toBe("CORE-10"));
+  const wider = Promise.withResolvers<void>();
+  server.hold = { pages: wider.promise };
+  await user.click(screen.getByRole("button", { name: pickNamed("Rows per page") }));
+  await user.click(await screen.findByRole("option", { name: "100 per page" }));
+  expect(await pager.findByText("Loading page…")).toBeVisible();
+  expect(previous).toHaveTextContent(/^‹ Previous$/);
+  expect(previous).toHaveAttribute("aria-disabled", "true");
+  expect(pager.getByText("Rows 51–60")).toBeVisible();
+  wider.resolve();
+  expect(await pager.findByText("Page 1 of 1")).toBeVisible();
+  expect(pager.getByText("Rows 1–60")).toBeVisible();
+});
+
+test("Page not found for a count that a closed filter menu started goes once a later read of it succeeds", async () => {
+  const server = answerDoneReads({ issues: withOneOlderLabel() });
+  const client = openProject();
+  const user = userEvent.setup();
+  await waitFor(() => expect(keysShown()[0]).toBe("CORE-61"));
+  server.failing = true;
+  await user.click(screen.getByRole("button", { name: "Filter Labels" }));
+  const retry = await screen.findByRole("button", { name: "Retry loading issues" });
+  await user.keyboard("{Escape}");
+  server.failing = false;
+  server.access = { status: 403 };
+  await user.click(retry);
+  await screen.findByRole("heading", { name: "Page not found" });
+
+  server.access = "granted";
+  act(() => void client.refetchQueries({ queryKey: doneIssuesKey("CORE") }));
+  await waitFor(() => expect(keysShown()[0]).toBe("CORE-61"));
+});
+
+test("a refused page of Done stays Page not found when the reader comes back to Done, until a read of it succeeds", async () => {
+  const server = answerDoneReads({ issues: doneIssues(60) });
+  openProject();
+  const user = userEvent.setup();
+  await waitFor(() => expect(keysShown()[0]).toBe("CORE-60"));
+  server.access = { status: 403 };
+  await user.click(screen.getByRole("button", { name: "Next ›" }));
+  await screen.findByRole("heading", { name: "Page not found" });
+
+  act(() => goTo("/projects/CORE/issues"));
+  await screen.findByRole("tab", { name: /^Open/ });
+  const held = Promise.withResolvers<void>();
+  server.access = "granted";
+  server.hold = { pages: held.promise };
+  act(() => goTo("/projects/CORE/issues?view=done"));
+  await screen.findByRole("heading", { name: "Page not found" });
+  noWordOfTheProject();
+  held.resolve();
+  await waitFor(() => expect(keysShown()[0]).toBe("CORE-60"));
 });
 
 test.each([403, 404] as const)(
@@ -817,9 +937,11 @@ test("the focus stays in the page when Done is read again under a Retry that nob
   server.failing = false;
   server.hold = { pages: held.promise };
 
+  const asked = server.pages.length;
   act(() => refreshQueries(client, accessSensitiveReads));
-  await waitFor(() => expect(retry).not.toBeInTheDocument());
-  expect(screen.getByRole("region", { name: "Done issues" })).toHaveFocus();
+  await waitFor(() => expect(server.pages.length).toBeGreaterThan(asked));
+  await afterFrameAndTasks();
+  expect(retry).toHaveFocus();
 
   held.resolve();
   await waitFor(() => expect(keysShown()).toEqual(["CORE-1"]));

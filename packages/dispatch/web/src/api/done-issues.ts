@@ -17,6 +17,11 @@ export interface DonePage {
   readonly total: number;
 }
 
+export interface DrawnPage extends DonePage {
+  readonly limit: number;
+  readonly offset: number;
+}
+
 export type FactsByKey = Readonly<Record<string, PlanFacts>>;
 
 export const doneIssuesKey = (project: string) =>
@@ -66,7 +71,7 @@ export const donePageQuery = (
   queryOptions({
     ...ofOneProject,
     queryKey: [...doneIssuesKey(project), "page", windowEnds(window), limit, offset],
-    queryFn: async (context): Promise<DonePage> => {
+    queryFn: async (context): Promise<DrawnPage> => {
       const same = sameRead();
       await boardMovesSettled(context, project);
       const { from, to } = windowEnds(window);
@@ -90,7 +95,7 @@ export const donePageQuery = (
         )
       );
       const rows = new Map(parts.flatMap(({ items }) => items.map((row) => [row.key, row])));
-      return { items: [...rows.values()], total: parts[0]?.total ?? 0 };
+      return { items: [...rows.values()], limit, offset, total: parts[0]?.total ?? 0 };
     },
   });
 

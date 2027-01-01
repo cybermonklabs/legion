@@ -104,6 +104,8 @@ function ProjectIssues({
         ariaLabel="Issues"
         idPrefix={TABLE_TABS}
         onSelect={(next) => {
+          const pressed = document.getElementById(tabButtonId(TABLE_TABS, next));
+          if (pressed !== null) armAcceptedPress(pressed);
           if (next === "done") {
             navigate(buildDoneIssuesPath(project));
             return;
@@ -207,7 +209,7 @@ function ProjectPageContent(): ReactNode {
   }>();
   const notReadable =
     issuesView === "done" && refused?.project === projectKey ? refused?.query : undefined;
-  if (refused !== undefined && notReadable === undefined) setRefused(undefined);
+  if (refused !== undefined && refused.project !== projectKey) setRefused(undefined);
   const onNotReadable = useCallback(
     (query: AnyUseQueryOptions) => setRefused({ project: projectKey, query }),
     [projectKey]
