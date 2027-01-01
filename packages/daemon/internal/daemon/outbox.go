@@ -3481,6 +3481,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					check.Looks, issue.Key, token, check.Role)
 			}
 		}
+		// The machine marks a start row that waited for its claim's task start while the row is open
+		// (TaskStartWaitOf); the mark of a finished row goes, also when its finish queues the start's words
+		// (queueStartWords).
+		defer func() {
+			var finished *finishedWith
+			if runErr == nil || errors.As(runErr, &finished) {
+				machine.ForgetStartRow(row.ID)
+			}
+		}()
 		var task *supervise.RequestDeliver
 		if carriesTask {
 			kept, err := keptJSON(payload.Kept)
@@ -3560,6 +3569,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				// start still stands: the row waits for it below, and asks nothing again.
 				break
 			}
+			if machine.WaitedForTaskStart(row.ID) {
+				// An earlier run of this row waited for the claim's task start, which is no longer asked: it was made, and
+				// its process may have ended since, or it no longer stands (an end of the claim's session, say). The row
+				// asks for no start again, and finishes.
+				r.log.Info("outbox start row already waited for its claim's start, which is no longer asked; finished without another start",
+					"row", row.ID, "issue", issue.Key, "role", payload.Role, "claim", token, "state", state)
+				break
+			}
 			if current.Session != "" {
 				if err := r.provisionWorkspace(ctx, issue); err != nil {
 					return err
@@ -3591,10 +3608,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				r.log.Info("outbox boot rule-resume finished: its claim spent the launch budget", "row", row.ID, "issue", issue.Key, "role", payload.Role)
 				return nil
 			}
-			if machine.RetriedBy(row.ID) {
+			if machine.WaitedForTaskStart(row.ID) {
 				// The row stays open while the start it asked of the task roster stands (TaskStartWait), so it can run
 				// again after its own retry failed: it retries the claim once, as before it stayed open.
-				r.log.Info("outbox start row already retried its claim, which ended failed or exhausted again; finished without another retry",
+				r.log.Info("outbox start row already waited for its claim's start, and the claim ended failed or exhausted again; finished without another retry",
 					"row", row.ID, "issue", issue.Key, "role", payload.Role, "claim", token, "state", state)
 				return nil
 			}
@@ -3700,7 +3717,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return fmt.Errorf("tell the running architect of %s its issues: %w", issue.Key, err)
 			}
 		}
-		if err := machine.TaskStartWait(); err != nil {
+		if err := machine.TaskStartWaitOf(row.ID); err != nil {
 			return fmt.Errorf("start claim %s: %w", token, err)
 		}
 		if words.task == "" {

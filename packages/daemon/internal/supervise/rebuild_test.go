@@ -439,7 +439,7 @@ var rebuildFields = map[string]string{
 	"relaunch":              built + ", and set for a row that names a launch no process carries (D4)",
 	"launchCheckWaiting":    built,
 	"taskStartAsked":        built + ": the start the task roster was asked for lives in the machine's memory, so a rebuild drops it as a daemon start does; the start row that asked stays open while it stands (TaskStartWait) and makes the start",
-	"retriedRows":           built + ": the start rows that retried the claim live in the machine's memory, so a rebuild drops them as a daemon start does; a rebuild after a refused write of a retry must not take that retry as made, and a row's next run retries the claim once more (RetriedBy)",
+	"taskStartRows":         built + ": the start rows that waited for the claim's task start live in the machine's memory, so a rebuild drops them as a daemon start does; a rebuild after a refused write of a retry must not take that retry's start as made, and a row's next run asks for the start once more (WaitedForTaskStart)",
 	"podRoundWaiting":       built,
 	"awaitsPod":             built,
 	"credentialWaits":       built,

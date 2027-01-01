@@ -2217,12 +2217,6 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 			m.clearLaunchFailures()
 		case RequestRetry:
 			m.takeReadmission(ev.Readmission)
-			if ev.Row != 0 {
-				if m.retriedRows == nil {
-					m.retriedRows = map[int64]bool{}
-				}
-				m.retriedRows[ev.Row] = true
-			}
 		}
 	})
 }

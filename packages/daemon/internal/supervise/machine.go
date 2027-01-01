@@ -647,7 +647,7 @@ type Machine struct {
 	relaunch              *waitingRelaunch
 	launchCheckWaiting    bool
 	taskStartAsked        *askedTaskStart
-	retriedRows           map[int64]bool
+	taskStartRows         map[int64]bool
 	bootReleaseRefused    bool
 	startMu               sync.Mutex
 	cancelStart           context.CancelCauseFunc
@@ -795,7 +795,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath = false, runtime.Observation{}
 	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}
-	m.wake, m.pluginRelaunch, m.taskStartLet, m.taskStartAsked, m.retriedRows = nil, nil, false, nil, nil
+	m.wake, m.pluginRelaunch, m.taskStartLet, m.taskStartAsked, m.taskStartRows = nil, nil, false, nil, nil
 	if !IsStarting(m.claim.State) && m.claim.ProcessEndedAt().IsZero() {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
 	}
@@ -2544,15 +2544,42 @@ func (m *Machine) askTaskStart(ctx context.Context, asked askedTaskStart) error 
 
 var errTaskStartAsked = wait.Errorf("the claim's start waits for the task roster's answer to the start it asked for")
 
-// RetriedBy reports whether start row row retried this claim: a retry that names the row (RequestRetry.Row) brought
-// the claim back. The outbox runs a start row of a failed or exhausted claim as a retry, and a row stays open while
-// the start it asked of the task roster stands (TaskStartWait), so a row that already retried the claim finishes
-// when the claim ends failed or exhausted again, and does not retry it at each run. The mark lives in the machine's
-// memory: a daemon restart or a rebuild of the machine drops it, so the row's next run retries the claim once more.
-func (m *Machine) RetriedBy(row int64) bool {
+// WaitedForTaskStart reports whether start row row waited for this claim's task start (TaskStartWaitOf): a run of the
+// row found a start that it or another start asked of the task roster still standing, and kept the row open. Such a
+// row asks for no start again, whatever the claim's state: once the start is no longer asked, it was made (its
+// process may have ended since), or it no longer stands (the claim failed or ended again, or was stopped), so the row
+// finishes. A row that never waited, as the row of a claim that asks the roster for nothing, keeps its retries, as
+// before start rows waited. The mark lives in the machine's memory: a daemon restart or a rebuild of the machine
+// drops it (a rebuild follows a refused write, which may be of the retry itself), so the row's next run asks for the
+// start once more.
+func (m *Machine) WaitedForTaskStart(row int64) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return row != 0 && m.retriedRows[row]
+	return row != 0 && m.taskStartRows[row]
+}
+
+// ForgetStartRow drops the mark of start row row (WaitedForTaskStart) once the row has finished.
+func (m *Machine) ForgetStartRow(row int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.taskStartRows, row)
+}
+
+// TaskStartWaitOf is TaskStartWait for start row row: when it answers a wait, it marks the row as one that waited for
+// this claim's task start (WaitedForTaskStart).
+func (m *Machine) TaskStartWaitOf(row int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.taskStartAskStands() {
+		return nil
+	}
+	if row != 0 {
+		if m.taskStartRows == nil {
+			m.taskStartRows = map[int64]bool{}
+		}
+		m.taskStartRows[row] = true
+	}
+	return wait.Routine(errTaskStartAsked)
 }
 
 // TaskStartWait tells a durable start caller (the outbox's start row) whether this exact task claim still asks the
