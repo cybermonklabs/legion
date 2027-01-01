@@ -100,8 +100,9 @@ func clusteredHubSelector(release string) map[string]string {
 //
 // AccountLayout is the account layout step the hub's auth.conf declares, as natslayout.ParseStep
 // reads it: unset or "", the single-account text with no step tag; first-hold or containment,
-// that step's accounts block, its callout account and its server tag, which need AuthCallout. Any
-// other value is refused. With a step, auth.conf stands in an immutable ConfigMap of its own whose
+// that step's accounts block, its callout account and its server tag, which need AuthCallout; native,
+// the same for servers that start with it, whose one user is the auth service's. Any other value is
+// refused. With a step, auth.conf stands in an immutable ConfigMap of its own whose
 // name holds its hash, and nats.conf in the pod template, so each change of either rolls the pods
 // and no server reloads it. An auth.conf with a step or a LoginLevel also names itself to the
 // servers, by natslayout.FileEntryKey; without a step that entry rolls no pod. A step is refused beside

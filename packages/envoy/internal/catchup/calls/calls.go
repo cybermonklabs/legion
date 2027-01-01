@@ -88,10 +88,11 @@ type Calls struct {
 	mu     sync.Mutex
 	taken  map[takenEntry]int64
 	hidden map[string]hiddenLate
+	asked  map[string]time.Time
 }
 
 func New(s Settings) *Calls {
-	return &Calls{settings: s, taken: map[takenEntry]int64{}, hidden: map[string]hiddenLate{}}
+	return &Calls{settings: s, taken: map[takenEntry]int64{}, hidden: map[string]hiddenLate{}, asked: map[string]time.Time{}}
 }
 
 // Caller is a session whose stated rights fit the subject of its call.

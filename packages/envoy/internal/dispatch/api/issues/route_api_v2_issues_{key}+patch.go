@@ -153,13 +153,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.StatusChangeOptionsInvalid, Code: apicode.StatusChangeInput},
 			apicode.Refusal{Condition: apicode.ExternalURLInvalid, Code: apicode.InvalidURL},
 			apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
-			apicode.Refusal{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
+			core.ProjectNotCoveredRefusal,
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 			RankInvalidRefusal,
 			apicode.Refusal{Condition: apicode.RankPlacementContended, Code: apicode.RankContended},
 			apicode.Refusal{Condition: apicode.IssueRouteInvalid, Code: apicode.RouteInvalid},
 			apicode.Refusal{Condition: apicode.AdmissionCheckUnfenced, Code: apicode.StatusWriteInput},
 		)...)...),
-		RefusalForm: routing.RefusalProblem,
 	}
 })

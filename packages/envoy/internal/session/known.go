@@ -551,6 +551,12 @@ func (s *KnownSessions) Opened() bool {
 	return watcher != nil && watcher.Servable() == nil
 }
 
+// Refilling says that the copy of an opened bucket cannot be served now.
+func (s *KnownSessions) Refilling() bool {
+	watcher := s.watch()
+	return watcher != nil && watcher.Servable() != nil
+}
+
 // ReadErr is the store's watcher's report of its reads that have not completed, as
 // kvwatch.Watcher.ReadErr counts them, or nil before the store opens its bucket.
 func (s *KnownSessions) ReadErr() error {
@@ -592,7 +598,8 @@ func (s *KnownSessions) Get(sessionID string) (KnownSession, bool) {
 }
 
 // Lookup answers a session's record, or that the store holds none, from one look at a copy that could
-// be served, and ErrKnownSessionsUnavailable where it could not. A missing bucket holds no record.
+// be served, and ErrKnownSessionsUnavailable where it could not, which is kvwatch.ErrRefilling too where
+// the copy of an opened bucket fills again. A missing bucket holds no record.
 func (s *KnownSessions) Lookup(sessionID string) (KnownSession, bool, error) {
 	watcher := s.watch()
 	if watcher == nil {
@@ -604,8 +611,8 @@ func (s *KnownSessions) Lookup(sessionID string) (KnownSession, bool, error) {
 	cutoff := s.cutoff()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if watcher.Servable() != nil {
-		return KnownSession{}, false, ErrKnownSessionsUnavailable
+	if err := watcher.Servable(); err != nil {
+		return KnownSession{}, false, fmt.Errorf("%w: %w", ErrKnownSessionsUnavailable, err)
 	}
 	row, held := s.rowSinceLocked(sessionID, cutoff)
 	return row.session(), held, nil
@@ -835,8 +842,10 @@ func (s *KnownSessions) rewriteScopeWithin(ctx context.Context, sessionID, what 
 	}
 }
 
+type recordWrite func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error)
+
 func (s *KnownSessions) writeRecord(ctx context.Context, watcher *kvwatch.Watcher, kv bus.KeyValue, epoch uint64, key string, record KnownSession, buf []byte,
-	unknown map[string]json.RawMessage, replaced kvchunk.Layout, head func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error), sent kvchunk.Sent) (kvchunk.Written, error) {
+	unknown map[string]json.RawMessage, replaced kvchunk.Layout, head recordWrite, sent kvchunk.Sent) (kvchunk.Written, error) {
 	view := func(room int) ([]byte, error) {
 		return store.ChunkedRecordView(room, record.Topics, func(topics []string) ([]byte, error) {
 			seen := record

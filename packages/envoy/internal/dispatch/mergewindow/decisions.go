@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -94,7 +93,7 @@ func (e *Evaluator) waitForFacts(ctx context.Context, lease *pgxpool.Conn, m *me
 	if err == nil && len(stored.Since)+len(missing) > 0 {
 		_, err = lease.Exec(ctx, `update merge_window_passes set missing_facts = $2 where repo = $1`, m.repo, missingFacts{JudgedAt: now, Since: missing})
 	}
-	wake := v.waitForFacts(s, missing, now, cmp.Or(e.FactWait, GitHubReadBound))
+	wake := v.waitForFacts(missing, now, cmp.Or(e.FactWait, GitHubReadBound))
 	if err != nil {
 		m.log.Error("dispatch: merge window: keep the times facts are missing from", "error", err)
 		wake = sooner(wake, now.Add(time.Minute))
@@ -140,11 +139,7 @@ func missingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time
 	return missing
 }
 
-func (v Evaluation) waitForFacts(s Snapshot, missing map[string]time.Time, now time.Time, wait time.Duration) time.Time {
-	if slices.Contains(s.RequiredChecks, checknames.MergeWindowCheck) ||
-		slices.Contains(s.RequiredChecks, checknames.MergeOrderCheck) {
-		return time.Time{}
-	}
+func (v Evaluation) waitForFacts(missing map[string]time.Time, now time.Time, wait time.Duration) time.Time {
 	var wake time.Time
 	for i := range v.Heads {
 		h := &v.Heads[i]
