@@ -173,12 +173,12 @@ func (w *carriedCalls) unfollowLocked(p *carriedPolicy) {
 // the call is held under already moves nothing: where the head has moved past that one, the reading
 // began before the move. A call whose request still waits for its connection moves as any other: its last
 // check came before the activation (beforeSend).
-func (s *Server) holdCallLocked(call *carriedCall, reading *grantReading) {
-	if call.cut || call.left || policyKeyOf(reading.grant.Policy) == call.policy.key {
+func (s *Server) holdCallLocked(call *carriedCall, reading *connectionAnswer) {
+	if call.why != nil || call.left || reading.grant.Policy.Head.ProfileGeneration < call.policy.key.generation || policyKeyOf(reading.grant.Policy) == call.policy.key {
 		return
 	}
 	held := call.policy
-	call.policy = s.followLocked(reading.at, reading.grant.Policy)
+	call.policy = s.followLocked(reading.start, reading.grant.Policy)
 	call.policy.calls[call] = struct{}{}
 	delete(held.calls, call)
 	s.carried.unfollowLocked(held)
@@ -297,13 +297,10 @@ func (s *Server) decideAgain(ctx context.Context, p *carriedPolicy) {
 
 	// The calls that are still p's are marked as ended under the lock a decision moves a call under
 	// (holdCallLocked, holdUnread), so none is ended that was decided by then.
-	var late []*carriedCall
 	var lateUnread []*unreadCall
 	w.mu.Lock()
 	for call := range p.calls {
-		if call.endLocked(undecidedInTime) {
-			late = append(late, call)
-		}
+		s.cutLocked(call.handled, call, undecidedInTime)
 	}
 	for u := range p.unread {
 		if s.endUnreadLocked(u, undecidedInTime) {
@@ -311,37 +308,90 @@ func (s *Server) decideAgain(ctx context.Context, p *carriedPolicy) {
 		}
 	}
 	w.mu.Unlock()
-	for _, call := range late {
-		s.closeCarried(call, undecidedInTime)
-	}
 	for _, u := range lateUnread {
 		s.closeUnread(u, undecidedInTime)
 	}
 }
 
-// decideGrantAgain reads g beside the reads of its own grid, one of which can be running for longer
-// than the calls have, until no call of g is held under p: each was decided under the policy the
-// head moved to, or cut (publishCarried). One read is not always enough: it can fail, and a call of
-// two grants waits for the read of the other. It asks whether a release of g is allowed and reads no
-// value of it, which the next read of g's own watch does.
+// decideGrantAgain checks one grant under the activated policy without reading a secret.
 func (s *Server) decideGrantAgain(ctx context.Context, p *carriedPolicy, g *grantWatch) {
-	for s.readGrant(ctx, g, askAllowed) && s.carried.undecided(p, g) {
+	w := s.carried
+	for ctx.Err() == nil {
+		w.mu.Lock()
+		needed, releases := false, false
+		for call := range p.calls {
+			if call.why == nil && (call.presented == g || call.handled == g) {
+				needed = true
+				releases = releases || call.handled == g && call.info.takesValue()
+			}
+		}
+		w.mu.Unlock()
+		if !needed {
+			return
+		}
+		read := w.begin(s.clock.Now())
+		grant, refused := s.readGrant(ctx, g, read, nil)
+		if refused == nil || pausedRead(grant, refused.err) {
+			s.checkSwitchedGrant(ctx, p, g, read, grant, releases)
+		}
 		if s.clock.Sleep(ctx, decideRetry) != nil {
 			return
 		}
 	}
 }
 
-// undecided is whether a call of g that nothing has cut is held under p.
-func (w *carriedCalls) undecided(p *carriedPolicy, g *grantWatch) bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	for call := range p.calls {
-		if !call.cut && (call.presented == g || call.handled == g) {
-			return true
+func (s *Server) checkSwitchedGrant(ctx context.Context, p *carriedPolicy, g *grantWatch, read reading, grant requests.AirlockConnection, releases bool) {
+	if why := s.carryHold(ctx, heldAs(grant)); why != nil {
+		s.refuseCalls(g, read, nil, why)
+		return
+	}
+	if releases {
+		version, err := s.grants.AirlockCheck(ctx, grant.GrantID)
+		if err != nil {
+			status, code, why := s.grantRefusal(ctx, "release", err)
+			refused := &readRefusal{reading: read, err: err, cut: cutCall{status, code, why}}
+			if grantOver(err) {
+				s.endGrantCalls(g, nil, refused)
+			} else if refused.cut.endsCalls() {
+				s.refuseCarriers(g, read, &refused.cut)
+			}
+			return
+		}
+		if version != grant.Policy.ValuesVersion {
+			return
 		}
 	}
-	return false
+	w := s.carried
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if g.closed || ctx.Err() != nil || g.decided != nil && g.decided.began > read.began {
+		return
+	}
+	g.decided = &connectionAnswer{reading: read, grant: grant}
+	for call := range p.calls {
+		presented, handled := call.presented.decided, call.handled.decided
+		if call.why != nil || call.info.decided.operation == nil || presented == nil || handled == nil ||
+			presented.began <= call.joined || handled.began <= call.joined {
+			continue
+		}
+		key := policyKeyOf(handled.grant.Policy)
+		if key == p.key || key != policyKeyOf(presented.grant.Policy) {
+			continue
+		}
+		name, held := handled.grant.Names[call.chosen.name]
+		why := carriedNameRefusal(call, name, held, true)
+		if why == nil {
+			why = call.info.decided.refusedUnder(handled.grant.Policy.Rules)
+		}
+		if why != nil {
+			s.cutLocked(call.handled, call, why)
+			continue
+		}
+		if presented.began < handled.began {
+			handled = presented
+		}
+		s.holdCallLocked(call, handled)
+	}
 }
 
 // decideUnreadAgain decides unread calls under the policy at the head. One whose host no name of that
@@ -385,8 +435,8 @@ func (s *Server) decideBoundUnread(ctx context.Context, u *unreadCall) {
 			s.holdUnread(u, at, grant.Policy)
 			return
 		}
-		if why := s.carryRead(ctx, "connection", err); why != nil {
-			s.endUnread(u, why)
+		if status, code, why := s.grantRefusal(ctx, "connection", err); (cutCall{status, code, why}).endsCalls() {
+			s.endUnread(u, &cutCall{status, code, why})
 			return
 		}
 		if s.clock.Sleep(ctx, decideRetry) != nil {
@@ -406,7 +456,7 @@ func (s *Server) endUnread(u *unreadCall, why *cutCall) {
 	}
 }
 
-// endUnreadLocked is carriedCall.endLocked for an unread call. The line of the end is counted among
+// endUnreadLocked is cutLocked for an unread call. The line of the end is counted among
 // the answers still under way from here on, while u is in its policy's entry, so the drain, which
 // takes u out of that entry, waits for the line (endOpen).
 func (s *Server) endUnreadLocked(u *unreadCall, why *cutCall) bool {

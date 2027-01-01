@@ -5,11 +5,15 @@
 
 --- a/packages/envoy/internal/cipher/proxy/follow.go
 +++ b/packages/envoy/internal/cipher/proxy/follow.go
-@@ -330,6 +330,7 @@
+@@ -360,6 +360,11 @@
+ 		if version != grant.Policy.ValuesVersion {
  			return
  		}
++		// MUTANT: a second reading outside the grant watch.
++		extra, refused := s.readGrant(ctx, g, s.carried.begin(s.clock.Now()), nil)
++		if refused == nil {
++			_, _ = s.carriedValues(ctx, extra)
++		}
  	}
-+	s.readGrant(context.WithoutCancel(ctx), g, askValues) // MUTANT: one read more.
- }
- 
- // undecided is whether a call of g that nothing has cut is held under p.
+ 	w := s.carried
+ 	w.mu.Lock()

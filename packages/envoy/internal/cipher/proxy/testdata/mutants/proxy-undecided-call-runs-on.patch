@@ -5,14 +5,12 @@
 
 --- a/packages/envoy/internal/cipher/proxy/follow.go
 +++ b/packages/envoy/internal/cipher/proxy/follow.go
-@@ -299,10 +299,8 @@
- 	var late []*carriedCall
+@@ -299,8 +299,8 @@
+ 	// (holdCallLocked, holdUnread), so none is ended that was decided by then.
  	var lateUnread []*unreadCall
  	w.mu.Lock()
 -	for call := range p.calls {
--		if call.endLocked(undecidedInTime) {
--			late = append(late, call)
--		}
+-		s.cutLocked(call.handled, call, undecidedInTime)
 +	for range p.calls {
 +		// MUTANT: the call goes on undecided.
  	}

@@ -74,7 +74,7 @@ var outsideTheDigests = map[string][]string{
 // settingSources are the packages that read the broker's settings: this one, those that Load hands its
 // environment to, and the command.
 var settingSources = []string{
-	".", "../identity/aws", "../identity/boot", "../identity/github", "../identity/google", "../identity/kubernetes", "../podperson",
+	".", "../identity/aws", "../identity/boot", "../identity/github", "../identity/google", "../identity/kubernetes", "../identity/oidcissuer", "../podperson",
 	"../secretstore", "../secretstore/aws", "../secretstore/gcp", "../secretstore/memory", "../secretstore/onepassword",
 	"../../oidc", "../../../cmd/cipherd",
 }

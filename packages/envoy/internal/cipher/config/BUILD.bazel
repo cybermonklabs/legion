@@ -101,6 +101,7 @@ go_test(
         "//packages/envoy/internal/cipher/identity/github:go_files",  # keep
         "//packages/envoy/internal/cipher/identity/google:go_files",  # keep
         "//packages/envoy/internal/cipher/identity/kubernetes:go_files",  # keep
+        "//packages/envoy/internal/cipher/identity/oidcissuer:go_files",  # keep
         "//packages/envoy/internal/cipher/podperson:go_files",  # keep
         "//packages/envoy/internal/cipher/secretstore:go_files",  # keep
         "//packages/envoy/internal/cipher/secretstore/aws:go_files",  # keep

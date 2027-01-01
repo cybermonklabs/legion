@@ -5,12 +5,32 @@
 
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -365,7 +365,7 @@
+@@ -378,10 +378,8 @@
+ 			endReads()
+ 			return
+ 		}
+-		go func() {
+-			defer endReads()
+-			s.readWatched(ctx, watch, g, read, operator)
+-		}()
++		s.readWatched(ctx, watch, g, read, operator)
++		endReads()
+ 	}
+ }
  
- // awaitRest waits for rest, until the moment until at most.
- func (s *Server) awaitRest(ctx context.Context, rest chan struct{}, until time.Time) {
--	waits, end := s.clock.WithDeadline(ctx, until)
-+	waits, end := context.WithCancel(ctx) // MUTANT: no end of the wait.
- 	defer end()
- 	select {
- 	case <-rest:
+@@ -517,12 +515,13 @@
+ func (s *Server) readValues(watch context.Context, g *grantWatch, read reading, grant requests.AirlockConnection) {
+ 	w := s.carried
+ 	w.mu.Lock()
+-	defer w.mu.Unlock()
+ 	if g.closed || g.readingValues || g.carrying == 0 {
++		w.mu.Unlock()
+ 		return
+ 	}
+ 	g.readingValues = true
+-	go func() {
++	w.mu.Unlock()
++	func() {
+ 		defer func() {
+ 			w.mu.Lock()
+ 			defer w.mu.Unlock()

@@ -4,14 +4,14 @@
 # must fail: TestAnOpenCallTheNewPolicyAllowsLosesNoByteAtTheSwitch
 # Applied with patch -p1 from a copy.
 
---- a/packages/envoy/internal/cipher/proxy/bound.go
-+++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -1250,7 +1250,7 @@
- // has a bad minute.
- func (s *Server) carryRead(ctx context.Context, read string, err error) *cutCall {
- 	status, code, why := s.grantRefusal(ctx, read, err)
--	if status == http.StatusProxyAuthRequired || status == http.StatusForbidden {
-+	if status == http.StatusProxyAuthRequired || status == http.StatusForbidden || code == codePolicyStale {
- 		return &cutCall{status, code, why}
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -472,7 +472,7 @@
+ 		})
+ 	case grantOver(err):
+ 		s.endGrantCalls(g, looking, refused)
+-	case refused.cut.endsCalls():
++	case refused.cut.endsCalls() || refused.cut.code == codePolicyStale: // MUTANT
+ 		s.refuseCalls(g, read, looking, &refused.cut)
  	}
- 	return nil
+ 	return grant, refused

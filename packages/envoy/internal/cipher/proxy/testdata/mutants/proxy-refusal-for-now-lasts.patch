@@ -6,7 +6,7 @@
 
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -169,8 +169,7 @@
+@@ -483,8 +483,7 @@
  // refused for now, as one whose requester's group was not read, has the same code and words of its own. So
  // has one that the release checks end: its row says so at the next read.
  func grantOver(err error) bool {
@@ -15,4 +15,4 @@
 +	return errors.Is(err, requests.ErrGrantNotLive) // MUTANT: every refusal under the code.
  }
  
- // lasting is what of the reading holds for a call whose own request read the grant before this read
+ // pausedRead is whether a connection read that failed with err paused its grant rather than refused

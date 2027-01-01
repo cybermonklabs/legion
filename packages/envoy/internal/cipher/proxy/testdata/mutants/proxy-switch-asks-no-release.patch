@@ -5,14 +5,14 @@
 # must fail: TestAnOpenCallWhoseReleaseCannotBeCheckedEndsUndecided
 # Applied with patch -p1 from a copy.
 
---- a/packages/envoy/internal/cipher/proxy/carried.go
-+++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -586,7 +586,7 @@
+--- a/packages/envoy/internal/cipher/proxy/follow.go
++++ b/packages/envoy/internal/cipher/proxy/follow.go
+@@ -346,7 +346,7 @@
  		return
- 	case askAllowed:
- 		read = "release"
--		_, err = s.grants.AirlockCheck(ctx, grant.GrantID)
-+		// MUTANT: the release checks are not asked.
- 	case askValues:
- 		reading.values, err = s.carriedValues(ctx, grant)
  	}
+ 	if releases {
+-		version, err := s.grants.AirlockCheck(ctx, grant.GrantID)
++		version, err := grant.Policy.ValuesVersion, error(nil) // MUTANT: do not ask the release checks.
+ 		if err != nil {
+ 			status, code, why := s.grantRefusal(ctx, "release", err)
+ 			refused := &readRefusal{reading: read, err: err, cut: cutCall{status, code, why}}

@@ -5,22 +5,14 @@
 
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -676,7 +676,7 @@
- // under another policy, since nothing here says that a release is allowed. A superseded reading decides
- // nothing (supersededLocked).
- func (s *Server) checkLive(g *grantWatch, reading *grantReading) {
--	now := s.clock.Now()
-+	now := reading.at
- 	w := s.carried
- 	w.mu.Lock()
- 	if g.closed || g.supersededLocked(reading) {
-@@ -698,8 +698,7 @@
- // reading is dropped (supersededLocked). It answers false for an entry that has left, which publishes
- // nothing.
- func (s *Server) publishCarried(g *grantWatch, reading *grantReading) bool {
+@@ -459,8 +459,8 @@
+ // An entry that has left takes nothing. looking, where it is set, is left alone: it is the request
+ // that the read was made for.
+ func (s *Server) publish(g *grantWatch, read reading, looking *carriedCall, take func()) {
 -	// Read before the lock is taken, so that a clock that panics leaves no lock held.
 -	now := s.clock.Now()
-+	now := reading.at
++	// MUTANT: the time the reading started at.
++	now := read.start
  	w := s.carried
  	w.mu.Lock()
- 	if g.closed || g.supersededLocked(reading) {
+ 	defer w.mu.Unlock()

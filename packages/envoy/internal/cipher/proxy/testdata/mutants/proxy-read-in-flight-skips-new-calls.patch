@@ -5,12 +5,21 @@
 
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -529,7 +529,7 @@
- 	lasting := reading.lasting()
- 	checks := make([]callCheck, 0, len(g.members))
+@@ -560,7 +560,7 @@
+ 	}
+ 	take()
  	for call := range g.members {
--		if call.asked > reading.began || call.cut {
-+		if call.joined > reading.began || call.cut { // MUTANT: only the calls that had joined.
- 			continue
+-		if call != looking && call.readBefore(g, read) {
++		if call != looking && call.joined < read.began { // MUTANT
+ 			s.cutLocked(call.handled, call, carryRefusal(now, call))
  		}
- 		says := reading
+ 	}
+@@ -578,7 +578,7 @@
+ 		g.ended = refused
+ 	}
+ 	for call := range g.members {
+-		if call != looking && call.readBefore(g, refused.reading) {
++		if call != looking && call.joined < refused.began { // MUTANT
+ 			s.cutLocked(g, call, &refused.cut)
+ 		}
+ 	}

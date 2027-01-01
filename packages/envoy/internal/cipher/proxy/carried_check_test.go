@@ -56,14 +56,15 @@ func carryToken(t *testing.T, source func(*watchedGrants) GrantSource) tokenCall
 	return c
 }
 
-// carryUntil moves the fake clock one watch interval at a time, each once the watch's last read has
-// returned (watchTick), until it reaches until, and then waits for the read the last move woke.
+// carryUntil moves the fake clock one watch interval at a time until it reaches until, each once the
+// reading that the last move woke has ended, its read of the values among it: the watch does not
+// wait for a reading before it starts the next one.
 func (c tokenCall) carryUntil(t *testing.T, until time.Time) {
 	t.Helper()
 	for c.fake.Now().Before(until) {
 		c.r.watchTick(t)
+		awaitWatchesArmed(t, c.r, c.fake.Now().Add(watchInterval))
 	}
-	awaitWatchesArmed(t, c.r, c.fake.Now().Add(watchInterval))
 }
 
 // firstCheck is the moment of the watch's first check of the grant: its first read within the
