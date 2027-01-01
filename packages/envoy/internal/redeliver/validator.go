@@ -258,21 +258,54 @@ var errValidatorTooLarge = errors.New("the value is larger than the bucket keeps
 // listing's App JWT (TestAPageAStaleEntryDisplacesIsReadInFullOnce). Main shares no such event:
 // main kept its answers in the memory of its Dispatch, with no store whose write could fail, so no
 // entry there named an answer main did not hold. Named limit, recency: a page loaded less than
-// validatorUsedEvery, 10 seconds, before its listener stops, and not loaded since, and, of more
-// than validatorUsedPages, 32,767, pages loaded since the last Save, each but the newest
-// validatorUsedPages, keep the places the last Save gave them: at most 1 charged full GET per such
-// page at its next read, only where the byte bound or the count evicts it before that read, on the
-// listing's App JWT (TestAPageReadBeforeARestartKeepsItsPlaceAtTheByteBound,
+// validatorUsedEvery, 10 seconds, before its listener stops without a stop write (a kill, or a stop
+// write that fails), and not loaded since, and, of more than validatorUsedPages, 32,767, pages
+// loaded since the last Save, each but the newest validatorUsedPages, keep the places the last Save
+// gave them: at most 1 charged full GET per such page at its next read, only where the byte bound
+// or the count evicts it before that read, on the listing's App JWT
+// (TestAPageReadBeforeARestartKeepsItsPlaceAtTheByteBound,
 // TestAPageWhoseRecencyAStopLosesIsReadInFullOnce). Main shares neither case while its Dispatch,
 // which ran the sweep, runs on: main's Dispatch kept its memory, and each place in it, across a stop
 // of the listener, and main's LRU noted each read as it was made, any number of them. A stop of
 // main's Dispatch lost every answer main kept, so each page's next read after it was a full GET on
 // main; the bucket keeps the answers and their places across a stop of Dispatch. So main shares a
 // stop of the listener only where its Dispatch stopped too, and there main lost more: the answer of
-// every page, not these places alone. Keys a writer could not delete, because it stopped mid-Save
-// or the delete failed, and the later keys of a first key's write whose outcome was unknown and
-// that did not land, stay until the TTL. The handle open answers is kept until a read or write of
-// it fails.
+// every page, not these places alone.
+//
+// Named limit, recency, failed writes: where this process's writes of validator.used fail (a read
+// or compare-and-set of the key fails, another writer's write overtakes it, or its end,
+// validatorUsedEvery after the Load that set it, passes first), or a Save's read of that key fails,
+// the pages this process loaded since its last Save, and the pages that key names, keep the places
+// the last Save gave them until a write of the key lands or a Save places them: this process's next
+// Save places its own pages, and the next Save whose read of the key lands places the key's. A stop
+// of this process before then, or another process's Save in that time, leaves them in those places.
+// Each failure is logged at WARN, and a failed write runs again validatorUsedEvery less
+// githubapp.DurableReadTimeout later while pages stay noted. At most 1 charged full GET per such
+// page at its next read, only where the byte bound or the count evicts it before that read, on the
+// listing's App JWT. Main shares no such event: main's LRU noted each read in the memory of its
+// Dispatch, with no write that could fail; a stop of main's Dispatch lost every answer main kept,
+// not these places alone. Per hour, while the writes keep failing: at most 1 charged full GET per
+// page the byte bound or the count evicts in that hour, and the bounds evict at most 461,558 pages
+// of a hook's index in any one hour, and over H hours at most 65,536 plus 396,022 for each hour,
+// and 22 more for each time the hook's lease passes to another process. The derivation: only the
+// holder of the hook's lease sweeps (Sweeper.Holder, LeaseFor); its sweep sends a listing request
+// at most once per ListingPace, 200 ms, within a pass (sweepRun.read), and waits at least twice
+// leaseRetry, 10 s, after each pass (Sweeper.Run), and the listener sets no MaxListingPages, so no
+// count of pages ends a pass: at most 18,001 listing requests an hour, and 1 more each time the
+// lease passes to another process. A request follows at most 10 redirects, net/http's default,
+// since the client sets no CheckRedirect: at most 11 trips, each a page of its own. A request loads
+// each trip's page at most once, that Load saves it again at most once (a refresh), and the
+// request saves each page's answer at most once (durableStep): at most 22 Saves a request, 396,022
+// an hour. A Save adds at most 1 page to the index, since place drops the saved page's own entry,
+// and each eviction removes a page the index names: one of at most validatorPages, 65,536, at the
+// start of the hour, or one a Save added in it. Where GitHub redirects no listing request: at most
+// 36,002 Saves and 101,538 evictions in one hour. One Save evicts at most 1 page by the count, and
+// by the byte bound pages that, but the first of them, charge less in all than the page saved, so
+// one Save of a large page can evict many small ones; the totals above still hold.
+//
+// Keys a writer could not delete, because it stopped mid-Save or the delete failed, and the later
+// keys of a first key's write whose outcome was unknown and that did not land, stay until the TTL.
+// The handle open answers is kept until a read or write of it fails.
 func ListingValidator(open func(context.Context) (bus.KeyValue, error), hook string) githubapp.DurableRead {
 	return &listingValidator{open: open, key: (&Sweeper{Hook: hook}).key(validatorKey), maxPages: validatorPages, maxBytes: validatorBytes,
 		refreshAge: validatorRefreshAge, usedEvery: validatorUsedEvery, usedPages: validatorUsedPages, now: time.Now}
