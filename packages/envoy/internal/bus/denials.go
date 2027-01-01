@@ -862,7 +862,6 @@ func repliedOn(nc *nats.Conn) bool {
 }
 
 func refusalOn(ctx context.Context, owner *Client, nc *nats.Conn, refusals *askRefusals) error {
-	behind := refusals.behindFlush()
 	if owner != nil {
 		owner.beforeDefiniteFlushForTest(nc)
 	}
@@ -870,13 +869,12 @@ func refusalOn(ctx context.Context, owner *Client, nc *nats.Conn, refusals *askR
 	if nc.FlushWithContext(ctx) != nil {
 		return nil
 	}
-	refusals.flushedBehind(behind...)
 	afterDefiniteFlush(nc)
 	last := nc.LastError()
 	if subject, ok := publishRefusalOf(last); ok {
 		return deniedPublishError(subject, last)
 	}
-	return refusals.confirmedOnceHeard(ctx, nc, behind)
+	return nil
 }
 
 var errNoDefiniteDial = errors.New("bus: the client knows no server to open a connection for a definite answer")
