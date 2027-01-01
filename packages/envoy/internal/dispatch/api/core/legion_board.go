@@ -612,19 +612,13 @@ func (p *legionBoardPopulation) slotHolders() []string {
 func (p *legionBoardPopulation) readPhaseWork(ctx context.Context, pool *store.Pool) error {
 	var climbed []string
 	taken := map[string]bool{}
-	climb := func(key string) (legion.TreeNode, bool) {
-		node, known := p.treeNode(key)
-		if known && !node.Legion {
-			if !taken[key] {
-				taken[key] = true
-				climbed = append(climbed, key)
-			}
-			node.Legion = true
-		}
-		return node, known
-	}
 	for key := range p.issues {
-		legion.TreeChain(key, climb)
+		for _, above := range p.climb(key) {
+			if node, known := p.treeNode(above); known && !node.Legion && !taken[above] {
+				taken[above] = true
+				climbed = append(climbed, above)
+			}
+		}
 	}
 	if len(climbed) == 0 {
 		return nil
@@ -645,14 +639,22 @@ func (p *legionBoardPopulation) issueKeys() map[string]struct{} {
 	return keys
 }
 
-func (p *legionBoardPopulation) reportedTrees() map[string]struct{} {
-	trees := map[string]struct{}{}
-	for _, tree := range p.reported {
-		if tree != "" {
-			trees[tree] = struct{}{}
+func (p *legionBoardPopulation) climb(key string) []string {
+	return legion.TreeChain(key, func(key string) (legion.TreeNode, bool) {
+		node, known := p.treeNode(key)
+		node.Legion = true
+		return node, known
+	})
+}
+
+func (p *legionBoardPopulation) ancestors() map[string]struct{} {
+	ancestors := map[string]struct{}{}
+	for key := range p.issues {
+		for _, above := range p.climb(key)[1:] {
+			ancestors[above] = struct{}{}
 		}
 	}
-	return trees
+	return ancestors
 }
 
 func (p *legionBoardPopulation) treeRoot(key string) string {

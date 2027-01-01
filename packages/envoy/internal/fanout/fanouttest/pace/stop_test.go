@@ -4,11 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 func TestOnlyASignalExcusesAReplicaThatFailed(t *testing.T) {
@@ -39,6 +44,31 @@ func TestOnlyASignalExcusesAReplicaThatFailed(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestARunWhoseServersDoNotAnswerForTheMailboxesEnds(t *testing.T) {
+	server, _ := testnats.StartOptions(t, &natsserver.Options{Host: "127.0.0.1", Port: natsserver.RANDOM_PORT, NoSigs: true})
+	conn, err := nats.Connect(server.ClientURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	if _, err := conn.Subscribe("$JS.API.STREAM.INFO.>", func(*nats.Msg) {}); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- requireNoCopies(t.Context(), []string{server.ClientURL()}, 200*time.Millisecond) }()
+	select {
+	case err := <-ended:
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "nothing is played") {
+			t.Errorf("no server answered for the mailboxes: %v, want that nothing is played, after the time for it", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Error("the run still asks for the mailboxes after 20 s, want it to end after its time")
 	}
 }
 

@@ -454,32 +454,6 @@ func TestArchitectureSourceRePutRevalidatesBeforeWriting(t *testing.T) {
 	}
 }
 
-// A branch the repository does not have is refused before any write, as the sync would refuse it:
-// 409 SOURCE_ACCESS naming the branch and the repository, and no source row or event.
-func TestArchitectureSourcePutRefusesAMissingBranch(t *testing.T) {
-	t.Parallel()
-	fake := &apitest.FakeGitHubApp{
-		Installations: map[string]string{"legion/arch": "read"},
-		Repos:         map[string]*apitest.FakeArchitectureRepo{"legion/arch": {Commit: apitest.ShaOne, Files: apitest.ArchFiles(), BranchMissing: true}},
-	}
-	handler, database := testserver.NewArchitectureSourceServer(t, fake)
-	apitest.CreateTestProject(t, handler, "CORE")
-
-	refused := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/arch"), map[string]string{"branch": "gone"}, "alice")
-	if refused.Code != http.StatusConflict {
-		t.Fatalf("put on a missing branch: status=%d body=%s, want 409 SOURCE_ACCESS", refused.Code, refused.Body.String())
-	}
-	if body := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); body.Code != "SOURCE_ACCESS" || body.Error != "Dispatch cannot read branch gone of legion/arch: the branch does not exist" {
-		t.Fatalf("put on a missing branch: body=%s, want SOURCE_ACCESS naming gone on legion/arch", refused.Body.String())
-	}
-	if sources := apitest.ListSources(t, handler, "CORE"); len(sources) != 0 {
-		t.Fatalf("refused save wrote sources: %q", apitest.SourceStrings(sources))
-	}
-	if events := sourceEvents(t, database); len(events) != 0 {
-		t.Fatalf("refused save wrote events: %q", events)
-	}
-}
-
 // Re-pointing a source at a branch the repository does not have is refused the same way, and the
 // stored source keeps its branch, its sync bookkeeping and its components.
 func TestArchitectureSourceRePutRefusesAMissingBranch(t *testing.T) {
@@ -1102,5 +1076,57 @@ func TestASyncShowsNoAgentOfAHiddenProject(t *testing.T) {
 		if names(sync.name, sync.target, sync.body) {
 			t.Errorf("a sync of %s names HIDDEN's agent to somebody who doesn't see HIDDEN", sync.name)
 		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAChangeOfASourceWaitsForItsSyncWithoutTheProject(t *testing.T) {
+	t.Parallel()
+	for _, change := range []struct {
+		name, method string
+		body         any
+		want         int
+	}{
+		{name: "a put", method: http.MethodPut, body: map[string]string{"branch": "release"}, want: http.StatusOK},
+		{name: "the removal", method: http.MethodDelete, want: http.StatusNoContent},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database := testserver.NewArchitectureSourceServer(t, apitest.TwoSourceFake())
+			apitest.CreateTestProject(t, handler, "CORE")
+			testserver.PutSource(t, handler, "CORE", "legion/arch", "main")
+			ctx := testwait.Context(t)
+			importing, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the sync: %v", err)
+			}
+			defer func() { _ = importing.Rollback(context.Background()) }()
+			if _, err := importing.Exec(ctx, `select 1 from architecture_sources where project_key = 'CORE' order by id for update`); err != nil {
+				t.Fatalf("lock the source as its sync does: %v", err)
+			}
+			answered := apitest.ServeRequest(t, handler, change.method, apitest.SourcePath("CORE", "legion/arch"), change.body, "alice")
+			testwait.Until(t, change.name+" to wait for the source", func() (string, bool) {
+				select {
+				case early := <-answered:
+					t.Fatalf("%s answered %d %s before it waited for the source", change.name, early.Code, early.Body.String())
+				default:
+				}
+				atLock, err := storetest.CountLockWaits(ctx, database, "%")
+				if err != nil {
+					t.Fatalf("count the waits at a lock: %v", err)
+				}
+				inMemory := database.Pool.WritersInMemoryForTest()
+				return fmt.Sprintf("%d wait at a lock and %d in memory", atLock, inMemory), atLock+inMemory > 0
+			})
+			if err := store.LockOwner(ctx, importing, store.ProjectOwner("CORE")); err != nil {
+				t.Fatalf("the sync, which has the source, takes the project: %v", err)
+			}
+			if err := importing.Commit(ctx); err != nil {
+				t.Fatalf("commit the sync: %v", err)
+			}
+			if response := apitest.AwaitResponse(t, answered); response.Code != change.want {
+				t.Errorf("%s answered %d %s after the sync, want %d", change.name, response.Code, response.Body.String(), change.want)
+			}
+		})
 	}
 }

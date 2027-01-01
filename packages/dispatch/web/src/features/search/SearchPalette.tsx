@@ -3,8 +3,8 @@ import {
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
+  searchWordsLeftOutNotice,
 } from "@legion/contracts/dispatch-api-constants";
-import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { Badge, Field, Input, Kbd, Listbox, ListboxGroup, ListboxRow } from "@legion/design/ui";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -52,13 +52,11 @@ import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
-import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { buildIssuePath, buildProjectPath, issueKeyPattern } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
-import { cutScope } from "../refs/task-comments";
-import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { type EarlyWords, useTakeCaret } from "../shell/early-words";
 import { KeyHints } from "../shell/KeyHints";
 import type { KeymapAction } from "../shell/keymap";
@@ -85,6 +83,7 @@ import {
   optionId,
   searchOperators,
   searchResultKind,
+  searchResultProse,
   searchResultTitle,
   snippetCut,
   stepActive,
@@ -100,6 +99,7 @@ const ACTIONS_GROUP_ID = "search-group-actions";
 const MORE_ACTIONS_GROUP_ID = "search-group-more-actions";
 const PROJECTS_GROUP_ID = "search-group-projects";
 const RECENT_GROUP_ID = "search-group-recent";
+const TYPED_ISSUE_KEY = new RegExp(`^${issueKeyPattern}$`, "iu");
 
 interface ActionRow {
   action: KeymapAction;
@@ -175,17 +175,8 @@ function ResultOption({
   preview: boolean;
   result: SearchResult;
 }): ReactNode {
-  const source = snippetSegments(result.snippet)
-    .map((segment) => segment.text)
-    .join("");
+  const prose = searchResultProse(result);
   const kind = searchResultKind(result.kind);
-  const record = textSourceOf(
-    textSourceKind(result.kind),
-    result.id,
-    result.owner.kind === "issue" ? result.owner.key : undefined,
-    result.question_document,
-    result.author?.kind
-  );
   const deleted = postDeletion(result);
   const cut = snippetCut(result.snippet_tree);
 
@@ -203,7 +194,7 @@ function ResultOption({
           }`}
         >
           {kind === undefined ? null : <RefKindIcon kind={kind} />}
-          <Badge>{kind === undefined ? result.kind : kindLabel(kind)}</Badge>
+          <Badge>{kindLabel(result.kind)}</Badge>
           {result.artifact === undefined ? null : (
             <span className="truncate">{result.artifact.name}</span>
           )}
@@ -216,23 +207,23 @@ function ResultOption({
             lead={preview && cut.start ? "…" : undefined}
             lines={2}
             linkLook={preview ? "text" : undefined}
-            markdown={source}
-            source={record}
+            markdown={prose.markdown}
+            source={prose.source}
             surface="search-result"
-            taskComments={cutScope(result.snippet_tree_task_comments ?? [])}
+            taskComments={prose.taskComments}
             trail={preview && cut.end ? "…" : undefined}
             tree={result.snippet_tree}
             wholeText
           />
         ) : (
-          <DeletedBody className="mt-1 block text-sm" deleted={deleted} onGrey />
+          <DeletedBody className="mt-1 block" deleted={deleted} onGrey />
         )}
         {result.ask === undefined ? null : (
           <AskHitStatus
             ask={result.ask}
             linkLook={preview ? "text" : undefined}
             muted={muted}
-            source={record}
+            source={prose.source}
           />
         )}
       </div>
@@ -499,11 +490,12 @@ function PaletteDialog({
   const narrowing = useSearchNarrowing({ filters, onFilters: setFilters, projects });
   const results = search.data?.items ?? emptyResults;
   const broadened = search.data?.query?.broadened === true;
+  const wordsLeftOut = search.data?.query?.words_left_out ?? 0;
   const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;
   const groups = groupResults(results);
   const keyOrTitle =
-    /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText) ||
+    TYPED_ISSUE_KEY.test(searchText) ||
     results.some((result) => searchResultTitle(result)?.toLowerCase() === needle);
   const [answerCard] = useAnswerCardPreview();
   const configured = useQuery({ ...goingCapabilityQuery(), enabled: answerCard }).data?.answer
@@ -931,6 +923,15 @@ function PaletteDialog({
               role="status"
             >
               {SEARCH_BROADENED_NOTICE}
+            </p>
+          ) : null}
+          {wordsLeftOut > 0 ? (
+            <p
+              className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
+              data-testid="search-words-left-out"
+              role="status"
+            >
+              {searchWordsLeftOutNotice(wordsLeftOut)}
             </p>
           ) : null}
           <div

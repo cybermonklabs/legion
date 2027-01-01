@@ -377,6 +377,7 @@ const personRemoves = (topics: readonly string[]): string => {
     payload: JSON.stringify({
       issue_key: "LEGION-1",
       type: "subscription.removed",
+      created_at: new Date().toISOString(),
       actor: by,
       notify: true,
       payload: { session_id: RECORDED_SESSION, by, topics },
@@ -452,13 +453,13 @@ describe("a topic that the agent asked for by its own name", () => {
   );
 
   test(
-    "and ended goes at the listener with its wide form",
+    "and ended stays off the listener's row while its wide form is followed, and after that ends",
     inRow(async () => {
       const host = await bootRecordedHost("asked-ended", new ConfirmedJournal());
       await host.follow(WIDE);
       expect((await host.unfollow(TOPIC)).details).toEqual({ removed: [TOPIC], kept: [] });
       await host.follow(OTHER);
-      expect(host.listed(TOPIC)).toBe(true);
+      expect(host.listed(TOPIC)).toBe(false);
       expect((await host.unfollow(WIDE)).details).toEqual({ removed: [WIDE], kept: [] });
       expect(host.listedTopics()).toEqual([RECORDED_AGENT, OTHER]);
     })
@@ -490,15 +491,15 @@ describe("a topic that the agent asked for by its own name", () => {
   );
 
   test(
-    "in two spellings stays at the listener until both are ended",
+    "in two spellings ends in both, here and at the listener, when the agent ends one",
     inRow(async () => {
       const full = "notifications.dispatch.issue.LEGION.LEGION-7";
       const host = await bootRecordedHost("asked-spellings", new ConfirmedJournal());
       await host.follow([ISSUE, full]);
-      expect((await host.unfollow(ISSUE)).details).toEqual({ removed: [ISSUE], kept: [] });
-      expect(host.releases).toEqual([]);
-      expect((await host.unfollow(full)).details).toEqual({ removed: [full], kept: [] });
-      expect(host.releases).toEqual([full]);
+      expect((await host.unfollow(ISSUE)).details).toEqual({ removed: [ISSUE, full], kept: [] });
+      expect(host.releases).toEqual([ISSUE, full]);
+      expect((await host.unfollow(full)).details).toEqual({ removed: [], kept: [] });
+      expect(host.releases).toEqual([ISSUE, full]);
     })
   );
 
@@ -606,6 +607,70 @@ describe("a topic that the agent asked for by its own name", () => {
       const second = await bootRecordedHost("asked-older-second", journal);
       expect(second.listed(TOPIC)).toBe(true);
       expect((await second.unfollow(WIDE)).details).toEqual({ removed: [TOPIC, WIDE], kept: [] });
+    })
+  );
+
+  test(
+    "stays a task subagent's when that removes the wide form while its follow of both is open",
+    inRow(async () => {
+      const sessionDirectory = workDirectory();
+      await Bun.write(join(sessionDirectory, `${RECORDED_SESSION}.jsonl`), "");
+      const registering = Promise.withResolvers<undefined>();
+      let reached = 0;
+      let isHeld = false;
+      const host = await bootRecordedHost("asked-open-child", new ConfirmedJournal(), {
+        sessionDirectory,
+        meets: (path) => {
+          if (!isHeld || path !== "/v1/interests/subscribe") return undefined;
+          reached += 1;
+          return registering.promise;
+        },
+      });
+      const child = await bootSubagent("asked-open-child", sessionDirectory);
+      isHeld = true;
+      const following = child.use("envoy_subscribe", { topics: [TOPIC, WIDE] });
+      await until(
+        "the registration to be on its way",
+        rowProbe(() => reached > 0)
+      );
+      const removing = child.use("envoy_unsubscribe", { topics: [WIDE] });
+      await settle();
+      registering.resolve(undefined);
+      await following;
+      expect((await removing).details).toEqual({ removed: [WIDE], kept: [] });
+      expect([TOPIC, WIDE].map(host.listed)).toEqual([true, false]);
+    })
+  );
+
+  test(
+    "goes with everything that its task subagent leaves while its follow is open",
+    inRow(async () => {
+      const sessionDirectory = workDirectory();
+      await Bun.write(join(sessionDirectory, `${RECORDED_SESSION}.jsonl`), "");
+      const registering = Promise.withResolvers<undefined>();
+      let reached = 0;
+      let isHeld = false;
+      const host = await bootRecordedHost("all-open-child", new ConfirmedJournal(), {
+        sessionDirectory,
+        meets: (path) => {
+          if (!isHeld || path !== "/v1/interests/subscribe") return undefined;
+          reached += 1;
+          return registering.promise;
+        },
+      });
+      const child = await bootSubagent("all-open-child", sessionDirectory);
+      isHeld = true;
+      const following = child.use("envoy_subscribe", { topics: [TOPIC] });
+      await until(
+        "the registration to be on its way",
+        rowProbe(() => reached > 0)
+      );
+      const waiting = child.use("envoy_subscribe", { topics: [TOPIC, WIDE] });
+      const removing = child.use("envoy_unsubscribe", {});
+      await settle();
+      registering.resolve(undefined);
+      await Promise.all([following, waiting, removing]);
+      expect([TOPIC, WIDE].map(host.listed)).toEqual([false, false]);
     })
   );
 

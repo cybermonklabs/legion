@@ -331,10 +331,13 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 		if answers == 0 {
 			t.Fatalf("UNKNOWN: the server answered no read of the listener's durable by the listener with 10014; it answered %v", clients)
 		}
-		want := map[string]int{"Client.ConsumerInfoWithTime": 1, "refusalReads.AddConsumer": 1, "durableInfo": answers - 2}
+		written := func(caller string) int {
+			return len(linesOf(errorsGot, "envoy.jetstream_api_error", map[string]any{"family": "CONSUMER.INFO", "code": float64(10014), "caller": caller}))
+		}
+		want := map[string]int{"Client.ConsumerInfoWithTime": 1, "refusalReads.AddConsumer": 1, "durableInfo": answers - 2 - written("Client.ConsumerInfoCounted")}
 		got := map[string]int{}
 		for caller := range want {
-			got[caller] = len(linesOf(errorsGot, "envoy.jetstream_api_error", map[string]any{"family": "CONSUMER.INFO", "code": float64(10014), "caller": caller}))
+			got[caller] = written(caller)
 		}
 		if !maps.Equal(got, want) {
 			t.Errorf("the listener's reads of its missing durable wrote these lines by caller: %v, want %v, one for each of its %d answers of no such consumer (the answers went to %v): %v",
@@ -362,9 +365,7 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 		}
 	})
 
-	t.Run("queries", func(t *testing.T) {
-		r.queries(t, output, lines, windowEnd)
-	})
+	r.queries(t, output, lines, windowEnd)
 }
 
 func reasonKey(line map[string]any) []string {

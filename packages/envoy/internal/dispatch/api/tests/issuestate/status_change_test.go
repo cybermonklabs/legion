@@ -29,9 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -1778,8 +1776,7 @@ func TestAStatusChangeChecksItsPlanUnderItsLocks(t *testing.T) {
 
 type repeatRig struct {
 	statusChangeRig
-	sweeps *sweptAsks
-	clock  *clocktest.Fake
+	clock *clocktest.Fake
 }
 
 func newRepeatRig(t *testing.T) repeatRig {
@@ -1789,43 +1786,16 @@ func newRepeatRig(t *testing.T) repeatRig {
 		ParentStatusRuleProjects: []string{apitest.RuleProject}, Clock: fake, BodyDrainClock: clocktest.New(time.Now().Add(apitest.PastTheRun)),
 	})
 	(*api.ServerRequestKeyRenewalForTest(rig.served)) = apitest.PastTheRun
-	sweeps := &sweptAsks{API: api.ServerDepsForTest(rig.served).Docs, swept: map[string][][]string{}}
-	api.ServerDepsForTest(rig.served).Docs = sweeps
 	api.ServerDepsForTest(rig.served).ResolveWriteDestinations = func(context.Context, func() context.Context, []int64) ([]model.WriteEventDestinations, error) {
 		return nil, nil
 	}
-	return repeatRig{statusChangeRig: rig, sweeps: sweeps, clock: fake}
+	return repeatRig{statusChangeRig: rig, clock: fake}
 }
 
-type sweptAsks struct {
-	docs.API
-	mu    sync.Mutex
-	swept map[string][][]string
-}
-
-func (s *sweptAsks) WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, stripUnindexed bool) error {
-	if stripUnindexed {
-		ids := make([]string, 0, len(asks))
-		for _, ask := range asks {
-			ids = append(ids, ask.ID)
-		}
-		s.mu.Lock()
-		s.swept[issueKey] = append(s.swept[issueKey], ids)
-		s.mu.Unlock()
-	}
-	return s.API.WriteIssueAskStates(ctx, issueKey, asks, actor, stripUnindexed)
-}
-
-func (rig repeatRig) sweptOf(issue string) [][]string {
-	rig.sweeps.mu.Lock()
-	defer rig.sweeps.mu.Unlock()
-	return slices.Clone(rig.sweeps.swept[issue])
-}
-
-func (rig repeatRig) requireSweptOnce(t *testing.T, issue, ask string) {
+func (rig repeatRig) requireAskResolvedOnce(t *testing.T, issue string) {
 	t.Helper()
-	if swept := rig.sweptOf(issue); len(swept) != 1 || !slices.Contains(swept[0], ask) {
-		t.Errorf("the ask sweeps of %s wrote %v, want one sweep that wrote the withdrawn ask %s", issue, swept, ask)
+	if resolved := apitest.IssueEventCount(t, rig.Database, issue, "ask.resolved"); resolved != 1 {
+		t.Errorf("%s holds %d ask.resolved events, want one for the ask that its close withdrew", issue, resolved)
 	}
 }
 
@@ -2023,13 +1993,11 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 // progress in its key's recovery point. A repeat whose holder died before the point's mark takes
 // the key over as a new attempt, counts the events the point holds as the call's own in its fence,
 // makes only the steps the point does not hold, and answers as the uninterrupted call would, with
-// the first run's entries before its own; when the point holds the named issue's close, that
-// close's ask sweep runs once, over the asks it withdrew, whatever the answer. A repeat of a call
-// whose point carries the mark, or that answered a success beside its point, is answered from the
-// point with no step and no fence. A stored refusal and a keyed dry run are replayed as they were
-// stored; a holder inside its lease is KEY_IN_FLIGHT
-// (TestAStatusChangeRefusedByItsRequestKeyAnswersChanged). A repeat judged once its body arrived
-// (answerDrainedRepeat) is judged the same way.
+// the first run's entries before its own. A repeat of a call whose point carries the mark, or that
+// answered a success beside its point, is answered from the point with no step and no fence. A
+// stored refusal and a keyed dry run are replayed as they were stored; a holder inside its lease is
+// KEY_IN_FLIGHT (TestAStatusChangeRefusedByItsRequestKeyAnswersChanged). A repeat judged once its
+// body arrived (answerDrainedRepeat) is judged the same way.
 // If this test fails because it is brittle, delete it.
 func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 	t.Parallel()
@@ -2171,9 +2139,9 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		apitest.RequireEachClosedOnce(t, rig.Database, named, first, second)
 	})
 
-	t.Run("a repeat of a call that finished is answered from its point with no fence, after the close's sweep", func(t *testing.T) {
+	t.Run("a repeat of a call that finished is answered from its point with no fence", func(t *testing.T) {
 		named := rig.File(t, "Issue closed with an open ask", "in_progress", "")
-		ask := apitest.CreateIssueAsk(t, rig.Handler, named, "Ship the close?")
+		apitest.CreateIssueAsk(t, rig.Handler, named, "Ship the close?")
 		seq := apitest.IssueLastSeq(t, rig.Database, named)
 		const key = "repeat-finished"
 		write := apitest.StatusChangeOf(named, map[string]any{"status": "done", "expected_sequence": seq})
@@ -2181,7 +2149,6 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		if first.Code != http.StatusOK {
 			t.Fatalf("%s: status=%d body=%s, want 200", write, first.Code, first.Body.String())
 		}
-		rig.requireSweptOnce(t, named, ask)
 		again := rig.KeyedStatusChange(t, write, key)
 		requireStatusChange(t, write.String()+" repeated", again, http.StatusOK, projectedStatusChange(t, first).(map[string]any))
 		if got, want := apitest.DecodeBody[map[string]json.RawMessage](t, again)["write_recipients"], apitest.DecodeBody[map[string]json.RawMessage](t, first)["write_recipients"]; want == nil || !bytes.Equal(got, want) {
@@ -2190,8 +2157,8 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		if !apitest.Replayed(again) {
 			t.Error("the repeat of the finished call is not marked replayed")
 		}
-		rig.requireSweptOnce(t, named, ask)
 		apitest.RequireEachClosedOnce(t, rig.Database, named)
+		rig.requireAskResolvedOnce(t, named)
 	})
 
 	t.Run("a marked point with no answer is answered from the point after another writer's write", func(t *testing.T) {
@@ -2290,21 +2257,18 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		}
 	})
 
-	t.Run("a point that holds the named issue's close sweeps its withdrawn ask once, refused or not", func(t *testing.T) {
+	t.Run("a repeat over a point that holds the named issue's close closes nothing again, refused or not", func(t *testing.T) {
 		for _, refused := range []bool{false, true} {
 			t.Run(fmt.Sprintf("another writer's event on the issue %t", refused), func(t *testing.T) {
 				named := rig.File(t, fmt.Sprintf("Issue closed before its holder died, refused %t", refused), "in_progress", "")
 				child := rig.File(t, fmt.Sprintf("Child closed first, refused %t", refused), "todo", named)
-				ask := apitest.CreateIssueAsk(t, rig.Handler, named, "Close it with its child?")
+				apitest.CreateIssueAsk(t, rig.Handler, named, "Close it with its child?")
 				seq := rig.seqs(t, named, child)
 				key := fmt.Sprintf("repeat-closed-%t", refused)
 				write := apitest.StatusChangeOf(named, map[string]any{"status": "done", "include_children": true, "expected_sequence": seq[named]})
 				resume := rig.stopAfterStep(t, write, key, 1)
 				closed := apitest.IssueLastSeq(t, rig.Database, named)
 				rig.lapse(t, key)
-				if swept := rig.sweptOf(named); len(swept) != 0 {
-					t.Fatalf("the close of %s was swept %v before its mark", named, swept)
-				}
 				if refused {
 					apitest.CreateThreadComment(t, rig.Handler, named, map[string]any{"body": "Closed while its call was cut off."}, "alice")
 				}
@@ -2318,12 +2282,11 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 				} else {
 					requireStatusChange(t, write.String()+" repeated", repeat, http.StatusOK, wantAnswer(changed[1], changed...))
 				}
-				rig.requireSweptOnce(t, named, ask)
 				if stopped := resume(); stopped.Code != http.StatusConflict {
 					t.Errorf("the stopped run went on and answered %d %s, want 409", stopped.Code, stopped.Body.String())
 				}
-				rig.requireSweptOnce(t, named, ask)
 				apitest.RequireEachClosedOnce(t, rig.Database, named, child)
+				rig.requireAskResolvedOnce(t, named)
 			})
 		}
 	})

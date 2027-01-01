@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -208,13 +209,17 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 
 	changedHandler := conflicts.NewHandler(t.TempDir(), o.URL(), 4)
 	unchangedHandler := conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 4)
+	oneBatchHandler := conflicts.NewHandler(t.TempDir(), o.URL(), 4, conflicts.SubBatches(1))
 	changedServer := httptest.NewServer(changedHandler)
 	defer changedServer.Close()
 	unchangedServer := httptest.NewServer(unchangedHandler)
 	defer unchangedServer.Close()
+	oneBatchServer := httptest.NewServer(oneBatchHandler)
+	defer oneBatchServer.Close()
 
 	changedClient := conflicts.NewClient(changedServer.URL, changedServer.Client())
 	unchangedClient := conflicts.NewClient(unchangedServer.URL, unchangedServer.Client())
+	oneBatchClient := conflicts.NewClient(oneBatchServer.URL, oneBatchServer.Client())
 
 	type answerKey struct {
 		base string
@@ -230,26 +235,34 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 		for start := 0; start < len(bc.questions); start += 64 {
 			chunk := bc.questions[start:min(start+64, len(bc.questions))]
 			req := conflicts.Request{Repo: "o/r", Base: bc.base, Questions: chunk}
-			gotResp, err := changedClient.Conflicts(t.Context(), req)
-			if err != nil {
-				t.Fatalf("changed handler error on base %s: %v", bc.base, err)
+			clients := []*conflicts.Client{changedClient, unchangedClient, oneBatchClient}
+			responses := make([]conflicts.Response, len(clients))
+			errs := make([]error, len(clients))
+			var wg sync.WaitGroup
+			for k, client := range clients {
+				wg.Go(func() { responses[k], errs[k] = client.Conflicts(t.Context(), req) })
 			}
-			wantResp, err := unchangedClient.Conflicts(t.Context(), req)
-			if err != nil {
-				t.Fatalf("unchanged handler error on base %s: %v", bc.base, err)
+			wg.Wait()
+			for k, name := range []string{"changed", "unchanged", "one-sub-batch"} {
+				if errs[k] != nil {
+					t.Fatalf("%s handler error on base %s: %v", name, bc.base, errs[k])
+				}
 			}
-			if len(gotResp.Answers) != len(wantResp.Answers) || len(gotResp.Answers) != len(chunk) {
-				t.Fatalf("answer count mismatch: got %d, want %d (sent %d)", len(gotResp.Answers), len(wantResp.Answers), len(chunk))
+			gotResp, wantResp, oneBatchResp := responses[0], responses[1], responses[2]
+			if len(gotResp.Answers) != len(wantResp.Answers) || len(gotResp.Answers) != len(chunk) || len(oneBatchResp.Answers) != len(chunk) {
+				t.Fatalf("answer count mismatch: got %d, one sub-batch %d, want %d (sent %d)", len(gotResp.Answers), len(oneBatchResp.Answers), len(wantResp.Answers), len(chunk))
 			}
 			for i, got := range gotResp.Answers {
 				want := wantResp.Answers[i]
-				if got.Question != want.Question ||
-					got.Verdict != want.Verdict ||
-					!slices.Equal(got.Files, want.Files) ||
-					got.FileCount != want.FileCount ||
-					got.Error != want.Error ||
-					got.Method != want.Method {
-					t.Fatalf("base %s q=%+v:\n  changed:   %+v\n  unchanged: %+v", bc.base, chunk[i], got, want)
+				for name, a := range map[string]conflicts.Answer{"changed": got, "one sub-batch": oneBatchResp.Answers[i]} {
+					if a.Question != want.Question ||
+						a.Verdict != want.Verdict ||
+						!slices.Equal(a.Files, want.Files) ||
+						a.FileCount != want.FileCount ||
+						a.Error != want.Error ||
+						a.Method != want.Method {
+						t.Fatalf("base %s q=%+v:\n  %s: %+v\n  unchanged: %+v", bc.base, chunk[i], name, a, want)
+					}
 				}
 				gotByKey[answerKey{base: bc.base, q: chunk[i]}] = got
 				totalQuestions++

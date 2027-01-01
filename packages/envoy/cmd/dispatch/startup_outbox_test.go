@@ -54,14 +54,14 @@ func TestAnAcknowledgedSendIsObservedInTheSendHistogram(t *testing.T) {
 	scrape := func() string {
 		t.Helper()
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), state.met, nil, nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, nil, issuers{}, nil).
+		dispatchHandler(http.NewServeMux(), state.met, nil, nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, issuers{}, nil).
 			ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET /metrics = %d: %s", response.Code, response.Body.String())
 		}
 		return response.Body.String()
 	}
-	const sample = "envoy_dispatch_outbox_publish_round_trip_seconds_count 1"
+	const sample = `envoy_dispatch_outbox_publish_round_trip_seconds_count{destination="owner_topic"} 1`
 	if body := scrape(); !slices.Contains(strings.Split(body, "\n"), sample) {
 		t.Fatalf("startup's histogram did not observe the real acknowledgement:\n%s", body)
 	}

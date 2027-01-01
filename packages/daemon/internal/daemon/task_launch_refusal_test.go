@@ -43,7 +43,7 @@ const (
 
 var (
 	contradictedLaunch = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE"}
-	staleLaunch        = &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_STALE"}
+	staleLaunch        = &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT"}
 	unknownLaunch      = &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND"}
 	launchNotHeld      = &dispatch.Error{Status: http.StatusNotFound, Code: "RUN_REPORT_NOT_FOUND"}
 )
@@ -393,16 +393,27 @@ func TestACheckOfAHiddenReportStartsAtItsCommitOnceTheReportCanBeRead(t *testing
 
 func TestALaunchWithoutAReadableHeadWaitsForAPacedRead(t *testing.T) {
 	t.Parallel()
-	p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "check", Role: "tester", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}, nil)
-	p.deliverSettled()
-	p.waiting(1, "names no commit of acme/widgets#41")
-	p.nextPacedRead(0)
-	p.waiting(2, "names no commit of acme/widgets#41")
-	p.dispatch.change(func() {
-		p.dispatch.snapshot.PullRequests = openPullAt(pacedLaunchNextHead)
-	})
-	p.nextPacedRead(0)
-	p.started(pacedLaunchNextHead)
+	identified := openPullAt("")
+	identified[0].RepositoryID, identified[0].PullID = 102, 785
+	for name, pulls := range map[string][]dispatch.WorkflowPull{
+		"Dispatch has not read the pull request":         nil,
+		"Dispatch knows the pull request but not a head": identified,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "check", Role: "tester", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull},
+				func(s *dispatch.WorkflowSnapshot) { s.PullRequests = pulls })
+			p.deliverSettled()
+			p.waiting(1, "names no commit of acme/widgets#41")
+			p.nextPacedRead(0)
+			p.waiting(2, "names no commit of acme/widgets#41")
+			p.dispatch.change(func() {
+				p.dispatch.snapshot.PullRequests = openPullAt(pacedLaunchNextHead)
+			})
+			p.nextPacedRead(0)
+			p.started(pacedLaunchNextHead)
+		})
+	}
 }
 
 func TestAPreparedLaunchWhosePullMovedWaitsForItsPreparedCommit(t *testing.T) {

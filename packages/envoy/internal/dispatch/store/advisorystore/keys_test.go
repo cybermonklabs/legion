@@ -2,6 +2,7 @@ package advisorystore
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"fmt"
 	"io/fs"
@@ -61,10 +62,11 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 		for _, lock := range []struct{ migration, function string }{
 			{"20261203101732_priority_members", "priority_members_lock"},
 			{"20261206010100_priority_members_fields", "priority_members_lock_shared"},
+			{"20261230193000_command_bar_follows_graph", "going_copies_lock"},
 		} {
 			p, err := fs.ReadFile(Migrations, "migrations/"+lock.migration+".up.sql")
 			must(t, err)
-			function := regexp.MustCompile(`(?s)create or replace function ` + lock.function + `\(\).*?end \$\$;`).Find(p)
+			function := regexp.MustCompile(`(?s)create (?:or replace )?function (?:public\.)?` + lock.function + `\(.*?\bend\s\$\$;`).Find(p)
 			if function == nil {
 				t.Fatalf("%s defines no %s", lock.migration, lock.function)
 			}
@@ -210,10 +212,6 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 			return TryProjectCopies(in["project"])
 		}
 		return LockProjectCopies(in["project"])
-	case &DecisionStep:
-		return LockDecisionStep(mode)
-	case &DecisionRestore:
-		return LockDecisionRestore(mode)
 	case &ProjectArtifacts:
 		return LockProjectArtifacts(in["project"])
 	case &DocumentRoom:
@@ -308,18 +306,20 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockGitHubSnippetCache()
 	case &MergeBotStagingStart:
 		return LockMergeBotStagingStart(in["repo"])
-	case &CIMergedHead:
-		return LockCIMergedHead(in["repo"], in["sha"])
 	case &SessionMoves:
 		return LockSessionMoves(in["session"])
 	case &CILaneControls:
 		return LockCILaneControls()
 	case &CILoss:
+		switch statement.sql {
+		case ciLossesSQL:
+			return LockCILosses([]string{in["receipt"], in["receipt"]})
+		case ciLossesTry:
+			return TryCILosses([]string{in["receipt"]})
+		}
 		return LockCILoss(in["receipt"])
 	case &MergeWindowBase:
 		return LockMergeWindowBase(in["repo"])
-	case &MergeWindowReadinessPolicy:
-		return LockMergeWindowReadinessPolicy(in["repo"], mode)
 	case &MergeWindowReadinessCheck:
 		return LockMergeWindowReadinessCheck(in["repo"], in["sha"])
 	case &PushWaits:
@@ -474,6 +474,9 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	case row == &MeaningVectorsOwner:
 		_, err = q.Exec(ctx, meaningVectorsOwnerStatement(t, statement.Mode), want.input["kind"], want.input["id"])
 		must(t, err)
+	case row == &CommandBarItem:
+		_, err = q.Exec(ctx, `select public.going_copies_lock('a guard', $1::uuid)`, want.input["item"])
+		must(t, err)
 	default:
 		take = fixtureTake(t, conn, row, statement, want.input)
 		switch {
@@ -488,10 +491,11 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		case take.answersGrants:
 			rows, err := take.Query(ctx, q)
 			must(t, err)
-			asks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			granted, err := pgx.CollectRows(rows, pgx.RowTo[string])
 			must(t, err)
-			if !slices.Equal(asks, []string{want.input["ask"]}) {
-				t.Fatalf("an uncontended try of an ask's key answered %q, want the ask %q", asks, want.input["ask"])
+			tried := cmp.Or(want.input["ask"], want.input["receipt"])
+			if !slices.Equal(granted, []string{tried}) {
+				t.Fatalf("an uncontended try answered %q, want what it tried, %q", granted, tried)
 			}
 		case take.firstRefused:
 			rows, err := take.Query(ctx, q)
@@ -598,4 +602,30 @@ func TestTheKeyCheckNamesAPlantedDuplicate(t *testing.T) {
 	if len(problems) != 1 || !strings.Contains(problems[0], "issue-rank and planted-rank give one key") {
 		t.Fatalf("duplicate check returned %v, want one problem naming issue-rank and planted-rank", problems)
 	}
+}
+
+// LockPullRequestLinkRead takes the link-read lock of pull request number of repo, as its head
+// write does before it reads the head's row.
+func LockPullRequestLinkRead(repo string, number int) Take {
+	return take(&PullRequestLinkRead, Exclusive, Transaction, linkReadIdentity(repo, int64(number)), repo, number)
+}
+
+// LockRepositoryDefaultBranch takes the default-branch lock of repo exclusive, as a write of the
+// repository's default branch does before it records the branch.
+func LockRepositoryDefaultBranch(repo string) Take {
+	return take(&RepositoryDefaultBranch, Exclusive, Transaction, strings.ToLower(repo), repo)
+}
+
+// LockRepositoryHeadWrites takes the default-branch lock of each of repos shared, in one
+// statement that takes each repository's key once, its name in lower case, in the order of the
+// keys, as a pull request's head write does for its repository and the walk of stored merged pull
+// requests does for the repositories it writes, before their link-read locks.
+func LockRepositoryHeadWrites(repos []string) Take {
+	t := take(&RepositoryDefaultBranch, Shared, Transaction, "", repos)
+	t.keys = make([]string, 0, len(repos))
+	for _, repo := range repos {
+		t.keys = append(t.keys, strings.ToLower(repo))
+	}
+	t.keys = distinctKeys(t.keys)
+	return t
 }

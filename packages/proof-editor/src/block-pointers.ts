@@ -1,6 +1,7 @@
 import {
   type BlockPointerReading,
   blockPointerValueProblem,
+  ISSUE_KEY_PATTERN,
   parentProblem,
   parseBlockPointerValue,
   parseCanonicalBlockReference,
@@ -12,8 +13,7 @@ import type { BlockTypeSchema } from "./block-schema";
 import { blockIdOf } from "./editor/schema/block-ids";
 
 const PROJECT_KEY = PROJECT_KEY_PATTERN.source.slice(1, -1);
-const ISSUE_KEY = `${PROJECT_KEY}-[1-9][0-9]*`;
-const ISSUE_KEY_ONLY = new RegExp(`^${ISSUE_KEY}$`);
+const ISSUE_KEY = ISSUE_KEY_PATTERN.source.slice(1, -1);
 const ISSUE_REFERENCE = new RegExp(`^dispatch://${ISSUE_KEY}$`);
 const ASK_REFERENCE = new RegExp(`^dispatch://(${ISSUE_KEY})/ask/([^/?#\\s'"<>\`\\[\\]|]+)$`);
 const ASK_PART_REFERENCE = new RegExp(`^dispatch://${ISSUE_KEY}/ask/[^/?#\\s]+#b-`);
@@ -154,7 +154,7 @@ export function otherIssueRefusal(
   documentRef: string | undefined
 ): string | undefined {
   const owner = documentRef === undefined ? undefined : DOCUMENT_OWNER.exec(documentRef)?.[1];
-  if (owner === undefined || !ISSUE_KEY_ONLY.test(owner)) {
+  if (owner === undefined || !ISSUE_KEY_PATTERN.test(owner)) {
     return undefined;
   }
   for (const name of Object.keys(attrs).sort()) {

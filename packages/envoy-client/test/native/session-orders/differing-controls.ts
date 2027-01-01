@@ -29,8 +29,8 @@ export const DIFFERING_CONTROLS: readonly Control[] = [
     edits: [
       [
         "mailbox.ts",
-        "(isAway ? highest : higher(seq, highest))",
-        "(isAway || seq > 0n ? highest : higher(seq, highest))",
+        "(isAway || isGap ? highest : higher(seq, highest))",
+        "(isAway || isGap || seq > 0n ? highest : higher(seq, highest))",
       ],
     ],
     expects: /^calls: the read for a dropped copy does not name its number as reach/,

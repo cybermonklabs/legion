@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "oauth",
     srcs = [
-        "actor_binding.go",
         "approve.go",
         "clientauth.go",
         "codes.go",
@@ -65,7 +64,6 @@ go_test(
     name = "oauth_test",
     size = "small",  # keep
     srcs = [
-        "actor_binding_test.go",
         "approve_grant_test.go",
         "authority_test.go",
         "bounded_reads_test.go",
@@ -112,6 +110,7 @@ go_test(
         "person_signin_test.go",
         "pod_session_key_test.go",
         "project_access_failures_test.go",
+        "project_outage_test.go",
         "project_scope_test.go",
         "provider_test.go",
         "refusal_corpus_test.go",
@@ -121,6 +120,7 @@ go_test(
         "rotation_test.go",
         "second_signin_test.go",
         "session_admit_test.go",
+        "session_held_by_another_test.go",
         "session_list_test.go",
         "session_path_carry_test.go",
         "session_path_test.go",
@@ -159,6 +159,7 @@ go_test(
         "//packages/envoy/internal/cipher/identity/github",
         "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/identity/kubernetes",
+        "//packages/envoy/internal/cipher/identity/oidcissuer",
         "//packages/envoy/internal/cipher/jws/jwstest",
         "//packages/envoy/internal/cipher/machine",
         "//packages/envoy/internal/cipher/natscallout",
@@ -185,7 +186,6 @@ go_test(
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/fold",
-        "//packages/envoy/internal/login/people/rights",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",

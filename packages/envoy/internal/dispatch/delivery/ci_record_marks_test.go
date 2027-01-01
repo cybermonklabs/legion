@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -256,7 +255,6 @@ func (r *recordWatchRig) startKeyedIntake() *envoybustest.Client {
 	r.t.Cleanup(client.Close)
 	r.keyed = newIntake(tuningFor(r.t), client, r.pool, deliveryTestLeases(r.t, r.pool), newFakeGitHub(r.t).newTestClient(),
 		events.NewBroker(), loadedSettingsCache(r.t, r.ctx, r.pool), NewAttributor())
-	r.keyed.outcomes = NewEventOutcomes(metrics.New())
 	startIntake(r.t, r.keyed)
 	return client
 }
@@ -311,13 +309,17 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		r.row("job B ended, which makes the record ready", false, func() {
 			r.record(watchedPull, watchH1, "job-b", 902, "completed", "success")
 		})
-		created, err := r.bucket().Get(testnats.Context(t), watchKey(watchedPull, watchH1))
-		if err != nil {
-			t.Fatalf("read the record of #70: %v", err)
+		wantLatestExpiry := func(after string) {
+			t.Helper()
+			latest, err := r.bucket().Get(testnats.Context(t), watchKey(watchedPull, watchH1))
+			if err != nil {
+				t.Fatalf("read the record of #70: %v", err)
+			}
+			if got, kept := r.expiresAt(watchedPull); !kept || !got.Equal(latest.Created().Add(time.Hour).Truncate(time.Microsecond)) {
+				t.Fatalf("after %s #70's ci_record_expires_at is %s (kept %t), want its latest put plus the bucket's hour, %s", after, got, kept, latest.Created().Add(time.Hour))
+			}
 		}
-		if got, kept := r.expiresAt(watchedPull); !kept || !got.Equal(created.Created().Add(time.Hour).Truncate(time.Microsecond)) {
-			t.Fatalf("#70's ci_record_expires_at is %s (kept %t), want its latest put plus the bucket's hour, %s", got, kept, created.Created().Add(time.Hour))
-		}
+		wantLatestExpiry("the write that makes the record ready")
 		var claimed cirecord.State
 		r.row("the listener's claim of the settlement", false, func() { claimed = r.claim(watchedPull, watchH1) })
 		r.row("MarkVerified's write of the claimed record", false, func() {
@@ -340,6 +342,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			}
 		})
 		r.row("the settled record", false, func() { r.settle(watchedPull, watchH1, claimed) })
+		wantLatestExpiry("the settled record's write")
 		r.row("an overflowed write", true, func() { r.overflow(watchedPull, watchH2) })
 		r.row("a write of a verification the listener gave up", true, func() {
 			r.record(watchedPull, watchH3, "job-a", 931, "completed", "success")

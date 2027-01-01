@@ -356,6 +356,8 @@ func writeReadStart(ctx context.Context, db duty.Writer, project string, started
 	return nil
 }
 
+const deleteEventPartsQuery = `delete from legion_event_parts where project = $1`
+
 func resetCursor(ctx context.Context, tx pgx.Tx, project, before, stateURL string) error {
 	current, err := scanCursor(tx.QueryRow(ctx, lockedCursorQuery, project))
 	if err != nil || !current.exists || (before == stateURL && current.readHolder != nil) {
@@ -364,7 +366,7 @@ func resetCursor(ctx context.Context, tx pgx.Tx, project, before, stateURL strin
 	if err := writeCursor(ctx, tx, project, current.reset(stateURL)); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `delete from legion_event_parts where project = $1`, project)
+	_, err = tx.Exec(ctx, deleteEventPartsQuery, project)
 	return err
 }
 

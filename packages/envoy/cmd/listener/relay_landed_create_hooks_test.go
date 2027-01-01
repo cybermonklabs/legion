@@ -288,7 +288,7 @@ func TestTheReadOfTheStreamAfterACreateLeavesTheRelayItsStart(t *testing.T) {
 					if filter := r.info(t).Config.FilterSubjects; !slices.Contains(filter, heldAdded) {
 						t.Errorf("the created consumer filters %q during the read of the stream, want the topic stored since the restart's read, %s", filter, heldAdded)
 					}
-					pull, err := other.Pull(testwait.Context(t), landedCreateSession, r.info(t).Name)
+					pull, err := other.Pull(testwait.Context(t), landedCreateSession, r.info(t).Name, nil)
 					if err != nil {
 						t.Fatalf("pull on another listener's behalf: %v", err)
 					}

@@ -231,26 +231,14 @@ const (
 var NoTextAtPath = map[string]map[string]string{
 	"GET /api/v1/agents/{session_id}/artifacts":        {"[].approval.reason": noDocumentInAConversation},
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}": {"approval.reason": noDocumentInAConversation},
-	"GET /api/v2/agents/{session_id}/artifacts": {
-		"items.[].approval.reason":  noDocumentInAConversation,
-		"items.[].markdown":         noDocumentInAConversation,
-		"items.[].asks.[].answer":   noDocumentInAConversation,
-		"items.[].asks.[].selected": noDocumentInAConversation,
-	},
-	"GET /api/v1/agents/{session_id}/messages": {"[].message.reply_block.text": noBlockAboveARoot},
-	"GET /api/v2/agents/{session_id}/messages": {"items.[].reply_block.text": noBlockAboveARoot},
+	"GET /api/v1/agents/{session_id}/messages":         {"[].message.reply_block.text": noBlockAboveARoot},
 	"GET /api/v1/issues/{key}/messages": {
 		"[].message.reply_block.text":         noBlockAboveARoot,
 		"threads.[].message.reply_block.text": noBlockAboveARoot,
 	},
-	"GET /api/v2/issues/{key}/messages":        {"items.[].reply_block.text": noBlockAboveARoot},
-	"GET /api/v2/issues/{key}/message-threads": {"items.[].reply_block.text": noBlockAboveARoot},
-	"GET /api/v1/messages/{id}":                {"message.reply_block.text": noBlockAboveAThreadRead},
-	"GET /api/v2/messages/{id}":                {"reply_block.text": noBlockAboveAThreadRead},
-	"GET /api/v1/issues/{key}/comments":        {"threads.[].comment.reply_block.text": noBlockAboveARoot},
-	"GET /api/v2/issues/{key}/comment-threads": {"items.[].reply_block.text": noBlockAboveARoot},
-	"GET /api/v1/broadcasts/{id}":              {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
-	"GET /api/v2/broadcasts/{id}":              {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
+	"GET /api/v1/messages/{id}":         {"message.reply_block.text": noBlockAboveAThreadRead},
+	"GET /api/v1/issues/{key}/comments": {"threads.[].comment.reply_block.text": noBlockAboveARoot},
+	"GET /api/v1/broadcasts/{id}":       {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
 	"GET /api/v1/inbox": {
 		"[].answer.selected":            noAnswerOnAnOpenAsk,
 		"[].answer.text":                noAnswerOnAnOpenAsk,
@@ -258,32 +246,10 @@ var NoTextAtPath = map[string]map[string]string{
 		"[].thread.answers.[].selected": noAnswerOnAnOpenAsk,
 		"[].thread.answers.[].text":     noAnswerOnAnOpenAsk,
 	},
-	"GET /api/v2/me/inbox": {
-		"items.[].ask.answer.selected":            noAnswerOnAnOpenAsk,
-		"items.[].ask.answer.text":                noAnswerOnAnOpenAsk,
-		"items.[].ask.resolution.reason":          noAnswerOnAnOpenAsk,
-		"items.[].ask.thread.answers.[].selected": noAnswerOnAnOpenAsk,
-		"items.[].ask.thread.answers.[].text":     noAnswerOnAnOpenAsk,
-	},
 	"GET /api/v1/issues/{key}": {
 		"open_asks.[].answer.selected":   noAnswerOnAnOpenAsk,
 		"open_asks.[].answer.text":       noAnswerOnAnOpenAsk,
 		"open_asks.[].resolution.reason": noAnswerOnAnOpenAsk,
-	},
-	"GET /api/v2/issues/{key}": {
-		"open_asks.[].answer.selected":                                 noAnswerOnAnOpenAsk,
-		"open_asks.[].answer.text":                                     noAnswerOnAnOpenAsk,
-		"open_asks.[].resolution.reason":                               noAnswerOnAnOpenAsk,
-		"open_asks.[].thread.answers.[].selected":                      noThreadOnTheseAsks,
-		"open_asks.[].thread.answers.[].text":                          noThreadOnTheseAsks,
-		"open_asks.[].thread.edits.[].previous.options.[].description": noThreadOnTheseAsks,
-		"open_asks.[].thread.edits.[].previous.options.[].label":       noThreadOnTheseAsks,
-		"open_asks.[].thread.edits.[].previous.question":               noThreadOnTheseAsks,
-		"open_asks.[].thread.replies.[].body":                          noThreadOnTheseAsks,
-		"open_asks.[].thread.replies.[].reply_block.text":              noThreadOnTheseAsks,
-		"artifacts.[].markdown":                                        noTextOnTheIssuesDocuments,
-		"artifacts.[].asks.[].answer":                                  noTextOnTheIssuesDocuments,
-		"artifacts.[].asks.[].selected":                                noTextOnTheIssuesDocuments,
 	},
 	"GET /api/v1/issues/{key}/decisions": {
 		"open_questions.[].answer.selected":                                 noAnswerOnAnOpenAsk,
@@ -300,39 +266,12 @@ var NoTextAtPath = map[string]map[string]string{
 		"open_questions.[].thread.replies.[].body":                          noThreadOnTheseAsks,
 		"open_questions.[].thread.replies.[].reply_block.text":              noThreadOnTheseAsks,
 	},
-	"GET /api/v2/issues/{key}/decisions": {
-		"open_questions.[].answer.selected":                                 noAnswerOnAnOpenAsk,
-		"open_questions.[].answer.text":                                     noAnswerOnAnOpenAsk,
-		"open_questions.[].resolution.reason":                               noAnswerOnAnOpenAsk,
-		"open_questions.[].thread.answers.[].selected":                      noThreadOnTheseAsks,
-		"open_questions.[].thread.answers.[].text":                          noThreadOnTheseAsks,
-		"open_questions.[].thread.edits.[].previous.options.[].description": noThreadOnTheseAsks,
-		"open_questions.[].thread.edits.[].previous.options.[].label":       noThreadOnTheseAsks,
-		"open_questions.[].thread.edits.[].previous.question":               noThreadOnTheseAsks,
-		"open_questions.[].thread.replies.[].body":                          noThreadOnTheseAsks,
-		"open_questions.[].thread.replies.[].reply_block.text":              noThreadOnTheseAsks,
-	},
-	"GET /api/v1/issues/{key}/references": {"members.[].artifact.approval.reason": noTextOnACitedDocument},
-	"GET /api/v2/issues/{key}/references": {
-		"items.[].artifact.approval.reason":  noTextOnACitedDocument,
-		"items.[].artifact.markdown":         noTextOnACitedDocument,
-		"items.[].artifact.asks.[].answer":   noTextOnACitedDocument,
-		"items.[].artifact.asks.[].selected": noTextOnACitedDocument,
-	},
+	"GET /api/v1/issues/{key}/references":   {"members.[].artifact.approval.reason": noTextOnACitedDocument},
 	"GET /api/v1/artifacts/{id}/references": {"outgoing.[].artifact.approval.reason": noTextOnACitedDocument},
-	"GET /api/v2/artifacts/{id}/references": {
-		"items.[].artifact.approval.reason":  noTextOnACitedDocument,
-		"items.[].artifact.markdown":         noTextOnACitedDocument,
-		"items.[].artifact.asks.[].answer":   noTextOnACitedDocument,
-		"items.[].artifact.asks.[].selected": noTextOnACitedDocument,
-	},
 	"GET /api/v1/projects/{key}/related": {
 		"other_projects.[].snippet": noSnippetAcrossProjects,
 	},
 	RelatedRead: {
-		"other_projects.[].snippet": noSnippetAcrossProjects,
-	},
-	RelatedSearchesRead: {
 		"other_projects.[].snippet": noSnippetAcrossProjects,
 	},
 }
@@ -498,9 +437,27 @@ func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 	case "issue.closed", "issue.created", "issue.updated":
 		add(child(payload, "components"), "payload.components", "reason", pmdoc.DisplayLatest)
 		add(payload, "payload", "reason", pmdoc.DisplayBody)
-	case "architecture.synced", "artifact.created", "artifact.version", "handoff.recorded",
+	case "plan.recorded":
+		tasks, _ := payload["tasks"].([]any)
+		for index, raw := range tasks {
+			task, _ := raw.(map[string]any)
+			at := "payload.tasks." + strconv.Itoa(index)
+			add(task, at, "text", pmdoc.DisplayLatest)
+			add(task, at, "role_prompt", pmdoc.DisplayLatest)
+		}
+	case "node.changed":
+		nodes, _ := payload["nodes"].([]any)
+		for index, raw := range nodes {
+			node, _ := raw.(map[string]any)
+			mode := pmdoc.DisplayLatest
+			if MemberString(node, "kind") == "comment" {
+				mode = pmdoc.DisplayBody
+			}
+			add(node, "payload.nodes."+strconv.Itoa(index), "text", mode)
+		}
+	case "architecture.synced", "artifact.created", "artifact.version", "check_in.changed", "check_in.reminded", "handoff.recorded",
 		"issue.pull_request_attribution_changed", "issue.role_holders_changed",
-		"plan.recorded", "priority.updated", "project.created", "project.updated", "pull_request.finalized",
+		"priority.updated", "project.created", "project.updated", "pull_request.finalized",
 		"result.recorded", "settings.architecture_source.updated", "settings.project_default_assignee.updated",
 		"settings.spec_source.updated", "step.recorded", "user_agent_state.updated", "user_state.updated",
 		"workflow.task.changed", "workflow.report.accepted", "workflow.wait.declared":
