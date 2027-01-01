@@ -41,7 +41,7 @@ Before enabling a repository in `DISPATCH_MERGE_WINDOW_REPOS`:
 
 Before a ruleset requires `merge-window`, read what a complete read costs in a `dispatch: merge window reconcile pass` line with `complete_reads` above 0 and `failed` 0.
 Its queries, points and time are totals over every repository of the pass; the `dispatch: merge window repository read` line gives the `wall` time of that repository's read.
-A `merge window: answered conflict questions` line of the conflict worker belongs to the `dispatch: merge window pass` line whose `ask_by` equals its `deadline`.
+A `merge window: answered conflict questions` line of the conflict worker belongs to the `dispatch: merge window pass` line whose `ask_by` equals its `deadline`, or, for the questions that name a conflict as information only, whose `information_by` equals it.
 In the pass line's `requests` field, an empty `installation` means that the client did not know it, and `answer` 0 that no HTTP response came.
 Each decision pass reads the default branch's rules from GitHub once (`GET /repos/{owner}/{repo}/rules/branches/{branch}`) and decides under that read.
 The reconcile pass reads them through the same reader, but only to time the first read of each head's required checks (`required_check_started_at`); it records no rules on the repository, and a failed read fails the repository's read.
@@ -80,7 +80,8 @@ Run it once only: if the error comes back after the delete, do not delete again,
 GitHub leaves a small share of new connections without an answer, and git waits for such a connection for up to 300 seconds.
 So the conflict worker's git reaches an `https` origin through a relay in the worker's own process.
 The relay gives a connection up where the name lookup and the connection take more than 5 seconds, or where the origin sends no byte within 5 seconds of the client's first message, and sends that message again on a new connection, on three connections at most.
-For one connection of git, the relay's three connections of 10 seconds at most make git wait at most 30 seconds for an answer or an error, well within the 5 minutes that the window gives each of its requests to the worker.
+For one connection of git, the relay's three connections of 10 seconds at most make git wait at most 30 seconds for an answer or an error, well within the 5 minutes that the window gives each of its requests for a verdict to the worker.
+A request about conflicts named as information only has 30 seconds, so such a connection can leave its questions to a later pass.
 A request whose joint fetch fails fetches for each of its questions alone, so one request can still wait on several such connections of git.
 Each connection that the relay gives up logs one line, by what happened to it: `merge window: the relay could not open a connection to the origin` where the name lookup failed or took more than its 5 seconds, or the origin refused the connection, `merge window: the origin left a new connection without an answer` where the origin did not answer the connection within its 5 seconds, or sent nothing within 5 seconds of the client's first message, and `merge window: the origin closed a new connection without an answer` where the origin closed it first.
 A count of the second line is the count of connections that GitHub left without an answer, whether it took the connection or not.
@@ -251,6 +252,12 @@ GitHub blocks a pull request that conflicts with the default branch until the co
 When the window confirms that conflict but still lacks facts about a peer, it can describe the base conflict in the check title.
 The check reports `action_required` for the unread judgment, which the queue cap and the replay of unread facts also treat as unread.
 On a public repository, issue-link advice must read the same for a pull request of a private project's issue whose rank is read as for one with no issue, because the check is public.
+
+A conflict with a pull request of higher rank that holds nothing, such as one that is not ready, a draft, or one the merge bot does not take at its head while its required checks run, is shown in the line as information only, and does not hold.
+The line names at most 5 such conflicts, each with the files git names, and counts the others.
+Dispatch asks the conflict worker about them after the questions that a verdict needs, in one wave of at most 4 requests of 64 questions that it waits for at most 30 seconds, and no answer to one changes a verdict, the ask budget or whether the pass is complete.
+It keeps an answer for later passes at the same base, so the information of a window of many pull requests fills in over several passes, and a line can gain it later by a patch.
+The `information_questions` and `information_answered` fields of the `dispatch: merge window pass` line count those questions sent and answered.
 
 Where a pull request is not judged because the window could not tell whether another pull request holds it, the line says so, and so does the title where the fact it shows is the one that decides it and no confirmed holder holds the pull request: the title reads `Not judged: #<it> waits for whether #<other> holds it; <the fact not read>`, and the line reads `is not judged: the window cannot tell whether #<other> holds it`.
 Where a confirmed holder holds it too, the title is `Held by #<holder>`, and only the line names the possible holder: `The window cannot tell whether #<other> holds it too.`

@@ -274,6 +274,7 @@ type passCost struct {
 	kept, withheld, waiting int
 
 	askBy       time.Time
+	informBy    time.Time
 	againstHeld int
 	admissions  []string
 
@@ -351,7 +352,8 @@ func (m *member) logPass() {
 		"refused", cost.refused, "queue_stays_kept", cost.kept,
 		"queue_stays_withheld", cost.withheld, "waiting_for_facts", cost.waiting, "queue_entries", len(m.snapshot.Queue), "queue_cap", m.snapshot.QueueCap,
 		"queue_entries_against_held", cost.againstHeld, "admissions", cost.admissions,
-		"github_unread", m.unread, "requests", cost.requests.Counts(), "judgement", m.judgement, "ask_by", cost.askBy.UTC().Format(time.RFC3339Nano))
+		"github_unread", m.unread, "requests", cost.requests.Counts(), "judgement", m.judgement, "ask_by", cost.askBy.UTC().Format(time.RFC3339Nano),
+		"information_by", cost.informBy.UTC().Format(time.RFC3339Nano))
 }
 
 func (m *member) logIfCalled() {
@@ -931,7 +933,7 @@ func (e *Evaluator) inform(ctx context.Context, repo, token string, by time.Time
 		return informed
 	}
 	needed = needed[:min(len(needed), requestsAtOnce*questionsPerRequest)]
-	cost.informing = len(needed)
+	cost.informing, cost.informBy = len(needed), informBy
 	ctx, cancel := e.clock().WithDeadline(ctx, informBy)
 	defer cancel()
 	var mu sync.Mutex
