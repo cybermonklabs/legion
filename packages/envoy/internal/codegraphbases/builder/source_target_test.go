@@ -71,7 +71,7 @@ chmod 400 "$dir/codegraph.db"
 : > "$dir/lease"
 printf '{"repo":"%s","repositoryId":%s,"generation":"%s","parent":null,"commit":"%s","tree":"%s","engine":%s,"extractionInputs":[],"resolutionInputs":[],"files":[]}\n' \
   "$4" '` + strconv.FormatInt(publicationRepositoryID, 10) + `' "$8" "$sealed" "$tree" '` + publicationEngineJSON + `' > "$dir/manifest.json"
-cat "$dir/manifest.json"
+sed "s/\"commit\":\"$sealed\"/\"commit\":\"$6\"/" "$dir/manifest.json"
 `
 }
 
@@ -705,9 +705,9 @@ func TestDirectRouteSkipsWhenTheNewestUsableEntryNamesTheTarget(t *testing.T) {
 	}
 }
 
-// The builder publishes a generation only of its target: an engine that seals another commit's
-// name with the target's tree is refused as a source failure before any index write, and the run
-// result still names the target.
+// The builder publishes a generation only of its target: an engine that reports the target's
+// commit on stdout but seals another commit's name with the target's tree is refused as a source
+// failure before any index write, and the run result still names the target.
 //
 // Not parallel: the Cloud Storage and metadata clients read emulator endpoints from the process
 // environment, and the fixture replaces http.DefaultTransport to answer the GitHub lookup.
