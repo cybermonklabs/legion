@@ -128,6 +128,8 @@ type enumForms struct {
 	Always string   `json:"always" enum:"a,b"`
 	Kinds  []string `json:"kinds" enum:"x,y"`
 	Listed *string  `json:"listed" enum:"p,q"`
+	Hours  *int     `json:"hours" enum:"1,2,24"`
+	Grits  []int    `json:"grits,omitempty" enum:"80,120"`
 }
 
 func (enumForms) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
@@ -144,7 +146,9 @@ func TestAnEnumThatCanBeNullListsNull(t *testing.T) {
 		"state": {"type": ["string", "null"], "enum": ["open", "closed", null]},
 		"always": {"type": "string", "enum": ["a", "b"]},
 		"kinds": {"type": ["array", "null"], "items": {"type": "string", "enum": ["x", "y"]}},
-		"listed": {"type": ["string", "null"], "enum": ["p", "q", null]}
+		"listed": {"type": ["string", "null"], "enum": ["p", "q", null]},
+		"hours": {"type": ["integer", "null"], "enum": [1, 2, 24, null]},
+		"grits": {"type": "array", "items": {"type": "integer", "enum": [80, 120]}}
 	}`)
 }
 

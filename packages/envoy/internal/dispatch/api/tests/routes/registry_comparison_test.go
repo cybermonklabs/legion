@@ -43,6 +43,8 @@ func TestTheRegistryKeepsTodaysSchemas(t *testing.T) {
 
 type loanedPaint struct {
 	Lender *scratchops.Finish `json:"lender"`
+	Coats  int                `json:"coats" enum:"1,2,3"`
+	Weeks  *int               `json:"weeks,omitempty" enum:"1,2,4"`
 	Terms  []struct {
 		Note *string `json:"note"`
 	} `json:"terms"`

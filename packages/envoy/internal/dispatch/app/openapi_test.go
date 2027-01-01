@@ -43,7 +43,8 @@ func readDocument(t *testing.T, rendered []byte) statedDocument {
 }
 
 // TestTheJoinedDocumentHoldsEachOperationOnce renders the documents of the module list with the
-// scratch module added: they hold each composed route once and nothing else, a test hook in the
+// scratch module added: they hold each composed route once and beside them only the RUM forward, which
+// package routes mounts itself (api.InternalMount), a test hook in the
 // hooks' own document alone and none in that of /api/internal, and every path and schema of package
 // api's rows keeps its bytes but for a schema that both parts name.
 func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
@@ -57,24 +58,32 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stated := 0
-	paths := map[string]map[string]json.RawMessage{}
+	composed := map[string]bool{api.RUMForward.Method + " " + api.RUMForward.Pattern: true}
+	for _, route := range composition.Routes {
+		composed[route.Key()] = true
+	}
+	stated := map[string]bool{}
 	for _, file := range joined {
 		for path, methods := range readDocument(t, file.Bytes).Paths {
 			if hook := strings.Contains(path, "/_test"); hook != (file.Path == api.OpenAPITestHooksDocumentPath) {
 				t.Errorf("%s states %s, whose path is a test hook's: %t", file.Path, path, hook)
 			}
-			paths[path] = methods
-			stated += len(methods)
+			for method := range methods {
+				key := strings.ToUpper(method) + " " + path
+				if stated[key] {
+					t.Errorf("%s states %s, which another document states too", file.Path, key)
+				}
+				if !composed[key] {
+					t.Errorf("%s states %s, which no module composes", file.Path, key)
+				}
+				stated[key] = true
+			}
 		}
 	}
 	for _, route := range composition.Routes {
-		if paths[route.Pattern()][strings.ToLower(route.Method())] == nil {
+		if !stated[route.Key()] {
 			t.Errorf("%s of module %s is composed, and the document does not state it", route.Key(), route.Module)
 		}
-	}
-	if stated != len(composition.Routes) {
-		t.Errorf("the documents state %d operations, want the %d composed routes", stated, len(composition.Routes))
 	}
 	type wantedOperation struct {
 		path, method, id string

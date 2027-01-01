@@ -74,8 +74,12 @@ func (records scratchRecords) AddRemark(ctx context.Context, issue, body string,
 }
 
 func (records scratchRecords) NameProject(ctx context.Context, project, name string) (found bool, err error) {
-	named, err := records.store.Pool.Exec(ctx, `update projects set name = $2 where key = $1`, project, name)
-	return named.RowsAffected() == 1, err
+	err = pgx.BeginFunc(ctx, records.store.Pool, func(tx pgx.Tx) error {
+		named, err := tx.Exec(ctx, `update projects set name = $2 where key = $1`, project, name)
+		found = named.RowsAffected() == 1
+		return err
+	})
+	return found, err
 }
 
 func (records scratchRecords) projectOf(ctx context.Context, path routing.PathValues) (project string, private bool, err error) {

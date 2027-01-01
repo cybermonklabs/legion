@@ -29,11 +29,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// scratchRows serves each scratch operation as a row of package api's table, so that a test can compare
+// the two forms: the server mounts it behind the layers of a row, and form.Row writes the answer that
+// Huma writes for the operation.
 func scratchRows() app.Module {
 	return app.Module{Name: "scratch", Build: func(core.Deps) app.Built {
 		var rows []core.Route
 		for _, form := range scratchhandlers.Forms(scratchHooks) {
-			rows = append(rows, api.TestRow(form.Binding, form.Row)...)
+			routes := api.OperationRoutes(form.Binding)
+			for index := range routes {
+				routes[index].Route.Handler = form.Row
+			}
+			rows = append(rows, routes...)
 		}
 		return app.Built{Rows: rows}
 	}}
