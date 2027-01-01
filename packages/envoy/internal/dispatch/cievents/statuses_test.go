@@ -36,12 +36,8 @@ func (p *snapshotProbe) Query(ctx context.Context, sql string, args ...any) (pgx
 	return p.Pool.Query(ctx, sql, args...)
 }
 
-func (p *snapshotProbe) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	tx, err := p.Pool.BeginTx(ctx, options)
-	if err != nil {
-		return nil, err
-	}
-	return probedTx{Tx: tx, probe: p}, nil
+func (p *snapshotProbe) InSnapshot(ctx context.Context, read func(pgx.Tx) error) error {
+	return p.Pool.InSnapshot(ctx, func(tx pgx.Tx) error { return read(probedTx{Tx: tx, probe: p}) })
 }
 
 type probedTx struct {
@@ -53,6 +49,8 @@ func (t probedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows,
 	t.probe.fire(sql)
 	return t.Tx.Query(ctx, sql, args...)
 }
+
+func (t probedTx) Unwrapped() pgx.Tx { return t.Tx }
 
 // A read of a head's record takes its facts and its receipt debts from one snapshot: a repair that
 // commits a newer status and settles its receipt between the read's status query and its receipt
