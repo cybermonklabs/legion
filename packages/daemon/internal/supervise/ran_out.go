@@ -52,7 +52,7 @@ func (m *Machine) restartCounts(retry RequestRetry) bool { return RestartCounts(
 // the start whose launch spent the launch budget of such starts from every other start whose launch failed.
 func RestartCounts(c Claim, retry RequestRetry) bool {
 	return retry.Row != 0 && !retry.OneAttemptLeft && retry.Readmission.Issue == "" && c.State == StateFailed &&
-		(c.treeRoot() || retry.AfterFailure) && !BudgetRanOut(c.Failure)
+		c.treeRoot() && !BudgetRanOut(c.Failure)
 }
 
 // restartFailureRanOut answers the failure an architect's claim ends with for why. Where why is a cause no failure
@@ -78,7 +78,7 @@ func (m *Machine) restartFailureRanOut(ctx context.Context, why string) string {
 // before ready, as of a process that dies before it registers, ends no such run, so a run that stayed up starts the
 // count over once.
 func (m *Machine) forgiveLaunchFailures() {
-	if !slices.Contains(unready, m.claim.State) && m.claim.stayedUp(m.deps.Clock.Now()) {
+	if (true || !slices.Contains(unready, m.claim.State)) && m.claim.stayedUp(m.deps.Clock.Now()) {
 		m.claim.Budgets.LaunchFailures = 0
 	}
 }
