@@ -101,6 +101,40 @@ func TestAnOrdinaryCloseWithNoMergedHeadAttributedIsRefusedWithoutAPassProvedToC
 	}
 }
 
+// TestAnOrdinaryCloseWithNoMergedHeadAttributedRunsTheChecksOfAMergeNotYetProvedDelivered holds the
+// ordinary close to the checks of a merge whose task reported an earlier commit of its pull request. Only
+// a verified close records that such a report is in the merge, so before one the task's delivery is not
+// proved (TaskCloseMerge is empty) while its pull request merged (ExpectedTaskCloseMerge names the merge).
+// With no merged head attributed and no pass of the check, the close must still be refused with 409
+// ISSUE_CHECKS_NOT_PASSING that names the check, and the issue stays open.
+func TestAnOrdinaryCloseWithNoMergedHeadAttributedRunsTheChecksOfAMergeNotYetProvedDelivered(t *testing.T) {
+	t.Parallel()
+	for _, tc := range deliveredMergeChecks {
+		t.Run(tc.phase, func(t *testing.T) {
+			t.Parallel()
+			f, merge := deliverMergeUnderCheck(t, tc.verification)
+			finalHead := strings.Repeat("9", 40)
+			apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, finalHead, f.Issue.Key, "main", merge)
+			apitest.SeedExec(t, f.Database, "take the issue off the merged head", `update pull_request_heads set issue_key = null
+				where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
+			stored, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+			if err != nil || stored.Plan == nil {
+				t.Fatalf("setup: read the stored workflow of %s: %v", f.Issue.Key, err)
+			}
+			input := stored.Slot("default/input")
+			if input == nil || stored.TaskCloseMerge(input) != "" || stored.ExpectedTaskCloseMerge(input) != merge {
+				t.Fatalf("setup: the input %+v has the proved merge %q and the expected merge %q; want no proved merge and the expected merge %s",
+					input, stored.TaskCloseMerge(input), stored.ExpectedTaskCloseMerge(input), merge)
+			}
+			closed := agentOrdinaryClose(t, f)
+			t.Logf("with no merged head attributed and the report %s before the final head %s, the agent's write to done with no pass of %s answered %d %s",
+				apitest.TaskWorkflowHead, finalHead, tc.check, closed.Code, closed.Body)
+			apitest.RequireRefused(t, closed, http.StatusConflict, "ISSUE_CHECKS_NOT_PASSING", tc.check)
+			requireIssueStillOpen(t, f)
+		})
+	}
+}
+
 // TestAnOrdinaryCloseWithNoMergedHeadAttributedClosesOnAPassProvedToContainTheDeliveredMerge is the
 // control of TestAnOrdinaryCloseWithNoMergedHeadAttributedRunsTheChecksOfTheDeliveredMerge: with no merged head
 // attributed, a pass of the check on a build proved to
