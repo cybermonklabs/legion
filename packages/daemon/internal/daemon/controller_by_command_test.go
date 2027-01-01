@@ -2,16 +2,24 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/controller"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -188,5 +196,45 @@ func TestTheKeeperActsAtOnceWhenItsControllerOpens(t *testing.T) {
 	runs.opensController(supervise.Claim{Role: claim.RoleController})
 	if got := testwait.Receive(t, "the start message without a tick of the keeper", sent); got.Text != ControllerStartMessage {
 		t.Errorf("the keeper sent %q, want the start message", got.Text)
+	}
+}
+
+func TestABootedDaemonRecordsAndStartsItsControllerByCommand(t *testing.T) {
+	t.Parallel()
+	sent := make(chan listenerwire.SendRequest, 4)
+	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var msg listenerwire.SendRequest
+		if req.URL.Path == "/v1/messages/send" && json.NewDecoder(req.Body).Decode(&msg) == nil {
+			sent <- msg
+		}
+	}))
+	t.Cleanup(envoy.Close)
+	cfg := workflowConfig(t, workflowNATS(t))
+	cfg.ControllerLaunch, cfg.EnvoyURL = config.ControllerLaunchDaemon, envoy.URL
+	cfg.ACPRoles = []claim.Role{claim.RoleController}
+	cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleController: runtime.BackendClaude}
+	rt, booted := fake.NewRuntime(), make(chan *taskwayRuns, 1)
+	o := fakeRuntime(agentProgramRuntime{Runtime: rt}, &built{})
+	o.workflowTokens, o.keeperTicks = &workflowTokenRecorder{}, make(chan time.Time)
+	o.bootAgentRuns = func(runs *taskwayRuns) { booted <- runs }
+	d := startDaemon(t, cfg, o)
+	runs := testwait.Receive(t, "the daemon's agent runs", booted)
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := claim.ControllerToken(project)
+	launch := controllerLaunched(t, rt, token)
+
+	if err := runs.Ordered(t.Context(), token, "pod-1", launch.Generation, ""); err != nil {
+		t.Fatal(err)
+	}
+	runs.AgentStateTold(token, "pod-1", 1, shimwire.LauncherChild{Generation: launch.Generation, PID: 42,
+		Agent: &shimwire.LauncherAgent{Session: "ses_controller", Conversation: "ses_controller"}})
+	if got := testwait.Receive(t, "the controller's first message", sent); got.Message != ControllerStartMessage || got.TargetSession != "ses_controller" {
+		t.Errorf("Envoy got %q for %s, want the start message for the controller's session", got.Message, got.TargetSession)
+	}
+	if locator := d.state().ControllerLocator; locator == nil || locator.SessionID != "ses_controller" {
+		t.Errorf("the state names the controller %+v, want the session that its launcher named", locator)
 	}
 }
