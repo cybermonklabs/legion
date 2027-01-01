@@ -65,6 +65,7 @@ type checkStatesSettler struct {
 	backlog           *checkStatesBacklog
 	buildCommit       string
 	refused           refusedIssues
+	offCI             map[string]checksVersion
 }
 
 func readReviewCIEvidence(ctx context.Context, q store.Queryer, repo, head string) (workflowstore.ReviewCIEvidence, error) {
@@ -113,7 +114,7 @@ func newCheckStatesSettler(deps core.Deps, leases duty.Leases, schedule core.Che
 		events: deps.Events, docs: deps.Docs, evidence: deps.CiEvidence(), dispatch: deps.DispatchChecks, heads: deps.Attributor, leases: leases,
 		stagedCI: deps.StagedCI, ciRecords: deps.CIRecords,
 		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry,
-		schedule:          schedule, hooks: hooks, buildCommit: deps.BuildCommit,
+		schedule:          schedule, hooks: hooks, buildCommit: deps.BuildCommit, offCI: map[string]checksVersion{},
 	}
 	if deps.GitHub != nil {
 		settler.taskGate = NewGateReader(deps, deps.ConflictWorker)
@@ -260,6 +261,12 @@ func (b *checkStatesBacklog) holds(issue string) bool {
 }
 
 func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
+	if err := c.dropCIMarks(ctx); err != nil {
+		if ctx.Err() != nil {
+			return time.Time{}
+		}
+		slog.Warn("dispatch: drop the marks of CI facts that no check rests on; each issue is settled", "error", err)
+	}
 	issues, err := c.owedIssues(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -404,6 +411,7 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 			return false, err
 		}
 	}
+	delete(c.offCI, issue)
 	if c.hooks.AfterMarks != nil {
 		c.hooks.AfterMarks(issue)
 	}
@@ -481,6 +489,9 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 			return false, err
 		}
 		c.refused.release(issue)
+		if computed.offCI != nil && !computed.retry && !computed.recheckJoined {
+			c.offCI[issue] = *computed.offCI
+		}
 	}
 	slog.Info("dispatch: check states settled", "issue", issue, "marks", len(marks), "events", settled.events, "heads", heads,
 		"parts", settled.parts, "longest_transaction", settled.longest)
@@ -579,6 +590,7 @@ type checkStatesComputed struct {
 	expiries          []checkStateExpiry
 	wholeReads        []checkStateWholeReads
 	expiresAt         time.Time
+	offCI             *checksVersion
 }
 
 type checkStateWholeReads struct {
@@ -599,23 +611,28 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	}
 	var checks []displaymodel.CheckBlock
 	var doc checkapply.Doc
-	var version int
+	var read checksVersion
 	if held {
 		computed.artifact = &artifact.ID
 		// An edit during computation cannot make this projection current
 		// for the newly stored version.
 		if err := c.pool.QueryRow(ctx, `
-			select `+inboxsql.VerificationInputVersion+`
+			select a.id::text, `+verificationInput+`
 			from artifacts a join issues i on i.key = a.issue_key join projects p on p.key = i.project_key
 			left join lateral (`+inboxsql.VerificationApprovalSQL+`) approved on true
 			where a.id = $1::uuid`,
-			artifact.ID).Scan(&version); err != nil {
+			artifact.ID).Scan(&read.artifact, &read.version, &read.approved, &read.edit); err != nil {
 			return computed, fmt.Errorf("read the Verification version of %s: %w", issue, err)
 		}
-		if checks, doc, err = c.beforeMergeChecks(ctx, artifact); err != nil {
+		approved := 0
+		if read.approved {
+			approved = read.version
+		}
+		if checks, doc, err = c.beforeMergeChecks(ctx, artifact, approved); err != nil {
 			return computed, err
 		}
 	}
+	computed.offCI = c.checksOffCI(ctx, issue, read, checks)
 	heads, err := c.heads.HeadsAttributedTo(ctx, c.pool, issue, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
 		return computed, err
@@ -750,7 +767,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			placed = placement.place(checks, &subject)
 		}
 		head := headStates{repo: subject.Repo, head: subject.Head, checks: make([]string, 0, len(reads[index].checks)),
-			pullChecks: reads[index].pullChecks, verificationVersion: version}
+			pullChecks: reads[index].pullChecks, verificationVersion: read.version}
 		for i, pr := range subject.PullRequests {
 			if i == 0 || pr.Number != subject.PullRequests[i-1].Number {
 				head.pullRequests = append(head.pullRequests, pr.Number)
@@ -826,8 +843,8 @@ func verificationOf(ctx context.Context, q core.Queryer, issue string) (model.Ar
 	return artifact, true, nil
 }
 
-func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact model.Artifact) ([]displaymodel.CheckBlock, checkapply.Doc, error) {
-	all, err := core.CheckBlocksOf(ctx, c.pool, c.docs, artifact, nil)
+func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact model.Artifact, approved int) ([]displaymodel.CheckBlock, checkapply.Doc, error) {
+	all, err := core.CheckBlocksAt(ctx, c.pool, c.docs, artifact, approved, nil)
 	if err != nil {
 		return nil, checkapply.Doc{}, err
 	}

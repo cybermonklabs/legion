@@ -111,10 +111,10 @@ func TestAScopeReindexAnInstallOvertakesLeavesTheSourceForItsNextPass(t *testing
 		t.Fatalf("write the comment: %v", err)
 	}
 	installed := installOnceAfterPlan(t)
-	if indexed, err := ReindexScopeSource(ctx, database.Pool, "comment", id, testOrigins); !errors.Is(err, ErrSchemaOvertaken) || indexed || !*installed {
+	if indexed, err := ReindexScopeSource(ctx, database.Pool, "comment", id, testOrigins, ScopeChange{WholeBecause: "a test"}); !errors.Is(err, ErrSchemaOvertaken) || indexed || !*installed {
 		t.Fatalf("a scope re-index an install overtook = %v (%v), installed %t; want it left for its next pass with %v", indexed, err, *installed, ErrSchemaOvertaken)
 	}
-	if indexed, err := ReindexScopeSource(ctx, database.Pool, "comment", id, testOrigins); err != nil || !indexed {
+	if indexed, err := ReindexScopeSource(ctx, database.Pool, "comment", id, testOrigins, ScopeChange{WholeBecause: "a test"}); err != nil || !indexed {
 		t.Fatalf("the next scope re-index = %v (%v), want it re-indexed", indexed, err)
 	}
 }

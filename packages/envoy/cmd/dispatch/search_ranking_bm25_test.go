@@ -66,6 +66,11 @@ func TestABootOnADatabaseWithBM25IndexesRanksWithBM25AtOnce(t *testing.T) {
 	process.requireNoBuiltinRanking(t)
 	process.stopped(t)
 
+	oneList := startDispatchProcessWith(t, databaseURL, dispatchOptions{SigningKey: multiprocessSigningKey, Env: map[string]string{searchKeywordListSetting: "one"}})
+	oneList.waitHealthy(t)
+	requireReadPath(t, session, oneList.awaitRankedItems(t, "/api/v1/search", rankedKeywords, "", items), "one-wide", "one-narrow")
+	oneList.stopped(t)
+
 	execForTest(t, session, "drop index search_items_bm25_comment")
 	holdKey(t, session, store.SearchIndexLockKey)
 	building := startDispatchProcessWith(t, databaseURL, dispatchOptions{SigningKey: multiprocessSigningKey, Env: backgroundBuild})

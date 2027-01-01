@@ -8,6 +8,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 var (
@@ -40,6 +42,11 @@ func (w *TestWorker) BeforeActivationFill(fn func(context.Context, pgx.Tx) error
 }
 func (w *TestWorker) BeforeReconcileWrite(fn func(context.Context) error) {
 	w.beforeReconcileWrite = fn
+}
+
+func (w *TestWorker) UnderHoldWithNoTick(ctx context.Context, hold *duty.Hold, wake <-chan struct{}) error {
+	w.Wake = wake
+	return w.underHold(ctx, hold, nil)
 }
 
 func (w *TestWorker) ReconcileBatchSize(n int) { w.reconcileBatchSize = n }

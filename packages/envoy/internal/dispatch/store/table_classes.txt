@@ -150,6 +150,7 @@ document_block_versions owned content
 document_blocks owned content
 document_edit_notices owned content
 document_indexed_versions owned content
+document_scope_questions server content
 document_search owned content
 dpop_proofs server content
 duty_holds server repositories
@@ -377,6 +378,7 @@ search_items server content
 search_items_bm25_terms server content
 search_items_bm25_terms_fill server content
 search_items_queue server content
+search_items_unwritten server content
 search_opened_hits link content
 search_records link content
 search_term_queue server content

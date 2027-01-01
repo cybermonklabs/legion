@@ -19,6 +19,7 @@ go_test(
         "check_constraints_test.go",
         "check_states_applicability_test.go",
         "check_states_ci_ok_test.go",
+        "check_states_ci_only_marks_test.go",
         "check_states_ci_select_test.go",
         "check_states_ci_test.go",
         "check_states_former_heads_test.go",

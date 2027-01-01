@@ -15,9 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func withoutCountLabel(t *testing.T, count string, scope core.SearchProjectScopeForTest) string {
+func withoutCountLabel(t *testing.T, count, label string) string {
 	t.Helper()
-	label := core.SearchBM25LabelForTest(scope) + " and "
+	label += " and "
 	if labels := strings.Count(count, label); labels != 1 {
 		t.Fatalf("the count tests the project label %d times, want once:\n%s", labels, count)
 	}
@@ -36,7 +36,7 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 			t.Fatalf("the page statement that counts inside itself tests the project label %d times, want once, in its count:\n%s", labels, page)
 		}
 		if unlabel {
-			page = strings.Replace(page, countedCTE(t, page), withoutCountLabel(t, countedCTE(t, page), scope), 1)
+			page = strings.Replace(page, countedCTE(t, page), withoutCountLabel(t, countedCTE(t, page), core.SearchBM25LabelForTest(scope)), 1)
 		}
 		return apitest.ReadStatementAnswer(t, ctx, database, page, core.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, meaning), read, true), nil)
 	}
@@ -44,7 +44,7 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 		t.Fatalf("the page statement whose count is a statement of its own tests the project label %d times, want none:\n%s", labels, page)
 	}
 	if unlabel {
-		count = withoutCountLabel(t, count, scope)
+		count = withoutCountLabel(t, count, core.SearchBM25CountLabelForTest(scope, *core.SearchParametersListsForTest(&parameters)))
 	}
 	var matched int64
 	if err := database.Pool.QueryRow(ctx, count, core.SearchBM25CountArgumentsForTest(parameters, core.SearchBM25ReadEngineForTest(&read))...).Scan(&matched); err != nil {
@@ -57,6 +57,18 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 // If this test fails because it is brittle, delete it.
 func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) {
 	t.Parallel()
+	theCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t, kindLists)
+}
+
+// TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithoutOnTheOneKeywordList compares the same
+// counts with DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithoutOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	theCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t, oneList)
+}
+
+func theCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
 	database := newLabelWorld(t)
 	ctx := context.Background()
 	for _, form := range countForms(t) {
@@ -77,8 +89,8 @@ func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) 
 			{"meaning, every project", "orrery", "", nil, true},
 		} {
 			t.Run(form.name+", "+row.name, func(t *testing.T) {
-				parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: row.text, Project: row.project, Projects: row.projects, Limit: core.SearchDefaultLimitForTest,
-					Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: form.missing})
+				parameters := onLists(t, database, *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: row.text, Project: row.project, Projects: row.projects, Limit: core.SearchDefaultLimitForTest,
+					Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: form.missing}), lists)
 				text, path := testserver.Bm25ReadOf(t, database, parameters)
 				read := bm25ReadAnswerOf(t, ctx, database, text, path, parameters)
 				got := countLabelAnswer(t, ctx, database, parameters, row.meaning, read, false)
@@ -98,6 +110,18 @@ func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) 
 // If this test fails because it is brittle, delete it.
 func TestTheCappedCountComparisonSeesAStaleLabel(t *testing.T) {
 	t.Parallel()
+	theCappedCountComparisonSeesAStaleLabel(t, kindLists)
+}
+
+// TestTheCappedCountComparisonSeesAStaleLabelOnTheOneKeywordList is the control of the comparison
+// with DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestTheCappedCountComparisonSeesAStaleLabelOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	theCappedCountComparisonSeesAStaleLabel(t, oneList)
+}
+
+func theCappedCountComparisonSeesAStaleLabel(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
 	database := newLabelWorld(t)
 	ctx := context.Background()
 	var stale string
@@ -109,7 +133,7 @@ func TestTheCappedCountComparisonSeesAStaleLabel(t *testing.T) {
 	for _, form := range countForms(t) {
 		t.Run(form.name, func(t *testing.T) {
 			parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: core.SearchDefaultLimitForTest,
-				Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: form.missing})
+				Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: form.missing, Lists: lists})
 			text, path := testserver.Bm25ReadOf(t, database, parameters)
 			read := bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, text, parameters), path, parameters)
 			if !slices.Contains(core.SearchBM25ReadIdsForTest(&read), stale) {

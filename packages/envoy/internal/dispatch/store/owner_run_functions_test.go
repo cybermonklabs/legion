@@ -38,7 +38,9 @@ var ownerRunFunctions = []string{
 	"meaning_vectors_owner_hidden",
 	"meaning_vectors_queue_repeats",
 	"meaning_vectors_queue_text_change",
+	"note_search_items_unwritten",
 	"priority_members_recompute",
+	"refs_grammar_owe_ask_scope",
 }
 
 var (

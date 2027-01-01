@@ -1120,7 +1120,7 @@ func (h *harness) newIssue() string {
 }
 
 // attribute gives issue repository's pull request number: the row's issue_key, which is how a mark
-// of the pull request (check_states_owe_pull_request) reaches an issue. The write marks the issue
+// of the pull request (check_states_owe_ci_pull_request) reaches an issue. The write marks the issue
 // itself, so a test reads the marks made after it (lastMark).
 func (h *harness) attribute(repository string, number int64, issue string) {
 	h.t.Helper()
