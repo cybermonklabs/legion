@@ -92,8 +92,9 @@ func writeBlocksToRead(t *testing.T) writtenBlocks {
 			reads = append(reads, blockRead{route: route, when: "now", target: target})
 		}
 	}
+	served := testserver.ServedRoutes(rig.Served)
 	for _, row := range testserver.AsOfEqualityRows {
-		for _, read := range row.Reads(world) {
+		for _, read := range row.ReadsAt(t, served, world) {
 			add(row.Route, read.Target)
 		}
 	}
