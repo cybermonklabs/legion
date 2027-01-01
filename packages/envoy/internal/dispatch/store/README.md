@@ -1110,6 +1110,7 @@ Keep `meaningVectorArmKinds` joined in its own initializer, not filled by other 
 
 A search filtered by status, author or date first counts the passing windows of its large comment and document slices, because a walk with a filter in it can end long before its limit where few windows pass, and no filter field is copied to `meaning_vectors`.
 The count lists each project's items by an index that starts with the project, and stops after `FilteredPassRows` of them; keep its test that an item is live inside that limit, because the items of deleted documents and comments would otherwise use it up.
+The count runs with `enable_bitmapscan` off, because a bitmap scan reads every index entry that matches before it returns a row, so the row limit could not stop it: on 31 December 2026, in a test project of 413,492 comments, it read all 83,210 entries of one author for a limit of 32,408.
 Only a complete count shows that a short walk missed nothing, and only by the windows' ids, because equal counts prove no equal rows.
 
 In a filtered search of issues, asks or messages, a vector read by its item costs as much as 2.0 to 3.8 vectors that a walk tests, measured on 30 December 2026 in projects of 10,396 and 103,960 issues, 21,454 and 214,537 asks, and 53,000 and 525,642 messages.

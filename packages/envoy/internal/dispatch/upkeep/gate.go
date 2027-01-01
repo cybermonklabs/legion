@@ -76,6 +76,8 @@ type gateDB interface {
 }
 
 func ReadGate(ctx context.Context, db gateDB) (Gate, error) {
+	ctx, cancel := context.WithTimeout(ctx, gateTimeout)
+	defer cancel()
 	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return Gate{}, fmt.Errorf("begin the search upkeep gate read: %w", err)
