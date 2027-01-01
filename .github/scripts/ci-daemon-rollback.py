@@ -343,7 +343,7 @@ def named_pattern(name, directory):
     if any(part in ("", ".", "..") for part in patterns):
         return None
     try:
-        for pattern in (name, *patterns):
+        for pattern in (name,):
             go_match(pattern, "")
     except ValueError:
         return None
