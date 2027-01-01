@@ -1,5 +1,6 @@
-import { type ReactNode, useInsertionEffect, useSyncExternalStore } from "react";
+import { Component, type ReactNode, useSyncExternalStore } from "react";
 
+import { NO_MARKS, type OwnMarks } from "./own-marks";
 import type { ListRow, PlacedRow } from "./selection-place";
 
 /** The bands a list drew at a commit, in order, with their headings, the layout it drew them
@@ -15,10 +16,14 @@ export interface DrawnRecord<Row extends ListRow> {
   /** The rows the reader can see, in the order they see them. */
   readonly presented: readonly PlacedRow<Row>[];
   readonly bands: BandsDrawn;
+  /** The marks of the list's own sends as the last change left them: a press's, a write's, or a
+   *  commit's (`own-send-landing.ts`). */
+  readonly own: OwnMarks;
 }
 
 const NOTHING_DRAWN: DrawnRecord<never> = {
   bands: { headings: [], layout: undefined, query: undefined },
+  own: NO_MARKS,
   presented: [],
 };
 
@@ -51,12 +56,15 @@ function sameBands(drawn: BandsDrawn, next: BandsDrawn): boolean {
 
 /** The record of what one list drew, kept outside React.
  *
- *  A commit writes it (`commit`) from its insertion effects, so every layout effect, passive
- *  effect and handler after them reads that commit's record (`committed`). Render reads it only
- *  through React's store hook (`useDrawnRecord`), and that snapshot moves to the new record
- *  (`publish`) in a passive effect the list declares after its store hook, once React has checked
- *  the snapshot the list rendered with. So a render reads the record of the last commit, and no
- *  write asks React for another render: `subscribe` never calls its listener.
+ *  A commit writes it (`commit`) as it begins (`DrawnRecordCommit`), so every read of the commit
+ *  after that - the anchor's before the DOM changes, every insertion, layout and passive effect,
+ *  and the handlers - reads that commit's record (`committed`). The marks of the list's own sends
+ *  are written too as a press, a write or a commit changes them (`own-send-landing.ts`). Render
+ *  reads the record only through React's store hook (`useDrawnRecord`), and that snapshot moves
+ *  to the new record (`publish`) in a passive effect the list declares after its store hook, once
+ *  React has checked the snapshot the list rendered with. So a render reads the record as the
+ *  last commit left it, and no write asks React for another render: `subscribe` never calls its
+ *  listener.
  *
  *  A commit that draws what the last one drew keeps the record as it was, so the next render
  *  reads the snapshot it read before: React lets a render that changes nothing else end there,
@@ -84,8 +92,9 @@ export class DrawnRecords<Row extends ListRow> {
         : next.presented;
     const bands =
       next.bands === undefined || sameBands(drawn.bands, next.bands) ? drawn.bands : next.bands;
-    if (presented === drawn.presented && bands === drawn.bands) return;
-    this.#committed = { bands, presented };
+    const own = next.own ?? drawn.own;
+    if (presented === drawn.presented && bands === drawn.bands && own === drawn.own) return;
+    this.#committed = { bands, own, presented };
   }
 
   publish(): void {
@@ -98,18 +107,43 @@ export function useDrawnRecord<Row extends ListRow>(records: DrawnRecords<Row>):
   return useSyncExternalStore(records.subscribe, records.snapshot, records.snapshot);
 }
 
-/** Writes what its list drew into the list's record as the commit that draws it begins. Drawn
- *  with the placed list alone, so a commit that draws no rows - the page still reading - writes
- *  nothing. */
-export function DrawnRecordCommit<Row extends ListRow>({
-  record,
-  records,
-}: {
-  readonly record: Partial<DrawnRecord<Row>>;
+interface DrawnRecordCommitProps<Row extends ListRow> {
   readonly records: DrawnRecords<Row>;
-}): ReactNode {
-  useInsertionEffect(() => {
-    records.commit(record);
-  });
-  return null;
+  /** What the render that draws this writes into the record, from the record as its commit finds
+   *  it; none where the render draws no rows - the page still reading - as such a commit writes
+   *  nothing. */
+  readonly write: ((drawn: DrawnRecord<Row>) => Partial<DrawnRecord<Row>>) | undefined;
+}
+
+function writeDrawn<Row extends ListRow>({ records, write }: DrawnRecordCommitProps<Row>): void {
+  if (write !== undefined) records.commit(write(records.committed()));
+}
+
+/** Writes what its list drew into the list's record as the commit that draws it begins, before
+ *  any of the list's parts reads the DOM it is about to change: drawn first in the list, it
+ *  writes before the reads of the parts after it (`ViewportAnchor`'s leaving rows, read against
+ *  the rows the list's own sends hold), and before every insertion, layout and passive effect of
+ *  the commit. A list drawn for the first time writes as it mounts, before the layout effects of
+ *  the parts after it. */
+export class DrawnRecordCommit<Row extends ListRow> extends Component<
+  DrawnRecordCommitProps<Row>,
+  object,
+  null
+> {
+  componentDidMount(): void {
+    writeDrawn(this.props);
+  }
+
+  getSnapshotBeforeUpdate(): null {
+    writeDrawn(this.props);
+    return null;
+  }
+
+  componentDidUpdate(): void {
+    // The write is made before the commit changes the DOM (`getSnapshotBeforeUpdate`).
+  }
+
+  render(): ReactNode {
+    return null;
+  }
 }

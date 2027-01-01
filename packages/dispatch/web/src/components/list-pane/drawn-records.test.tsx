@@ -46,7 +46,7 @@ function List({
   });
   return (
     <>
-      <DrawnRecordCommit record={{ presented: rows }} records={records} />
+      <DrawnRecordCommit records={records} write={() => ({ presented: rows })} />
       <Waits until={until} />
     </>
   );

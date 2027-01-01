@@ -42,6 +42,7 @@ import type {
 } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import { DrawnRecords, useDrawnRecord } from "../../components/list-pane/drawn-records";
 import { useInboxOwnSend } from "../../components/list-pane/own-send-landing";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -83,11 +84,15 @@ function OwnSendHold({
   viewStop?: () => HTMLElement | null;
 }): ReactNode {
   const [, setReleased] = useState(0);
+  const [records] = useState(() => new DrawnRecords<InboxListRow>());
+  const drawn = useDrawnRecord(records);
   const ownSend = useInboxOwnSend({
+    drawn: drawn.own,
     idOf: rowId,
     inInbox: () => true,
     presented: () => [],
     readsAdopted: true,
+    records,
     release: () => setReleased((count) => count + 1),
     retained: () => subject,
     shownId: rowId(subject),
@@ -95,6 +100,7 @@ function OwnSendHold({
     viewStop: () => viewStop?.() ?? null,
   });
   useEffect(() => ownSend.afterSelection());
+  useEffect(() => records.publish());
   const host = ownSend.contextFor(subject);
   return (
     <InboxOwnSendContext
@@ -1178,17 +1184,22 @@ function KeptHostInbox({
   subject: InboxListRow;
 }): ReactNode {
   const [, setReleased] = useState(0);
+  const [records] = useState(() => new DrawnRecords<InboxListRow>());
+  const drawn = useDrawnRecord(records);
   const ownSend = useInboxOwnSend({
+    drawn: drawn.own,
     idOf: rowId,
     inInbox: () => true,
     presented: () => [],
     readsAdopted: true,
+    records,
     release: () => setReleased((count) => count + 1),
     retained: () => subject,
     shownId: rowId(subject),
     threads: [],
     viewStop: () => null,
   });
+  useEffect(() => records.publish());
   return <InboxOwnSendContext value={ownSend.contextFor(subject)}>{children}</InboxOwnSendContext>;
 }
 

@@ -43,7 +43,7 @@ import {
   type ListAddress,
   ListPane,
   type ListPaneState,
-  type OwnSendHold,
+  type OwnSendFace,
   PHONE_READING_STRIP,
   type PlacedRow,
   type Placement,
@@ -1357,7 +1357,7 @@ function InboxBody({
   /** Whether an ask write keeps its row where the reader saw it (`heldRow`) and names that row
    *  to the list's anchor as leaving. An Inbox Send follows the live read during its write only
    *  while the reading pane or view keeps that row's form (`ownSend`). */
-  const askWriteOut = (id: string, own: OwnSendHold<InboxListRow>) =>
+  const askWriteOut = (id: string, own: Pick<OwnSendFace<InboxListRow>, "leaving">) =>
     assignsOut.has(id) ||
     handOnsOut.has(id) ||
     (answersOut.has(id) && !own.leaving(id)) ||
@@ -1689,7 +1689,7 @@ function InboxBody({
       document.activeElement !== null &&
       takesText(document.activeElement)) ||
       (row.kind === "thread" && threadSendRefused(queryClient, row.thread)) ||
-      ((list.own.askSendRefused(rowId(row)) ||
+      ((list.ownDrawn.askSendRefused(rowId(row)) ||
         list.refs.pane.current === null ||
         !pressMadeIn(list.refs.pane.current)) &&
         (row.kind === "thread"
@@ -3044,11 +3044,11 @@ function InboxBody({
   // (`ownSend.held`), leaves by their own act. A row a Reply of theirs is still out on is kept
   // by that Send alone, and a Reply takes no row, so a row gone from the view meanwhile left by
   // another write: the page says that too (`ownSend.replyOut`).
-  const subjectLeft = ({ keptForWriting, own, subject }: InboxListPane): boolean =>
+  const subjectLeft = ({ keptForWriting, ownDrawn, subject }: InboxListPane): boolean =>
     subject !== undefined &&
     !inInbox(rowId(subject)) &&
-    ((keptForWriting() && !(subject.kind === "ask" && own.held(subject))) ||
-      own.replyOut(rowId(subject)));
+    ((keptForWriting() && !(subject.kind === "ask" && ownDrawn.held(subject))) ||
+      ownDrawn.replyOut(rowId(subject)));
   const rowsLeft = (list: InboxListPane): ReadonlySet<string> =>
     list.subject !== undefined && subjectLeft(list)
       ? new Set([...(list.cardsLeft ?? NO_ROWS_LEFT), rowId(list.subject)])

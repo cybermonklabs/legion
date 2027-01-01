@@ -29,7 +29,8 @@ import {
 import { holdRows } from "./hold-rows";
 import { changeEndAfterKeep } from "./keep-start";
 import { ListPaneFrame } from "./ListPaneFrame";
-import { type OwnSendHold, useInboxOwnSend } from "./own-send-landing";
+import { withPastRead } from "./own-marks";
+import { type OwnSendFace, type OwnSendHold, useInboxOwnSend } from "./own-send-landing";
 import { type ListAddress, type PaneSelection, usePaneSelection } from "./pane-selection";
 import { PANE_SCROLLER_SELECTOR, type ReadingViewTarget } from "./ReadingView";
 import type { RowPaneKeys } from "./row-pane-keys";
@@ -76,7 +77,7 @@ export interface ListSearch {
 }
 
 export interface HoldInput<Row extends ListRow> {
-  readonly askWriteOut: (id: string, own: OwnSendHold<Row>) => boolean;
+  readonly askWriteOut: (id: string, own: Pick<OwnSendFace<Row>, "leaving">) => boolean;
   readonly bands: readonly { readonly key: string; readonly rows: readonly Row[] }[];
   readonly done: boolean;
   readonly filter: InboxRoute;
@@ -118,6 +119,7 @@ export type ListKeys = RowPaneKeys & {
 export type {
   ListAddress,
   ListRow,
+  OwnSendFace,
   OwnSendHold,
   PhoneBarFocus,
   PlacedRow,
@@ -158,6 +160,9 @@ export interface ListPaneState<Row extends ListRow> extends PaneSelection<Row> {
   readonly openRow: (id: string, event?: Event, target?: ReadingViewTarget) => void;
   readonly openTiming: RefObject<InboxOpenSelection | undefined>;
   readonly own: OwnSendHold<Row>;
+  /** What the reader's own sends say of a row as this render draws the list, for render; `own`
+   *  says it as it is now, for effects and handlers. */
+  readonly ownDrawn: OwnSendFace<Row>;
   readonly ownStop: () => HTMLElement | null;
   readonly paneScroller: () => HTMLElement | null;
   readonly phoneBarFocus: RefObject<PhoneBarFocus | null>;
@@ -347,10 +352,11 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
    *  the write's answer (`ownSend.reviewLanded`). What tells the column's hand-off that the item
    *  in the pane went with that answer (`useInboxHandOff`). */
   const answerRecorded = (id: string): boolean => ownSend.landed(id) || ownSend.reviewLanded(id);
-  const leftByReader = (id: string): boolean =>
-    acts.leftByReader(id) ||
-    (ownSend.landed(id) && ownSend.tookRow(id)) ||
-    ownSend.reviewLanded(id);
+  /** Whether an act of the reader's took the row with this id, read with what their own sends say
+   *  under `own`. */
+  const leftUnder = (own: OwnSendFace<Row>, id: string): boolean =>
+    acts.leftByReader(id) || (own.landed(id) && own.tookRow(id)) || own.reviewLanded(id);
+  const leftByReader = (id: string): boolean => leftUnder(ownSend, id);
   const takenByReader = (id: string): boolean =>
     ownSend.tookRow(id) || acts.takenByReader(id) || ownSend.reviewLanded(id);
   /** Whether the reader's act took the row with this id: a write of theirs took it
@@ -396,7 +402,6 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     openFoldedBand,
     // The selection calls these from its effect or from `showing` below, after both hooks run.
     ownSendLanded: (id) => ownSend.landed(id),
-    ownSendHeld: (row) => ownSend.held(row),
     pane: split,
     presented,
     region: regionRef,
@@ -406,10 +411,12 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     snoozing: acts.snoozing,
   });
   const ownSend: OwnSendHold<Row> = useInboxOwnSend({
+    drawn: drawnBefore.own,
     idOf,
     inInbox: stillListed,
     presented,
     readsAdopted,
+    records: drawn,
     release,
     retained: paneSelection.retained,
     shownId: split ? paneSelection.paneId : undefined,
@@ -651,6 +658,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     openRow,
     openTiming,
     own: ownSend,
+    ownDrawn: ownSend.drawn,
     ownStop: barStop,
     paneScroller,
     phoneBarFocus,
@@ -784,6 +792,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   if (waiting !== undefined || place === undefined || listContent === undefined) {
     return (
       <>
+        <DrawnRecordCommit records={drawn} write={undefined} />
         {columns ? null : head?.(list)}
         {columns ? frame(waiting, false) : waiting}
         {answerFocusBefore}
@@ -792,10 +801,10 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     );
   }
 
-  const { cardsLeft, handHeld, held, keptBands, layout, listQuery, replying } = holdRows({
+  const { cardsLeft, handHeld, held, keptBands, layout, listQuery, pastRead, replying } = holdRows({
     idOf,
     anchor: viewport.current?.interacted() ?? null,
-    askWriteOut: (id) => hold.askWriteOut(id, ownSend),
+    askWriteOut: (id) => hold.askWriteOut(id, ownSend.drawn),
     bands: hold.bands,
     bulkSnoozing: acts.barSnoozing,
     byId: rowsById,
@@ -808,7 +817,8 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     inInbox: stillListed,
     leavingNow: hold.leavingNow,
     mode,
-    ownSend,
+    keepsPastRead: ownSend.keepsPastRead,
+    ownSend: ownSend.drawn,
     paneSelection,
     presented: drawnBefore.presented,
     presentedBands: drawnBefore.bands,
@@ -826,14 +836,24 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   list.listQuery = listQuery;
   list.replying = replying;
   const placed = place(list);
-  list.subject = paneSelection.showing(placed.listed, placed.drawn);
+  // What the reader's own sends say of a row once this render's hold has kept its rows past the
+  // read: what the column's row is read with, as the commit that draws it writes those rows.
+  const ownDrawn = ownSend.afterHold(pastRead);
+  list.subject = paneSelection.showing(placed.listed, placed.drawn, {
+    held: ownDrawn.held,
+    landed: ownDrawn.landed,
+    leftByReader: (id) => leftUnder(ownDrawn, id),
+  });
   return (
     <>
+      <DrawnRecordCommit
+        records={drawn}
+        write={(before) => ({ ...placed.record, own: withPastRead(before.own, pastRead) })}
+      />
       {columns ? null : head?.(list)}
       {frame(listContent(list, placed), true)}
       {answerFocusBefore}
       {searchFocusBefore}
-      <DrawnRecordCommit record={placed.record} records={drawn} />
     </>
   );
 }

@@ -86,7 +86,6 @@ export interface PaneSelectionOptions<Row extends ListRow> {
   listRef: RefObject<HTMLElement | null>;
   onOpenRowLeft: (id: string) => void;
   ownSendLanded: (id: string) => boolean;
-  ownSendHeld: (row: Row) => boolean;
   openFoldedBand: (key: string) => void;
   pane: boolean;
   presented: () => readonly PlacedRow<Row>[];
@@ -95,6 +94,14 @@ export interface PaneSelectionOptions<Row extends ListRow> {
   rowsReady: boolean;
   snoozeRefused: (id: string) => boolean;
   snoozing: ReadonlySet<string>;
+}
+
+/** What the reader's own acts say of the column's row as the render draws the list: their own
+ *  send holds it (`held`) or landed (`landed`), or an act of theirs took it (`leftByReader`). */
+export interface ShownOwn<Row extends ListRow> {
+  readonly held: (row: Row) => boolean;
+  readonly landed: (id: string) => boolean;
+  readonly leftByReader: (id: string) => boolean;
 }
 
 export interface PaneSelection<Row extends ListRow> {
@@ -114,8 +121,13 @@ export interface PaneSelection<Row extends ListRow> {
   ) => string | undefined;
   selectedRow: () => HTMLElement | null;
   /** The row the column shows, once the render has placed its rows: `listed`, every row the
-   *  bands hold, and `drawn`, the rows it draws. */
-  showing: (listed: readonly PlacedRow<Row>[], drawn: readonly PlacedRow<Row>[]) => Row | undefined;
+   *  bands hold, and `drawn`, the rows it draws, read with what the reader's own acts say of a
+   *  row as the render draws the list (`own`). */
+  showing: (
+    listed: readonly PlacedRow<Row>[],
+    drawn: readonly PlacedRow<Row>[],
+    own: ShownOwn<Row>
+  ) => Row | undefined;
   retained: () => Row | undefined;
   retainedRow: (id: string) => Row | undefined;
   keepBegun: (id: string) => KeepBegun | undefined;
@@ -143,7 +155,6 @@ export function usePaneSelection<Row extends ListRow>({
   onOpenRowLeft,
   openFoldedBand,
   ownSendLanded,
-  ownSendHeld,
   pane,
   presented,
   region,
@@ -427,7 +438,7 @@ export function usePaneSelection<Row extends ListRow>({
     return target;
   };
 
-  const paneRow = (listed: Row | undefined): Row | undefined => {
+  const paneRow = (listed: Row | undefined, own: ShownOwn<Row>): Row | undefined => {
     const subject = paneSubject.current;
     if (!pane || paneId === undefined) {
       paneSubject.current = undefined;
@@ -442,14 +453,14 @@ export function usePaneSelection<Row extends ListRow>({
       return undefined;
     }
     const writing =
-      !ownSendLanded(paneId) &&
+      !own.landed(paneId) &&
       (subject.writing ||
         (subject.row.kind === "ask" && answerDraft(paneId) !== "") ||
         ((subject.row.kind === "thread" || subject.row.kind === "answered") &&
-          !leftByReader(paneId) &&
+          !own.leftByReader(paneId) &&
           replyUnderWay(subject.row)));
-    const keptForWriting = writing || (!leftByReader(paneId) && changeUnderWay(subject.row));
-    const kept = ownSendHeld(subject.row) || keptForWriting;
+    const keptForWriting = writing || (!own.leftByReader(paneId) && changeUnderWay(subject.row));
+    const kept = own.held(subject.row) || keptForWriting;
     const row = candidates.find((candidate) => idOf(candidate) === paneId) ?? subject.row;
     paneSubject.current = kept ? { kept: true, keptForWriting, row, writing } : undefined;
     return kept ? row : undefined;
@@ -457,7 +468,8 @@ export function usePaneSelection<Row extends ListRow>({
 
   const showing = (
     listed: readonly PlacedRow<Row>[],
-    drawn: readonly PlacedRow<Row>[]
+    drawn: readonly PlacedRow<Row>[],
+    own: ShownOwn<Row>
   ): Row | undefined => {
     listedRows.current = listed;
     listAnswered.current = true;
@@ -465,7 +477,7 @@ export function usePaneSelection<Row extends ListRow>({
       selectedId !== undefined && (snoozing.has(selectedId) || bulkSnoozing.size !== 0),
       drawn
     );
-    return paneRow(drawn.find(({ row }) => idOf(row) === paneId)?.row);
+    return paneRow(drawn.find(({ row }) => idOf(row) === paneId)?.row, own);
   };
 
   const handedTo = (): string | undefined =>

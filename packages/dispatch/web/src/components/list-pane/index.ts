@@ -9,6 +9,7 @@ export type {
   ListRow,
   ListSearch,
   ListViewport,
+  OwnSendFace,
   OwnSendHold,
   PageActs,
   PhoneBarFocus,

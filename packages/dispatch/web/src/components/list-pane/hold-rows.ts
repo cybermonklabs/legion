@@ -4,7 +4,7 @@ import { LATER_GROUP_KEY } from "../../features/inbox/grouping";
 import { buildInboxPath, type InboxRoute } from "../../features/inbox/inbox-route";
 import { matchesInboxSearch } from "../../features/inbox/inbox-search";
 import { inboxRowOf } from "../../features/inbox/list-row";
-import type { OwnSendHold } from "./own-send-landing";
+import type { OwnSendFace } from "./own-send-landing";
 import type { PaneSelection } from "./pane-selection";
 import type { ListRow, PlacedRow } from "./selection-place";
 import type { InboxMode } from "./useInboxLayout";
@@ -66,6 +66,7 @@ export function holdRows<Row extends ListRow>({
   heldUnder,
   idOf,
   inInbox,
+  keepsPastRead,
   leavingNow,
   mode,
   ownSend,
@@ -93,7 +94,9 @@ export function holdRows<Row extends ListRow>({
   inInbox: (id: string) => boolean;
   leavingNow: (id: string) => boolean;
   mode: InboxMode;
-  ownSend: Pick<OwnSendHold<Row>, "hasNewerPress" | "holdPastRead" | "leaving" | "reviewLanded">;
+  /** Whether the row with this id is kept past a read that leaves it out: its own send is out. */
+  keepsPastRead: (id: string) => boolean;
+  ownSend: Pick<OwnSendFace<Row>, "hasNewerPress" | "leaving" | "reviewLanded">;
   paneSelection: PaneSelection<Row>;
   presented: readonly PlacedRow<Row>[];
   presentedBands: { readonly layout: string | undefined; readonly query: string | undefined };
@@ -161,7 +164,7 @@ export function holdRows<Row extends ListRow>({
   // hand does not hold it (`leavingNow`). An Assign to me, hand-on, answer, decline, question
   // back, reply or review out holds its row as the hand does. An own Send follows the live read
   // only while its pane or view keeps that row's form, and only until this hold has kept its row
-  // past a read that left it out (`ownSend.holdPastRead`): from then on the row's own Send no
+  // past a read that left it out (`keepsPastRead`, `pastRead`): from then on the row's own Send no
   // longer lets it follow a read until the write answers. An ask's Answer or Reply keeps the row
   // whichever row the reader picks (`written`); a thread's composer Send keeps it only while it
   // is the row under the reader's hand. A form in the row itself keeps this hold until the write
@@ -178,6 +181,9 @@ export function holdRows<Row extends ListRow>({
   // leaving, as it is told of the rows an ask write keeps.
   const replying = new Set<string>();
   let handHeld: PlacedRow<Row> | undefined;
+  // The rows this hold keeps past a read that left them out while their own Send is out: the
+  // commit that draws the hold writes them into the list's record (`withPastRead`).
+  const pastRead: string[] = [];
   // The drawer's cards the reader's hand holds after their row left this view, by no write of
   // theirs: the page says they left, and they draw no control that needs the row listed, as for
   // a row the reading column keeps (`subjectLeft`).
@@ -220,7 +226,7 @@ export function holdRows<Row extends ListRow>({
     );
     if (kept === undefined) continue;
     held.push(kept);
-    if (listed === undefined) ownSend.holdPastRead(id);
+    if (listed === undefined && keepsPastRead(id)) pastRead.push(id);
     if (sameLayout) {
       keptBands.add(kept.group);
     }
@@ -231,5 +237,5 @@ export function holdRows<Row extends ListRow>({
     }
   }
   heldUnder.current = handHeld === undefined ? undefined : { id: idOf(handHeld.row), words: typed };
-  return { cardsLeft, handHeld, held, keptBands, layout, listQuery, replying };
+  return { cardsLeft, handHeld, held, keptBands, layout, listQuery, pastRead, replying };
 }
