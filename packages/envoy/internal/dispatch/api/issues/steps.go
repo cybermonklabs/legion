@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
@@ -421,9 +420,6 @@ func (s *Server) nameConversationSessions(w http.ResponseWriter, r *http.Request
 
 func (s *Server) conversationsAfterWait(r *http.Request, read *model.IssueSteps, seen map[string]bool) (historical, readable []string, err error) {
 	ctx := r.Context()
-	if err := (&apiaccess.Server{Server: s.Server}).SeenRowRefusal(r, routing.ProjectPathIssue); err != nil {
-		return nil, nil, err
-	}
 	if *read, err = s.ReadIssueSteps(ctx, r.PathValue("key")); err != nil {
 		return nil, nil, err
 	}
