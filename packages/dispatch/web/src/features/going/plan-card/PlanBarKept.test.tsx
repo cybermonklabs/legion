@@ -17,6 +17,7 @@ import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { askOpenRun, forgetOpenAsk, openRunAsked } from "../open-ask";
 import {
   ASKED,
+  answered,
   astrolabe,
   type Bar,
   box,
@@ -495,6 +496,37 @@ test("a chip on the page opens the run it names, not the list of kept runs", asy
       "File 1 issue and change DEMO-15"
     );
     expect(openRunAsked("bar")).toBeUndefined();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a chip opens the whole conversation: the earlier turn keeps its question and its answer, and the head names the first question", async () => {
+  const bar = openBar();
+  const first = "set DEMO-9 to P2";
+  try {
+    await startRun(bar, first);
+    await answered(bar, "run-1", "DEMO-9 is P2 already.");
+    await flush();
+    await typeWords(bar, ASKED);
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await showPlan(bar, changePlan(threeRows), "run-2");
+    await tick(700, 100);
+    bar.reopen();
+    await flush();
+    act(() => {
+      askOpenRun("run-2", "bar");
+    });
+    await flush();
+    const earlier = runView().querySelector<HTMLElement>('[data-plan-earlier="run-1"]');
+    expect(earlier?.textContent).toContain(first);
+    expect(earlier?.textContent).toContain("DEMO-9 is P2 already.");
+    const now = [...runView().querySelectorAll<HTMLElement>("[data-plan-turn]")].filter(
+      (turn) => turn.closest("[data-plan-earlier]") === null
+    );
+    expect(now.map((turn) => turn.querySelector("h2")?.textContent)).toEqual([ASKED]);
+    expect(document.querySelector("[data-plan-head] h2")?.textContent).toBe(first);
   } finally {
     bar.restore();
   }
