@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/checknames"
@@ -604,9 +606,20 @@ func requireSharedHeadRule(t *testing.T, queueCap sharedCap, ties []bool) {
 	}
 	cases := sharedHeadCases(queueCap, ties)
 	failures := make([][]sharedHeadFailure, len(cases))
-	inParallel(len(cases), func() func(int) {
-		return func(k int) { failures[k] = sharedHeadFailures(cases[k]) }
-	})
+	var wg sync.WaitGroup
+	next := make(chan int)
+	for range runtime.GOMAXPROCS(0) {
+		wg.Go(func() {
+			for k := range next {
+				failures[k] = sharedHeadFailures(cases[k])
+			}
+		})
+	}
+	for k := range cases {
+		next <- k
+	}
+	close(next)
+	wg.Wait()
 	failing, counts, first := 0, map[string]int{}, map[string]string{}
 	var classes []string
 	for _, f := range failures {
