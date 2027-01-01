@@ -155,6 +155,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 sys.path.insert(0, "bazel")
 from size_ratchet import base_graph, base_tree
@@ -177,16 +178,33 @@ def descendants():
     return found
 
 
-def stop(signum, frame):
-    # On the first signal, end the processes this one started (the Bazel query), so that the query
-    # returns at once and the worktree is removed below; later signals do not cut that short.
-    for each in SIGNALS:
-        signal.signal(each, signal.SIG_IGN)
-    for pid in descendants():
+def running(pid):
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except (OSError, IndexError):
+        return False
+
+
+def send(pids, signum):
+    for pid in pids:
         try:
-            os.kill(pid, signal.SIGTERM)
+            os.kill(pid, signum)
         except ProcessLookupError:
             pass
+
+
+def stop(signum, frame):
+    # On the first signal, end the processes this one started (the Bazel query): SIGTERM, then SIGKILL
+    # after 5 s to each that still runs. So the query returns and the worktree is removed below; later
+    # signals do not cut that short.
+    for each in SIGNALS:
+        signal.signal(each, signal.SIG_IGN)
+    started = descendants()
+    send(started, signal.SIGTERM)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and any(map(running, started)):
+        time.sleep(0.1)
+    send([pid for pid in {*started, *descendants()} if running(pid)], signal.SIGKILL)
     raise SystemExit(128 + signum)
 
 
@@ -198,8 +216,8 @@ try:
 finally:
     # base_graph removes its worktree, unless a signal came while Git added or removed it.
     tree = base_tree(scratch)
-    listed = subprocess.run(["git", "worktree", "list", "--porcelain", "-z"], capture_output=True, text=True)
-    if f"worktree {tree}" in listed.stdout.split("\\0"):
+    listed = subprocess.run(["git", "worktree", "list", "--porcelain", "-z"], capture_output=True)
+    if b"worktree " + os.fsencode(tree) in listed.stdout.split(b"\\0"):
         subprocess.run(["git", "worktree", "remove", "--force", str(tree)], capture_output=True)
 with open(answer + ".partial", "w") as out:
     out.writelines(f"{rule.line}\\n" for rule in graph.rules.values())

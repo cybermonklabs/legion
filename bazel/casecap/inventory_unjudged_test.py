@@ -68,11 +68,14 @@ def inventory(words):
 
 
 # A stand-in for Bazel: the query of the change base's rule graph (a --batch query) writes its PID and
-# holds; the tree's own query waits until that one runs, then fails, or with HOLD_HEAD set holds too.
+# holds, with IGNORE_TERM set deaf to SIGTERM; the tree's own query waits until that one runs, then
+# fails, or with HOLD_HEAD set holds too.
 STAND_IN = """#!/usr/bin/env bash
 marks=$STAND_IN_MARKS
 case " $* " in
-  *" --batch "*" query "*) echo $$ > "$marks/base.pid.partial"; mv "$marks/base.pid.partial" "$marks/base.pid"; exec sleep 60 ;;
+  *" --batch "*" query "*)
+    if [[ -n ${IGNORE_TERM:-} ]]; then trap '' TERM; fi
+    echo $$ > "$marks/base.pid.partial"; mv "$marks/base.pid.partial" "$marks/base.pid"; exec sleep 60 ;;
   *" query "*)
     for _ in $(seq 300); do [[ -s $marks/base.pid ]] && break; sleep 0.1; done
     if [[ -n ${HOLD_HEAD:-} ]]; then echo $$ > "$marks/head.pid"; exec sleep 60; fi
@@ -130,8 +133,9 @@ class EarlyBaseGraphTest(TestCase):
         self.assertEqual(self.worktrees(), [f"worktree {Path(self.root).resolve()}"])
 
     def test_a_failed_query_of_the_tree_ends_the_early_query_and_removes_its_worktree(self):
-        run = subprocess.run(["bash", "bazel/test-inventory.sh"], cwd=self.root, env=self.env, capture_output=True,
-                             text=True, timeout=120)
+        # The early query ignores SIGTERM, so only SIGKILL after the grace ends it.
+        run = subprocess.run(["bash", "bazel/test-inventory.sh"], cwd=self.root,
+                             env={**self.env, "IGNORE_TERM": "1"}, capture_output=True, text=True, timeout=120)
         self.assertEqual(run.returncode, 1, run.stderr[-2000:])
         self.assertIn("the query of this tree fails", run.stderr)
         self.assertTrue(Path(self.marks, "base.pid").is_file(), run.stderr[-2000:])
@@ -144,7 +148,7 @@ class EarlyBaseGraphTest(TestCase):
                                      env={**self.env, "HOLD_HEAD": "1"}, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.PIPE, text=True, start_new_session=True)
         deadline = time.monotonic() + 60
-        while not Path(self.marks, "head.pid").is_file() and time.monotonic() < deadline:
+        while not (alive(self.marks / "base.pid") and alive(self.marks / "head.pid")) and time.monotonic() < deadline:
             time.sleep(0.1)
         self.assertTrue(alive(self.marks / "base.pid") and alive(self.marks / "head.pid"))
         os.killpg(inventory.pid, signal.SIGTERM)
