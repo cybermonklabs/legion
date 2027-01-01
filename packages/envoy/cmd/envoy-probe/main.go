@@ -73,3 +73,5 @@ func run(args []string, lookup func(string) (string, bool), getenv func(string) 
 	}
 	return exitStopped
 }
+
+// tester19718 edit
