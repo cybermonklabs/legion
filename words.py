@@ -2,6 +2,7 @@
   F, H  one function that gives one row for each document; it says that it gives 1,000 or 30,000 rows
   G     one function that gives one row for each word; it says 100,000
   a     words_no has an index; b: it has none, and the documents' own table is read whole
+  behind=<n>  the rows of n documents are made another version's for a while, and the answers must stay the same
   then=<file>  goes on with that file, once the searches of each sort are chosen
 The rest is docs.py:
 docs.py <replay.json> <out dir> [db=z_fill_a] [most=400] [big=20] [five=6] [aims=7350,12000,21000] [table=public.document_search] [places=z_places.words] [skip=lists] [limit=60] [burst=yes] [untouched=yes] [more=W]
@@ -230,6 +231,24 @@ if PLACES and 'made' not in opt.get('skip', '').split(','):
         total += n; bad += any(n[f] != n['asked'] for f in MORE)
         print('MADE', kind, '|', n['asked'], '|', n['with a row'], '|', n['rows'], '|', ' '.join(f'{f} {n[f]}' for f in MORE), '|', n['Y'], '| over the limit', n['left out, over the limit'], flush=True)
     print('MADE, all |', total['asked'], '|', total['with a row'], '|', total['rows'], '|', ' '.join(f'{f} {total[f]}' for f in MORE), '|', total['Y'], '| for the barred reader with a row', total['barred']); passed('made searches')
+    if FINAL and opt.get('behind'):  # documents whose rows belong to an older version: their rows here are another document's, so a form that does not ask the version answers otherwise
+        psql(f"""drop table if exists z_places.behind; create table z_places.behind as select artifact_id, words_no as was_no, words_version as was_version, coalesce(lead(words_no) over (order by o), first_value(words_no) over (order by o)) as other_no from (select artifact_id, words_no, words_version, md5(artifact_id::text || 'behind') as o from z_places.documents where words_version = number order by 4 limit {int(opt['behind'])}) x;
+update z_places.documents d set words_no = -b.other_no, words_version = d.number - 1 from z_places.behind b where b.artifact_id = d.artifact_id; update z_places.documents d set words_no = b.other_no from z_places.behind b where b.artifact_id = d.artifact_id; analyze z_places.documents;""")
+        try:
+            n = collections.Counter()
+            for kind, texts in ask.items():
+                for text in list(dict.fromkeys(texts))[:2] if kind != 'only words left out' else []:
+                    for project, reader in (('', viewer), (most, viewer), ('', barred)):
+                        r = dict(query=text, target='/x?q=x' + ('&project=' + U.quote(project) if project else ''), as_of=last, viewer=reader, T=False)
+                        got = {f: psql(BEGIN + prepared(f, r, 'select m.id, m.created_at, m.r').replace(') m;', ') m order by m.r desc, m.created_at desc, m.id;') + f'execute z_d({args(r)[1]});\nrollback;\n', may=True) for f in 'A' + MORE + 'Z'}
+                        if got['A'] is None: n['over'] += 1; continue
+                        n['asked'] += 1; n['with a row'] += got['A'].count('\n') > 0
+                        for f in MORE + 'Z': n[f] += got[f] == got['A']
+            print(f"BEHIND: the rows of {opt['behind']} documents belong to an older version | asked {n['asked']}, with a row {n['with a row']}, over the limit {n['over']} | as today:", ', '.join(f'{f} {n[f]}' for f in MORE), f"| CONTROL, the form that does not ask the version: {n['Z']}", flush=True)
+            bad += any(n[f] != n['asked'] for f in MORE) or not n['asked']
+            if n['Z'] == n['asked']: stop('the control of the documents behind was not seen')
+        finally: psql('update z_places.documents d set words_no = -d.words_no from z_places.behind b where b.artifact_id = d.artifact_id; update z_places.documents d set words_no = b.was_no, words_version = b.was_version from z_places.behind b where b.artifact_id = d.artifact_id; drop table z_places.behind; vacuum (analyze) z_places.documents;')
+        passed('documents behind')
     if not (total['Y'] or FINAL) or not total['barred']: stop('the control was not seen, or no barred reader')
 HELPED = 'set local max_parallel_workers_per_gather = 4;\nset local parallel_setup_cost = 0;\nset local parallel_tuple_cost = 0;\nset local min_parallel_table_scan_size = 0;\nset local min_parallel_index_scan_size = 0;\n'
 def numbers(f, r):

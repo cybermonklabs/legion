@@ -15,13 +15,11 @@ create table z_places.turns as with least as (select coalesce(min(n) filter (whe
  select (row_number() over (order by o))::int as turn, artifact_id from (select artifact_id, o::numeric from chosen union all select g.artifact_id, k * 300 + g.i * 30 + 0.5 from large g cross join generate_series(0, (select max(o) / 300 from chosen)) k) x;
 create unique index on z_places.turns (turn); analyze z_places.turns;
 create or replace procedure z_places.load(v_from timestamptz, rate float, v_process int) language plpgsql as $$
-declare i bigint; n int; doc uuid; due timestamptz; began timestamptz; begin
-  select count(*) into n from z_places.turns; commit;
-  loop
-    exit when exists (select from z_places.ended); i := nextval('z_places.turn'); due := v_from + (i - 1) / rate * interval '1 second'; select artifact_id into doc from z_places.turns where turn = 1 + (i - 1) % n; commit;
-    if due > clock_timestamp() then perform pg_sleep(extract(epoch from due - clock_timestamp())); commit; end if;
-    call z_places.write_version(doc, i, due, v_process);
-  end loop; end $$;""")
+declare i bigint; n int; doc uuid; due timestamptz; begin
+  if exists (select from z_places.ended) then return; end if;
+  select count(*) into n from z_places.turns; i := nextval('z_places.turn'); due := v_from + (i - 1) / rate * interval '1 second'; select artifact_id into doc from z_places.turns where turn = 1 + (i - 1) % n; commit;
+  if due > clock_timestamp() then perform pg_sleep(extract(epoch from due - clock_timestamp())); commit; end if;
+  call z_places.write_version(doc, i, due, v_process); end $$;""")
 told = lambda s: [l.split('\t') for l in psql(s).split('\n') if l]
 print('LOAD: documents to replace, one after the other:', psql("select count(distinct artifact_id) || ', their different words on average ' || round(avg(length(d.search))) || ', the largest have ' || pg_size_pretty(max(pg_column_size(d.search))::bigint) || ' of words' from z_places.turns t join z_places.documents d using (artifact_id)").strip(), '| versions an hour', round(RATE * 3600))
 print('LOAD SETTINGS', psql("select string_agg(name || ' ' || setting, ', ' order by name) from pg_settings where name in ('server_version', 'shared_buffers', 'debug_io_direct', 'autovacuum', 'autovacuum_naptime', 'autovacuum_vacuum_cost_delay', 'autovacuum_vacuum_cost_limit', 'vacuum_cost_limit', 'autovacuum_max_workers', 'maintenance_work_mem', 'checkpoint_timeout', 'max_wal_size', 'checkpoint_completion_target', 'full_page_writes', 'wal_compression', 'data_checksums', 'synchronous_commit')").strip())
@@ -29,7 +27,7 @@ asked = [(k, i, r) for k in ('words alone, every project', 'a phrase, one projec
 if len(asked) != 10: stop('the load needs five searches of each sort')
 if LOAD == 'auto':
     quick = {f: S.median(min(numbers(f, r)[0] for _ in range(3)) for _, _, r in asked) for f in 'FHG'}; LOAD = min(quick, key=quick.get); print('THE FORM OF THE SEARCHES is', LOAD, '| alone, in memory, middle of the ten, ms:', ', '.join(f'{f} {v:.0f}' for f, v in quick.items()))
-psql('checkpoint;'); T0 = time.time(); stamp = psql("select clock_timestamp()").strip(); halt = threading.Event(); searches, fetches, marks, vac, failed = [], [], [], [], []
+psql('checkpoint;'); T0 = time.time(); stamp = psql("select clock_timestamp()").strip(); halt = threading.Event(); ending = threading.Event(); searches, fetches, marks, vac, failed = [], [], [], [], []
 def timed(f, r, more=''):
     began = time.time(); got = psql(BEGIN + prepared(f, r, COUNTED) + f"explain (analyze, buffers, timing off, format json) execute z_d({args(r)[1]});\nrollback;\n", may=True)
     if got is None: return dict(at=began - T0, ms=float(LIMIT) * 1000, disk=None, blocks=None, plan=None)
@@ -45,7 +43,14 @@ def searcher(k):
     while not halt.is_set():
         sort, n, r = asked[i % 10]; x = timed(LOAD, r); x.pop('plan'); searches.append(dict(x, sort=sort, n=n)); i += 3
 @guard
-def writer(k): psql(f"call z_places.load('{stamp}', {RATE}, {k});")
+def writer(k):  # one call for each version: a connection tells its counts of dead and new rows only between two calls, and autovacuum goes by them
+    p = subprocess.Popen(['psql', DSN, '-XqAt', '-v', 'ON_ERROR_STOP=1'], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    try:
+        while not ending.is_set(): p.stdin.write(f"call z_places.load('{stamp}', {RATE}, {k});\n"); p.stdin.flush()
+        p.stdin.close()
+    except BrokenPipeError: pass
+    said = p.stderr.read()
+    if p.wait(): raise RuntimeError('a version was not written: ' + ' '.join(w for w in said.split() if re.fullmatch(r'[a-z_]+', w))[:140])
 @guard
 def looker():  # Heap Fetches stand in the plan of the statement by itself, not in that of the function
     while not halt.wait(60):
@@ -91,9 +96,9 @@ if why:  # the same answers while the versions go on being replaced: both forms 
     halt.set(); [t.join() for t in T]; halt.clear(); same = []
     for sort, n, r in asked:
         both = lambda f: prepared(f, r, 'select md5(string_agg(x.id::text || x.created_at::text || x.r::text, \',\' order by x.r desc, x.created_at desc, x.id)), count(*) from (select m.id, m.created_at, m.r').replace(') m;', ') m) x;').replace('z_d(', 'z_d_' + f + '(') + f"execute z_d_{f}({args(r)[1]});\n"
-        got = psql(BEGIN + both('A') + both(LOAD) + 'rollback;\n', may=True); got = got.strip().split('\n') if got else []; same.append(len(got) == 2 and got[0] == got[1] and not got[0].endswith('\t0'))
-    print('WHILE VERSIONS ARE REPLACED, rows, ranks and order as today in one moment:', sum(same), 'of', len(same), flush=True); bad += sum(same) != len(same)
-psql('insert into z_places.ended values (now());'); [t.join() for t in W_]; halt.set()
+        got = psql(BEGIN + both('A') + both(LOAD) + 'rollback;\n', may=True); got = got.strip().split('\n') if got else []; same.append((len(got) == 2, len(got) == 2 and got[0] == got[1], len(got) == 2 and not got[0].endswith('\t0')))
+    print('WHILE VERSIONS ARE REPLACED, rows, ranks and order as today in one moment:', sum(x[1] for x in same), 'of', len(same), '| answered by both', sum(x[0] for x in same), '| of the same ones with a row', sum(x[1] and x[2] for x in same), flush=True); bad += sum(x[1] for x in same) != len(same) or not any(x[1] and x[2] for x in same)
+psql('insert into z_places.ended values (now());'); ending.set(); [t.join() for t in W_]; halt.set()
 if failed: print('FAILED PARTS', failed)
 with open(os.path.join(sys.argv[2], 'near.jsonl'), 'a') as f: [f.write(json.dumps(dict(kind=k, **x)) + '\n') for k, v in (('search', searches), ('fetches', fetches), ('mark', marks), ('vacuum', vac)) for x in v]
 print(f'THE LOAD ENDS after {searching / 60:.1f} minutes: {why or "a part failed"}')
