@@ -207,37 +207,42 @@ func TestAnArchitectsFailureNoticeCommitsWithTheClaimAtTheCrossing(t *testing.T)
 func TestTheControllerHearsOnceOfARootsArchitectThatCannotStart(t *testing.T) {
 	t.Parallel()
 	r := newFailedPodRig(t)
-	fails := func(ready time.Time) {
+	fails := func(ready time.Time, failures int) {
 		c := supervise.Claim{Token: mustClaimToken(t, "LEGION-1", claim.RoleArchitect), Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect,
-			State: supervise.StateLaunching, Budgets: supervise.Budgets{LaunchFailures: 3}, LastStartFailure: "the session could not be opened", LastReady: ready}
+			State: supervise.StateLaunching, Budgets: supervise.Budgets{LaunchFailures: failures}, LastStartFailure: "the session could not be opened", LastReady: ready}
 		if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			return r.w.tellRootArchitectCannotStart(ctx, tx, c)
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	ready := r.now
-	fails(ready)
-	r.told(1, "after the architect could not start")
-	var reason string
-	if err := r.pool.QueryRow(t.Context(), `select payload->>'reason' from outbox where kind = $1`, string(record.OutboxKindControllerNotice)).Scan(&reason); err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"architect of LEGION-1", "3 starts", "the session could not be opened"} {
-		if !strings.Contains(reason, want) {
-			t.Errorf("the notice %q does not say %q", reason, want)
+	says := func(wanted ...string) {
+		var reason string
+		if err := r.pool.QueryRow(t.Context(), `select payload->>'reason' from outbox where kind = $1 order by id desc limit 1`, string(record.OutboxKindControllerNotice)).Scan(&reason); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range append(wanted, "architect of LEGION-1", "the session could not be opened",
+			"`legion controller retry --claim "+string(mustClaimToken(t, "LEGION-1", claim.RoleArchitect))+"`") {
+			if !strings.Contains(reason, want) {
+				t.Errorf("the notice %q does not say %q", reason, want)
+			}
 		}
 	}
-	fails(ready)
+	ready := r.now
+	fails(ready, 3)
+	r.told(1, "after the architect could not start")
+	says("its last 3 starts failed")
+	fails(ready, 6)
 	r.told(1, "after the architect failed again")
 	for range 3 {
 		r.startFails(claim.RoleArchitect)
 	}
 	r.told(2, "after its pod could not start either, which stops the issue")
-	fails(ready)
+	fails(ready, 9)
 	r.told(2, "after the architect failed once more")
-	fails(time.Now().Add(time.Hour))
+	fails(time.Now().Add(time.Hour), 1)
 	r.told(3, "after the architect was ready and then could not start")
+	says("its last start failed")
 }
 
 func TestTheControllerHearsOnceWhenThePodAndTheArchitectFailAtTheSameMoment(t *testing.T) {
