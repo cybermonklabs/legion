@@ -587,6 +587,8 @@ mod tests {
     fn a_directory_whose_time_an_overlay_put_back_was_not_moved_where_the_one_above_kept_its_names() {
         use std::fs::{File, create_dir, rename};
         let at = ready("put-back");
+        // The first look comes in a later tick than the names in the directory above, or that one can have changed since.
+        std::thread::sleep(std::time::Duration::from_millis(15));
         let (sub, old) = (at.join("real/sub"), at.join("old"));
         let put_back = || {
             let written = std::fs::metadata(&sub).and_then(|there| there.modified()).expect("its time");
