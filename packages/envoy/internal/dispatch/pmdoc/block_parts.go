@@ -94,22 +94,17 @@ func keptParts[P any](prior []*Node, parts []P, blocks []*Node, read func(*Node)
 }
 
 func eachKept(prior, blocks []*Node, visit func(index, from int)) {
-	first, last, priorLast := 0, len(blocks), len(prior)
-	for first < min(last, priorLast) && blocks[first] == prior[first] {
-		first++
-	}
-	for min(last, priorLast) > first && blocks[last-1] == prior[priorLast-1] {
-		last, priorLast = last-1, priorLast-1
-	}
-	moved := make(map[*Node]int, priorLast-first)
-	for index := first; index < priorLast; index++ {
+	first, end := ChangedBlocks(prior, blocks)
+	shift := len(prior) - len(blocks)
+	moved := make(map[*Node]int, end+shift-first)
+	for index := first; index < end+shift; index++ {
 		moved[prior[index]] = index
 	}
 	for index, block := range blocks {
 		from, kept := index, true
 		switch {
-		case index >= last:
-			from += priorLast - last
+		case index >= end:
+			from += shift
 		case index >= first:
 			from, kept = moved[block]
 		}
@@ -176,6 +171,8 @@ type textPlace struct {
 	text       flattenedText
 	start      int
 	textblocks []Range
+	counted    bool
+	units      int
 }
 
 func (p *textPlace) read() flattenedText {
@@ -207,7 +204,7 @@ func (p *blockParts) holding(form textForm, needle string) heldText {
 	for index, text := range texts {
 		if text.held {
 			scan.enter(scannedPiece{block: index})
-			scan.written(text.value)
+			scan.runs.text(text.value)
 		}
 	}
 	return p.searchNodes(form, needle, scan.held.blocks)
@@ -219,7 +216,7 @@ func (p *blockParts) searchNodes(form textForm, needle string, spans []blockSpan
 		scan.restart()
 		for index := span.first; index < span.end; index++ {
 			scan.enter(scannedPiece{block: index})
-			scan.node(index, p.blocks[index])
+			scan.runs.node(p.blocks[index])
 		}
 	}
 	return scan.held
@@ -236,8 +233,11 @@ func (p *blockParts) blockPlaces(spans []blockSpan) []textPlace {
 	return places
 }
 
+// textblockPlaces answers a place for each textblock. The place of a list item's first paragraph is
+// its list, holding that paragraph alone, so that it still shows the marker of the item.
 func (p *blockParts) textblockPlaces(found []scannedPiece) []textPlace {
 	places := make([]textPlace, 0, len(found))
+	var above []*Node
 	var place func(node *Node, pos int) int
 	place = func(node *Node, pos int) int {
 		countTreeWork(1)
@@ -245,15 +245,22 @@ func (p *blockParts) textblockPlaces(found []scannedPiece) []textPlace {
 			return pos + opaqueNodeSize(node.Type, node.Text)
 		}
 		if node == found[len(places)].textblock {
-			places = append(places, textPlace{doc: &Node{Type: "doc", Children: []*Node{node}}, start: pos})
+			alone, start := node, pos
+			if depth := len(above); depth > 1 && above[depth-1].Type == "list_item" && above[depth-1].Children[0] == node {
+				item := copyHolding(above[depth-1], []*Node{node})
+				alone, start = copyHolding(above[depth-2], []*Node{item}), pos-2
+			}
+			places = append(places, textPlace{doc: &Node{Type: "doc", Children: []*Node{alone}}, start: start})
 		}
 		pos += boundaryTokens(node.Type) / 2
+		above = append(above, node)
 		for _, child := range node.Children {
 			if len(places) == len(found) {
 				break
 			}
 			pos = place(child, pos)
 		}
+		above = above[:len(above)-1]
 		return pos + boundaryTokens(node.Type)/2
 	}
 	for len(places) < len(found) {

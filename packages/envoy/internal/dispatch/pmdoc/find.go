@@ -349,8 +349,10 @@ func (f *QuoteFinder) unitsOf(match quoteMatch) (from, to int) {
 	if match.place == nil {
 		return match.textFrom, match.textTo
 	}
-	positions := f.whole().positions
-	return sort.SearchInts(positions, match.From), sort.SearchInts(positions, match.To)
+	if place := match.place; !place.counted {
+		place.counted, place.units = true, sort.SearchInts(f.whole().positions, match.From)-match.textFrom
+	}
+	return match.place.units + match.textFrom, match.place.units + match.textTo
 }
 
 func (f *QuoteFinder) NearestFirst(quote string, near int) ([]Range, error) {
@@ -387,7 +389,7 @@ func (f *QuoteFinder) matches(quote string) ([]quoteMatch, error) {
 		if strings.TrimSpace(title) == "" {
 			return nil, nil
 		}
-		return f.cascade(quoteCascade[:], title, wholeHeadings), nil
+		return f.cascade(quoteCascade[:], title, wholeHeadingMatches), nil
 	}
 	return f.cascade(quoteCascade[:], quote, nil), nil
 }
@@ -396,20 +398,15 @@ func (f *QuoteFinder) listItemMatches(item ListItemQuote) []quoteMatch {
 	return f.cascade(quoteCascade[:], item.Text, item.filter())
 }
 
-func (item ListItemQuote) filter() *matchFilter {
-	return &matchFilter{readsHolders: true, keep: func(doc *Node, _ flattenedText, matches []quoteMatch) []quoteMatch {
+func (item ListItemQuote) filter() matchFilter {
+	return func(doc *Node, _ flattenedText, matches []quoteMatch) []quoteMatch {
 		return listItemMatches(doc, matches, item)
-	}}
+	}
 }
 
-type matchFilter struct {
-	readsHolders bool
-	keep         func(doc *Node, text flattenedText, matches []quoteMatch) []quoteMatch
-}
+type matchFilter func(doc *Node, text flattenedText, matches []quoteMatch) []quoteMatch
 
-var wholeHeadings = &matchFilter{keep: wholeHeadingMatches}
-
-func (f *QuoteFinder) cascade(readings []quoteReading, quote string, kept *matchFilter) []quoteMatch {
+func (f *QuoteFinder) cascade(readings []quoteReading, quote string, kept matchFilter) []quoteMatch {
 	var spans []quoteMatch
 	for _, read := range readings {
 		step, ok := read(quote)
@@ -427,12 +424,14 @@ func (f *QuoteFinder) cascade(readings []quoteReading, quote string, kept *match
 	return spans
 }
 
-func (f *QuoteFinder) stepMatches(step quoteStep, kept *matchFilter) (matches []quoteMatch, across bool) {
+func (f *QuoteFinder) stepMatches(step quoteStep, kept matchFilter) (matches []quoteMatch, across bool) {
 	if f.parts == nil {
-		return kept.of(f.doc, f.whole(), step.match(f.whole())), false
+		return keptMatches(kept, f.doc, f.whole(), step.match(f.whole())), false
 	}
 	held := f.parts.holding(step.form, step.needle)
-	if kept == nil || !kept.readsHolders {
+	// The space between two textblocks has its place right behind the first one's text, so it lies
+	// inside that textblock where a picture or a line break ends it.
+	if !held.across || !strings.HasSuffix(step.needle, " ") {
 		matches = matchesIn(f.parts.textblockPlaces(held.textblocks), step, kept)
 		if len(matches) > 0 || !held.across {
 			return matches, false
@@ -451,11 +450,11 @@ func (f *QuoteFinder) stepMatches(step quoteStep, kept *matchFilter) (matches []
 	return matches, len(matches) > 0
 }
 
-func matchesIn(places []textPlace, step quoteStep, kept *matchFilter) []quoteMatch {
+func matchesIn(places []textPlace, step quoteStep, kept matchFilter) []quoteMatch {
 	var matches []quoteMatch
 	for index := range places {
 		place := &places[index]
-		for _, match := range kept.of(place.doc, place.read(), step.match(place.read())) {
+		for _, match := range keptMatches(kept, place.doc, place.read(), step.match(place.read())) {
 			match.Range = Range{From: match.From + place.start, To: match.To + place.start}
 			match.place = place
 			matches = append(matches, match)
@@ -464,11 +463,11 @@ func matchesIn(places []textPlace, step quoteStep, kept *matchFilter) []quoteMat
 	return matches
 }
 
-func (k *matchFilter) of(doc *Node, text flattenedText, matches []quoteMatch) []quoteMatch {
-	if k == nil || len(matches) == 0 {
+func keptMatches(kept matchFilter, doc *Node, text flattenedText, matches []quoteMatch) []quoteMatch {
+	if kept == nil || len(matches) == 0 {
 		return matches
 	}
-	return k.keep(doc, text, matches)
+	return kept(doc, text, matches)
 }
 
 func (f *QuoteFinder) spelling(match quoteMatch) Spelling {
@@ -1315,30 +1314,19 @@ func bordersOf[E comparable](needle []E) []int {
 func normalizedRanges(value string) ([]rune, []range16) {
 	out := make([]rune, 0, len(value))
 	spans := make([]range16, 0, len(value))
-	unitOffset := 0
-	inWhitespace := false
-	whitespace := range16{}
-	for _, value := range value {
-		width := text.RuneUnits16(value)
-		if unicode.IsSpace(value) {
-			if !inWhitespace {
-				whitespace = range16{from: unitOffset, to: unitOffset + width}
-				inWhitespace = true
-			} else {
-				whitespace.to = unitOffset + width
-			}
-			unitOffset += width
-			continue
+	units, end := 0, 0
+	eachNormalRun(value, func(from, to int) {
+		space := range16{from: units, to: units + text.Units16(value[end:from])}
+		if len(out) > 0 {
+			out, spans = append(out, ' '), append(spans, space)
 		}
-		if inWhitespace && len(out) > 0 {
-			out = append(out, ' ')
-			spans = append(spans, whitespace)
+		units, end = space.to, to
+		for _, char := range value[from:to] {
+			width := text.RuneUnits16(char)
+			out, spans = append(out, char), append(spans, range16{from: units, to: units + width})
+			units += width
 		}
-		inWhitespace = false
-		out = append(out, value)
-		spans = append(spans, range16{from: unitOffset, to: unitOffset + width})
-		unitOffset += width
-	}
+	})
 	return out, spans
 }
 

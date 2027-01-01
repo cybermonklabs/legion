@@ -26,15 +26,82 @@ type heldText struct {
 	across     bool
 }
 
+// shownRuns reads the text that nodes show, run by run. A space parts two runs where something else than
+// text stands between them.
+type shownRuns struct {
+	form      textForm
+	apart     bool
+	textblock func(*Node)
+	run       func(apart bool, value string)
+}
+
+func (r *shownRuns) node(node *Node) {
+	countTreeWork(1)
+	if node.Type == "text" {
+		r.text(shownText(node.Text))
+		return
+	}
+	textblock := isTextblock(node.Type)
+	r.apart = true
+	if textblock {
+		r.textblock(node)
+	}
+	for _, child := range node.Children {
+		r.node(child)
+	}
+	r.apart = true
+	if textblock {
+		r.textblock(nil)
+	}
+}
+
+func (r *shownRuns) text(value string) {
+	if r.form == textWritten {
+		r.run(r.apart, value)
+		r.apart = false
+		return
+	}
+	end := 0
+	eachNormalRun(value, func(from, to int) {
+		r.run(r.apart || from > end, value[from:to])
+		r.apart, end = false, to
+	})
+	r.apart = r.apart || end < len(value)
+}
+
+// eachNormalRun visits the longest parts of value whose only white space is one space between two words.
+// White space stands between two parts, and can stand before the first and after the last.
+func eachNormalRun(value string, visit func(from, to int)) {
+	from, to := -1, 0
+	for at := 0; at < len(value); {
+		char, width := rune(value[at]), 1
+		if char >= utf8.RuneSelf {
+			char, width = utf8.DecodeRuneInString(value[at:])
+		}
+		if !unicode.IsSpace(char) {
+			if gap := value[to:at]; from >= 0 && gap != "" && gap != " " {
+				visit(from, to)
+				from = -1
+			}
+			if from < 0 {
+				from = at
+			}
+			to = at + width
+		}
+		at += width
+	}
+	if from >= 0 {
+		visit(from, to)
+	}
+}
+
 type textScan struct {
-	form    textForm
+	runs    shownRuns
 	needle  []byte
 	borders []int
 	matched int
 	offset  int
 	started bool
-	apart   bool
-	space   bool
 	piece   scannedPiece
 	entered bool
 	pieces  []scannedPiece
@@ -43,7 +110,11 @@ type textScan struct {
 }
 
 func newTextScan(form textForm, needle string) *textScan {
-	return &textScan{form: form, needle: []byte(needle), borders: bordersOf([]byte(needle))}
+	s := &textScan{needle: []byte(needle), borders: bordersOf([]byte(needle))}
+	s.runs = shownRuns{form: form, run: s.run, textblock: func(textblock *Node) {
+		s.enter(scannedPiece{textblock: textblock, block: s.piece.block})
+	}}
+	return s
 }
 
 func (s *textScan) restart() {
@@ -51,65 +122,10 @@ func (s *textScan) restart() {
 }
 
 func (s *textScan) enter(piece scannedPiece) {
-	s.piece, s.entered, s.apart = piece, false, true
+	s.piece, s.entered, s.runs.apart = piece, false, true
 }
 
-func (s *textScan) node(block int, node *Node) {
-	countTreeWork(1)
-	if node.Type == "text" {
-		s.text(node.Text)
-		return
-	}
-	s.apart = true
-	textblock := isTextblock(node.Type)
-	if textblock {
-		s.enter(scannedPiece{textblock: node, block: block})
-	}
-	for _, child := range node.Children {
-		s.node(block, child)
-	}
-	s.apart = true
-	if textblock {
-		s.enter(scannedPiece{block: block})
-	}
-}
-
-func (s *textScan) text(value string) {
-	value = shownText(value)
-	if s.form == textNormalized {
-		s.normalized(value)
-	} else {
-		s.written(value)
-	}
-}
-
-func (s *textScan) written(value string) {
-	s.begin(s.apart)
-	s.apart = false
-	s.write(value)
-}
-
-func (s *textScan) normalized(value string) {
-	s.space = s.space || s.apart
-	s.apart = false
-	for value != "" {
-		end := strings.IndexFunc(value, unicode.IsSpace)
-		if end == 0 {
-			s.space = true
-			value = strings.TrimLeftFunc(value, unicode.IsSpace)
-			continue
-		}
-		if end < 0 {
-			end = len(value)
-		}
-		s.begin(s.space)
-		s.space = false
-		s.write(value[:end])
-		value = value[end:]
-	}
-}
-
-func (s *textScan) begin(apart bool) {
+func (s *textScan) run(apart bool, value string) {
 	apart = apart && s.started
 	s.started = true
 	if !s.entered {
@@ -130,6 +146,7 @@ func (s *textScan) begin(apart bool) {
 	if apart {
 		s.step(' ')
 	}
+	s.write(value)
 }
 
 func (s *textScan) write(value string) {
@@ -196,21 +213,9 @@ type blockText struct {
 func (form textForm) read(block *Node) blockText {
 	var joined blockText
 	var out *strings.Builder
-	apart := false
-	var read func(node *Node)
-	read = func(node *Node) {
-		countTreeWork(1)
-		if node.Type != "text" {
-			apart = true
-			for _, child := range node.Children {
-				read(child)
-			}
-			apart = true
-			return
-		}
-		value := shownText(node.Text)
+	runs := shownRuns{form: form, textblock: func(*Node) {}, run: func(apart bool, value string) {
 		if !joined.held {
-			joined, apart = blockText{value: value, held: true}, false
+			joined = blockText{value: value, held: true}
 			return
 		}
 		if out == nil {
@@ -220,31 +225,11 @@ func (form textForm) read(block *Node) blockText {
 		if apart {
 			out.WriteByte(' ')
 		}
-		apart = false
 		out.WriteString(value)
-	}
-	read(block)
+	}}
+	runs.node(block)
 	if out != nil {
 		joined.value = out.String()
 	}
-	if form == textNormalized {
-		joined.value = normalizedText(joined.value)
-		joined.held = joined.value != ""
-	}
 	return joined
-}
-
-func normalizedText(value string) string {
-	space := true
-	for _, char := range value {
-		if !unicode.IsSpace(char) {
-			space = false
-			continue
-		}
-		if space || char != ' ' {
-			return strings.Join(strings.Fields(value), " ")
-		}
-		space = true
-	}
-	return strings.TrimSuffix(value, " ")
 }

@@ -192,6 +192,78 @@ func TestAnEditReadsNoMoreTextThanOneThatKnowsNothing(t *testing.T) {
 }
 
 //nolint:paralleltest // it counts the read-backs of the whole process (CountReadBacksForTest, CountPartReadsForTest).
+func TestAnEditBesideABlockThatJoinsItsNeighbourReadsTheWholeText(t *testing.T) {
+	struck := Mark{Type: "strike_through"}
+	paragraphOf := func(id string, children ...*Node) *Node {
+		return &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some(id)}, Children: children}
+	}
+	document := func(blocks ...*Node) *Node {
+		doc := parsedDoc(t, strings.Repeat("A paragraph that no operation names.\n\n", 40))
+		EnsureBlockIDs(doc)
+		doc.Children = append(blocks, doc.Children...)
+		return doc
+	}
+	judge := func(start *RenderedDocument, after *Node, kept *WrittenReadBack) (string, textRead) {
+		var read textRead
+		defer CountReadBacksForTest(func(bytes int) { read.whole = append(read.whole, bytes) })()
+		defer CountPartReadsForTest(func(bytes int) { read.parts = append(read.parts, bytes) })()
+		if err := RefuseMisreadWrite(start.Tree, after, kept); err != nil {
+			return fmt.Sprintf("the operation is refused: %v", err), read
+		}
+		markdown, _, layout, err := RenderWithLayout(after)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if start.ReadChanges(after, markdown, layout, start.RunsTo(after), kept).Known() {
+			return "stored after the changed blocks alone: " + markdown, read
+		}
+		verdict, err := RefuseMisreadStored(start.Tree, start.Markdown, after, markdown, kept)
+		return fmt.Sprintf("the edit is refused: %v, %v; stored beside %+v: %s", verdict.Refusal, err, verdict.Excused, markdown), read
+	}
+	for _, test := range []struct {
+		name    string
+		joining func() *Node
+	}{
+		{"a line break behind an empty first paragraph", func() *Node { return paragraphOf("joining", &Node{Type: "text", Text: "\n"}) }},
+		{"a text that is struck twice", func() *Node {
+			return paragraphOf("joining", &Node{Type: "text", Text: "x", Marks: []Mark{struck, struck}})
+		}},
+	} {
+		first := func() *Node { return paragraphOf("first") }
+		words := &Node{Type: "text", Text: "Words."}
+		for _, edit := range []struct {
+			name          string
+			before, after []*Node
+		}{
+			{"a paragraph behind it", []*Node{first(), test.joining()}, []*Node{first(), test.joining(), paragraphOf("added", words)}},
+			{"a paragraph before it", []*Node{first(), test.joining()}, []*Node{first(), paragraphOf("added", words), test.joining()}},
+			{"the block itself", []*Node{first(), paragraphOf("joining", words)}, []*Node{first(), test.joining()}},
+			{"its words in place of it", []*Node{first(), test.joining()}, []*Node{first(), paragraphOf("joining", words)}},
+		} {
+			name := test.name + ", " + edit.name
+			t.Run(name, func(t *testing.T) {
+				before := document(edit.before...)
+				start, ok := readWhole(t, name, before)
+				if !ok {
+					t.Fatal("the document does not render")
+				}
+				after := &Node{Type: "doc", Attrs: before.Attrs, Children: append(slices.Clone(edit.after), before.Children[len(edit.before):]...)}
+
+				got, read := judge(start, after, ReadBacksOf(start.Tree, start))
+				want, _ := judge(start, after, &WrittenReadBack{})
+
+				if got != want {
+					t.Errorf("the edit that reads its blocks answers\n%s\nwant\n%s", got, want)
+				}
+				if len(read.whole) == 0 {
+					t.Errorf("the edit read no whole text, and the parts %v", read.parts)
+				}
+			})
+		}
+	}
+}
+
+//nolint:paralleltest // it counts the read-backs of the whole process (CountReadBacksForTest, CountPartReadsForTest).
 func TestAnEditThatGoesOnReadsNoBlockOnceMore(t *testing.T) {
 	added := editStep{change: func(doc *Node) { doc.Children = slices.Insert(doc.Children, 20, parsedDoc(t, "Added.\n").Children...) }, judged: true}
 	deleted := editStep{change: func(doc *Node) { doc.Children = slices.Delete(doc.Children, 20, 21) }, judged: true}

@@ -105,9 +105,9 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 	return margin, err
 }
 
-func (s *Service) treeAfterWrite(op *liveOperation, edited *pmdoc.ValidDocument, updates int) (pmdoc.ValidDocument, error) {
-	if edited != nil && edited.Node() != nil && updates == 1 {
-		return *edited, nil
+func (s *Service) treeAfterWrite(op *liveOperation, edit *batchWrite, wroteOnce bool) (pmdoc.ValidDocument, error) {
+	if edit != nil && edit.edited.Node() != nil && wroteOnce {
+		return edit.edited, nil
 	}
 	return s.readForkTree(op.fork)
 }
@@ -193,7 +193,6 @@ type liveWriteOptions struct {
 	refuse         *batchWrite
 	decidedComment string
 	asRead         **pmdoc.Node
-	edited         *pmdoc.ValidDocument
 	marksAlone     *bool
 }
 
@@ -264,8 +263,8 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	if opts.asRead != nil {
 		*opts.asRead = nil
 	}
-	if opts.edited != nil {
-		*opts.edited = pmdoc.ValidDocument{}
+	if opts.refuse != nil {
+		opts.refuse.edited = pmdoc.ValidDocument{}
 	}
 	read := write.prepared
 	var startErr error
@@ -322,7 +321,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	}
 	s.serviceSeams.runAfterLiveChange()
 	schema := pmdoc.ServedSchema()
-	tree, err := s.treeAfterWrite(op, opts.edited, len(op.updates)-placed)
+	tree, err := s.treeAfterWrite(op, opts.refuse, len(op.updates) == placed+1)
 	var markdown string
 	var offsets []pmdoc.BlockOffset
 	var layout *pmdoc.Layout
