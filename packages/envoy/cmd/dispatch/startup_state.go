@@ -89,7 +89,7 @@ type startupState struct {
 	natsAccess       natsAccesses
 	roleSender       rolesend.Sender
 
-	database                  *store.Store
+	database, requests        *store.Store
 	mergeWindow               []string
 	attributor                *delivery.Attributor
 	webDistDir                string
