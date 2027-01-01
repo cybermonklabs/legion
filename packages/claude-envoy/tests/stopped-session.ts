@@ -647,6 +647,7 @@ function terminal(around: Around): Claude {
       await waiting.promise
     }
     const answer = await session.attributeRow(row)
+    console.log(`ATTR ${row.phase} ${JSON.stringify(answer)}`)
     if (row.phase === "before-write" && around.harness() === "has not written it") {
       waiting = Promise.withResolvers()
       await waiting.promise
@@ -663,7 +664,10 @@ function terminal(around: Around): Claude {
     createMessageWriter({
       claudeVersion: () => around.claudeVersion,
       engine: () => engine,
-      send: (event) => session.observe(event),
+      send: (event) => {
+        console.log(`EV ${JSON.stringify(event).slice(0, 400)}`)
+        return session.observe(event)
+      },
       sleep: () => new Promise((resolve) => sleeping.push(resolve)),
       sessionId: () => identity.id,
       isSessionOver: async () => false,
@@ -711,6 +715,7 @@ function terminal(around: Around): Claude {
                 name === undefined
                   ? writer.writeMessage(engine, input)
                   : writer.writeOnce(engine, name, input)
+              void answered.then((a) => console.log(`ANSWER ${name} ${JSON.stringify(a)}`), (e) => console.log(`ANSWER ${name} threw ${e}`))
               entering = answered.then(
                 ({ deny }) => (deny === undefined ? "written" : "refused"),
                 () => "failed",
