@@ -19,7 +19,8 @@ It defines `note` and `fail`, and the runtime seam, the only reads that depend o
 
 `new_issue TITLE [PARENT] [SPEC]` creates each issue a proof drives.
 A root carries the Dispatch label `legion`, which hands it to the Go daemon (the daemon admits no root without it), and `SPEC` as its primary document, `smoke_spec` when `SPEC` is omitted.
-A child carries neither, since it runs under its root's tree.
+A child carries neither.
+The daemon admits a child only with its own `legion` label, so a proof whose child must start adds the label to it first.
 
 `dispatch_human METHOD PATH [BODY]` is every proof-human write, over `dispatch-human-header`.
 

@@ -1381,7 +1381,9 @@ test("a keyboard move refused under the rule keeps its focus through the questio
     act(() => within(retro).getByRole("article", { name: "CORE-2 Bravo" }).focus());
     await user.keyboard("{Shift>}L{/Shift}");
     await waitFor(() =>
-      expect(within(retro).getByRole("article", { name: "CORE-2 Bravo" })).toBeTruthy()
+      expect(
+        within(retro).getByRole("article", { hidden: true, name: "CORE-2 Bravo" })
+      ).toBeTruthy()
     );
     const question = await screen.findByRole("dialog", { name: "Move CORE-2 to Done?" });
     expect(

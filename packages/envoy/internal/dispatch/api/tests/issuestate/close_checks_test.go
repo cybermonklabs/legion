@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -895,10 +897,10 @@ func TestAnAnswerKeptForARepeatedReadIsConfirmed(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := newMergedFamily(t, "abc")
-			issue, facts := f.issues[0], core.IssueGitHubFacts{}
+			issue, facts := f.issues[0], checkkit.IssueGitHubFacts{}
 			var repeated *core.CloseCheckRead
 			for range 2 {
-				read, err := f.served.ReadCloseChecks(facts.Under(t.Context(), issue), issue, nil, false)
+				read, err := issuekit.Of(f.served.Server).ReadCloseChecks(facts.Under(t.Context(), issue), issue, nil, false)
 				if err != nil {
 					t.Fatalf("read the checks of %s: %v", issue, err)
 				}
@@ -1319,7 +1321,7 @@ func TestACascadeRereadsVerificationAfterSettlingAPendingBrowserEdit(t *testing.
 	options.Settle, options.BrowserPeers = time.Hour, true
 	rig := testserver.NewLegionStatusRigOn(t, options)
 	documents := rig.Deps.Docs.(*docs.Service)
-	parent := rig.Issue(t, []string{core.RepoLabelPrefixForTest + apitest.CloseCheckRepo}, "", "in_progress")
+	parent := rig.Issue(t, []string{issuekit.RepoLabelPrefixForTest + apitest.CloseCheckRepo}, "", "in_progress")
 	sibling := rig.Issue(t, nil, parent, "todo")
 	child := rig.Issue(t, nil, parent, "todo")
 	grandchild := rig.Issue(t, nil, child, "todo")
