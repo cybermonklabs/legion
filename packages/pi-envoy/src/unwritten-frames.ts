@@ -476,12 +476,7 @@ export class UnwrittenFrames {
       }
       const isAskedBack = card.stop === "asked-back";
       if (!isAskedBack && (card.stop !== undefined || !canHand)) continue;
-      if (
-        !isAskedBack &&
-        !admits &&
-        card.deliverAs !== "inert" &&
-        card.deliverAs !== "notice"
-      )
+      if (!isAskedBack && !admits && card.deliverAs !== "inert" && card.deliverAs !== "notice")
         continue;
       try {
         const place = this.#takeBackCard(card, answers);
