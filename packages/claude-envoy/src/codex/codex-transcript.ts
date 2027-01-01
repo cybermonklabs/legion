@@ -13,7 +13,7 @@ import {
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { withoutCardMark } from "@legion/envoy-client/host/card-correlation"
 import { shellQuote } from "@legion/envoy-client/shell-quote"
-import { agentStreamCard } from "@legion/pi-shared/agent-stream"
+import { agentStreamCard, type SizedImage } from "@legion/pi-shared/agent-stream"
 import { rememberBounded } from "../bounded-set"
 import {
   readSpilledEnding,
@@ -167,10 +167,9 @@ export interface CodexLocalAttachment {
   readonly path: string
 }
 
-export type CodexPicture = { readonly type: "image"; readonly mimeType: string } & (
-  | { readonly data: string }
-  | { readonly bytes: number }
-)
+export type CodexPicture =
+  | { readonly type: "image"; readonly mimeType: string; readonly data: string }
+  | SizedImage
 
 export interface CodexNoteCandidate {
   readonly kind: "note"
@@ -218,16 +217,15 @@ function outputText(output: unknown): string {
   return contentText(outputParts(output))
 }
 
-const DATA_URL = /^data:([^;,]+);base64,/
-
 function pictures(parts: unknown, type: "image" | "input_image"): { images?: CodexPicture[] } {
   const images: CodexPicture[] = []
   for (const part of Array.isArray(parts) ? parts : []) {
     const item = record(part)
-    const found = DATA_URL.exec((item?.["type"] === type && text(item["image_url"])) || "")
-    const mimeType = found?.[1]
-    if (found === null || mimeType === undefined) continue
-    images.push({ data: found.input.slice(found[0].length), mimeType, type: "image" })
+    const url = (item?.["type"] === type && text(item["image_url"])) || ""
+    const end = url.indexOf(";")
+    const mime = url.slice("data:".length, end)
+    if (mime === "" || mime.includes(",") || !url.startsWith(`data:${mime};base64,`)) continue
+    images.push({ data: url.slice(end + ";base64,".length), mimeType: mime, type: "image" })
   }
   return images.length === 0 ? {} : { images }
 }

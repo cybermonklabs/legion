@@ -13,6 +13,8 @@ const SIZE_DIGEST = "size:";
 const PIECE_SLACK_BYTES = 1024;
 const IMAGE_PIECE_CHARS =
   Math.floor((AGENT_STREAM_LIMITS.historyBytes - PIECE_SLACK_BYTES) / 4) * 4;
+const OMITTED_IMAGE = { omitted: true, type: "image" } as const;
+const NO_IMAGE = { type: "image" } as const;
 
 export interface ImagePlace {
   readonly tie: string;
@@ -129,13 +131,19 @@ function inlineImage(
   return checked === undefined ? null : { checked, mimeType };
 }
 
-export function sizedImage<Part>(
-  raw: Part
-): Part | { readonly type: "image"; readonly mimeType: string; readonly bytes: number } {
+export type SizedImage =
+  | { readonly type: "image"; readonly mimeType: string; readonly bytes: number }
+  | typeof OMITTED_IMAGE
+  | typeof NO_IMAGE;
+
+export function sizedImage(raw: unknown): SizedImage {
   const inline = inlineImage(raw);
-  if (inline === null) return raw;
-  const mimeType = structuredClone(inline.mimeType);
-  return { bytes: byteCount(inline.checked), mimeType, type: "image" };
+  const sized =
+    inline === null
+      ? recordedPicture(raw)
+      : { bytes: byteCount(inline.checked), mimeType: inline.mimeType };
+  if (sized === undefined) return pictureOf(raw, 0) === null ? OMITTED_IMAGE : NO_IMAGE;
+  return { bytes: sized.bytes, mimeType: structuredClone(sized.mimeType), type: "image" };
 }
 
 function dataOf(raw: unknown, digest: string): string | undefined {
@@ -171,9 +179,14 @@ function recordedPicture(raw: unknown): Picture | undefined {
     : undefined;
 }
 
+function isOmittedImage(raw: unknown): boolean {
+  const { omitted, type } = (raw ?? {}) as { readonly omitted?: unknown; readonly type?: unknown };
+  return type === "image" && omitted === true;
+}
+
 function pictureOf(raw: unknown, listed: number): Picture | null | undefined {
   const recorded = recordedPicture(raw);
-  if (recorded === undefined && !isImagePart(raw)) return undefined;
+  if (recorded === undefined && !isImagePart(raw) && !isOmittedImage(raw)) return undefined;
   if (listed === AGENT_STREAM_LIMITS.images) return null;
   if (recorded !== undefined) return recorded;
   const inline = inlineImage(raw);

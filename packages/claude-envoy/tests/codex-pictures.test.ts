@@ -41,19 +41,22 @@ function line(ms: number, type: string, payload: object): string {
 
 const dataUrl = (data: string): string => `data:image/png;base64,${data}`
 
+const sentParts = (sent: readonly Sent[], type: string) =>
+  sent.map(({ data, mimeType = "image/png" }) => ({
+    image_url: `data:${mimeType};base64,${data}`,
+    type,
+  }))
+
 const TURN = line(0, "turn_context", {
   cwd: "/work/proj",
   model: "standin-model",
   turn_id: "turn-1",
 })
 
-function promptLines(id: string, ms: number, words: string, data: string): string {
+function promptLines(id: string, ms: number, words: string, sent: readonly Sent[]): string {
   return (
     line(ms, "response_item", {
-      content: [
-        { text: words, type: "input_text" },
-        { image_url: dataUrl(data), type: "input_image" },
-      ],
+      content: [{ text: words, type: "input_text" }, ...sentParts(sent, "input_image")],
       id: `${id}-input`,
       internal_chat_message_metadata_passthrough: {
         content_item_kinds: ["user.text", "user.image"],
@@ -63,10 +66,7 @@ function promptLines(id: string, ms: number, words: string, data: string): strin
     }) +
     line(ms + 1, "event_msg", {
       item: {
-        content: [
-          { text: words, text_elements: [], type: "text" },
-          { image_url: dataUrl(data), type: "image" },
-        ],
+        content: [{ text: words, text_elements: [], type: "text" }, ...sentParts(sent, "image")],
         id,
         type: "UserMessage",
       },
@@ -109,7 +109,7 @@ function reply(index: number, words = `Reply ${index}.`): string {
 
 function pictureLines(ms: number): string {
   return (
-    promptLines("picture", ms, "Look at this", SCREEN) +
+    promptLines("picture", ms, "Look at this", [{ data: SCREEN }]) +
     callLine(CALL, ms + 2) +
     outputLine(CALL, ms + 3, ICON)
   )
@@ -316,7 +316,9 @@ test("a picture of an earlier page answers from its own line of the rollout, and
     const cursor = messageImages(page, "picture")?.[0]?.cursor ?? ""
 
     const read = await bytesRead(() => expectPictures(live.bytesOf, page))
-    const pictureLine = Buffer.byteLength(promptLines("picture", 100, "Look at this", SCREEN))
+    const pictureLine = Buffer.byteLength(
+      promptLines("picture", 100, "Look at this", [{ data: SCREEN }]),
+    )
     expect((await stat(path)).size).toBeGreaterThan(4 * pictureLine)
     expect(read).toBeGreaterThan(SCREEN.length)
     expect(read).toBeLessThan(2 * pictureLine + 64 * 1024)
@@ -383,44 +385,7 @@ test("a tool result that fails after it was drawn keeps its picture, and its byt
   }
 })
 
-interface HeapSnapshot {
-  readonly snapshot: {
-    readonly meta: {
-      readonly node_fields: readonly string[]
-      readonly node_types: readonly [readonly string[], ...unknown[]]
-      readonly edge_fields: readonly string[]
-    }
-  }
-  readonly nodes: readonly number[]
-  readonly edges: readonly number[]
-  readonly strings: readonly string[]
-}
-
-function dataUrlHolders(): string[] {
-  Bun.gc(true)
-  const heap = JSON.parse(Bun.generateHeapSnapshot("v8")) as HeapSnapshot
-  const { edge_fields: edgeFields, node_fields: fields, node_types: types } = heap.snapshot.meta
-  const field = (at: number, name: string) => heap.nodes[at + fields.indexOf(name)] ?? 0
-  const labelOf = (at: number) =>
-    `${types[0][field(at, "type")]}:${heap.strings[field(at, "name")]?.slice(0, 24)}`
-  const urls = new Set<number>()
-  for (let at = 0; at < heap.nodes.length; at += fields.length) {
-    const label = heap.strings[field(at, "name")] ?? ""
-    if (label.startsWith("data:") && field(at, "self_size") >= SCREEN.length) urls.add(at)
-  }
-  const holders: string[] = []
-  let edge = 0
-  for (let at = 0; at < heap.nodes.length; at += fields.length) {
-    for (let index = 0; index < field(at, "edge_count"); index += 1) {
-      const to = heap.edges[edge + edgeFields.indexOf("to_node")] ?? -1
-      if (urls.has(to) && labelOf(at) !== "object:GlobalObject") holders.push(labelOf(at))
-      edge += edgeFields.length
-    }
-  }
-  return holders
-}
-
-test("the live view keeps no picture bytes: a recent row's pictures come from its rollout line, and no row holds a data URL", async () => {
+test("the live view keeps no picture bytes: a recent row's pictures come from its rollout line", async () => {
   const path = await rolloutFile(TURN + pictureLines(10))
   const live = viewer(path)
   try {
@@ -428,7 +393,6 @@ test("the live view keeps no picture bytes: a recent row's pictures come from it
     const frames = (await live.replay()).frames
     const read = await bytesRead(() => expectPictures(live.bytesOf, frames))
     expect(read).toBeGreaterThan(SCREEN.length + ICON.length)
-    expect(dataUrlHolders()).toEqual([])
   } finally {
     await live.stop()
   }
@@ -493,13 +457,7 @@ function sentLine(ms: number, sent: readonly Sent[]): string {
   return line(ms, "response_item", {
     call_id: CALL,
     id: `fco_${CALL}`,
-    output: [
-      { text: "Shots.", type: "input_text" },
-      ...sent.map(({ data, mimeType = "image/png" }) => ({
-        image_url: `data:${mimeType};base64,${data}`,
-        type: "input_image",
-      })),
-    ],
+    output: [{ text: "Shots.", type: "input_text" }, ...sentParts(sent, "input_image")],
     type: "function_call_output",
   })
 }
@@ -566,6 +524,143 @@ test.each(Object.entries(FORMS))(
       await expectForm("restart", restarted.bytesOf, await earlierResult(restarted), form)
     } finally {
       await restarted.stop()
+    }
+  },
+)
+
+interface HeapSnapshot {
+  readonly snapshot: {
+    readonly meta: {
+      readonly node_fields: readonly string[]
+      readonly node_types: readonly [readonly string[], ...unknown[]]
+      readonly edge_fields: readonly string[]
+    }
+  }
+  readonly nodes: readonly number[]
+  readonly edges: readonly number[]
+  readonly strings: readonly string[]
+}
+
+const HEAP_MARK = Buffer.from("a picture in the heap")
+
+function forgetLastRegexInput(): void {
+  ;/x/u.exec("x")
+}
+
+function picturesAlive(): string[] {
+  forgetLastRegexInput()
+  Bun.gc(true)
+  const heap = JSON.parse(Bun.generateHeapSnapshot("v8")) as HeapSnapshot
+  const { edge_fields: edgeFields, node_fields: fields, node_types: types } = heap.snapshot.meta
+  const field = (at: number, name: string) => heap.nodes[at + fields.indexOf(name)] ?? 0
+  const labelOf = (at: number) =>
+    `${types[0][field(at, "type")]}:${heap.strings[field(at, "name")]?.slice(0, 24)}`
+  const mark = HEAP_MARK.toString("base64")
+  const alive = new Map<number, string[]>()
+  for (let at = 0; at < heap.nodes.length; at += fields.length) {
+    const big = field(at, "self_size") > 64 * 1024
+    if (big && heap.strings[field(at, "name")]?.includes(mark)) alive.set(at, [])
+  }
+  let edge = 0
+  for (let at = 0; at < heap.nodes.length; at += fields.length) {
+    for (let index = 0; index < field(at, "edge_count"); index += 1) {
+      alive.get(heap.edges[edge + edgeFields.indexOf("to_node")] ?? -1)?.push(labelOf(at))
+      edge += edgeFields.length
+    }
+  }
+  return [...alive].map(([at, holders]) => `${labelOf(at)} held by ${holders.join(", ")}`)
+}
+
+const large = (seed: number, bytes: number): string => {
+  const picture = Buffer.alloc(bytes, seed)
+  HEAP_MARK.copy(picture)
+  return picture.toString("base64")
+}
+
+const wrapped = (data: string): string =>
+  Array.from({ length: Math.ceil(data.length / 76) }, (_, index) =>
+    data.slice(index * 76, (index + 1) * 76),
+  ).join("\n")
+
+interface LargeForm {
+  readonly sent: () => readonly Sent[]
+  readonly shown: readonly number[]
+  readonly omitted: number
+}
+
+const MEGABYTE = 1_000_000
+
+const LARGE_FORMS: Readonly<Record<string, LargeForm>> = {
+  "a readable picture": {
+    omitted: 0,
+    sent: () => [{ data: large(1, MEGABYTE) }],
+    shown: [MEGABYTE],
+  },
+  "a picture wrapped with line breaks": {
+    omitted: 0,
+    sent: () => [{ data: wrapped(large(2, MEGABYTE)) }],
+    shown: [MEGABYTE],
+  },
+  "malformed data": { omitted: 1, sent: () => [{ data: `${large(3, MEGABYTE)}!` }], shown: [] },
+  "a type that is too long": {
+    omitted: 1,
+    sent: () => [
+      {
+        data: large(4, MEGABYTE),
+        mimeType: `image/${"x".repeat(AGENT_STREAM_LIMITS.imageTypeChars)}`,
+      },
+    ],
+    shown: [],
+  },
+  "17 pictures": {
+    omitted: 1,
+    sent: () =>
+      Array.from({ length: AGENT_STREAM_LIMITS.images + 1 }, (_, index) => ({
+        data: large(10 + index, 60_001),
+      })),
+    shown: Array.from({ length: AGENT_STREAM_LIMITS.images }, () => 60_001),
+  },
+}
+
+type Listing = { readonly images?: readonly AgentStreamImage[]; readonly imagesOmitted?: number }
+
+const listing = (found: Listing | undefined) => ({
+  bytes: found?.images?.map(({ bytes }) => bytes) ?? [],
+  omitted: found?.imagesOmitted ?? 0,
+})
+
+test.each(Object.entries(LARGE_FORMS))(
+  "a prompt and a tool result with %s of about 1 MB list it as before, and no string of it is alive after the draw or after the rows left the ring",
+  async (_label, form) => {
+    const path = await rolloutFile(
+      TURN +
+        promptLines("large", 10, "Look at this", form.sent()) +
+        callLine(CALL, 12, "screenshot") +
+        sentLine(13, form.sent()),
+    )
+    const live = viewer(path)
+    try {
+      await live.start()
+      const { frames } = await live.replay()
+      const prompt = frames.findLast(
+        (each) => each.kind === "message" && each.message.id === "large",
+      )
+      const expected = { bytes: [...form.shown], omitted: form.omitted }
+      expect(listing(prompt?.kind === "message" ? prompt.message : undefined)).toEqual(expected)
+      expect(listing(resultOf(frames))).toEqual(expected)
+      expect(picturesAlive()).toEqual([])
+      await appendFile(
+        path,
+        Array.from({ length: AGENT_STREAM_LIMITS.historyMessages }, (_, index) =>
+          reply(index),
+        ).join(""),
+      )
+      await live.read()
+      await until("the rows leave the ring", async () => !resultOf((await live.replay()).frames))
+      expect(picturesAlive()).toEqual([])
+      expect(live.warnings).toEqual([])
+    } finally {
+      await live.stop()
     }
   },
 )
