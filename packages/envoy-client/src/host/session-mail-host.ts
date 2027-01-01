@@ -2016,6 +2016,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const overtaken = changedOnRelay(before, newId);
   if (overtaken !== undefined) await append({ kind: "native-session", payload: overtaken });
   const opened = await view();
+  let askedBefore = savedFollows(opened).asked;
   const { native, owed } = opened;
   slept = listGivenBack(opened);
   setup.opening.removeEventListener("abort", giveUp);
@@ -2063,8 +2064,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       }),
     saveAsked: (asked) =>
       inOrder(async () => {
-        const payload = changeOfNames(await view(), asked);
+        const payload = changeOfNames(await view(), asked, askedBefore);
         if (payload !== undefined) await append({ kind: "follow-change", payload });
+        askedBefore = asked;
       }),
     releaseRole: roles.release,
     tellGrant: roles.tellGrant,

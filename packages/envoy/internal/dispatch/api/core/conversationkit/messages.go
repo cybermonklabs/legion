@@ -83,6 +83,7 @@ func (s *Server) CreateStoredMessage(
 	delivery string,
 	connectedOnly bool,
 	actor model.Actor,
+	recovery *core.RecoveryHandle[core.MessageRecovery],
 ) (model.Message, *displaymodel.WriteAdvice, error) {
 	var status string
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
@@ -103,7 +104,10 @@ func (s *Server) CreateStoredMessage(
 		if err := plan.Queue(b); err != nil {
 			return err
 		}
-		return core.QueueRequestKeyRecovery(ctx, b, core.MessageRecovery{
+		if recovery == nil {
+			return nil
+		}
+		return recovery.Queue(ctx, b, core.MessageRecovery{
 			MessageID: plan.Message.ID, Delivery: plan.delivery, LiveView: input.LiveView,
 		})
 	}); err != nil {

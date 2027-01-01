@@ -124,7 +124,7 @@ func TestAPodIsFirstReadyOnlyOnceEachFactIsProven(t *testing.T) {
 	})
 	t.Run("no lease has no lease fact", func(t *testing.T) {
 		rig := newReceiverRig(t, testnats.URL(t), "first-ready-no-lease", "pod-only", nil, testReceiveTiming(), productionLeaseConfig())
-		rig.receiver.lease = nil
+		rig.receiver.lease.Store(nil)
 		if code, body := firstReadyHealthz(t, openHealthzDeps(t, rig.client, rig.receiver))(); code != http.StatusOK || body.Role != listenerwire.RoleStandby || body.Lease != listenerwire.LeaseUnavailable {
 			t.Fatalf("a no-lease standby was held unready or made active: %d %+v", code, body)
 		}

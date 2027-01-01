@@ -25,12 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
-// storetest.MainEagerBuilt, which makes both upgraded-from-main templates, and the shared prefix
-// they copy, before the tests.
+// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel).
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
-	os.Exit(storetest.MainEagerBuilt(m, upgradedFromMain8684184eTemplate, upgradedFromMain8e961bebTemplate))
+	os.Exit(storetest.Main(m))
 }
 
 // fingerprints is the fingerprint list a process holding setting (DISPATCH_SIGNING_KEY's form)

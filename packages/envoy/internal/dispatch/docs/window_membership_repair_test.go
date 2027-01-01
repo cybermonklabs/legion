@@ -123,6 +123,8 @@ func TestWindowMembershipRepairResumesAllKindsAndKeepsHeldOwnerDebt(t *testing.T
 	}
 }
 
+const eventsCausedByMigration = 20270101082900
+
 // TestWindowMembershipRepairEndsAfterTheOlderTriggersStop: a deployment may stop the older triggers while
 // owners still wait for the repair, and while one of its calls runs. The repair then finds texts that
 // the window writer put into embeddings before, and it must leave each window with its vector or in
@@ -132,6 +134,9 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.OpenThrough(t, 20261230225300)
+	if _, err := storetest.MigrateVersions(ctx, database, []int{eventsCausedByMigration}); err != nil {
+		t.Fatalf("add the column that this build's append of an event writes: %v", err)
+	}
 	totals, err := store.MigrationText(20270101132051)
 	if err != nil {
 		t.Fatal(err)

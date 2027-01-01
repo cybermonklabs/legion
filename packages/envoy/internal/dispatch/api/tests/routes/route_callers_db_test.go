@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -21,12 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func init() {
@@ -48,33 +47,28 @@ func init() {
 	callerRuleChecks.passes = append(callerRuleChecks.passes, passObserved)
 }
 
-func callerObserved(t *testing.T, run *callerRun, w *callerWorld, mount callerMount, kind capturedCaller, send func() callerReply) callerReply {
+func callerObserved(t *testing.T, run *callerRun, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, kind callerfixture.CapturedCaller, send func() callerfixture.CallerReply) callerfixture.CallerReply {
 	t.Helper()
-	before := testserver.AuthCounts(t, w.registry)
+	before := testserver.AuthCounts(t, w.Registry)
 	reply := send()
-	want := w.observedAs(mount, kind)
-	if moved := testserver.AuthMoved(before, testserver.AuthCounts(t, w.registry)); !maps.Equal(moved, want) {
-		run.Fail(passObserved, "%s sent as %s was observed %v, want %v", mount.Name(), kind.id, moved, want)
+	want := callerWorldObservedAs(w, mount, kind)
+	if moved := testserver.AuthMoved(before, testserver.AuthCounts(t, w.Registry)); !maps.Equal(moved, want) {
+		run.Fail(passObserved, "%s sent as %s was observed %v, want %v", mount.Name(), kind.Id, moved, want)
 	} else {
 		run.Count(passObserved, fmt.Sprintf("observed %v", want))
 	}
 	return reply
 }
 
-func (w *callerWorld) observedAs(mount callerMount, kind capturedCaller) map[core.AuthCredentialForTest]int64 {
-	credential := kind.credential
-	if !mount.socket && mount.route.Caller.Kind == core.CallerNoneForTest && !slices.Contains([]core.AuthCredentialForTest{core.AuthPersonalTokenForTest, core.AuthBrokerTokenForTest, core.AuthServiceTokenForTest}, credential) {
+func callerWorldObservedAs(w *callerfixture.CallerWorld, mount callerfixture.CallerMount, kind callerfixture.CapturedCaller) map[core.AuthCredentialForTest]int64 {
+	credential := kind.Credential
+	if !mount.Socket && mount.Route.Caller.Kind == routing.CallerNone && !slices.Contains([]core.AuthCredentialForTest{core.AuthPersonalTokenForTest, core.AuthBrokerTokenForTest, core.AuthServiceTokenForTest}, credential) {
 		return map[core.AuthCredentialForTest]int64{}
 	}
-	if _, behindProxy := w.deps.Identity.(identity.IAPIdentity); credential == core.AuthIAPForTest && !behindProxy {
+	if _, behindProxy := w.Deps.Identity.(identity.IAPIdentity); credential == core.AuthIAPForTest && !behindProxy {
 		credential = core.AuthNoneForTest
 	}
 	return map[core.AuthCredentialForTest]int64{credential: 1}
-}
-
-func (mount callerMount) CodeName(code apicode.Code) string {
-	name, _, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(mount.route), code)
-	return name
 }
 
 type callerCredential struct {
@@ -85,25 +79,25 @@ type callerCredential struct {
 	named, unread            string
 }
 
-func (w *callerWorld) credentialOf(t *testing.T, mount callerMount, kind capturedCaller, built callerBuilt) callerCredential {
+func callerWorldCredentialOf(w *callerfixture.CallerWorld, t *testing.T, mount callerfixture.CallerMount, kind callerfixture.CapturedCaller, built callerfixture.CallerBuilt) callerCredential {
 	t.Helper()
-	call, resolves := w.callOf(t, mount, kind, built.send, built.target)
+	call, resolves := callerWorldCallOf(w, t, mount, kind, built.Send, built.Target)
 	if !resolves {
 		return callerCredential{}
 	}
 	credential := callerCredential{resolves: true, person: call.Holds(model.ScopePerson), hidden: call.hidden, session: requestkit.ProvesControllerSessionForTest(call.actor)}
 	credential.admission = call.admission(w, mount)
-	asked := kind.present(t, w, built.send.rekeyed(), built.target)
-	credential.unread = w.leavesTheCallerUnread(mount, asked)
+	asked := kind.Present(t, w, callerSendRekeyed(built.Send), built.Target)
+	credential.unread = callerWorldLeavesTheCallerUnread(w, mount, asked)
 	if credential.unread == "" {
 		credential.named = usecases.CallerHeaderValueForTest(access.MeOfForTest(asked, call.actor, call.human))
 	}
 	for name, value := range call.path {
 		asked.SetPathValue(name, value)
 	}
-	route := mount.route
-	if mount.socket {
-		route = *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: mount.method, Pattern: mount.pattern, Caller: mount.rule()}})
+	route := mount.Route
+	if mount.Socket {
+		route = *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: mount.Method, Pattern: mount.Pattern, Caller: callerMountRule(mount)}})
 	}
 	if core.ApiRouteDecodedForTest(route) {
 		decoded, err := api.DecodeV2RequestForTest(asked, route)
@@ -113,88 +107,88 @@ func (w *callerWorld) credentialOf(t *testing.T, mount callerMount, kind capture
 		}
 		asked = decoded
 	}
-	credential.ruleAdmission = callerExpect(callerRuleAdmits(w.served, route, asked, call.actor, call.human))
+	credential.ruleAdmission = callerExpect(callerRuleAdmits(w.Served, route, asked, call.actor, call.human))
 	return credential
 }
 
 var limitedTokenRefusals = []apicode.Code{apicode.ReadOnlyToken, apicode.AsOfTokenNotServed, apicode.ResultsOnlyToken, apicode.ApproveOnlyToken, apicode.DeploysOnlyToken}
 
-func (mount callerMount) routerRefusal(reply callerReply, credential callerCredential) (string, bool) {
+func callerMountRouterRefusal(mount callerfixture.CallerMount, reply callerfixture.CallerReply, credential callerCredential) (string, bool) {
 	switch {
-	case !credential.resolves && reply.status == http.StatusUnauthorized:
+	case !credential.resolves && reply.Status == http.StatusUnauthorized:
 		return "a credential that does not resolve, 401", true
 	case !credential.resolves:
 		return "", false
-	case reply.status == http.StatusConflict && reply.code == mount.CodeName(apicode.LoginChanged):
-		return "the login check of a write, 409 " + reply.code, true
-	case reply.status == http.StatusForbidden && reply.code == mount.CodeName(apicode.SignInRequired):
-		return "the sign-in check of a write, 403 " + reply.code, true
-	case reply.status == http.StatusForbidden && reply.code == mount.CodeName(apicode.ApproveOnlyToken) && mount.route.ApproveOnly:
-		return "the approve-only gate of a state or an ask's kind, 403 " + reply.code, false
-	case reply.status == http.StatusForbidden && slices.ContainsFunc(limitedTokenRefusals, func(code apicode.Code) bool { return reply.code == mount.CodeName(code) }):
-		return "the limited-token gate, 403 " + reply.code, true
+	case reply.Status == http.StatusConflict && reply.Code == mount.CodeName(apicode.LoginChanged):
+		return "the login check of a write, 409 " + reply.Code, true
+	case reply.Status == http.StatusForbidden && reply.Code == mount.CodeName(apicode.SignInRequired):
+		return "the sign-in check of a write, 403 " + reply.Code, true
+	case reply.Status == http.StatusForbidden && reply.Code == mount.CodeName(apicode.ApproveOnlyToken) && mount.Route.ApproveOnly:
+		return "the approve-only gate of a state or an ask's kind, 403 " + reply.Code, false
+	case reply.Status == http.StatusForbidden && slices.ContainsFunc(limitedTokenRefusals, func(code apicode.Code) bool { return reply.Code == mount.CodeName(code) }):
+		return "the limited-token gate, 403 " + reply.Code, true
 	}
-	if refusal, own := mount.refusedByRule(reply, credential); refusal != "" {
+	if refusal, own := callerMountRefusedByRule(mount, reply, credential); refusal != "" {
 		return refusal, !own || credential.admission != callerRefusesLate
 	}
 	switch {
-	case reply.status != http.StatusForbidden:
-	case reply.code == mount.CodeName(apicode.ProjectScope) || reply.code == mount.CodeName(apicode.ProjectScopeDeployment):
-		return "the project check, 403 " + reply.code, false
-	case reply.code == mount.CodeName(apicode.RestrictedMember):
-		return "the sight gate, 403 " + reply.code, false
+	case reply.Status != http.StatusForbidden:
+	case reply.Code == mount.CodeName(apicode.ProjectScope) || reply.Code == mount.CodeName(apicode.ProjectScopeDeployment):
+		return "the project check, 403 " + reply.Code, false
+	case reply.Code == mount.CodeName(apicode.RestrictedMember):
+		return "the sight gate, 403 " + reply.Code, false
 	}
 	return "", false
 }
 
-func (mount callerMount) refusedByRule(reply callerReply, credential callerCredential) (string, bool) {
-	rule := mount.rule()
+func callerMountRefusedByRule(mount callerfixture.CallerMount, reply callerfixture.CallerReply, credential callerCredential) (string, bool) {
+	rule := callerMountRule(mount)
 	switch {
-	case reply.status == http.StatusUnauthorized && mount.socket && mount.pattern == api.DocumentSocketPathForTest.Pattern() && credential.admission != callerAdmits:
+	case reply.Status == http.StatusUnauthorized && mount.Socket && mount.Pattern == api.DocumentSocketPathForTest.Pattern() && credential.admission != callerAdmits:
 		return "the caller rule, 401", false
-	case reply.status != http.StatusForbidden:
+	case reply.Status != http.StatusForbidden:
 		return "", false
 	}
 	switch {
-	case reply.code == mount.CodeName(apicode.OAuthScopeRequired) && requestkit.CallerRuleAlternativeForTest(rule) == core.ControllerRuleForTest && credential.session:
-		return "the caller rule's controller gate, 403 " + reply.code + " of a scope it needs", true
-	case reply.code == mount.CodeName(apicode.OAuthScopeRequired):
+	case reply.Code == mount.CodeName(apicode.OAuthScopeRequired) && requestkit.CallerRuleAlternativeForTest(rule) == routing.ControllerRule && credential.session:
+		return "the caller rule's controller gate, 403 " + reply.Code + " of a scope it needs", true
+	case reply.Code == mount.CodeName(apicode.OAuthScopeRequired):
 		for _, scope := range requestkit.CallerRuleScopesForTest(rule) {
-			if reply.challenge == core.InsufficientScopeChallengeForTest(scope) {
-				return "the caller rule, 403 " + reply.code + " of a scope it needs", false
+			if reply.Challenge == core.InsufficientScopeChallengeForTest(scope) {
+				return "the caller rule, 403 " + reply.Code + " of a scope it needs", false
 			}
 		}
-	case reply.code == mount.CodeName(apicode.SessionScope) && rule.Kind == core.CallerOwnSessionForTest:
-		return "the caller rule, 403 " + reply.code, false
+	case reply.Code == mount.CodeName(apicode.SessionScope) && rule.Kind == routing.CallerOwnSession:
+		return "the caller rule, 403 " + reply.Code, false
 	}
-	if code := core.CallerRuleRefusalCodeForTest(rule); !code.IsZero() && reply.code == mount.CodeName(code) {
+	if code := core.CallerRuleRefusalCodeForTest(rule); !code.IsZero() && reply.Code == mount.CodeName(code) {
 		if credential.admission == callerAdmits {
 			return "", false
 		}
-		return "the caller rule, its own 403 " + reply.code, true
+		return "the caller rule, its own 403 " + reply.Code, true
 	}
-	if reply.code == mount.CodeName(apicode.OAuthScopeRequired) && rule.Kind == core.CallerPersonalCredentialForTest &&
-		reply.challenge == core.InsufficientScopeChallengeForTest(model.ScopePerson) && credential.admission != callerAdmits {
-		return "the caller rule, 403 " + reply.code + " of the person scope its late part needs", true
+	if reply.Code == mount.CodeName(apicode.OAuthScopeRequired) && rule.Kind == routing.CallerPersonalCredential &&
+		reply.Challenge == core.InsufficientScopeChallengeForTest(model.ScopePerson) && credential.admission != callerAdmits {
+		return "the caller rule, 403 " + reply.Code + " of the person scope its late part needs", true
 	}
-	if reply.code == mount.CodeName(apicode.IssueCreateScopeRequired) && rule.Kind == core.CallerProjectDaemonForTest &&
-		reply.challenge == core.InsufficientScopeChallengeForTest(model.ScopeIssueCreate) && credential.admission != callerAdmits {
-		return "the caller rule, 403 " + reply.code + " of the issue-create scope its late part needs", true
+	if reply.Code == mount.CodeName(apicode.IssueCreateScopeRequired) && rule.Kind == routing.CallerProjectDaemon &&
+		reply.Challenge == core.InsufficientScopeChallengeForTest(model.ScopeIssueCreate) && credential.admission != callerAdmits {
+		return "the caller rule, 403 " + reply.Code + " of the issue-create scope its late part needs", true
 	}
 	return "", false
 }
 
-func (w *callerWorld) leavesTheCallerUnread(mount callerMount, asked *http.Request) string {
-	presents, _ := w.served.CredentialOf(asked)
+func callerWorldLeavesTheCallerUnread(w *callerfixture.CallerWorld, mount callerfixture.CallerMount, asked *http.Request) string {
+	presents, _ := w.Served.CredentialOf(asked)
 	switch presents {
 	case core.CredentialBrokerToken, core.CredentialPersonalTokenForTest:
 		return ""
 	case core.CredentialSharedTokenForTest, core.CredentialServiceToken:
-		if mount.socket && mount.pattern == core.DocumentSocketPatternForTest {
+		if mount.Socket && mount.Pattern == core.DocumentSocketPatternForTest {
 			return "the document socket refuses the kind of token before it resolves one"
 		}
 	}
-	if mount.rule().Kind == core.CallerNoneForTest {
+	if callerMountRule(mount).Kind == routing.CallerNone {
 		return "a route that admits no credential reads no sign-in, shared token or service token"
 	}
 	return ""
@@ -207,44 +201,44 @@ type callerVerified struct {
 
 func (i callerVerified) Principal(r *http.Request, email string) (auth.Principal, bool, error) {
 	if email == i.login {
-		return auth.Principal{Issuer: callerPrincipal.Issuer, Subject: "callers-subject-" + email}, true, nil
+		return auth.Principal{Issuer: callerfixture.CallerPrincipal.Issuer, Subject: "callers-subject-" + email}, true, nil
 	}
 	return i.PrincipalIdentity.Principal(r, email)
 }
 
-func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount, kind capturedCaller, built callerBuilt, want callerReply) {
+func callerJudge(t *testing.T, run *callerRun, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, kind callerfixture.CapturedCaller, built callerfixture.CallerBuilt, want callerfixture.CallerReply) {
 	t.Helper()
-	rule := mount.rule()
-	row := callerAnswer{Method: mount.method, Pattern: mount.pattern, Caller: kind.id,
-		Hooks: callerSetting(w.server.hooks), IssueCreateScope: w.server.issueCreateScopeSetting(), Projects: w.server.projectsSetting()}
+	rule := callerMountRule(mount)
+	row := callerAnswer{Method: mount.Method, Pattern: mount.Pattern, Caller: kind.Id,
+		Hooks: callerfixture.CallerSetting(w.Server.Hooks), IssueCreateScope: callerServerIssueCreateScopeSetting(w.Server), Projects: callerServerProjectsSetting(w.Server)}
 	where := row.where()
 	var probed struct {
 		sent  bool
-		reply callerReply
+		reply callerfixture.CallerReply
 		ran   int
 		key   string
 	}
-	probe := func() (callerReply, int, string) {
+	probe := func() (callerfixture.CallerReply, int, string) {
 		if !probed.sent {
-			request := kind.present(t, w, built.send.rekeyed(), built.target)
+			request := kind.Present(t, w, callerSendRekeyed(built.Send), built.Target)
 			probed.sent, probed.key = true, request.Header.Get(contracts.IdempotencyKeyHeader)
 			probed.reply, probed.ran = w.Probe(t, mount, request)
 		}
 		return probed.reply, probed.ran, probed.key
 	}
-	if usecases.KeyedMethodForTest(mount.route) && want.status >= http.StatusBadRequest {
+	if usecases.KeyedMethodForTest(mount.Route) && want.Status >= http.StatusBadRequest {
 		reply, ran, key := probe()
 		switch {
 		case key == "":
-		case rule.Kind == core.CallerResultSupersession && want.code == mount.CodeName(apicode.ResultSupersessionForbidden):
-			if ran != 0 || !want.namesKey || !reply.namesKey || !w.noRequestKeyRow(t, built.sentKey) || !w.noRequestKeyRow(t, key) {
+		case rule.Kind == routing.CallerResultSupersession && want.Code == mount.CodeName(apicode.ResultSupersessionForbidden):
+			if ran != 0 || !want.NamesKey || !reply.NamesKey || !callerWorldNoRequestKeyRow(w, t, built.SentKey) || !callerWorldNoRequestKeyRow(w, t, key) {
 				run.Fail(passGate, "%s: the supersession refusal ran its handler %d times or failed to echo the key without storing it. Router answered %s and route chain answered %s",
 					where, ran, want, reply)
 			} else {
 				run.Count(passGate, "a supersession refusal echoes the key and leaves no row")
 			}
 		case ran == 0:
-			if !w.keyless(t, want, built.sentKey) || !w.keyless(t, reply, key) {
+			if !callerWorldKeyless(w, t, want, built.SentKey) || !callerWorldKeyless(w, t, reply, key) {
 				run.Fail(passGate, "%s: the router refuses it, %s, and its refusal through the route's own chain, %s, names a key or leaves a row under the key its request sent",
 					where, want, reply)
 			} else {
@@ -252,16 +246,16 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 			}
 		}
 	}
-	credential := w.credentialOf(t, mount, kind, built)
+	credential := callerWorldCredentialOf(w, t, mount, kind, built)
 	switch {
-	case want.caller != credential.named:
-		run.Fail(passNamed, "%s answered %s and names the caller %q, want %q", where, want, want.caller, credential.named)
+	case want.Caller != credential.named:
+		run.Fail(passNamed, "%s answered %s and names the caller %q, want %q", where, want, want.Caller, credential.named)
 	case credential.unread != "":
 		run.Count(passNamed, "names none: "+credential.unread)
-	case want.caller == "":
+	case want.Caller == "":
 		run.Count(passNamed, "names none: no caller resolves")
-	case want.status >= http.StatusBadRequest:
-		run.Count(passNamed, fmt.Sprintf("a refusal or an error that names its caller, %d %s", want.status, want.code))
+	case want.Status >= http.StatusBadRequest:
+		run.Count(passNamed, fmt.Sprintf("a refusal or an error that names its caller, %d %s", want.Status, want.Code))
 	default:
 		run.Count(passNamed, "an answer that names its caller")
 	}
@@ -286,32 +280,32 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 			}
 		}
 	}
-	if credential.hidden && credential.admission != callerAdmits && strings.Contains(mount.pattern, "{id}") {
-		id := mount.pathValue(built.send.target, "{id}")
-		missing := built.send.rekeyed()
-		missing.target = strings.Replace(missing.target, id, uuid.NewString(), 1)
-		request := kind.present(t, w, missing, built.target)
+	if credential.hidden && credential.admission != callerAdmits && strings.Contains(mount.Pattern, "{id}") {
+		id := mount.PathValue(built.Send.Target, "{id}")
+		missing := callerSendRekeyed(built.Send)
+		missing.Target = strings.Replace(missing.Target, id, uuid.NewString(), 1)
+		request := kind.Present(t, w, missing, built.Target)
 		key := request.Header.Get(contracts.IdempotencyKeyHeader)
 		switch reply := w.Send(t, mount, request); {
 		case reply != want:
-			run.Fail(passGate, "%s: on a row the caller does not see it was answered %s, and on one nobody holds (%s) %s", where, want.withCaller(), missing.target, reply.withCaller())
-		case usecases.KeyedMethodForTest(mount.route) && !w.keyless(t, reply, key):
-			run.Fail(passGate, "%s: on a row nobody holds (%s) it was answered %s and left a row under the key its request sent", where, missing.target, reply)
+			run.Fail(passGate, "%s: on a row the caller does not see it was answered %s, and on one nobody holds (%s) %s", where, callerReplyWithCaller(want), missing.Target, callerReplyWithCaller(reply))
+		case usecases.KeyedMethodForTest(mount.Route) && !callerWorldKeyless(w, t, reply, key):
+			run.Fail(passGate, "%s: on a row nobody holds (%s) it was answered %s and left a row under the key its request sent", where, missing.Target, reply)
 		default:
 			run.Count(passGate, "a hidden row answered as a missing one, "+requestkit.CallerKindNameForTest(rule.Kind))
 		}
 	}
-	refused := want.status == http.StatusUnauthorized || want.status == http.StatusForbidden ||
-		want.status == http.StatusConflict && want.code == mount.CodeName(apicode.LoginChanged)
+	refused := want.Status == http.StatusUnauthorized || want.Status == http.StatusForbidden ||
+		want.Status == http.StatusConflict && want.Code == mount.CodeName(apicode.LoginChanged)
 	if !refused {
 		run.Count(passGate, "no refusal of a caller, not judged")
 		return
 	}
-	refusal, early := mount.routerRefusal(want, credential)
+	refusal, early := callerMountRouterRefusal(mount, want, credential)
 	if refusal == "" {
 		vary := callerVary{w: w, mount: mount, kind: kind, built: built, sent: &callerSent{}}
-		if entry, check, listed := mount.valueCheck(want); listed {
-			if credential.hidden && !w.server.public && !mount.hook {
+		if entry, check, listed := callerMountValueCheck(mount, want); listed {
+			if credential.hidden && !w.Server.Public && !mount.Hook {
 				run.Count(passGate, "a check of a request value, varied where the caller sees the ask its path names")
 				return
 			}
@@ -346,8 +340,8 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 			run.Count(passGate, maker+" check of a request value, answered "+answer+" once its value changes, "+check.check)
 			return
 		}
-		if entry, check, listed := mount.handlerCheck(want); listed {
-			if admitted := check.admit(t, vary); !admitted.succeeded() {
+		if entry, check, listed := callerMountHandlerCheck(mount, want); listed {
+			if admitted := check.admit(t, vary); !callerReplySucceeded(admitted) {
 				run.Fail(passGate, "%s: expected %s, which %s gives, and its admission control answered %s, want a 2xx",
 					where, want, check.check, admitted)
 				return
@@ -370,26 +364,26 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 	case ran > 0:
 		run.Fail(passGate, "%s: the base answered %s, %s, and the handler ran %d times through the route's own chain", where, want, refusal, ran)
 	case reply != want:
-		run.Fail(passGate, "%s: the base answered %s, %s, and the route's own chain answered %s", where, want.withCaller(), refusal, reply.withCaller())
+		run.Fail(passGate, "%s: the base answered %s, %s, and the route's own chain answered %s", where, callerReplyWithCaller(want), refusal, callerReplyWithCaller(reply))
 	}
 	run.Count(passGate, "refused by "+refusal)
-	if !early || !mount.whole {
+	if !early || !mount.Whole {
 		return
 	}
 	for _, spoil := range callerSpoils {
-		spoiled, applies := spoil.spoil(mount, built.send.rekeyed())
+		spoiled, applies := spoil.spoil(mount, callerSendRekeyed(built.Send))
 		if !applies {
 			continue
 		}
-		request := kind.present(t, w, spoiled, built.target)
+		request := kind.Present(t, w, spoiled, built.Target)
 		key := request.Header.Get(contracts.IdempotencyKeyHeader)
 		answer, ran := w.Probe(t, mount, request)
 		switch {
 		case ran > 0 || answer != want:
 			run.Fail(passMalformed, "%s with %s (%s %s): answered %s and ran its handler %d times, want %s, %s",
-				where, spoil.name, spoiled.method, spoiled.target, answer.withCaller(), ran, want.withCaller(), refusal)
-		case usecases.KeyedMethodForTest(mount.route) && !w.keyless(t, answer, key):
-			run.Fail(passMalformed, "%s with %s (%s %s): answered %s and left a row under the key its request sent", where, spoil.name, spoiled.method, spoiled.target, answer)
+				where, spoil.name, spoiled.Method, spoiled.Target, callerReplyWithCaller(answer), ran, callerReplyWithCaller(want), refusal)
+		case usecases.KeyedMethodForTest(mount.Route) && !callerWorldKeyless(w, t, answer, key):
+			run.Fail(passMalformed, "%s with %s (%s %s): answered %s and left a row under the key its request sent", where, spoil.name, spoiled.Method, spoiled.Target, answer)
 		}
 		run.Count(passMalformed, spoil.name+", "+requestkit.CallerKindNameForTest(rule.Kind))
 	}
@@ -397,26 +391,26 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 
 var callerSpoils = []struct {
 	name  string
-	spoil func(mount callerMount, send callerSend) (callerSend, bool)
+	spoil func(mount callerfixture.CallerMount, send callerfixture.CallerSend) (callerfixture.CallerSend, bool)
 }{
-	{name: "a query that does not decode", spoil: func(_ callerMount, send callerSend) (callerSend, bool) {
-		path, query, _ := strings.Cut(send.target, "?")
-		send.target = path + "?" + callerMalformedQuery
+	{name: "a query that does not decode", spoil: func(_ callerfixture.CallerMount, send callerfixture.CallerSend) (callerfixture.CallerSend, bool) {
+		path, query, _ := strings.Cut(send.Target, "?")
+		send.Target = path + "?" + callerMalformedQuery
 		if query != "" {
-			send.target += "&" + query
+			send.Target += "&" + query
 		}
 		return send, true
 	}},
-	{name: "a body that is no JSON", spoil: func(_ callerMount, send callerSend) (callerSend, bool) {
-		send.body, send.raw, send.contentType = nil, []byte(callerMalformedBody), "application/json"
+	{name: "a body that is no JSON", spoil: func(_ callerfixture.CallerMount, send callerfixture.CallerSend) (callerfixture.CallerSend, bool) {
+		send.Body, send.Raw, send.ContentType = nil, []byte(callerMalformedBody), "application/json"
 		return send, true
 	}},
-	{name: "path ids that name nothing", spoil: func(mount callerMount, send callerSend) (callerSend, bool) {
-		spoiled := mount.spoiledPath(send.target)
-		if spoiled == send.target {
+	{name: "path ids that name nothing", spoil: func(mount callerfixture.CallerMount, send callerfixture.CallerSend) (callerfixture.CallerSend, bool) {
+		spoiled := callerMountSpoiledPath(mount, send.Target)
+		if spoiled == send.Target {
 			return send, false
 		}
-		send.target = spoiled
+		send.Target = spoiled
 		return send, true
 	}},
 }
@@ -427,12 +421,12 @@ const callerMalformedBody = `{"zz`
 
 const callerSpoiledID = "zz-spoiled-0"
 
-func (mount callerMount) spoiledPath(target string) string {
-	facts := core.CallerKindFactsOfForTest(mount.rule().Kind)
+func callerMountSpoiledPath(mount callerfixture.CallerMount, target string) string {
+	facts := core.CallerKindFactsOfForTest(callerMountRule(mount).Kind)
 	decides := core.CallerKindFactsOwnSessionForTest(&facts) || core.CallerKindFactsPathForTest(&facts) == "session_id"
 	path, query, queried := strings.Cut(target, "?")
 	values := strings.Split(path, "/")
-	for at, segment := range strings.Split(mount.pattern, "/") {
+	for at, segment := range strings.Split(mount.Pattern, "/") {
 		if at >= len(values) || !strings.HasPrefix(segment, "{") || decides && segment == "{session_id}" {
 			continue
 		}
@@ -449,68 +443,22 @@ func (mount callerMount) spoiledPath(target string) string {
 	return spoiled
 }
 
-func (w *callerWorld) Probe(t *testing.T, mount callerMount, request *http.Request) (callerReply, int) {
+func callerWorldKeyless(w *callerfixture.CallerWorld, t *testing.T, reply callerfixture.CallerReply, key string) bool {
 	t.Helper()
-	ran := 0
-	counter := func(rw http.ResponseWriter, _ *http.Request) {
-		ran++
-		rw.WriteHeader(http.StatusNoContent)
-	}
-	mux := http.NewServeMux()
-	switch {
-	case !mount.socket:
-		route := mount.route
-		route.Handler = counter
-		if route.AuthorizeRequestKey != nil {
-			route.AuthorizeRequestKey = w.servedRoute(t, mount).AuthorizeRequestKey
-		}
-		mux.HandleFunc(mount.Name(), api.ServerRouteHandlerForTest(w.served, route))
-	case mount.pattern == core.LiveSocketPatternForTest:
-		mux.Handle(mount.Name(), api.ServerLiveSocketHandlerForTest(w.served, counter))
-	default:
-		mux.Handle(mount.Name(), api.ServerDocumentSocketHandlerForTest(w.served, callerProbedDocuments{DocumentSocketForTest: w.deps.Docs.(documents.DocumentSocketForTest), serve: counter}))
-	}
-	sent, key := request.Method+" "+request.URL.RequestURI(), request.Header.Get(contracts.IdempotencyKeyHeader)
-	response := httptest.NewRecorder()
-	mux.ServeHTTP(response, request)
-	return callerReplyOf(t, sent, response.Code, response.Result().Header, response.Body, key), ran
+	return !reply.NamesKey && callerWorldNoRequestKeyRow(w, t, key)
 }
 
-func (w *callerWorld) servedRoute(t *testing.T, mount callerMount) core.ApiRouteForTest {
-	t.Helper()
-	routes := api.ServerRoutesForTest(w.served)
-	at := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
-		return route.Method == mount.method && route.Pattern == mount.pattern
-	})
-	if at < 0 {
-		t.Fatalf("the served server mounts no %s", mount.Name())
-	}
-	return routes[at]
-}
-
-func (w *callerWorld) keyless(t *testing.T, reply callerReply, key string) bool {
-	t.Helper()
-	return !reply.namesKey && w.noRequestKeyRow(t, key)
-}
-
-func (w *callerWorld) noRequestKeyRow(t *testing.T, key string) bool {
+func callerWorldNoRequestKeyRow(w *callerfixture.CallerWorld, t *testing.T, key string) bool {
 	t.Helper()
 	if key == "" {
 		return true
 	}
 	var rows int
-	if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from request_keys where idempotency_key = $1`, key).Scan(&rows); err != nil {
+	if err := w.Database.Pool.QueryRow(context.Background(), `select count(*) from request_keys where idempotency_key = $1`, key).Scan(&rows); err != nil {
 		t.Fatalf("count the rows under the key %s: %v", key, err)
 	}
 	return rows == 0
 }
-
-type callerProbedDocuments struct {
-	documents.DocumentSocketForTest
-	serve http.HandlerFunc
-}
-
-func (d callerProbedDocuments) ServeHTTP(w http.ResponseWriter, r *http.Request) { d.serve(w, r) }
 
 func callerWitnesses() []callerWitness {
 	var witnesses []callerWitness

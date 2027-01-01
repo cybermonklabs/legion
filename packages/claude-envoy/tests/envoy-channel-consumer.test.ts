@@ -23,6 +23,8 @@ import { errors } from "@nats-io/nats-core"
 import type { ModCallArguments, ModEvent } from "../hooks/mod-protocol"
 import type { ClaudeRecordRuntime } from "../src/claude-record-delivery"
 import {
+  type ChannelNotifier,
+  claudeNotifier,
   claudeSessionNotifier,
   claudeTurnStopParts,
   type FindDurableEvent,
@@ -30,10 +32,11 @@ import {
   terminalNotifier,
 } from "../src/envoy-channel-server"
 import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
-import { modSession } from "../src/mod-session"
+import { type ModSession, modSession } from "../src/mod-session"
 import { takeWithdrawn } from "../src/recorded-user-turns"
 import { readReplayState, replayStateFile } from "../src/replay-state"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import { claimSessionNotice, removeSessionNotice, sessionNoticeFile } from "../src/session-state"
 import {
   createUserTurnRouter,
   type TellSession,
@@ -58,6 +61,7 @@ import {
 import { storedRow } from "./claude-stored-rows"
 import { NO_TRANSCRIPT } from "./no-transcript"
 import { isolatePaneEnvironment } from "./pane-environment"
+import { readSessionNoticeSync } from "./read-session-notice"
 
 isolatePaneEnvironment()
 
@@ -75,8 +79,6 @@ const STREAM = "stream-1"
 const ACCEPTED = "2026-09-30T00:00:01Z"
 
 const CONSUMER = consumerDelivery(SESSION, { streamID: STREAM })
-
-const RECEIVED_NOTHING = /receive[sd]? nothing/
 
 function peerMessage(
   label: string,
@@ -1124,7 +1126,7 @@ for (const refusal of [
   { status: 413, reason: "too_large" },
 ] as const) {
   // If this test fails because it is brittle, delete it.
-  test(`a registration refused ${refusal.status} ${refusal.reason} leaves the session running with one notice naming it, the next heartbeat asks again, and the accepted registration is told once`, async (optionsOn) => {
+  test(`a registration refused ${refusal.status} ${refusal.reason} leaves the session running, the outage is logged to stderr, the next heartbeat retries, the accepted registration restores delivery, and a second outage within the hour is logged on stderr alone`, async (optionsOn) => {
     const directory = scratchState()
     const nats = new FakeNats()
     const notifier = heldNotifier()
@@ -1141,6 +1143,12 @@ for (const refusal of [
         }),
       })
     })
+    const written: string[] = []
+    const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      written.push(String(chunk))
+      return true
+    })
+    const onStderr = (prefix: string) => written.filter((line) => line.startsWith(prefix)).length
     const session = await startChannelSession(
       optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
         connection: nats,
@@ -1149,25 +1157,29 @@ for (const refusal of [
         heartbeatMs: 10,
       }),
     )
-    const notices = () => notifier.written.filter((written) => written.eventId === undefined)
+    const notices = () => notifier.written.filter((w) => w.eventId === undefined)
     try {
       expect([...nats.subscriptions.keys()]).toEqual([CONSUMER.subject])
-      await waitFor(async () => notices().length === 1, "the notice")
-      expect(notices()[0]?.content).toContain(refusal.reason)
-      expect(notices()[0]?.content).toContain("Envoy inbound unavailable")
+      await waitFor(
+        async () => onStderr("envoy-channel: this session receives nothing (") === 1,
+        "the outage on stderr",
+      )
+      expect(written.some((line) => line.includes(refusal.reason))).toBe(true)
+      expect(notices()).toHaveLength(0)
 
       const asked = registrations.length
       await waitFor(async () => registrations.length >= asked + 2, "two more registrations")
-      expect(notices()).toHaveLength(1)
+      expect(notices()).toHaveLength(0)
 
       refusing = false
       const accepted = registrations.length
       await waitFor(async () => registrations.length > accepted, "the accepted registration")
-      await waitFor(async () => {
-        for (const write of notifier.pending) write.resolve()
-        return notices().length === 2
-      }, "the notice that the session receives again")
-      expect(notices()[1]?.content).toContain("Envoy inbound restored")
+      await waitFor(
+        async () => onStderr("envoy-channel: this session receives again") === 1,
+        "the restore on stderr",
+      )
+      expect(notices()).toHaveLength(0)
+
       const message = peerMessage("after-refusal")
       nats.emitRelay(SESSION, {
         subject: DIRECT,
@@ -1177,38 +1189,155 @@ for (const refusal of [
       })
       await waitFor(async () => {
         for (const write of notifier.pending) write.resolve()
-        return notifier.written.some((written) => written.eventId === message.id)
+        return notifier.written.some((w) => w.eventId === message.id)
       }, "the frame after the refusal")
+
       const after = registrations.length
       await waitFor(async () => registrations.length >= after + 2, "two more registrations")
-      expect(notices()).toHaveLength(2)
-
-      const restored = () =>
-        notices().filter((written) => written.content.includes("Envoy inbound restored"))
-      await waitFor(async () => {
-        for (const write of notifier.pending) write.resolve()
-        return restored().length === 1
-      }, "the restored notice")
-      const told = () =>
-        notices().filter((written) => written.content.includes("Envoy inbound unavailable"))
-      expect(told()).toHaveLength(1)
 
       refusing = true
-      await waitFor(async () => {
-        for (const write of notifier.pending) write.resolve()
-        return told().length === 2
-      }, "the second outage's notice")
+      await waitFor(
+        async () => onStderr("envoy-channel: this session receives nothing (") === 2,
+        "the second outage on stderr",
+      )
       refusing = false
-      await waitFor(async () => {
-        for (const write of notifier.pending) write.resolve()
-        return restored().length === 2
-      }, "the second restored notice")
+      await waitFor(
+        async () => onStderr("envoy-channel: this session receives again") === 2,
+        "the second restore on stderr",
+      )
+      for (const write of notifier.pending) write.resolve()
+      expect(notices()).toHaveLength(0)
     } finally {
       for (const write of notifier.pending) write.resolve()
       await session.shutdown()
+      stderr.mockRestore()
     }
   })
 }
+
+async function refusingSession(handoffPid?: number) {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const notifier = heldNotifier()
+  const identity = new SessionIdentity(SESSION, "/tmp")
+  const handoff = handoffPid === undefined ? undefined : sessionHandoffFile(directory, handoffPid)
+  if (handoff !== undefined) await writeSessionHandoff(handoff, SESSION)
+  let refusing = false
+  const { client, registrations } = listener((input) => {
+    if (!refusing) return { ...noInterest(input.sessionID), delivery: CONSUMER }
+    throw new EnvoyApiError({
+      method: "POST",
+      url: "http://127.0.0.1:4000/v1/interests/subscribe",
+      status: 503,
+      responseBody: JSON.stringify({
+        error: "the listener could not give this session a consumer",
+        reason: "consumer_error",
+      }),
+    })
+  })
+  const session = await startChannelSession(
+    sessionOptions(identity, directory, {
+      connection: nats,
+      notifier: notifier.notifier,
+      client,
+      heartbeatMs: 10,
+      ...(handoffPid === undefined ? {} : { handoffPid }),
+    }),
+  )
+  const notices = () => {
+    for (const write of notifier.pending) write.resolve()
+    return notifier.written.filter((written) => written.eventId === undefined)
+  }
+  const written: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    written.push(String(chunk))
+    return true
+  })
+  const onStderr = (line: string) => written.filter((chunk) => chunk.startsWith(line)).length
+  const flap = async () => {
+    const told = onStderr("envoy-channel: this session receives nothing (")
+    refusing = true
+    await waitFor(
+      async () => onStderr("envoy-channel: this session receives nothing (") > told,
+      "the outage on stderr",
+    )
+    const restored = onStderr("envoy-channel: this session receives again")
+    refusing = false
+    await waitFor(
+      async () => onStderr("envoy-channel: this session receives again") > restored,
+      "the restore on stderr",
+    )
+    notices()
+  }
+  const stop = async () => {
+    stderr.mockRestore()
+    for (const write of notifier.pending) write.resolve()
+    await session.shutdown()
+  }
+  return { identity, handoff, registrations, notices, written, onStderr, flap, stop }
+}
+
+test("three outage and recovery cycles across an hour advance each log the real cause on stderr, produce no hourly summary, and send no automatic transcript message", async () => {
+  const OUTAGE = "envoy-channel: this session receives nothing ("
+  const RESTORE = "envoy-channel: this session receives again"
+  const CAUSE = "the listener could not give this session a consumer (reason: consumer_error)"
+  const run = await refusingSession()
+  const start = Date.now()
+  try {
+    await run.flap()
+    await run.flap()
+    expect(run.notices()).toHaveLength(0)
+    expect(run.onStderr(OUTAGE)).toBe(2)
+    expect(run.onStderr(RESTORE)).toBe(2)
+    const outageLines = run.written.filter((l) => l.startsWith(OUTAGE))
+    expect(outageLines).toHaveLength(2)
+    for (const line of outageLines) expect(line).toContain(CAUSE)
+
+    setSystemTime(new Date(start + 61 * 60_000))
+    await run.flap()
+    expect(run.onStderr(OUTAGE)).toBe(3)
+    expect(run.onStderr(RESTORE)).toBe(3)
+    const allOutages = run.written.filter((l) => l.startsWith(OUTAGE))
+    expect(allOutages).toHaveLength(3)
+    for (const line of allOutages) expect(line).toContain(CAUSE)
+
+    const pairs = run.written.filter((l) => l.startsWith(OUTAGE) || l.startsWith(RESTORE))
+    expect(pairs).toHaveLength(6)
+    for (let i = 0; i < pairs.length; i++) {
+      expect(pairs[i]).toMatch(
+        i % 2 === 0 ? new RegExp(`^${OUTAGE.replace(/[()]/g, "\\$&")}`) : new RegExp(`^${RESTORE}`),
+      )
+    }
+
+    expect(run.written.some((l) => /times since/.test(l))).toBe(false)
+    expect(run.notices()).toHaveLength(0)
+  } finally {
+    setSystemTime()
+    await run.stop()
+  }
+})
+
+test("a session the handoff file moves to inside the hour of the session before's outage has its own first outage logged on stderr", async () => {
+  const run = await refusingSession(783)
+  const next = "ses_claude_after_clear"
+  try {
+    await run.flap()
+    expect(run.notices()).toHaveLength(0)
+
+    if (run.handoff === undefined) throw new Error("the row needs a handoff file")
+    await writeSessionHandoff(run.handoff, next)
+    await waitFor(
+      async () =>
+        run.identity.id === next && run.registrations.some((input) => input.sessionID === next),
+      "the registration under the new id",
+    )
+    await run.flap()
+    expect(run.onStderr("envoy-channel: this session receives nothing (")).toBeGreaterThanOrEqual(2)
+    expect(run.notices()).toHaveLength(0)
+  } finally {
+    await run.stop()
+  }
+})
 
 // If this test fails because it is brittle, delete it.
 test("(e) past the bound a bus-outage 503 is written to stderr as a registration not recorded for certain, and the accepted registration after it as one the listener recorded", async (optionsOn) => {
@@ -1246,26 +1375,31 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
     expect(notices()).toEqual([])
 
     setSystemTime(new Date(Date.now() + INBOUND_FIRST_OPEN_BOUND_MS + 1_000))
-    await waitFor(async () => notices().length === 1, "the notice")
-    expect(notices()[0]?.content).toMatch(/not record/i)
-    expect(notices()[0]?.status).toBe(true)
+    await waitFor(
+      async () =>
+        written.some((line) =>
+          line.includes("this session's registration is not recorded for certain"),
+        ),
+      "the unrecorded outage on stderr past the bound",
+    )
     expect(written).toContain(
       `envoy-channel: this session's registration is not recorded for certain (${unrecorded}), and the session registers again at every heartbeat\n`,
     )
+    expect(notices()).toHaveLength(0)
 
     refusing = false
-    await waitFor(async () => {
-      for (const write of notifier.pending) write.resolve()
-      return notices().length === 2
-    }, "the notice that the listener recorded a registration")
-    expect(notices()[1]?.content).toContain("Envoy inbound restored")
-    expect(notices()[1]?.content).toContain("The listener recorded a registration of this session")
-    expect(notices()[1]?.status).toBe(true)
-    expect(notices()[1]?.content).not.toMatch(RECEIVED_NOTHING)
+    await waitFor(
+      async () =>
+        written.some((line) =>
+          line.includes("the listener recorded a registration of this session"),
+        ),
+      "the recorded registration on stderr",
+    )
     expect(written).toContain(
       "envoy-channel: the listener recorded a registration of this session\n",
     )
     expect(written.filter((line) => /receives (nothing|again)/.test(line))).toEqual([])
+    expect(notices()).toHaveLength(0)
   } finally {
     setSystemTime()
     for (const write of notifier.pending) write.resolve()
@@ -1275,7 +1409,7 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
 })
 
 // If this test fails because it is brittle, delete it.
-test("a 503 repositories_unknown is told and written to stderr as GitHub topics withheld, each with what the session receives where the listener held its registration and where it held none, and the accepted registration after it as GitHub topics followed again", async (optionsOn) => {
+test("a 503 repositories_unknown writes a notice file and stderr as GitHub topics withheld, each with what the session receives where the listener held its registration and where it held none, and recovery is logged to stderr without a new notice file", async (optionsOn) => {
   const error =
     "the repositories of PRIV's issues could not be read, so no GitHub topic is followed now; register again shortly"
   const why = `${error} (reason: repositories_unknown)`
@@ -1305,19 +1439,20 @@ test("a 503 repositories_unknown is told and written to stderr as GitHub topics 
       heartbeatMs: 10,
     }),
   )
-  const notices = () => notifier.written.filter((write) => write.eventId === undefined)
+  const noticeFile = sessionNoticeFile(directory, SESSION)
   try {
-    await waitFor(async () => notices().length === 1, "the notice")
-    expect(notices()[0]?.content).toContain("Envoy GitHub topics withheld")
-    expect(notices()[0]?.content).toContain(why)
-    expect(notices()[0]?.status).toBeUndefined()
-    expect(notices()[0]?.content).toContain(
+    await waitFor(async () => readSessionNoticeSync(noticeFile) !== undefined, "the notice file")
+    const content = readSessionNoticeSync(noticeFile)
+    expect(content).toBeDefined()
+    expect(content).toContain("Envoy GitHub topics withheld")
+    expect(content).toContain(why)
+    expect(content).toContain(
       "If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it",
     )
-    expect(notices()[0]?.content).toContain(
+    expect(content).toContain(
       "If the listener held no registration of this session, the session receives nothing until a registration is accepted.",
     )
-    expect(notices()[0]?.content).not.toContain("Envoy inbound unavailable")
+    expect(content).not.toContain("Envoy inbound unavailable")
     expect(written).toContain(
       `envoy-channel: the listener follows none of this session's GitHub topics now (${why}); the session's other messages still reach it if the listener already held its registration, and none reach it until a registration is accepted if it held none; registering again every heartbeat\n`,
     )
@@ -1325,15 +1460,15 @@ test("a 503 repositories_unknown is told and written to stderr as GitHub topics 
     refusing = false
     await waitFor(async () => {
       for (const write of notifier.pending) write.resolve()
-      return notices().length === 2
-    }, "the notice that the listener follows the GitHub topics again")
-    expect(notices()[1]?.content).toContain("Envoy GitHub topics followed again")
-    expect(notices()[1]?.status).toBeUndefined()
-    expect(notices()[1]?.content).not.toContain("Envoy inbound restored")
+      return written.some((line) =>
+        line.includes("the listener follows this session's GitHub topics again"),
+      )
+    }, "the stderr recovery log")
     expect(written).toContain(
       "envoy-channel: the listener follows this session's GitHub topics again: a registration was accepted\n",
     )
-    expect(written.filter((line) => /receives (nothing|again)/.test(line))).toEqual([])
+    const notices = notifier.written.filter((write) => write.eventId === undefined)
+    expect(notices).toHaveLength(0)
   } finally {
     for (const write of notifier.pending) write.resolve()
     await session.shutdown()
@@ -1341,8 +1476,380 @@ test("a 503 repositories_unknown is told and written to stderr as GitHub topics 
   }
 })
 
+test("a refusal before GitHub loss still writes one notice per interruption to the affected session", async () => {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const notifier = heldNotifier()
+  let refusalCount = 0
+  let refusing = true
+  const { client } = listener(() => {
+    if (!refusing) return { ...noInterest(), delivery: CONSUMER }
+    refusalCount += 1
+    throw new EnvoyApiError({
+      method: "POST",
+      url: "http://127.0.0.1:4000/v1/interests/subscribe",
+      status: 503,
+      responseBody: JSON.stringify({
+        error: "the repositories of PRIV's issues could not be read",
+        reason: refusalCount === 1 ? "no_grant" : "repositories_unknown",
+      }),
+    })
+  })
+  const written: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    written.push(String(chunk))
+    return true
+  })
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: notifier.notifier,
+      client,
+      heartbeatMs: 10,
+    }),
+  )
+  const noticeFile = sessionNoticeFile(directory, SESSION)
+  try {
+    await waitFor(
+      async () => readSessionNoticeSync(noticeFile) !== undefined,
+      "the withheld notice file",
+    )
+    const content = readSessionNoticeSync(noticeFile)
+    expect(content).toContain("Envoy GitHub topics withheld")
+    expect(content).toContain("Check GitHub")
+    expect(refusalCount).toBeGreaterThanOrEqual(2)
+
+    refusing = false
+    await waitFor(async () => {
+      for (const write of notifier.pending) write.resolve()
+      return written.some((line) =>
+        line.includes("the listener follows this session's GitHub topics again"),
+      )
+    }, "the stderr recovery log")
+
+    const claim = claimSessionNotice(noticeFile)
+    if (claim !== undefined) await removeSessionNotice(claim.claimed)
+
+    refusing = true
+    refusalCount = 0
+    await waitFor(
+      async () => readSessionNoticeSync(noticeFile) !== undefined,
+      "one new notice file after re-refusal",
+    )
+    const secondContent = readSessionNoticeSync(noticeFile)
+    expect(secondContent).toContain("Envoy GitHub topics withheld")
+    expect(refusalCount).toBeGreaterThanOrEqual(2)
+  } finally {
+    for (const write of notifier.pending) write.resolve()
+    await session.shutdown()
+    stderr.mockRestore()
+  }
+})
+
+test("sendGithubWithheldOnce re-arms when the file write fails, so the next refusal episode writes again", async () => {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const notifier = heldNotifier()
+  const { client } = listener(() => {
+    throw new EnvoyApiError({
+      method: "POST",
+      url: "http://127.0.0.1:4000/v1/interests/subscribe",
+      status: 503,
+      responseBody: JSON.stringify({
+        error: "the repositories of PRIV's issues could not be read",
+        reason: "repositories_unknown",
+      }),
+    })
+  })
+  const stderrLines: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    stderrLines.push(String(chunk))
+    return true
+  })
+  const { writeFileSync, unlinkSync } = await import("node:fs")
+  const noticesPath = join(directory, "notices")
+  writeFileSync(noticesPath, "blocker")
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: notifier.notifier,
+      client,
+      heartbeatMs: 10,
+    }),
+  )
+  try {
+    await waitFor(
+      async () =>
+        stderrLines.some((line) =>
+          line.includes("the session could not be told that GitHub topics were withheld"),
+        ),
+      "the stderr write failure log after re-arm",
+    )
+    unlinkSync(noticesPath)
+
+    const noticeFile = sessionNoticeFile(directory, SESSION)
+    await waitFor(
+      async () => readSessionNoticeSync(noticeFile) !== undefined,
+      "the re-armed notice file after failure",
+    )
+    const content = readSessionNoticeSync(noticeFile)
+    expect(content).toContain("Envoy GitHub topics withheld")
+  } finally {
+    for (const write of notifier.pending) write.resolve()
+    await session.shutdown()
+    stderr.mockRestore()
+  }
+})
+
+test("githubWithheldViaNotifier delivers through the notifier and writes no notice file", async () => {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const notifier = heldNotifier()
+  let refusing = true
+  const { client } = listener(() => {
+    if (!refusing) return { ...noInterest(), delivery: CONSUMER }
+    throw new EnvoyApiError({
+      method: "POST",
+      url: "http://127.0.0.1:4000/v1/interests/subscribe",
+      status: 503,
+      responseBody: JSON.stringify({
+        error: "the repositories of PRIV's issues could not be read",
+        reason: "repositories_unknown",
+      }),
+    })
+  })
+  const written: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    written.push(String(chunk))
+    return true
+  })
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: notifier.notifier,
+      client,
+      heartbeatMs: 10,
+      githubWithheldViaNotifier: true,
+    }),
+  )
+  try {
+    await waitFor(async () => {
+      for (const write of notifier.pending) write.resolve()
+      return notifier.written.some(
+        (n) => n.content?.includes("Envoy GitHub topics withheld") === true,
+      )
+    }, "the withheld notice through the notifier")
+    const notices = notifier.written.filter((n) => n.eventId === undefined)
+    expect(notices).toHaveLength(1)
+    expect(notices[0]?.content).toContain("Envoy GitHub topics withheld")
+    expect(notices[0]?.status).toBe(true)
+    expect(notices[0]?.githubWithheld).toBe(true)
+    expect(notices[0]?.session).toBe(SESSION)
+    const noticeFile = sessionNoticeFile(directory, SESSION)
+    expect(readSessionNoticeSync(noticeFile)).toBeUndefined()
+
+    refusing = false
+    await waitFor(async () => {
+      for (const write of notifier.pending) write.resolve()
+      return written.some((line) =>
+        line.includes("the listener follows this session's GitHub topics again"),
+      )
+    }, "the stderr recovery log")
+    expect(notifier.written.filter((n) => n.eventId === undefined)).toHaveLength(1)
+  } finally {
+    for (const write of notifier.pending) write.resolve()
+    await session.shutdown()
+    stderr.mockRestore()
+  }
+})
+
+test("githubWithheldViaNotifier re-arms when the notifier rejects, and the next heartbeat delivers one notice", async () => {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  let rejectNotice = true
+  const delivered: string[] = []
+  const notifier: ChannelNotifier = {
+    async notification(notification) {
+      if (rejectNotice && notification.eventId === undefined) {
+        throw new Error("transient display failure")
+      }
+      if (notification.eventId === undefined && notification.content !== undefined) {
+        delivered.push(notification.content)
+      }
+    },
+  }
+  const { client } = listener(() => {
+    throw new EnvoyApiError({
+      method: "POST",
+      url: "http://127.0.0.1:4000/v1/interests/subscribe",
+      status: 503,
+      responseBody: JSON.stringify({
+        error: "the repositories of PRIV's issues could not be read",
+        reason: "repositories_unknown",
+      }),
+    })
+  })
+  const stderrLines: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    stderrLines.push(String(chunk))
+    return true
+  })
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier,
+      client,
+      heartbeatMs: 10,
+      githubWithheldViaNotifier: true,
+    }),
+  )
+  try {
+    await waitFor(
+      async () =>
+        stderrLines.some((line) =>
+          line.includes("the session could not be told that GitHub topics were withheld"),
+        ),
+      "the stderr failure log from the rejected notifier",
+    )
+    rejectNotice = false
+    await waitFor(
+      async () => delivered.length === 1,
+      "one notice delivered after the notifier stops rejecting",
+    )
+    expect(delivered[0]).toContain("Envoy GitHub topics withheld")
+    const noticeFile = sessionNoticeFile(directory, SESSION)
+    expect(readSessionNoticeSync(noticeFile)).toBeUndefined()
+  } finally {
+    await session.shutdown()
+    stderr.mockRestore()
+  }
+})
+
+test("a late notifier failure after recovery does not re-arm the new episode", async () => {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const lateFailures: PromiseWithResolvers<void>[] = []
+  const delivered: string[] = []
+  const notifier: ChannelNotifier = {
+    notification(notification) {
+      if (notification.eventId === undefined && notification.content !== undefined) {
+        delivered.push(notification.content)
+      }
+      if (lateFailures.length === 0) {
+        const held = Promise.withResolvers<void>()
+        lateFailures.push(held)
+        return held.promise
+      }
+      return Promise.resolve()
+    },
+  }
+  let heartbeats = 0
+  let refusing = true
+  const { client } = listener(() => {
+    heartbeats += 1
+    if (!refusing) return { ...noInterest(), delivery: CONSUMER }
+    throw new EnvoyApiError({
+      method: "POST",
+      url: "http://127.0.0.1:4000/v1/interests/subscribe",
+      status: 503,
+      responseBody: JSON.stringify({
+        error: "the repositories of PRIV's issues could not be read",
+        reason: "repositories_unknown",
+      }),
+    })
+  })
+  const stderrLines: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    stderrLines.push(String(chunk))
+    return true
+  })
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier,
+      client,
+      heartbeatMs: 10,
+      githubWithheldViaNotifier: true,
+    }),
+  )
+  try {
+    await waitFor(
+      async () => lateFailures.length === 1,
+      "the first notice to be held in the notifier",
+    )
+    refusing = false
+    await waitFor(async () => {
+      return stderrLines.some((line) =>
+        line.includes("the listener follows this session's GitHub topics again"),
+      )
+    }, "the stderr recovery log")
+    refusing = true
+    lateFailures[0]!.reject(new Error("late failure"))
+    await settled()
+    await settled()
+    await waitFor(async () => delivered.length >= 2, "the new-episode notice through the notifier")
+    const baseline = heartbeats
+    await waitFor(async () => heartbeats >= baseline + 5, "five heartbeats after the second notice")
+    expect(delivered.filter((d) => d.includes("Envoy GitHub topics withheld"))).toHaveLength(2)
+    expect(
+      stderrLines.some((line) =>
+        line.includes("the session could not be told that GitHub topics were withheld"),
+      ),
+    ).toBe(true)
+  } finally {
+    for (const held of lateFailures) held.resolve?.()
+    await session.shutdown()
+    stderr.mockRestore()
+  }
+})
+
+test("the real Claude plugin path (claudeNotifier with no pane) sends a GitHub withheld notice through show, not showStatus", async () => {
+  const shown: { text: string; content: readonly { type: string; text: string }[] }[] = []
+  const statusRows: string[] = []
+  const claude: Pick<ModSession, "connected" | "show" | "showStatus"> = {
+    connected: () => true,
+    async show(card) {
+      shown.push({ text: card.text, content: card.content as { type: string; text: string }[] })
+      return { as: "row" as const, uuid: "test-uuid" }
+    },
+    async showStatus(text) {
+      statusRows.push(text)
+    },
+  }
+  const notifier = claudeNotifier(claude, undefined, undefined, undefined)
+  const result = await notifier.notification({ content: "Envoy GitHub topics withheld: test" })
+  expect(shown).toHaveLength(1)
+  expect(shown[0]?.text).toBe("Envoy GitHub topics withheld: test")
+  expect(statusRows).toHaveLength(0)
+  expect(result).toBe("taken")
+})
+
+test("red control: a status notification through the same notifier calls showStatus, not show", async () => {
+  const shown: string[] = []
+  const statusRows: string[] = []
+  const claude: Pick<ModSession, "connected" | "show" | "showStatus"> = {
+    connected: () => true,
+    async show(card) {
+      shown.push(card.text)
+      return { as: "row" as const, uuid: "test-uuid" }
+    },
+    async showStatus(text) {
+      statusRows.push(text)
+    },
+  }
+  const notifier = claudeNotifier(claude, undefined, undefined, undefined)
+  const result = await notifier.notification({
+    content: "a status row",
+    status: true,
+  })
+  expect(statusRows).toHaveLength(1)
+  expect(statusRows[0]).toBe("a status row")
+  expect(shown).toHaveLength(0)
+  expect(result).toBe("taken")
+})
+
 // If this test fails because it is brittle, delete it.
-test("a first relay open that fails at the start is told only past the bound, and the registration that opens the relay tells the session it receives again", async (optionsOn) => {
+test("a first relay open that fails at the start is logged to stderr past the bound, and the registration that opens the relay restores delivery", async (optionsOn) => {
   const directory = scratchState()
   const first = new FakeNats()
   const second = new FakeNats()
@@ -1372,10 +1879,6 @@ test("a first relay open that fails at the start is told only past the bound, an
       },
     }),
   )
-  const notices = (heading: string) =>
-    notifier.notifications
-      .filter((written) => written.eventId === undefined && written.content.includes(heading))
-      .map((written) => written.content)
   try {
     await waitFor(async () => tried >= 5, "five registrations with no relay subject")
     expect(written).toContainEqual(
@@ -1384,35 +1887,32 @@ test("a first relay open that fails at the start is told only past the bound, an
       ),
     )
     expect(registrations).toEqual([])
-    expect(notifier.notifications.filter((written) => written.eventId === undefined)).toEqual([])
+    expect(notifier.notifications.filter((w) => w.eventId === undefined)).toEqual([])
 
     setSystemTime(new Date(Date.now() + INBOUND_FIRST_OPEN_BOUND_MS + 1_000))
     await waitFor(
-      async () => notices("Envoy inbound unavailable").length === 1,
-      "the outage notice past the bound",
-    )
-    expect(notices("Envoy inbound unavailable")[0]).toContain(
-      "because its relay subject could not be opened: Authorization Violation",
+      async () =>
+        written.some((line) => line.startsWith("envoy-channel: this session receives nothing (")),
+      "the outage on stderr past the bound",
     )
     expect(
       written.filter((line) => line.startsWith("envoy-channel: this session receives nothing (")),
     ).toHaveLength(1)
+    expect(written.some((line) => line.includes("Authorization Violation"))).toBe(true)
+    expect(notifier.notifications.filter((w) => w.eventId === undefined)).toEqual([])
 
     reopened.resolve()
     await waitFor(
-      async () => notices("Envoy inbound restored").length === 1,
-      "the notice that the session receives again",
+      async () =>
+        written.some((line) => line.startsWith("envoy-channel: this session receives again")),
+      "the restore on stderr",
     )
-    expect(notices("Envoy inbound restored")[0]).toContain(
-      "so the session receives Envoy messages again",
-    )
-    expect(notices("Envoy inbound restored")[0]).toMatch(RECEIVED_NOTHING)
-    expect(second.liveSubscriptions(deliverSubject(SESSION))).toBe(1)
-    expect(delivery(registrations.at(-1))).toMatchObject({ consumer: true })
     expect(written).toContain(
       "envoy-channel: this session receives again: a registration was accepted\n",
     )
-    expect(notices("Envoy inbound unavailable")).toHaveLength(1)
+    expect(second.liveSubscriptions(deliverSubject(SESSION))).toBe(1)
+    expect(delivery(registrations.at(-1))).toMatchObject({ consumer: true })
+    expect(notifier.notifications.filter((w) => w.eventId === undefined)).toEqual([])
   } finally {
     setSystemTime()
     reopened.resolve()
@@ -1820,7 +2320,11 @@ it("GitHub topics withheld before or after a deeper outage are told as followed 
       ["github_withheld", "refused"],
       ["refused", "github_withheld"],
     ],
-    [[refuse, withhold], ["refused"], ["refused", "github_withheld"]],
+    [
+      [refuse, withhold],
+      ["refused", "github_withheld"],
+      ["refused", "github_withheld"],
+    ],
     [[withhold], ["github_withheld"], ["github_withheld"]],
     [[refuse], ["refused"], ["refused"]],
   ] as const) {
@@ -1856,27 +2360,4 @@ it("GitHub topics withheld before or after a deeper outage are told as followed 
     outage.accepted()
     expect(told.splice(0)).toEqual(["refused", "refused ended"])
   }
-})
-
-it("an outage of the listener has one number, which a deeper refusal and its end keep, and the next outage and the next session have another", () => {
-  let clock = 0
-  const told: string[] = []
-  const outage = inboundUnavailableWithTopics(({ kind }, began) => told.push(`${kind} ${began}`), {
-    now: () => clock,
-    restored: ({ kind }, began) => told.push(`${kind} ${began} ended`),
-  })
-  const steps = [withhold, refuse, () => outage.accepted(), refuse, () => outage.sessionChanged()]
-  for (const step of [...steps, refuse, () => outage.accepted()]) {
-    clock += 1
-    step(outage)
-  }
-  expect(told).toEqual([
-    "github_withheld 1",
-    "refused 1",
-    "refused 1 ended",
-    "github_withheld 1 ended",
-    "refused 4",
-    "refused 6",
-    "refused 6 ended",
-  ])
 })

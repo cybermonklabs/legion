@@ -82,6 +82,7 @@ func FirstListAfterMove(f MoveFacts) MoveDecision {
 }
 
 // MoveAccessFacts distinguishes unread, missing, unknown, open and closed records.
+// Start says that the call is a sign-in, and Saved is the word that it brings.
 type MoveAccessFacts struct {
 	State        string
 	PathChange   *uint64
@@ -89,6 +90,8 @@ type MoveAccessFacts struct {
 	LastLeftBy   uint64
 	RecordChange uint64
 	OnNewPath    bool
+	Start        bool
+	Saved        *MoveSaved
 }
 
 // MoveAccessDecision exposes an unknown move without pretending it is another path.
@@ -98,6 +101,9 @@ type MoveAccessDecision struct {
 }
 
 // MoveAccess permits an unread record only when the sign-in and last entry agree.
+//
+// The record alone names the topics of the old path. So while it is unread, a sign-in without the word of the last
+// entry's move is not served: its host may lack some of them, and the answer could not name them.
 func MoveAccess(f MoveAccessFacts) MoveAccessDecision {
 	if f.State == "open" {
 		return MoveAccessDecision{}
@@ -110,6 +116,9 @@ func MoveAccess(f MoveAccessFacts) MoveAccessDecision {
 	}
 	if f.State == "missing" && (max(f.LastCameBy, f.LastLeftBy) > 0 || (f.PathChange != nil && *f.PathChange > 0)) {
 		return MoveAccessDecision{Alarm: true}
+	}
+	if f.State == "unread" && f.Start && f.LastCameBy > 0 && (f.Saved == nil || f.Saved.Move != f.LastCameBy) {
+		return MoveAccessDecision{}
 	}
 	if f.State != "unread" && f.State != "missing" {
 		return MoveAccessDecision{}

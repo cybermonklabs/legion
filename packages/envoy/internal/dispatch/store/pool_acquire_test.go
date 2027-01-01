@@ -145,8 +145,12 @@ func everyPool(p *Pool) []*pgxpool.Pool {
 func TestEachPoolsWaitsCarryTheNameOfItsGauges(t *testing.T) {
 	t.Parallel()
 	p, registry := openMeasuredStore(t)
+	requests, err := openRequestPoolAtItsShare(t.Context(), p)
+	if err != nil {
+		t.Fatalf("open the request pool: %v", err)
+	}
 	openEveryPool(t, p)
-	pools := everyPool(p)
+	pools := append([]*pgxpool.Pool{requests.pool}, everyPool(p)...)
 	stats := p.Stats()
 	if len(pools) != len(stats) {
 		t.Fatalf("this test acquires from %d pools and Stats names %d", len(pools), len(stats))

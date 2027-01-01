@@ -17,6 +17,11 @@ export function foldAnchor(element: Element): Element {
   return anchor;
 }
 
+export function openSourceAround(words: Element): void {
+  const source = words.closest("details");
+  if (source?.open === false) source.open = true;
+}
+
 function scrollPaddingOf(style: CSSStyleDeclaration): number {
   return (
     (Number.parseFloat(style.scrollPaddingTop) || 0) +

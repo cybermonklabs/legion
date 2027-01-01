@@ -371,7 +371,7 @@ func TestACatchUpThatAppliesALiveWritesRowBeforeItsPublishLeavesTheRoomWriting(t
 func TestARoomLeftBehindWhileTheListenerWasDownIsCaughtUpOnTheReconnect(t *testing.T) {
 	t.Parallel()
 	pair := newResidentProcessPair(t)
-	setRoomFaults(t, pair.taskA, roombus.FaultSettings{DropReceived: []roombus.Kind{roombus.KindSignal}})
+	setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadTicksOff: true, DropReceived: []roombus.Kind{roombus.KindSignal}})
 	hub := newListenerHub(pair.taskA)
 	up := make(chan struct{})
 	var dials atomic.Int32
