@@ -1,0 +1,203 @@
+package daemon
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+func snapshotLifecycleNamesEvent(lifecycle *report.TaskLifecycle, id int64) bool {
+	if lifecycle == nil || id <= 0 {
+		return false
+	}
+	if lifecycle.UnattributedTodo != nil && lifecycle.UnattributedTodo.ID == id {
+		return true
+	}
+	return slices.ContainsFunc(
+		[]*report.TaskLifecycleEvent{lifecycle.Last, lifecycle.Holding, lifecycle.Resumed},
+		func(event *report.TaskLifecycleEvent) bool { return event != nil && event.ID == id },
+	)
+}
+
+func snapshotRecoversTaskLifecycle(snapshot dispatch.WorkflowSnapshot, local record.Issue) bool {
+	if snapshot.Lifecycle == nil || snapshot.Lifecycle.CloseSeq > local.LastDispatchSeq {
+		return false
+	}
+	if !claim.IsTreeRoot(local.Key, local.Tree) {
+		return true
+	}
+	return snapshot.Parent == nil && local.Parent == nil
+}
+
+func (q *taskIssueQueue) recoverSnapshotLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through, applied int64, local *record.Issue, scan *missedStopScan) error {
+	lifecycle := snapshot.Lifecycle
+	if lifecycle.Last == nil {
+		return nil
+	}
+	events := []*report.TaskLifecycleEvent{lifecycle.Last, lifecycle.Holding, lifecycle.Resumed}
+	events = slices.DeleteFunc(events, func(event *report.TaskLifecycleEvent) bool { return event == nil })
+	slices.SortFunc(events, func(a, b *report.TaskLifecycleEvent) int { return cmp.Compare(a.Seq, b.Seq) })
+	var current *dispatch.Issue
+	for _, event := range events {
+		if event.Seq <= local.LastDispatchSeq || event.Seq > through || event.ID == applied {
+			continue
+		}
+		if event == lifecycle.Resumed && event.Seq < lifecycle.Last.Seq && local.StoppedBy == "" {
+			continue
+		}
+		id := intake.DispatchEventID(event.ID)
+		taken, err := intake.Applied(ctx, q.work.pool, "dispatch", []string{id})
+		if err != nil {
+			return err
+		}
+		if taken[id] {
+			continue
+		}
+		if event.Cause != "" && event.By != snapshot.Issue {
+			stop := intake.StopReached{Issue: snapshot.Issue, By: event.By, BySeq: event.BySeq, Seq: event.Seq, Cause: record.StopCause(event.Cause)}
+			if stop.By == "" {
+				stop.By, stop.BySeq = record.HiddenAncestor, event.Seq
+			}
+			waiting, err := q.takeStopNotice(ctx, event.ID, stop)
+			if err != nil {
+				return err
+			}
+			if waiting {
+				scan.waiting = append(scan.waiting, intake.TaskStopNotice{Event: event.ID, Fact: stop})
+			}
+			continue
+		}
+		if current == nil {
+			issue, err := q.work.dispatch.IssueRow(ctx, snapshot.Issue)
+			if err != nil {
+				return err
+			}
+			if issue.Key != snapshot.Issue || issue.LastSeq != snapshot.Revision {
+				return fmt.Errorf("Dispatch issue %s at revision %d differs from its workflow at revision %d", issue.Key, issue.LastSeq, snapshot.Revision)
+			}
+			current = &issue
+		}
+		stopped, err := q.applySnapshotLifecycleEvent(ctx, snapshot, *current, *local, event)
+		if err != nil {
+			return err
+		}
+		scan.stopped = scan.stopped || stopped
+	}
+	todo := lifecycle.UnattributedTodo
+	if todo == nil || lifecycle.Holding == nil || !snapshot.Open || !snapshot.Labeled || snapshot.Status != "todo" || snapshot.Parent != nil ||
+		todo.ID == applied || todo.Seq <= max(local.LastDispatchSeq, lifecycle.Last.Seq) ||
+		todo.Seq > through || lifecycle.CloseSeq > local.LastDispatchSeq {
+		return nil
+	}
+	if scan.readEvent == nil {
+		scan.readEvent = q.reconcileEventReader().read
+	}
+	return q.recoverUnattributedTodo(ctx, snapshot, *local, *todo, scan.readEvent)
+}
+
+func (q *taskIssueQueue) recoverUnattributedTodo(ctx context.Context, snapshot dispatch.WorkflowSnapshot,
+	local record.Issue, todo report.TaskLifecycleEventRef, readEvent taskIssueEventRead,
+) error {
+	id := intake.DispatchEventID(todo.ID)
+	taken, err := intake.Applied(ctx, q.work.pool, "dispatch", []string{id})
+	if err != nil || taken[id] {
+		return err
+	}
+	hint := intake.IssueHint{Issue: snapshot.Issue, Event: todo.ID, Revision: todo.Seq, Kind: "issue.updated", Lifecycle: true}
+	change, fact, err := intake.ReadTaskIssueLifecycle(ctx, readEvent, hint)
+	if err != nil || !change.OwnTodo || fact.Parent != "" {
+		return err
+	}
+	fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: local.LastDispatchSeq, Through: todo.Seq}
+	by := snapshot.Lifecycle.Holding.By
+	if by == "" {
+		by = record.HiddenAncestor
+	}
+	options := taskLifecycleApply{fromSnapshot: true, hold: provenHold{by: by, seq: snapshot.Lifecycle.HoldSeq}}
+	_, err = q.applyTaskLifecycleFact(ctx, missedEventSnapshot(snapshot, fact), hint, change, fact, false, options)
+	return err
+}
+
+func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapshot dispatch.WorkflowSnapshot, current dispatch.Issue,
+	local record.Issue, event *report.TaskLifecycleEvent,
+) (bool, error) {
+	fact := intake.ObservedIssue(current)
+	fact.Observed, fact.Type, fact.Seq, fact.StatusMoveSeq = false, "issue.updated", event.Seq, event.Seq
+	fact.Status, fact.Parent, fact.HandedOver = event.Status, event.Parent, event.Labeled
+	if !event.Labeled {
+		fact.Labels = slices.DeleteFunc(slices.Clone(fact.Labels), func(label string) bool {
+			return strings.EqualFold(label, dispatch.LegionLabel)
+		})
+	} else if !dispatch.CarriesLegionLabel(fact.Labels) {
+		fact.Labels = append(slices.Clone(fact.Labels), dispatch.LegionLabel)
+	}
+	fact.ControllerStatusMove = event.WriterRole == record.StopActorController
+	fact.StatusRole = claim.Role(event.WriterRole)
+	switch event.Actor.Kind {
+	case "user":
+		fact.PersonActor, fact.Requester = event.Actor.ID, record.RequesterPerson
+	case "session":
+		fact.ActorSession = event.Actor.ID
+	}
+	change := intake.TaskIssueLifecycle{Actor: record.StopActorOf(event.Actor.Kind, event.Actor.ID, fact.ControllerStatusMove)}
+	if held := snapshot.Lifecycle.Holding; held != nil && held.By == snapshot.Issue &&
+		event.By == held.By && held.Actor.Kind == "" && record.SessionStop(change.Actor) {
+		change.Actor = record.StopActorDispatch
+	}
+	switch event.Cause {
+	case "cancelled":
+		fact.Type, fact.Status, fact.CancelledCloseSeq = "issue.closed", record.DoneStatus, event.Seq
+		return true, q.applyTaskCloseFactFrom(ctx, "dispatch", event.ID, fact)
+	case "backlog":
+		change.Parked, fact.StatusChanged, fact.ExplicitStop = true, !event.ExplicitStop, event.ExplicitStop
+		change.ParentParked = event.WriterRole == "managing_parent" && !event.ExplicitStop
+		fact.ManagingParentPark = change.ParentParked
+	case "label_removed":
+		change.RemovedLabel, fact.LabelSetter = true, event.WriterRole
+	case "":
+		if fact.ControllerStatusMove && claim.IsTreeRoot(local.Key, local.Tree) {
+			return false, nil
+		}
+		fact.StatusChanged = true
+		change.Resumed = fact.PersonActor != "" || fact.ControllerStatusMove
+		change.SessionResume = !change.Resumed && record.SessionStop(change.Actor)
+	}
+	shown := missedEventSnapshot(snapshot, fact)
+	if event.Parent != "" && shown.Parent == nil && !claim.IsTreeRoot(local.Key, local.Tree) {
+		shown.Parent = &dispatch.WorkflowTaskReference{Issue: event.Parent}
+	}
+	stop := change.Parked || change.RemovedLabel
+	hint := intake.IssueHint{Issue: snapshot.Issue, Event: event.ID, Revision: event.Seq, Kind: fact.Type, Lifecycle: true}
+	if shown.Parent == nil {
+		closeSeq := snapshot.Lifecycle.CloseSeq
+		if closeSeq > local.LastDispatchSeq {
+			_, err := q.applyLifecycleEventShown(ctx, shown, snapshot, hint, change, fact)
+			return stop, err
+		}
+		fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: local.LastDispatchSeq, Through: event.Seq}
+		if event == snapshot.Lifecycle.Resumed && event.Seq > snapshot.Lifecycle.Last.Seq &&
+			snapshot.Open && snapshot.Labeled && snapshot.Status == "todo" && fact.PersonActor != "" &&
+			local.Parent == nil && claim.IsTreeRoot(local.Key, local.Tree) && !local.VerifiedClosedRoot() {
+			ctx = intake.WithSnapshotPersonTodo(ctx, fact.Key, fact.Seq)
+		}
+	}
+	options := taskLifecycleApply{fromSnapshot: true}
+	if event.ClearsSeq > 0 {
+		by := event.By
+		if by == "" {
+			by = record.HiddenAncestor
+		}
+		options.hold = provenHold{by: by, seq: event.ClearsSeq}
+	}
+	_, err := q.applyTaskLifecycleFact(ctx, shown, hint, change, fact, false, options)
+	return stop, err
+}

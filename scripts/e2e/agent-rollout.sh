@@ -454,12 +454,24 @@ self_test() {
 
   for look in before-1 during-1 after-1 before-2 after-3 end; do jq --arg look "$look" '.[$look]' "$work/all.json" >"$work/$look.json"; done
   says() {
-    local said
-    said=$("${@:2}") || said="exit $?"
-    [ "$said" = "$1" ] || wrong "${*:2}, want '$1', got '$said'"
+    local want=$1 name=$2 said
+    shift 2
+    said=$(
+      case $name in
+        moved) moved "$@" ;;
+        due_now) due_now "$@" ;;
+        finished) finished "$@" ;;
+        each_at_work) each_at_work "$@" ;;
+        shown_twice) shown_twice "$@" ;;
+        recorded) recorded ;;
+        *) echo "says runs no $name" ;;
+      esac
+    ) || said="exit $?"
+    [ "$said" = "$want" ] || wrong "$name $*, want '$want', got '$said'"
   }
   change() { jq "$2" "$work/$1.json" >"$work/changed.json"; }
   due_now() { due "$work/$1.json" "$work/changed.json" | tr '\t\n' ' ;'; }
+  recorded() { work_of X-1 <"$work/answer.json" | jq -c '[.merged, .attempts]'; }
   roles=all move=1
   says "" moved "$work/before-1.json" "$work/after-1.json"
   says "exit 1" moved "$work/before-1.json" "$work/during-1.json"
@@ -508,7 +520,7 @@ self_test() {
   says "exit 1" shown_twice "$work/records"
 
   ends() {
-    local want=$1 said
+    local want=$1 fault=$2 said
     said=$(
       retry_limit=0 dir=$work/end-run good='ok all' changed=yes held='' busy_issue=X-1 report_issue=X-2
       rm -rf "$dir"
@@ -517,21 +529,26 @@ self_test() {
       echo '{"issue": "X-1"}' >"$dir/busy/manifest.json"
       site() {
         case $1 in
-          roles) printf '%s\n' "${@:2}" | jq -Rnc '[inputs | select(. != "")]' >"$dir/now.json" ;;
+          roles)
+            if [ "$fault" = roles ]; then
+              echo '["implementer"]'
+            else
+              printf '%s\n' "${@:2}" | jq -Rnc '[inputs | select(. != "")]'
+            fi >"$dir/now.json"
+            ;;
           setting) cat "$dir/now.json" ;;
         esac
       }
-      runner() { :; }
-      eval "$2"
+      runner() { [ "$fault" != cleanup ] || [ "$1" != cleanup ]; }
       (trap finish EXIT && exit "$3") 2>/dev/null || code=$?
       printf 'exit %s, acp_roles %s' "${code:-0}" "$(<"$dir/now.json")"
     )
-    [ "$said" = "$want" ] || wrong "the end of a run with '$2' and exit $3, want '$want', got '$said'"
+    [ "$said" = "$want" ] || wrong "the end of a run with the fault '$fault' and exit $3, want '$want', got '$said'"
   }
-  ends $'ok all\nexit 0, acp_roles ["reviewer"]' : 0
-  ends 'exit 2, acp_roles ["reviewer"]' 'runner() { [ "$1" != cleanup ]; }' 0
-  ends 'exit 1, acp_roles ["reviewer"]' 'runner() { [ "$1" != cleanup ]; }' 1
-  ends 'exit 2, acp_roles ["implementer"]' 'site() { [ "$1" = roles ] || echo "[\"implementer\"]" | tee "$dir/now.json"; }' 0
+  ends $'ok all\nexit 0, acp_roles ["reviewer"]' none 0
+  ends 'exit 2, acp_roles ["reviewer"]' cleanup 0
+  ends 'exit 1, acp_roles ["reviewer"]' cleanup 1
+  ends 'exit 2, acp_roles ["implementer"]' roles 0
 
   printf '%s' '{"status": "done", "pull_requests": [{"state": "merged"}],
     "tasks": [{"id": "t", "key": "k", "role": "tester", "ready": true, "cancelled": false}],
@@ -539,7 +556,7 @@ self_test() {
       "launches": [{"number": 1, "agent_key": "one", "ended_at": "2030-01-01T00:00:00Z", "retired": false},
       {"number": 2, "agent_key": "two", "retired": false}, {"number": 3, "retired": true}], "report": {"id": "r", "launch": 2, "status": "accepted"}}]}' >"$work/answer.json"
   says '[["X-1"],[{"issue":"X-1","id":"a","task":"t","agent":"two","launches":3,"open":1,"report":"r","from":2,"counts":true,"inputs":["y","z"],"decision":"pass"}]]' \
-    eval "work_of X-1 <'$work/answer.json' | jq -c '[.merged, .attempts]'"
+    recorded
   rm -rf "$work"
   [ "$faults" = 0 ] || return 1
   echo "ok self-test"

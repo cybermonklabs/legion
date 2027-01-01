@@ -1,8 +1,7 @@
+import type { IssueDetails } from "@legion/contracts";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
-
 import { artifactBlocksQuery, issueAsksQuery } from "../../../api/queries";
-import type { IssueDetails } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { EVENT_FRESH } from "../../refs/reference-queries";
