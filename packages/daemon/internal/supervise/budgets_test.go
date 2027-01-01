@@ -654,7 +654,7 @@ func TestATaskStartThatItsPodFailedChargesNoAgentAndStaysQueued(t *testing.T) {
 	h.rt.OnSpawn = func(context.Context) error { return fmt.Errorf("wait for its role launcher: %w", runtime.ErrPodFailed) }
 
 	for n := 0; n <= h.deps.Limits.LaunchFailures; n++ {
-		if err := h.m.StartTaskProcess(h.ctx, "", nil); !errors.Is(err, runtime.ErrPodFailed) {
+		if err := h.m.StartTaskProcess(h.ctx, "", EndsWithIssue, nil); !errors.Is(err, runtime.ErrPodFailed) {
 			t.Fatalf("start %d answered %v, want the failure of the pod", n, err)
 		}
 		h.wantState(StateQueued)
@@ -664,7 +664,7 @@ func TestATaskStartThatItsPodFailedChargesNoAgentAndStaysQueued(t *testing.T) {
 		t.Errorf("the claim records %q as its last start failure, want the pod's", c.LastStartFailure)
 	}
 	h.rt.OnSpawn = nil
-	if err := h.m.StartTaskProcess(h.ctx, "", nil); err != nil || h.claim().Locator == nil {
+	if err := h.m.StartTaskProcess(h.ctx, "", EndsWithIssue, nil); err != nil || h.claim().Locator == nil {
 		t.Errorf("the start in the pod that came back answered %v with the process %+v, want it to run", err, h.claim().Locator)
 	}
 }
@@ -673,7 +673,7 @@ func TestATaskProcessThatEndsWithItsFrozenPodBeforeItsAgentIsReadyIsChargedNothi
 	t.Parallel()
 	h, dies, told := taskProcessHarness(t)
 	for n := 0; n <= h.deps.Limits.LaunchFailures; n++ {
-		if err := h.m.StartTaskProcess(h.ctx, "", nil); err != nil {
+		if err := h.m.StartTaskProcess(h.ctx, "", EndsWithIssue, nil); err != nil {
 			t.Fatalf("start the task's process: %v", err)
 		}
 		h.wantState(StateLaunching)
