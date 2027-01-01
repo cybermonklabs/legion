@@ -573,7 +573,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
 
   const receive = (message: RelayMessage) => {
     const receivedAtMonotonicMs = performance.now();
-    if (holding && !closed && message.headers?.get(RelayHeader.probe) !== "1") {
+    if (false && holding && !closed && message.headers?.get(RelayHeader.probe) !== "1") {
       withhold(message, receivedAtMonotonicMs);
       return;
     }
