@@ -1,4 +1,5 @@
 import { jest, type Mock, spyOn } from "bun:test";
+import type { GoingConversationRead } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -104,6 +105,7 @@ export interface StandInOptions {
   readonly canAnswer?: boolean;
   readonly canChange?: boolean;
   readonly capabilityAfter?: Promise<void>;
+  readonly conversations?: readonly GoingConversationRead[];
   readonly hits?: readonly SearchResult[];
   // What each run that POST /api/v2/going-runs makes holds beside its level, mode and words.
   readonly made?: Partial<ChangeRun>;
@@ -134,6 +136,7 @@ export function standInServer({
   canAnswer = asks,
   canChange = true,
   capabilityAfter,
+  conversations = [],
   hits = [],
   made = {},
   saved = [],
@@ -241,6 +244,20 @@ export function standInServer({
       params: { readonly id?: string },
       ...rest: unknown[]
     ) => {
+      if (pattern === "/api/v2/going-conversations") {
+        return Promise.resolve({
+          items: structuredClone([...conversations]),
+          limit: 50,
+          offset: 0,
+          total: conversations.length,
+        });
+      }
+      if (pattern === "/api/v2/going-conversations/{id}") {
+        const read = conversations.find((one) => one.id === params.id);
+        return read === undefined
+          ? Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no such conversation" }))
+          : Promise.resolve(structuredClone(read));
+      }
       if (pattern !== RUN_ROUTE) return realGet(pattern, params, ...rest);
       reads.push(params.id ?? "");
       if (readFault.current !== undefined) return Promise.reject(readFault.current);

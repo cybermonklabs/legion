@@ -86,7 +86,7 @@ test("the approval mode chosen in the bar goes with the words to the panel, as t
     await shell.user.click(screen.getByRole("combobox", { name: "Search" }));
     await shell.user.keyboard("{Enter}");
     await flush();
-    expect(runsStarted(shell)).toEqual([
+    expect(startsSent(shell)).toEqual([
       expect.objectContaining({ line: "ask", mode: "auto_review", words: QUESTION }),
     ]);
   } finally {
