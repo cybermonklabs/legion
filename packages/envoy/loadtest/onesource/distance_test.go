@@ -63,9 +63,9 @@ func TestAnAskingThatFailsComesBackWithItsWordAndTheNextOneIsAnswered(t *testing
 
 func TestTheAttendantWritesForAsLongAsTheMigrationTakes(t *testing.T) {
 	t.Parallel()
+	server, station, _, _ := besideAMigration(t)
 	ctx, stop := context.WithTimeout(context.Background(), 40*time.Second)
 	defer stop()
-	server, station, _, _ := besideAMigration(t)
 	var refuses atomic.Bool
 	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !refuses.Load() {
@@ -93,9 +93,9 @@ func TestTheAttendantWritesForAsLongAsTheMigrationTakes(t *testing.T) {
 
 func TestNoMigrationBeginsBeforeTheAttendantWrites(t *testing.T) {
 	t.Parallel()
+	conn := connected(t)
 	ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
 	defer stop()
-	conn := connected(t)
 	mustExec(t, conn, `drop schema public cascade; create schema public; create table projects (key text, visibility text); create table issues (project_key text)`)
 	distant, _ := attended(t, &onesource.Station{Database: conn.Config().Copy()}, io.Discard)
 	began := false
@@ -107,10 +107,10 @@ func TestNoMigrationBeginsBeforeTheAttendantWrites(t *testing.T) {
 
 func TestTheAttendantSaysWhatACloneHeldAndWhatChanged(t *testing.T) {
 	t.Parallel()
-	ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
-	defer stop()
 	s, station, client, _ := besideAMigration(t)
 	distant, _ := attended(t, station, io.Discard)
+	ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
+	defer stop()
 	held, err := distant.Ask(ctx, onesource.Asking{Do: onesource.DoHeld, Server: client.Base}, nil)
 	if err != nil || held.Held == nil || len(held.Held.Rows) != 2 || held.Held.Queues["search_items_queue"] != 1 {
 		t.Fatalf("the clone held %+v, %v", held.Held, err)

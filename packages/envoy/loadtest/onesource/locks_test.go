@@ -16,9 +16,9 @@ import (
 
 func TestTheWatchSeesTheStrongestLockOfTheMigrationAndWhoWaitsBehindIt(t *testing.T) {
 	t.Parallel()
+	config := storetest.Open(t).Pool.Config().ConnConfig.Copy()
 	ctx, stop := context.WithTimeout(context.Background(), 60*time.Second)
 	defer stop()
-	config := storetest.Open(t).Pool.Config().ConnConfig.Copy()
 	open := func(name string) *pgx.Conn {
 		config := config.Copy()
 		config.RuntimeParams["application_name"] = name
@@ -95,6 +95,21 @@ func TestAnActCountsAsBesideTheMigrationWhereItMetIt(t *testing.T) {
 		{"follow", 0, 2, 2, 0, time.Second, acts[4].Err},
 	}
 	if got := onesource.WaitedFor(acts, at(10), at(20)); !slices.Equal(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+}
+
+func TestTheLongestActBesideEachMigrationIsNamedByItself(t *testing.T) {
+	t.Parallel()
+	at := func(seconds float64) time.Time {
+		return time.Unix(1000, 0).Add(time.Duration(seconds * float64(time.Second)))
+	}
+	acts := []onesource.Act{
+		{"ask", at(0), 9 * time.Second, nil}, {"ask", at(11), time.Second, nil}, {"follow", at(19), 2 * time.Second, nil}, {"ask", at(23), 3 * time.Second, nil}, {"ask", at(40), 8 * time.Second, nil},
+	}
+	want := []onesource.Alongside{{1, 2, 2000, "follow"}, {2, 2, 3000, "ask"}, {3, 2, 3000, "ask"}, {4, 0, 0, ""}}
+	got := onesource.AlongsideEach(acts, at(10), []onesource.Version{{1, at(20)}, {2, at(30)}, {3, at(30)}, {4, at(35)}})
+	if !slices.Equal(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
 	}
 }

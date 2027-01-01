@@ -41,6 +41,19 @@ type Result struct {
 	Shares   map[Build]map[string]float64 `json:"pass_shares,omitempty"`
 	Unshared map[Build][]string           `json:"passes_without_a_share,omitempty"`
 	Worked   map[Build]Used               `json:"worked,omitempty"`
+
+	Jobs map[Build]map[string][]Due `json:"jobs,omitempty"`
+	Old  map[string][]string        `json:"hours_with_old_work,omitempty"`
+
+	Answers map[Build]Fetched `json:"answers_of_sessions,omitempty"`
+}
+
+// Fetched is how many of their answers the sessions get from a build, and how many sessions get fewer
+// than from the original build.
+type Fetched struct {
+	Sessions int   `json:"sessions"`
+	Rows     int64 `json:"rows"`
+	Fewer    int   `json:"sessions_with_fewer"`
 }
 
 // Unmet is the end of a run that came to its end and does not say that everything passed.
@@ -118,9 +131,6 @@ func (r *Result) lacks(all ...[]Item) {
 		if item.None == "" {
 			continue
 		}
-		if r.Without == nil {
-			r.Without = map[string]Word{}
-		}
 		r.Without[item.Subject] = item.None
 	}
 	for i, v := range r.PartTwo {
@@ -176,6 +186,7 @@ func (r *run) judgeTwo(h *Half) {
 		}
 	}
 	before, after := first.Items[aloneOf(Original)], h.Items[aloneOf(head)]
+	result.fetched(first.Answers[Original], h.Answers)
 	result.lacks(before, after)
 	result.PartTwo = append(result.PartTwo, r.byAge(h, result, original, ours, before, after)...)
 	result.Uncompared = result.uncompared(before, nil)
@@ -189,8 +200,27 @@ func (r *run) judgeTwo(h *Half) {
 		}
 	}
 	result.PartTwoPassed = len(original) == countedRuns && len(ours) == countedRuns && len(result.Broke) == 0 && len(result.Uncompared) == 0 && passed(result.PartTwo)
+	result.background(first, h, head)
 	h.Result = result
 	r.sayPartTwo(result)
+	r.sayBackground(result)
+}
+
+func (r *Result) fetched(original []int64, later map[Build][]int64) {
+	r.Answers, r.Without = map[Build]Fetched{}, map[string]Word{}
+	for build, rows := range later {
+		if len(rows) == 0 {
+			continue
+		}
+		one := Fetched{Sessions: len(rows)}
+		for i, n := range rows {
+			if one.Rows += n; i < len(original) && n < original[i] {
+				one.Fewer++
+				r.Without[string(agentsAnswers)] = "a later build gives a session fewer of them than the original one"
+			}
+		}
+		r.Answers[build] = one
+	}
 }
 
 func (r *run) byAge(h *Half, result *Result, original, head []Hour, before, after []Item) (out []Verdict) {
@@ -523,6 +553,10 @@ func (r *run) originalHalf() Word {
 
 func (r *run) sayEnd(h *Half) {
 	result := h.Result
+	for _, build := range slices.Sorted(maps.Keys(result.Answers)) {
+		one := result.Answers[build]
+		r.log.Say("the answers that sessions get from a build", Name("build", Word(build)), Count("sessions", one.Sessions), Count("rows", one.Rows), Count("sessions_with_fewer", one.Fewer))
+	}
 	for _, subject := range result.Uncompared {
 		r.log.Say("no item of a list or a write was compared", Name("subject", Word(subject)))
 	}

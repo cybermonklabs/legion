@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/loadtest/onesource"
 	"github.com/sjawhar/envoy/loadtest/signin"
@@ -20,7 +21,12 @@ import (
 
 func connected(t *testing.T) *pgx.Conn {
 	t.Helper()
-	conn, err := pgx.ConnectConfig(context.Background(), storetest.Open(t).Pool.Config().ConnConfig.Copy())
+	return connectedTo(t, storetest.Open(t))
+}
+
+func connectedTo(t *testing.T, database *store.Store) *pgx.Conn {
+	t.Helper()
+	conn, err := pgx.ConnectConfig(context.Background(), database.Pool.Config().ConnConfig.Copy())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,6 +241,11 @@ func TestACopyThatWasReadyLongAfterItsNewestAnswerStillGivesAnswers(t *testing.T
 	}
 	if targets, err := list.Pick(ctx, conn, nil, times); err != nil || len(targets) != 1 || targets[0].ID != "one" {
 		t.Errorf("found %+v, %v; want the agent that had the newest answer", targets, err)
+	}
+	mustExec(t, conn, `insert into pg_temp.events select 'comment.created', '{"kind": "user"}', jsonb_build_object('id', n), $1, array['notifications.agent.many'] from generate_series(1, 3) n`, newest)
+	mustExec(t, conn, `insert into pg_temp.events select 'comment.created', '{"kind": "user"}', jsonb_build_object('id', n), $1, array['notifications.agent.s' || n] from generate_series(1, 250) n`, newest)
+	if sessions, err := onesource.WithAnswers(ctx, conn, times); err != nil || len(sessions) != 200 || sessions[0] != "many" {
+		t.Errorf("%d sessions, %v; want 200 with the one first that has the most answers", len(sessions), err)
 	}
 	if why := list.Without(times, begins.Add(60*time.Hour)); why != "" {
 		t.Errorf("60 hours later the list has no comparison: %s", why)

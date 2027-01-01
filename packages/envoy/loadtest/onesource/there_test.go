@@ -719,6 +719,29 @@ func TestACloneThatIsGoneIsNotWaitedFor(t *testing.T) {
 	}
 }
 
+func TestTheWaitForACloneEndsAtItsLatestHour(t *testing.T) {
+	t.Parallel()
+	c, ctx := inCluster(t), t.Context()
+	for _, secret := range []string{"first-clone", "second-clone"} {
+		if err := os.Remove(filepath.Join(c.dir, "secret", secret)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	c.Tell = 20 * time.Millisecond
+	c.Awaited = [2]onesource.Awaited{{From: now.Add(time.Second), By: now.Add(2 * time.Second)}, {From: now, By: now}}
+	for half, want := range map[int][2]int{1: {1, 2}, 2: {0, 0}} {
+		c.out.Reset()
+		if _, err := c.Clone(ctx, half, ""); !errors.Is(err, onesource.ErrGone) || !strings.Contains(err.Error(), "before its latest hour") {
+			t.Errorf("half %d ends its wait with %v", half, err)
+		}
+		early, late := strings.Count(c.out.String(), `"after_its_hour":false`), strings.Count(c.out.String(), `"after_its_hour":true`)
+		if early != want[0] || late < want[1] {
+			t.Errorf("half %d says %d times before its hour and %d times after it that it waits; want %d and at least %d", half, early, late, want[0], want[1])
+		}
+	}
+}
+
 func TestEachBuildIsLearntOnceWhileNoServerOfItRuns(t *testing.T) {
 	t.Parallel()
 	c, ctx := served(t)

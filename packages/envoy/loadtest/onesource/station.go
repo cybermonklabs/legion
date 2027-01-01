@@ -47,6 +47,8 @@ type Chosen struct {
 	Asked  []Asked
 	Others []Asked
 	Stock  Stock
+
+	Sessions []string
 }
 
 // Use gives the station the items that an earlier run on a clone of the same copy has chosen, or none.
@@ -68,7 +70,7 @@ func (s *Station) choice(ctx context.Context, db *pgx.Conn, client *Client) (err
 }
 
 const (
-	bootWithin    = 10 * time.Minute
+	bootWithin    = 30 * time.Minute
 	warmsWithin   = 32 * time.Second
 	passDeferred  = "dispatch: version pass deferred"
 	followsView   = "ask_follows"
@@ -294,6 +296,11 @@ func choose(ctx context.Context, db *pgx.Conn, client *Client, now time.Time) (*
 		if list.Ranked == ofRuns || list.Without(chosen.Times, now) != "" {
 			continue
 		}
+		if list.Ranked == delivered {
+			if chosen.Sessions, err = withAnswers(ctx, db, chosen.Times); err != nil {
+				return nil, err
+			}
+		}
 		targets, err := list.Pick(ctx, db, client, chosen.Times)
 		if err != nil {
 			return nil, err
@@ -318,6 +325,14 @@ func choose(ctx context.Context, db *pgx.Conn, client *Client, now time.Time) (*
 	}
 	chosen.Stock, err = Stocked(ctx, db, taken)
 	return chosen, err
+}
+
+func withAnswers(ctx context.Context, db *pgx.Conn, times Times) ([]string, error) {
+	sessions, err := column(ctx, db, `select id from (`+delivered+`) x order by rows desc, md5(id) limit 200`, times.Since)
+	if err != nil {
+		return nil, Fail("the sessions that have answers", err)
+	}
+	return sessions, nil
 }
 
 func (o *opened) direct(ctx context.Context, chosen *Chosen) (*Direct, error) {

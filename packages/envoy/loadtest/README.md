@@ -961,7 +961,8 @@ With `-cluster-file` the servers and the load are those of a run of `cluster.sh`
 It is started by the runner of tests outside the pod: `FROM` names the stored dump, and `BUILDS` each build as `<build>=<commit>`, in the order in which the copy meets them.
 `MIX` names a file of *testdata/mix* with the mix of a day: then the program measures beside the load of that mix, at `RATE` and `SESSIONS` times the day, and each hour is judged.
 Without a load nothing measures the times of the routes, so part 2 does not pass.
-`OLDER_DAYS` moves the questions and their answers, and the events of both, so many days back before the run, as if the dump were older.
+`OLDER_DAYS` moves the questions, their answers and what people wrote so many days back before the run, as if the dump were older, and their nodes and events with them.
+With `OLDER_DAYS=now` it moves them as many whole days forward as leaves no row in the future.
 `GIVE_UP=1` gives the first half up before the run, as somebody does whose first copy was lost: then the second half measures both builds.
 `KILL_AT` holds texts of the program's own log, with a semicolon between them: at the first line that holds the text the program is killed, and then it starts again.
 `JUDGE_AGAIN`, such as `1=original 2=fill`, judges the hours of two builds once more after the run, each by the half in which it ran.
@@ -977,9 +978,17 @@ Another error ends it with 1.
 `-copy-id` is the id of the copy of production from which a clone was made: the result of a half on another copy gets another name and does not count.
 `-clone-id` is only the name that `-load-file` takes.
 
+With `-cluster-file` the run waits for the Secret of each copy, and three hours say how long.
+From `-first-clone-at` on the log says every ten minutes that the first copy is missing.
+Two hours before `-second-clone-by` the run stops waiting for it, and no load of the first half starts that would end later than that.
+At `-second-clone-until` it stops waiting for the second copy.
+A half whose copy does not come in time has failed.
+
 A write leaves rows behind, also a deleted comment.
 So the writes go to the largest open issue, and the largest document of no issue, that no list measures, and each build writes to the same.
 Where such a place has under nine tenths of the comments and questions of the largest one, the program names both sizes.
+
+While a later build migrates, somebody writes beside it, and the result names the longest wait beside each migration.
 
 The pages of a write are those that `pg_stat_statements` counted for every statement from the request to its answer, since `explain` leaves out what a trigger reads at the end of a transaction.
 What the server sends without a request does not count, and the median of the calls leaves a burst out.
@@ -996,6 +1005,11 @@ The log then says why, and the hour runs again; a broken hour of the later build
 Each build runs the load four times.
 The first time only warms the memory: the result names what was over its limit then, and nobody judges it.
 The median of the three others decides about each number.
+A server also deletes or folds rows once they are old enough, and the two copies are not equally old.
+So the run counts the rows that are due for each such job before its first server starts, at the start of each hour, and after the last one.
+Each hour counts in any case, and nobody waits for a job.
+The result names each of the three hours after which a job of the copy's own rows had less to do than before it, and each in which a server counted the search again.
+Where there is one, of either build, a person decides about the processors of the database.
 Judged are each family of routes, each route that more than a thousand requests a day ask for, and the list of the questions that a session follows, which no route gives.
 The result names the number of every other list and write beside them.
 A number that the original build keeps within its limit, the later build has to keep too.
@@ -1011,6 +1025,9 @@ A list that returns over a tenth fewer rows on the second copy, whose data are o
 The list of an agent's answers begins 72 hours before the newest answer of the copy, but at most 5 days and 18 hours before the first half, since the server refuses a start over 7 days ago.
 The second half takes the start that the first one stored.
 With fewer than 12 hours of answers after it, or once the server is about to refuse it, nobody can compare this list: the run goes on without it, names it with the reason, and ends with 4 at best.
+A later build can read these answers from rows that a copy comes without, and writes them at its first start.
+So the run counts, with each build that it measures alone, how many answers each of the 200 sessions with the most of them gets.
+If a session gets fewer from a later build than from the original one, nobody can compare the list either, and the result names the build.
 `-answers` is a directory with what people decide about the copies, such as a mounted ConfigMap, and the run reads it again every ten minutes while it waits for an answer.
 Each answer is a file of it, and none of them has to be there:
 
@@ -1037,6 +1054,7 @@ It gives each background pass's share of the processors for both builds, which n
 Where the original build misses such a limit, the later build may be at most a tenth above it.
 An hour that lacks a minute gives no value.
 The median comes from the three hours of a build, and from two whole ones the worse for the later build counts; with fewer the call ends with `no result for the CPU`, which is not a pass.
+Where old work of the servers ran in one of the hours, the call gives the values and ends with 4, since a person decides.
 A minute that was read later comes in with one more `-clone-minutes` for the same half.
 `loadgen cloudsql-cpu` writes such a file from Google's monitoring.
 

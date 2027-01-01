@@ -50,6 +50,10 @@ type world struct {
 	fixed      map[onesource.Build]float64
 	percents   []int
 	behind     [][]onesource.Waiting
+	due        [][]onesource.Due
+	since      []string
+	recounts   map[string]float64
+	answers    map[onesource.Build][]int64
 	uses       []string
 	keeps      []string
 
@@ -141,6 +145,16 @@ func (w *world) Behind(context.Context) ([]onesource.Waiting, error) {
 	now := w.behind[0]
 	w.behind = w.behind[1:]
 	return now, w.act("behind", 0)
+}
+
+func (w *world) Now(context.Context) (string, error) { return "77", w.quiet("now") }
+
+func (w *world) Due(_ context.Context, since string) (now []onesource.Due, err error) {
+	w.since = append(w.since, since)
+	if len(w.due) > 0 {
+		now, w.due = w.due[0], w.due[1:]
+	}
+	return now, w.quiet("due")
 }
 
 func (w *world) Use(picks *onesource.Picks) { w.picks = picks }
@@ -240,6 +254,7 @@ func (w *world) Hour(_ context.Context, build onesource.Build, name string) (one
 			hour.Fixed = &[2]float64{took - 10, took + 10}
 		}
 	}
+	hour.Recounts = w.recounts[strings.TrimSuffix(name, "-try1")]
 	if share, set := w.shares[name]; set {
 		hour.Shares = map[string]float64{pass: share}
 	}
@@ -251,7 +266,9 @@ func (w *world) Hour(_ context.Context, build onesource.Build, name string) (one
 }
 
 func (w *world) Held(context.Context) (onesource.Before, error) {
-	return onesource.Before{Rows: []onesource.RowsOf{{ItemOf: onesource.ItemOf{Item: w.acts[len(w.acts)-1]}, Rows: 7}}}, w.quiet("held")
+	last := w.acts[len(w.acts)-1]
+	_, build, _ := strings.Cut(last, " ")
+	return onesource.Before{Rows: []onesource.RowsOf{{ItemOf: onesource.ItemOf{Item: last}, Rows: 7}}, Answers: w.answers[onesource.Build(build)]}, w.quiet("held")
 }
 
 func (w *world) Roll(_ context.Context, from, to onesource.Build) (onesource.Waits, error) {
@@ -983,12 +1000,46 @@ func TestAStepRunsOnlyIfTheRestFitsIntoTheHours(t *testing.T) {
 func TestTheFirstHalfEndsEarlyEnoughForTheSecondClone(t *testing.T) {
 	t.Parallel()
 	for hours, lines := range map[time.Duration][]string{
-		31*time.Hour + 30*time.Minute: {"1 started", "1 ended", "2 started", "2 ended"},
-		31*time.Hour + 31*time.Minute: {"1 started", "1 failed", "2 started", "2 ended"},
+		0:                            {"1 started", "1 ended", "2 started", "2 ended"},
+		6*time.Hour + 30*time.Minute: {"1 started", "1 ended", "2 started", "2 ended"},
+		6*time.Hour + 29*time.Minute: {"1 started", "1 failed", "2 started", "2 ended"},
+	} {
+		w, options := newWorld(), usual()
+		if hours > 0 {
+			options.SecondBy = w.now.Add(hours)
+		}
+		wantSteps(t, w.passes(t, options), lines...)
+	}
+}
+
+func TestAgentsAnswersHaveNoComparisonWhereALaterBuildGivesASessionFewer(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		answers map[onesource.Build][]int64
+		build   onesource.Build
+		want    onesource.Fetched
+		exit    int
+	}{
+		"each gets as many":         {map[onesource.Build][]int64{"original": {3, 1}, "before": {3, 1}, "graph": {4, 1}}, "graph", onesource.Fetched{Sessions: 2, Rows: 5}, 0},
+		"one gets fewer of ours":    {map[onesource.Build][]int64{"original": {3, 1}, "before": {3, 1}, "graph": {9, 0}}, "graph", onesource.Fetched{Sessions: 2, Rows: 9, Fewer: 1}, onesource.NotJudged},
+		"each gets fewer before":    {map[onesource.Build][]int64{"original": {3, 1}, "before": {0, 0}, "graph": {3, 1}}, "before", onesource.Fetched{Sessions: 2, Fewer: 2}, onesource.NotJudged},
+		"nobody asks any more":      {map[onesource.Build][]int64{"original": {3, 1}}, "graph", onesource.Fetched{}, 0},
+		"nobody asked the original": {map[onesource.Build][]int64{"graph": {3, 1}}, "graph", onesource.Fetched{Sessions: 2, Rows: 4}, 0},
 	} {
 		w := newWorld()
-		w.ready = w.now.Add(-hours)
-		wantSteps(t, w.passes(t, usual()), lines...)
+		w.answers = c.answers
+		out := w.passes(t, usual())
+		result := w.result()
+		if w.exit != c.exit || result.Answers[c.build] != c.want || !result.PartTwoPassed {
+			t.Errorf("%s: the run ends with %d for %q, and %s gives %+v; want %d and %+v", name, w.exit, result.NotPassed, c.build, result.Answers[c.build], c.exit, c.want)
+		}
+		if why := result.Without["an agent's answers"]; (why != "") != (c.exit != 0) {
+			t.Errorf("%s: the answers have no comparison for %q", name, why)
+		}
+		line := fmt.Sprintf(`"what":"the answers that sessions get from a build","build":%q,"sessions":%d,"rows":%d,"sessions_with_fewer":%d`, c.build, c.want.Sessions, c.want.Rows, c.want.Fewer)
+		if strings.Contains(out, line) != (c.want.Sessions > 0) {
+			t.Errorf("%s: the log says it otherwise than %s", name, line)
+		}
 	}
 }
 

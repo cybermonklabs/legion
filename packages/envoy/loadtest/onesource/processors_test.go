@@ -3,6 +3,7 @@ package onesource_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -75,7 +76,7 @@ func minutesFor(t *testing.T, half, out string, used func(name string, minute in
 
 func TestTheProcessorsAreJudgedLaterFromTheLogsAndTheMinutesOfTheClones(t *testing.T) {
 	t.Parallel()
-	const byLimit, byOriginal, noResult = "against its limit", "a tenth over the original build's", "under two of the three hours"
+	const byLimit, byOriginal, noResult, oldWork = "against its limit", "a tenth over the original build's", "under two of the three hours", "old work of the servers ran in a counted hour: a person decides"
 	each := func(build string, shares ...float64) map[string]float64 {
 		all := map[string]float64{}
 		for i, share := range shares {
@@ -92,6 +93,7 @@ func TestTheProcessorsAreJudgedLaterFromTheLogsAndTheMinutesOfTheClones(t *testi
 		shares   map[string]float64
 		peaks    []string
 		gaps     []string
+		recounts map[string]float64
 		p95, max bool
 		by       string
 	}{
@@ -109,10 +111,16 @@ func TestTheProcessorsAreJudgedLaterFromTheLogsAndTheMinutesOfTheClones(t *testi
 		{name: "a minute is missing in two of the head's hours", gaps: []string{"graph-1", "graph-3"}, by: noResult},
 		{name: "a minute is missing in two of the original build's hours, and the head keeps both limits", gaps: []string{"original-1", "original-3"}, p95: true, max: true, by: byLimit},
 		{name: "a minute is missing in two of the original build's hours, and the head misses the p95", shares: each("graph", 0.7, 0.7, 0.7), gaps: []string{"original-1", "original-3"}, max: true, by: noResult},
+		{name: "old work in the hour that warms the memory", recounts: map[string]float64{"graph-warm": 1, "original-warm": 1}, p95: true, max: true, by: byLimit},
+		{name: "old work in an hour of the head", recounts: map[string]float64{"graph-2": 1}, by: oldWork},
+		{name: "old work in an hour of the original build, and the head misses the p95", recounts: map[string]float64{"original-3": 1}, shares: each("graph", 0.7, 0.7, 0.7), by: oldWork},
+		{name: "old work in an hour, and minutes are missing in two hours", recounts: map[string]float64{"graph-2": 1}, gaps: []string{"graph-1", "graph-3"}, by: noResult},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			out := newWorld().passes(t, usual())
+			w := newWorld()
+			w.recounts = tc.recounts
+			out := w.passes(t, usual())
 			used := func(hour string, minute int) (float64, bool) {
 				share := 0.4
 				if own, ok := tc.shares[hour]; ok {
@@ -140,6 +148,8 @@ func TestTheProcessorsAreJudgedLaterFromTheLogsAndTheMinutesOfTheClones(t *testi
 				t.Errorf("the command ends with %v", err)
 			}
 			holdsNoWord(t, said.String())
+			var unmet onesource.Unmet
+			errors.As(err, &unmet)
 			var result string
 			got := map[string]bool{}
 			for line := range strings.Lines(said.String()) {
@@ -166,15 +176,17 @@ func TestTheProcessorsAreJudgedLaterFromTheLogsAndTheMinutesOfTheClones(t *testi
 					t.Errorf("%q is judged by %q; want %q", one.Number, one.By, tc.by)
 				}
 			}
-			want := "fail"
+			want, status := "fail", onesource.PartFailed
 			switch {
 			case tc.p95 && tc.max:
-				want = "pass"
+				want, status = "pass", 0
 			case tc.by == noResult:
-				want = "no result for the CPU"
+				want, status = "no result for the CPU", onesource.NotJudged
+			case tc.by == oldWork:
+				want, status = oldWork, onesource.NotJudged
 			}
-			if result != want {
-				t.Errorf("the result is %q; want %q", result, want)
+			if result != want || unmet.Status != status {
+				t.Errorf("the result is %q with the status %d; want %q with %d", result, unmet.Status, want, status)
 			}
 			if named := strings.Count(said.String(), "minutes of the database's processors are missing"); named != len(tc.gaps) {
 				t.Errorf("%d gaps are named; want %d", named, len(tc.gaps))
@@ -186,6 +198,21 @@ func TestTheProcessorsAreJudgedLaterFromTheLogsAndTheMinutesOfTheClones(t *testi
 				t.Errorf("the highest minute passes: %v (judged %v); want %v\n%s", highest, known, tc.max, said.String())
 			}
 		})
+	}
+}
+
+func TestTheProcessorsAreJudgedWhereOneCloneServedBothBuilds(t *testing.T) {
+	t.Parallel()
+	w := newWorld()
+	w.gone[1] = true
+	out, _, _ := w.run(t, usual())
+	minutes, err := onesource.ReadMinutes(minutesFor(t, "second", out, func(string, int) (float64, bool) { return 0.1, true }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := onesource.JudgeProcessors(onesource.NewLog(io.Discard, time.Now), [][]byte{[]byte(out)}, onesource.Minutes{}, minutes)
+	if err != nil || len(got) != 2 || !got[0].Pass || got[0].Original != 0.1 {
+		t.Errorf("%+v, %v; want both builds judged by the minutes of the second clone", got, err)
 	}
 }
 

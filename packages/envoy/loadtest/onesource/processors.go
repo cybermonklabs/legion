@@ -113,7 +113,7 @@ func (l *Log) gaps(half, build Word, place int, gaps []Gap) {
 
 func (l *Log) counted(half Word, clone string, hours []Hour) {
 	for i, hour := range hours {
-		l.Say(hourCounts, Name("half", half), Name("clone", nameOf(clone)), Name("build", Word(hour.Build)), Count("place", i+1), At("from", hour.From), At("to", hour.To), Yes("whole", hour.Broken == ""))
+		l.Say(hourCounts, Name("half", half), Name("clone", nameOf(clone)), Name("build", Word(hour.Build)), Count("place", i+1), At("from", hour.From), At("to", hour.To), Yes("whole", hour.Broken == ""), Yes("old_work", len(hour.old) > 0))
 	}
 }
 
@@ -140,6 +140,7 @@ type hourLine struct {
 	From         time.Time `json:"from"`
 	To           time.Time `json:"to"`
 	Whole        bool      `json:"whole"`
+	Old          bool      `json:"old_work"`
 	Head         Build     `json:"head"`
 	OriginalHalf Word      `json:"original_half"`
 }
@@ -167,7 +168,11 @@ func hoursOf(logs [][]byte) (map[string]Hour, *hourLine, error) {
 	err := eachLine(logs, func(line hourLine) {
 		switch line.What {
 		case hourCounts:
-			hours[placeOf(line.Half, line.Build, line.Place)] = Hour{Build: string(line.Build), From: line.From, To: line.To, clone: line.Clone, Broken: brokenIn(line)}
+			hour := Hour{Build: string(line.Build), From: line.From, To: line.To, clone: line.Clone, Broken: brokenIn(line)}
+			if line.Old {
+				hour.old = []string{"named in the log"}
+			}
+			hours[placeOf(line.Half, line.Build, line.Place)] = hour
 		case processorsLater:
 			needs = &line
 		}
@@ -209,15 +214,18 @@ func brokenIn(line hourLine) string {
 // NoProcessors says that too few hours have each minute of the processors, which is neither a pass nor a miss.
 const NoProcessors Word = "under two of the three hours have each minute of the processors"
 
+const byOldWork Word = "old work of the servers ran in a counted hour: a person decides"
+
 // JudgeProcessors judges the database's processors in the runs of part 2. logs are the logs of the
 // halves, and first and second the minutes of the two clones. An hour with a missing minute gives no
-// value. Of two hours the one counts that is worse for the head, and one alone gives no result.
+// value. Of two hours the one counts that is worse for the head, and one alone gives no result. Where
+// old work of the servers ran in an hour of either build, a person decides.
 func JudgeProcessors(log *Log, logs [][]byte, first, second Minutes) ([]Verdict, error) {
 	hours, needs, err := hoursOf(logs)
 	if err != nil {
 		return nil, err
 	}
-	incomplete := 0
+	incomplete, old := 0, false
 	of := func(half Word, build Build) (out []Hour, err error) {
 		minutes := second
 		if half == firstHalf {
@@ -232,7 +240,7 @@ func JudgeProcessors(log *Log, logs [][]byte, first, second Minutes) ([]Verdict,
 				return nil, Refuse("the minutes are those of another clone than the hours of the log")
 			}
 			log.gaps(half, Word(build), place, hour.use(minutes.All))
-			if hour.holes {
+			if old = old || len(hour.old) > 0; hour.holes {
 				incomplete++
 			}
 			out = append(out, hour)
@@ -257,6 +265,9 @@ func JudgeProcessors(log *Log, logs [][]byte, first, second Minutes) ([]Verdict,
 			v.By, v.Pass = byLimit, after <= n.Limit
 		case measured && known:
 			v.By, v.Pass = byProcessors, after <= (1+tenth)*before
+		}
+		if old && v.By != NoProcessors {
+			v.By, v.Pass, v.Open = byOldWork, false, true
 		}
 		verdicts = append(verdicts, v)
 	}

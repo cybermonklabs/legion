@@ -131,7 +131,9 @@ func (b *Beside) Run(ctx context.Context, from, end time.Time) (Hour, error) {
 			use.LockMs = seen.locks[id]
 			after[id] = use
 		}
-		hour.Every, uncounted = b.everyStatement(ctx, db, before, after)
+		if hour.Every, uncounted = b.everyStatement(ctx, db, before, after); uncounted == nil {
+			hour.Recounts, uncounted = Recounts(ctx, db, hour.Every)
+		}
 	}
 	return hour, uncounted
 }

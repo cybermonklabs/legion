@@ -319,9 +319,9 @@ func (k *Keep) migrate(ctx context.Context, v *verdict, acts *Acts, head Build) 
 	}
 	v.want(watching == nil, "nobody watched the locks of the migration to its end")
 	k.Log.Say("the head has migrated", Name("build", Word(head)), Millis("took", ended.Sub(began)), Count("migrations", len(seen.Versions)), Count("looks", seen.Looks))
-	last := began
-	for _, version := range seen.Versions {
-		k.Log.Say("a migration", Count("version", version.Version), Millis("took", version.Seen.Sub(last)))
+	last, met := began, AlongsideEach(acts.Done()[before:], began, seen.Versions)
+	for i, version := range seen.Versions {
+		k.Log.Say("a migration", Count("version", version.Version), Millis("took", version.Seen.Sub(last)), Count("acts", met[i].Acts), Count("longest_act_ms", met[i].Longest), Name("act", Word(met[i].Kind)))
 		last = version.Seen
 	}
 	for _, held := range seen.Held {

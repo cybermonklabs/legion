@@ -581,6 +581,33 @@ type Waited struct {
 	Why                     error
 }
 
+// Alongside are the acts beside one migration. Two migrations that end between two looks share theirs, and
+// an act that met two counts for both.
+type Alongside struct {
+	Version int64   `json:"version"`
+	Acts    int     `json:"acts"`
+	Longest float64 `json:"longest_ms"`
+	Kind    string  `json:"kind,omitempty"`
+}
+
+// AlongsideEach gives the longest act beside each migration, from the end of the migration before it on.
+func AlongsideEach(acts []Act, began time.Time, versions []Version) (all []Alongside) {
+	for i, version := range versions {
+		if i > 0 && versions[i-1].Seen.Before(version.Seen) {
+			began = versions[i-1].Seen
+		}
+		met := Alongside{Version: version.Version}
+		for _, one := range WaitedFor(acts, began, version.Seen) {
+			met.Acts += one.Inside
+			if took := milliseconds(one.LongestIn); took > met.Longest {
+				met.Longest, met.Kind = took, string(one.Name)
+			}
+		}
+		all = append(all, met)
+	}
+	return all
+}
+
 // WaitedFor sorts the acts by whether they met the time from began to ended.
 func WaitedFor(acts []Act, began, ended time.Time) []Waited {
 	var out []Waited

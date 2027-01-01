@@ -67,6 +67,18 @@ func (h *Here) Repair(ctx context.Context, file string) (changed map[string]int6
 	return changed, err
 }
 
+// Now is the transaction that the database is at.
+func (h *Here) Now(ctx context.Context) (at string, err error) {
+	err = h.on(ctx, func(db *pgx.Conn) error { at, err = Now(ctx, db); return err })
+	return at, err
+}
+
+// Due counts what is old enough for the jobs of the servers.
+func (h *Here) Due(ctx context.Context, since string) (all []Due, err error) {
+	err = h.on(ctx, func(db *pgx.Conn) error { all, err = DueWork(ctx, h.Log, db, since); return err })
+	return all, err
+}
+
 // Behind gives the tables whose rows wait for a build's own work.
 func (h *Here) Behind(ctx context.Context) (all []Waiting, err error) {
 	err = h.on(ctx, func(db *pgx.Conn) error { all, err = Behind(ctx, db); return err })
@@ -232,7 +244,8 @@ func Settle(ctx context.Context, log *Log, db *pgx.Conn, within, every time.Dura
 	const (
 		step    = "the copying of the old messages"
 		copying = "moved_posts_copy"
-		lacking = `select count(*) from public.comments c where not exists (select from public.graph_nodes n where n.kind = 'comment' and n.id = c.id::text)`
+		lacking = `select count(*) from public.comments c where c.node_kind is null and c.node_address is null
+			or not exists (select from public.graph_nodes n where n.kind = 'comment' and n.id = c.id::text)`
 	)
 	found, err := column(ctx, db, `select 'yes' where to_regclass('public.`+copying+`') is not null`)
 	if err != nil {

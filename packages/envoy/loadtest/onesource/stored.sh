@@ -67,11 +67,22 @@ sql first -f "$W/after-restore.sql"
 sql first -c "delete from going_requests" -c "create extension if not exists pg_stat_statements"
 if [ -n "${OLDER_DAYS:-}" ]; then
   step "older"
+  if [ "$OLDER_DAYS" = now ]; then
+    OLDER_DAYS=$(sql first -At -c "select -floor(extract(epoch from now() - greatest((select max(greatest(created_at, (answer ->> 'at')::timestamptz, (resolution ->> 'at')::timestamptz)) from asks),
+      (select max(created_at) from events where type in ('ask.answered', 'ask.resolved', 'comment.created')))) / 86400)::int")
+  fi
+  echo "stored.sh: the questions and what people wrote are $OLDER_DAYS days older"
   sql first -v days="$OLDER_DAYS" <<'END'
 set session_replication_role = replica;
-update asks set created_at = created_at - make_interval(days => :days),
-  answer = case when answer ? 'at' then jsonb_set(answer, '{at}', to_jsonb((answer ->> 'at')::timestamptz - make_interval(days => :days))) else answer end;
-update events set created_at = created_at - make_interval(days => :days) where type in ('ask.answered', 'ask.resolved', 'comment.created');
+create function pg_temp.older(at text, days int) returns text language sql strict as $$ select to_char(left(at, 10)::date - days, 'YYYY-MM-DD') || substr(at, 11) $$;
+create function pg_temp.older(held jsonb, key text, days int) returns jsonb language sql as $$ select case when held ->> key is null then held else jsonb_set(held, array[key], to_jsonb(pg_temp.older(held ->> key, days))) end $$;
+update graph_nodes n set made_at = made_at - make_interval(days => :days) from asks a where n.kind = 'ask' and n.id = a.id::text;
+update graph_tuples set to_id = pg_temp.older(to_id, :days) where from_kind = 'ask' and kind = 'answered_at';
+update graph_tuples set to_id = replace(to_id, to_id::jsonb ->> 'at', pg_temp.older(to_id::jsonb ->> 'at', :days)) where from_kind = 'ask' and kind = 'resolution';
+update asks set created_at = created_at - make_interval(days => :days), answer = pg_temp.older(answer, 'at', :days), resolution = pg_temp.older(resolution, 'at', :days);
+update events set created_at = created_at - make_interval(days => :days),
+  payload = case type when 'ask.answered' then jsonb_set(payload, '{answer}', pg_temp.older(payload -> 'answer', 'at', :days)) when 'ask.resolved' then jsonb_set(payload, '{resolution}', pg_temp.older(payload -> 'resolution', 'at', :days)) else payload end
+  where type in ('ask.answered', 'ask.resolved', 'comment.created');
 END
 fi
 if [ -n "${MIX:-}" ]; then

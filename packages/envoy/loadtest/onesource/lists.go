@@ -107,6 +107,7 @@ func (l List) Without(times Times, now time.Time) Word {
 const inFrames = "frames"
 
 const (
+	agentsAnswers Word = "an agent's answers"
 	knownSessions Word = "the known sessions"
 	ofUnseen           = `select distinct f.session_id from ask_followers f where f.session_id !~ '[[:space:]]' and f.session_id not like '` + ownSession + `%'
 		and not exists (select 1 from route_roster r, jsonb_array_elements(r.sessions) entry where entry->>'session_id' = f.session_id)
@@ -188,7 +189,7 @@ func Lists(reader string) []List {
 		{Name: knownSessions, Ranked: ofUnseen, Rows: "sessions", Request: func(t Target, _ Times) Call {
 			return Call{Method: http.MethodGet, Person: reader, Path: "/api/v1/agents/known?" + url.Values{"id": t.sessions}.Encode()}
 		}},
-		{Name: "an agent's answers", Ranked: delivered, At: func(times Times) time.Time { return times.Since }, Rows: "items",
+		{Name: agentsAnswers, Ranked: delivered, At: func(times Times) time.Time { return times.Since }, Rows: "items",
 			Request: func(t Target, times Times) Call {
 				return get("", "/api/v1/agents/"+url.PathEscape(t.ID)+"/answers", "since", times.Since.UTC().Format(time.RFC3339))
 			}},

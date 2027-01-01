@@ -44,10 +44,23 @@ func (s *Station) WriteBeside(ctx context.Context, client *Client, every time.Du
 			return Waits{}, err
 		}
 	}
+	watched, watching := WatchVersions(ctx, s.Database)
 	began := time.Now()
 	failed := acts.inTurn(ctx, every, migrate)
 	waits := Waits{}
-	for _, one := range WaitedFor(acts.Done(), began, time.Now()) {
+	done := acts.Done()
+	if watching == nil {
+		var seen Watched
+		seen, watching = watched()
+		waits.Migrations = AlongsideEach(done, began, seen.Versions)
+	}
+	if watching != nil {
+		s.Log.Say("nobody watched the migrations to their end, so the wait beside each one is not known", Failure("why", watching))
+	}
+	for _, one := range waits.Migrations {
+		s.Log.Say("writes beside one migration", Count("version", one.Version), Count("writes", one.Acts), Count("longest_ms", one.Longest), Name("kind", Word(one.Kind)))
+	}
+	for _, one := range WaitedFor(done, began, time.Now()) {
 		waits.Writes, waits.Failed = waits.Writes+one.Inside, waits.Failed+one.Failed
 		if took := milliseconds(one.LongestIn); took > waits.Longest {
 			waits.Longest, waits.Kind = took, string(one.Name)
@@ -65,9 +78,13 @@ func (s *Station) WriteBeside(ctx context.Context, client *Client, every time.Du
 	return waits, nil
 }
 
-// Held gives the rows of each item and the lengths of the queues of the search.
+// Held gives the rows of each item, the answers of each session and the lengths of the queues of the
+// search.
 func (s *Station) Held(ctx context.Context, client *Client) (held Before, err error) {
 	if held.Rows, err = s.rowsOfItems(ctx, client); err != nil {
+		return Before{}, err
+	}
+	if held.Answers, err = s.answersOfSessions(ctx, client); err != nil {
 		return Before{}, err
 	}
 	err = onDatabase(ctx, s.Database, func(db *pgx.Conn) error {
@@ -189,6 +206,29 @@ func (s *Station) rowsOfItems(ctx context.Context, client *Client) (rows []RowsO
 			return nil, err
 		}
 		rows = append(rows, RowsOf{ItemOf{string(one.List.Name), one.Target.name()}, many})
+	}
+	return rows, nil
+}
+
+func (s *Station) answersOfSessions(ctx context.Context, client *Client) (rows []int64, err error) {
+	if s.chosen == nil {
+		return nil, nil
+	}
+	lists := Lists(s.chosen.Reader)
+	list := lists[slices.IndexFunc(lists, func(l List) bool { return l.Ranked == delivered })]
+	if list.Without(s.chosen.Times, s.Now()) != "" {
+		return nil, nil
+	}
+	for _, session := range s.chosen.Sessions {
+		answer, err := client.Do(ctx, list.Request(Target{ID: session}, s.chosen.Times))
+		if err != nil {
+			return nil, Fail("the answers of a session", err)
+		}
+		many, err := list.RowsIn(answer.Body)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, many)
 	}
 	return rows, nil
 }

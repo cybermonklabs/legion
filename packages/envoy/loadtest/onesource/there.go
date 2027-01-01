@@ -70,6 +70,10 @@ const (
 
 var neverCarried = []string{"DATABASE_URL", "DISPATCH_PPROF_PORT", "KUBERNETES_"}
 
+// Awaited is the time in which the clone of a half comes: from its planned hour on the log says again
+// and again that it is missing, and after its latest hour the half fails.
+type Awaited struct{ From, By time.Time }
+
 // There is a rig whose servers and whose load are those of a run of cluster.sh.
 type There struct {
 	Cluster
@@ -88,6 +92,8 @@ type There struct {
 	StillPublic  func(ctx context.Context, address, list string, until time.Time) error
 	Family       func(method, path string) Route
 	LookEvery    time.Duration
+	Tell         time.Duration
+	Awaited      [2]Awaited
 	Issue, UID   string
 
 	clone   clone
@@ -182,6 +188,9 @@ func (t *There) kubectl(ctx context.Context, input io.ReadSeeker, output io.Writ
 		if found := refusedBy.FindStringSubmatch(complaint.String()); found != nil {
 			return failure{said: noKube(found[1]).Error(), cause: noKube(found[1])}
 		}
+		if stopped := ctx.Err(); stopped != nil {
+			return Fail("kubectl", stopped)
+		}
 		if out.n > 0 || itsOwnEnd.Match(complaint.Bytes()) || !noAnswer.Match(complaint.Bytes()) || !time.Now().Before(end) {
 			return Fail("kubectl", err)
 		}
@@ -239,11 +248,12 @@ func (t *There) put(ctx context.Context, name string, content map[string][]byte)
 	return t.kubectl(ctx, bytes.NewReader(object), io.Discard, "apply", "--server-side", "--force-conflicts", "-f", "-")
 }
 
-// Clone waits for the Secret of the half. It is gone where an earlier pod has seen it, and for the first
-// half where that of the second clone is there already.
+// Clone waits for the Secret of the half. It is gone where an earlier pod has seen it, for the first
+// half where that of the second clone is there already, and where its latest hour has passed.
 func (t *There) Clone(ctx context.Context, half int, seen string) (Cloned, error) {
 	secret := t.Secrets[half-1]
-	for told := false; ; told = true {
+	awaits := t.Awaited[half-1]
+	for told := (time.Time{}); ; {
 		found, err := t.read(ctx, secret)
 		if err == nil {
 			t.clone = found
@@ -264,10 +274,15 @@ func (t *There) Clone(ctx context.Context, half int, seen string) (Cloned, error
 				return Cloned{}, Fail("the Secret "+Word(t.Secrets[1]), err)
 			}
 		}
-		if !told {
-			t.Log.Say("waiting for the clone", Name("secret", Word(secret)))
+		now := time.Now()
+		if !awaits.By.IsZero() && now.After(awaits.By) {
+			return Cloned{}, errLate
 		}
-		if err := pause(ctx, lookForClone); err != nil {
+		if late := now.After(awaits.From); told.IsZero() || late && now.Sub(told) >= cmp.Or(t.Tell, lookAgain) {
+			t.Log.Say("waiting for the clone", Name("secret", Word(secret)), Yes("after_its_hour", late))
+			told = now
+		}
+		if err := pause(ctx, cmp.Or(t.LookEvery, lookForClone)); err != nil {
 			return Cloned{}, err
 		}
 	}
@@ -741,6 +756,18 @@ func (t *There) Fair(ctx context.Context) error {
 func (t *There) Repair(ctx context.Context, file string) (changed map[string]int64, err error) {
 	err = t.on(ctx, func(db *pgx.Conn) error { changed, err = repair(ctx, t.Log, db, file); return err })
 	return changed, err
+}
+
+// Now is the transaction that the database is at.
+func (t *There) Now(ctx context.Context) (at string, err error) {
+	err = t.on(ctx, func(db *pgx.Conn) error { at, err = Now(ctx, db); return err })
+	return at, err
+}
+
+// Due counts what is old enough for the jobs of the servers.
+func (t *There) Due(ctx context.Context, since string) (all []Due, err error) {
+	err = t.on(ctx, func(db *pgx.Conn) error { all, err = DueWork(ctx, t.Log, db, since); return err })
+	return all, err
 }
 
 // Behind gives the tables whose rows wait for a build's own work.

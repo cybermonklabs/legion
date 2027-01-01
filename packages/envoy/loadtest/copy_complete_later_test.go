@@ -84,16 +84,16 @@ func TestAMultipliedCopyStaysCompleteThroughEachLaterMigration(t *testing.T) {
 	check("the copy")
 	names := make([]string, 0, len(later))
 	for name := range later {
-		if set[name] = later[name]; strings.HasSuffix(name, ".up.sql") {
+		if strings.HasSuffix(name, ".up.sql") {
 			names = append(names, name)
 		}
 	}
 	slices.Sort(names)
 	for _, name := range names {
-		delete(set, name)
-	}
-	for _, name := range names {
 		set[name] = later[name]
+		if back := strings.TrimSuffix(name, ".up.sql") + ".down.sql"; later[back] != nil {
+			set[back] = later[back]
+		}
 		if err := database.MigrateSet(ctx, set); err != nil {
 			t.Fatalf("%s: %v", path.Base(name), err)
 		}

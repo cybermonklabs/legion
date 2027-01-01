@@ -47,7 +47,7 @@ func TestTheComparisonNamesTheColumnsThatLeftTheGraphAndNoValue(t *testing.T) {
 func TestTheOldMessagesAreWaitedForUntilEachHasItsNode(t *testing.T) {
 	t.Parallel()
 	conn := connected(t)
-	const nodes = `create table graph_nodes (kind text, id text); create table comments (id uuid);`
+	const nodes = `create table graph_nodes (kind text, id text); create table comments (id uuid, node_kind text, node_address text);`
 	mustExec(t, conn, `drop schema public cascade; create schema public;`+nodes)
 	settle := func(within time.Duration) (string, error) {
 		var log bytes.Buffer
@@ -65,8 +65,9 @@ func TestTheOldMessagesAreWaitedForUntilEachHasItsNode(t *testing.T) {
 		{"no step has begun", `select 1`, false},
 		{"one step of two is done", `insert into moved_posts_copy values (1, true), (2, false)`, false},
 		{"both are done", `update moved_posts_copy set done = true`, true},
-		{"a comment has no node", `insert into comments values ('` + keptComment + `'); insert into graph_nodes values ('ask', '` + keptComment + `')`, false},
+		{"a comment has no node", `insert into comments values ('` + keptComment + `', 'comment', '` + keptComment + `'); insert into graph_nodes values ('ask', '` + keptComment + `')`, false},
 		{"it has one", `update graph_nodes set kind = 'comment'`, true},
+		{"it has one and does not name it", `update comments set node_kind = null, node_address = null`, false},
 	} {
 		mustExec(t, conn, c.change)
 		if said, err := settle(5 * time.Millisecond); (err == nil) != c.good || !strings.Contains(said, "comments_without_a_node") {

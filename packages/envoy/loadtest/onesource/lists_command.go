@@ -61,6 +61,8 @@ type listsInputs struct {
 	serversInputs
 	clones, ids, copies, steps           places
 	readies                              places
+	firstAt, secondBy, until             string
+	plan                                 struct{ firstAt, secondBy, until time.Time }
 	record, load                         string
 	attend, cluster                      string
 	runs, half                           int
@@ -84,13 +86,16 @@ func (in *listsInputs) flags(fs *flag.FlagSet) {
 	fs.Var(&in.ids, "clone-id", "the name of each clone for the commands of -load-file, in the same order")
 	fs.Var(&in.copies, "copy-id", "the id of the copy of production that each clone was made from, in the same order, which the record names; what an earlier run stored of another copy gets another name and does not count")
 	fs.Var(&in.readies, "copy-ready", "when the copy that each clone was made from was ready, as 2027-01-02T15:04:05Z and in the same order; the result names the hours from then to each counted hour")
+	fs.StringVar(&in.firstAt, "first-clone-at", "", "with -cluster-file, the planned hour of the first clone, as 2027-01-02T15:04:05Z: from it on the log says every ten minutes that the clone is missing")
+	fs.StringVar(&in.secondBy, "second-clone-by", "", "the latest planned hour of the second clone: two hours before it the run stops waiting for the first clone, and it starts no load of the first half that would end later than that")
+	fs.StringVar(&in.until, "second-clone-until", "", "with -cluster-file, when the run stops waiting for the second clone")
 	fs.Var(&in.steps, "step-hours", "what a step on the second clone takes by the trials, as <step>=<hours> with a letter from a to h; the run stops before a load where the rest does not fit into the hours of the clones")
 	fs.StringVar(&in.load, "load-file", "", "a JSON file with the commands of the load: load, window (the file in which it writes its window_start and window_end), judge, report and environment, in which {name}, {server}, {warm}, {hour}, {dir}, {clone} (its -clone-id) and {copy} (its -copy-id) stand for those of the hour; without it nobody loads the servers but this program")
 	fs.StringVar(&in.cluster, "cluster-file", "", "a JSON file that says how the commands of cluster.sh start, move and stop the servers of a run in the cluster and send its load; then the clones come from Secrets, the record goes into a ConfigMap, and -clone-file, -server, -environment-file, -record and -load-file say nothing")
 	fs.StringVar(&in.attend, "attend", "", "measure what another process asks for by files in this directory, which is how a run with -cluster-file measures in the pod that sends the load; then it needs neither a clone nor a record")
 	fs.DurationVar(&in.ready, "load-ready-within", time.Hour, "how long the load may take before it has written its window")
 	fs.StringVar(&in.record, "record", "", "the file in which the result of each half stands, with -1 and -2 behind its name, and from which a later start goes on (required)")
-	fs.StringVar(&in.line, "line", "i10253", "what the lines of the two halves name as their run, with -1 and -2 behind it")
+	fs.StringVar(&in.line, "line", "i10253-", "what the lines of the two halves name as their run, with 1 and 2 behind it")
 	fs.Var(&in.logs, "half-log", "judge the database's processors in the hours of part 2, which their own file brings later, and do nothing else: the log of the first half and that of the second, or the one log of both")
 	fs.Var(&in.minutes, "clone-minutes", "with -half-log, a file with minutes of the clone of a half, as first=<file> and second=<file>, and again for minutes that were read later: a JSON object whose points have at, the end of the minute, and utilization, a share of the processors")
 	fs.Var(&in.stored, "judge-stored", "judge hours that stand in the record of a half once more, and do nothing else: given two times as <record>=<build>, first for the hours that count as those of the original build and then for those of the head; with -every-limit-missed by what one request takes")
@@ -132,7 +137,28 @@ func contentOf(what Word, path string) (string, error) {
 	return strings.TrimSpace(string(raw)), nil
 }
 
+func moment(of Word, value string) (at time.Time, err error) {
+	if at, err = time.Parse(time.RFC3339, value); err != nil {
+		return at, Refuse(of + " is a time such as 2027-01-02T15:04:05Z")
+	}
+	return at, nil
+}
+
 func (in *listsInputs) checked() error {
+	for _, one := range []struct {
+		of    Word
+		value string
+		at    *time.Time
+	}{{"-first-clone-at", in.firstAt, &in.plan.firstAt}, {"-second-clone-by", in.secondBy, &in.plan.secondBy}, {"-second-clone-until", in.until, &in.plan.until}} {
+		if one.value == "" {
+			continue
+		}
+		at, err := moment(one.of, one.value)
+		if err != nil {
+			return err
+		}
+		*one.at = at
+	}
 	if in.dir == "" {
 		return Refuse("-dir is required")
 	}
@@ -300,8 +326,8 @@ func (in *listsInputs) here(log *Log) (*Here, error) {
 			clone.Copy = in.copies[i]
 		}
 		if i < len(in.readies) {
-			if clone.Ready, err = time.Parse(time.RFC3339, in.readies[i]); err != nil {
-				return nil, Refuse("-copy-ready is a time such as 2027-01-02T15:04:05Z")
+			if clone.Ready, err = moment("-copy-ready", in.readies[i]); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -316,6 +342,10 @@ func (in *listsInputs) there(log *Log, out io.Writer, also Also) (*There, error)
 	there := &There{
 		Log: log, Out: out, Dir: in.dir, Expected: in.expected, Settled: in.settle, Indexed: in.indexed, CloseRepair: in.close, Warm: in.warm, Hourly: in.hour,
 		LoadWithin: in.ready, Runs: in.runs, Deferred: in.deferred, StillPublic: also.StillPublic, Family: also.Family, Issue: os.Getenv("LEGION_ISSUE"), UID: os.Getenv("POD_UID"),
+		Awaited: [2]Awaited{{From: in.plan.firstAt}, {From: in.plan.secondBy, By: in.plan.until}},
+	}
+	if !in.plan.secondBy.IsZero() {
+		there.Awaited[0].By = in.plan.secondBy.Add(-between)
 	}
 	if there.Unknown, err = in.known(); err != nil {
 		return nil, err
@@ -419,6 +449,9 @@ func (in *listsInputs) processorsLater(log *Log) error {
 		case v.Pass || result == "fail":
 		case v.By == NoProcessors:
 			result = "no result for the CPU"
+		case v.Open && result != "pass":
+		case v.Open:
+			result = v.By
 		default:
 			result = "fail"
 		}
@@ -497,9 +530,9 @@ func RunLists(ctx context.Context, fs *flag.FlagSet, parse func(*flag.FlagSet, [
 		return (&Attendant{Station: station, Files: Folder(in.attend), Pacing: in.pacing(), Writing: in.writing, Within: in.ready}).Attend(ctx)
 	}
 	options := Options{
-		Runs: [2]Word{Word(in.line + "-1"), Word(in.line + "-2")}, Half: in.half, LoadHours: (in.warm + in.hour).Hours(),
+		Runs: [2]Word{Word(in.line + "1"), Word(in.line + "2")}, Half: in.half, LoadHours: (in.warm + in.hour).Hours(),
 		SkipDeletion: in.skip, Head: Build(in.head), JudgeByPages: in.pages, NoLimits: in.noLimits, Expected: expected,
-		FirstCounts: in.first, FaultsGoOn: in.goOn, GiveUp: in.giveUp, Beat: beatEvery,
+		FirstCounts: in.first, SecondBy: in.plan.secondBy, FaultsGoOn: in.goOn, GiveUp: in.giveUp, Beat: beatEvery,
 	}
 	if in.answers != "" {
 		if _, err := os.ReadDir(in.answers); err != nil {

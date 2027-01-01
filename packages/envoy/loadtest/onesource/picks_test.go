@@ -24,7 +24,7 @@ func TestTheSecondHalfFindsTheItemsOfTheFirstAndItsRecordNamesNobody(t *testing.
 	}
 	at := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
 	chosen := &onesource.Chosen{
-		Reader: reads, Times: onesource.Times{Newest: at, Since: at.Add(-time.Hour)},
+		Reader: reads, Times: onesource.Times{Newest: at, Since: at.Add(-time.Hour)}, Sessions: []string{"a session"},
 		Asked: []onesource.Asked{
 			{List: list(onesource.Lists(reads), "the Inbox"), Target: onesource.Target{Place: "#1", Who: asks, Largest: true}},
 			{List: list(onesource.Lists(reads), "the questions of an issue"), Target: onesource.Target{Place: "#7", ID: "ONE-7"}},
@@ -60,6 +60,9 @@ func TestTheSecondHalfFindsTheItemsOfTheFirstAndItsRecordNamesNobody(t *testing.
 			out = append(out, one.List.Request(one.Target, c.Times))
 		}
 		return out
+	}
+	if !slices.Equal(found.Sessions, chosen.Sessions) {
+		t.Errorf("the second half counts the answers of %q; want %q", found.Sessions, chosen.Sessions)
 	}
 	if found.Reader != reads || len(found.Asked) != 2 || len(found.Others) != 1 || !found.Asked[0].Target.Largest || !reflect.DeepEqual(calls(found), calls(chosen)) {
 		t.Errorf("the second half asks %+v; want %+v", calls(found), calls(chosen))

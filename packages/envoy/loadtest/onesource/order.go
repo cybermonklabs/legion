@@ -34,15 +34,18 @@ type Waits struct {
 	Longest float64 `json:"longest_ms"`
 	Kind    string  `json:"kind,omitempty"`
 
+	Migrations []Alongside `json:"migrations,omitempty"`
+
 	Changed []ItemOf `json:"changed,omitempty"`
 	Unknown bool     `json:"broke_off,omitempty"`
 }
 
-// Before is what a clone held before a migration: the rows of each measured item and the lengths of the
-// queues of the search.
+// Before is what a clone held before a migration: the rows of each measured item, the lengths of the
+// queues of the search, and how many of their answers each of up to 200 sessions gets.
 type Before struct {
-	Rows   []RowsOf         `json:"rows"`
-	Queues map[string]int64 `json:"queues"`
+	Rows    []RowsOf         `json:"rows"`
+	Queues  map[string]int64 `json:"queues"`
+	Answers []int64          `json:"answers,omitempty"`
 }
 
 // RowsOf are the rows of one item of a list.
@@ -61,6 +64,8 @@ type Cloned struct {
 
 // ErrGone says that the clone of a half is not there any more, or never will be.
 var ErrGone = Refuse("the clone of this half is gone")
+
+var errLate = failure{said: "no clone for this half came before its latest hour", cause: ErrGone}
 
 // Rig is what a run does to the clone, its servers and its load. Clone waits for the clone of a half,
 // of which seen is the name where an earlier pod has seen it. Repair runs a file with statements on the
@@ -84,6 +89,8 @@ type Rig interface {
 	Serve(ctx context.Context, build Build) error
 	Alone(ctx context.Context, build Build, only ...Word) ([]Item, error)
 	Behind(ctx context.Context) ([]Waiting, error)
+	Now(ctx context.Context) (string, error)
+	Due(ctx context.Context, since string) ([]Due, error)
 	Hour(ctx context.Context, build Build, name string) (Hour, error)
 	Held(ctx context.Context) (Before, error)
 	Roll(ctx context.Context, from, to Build) (Waits, error)
@@ -160,6 +167,9 @@ type Half struct {
 	Repairs []Repaired          `json:"repairs,omitempty"`
 	Faults  map[string]int64    `json:"faults,omitempty"`
 	Beside  map[Build][]string  `json:"beside,omitempty"`
+	Since   string              `json:"since,omitempty"`
+	Jobs    map[string][]Due    `json:"jobs,omitempty"`
+	Answers map[Build][]int64   `json:"answers_of_sessions,omitempty"`
 	Result  *Result             `json:"result,omitempty"`
 }
 
@@ -186,6 +196,7 @@ func (h *Half) counts() bool { return h != nil && h.Ended != nil && h.Failed == 
 func (h *Half) counted(build Build) (hours []Hour) {
 	for n := 1; n <= countedRuns; n++ {
 		if hour, there := h.Loads[loadOf(build, n)]; there {
+			hour.old = h.old(build, n)
 			hours = append(hours, hour)
 		}
 	}
@@ -212,6 +223,8 @@ type Options struct {
 
 	FirstCounts, FaultsGoOn bool
 
+	SecondBy time.Time
+
 	NoLimits bool
 
 	Answers func() (Answers, error)
@@ -227,7 +240,7 @@ type Options struct {
 const (
 	hoursByPlan  = 21.0
 	hoursAtMost  = 26.0
-	firstEndsBy  = 36 * time.Hour
+	between      = 2 * time.Hour
 	troubleHours = 2 * time.Hour
 	lookAgain    = 10 * time.Minute
 	retries      = 2
@@ -489,6 +502,7 @@ func newHalf(seen time.Time, clone Cloned, builds Builds) *Half {
 	return &Half{
 		Seen: seen, Clone: clone, Builds: builds, Steps: map[string]float64{}, Items: map[string][]Item{}, Loads: map[string]Hour{},
 		Indexes: map[string][]string{}, Waits: map[Build]Waits{}, Faults: map[string]int64{}, Beside: map[Build][]string{},
+		Jobs: map[string][]Due{}, Answers: map[Build][]int64{},
 	}
 }
 
@@ -538,6 +552,9 @@ func (r *run) measure(ctx context.Context, n int, h *Half) error {
 			if err := r.save(ctx); err != nil {
 				return err
 			}
+		}
+		if err := r.due(ctx, h, beforeServers); err != nil {
+			return notBegun{err}
 		}
 		if err := r.rig.Serve(ctx, h.Serving); err != nil {
 			return notBegun{Fail("starting the first build on the clone", err)}
@@ -759,6 +776,13 @@ func (r *run) alone(ctx context.Context, n int, h *Half, letter Word, build Buil
 		if h.Items[name] = items; h.Picks == nil {
 			h.Picks = r.rig.Picks()
 		}
+		if name == aloneOf(build) {
+			held, err := r.rig.Held(ctx)
+			if err != nil {
+				return Fail("the answers that each session gets", err)
+			}
+			h.Answers[build] = held.Answers
+		}
 		for _, item := range items {
 			if item.None != "" {
 				r.log.Say("a list has no comparison", Name("build", Word(build)), Name("subject", Word(item.Subject)), Name("why", item.None))
@@ -794,6 +818,9 @@ func (r *run) loads(ctx context.Context, n int, h *Half, letter Word, build Buil
 				if err := r.fits(n, build, left); err != nil {
 					return err
 				}
+				if err := r.due(ctx, h, name); err != nil {
+					return err
+				}
 				hour, err := r.hour(ctx, h, build, fmt.Sprintf("%s-try%d", name, try))
 				if err != nil {
 					return err
@@ -812,13 +839,14 @@ func (r *run) loads(ctx context.Context, n int, h *Half, letter Word, build Buil
 			return err
 		}
 	}
-	if n == 1 || build == r.head() {
-		half := secondHalf
-		if n == 1 {
-			half = firstHalf
-		}
-		r.log.counted(half, h.Clone.Name, h.counted(build))
+	if err := r.step(ctx, n, h, letter, "the jobs "+afterHours+string(build), func() error { return r.due(ctx, h, afterHours+string(build)) }); err != nil {
+		return err
 	}
+	half := secondHalf
+	if n == 1 {
+		half = firstHalf
+	}
+	r.log.counted(half, h.Clone.Name, h.counted(build))
 	return nil
 }
 
@@ -891,7 +919,7 @@ func (r *run) fits(n int, build Build, loads int) error {
 		r.log.Say("the rest does not fit into the hours of the clones", Count("hours_left", left), Count("hours_needed", rest))
 		return stop{error: Refuse("the rest of part 2 does not fit into the hours of the clones")}
 	}
-	if ready := r.record[n-1].Clone.Ready; n == 1 && !ready.IsZero() && r.now().Add(hours(float64(loads)*r.options.LoadHours)).After(ready.Add(firstEndsBy)) {
+	if by := r.options.SecondBy; n == 1 && !by.IsZero() && r.now().Add(hours(float64(loads)*r.options.LoadHours)).After(by.Add(-between)) {
 		return stop{error: Refuse("the first half cannot end early enough for the second clone")}
 	}
 	return nil

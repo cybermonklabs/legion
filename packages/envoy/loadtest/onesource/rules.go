@@ -100,10 +100,12 @@ type Hour struct {
 	Asked     map[string]int64  `json:"asked,omitempty"`
 	FromReady float64           `json:"hours_from_ready,omitempty"`
 	Worked    *float64          `json:"worked_seconds,omitempty"`
+	Recounts  float64           `json:"search_recounts,omitempty"`
 	Fixed     *[2]float64       `json:"fixed_ms,omitempty"`
 
 	clone string
 	holes bool
+	old   []string
 }
 
 // Missed are the numbers of the hour that are over their limits.

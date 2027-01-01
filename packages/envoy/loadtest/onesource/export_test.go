@@ -11,6 +11,16 @@ import (
 // Pattern lets a test see which item each request of a list asks for.
 var Pattern = pattern
 
+// EveryStatement gives what the database has counted so far of each statement.
+func EveryStatement(ctx context.Context, db *pgx.Conn) (map[string]Statement, error) {
+	uses, err := everyCount(ctx, db)
+	all := map[string]Statement{}
+	for id, use := range uses {
+		all[id] = Statement{Use: use}
+	}
+	return all, err
+}
+
 // LongFor is how long the load of an hour lasts.
 var LongFor = longFor
 
@@ -28,6 +38,16 @@ func Choose(s *Station, reader string, asked []Asked) {
 // ChooseAt gives a station the items that it measures, and the moments that their lists take.
 func ChooseAt(s *Station, reader string, times Times, asked []Asked) {
 	s.chosen = &Chosen{Reader: reader, Times: times, Asked: asked}
+}
+
+// AnswersOf gives a station the sessions whose answers it counts.
+func AnswersOf(s *Station, times Times, sessions ...string) {
+	s.chosen.Times, s.chosen.Sessions = times, sessions
+}
+
+// WithAnswers gives the sessions that have the most answers.
+func WithAnswers(ctx context.Context, db *pgx.Conn, times Times) ([]string, error) {
+	return withAnswers(ctx, db, times)
 }
 
 // PaceOf is how often and with what an hour asks for this list.

@@ -55,8 +55,17 @@ const (
 	lookAtLocks = 100 * time.Millisecond
 )
 
-// Watch looks at the locks of the migration ten times a second until the context ends.
+// Watch looks at the locks of the migration ten times a second until it is told to end.
 func Watch(ctx context.Context, config *pgx.ConnConfig) (func() (Watched, error), error) {
+	return watch(ctx, config, (*watcher).look)
+}
+
+// WatchVersions looks only at which migrations are there.
+func WatchVersions(ctx context.Context, config *pgx.ConnConfig) (func() (Watched, error), error) {
+	return watch(ctx, config, func(w *watcher, ctx context.Context, db *pgx.Conn) error { return w.versions(ctx, db, true) })
+}
+
+func watch(ctx context.Context, config *pgx.ConnConfig, look func(*watcher, context.Context, *pgx.Conn) error) (func() (Watched, error), error) {
 	db, err := connect(ctx, config)
 	if err != nil {
 		return nil, err
@@ -65,26 +74,28 @@ func Watch(ctx context.Context, config *pgx.ConnConfig) (func() (Watched, error)
 	if err := w.versions(ctx, db, false); err != nil {
 		return nil, err
 	}
-	ctx, stop := context.WithCancel(ctx)
+	over := make(chan struct{})
 	var looking sync.WaitGroup
 	var failed error
 	looking.Go(func() {
 		tick := time.NewTicker(lookAtLocks)
 		defer tick.Stop()
-		for {
+		for last := false; !last; {
 			select {
 			case <-ctx.Done():
 				return
+			case <-over:
+				last = true
 			case <-tick.C:
 			}
-			if err := w.look(ctx, db); err != nil && ctx.Err() == nil {
+			if err := look(w, ctx, db); err != nil && ctx.Err() == nil {
 				failed = err
 				return
 			}
 		}
 	})
 	return func() (Watched, error) {
-		stop()
+		close(over)
 		looking.Wait()
 		_ = db.Close(context.WithoutCancel(ctx))
 		w.close(0)

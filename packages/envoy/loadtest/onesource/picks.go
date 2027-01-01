@@ -17,6 +17,8 @@ type Picks struct {
 	Times  Times  `json:"times"`
 	Stock  Stock  `json:"stock"`
 	Items  []Pick `json:"items"`
+
+	Sessions []string `json:"sessions_with_answers,omitempty"`
 }
 
 // Pick is one item of a list.
@@ -42,7 +44,7 @@ func (c *Chosen) picks() (*Picks, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return nil, Fail("the salt of the record", err)
 	}
-	p := &Picks{Salt: hex.EncodeToString(salt), Times: c.Times, Stock: c.Stock}
+	p := &Picks{Salt: hex.EncodeToString(salt), Times: c.Times, Stock: c.Stock, Sessions: c.Sessions}
 	p.Reader = p.print(c.Reader)
 	for _, all := range [][]Asked{c.Asked, c.Others} {
 		for _, one := range all {
@@ -63,7 +65,7 @@ func (p *Picks) chosen(ctx context.Context, db *pgx.Conn) (*Chosen, error) {
 	for _, login := range logins {
 		by[p.print(login)] = login
 	}
-	c := &Chosen{Reader: by[p.Reader], Times: p.Times, Stock: p.Stock}
+	c := &Chosen{Reader: by[p.Reader], Times: p.Times, Stock: p.Stock, Sessions: p.Sessions}
 	if c.Reader == "" {
 		return nil, Refuse("the person who reads is not on this clone")
 	}

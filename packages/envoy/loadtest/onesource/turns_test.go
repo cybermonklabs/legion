@@ -64,6 +64,8 @@ func (s *besideServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.HasPrefix(r.URL.Path, "/rows/"):
 		answer = make([]int, rows)
+	case strings.HasSuffix(r.URL.Path, "/answers"):
+		answer = map[string]any{"items": make([]int, rows)}
 	case strings.HasSuffix(r.URL.Path, "/artifacts"):
 		add(`insert into artifacts values ($1, 'projects/PROBEA/' || $2)`, id, sent.Name)
 		if sent.Name == "choices.md" {
@@ -94,7 +96,8 @@ func besideAMigration(t *testing.T) (*besideServer, *onesource.Station, *onesour
 		create table projects (key text, visibility text); insert into projects values ('BUSY', 'public'), ('PROBEA', 'public'), ('HIDDEN', 'private');
 		create table issues (project_key text); insert into issues select 'BUSY' from generate_series(1, 9);
 		create table artifacts (id uuid, ref_key text); create table asks (id uuid, block_artifact_id uuid, anchor jsonb);
-		create table search_items_queue (id int); insert into search_items_queue values (1)`)
+		create table search_items_queue (id int); insert into search_items_queue values (1);
+		create table schema_migrations (version bigint); insert into schema_migrations values (1)`)
 	s := &besideServer{t: t, db: db, rows: map[string]int{"/rows/one": 3, "/rows/two": 3}}
 	server := httptest.NewServer(s)
 	t.Cleanup(server.Close)
@@ -109,6 +112,25 @@ func besideAMigration(t *testing.T) (*besideServer, *onesource.Station, *onesour
 	return s, station, onesource.NewClient(server.URL, "a token", &signin.People{}), log
 }
 
+func TestTheAnswersOfEachSessionAreCountedWhileTheServerTakesTheirStart(t *testing.T) {
+	t.Parallel()
+	s, station, client, _ := besideAMigration(t)
+	s.rows["/api/v1/agents/first/answers"], s.rows["/api/v1/agents/third/answers"] = 5, 2
+	now := time.Now()
+	for name, c := range map[string]struct {
+		since time.Duration
+		want  []int64
+	}{"a start of this week": {100 * time.Hour, []int64{5, 0, 2}}, "a start that the server refuses": {168 * time.Hour, nil}} {
+		onesource.AnswersOf(station, onesource.Times{Newest: now.Add(-time.Hour), Since: now.Add(-c.since)}, "first", "second", "third")
+		if held, err := station.Held(t.Context(), client); err != nil || !slices.Equal(held.Answers, c.want) {
+			t.Errorf("%s: %d, %v; want %d", name, held.Answers, err, c.want)
+		}
+	}
+	if n := s.times(func(one string) bool { return strings.HasSuffix(one, "/answers") }); n != 3 {
+		t.Errorf("%d requests for answers; want one for each session", n)
+	}
+}
+
 func TestOneClientWritesInTurnBesideAMigrationAndClosesWhatItOpened(t *testing.T) {
 	t.Parallel()
 	s, station, client, log := besideAMigration(t)
@@ -117,12 +139,20 @@ func TestOneClientWritesInTurnBesideAMigrationAndClosesWhatItOpened(t *testing.T
 	every1 := func(string) bool { return true }
 	waits, err := station.WriteBeside(context.Background(), client, every, nil, func() error {
 		atStart = s.times(every1)
-		time.Sleep(long)
+		time.Sleep(long / 2)
+		if _, err := s.db.Exec(context.Background(), `insert into schema_migrations values (2)`); err != nil {
+			return err
+		}
+		time.Sleep(long / 2)
 		atEnd = s.times(every1)
-		return nil
+		_, err := s.db.Exec(context.Background(), `insert into schema_migrations values (3)`)
+		return err
 	})
 	if err != nil {
 		t.Fatal(err, log.String())
+	}
+	if met := waits.Migrations; len(met) != 2 || met[0].Version != 2 || met[1].Version != 3 || met[0].Acts < 5 || met[1].Acts < 5 || met[0].Longest <= 0 || met[0].Acts+met[1].Acts > waits.Writes+1 || !strings.Contains(log.String(), "writes beside one migration") {
+		t.Errorf("beside the two migrations %+v of %d writes", met, waits.Writes)
 	}
 	if s.most != 1 {
 		t.Errorf("%d requests at one time; want one after the other", s.most)
