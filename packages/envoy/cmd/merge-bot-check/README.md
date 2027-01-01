@@ -56,7 +56,11 @@ of the name beside its runs. A check run whose `head_sha` is another commit, or 
 no result fails the staging; one that still runs is UNKNOWN; and one listed check must end with
 success. A record keeps the list and what it read, so a record taken before this reading cannot
 pass. In a window, the journal's verdict of each staging that a run gives is compared with this
-reading at the commit of the run the staging ended on.
+reading at the commit of the run the staging ended on. `passed` needs every listed check to pass.
+`lands`, `leaves`, `splits` and `unknown` need a listed check that failed: a check that is absent
+or ended with no result, or a list with no success, is no result for the bot, not a failure. The
+one exception is a run that ended at a job's time limit (cancelled, with a job `timed_out`), which
+the bot takes for the failure.
 
 New records keep their selectors.
 For older records, use the same selector flags with `--from-file`.

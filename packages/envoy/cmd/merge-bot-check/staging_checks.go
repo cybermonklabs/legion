@@ -223,41 +223,80 @@ func newestStagingStatuses(statuses []commitStatus) map[string]commitStatus {
 	return newest
 }
 
-// checkStagingChecks judges a GitHub-tested staging by the checks of its list at its commit (spec
-// R21), as the merge bot does from #20564. Each listed check is found by name and by the App the
-// rules take it from: the newest run of each of those Apps, or, where the rules name no App, the
-// newest run of the name from each App; the newest status of the name counts beside its runs. A
-// check run whose head_sha is another commit, or a status whose url names another commit or none,
-// is no check of the staging commit and counts as absent. A check that failed, is absent or ended
-// with no result, or a list none of whose checks ended with success, gives the staging no pass
-// (FAIL); a check that still runs leaves the verdict unread. A status's success is the list's
-// success only for a name the rules take from no App. A record without the checks can still fail
-// by the other rules; it cannot pass.
-func checkStagingChecks(out *result, checks *stagingChecks, own []string, sha string) {
+// listedKind is what a listed check's sentence in a reading says: it failed; it gives the staging
+// no pass without a failure (absent, ended with no result, or a list with no success); or it still
+// runs.
+type listedKind int
+
+const (
+	listedFailed listedKind = iota
+	listedNoPass
+	listedRunning
+)
+
+type listedLine struct {
+	kind listedKind
+	text string
+}
+
+// listedReading is what the checks of a staging's list at its commit say (spec R21), one sentence a
+// line in the order the list names the checks. notRead is why the checks could not be read, and
+// noList that the list names no check, where either holds.
+type listedReading struct {
+	list            []string
+	lines           []listedLine
+	notRead, noList string
+}
+
+// unread is why the reading has no verdict at all, or "".
+func (r listedReading) unread() string { return cmp.Or(r.notRead, r.noList) }
+
+// of is the sentences of the reading's lines of the kinds given, in order.
+func (r listedReading) of(kinds ...listedKind) []string {
+	var out []string
+	for _, line := range r.lines {
+		if slices.Contains(kinds, line.kind) {
+			out = append(out, line.text)
+		}
+	}
+	return out
+}
+
+// readListedChecks reads the checks of a GitHub-tested staging's list at its commit (spec R21), as
+// the merge bot does from #20564 (mergebot.judgeStagingChecks). Each listed check is found by name
+// and by the App the rules take it from: the newest run of each of those Apps, or, where the rules
+// name no App, the newest run of the name from each App; the newest status of the name counts
+// beside its runs. A check run whose head_sha is another commit, or a status whose url names
+// another commit or none, is no check of the staging commit and counts as absent. A check that
+// failed is a failure; one that is absent or ended with no result, or a list none of whose checks
+// ended with success, gives the staging no pass without a failure; one that still runs, or that
+// completed with no conclusion, leaves the verdict unread. A status's success is the list's success
+// only for a name the rules take from no App.
+func readListedChecks(checks *stagingChecks, own []string, sha string) listedReading {
 	at := "at staging commit " + sha
+	var r listedReading
 	switch {
 	case checks == nil:
-		if len(out.failures) == 0 && len(out.unknown) == 0 {
-			out.unread("the checks %s were not read, so the verdict of spec R21 is unread", at)
-		}
-		return
+		r.notRead = fmt.Sprintf("the checks %s were not read, so the verdict of spec R21 is unread", at)
+		return r
 	case checks.ReadError != "" || checks.Rules == nil || checks.Runs == nil || checks.Statuses == nil:
-		if len(out.failures) == 0 && len(out.unknown) == 0 {
-			out.unread("the checks %s were not read, so the verdict of spec R21 is unread: %s", at, cmp.Or(checks.ReadError, "the record lacks the rules, the check runs or the statuses"))
-		}
-		return
+		r.notRead = fmt.Sprintf("the checks %s were not read, so the verdict of spec R21 is unread: %s", at, cmp.Or(checks.ReadError, "the record lacks the rules, the check runs or the statuses"))
+		return r
 	}
 	required := requiredChecks(checks.Rules)
-	list := stagingCheckList(required, own)
-	if len(list) == 0 {
-		out.unread("the list of checks %s names no check, so the verdict of spec R21 is unread", at)
-		return
+	r.list = stagingCheckList(required, own)
+	if len(r.list) == 0 {
+		r.noList = fmt.Sprintf("the list of checks %s names no check, so the verdict of spec R21 is unread", at)
+		return r
+	}
+	line := func(kind listedKind, format string, args ...any) {
+		r.lines = append(r.lines, listedLine{kind, fmt.Sprintf(format, args...)})
 	}
 	ofCommit := slices.DeleteFunc(slices.Clone(checks.Runs), func(run commitCheckRun) bool { return sha == "" || run.HeadSHA != sha })
 	setOn := slices.DeleteFunc(slices.Clone(checks.Statuses), func(status commitStatus) bool { return !status.ofCommit(sha) })
 	runs, statuses := newestStagingRuns(ofCommit), newestStagingStatuses(setOn)
-	succeeded, faulted := false, false
-	for _, name := range list {
+	succeeded := false
+	for _, name := range r.list {
 		apps, _ := stagingCheckApps(required, name)
 		var found []commitCheckRun
 		var absentApps []string
@@ -279,50 +318,68 @@ func checkStagingChecks(out *result, checks *stagingChecks, own []string, sha st
 		}
 		status, hasStatus := statuses[name]
 		if len(absentApps) > 0 || (len(found) == 0 && !hasStatus) {
-			faulted = true
 			where := ""
 			if len(absentApps) > 0 {
 				where = " (the rules take it from App " + strings.Join(absentApps, " and ") + ")"
 			}
-			out.fail("listed check %s is absent %s%s", name, at, where)
+			line(listedNoPass, "listed check %s is absent %s%s", name, at, where)
 		}
 		for _, run := range found {
 			end, word := run.end()
 			switch end {
 			case stagingCheckRuns:
-				faulted = true
-				out.unread("listed check %s still runs %s: check run %d of App %d is %s", name, at, run.ID, run.App.ID, word)
+				line(listedRunning, "listed check %s still runs %s: check run %d of App %d is %s", name, at, run.ID, run.App.ID, word)
 			case stagingCheckUnconcluded:
-				faulted = true
-				out.unread("listed check %s has no conclusion %s: check run %d of App %d is completed with none", name, at, run.ID, run.App.ID)
+				line(listedRunning, "listed check %s has no conclusion %s: check run %d of App %d is completed with none", name, at, run.ID, run.App.ID)
 			case stagingCheckSucceeded:
 				succeeded = true
 			case stagingCheckNoResult:
-				faulted = true
-				out.fail("listed check %s ended with no result %s: check run %d of App %d concluded %s", name, at, run.ID, run.App.ID, word)
+				line(listedNoPass, "listed check %s ended with no result %s: check run %d of App %d concluded %s", name, at, run.ID, run.App.ID, word)
 			case stagingCheckFailed:
-				faulted = true
-				out.fail("listed check %s failed %s: check run %d of App %d concluded %s", name, at, run.ID, run.App.ID, word)
+				line(listedFailed, "listed check %s failed %s: check run %d of App %d concluded %s", name, at, run.ID, run.App.ID, word)
 			}
 		}
 		if hasStatus {
 			switch status.end() {
 			case stagingCheckRuns:
-				faulted = true
-				out.unread("listed check %s still runs %s: its status is %s", name, at, cmp.Or(status.State, "pending"))
+				line(listedRunning, "listed check %s still runs %s: its status is %s", name, at, cmp.Or(status.State, "pending"))
 			case stagingCheckSucceeded:
 				succeeded = succeeded || len(apps) == 0
 			case stagingCheckFailed:
-				faulted = true
-				out.fail("listed check %s failed %s: its status is %s", name, at, status.State)
+				line(listedFailed, "listed check %s failed %s: its status is %s", name, at, status.State)
 			}
 		}
 	}
+	if len(r.lines) == 0 && !succeeded {
+		line(listedNoPass, "no listed check ended with success %s: %s", at, strings.Join(r.list, ", "))
+	}
+	return r
+}
+
+// checkStagingChecks judges a GitHub-tested staging by the checks of its list at its commit
+// (readListedChecks): a failed check, and one that gives the staging no pass, is a FAIL; a check
+// that still runs leaves the verdict unread. A record without the checks can still fail by the
+// other rules; it cannot pass.
+func checkStagingChecks(out *result, checks *stagingChecks, own []string, sha string) {
+	r := readListedChecks(checks, own, sha)
 	switch {
-	case faulted:
-	case !succeeded:
-		out.fail("no listed check ended with success %s: %s", at, strings.Join(list, ", "))
-	case len(out.failures) == 0 && len(out.unknown) == 0:
-		out.summary = append(out.summary, fmt.Sprintf("listed checks %s: %s", at, strings.Join(list, ", ")))
+	case r.noList != "":
+		out.unread("%s", r.noList)
+		return
+	case r.notRead != "":
+		if len(out.failures) == 0 && len(out.unknown) == 0 {
+			out.unread("%s", r.notRead)
+		}
+		return
+	}
+	for _, line := range r.lines {
+		if line.kind == listedRunning {
+			out.unread("%s", line.text)
+		} else {
+			out.fail("%s", line.text)
+		}
+	}
+	if len(r.lines) == 0 && len(out.failures) == 0 && len(out.unknown) == 0 {
+		out.summary = append(out.summary, fmt.Sprintf("listed checks at staging commit %s: %s", sha, strings.Join(r.list, ", ")))
 	}
 }
