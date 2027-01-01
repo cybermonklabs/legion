@@ -19,15 +19,6 @@ import { withoutReadCredentials } from "./acceptance/production-read-receipt";
 const repository = join(import.meta.dir, "../../..");
 const shortChildSeconds = 45;
 const delayedChildSeconds = 48;
-const rowSlackSeconds = 15;
-export type SmokeChild = "short" | "delayed";
-export const rowLimit = (...children: readonly SmokeChild[]) => {
-  const seconds = children.reduce(
-    (total, child) => total + (child === "delayed" ? delayedChildSeconds : shortChildSeconds),
-    0
-  );
-  return (seconds + rowSlackSeconds) * 1_000;
-};
 
 async function runSmokeChild(
   argv: string[],
