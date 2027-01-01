@@ -26,6 +26,10 @@ export interface DrawnRecord<Row extends ListRow> {
    *  was held under (`searchWords`, joined): it stays held while the reader's words are those,
    *  whatever the server does to the text they search. */
   readonly heldUnder: HeldUnder | undefined;
+  /** The marks of the reader's own writes the page reads off them after each commit - a snooze,
+   *  an Assign to me or a hand-on out or failed, or the bar's snooze while it is pending - by ask:
+   *  null while the write lasts, else the page's commit it ended at (`Inbox`'s `markWrites`). */
+  readonly writtenHere: ReadonlyMap<string, number | null>;
   /** The marks of the list's own sends as the last change left them: a press's, a write's, or a
    *  commit's (`own-send-landing.ts`). */
   readonly own: OwnMarks;
@@ -36,6 +40,7 @@ const NOTHING_DRAWN: DrawnRecord<never> = {
   heldUnder: undefined,
   own: NO_MARKS,
   presented: [],
+  writtenHere: new Map(),
 };
 
 function samePlaced<Row extends ListRow>(
@@ -83,9 +88,10 @@ function sameBands(drawn: BandsDrawn, next: BandsDrawn): boolean {
  *  are written too as a press, a write or a commit changes them (`own-send-landing.ts`). Render
  *  reads the record only through React's store hook (`useDrawnRecord`), and that snapshot moves
  *  to the new record (`publish`) in a passive effect the list declares after its store hook, once
- *  React has checked the snapshot the list rendered with. So a render reads the record as the
- *  last commit left it, and no write asks React for another render: `subscribe` never calls its
- *  listener.
+ *  React has checked the snapshot the list rendered with, and in the page's last passive effect,
+ *  after the page's own effects, which run after the list's, have written the page's marks. So a
+ *  render reads the record as the last commit left it, and no write asks React for another
+ *  render: `subscribe` never calls its listener.
  *
  *  A commit that draws what the last one drew keeps the record as it was, so the next render
  *  reads the snapshot it read before: React lets a render that changes nothing else end there,
@@ -118,17 +124,21 @@ export class DrawnRecords<Row extends ListRow> {
         ? drawn.heldUnder
         : next.heldUnder;
     const own = next.own ?? drawn.own;
+    const writtenHere = next.writtenHere ?? drawn.writtenHere;
     if (
       presented === drawn.presented &&
       bands === drawn.bands &&
       heldUnder === drawn.heldUnder &&
-      own === drawn.own
+      own === drawn.own &&
+      writtenHere === drawn.writtenHere
     ) {
       return;
     }
-    this.#committed = { bands, heldUnder, own, presented };
+    this.#committed = { bands, heldUnder, own, presented, writtenHere };
   }
 
+  /** Moves the snapshot renders read to the record as it stands: the list's passive effect calls
+   *  it, and the page's last one, after the page's own effects have written their marks. */
   publish(): void {
     this.#published = this.#committed;
   }

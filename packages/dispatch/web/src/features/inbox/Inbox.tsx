@@ -645,6 +645,13 @@ function withHeld(
   return banded;
 }
 
+function sameMarks(
+  marks: ReadonlyMap<string, number | null>,
+  next: ReadonlyMap<string, number | null>
+): boolean {
+  return marks.size === next.size && [...next].every(([id, at]) => marks.get(id) === at);
+}
+
 type InboxListPane = ListPaneState<InboxListRow>;
 
 function inboxAddress(
@@ -1264,19 +1271,18 @@ function InboxBody({
   // once: the hand's own hold keeps no row a press of the reader's is taking away (`leavingNow`).
   const snoozeWrites = useInboxWrites(AskSnoozeContext);
   const snoozing = snoozeWrites.out;
-  /** The asks the reader wrote to from this list - a snooze, Assign to me, a hand-on, a bulk
-   *  snooze - by the commit their write ended in, `null` while it is live: a snooze, an
-   *  Assign to me or a hand-on while it is out or failed (`AskWrites.live`), so one Dispatch
-   *  refused or the reader stopped is still theirs, and the bar's snooze until it settles,
-   *  whatever Dispatch answers. A row such a write takes out of the list is the reader's own
-   *  move, and it leaves no later than the render after the write ends: each write moves the
-   *  Inbox read itself as it is made, and a row its write held in the list is let go as it ends.
-   *  Once the selection has settled on the next commit the mark is dropped (the effect after
-   *  `usePaneSelection`), so a row the write left in the list that later leaves on its own -
-   *  withdrawn, resolved - is said to have left. The writes are this Inbox's own
-   *  (`InboxAskWrites`), so the marks are read off them after each commit (below), not told by
-   *  each control that pressed. */
-  const writtenHere = useRef<Map<string, number | null>>(new Map());
+  // The list's record keeps the marks of the asks the reader wrote to from this list
+  // (`writtenHere`) - a snooze, Assign to me, a hand-on, a bulk snooze - by the commit their write
+  // ended in, `null` while it is live: a snooze, an Assign to me or a hand-on while it is out or
+  // failed (`AskWrites.live`), so one Dispatch refused or the reader stopped is still theirs, and
+  // the bar's snooze until it settles, whatever Dispatch answers. A row such a write takes out of
+  // the list is the reader's own move, and it leaves no later than the render after the write
+  // ends: each write moves the Inbox read itself as it is made, and a row its write held in the
+  // list is let go as it ends. Once the selection has settled on the next commit the mark is
+  // dropped (the effect after `usePaneSelection`), so a row the write left in the list that later
+  // leaves on its own - withdrawn, resolved - is said to have left. The writes are this Inbox's
+  // own (`InboxAskWrites`), so the marks are read off them after each commit (`markWrites`), not
+  // told by each control that pressed.
   /** Which commit of this Inbox's this is, counted as each commit begins: an ended mark is dropped
    *  after the first commit made after it ended. */
   const commits = useRef(0);
@@ -1582,14 +1588,17 @@ function InboxBody({
   // commit that takes a row away has its marks before the selection reads them
   // (`usePaneSelection`).
   const markWrites = () => {
+    const before = drawnRecords.committed().writtenHere;
     const live = new Set([...snoozeWrites.live, ...bulkSnoozing, ...assignsLive, ...handOnsLive]);
-    for (const id of live) writtenHere.current.set(id, null);
+    const marks = new Map(before);
+    for (const id of live) marks.set(id, null);
     let ended = false;
-    for (const [id, at] of writtenHere.current) {
+    for (const [id, at] of marks) {
       if (at !== null || live.has(id)) continue;
-      writtenHere.current.set(id, commits.current);
+      marks.set(id, commits.current);
       ended = true;
     }
+    if (!sameMarks(before, marks)) drawnRecords.commit({ writtenHere: marks });
     if (ended) setWritesEnded((count) => count + 1);
   };
   const dismissedRowIndex = useCallback(
@@ -1600,8 +1609,8 @@ function InboxBody({
    *  snooze, dismiss, Assign to me or hand-on - rather than the server on its own: what the
    *  selection reads (`usePaneSelection`). A write Dispatch refused or the reader stopped still
    *  counts here, so the selection stays where the reader's act left it. */
-  const leftByReader = (id: string): boolean =>
-    writtenHere.current.has(id) ||
+  const leftByReader = (id: string, writtenHere: ReadonlyMap<string, number | null>): boolean =>
+    writtenHere.has(id) ||
     bulkSnoozing.has(id) ||
     dismissedHere(id) ||
     dismissWrite.pending.has(id);
@@ -1695,9 +1704,9 @@ function InboxBody({
   // write that had ended before this commit has had its one commit to take its row out of the
   // list as the reader's own move: its mark goes.
   useEffect(() => {
-    for (const [askId, ended] of writtenHere.current) {
-      if (ended !== null && ended < commits.current) writtenHere.current.delete(askId);
-    }
+    const before = drawnRecords.committed().writtenHere;
+    const left = [...before].filter(([, ended]) => ended === null || ended >= commits.current);
+    if (left.length !== before.size) drawnRecords.commit({ writtenHere: new Map(left) });
   });
   const rowActions = useRef({ mark: markRow });
   useLayoutEffect(() => {
@@ -2379,7 +2388,6 @@ function InboxBody({
       repliesOut,
       takeLanded,
       words,
-      writtenHere,
     },
     idOf: rowId,
     itemControlsHosts: { column: barItemControlsHost, phone: phoneItemControlsHost },
@@ -2427,6 +2435,12 @@ function InboxBody({
       };
     },
   };
+  // This page writes the marks of its writes into the list's record in its own effects, which run
+  // after the list's publish. So it publishes the record too, after every other effect of its own,
+  // and the next render reads their marks.
+  useEffect(() => {
+    drawnRecords.publish();
+  });
   const pending = inbox.isPending || whoAmI.isPending;
   if (pending || inbox.isError || viewer === undefined || place === undefined) {
     const message = pending ? (

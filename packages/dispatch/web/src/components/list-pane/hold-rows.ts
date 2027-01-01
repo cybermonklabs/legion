@@ -1,4 +1,3 @@
-import type { RefObject } from "react";
 import { askMovedTo, changedAskOf } from "../../features/inbox/answer-changes";
 import { LATER_GROUP_KEY } from "../../features/inbox/grouping";
 import { buildInboxPath, type InboxRoute } from "../../features/inbox/inbox-route";
@@ -106,7 +105,8 @@ export function holdRows<Row extends ListRow>({
   snoozing: ReadonlySet<string>;
   takeLanded: (id: string) => boolean;
   words: readonly string[];
-  writtenHere: RefObject<ReadonlyMap<string, number | null>>;
+  /** The marks of the reader's own writes as the list's last commit left them. */
+  writtenHere: ReadonlyMap<string, number | null>;
 }) {
   // The rows held where the reader saw them: the row under their hand (focus or pointer), with
   // or without the reading column, and a row whose Assign to me, hand-on, answer, decline,
@@ -134,9 +134,7 @@ export function holdRows<Row extends ListRow>({
   // A write that removed this row releases it as it settles, even under a resting pointer.
   // While the write is live the anchor can still keep the row so its control can show a refusal.
   const ownRemoval =
-    handId !== undefined &&
-    !byId.has(handId) &&
-    typeof writtenHere.current.get(handId) === "number";
+    handId !== undefined && !byId.has(handId) && typeof writtenHere.get(handId) === "number";
   const listQuery = buildInboxPath({
     agent: filter.agent,
     answeredBy: filter.answeredBy,

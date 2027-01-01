@@ -51,7 +51,9 @@ const NOTHING: ReadonlySet<string> = new Set();
 export interface PageActs<Row extends ListRow> {
   readonly barSnoozing: ReadonlySet<string>;
   readonly changeUnderWay: (row: Row) => boolean;
-  readonly leftByReader: (id: string) => boolean;
+  /** Whether the reader's own write took the row with this id out of the list, read with the
+   *  marks of their writes (`writtenHere`) the caller passes: in render, the last commit's. */
+  readonly leftByReader: (id: string, writtenHere: ReadonlyMap<string, number | null>) => boolean;
   readonly replyUnderWay: (row: Row, list: ListPaneState<Row>) => boolean;
   readonly snoozeRefused: (id: string) => boolean;
   readonly snoozing: ReadonlySet<string>;
@@ -86,7 +88,6 @@ export interface HoldInput<Row extends ListRow> {
   readonly repliesOut: ReadonlySet<string>;
   readonly takeLanded: (id: string) => boolean;
   readonly words: readonly string[];
-  readonly writtenHere: RefObject<ReadonlyMap<string, number | null>>;
 }
 
 export interface Placement<Row extends ListRow, Bands> {
@@ -353,9 +354,16 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   const answerRecorded = (id: string): boolean => ownSend.landed(id) || ownSend.reviewLanded(id);
   /** Whether an act of the reader's took the row with this id, read with what their own sends say
    *  under `own`. */
-  const leftUnder = (own: OwnSendFace<Row>, id: string): boolean =>
-    acts.leftByReader(id) || (own.landed(id) && own.tookRow(id)) || own.reviewLanded(id);
-  const leftByReader = (id: string): boolean => leftUnder(ownSend, id);
+  const leftUnder = (
+    own: OwnSendFace<Row>,
+    writtenHere: ReadonlyMap<string, number | null>,
+    id: string
+  ): boolean =>
+    acts.leftByReader(id, writtenHere) ||
+    (own.landed(id) && own.tookRow(id)) ||
+    own.reviewLanded(id);
+  const leftByReader = (id: string): boolean =>
+    leftUnder(ownSend, drawn.committed().writtenHere, id);
   const takenByReader = (id: string): boolean =>
     ownSend.tookRow(id) || acts.takenByReader(id) || ownSend.reviewLanded(id);
   /** Whether the reader's act took the row with this id: a write of theirs took it
@@ -826,7 +834,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
       snoozing: acts.snoozing,
       takeLanded: hold.takeLanded,
       words: hold.words,
-      writtenHere: hold.writtenHere,
+      writtenHere: drawnBefore.writtenHere,
     });
   list.cardsLeft = cardsLeft;
   list.handHeld = handHeld;
@@ -842,7 +850,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   list.subject = paneSelection.showing(placed.listed, placed.drawn, {
     held: ownDrawn.held,
     landed: ownDrawn.landed,
-    leftByReader: (id) => leftUnder(ownDrawn, id),
+    leftByReader: (id) => leftUnder(ownDrawn, drawnBefore.writtenHere, id),
   });
   return (
     <>

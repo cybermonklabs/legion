@@ -127,3 +127,56 @@ test("a commit that draws the rows and bands the last one drew leaves the record
   expect(records.snapshot()).not.toBe(drawn);
   expect(records.snapshot().bands.layout).toBe("priority");
 });
+
+/** A list that reads the marks of its page's writes its last commit's record holds, in render,
+ *  and publishes as ListPane does. */
+function MarksList({
+  records,
+  onRender,
+}: {
+  records: DrawnRecords<Row>;
+  onRender: (marks: string) => void;
+}): ReactNode {
+  const drawnBefore = useDrawnRecord(records);
+  onRender([...drawnBefore.writtenHere.keys()].join(","));
+  useEffect(() => {
+    records.publish();
+  });
+  return null;
+}
+
+/** A page as Inbox draws one around its list: it writes a mark of its own into the list's record
+ *  in a passive effect, which runs after the list's publish, and publishes again after that. */
+function MarkingPage({
+  records,
+  mark,
+  onRender,
+}: {
+  records: DrawnRecords<Row>;
+  mark: string;
+  onRender: (marks: string) => void;
+}): ReactNode {
+  useEffect(() => {
+    records.commit({ writtenHere: new Map([[mark, null]]) });
+  });
+  useEffect(() => {
+    records.publish();
+  });
+  return <MarksList records={records} onRender={onRender} />;
+}
+
+test("a mark the page writes in its own effects, after the list has published, is what the list's next render reads", () => {
+  const records = new DrawnRecords<Row>();
+  const renders: string[] = [];
+  const page = (mark: string) => (
+    <MarkingPage records={records} mark={mark} onRender={(marks) => renders.push(marks)} />
+  );
+  const { rerender, unmount } = render(page("a"));
+  try {
+    rerender(page("b"));
+    rerender(page("c"));
+    expect(renders).toEqual(["", "a", "b"]);
+  } finally {
+    unmount();
+  }
+});
