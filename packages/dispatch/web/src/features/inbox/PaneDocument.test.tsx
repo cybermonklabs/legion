@@ -144,8 +144,9 @@ const COLUMN_HEIGHT = 300;
 const HEADING_AT = 1000;
 const MARK_AT = 2000;
 const MARK_HEIGHT = 20;
+const HEAD_LINE_HEIGHT = 44;
 
-function layOutColumn(): () => void {
+function layOutColumn(commentHeight = 0): () => void {
   const real = Element.prototype.getBoundingClientRect;
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
@@ -160,6 +161,12 @@ function layOutColumn(): () => void {
     }
     if (this.matches('[data-id="mark-1"]')) {
       return new DOMRect(0, MARK_AT - scrolled, 120, MARK_HEIGHT);
+    }
+    if (this.matches("[data-drawn-comment]")) {
+      return new DOMRect(0, MARK_AT + MARK_HEIGHT - scrolled, 400, commentHeight);
+    }
+    if (this.matches("[data-drawn-head-line]")) {
+      return new DOMRect(0, 0, 400, HEAD_LINE_HEIGHT);
     }
     return real.call(this);
   });
@@ -249,6 +256,37 @@ test("the mark comes into view after the section is placed", async () => {
     restoreLayout();
   }
 });
+
+for (const [words, height, at] of [
+  ["a short comment stands whole at the foot of the column", 50, MARK_AT + MARK_HEIGHT + 50 - 300],
+  [
+    "a comment taller than the column starts right under the pane's first line",
+    1000,
+    MARK_AT + MARK_HEIGHT - HEAD_LINE_HEIGHT,
+  ],
+] as const) {
+  test(`${words}, when its words stand far down the section`, async () => {
+    const restoreLayout = layOutColumn(height);
+    const { runtime, view } = renderPane(
+      issueThread(),
+      drawDocument(
+        [],
+        `<div data-pane-head-line data-drawn-head-line></div>${DRAWN_DOCUMENT}` +
+          "<div data-dispatch-thread-slot><div data-inbox-thread-turn data-drawn-comment>Why three?</div></div>"
+      )
+    );
+    try {
+      const scroller = screen.getByTestId("inbox-pane-scroller");
+      recordScrollWrites(scroller);
+      await waitFor(() => expect(runtime.connections).toHaveLength(1));
+      act(() => runtime.sync());
+      await waitFor(() => expect(scroller.scrollTop).toBe(at));
+    } finally {
+      view.unmount();
+      restoreLayout();
+    }
+  });
+}
 
 test("bringing the mark into view moves no focus", async () => {
   const restoreLayout = layOutColumn();

@@ -52,6 +52,7 @@ const (
 
 type jobsAPI struct {
 	*hubAPI
+	hub  *accountgatetest.Hub
 	open accountgate.Opener
 	logs sync.Map
 }
@@ -109,9 +110,9 @@ func (a *jobsAPI) runJobs(r *http.Request, dir string) {
 			continue
 		}
 		ended := k8sbatchv1.JobComplete
-		if command := typed.Spec.Template.Spec.Containers[0].Command; typed.Name == accountgate.JobName {
+		if typed.Name == accountgate.JobName {
 			var output strings.Builder
-			if accountgate.Command(r.Context(), command[2:], &output, &output, a.open) != 0 {
+			if accountgate.Command(r.Context(), a.hub.AfterTheList(r.Context(), typed.Spec.Template.Spec), &output, &output, a.open) != 0 {
 				ended = k8sbatchv1.JobFailed
 			}
 			pod := path.Join("/api/v1/namespaces", typed.Namespace, "pods", typed.Name+"-example")
@@ -193,7 +194,7 @@ func (h *newHub) program(ctx *pulumi.Context) error {
 		},
 	}
 	if h.withStores {
-		inputs["storesJob"] = pulumi.Map{"namespace": pulumi.String(accountgatetest.Namespace), "name": stores.name, "hash": stores.hash}
+		inputs["storesJob"] = pulumi.Map{"namespace": pulumi.String(accountgatetest.Namespace), "name": stores.name, "image": pulumi.String(accountgatetest.StoresImage), "hash": stores.hash}
 	}
 	var compared pulumi.CustomResourceState
 	if err := ctx.RegisterResource("envoy-infra:index:AccountGate", "accounts", inputs, &compared, plugin, pulumi.DependsOn(needed)); err != nil || !h.withStores {
@@ -204,26 +205,26 @@ func (h *newHub) program(ctx *pulumi.Context) error {
 		Spec: &batchv1.JobSpecArgs{Template: &corev1.PodTemplateSpecArgs{
 			Metadata: &metav1.ObjectMetaArgs{Annotations: pulumi.StringMap{accountgate.StoresHashAnnotation: stores.hash}},
 			Spec: &corev1.PodSpecArgs{RestartPolicy: pulumi.String("Never"), Containers: corev1.ContainerArray{&corev1.ContainerArgs{
-				Name: pulumi.String("stores"), Image: pulumi.String(accountgatetest.Image),
+				Name: pulumi.String("stores"), Image: pulumi.String(accountgatetest.StoresImage),
 			}}},
 		}},
 	}, pulumi.Provider(cluster), pulumi.DependsOn([]pulumi.Resource{&compared}))
 	return err
 }
 
-func (h *newHub) up() error {
+func (h *hubStack) upByPlugin() error {
 	port, end, err := serveEnvoyInfra()
 	if err != nil {
 		return err
 	}
 	h.stack.Workspace().SetEnvVar("PULUMI_DEBUG_PROVIDERS", fmt.Sprintf("envoy-infra:%d", port))
-	return errors.Join(h.hubStack.up(), end())
+	return errors.Join(h.up(), end())
 }
 
 func (h *newHub) deploy() error {
 	h.t.Helper()
 	ended := make(chan error, 1)
-	go func() { ended <- h.up() }()
+	go func() { ended <- h.upByPlugin() }()
 	testwait.Eventually(h.t, "the update to write the StatefulSet", func() bool {
 		select {
 		case err := <-ended:
@@ -275,7 +276,7 @@ func TestAccountGateCompareLetsTheFirstDeployOfANewHubThroughByPulumi(t *testing
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			h := &newHub{hubStack: &hubStack{t: t, api: newHubAPI(), limit: hubAPILimit, args: accountsHub()}, hub: accountgatetest.New(t), withConfigMap: row.withConfigMap, withStores: row.withStores}
-			jobs := &jobsAPI{hubAPI: h.api, open: func() (k8s.Interface, error) { return kubeclient.Open(h.kubeconfig) }}
+			jobs := &jobsAPI{hubAPI: h.api, hub: h.hub, open: func() (k8s.Interface, error) { return kubeclient.Open(h.kubeconfig) }}
 			server := httptest.NewServer(jobs)
 			t.Cleanup(server.Close)
 			h.kubeconfig = hubAPIKubeconfig(server.URL)
@@ -297,7 +298,7 @@ func TestAccountGateCompareLetsTheFirstDeployOfANewHubThroughByPulumi(t *testing
 				require.NotContains(t, writes, "WRITE "+newHubStoresJob)
 				require.Contains(t, h.api.data(newHubProofs), natsproof.LayoutKey)
 				h.withStores = true
-				writes = h.api.writesOf(func() { require.NoError(t, h.up()) })
+				writes = h.api.writesOf(func() { require.NoError(t, h.upByPlugin()) })
 			}
 			before(t, writes, newHubCompareJob, newHubStoresJob)
 			before(t, writes[slices.Index(writes, "WRITE "+newHubCompareJob):], newHubProofs, newHubStoresJob)
@@ -307,7 +308,7 @@ func TestAccountGateCompareLetsTheFirstDeployOfANewHubThroughByPulumi(t *testing
 			require.NoError(t, err)
 			require.Equal(t, accounts, h.api.data(newHubProofs)[natsproof.LayoutKey])
 
-			require.Empty(t, h.api.writesOf(func() { require.NoError(t, h.up()) }))
+			require.Empty(t, h.api.writesOf(func() { require.NoError(t, h.upByPlugin()) }))
 		})
 	}
 }

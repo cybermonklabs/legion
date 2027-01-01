@@ -28,6 +28,7 @@ export interface ReadAgainPlaces {
   readonly rows?: RefObject<HTMLElement | null>;
   readonly attribute?: string;
   readonly land?: (element: HTMLElement) => void;
+  readonly goneRow?: "holder";
 }
 
 function untilTheReaderActs(holder: HTMLElement): AbortController {
@@ -52,10 +53,15 @@ export function useReadAgainFocus({
   rows,
   attribute,
   land = focusInPlace,
+  goneRow,
 }: ReadAgainPlaces): ReadAgainFocus {
   const focused = useRef<FocusPlace | undefined>(undefined);
   const held = useRef<HeldPlace | undefined>(undefined);
   useEffect(() => () => held.current?.acted.abort(), []);
+  const rowOf = (id: string): HTMLElement | null =>
+    attribute === undefined
+      ? null
+      : (rows?.current?.querySelector<HTMLElement>(`[${attribute}="${CSS.escape(id)}"]`) ?? null);
   useLayoutEffect(() => {
     if (readingAgain) {
       const place = focused.current;
@@ -67,16 +73,21 @@ export function useReadAgainFocus({
       held.current = { acted: untilTheReaderActs(element), place };
       return;
     }
-    if (focusLost()) focused.current = undefined;
+    if (focusLost()) {
+      const lost = focused.current?.row;
+      focused.current = undefined;
+      if (goneRow === "holder" && lost !== undefined && rowOf(lost) === null) {
+        holder.current?.focus({ preventScroll: true });
+      }
+    }
     const kept = held.current;
     held.current = undefined;
     if (kept === undefined || kept.acted.signal.aborted) return;
     kept.acted.abort();
     const { control, row: id } = kept.place;
-    if (id === undefined || attribute === undefined) return;
-    if (document.activeElement !== holder.current) return;
-    const row = rows?.current?.querySelector<HTMLElement>(`[${attribute}="${CSS.escape(id)}"]`);
-    if (row == null) return;
+    if (id === undefined || document.activeElement !== holder.current) return;
+    const row = rowOf(id);
+    if (row === null) return;
     const controls = row.querySelectorAll<HTMLElement>(ENTRY_CONTROLS);
     land(controls.item(control) ?? controls.item(0) ?? row);
   });

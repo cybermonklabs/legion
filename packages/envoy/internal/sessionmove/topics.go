@@ -125,10 +125,10 @@ func (r Roles) sort(sessionID string, old OldState) topicList {
 }
 
 func (l topicList) fitted() topicList {
-	size := 0
+	size := len("[")
 	fits := topicList{left: slices.Clone(l.left), behind: slices.Clone(l.behind)}
 	for _, topic := range l.taken {
-		if needed := native.ListedTopicsSize([]string{topic}); size+needed <= native.ListedTopicsMaxBytes {
+		if needed := native.ListedTopicSize(topic); size+needed <= native.ListedTopicsMaxBytes {
 			size += needed
 			fits.taken = append(fits.taken, topic)
 			continue

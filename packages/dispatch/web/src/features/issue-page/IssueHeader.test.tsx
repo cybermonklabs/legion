@@ -3321,7 +3321,7 @@ test("a Status picked while the first is saved goes out after it, and the header
   const sent = () => patchIssue.mock.calls.map(([, input]) => input);
 
   try {
-    const status = await screen.findByRole("combobox", { name: "Status" });
+    const status = await screen.findByRole("combobox", STATUS);
     await pickIn(user, () => status, "In progress");
     await waitFor(() => expect(sent()).toEqual([{ status: "in_progress" }]));
     await pickIn(user, () => status, "Testing");
