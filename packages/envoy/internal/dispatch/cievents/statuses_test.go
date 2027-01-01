@@ -611,6 +611,51 @@ func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) 
 	}
 }
 
+// A gap that a covered loss range holds asks for no read, and an older gap that still counts holds
+// only statuses that the newest gap holds, so need 12 keeps the newest gap's origin, the start of its
+// reads: covering the newest gap after those reads started does not start need 12 again from the
+// older gap, and the need gives up when the newest gap's reads do, as main's does. Control: need 12's
+// origin taken from the newest gap that counts (the older gap's end; fails).
+func TestCoveringTheNewestGapKeepsTheOriginOfItsReads(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	sha := strings.Repeat("8", 40)
+	insertPullRequest(t, pool, 1, sha, "open")
+	applyEach(t, pool, testStatus{sha, "ci/y", "success", 102, stamp(10), botA}.delivery(t, 1))
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%v\n%s", err, sql)
+		}
+	}
+	origin := func() *time.Time {
+		t.Helper()
+		var got *time.Time
+		if err := pool.QueryRow(ctx, `select origin from ci_repair_needs where need = 12 and head_sha = $1 and object_name = 'ci/y'`,
+			sha).Scan(&got); err != nil {
+			t.Fatalf("read need 12 of ci/y: %v", err)
+		}
+		return got
+	}
+	exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, unmeasured) values ($1, 2, 2, $2, $3, $3, false)`,
+		testEpoch, at(20), at(150))
+	exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, unmeasured, reads_started_at)
+		values ($1, 5, 7, $2, $3, $3, false, $4)`, testEpoch, at(100), at(200), at(210))
+	if got := origin(); got == nil || !got.Equal(at(210)) {
+		t.Fatalf("control: with both gaps uncovered, need 12 of ci/y starts at %v, want the newest gap's reads at %v", got, at(210))
+	}
+	exec(`insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase,
+		receipt_covered_at, receipt_covered_epoch, receipt_ledger_covered_at) values ($1, 4, 8, 8, $2, $3, 'ready', $4, $5, $4)`,
+		testEpoch, at(100), at(200), at(260), testEpoch+1)
+	var counting time.Time
+	if err := pool.QueryRow(ctx, `select ci_lane_gap_to()`).Scan(&counting); err != nil || !counting.Equal(at(150)) {
+		t.Fatalf("control: the lane's gap end under the covered newest gap is %v (%v), want the older gap's end %v", counting, err, at(150))
+	}
+	if got := origin(); got == nil || !got.Equal(at(210)) {
+		t.Errorf("with the newest gap covered, need 12 of ci/y starts at %v, want the newest gap's reads at %v", got, at(210))
+	}
+}
+
 // A loss range that starts at a copy stream's first sequence counts its copies from the stream's
 // creation, not from the time Dispatch first observed the stream: a stream created within 5 minutes
 // after the activation may hold copies a listener of an earlier release wrote, however late Dispatch

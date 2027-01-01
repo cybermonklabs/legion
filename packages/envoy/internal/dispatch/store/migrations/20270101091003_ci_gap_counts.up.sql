@@ -2,9 +2,9 @@
 -- its end: a gap of unknown extent (unmeasured) does, and a measured one does while no covered loss
 -- range holds it (ci_loss_range_covered, 20270101091000). The lane's gap end, ci_lane_gap_to, is the
 -- latest end of a gap that counts, as 20270101091000 made it. Need 12 of ci_repair_needs reads the
--- statuses that the newest gap that counts holds, the gap whose reads cievents.RepairStep marks
--- (gapReads), so a gap that a covered loss range holds asks for no read. The rest of the view is as
--- 20261230123000_ci_repair_gap_reads made it, and its columns are the same.
+-- statuses that the newest gap that counts holds, so a gap that a covered loss range holds asks for no
+-- read; its origin stays the newest recorded gap's, whose reads cievents.RepairStep marks (gapReads).
+-- The rest of the view is as 20261230123000_ci_repair_gap_reads made it, and its columns are the same.
 --
 -- A function and a view alone, so no row is rewritten. The change waits for the open reads of the
 -- view, and later reads wait behind it, so a try gives up after three seconds and the runner tries
@@ -289,13 +289,18 @@ need10 as (
 -- 12: a status that the newest recorded gap of the lane that counts (ci_gap_counts) holds at an open
 -- pull request's current head: nothing proved it since that gap ended. The number 11 is the loss
 -- recovery's, which reads a context that an uncovered receipt names, so such a context is none of
--- this need's. Origin: the end of the gap, or the start of the reads after it where that is later.
+-- this need's. Origin: the end of the newest recorded gap, or the start of the reads after it where
+-- that is later, as 20261230123000 made it: an older gap that counts holds only statuses the newest
+-- gap holds, so it takes the newest gap's origin and gives up when the newest gap's reads do.
 need12 as (
     select 'status'::text, 0::bigint, c.context, c.repo, c.head_sha, 0::bigint, 0, 12,
-        greatest(gap.gap_to, gap.reads_started_at), c.read_at, c.read_status, false, false, 1
+        greatest(newest.gap_to, newest.reads_started_at), c.read_at, c.read_status, false, false, 1
     from (
-        select g.gap_to, g.reads_started_at from ci_event_gaps g where ci_gap_counts(g) order by g.gap_to desc, g.id desc limit 1
+        select g.gap_to from ci_event_gaps g where ci_gap_counts(g) order by g.gap_to desc, g.id desc limit 1
     ) gap
+    cross join (
+        select g.gap_to, g.reads_started_at from ci_event_gaps g order by g.gap_to desc, g.id desc limit 1
+    ) newest
     cross join (select distinct lower(h.repo) as repo, h.head_sha from pull_request_heads h where h.state = 'open') o
     join ci_commit_statuses c on lower(c.repo) = o.repo and c.head_sha = o.head_sha
     where c.state is not null
