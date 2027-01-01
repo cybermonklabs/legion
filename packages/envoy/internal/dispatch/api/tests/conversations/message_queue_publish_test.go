@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -465,7 +466,7 @@ func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 	}))
 	testcleanup.Add(t, listener.Close)
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clocktest.Held(), TakeoverWindow: time.Nanosecond, Relay: true,
+		EnvoyURL: listener.URL, Clock: clock.Real(), TakeoverWindow: time.Nanosecond, Relay: true,
 	})
 	answerSend := sync.OnceFunc(func() { close(release) })
 	testcleanup.Add(t, answerSend)
@@ -484,6 +485,13 @@ func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 
 	if answer := testwait.Receive(t, "the message's answer once its held send was answered", created); answer.Code != http.StatusCreated {
 		t.Fatalf("the message: status=%d body=%s", answer.Code, answer.Body.String())
+	}
+	testserver.AwaitIntentsSettled(t, database, messageID)
+	var backedOff int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select attempt_count from delivery_intents where post_kind = 'message' and post_id = $1 and attempt = 1
+	`, messageID).Scan(&backedOff); err != nil || backedOff != 0 {
+		t.Fatalf("%d tries of the deleted message backed off (%v), want none: its one try is its last", backedOff, err)
 	}
 	if published := publishedBy(t, deps); len(published) != 0 {
 		t.Fatalf("published %d envelopes for a message deleted during its last try, want none: the queued copy "+

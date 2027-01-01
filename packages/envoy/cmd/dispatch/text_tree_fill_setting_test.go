@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -83,6 +84,9 @@ func TestDispatchTextTreeFillOffDefersTheFillAndOnTakesItUpAtItsCursor(t *testin
 	if recordedVersion != pmdoc.DisplayTreeVersionNow() {
 		t.Errorf("unstamped serving build recorded version %d, want %d", recordedVersion, pmdoc.DisplayTreeVersionNow())
 	}
+	if started := off.startedJobs(t); slices.Contains(started, jobs[jobDisplayTreeFill].name) {
+		t.Errorf("with DISPATCH_TEXT_TREE_FILL=off the process started its fill: %q", started)
+	}
 	if filling := off.goroutinesIn(t, functionName(texttreefill.Run)); len(filling) != 0 {
 		t.Errorf("with DISPATCH_TEXT_TREE_FILL=off the process runs the fill:\n%s", strings.Join(filling, "\n\n"))
 	}
@@ -103,6 +107,9 @@ func TestDispatchTextTreeFillOffDefersTheFillAndOnTakesItUpAtItsCursor(t *testin
 	testwait.Until(t, "the resumed fill to record its pass done", func() (fmt.Stringer, bool) {
 		return on.Output, readTextTreeFillCursor(t, database).done
 	})
+	if started := on.startedJobs(t); !slices.Contains(started, jobs[jobDisplayTreeFill].name) {
+		t.Errorf("the jobs of a process that fills name no fill, so the list of the process with the fill off shows nothing: %q", started)
+	}
 	if filling := on.goroutinesIn(t, functionName(texttreefill.Run)); len(filling) == 0 {
 		t.Error("the goroutines of a process that fills name no fill, so the read of the process with the fill off shows nothing")
 	}

@@ -10,7 +10,7 @@ This check does not stop the daemon or pair it with a newer plugin.
 
 Use a clean, committed checkout of the candidate in the existing off-box two-tree proof environment, on Linux amd64.
 Set `CANDIDATE_COMMIT` and `CANDIDATE_TREE` from the independently recorded candidate build, not from the proof checkout.
-Set `LEGION_OMP_PATH` and `LEGION_TEST_PG_DSN` as for [the two-tree proof](late-completion.md#explicit-server-and-plugin-trees).
+Set `LEGION_OMP_PATH` and `LEGION_TEST_PG_DSN`.
 The latter names isolated loopback PostgreSQL; the proof creates separate daemon and Dispatch databases, and never uses the shared sessions database.
 The runtime needs tmux, jj, Git, Bun and the GitHub command-line tool (`gh`).
 The model, GitHub API and Envoy listener are stand-ins; the daemon, pane, shim, Dispatch, PostgreSQL and NATS are real.

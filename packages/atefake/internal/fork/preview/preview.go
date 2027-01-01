@@ -263,6 +263,12 @@ func newDisabledMap(knownGates []Gate) map[string]bool {
 	return m
 }
 
+// IsEnabled reports whether the given preview gate is enabled. Unknown gates
+// are always treated as disabled.
+func (g *Gates) IsEnabled(gate Gate) bool {
+	return g.enabled[string(gate)]
+}
+
 // implement operation.OptionGetter
 type optionGetter struct {
 	gates map[string]bool

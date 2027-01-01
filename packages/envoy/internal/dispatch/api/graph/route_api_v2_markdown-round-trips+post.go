@@ -40,15 +40,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"header is there. No other answer of the route carries it, its 413 REQUEST_TOO_LARGE for a body past %d "+
 			"bytes, as much as a document's text written as a JSON string, included. Text of whitespace alone that "+
 			"none of these refuses is answered with the empty markdown.",
-			contracts.TextRefusalHeader, core.TextRefusalMark, core.MarkdownRoundTripLimit),
+			contracts.TextRefusalHeader, TextRefusalMark, MarkdownRoundTripLimit),
 		Handler:  (&Server{Server: s}).postMarkdownRoundTripV2,
 		Resource: "markdown-round-trips", Kind: core.KindComputationForAPI, DelegationRead: true,
-		Body:      core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.MarkdownRoundTripInput{}, TextChecked: true},
-		Shape:     core.RouteShape{Status: http.StatusOK, Response: core.MarkdownRoundTripResponse{}},
+		Body:      core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: MarkdownRoundTripInput{}, TextChecked: true},
+		Shape:     core.RouteShape{Status: http.StatusOK, Response: MarkdownRoundTripResponse{}},
 		Scope:     core.ScopeNoWriteForAPI,
-		BodyLimit: core.MarkdownRoundTripBodyLimit,
+		BodyLimit: MarkdownRoundTripBodyLimit,
 		Refusals: core.MarkdownWriteRefusals(core.UndeclaredKeyRefusal,
 			apicode.Refusal{Condition: apicode.RoundTripTextHoldsNUL, Code: apicode.NULCharacter}),
-		RefusalForm: core.RefusalProblem,
 	}
 })

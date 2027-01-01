@@ -736,6 +736,12 @@ export async function checkDefineEnds(
         lastFault?.inserts.some((insert) => insert.held)
       ) {
         heldBeforeKill = lastFault;
+        await expect
+          .poll(async () => (await definitions(seeded.askId))[0]?.finished_at, {
+            message: "(g) A stored the model's definition before it was killed",
+            timeout: 25_000,
+          })
+          .toEqual(expect.any(String));
         const committedBeforeKill = await definitions(seeded.askId);
         const firstSend = (await pageEvidence(page)).sends.find(
           (send) => send.method === "POST" && send.path === DEFINITIONS_PATH

@@ -55,7 +55,6 @@ readonly issue_counts='{referenced_by_count, last_seq, artifacts: (.artifacts | 
   children: (.children | length)}'
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 issues=()
 cleanup() {
@@ -84,7 +83,7 @@ lens_body() {
 
 seed() {
   local section="setup:$1" document trigger="" read
-  request agent POST /api/v1/issues "$(jq -cn --arg p "$project" --arg s "$spec_text" --argjson a "$(actor)" \
+  request agent POST /api/v2/issues "$(jq -cn --arg p "$project" --arg s "$spec_text" --argjson a "$(actor)" \
     '{project: $p, title: "Node visibility check", force: true, actor: $a, spec: $s}')"
   want_status 201 "$section" "create the issue"
   key="$(jq -er '.key' "$work/body")" || fail "$section" "create the issue" "no key: $(body)"
@@ -504,16 +503,16 @@ expect C6 "the same read holds the public comments of both issues, by their ids 
 
 for login in "$second" "$first"; do
   for word in "$hidden_word" "$risk_word" "$run_word"; do
-    request "cookie:$login" GET "/api/v1/search?q=$(q "$word")"
+    request "cookie:$login" GET "/api/v2/search-results?q=$(q "$word")"
     want_status 200 C7 "$login searches for $word"
     expect C7 "$login's search for $word, which only a hidden node carries, answers no hit and a total of zero" \
-      '{"hits":[],"total":0}' '{hits: .results, total}'
+      '{"hits":[],"total":0}' '{hits: .items, total}'
   done
-  request "cookie:$login" GET "/api/v1/search?q=$(q "$public_word")"
+  request "cookie:$login" GET "/api/v2/search-results?q=$(q "$public_word")"
   want_status 200 C7 "$login searches for $public_word"
   expect C7 "$login's search for $public_word, which the public comments carry, finds both comments" \
     "$(jq -cnS --arg a "$comment_id" --arg b "$twin_comment_id" '{hits: ([$a, $b] | sort), total: 2}')" \
-    '{hits: ([.results[].id] | sort), total}'
+    '{hits: ([.items[].id] | sort), total}'
 done
 
 

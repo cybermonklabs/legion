@@ -711,6 +711,27 @@ func TestAProjectTheRestoredDatabaseDoesNotHaveIsMadeAgainPrivate(t *testing.T) 
 	require.Equal(t, "public", r.visibility(t, "LOST"))
 }
 
+func TestAKeyDeletedByHandOfAProjectThatTheRestoredDatabaseLacksIsWrittenAgain(t *testing.T) {
+	t.Parallel()
+	r := newPublicRig(t)
+	r.restoredBeforeCreated(t)
+	kv, err := r.admin.KeyValue(topology.PrivateProjectsBucket)
+	require.NoError(t, err)
+	require.NoError(t, kv.Delete("LOST"))
+	writer := r.restarted(t)
+	writer.pass(t.Context())
+	r.requireKeys(t, "LOST")
+	const writtenAgain = "dispatch: wrote a project's key in the private-projects bucket again, since its deletion is not Dispatch's and the database does not have the project; the next pass makes the project as a private one"
+	require.Equal(t, []string{writtenAgain + ": LOST"}, r.alerts(t))
+	r.logs = &logtest.Buffer{}
+	writer.Logger = slog.New(slog.NewJSONHandler(r.logs, nil))
+	named := r.value(t, "LOST")
+	writer.pass(t.Context())
+	r.requireMadeAgainOnce(t, firstAdmin)
+	require.Equal(t, named, r.newestRow(t, "LOST"))
+	r.requireFivePassesChangeNothing(t, writer)
+}
+
 func TestTwoProcessesMakeALostProjectAgainOnce(t *testing.T) {
 	r := newPublicRig(t)
 	r.restoredBeforeCreated(t)

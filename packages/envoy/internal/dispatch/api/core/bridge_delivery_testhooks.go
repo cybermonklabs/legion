@@ -9,7 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 
 	"github.com/sjawhar/envoy/clock"
@@ -44,7 +44,7 @@ func DeliveryHubLifetimeForTest(v *DeliveryHub) context.Context { return v.Lifet
 
 func DeliveryHubNoteThroughForTest(v *deliveryHubNote) int64 { return v.through }
 
-func DeliveryHubRunningForTest(v *DeliveryHub) *duty.Work { return &v.running }
+func DeliveryHubRunningForTest(v *DeliveryHub) *duty.Work { return &v.Running }
 
 func DeliveryLiveClassesWithChangesOfForTest(v deliveryLiveClasses) []string { return v.withChanges }
 
@@ -133,10 +133,6 @@ var DeployRecorderRowsAllowsForTest = DeployRecorderRows.allows
 
 var DiffDeliveryBodyForTest = diffDeliveryBody
 
-func HolderLivenessFetchedForTest(v *holderLiveness) bool { return v.fetched }
-
-func HolderLivenessHolderForTest(v *holderLiveness) *envoy.Session { return v.holder }
-
 type HubEventLogForTest = hubEventLog
 
 func HubEventLogPositionForTest(v *hubEventLog) *int64 { return &v.position }
@@ -164,8 +160,6 @@ type HubInboxFieldsForTest struct {
 var HubInboxRetryForTest = (*hubInbox).retry
 
 var HubInboxTakeForTest = (*hubInbox).take
-
-var IssueComponentsEqualForTest = issueComponentsEqual
 
 type LegionBoardColumnForTest = legionBoardColumn
 
@@ -205,14 +199,6 @@ func NewPipelinePopulationForTest(f PipelinePopulationFieldsForTest) *pipelinePo
 	return &pipelinePopulation{checks: f.Checks, deploys: f.Deploys}
 }
 
-func NewUndeliveredDocumentForTest(f UndeliveredDocumentFieldsForTest) *undeliveredDocument {
-	return &undeliveredDocument{Id: f.Id, IssueKey: f.IssueKey, Kind: f.Kind, Primary: f.Primary, Project: f.Project, Slug: f.Slug}
-}
-
-func NewUndeliveredEventForTest(f UndeliveredEventFieldsForTest) *UndeliveredEvent {
-	return &UndeliveredEvent{ArtifactID: f.ArtifactID, Document: f.Document, EventType: f.EventType, IssueKey: f.IssueKey, PostID: f.PostID, WrittenAt: f.WrittenAt}
-}
-
 var NextExpiryForTest = nextExpiry
 
 var OptionalDeployJobTimingForTest = optionalDeployJobTiming
@@ -225,8 +211,6 @@ type PipelinePopulationFieldsForTest struct {
 }
 
 var PipelinePopulationNarrowedToForTest = pipelinePopulation.narrowedTo
-
-var ProjectOwnerForTest = ProjectOwner
 
 var ProvesServiceAloneForTest = provesServiceAlone
 
@@ -243,21 +227,6 @@ type UndeliveredDocumentFieldsForTest struct {
 	Slug     string
 }
 
-type UndeliveredEventFieldsForTest struct {
-	ArtifactID *string
-	Document   undeliveredDocument
-	EventType  string
-	IssueKey   *string
-	PostID     string
-	WrittenAt  time.Time
-}
-
-type UndeliveredEventForTest = UndeliveredEvent
-
-var UndeliveredEventNameForTest = UndeliveredEvent.Name
-
-var WriteIssueAdvancesForTest = writeIssueAdvances
-
 type UnfetchableCounterForTest = unfetchableCounter
 
 func UnfetchableCounterReadForTest(c *unfetchableCounter, ctx context.Context, pool *store.Pool) (read int64, err error) {
@@ -267,8 +236,6 @@ func UnfetchableCounterReadForTest(c *unfetchableCounter, ctx context.Context, p
 
 // What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
-
-const DeliverySweepBatchForTest = deliverySweepBatch
 
 func SweepCutoffAtForTest(v *SweepCutoff) time.Time { return v.At }
 

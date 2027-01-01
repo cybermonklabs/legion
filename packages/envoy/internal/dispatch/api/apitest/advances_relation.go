@@ -10,31 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func CreateAdvancingIssue(t *testing.T, handler http.Handler, body map[string]any, login string) model.Issue {
+// ListedIssueKeys reads every page of the issues that the filters in query keep.
+func ListedIssueKeys(t *testing.T, handler http.Handler, query string) []string {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, login)
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create issue %v: status=%d body=%s", body["title"], response.Code, response.Body.String())
-	}
-	return DecodeBody[model.Issue](t, response)
-}
-
-func ReadTestIssue(t *testing.T, handler http.Handler, key string) model.Issue {
-	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("read issue %s: status=%d body=%s", key, response.Code, response.Body.String())
-	}
-	return DecodeBody[model.Issue](t, response)
-}
-
-func ListedIssueKeys(t *testing.T, handler http.Handler, target string) []string {
-	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("list %s: status=%d body=%s", target, response.Code, response.Body.String())
-	}
-	rows := DecodeBody[[]displaymodel.IssueSummary](t, response)
+	rows := ListIssues(t, handler, query, "alice")
 	keys := make([]string, 0, len(rows))
 	for _, row := range rows {
 		keys = append(keys, row.Key)
@@ -42,18 +21,14 @@ func ListedIssueKeys(t *testing.T, handler http.Handler, target string) []string
 	return keys
 }
 
-func ListedIssue(t *testing.T, handler http.Handler, target, key string) displaymodel.IssueSummary {
+func ListedIssue(t *testing.T, handler http.Handler, query, key string) displaymodel.IssueSummary {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("list %s: status=%d body=%s", target, response.Code, response.Body.String())
-	}
-	for _, row := range DecodeBody[[]displaymodel.IssueSummary](t, response) {
+	for _, row := range ListIssues(t, handler, query, "alice") {
 		if row.Key == key {
 			return row
 		}
 	}
-	t.Fatalf("%s answers no row for %s", target, key)
+	t.Fatalf("the issues of %s hold no row for %s", query, key)
 	return displaymodel.IssueSummary{}
 }
 
