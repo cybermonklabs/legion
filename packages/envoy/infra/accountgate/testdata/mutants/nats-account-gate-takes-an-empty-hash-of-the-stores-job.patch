@@ -3,13 +3,11 @@
 # must fail: TestAccountGateCompareRefusesAnInputOfAnotherForm
 --- a/packages/envoy/infra/accountgate/gate.go
 +++ b/packages/envoy/infra/accountgate/gate.go
-@@ -74,9 +74,6 @@
- 	if r.RollPartition < 0 {
- 		return "rollPartition", "it is 0 or more"
- 	}
--	if r.Stores != nil && r.Stores.Hash == "" {
--		return "storesJob", "its hash is empty, and it changes with all that the Job is told to make"
--	}
- 	return "", ""
- }
- 
+@@ -88,7 +88,6 @@
+ 		{r.FileConfigMap == "", Refusal{"fileConfigMapName", "it is the output fileConfigMapName of the hub, and is not empty"}},
+ 		{r.RollPartition < 0, Refusal{"rollPartition", "it is 0 or more"}},
+ 		{!imageForm.MatchString(r.Job.Image), Refusal{"compareJob", "its image is pinned by digest, as <name>@sha256:<64 lowercase hex digits>"}},
+-		{r.Stores != nil && r.Stores.Hash == "", Refusal{"storesJob", "its hash is empty, and it changes with all that the Job is told to make"}},
+ 	} {
+ 		if rule.wrong {
+ 			refusals = append(refusals, rule.Refusal)

@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  A person's answer, comment, new message, reply to a message or ask resolution that goes to a session
+  whose subject (`notifications.agent.` and the session's id) is longer than 2,696 bytes no longer
+  holds back the later events of its issue or document. The subject stays out of
+  `published_destinations`, and the server logs the event's id, the reason and the length. The
+  session gets its copy where the write recorded no recipients for the event. Where the write
+  recorded them (`DISPATCH_RECIPIENTS_AT_COMMIT=on`), it leaves out a session with so long an id,
+  which gets no copy.
+  While another copy of the same event fails, each retry sends the session its copy again, as it
+  already does for a role with such a subject. Before, where such a subject did not compress, the
+  outbox's record failed on every try.
+
+  A server process that freezes while it records what its outbox sent no longer keeps those events
+  locked. PostgreSQL ends the record's transaction at the record's own deadline
+  (`transaction_timeout`), so the server that takes over can record them.
+time: 2026-12-30T07:02:00Z
+custom:
+    Issue: INFRA-7344

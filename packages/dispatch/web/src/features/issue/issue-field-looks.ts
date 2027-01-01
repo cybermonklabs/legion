@@ -1,6 +1,6 @@
 import type { IssueListPageV2 } from "@legion/contracts/dispatch-api-v2";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
-import { isPages } from "../../api/corrected-post";
+import { isPages } from "../../api/corrected-post-marks";
 import { heldIssueQuery, inboxKey, projectDefaultAssigneesQuery } from "../../api/queries";
 import type {
   InboxRow,
