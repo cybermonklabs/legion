@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"maps"
 	"net/http"
@@ -92,7 +93,70 @@ func (g goingSources) addNames(names []string) {
 	}
 }
 
-func (g goingSources) readFrom(sources map[string]core.GoingReadRows, pattern, path string, body []byte) (everyProject bool) {
+type goingAnswerBody struct {
+	raw          []byte
+	tree         any
+	read, strict bool
+}
+
+func (b *goingAnswerBody) strictTree() (any, bool) {
+	if !b.read {
+		b.read = true
+		b.strict = jsonv2.Unmarshal(b.raw, &b.tree) == nil
+		if !b.strict {
+			b.tree = nil
+		}
+	}
+	return b.tree, b.strict
+}
+
+func (b *goingAnswerBody) value() (any, error) {
+	if tree, strict := b.strictTree(); strict {
+		return tree, nil
+	}
+	var answer any
+	err := json.Unmarshal(b.raw, &answer)
+	return answer, err
+}
+
+func (b *goingAnswerBody) words(identities bool) (string, []string) {
+	tree, strict := b.strictTree()
+	if !strict {
+		return goingAnswerRead(b.raw, identities)
+	}
+	reader := goingTreeReader{identities: identities}
+	reader.value(tree, "", false, true)
+	slices.Sort(reader.names)
+	return strings.Join(reader.words, "\n"), slices.Compact(reader.names)
+}
+
+type goingTreeReader struct {
+	identities   bool
+	words, names []string
+}
+
+func (r *goingTreeReader) value(value any, field string, echo, top bool) {
+	switch value := value.(type) {
+	case string:
+		r.words = append(r.words, value)
+		if r.identities && (top || !echo && !goingAnswerText[field] && !goingAnswerReferences[field]) && goingNameWhole(value) {
+			r.names = append(r.names, value)
+		}
+	case map[string]any:
+		inner := echo || goingAnswerEchoes[field]
+		for key, each := range value {
+			r.words = append(r.words, key)
+			r.value(each, key, inner, false)
+		}
+	case []any:
+		inner := echo || goingAnswerEchoes[field]
+		for _, each := range value {
+			r.value(each, field, inner, false)
+		}
+	}
+}
+
+func (g goingSources) readFrom(sources map[string]core.GoingReadRows, pattern, path string, decoded *goingAnswerBody) (everyProject bool) {
 	rows, listed := sources[pattern]
 	asked, err := url.Parse(path)
 	if !listed || err != nil {
@@ -106,7 +170,7 @@ func (g goingSources) readFrom(sources map[string]core.GoingReadRows, pattern, p
 		return false
 	}
 	if rows.Members != nil {
-		return g.readMembers(rows.Members, pattern, body)
+		return g.readMembers(rows.Members, pattern, decoded.raw)
 	}
 	named := strings.Split(asked.Path, "/")
 	addressed := false
@@ -135,8 +199,8 @@ func (g goingSources) readFrom(sources map[string]core.GoingReadRows, pattern, p
 		g.add(sourceProject, project)
 		addressed = true
 	}
-	var answer any
-	if json.Unmarshal(body, &answer) != nil {
+	answer, err := decoded.value()
+	if err != nil {
 		if !addressed {
 			g.add(sourceUnknown, pattern)
 		}
@@ -194,7 +258,7 @@ func (g goingSources) readMembers(members *core.GoingReadMembers, pattern string
 			g.add(sourceUnknown, cmp.Or(read, pattern))
 			continue
 		}
-		everyProject = g.readFrom(members.Rows, read, member.Read, member.Body) || everyProject
+		everyProject = g.readFrom(members.Rows, read, member.Read, &goingAnswerBody{raw: member.Body}) || everyProject
 	}
 	return everyProject
 }
@@ -527,7 +591,8 @@ func (a *AgentListener) readSources(ctx context.Context, reader model.Actor, bef
 	}
 	pattern := a.readPattern(ctx, path)
 	rows := a.S.GoingReadSources[pattern]
-	everyProject := read.readFrom(a.S.GoingReadSources, pattern, path, answer.Body)
+	decoded := &goingAnswerBody{raw: answer.Body}
+	everyProject := read.readFrom(a.S.GoingReadSources, pattern, path, decoded)
 	if rows.Own {
 		read.add(sourceOwn, cmp.Or(before.Person, "nobody"))
 	}
@@ -535,7 +600,7 @@ func (a *AgentListener) readSources(ctx context.Context, reader model.Actor, bef
 	if err != nil {
 		return read, nil, nil
 	}
-	names, mentioned, err := Of(a.S).readNames(ctx, reader, before, asked.Path, asked.Query(), answer.Body)
+	names, mentioned, err := Of(a.S).readNames(ctx, reader, before, asked.Path, asked.Query(), decoded)
 	if err != nil {
 		return nil, nil, err
 	}

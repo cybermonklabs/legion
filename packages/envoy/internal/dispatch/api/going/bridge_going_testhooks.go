@@ -159,7 +159,7 @@ const GoingHeldBySubjectForTest = goingHeldBySubject
 var GoingHitOfForTest = goingHitOf
 
 var GoingIdentityNamesForTest = func(path string, answer []byte) []string {
-	_, names := goingAnswerRead(answer, path != goingProjectList)
+	_, names := (&goingAnswerBody{raw: answer}).words(path != goingProjectList)
 	return names
 }
 
