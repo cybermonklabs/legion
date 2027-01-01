@@ -405,3 +405,36 @@ func TestTheWindowWaitsForARunOnlyWhereEachReadOfOneGenerationGivesItAStatus(t *
 		}
 	}
 }
+
+// A run first read with no App is kept beside the check runs (windowSettlement.RunsWithoutApp). When a
+// later read of the same generation names its App but gives it no status, the window waits for it no
+// more than for a run that was read with its App both times.
+func TestARunFirstReadWithNoAppWaitsOnlyWhereEachReadOfOneGenerationGivesItAStatus(t *testing.T) {
+	t.Parallel()
+	const actions, other = 15368, 5341240
+	newer := cirecord.CheckRunRef{Name: "test", ID: 300, Conclusion: "success", AppID: other}
+	for _, tc := range []struct {
+		name    string
+		second  string
+		running bool
+	}{
+		{"control: the second read gives it too", "in_progress", true},
+		{"the second read names its App and gives it none", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			first := reduceWindowChecks(nil, cirecord.Summary{Generation: 4, CheckRuns: []cirecord.CheckRunRef{newer},
+				CheckRunsByApp: []cirecord.CheckRunRef{{Name: "test", ID: 101, Status: "in_progress"}, newer}})
+			if !slices.ContainsFunc(first.RunsWithoutApp, func(ref cirecord.CheckRunRef) bool { return ref.ID == 101 }) {
+				t.Fatalf("the first read keeps %+v beside the check runs, want run 101 there", first.RunsWithoutApp)
+			}
+			view := reduceWindowChecks(&first, cirecord.Summary{Generation: 4, CheckRuns: []cirecord.CheckRunRef{newer},
+				CheckRunsByApp: []cirecord.CheckRunRef{{Name: "test", ID: 101, Status: tc.second, AppID: actions}, newer}})
+			runs := legacyWindowCheckRuns(view.Summary)
+			i := slices.IndexFunc(runs, func(run mergewindow.CheckRun) bool { return run.App == actions })
+			if i < 0 || runs[i].Running != tc.running {
+				t.Fatalf("the window reads the runs %+v, want run 101 running: %t", runs, tc.running)
+			}
+		})
+	}
+}

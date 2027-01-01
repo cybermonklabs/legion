@@ -458,6 +458,7 @@ func TestNoSearchOfACommonWordScansAllOfAnAuthorsItems(t *testing.T) {
 		name, value, _ := strings.Cut(setting, "=")
 		settings = append(settings, "set local "+name+" = "+store.QuoteLiteral(value))
 	}
+	settings = append(settings, "set local random_page_cost = 1")
 	requireAuthorBitmapUnlikeControl(t, "search_author_words", database, settings, statement, append(slices.Clone(settings), "set local enable_indexscan = on"), statement,
 		"bob", "issue", "'orreri'")
 }
