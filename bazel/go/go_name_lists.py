@@ -1485,3 +1485,4 @@ def main() -> str | None:
 if __name__ == "__main__":
     emit(problems, main())
     sys.exit(1 if problems else 0)
+# Experiment: a one-line change, so a pull request runs the base's checker and then its own. Do not merge.
