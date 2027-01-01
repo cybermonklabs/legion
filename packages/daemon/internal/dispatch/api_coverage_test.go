@@ -258,8 +258,6 @@ var callsUnderV1 = map[string][]string{
 	"IssueStepEnds":  nil,
 }
 
-const directRepliesPath = "/api/v2/comments/{id}/direct-replies"
-
 func TestEachMethodOfTheClientIsComparedWithDispatchsDocument(t *testing.T) {
 	t.Parallel()
 	client := reflect.TypeFor[*dispatch.HTTPClient]()
@@ -269,10 +267,6 @@ func TestEachMethodOfTheClientIsComparedWithDispatchsDocument(t *testing.T) {
 		_, compared := documentedCalls[method.Name]
 		_, old := callsUnderV1[method.Name]
 		switch {
-		case method.Name == "ReplyToDirectPost":
-			if readAPIDocument(t).paths[directRepliesPath] != nil {
-				t.Errorf("the document has %s now: compare %s with it", directRepliesPath, method.Name)
-			}
 		case compared && old:
 			t.Errorf("%s is compared: delete it from callsUnderV1", method.Name)
 		case !compared && !old:

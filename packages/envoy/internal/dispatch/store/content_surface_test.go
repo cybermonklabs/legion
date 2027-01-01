@@ -404,6 +404,7 @@ func contentWriterKeyCase() rowSecurityKeyCase {
 		},
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
+			messagesAlone(t, database)
 			for _, use := range []SessionUse{
 				{Session: "writer", Person: "carol", Project: "ALPHA", Projects: []string{"ALPHA"}, Broker: true},
 				{Session: "writer", Person: "carol", Project: "GAMMA", Projects: []string{"GAMMA"}, Broker: true},
@@ -530,6 +531,7 @@ func contentCopiedSourceKeyCase() rowSecurityKeyCase {
 		},
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
+			messagesAlone(t, database)
 			contentExec(t, database, `insert into messages (id, target, author, body) values ('30000000-0000-4000-8000-000000000001', 'person:dave', '{"kind":"user","id":"carol","project":"ALPHA"}', 'copied source'), ('30000000-0000-4000-8000-000000000002', 'person:dave', '{"kind":"user","id":"carol"}', 'owner source')`)
 			contentExec(t, database, `insert into messages (id, target, author, body, in_reply_to, replies_to_quote) values ($1, 'person:eve', '{"kind":"user","id":"carol","project":"BETA"}', 'copied reply', '30000000-0000-4000-8000-000000000001', 'copied source'), ('30000000-0000-4000-8000-000000000004', 'person:eve', '{"kind":"user","id":"carol"}', 'owner reply', '30000000-0000-4000-8000-000000000002', 'owner source')`, reply)
 			contentExec(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by) values ($1, 'conversation', 'indexed-file', 'indexed file', 'doc', '{"kind":"user","id":"carol","project":"ALPHA"}')`, file)
@@ -722,6 +724,7 @@ func contentSeedOverrides(table string) map[string]string {
 		"artifact_reviews":            {"version": "1", "actor": `'{"kind":"user","id":"carol"}'`, "content_sha256": "null", "content_sha256_source": "null", "carries_version": "null", "event_seq": "null", "ask_id": "null"},
 		"asks":                        {"issue_key": issue, "artifact_id": "null", "author": `'{"kind":"user","id":"carol"}'`, "block_artifact_id": "null", "block_id": "null"},
 		"comments":                    {"issue_key": issue, "artifact_id": "null", "author": `'{"kind":"user","id":"carol"}'`, "reply_to": "null", "answers": "null", "ask_id": "null", "turn": "null", "direct_session_id": "null", "broadcast_id": "null", "broadcast_position": "null"},
+		"comment_deliveries":          {"command_outcome": "null", "command_outcome_at": "null"},
 		"comment_fallback_copies":     {"comment_id": comment},
 		"comment_list_marks":          {"comment_id": comment, "issue_key": issue, "artifact_id": "null"},
 		"comment_watermarks":          {"issue_key": issue, "artifact_id": "null"},

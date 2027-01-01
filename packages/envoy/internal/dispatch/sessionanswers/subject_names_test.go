@@ -49,7 +49,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			f.send()
 			catchUp(t, f)
 
-			items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, session, f.now.Add(-72*time.Hour), false)
+			items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, session, f.now.Add(-72*time.Hour), false, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -72,7 +72,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 					forms[0], readings[0], forms[1], readings[1])
 			}
 			joined := strings.TrimPrefix(strings.TrimPrefix(form, contracts.AgentTopicPrefix), native.DispatchAgentPrefix)
-			if others, err := List(t.Context(), f.database.Pool, *model.ServerViewer, joined, f.now.Add(-72*time.Hour), false); err != nil || len(others) != 0 {
+			if others, err := List(t.Context(), f.database.Pool, *model.ServerViewer, joined, f.now.Add(-72*time.Hour), false, false); err != nil || len(others) != 0 {
 				t.Errorf("the answers read of %s lists %+v (%v), want none: the copy under %s is %s's", joined, others, err, form, session)
 			}
 

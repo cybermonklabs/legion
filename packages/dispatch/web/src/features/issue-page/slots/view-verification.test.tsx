@@ -101,30 +101,26 @@ const STATEMENT_ROW = `[data-verification-body] ${nodeRowSelectorOf(blockNodeId(
 test("an address naming a statement on the Verification view lands the focus on that statement's row once the reads have settled", async () => {
   answerVerificationReads();
   const address = `#b-${STATEMENT}`;
-  const messagesOut = Promise.withResolvers<[]>();
-  spyOn(api, "listIssueMessages").mockReturnValue(messagesOut.promise);
+  const asksOut = Promise.withResolvers<[]>();
+  spyOn(api, "listIssueAsks").mockReturnValue(asksOut.promise);
   const view = drawStage(address, { issue: verifiedIssue(), preset: "verification" });
-  await rowTakesFocus(view, ISSUE_ROW, "the Verification view with the messages out");
+  await rowTakesFocus(view, ISSUE_ROW, "the Verification view with the asks out");
   await act(() => nextFrame());
   expect(
     view.container.querySelector(STATEMENT_ROW),
     "the statement's row took the focus before the reads settled"
   ).not.toHaveFocus();
-  await act(async () => messagesOut.resolve([]));
+  await act(async () => asksOut.resolve([]));
   await rowTakesFocus(view, STATEMENT_ROW, "the statement's address once the reads settled");
   expect(drawnSlot(view), "the stage drew the outline in place of the view").toBe("the view");
   cleanup();
 
   const actedOut = Promise.withResolvers<[]>();
-  spyOn(api, "listIssueMessages").mockReturnValue(actedOut.promise);
+  spyOn(api, "listIssueAsks").mockReturnValue(actedOut.promise);
   const control = document.body.appendChild(document.createElement("button"));
   try {
     const acted = drawStage(address, { issue: verifiedIssue(), preset: "verification" });
-    await rowTakesFocus(
-      acted,
-      ISSUE_ROW,
-      "the Verification view drawn again with the messages out"
-    );
+    await rowTakesFocus(acted, ISSUE_ROW, "the Verification view drawn again with the asks out");
     act(() => {
       control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
       control.focus();
@@ -148,10 +144,10 @@ test("a row the reader moved to by key before the reads settled keeps the tab st
   const user = userEvent.setup();
   const second = "r2";
   answerVerificationReads([STATEMENT, second]);
-  const messagesOut = Promise.withResolvers<[]>();
-  spyOn(api, "listIssueMessages").mockReturnValue(messagesOut.promise);
+  const asksOut = Promise.withResolvers<[]>();
+  spyOn(api, "listIssueAsks").mockReturnValue(asksOut.promise);
   const view = drawStage(`#b-${second}`, { issue: verifiedIssue(), preset: "verification" });
-  await rowTakesFocus(view, ISSUE_ROW, "the Verification view with the messages out");
+  await rowTakesFocus(view, ISSUE_ROW, "the Verification view with the asks out");
   await user.keyboard("{ArrowDown}");
   const first = view.container.querySelector<HTMLElement>(STATEMENT_ROW);
   const addressed = view.container.querySelector<HTMLElement>(
@@ -159,7 +155,7 @@ test("a row the reader moved to by key before the reads settled keeps the tab st
   );
   expect(first, "ArrowDown from the issue's row did not reach the first statement").toHaveFocus();
   expect(addressed, "the view drew no row for the address's statement").toBeInTheDocument();
-  await act(async () => messagesOut.resolve([]));
+  await act(async () => asksOut.resolve([]));
   await act(() => nextFrame());
   expect(drawnSlot(view), "the stage drew the outline in place of the view").toBe("the view");
   expect(first, `the reads settling moved the focus to ${focusedRow()}`).toHaveFocus();

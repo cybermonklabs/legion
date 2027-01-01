@@ -147,6 +147,32 @@ _NO_DATABASE = {
     "tags": ["resources:memory:4000"],
 }
 
+# The tests of release 1 of the move of the messages to the comments. //packages/envoy/internal/dispatch/api/tests:api_release_one_test
+# runs them all, and release 2 deletes them by these groups.
+_RELEASE_ONE_GROUPS = [
+    "release_one_acceptances_and_answer_routes",
+    "release_one_agent_lists",
+    "release_one_answer_gate",
+    "release_one_answer_gate_refusals",
+    "release_one_comment_routes",
+    "release_one_direct_post_attempts",
+    "release_one_direct_post_creates",
+    "release_one_direct_post_delivery",
+    "release_one_direct_post_search",
+    "release_one_direct_reply_credentials",
+    "release_one_direct_thread_writes",
+    "release_one_inbox_marks",
+    "release_one_legacy_reply_delivery",
+    "release_one_message_reply_routes",
+    "release_one_message_writes_and_takes",
+    "release_one_moved_post_carries",
+    "release_one_moved_post_readers_and_owners",
+    "release_one_moved_post_writes_and_attempts",
+    "release_one_route_inventory",
+    "release_one_session_reads",
+    "release_one_side_questions_and_capture",
+]
+
 # Each part by its target's name. `limit` is for a package that names the part in long_parts; in every
 # other package the part ends at 60 s.
 _PARTS = {
@@ -243,7 +269,6 @@ _PARTS = {
         "one_list_upkeep",
         "one_list_ways",
         "one_list_word_index_twins",
-        "ownerless_comments",
         "project_items",
         "word_counts",
     ]
@@ -770,6 +795,12 @@ _PARTS = {
             "manual",
         ],
     ),
+    "pg_stat_test": _part(
+        ["pg_stat"],
+        check = _SKIPS_CHECK,
+        plain = True,
+        services = ["postgres_pg_stat"],
+    ),
     "round_trips_at_a_cut_test": _part(
         ["round_trips_at_a_cut"],
         check = _SKIPS_CHECK,
@@ -811,6 +842,13 @@ _PARTS = {
     group + "_test": _part(
         [group],
         check = _SKIPS_CHECK,
+        env = {"DISPATCH_TEST_TEMPLATES_ON_DEMAND": "1"},
+    )
+    for group in _RELEASE_ONE_GROUPS
+} | {
+    group + "_test": _part(
+        [group],
+        check = _SKIPS_CHECK,
         plain = True,
         tags = _MEMORY + ["cpu:4"],
     )
@@ -831,6 +869,7 @@ _KEPT_BY_THE_GO_TEST = [
     "either_ranker",
     "issue_key_census",
     "norace",
+    "pg_stat",
     "project_access",
     "snapshot_grants",
     "source_guards",

@@ -11,8 +11,6 @@ const InboxDismissLockAgentRootsForTest = inboxDismissLockAgentRoots
 
 type InboxDismissResponseForTest = inboxDismissResponse
 
-type InboxReadResponseForTest = inboxReadResponse
-
 var MyRepliesCursorOfForTest = myRepliesCursorOf
 
 const MyRepliesStateDismissedForTest = myRepliesStateDismissed

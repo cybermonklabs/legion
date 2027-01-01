@@ -134,14 +134,14 @@ func seedAuthorOfOnlyVault(t *testing.T) (testserver.ProjectAccessFixture, []str
 	ask := apitest.DecodeBody[model.Ask](t, asked).ID
 	f.Embedder.Vectors[apitest.IssueEmbeddingText(title, spec)] = apitest.AngledVector(0.9, 40)
 	testserver.WindowOwedOwners(t, deps)
-	for at, window := range [][2]string{{"comment_block", "comment/" + comment.ID}, {"message_block", "message/" + message.ID}, {"ask_part", "ask/" + ask}} {
+	for at, window := range [][2]string{{"comment_block", "comment/" + comment.ID}, {"comment_block", "comment/" + message.ID}, {"ask_part", "ask/" + ask}} {
 		apitest.EmbedWindowsAs(t, f.Database, f.Embedder, window[0], window[1], apitest.AngledVector(0.9, 41+at))
 	}
 	apitest.ProcessAllPending(t, f.Database, f.Embedder)
 	apitest.DrainSearchItems(t, context.Background(), f.Database)
 	testserver.AwaitBackgroundWrites(t, f.Served)
 	testserver.SafeHorizon(t, f.Served)
-	return f, []string{"issue " + issue.Key, "comment " + comment.ID, "message " + message.ID, "ask " + ask}
+	return f, []string{"issue " + issue.Key, "comment " + comment.ID, "comment " + message.ID, "ask " + ask}
 }
 
 func requireAuthorOfOnlyVaultIsNobody(t *testing.T, f testserver.ProjectAccessFixture, carols []string, reads []authorRead) {

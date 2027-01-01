@@ -20,6 +20,7 @@ func TestNoMigrationWritesAProjectedTable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the migrations: %v", err)
 	}
+	var writes []string
 	read, upCount, downCount := 0, 0, 0
 	expectedDynamic := []string{
 		"20261221081301_text_trees_legacy_validate.down.sql: alter table public.text_trees add constraint text_trees_legacy_versions %s not valid",
@@ -75,7 +76,7 @@ func TestNoMigrationWritesAProjectedTable(t *testing.T) {
 				t.Logf("migration %s: %s: no column it sets is one a tuple projects", name, write.clause)
 				continue
 			}
-			t.Errorf("migration %s writes %s: %s", name, write.table, write.clause)
+			writes = append(writes, name+": "+write.clause)
 		}
 		for _, dyn := range report.dynamicResolved {
 			dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: %s (%s; %s)", name, dyn.kind, dyn.command, dyn.operand))
@@ -93,6 +94,7 @@ func TestNoMigrationWritesAProjectedTable(t *testing.T) {
 			t.Errorf("migration %s holds unresolved dynamic SQL: %s", name, unresolved)
 		}
 	}
+	requireOnlyTheBridgeWritesAProjection(t, "migration", writes)
 	if read == 0 || upCount == 0 || downCount == 0 {
 		t.Fatalf("incomplete migration inventory: read=%d up=%d down=%d", read, upCount, downCount)
 	}

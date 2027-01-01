@@ -32,7 +32,7 @@ const agent: Agent = {
 };
 const spies = [
   spyOn(api, "listAgents"),
-  spyOn(api, "listAgentMessages"),
+  spyOn(api, "listAgentComments"),
   spyOn(api, "getMyAgentState"),
   spyOn(conversation, "toThreadMessages"),
 ];
@@ -73,7 +73,7 @@ function renderPage() {
 
 test("a conversation the runtime cannot convert costs the thread, not the page around it", async () => {
   spyOn(api, "listAgents").mockResolvedValue([agent]);
-  spyOn(api, "listAgentMessages").mockResolvedValue([]);
+  spyOn(api, "listAgentComments").mockResolvedValue([]);
   spyOn(api, "getMyAgentState").mockResolvedValue({});
   spyOn(conversation, "toThreadMessages").mockImplementation(() => {
     throw new Error("Unsupported user message part type: reasoning");

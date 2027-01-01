@@ -398,6 +398,12 @@ func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service)
 			}
 			return readWith(fmt.Sprintf("write the block index a starting server would write: %v; the documents owed one:", err), owed), false
 		}
+		if _, err := service.ReconcileMovedPosts(reading); err != nil {
+			if reading.Err() == nil {
+				t.Fatalf("write the moved posts' texts and windows a starting server would write: %v", err)
+			}
+			return readWith(fmt.Sprintf("write the moved posts' texts and windows a starting server would write: %v; the documents owed one:", err), owed), false
+		}
 		cursors = tick.Cursor
 		documents += tick.Documents
 		items += tick.Items
@@ -655,7 +661,7 @@ func noBlockIndexPass(window string, opened time.Time) error {
 func blockIndexPassIn(window string, opened time.Time) (string, bool) {
 	since := opened.Truncate(time.Millisecond)
 	for _, line := range dispatchlog.EmbeddedServerLines(window) {
-		if !strings.HasPrefix(line.Message, "dispatch: block index") {
+		if !strings.HasPrefix(line.Message, "dispatch: block index") && !strings.HasPrefix(line.Message, "dispatch: moved posts") {
 			continue
 		}
 		if stamp, err := parseLineTime(line); err == nil && stamp.Before(since) {

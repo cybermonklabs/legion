@@ -89,9 +89,9 @@ func TestAMessageIsAnsweredWhileTheTextOfEarlierWritesIsChecked(t *testing.T) {
 				t.Fatalf("%s answered while the document's other read hangs, so nothing here is tested: %s", check.name, check.answer())
 			}
 			var published []string
-			for !strings.HasPrefix(strings.Join(published, " "), "message.created") {
+			for !strings.HasPrefix(strings.Join(published, " "), "comment.created") {
 				event := testwait.Receive(t, "the message's event", events)
-				if event.Type == "artifact.version" || event.Type == "message.created" {
+				if event.Type == "artifact.version" || event.Type == "comment.created" {
 					published = append([]string{event.Type}, published...)
 				}
 			}

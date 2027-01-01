@@ -52,7 +52,7 @@ beforeEach(() => {
       listed(SESSION, "Planner"),
       listed(BESIDE, "Reviewer"),
     ]),
-    spyOn(api, "listAgentMessages").mockResolvedValue([]),
+    spyOn(api, "listAgentComments").mockResolvedValue([]),
     spyOn(api, "getMyAgentState").mockResolvedValue({})
   );
 });

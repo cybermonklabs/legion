@@ -5,6 +5,10 @@
 20261225115754_merge_bot_build_tester.up.sql
 20261225151838_merge_bot_target_reports.up.sql
 20261225194950_issue_row_security.up.sql
+20261230170000_comments_direct_posts.up.sql
+20261230200008_comments_broadcast_id_fkey.up.sql
+20261230200016_comments_moved.up.sql
+20261230200017_comments_answer_target.up.sql
 20261229080002_delivery_pull_request_deploys.up.sql
 20261229080003_merge_bot_queue_read_entries.up.sql
 20261229080004_repository_columns_other.up.sql
@@ -161,5 +165,6 @@
 20270101032400_drop_merge_bot_staging_prefix_index.up.sql
 20270101082500_drop_search_queue_notifications.up.sql
 20270101082501_drop_event_notifications.up.sql
+20270101111500_comment_note.up.sql
 20270101114856_check_ins.up.sql
 20270101125500_insert_pass.up.sql

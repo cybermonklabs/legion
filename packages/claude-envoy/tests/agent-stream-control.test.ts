@@ -298,6 +298,7 @@ test("a person's Send a pane takes as a card is drawn as their tagged row, in th
   const warned: string[] = []
   const router = createUserTurnRouter({
     ...NO_TRANSCRIPT,
+    tell: () => undefined,
     dispatch: async () => undefined,
     effortPicked: () => undefined,
     inbox: async () => "taken",

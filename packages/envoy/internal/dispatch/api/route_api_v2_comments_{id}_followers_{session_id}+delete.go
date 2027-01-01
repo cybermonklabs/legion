@@ -32,7 +32,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathComment, SessionPath: "session_id",
 		IDs: conversations.V2CommentIDs(),
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversations.CommentMissingRefusal, apiasks.FollowerSessionBlankRefusal, apiasks.FollowOfAnotherSessionRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversations.CommentMissingRefusal, conversations.CorrectionOfDirectRefusal, apiasks.FollowerSessionBlankRefusal, apiasks.FollowOfAnotherSessionRefusal,
 			{Condition: apicode.CommentInAskThread, Code: apicode.AskThread},
 			{Condition: apicode.ThreadWithoutRoot, Code: apicode.ThreadRootless},
 		},

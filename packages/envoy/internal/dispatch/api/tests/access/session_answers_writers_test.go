@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -252,6 +253,14 @@ type writersPost struct {
 	kind, id string
 }
 
+func (p writersPost) ref() model.SessionAnswerRef {
+	kind := p.kind
+	if kind == model.SessionAnswerKindMessage {
+		kind = model.SessionAnswerKindComment
+	}
+	return model.SessionAnswerRef{Kind: kind, ID: p.id}
+}
+
 func newWritersRig(t *testing.T, options writersRigOptions) *writersRig {
 	t.Helper()
 	rig := &writersRig{
@@ -438,7 +447,6 @@ func (rig *writersRig) nothingInFlight(t *testing.T) bool {
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
 		select exists (select from delivery_intents where state = 'pending')
 		    or exists (select from comment_deliveries where state = 'pending')
-		    or exists (select from message_deliveries where state = 'pending')
 		    or exists (select from event_delivery where published_at is null and (payload->>'pending') is distinct from 'true')
 	`).Scan(&inFlight); err != nil {
 		t.Fatalf("read what is in flight: %v", err)
@@ -516,7 +524,7 @@ func (rig *writersRig) heldAt(t *testing.T, reader answersReader, cursor string)
 		t.Fatalf("resolve alice's viewer: %v", err)
 	}
 	_, items, err := sessionanswers.ListAsOf(t.Context(), rig.Database.Pool, viewer, reader.session, position.ID, time.Time{},
-		rig.clock.Now().Add(-conversations.SessionAnswersOldestForTest), reader.commandOutcomes)
+		rig.clock.Now().Add(-conversations.SessionAnswersOldestForTest), reader.commandOutcomes, false)
 	if err != nil {
 		t.Fatalf("list %s as of %+v from no start: %v", reader, position, err)
 	}
@@ -591,55 +599,45 @@ func (rig *writersRig) requireListed(t *testing.T, session string, post writersP
 
 func (rig *writersRig) requireListedBy(t *testing.T, reader answersReader, post writersPost, listed bool) {
 	t.Helper()
-	if _, ok := rig.read[reader].items[model.SessionAnswerRef{Kind: post.kind, ID: post.id}]; ok != listed {
+	if _, ok := rig.read[reader].items[post.ref()]; ok != listed {
 		t.Errorf("%s's full read lists %s %s: %t, want %t", reader, post.kind, post.id, ok, listed)
 	}
 }
 
 func (rig *writersRig) requireHeldBy(t *testing.T, reader answersReader, post writersPost, held bool) {
 	t.Helper()
-	if _, ok := rig.client[reader].items[model.SessionAnswerRef{Kind: post.kind, ID: post.id}]; ok != held {
+	if _, ok := rig.client[reader].items[post.ref()]; ok != held {
 		t.Errorf("%s's client list holds %s %s: %t, want %t", reader, post.kind, post.id, ok, held)
 	}
 }
 
 func (rig *writersRig) requireRemovedBy(t *testing.T, reader answersReader, post writersPost) {
 	t.Helper()
-	if removed := rig.last[reader].removed; !slices.Contains(removed, model.SessionAnswerRef{Kind: post.kind, ID: post.id}) {
+	if removed := rig.last[reader].removed; !slices.Contains(removed, post.ref()) {
 		t.Errorf("%s's after read names %v removed, want %s %s among them", reader, removed, post.kind, post.id)
 	}
 }
 
 // fullReadAround takes reader's full read, as rebase does, with write committed between the read's
-// position and its list: the read runs on a server of one connection, and a transaction holds
-// comment_deliveries, which the list reads and the position does not, until the read's backend
-// queues behind it.
+// position and its list: the read runs on a server of one connection, which stands still after the
+// statement between the two. It holds no lock that write could wait for.
 func (rig *writersRig) fullReadAround(t *testing.T, reader answersReader, write func()) {
 	t.Helper()
-	ctx := t.Context()
-	handler, pid := testserver.OneConnectionHandler(t, rig.Deps)
-	holder, err := rig.Database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds comment_deliveries: %v", err)
-	}
-	defer func() { _ = holder.Rollback(context.Background()) }()
-	if _, err := holder.Exec(ctx, `lock table comment_deliveries in access exclusive mode`); err != nil {
-		t.Fatalf("hold comment_deliveries: %v", err)
-	}
+	positioned := apitest.NewHeldStatement(t, "set local plan_cache_mode = force_generic_plan")
+	config := rig.Deps.Store.Pool.Config()
+	config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, positioned)
+	_, handler, _ := testserver.OneConnectionServerOn(t, rig.Deps, config)
 	request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/agents/"+reader.session+"/answers"+reader.fullReadQuery(rig.clock.Now()), nil, "alice")
+	positioned.Armed.Store(true)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, request)
 		answered <- recorder
 	}()
-	if early, answeredEarly := storetest.WaitForQueuedBehind(t, holder, pid, answered); answeredEarly {
-		t.Fatalf("the full read of %s answered %d %s before its list queued behind comment_deliveries", reader, early.Code, early.Body.String())
-	}
+	testwait.Receive(t, "the position of the full read of "+reader.String(), positioned.Reached)
 	write()
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("let go of comment_deliveries: %v", err)
-	}
+	positioned.Let()
 	full := decodeFullRead(t, reader, testwait.Receive(t, "the full read of "+reader.String(), answered))
 	if full.cursor == "" {
 		t.Fatalf("the full read of %s carries no cursor", reader)
@@ -647,12 +645,12 @@ func (rig *writersRig) fullReadAround(t *testing.T, reader answersReader, write 
 	rig.read[reader], rig.client[reader] = full, full
 }
 
-// receiptIDs are the ids of post's receipts, of either type, oldest first.
+// receiptIDs are the ids of post's receipts, oldest first.
 func (rig *writersRig) receiptIDs(t *testing.T, post writersPost) []int64 {
 	t.Helper()
 	rows, err := rig.Database.Pool.Query(context.Background(), `
 		select id from events
-		where type in ('comment.delivery', 'message.delivery') and coalesce(payload->>'comment_id', payload->>'message_id') = $1
+		where type = 'comment.delivery' and payload->>'comment_id' = $1
 		order by id`, post.id)
 	if err != nil {
 		t.Fatalf("read the receipts of %s %s: %v", post.kind, post.id, err)
@@ -768,10 +766,7 @@ func (rig *writersRig) Quiet(t *testing.T) (string, bool) {
 func (rig *writersRig) attempts(t *testing.T, post string) []string {
 	t.Helper()
 	rows, err := rig.Database.Pool.Query(context.Background(), `
-		select attempt, state, coalesce(error, '') from comment_deliveries where comment_id::text = $1
-		union all
-		select attempt, state, coalesce(error, '') from message_deliveries where message_id::text = $1
-		order by 1
+		select attempt, state, coalesce(error, '') from comment_deliveries where comment_id::text = $1 order by attempt
 	`, post)
 	if err != nil {
 		t.Fatalf("read the attempts of %s: %v", post, err)
@@ -912,14 +907,6 @@ func (rig *writersRig) retry(t *testing.T, post writersPost, delivery string) {
 	rig.Post(t, "/api/v1/"+post.kind+"s/"+post.id+"/deliveries", map[string]any{"delivery": delivery}, "alice")
 }
 
-// lapseClaim ages the claim of the message post's first attempt past its lease, as a sender that
-// stopped leaves it.
-func (rig *writersRig) lapseClaim(t *testing.T, post writersPost) {
-	t.Helper()
-	apitest.SeedExec(t, rig.Database, "let the claim of a stopped sender's attempt lapse",
-		`update message_deliveries set claimed_at = now() - interval '5 minutes' where message_id = $1 and attempt = 1`, post.id)
-}
-
 // requireOutcome holds a new full read of each reader of the rig's session to the command outcome
 // want of post, which it must list.
 func (rig *writersRig) requireOutcome(t *testing.T, post writersPost, want model.SessionAnswerCommandOutcome) {
@@ -928,7 +915,7 @@ func (rig *writersRig) requireOutcome(t *testing.T, post writersPost, want model
 		if reader.session != rig.session {
 			continue
 		}
-		raw, listed := rig.fullRead(t, reader).items[model.SessionAnswerRef{Kind: post.kind, ID: post.id}]
+		raw, listed := rig.fullRead(t, reader).items[post.ref()]
 		if !listed {
 			t.Errorf("%s's full read does not list %s %s", reader, post.kind, post.id)
 			continue
@@ -1164,9 +1151,7 @@ func attemptChangeRows() []answersWriterRow {
 		rig.retry(t, post, map[string]string{model.SessionAnswerKindComment: "steer", model.SessionAnswerKindMessage: "aside"}[kind])
 		rig.Check(t, "the Retry while the post's own attempt is pending")
 		rig.runOutbox(t, "the relay to settle both attempts", rig.settled(t, post.id))
-		rig.requireAttempts(t, post.id, model.DeliveryStateFailed+": "+map[string]string{
-			model.SessionAnswerKindComment: conversations.UntriedSupersededTextForTest, model.SessionAnswerKindMessage: sessionanswers.MessageReplacedUntried,
-		}[kind], model.DeliveryStateSent)
+		rig.requireAttempts(t, post.id, model.DeliveryStateFailed+": "+conversations.MentionSupersededTextForTest(model.Comment{IssueKey: &rig.Issue}, true), model.DeliveryStateSent)
 		rig.checkListing(t, "the relay's refusal of the superseded attempt and its sent settlement of the Retry's", post, true)
 	})...)
 	rows = append(rows, perKindRows("the session's error callback, then the relay", func(t *testing.T, rig *writersRig, kind string) {
@@ -1337,75 +1322,65 @@ func otherWriterRows() []answersWriterRow {
 			rig.checkListing(t, "the relay's 24-hour stop", mention, false)
 			rig.requireListed(t, rig.session, message, false)
 		}},
-		{name: "a message Retry in another mode that supersedes a stranded attempt", run: func(t *testing.T) {
+		{name: "a message Retry in another mode beside an attempt that the relay could not send", run: func(t *testing.T) {
 			rig := newWritersRig(t, writersRigOptions{})
 			rig.listener.answerSends(rig.session, sendUnreachable)
 			post := rig.pendingPost(t, model.SessionAnswerKindMessage)
 			rig.Check(t, "the message's own write")
 			rig.runOutbox(t, "the relay to try the message and back off", everyIntentTried)
-			if pinned := rig.Count(t, `select count(*) from message_deliveries where message_id = $1 and attempt = 1 and session_id = $2`,
-				post.id, rig.session); pinned != 1 {
-				t.Fatalf("the relay's retryable failure left attempt 1 of %s naming no session; its attempts are %q", post.id, rig.attempts(t, post.id))
-			}
-			rig.lapseClaim(t, post)
-			rig.checkListing(t, "the relay's retryable failure, which strands the attempt", post, true)
+			rig.checkListing(t, "the relay's retryable failure, which leaves the attempt pending", post, true)
 			rig.listener.answerSends(rig.session, sendTaken)
 			rig.retry(t, post, "aside")
-			rig.requireAttempts(t, post.id, model.DeliveryStateFailed+": "+model.MessageSupersededByModeChange, model.DeliveryStatePending)
+			rig.requireAttempts(t, post.id, model.DeliveryStatePending, model.DeliveryStatePending)
 			rig.checkListing(t, "the Retry in another mode", post, true)
-			rig.runOutbox(t, "the relay to send the Retry's attempt", rig.settled(t, post.id))
-			rig.requireAttempts(t, post.id, model.DeliveryStateFailed, model.DeliveryStateSent)
+			rig.runOutbox(t, "the relay to send the Retry's attempt and refuse the first", rig.settled(t, post.id))
+			rig.requireAttempts(t, post.id, model.DeliveryStateFailed+": "+conversations.MentionSupersededTextForTest(model.Comment{IssueKey: &rig.Issue}, false), model.DeliveryStateSent)
 			rig.checkListing(t, "the relay's sent settlement of the Retry's attempt", post, true)
 		}},
-		{name: "a Retry in another mode whose attempt the relay leaves pending as it supersedes the first, and the session then fails", run: func(t *testing.T) {
+		{name: "a Retry in another mode that the session fails while the first attempt is pending, then the relay", run: func(t *testing.T) {
 			rig := newWritersRig(t, writersRigOptions{})
-			rig.listener.answerSends(rig.session, sendUnreachable)
 			post := rig.pendingPost(t, model.SessionAnswerKindMessage)
 			rig.checkListing(t, "the message's own write", post, true)
 			rig.retry(t, post, "aside")
-			rig.checkListing(t, "the Retry while the first attempt is claimed", post, true)
-			superseded := []string{model.DeliveryStateFailed + ": " + sessionanswers.MessageReplacedUntried, model.DeliveryStatePending}
-			rig.runOutbox(t, "the relay to supersede the first attempt", func() (string, bool) {
-				attempts := rig.attempts(t, post.id)
-				return fmt.Sprintf("attempts %q", attempts), slices.Equal(attempts, superseded)
-			})
-			rig.checkListing(t, "the relay's superseded receipt", post, true)
+			rig.checkListing(t, "the Retry while the first attempt is pending", post, true)
 			rig.replyTo(t, post, rig.session, map[string]any{"error": "No migration tool on this host.", "attempt": 2})
-			rig.requireAttempts(t, post.id, model.DeliveryStateFailed, model.DeliveryStateFailed)
-			rig.checkListing(t, "the session's failure of the Retry's attempt", post, false)
-			rig.requireRemovedBy(t, answersReader{session: rig.session}, post)
-			rig.retry(t, post, "steer")
-			rig.checkListing(t, "a Retry after that failure", post, false)
+			rig.requireAttempts(t, post.id, model.DeliveryStatePending, model.DeliveryStateFailed)
+			rig.checkListing(t, "the session's failure of the Retry's attempt, which decides nothing of the first", post, true)
+			rig.runOutbox(t, "the relay to send the first attempt", rig.settled(t, post.id))
+			rig.requireAttempts(t, post.id, model.DeliveryStateSent, model.DeliveryStateFailed)
+			rig.checkListing(t, "the relay's sent settlement of the first attempt", post, true)
 		}},
-		{name: "a command's Retry as a btw that supersedes its stranded attempt", run: func(t *testing.T) {
+		{name: "a command's Retry as a btw beside an attempt that the relay could not send", run: func(t *testing.T) {
 			rig := newWritersRig(t, writersRigOptions{readers: commandReaders(apitest.AnswersSession)})
 			rig.listener.answerSends(rig.session, sendUnreachable)
 			command := rig.DirectMessage(t, "/cost", "steer")
 			rig.runOutbox(t, "the relay to try the command and back off", everyIntentTried)
-			rig.lapseClaim(t, command)
-			rig.checkListing(t, "the relay's retryable failure, which strands the attempt", command, true)
+			rig.checkListing(t, "the relay's retryable failure, which leaves the attempt pending", command, true)
 			rig.requireOutcome(t, command, model.SessionAnswerCommandNotKnown)
+			rig.listener.answerSends(rig.session, sendTaken)
 			rig.retry(t, command, "btw")
-			rig.requireAttempts(t, command.id, model.DeliveryStateFailed+": "+model.MessageSupersededByModeChange, model.DeliveryStatePending)
-			rig.checkListing(t, "the Retry as a btw", command, true)
+			rig.requireAttempts(t, command.id, model.DeliveryStatePending, model.DeliveryStatePending)
+			rig.requireOutcome(t, command, "")
+			rig.runOutbox(t, "the relay to send the Retry as a btw", rig.settled(t, command.id))
+			rig.checkListing(t, "the relay's settlement of both attempts", command, true)
 			rig.requireOutcome(t, command, "")
 		}},
-		{name: "a Retry that changes the mode of an attempt no session is resolved for", run: func(t *testing.T) {
+		{name: "a Retry that changes the mode of an attempt the relay has not tried", run: func(t *testing.T) {
 			rig := newWritersRig(t, writersRigOptions{readers: commandReaders(apitest.AnswersSession)})
 			asCommand, asBTW := rig.DirectMessage(t, "/cost", "btw"), rig.DirectMessage(t, "/context", "steer")
 			rig.Check(t, "the messages' own writes")
 			rig.requireOutcome(t, asCommand, "")
 			rig.requireOutcome(t, asBTW, model.SessionAnswerCommandNotKnown)
-			rig.lapseClaim(t, asCommand)
-			rig.lapseClaim(t, asBTW)
-			replaced := model.DeliveryStateFailed + ": " + sessionanswers.MessageReplacedUntried
 			rig.retry(t, asCommand, "steer")
 			rig.retry(t, asBTW, "btw")
-			rig.requireAttempts(t, asCommand.id, replaced, model.DeliveryStatePending)
-			rig.requireAttempts(t, asBTW.id, replaced, model.DeliveryStatePending)
+			rig.requireAttempts(t, asCommand.id, model.DeliveryStatePending, model.DeliveryStatePending)
+			rig.requireAttempts(t, asBTW.id, model.DeliveryStatePending, model.DeliveryStatePending)
 			rig.requireOutcome(t, asCommand, model.SessionAnswerCommandNotKnown)
 			rig.requireOutcome(t, asBTW, "")
 			rig.runOutbox(t, "the relay to send both in their new modes", rig.settled(t, asCommand.id, asBTW.id))
+			replaced := model.DeliveryStateFailed + ": " + conversations.MentionSupersededTextForTest(model.Comment{}, true)
+			rig.requireAttempts(t, asCommand.id, replaced, model.DeliveryStateSent)
+			rig.requireAttempts(t, asBTW.id, replaced, model.DeliveryStateSent)
 			rig.checkListing(t, "the relay's sent settlements", asCommand, true)
 			rig.requireOutcome(t, asCommand, model.SessionAnswerCommandNotKnown)
 			rig.requireOutcome(t, asBTW, "")
@@ -1449,7 +1424,7 @@ func otherWriterRows() []answersWriterRow {
 				conversations.AgentInterruptInputForTest{TurnID: "turn"}, "alice"); response.Code != http.StatusOK {
 				t.Fatalf("stop %s: status=%d body=%s", session, response.Code, response.Body.String())
 			}
-			if withdrawn := rig.Count(t, `select count(*) from message_deliveries where message_id = $1 and withdrawn_at is not null`, command.id); withdrawn != 1 {
+			if withdrawn := rig.Count(t, `select count(*) from comment_deliveries where comment_id = $1 and withdrawn_at is not null`, command.id); withdrawn != 1 {
 				t.Fatalf("the stop withdrew %d attempts of %s, want its one", withdrawn, command.id)
 			}
 			rig.Check(t, "the session's withdrawal")
@@ -1593,13 +1568,13 @@ func otherWriterRows() []answersWriterRow {
 			rig.runOutbox(t, "the relay to fail the command at its resolution", rig.settled(t, command.id))
 			rig.requireAttempts(t, command.id, model.DeliveryStateFailed)
 			if failed := rig.Count(t, `
-				select count(*) from message_deliveries
-				where message_id = $1 and session_id = $2 and envelope_id is null and not duplicate and reply_id is null
+				select count(*) from comment_deliveries
+				where comment_id = $1 and session_id = $2 and envelope_id is null and not duplicate and reply_id is null
 			`, command.id, rig.session); failed != 1 {
 				t.Fatalf("command %s's attempt = %q, want it failed naming %s with no envelope, duplicate or reply", command.id, rig.attempts(t, command.id), rig.session)
 			}
 			rig.checkListing(t, "the relay's failure at the command's resolution", command, false)
-			if _, listed := rig.read[answersReader{session: rig.session, commandOutcomes: true}].items[model.SessionAnswerRef{Kind: command.kind, ID: command.id}]; listed {
+			if _, listed := rig.read[answersReader{session: rig.session, commandOutcomes: true}].items[command.ref()]; listed {
 				t.Errorf("%s's full read with command_outcomes lists the command %s that never reached it", rig.session, command.id)
 			}
 		}},
@@ -1658,7 +1633,7 @@ func otherWriterRows() []answersWriterRow {
 			var message writersPost
 			rig.fullReadAround(t, reader, func() { message = rig.IssueMessage(t) })
 			position := rig.position(t, reader)
-			if above := rig.Count(t, `select count(*) from events where type = 'message.created' and payload->>'id' = $1 and id > $2`,
+			if above := rig.Count(t, `select count(*) from events where type = 'comment.created' and payload->>'id' = $1 and id > $2`,
 				message.id, position.ID); above != 1 {
 				t.Fatalf("the event of message %s is at or below the full read's position %+v, want it above, written after the position", message.id, position)
 			}
@@ -1677,7 +1652,7 @@ func otherWriterRows() []answersWriterRow {
 			rig.fullReadAround(t, reader, func() { rig.replyTo(t, message, rig.session, sessionError) })
 			rig.requireAttempts(t, message.id, model.DeliveryStateFailed)
 			position := rig.position(t, reader)
-			if above := rig.Count(t, `select count(*) from events where type = 'message.delivery' and payload->>'message_id' = $1 and id > $2`,
+			if above := rig.Count(t, `select count(*) from events where type = 'comment.delivery' and payload->>'comment_id' = $1 and id > $2`,
 				message.id, position.ID); above != 1 {
 				t.Fatalf("message %s has %d receipts above the full read's position %+v, want its failure's one", message.id, above, position)
 			}
@@ -1710,7 +1685,7 @@ func otherWriterRows() []answersWriterRow {
 			message := rig.IssueMessage(t)
 			rig.runOutbox(t, "the relay to send the message", rig.settled(t, message.id))
 			rig.requireAttempts(t, message.id, model.DeliveryStateSent)
-			apitest.SeedExec(t, rig.Database, "age the message to an hour inside the oldest start", `update messages set created_at = $2 where id = $1`,
+			apitest.SeedExec(t, rig.Database, "age the message to an hour inside the oldest start", `update comments set created_at = $2 where id = $1`,
 				message.id, fake.Now().Add(-conversations.SessionAnswersOldestForTest+time.Hour))
 			rig.rebase(t)
 			rig.requireListedBy(t, oldest, message, true)
@@ -1752,7 +1727,7 @@ func otherWriterRows() []answersWriterRow {
 			rig.listener.answerSends(rig.session, sendRefused)
 			message := rig.pendingPost(t, model.SessionAnswerKindMessage)
 			var createdAt time.Time
-			if err := rig.Database.Pool.QueryRow(t.Context(), `select created_at from messages where id = $1`, message.id).Scan(&createdAt); err != nil {
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select created_at from comments where id = $1`, message.id).Scan(&createdAt); err != nil {
 				t.Fatalf("read when message %s was written: %v", message.id, err)
 			}
 			narrow := answersReader{session: apitest.AnswersSession, sinceAt: createdAt.Add(time.Microsecond).UTC().Format(time.RFC3339Nano)}
@@ -1775,7 +1750,7 @@ func otherWriterRows() []answersWriterRow {
 			message := rig.IssueMessage(t)
 			rig.runOutbox(t, "the relay to send the message", rig.settled(t, message.id))
 			rig.requireAttempts(t, message.id, model.DeliveryStateSent)
-			apitest.SeedExec(t, rig.Database, "age the message by four days", `update messages set created_at = $2 where id = $1`,
+			apitest.SeedExec(t, rig.Database, "age the message by four days", `update comments set created_at = $2 where id = $1`,
 				message.id, fake.Now().Add(-4*24*time.Hour))
 			rig.rebase(t)
 			rig.requireListedBy(t, reader, message, false)
@@ -1796,7 +1771,7 @@ func otherWriterRows() []answersWriterRow {
 			message := rig.IssueMessage(t)
 			rig.runOutbox(t, "the relay to send the message", rig.settled(t, message.id))
 			rig.requireAttempts(t, message.id, model.DeliveryStateSent)
-			apitest.SeedExec(t, rig.Database, "age the message to an hour inside the oldest start", `update messages set created_at = $2 where id = $1`,
+			apitest.SeedExec(t, rig.Database, "age the message to an hour inside the oldest start", `update comments set created_at = $2 where id = $1`,
 				message.id, fake.Now().Add(-conversations.SessionAnswersOldestForTest+time.Hour))
 			rig.rebase(t)
 			rig.requireListedBy(t, oldest, message, true)
@@ -1928,7 +1903,7 @@ func otherWriterRows() []answersWriterRow {
 					describeItems(held.items), describeItems(settled.items))
 			}
 			for _, post := range []writersPost{message, mention, answer, behind} {
-				if _, listed := settled.items[model.SessionAnswerRef{Kind: post.kind, ID: post.id}]; !listed {
+				if _, listed := settled.items[post.ref()]; !listed {
 					t.Errorf("the full read once the event writer ended does not list %s %s", post.kind, post.id)
 				}
 			}
@@ -1979,7 +1954,7 @@ func otherWriterRows() []answersWriterRow {
 			if err := api.ServerSettleOwedDeliveriesForTest(rig.Served, context.Background()); err != nil {
 				t.Fatalf("sweep: %v", err)
 			}
-			rig.requireAttempts(t, post.id, model.DeliveryStateFailed+": "+conversations.PossiblySentSupersededTextForTest, model.DeliveryStateSent)
+			rig.requireAttempts(t, post.id, model.DeliveryStateFailed+": "+conversations.MentionSupersededTextForTest(model.Comment{IssueKey: &rig.Issue}, false), model.DeliveryStateSent)
 			rig.checkListing(t, "the sweep's settlement of the superseded attempt", post, true)
 		}},
 		{name: "the delivery sweep's settlement of an undeliverable mention", run: func(t *testing.T) {

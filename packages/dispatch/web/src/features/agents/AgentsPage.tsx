@@ -22,15 +22,15 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
-import { agentMessagesQuery, userAgentStateQuery } from "../../api/queries";
+import { agentCommentsQuery, artifactRowQuery, userAgentStateQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type {
   Agent,
+  AgentComment,
+  AgentCommentRow,
   AgentPodRow,
   MessageDeliveryMode,
-  MessageRead,
-  MessageWithTrees,
 } from "../../api/types";
 import { CappedGroup, useOpenedGroups } from "../../components/CappedGroup";
 import { EmptyState } from "../../components/EmptyState";
@@ -74,6 +74,7 @@ import {
 import { replyParentOf } from "../conversation/composer-model";
 import { listedReplies } from "../conversation/conversation-model";
 import {
+  attemptsToSession,
   capabilitiesForTarget,
   deliveryCapabilities,
   deliveryModesOf,
@@ -96,7 +97,7 @@ import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
-import { buildMachinePath } from "../refs/routes";
+import { buildMachinePath, documentItemPath } from "../refs/routes";
 import { sessionMachine, sessionMachineAndHost } from "../refs/session-machine";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
@@ -132,7 +133,13 @@ import { BroadcastSends, useBroadcastQueue } from "./BroadcastSends";
 import { compositionDelivery, useBroadcastComposition } from "./broadcast-composition";
 import { composedBroadcast } from "./broadcast-plan";
 import { EndedAgentsWithReplies } from "./EndedAgentsWithReplies";
-import { agentReplyTo } from "./exchange-delivery";
+import {
+  agentReplyTo,
+  answeredId,
+  type PostDocument,
+  retryTargetOf,
+  rowPosts,
+} from "./exchange-delivery";
 import {
   AGENT_FOLD_SELECTOR,
   AGENT_LIST_ITEM_SELECTOR,
@@ -159,45 +166,66 @@ function rowTarget(agent: Agent): AgentPart {
   return { sessionId: agent.session_id, storedTitle: agent.title };
 }
 
-/** Quote reply on a message of a row's conversation (`threads/quote-reply.ts`): the row's composer
- *  answers that message, and the selected words' Markdown goes at the end of what it holds.
+/** Quote reply on a post of a row's conversation (`threads/quote-reply.ts`): the row's composer
+ *  answers that post, and the selected words' Markdown goes at the end of what it holds.
  *  Absent while the row takes no message: its session advertises no mode, or a send is out. */
 type AgentQuoteReply = (reply: AgentReply, blocks: readonly string[]) => void;
 
-/** The shared reply, retry and quote inputs for a message and its exchange replies. */
+/** The shared reply, retry and quote inputs for a post and its exchange replies. */
 interface AgentExchangeProps {
   agent: Agent;
+  /** The document the conversation's root is on, where it is a document's comment and the row
+   *  has read the document: what a reply is posted under, and the link and name its card names. */
+  document:
+    | (PostDocument & { readonly link: (id: string) => string; readonly name: string })
+    | undefined;
   /** Holds through the conversation's re-read (`useReadBound`), of the press the retry began
    *  under. */
   holdThroughRead: (press: WritePress) => Promise<void>;
   liveAgents: readonly Agent[] | undefined;
   onQuoteReply: AgentQuoteReply | undefined;
   onReply: (reply: AgentReply) => void;
-  read: MessageRead;
+  read: AgentCommentRow;
   replyDisabled: boolean;
 }
 
+/** The link a post of the conversation names: its place on its issue, or on its document once
+ *  the row has read it; a post of the direct conversation names none. */
+function postLink(
+  post: Pick<AgentComment, "artifact_id" | "id" | "issue_key">,
+  document: AgentExchangeProps["document"]
+): string | undefined {
+  if (post.issue_key !== null) {
+    return buildIssuePath({ id: post.id, key: post.issue_key, kind: "comment" });
+  }
+  return post.artifact_id === null ? undefined : document?.link(post.id);
+}
+
 /** A delivery retry stays held until the conversation read draws its new attempt, or the read
- *  deadline releases it (`useReadBound`). Root messages and replies keep the same press. */
+ *  deadline releases it (`useReadBound`). Root posts and replies keep the same press. A retry
+ *  sends the post again to the target of its latest attempt to this row's session - a role
+ *  mention's `role:<name>` among them - in the mode picked. */
 function useAgentDeliveryRetry(
   agent: Agent,
-  messageId: string,
+  post: Pick<AgentComment, "deliveries" | "id">,
   holdThroughRead: AgentExchangeProps["holdThroughRead"]
 ) {
   const text = useAgentText(agent.session_id);
   const label = text.sessionText(agent.session_id, agent.title);
+  const target = retryTargetOf(post.deliveries, agent.session_id);
   return useKeyedWrite({
     label: (delivery: MessageDeliveryMode) =>
       `Delivery to ${label} again, as ${MODE_LABELS[delivery]}`,
     onMutate: pressOfWrite,
     onSuccess: (_attempt, _delivery, press: WritePress) => holdThroughRead(press),
     method: "POST",
-    write: (delivery, bounds) => api.createMessageDelivery(messageId, delivery, bounds),
+    write: (delivery, bounds) => api.createCommentDelivery(post.id, target, delivery, bounds),
   });
 }
 
 function AgentExchangeReply({
   agent,
+  document,
   holdThroughRead,
   liveAgents,
   onQuoteReply,
@@ -205,31 +233,39 @@ function AgentExchangeReply({
   read,
   reply,
   replyDisabled,
-}: AgentExchangeProps & { reply: MessageWithTrees }): ReactNode {
-  const retry = useAgentDeliveryRetry(agent, reply.id, holdThroughRead);
-  const replies = read.replies ?? [];
-  const parent = [read.message, ...replies].find((item) => item.id === reply.in_reply_to);
-  const answer = replies.find(
-    (candidate) => candidate.in_reply_to === reply.id && candidate.author.kind === "session"
+}: AgentExchangeProps & { reply: AgentComment }): ReactNode {
+  const retry = useAgentDeliveryRetry(agent, reply, holdThroughRead);
+  const posts = rowPosts(read);
+  const parent = posts.find((item) => item.id === answeredId(reply));
+  const answer = (read.replies ?? []).find(
+    (candidate) =>
+      answeredId(candidate) === reply.id &&
+      candidate.author.kind === "session" &&
+      candidate.author.id === agent.session_id
   );
-  const capabilities = capabilitiesForTarget(read.message.target, liveAgents);
+  const attempts = attemptsToSession(reply.deliveries, agent.session_id);
+  const capabilities = capabilitiesForTarget(
+    retryTargetOf(reply.deliveries, agent.session_id),
+    liveAgents
+  );
+  const replyTo = agentReplyTo(agent, read, reply, document);
   return (
     <ReplyTurn
       at={reply.created_at}
       author={reply.author}
       delivery={
-        (reply.deliveries ?? []).length === 0
+        attempts.length === 0
           ? undefined
           : {
               answeredBy: answer?.author,
-              attempts: deliveryAttempts(reply.deliveries ?? [], rowTarget(agent), reply.target),
+              attempts: deliveryAttempts(attempts, rowTarget(agent)),
               retry: replyRetry({ judged: capabilities }, retry),
               targetName: rowTarget(agent),
             }
       }
       deleted={postDeletion(reply)}
       edited={reply.edited_at}
-      onReply={() => onReply(agentReplyTo(agent, read, reply))}
+      onReply={replyTo === undefined ? undefined : () => onReply(replyTo)}
       quote={
         parent === undefined
           ? undefined
@@ -241,27 +277,23 @@ function AgentExchangeReply({
               excerpt: parent.body,
               excerptTree: parent.body_tree,
               source: textSourceOf(
-                "message",
+                "comment",
                 parent.id,
                 parent.issue_key,
                 parent.question_document,
                 parent.author.kind
               ),
-              ...(parent.issue_key === null
-                ? {}
-                : {
-                    to: buildIssuePath({ id: parent.id, key: parent.issue_key, kind: "message" }),
-                  }),
+              to: postLink(parent, document),
             }
       }
       replyDisabled={replyDisabled}
-      turnID={`message:${reply.id}`}
+      turnID={`comment:${reply.id}`}
     >
       <QuotableText
         onQuote={
-          onQuoteReply === undefined || postDeletion(reply) !== null
+          onQuoteReply === undefined || postDeletion(reply) !== null || replyTo === undefined
             ? undefined
-            : (blocks) => onQuoteReply(agentReplyTo(agent, read, reply), blocks)
+            : (blocks) => onQuoteReply(replyTo, blocks)
         }
       >
         <div className={textPrimaryOnCanvas}>
@@ -270,7 +302,7 @@ function AgentExchangeReply({
             deleted={postDeletion(reply)}
             markdown={reply.body}
             source={textSourceOf(
-              "message",
+              "comment",
               reply.id,
               reply.issue_key,
               reply.question_document,
@@ -288,6 +320,7 @@ function AgentExchangeReply({
 
 function AgentTargetedMessage({
   agent,
+  document,
   holdThroughRead,
   liveAgents,
   onQuoteReply,
@@ -295,55 +328,68 @@ function AgentTargetedMessage({
   read,
   replyDisabled,
 }: AgentExchangeProps): ReactNode {
-  const retry = useAgentDeliveryRetry(agent, read.message.id, holdThroughRead);
+  const retry = useAgentDeliveryRetry(agent, read, holdThroughRead);
   const replies = read.replies ?? [];
-  const answer = replies.find((reply) => reply.author.kind === "session");
+  // A post that mentions this session and another shows here this session's answer alone.
+  const answer = replies.find(
+    (reply) => reply.author.kind === "session" && reply.author.id === agent.session_id
+  );
+  const replyTo = agentReplyTo(agent, read, read, document);
   return (
-    <TargetedMessageCard turnID={`message:${read.message.id}`}>
+    <TargetedMessageCard turnID={`comment:${read.id}`}>
       <TargetedMessage
         answeredBy={answer?.author}
-        capabilities={{ judged: capabilitiesForTarget(read.message.target, liveAgents) }}
-        deleted={postDeletion(read.message)}
+        capabilities={{
+          judged: capabilitiesForTarget(
+            retryTargetOf(read.deliveries, agent.session_id),
+            liveAgents
+          ),
+        }}
+        deleted={postDeletion(read)}
         deliveries={deliveryAttempts(
-          read.message.deliveries ?? [],
-          rowTarget(agent),
-          read.message.target
+          attemptsToSession(read.deliveries, agent.session_id),
+          rowTarget(agent)
         )}
-        onReply={() => onReply(agentReplyTo(agent, read, read.message))}
+        onReply={replyTo === undefined ? undefined : () => onReply(replyTo)}
         onRetry={retry.mutate}
         replyDisabled={replyDisabled}
         retrying={retry.isPending}
         targetName={rowTarget(agent)}
       >
         <p className={`flex flex-wrap items-baseline gap-x-2 text-sm ${textSecondaryOnCanvas}`}>
-          <AgentName actor={read.message.author} className="font-semibold" inline />
-          <RoleTarget target={read.message.target} />
+          <AgentName actor={read.author} className="font-semibold" inline />
+          <RoleTarget target={retryTargetOf(read.deliveries, agent.session_id)} />
           <span>
-            <Timestamp at={read.message.created_at} />
-            <EditedMark at={read.message.edited_at} deleted={postDeletion(read.message)} />
+            <Timestamp at={read.created_at} />
+            <EditedMark at={read.edited_at} deleted={postDeletion(read)} />
           </span>
+          {read.artifact_id === null || document === undefined ? null : (
+            <Link className={`text-xs ${linkText} ${linkHoverText}`} to={document.link(read.id)}>
+              {document.name}
+            </Link>
+          )}
         </p>
         <QuotableText
           onQuote={
-            onQuoteReply === undefined || postDeletion(read.message) !== null
+            onQuoteReply === undefined || postDeletion(read) !== null || replyTo === undefined
               ? undefined
-              : (blocks) => onQuoteReply(agentReplyTo(agent, read, read.message), blocks)
+              : (blocks) => onQuoteReply(replyTo, blocks)
           }
         >
           <div className={textPrimaryOnCanvas}>
             <PostBody
               taskComments={WHOLE_TEXT}
-              deleted={postDeletion(read.message)}
-              markdown={read.message.body}
+              deleted={postDeletion(read)}
+              markdown={read.body}
               source={textSourceOf(
-                "message",
-                read.message.id,
-                read.message.issue_key,
-                read.message.question_document,
-                read.message.author.kind
+                "comment",
+                read.id,
+                read.issue_key,
+                read.question_document,
+                read.author.kind
               )}
               surface="agents-row-message"
-              tree={read.message.body_tree}
+              tree={read.body_tree}
               wholeText
             />
           </div>
@@ -354,6 +400,7 @@ function AgentTargetedMessage({
           {replies.map((reply) => (
             <AgentExchangeReply
               agent={agent}
+              document={document}
               holdThroughRead={holdThroughRead}
               key={reply.id}
               liveAgents={liveAgents}
@@ -370,9 +417,33 @@ function AgentTargetedMessage({
   );
 }
 
+/** A conversation of the row whose root is a document's comment: it reads the document, which a
+ *  reply is posted under and whose link it names. */
+function AgentConversation(props: Omit<AgentExchangeProps, "document">): ReactNode {
+  const artifactId = props.read.artifact_id;
+  const artifact = useQuery({
+    ...artifactRowQuery(artifactId ?? ""),
+    enabled: artifactId !== null,
+  });
+  const data = artifact.data;
+  const document = useMemo(
+    () =>
+      data === undefined
+        ? undefined
+        : {
+            id: data.id,
+            link: (id: string) => documentItemPath(data, { id, kind: "comment" }),
+            name: data.name,
+            project: data.project,
+          },
+    [data]
+  );
+  return <AgentTargetedMessage {...props} document={document} />;
+}
+
 /** When an exchange last moved: its newest reply, else the root message. */
-function exchangeActivityAt(read: MessageRead): string {
-  return ((read.replies ?? []).at(-1) ?? read.message).created_at;
+function exchangeActivityAt(read: AgentCommentRow): string {
+  return ((read.replies ?? []).at(-1) ?? read).created_at;
 }
 
 /**
@@ -381,9 +452,9 @@ function exchangeActivityAt(read: MessageRead): string {
  * answer is news.
  */
 function exchangesAfter(
-  exchanges: readonly MessageRead[],
+  exchanges: readonly AgentCommentRow[],
   clearedBefore: string | undefined
-): readonly MessageRead[] {
+): readonly AgentCommentRow[] {
   if (clearedBefore === undefined) return exchanges;
   return exchanges.filter((read) => compareTimestamps(exchangeActivityAt(read), clearedBefore) > 0);
 }
@@ -410,13 +481,13 @@ function AgentMessageList({
   replyDisabled: boolean;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const messages = useQuery(agentMessagesQuery(agent.session_id));
+  const messages = useQuery(agentCommentsQuery(agent.session_id));
   const agentState = useQuery(userAgentStateQuery());
   const [showOlder, setShowOlder] = useState(false);
   const [showCleared, setShowCleared] = useState(false);
   // A retry's hold through this conversation's read, and why that read has not settled once the
   // hold ran out, which every caller of the read shares (`useReadBound`).
-  const messagesKey = agentMessagesQuery(agent.session_id).queryKey;
+  const messagesKey = agentCommentsQuery(agent.session_id).queryKey;
   const [unsettled, holdThrough] = useReadBound(messagesKey);
   const holdThroughRead = (press: WritePress) =>
     holdThrough(invalidateWaitingForPaused(queryClient, messagesKey), press);
@@ -430,7 +501,7 @@ function AgentMessageList({
   // row is open, so marking those replies read does not fold them away from the viewer reading
   // them.
   const unreadAtOpen = useUnreadAtOpen(messages.data, open);
-  const olderShown = older.filter((read) => unreadAtOpen?.has(read.message.id) === true);
+  const olderShown = older.filter((read) => unreadAtOpen?.has(read.id) === true);
   const olderFolded = older.filter((read) => !olderShown.includes(read));
   const rendered =
     newest === undefined ? [] : [newest, ...olderShown, ...(showOlder ? olderFolded : [])];
@@ -459,11 +530,11 @@ function AgentMessageList({
     return <p className={`mt-3 text-sm ${dangerText}`}>{CONVERSATION_NOT_LOADED}</p>;
   }
   if (all.length === 0) return null;
-  const row = (read: MessageRead) => (
-    <AgentTargetedMessage
+  const row = (read: AgentCommentRow) => (
+    <AgentConversation
       agent={agent}
       holdThroughRead={holdThroughRead}
-      key={read.message.id}
+      key={read.id}
       liveAgents={liveAgents}
       onQuoteReply={onQuoteReply}
       onReply={onReply}
@@ -679,10 +750,7 @@ function AgentRow({
     const held = heldSends.get(agentSendKey(agent.session_id))?.request;
     return held === undefined || held.replyTo === null
       ? null
-      : {
-          issueKey: held.owner.kind === "issue" ? held.owner.issueKey : null,
-          target: held.replyTo,
-        };
+      : { owner: held.owner, target: held.replyTo };
   });
   const detailsId = useId();
 
@@ -900,10 +968,11 @@ function AgentRowDetails({
   // drawn itself (`ListedReplies`). Until the read answers, every kept reply is as it was. The
   // message a reply quotes is looked up there too, so a draft open when its author deletes or
   // edits that message quotes what became of it.
-  const messages = useQuery(agentMessagesQuery(agent.session_id));
+  const messages = useQuery(agentCommentsQuery(agent.session_id));
+  const posts = useMemo(() => (messages.data ?? []).flatMap(rowPosts), [messages.data]);
   const listed = useMemo(
-    () => (messages.data === undefined ? undefined : listedReplies(messages.data)),
-    [messages.data]
+    () => (messages.data === undefined ? undefined : listedReplies(posts)),
+    [messages.data, posts]
   );
   // The conversation grows above the composer inside the same absolutely positioned row.
   // Exclude this box from window anchoring so an anchor below the inserted content cannot move
@@ -957,7 +1026,7 @@ function AgentRowDetails({
           listed={listed}
           onCancelReply={() => setReplyTo(null)}
           onClose={leaveAgentComposer}
-          replyParent={replyParentOf(replyTo?.target ?? null, [], messages.data ?? [])}
+          replyParent={replyParentOf(replyTo?.target ?? null, posts)}
           replyTo={replyTo}
           sendKey={sendKey}
         />

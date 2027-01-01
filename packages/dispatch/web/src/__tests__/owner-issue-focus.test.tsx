@@ -9,7 +9,7 @@ import type { Agent, Comment, IssueDetails, MessageRead } from "../api/types";
 import { AuthGate } from "../app";
 import { DocumentRuntime } from "../features/doc/runtime";
 import { comment, issue, specArtifact } from "../features/margin/margin-fixture";
-import { commentThreadPage } from "./comment-fixture";
+import { agentRow, commentThreadPage } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";
 import { realClock } from "./fake-clock";
 import { answerIssuePageReads } from "./issue-page-reads";
@@ -96,7 +96,7 @@ async function onShell(at: string, body: () => Promise<void>, held: Held) {
       spyOn(api, "getInbox").mockResolvedValue([]),
       spyOn(api, "getMyAgentState").mockResolvedValue({}),
       spyOn(api, "getMyState").mockResolvedValue({}),
-      spyOn(api, "listAgentMessages").mockResolvedValue(conversation),
+      spyOn(api, "listAgentComments").mockResolvedValue(conversation.map(agentRow)),
       ...Object.values(answerRegistry([agent])),
       spyOn(api, "listIssues").mockResolvedValue([]),
       spyOn(api, "listMyReplies").mockImplementation(async (query) => ({
@@ -123,7 +123,6 @@ async function onShell(at: string, body: () => Promise<void>, held: Held) {
       spyOn(api, "listHandoffs").mockResolvedValue([]),
       spyOn(api, "listIssueAsks").mockResolvedValue([]),
       spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
-      spyOn(api, "listIssueMessages").mockResolvedValue([]),
       spyOn(api, "getComment").mockImplementation(async (id) => {
         await held.commentRead;
         const found = held.comments.find((each) => each.id === id);

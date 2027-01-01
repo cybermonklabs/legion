@@ -84,7 +84,7 @@ func bareReply(command string, given goingtools.Arguments) (string, bool) {
 	if command != "dispatch_comment" {
 		return "", false
 	}
-	for _, place := range []string{"issue", "project", "artifact", "quote", "ref"} {
+	for _, place := range []string{"issue", "project", "artifact", "session", "quote", "ref"} {
 		if _, named := given[place]; named {
 			return "", false
 		}

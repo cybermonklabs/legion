@@ -59,7 +59,7 @@ export function writeTriggerPick(
   return replaceInTextareaOrNote(box, start, end, text, settled, edit) !== "unavailable";
 }
 
-const WRITING = dispatchWritingBox("agent-live-composer", "agent-message");
+const WRITING = dispatchWritingBox("agent-live-composer", "direct-post");
 
 const EDGE_PX = 8;
 

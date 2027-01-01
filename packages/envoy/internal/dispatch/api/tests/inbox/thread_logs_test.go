@@ -224,7 +224,11 @@ func TestTheThreadLogsOfNoIssueAreNotFoundWhereNoProjectIsPrivate(t *testing.T) 
 
 func TestTheThreadLogsOfAHiddenIssueAnswerAsThoseOfNoIssue(t *testing.T) {
 	t.Parallel()
-	fixture := testserver.NewSightFixture(t)
+	fixture := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true}), func(f *testserver.SightFixture) {
+		f.Hidden.Message = testserver.SeededID(t, f.Rig, "message", "/api/v1/issues/"+f.Hidden.Issue+"/messages", map[string]any{
+			"body": "A note to HIDDEN's session.", "target": "session:" + apitest.SightHiddenSession, "delivery": "aside",
+		})
+	})
 	for name, held := range map[string]string{"comment": fixture.Hidden.Comment, "message": fixture.Hidden.Message} {
 		t.Run(name, func(t *testing.T) {
 			read := func(issue, login string) *httptest.ResponseRecorder {

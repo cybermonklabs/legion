@@ -32,6 +32,8 @@ var typeMigrations = []string{
 
 const backfillVersion = 20261121060636
 
+const commentsNamingNoNodeMigration = 20261230170058
+
 const storeMigrationsDir = "../../internal/dispatch/store"
 
 var storeMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
@@ -324,11 +326,24 @@ func writeRowsBeforeTheStore(t *testing.T, ctx context.Context, pool *store.Pool
 
 func runTheBackfill(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
+	build, err := store.MigrationText(commentsNamingNoNodeMigration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, build); err != nil {
+		t.Fatalf("build the index the backfill walks comments by, by its migration %d: %v", commentsNamingNoNodeMigration, err)
+	}
+	if _, err := database.Pool.Exec(ctx, lendBackfillColumns); err != nil {
+		t.Fatalf("lend the backfill the columns of comments it reads: %v", err)
+	}
 	var out strings.Builder
 	report, err := graphcensus.Backfill(ctx, database, &out)
 	t.Logf("backfill-graph-store:\n%s", out.String())
 	if err != nil {
 		t.Fatalf("backfill-graph-store: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, dropBackfillColumns); err != nil {
+		t.Fatalf("drop the columns of comments lent to the backfill: %v", err)
 	}
 	for _, kind := range report.Kinds {
 		if kind.Kind != "comment" {
@@ -341,6 +356,11 @@ func runTheBackfill(t *testing.T, ctx context.Context, database *store.Store) {
 	}
 	t.Fatalf("the backfill reported no comment kind: %+v", report.Kinds)
 }
+
+const (
+	lendBackfillColumns = `alter table comments add column direct_session_id text, add column moved boolean not null default false`
+	dropBackfillColumns = `alter table comments drop column direct_session_id, drop column moved`
+)
 
 func backfilledRows(t *testing.T, ctx context.Context, pool *store.Pool) map[string][]string {
 	t.Helper()

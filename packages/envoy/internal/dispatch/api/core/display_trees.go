@@ -18,3 +18,9 @@ func (m *ShapedMessage) Shape(reader *texttrees.Reader) {
 	m.NamedDocument = model.NamedDocumentOf(m.Scope)
 	reader.Body(&m.BodyTree, m.Message.Body)
 }
+
+func NewShapedMessage(message model.Message, trees bool) ShapedMessage {
+	read := ShapedMessage{Message: message}
+	texttrees.ShapeBuilt(trees, read.Shape)
+	return read
+}

@@ -164,18 +164,15 @@ var personPageShownQuery, personPageShownHidingQuery = personPageShown(false), p
 
 // The hiding form asks for a node that the reader sees by the rules of the list below, so that a person whose every node
 // is hidden is answered as one who isn't there. It asks for every kind, those that the list leaves out too. A comment and a
-// message go by their own row, since the node of a direct message doesn't name the session that wrote it. The node of any
+// message go by the row of the comment, since the node of a direct post doesn't name the session that wrote it. The node of any
 // other kind stores all that its own rule asks for.
 func personPageShown(hides bool) string {
 	sight, sessions := "", ""
 	if hides {
 		sessions = "$4"
 		sight = `
-		  and (case tie.from_kind
-		    when '` + graphstore.KindComment + `'
-		    then exists (select 1 from comments c where c.id = ` + store.CastableUUID("tie.from_id") + ` and ` + access.ItemClause("c", "$3") + `)
-		    when '` + graphstore.KindMessage + `'
-		    then exists (select 1 from messages m where m.id = ` + store.CastableUUID("tie.from_id") + ` and ` + access.MessageClause("m", "$3") + `)
+		  and (case when tie.from_kind in ('` + graphstore.KindComment + `', '` + graphstore.KindMessage + `')
+		    then exists (select 1 from comments c where c.id = ` + store.CastableUUID("tie.from_id") + ` and ` + access.PostClause("c", "$3") + `)
 		    else exists (select 1 from graph_nodes n where n.kind = tie.from_kind and n.id = tie.from_id
 		      and ` + access.StoreNodeClause("n", "$3") + `
 		      and (` + graphstore.AddressKindSQL("n.kind", "n.id") + ` not in (` + store.QuoteLiterals(refs.StandingKinds()) + `)

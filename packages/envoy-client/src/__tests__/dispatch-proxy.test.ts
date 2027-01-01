@@ -2397,6 +2397,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   editMessage: "edit-message",
   deleteMessage: "delete-message",
   agentMessage: "send-to-agent",
+  agentComment: "comment",
   directReply: "comment",
   artifact: "artifact",
   projectArtifact: "artifact",

@@ -39,22 +39,25 @@ func edgesWithinStatement(who model.Actor, argument []byte, query Query) (string
 	}
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
-		blocks := `'` + string(item) + `/' || x.id::text`
-		ends = append(ends,
-			placedTuples(`t.to_kind = '`+string(item)+`' and t.to_id collate "C" = any (array(
+		stored, _ := EndsAt(string(item), "")
+		for _, kind := range stored {
+			blocks := `'` + kind + `/' || x.id::text`
+			ends = append(ends,
+				placedTuples(`t.to_kind = '`+kind+`' and t.to_id collate "C" = any (array(
 				select x.id::text from `+tables.items+` x where x.issue_key = $1::text))`),
-			`select placed.* from `+tables.items+` x cross join lateral (`+
-				placedInRange(`'`+item.BlockKind()+`'`, blocks+` || '#'`, blocks+` || '$'`)+`
+				`select placed.* from `+tables.items+` x cross join lateral (`+
+					placedInRange(`'`+ItemKind(kind).BlockKind()+`'`, blocks+` || '#'`, blocks+` || '$'`)+`
 				offset 0) placed where x.issue_key = $1::text`)
+		}
 	}
 	for index, end := range ends {
 		ends[index] = `(` + end + `)`
 	}
 	var sql strings.Builder
 	sql.WriteString(`select ` + EdgesTag + ` e.kind, e.from_kind, e.from_id, e.at, e.legacy_source_seq, e.to_kind, e.to_id
-		from (` + strings.Join(ends, `
+		from (select p.kind, p.from_kind, p.from_id, p.at, p.legacy_source_seq, p.asserted, ` + movedPostPlace("p") + ` from (` + strings.Join(ends, `
 			union all
-			`) + `) e
+			`) + `) p) e
 		where e.asserted
 		  and exists (select 1 from graph_nodes live
 			where live.kind = e.from_kind and live.id = e.from_id and live.state <> '` + graphstore.StateGone + `')
@@ -77,14 +80,22 @@ func edgesWithinStatement(who model.Actor, argument []byte, query Query) (string
 	return sql.String(), args
 }
 
+// movedPostPlace is, as to_kind and to_id, the node that the stored end of the row alias reaches, as MovedPostTarget names it: a
+// link that an older build placed on a message, or on a block of one, ends at the comment of the same id, or at its block.
+func movedPostPlace(alias string) string {
+	return `case ` + alias + `.to_kind when '` + string(ItemMessage) + `' then '` + string(ItemComment) + `'
+			when '` + ItemMessage.BlockKind() + `' then '` + ItemComment.BlockKind() + `' else ` + alias + `.to_kind end as to_kind,
+		case ` + alias + `.to_kind when '` + ItemMessage.BlockKind() + `'
+			then '` + string(ItemComment) + `/' || substr(` + alias + `.to_id, 9) else ` + alias + `.to_id end as to_id`
+}
+
 type placedRow struct {
 	edgeRow
 	atKind, atID string
 }
 
 // EdgesWithin reads the edges of query.Kinds, which are of WithinKinds, that end at the issue
-// query.ID or at what stands in it: a document, an ask, a comment or a message of the issue, or a
-// block of one. Each edge that does not end at the issue itself names the node it ends at (Edge.At).
+// query.ID or at what stands in it: a document, an ask or a comment of the issue, or a block of one. Each edge that does not end at the issue itself names the node it ends at (Edge.At).
 //
 // who is the person or session the read acts for, as in Edges: an edge is absent for a reader who
 // may not see its source or the node it ends at.

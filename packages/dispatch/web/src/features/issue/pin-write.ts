@@ -5,7 +5,7 @@ import { holdBackReads, replaceQueryData } from "../../api/query-client";
 import type { UserIssueState, UserState } from "../../api/types";
 import { type Shape, shape } from "../writes/tab-storage";
 import { defineWriteKind, isLive, ofKind, type Writes, writesOf } from "../writes/write-store";
-import { pinnedItemMarker, stateForIssue } from "./pins";
+import { pinnedItemId, pinnedItemMarker, stateForIssue } from "./pins";
 
 export type PinStateOperation = { readonly id: string; readonly op: "pin" | "unpin" };
 
@@ -24,8 +24,9 @@ export function applyPinStateOperation(
   operation: PinStateOperation
 ): string[] {
   const marker = pinnedItemMarker(operation.id);
-  if (operation.op === "unpin") return dismissed.filter((item) => item !== marker);
-  return dismissed.includes(marker) ? [...dismissed] : [...dismissed, marker];
+  const pinsIt = (item: string) => pinnedItemId(item) === pinnedItemId(marker);
+  if (operation.op === "unpin") return dismissed.filter((item) => !pinsIt(item));
+  return dismissed.some(pinsIt) ? [...dismissed] : [...dismissed, marker];
 }
 
 const authoritative = new Map<string, UserIssueState>();

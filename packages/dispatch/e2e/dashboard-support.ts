@@ -138,7 +138,7 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
     case "/api/v1/reference-targets":
       return true;
   }
-  const own = /^\/api\/v1\/(?:comments|issues\/[^/]+\/messages)\/([^/]+)$/.exec(sent.pathname);
+  const own = /^\/api\/v1\/comments\/([^/]+)$/.exec(sent.pathname);
   if (own !== null) return threads.includes(own[1] ?? "");
   return new RegExp(`^${literal(issue)}/artifacts/[^/]+/versions/\\d+$`).test(sent.pathname);
 }

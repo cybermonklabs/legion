@@ -2,7 +2,6 @@ package issues
 
 import (
 	"context"
-
 	"fmt"
 	"slices"
 	"strings"

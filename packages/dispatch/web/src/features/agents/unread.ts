@@ -1,4 +1,3 @@
-import type { AgentConversationRead } from "@legion/contracts";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -6,8 +5,8 @@ import { agentStateRequest } from "../../api/client";
 import { userAgentStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type {
-  Message,
-  MessageRead,
+  Actor,
+  AgentCommentRow,
   UserAgentState,
   UserAgentStateInput,
   UserAgentStates,
@@ -20,7 +19,7 @@ export function unreadRepliesLabel(count: number): string {
 }
 
 function newestSessionReply(
-  exchanges: readonly MessageRead[],
+  exchanges: readonly AgentCommentRow[],
   sessionId: string
 ): string | undefined {
   let newest: string | undefined;
@@ -36,7 +35,7 @@ function newestSessionReply(
 }
 
 export function useUnreadAtOpen(
-  exchanges: readonly AgentConversationRead[] | undefined,
+  exchanges: readonly AgentCommentRow[] | undefined,
   open: boolean
 ): ReadonlySet<string> | undefined {
   const [frozen, setFrozen] = useState<{
@@ -48,9 +47,7 @@ export function useUnreadAtOpen(
   if (next.unread === undefined && exchanges !== undefined && open) {
     next = {
       open,
-      unread: new Set(
-        exchanges.filter((read) => read.unread === true).map((read) => read.message.id)
-      ),
+      unread: new Set(exchanges.filter((read) => read.unread).map((read) => read.id)),
     };
   }
   if (next !== frozen) setFrozen(next);
@@ -96,7 +93,7 @@ const readReplies = (ids: readonly string[]): UserAgentStateInput => ({ read_rep
 
 export function useMarkRepliesRead(
   sessionId: string,
-  exchanges: readonly MessageRead[] | undefined
+  exchanges: readonly AgentCommentRow[] | undefined
 ): void {
   useSendReadMark(
     sessionId,
@@ -106,7 +103,10 @@ export function useMarkRepliesRead(
   );
 }
 
-export function useMarkShownRepliesRead(sessionId: string, replies: readonly Message[]): void {
+export function useMarkShownRepliesRead(
+  sessionId: string,
+  replies: readonly { readonly author: Actor; readonly id: string }[]
+): void {
   const shown = replies
     .filter((reply) => reply.author.kind === "session" && reply.author.id === sessionId)
     .map((reply) => reply.id);

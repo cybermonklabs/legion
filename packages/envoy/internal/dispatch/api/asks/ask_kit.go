@@ -187,7 +187,7 @@ func (k askKit) RunRewrite(ctx context.Context, worker *duty.Reservation, person
 		conversationkit.PartialWriteRecipients(ctx)
 		started := AskRewriteRun{Run: *run, model: with}
 		if asked := run.Waiting; asked != nil {
-			started.waiting = &waitingSideQuestion{message: asked.Message, question: asked.Question, deadline: asked.Until}
+			started.waiting = &waitingSideQuestion{post: asked.Post, question: asked.Question, deadline: asked.Until}
 		}
 		worker.Go(func() { Of(k.server).runAskRewrite(conversationkit.Of(k.AskKit.Server).PostContext(), started) })
 	}

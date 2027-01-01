@@ -363,7 +363,7 @@ const SearchBuiltinPathForTest = searchBuiltinPath
 
 var SearchClientConnectionCheckForTest = searchClientConnectionCheck
 
-const SearchCommentKindForTest = searchCommentKind
+const SearchCommentKindForTest = SearchCommentKind
 
 var SearchConditionWordsBudgetLiteralForTest = searchConditionWordsBudgetLiteral
 
@@ -413,11 +413,7 @@ var SearchMeaningAskProjectionForTest = searchMeaningAskProjection
 
 var SearchMeaningIssueProjectionForTest = searchMeaningIssueProjection
 
-var SearchMeaningMessageProjectionForTest = searchMeaningMessageProjection
-
 const SearchMeaningUnindexedKindsForTest = searchMeaningUnindexedKinds
-
-const SearchMessageKindForTest = searchMessageKind
 
 const SearchIssueKindForTest = searchIssueKind
 
@@ -1115,8 +1111,6 @@ const MeaningVectorGraphsGateForTest = meaningVectorGraphsGate
 var MeaningVectorIssueArmForTest = meaningVectorIssueArm
 
 const MeaningVectorLocksSQLForTest = meaningVectorLocksSQL
-
-var MeaningVectorMessageArmForTest = meaningVectorMessageArm
 
 const MeaningVectorPrewarmEveryForTest = meaningVectorPrewarmEvery
 

@@ -736,7 +736,7 @@ type callerTarget struct {
 	person   bool
 }
 
-func (w *callerWorld) sessionToken(session, scope string, projects []string) string {
+func (w *callerWorld) SessionToken(session, scope string, projects []string) string {
 	return w.says(ciphertoken.Introspection{
 		Active: true, Session: session, Person: "alice", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: projects,
 		Scope: scope, ExpiresAt: time.Now().Add(apitest.PastTheRun).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: w.key.Jkt,
@@ -753,7 +753,7 @@ func (w *callerWorld) personSessionToken(session, person string, projects []stri
 
 func (w *callerWorld) sessionCaller(session string, target callerTarget) string {
 	if !target.person {
-		return w.sessionToken(session, "dispatch.write", []string{target.project})
+		return w.SessionToken(session, "dispatch.write", []string{target.project})
 	}
 	return w.personSessionToken(session, "alice", target.projects, false)
 }

@@ -53,6 +53,8 @@ func ListAnswerKeyOwnerForTest(v *ListAnswerKey) *string { return &v.owner }
 
 func ListAnswerKeyRouteForTest(v *ListAnswerKey) string { return v.route }
 
+var LockDirectPostForTest = LockDirectPost
+
 var LockProvenSessionsSharedForTest = lockProvenSessionsShared
 
 var LockSpecTermsForTest = lockSpecTerms

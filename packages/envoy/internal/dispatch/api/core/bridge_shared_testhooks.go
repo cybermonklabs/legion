@@ -261,8 +261,6 @@ var EncodeLiveEventForTest = EncodeLiveEvent
 
 var ErrReportStaleForTest = ErrReportStale
 
-var ErrRequestKeyTakenOverForTest = ErrRequestKeyTakenOver
-
 type ErrorBodyForTest = ErrorBody
 
 var ErrorfForTest = Errorf
@@ -429,6 +427,8 @@ const MaxJSONRequestBytesForTest = MaxJSONRequestBytes
 const MaxNewArtifactNameBytesForTest = MaxNewArtifactNameBytes
 
 var MembersDeclaredByForTest = MembersDeclaredBy
+
+var MessageDeliveryOfForTest = MessageDeliveryOf
 
 type MessageRecoveryForTest = MessageRecovery
 
@@ -745,6 +745,8 @@ type RuleStepForTest = RuleStep
 
 var ScopelessCredentialForTest = ScopelessCredential
 
+var SearchCommentOwnedForTest = SearchCommentOwned
+
 var SeenAskStatementForTest = seenAskStatement
 
 type ServerFieldsForTest struct {
@@ -882,6 +884,8 @@ var AdmitCallerForTest = AdmitCaller
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+var AnswersSideQuestionForTest = AnswersSideQuestion
+
 func NewSweepCutoffForTest(f SweepCutoffFieldsForTest) *SweepCutoff {
 	return &SweepCutoff{At: f.At, Clock: f.Clock}
 }
@@ -896,8 +900,11 @@ type SweepCutoffFieldsForTest struct {
 }
 
 type TaskNoticeMessageFieldsForTest struct {
-	Body    string
-	Session string
+	Body      string
+	DedupeID  string
+	Session   string
+	SourceID  int64
+	SourceSeq int64
 }
 
 // Ref is the reference of the declaration the route was mounted from.

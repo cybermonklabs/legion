@@ -242,7 +242,7 @@ var capturedCallers = sync.OnceValue(func() []capturedCaller {
 		{id: "daemon-other", credential: core.AuthBrokerTokenForTest, what: "the broker token of another project's Legion daemon: session " + core.LegionDaemonSessionPrefixForTest + callerOtherProject +
 			", legion-status, acting for alice, named scope [" + callerOtherProject + "]",
 			present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
-				return w.sessionToken(core.LegionDaemonSessionPrefixForTest+callerOtherProject, ciphertoken.ScopeLegionStatus, []string{callerOtherProject})
+				return w.SessionToken(core.LegionDaemonSessionPrefixForTest+callerOtherProject, ciphertoken.ScopeLegionStatus, []string{callerOtherProject})
 			})},
 		{id: "service-account-listed", credential: core.AuthServiceTokenForTest, what: "a verified service-account token whose subject Deps.ProjectRepositoryReaders, Deps.AccessAccounts and Deps.SessionMoveConsumers list, which names a service and no person",
 			present: callerPresentsBearer(func(_ *testing.T, w *callerWorld, _ callerTarget) string { return w.serviceListed })},
@@ -264,7 +264,7 @@ var capturedCallers = sync.OnceValue(func() []capturedCaller {
 			" alone and holding issue-create, while the body names the request's project",
 			only: callerIssueCreateMounts,
 			present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
-				return w.sessionToken(callerCreatorSession, model.ScopeIssueCreate, []string{callerOtherProject})
+				return w.SessionToken(callerCreatorSession, model.ScopeIssueCreate, []string{callerOtherProject})
 			})},
 		{id: "person-pod", credential: core.AuthBrokerTokenForTest, what: "the broker token of " + callerPodSession + ", the session of a person's pod: acting for alice under the project " +
 			"scope person, listing the request's projects, and minted for her pod (PersonPod), so it holds person and is not her",
@@ -293,7 +293,7 @@ var capturedCallers = sync.OnceValue(func() []capturedCaller {
 		{id: "daemon", credential: core.AuthBrokerTokenForTest, what: "the broker token of the Legion daemon of the request's project: session " + core.LegionDaemonSessionPrefixForTest +
 			"<project>, legion-status, acting for alice, named scope [<project>]",
 			present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
-				return w.sessionToken(core.LegionDaemonSessionPrefixForTest+target.project, ciphertoken.ScopeLegionStatus, []string{target.project})
+				return w.SessionToken(core.LegionDaemonSessionPrefixForTest+target.project, ciphertoken.ScopeLegionStatus, []string{target.project})
 			})},
 	}
 })

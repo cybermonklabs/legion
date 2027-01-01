@@ -32,9 +32,9 @@ func newWaitingTextWorld(t *testing.T, project string) waitingTextWorld {
 	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Which sextant do we keep?", "Brass")
 	apitest.EmbedWindowsAs(t, w.database, w.embedder, "ask_part", "ask/"+ask, apitest.AngledVector(0.9, 5))
 	message := w.Message(t, "The mast needs new rope.")
-	w.embedPost(t, "message", message, apitest.AngledVector(0.9, 6))
+	w.embedPost(t, "comment", message, apitest.AngledVector(0.9, 6))
 	apitest.ProcessAllPending(t, w.database, w.embedder)
-	w.items = map[string][]string{"issue": {w.issue}, "comment": {w.comment}, "document": {w.document}, "ask": {ask}, "message": {message}}
+	w.items = map[string][]string{"issue": {w.issue}, "comment": {w.comment, message}, "document": {w.document}, "ask": {ask}}
 	graphs(t, w.database)
 	w.prewarm(t, project)
 
@@ -52,10 +52,11 @@ func newWaitingTextWorld(t *testing.T, project string) waitingTextWorld {
 	testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
 	apitest.ApplySearchUpkeep(t, w.database)
 	apitest.DrainSearchItems(t, t.Context(), w.database)
+	edited := len(slices.Concat(slices.Collect(maps.Values(w.items))...))
 	var waiting int
 	if err := w.database.Pool.QueryRow(t.Context(), `select count(*) from embeddings e join embedding_queue q using (kind, id)
-		where e.embedding is not null and e.embedded_hash = e.content_hash and q.content_hash <> e.embedded_hash`).Scan(&waiting); err != nil || waiting != len(w.items) {
-		t.Fatalf("after the edits %d vectors stand as before with a new text waiting (error %v), want %d", waiting, err, len(w.items))
+		where e.embedding is not null and e.embedded_hash = e.content_hash and q.content_hash <> e.embedded_hash`).Scan(&waiting); err != nil || waiting != edited {
+		t.Fatalf("after the edits %d vectors stand as before with a new text waiting (error %v), want %d", waiting, err, edited)
 	}
 	return w
 }

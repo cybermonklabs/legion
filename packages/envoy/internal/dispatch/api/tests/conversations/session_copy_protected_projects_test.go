@@ -30,6 +30,11 @@ func storeKeys(t *testing.T, database *store.Store, update, id string) {
 	}
 }
 
+// TestACopyForASessionNamesTheHiddenProjectsOfItsItem: each copy of a post that the relay sends to a session, or queues for one that
+// no store holds, names in protected_projects the hidden projects that protect the post, and no other project. A direct post is of
+// no project, so its agents, its writer's credential and the posts that it quotes give them. Production change that fails it: a
+// relay that leaves the list out of one of its sends, or that reads a direct post's projects from the second projects of its event,
+// which name every project.
 func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 	t.Parallel()
 	const (
@@ -43,13 +48,32 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 				('SOON', 1, 'cancelled', 'alice', now()), ('SOON', 2, 'preparing', 'alice', now())`
 		preparing = `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('SOON', 1, 'preparing', 'alice', now())`
 		private   = `update projects set visibility = 'private', owner = 'alice' where key = 'TEST'`
+
+		worker         = `{"kind":"session","id":"worker"}`
+		workerForAlice = `{"kind":"user","id":"alice","act":{"session":"worker"}}`
 	)
 	type write func(t *testing.T, handler http.Handler, database *store.Store, issue string) (id string)
-	direct := func(session, keys string) write {
+	place := func(t *testing.T, database *store.Store, session, project string, byBroker bool) {
+		t.Helper()
+		apitest.SeedExec(t, database, "the project of "+session, `
+			insert into agent_sessions (id, project_key, placed_by_broker) values ($1, $2, $3)
+			on conflict (id) do update set project_key = excluded.project_key, placed_by_broker = excluded.placed_by_broker`, session, project, byBroker)
+	}
+	post := func(t *testing.T, handler http.Handler, session string, body map[string]any) string {
+		t.Helper()
+		body["body"], body["delivery"] = "Please look.", "steer"
+		return requireCreatedMessage(t, apitest.PostAgentMessage(t, handler, session, body, "alice")).ID
+	}
+	direct := func(session, author string, places map[string]string) write {
 		return func(t *testing.T, handler http.Handler, database *store.Store, _ string) string {
 			t.Helper()
-			id := requireCreatedMessage(t, apitest.PostAgentMessage(t, handler, session, map[string]any{"body": "Please look.", "delivery": "steer"}, "alice")).ID
-			storeKeys(t, database, `update messages set `+keys+` where id = $1`, id)
+			for placed, project := range places {
+				place(t, database, placed, project, true)
+			}
+			id := post(t, handler, session, map[string]any{})
+			if author != "" {
+				storeKeys(t, database, `update comments set author = '`+author+`' where id = $1`, id)
+			}
 			return id
 		}
 	}
@@ -65,34 +89,108 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 		want   []string
 	}{
 		{
-			name: "a direct message that no project protects", states: hidden,
-			write: direct("s2", `owner = 'person:alice', target_project_keys = '{}', copied_project_keys = '{}'`),
+			name: "a direct post that no hidden project protects", states: hidden,
+			write: direct("s2", "", map[string]string{"s2": "OPEN"}),
 		},
 		{
-			name: "a direct message of several projects", states: hidden, want: []string{"OTHER", "SOON"},
-			write: direct("s2", `owner = 'person:alice', target_project_keys = '{SOON,OPEN,BACK,OTHER}', copied_project_keys = '{}'`),
+			name: "a direct post between a person and an agent of no project", states: hidden,
+			write: direct("s2", "", nil),
 		},
 		{
-			name: "a direct message while a project is only being prepared", states: preparing, want: []string{"SOON"},
-			write: direct("s2", `owner = 'person:alice', target_project_keys = '{SOON,OTHER}', copied_project_keys = '{}'`),
+			name: "a direct post for an agent of a private project", states: hidden, want: []string{"OTHER"},
+			write: direct("s2", "", map[string]string{"s2": "OTHER"}),
 		},
 		{
-			name:  "a direct message of several projects while each is public",
-			write: direct("s2", `owner = 'person:alice', target_project_keys = '{SOON,OTHER}', copied_project_keys = '{}'`),
+			name: "a direct post from an agent of a private project to an agent outside", states: hidden, want: []string{"OTHER"},
+			write: direct("s2", worker, map[string]string{"worker": "OTHER", "s2": "OPEN"}),
 		},
 		{
-			name: "a direct message from an agent of a private project, its second projects undecided", states: hidden, want: []string{"OTHER"},
-			write: direct("s2", `owner = 'session:worker', target_project_keys = null, copied_project_keys = '{OTHER}'`),
+			name: "a direct post that an agent of a private project writes for a person", states: hidden, want: []string{"OTHER"},
+			write: direct("s2", workerForAlice, map[string]string{"worker": "OTHER", "s2": "OPEN"}),
 		},
 		{
-			name: "a direct message for an agent that no store holds", states: hidden, want: []string{"OTHER"},
-			write: direct("ghost", `owner = 'person:alice', target_project_keys = '{OTHER}', copied_project_keys = '{}'`),
+			name: "a direct post between agents of two hidden projects", states: hidden, want: []string{"OTHER", "SOON"},
+			write: direct("s2", worker, map[string]string{"worker": "SOON", "s2": "OTHER"}),
+		},
+		{
+			name: "a direct post between agents of two projects while one is only being prepared", states: preparing, want: []string{"SOON"},
+			write: direct("s2", worker, map[string]string{"worker": "SOON", "s2": "OTHER"}),
+		},
+		{
+			name:  "a direct post between agents of two projects while each is public",
+			write: direct("s2", worker, map[string]string{"worker": "SOON", "s2": "OTHER"}),
+		},
+		{
+			name: "a direct post for an agent whose project no broker's token gave", states: hidden,
+			write: func(t *testing.T, handler http.Handler, database *store.Store, _ string) string {
+				place(t, database, "s2", "OTHER", false)
+				return post(t, handler, "s2", map[string]any{})
+			},
+		},
+		{
+			name: "a direct post on a credential of a private project", states: hidden, want: []string{"OTHER"},
+			write: func(t *testing.T, handler http.Handler, database *store.Store, _ string) string {
+				id := post(t, handler, "s2", map[string]any{})
+				storeKeys(t, database, `
+					update events set subject_project = 'OTHER', owner = null
+					where type = 'comment.created' and payload ->> 'id' = $1`, id)
+				return id
+			},
+		},
+		{
+			name: "a direct post from an agent of a private project to an agent that no store holds", states: hidden, want: []string{"OTHER"},
+			write: direct("ghost", worker, map[string]string{"worker": "OTHER"}),
+		},
+		{
+			name: "a direct post that quotes one from an agent of a private project", states: hidden, want: []string{"OTHER"},
+			write: func(t *testing.T, handler http.Handler, database *store.Store, issue string) string {
+				quoted := direct("s2", worker, map[string]string{"worker": "OTHER"})(t, handler, database, issue)
+				return post(t, handler, "s2", map[string]any{"in_reply_to": quoted, "in_reply_to_block": "b1"})
+			},
+		},
+		{
+			name: "a copy of a broadcast for an agent of a private project", states: hidden, want: []string{"OTHER"},
+			write: func(t *testing.T, handler http.Handler, database *store.Store, _ string) string {
+				place(t, database, "s2", "OTHER", true)
+				response := apitest.PostBroadcast(t, handler, map[string]any{
+					"body": "Please look.", "delivery": "steer", "session_ids": []string{"s2"},
+				}, "alice")
+				sent := apitest.DecodeBody[apitest.BroadcastResponse](t, apitest.WantStatus(t, "send the broadcast", response, http.StatusCreated))
+				if len(sent.Recipients) != 1 {
+					t.Fatalf("the broadcast has the recipients %+v, want s2 alone", sent.Recipients)
+				}
+				return sent.Recipients[0].Message.ID
+			},
+		},
+		{
+			name: "a stored message of two projects", states: hidden, want: []string{"OTHER", "SOON"},
+			write: func(t *testing.T, _ http.Handler, database *store.Store, _ string) string {
+				var id string
+				if err := database.Pool.QueryRow(t.Context(), `
+					insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'Please look.', 'session:s2')
+					returning id::text`).Scan(&id); err != nil {
+					t.Fatalf("store the message: %v", err)
+				}
+				apitest.SeedExec(t, database, "its event", `
+					insert into events (seq, type, actor, payload, notify)
+					values (0, 'message.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $1::text), false)`, id)
+				storeKeys(t, database, `
+					update events set owner = 'user:alice', target_project_keys = '{SOON,OPEN,BACK,OTHER}', copied_project_keys = '{}'
+					where type = 'message.created' and payload ->> 'id' = $1`, id)
+				apitest.SeedExec(t, database, "its waiting attempt", `
+					insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+					values ($1, 1, 'steer', 's2', 'pending', '{"kind":"user","id":"alice"}')`, id)
+				apitest.SeedExec(t, database, "its intent", `
+					insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
+					values ($1, $2::uuid, 'session:s2', 1, null, 'agent:s2', 0, 's2', 'direct', 'steer', false, $2::uuid::text || ':steer', null)`, model.IntentPostMessage, id)
+				return id
+			},
 		},
 		{
 			name: "a message whose attempt only a reader of every project may read", states: hidden,
 			write: func(t *testing.T, handler http.Handler, database *store.Store, issue string) string {
 				id := onIssue(t, handler, issue, map[string]any{})
-				storeKeys(t, database, `update message_deliveries set target_project_keys = '{*}' where message_id = $1`, id)
+				storeKeys(t, database, `update comment_deliveries set target_project_keys = '{*}' where comment_id = $1`, id)
 				return id
 			},
 		},
@@ -100,22 +198,6 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 			name: "a message on an issue of a private project", states: private, want: []string{"TEST"},
 			write: func(t *testing.T, handler http.Handler, _ *store.Store, issue string) string {
 				return onIssue(t, handler, issue, map[string]any{})
-			},
-		},
-		{
-			name: "a reply that quotes the outbox's note", states: hidden, want: []string{"OTHER", "SOON"},
-			write: func(t *testing.T, handler http.Handler, database *store.Store, issue string) string {
-				var note string
-				if err := database.Pool.QueryRow(t.Context(), `
-					insert into messages (issue_key, author, body)
-					values ($1, '{"kind":"system","id":"dispatch-outbox"}', 'Dispatch did not deliver 1 event.') returning id::text
-				`, issue).Scan(&note); err != nil {
-					t.Fatalf("store the outbox's note: %v", err)
-				}
-				id := onIssue(t, handler, issue, map[string]any{"in_reply_to": note})
-				apitest.SeedExec(t, database, "the words that the reply quotes",
-					`update messages set replies_to_quote = 'did not deliver', replies_to_occurrence = 0 where id = $1`, id)
-				return id
 			},
 		},
 		{
@@ -153,6 +235,7 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 			for _, queued := range publishedBy(t, deps) {
 				copies = append(copies, queued.Payload)
 			}
+			copies = slices.DeleteFunc(copies, func(payload string) bool { return !strings.Contains(payload, `"comment_id":"`+id+`"`) })
 			if len(copies) != 1 {
 				t.Fatalf("the post left in %d copies, want one: %q", len(copies), copies)
 			}

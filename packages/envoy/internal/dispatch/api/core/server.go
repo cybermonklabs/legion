@@ -1513,7 +1513,7 @@ func CapExceeded(w http.ResponseWriter, r *http.Request, field string, length, l
 //
 // A value uuid.Parse reads in one of its other spellings reaches here already rewritten to the
 // canonical one: the prefix layer canonicalizes the {id} of every route that takes one
-// (canonicalizeUUIDPath), so this parse only decides whether the value is an id at all.
+// (CanonicalizeUUIDPath), so this parse only decides whether the value is an id at all.
 func RequireUUIDPath(w http.ResponseWriter, r *http.Request, kind string, code apicode.Code) bool {
 	if _, err := uuid.Parse(r.PathValue("id")); err != nil {
 		WriteError(w, r, code, apiform.IDPathProblem(kind))
@@ -1599,9 +1599,6 @@ func ReadJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 	r.Body = http.MaxBytesReader(MaxBytesDiscarder{}, r.Body, limit)
 	body, err := DecodeJSONValue(r.Body, value, tooLarge)
 	if err != nil {
-		return nil, err
-	}
-	if err := CheckCommentAfterBody(r); err != nil {
 		return nil, err
 	}
 	return body, nil
@@ -1725,7 +1722,7 @@ func WriteError(w http.ResponseWriter, r *http.Request, code apicode.Code, messa
 	if writeFenceRefusal(w, r, code) {
 		return
 	}
-	apirefusal.Write(w, r, RequestRefusalForm(r), code, message)
+	apirefusal.Write(w, r, RequestRefusalForm(r), messageRouteCode(r, code), message)
 }
 
 // writeErrorAt is writeError for a code whose status is the call's (apicode.AnswerNotKept takes
@@ -1735,14 +1732,14 @@ func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, sta
 	if writeFenceRefusal(w, r, code) {
 		return
 	}
-	apirefusal.WriteAt(w, r, RequestRefusalForm(r), code, status, message)
+	apirefusal.WriteAt(w, r, RequestRefusalForm(r), messageRouteCode(r, code), status, message)
 }
 
 func WriteBody(w http.ResponseWriter, r *http.Request, code apicode.Code, callStatus int, build func(name string) any) {
 	if writeFenceRefusal(w, r, code) {
 		return
 	}
-	apirefusal.WriteBody(w, r, RequestRefusalForm(r), code, callStatus, build)
+	apirefusal.WriteBody(w, r, RequestRefusalForm(r), messageRouteCode(r, code), callStatus, build)
 }
 
 func EncodeJSON(value any) ([]byte, error) {

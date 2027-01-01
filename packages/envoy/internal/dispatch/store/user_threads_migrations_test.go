@@ -287,9 +287,9 @@ func TestUserThreadsCountAnAnswerAsAWrite(t *testing.T) {
 }
 
 // TestUserThreadsSeedStopsTheMessageWalkWhereTheTriggerDoes stores a root message, a chain of 64 replies below it and
-// alice's reply to the last of them before the user threads. Once the database is migrated to the head, alice's
-// seeded row is the message 64 steps up from her reply, where the trigger's walk stops too, and not the root; the
-// trigger's row of her later reply there is the same row.
+// alice's reply to the last of them before the user threads. Once the migrations that seed them have run, alice's
+// seeded row is the message 64 steps up from her reply, and not the root. Once the database is migrated to the head,
+// the trigger's row of her later reply there is a second one, of the root.
 func TestUserThreadsSeedStopsTheMessageWalkWhereTheTriggerDoes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -312,8 +312,7 @@ func TestUserThreadsSeedStopsTheMessageWalkWhereTheTriggerDoes(t *testing.T) {
 	insertReturningID(t, store, `
 		insert into messages (issue_key, author, body, in_reply_to) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Deepest', $1)
 		returning id::text`, chain[64])
-	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := store.MigrateThrough(ctx, beforeUserThreads+5); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	if _, ok := readUserThread(t, store, "alice", chain[0]); ok {
@@ -322,6 +321,10 @@ func TestUserThreadsSeedStopsTheMessageWalkWhereTheTriggerDoes(t *testing.T) {
 	if _, ok := readUserThread(t, store, "alice", chain[1]); !ok {
 		t.Fatalf("the seed did not stop at the root 64 steps up")
 	}
+	nameADefaultAssigneeOnEveryProject(t, store)
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate to the live trigger: %v", err)
+	}
 	insertReturningID(t, store, `
 		insert into messages (issue_key, author, body, in_reply_to) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Again', $1)
 		returning id::text`, chain[64])
@@ -329,8 +332,11 @@ func TestUserThreadsSeedStopsTheMessageWalkWhereTheTriggerDoes(t *testing.T) {
 	if err := store.Pool.QueryRow(ctx, `select count(*) from user_threads where login = 'alice'`).Scan(&threads); err != nil {
 		t.Fatalf("count alice's threads: %v", err)
 	}
-	if threads != 1 {
-		t.Fatalf("alice has %d threads, want the seed's and the trigger's to be one", threads)
+	if threads != 2 {
+		t.Fatalf("alice has %d threads, want the historical seed's and the live trigger's", threads)
+	}
+	if row, ok := readUserThread(t, store, "alice", chain[0]); !ok || row.kind != "message" {
+		t.Fatalf("the live trigger's root row = %+v (found %v), want a message thread at the true root", row, ok)
 	}
 }
 

@@ -508,8 +508,12 @@ const undeliveredNotice = `t.author ->> 'kind' = 'system' and t.author ->> 'id' 
 
 const askedForRewrite = `t.author ->> 'kind' = 'system' and t.author ->> 'id' = 'dispatch-reviewer'`
 
-var rewrittenAsk = requiredRowOf("asks", askedForRewrite+
-	` and p.id = substring(t.body from '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) again, so that')::uuid`, askedForRewrite)
+var rewrittenAsk = requiredRowOf("asks", askedForRewrite+" and p.id = "+RewrittenAskSQL("t.body"), askedForRewrite)
+
+// RewrittenAskSQL is the id of the ask that body names, where body is Dispatch's question to an ask's author about writing it again.
+func RewrittenAskSQL(body string) string {
+	return "substring(" + body + " from '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) again, so that')::uuid"
+}
 
 func commentOf(column string) RowSecurityParent {
 	return requiredRowOf("comments", "p.id = t."+column, "t."+column+" is not null")
@@ -1164,15 +1168,21 @@ var RowSecurityClasses = RowSecurityList{
 	"pull_request_serving_window_checks": {Class: RowSecurityLink, View: true},
 
 	// Whose rows these hold has to be decided before a project can be private.
+	"comment_acceptances":                    {Class: RowSecurityOpen},
+	"comment_block_texts_owed":               {Class: RowSecurityOpen},
+	"comment_parties_cursor":                 {Class: RowSecurityOpen},
+	"comment_send_request_keys":              {Class: RowSecurityOpen},
 	"delivery_rank_order_wakes":              {Class: RowSecurityOpen},
 	"issue_close_requests":                   {Class: RowSecurityOpen},
 	"issue_continuation_keys":                {Class: RowSecurityOpen},
 	"issue_continuations":                    {Class: RowSecurityOpen},
 	"issue_list_times":                       {Class: RowSecurityOpen},
+	"moved_posts_copy":                       {Class: RowSecurityOpen},
 	"person_answers":                         {Class: RowSecurityOpen},
 	"project_repository_ids":                 {Class: RowSecurityOpen},
 	"repository_default_branch_read_retries": {Class: RowSecurityOpen},
 	"repository_default_branches":            {Class: RowSecurityOpen},
+	"user_agent_comment_thread_dismissed":    {Class: RowSecurityOpen},
 	"workflow_launch_task_texts":             {Class: RowSecurityOpen},
 	"workflow_merge_inclusions":              {Class: RowSecurityOpen},
 	"workflow_people_waits":                  {Class: RowSecurityOpen},

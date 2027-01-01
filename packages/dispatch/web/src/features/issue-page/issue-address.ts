@@ -1,4 +1,4 @@
-import type { Ask, Comment, MessageRead } from "@legion/contracts";
+import type { Ask, Comment } from "@legion/contracts";
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { type DispatchHrefItem, itemFromSearch } from "@legion/contracts/dispatch-href";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
@@ -131,11 +131,10 @@ export function historyItem(
   comments:
     | readonly Pick<Comment, "anchor" | "ask_id" | "author" | "id" | "reply_to">[]
     | undefined,
-  messages: readonly MessageRead[] | undefined,
   asks: readonly Pick<Ask, "id" | "kind">[] | undefined
 ): string | undefined {
   if (target?.kind !== "item") return undefined;
-  return historyIds(comments, messages, asks).has(target.id) ? target.id : undefined;
+  return historyIds(comments, asks).has(target.id) ? target.id : undefined;
 }
 
 function pathToNode(

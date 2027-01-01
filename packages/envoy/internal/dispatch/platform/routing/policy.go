@@ -31,6 +31,7 @@ const (
 	DelegationIssueComment    DelegationWrite = "issue-comment"
 	DelegationDocumentComment DelegationWrite = "document-comment"
 	DelegationCommentReply    DelegationWrite = "comment-reply"
+	DelegationDirectReply     DelegationWrite = "direct-reply"
 	DelegationIssueMessage    DelegationWrite = "issue-message"
 	DelegationMessageReply    DelegationWrite = "message-reply"
 	DelegationResolve         DelegationWrite = "resolve"
@@ -89,7 +90,6 @@ type Policy struct {
 	Judge                   *JudgeAdmission
 	PublisherReads          bool
 	TargetsPathIssue        bool
-	SendsOnLaterPost        bool
 	OutsideTeam             OutsideTeam
 	CallerIntrospection     bool
 	CreatesCredential       bool
@@ -97,6 +97,7 @@ type Policy struct {
 	VariesOnAsks            bool
 	BodyLimit               BodyLimit
 	NoRequestKey            bool
+	SessionOwnsKey          bool
 	RequiresRequestKey      bool
 	NoWriteRecipients       bool
 	Resumes                 bool
@@ -231,7 +232,6 @@ type StatusBody struct {
 
 type IDRoute struct {
 	Kind            string
-	OrDefinition    bool
 	WithinIssue     bool
 	Blocks          bool
 	NotFound        apicode.Code

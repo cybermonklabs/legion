@@ -24,7 +24,7 @@ export async function answersCommand(
   if (!sessionId) throw new Error("host session id is required for dispatch answers");
   const cut = reading.cut;
   const response = await dispatchClient()
-    .sessionAnswers(sessionId, { commandOutcomes: true }, cut)
+    .sessionAnswers(sessionId, { commandOutcomes: true, targetedComments: true }, cut)
     .catch((error: unknown) => {
       if (answeredByOlderBuild(error)) {
         throw new Error(

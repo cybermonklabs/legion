@@ -58,6 +58,7 @@ func TestAWorkerBatchWritesWhileAStepsTransactionStands(t *testing.T) {
 	if !step.Ran || step.Levels[0] >= before.Levels[0] || !slices.Equal(step.LevelsBefore, before.Levels) {
 		t.Errorf("the step answered %+v from %v, want a join that leaves fewer segments at level 0", step, before.Levels)
 	}
+	seedSearchItemsExec(t, s, "the rows of the owed join gone", `delete from search_items where id like 'joined-%'`)
 	requireSearchItems(t, commentsOf(storedSearchItems(t, s)), commentsOf(expectedSearchItems(t, s)))
 }
 
@@ -239,7 +240,7 @@ func commentsOf(rows map[SearchItemKey]searchItemRow) map[SearchItemKey]searchIt
 	return comments
 }
 
-// TestABuiltKeywordIndexIsWrittenOutWithItsBuild saves a message between the build of its keyword
+// TestABuiltKeywordIndexIsWrittenOutWithItsBuild saves a comment between the build of its keyword
 // index and the end of the builder's work, as a save beside a concurrent build puts a row into the
 // new index's memory. That row's note can be cleared before the worker looks at the new index, so the
 // builder writes the memory out itself, and a write-out after it finds nothing.
@@ -254,12 +255,12 @@ func TestABuiltKeywordIndexIsWrittenOutWithItsBuild(t *testing.T) {
 	s.searchIndexHooks.afterStatement = func(_ context.Context, statement string) error {
 		if strings.Contains(statement, compactedIndex) {
 			saved++
-			seedSearchItemsExec(t, s, "a message beside the build", savedMessage, "late")
+			seedSearchItemsExec(t, s, "a comment beside the build", savedComment, "late")
 		}
 		return nil
 	}
 	if _, err := s.BuildSearchIndexes(ctx); err != nil || saved != 1 {
-		t.Fatalf("the build saved %d messages beside it: %v, want one", saved, err)
+		t.Fatalf("the build saved %d comments beside it: %v, want one", saved, err)
 	}
 	built := compactionLevels(t, s)
 	seedSearchItemsExec(t, s, "a write-out", `select bm25_spill_index('`+compactedIndex+`')`)

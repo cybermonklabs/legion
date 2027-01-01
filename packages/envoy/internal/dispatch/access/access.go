@@ -550,7 +550,7 @@ func RoleClause(roleExpr, viewerParam string) string {
 // "session:<id>"), when the viewer's own person or session is a party, or the viewer is open, or
 // every party is a session, and every session party passes both SessionClause and
 // SessionContentClause. A party "reader:session:<id>" excuses that session from seeing the others
-// (DirectMessageClause); it is no party itself, and the session's person is not excused.
+// (CommentPartiesSQL); it is no party itself, and the session's person is not excused.
 // Every such conversation is a session's content: a file of its conversation
 // and that file's node, an ask or a comment on such a file, and a direct message to or from it with
 // every reply under it. What a session writes there can hold whatever it read, which no rule over
@@ -565,8 +565,8 @@ func RoleClause(roleExpr, viewerParam string) string {
 // as the session ties the session to them too, and from that write on each answers as one nobody
 // holds.
 //
-// A conversation that names no party - null parties, a direct message whose node Dispatch does not
-// hold, or an empty list - says nothing of who may read it: it passes an open viewer while no
+// A conversation that names no party - null parties, a direct post that no row
+// holds, or an empty list - says nothing of who may read it: it passes an open viewer while no
 // project is private, as every conversation did before one could be (R9), and no viewer but the
 // server's once one is. A node of the graph store that names neither a project nor parties has a
 // rule of its own (StoreNodeClause); the reads of references show one that stands on another node to

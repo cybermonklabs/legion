@@ -150,8 +150,8 @@ test("a comment of the issue or a check, named on the Verification view's addres
     ["?comment=head-b", "head-b"],
     [`#b-${CHECK}`, blockNodeId(VERIFICATION_SLUG, CHECK)],
   ] as const) {
-    const messagesOut = Promise.withResolvers<[]>();
-    spyOn(api, "listIssueMessages").mockReturnValue(messagesOut.promise);
+    const asksOut = Promise.withResolvers<[]>();
+    spyOn(api, "listIssueAsks").mockReturnValue(asksOut.promise);
     const view = drawStage(after, { issue: verifiedIssue(), preset: "verification" });
     await waitFor(() =>
       expect(
@@ -159,7 +159,7 @@ test("a comment of the issue or a check, named on the Verification view's addres
         `the Verification view drew no row for ${after}; the stage drew ${drawnSlot(view)}`
       ).not.toBeNull()
     );
-    await act(async () => messagesOut.resolve([]));
+    await act(async () => asksOut.resolve([]));
     expect(drawnSlot(view), `the stage drew the outline in place of the view for ${after}`).toBe(
       "the view"
     );
@@ -399,8 +399,8 @@ test("the spec's blocks refused, a comment of the issue named on the Spec view's
     if (id === "artifact-spec") throw REFUSED;
     return [...(BLOCKS[id] ?? [])];
   });
-  const messagesOut = Promise.withResolvers<[]>();
-  spyOn(api, "listIssueMessages").mockReturnValue(messagesOut.promise);
+  const asksOut = Promise.withResolvers<[]>();
+  spyOn(api, "listIssueAsks").mockReturnValue(asksOut.promise);
   const view = drawStage("?comment=head-b", { issue: verifiedIssue(), preset: "spec" });
   const line = await waitFor(() => {
     const drawn = [...view.container.querySelectorAll("[data-spec-body] [data-failed-read]")].find(
@@ -412,7 +412,7 @@ test("the spec's blocks refused, a comment of the issue named on the Spec view's
     ).toBeDefined();
     return drawn;
   });
-  await act(async () => messagesOut.resolve([]));
+  await act(async () => asksOut.resolve([]));
   await rowTakesFocus(
     view,
     SPEC_COMMENT_ROW,
@@ -454,17 +454,17 @@ test("the spec's blocks out, a comment of the issue named on the Spec view's add
 
 test("a press outside the stage before the Spec view's reads settle keeps the focus on the control pressed, off the comment's row the address names", async () => {
   answerVerificationReads();
-  const messagesOut = Promise.withResolvers<[]>();
-  spyOn(api, "listIssueMessages").mockReturnValue(messagesOut.promise);
+  const asksOut = Promise.withResolvers<[]>();
+  spyOn(api, "listIssueAsks").mockReturnValue(asksOut.promise);
   const control = document.body.appendChild(document.createElement("button"));
   try {
     const view = drawStage("?comment=head-b", { issue: verifiedIssue(), preset: "spec" });
-    await rowTakesFocus(view, SPEC_STATEMENT_ROW, "the Spec view with the messages out");
+    await rowTakesFocus(view, SPEC_STATEMENT_ROW, "the Spec view with the asks out");
     act(() => {
       control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
       control.focus();
     });
-    await act(async () => messagesOut.resolve([]));
+    await act(async () => asksOut.resolve([]));
     await act(() => nextFrame());
     expect(
       view.container.querySelector(SPEC_COMMENT_ROW),

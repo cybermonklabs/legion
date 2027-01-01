@@ -25,3 +25,5 @@ const maxCommentMentions = contracts.MaxCommentMentions
 func (s *Server) createComment(w http.ResponseWriter, r *http.Request) {
 	conversationkit.Of(s.Server).CreateCommentFor(w, r, core.IssueOwner(r.PathValue("key")))
 }
+
+const replyRecipientDescription = "A person's reply with no mentions goes to its thread's addressed_to, in delivery's mode or else that of the newest delivery between the two; an empty mentions list, under and responds_to each leave that recipient out. "

@@ -266,11 +266,11 @@ const projectsOfAnswers = `
 	select (select count(*) from owed), (select count(*) from changed), 0
 `
 
-type errorReceipt struct{ event, post string }
+type errorReceipt struct{ events, post string }
 
 var errorReceipts = map[string]errorReceipt{
-	"comment_deliveries": {event: "comment.delivery", post: "comment_id"},
-	"message_deliveries": {event: "message.delivery", post: "message_id"},
+	"comment_deliveries": {events: "'comment.delivery', 'message.delivery'", post: "comment_id"},
+	"message_deliveries": {events: "'message.delivery'", post: "message_id"},
 }
 
 func (r errorReceipt) of(delivery, event string) string {
@@ -278,10 +278,11 @@ func (r errorReceipt) of(delivery, event string) string {
 }
 
 func (r errorReceipt) ofAttempt(delivery, event string) string {
-	on := event + ".type = '" + r.event + "' and coalesce(" + event + ".payload ->> 'comment_id', " + event + ".payload ->> 'message_id') = " + delivery + "." + r.post + "::text" +
+	on := event + ".type in (" + r.events + ") and coalesce(" + event + ".payload ->> 'comment_id', " + event + ".payload ->> 'message_id') = " + delivery + "." + r.post + "::text" +
 		" and " + event + ".payload ->> 'attempt' = " + delivery + ".attempt::text"
 	if r.post == "comment_id" {
-		on += " and " + event + ".payload ->> 'target' = " + delivery + ".target"
+		on += " and case " + event + ".type when 'comment.delivery' then " + event + ".payload ->> 'target' = " + delivery + ".target" +
+			" else exists (select from public.messages moved where moved.id = " + delivery + ".comment_id and moved.target = " + delivery + ".target) end"
 	}
 	return on
 }
@@ -469,7 +470,7 @@ func (s *Store) countUnsourcedRows(ctx context.Context, log *slog.Logger, classe
 			where table_name = $1 and done_at is not null and unsourced is distinct from counted.found
 			returning unsourced`, table).Scan(&found)
 		switch {
-		case errors.Is(err, pgx.ErrNoRows):
+		case errors.Is(err, pgx.ErrNoRows), ReadSQLState(err).Is(pgerrcode.UndefinedTable):
 		case err != nil:
 			return fmt.Errorf("count the rows of %s without their source: %w", table, err)
 		case found > 0:

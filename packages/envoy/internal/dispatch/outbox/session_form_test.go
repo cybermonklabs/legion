@@ -276,7 +276,7 @@ func TestASessionsAnswersHoldACopyThatDispatchRecordedOnItsForm(t *testing.T) {
 		{"at the present", t.Context()},
 		{"at a cut", asof.WithCut(t.Context(), asof.CutAt(at))},
 	} {
-		items, err := sessionanswers.List(read.ctx, rig.database.Pool, *model.ServerViewer, "asker", at.Add(-72*time.Hour), false)
+		items, err := sessionanswers.List(read.ctx, rig.database.Pool, *model.ServerViewer, "asker", at.Add(-72*time.Hour), false, false)
 		if err != nil || len(items) != 1 || items[0].ID != replyID {
 			t.Errorf("the asker's answers %s are %+v (%v), want the person's reply %s", read.name, items, err, replyID)
 		}
@@ -306,7 +306,7 @@ func oweReply(t *testing.T, rig *roleRig, asker, route, claimant string) (model.
 
 func answersOf(t *testing.T, rig *roleRig, session string) []string {
 	t.Helper()
-	items, err := sessionanswers.List(t.Context(), rig.database.Pool, *model.ServerViewer, session, databaseNow(t, rig.database).Add(-72*time.Hour), false)
+	items, err := sessionanswers.List(t.Context(), rig.database.Pool, *model.ServerViewer, session, databaseNow(t, rig.database).Add(-72*time.Hour), false, false)
 	if err != nil {
 		t.Fatalf("read the answers of a session of %d bytes: %v", len(session), err)
 	}

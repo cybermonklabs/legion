@@ -135,20 +135,22 @@ func TestCancelledTaskOpenPullNoticeGoesOnceToTheCurrentArchitect(t *testing.T) 
 			const target = "session:" + current
 			assertNotices := func(label string, want int) {
 				t.Helper()
-				var messages, addressed, issueEvents, intents int
+				var comments, addressed, issueEvents, intents int
 				err := rig.Database.Pool.QueryRow(t.Context(), `
 					select count(*),
-					       count(*) filter (where m.issue_key = $1 and m.target = $2 and strpos(m.body, $3) > 0),
-					       (select count(*) from events e where e.type = 'message.created' and e.issue_key = $1
-					        and e.payload->>'target' = $2 and strpos(e.payload->>'body', $4) > 0),
-					       (select count(distinct d.id) from delivery_intents i join messages d on d.id = i.post_id
-					        where i.post_kind = 'message' and i.target = $2
+					       count(*) filter (where c.issue_key = $1 and strpos(c.body, $3) > 0 and exists (
+					         select 1 from comment_mentions m where m.comment_id = c.id and m.target = $2)),
+					       (select count(*) from events e where e.type = 'comment.created' and e.issue_key = $1
+					        and exists (select 1 from comment_mentions m where m.comment_id::text = e.payload->>'id' and m.target = $2)
+					        and strpos(e.payload->>'body', $4) > 0),
+					       (select count(distinct d.id) from delivery_intents i join comments d on d.id = i.post_id
+					        where i.post_kind = 'comment' and i.target = $2
 					          and d.author->>'id' = 'dispatch-task-workflow' and strpos(d.body, $4) > 0)
-					from messages m where m.author->>'id' = 'dispatch-task-workflow' and strpos(m.body, $4) > 0`,
-					rig.Issue.Key, target, reason, pullURL).Scan(&messages, &addressed, &issueEvents, &intents)
-				if err != nil || messages != want || addressed != want || issueEvents != want || intents != want {
+					from comments c where c.author->>'id' = 'dispatch-task-workflow' and strpos(c.body, $4) > 0`,
+					rig.Issue.Key, target, reason, pullURL).Scan(&comments, &addressed, &issueEvents, &intents)
+				if err != nil || comments != want || addressed != want || issueEvents != want || intents != want {
 					t.Fatalf("%s: obsolete pull notices total=%d, to %s=%d, on the issue feed=%d, queued for delivery=%d; want %d each (%v)",
-						label, messages, target, addressed, issueEvents, intents, want, err)
+						label, comments, target, addressed, issueEvents, intents, want, err)
 				}
 			}
 			closes := new(atomic.Int32)

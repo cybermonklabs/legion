@@ -1,7 +1,7 @@
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
 
-import type { Message, MessageDelivery } from "../../api/types";
+import type { AgentComment, CommentDelivery } from "../../api/types";
 import { deliveryAttempts, failedSend, latestAttempt } from "../agents/attempts";
 import {
   closedBeforeSeenText,
@@ -25,7 +25,7 @@ export interface SendStatusContext {
   readonly now: number;
   readonly rowsSince: number | undefined;
   readonly sessionId: string;
-  readonly storedById: ReadonlyMap<string, Message>;
+  readonly storedById: ReadonlyMap<string, AgentComment>;
   readonly watched: boolean;
 }
 
@@ -34,7 +34,7 @@ interface UnacceptedWait {
   readonly start: number | undefined;
 }
 
-function unacceptedWait(source: Message, latest: MessageDelivery): UnacceptedWait | undefined {
+function unacceptedWait(source: AgentComment, latest: CommentDelivery): UnacceptedWait | undefined {
   if (
     latest.withdrawn_at != null ||
     latest.accepted_as === "user_turn" ||
@@ -44,8 +44,10 @@ function unacceptedWait(source: Message, latest: MessageDelivery): UnacceptedWai
   }
   const opened = Date.parse(latest.created_at);
   if (!Number.isFinite(opened)) return undefined;
-  const kept = keptForRole(source.target, latest.session_id);
+  const kept = keptForRole(latest.target, latest.session_id);
   const acceptable =
+    source.direct_session_id != null &&
+    source.broadcast_id == null &&
     source.author.kind === "user" &&
     latest.delivery !== "btw" &&
     latest.duplicate !== true &&
@@ -57,21 +59,21 @@ function unacceptedWait(source: Message, latest: MessageDelivery): UnacceptedWai
   };
 }
 
-export function sendStatusTimes(source: Message, sessionId: string): readonly number[] {
+export function sendStatusTimes(source: AgentComment, sessionId: string): readonly number[] {
   const latest = latestAttempt(source, sessionId);
   const wait = latest === undefined ? undefined : unacceptedWait(source, latest);
   if (wait === undefined) return [];
   return wait.start === undefined ? [wait.end] : [wait.start, wait.end];
 }
 
-function rowsReachBack(rowsSince: number | undefined, source: Message): boolean {
+function rowsReachBack(rowsSince: number | undefined, source: AgentComment): boolean {
   return (
     rowsSince !== undefined && rowsSince <= Date.parse(source.created_at) - SESSION_CLOCK_MARGIN_MS
   );
 }
 
 export function sendStatusMarks(
-  source: Message,
+  source: AgentComment,
   { listed, now, rowsSince, sessionId, storedById, watched }: SendStatusContext
 ): Pick<DispatchMarks, "sendAgainBody" | "sendStatus"> {
   const latest = latestAttempt(source, sessionId);
@@ -81,10 +83,10 @@ export function sendStatusMarks(
     return failed === undefined ? {} : { sendStatus: failed };
   }
   const seen = watched || rowsReachBack(rowsSince, source);
-  const [attempt] = deliveryAttempts([latest], THIS_SESSION, source.target);
+  const [attempt] = deliveryAttempts([latest], THIS_SESSION);
   if (attempt === undefined) return {};
   const knownMode = deliveryMode(latest.delivery) !== undefined;
-  const recipient = attempt.keptForRole === true ? (source.target ?? THIS_SESSION) : THIS_SESSION;
+  const recipient = attempt.keptForRole === true ? latest.target : THIS_SESSION;
   const words = attemptParts(attempt, recipient).join("");
   const taken = attempt.acceptedAs === "user_turn";
   if (!taken) {

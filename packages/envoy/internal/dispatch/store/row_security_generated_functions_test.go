@@ -308,6 +308,7 @@ func generatedStatements(t *testing.T) []string {
 		RowSecurityUnseenReadersSQL,
 		checkInRowSecuritySQL,
 		RowSecurityCheckInEventsSQL,
+		RowSecurityCommentActsSQL,
 		RowSecurityInsertPassSQL,
 	} {
 		text, err := render()

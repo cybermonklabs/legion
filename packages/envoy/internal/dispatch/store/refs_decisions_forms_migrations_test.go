@@ -17,20 +17,18 @@ const (
 
 func TestTheRefsDecisionsFormsSeedOwesTextStoredBeforeItInItsOwnQueue(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	store := openMigratedTestStore(t, beforeRefsDecisionsForms)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateAndCopy(t, store)
 
 	assertOwedIn(t, store, "refs_decisions_forms_seed_owed",
 		owedSource{"artifact", fixture.document},
 		owedSource{"ask", fixture.ask},
 		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message})
+		owedSource{"message", fixture.message},
+		fixture.twin())
 	assertOwedIn(t, store, "refs_decisions_forms_owed")
 }
 
@@ -46,9 +44,7 @@ func TestTheRefsDecisionsFormsSeedLeavesWhatTheRelayAlreadyOwed(t *testing.T) {
 	owed := assertOwedIn(t, store, "refs_decisions_forms_owed", owedSource{"comment", fixture.comment})
 	enqueued := owed[owedSource{"comment", fixture.comment}]
 
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateAndCopy(t, store)
 
 	after := assertOwedIn(t, store, "refs_decisions_forms_owed", owedSource{"comment", fixture.comment})
 	if at := after[owedSource{"comment", fixture.comment}]; !at.Equal(enqueued) {
@@ -58,7 +54,8 @@ func TestTheRefsDecisionsFormsSeedLeavesWhatTheRelayAlreadyOwed(t *testing.T) {
 		owedSource{"artifact", fixture.document},
 		owedSource{"ask", fixture.ask},
 		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message})
+		owedSource{"message", fixture.message},
+		fixture.twin())
 }
 
 func TestAWriteOfTheReleaseBeforeNeverWaitsForTheSeed(t *testing.T) {
@@ -183,7 +180,7 @@ func TestTheRefsFormsDeleteRelaysToTheDecisionsQueue(t *testing.T) {
 			('artifact', $1::uuid), ('ask', $1::uuid), ('comment', $1::uuid), ('message', $1::uuid), ('message', $2::uuid)
 	`, gone, fixture.direct)
 	write("settle them", `delete from refs_forms_owed where id in ($1::uuid, $2::uuid)`, gone, fixture.direct)
-	assertOwedIn(t, store, queue)
+	assertOwedIn(t, store, queue, fixture.directTwin())
 
 	write("owe every source", `
 		insert into refs_forms_owed (kind, id) values
@@ -195,7 +192,9 @@ func TestTheRefsFormsDeleteRelaysToTheDecisionsQueue(t *testing.T) {
 		owedSource{"artifact", fixture.document},
 		owedSource{"ask", fixture.ask},
 		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message})
+		owedSource{"message", fixture.message},
+		fixture.twin(),
+		fixture.directTwin())
 }
 
 func TestAClearOfTheRelayedRowBesideItsDeleteLeavesTheRowOwed(t *testing.T) {
@@ -255,12 +254,11 @@ func TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner(t *testing.T) {
 			on conflict do nothing`, table, column, extraColumn, extraValue)
 	}
 
-	for _, owner := range []struct {
-		table, column, kind, id string
-	}{
+	for _, owner := range []struct{ table, column, kind, id string }{
 		{"block_refs", "artifact_id", "artifact", fixture.document},
 		{"comment_block_refs", "comment_id", "comment", fixture.comment},
 		{"message_block_refs", "message_id", "message", fixture.message},
+		{"comment_block_refs", "comment_id", "comment", fixture.message},
 		{"ask_block_refs", "ask_id", "ask", fixture.ask},
 	} {
 		source := owedSource{owner.kind, owner.id}

@@ -294,7 +294,7 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 		among, rows = "partition by r.kind ", depths.KindRows
 	}
 	counts, projected, projectedCount := searchKeywordListCounts(kinds, missing, path), "", ""
-	if kinds&(1<<searchCommentKind) == 0 {
+	if kinds&(1<<SearchCommentKind) == 0 {
 		projected = "status_comments"
 		limit := rows
 		if counts {
@@ -490,7 +490,7 @@ func (p SearchParameters) readPathName(path searchBM25Path) string {
 }
 
 func (p SearchParameters) keywordListFirstBatch() string {
-	switch withoutComments := p.Kinds.candidateKinds()&(1<<searchCommentKind) != 0; {
+	switch withoutComments := p.Kinds.candidateKinds()&(1<<SearchCommentKind) != 0; {
 	case p.lists != SearchOneKeywordList:
 		return ""
 	case p.filtered() && withoutComments:

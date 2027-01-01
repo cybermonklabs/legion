@@ -260,6 +260,7 @@ export type {
   DefineInput,
   Definition,
   DefinitionAgent,
+  DirectPostInput,
   LauncherCredentialResp,
   Member,
   PageOfArtifactV2,
@@ -282,6 +283,8 @@ export type {
   WriteSuggestion,
 } from "@legion/contracts/dispatch-api-v2";
 export type {
+  AgentComment,
+  AgentCommentRow,
   DispatchUser,
   IssueCollaboratorLegionAgent,
   ProjectDefaultAssignee,

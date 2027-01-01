@@ -1113,7 +1113,7 @@ func (r *router) writeNoRoute(w http.ResponseWriter, req *http.Request) {
 	call := req.Method + " " + req.URL.Path
 	code, message, hint := apicode.NotFound, "no route for "+call, "GET /api/v2 lists every route"
 	successor, endedV2 := r.ctx.endedV2.successorOf(req)
-	endedV1 := underAPIV1(req) && !awaitsAPIV1Route(req)
+	endedV1 := underAPIV1(req)
 	switch {
 	case endedV2:
 		code = apicode.APIRouteEnded
@@ -1274,28 +1274,6 @@ func deprecateAPIV1(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, req)
 	})
-}
-
-// AwaitedAPIV1Routes are the /api/v1 routes that clients call before any build serves them. Until one
-// does, their addresses answer 404 "no route for", which those clients send again; a 410 ends the call.
-var AwaitedAPIV1Routes = []string{
-	"GET /api/v1/agents/{session_id}/comments",
-	"POST /api/v1/agents/{session_id}/comments",
-	"PUT /api/v1/comments/{id}/deliveries/{attempt}/state",
-	"POST /api/v1/comments/{id}/direct-replies",
-}
-
-var awaitedAPIV1 = func() *http.ServeMux {
-	mux := http.NewServeMux()
-	for _, route := range AwaitedAPIV1Routes {
-		mux.Handle(route, http.NotFoundHandler())
-	}
-	return mux
-}()
-
-func awaitsAPIV1Route(req *http.Request) bool {
-	_, pattern := awaitedAPIV1.Handler(req)
-	return pattern != ""
 }
 
 func underAPIV1(req *http.Request) bool {

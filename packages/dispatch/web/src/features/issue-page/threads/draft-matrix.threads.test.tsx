@@ -1,8 +1,8 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type { CommentThreadPage } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
+import { movedMessage } from "../../../__tests__/comment-fixture";
 import {
   BODY,
   endAsAReload,
@@ -17,8 +17,14 @@ import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import messageCreatedBody from "./fixtures/message-created.json";
-import messagesInBody from "./fixtures/messages-in.json";
-import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
+import {
+  answerThreads,
+  drawThreads,
+  KEY,
+  releaseOneFirstPage,
+  stubWindow,
+  threadsAt,
+} from "./threads-view-fixture";
 
 const HOST = "Threads record";
 const COMMENTS = (commentsInBody as unknown as CommentThreadPage).threads ?? [];
@@ -197,22 +203,22 @@ test(`${HOST} · New thread opens, then the record again · typed`, async () => 
 
 test(`${HOST} · the thread New thread sent, then a page holds it · typed`, async () => {
   const window = stubWindow(1440);
-  const created = messageCreatedBody as unknown as Message;
-  const page = messagesInBody as unknown as MessageThreadPage;
+  const created = movedMessage(messageCreatedBody as unknown as Message);
+  const page = releaseOneFirstPage();
   let held = false;
   answerThreads({
-    messages: () =>
+    comments: () =>
       held
         ? {
             ...page,
             threads: [
-              { last_activity_at: created.created_at, message: created, replies: [] },
+              { comment: created, last_activity_at: created.created_at, replies: [] },
               ...(page.threads ?? []),
             ],
           }
         : page,
   });
-  const create = spyOn(api, "createMessage").mockResolvedValue(created as never);
+  const create = spyOn(api, "createComment").mockResolvedValue(created as never);
   const user = userEvent.setup();
   const drawn = drawThreads(threadsAt());
   const agents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
@@ -233,7 +239,7 @@ test(`${HOST} · the thread New thread sent, then a page holds it · typed`, asy
     await write(user, field("foot"));
     held = true;
     await act(async () => {
-      await drawn.client.invalidateQueries({ queryKey: ["issue-messages", KEY] });
+      await drawn.client.invalidateQueries({ queryKey: ["comments", KEY] });
     });
     await waitFor(() =>
       expect(document.querySelector(`[data-thread-row="${created.id}"]`)).not.toBeNull()

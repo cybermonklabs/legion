@@ -605,7 +605,6 @@ func init() {
 		writeSignInUnavailable,
 		WriteSignInRefusal,
 		(*Server).WriteEnvoyError,
-		(*Server).WriteMissingMessage,
 		(*Server).RefuseKeyed,
 		RefusalConversionFields,
 		refuseFullQueue,

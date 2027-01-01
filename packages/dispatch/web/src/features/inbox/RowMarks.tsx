@@ -1,15 +1,15 @@
 import { KindGlyph } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
-import type { ApprovalGateLine, ArtifactApproval, InboxThreadType } from "../../api/types";
+import type { ApprovalGateLine, ArtifactApproval } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { badgeMed } from "../../theme/classes";
 import { APPROVAL_NOT_REQUESTED_LABEL, approvalLabel } from "../doc/ApprovalChip";
 import { gateStepLabel } from "../issue/gated-steps";
-import { inboxFilterType } from "../refs/routes";
+import { type InboxRowType, inboxFilterType } from "../refs/routes";
 import { TYPE_LABELS } from "./grouping";
 
-export function RowKindIcon({ type }: { type: InboxThreadType }): ReactNode {
+export function RowKindIcon({ type }: { type: InboxRowType }): ReactNode {
   return (
     <span
       aria-label={TYPE_LABELS[inboxFilterType(type)]}

@@ -172,6 +172,7 @@ func TestANoticeOfUndeliveredEventsNamesEveryProject(t *testing.T) {
 			} else {
 				database = openTestStore(t)
 				facts.LoadHandWrittenRows(t, database.Pool)
+				messagesAlone(t, database)
 			}
 			seedContentProjects(t, database)
 			contentExec(t, database, `insert into messages (id, issue_key, author, body) values ('b3000000-0000-4000-8000-000000000001', 'KEYCASE-1', $1, 'Dispatch did not deliver 1 event.')`, outbox)

@@ -4,6 +4,8 @@ package conversations
 
 import (
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
@@ -15,7 +17,11 @@ type AgentConversationReadForTest = agentConversationRead
 
 type AgentInterruptInputForTest = agentInterruptInput
 
+type AgentInterruptResponseForTest = agentInterruptResponse
+
 type AgentMessageV2ForTest = agentMessageV2
+
+var AnswersDeliveryForTest = AnswersDelivery
 
 type AttemptClaimFieldsForTest struct {
 	Attempt   int
@@ -32,6 +38,8 @@ type BroadcastTargetFieldsForTest struct {
 type BroadcastTargetForTest = BroadcastTarget
 
 var CommentBodyV2EtagForTest = commentBodyV2.etag
+
+var CommentProjectForTest = CommentProject
 
 type CommentBodyV2ForTest = commentBodyV2
 
@@ -57,11 +65,17 @@ var ErrQueuedPublishWaitAtExitForTest = errQueuedPublishWaitAtExit
 
 var IntentStateForOutcomeForTest = intentStateForOutcome
 
-var ItemBlockRowsQueriesForTest = itemBlockRowsQueries
+const ItemBlockRowsQueryForTest = itemBlockRowsQuery
 
 const ListenerTakeoverWindowForTest = listenerTakeoverWindow
 
+var MentionSupersededTextForTest = mentionSupersededText
+
 type MessageReadForTest = messageRead
+
+type MessageReadV2ForTest = messageReadV2
+
+func MessageReadV2ShapedMessageForTest(v *messageReadV2) core.ShapedMessage { return v.ShapedMessage }
 
 func NewAttemptClaimForTest(f AttemptClaimFieldsForTest) *AttemptClaim {
 	return &AttemptClaim{attempt: f.Attempt, claimedAt: f.ClaimedAt}
@@ -77,11 +91,7 @@ func NewRelaySettleForTest(f RelaySettleFieldsForTest) *RelaySettle {
 	return &RelaySettle{attemptState: f.AttemptState, claim: f.Claim, envelopeID: f.EnvelopeID, intentState: f.IntentState, updateAttempt: f.UpdateAttempt}
 }
 
-func NewResolvedMentionForTest(f ResolvedMentionFieldsForTest) *ResolvedMention {
-	return &ResolvedMention{Delivery: f.Delivery, ResolveError: f.ResolveError, SessionID: f.SessionID, Target: f.Target, attemptSessionID: f.AttemptSessionID, redirect: f.Redirect}
-}
-
-const PossiblySentSupersededTextForTest = possiblySentSupersededText
+const ReceiptTimeoutTextForTest = receiptTimeoutText
 
 func RelaySettleAttemptStateForTest(v *RelaySettle) *string { return &v.attemptState }
 
@@ -133,5 +143,3 @@ type SessionAnswersV2ForTest = sessionAnswersV2
 const SessionAnswersWindowForTest = sessionAnswersWindow
 
 const UndeliverableMentionGoneForTest = undeliverableMentionGone
-
-const UntriedSupersededTextForTest = untriedSupersededText

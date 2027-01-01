@@ -158,6 +158,7 @@ func (startup *startupState) openDatabase() {
 			index   int
 			failure string
 		}{
+			{movedPostsCopyReleasePass, "dispatch: copy the moved posts to the comment side"},
 			{workflowStepOrderReleasePass, "dispatch: fill workflow step order for the runs stored before this release"},
 			{workflowTaskAttemptKeysReleasePass, "dispatch: fill workflow task attempt keys for the attempts stored before this release"},
 		} {

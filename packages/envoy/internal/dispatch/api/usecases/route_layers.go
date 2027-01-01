@@ -11,7 +11,6 @@ import (
 
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -36,11 +35,6 @@ func (s *Server) JudgeSight(ctx context.Context, q core.Queryer, caller core.Rul
 		apiaccess.HoldListedProject(ctx, caller.Actor.Credential, caller.Viewer, caller.Project.Key())
 		return requestkit.LayerJudgement{Marked: ctx}, nil
 	}
-	if route.IDs != nil && route.IDs.Kind == "comment" {
-		if err := s.OwnerlessRefusal(ctx, q, step.Path.PathValue("id")); err != nil {
-			return requestkit.LayerJudgement{Refusal: err}, nil
-		}
-	}
 	if err := apiaccess.SightClassRefusal(route, caller.Viewer); err != nil {
 		return requestkit.LayerJudgement{Refusal: err}, nil
 	}
@@ -50,7 +44,7 @@ func (s *Server) JudgeSight(ctx context.Context, q core.Queryer, caller core.Rul
 	if (&apiaccess.Server{Server: s.Server}).SightPassesUnread(route, step.Path.PathValue("key"), caller.Actor, caller.Human, caller.Viewer, true) {
 		return requestkit.LayerJudgement{Marked: ctx}, nil
 	}
-	refusal, err := apiaccess.SightRowRefusal(ctx, q, route, step.Path, caller.Actor, caller.Viewer)
+	refusal, err := apiaccess.SightRowRefusal(ctx, q, route, step.Path, caller.Viewer)
 	return requestkit.LayerJudgement{Marked: ctx, Undecided: refusal != nil}, err
 }
 
@@ -189,9 +183,9 @@ func (s *Server) stepTargetHeld(ctx context.Context, q core.Queryer, of routing.
 	case routing.ProjectPathAsk:
 		return s.AskReads().In(q).Held(ctx, value)
 	case routing.ProjectPathComment:
-		return conversationkit.HeldV2(ctx, q, value, "comment", conversations.CommentHeldSQL)
+		return conversationkit.HeldV2(ctx, q, value, "comment", core.CommentHeldSQL)
 	case routing.ProjectPathMessage:
-		return conversationkit.HeldV2(ctx, q, value, "message", conversationkit.MessageHeldSQL)
+		return conversationkit.HeldV2(ctx, q, value, "message", core.CommentHeldSQL)
 	case routing.ProjectPathResult:
 		return conversationkit.HeldV2(ctx, q, value, "check result", apiissues.ResultHeldSQL)
 	}

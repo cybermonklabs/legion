@@ -1554,8 +1554,8 @@ EOF
 First run: gh api --method POST 'repos/$repo/pulls/$pr/reviews' -f event=COMMENT -f body='$direct' -f commit_id=\"\$LEGION_REVIEW_HEAD\".
 Once GitHub accepts it, call the legion tool with op submit_review, event comment, and exact body '$posted'.
 Give no approval, request no changes, and do not call handoff_complete. Stop after the two writes."
-  dispatch_human POST "issues/$issue/messages" "$(jq -cn --arg body "$message" --arg session "$reviewer" \
-    '{body:$body,target:("session:" + $session),delivery:"steer"}')" >/dev/null
+  dispatch_human POST "issues/$issue/comments" "$(jq -cn --arg body "$message" --arg session "$reviewer" \
+    '{body:$body,mentions:[{target:("session:" + $session)}],delivery:"steer"}')" >/dev/null
   until_true 300 "GitHub to show both comment reviews on $repo#$pr" counter_reviews_visible "$pr" "$direct" "$posted"
   until_true 300 "the daemon to record the submitted review ID of $repo#$pr" \
     counter_review_recorded "$pr"

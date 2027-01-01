@@ -168,7 +168,7 @@ var (
 	windowItemUUID  = store.CanonicalUUID("split_part(split_part(e.id, '#', 1), '/', 2)")
 )
 
-var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
+var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/document/comment/ask -> table and text
   -- column); the two must stay in sync. issue reuses r.issue_title, already carried from the
   -- same issues row by kinds, rather than re-reading it. ask reads the text its search vector is
   -- built from (asks_search: the question, then ask_search_suffix's option labels and
@@ -184,7 +184,6 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
         (select f.text from file_text f where f.artifact_id = r.artifact_id and f.state = 'text'))
       when 'comment' then (select ` + refs.StatusCommentBodySQL("c.body", "c.author", searchViewer) + ` from comments c where c.id = r.id::uuid)
       when 'ask' then (select k.found_text from ` + askrows.Judged(askrows.ID, askrows.FoundText) + ` k where k.id = r.id::uuid)
-      when 'message' then (select m.body from messages m where m.id = r.id::uuid)
     end as text
   offset 0) txt on true
 `
@@ -276,10 +275,7 @@ func searchSnippetLaterals(texts string, seen int) string {
 %[3]s
 %[4]s  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
   -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's
-  -- block texts are kept per version or revision, the latest being the current text. A message
-  -- records no revisions, so it keeps no text table (refs/item_blocks.go's table map) and its
-  -- block is ranked on the excerpt its row holds, the block's head as refs.BlockExcerpt cuts it,
-  -- which an edit of the message rewrites with the block it changed.
+  -- block texts are kept per version or revision, the latest being the current text.
   left join lateral (
     select covered.block_id
       from unnest(r.covers) with ordinality as covered(block_id, ord)
@@ -294,8 +290,6 @@ func searchSnippetLaterals(texts string, seen int) string {
           when 'ask' then (select x.text from ask_block_texts x
                                  where x.ask_id = r.id::uuid and x.block_id = covered.block_id
                                  order by x.revision desc limit 1)
-          when 'message' then (select x.excerpt from message_blocks x
-                                 where x.message_id = r.id::uuid and x.block_id = covered.block_id)
         end as text
       ) block
      where %[2]s
@@ -486,17 +480,15 @@ func searchKindsCTE(arms, exclude string, seen int) string {
 const (
 	searchIssueKind = iota
 	searchDocumentKind
-	searchCommentKind
+	SearchCommentKind
 	searchAskKind
-	searchMessageKind
 )
 
 var SearchIndexedKinds = [...]string{
 	searchIssueKind:    "issue",
 	searchDocumentKind: "document",
-	searchCommentKind:  "comment",
+	SearchCommentKind:  "comment",
 	searchAskKind:      "ask",
-	searchMessageKind:  "message",
 }
 
 type SearchKinds uint8
@@ -523,7 +515,7 @@ func (k SearchKinds) versionsOn(column string) string {
 		return "true"
 	case len(read) == 0:
 		return "false"
-	case k&(1<<searchCommentKind) == 0:
+	case k&(1<<SearchCommentKind) == 0:
 		return column + " not " + strings.TrimPrefix(k.exclusion(), "kind ")
 	default:
 		return column + " in ('" + strings.Join(read, "', '") + "')"
@@ -537,7 +529,7 @@ func (k SearchKinds) candidateKinds() SearchKinds {
 	return k
 }
 
-const searchMeaningUnindexedKinds = SearchKinds(1<<searchDocumentKind | 1<<searchCommentKind)
+const searchMeaningUnindexedKinds = SearchKinds(1<<searchDocumentKind | 1<<SearchCommentKind)
 
 func (k SearchKinds) hasMeaningArm() bool {
 	return k|searchMeaningUnindexedKinds != SearchNoKind
@@ -776,10 +768,10 @@ func searchParam(number int) string {
 }
 
 var (
-	SearchRowNodeKinds = []string{"issue", "artifact", string(refs.ItemAsk), string(refs.ItemComment), string(refs.ItemMessage)}
+	SearchRowNodeKinds = []string{"issue", "artifact", string(refs.ItemAsk), string(refs.ItemComment)}
 
 	SearchRowKinds   = refs.KindsOf(SearchRowNodeKinds...)
-	searchBlockKinds = refs.KindsOf(refs.BlockNodeKind, refs.ItemAsk.BlockKind(), refs.ItemComment.BlockKind(), refs.ItemMessage.BlockKind())
+	searchBlockKinds = refs.KindsOf(refs.BlockNodeKind, refs.ItemAsk.BlockKind(), refs.ItemComment.BlockKind())
 )
 
 func searchQueryBody(keywordLegs, fused, exclude string, seen int) string {
@@ -1250,8 +1242,7 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
 ` + searchMeaningDocumentProjection
 	comment := searchMeaningCommentArm(scope, window, seen) + ",\n"
 	ask := searchMeaningAskArm(scope, window, seen)
-	message := searchMeaningMessageArm(scope, window, seen)
-	return joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask, message})
+	return joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask})
 }
 
 func joinMeaningSearchArms(kinds SearchKinds, arms [len(SearchIndexedKinds)]string) string {
@@ -1292,15 +1283,6 @@ var (
          false, ` + searchMeaningSimilarity + ` as r
     from meaning_ask_candidates where ` + searchMeaningSimilarity + ` >= $10
    order by meaning_ask_candidates.id, r desc, window_id
-),
-`
-	searchMeaningMessageProjection = `meaning_message as (
-  select distinct on (meaning_message_candidates.id) 'message' as kind, 'meaning' as list, issue_key, null::uuid, null::uuid, id::text, null::text,
-         window_id, covers,
-         issue_title, issue_status, null::text, null::text, null::text, updated_at,
-         false, ` + searchMeaningSimilarity + ` as r
-    from meaning_message_candidates where ` + searchMeaningSimilarity + ` >= $10
-   order by meaning_message_candidates.id, r desc, window_id
 ),
 `
 )
@@ -1355,7 +1337,7 @@ var searchOwnWindowDocument = searchOwnWindowKind{kind: searchDocumentKind, wind
 	blockRow: "ar", join: "\n    join artifacts ar on ar.id = l.artifact_id",
 	budget: SearchOwnWindowDocumentWindows, project: "l.owner_project"}
 
-var searchOwnWindowComment = searchOwnWindowKind{kind: searchCommentKind, windowKind: refs.ItemComment.WindowKind(), ownerKey: "'" + refs.ItemComment.WindowOwnerKey("") + "' || l.id",
+var searchOwnWindowComment = searchOwnWindowKind{kind: SearchCommentKind, windowKind: refs.ItemComment.WindowKind(), ownerKey: "'" + refs.ItemComment.WindowOwnerKey("") + "' || l.id",
 	blockKind: refs.ItemComment.BlockKind(), blockOwner: func(owner string) string { return "'" + refs.ItemComment.WindowOwnerKey("") + "' || " + owner + ".id" },
 	blockRow: "l", budget: SearchOwnWindowCommentWindows,
 	project: "coalesce((select ci.project_key from issues ci where ci.key = l.issue_key), l.owner_project)"}
@@ -1410,7 +1392,7 @@ func searchOwnWindowLegName(own searchOwnWindowKind) string {
 func searchOwnWindowLeg(own searchOwnWindowKind, credential, found string, extra []string) string {
 	name, windowKind, ownerKey, join := searchOwnWindowLegName(own), own.windowKind, own.ownerKey, own.join
 	visibleText := ""
-	if own.kind == searchCommentKind {
+	if own.kind == SearchCommentKind {
 		visibleText = ` and not case when ` + refs.ViewerHidesProjectsSQL(searchViewer) + ` then exists (
        select from comments comment_source where comment_source.id = ` + store.CanonicalUUID("l.id") + `
          and ` + refs.StatusCommentAuthorSQL("comment_source.author") + `
@@ -1508,7 +1490,7 @@ meaning_comment as (
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
-   where ` + searchMeaningSimilarity + ` >= $10 and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") +
+   where ` + searchMeaningSimilarity + ` >= $10 and ` + core.SearchCommentOwned("c") + ` and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") +
 		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
    order by c.id, r desc, meaning_comment_candidates.window_id
 )`
@@ -1528,7 +1510,7 @@ func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindo
     left join projects p on p.key = a.project_key, q
    where e.kind = 'comment_block' and e.embedding is not null and e.model = $11` +
 		scope.candidateProject(searchMeaningCommentProject) + `
-     and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") + `
+     and ` + core.SearchCommentOwned("c") + ` and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") + `
      and ` + refs.VisibleKind("comment", "c.id::text", searchParam(seen)) +
 		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
    order by distance
@@ -2536,8 +2518,6 @@ func searchHref(kind string, owner model.SearchOwner, artifact *model.SearchArti
 			return documentHref + "#b-" + text.EncodeBlockID(*blockID)
 		}
 		return documentHref + "?ask=" + url.QueryEscape(id)
-	case "message":
-		return issueHref + "/messages/" + id
 	default:
 		return ""
 	}

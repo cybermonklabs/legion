@@ -89,6 +89,8 @@ const DocumentSocketPatternForTest = DocumentSocketPattern
 
 var ErrNoRequestViewerForTest = ErrNoRequestViewer
 
+var ErrRequestKeyTakenOverForTest = ErrRequestKeyTakenOver
+
 var ErrViewerCallerMismatchForTest = errViewerCallerMismatch
 
 var EventDisplayTextsForTest = eventDisplayTexts

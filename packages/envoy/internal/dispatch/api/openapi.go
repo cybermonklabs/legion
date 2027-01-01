@@ -950,9 +950,6 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 				codes = append(codes, notFound)
 			}
 		}
-		if ids.Kind == "comment" {
-			codes = append(codes, apicode.ThreadForbidden)
-		}
 	}
 	switch p.Sight {
 	case routing.SightProjectSettings:

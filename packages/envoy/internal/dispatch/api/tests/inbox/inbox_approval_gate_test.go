@@ -240,11 +240,11 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 			}
 		}
 		readPage("/api/v2/me/inbox?waiting_on=anyone", "question", "approval")
-		readPage("/api/v2/me/threads?state=inbox", "ask", "comment", "message")
+		readPage("/api/v2/me/threads?state=inbox", "ask", "comment")
 		if got := testserver.DismissV2(t, handler, database, "alice", threads...); got != len(threads) {
 			t.Fatalf("dismissed %d threads, want %d", got, len(threads))
 		}
-		readPage("/api/v2/me/threads?state=dismissed", "ask", "comment", "message")
+		readPage("/api/v2/me/threads?state=dismissed", "ask", "comment")
 		if got := apitest.RestoreV2(t, handler, "alice", threads...); got != len(threads) {
 			t.Fatalf("restored %d threads, want %d", got, len(threads))
 		}

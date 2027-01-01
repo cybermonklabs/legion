@@ -116,8 +116,8 @@ func TestAStatusCloseAnInstallOvertakesReadsItsChecksAgain(t *testing.T) {
 			if closed := rig.Events(t, "issue.closed"); closed != 0 || rig.Status(t) == "done" {
 				t.Fatalf("%d issue.closed events are stored, status %s; want none and an open issue", closed, rig.Status(t))
 			}
-			if reasons := apitest.CountRows(t, rig.Database, `select count(*) from messages where issue_key = $1`, rig.Issue); reasons != 0 {
-				t.Fatalf("the refused close stored %d messages, want none", reasons)
+			if reasons := apitest.CountRows(t, rig.Database, `select count(*) from comments where issue_key = $1 and author->>'kind' <> 'system'`, rig.Issue); reasons != 0 {
+				t.Fatalf("the refused close stored %d comments, want none", reasons)
 			}
 		})
 	}
@@ -275,9 +275,9 @@ func TestAStatesReasonAnInstallOvertakesIsJudgedAgain(t *testing.T) {
 		if checks.Load() == 0 {
 			t.Fatal("the state write reached no commit, so no install overtook it")
 		}
-		messages := apitest.CountRows(t, database, `select count(*) from messages where issue_key = $1`, issue)
-		if after := apitest.CountRows(t, database, `select count(*) from events where issue_key = $1`, issue); messages != 0 || after != before {
-			t.Fatalf("the refused state write left %d messages and %d events, want none and %d", messages, after, before)
+		comments := apitest.CountRows(t, database, `select count(*) from comments where issue_key = $1`, issue)
+		if after := apitest.CountRows(t, database, `select count(*) from events where issue_key = $1`, issue); comments != 0 || after != before {
+			t.Fatalf("the refused state write left %d comments and %d events, want none and %d", comments, after, before)
 		}
 	})
 	t.Run("a reason that the installed schema takes", func(t *testing.T) {
@@ -299,8 +299,8 @@ func TestAStatesReasonAnInstallOvertakesIsJudgedAgain(t *testing.T) {
 		if attempts != 2 {
 			t.Fatalf("the state write was judged %d times, want 2", attempts)
 		}
-		if stored := apitest.CountRows(t, tour.Database, `select count(*) from messages where issue_key = $1 and body like '%A newly waiting question.%'`, issue); stored != 1 {
-			t.Fatalf("%d messages hold the reason, want 1", stored)
+		if stored := apitest.CountRows(t, tour.Database, `select count(*) from comments where issue_key = $1 and body like '%A newly waiting question.%'`, issue); stored != 1 {
+			t.Fatalf("%d comments hold the reason, want 1", stored)
 		}
 	})
 }

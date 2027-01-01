@@ -177,7 +177,7 @@ export async function seedEveryField(): Promise<{
     issueKey: mirrorIssue.key,
     priority: "none",
     project: "MIRROR",
-    type: "message",
+    type: "comment",
     urgency: "none",
   });
 

@@ -88,7 +88,7 @@ func SearchKeywordListUnseen(probe string) string {
 
 const SearchKeywordListUncutText = 131072
 
-var SearchKeywordListOneText = []string{"comment", "ask", "message"}
+var SearchKeywordListOneText = []string{"comment", "ask"}
 
 type SearchKeywordListSources struct {
 	Scans         []string `json:"-" dispatch:"private"`

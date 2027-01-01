@@ -131,7 +131,6 @@ type RouteRow struct {
 	ResultsScope            bool
 	DeploysScope            bool
 	TargetsPathIssue        bool
-	SendsOnLaterPost        bool
 	OutsideTeam             routing.OutsideTeam
 
 	CLI        []routing.CLIBinding
@@ -141,6 +140,7 @@ type RouteRow struct {
 	BodyLimit              routing.BodyLimit
 	RefusesClosedOwner     bool
 	NoRequestKey           bool
+	SessionOwnsKey         bool
 	RequiresRequestKey     bool
 	NoWriteRecipients      bool
 	NoSession              bool

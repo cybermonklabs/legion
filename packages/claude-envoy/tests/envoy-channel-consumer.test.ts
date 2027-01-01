@@ -401,6 +401,7 @@ it("bridge mode answers done for a delivery this server's Stop withdrew, and rec
       router: (state, reply, taken) =>
         createUserTurnRouter({
           ...NO_TRANSCRIPT,
+          tell: () => undefined,
           state,
           reply,
           taken,
@@ -515,6 +516,7 @@ test("a Send whose take Dispatch refuses because a Stop of this session withdrew
       ) =>
         createUserTurnRouter({
           ...NO_TRANSCRIPT,
+          tell: () => undefined,
           ...(records === undefined ? {} : { records }),
           state,
           reply,
@@ -651,6 +653,7 @@ async function openWaiting(input: {
       router: (state, reply, taken) =>
         createUserTurnRouter({
           ...NO_TRANSCRIPT,
+          tell: () => undefined,
           state,
           reply,
           taken,

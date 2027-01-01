@@ -9,6 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 )
 
+type IssueMessageResponse struct {
+	ShapedMessage `dispatch:"private"`
+	People        []string `json:"people,omitempty"`
+}
+
 func PersonMentionRefusal(unknown *string) error {
 	if unknown != nil {
 		return Errorf(apicode.MentionInput, "person %q has not signed in", *unknown)

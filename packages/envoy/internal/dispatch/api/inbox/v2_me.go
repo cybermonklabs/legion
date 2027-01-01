@@ -200,15 +200,12 @@ func markTargetID(kind, id string) string {
 var (
 	threadHeldSQL = `
 		select exists (select 1 from ` + askrows.Judged(askrows.ID) + ` a where a.id = $1)
-		    or exists (select 1 from comments where id = $1 and ask_id is null and reply_to is null)
-		    or exists (select 1 from messages where id = $1 and in_reply_to is null)`
+		    or exists (select 1 from comments where id = $1 and ask_id is null and reply_to is null)`
 	threadSeenSQL = `
 		select exists (select 1 from ` + askrows.Seen("$2", askrows.ID) + ` a where a.id = $1)
 		    or exists (select 1 from comments c where c.id = $1 and c.ask_id is null and c.reply_to is null
-		         and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + `)
-		    or exists (select 1 from messages m where m.id = $1 and m.in_reply_to is null
-		         and ` + access.ConversationClause("m", "$2") + `)`
-	messageSeenSQL = `select exists (select 1 from messages m where m.id = $1 and ` + core.MarkedMessageSeen("m", "$2") + `)`
+		         and ` + access.ConversationClause("c", "$2") + `)`
+	messageSeenSQL = `select exists (select 1 from comments c where c.id = $1 and ` + core.MarkedMessageSeen("c", "$2") + `)`
 )
 
 func (s *Server) requireThreadV2(w http.ResponseWriter, r *http.Request, id string) bool {
@@ -218,7 +215,7 @@ func (s *Server) requireThreadV2(w http.ResponseWriter, r *http.Request, id stri
 }
 
 func (s *Server) requireMarkedMessage(w http.ResponseWriter, r *http.Request, id string) bool {
-	statement, viewer := core.HeldStatement(r.Context(), conversationkit.MessageHeldSQL, messageSeenSQL)
+	statement, viewer := core.HeldStatement(r.Context(), core.CommentHeldSQL, messageSeenSQL)
 	return s.requireSeen(w, r, id, "message", statement, conversationkit.MissingMessageV2(id), viewer)
 }
 
@@ -1040,10 +1037,10 @@ func (s *Server) marksPage(ctx context.Context, actor model.Actor, kind string, 
 
 var storedMarksOf = map[string]storedMarks{
 	"message": {
-		rows: `select r.message_id::text, r.dismissed_at from user_agent_thread_dismissed r
-		where r.login = $1 and ($2::text is null or r.message_id::text = $2)`,
-		seen:  `exists (select 1 from messages marked where marked.id = r.message_id and ` + access.ConversationClause("marked", "$3") + ` offset 0)`,
-		order: ` order by r.message_id`,
+		rows: `select r.comment_id::text, r.dismissed_at from user_agent_comment_thread_dismissed r
+		where r.login = $1 and ($2::text is null or r.comment_id::text = $2)`,
+		seen:  `exists (select 1 from comments marked where marked.id = r.comment_id and ` + access.ConversationClause("marked", "$3") + ` offset 0)`,
+		order: ` order by r.comment_id`,
 	},
 }
 

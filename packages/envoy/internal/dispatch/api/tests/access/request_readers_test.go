@@ -53,6 +53,7 @@ func TestTheOriginsLayerAsksByEachKeptReader(t *testing.T) {
 				{path: "/api/v1/inbox", said: "Which way?"},
 				{path: "/api/v2/asks", said: "Which way?"},
 				{path: "/api/v1/asks/open?project=" + apitest.BrokerTestProject, said: "Which way?"},
+				{path: "/api/v2/agents/" + agentOfOpen + "/comments", said: "The quay is dry."},
 				{path: "/api/v2/issues/" + issue + "/comment-threads", said: "The quay is dry.", compressed: true},
 			} {
 				t.Run(read.path, func(t *testing.T) {
@@ -150,6 +151,11 @@ func seedTheAgentOfTwoProjects(t *testing.T, rig *testserver.PrivateProjectRig) 
 	apitest.RequireTaken(t, "the reader starts a thread", root, http.StatusCreated)
 	thread := apitest.DecodeBody[model.Comment](t, root).ID
 	testserver.CreatedID(t, rig.Send(t, agentOfBoth, http.MethodPost, issue+"/comments", map[string]any{"body": "The quay is dry.", "reply_to": thread, "actor": agent}))
+	apitest.SeedExec(t, rig.Database, "the project that the agent of the thread worked in", `insert into session_projects (session_id, project_key) values ($1, $2)`,
+		agentOfOpen, apitest.BrokerTestProject)
+	apitest.SeedExec(t, rig.Database, "the thread went to that agent", `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+		values ($1::uuid, 'session:' || $2, 1, 'btw', $2, 'sent')`, thread, agentOfOpen)
 	ask := testserver.CreatedID(t, rig.Send(t, agentOfBoth, http.MethodPost, issue+"/asks", map[string]any{"question": "Which way?", "asked_of": apitest.SnapshotReader, "actor": agent}))
 	reply := testserver.CreatedID(t, rig.Send(t, agentOfBoth, http.MethodPost, issue+"/comments", map[string]any{"body": "The left one is shorter.", "ask_id": ask, "actor": agent}))
 	apitest.SeedExec(t, rig.Database, "a delivery of the reply fails", `

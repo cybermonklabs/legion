@@ -306,6 +306,26 @@ func WithheldIssueKeys(ctx context.Context, q store.Queryer, keys []string) func
 	return func(key string) bool { return err != nil || hidden[key] }
 }
 
+func DirectPostIDs(ctx context.Context, q store.Queryer, ids []string) (map[string]bool, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `select c.id::text from comments c
+		where c.id = any($1::uuid[]) and c.issue_key is null and c.artifact_id is null`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read which references are direct posts: %w", err)
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which references are direct posts: %w", err)
+	}
+	direct := make(map[string]bool, len(found))
+	for _, id := range found {
+		direct[id] = true
+	}
+	return direct, nil
+}
+
 func ReferenceSeen(ctx context.Context) func(project string) bool {
 	viewer, held := ViewerFrom(ctx)
 	if !held || access.SeesEveryRow(viewer) {
@@ -388,7 +408,7 @@ var SightRows = map[routing.ProjectPath]sightRow{
 	routing.ProjectPathArtifact: {value: "id", Kind: "artifact", Code: apicode.ArtifactNotFound, Noun: "document"},
 	routing.ProjectPathAsk:      {value: "id", Kind: "ask", Code: apicode.NotFound, Noun: "ask"},
 	routing.ProjectPathComment:  {value: "id", Kind: "comment", Code: apicode.CommentNotFound, Noun: "comment"},
-	routing.ProjectPathMessage:  {value: "id", Kind: "message", Code: apicode.MessageNotFound, Noun: "message"},
+	routing.ProjectPathMessage:  {value: "id", Kind: "comment", Code: apicode.MessageNotFound, Noun: "message"},
 	routing.ProjectPathSession:  {value: "session_id", Code: apicode.NotFound, Noun: "session"},
 	routing.ProjectPathResult:   {value: "id", Code: apicode.ResultNotFound, Noun: "result"},
 }
@@ -397,11 +417,9 @@ var (
 	sightIssueStatement    = `select ` + access.IssueProjectClause("i.key", "$2") + ` from issues i where i.key = $1`
 	sightProjectStatement  = `select ` + access.ProjectClause("p.key", "$2") + ` from projects p where p.key = btrim($1, E' \t\n\r\f\v')`
 	sightArtifactStatement = `select ` + access.DocumentClause("a", "$2") + ` from artifacts a where a.id = $1`
-	sightCommentStatement  = `select ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` from comments c where c.id = $1`
-	sightMessageStatement  = `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`
+	sightCommentStatement  = `select ` + access.CommentClause("c", access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2"), "$2") + ` from comments c where c.id = $1`
 	sightSessionStatement  = `select ` + access.PartyClause(`array['session:' || $1::text]`, "$2")
-
-	sightResultStatement = `select ` + access.ResultClause("c", "$2") + ` from check_results c where c.id = $1`
+	sightResultStatement   = `select ` + access.ResultClause("c", "$2") + ` from check_results c where c.id = $1`
 )
 
 type sightRow struct {
@@ -437,10 +455,8 @@ func ReadSightRow(ctx context.Context, q store.Queryer, of routing.ProjectPath, 
 		row = q.QueryRow(ctx, sightArtifactStatement, value, visibility)
 	case routing.ProjectPathAsk:
 		row = q.QueryRow(ctx, seenAskStatement, value, visibility)
-	case routing.ProjectPathComment:
+	case routing.ProjectPathComment, routing.ProjectPathMessage:
 		row = q.QueryRow(ctx, sightCommentStatement, value, visibility)
-	case routing.ProjectPathMessage:
-		row = q.QueryRow(ctx, sightMessageStatement, value, visibility)
 	case routing.ProjectPathSession:
 		row = q.QueryRow(ctx, sightSessionStatement, value, visibility)
 	case routing.ProjectPathResult:
