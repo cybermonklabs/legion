@@ -39,7 +39,7 @@ async function withFixture(profile: Profile, run: (fixture: Fixture) => Promise<
   const spawn = Bun.spawn;
   const launch = spyOn(Bun, "spawn").mockImplementation((...args) => {
     const [command, options] = args;
-    if (Array.isArray(command) && command[5] === judgeWorker && typeof options === "object") {
+    if (Array.isArray(command) && command[1] === judgeWorker && typeof options === "object") {
       return Reflect.apply(spawn, Bun, [command, { ...options, env: { ...process.env } }]);
     }
     return Reflect.apply(spawn, Bun, args);
