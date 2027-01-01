@@ -86,17 +86,17 @@ without a controller until someone runs the command again.
 Under `controller: daemon` the daemon launches it and relaunches it when it dies, as a pod in the
 cluster or a pane under tmux.
 A person reaches it through Dispatch.
-The daemon wakes it when something needs a judgment no tree owns:
+The daemon starts no controller turn for the project's work: no timer, free admission slot, `legion` label, escalation or failed architect wakes it.
+A person's `legion` label on a `triage` issue is queued by the daemon, and the issue moves to `todo` without the controller.
+Dispatch's controller feed brings the controller its only automatic work:
 
-- a `triage` issue labelled `legion` by an agent session, to admit, park or leave to you (a
-  person's label is queued by the daemon: the issue moves to `todo` without the controller);
-- a tree its own architect escalated, or one whose architect ran out of launches.
+- a new issue in the project, which it triages by setting the issue's labels and priority;
+- an issue of the project closed;
+- a priority change that touches the project, after which it ranks each issue the change affects by the highest priority that Dispatch shows the issue advances.
 
-The daemon also wakes it when an admission slot frees and on a timer, every
-`controller_wake_interval_seconds` (an hour by default), and on its first turn of each UTC day the
-controller posts a report on what Legion finished, closed and is running. A free
-slot is never a reason for the controller to take an issue: it takes only what a person hands over
-and the clear defects Legion's agents report.
+After a new issue or a close, it admits the highest-ranked eligible issue still waiting where an admission slot is free.
+Dispatch writes the feed only where its `DISPATCH_CONTROLLER_FEED_WRITES` is on.
+People and agents can also message the controller.
 
 No Legion agent files an issue for a problem it finds outside its own issue. The agent fixes a
 defect with a clear fix itself, in a separate pull request of its tree, from the repository's
@@ -292,8 +292,8 @@ The daemon takes its slot back and puts the issue in the waiting line within its
 When the daemon sees the wait end, the issue can take a free slot again.
 It waits behind earlier bands and ahead of the new starts in its own band.
 The daemon sees a blocker in the same project close as a live event.
-It sees a blocker in another project close only at its periodic turn's re-read:
-the first turn comes about a minute after the daemon starts,
+It sees a blocker in another project close only at its periodic pass's re-read:
+the first pass comes about a minute after the daemon starts,
 then one every `controller_wake_interval_seconds`, an hour by default.
 
 A phase worker's declared wait releases the issue's slot only when every step that takes work has a standing wait.
