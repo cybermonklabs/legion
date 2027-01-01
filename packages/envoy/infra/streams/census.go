@@ -274,7 +274,8 @@ var ErrNotConverted = errors.New("the census runs only after convert")
 // such a stream before any held command runs (the writer hold's ReadProtectedStreams), naming how
 // to remove the setting before the hold, so under a hold the census never meets one. A declared or
 // retained stream that is sealed, or allows message schedules or a per-message TTL its declaration
-// does not (the notification stream's under in.Settings.NotificationsAllowMsgTTL alone), settings
+// does not (the notification stream's under in.Settings.NotificationsAllowMsgTTL, and fan-out's rows
+// store's, alone do), settings
 // nats-server cannot turn off, fails the census naming the setting, and it stops: the hold's
 // window restores that stream from its backup. Every listing it relies on runs inside
 // in.MetaBarrier, and the census decides and changes nothing until that barrier and its listings
@@ -452,8 +453,9 @@ func requireConverted(ctx context.Context, in CensusInput) error {
 }
 
 // unswitchable names the first setting of info's stream nats-server cannot turn off once it is on
-// and stream, its declaration, does not carry, and is empty for none: only a declaration of the
-// notification stream under Settings.NotificationsAllowMsgTTL carries one, a per-message TTL.
+// and stream, its declaration, does not carry, and is empty for none: only the declarations of the
+// notification stream under Settings.NotificationsAllowMsgTTL and of fan-out's rows store carry one,
+// a per-message TTL.
 func unswitchable(stream streamset.Stream, info streamset.Info) string {
 	switch {
 	case info.Config.Sealed:

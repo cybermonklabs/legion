@@ -3,7 +3,8 @@ body: |-
   `envoy-infra streams check`, `streams update` and `streams census` take
   `--notifications-allow-msg-ttl`, defaulting to `ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL`. With it
   `true`, `streams update` allows per-message TTL on `ENVOY_NOTIFICATIONS`, and the census and
-  `streams check` accept it there and on no other stream.
+  `streams check` accept it there. They accept it on no other stream than `KV_envoy_fanout`, which
+  allows it under either setting.
 time: 2026-12-22T22:25:00Z
 custom:
     Issue: pr6707

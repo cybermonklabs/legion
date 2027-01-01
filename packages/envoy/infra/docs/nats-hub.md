@@ -2483,6 +2483,12 @@ When cloud webhook intake is enabled, webhook listeners in `CLIENTS` use
 the [cloud intake provisioning steps](../../deploy/README.md#cloud-webhook-intake)
 from the account that owns the bucket.
 
+Three stores wait for the hub's accounts: `KV_envoy_session_records`, `KV_envoy_fanout` and
+`KV_envoy_fanout_liveness`. Only `envoy-infra topology apply` makes them, since it asks the hub
+whether it has accounts. On a hub without one of them, `envoy-infra streams check` does not report it
+and `streams update` does not make it. Use `envoy-infra topology check` to find one that a hub with
+accounts lacks.
+
 `CATCHUP_STORE`, the read service's storage account, has no JetStream.
 A supplied `CatchupStorageCalls` row creates a same-name service import from the target store's account.
 Its own store, `KV_envoy_session_records`, sits in `JETSTREAM` at the first hold and in `STORE` at the containment cut, with no storage route into `CLIENTS`.

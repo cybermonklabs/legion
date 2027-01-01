@@ -613,7 +613,8 @@ func TestStreamsUpdateMakesNoCopiedBucket(t *testing.T) {
 }
 
 // Under ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL update allows per-message TTL on a notification stream
-// made without it, keeping its Limits retention, and no other stream; a second update under the
+// made without it, keeping its Limits retention, and on no other stream than fan-out's rows store,
+// whose row declares it; a second update under the
 // setting finds the notification stream as declared. Control: an update whose settings leave it
 // off then stops on the notification stream, naming allow_msg_ttl, a setting it cannot turn off.
 func TestStreamsUpdateAllowsMessageTTLOnTheNotificationStreamOnlyUnderTheSetting(t *testing.T) {
@@ -635,7 +636,7 @@ func TestStreamsUpdateAllowsMessageTTLOnTheNotificationStreamOnlyUnderTheSetting
 		}
 		info, err := h.js.StreamInfo(stream.Name)
 		require.NoError(t, err, "%s", stream.Name)
-		require.Equal(t, stream.Name == bus.Stream, info.Config.AllowMsgTTL, "%s's allow_msg_ttl after the update", stream.Name)
+		require.Equal(t, stream.Name == bus.Stream || stream.Name == "KV_envoy_fanout", info.Config.AllowMsgTTL, "%s's allow_msg_ttl after the update", stream.Name)
 		if stream.Name == bus.Stream {
 			require.Equal(t, natsgo.LimitsPolicy, info.Config.Retention)
 		}
@@ -693,11 +694,13 @@ func TestStreamsCheckAsksNoInfoOfAMissingStream(t *testing.T) {
 	require.Positive(t, asked, "check asked no info at all, so the rule above read nothing")
 }
 
-// The webhook repeat guard's bucket is an opt-in store. On a hub without it check is clean and update
-// sends no write. Where the hub holds it, check reports its lowered byte limit, and update raises it
-// with one write.
+// The topology Job alone makes the webhook repeat guard's bucket, which a hub holds only where its
+// operator asked for it, and the three stores that wait for the hub's accounts: the session records
+// and fan-out's two. On a hub with no accounts and without the four, check is clean and update sends
+// no write. Where the hub holds them, check reports each one's lowered byte limit, and update raises
+// each with one write.
 func TestStreamsMakeNoOptInStoreAndUpdateOneTheHubHolds(t *testing.T) {
-	const handled = "KV_" + topology.WebhookHandledBucket
+	optIn := []string{"KV_" + topology.WebhookHandledBucket, "KV_" + topology.SessionRecordsBucket, "KV_envoy_fanout", "KV_" + topology.FanoutLivenessBucket}
 	check, update := natsgrant.ForCallout(natsgrant.Measure()), natsgrant.Operator(natsgrant.OperatorPhaseHeld)
 	setUp := func(t *testing.T, grant natsgrant.Permissions, held bool) *hub {
 		t.Helper()
@@ -707,30 +710,38 @@ func TestStreamsMakeNoOptInStoreAndUpdateOneTheHubHolds(t *testing.T) {
 		require.True(t, ok)
 		_, err := h.js.AddStream(&measure.Config)
 		require.NoError(t, err)
-		require.NoError(t, h.js.DeleteStream(handled))
-		if held {
-			lowered := topology.WebhookHandledConfig(1)
-			lowered.MaxBytes = 1 << 30
-			_, err := h.js.CreateKeyValue(lowered)
+		for _, name := range optIn {
+			if !held {
+				require.NoError(t, h.js.DeleteStream(name))
+				continue
+			}
+			info, err := h.js.StreamInfo(name)
 			require.NoError(t, err)
+			lowered := info.Config
+			lowered.MaxBytes /= 2
+			_, err = h.js.UpdateStream(&lowered)
+			require.NoError(t, err, "lower the byte limit of %s", name)
 		}
 		h.writes.Take(t)
 		return h
 	}
-	t.Run("check of a hub without it", func(t *testing.T) {
+	t.Run("check of a hub without them", func(t *testing.T) {
 		t.Parallel()
 		h := setUp(t, check, false)
 		report := streams.Check(t.Context(), h.connect(t, measureInbox, nil), streamset.Settings{})
 		require.Equal(t, []string{"CLEAN"}, report.Lines())
 	})
-	t.Run("check of a hub with it", func(t *testing.T) {
+	t.Run("check of a hub with them", func(t *testing.T) {
 		t.Parallel()
 		h := setUp(t, check, true)
 		report := streams.Check(t.Context(), h.connect(t, measureInbox, nil), streamset.Settings{})
 		require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
-		requireFinding(t, report.Failures, handled, "", "max_bytes")
+		require.Len(t, report.Failures, len(optIn), "%v", report.Lines())
+		for _, name := range optIn {
+			requireFinding(t, report.Failures, name, "", "max_bytes")
+		}
 	})
-	t.Run("update of a hub without it", func(t *testing.T) {
+	t.Run("update of a hub without them", func(t *testing.T) {
 		t.Parallel()
 		h := setUp(t, update, false)
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
@@ -739,10 +750,12 @@ func TestStreamsMakeNoOptInStoreAndUpdateOneTheHubHolds(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, []string{"CLEAN"}, report.Lines())
 		require.Empty(t, h.writes.Take(t))
-		_, err = h.js.StreamInfo(handled)
-		require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "update made the opt-in store")
+		for _, name := range optIn {
+			_, err = h.js.StreamInfo(name)
+			require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "update made %s", name)
+		}
 	})
-	t.Run("update of a hub with it", func(t *testing.T) {
+	t.Run("update of a hub with them", func(t *testing.T) {
 		t.Parallel()
 		h := setUp(t, update, true)
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
@@ -750,10 +763,16 @@ func TestStreamsMakeNoOptInStoreAndUpdateOneTheHubHolds(t *testing.T) {
 		report, err := streams.Update(ctx, h.connect(t, operatorInbox, nil), streamset.Settings{}, phase(natsgrant.OperatorPhaseHeld))
 		require.NoError(t, err)
 		require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
-		require.Equal(t, []string{"$JS.API.STREAM.UPDATE." + handled}, h.writes.Take(t))
-		info, err := h.js.StreamInfo(handled)
-		require.NoError(t, err)
-		require.Equal(t, int64(topology.WebhookHandledMaxBytes), info.Config.MaxBytes)
+		var updates []string
+		for _, name := range optIn {
+			updates = append(updates, "$JS.API.STREAM.UPDATE."+name)
+			declared, ok := streamset.Find(streamset.Declared(streamset.Settings{}), name)
+			require.True(t, ok)
+			info, err := h.js.StreamInfo(name)
+			require.NoError(t, err)
+			require.Equal(t, declared.Config.MaxBytes, info.Config.MaxBytes, "%s's byte limit after the update", name)
+		}
+		require.Equal(t, updates, h.writes.Take(t))
 	})
 }
 
