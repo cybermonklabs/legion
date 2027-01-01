@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
@@ -242,7 +243,7 @@ func (s *Server) resolveNamedCheckPin(ctx context.Context, q core.Queryer, check
 
 const resultIndexWait = time.Second
 
-func withResultIndexRetry[T any](ctx context.Context, s *core.Server, waited *bool, read func() (T, error)) (T, error) {
+func withResultIndexRetry[T any](ctx context.Context, s *apiMoveCore.Server, waited *bool, read func() (T, error)) (T, error) {
 	result, err := read()
 	refusal, ok := err.(*apicode.Refused)
 	if !ok || refusal.Code != apicode.BlockIndexOwed || *waited {

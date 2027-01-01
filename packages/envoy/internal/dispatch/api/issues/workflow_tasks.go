@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 
@@ -797,10 +798,10 @@ func validateMergerReturn(workflow *workflowstore.TaskWorkflow, attempt *workflo
 }
 
 type taskReportWrite struct {
-	core.TaskDecision `dispatch:"private"`
-	workflow          *workflowstore.TaskWorkflow
-	attempt           *workflowstore.TaskAttempt
-	historical        bool
+	apiMoveCore.TaskDecision `dispatch:"private"`
+	workflow                 *workflowstore.TaskWorkflow
+	attempt                  *workflowstore.TaskAttempt
+	historical               bool
 }
 
 func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts report.Facts) (*taskReportWrite, error) {

@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -106,9 +106,9 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 					t.Fatal(err)
 				}
 				w := snapshot.TaskWorkflow
-				evidence := *apidelivery.NewTaskGateResultForTest(apidelivery.TaskGateResultFieldsForTest{Snapshot: w, SourceTask: "deliver", Carried: []string{receipt.ID},
+				evidence := *apiMoveDelivery.NewTaskGateResultForTest(apiMoveDelivery.TaskGateResultFieldsForTest{Snapshot: w, SourceTask: "deliver", Carried: []string{receipt.ID},
 					Basis: w.EvidenceBasis(repo, 42, []string{receipt.ID})})
-				if err := apidelivery.GateReaderRecordTaskCarryForTest(gate, ctx, source.Issue.Key, repo, 42, base, actual, evidence, true); err != nil {
+				if err := apiMoveDelivery.GateReaderRecordTaskCarryForTest(gate, ctx, source.Issue.Key, repo, 42, base, actual, evidence, true); err != nil {
 					t.Fatalf("record the original report's checked head at the protected base: %v", err)
 				}
 			}

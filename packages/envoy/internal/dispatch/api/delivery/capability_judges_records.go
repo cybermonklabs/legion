@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	apiMoveContext "context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
@@ -9,8 +10,8 @@ import (
 )
 
 var (
-	_ = core.DeclareCapabilityJudge("POST /api/v2/deploys", func(s *core.Server, arg0 context.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&Server{Server: s}).judgeDeploy(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("POST /api/v2/deploys", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&Server{Server: apiMoveServer}).judgeDeploy(arg0, arg1, arg2, arg3)
 	})
 )
 

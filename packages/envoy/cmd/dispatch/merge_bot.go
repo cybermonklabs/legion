@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -49,7 +49,7 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 }
 
 func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, deps core.Deps, worker *conflicts.Client, writer mergeBotWriter) *mergebot.Bot {
-	gate := apidelivery.NewGateReader(deps, worker)
+	gate := apiMoveDelivery.NewGateReader(deps, worker)
 	records := mergebotstore.New(pool).WithEvents(deps.Events)
 	reads := mergebotgithub.New(gitHub)
 	if writer.grants != nil {
@@ -73,7 +73,7 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		Results:       gate.ResultsAt,
 		Log:           slog.Default(),
 		Tokens:        mergeBotTokens{writer: writer},
-		Teller:        apidelivery.NewMergeBotTeller(deps),
+		Teller:        apiMoveDelivery.NewMergeBotTeller(deps),
 		Writes:        mergebotgithub.NewLandWrites(writer.gitHub, pool, writer),
 	}
 	if worker != nil {
