@@ -143,10 +143,6 @@ function pressesName(target: EventTarget | null): boolean {
   );
 }
 
-function selecting(): boolean {
-  return (window.getSelection()?.toString() ?? "") !== "";
-}
-
 function useNamePress(open: (() => void) | undefined): {
   onClick?: (event: MouseEvent<HTMLElement>) => void;
   onPointerDown?: (event: PointerEvent<HTMLElement>) => void;
@@ -158,7 +154,7 @@ function useNamePress(open: (() => void) | undefined): {
   if (open === undefined) return {};
   return {
     onClick: (event) => {
-      if (event.detail !== 0 || !pressesName(event.target) || selecting()) return;
+      if (event.detail !== 0 || !pressesName(event.target)) return;
       latest.current?.();
     },
     onPointerDown: (event) => {
@@ -573,12 +569,6 @@ export function FoldRow({
 
 const HOLDS_UP = 3;
 
-function saysSame(undated: Undated | undefined, waits: Waits): boolean {
-  if (undated === undefined || waits.more > 0) return false;
-  if (undated.kind === "itself") return false;
-  return (undated.kind === "circle" ? undated.next : undated.cause) === waits.need;
-}
-
 function RunMark({
   lane,
   look,
@@ -682,8 +672,7 @@ export function TaskRow({
   const noDate =
     date === undefined && undated !== undefined ? undatedWords(undated, frame.names) : undefined;
   const name = frame.names.get(task.key);
-  const waitsName =
-    waits === undefined || saysSame(undated, waits) ? undefined : frame.names.get(waits.need)?.name;
+  const waitsName = waits === undefined ? undefined : frame.names.get(waits.need)?.name;
   const needRows = needs.flatMap((key) => {
     const need = frame.names.get(key)?.name;
     return need === undefined ? [] : [{ key, name: TIMELINE_WORDS.need(need) }];
