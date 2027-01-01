@@ -35,7 +35,7 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/accountgatetest"
 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
 	"github.com/sjawhar/envoy/infra/internal/natschart"
-	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/infra/provider"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsproof"
 )
@@ -127,7 +127,7 @@ func (a *jobsAPI) runJobs(r *http.Request, dir string) {
 
 func serveEnvoyInfra(t *testing.T) (port int) {
 	t.Helper()
-	envoyInfra, err := pulumitest.Provider()
+	envoyInfra, err := provider.New()
 	require.NoError(t, err)
 	server, err := p.RawServer("envoy-infra", "0.0.1", envoyInfra)(nil)
 	require.NoError(t, err)
@@ -248,6 +248,8 @@ func (h *newHub) servers() {
 //
 // The stack takes the hub's component from the plugin, as each real stack does. Pulumi then starts what depends
 // on the hub only once each object of it is there. With the component inside the program, it does not wait.
+// Each subtest has a provider of its own: Pulumi cancels the provider of an update that failed, which ends the
+// calls of every update that uses the same one.
 func TestAccountGateCompareLetsTheFirstDeployOfANewHubThroughByPulumi(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, natschart.Close()) })
 	plugins := pulumiPlugins(t)
