@@ -569,8 +569,14 @@ func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Re
 			listenerwire.APIError{Code: listenerwire.CodeServiceStarting, Error: listenerwire.ServiceStarting})
 	case errors.Is(err, ciphertoken.ErrStandingLapsed):
 		refuseLapsedBrokerToken(w, r, refusals)
-	case workloadRetried(err):
-		code, text, _ := workloadUnavailable(err)
+	case errors.Is(err, ciphertoken.ErrAssignmentFencing), errors.Is(err, ciphertoken.ErrAssignmentsUnread), errors.Is(err, ciphertoken.ErrWorkloadIssuerDown):
+		code, text := listenerwire.CodeIdentityUnchecked, "the workload token's issuer could not be read for its keys; try again in a minute"
+		switch {
+		case errors.Is(err, ciphertoken.ErrAssignmentFencing):
+			code, text = listenerwire.CodeAssignmentFencing, "the session's move is recorded, and it is admitted once the old assignment's refusal is in force; try again"
+		case errors.Is(err, ciphertoken.ErrAssignmentsUnread):
+			code, text = listenerwire.CodeAssignmentsUnavailable, "the record of the sessions' assignments could not be read; try again"
+		}
 		retryAfter := 1
 		if wait, named := ciphertoken.RetryAfter(err); named {
 			retryAfter = ratelimit.RetryAfterSeconds(wait)

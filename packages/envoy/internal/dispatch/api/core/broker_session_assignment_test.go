@@ -3,6 +3,9 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -10,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/serverwait"
 )
 
 // currentMoveRow is the session's current session_moves row as CurrentSessionMove scans it: the
@@ -91,6 +95,32 @@ func TestBrokerSessionAssignmentHoldsAnInstanceToTheCurrentMove(t *testing.T) {
 			var refused *apicode.Refused
 			if !errors.As(err, &refused) || refused.Code.Name() != apicode.BrokerTokenNotASession.Name() {
 				t.Fatalf("CheckBrokerSessionAssignment(%+v) = %v, want %s", row.caller, err, apicode.BrokerTokenNotASession.Name())
+			}
+		})
+	}
+}
+
+func TestAWorkloadRefusalAnswersItsOwnCode(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		err        error
+		code       apicode.Code
+		retryAfter int
+	}{
+		{ciphertoken.ErrWorkloadToken, apicode.WorkloadTokenInvalid, 0},
+		{ciphertoken.ErrWorkloadAccount, apicode.WorkloadAccountNotListed, 0},
+		{ciphertoken.ErrWorkloadSession, apicode.WorkloadSessionNotNamed, 0},
+		{ciphertoken.ErrAssignmentMissing, apicode.AssignmentMissing, 0},
+		{ciphertoken.ErrAssignmentMismatch, apicode.AssignmentMismatch, 0},
+		{&serverwait.Waited{Err: fmt.Errorf("moved: %w", ciphertoken.ErrAssignmentFencing), Wait: 7 * time.Second}, apicode.AssignmentFencing, 7},
+		{ciphertoken.ErrAssignmentsUnread, apicode.AssignmentsUnavailable, 1},
+		{ciphertoken.ErrWorkloadIssuerDown, apicode.WorkloadIssuerUnavailable, 1},
+	} {
+		t.Run(row.code.Name(), func(t *testing.T) {
+			t.Parallel()
+			refusal, refused := (&Server{}).BrokerTokenRefusal(httptest.NewRequest(http.MethodGet, "/api/v2/me", nil), row.err)
+			if !refused || refusal.Code != row.code || refusal.RetryAfter != row.retryAfter {
+				t.Fatalf("BrokerTokenRefusal(%v) = %+v, %t; want %s with Retry-After %d", row.err, refusal, refused, row.code.Name(), row.retryAfter)
 			}
 		})
 	}

@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "workloadsession",
@@ -22,4 +22,11 @@ go_library(
         "//packages/envoy/listenerwire",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+go_test(
+    name = "workloadsession_test",
+    size = "small",
+    srcs = ["settings_test.go"],
+    deps = [":workloadsession"],
 )

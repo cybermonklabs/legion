@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -125,26 +124,4 @@ func registerWorkloadRoutes(v1 privateRoutes, routes *workloadsession.Routes) {
 	}
 	v1.HandleFunc(workloadAssignmentsRoute, routes.Register)
 	v1.HandleFunc(workloadReleaseRoute, routes.Release)
-}
-
-// workloadUnavailable is the code and the words of a workload session's refusal that the caller
-// tries again, and false for every other refusal: a move not yet in force, a record that could not
-// be read, and an issuer whose keys could not be read.
-func workloadUnavailable(err error) (string, string, bool) {
-	switch {
-	case errors.Is(err, ciphertoken.ErrAssignmentFencing):
-		return listenerwire.CodeAssignmentFencing, "the session's move is recorded, and it is admitted once the old assignment's refusal is in force; try again", true
-	case errors.Is(err, ciphertoken.ErrAssignmentsUnread):
-		return listenerwire.CodeAssignmentsUnavailable, "the record of the sessions' assignments could not be read; try again", true
-	case errors.Is(err, ciphertoken.ErrWorkloadIssuerDown):
-		return listenerwire.CodeIdentityUnchecked, "the workload token's issuer could not be read for its keys; try again in a minute", true
-	}
-	return "", "", false
-}
-
-// workloadRetried reports whether err is a workload session's refusal that the caller tries again
-// (workloadUnavailable).
-func workloadRetried(err error) bool {
-	_, _, retried := workloadUnavailable(err)
-	return retried
 }
