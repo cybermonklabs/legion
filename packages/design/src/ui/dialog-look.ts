@@ -1,19 +1,22 @@
 import { MODAL_LAYER } from "./layers";
 
-export type DialogWidth = "sm" | "md" | "lg" | "2xl";
+export type DialogWidth = "2xs" | "sm" | "md" | "lg" | "2xl";
 const WIDTHS: Record<DialogWidth, string> = {
+  "2xs": "max-w-60",
   sm: "max-w-sm",
   md: "max-w-md",
   lg: "max-w-lg",
   "2xl": "max-w-2xl",
 };
 const SIDE_WIDTHS: Record<DialogWidth, string> = {
+  "2xs": "max-w-[min(var(--spacing)*60,100%_-_var(--spacing)*8)]",
   sm: "md:max-w-sm",
   md: "md:max-w-md",
   lg: "md:max-w-lg",
   "2xl": "md:max-w-2xl",
 };
 const WIDE_WIDTHS: Record<DialogWidth, string> = {
+  "2xs": "xl:max-w-60",
   sm: "xl:max-w-sm",
   md: "xl:max-w-md",
   lg: "xl:max-w-lg",
@@ -31,32 +34,32 @@ export type DialogPlacement =
   | "picture";
 const PLACEMENTS: Record<
   DialogPlacement,
-  { box: string; clear?: true; widths?: Readonly<Record<DialogWidth, string>> }
+  { box: string; clear?: true; padding?: string; widths?: Readonly<Record<DialogWidth, string>> }
 > = {
   center: {
-    box: "max-h-dvh border p-4 left-1/2 top-1/2 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 -translate-y-1/2 rounded-lg shadow-lg",
+    box: "max-h-dvh border left-1/2 top-1/2 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 -translate-y-1/2 rounded-lg shadow-lg",
     widths: WIDTHS,
   },
   top: {
-    box: "max-h-dvh border p-4 inset-x-0 top-0 w-full shadow-2xl xl:right-auto xl:left-1/2 xl:top-20 xl:max-h-[calc(100dvh_-_var(--spacing)*24)] xl:w-[calc(100%_-_var(--spacing)*8)] xl:-translate-x-1/2 xl:rounded-lg",
+    box: "max-h-dvh border inset-x-0 top-0 w-full shadow-2xl xl:right-auto xl:left-1/2 xl:top-20 xl:max-h-[calc(100dvh_-_var(--spacing)*24)] xl:w-[calc(100%_-_var(--spacing)*8)] xl:-translate-x-1/2 xl:rounded-lg",
     widths: WIDE_WIDTHS,
   },
   "top-card": {
-    box: "max-h-[calc(100dvh_-_var(--spacing)*24)] border p-4 left-1/2 top-20 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 rounded-lg shadow-xl [@media(height<=500px)]:top-4 [@media(height<=500px)]:max-h-[calc(100dvh_-_var(--spacing)*8)]",
+    box: "max-h-[calc(100dvh_-_var(--spacing)*24)] border left-1/2 top-20 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 rounded-lg shadow-xl [@media(height<=500px)]:top-4 [@media(height<=500px)]:max-h-[calc(100dvh_-_var(--spacing)*8)]",
     widths: WIDTHS,
   },
   left: {
-    box: "max-h-dvh border-r p-4 inset-y-0 left-0 w-full shadow-2xl",
+    box: "max-h-dvh border-r inset-y-0 left-0 w-full shadow-2xl",
     widths: SIDE_WIDTHS,
   },
   right: {
-    box: "max-h-dvh border-l p-4 inset-y-0 right-0 w-full shadow-2xl",
+    box: "max-h-dvh border-l inset-y-0 right-0 w-full shadow-2xl",
     widths: SIDE_WIDTHS,
   },
-  bottom: { box: "max-h-dvh border p-4 inset-x-0 bottom-0 rounded-t-lg shadow-lg" },
-  full: { box: "inset-0 flex flex-col" },
+  bottom: { box: "max-h-dvh border inset-x-0 bottom-0 rounded-t-lg shadow-lg" },
+  full: { box: "inset-0 flex flex-col", padding: "" },
   picture: {
-    box: "inset-0 flex cursor-zoom-out items-center justify-center p-4",
+    box: "inset-0 flex cursor-zoom-out items-center justify-center",
     clear: true,
   },
 };
@@ -75,11 +78,18 @@ export function dialogBackdropLook(backdrop: DialogBackdrop | undefined): string
 
 export const dialogTitleLook = "text-xl font-semibold [overflow-wrap:anywhere]";
 
-export function dialogLook(
-  placement: DialogPlacement = "center",
-  width: DialogWidth = "md"
-): string {
-  const { box, clear, widths } = PLACEMENTS[placement];
+export interface DialogLook {
+  padded?: boolean | undefined;
+  placement?: DialogPlacement | undefined;
+  width?: DialogWidth | undefined;
+}
+
+export function dialogLook({
+  padded = true,
+  placement = "center",
+  width = "md",
+}: DialogLook): string {
+  const { box, clear, padding = "p-4", widths } = PLACEMENTS[placement];
   const surface = clear ? "" : "border-border bg-surface text-text";
-  return `fixed ${MODAL_LAYER} ${box} ${widths?.[width] ?? ""} overflow-y-auto ${surface}`;
+  return `fixed ${MODAL_LAYER} ${box} ${widths?.[width] ?? ""} overflow-y-auto ${surface} ${padded ? padding : ""}`;
 }
