@@ -18,7 +18,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		return
 	}
 	labels, signature := referencedLabels(nodes), inlineSignature(nodes)
-	firstReads := readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
+	firstReads := r.readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
 	if firstReads == readBackReaderCount {
 		return
 	}
@@ -48,7 +48,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 			if !read {
 				count = bound
 				if bound > 0 && !segments.readWhole() {
-					count = readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
+					count = r.readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
 				}
 				if count == readBackReaderCount {
 					return true
@@ -514,6 +514,10 @@ func writesAddressSyntax(nodes []*Node) (colons, dots, ats bool) {
 }
 
 func readsBackUnder(written []byte, prefix string, labels, signature []string) int {
+	return (*renderer)(nil).readsBackUnder(written, prefix, labels, signature)
+}
+
+func (r *renderer) readsBackUnder(written []byte, prefix string, labels, signature []string) int {
 	var lines strings.Builder
 	lines.Grow(len(written))
 	for start := 0; start < len(written); {
@@ -523,9 +527,8 @@ func readsBackUnder(written []byte, prefix string, labels, signature []string) i
 	}
 	source := lines.String()
 	readsBack := func(reader inlineReader) (bool, bool) {
-		beforeInlineReadBack(source, reader)
-		parsed, diverged, err := parseInlineWithDefinitions(source, labels, reader)
-		return err == nil && slices.Equal(inlineSignature(parsed), signature), diverged
+		parsed, diverged, err := r.readInlineSpelling(source, labels, reader)
+		return err == nil && slices.Equal(parsed, signature), diverged
 	}
 	reads, diverged := readsBack(inlineMarkdown)
 	if !reads {
@@ -542,6 +545,40 @@ func readsBackUnder(written []byte, prefix string, labels, signature []string) i
 		}
 	}
 	return readBackReaderCount
+}
+
+type inlineSourceReading struct {
+	source    string
+	reader    inlineReader
+	schema    Schema
+	signature []string
+	diverged  bool
+}
+
+func (r *renderer) readInlineSpelling(source string, labels []string, reader inlineReader) ([]string, bool, error) {
+	reuse := r != nil && len(labels) == 0 && len(source) <= MaxDocumentBytes
+	var schema Schema
+	if reuse {
+		schema = ServedSchema()
+		for _, read := range &r.inlineReadings {
+			if read.reader == reader && read.schema == schema && read.source == source {
+				return read.signature, read.diverged, nil
+			}
+		}
+	}
+	beforeInlineReadBack(source, reader)
+	parsed, diverged, err := parseInlineWithDefinitions(source, labels, reader)
+	if err != nil {
+		return nil, diverged, err
+	}
+	signature := inlineSignature(parsed)
+	if reuse && schema == ServedSchema() {
+		r.inlineReadings[r.nextInlineReading] = inlineSourceReading{
+			source: source, reader: reader, schema: schema, signature: signature, diverged: diverged,
+		}
+		r.nextInlineReading = (r.nextInlineReading + 1) % len(r.inlineReadings)
+	}
+	return signature, diverged, nil
 }
 
 func delimiterBesidePunctuation(nodes []*Node, escapePipes bool) bool {

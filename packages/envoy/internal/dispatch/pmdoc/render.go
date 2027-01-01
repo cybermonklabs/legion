@@ -27,6 +27,8 @@ type renderer struct {
 	breakLineHTML                      map[*Node]bool
 	openers, escapedOpeners            []angleOpener
 	segments                           *runSegments
+	inlineReadings                     [4]inlineSourceReading
+	nextInlineReading                  int
 	addresses                          *typedAddresses
 	markRuns                           []markRun
 	footnoteLineAt                     int

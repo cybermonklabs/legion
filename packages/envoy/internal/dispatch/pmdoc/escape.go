@@ -196,9 +196,17 @@ func isLineWhitespace(value byte) bool {
 
 func inlineSignature(nodes []*Node) []string {
 	var signature []string
+	var run strings.Builder
+	finish := func() {
+		if run.Len() > 0 {
+			signature = append(signature, run.String())
+			run.Reset()
+		}
+	}
 	lastMarks := ""
 	for _, node := range nodes {
 		if node.Type != "text" {
+			finish()
 			value := attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value()
 			src := attrsOf[ImageAttrs](node.Attrs.Core).Src.Value()
 			label := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value()
@@ -206,7 +214,6 @@ func inlineSignature(nodes []*Node) []string {
 			if link, linkTitle, linked := imageLink(node); linked {
 				signature = append(signature, link, linkTitle)
 			}
-			lastMarks = "\x00"
 			continue
 		}
 		var marks []string
@@ -216,13 +223,16 @@ func inlineSignature(nodes []*Node) []string {
 			marks = append(marks, mark.Type+"|"+href+"|"+title)
 		}
 		key := strings.Join(marks, ",")
-		if len(signature) > 0 && key == lastMarks {
-			signature[len(signature)-1] += node.Text
-			continue
+		if run.Len() == 0 || key != lastMarks {
+			finish()
+			run.Grow(len(key) + 1 + len(node.Text))
+			run.WriteString(key)
+			run.WriteByte(0)
+			lastMarks = key
 		}
-		signature = append(signature, key+"\x00"+node.Text)
-		lastMarks = key
+		run.WriteString(node.Text)
 	}
+	finish()
 	return signature
 }
 
