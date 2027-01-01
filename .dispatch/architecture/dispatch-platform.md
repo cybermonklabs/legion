@@ -57,6 +57,7 @@ paths:
   - packages/envoy/internal/dispatch/pgchannels
   - packages/envoy/internal/dispatch/testlimits
   - packages/envoy/internal/dispatch/safedeletehooks
+  - packages/envoy/internal/dispatch/processcontrol
   - packages/envoy/internal/dispatch/webcaps
   - packages/envoy/internal/dispatch/specgraph
   - packages/envoy/internal/dispatch/specreport
