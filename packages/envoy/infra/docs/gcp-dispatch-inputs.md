@@ -1677,9 +1677,6 @@ Size the three build inputs by the database, not by the pod: the builds run in P
 settings' own descriptions in `packages/envoy/cmd/dispatch/settings_meaning_vectors.go` and
 `settings_meaning_prewarm.go` give the sizing rules.
 
-The component has no input for `DISPATCH_SEARCH_HEDGE_AFTER` and never renders it. Dispatch refuses
-to boot with that setting beside `DISPATCH_MEANING_VECTOR_ARMS=on`.
-
 Changing any of the seven replaces the app's pods. `clusterOnly` refuses each of them, since that mode
 runs no Dispatch.
 

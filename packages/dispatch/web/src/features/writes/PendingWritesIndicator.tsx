@@ -240,7 +240,7 @@ function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode 
     >
       {row.status === "refused" ? (
         <>
-          <span className={`min-w-0 flex-1 ${dangerText}`}>
+          <span aria-live="polite" className={`min-w-0 flex-1 ${dangerText}`}>
             {own?.line ?? refusedLine(row, row.refusal, writes.requestOf(row.id))}
           </span>
           {draft === undefined ? null : <DraftToCopy text={draft} />}
