@@ -88,9 +88,10 @@ func (r *lateEndRig) wantMovedFirst(t *testing.T) {
 	}
 }
 
-// lateEndSenders are the senders of an end decided on the claim's run in the tree its issue left. waits marks a
-// sender whose refused end answers that the row runs again (wait.ErrWaiting) rather than that it is done: the
-// rest of execute's end_session, which carries no tree, read the claim before the move and names the run it read.
+// lateEndSenders are the senders of an end decided on the claim's run in the tree its issue left. Each reads the runs
+// of the issue's claims before it reads the issue and names the run it read, so the claim's machine refuses its end
+// once the claim has begun a later run, and the refusal is final: the sender is done. waits marks a sender whose
+// refused end would answer that the row runs again (wait.ErrWaiting); none does now.
 func lateEndSenders() []struct {
 	name  string
 	waits bool
@@ -102,13 +103,13 @@ func lateEndSenders() []struct {
 		stop  func(t *testing.T, r *lateEndRig) error
 	}{
 		{"a start in the issue's tree that stops its claims elsewhere (stopElsewhereWhile)", false, func(t *testing.T, r *lateEndRig) error {
-			return r.runner.stopElsewhereWhile(t.Context(), record.Issue{Key: lateEndKey, Tree: lateEndKey}, nil)
+			return r.runner.stopElsewhereWhile(t.Context(), record.Issue{Key: lateEndKey, Tree: lateEndKey}, r.runner.readRuns(lateEndKey), nil)
 		}},
 		{"an end of the tree the issue left (stopInLeftTree)", false, func(t *testing.T, r *lateEndRig) error {
 			return r.runner.execute(t.Context(), mustOutboxRow(t, lateEndKey, record.SuperviseRequest{Op: "end_session", Tree: lateEndOldTree,
 				Role: claim.RoleImplementer, Generation: 1, Reason: "the stop queued before the tree changed", CutsTurn: true}, time.Now()))
 		}},
-		{"an end with no tree that read the claim before the move (execute's end_session)", true, func(t *testing.T, r *lateEndRig) error {
+		{"an end with no tree that read the claim before the move (execute's end_session)", false, func(t *testing.T, r *lateEndRig) error {
 			return r.runner.execute(t.Context(), mustOutboxRow(t, lateEndKey, record.SuperviseRequest{Op: "end_session",
 				Role: claim.RoleImplementer, Generation: 1, Reason: "the stop read the claim before the move", CutsTurn: true}, time.Now()))
 		}},
@@ -135,28 +136,31 @@ func TestALateEndOfAClaimsRunInTheTreeItLeftEndsNotItsRunInTheIssuesTree(t *test
 	}
 }
 
-func TestARefusedEndOfAClaimStillInTheTreeItLeftIsDecidedAgainUntilTheClaimStops(t *testing.T) {
+// TestARefusedEndOfAClaimStillInTheTreeItLeftLeavesTheLaterRunToTheNextStop lets another stop end the claim's run in
+// the tree its issue left, and the claim start its next run in that same tree, between a stop's first checks and its
+// cut. The stop was decided before that run began, so the claim's machine refuses it, and the refusal is final: the
+// stop is done and the later run goes on. The next stop, decided on the later run, ends it.
+func TestARefusedEndOfAClaimStillInTheTreeItLeftLeavesTheLaterRunToTheNextStop(t *testing.T) {
 	t.Parallel()
 	for _, sender := range lateEndSenders() {
 		t.Run(sender.name, func(t *testing.T) {
 			t.Parallel()
 			r := newLateEndRig(t, lateEndOldTree)
 			r.armed.Store(true)
-			var err error
-			for try := range 3 {
-				if err = sender.stop(t, r); err == nil {
-					break
-				}
-				if !errors.Is(err, wait.ErrWaiting) {
-					t.Fatalf("stop try %d = %v, want it done or waiting to stop the claim's run in tree %s", try, err, lateEndOldTree)
-				}
-			}
+			err := sender.stop(t, r)
 			r.wantMovedFirst(t)
 			if err != nil {
-				t.Fatalf("the stop still waits after 3 tries: %v", err)
+				t.Fatalf("the stop decided before the claim's later run = %v, want it done without acting: its refusal is final", err)
+			}
+			if c := r.machine.Claim(); c.RunsNothing() || c.Tree != lateEndOldTree || c.Generation != 2 || r.ends() != r.endsBefore.Load() {
+				t.Fatalf("the claim is %s at generation %d in tree %s after %d more stops or releases; want its later run at generation 2 in tree %s going on and nothing ended",
+					c.State, c.Generation, c.Tree, r.ends()-r.endsBefore.Load(), lateEndOldTree)
+			}
+			if err := sender.stop(t, r); err != nil {
+				t.Fatalf("the next stop = %v, want it done", err)
 			}
 			if c := r.machine.Claim(); !c.RunsNothing() || c.Tree != lateEndOldTree || r.ends() == r.endsBefore.Load() {
-				t.Fatalf("the claim is %s at generation %d in tree %s after %d more stops or releases; want its run in tree %s, which the issue left, stopped",
+				t.Fatalf("after the next stop the claim is %s at generation %d in tree %s after %d more stops or releases; want its later run in tree %s, which the issue left, stopped",
 					c.State, c.Generation, c.Tree, r.ends()-r.endsBefore.Load(), lateEndOldTree)
 			}
 		})
@@ -326,7 +330,11 @@ func TestATreeCloseThatMeetsAChildMovingOutOfTheTreeStopsTheTreesOtherAgentsAndN
 	}
 }
 
-func TestAnEndOfTheTreeAnIssueLeftEndsNothingOnceTheIssueIsBackInThatTree(t *testing.T) {
+// TestAnEndOfTheTreeAnIssueLeftEndsTheRunItReadAlsoOnceTheIssueIsBackInThatTree moves the issue back to the tree the
+// row names after the row read it in its own tree. The claim began no run since the row's read: its run in that tree
+// is the one the end was decided on, so the end ends it. The issue's next start there begins a later run, which the end
+// would leave.
+func TestAnEndOfTheTreeAnIssueLeftEndsTheRunItReadAlsoOnceTheIssueIsBackInThatTree(t *testing.T) {
 	t.Parallel()
 	pool, records := isolatedOutboxPool(t), record.NewStore()
 	issue := record.Issue{Key: lateEndKey, Tree: lateEndKey, Project: "LEGION", Title: lateEndKey, Repo: "acme/widgets", DefaultBranch: "main",
@@ -356,11 +364,11 @@ func TestAnEndOfTheTreeAnIssueLeftEndsNothingOnceTheIssueIsBackInThatTree(t *tes
 	if armed.Load() {
 		t.Fatalf("the end (%v) never came between its first checks and the claim's lock, so this case tests nothing", err)
 	}
-	if err != nil && !errors.Is(err, wait.ErrWaiting) {
-		t.Fatalf("the end of tree %s after the issue came back to it = %v, want it done or a wait to read the issue again", lateEndOldTree, err)
+	if err != nil {
+		t.Fatalf("the end of tree %s after the issue came back to it = %v, want it done", lateEndOldTree, err)
 	}
-	if c := machine.Claim(); c.RunsNothing() || c.Tree != lateEndOldTree || ends() != before {
-		t.Fatalf("the claim is %s in tree %s after %d stops or releases; want its run in tree %s, where its issue is again, going on and nothing ended",
+	if c := machine.Claim(); !c.RunsNothing() || c.Tree != lateEndOldTree || ends() == before {
+		t.Fatalf("the claim is %s in tree %s after %d stops or releases; want the run in tree %s that the end was decided on ended",
 			c.State, c.Tree, ends()-before, lateEndOldTree)
 	}
 }

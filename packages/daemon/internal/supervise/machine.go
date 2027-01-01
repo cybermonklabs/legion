@@ -655,10 +655,9 @@ type Machine struct {
 	cancelRow             int64
 	startStopped          bool
 	startGeneration       uint64
-	startTree             string
-	startBase             uint64
-	startLive             bool
-	startWrote            uint64
+	runMu                 sync.Mutex
+	runs                  map[string]uint64
+	runOwed               bool
 	cutStartNoProcess     uint64
 	startAttempt          string
 	cutStartAttempt       string
@@ -928,7 +927,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		return ErrEvicted
 	}
 	ev = storetext.Strings(ev)
-	endCut := false
 	if request, ending := ev.(RequestEnd); ending && !endFenced(m.Published(), request) && !m.pauseEnded(request) &&
 		!m.endNamesAnotherStart(request) {
 		if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
@@ -943,7 +941,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 			return err
 		}
 		if cut {
-			endCut = true
 			startCancelled(ctx)
 			if m.deps.AfterStartCut != nil {
 				m.deps.AfterStartCut(ctx, request)
@@ -1017,10 +1014,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		return m.awaitRead(ctx, ev)
 	}
 	if request, run := endRunOf(ev); run.kind != runUnnamed {
-		m.startMu.Lock()
-		replaced := m.replacedRun(m.startWrote)
-		m.startMu.Unlock()
-		if err := endOutdated(request, run, m.claim.State, m.claim.Tree, m.claim.Generation, m.claim.LastStartRow, endCut, replaced); err != nil {
+		if err := endOutdated(request, run, m.claim.State, m.claim.Tree, m.claim.LastStartRow, m.RunSeen(run.issue)); err != nil {
 			m.log.Info("supervise: this end was decided on a run the claim no longer holds; it ends nothing", "error", err)
 			return err
 		}
@@ -1227,6 +1221,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, sta
 			return err
 		}
 	}
+	m.beginRun(m.claim.Issue)
 	starting, started := m.startable(ctx)
 	defer started()
 	if m.deps.BeforeProcessStart != nil {
@@ -1715,7 +1710,16 @@ func (c Claim) UnfinishedLaunch() bool {
 	return c.Locator == nil && slices.Contains(live, c.State)
 }
 
+// StartedBy records the start row at row of the claim's own issue (StartedFor).
 func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver) error {
+	return m.StartedFor(ctx, "", row, task)
+}
+
+// StartedFor records a start row of issue at row, one that may name the claim a team shares, and then hands the claim
+// the task the start carries or holds. A row later than the claim's last start row begins a new run of issue, before
+// the task is handed over, so a stop its sender read before this start ends nothing of it; an issue of "" is the
+// claim's own.
+func (m *Machine) StartedFor(ctx context.Context, issue string, row int64, task *RequestDeliver) error {
 	m.mu.Lock()
 	defer m.unlock()
 	m.section = "StartedBy"
@@ -1725,6 +1729,11 @@ func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver
 	if row <= m.claim.LastStartRow {
 		return m.releaseHeld(ctx, row, task)
 	}
+	if issue == "" {
+		issue = m.claim.Issue
+	}
+	// A claim that runs nothing is started by the spawn or retry that follows, which begins no other run for it.
+	m.takeRun(issue, m.claim.RunsNothing())
 	m.claim.LastStartRow = row
 	if err := m.persist(ctx); err != nil {
 		return err
@@ -2859,6 +2868,7 @@ func (m *Machine) stopLetGo(ctx context.Context, waitsFor string) {
 
 func (m *Machine) writeTry(starting context.Context, l launchTry, waited bool) (token string, err error) {
 	m.claim.State, m.claim.BootRelaunchOwed = StateLaunching, false
+	m.launchBegun()
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
 	m.nameStart()
@@ -2957,32 +2967,61 @@ func (m *Machine) launchFailureCause(err error) FailureCause {
 	return cause
 }
 
-// startable makes the start in flight one an end or a stop can cut (stopStartBefore). Under startMu it holds the
-// claim's tree and the process generation it began from (startTree, startBase), against which an end's run is judged
-// before its cut (startRun), and whether that run went on when the start began (startLive). Once the start ends, it
-// keeps the generation the start wrote (startWrote), for an end that reaches the lock after the start (replacedRun).
+// startable makes the start in flight one an end or a stop can cut (stopStartBefore).
 func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
 	starting, cancel := context.WithCancelCause(ctx)
 	m.startMu.Lock()
 	m.cancelStart, m.cancelRow, m.startStopped, m.startGeneration = cancel, m.claim.LastStartRow, false, 0
-	m.startTree, m.startBase, m.startLive, m.startWrote = m.claim.Tree, m.claim.Generation, !m.claim.RunsNothing(), 0
 	m.startMu.Unlock()
 	return starting, func() {
 		m.startMu.Lock()
-		m.cancelStart, m.startGeneration, m.startWrote = nil, 0, m.startGeneration
+		m.cancelStart, m.startGeneration = nil, 0
 		m.startMu.Unlock()
 		cancel(nil)
 	}
 }
 
-// replacedRun is the run the latest start replaced while it went on, with to the generation that start wrote, for a
-// caller that holds startMu; nil when the start began from a claim that ran nothing or wrote no generation, since an
-// end of a run that had ended stands for no start after it.
-func (m *Machine) replacedRun(to uint64) *replacedRun {
-	if !m.startLive || to == 0 {
-		return nil
+// runNumber numbers the runs this daemon begins. No two runs share a number, so a machine made again for a claim
+// shows no number of its predecessor's, and a run begun after a stop read RunSeen has a greater number than it read.
+var runNumber atomic.Uint64
+
+// RunSeen is the latest run of issue this machine began, or 0 where it began none. A start row (StartedFor), a spawn
+// of a claim that runs nothing and a task process start each begin one; a relaunch, a retry and the launch that a
+// restart or a pause owes begin none. It takes no decision's lock, so a stop reads it before it reads its issue even
+// while a start holds the machine, and names what it read on its end (RequestEnd.Seen).
+func (m *Machine) RunSeen(issue string) uint64 {
+	m.runMu.Lock()
+	defer m.runMu.Unlock()
+	return m.runs[issue]
+}
+
+// takeRun begins a new run of issue. owed marks it as the run of the launch that follows, which begins no other.
+func (m *Machine) takeRun(issue string, owed bool) {
+	run := runNumber.Add(1)
+	m.runMu.Lock()
+	defer m.runMu.Unlock()
+	if m.runs == nil {
+		m.runs = map[string]uint64{}
 	}
-	return &replacedRun{tree: m.startTree, from: m.startBase, to: to}
+	m.runs[issue], m.runOwed = run, owed
+}
+
+// beginRun begins a run of issue for a spawn or a task process start, unless an earlier start's run is still owed
+// its launch: a start row's, or that of a start the wake pacing parked before it wrote its try.
+func (m *Machine) beginRun(issue string) {
+	m.runMu.Lock()
+	owed := m.runOwed
+	m.runMu.Unlock()
+	if !owed {
+		m.takeRun(issue, true)
+	}
+}
+
+// launchBegun marks the owed run as launched: the launch has written its try.
+func (m *Machine) launchBegun() {
+	m.runMu.Lock()
+	defer m.runMu.Unlock()
+	m.runOwed = false
 }
 
 var ErrStartStopped = errors.New("a stop of the claim cut its start short")
@@ -2993,13 +3032,11 @@ func (m *Machine) stopStart(why string, cause error) bool {
 }
 
 // stopStartBefore cancels the start in flight unless it began from a later outbox row than row or attempt names
-// another start. run, the run the end was decided on, is judged under startMu right before the cancel, against the
-// tree and generation of the start in flight (endOutdated, startRun): an end decided on the claim's run in a tree it
-// left, or on a generation other than the start's or than the live run the start replaces (replacedRun), cuts nothing
-// and is refused with ErrEndOutdated. stands, where
-// given, is judged there too, which a start takes to begin (startable): a start that began after the request was
-// first judged, such as one in the tree its issue moved to, is cancelled only while the request still stands, and an
-// error from stands cancels nothing.
+// another start. run, the run the end was decided on, is judged under startMu right before the cancel (endOutdated):
+// an end whose sender read an earlier run of its issue than the claim has begun cuts nothing and is refused with
+// ErrEndOutdated, so it never cuts a start begun after it was decided. stands, where given, is judged there too, which
+// a start takes to begin (startable): a start that began after the request was first judged is cancelled only while
+// the request still stands, and an error from stands cancels nothing.
 func (m *Machine) stopStartBefore(why string, cause error, row int64, attempt string, run endRun, stands func() error) (bool, error) {
 	m.startMu.Lock()
 	defer m.startMu.Unlock()
@@ -3015,7 +3052,7 @@ func (m *Machine) stopStartBefore(why string, cause error, row int64, attempt st
 		m.log.Info("supervise: this end names a start other than the one in flight, so that start goes on", "why", why)
 		return false, nil
 	}
-	if err := endOutdated("end", run, "", m.startTree, m.startRun(), m.cancelRow, false, m.replacedRun(m.startRun())); err != nil {
+	if err := endOutdated("end", run, "", "", m.cancelRow, m.RunSeen(run.issue)); err != nil {
 		m.log.Info("supervise: this end was decided on a run other than the start in flight, so that start goes on", "why", why,
 			"error", err)
 		return false, err
@@ -3029,18 +3066,6 @@ func (m *Machine) stopStartBefore(why string, cause error, row int64, attempt st
 	m.cancelStart(cause)
 	m.startStopped = true
 	return true, nil
-}
-
-// startRun is the process generation of the start in flight, for a caller that holds startMu: the one the start
-// wrote or named (startGeneration), or, before it has, the generation after the one it began from. No end was
-// decided on that generation, so a named end cuts a start before the start names its generation only when it was
-// decided on the live run the start replaces (replacedRun); any other end's sender reads the claim again and decides
-// on what it reads.
-func (m *Machine) startRun() uint64 {
-	if m.startGeneration != 0 {
-		return m.startGeneration
-	}
-	return m.startBase + 1
 }
 
 func (m *Machine) stoppedAStart() bool {

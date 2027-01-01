@@ -53,7 +53,7 @@ func TestAFailedTaskWorkerOfAMovedIssueIsNeitherStartedNorStoppedAndARetryStarts
 			}
 
 			if tc.staleRead {
-				stopped, err := r.w.stopTaskIssueElsewhere(r.ctx, r.snapshot, r.root, oldTree)
+				stopped, err := r.w.stopTaskIssueElsewhere(r.ctx, r.snapshot, r.root, oldTree, r.w.outbox.readRuns(r.root))
 				if err != nil || stopped {
 					t.Fatalf("the stop with tree %s read before the move answered %t, %v; want nothing to stop and the pass going on", oldTree, stopped, err)
 				}

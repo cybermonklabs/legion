@@ -19,7 +19,7 @@ func TestATaskLaunchThatReadItsIssuesTreeBeforeTheIssueMovedEndsAndMovesNoWorker
 	f := newClosingTreeLaunch(t, closingTreeSetup{sameModel: true})
 	queued, q := f.queuedInOwnTree(t)
 
-	stopped, err := f.w.stopTaskIssueElsewhere(f.ctx, f.snapshot, custodyTestIssue, closingTreeMovedTo)
+	stopped, err := f.w.stopTaskIssueElsewhere(f.ctx, f.snapshot, custodyTestIssue, closingTreeMovedTo, f.w.outbox.readRuns(custodyTestIssue))
 	testwait.Returns(t, "the ready worker to settle", f.m.Wait)
 	stored := f.storedTree(t, queued)
 	if err != nil || !stopped || closingTreeStops(f.r.rt, f.worker) != 0 || f.m.Claim().RunsNothing() ||
@@ -40,7 +40,7 @@ func TestTheStopAndTheMoveOfATaskIssuesClaimsActOnlyWhileTheIssueIsPlacedInTheir
 	queued, q := f.queuedInOwnTree(t)
 	stands := f.w.placedIn(custodyTestIssue, closingTreeMovedTo)
 
-	stopErr := f.w.outbox.stopElsewhereWhile(f.ctx, record.Issue{Key: custodyTestIssue, Tree: closingTreeMovedTo}, stands)
+	stopErr := f.w.outbox.stopElsewhereWhile(f.ctx, record.Issue{Key: custodyTestIssue, Tree: closingTreeMovedTo}, f.w.outbox.readRuns(custodyTestIssue), stands)
 	testwait.Returns(t, "the ready worker to settle", f.m.Wait)
 	if !errors.Is(stopErr, supervise.ErrStepLeft) || closingTreeStops(f.r.rt, f.worker) != 0 || f.m.Claim().RunsNothing() {
 		t.Fatalf("the stop outside tree %s answered %v, stopped the ready worker %d times and left it %s; want supervise.ErrStepLeft, no stop and the worker ready",
