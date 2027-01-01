@@ -89,6 +89,7 @@ type Options struct {
 // Runtime runs each issue's roles, and its project's controller, in Agent Substrate actors. See the
 // package documentation.
 type Runtime struct {
+	launcherconn.Agents
 	project, projectToken, atespace string
 
 	substrate substrate.Client
@@ -106,6 +107,7 @@ type Runtime struct {
 	probeInterval  time.Duration
 	rescue         *Rescue
 	provisionBound time.Duration
+	adoptionWait   time.Duration
 	log            *slog.Logger
 	now            func() time.Time
 
@@ -162,7 +164,7 @@ func New(opts Options) (*Runtime, error) {
 		start: opts.Start, stopGrace: opts.StopGrace,
 		issueRoles: slices.Clone(opts.IssueRoles), mergedHeads: opts.MergedHeads, ownJobWaits: opts.OwnJobWaits, alerts: opts.Alerts,
 		probeInterval: opts.ProbeInterval, provisionBound: opts.ProvisionBound, rescue: opts.Rescue, log: opts.Log, now: opts.Now,
-		links: launcherconn.NewLinks(),
+		links: launcherconn.NewLinks(), adoptionWait: adoptionWait,
 		watch: map[claim.Token]runtime.Locator{}, repos: map[string]ghrepo.Repository{}, sessions: map[claim.Token]launchedSession{},
 		orphans: map[claim.Token]time.Time{}, known: map[string]Owner{},
 	}
@@ -182,6 +184,7 @@ func New(opts Options) (*Runtime, error) {
 		r.now = time.Now
 	}
 	r.launchers = launcherconn.New(opts.AgentRuns, r.podReport, r.log)
+	r.Agents = r.launchers.Agents()
 	r.launchers.Reported = r.reported
 	r.links.Drain = r.drain
 	return r, nil
@@ -205,15 +208,17 @@ func (r *Runtime) lock(key string) func() {
 	return mu.Unlock
 }
 
-func (r *Runtime) alert(ctx context.Context, kind, issue, key, text string) {
+func (r *Runtime) alert(ctx context.Context, kind, issue, key, text string) error {
 	a := alertline.Alert{Project: r.project, Kind: kind, Issue: issue, Key: key, Text: text}
 	alertline.Log(ctx, r.log, a)
 	if r.alerts == nil {
-		return
+		return nil
 	}
 	if err := r.alerts.Deliver(ctx, a); err != nil && !errors.Is(err, alertline.ErrNoTopic) {
 		r.log.Error("actor runtime: an alert could not be delivered", "kind", kind, "issue", issue, "error", err)
+		return err
 	}
+	return nil
 }
 
 func (r *Runtime) stopFrame(generation uint64) shimwire.LauncherStop {

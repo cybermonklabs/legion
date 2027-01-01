@@ -156,6 +156,23 @@ func (p *poolLink) adoptedRoles() []string {
 	return slices.Clone(p.roles)
 }
 
+func (p *poolLink) provisionedIssue() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.provisioned {
+		return ""
+	}
+	return p.issue
+}
+
+func (p *poolLink) helloActivation() string {
+	activation, err := p.currentActivation()
+	if err != nil {
+		p.logf("launcher: UNKNOWN: the actor's activation could not be read: %v; the hello names no activation", err)
+	}
+	return activation
+}
+
 // run serves the pool connection on a goroutine of its own until ctx ends, redialling between
 // connections as a role's launcher does (manager.serveUntil), with the same dial, so a wss://
 // address reaches the daemon over TLS here too, and answers a channel closed once that goroutine
@@ -216,6 +233,9 @@ func (p *poolLink) serve(ctx context.Context, address string, dial transport.Dia
 func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) (acknowledged bool, err error) {
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{Token: p.token, Sandbox: p.cfg.Sandbox, PodUID: p.cfg.PodUID, LauncherID: p.launcherID, Pool: !p.actor, Actor: p.actor}
+	if p.actor {
+		hello.ActivationUID, hello.AdoptedIssue = p.helloActivation(), p.provisionedIssue()
+	}
 	if err := writer.WriteFrame(hello); err != nil {
 		return false, fmt.Errorf("hello: %w", err)
 	}

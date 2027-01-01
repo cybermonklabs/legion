@@ -14,22 +14,30 @@ import (
 // helloBound bounds a hello's token check and owner read.
 const helloBound = 10 * time.Second
 
+const adoptionWait = 5 * time.Second
+
 // The resolver's refusals, which the stream writes to the launcher and logs.
 const (
-	refuseToken   = "launcher token is not a valid actor token"
-	refuseSpace   = "launcher actor token is not of this project's atespace"
-	refuseActor   = "launcher hello names another actor"
-	refuseUnowned = "actor is not one this daemon owns"
-	refuseRole    = "launcher role is not one of its actor's roles"
-	refuseOwner   = "actor owner record is unavailable"
+	refuseToken      = "launcher token is not a valid actor token"
+	refuseSpace      = "launcher actor token is not of this project's atespace"
+	refuseActor      = "launcher hello names another actor"
+	refuseUnowned    = "actor is not one this daemon owns"
+	refuseRole       = "launcher role is not one of its actor's roles"
+	refuseOwner      = "actor owner record is unavailable"
+	refuseOtherIssue = "actor launcher is adopted for another issue than its owner record's"
+	refuseNoLink     = "actor has no launcher link open"
+	refuseActivation = "launcher role hello is of another activation than its actor's launcher link"
+	refuseUnadopted  = "actor is not adopted on its launcher link"
 )
 
 // LauncherResolver authenticates each launcher hello by its actor token, verified for the launcher
 // audience: the token proves the actor (its atespace, name and UID), never a role. The hello must
 // name that actor, and the actor must be one this daemon owns, by its live owner record. An actor
 // hello takes the actor link; a role hello is admitted only for a slot that the daemon adopts into
-// an actor of the record's kind, and its claim is the record's: the issue's role, or the
-// project's controller.
+// an actor of the record's kind, only in the activation of the actor's open link, and only once
+// that link's launcher is adopted for the record's key: by the daemon's adoption on that
+// connection, or by the first adoption the launcher names in its hello. Its claim is the record's:
+// the issue's role, or the project's controller.
 func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 	return func(hello shimwire.LauncherHello) (stream.LauncherHandler, shimwire.LauncherHelloAck, string) {
 		ctx, cancel := context.WithTimeout(context.Background(), helloBound)
@@ -56,6 +64,9 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 		}
 		ack := shimwire.LauncherHelloAck{KernelKills: true, AgentRuns: r.launchers.AgentRuns != nil, ActorFrames: true}
 		if hello.Actor {
+			if hello.AdoptedIssue != "" && hello.AdoptedIssue != owner.Key {
+				return nil, shimwire.LauncherHelloAck{}, refuseOtherIssue
+			}
 			r.keep(owner)
 			return r.links.Accept(owner.UID, hello, true), ack, ""
 		}
@@ -64,8 +75,25 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 			r.log.Info("actor runtime: a launcher hello is refused: its role is none of its actor's", "actor", actor.Name, "role", hello.Role, "error", err)
 			return nil, shimwire.LauncherHelloAck{}, refuseRole
 		}
+		link, err := r.links.Await(ctx, owner.UID, owner.UID)
+		switch {
+		case err != nil:
+			return nil, shimwire.LauncherHelloAck{}, refuseNoLink
+		case hello.ActivationUID != link.ActivationUID:
+			r.log.Info("actor runtime: a role hello is refused: it is of another activation than the actor's launcher link",
+				"actor", actor.Name, "role", hello.Role, "activation", hello.ActivationUID, "linkActivation", link.ActivationUID)
+			return nil, shimwire.LauncherHelloAck{}, refuseActivation
+		case link.AdoptedIssue != owner.Key && !r.awaitAdopted(ctx, link):
+			return nil, shimwire.LauncherHelloAck{}, refuseUnadopted
+		}
 		return r.launchers.Accept(token, issue, owner.CreatedAt, hello), ack, ""
 	}
+}
+
+func (r *Runtime) awaitAdopted(ctx context.Context, link *launcherconn.Link) bool {
+	waiting, cancel := context.WithTimeout(ctx, r.adoptionWait)
+	defer cancel()
+	return link.AwaitAdopted(waiting)
 }
 
 // roleClaim is the claim of the slot in the owner's actor, and its issue: a slot the daemon adopts
@@ -92,19 +120,29 @@ func (r *Runtime) roleClaim(owner Owner, slot claim.Agent) (claim.Token, string,
 }
 
 // drain takes an actor launcher's SIGTERM drain: Agent Substrate is stopping the actor. The daemon
-// suspends no actor in this runtime, so it logs the drain and alerts, naming the issue, and the
-// launcher forgets the notice.
+// suspends no actor in this runtime, so every drain is one the daemon did not ask for. A drain of
+// another activation than the link's came before a resume, which the SIGTERM no longer stops: the
+// daemon takes it with no alert. Any other drain is taken only once its alert is delivered, so the
+// launcher keeps and resends a notice whose alert failed.
 func (r *Runtime) drain(link *launcherconn.Link, drain shimwire.LauncherDrain) error {
 	ctx, cancel := context.WithTimeout(context.Background(), helloBound)
 	defer cancel()
+	if drain.ActivationUID != "" && link.ActivationUID != "" && drain.ActivationUID != link.ActivationUID {
+		r.log.Info("actor runtime: an actor's launcher reports a drain of an earlier activation; it no longer stops the actor",
+			"actor", link.PodUID, "drain", drain.ID, "activation", drain.ActivationUID, "linkActivation", link.ActivationUID)
+		return nil
+	}
 	issue := ""
 	if owner, ok, err := r.owners.ByUID(ctx, link.PodUID); err == nil && ok && owner.Kind == OwnerIssue {
 		issue = owner.Key
 	}
+	activation := drain.ActivationUID
+	if activation == "" {
+		activation = "UNKNOWN (the launcher could not read it)"
+	}
 	r.log.Warn("actor runtime: an actor's launcher reports a drain", "actor", link.PodUID, "issue", issue,
-		"drain", drain.ID, "reason", drain.Reason, "activeTurns", drain.ActiveTurns, "activation", drain.ActivationUID)
-	r.alert(ctx, "actor-drain", issue, "actor-drain/"+link.PodUID+"/"+drain.ID,
-		fmt.Sprintf("The launcher of actor %s reports a drain (%s) with %d turns running: Agent Substrate is stopping the actor, and the daemon did not ask for it.",
-			link.PodUID, drain.Reason, drain.ActiveTurns))
-	return nil
+		"drain", drain.ID, "reason", drain.Reason, "activeTurns", drain.ActiveTurns, "activation", activation)
+	return r.alert(ctx, "actor-drain", issue, "actor-drain/"+link.PodUID+"/"+drain.ID,
+		fmt.Sprintf("The launcher of actor %s reports a drain (%s) with %d turns running in activation %s: Agent Substrate is stopping the actor, and the daemon did not ask for it.",
+			link.PodUID, drain.Reason, drain.ActiveTurns, activation))
 }

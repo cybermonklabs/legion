@@ -1,17 +1,28 @@
 package actors
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"net"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -279,5 +290,275 @@ func TestLaunchSessionAnswersTheSessionTheStartFrameGaveTheAgent(t *testing.T) {
 	}
 	if got, ok := g.r.LaunchSession(third); ok {
 		t.Fatalf("LaunchSession of an Oh My Pi fresh start = %q; want none: its start names no session", got)
+	}
+}
+
+// v-launcher-registration through the daemon's worker stream, and the review's finding that the
+// actor token controls role streams: each refused hello gets no launcher_hello_ack, its connection
+// closes, and it adds no launcher session or link. A role hello is admitted only in the activation
+// of its actor's open link, and only once that link's launcher is adopted: by the daemon's adoption
+// on that connection, or by the adoption the launcher names in its actor hello, as after a daemon
+// restart. The control is a resolver that compares no activation and waits for no adoption: it
+// admits the hello of the earlier activation.
+func TestTheDaemonListenerAdmitsARoleOnlyInItsActorsAdoptedActivation(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	g.activation = "act-2"
+	g.r.adoptionWait = 300 * time.Millisecond
+	for _, issue := range []string{testIssue, otherIssue} {
+		if _, err := g.r.Spawn(g.ctx, g.spec(issue, claim.RoleTester, 1)); err != nil {
+			t.Fatal(err)
+		}
+		g.rolesConnected(g.owner(issue).UID)
+	}
+	a, b := g.owner(testIssue), g.owner(otherIssue)
+	logs := &lockedLog{}
+	ln := g.daemonListener(logs)
+	audience := g.actors.LauncherAudience()
+	token := func(o Owner, aud string) string {
+		return g.issuer.mint(t, g.issuer.actorClaims(o.Atespace, o.Name, o.UID, aud))
+	}
+	role := func(tok string, at Owner, activation string) shimwire.LauncherHello {
+		return shimwire.LauncherHello{Token: tok, Sandbox: at.Name, PodUID: at.UID, Role: string(claim.RoleReviewer),
+			LauncherID: "listener-reviewer", ActivationUID: activation}
+	}
+	actorHello := func(adopted string) shimwire.LauncherHello {
+		return shimwire.LauncherHello{Token: token(a, audience), Sandbox: a.Name, PodUID: a.UID, LauncherID: "listener-pid1", Actor: true,
+			ActivationUID: "act-2", AdoptedIssue: adopted}
+	}
+	opened := func() []string {
+		var all []string
+		for _, s := range g.r.Launchers().Sessions() {
+			all = append(all, fmt.Sprintf("session %p", s))
+		}
+		for _, l := range g.r.links.All() {
+			all = append(all, fmt.Sprintf("link %p", l))
+		}
+		slices.Sort(all)
+		return all
+	}
+	for _, tc := range []struct {
+		name  string
+		hello shimwire.LauncherHello
+		want  string
+	}{
+		{"no token", role("", a, "act-2"), "malformed launcher hello"},
+		{"a worker-for-actor token", role(g.issuer.mint(t, workerClaims(g, a, audience)), a, "act-2"), refuseToken},
+		{"issue B's token at issue A's actor", role(token(b, audience), a, "act-2"), refuseActor},
+		{"issue A's token for the model gateway's audience", role(token(a, config.ModelGatewayAudience), a, "act-2"), refuseToken},
+		{"a hello that names issue B from issue A's actor", role(token(a, audience), b, "act-2"), refuseActor},
+		{"A's role in an earlier activation", role(token(a, audience), a, "act-1"), refuseActivation},
+		{"A's role naming no activation", role(token(a, audience), a, ""), refuseActivation},
+		{"A's role in its actor's activation", role(token(a, audience), a, "act-2"), ""},
+		{"A's actor hello adopted for issue B", actorHello(otherIssue), refuseOtherIssue},
+		{"A's actor hello before any adoption", actorHello(""), ""},
+		{"A's role on an actor link its launcher has not adopted", role(token(a, audience), a, "act-2"), refuseUnadopted},
+		{"A's actor hello that names its adoption, as after a daemon restart", actorHello(testIssue), ""},
+		{"A's role on the link that names its adoption", role(token(a, audience), a, "act-2"), ""},
+	} {
+		before := opened()
+		acknowledged := dialHello(t, g.ctx, ln.Addr(), tc.hello)
+		switch {
+		case tc.want == "" && !acknowledged:
+			t.Fatalf("%s: the listener closed the hello, want launcher_hello_ack; its log:\n%s", tc.name, logs)
+		case tc.want != "" && acknowledged:
+			t.Fatalf("%s: the listener acknowledged the hello, want it closed for %q", tc.name, tc.want)
+		case tc.want != "" && !slices.Equal(before, opened()):
+			t.Fatalf("%s: the refused hello changed the runtime's launcher sessions and links: %v, then %v", tc.name, before, opened())
+		case tc.want != "" && !strings.Contains(logs.String(), "rejected hello ("+tc.want+")"):
+			t.Fatalf("%s: the listener's log does not name the refusal %q:\n%s", tc.name, tc.want, logs)
+		}
+	}
+}
+
+func workerClaims(g *rig, a Owner, audience string) map[string]any {
+	claims := g.issuer.actorClaims(a.Atespace, a.Name, a.UID, audience)
+	claims["sub"] = "worker-for-actor/" + a.Atespace + "/" + a.Name
+	claims["worker-for-actor.ate.dev"] = map[string]string{"atespace": a.Atespace, "actorName": a.Name, "actorUID": a.UID}
+	delete(claims, "actor.ate.dev")
+	return claims
+}
+
+type lockedLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+func (g *rig) daemonListener(log io.Writer) *stream.Listener {
+	g.t.Helper()
+	noBootTokens := func(string) (claim.Token, uint64, bool, bool, error) { return "", 0, false, false, nil }
+	ln, err := stream.Listen(g.ctx, "tcp://"+net.JoinHostPort(testport.LoopbackIP().String(), "0"), noBootTokens,
+		stream.Options{RPCTimeout: 5 * time.Second, Log: slog.New(slog.NewTextHandler(log, nil))})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	ln.SetLauncherResolver(g.resolve)
+	return ln
+}
+
+func dialHello(t *testing.T, ctx context.Context, addr string, hello shimwire.LauncherHello) bool {
+	t.Helper()
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", strings.TrimPrefix(addr, "tcp://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	body, err := json.Marshal(hello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write(append(append([]byte(`{"type":"launcher_hello",`), body[1:]...), '\n')); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	reader := shimwire.NewReader(conn)
+	line, err := reader.ReadLine()
+	if err != nil {
+		return false
+	}
+	if frame, err := shimwire.Decode(line); err != nil || frame.FrameType() != (shimwire.LauncherHelloAck{}).FrameType() {
+		t.Fatalf("the listener answered the hello of %s with %q, want launcher_hello_ack or a closed connection", hello.LauncherID, line)
+	}
+	return true
+}
+
+type alertFunc func(context.Context, alertline.Alert) error
+
+func (f alertFunc) Deliver(ctx context.Context, a alertline.Alert) error { return f(ctx, a) }
+
+// The review's drain finding (B): the daemon checks a drain's activation when it takes it, and
+// takes a drain, which makes the launcher forget it, only once the drain's alert is delivered. A
+// drain of another activation than the actor link's came before a resume: it is taken with no
+// alert. The control takes every drain at once, whatever its activation or alert.
+func TestADrainIsTakenInItsLinksActivationOnlyOnceItsAlertIsDelivered(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var sent []string
+	failing := true
+	g := newRig(t, func(o *Options) {
+		o.Alerts = alertFunc(func(_ context.Context, a alertline.Alert) error {
+			mu.Lock()
+			defer mu.Unlock()
+			sent = append(sent, a.Kind+" "+a.Issue+": "+a.Text)
+			if failing {
+				return errors.New("the alert topic is unreachable")
+			}
+			return nil
+		})
+	})
+	g.activation = "act-2"
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+		t.Fatal(err)
+	}
+	owner := g.owner(testIssue)
+	link := g.r.links.Link(owner.UID, owner.UID)
+	if link == nil || link.ActivationUID != "act-2" {
+		t.Fatalf("the actor link of %s is %+v, want one of activation act-2", owner.Name, link)
+	}
+	alerts := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(sent)
+	}
+	if err := g.r.drain(link, shimwire.LauncherDrain{ID: "drain-old", Reason: shimwire.LauncherDrainSIGTERM, ActivationUID: "act-1"}); err != nil || len(alerts()) != 0 {
+		t.Fatalf("a drain of activation act-1 on a link of act-2 = %v with alerts %q; want it taken with no alert", err, alerts())
+	}
+	if err := g.r.drain(link, shimwire.LauncherDrain{ID: "drain-1", Reason: shimwire.LauncherDrainSIGTERM, ActivationUID: "act-2"}); err == nil || len(alerts()) != 1 {
+		t.Fatalf("a drain whose alert was not delivered = %v with alerts %q; want an error, so the launcher keeps the notice", err, alerts())
+	}
+	mu.Lock()
+	failing = false
+	mu.Unlock()
+	if err := g.r.drain(link, shimwire.LauncherDrain{ID: "drain-1", Reason: shimwire.LauncherDrainSIGTERM, ActivationUID: "act-2"}); err != nil {
+		t.Fatalf("a drain whose alert was delivered = %v, want it taken", err)
+	}
+	if err := g.r.drain(link, shimwire.LauncherDrain{ID: "drain-2", Reason: shimwire.LauncherDrainSIGTERM}); err != nil {
+		t.Fatalf("a drain that names no activation = %v, want it taken with its alert", err)
+	}
+	got := alerts()
+	if len(got) != 3 || !strings.Contains(got[1], "in activation act-2") || !strings.Contains(got[2], "in activation UNKNOWN") {
+		t.Fatalf("alerts = %q, want the resent drain's alert naming act-2 and the last naming its activation UNKNOWN", got)
+	}
+}
+
+// The review's finding on native starts: the actor runtime is the daemon's launcher adapter
+// (taskway.Launcher, by launcherconn.Agents) and an actor locator's LauncherID is its actor's UID,
+// which restoreAgentRuns keys a live run by. So a daemon that restarts reaches an enrolled agent in
+// an actor again: a new Runtime over the same owner records admits the launcher's reconnected actor
+// link, which names its adoption, and then the role's hello, and hands the agent's enrollment to
+// that role by the locator's LauncherID. The control is a LauncherID that is empty for an actor.
+func TestAnEnrolledActorAgentIsReachedAgainAfterADaemonRestart(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	g.activation = "act-1"
+	loc, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := g.owner(testIssue)
+	if loc.LauncherID() != owner.UID {
+		t.Fatalf("the locator's LauncherID = %q, want the actor's UID %s, which the daemon keys a live agent run by", loc.LauncherID(), owner.UID)
+	}
+
+	restarted, err := New(g.options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolve := restarted.LauncherResolver()
+	token := g.issuer.mint(t, g.issuer.actorClaims(owner.Atespace, owner.Name, owner.UID, g.actors.LauncherAudience()))
+	if _, refusal := g.helloTo(resolve, shimwire.LauncherHello{Token: token, Sandbox: owner.Name, PodUID: owner.UID, LauncherID: "pid1-again",
+		Actor: true, ActivationUID: "act-1", AdoptedIssue: testIssue}); refusal != "" {
+		t.Fatalf("the restarted daemon refused the actor link that names its adoption: %s", refusal)
+	}
+	conn, refusal := g.helloTo(resolve, shimwire.LauncherHello{Token: token, Sandbox: owner.Name, PodUID: owner.UID, Role: string(claim.RoleTester),
+		LauncherID: "tester-again", ActivationUID: "act-1", AgentPrograms: []string{shimwire.AgentProgramClaudeCode}, SendsReports: true})
+	if refusal != "" {
+		t.Fatalf("the restarted daemon refused the tester's hello before any new adoption: %s", refusal)
+	}
+	enrolled := make(chan string, 1)
+	go func() {
+		writer, reader := shimwire.NewWriter(conn), shimwire.NewReader(conn)
+		_ = writer.WriteFrame(shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 1, PID: 42}})
+		for {
+			line, err := reader.ReadLine()
+			if err != nil {
+				return
+			}
+			if frame, err := shimwire.Decode(line); err == nil {
+				if enrollment, ok := frame.(shimwire.AgentSecretsEnrollment); ok {
+					enrolled <- enrollment.EnrollmentID
+					_ = writer.WriteFrame(shimwire.AgentSecretsEnrollmentResult{ID: enrollment.ID, OK: true})
+				}
+			}
+		}
+	}()
+	if _, err := restarted.Launchers().Await(g.ctx, loc.Claim, owner.UID); err != nil {
+		t.Fatal(err)
+	}
+	if _, connected := restarted.AgentConnection(loc.Claim, loc.LauncherID(), 1); !connected {
+		t.Fatalf("AgentConnection(%s, %q, 1) after the restart = not connected, want the tester's reconnected launcher", loc.Claim, loc.LauncherID())
+	}
+	if err := restarted.AgentEnrollment(g.ctx, loc.Claim, loc.LauncherID(), 1, "enrollment-7"); err != nil {
+		t.Fatalf("AgentEnrollment after the restart = %v, want it handed to the tester's launcher", err)
+	}
+	if got := testwait.Receive(t, "the enrollment at the tester's launcher", enrolled); got != "enrollment-7" {
+		t.Fatalf("the tester's launcher got enrollment %q, want enrollment-7", got)
+	}
+	if obs, err := restarted.Probe(g.ctx, loc); err != nil || obs.Kind != runtime.Alive {
+		t.Fatalf("Probe after the restart = %+v, %v; want the tester's generation 1 alive", obs, err)
 	}
 }

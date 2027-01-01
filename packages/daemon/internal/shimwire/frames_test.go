@@ -1428,6 +1428,8 @@ func TestTheSavedListAndDrainFramesRefuseTheirMalformedForms(t *testing.T) {
 		"a drain with negative turns":     {LauncherDrain{ID: "d1", Reason: LauncherDrainSIGTERM, ActiveTurns: -1}, "active turns"},
 		"a drain activation with a slash": {LauncherDrain{ID: "d1", Reason: LauncherDrainSIGTERM, ActivationUID: "act/2"}, "activation"},
 		"a drain taken with no id":        {LauncherDrainTaken{}, "no id"},
+		"a hello activation with a slash": {LauncherHello{Token: "t", Sandbox: "s", Role: "tester", PodUID: "u", LauncherID: "l", ActivationUID: "act/2"}, "activation"},
+		"a role hello naming an adoption": {LauncherHello{Token: "t", Sandbox: "s", Role: "tester", PodUID: "u", LauncherID: "l", AdoptedIssue: "ACME-7"}, "adopted issue"},
 	} {
 		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: Validate = %v, want a malformed frame naming %q", name, err, tc.want)

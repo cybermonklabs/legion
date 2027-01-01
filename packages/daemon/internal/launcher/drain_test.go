@@ -51,13 +51,16 @@ func TestTheActorLauncherReportsSIGTERMAsADrainAndKeepsItsRoles(t *testing.T) {
 		}
 	})
 	terms := testwait.Receive(t, "the actor launcher's catch of SIGTERM", caught)
-	if hello := received(ctx, t, r.daemon.hellos, r.done, "the actor hello"); !hello.Actor {
-		t.Fatalf("the first hello is %+v, want the actor hello", hello)
+	if hello := received(ctx, t, r.daemon.hellos, r.done, "the actor hello"); !hello.Actor || hello.ActivationUID != "act-7f3a-1" || hello.AdoptedIssue != "" {
+		t.Fatalf("the first hello is %+v, want the actor hello in activation act-7f3a-1, naming no adoption before its first", hello)
 	}
 	if answer, ok := received(ctx, t, r.daemon.actor, r.done, "the adoption's answer").(shimwire.LauncherAdoptResult); !ok || !answer.OK {
 		t.Fatalf("the adoption's answer is %+v, want OK", answer)
 	}
 	role := received(ctx, t, r.daemon.roles, r.done, "the controller's connection")
+	if hello := received(ctx, t, r.daemon.hellos, r.done, "the role hello"); hello.Role == "" || hello.ActivationUID != "act-7f3a-1" {
+		t.Fatalf("the role hello is %+v, want the controller's in activation act-7f3a-1: the daemon admits a role only in its actor link's activation", hello)
+	}
 	link := received(ctx, t, r.daemon.links, r.done, "the actor link")
 
 	terms <- syscall.SIGTERM

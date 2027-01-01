@@ -42,11 +42,15 @@ func NewLinks() *Links {
 // Link is one machine's launcher link: authenticated by its runtime's resolver from the pod or
 // actor PodUID names, it carries the daemon's requests and the launcher's answers.
 type Link struct {
-	links       *Links
-	Key         string
-	PodUID      string
-	LauncherID  string
-	actorFrames bool
+	links         *Links
+	Key           string
+	PodUID        string
+	LauncherID    string
+	ActivationUID string
+	AdoptedIssue  string
+	actorFrames   bool
+	adopted       chan struct{}
+	done          chan struct{}
 
 	mu      sync.Mutex
 	conn    net.Conn
@@ -65,8 +69,9 @@ type Link struct {
 // whether the hello's acknowledgement carries shimwire.LauncherHelloAck.ActorFrames: only then
 // does the link take launcher_saved_list_result and launcher_drain.
 func (l *Links) Accept(key string, hello shimwire.LauncherHello, actorFrames bool) *Link {
-	link := &Link{links: l, Key: key, PodUID: hello.PodUID, LauncherID: hello.LauncherID, actorFrames: actorFrames,
-		waiters: map[string]chan shimwire.Frame{}, served: make(chan struct{})}
+	link := &Link{links: l, Key: key, PodUID: hello.PodUID, LauncherID: hello.LauncherID, ActivationUID: hello.ActivationUID,
+		AdoptedIssue: hello.AdoptedIssue, actorFrames: actorFrames,
+		waiters: map[string]chan shimwire.Frame{}, served: make(chan struct{}), adopted: make(chan struct{}), done: make(chan struct{})}
 	l.mu.Lock()
 	old := l.links[key]
 	l.links[key] = link
@@ -209,6 +214,7 @@ func (k *Link) Close() {
 		return
 	}
 	k.closed = true
+	close(k.done)
 	for _, waiter := range k.waiters {
 		close(waiter)
 	}
@@ -264,9 +270,32 @@ func (k *Link) Adopt(ctx context.Context, frame shimwire.LauncherAdopt) (shimwir
 	if result.OK {
 		k.mu.Lock()
 		k.took = digest
+		select {
+		case <-k.adopted:
+		default:
+			close(k.adopted)
+		}
 		k.mu.Unlock()
 	}
 	return result, nil
+}
+
+// AwaitAdopted says whether the launcher answered an adoption OK on this connection: at once when it
+// did, else once it does, and false when the connection or ctx ends first.
+func (k *Link) AwaitAdopted(ctx context.Context) bool {
+	select {
+	case <-k.adopted:
+		return true
+	default:
+	}
+	select {
+	case <-k.adopted:
+		return true
+	case <-k.done:
+		return false
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // ErrNoActorFrames is SavedList's refusal on a link whose acknowledgement carried no actor frames:

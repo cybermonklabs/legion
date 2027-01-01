@@ -483,6 +483,13 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 		TaskWorktrees: m.namespaced, SendsReports: true,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
+	if m.cfg.Actor && m.cfg.actorActivation != nil {
+		activation, err := m.cfg.actorActivation()
+		if err != nil {
+			m.logf("launcher: UNKNOWN: the actor's activation could not be read: %v; the hello names no activation", err)
+		}
+		hello.ActivationUID = activation
+	}
 	if err := writer.WriteFrame(hello); err != nil {
 		return false, fmt.Errorf("hello: %w", err)
 	}

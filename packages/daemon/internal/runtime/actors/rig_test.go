@@ -162,7 +162,9 @@ type rig struct {
 	loseDelete atomic.Bool
 	// rolesUp holds, for each actor since its last launch, a channel closed once each role of
 	// its first adoption has said hello.
-	rolesUp map[string]chan struct{}
+	rolesUp    map[string]chan struct{}
+	activation string
+	options    Options
 }
 
 type alertSpy struct {
@@ -273,6 +275,7 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 	for _, opt := range opts {
 		opt(&options)
 	}
+	g.options = options
 	g.r, err = New(options)
 	if err != nil {
 		t.Fatal(err)
@@ -284,10 +287,14 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 // hello runs a launcher hello through the runtime's resolver, as the worker stream does, and on
 // admission serves the connection; it returns the launcher's end, or the refusal.
 func (g *rig) hello(hello shimwire.LauncherHello) (net.Conn, string) {
+	return g.helloTo(g.resolve, hello)
+}
+
+func (g *rig) helloTo(resolve stream.LauncherResolver, hello shimwire.LauncherHello) (net.Conn, string) {
 	if err := hello.Validate(); err != nil {
 		return nil, "malformed: " + err.Error()
 	}
-	handler, _, refusal := g.resolve(hello)
+	handler, _, refusal := resolve(hello)
 	if refusal != "" {
 		return nil, refusal
 	}
@@ -310,7 +317,8 @@ func (g *rig) launch(actor substrate.Actor) {
 	g.rolesUp[actor.UID] = rolesUp
 	g.mu.Unlock()
 	token := g.issuer.actorToken(g.t, actor, g.actors.LauncherAudience())
-	conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, LauncherID: "pid1-" + actor.UID, Actor: true})
+	conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, LauncherID: "pid1-" + actor.UID, Actor: true,
+		ActivationUID: g.activation})
 	if refusal != "" {
 		g.t.Errorf("the actor hello of %s was refused: %s", actor.Name, refusal)
 		return
@@ -378,7 +386,7 @@ func (g *rig) rolesConnected(uid string) {
 func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent) {
 	claimToken := g.claimOf(issue, slot)
 	conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, Role: string(slot),
-		LauncherID: "role-" + string(slot) + "-" + actor.UID})
+		LauncherID: "role-" + string(slot) + "-" + actor.UID, ActivationUID: g.activation})
 	if refusal != "" {
 		g.t.Errorf("the role hello of %s in %s was refused: %s", slot, actor.Name, refusal)
 		return
