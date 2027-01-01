@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -186,6 +187,7 @@ func TestTheKeyFillNamesARowThatItPassesOverUntilTheRowIsFilled(t *testing.T) {
 // dispatch_reader reads what the fill waits for.
 func TestTheKeyFillNamesNoReplayKeyOfARowThatItPassesOver(t *testing.T) {
 	t.Parallel()
+	const refusalMarker = "request key test refused its row"
 	const replayKey = "the-replay-key-of-carol"
 	const request = `insert into request_keys (login, idempotency_key, request_digest, method, path) values ('carol', '` + replayKey + `', 'digest', 'POST', '/api/v2/messages')`
 	for _, passed := range []struct{ table, stored, named string }{
@@ -195,20 +197,34 @@ func TestTheKeyFillNamesNoReplayKeyOfARowThatItPassesOver(t *testing.T) {
 	} {
 		t.Run(passed.table, func(t *testing.T) {
 			t.Parallel()
-			database := openMigratedTestStore(t, latestVersion)
+			trace := &tracedStatements{}
+			database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+				config.ConnConfig.Tracer = trace
+			})
 			seedContentProjects(t, database)
 			clock := fillClock(t, database)
 			changeRow(t, database, `set session_replication_role = replica; `+passed.stored+`; reset session_replication_role`)
 			changeRow(t, database, `create function refuse_row() returns trigger language plpgsql as $$
 				begin
-					raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+					raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled', detail = `+QuoteLiteral(refusalMarker)+`;
 				end $$;
 				create trigger refuse_row after update on `+passed.table+` for each row execute function refuse_row()`)
 			paced := database.inTurn(clock, database.pausedAndPaced(clock, func(float64, int64, time.Duration, int64) time.Duration { return 0 }))
 			fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return fill.table != passed.table })
+			trace.take()
 			err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, inBackground(fills, database.keyFillTurn(), paced))
-			if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
-				t.Fatalf("the fill answers %v, want the cancellation of the row that is refused", err)
+			_, failures := trace.take()
+			refused := func(err error) bool {
+				var pg *pgconn.PgError
+				return errors.As(err, &pg) && pg.Code == pgerrcode.QueryCanceled && pg.Detail == refusalMarker
+			}
+			if !slices.ContainsFunc(failures, refused) {
+				t.Fatalf("the fill answers %v without executing the row's refusal trigger", err)
+			}
+			// The final retry can use up its transaction deadline after an earlier refusal.
+			var timeout *pgconn.PgError
+			if !refused(err) && !(errors.As(err, &timeout) && timeout.Code == TransactionTimeout && timeout.Severity == "FATAL") {
+				t.Fatalf("the fill answers %v, want the row's refusal or a transaction timeout after refusal", err)
 			}
 			var waitsFor string
 			if err := database.Pool.QueryRow(t.Context(), `select coalesce(waits_for, '') from key_fill_control`).Scan(&waitsFor); err != nil {
