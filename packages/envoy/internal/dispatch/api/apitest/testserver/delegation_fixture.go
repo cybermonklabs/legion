@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"encoding/json"
 	"net/http"
@@ -145,23 +146,60 @@ func (rig *DelegationAPIRig) DeliveredMessage(t *testing.T, create func() string
 
 func (rig *DelegationAPIRig) Scene(t *testing.T, project apitest.ProjectFixture) apitest.DelegationScene {
 	t.Helper()
+	return rig.sceneOf(t, project, func(string) bool { return true })
+}
+
+var sceneParts = apitest.DelegationScene{
+	ProjectFixture:  apitest.ProjectFixture{Comment: "part-comment", Message: "part-message", Ask: "part-ask"},
+	DocumentComment: "part-document-comment", Mentioned: "part-mentioned", Delivered: "part-delivered", Conversation: "part-conversation",
+}
+
+// OperationScene creates only the parts of a Scene that the path or the body of the operation names.
+func (rig *DelegationAPIRig) OperationScene(
+	t *testing.T, project apitest.ProjectFixture, operation func(apitest.DelegationScene) apitest.DelegationOperation,
+) apitest.DelegationScene {
+	t.Helper()
+	named := operation(sceneParts)
+	text, err := json.Marshal([]any{named.Path, named.Body})
+	if err != nil {
+		t.Fatalf("encode the operation %s: %v", named.Name, err)
+	}
+	return rig.sceneOf(t, project, func(part string) bool { return bytes.Contains(text, []byte(part)) })
+}
+
+func (rig *DelegationAPIRig) sceneOf(t *testing.T, project apitest.ProjectFixture, wanted func(part string) bool) apitest.DelegationScene {
+	t.Helper()
 	scene := apitest.DelegationScene{ProjectFixture: project}
-	scene.Comment = SeededID(t, rig.BrokerTokenRig, "comment", "/api/v1/issues/"+project.Issue+"/comments", map[string]any{"body": "A remark on " + project.Key + "."})
-	scene.Message = apitest.CreateIssueMessage(t, rig.Handler, project.Issue, map[string]any{"body": "A note on " + project.Key + "."}, "alice").ID
-	scene.Ask = SeededID(t, rig.BrokerTokenRig, "ask", "/api/v1/issues/"+project.Issue+"/asks", map[string]any{"question": "Which answer for " + project.Key + "?"})
-	scene.DocumentComment = SeededID(t, rig.BrokerTokenRig, "document comment", "/api/v1/artifacts/"+project.Document+"/comments", map[string]any{"body": "A project remark."})
-	scene.Mentioned = SeededID(t, rig.BrokerTokenRig, "mentioned comment", "/api/v1/issues/"+project.Issue+"/comments", map[string]any{
-		"body": "Can you answer?", "mentions": []map[string]any{{"target": "session:" + rig.Subject}},
-	})
-	SettledCommentDeliveries(t, rig.Database, scene.Mentioned)
-	scene.Delivered = rig.DeliveredMessage(t, func() string {
-		return apitest.CreateIssueMessage(t, rig.Handler, project.Issue, map[string]any{
-			"body": "An issue delivery.", "target": "session:" + rig.Subject, "delivery": "btw",
-		}, "alice").ID
-	})
-	scene.Conversation = rig.DeliveredMessage(t, func() string {
-		return CreatedID(t, apitest.PostAgentMessage(t, rig.Handler, rig.Subject, map[string]any{"body": "A conversation question.", "delivery": "btw"}, "alice"))
-	})
+	if wanted(sceneParts.Comment) {
+		scene.Comment = SeededID(t, rig.BrokerTokenRig, "comment", "/api/v1/issues/"+project.Issue+"/comments", map[string]any{"body": "A remark on " + project.Key + "."})
+	}
+	if wanted(sceneParts.Message) {
+		scene.Message = apitest.CreateIssueMessage(t, rig.Handler, project.Issue, map[string]any{"body": "A note on " + project.Key + "."}, "alice").ID
+	}
+	if wanted(sceneParts.Ask) {
+		scene.Ask = SeededID(t, rig.BrokerTokenRig, "ask", "/api/v1/issues/"+project.Issue+"/asks", map[string]any{"question": "Which answer for " + project.Key + "?"})
+	}
+	if wanted(sceneParts.DocumentComment) {
+		scene.DocumentComment = SeededID(t, rig.BrokerTokenRig, "document comment", "/api/v1/artifacts/"+project.Document+"/comments", map[string]any{"body": "A project remark."})
+	}
+	if wanted(sceneParts.Mentioned) {
+		scene.Mentioned = SeededID(t, rig.BrokerTokenRig, "mentioned comment", "/api/v1/issues/"+project.Issue+"/comments", map[string]any{
+			"body": "Can you answer?", "mentions": []map[string]any{{"target": "session:" + rig.Subject}},
+		})
+		SettledCommentDeliveries(t, rig.Database, scene.Mentioned)
+	}
+	if wanted(sceneParts.Delivered) {
+		scene.Delivered = rig.DeliveredMessage(t, func() string {
+			return apitest.CreateIssueMessage(t, rig.Handler, project.Issue, map[string]any{
+				"body": "An issue delivery.", "target": "session:" + rig.Subject, "delivery": "btw",
+			}, "alice").ID
+		})
+	}
+	if wanted(sceneParts.Conversation) {
+		scene.Conversation = rig.DeliveredMessage(t, func() string {
+			return CreatedID(t, apitest.PostAgentMessage(t, rig.Handler, rig.Subject, map[string]any{"body": "A conversation question.", "delivery": "btw"}, "alice"))
+		})
+	}
 	return scene
 }
 

@@ -111,6 +111,20 @@ type LauncherAgent struct {
 	Unsaved *LauncherUnsaved `json:"unsaved,omitempty"`
 }
 
+// LauncherUnsaved is the `unsaved` member of a LauncherAgent.
+//
+// For an agent whose program the launcher runs itself (a role in `acp_roles`), the issue's architect
+// hears when its conversation stays unsaved. When each pass of one minute left new lines of the
+// conversation unsaved, the launcher puts `unsaved` into the agent's state, with the time of the first
+// failure and the error of the last one. The daemon then queues one `message-refused` notice for the
+// architect. The same failure is told once, also after a restart of the daemon, and an agent causes at
+// most one such notice an hour. A conversation whose row another writer moved counts as unsaved until
+// the generation ends, and one that a newer generation keeps does not. Where the database cannot be
+// reached but the agent wrote nothing new since a save, nothing is unsaved and nobody is told. Before
+// the first save of a start, a conversation that the start did not restore from its saved row counts
+// as unsaved even when the agent wrote nothing. For one that it restored, a readable transcript with
+// the saved row's length and the time of change that the restore read does not by itself count as
+// unsaved.
 type LauncherUnsaved struct {
 	Since time.Time `json:"since"`
 	Error string    `json:"error"`
@@ -286,8 +300,8 @@ type LauncherAdmissionAnswer struct {
 
 // LauncherAdmissionStatus is the turn admission of the runner, and what the agent has to do. TurnOpen says
 // that a turn runs or waits for the journal, also one that the program started by itself, which the launcher
-// can stop but not refuse. JobsRunning says that a background job of the program runs; Claude Code's background
-// jobs do not count yet, as agentrun.Admission says. ResultWaiting says that the end of a job waits to go into
+// can stop but not refuse. JobsRunning says that a background job of the program runs, also one of Claude Code,
+// which tells the agent itself, as agentrun.Admission says. ResultWaiting says that the end of a job waits to go into
 // the conversation; the jobs that a person's stop ended do not count, a result that waits after a person's
 // stop counts for now, and a result that only the program has stops counting once the model has read what the
 // runner told of its job, as agentrun.Admission says. WorkOwed says that a new try or interrupted work waits.
