@@ -48,8 +48,12 @@ export function versionsNewestFirst(versions: readonly Version[] | null): Versio
   return [...(versions ?? [])].sort((left, right) => right.number - left.number);
 }
 
+// The quiet link at the top of the header that leads back to where the document lies.
+const WAY_BACK = `inline-flex min-h-11 items-center text-sm font-semibold ${linkText} ${linkHoverText}`;
+
 export function ArtifactHeader({
   artifact,
+  artifactsList,
   children,
   highlight,
   nameTiming,
@@ -61,6 +65,10 @@ export function ArtifactHeader({
   version,
 }: {
   artifact: Artifact;
+  /** The address of the issue's list of artifacts, when the document is open in the issue's
+   *  Artifacts tab: the header then leads back to that list, as a project's document leads
+   *  back to the project. */
+  artifactsList?: string;
   children: ReactNode;
   highlight: boolean;
   nameTiming?: string | undefined;
@@ -143,11 +151,15 @@ export function ArtifactHeader({
           ) : artifact.issue_key === null ? (
             <Link
               to={buildProjectPath({ kind: "documents", project: artifact.project })}
-              className={`inline-flex min-h-11 items-center text-sm font-semibold ${linkText} ${linkHoverText}`}
+              className={WAY_BACK}
             >
               Project {artifact.project}
             </Link>
-          ) : null}
+          ) : artifactsList === undefined ? null : (
+            <Link className={WAY_BACK} to={artifactsList}>
+              All artifacts
+            </Link>
+          )}
           {}
           <div className="flex min-w-0 items-start gap-1">
             <h2
