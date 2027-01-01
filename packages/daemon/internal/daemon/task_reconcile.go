@@ -325,11 +325,14 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 		if hint.Revision > 0 && hint.Revision <= snapshot.Revision {
 			before = hint.Revision - 1
 		}
-		scan := missedStopScan{parentNotice: hint}
-		if takes, err := q.takesStops(ctx, snapshot); err != nil {
+		scan, unread := missedStopScan{parentNotice: hint}, snapshot
+		if hint.Kind == "issue.closed" && snapshot.Parent == nil && snapshot.Status == record.DoneStatus {
+			unread.Open = true
+		}
+		if takes, err := q.takesStops(ctx, unread); err != nil {
 			return err
 		} else if takes {
-			if err := q.recoverMissedTaskStop(ctx, snapshot, before, 0, &scan, fromScanEnd); err != nil {
+			if err := q.recoverMissedTaskStop(ctx, unread, before, 0, &scan, fromScanEnd); err != nil {
 				return err
 			}
 		}
@@ -382,6 +385,9 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 			}
 			if history != nil {
 				q.work.wakeIssueReconcile(snapshot.Issue)
+			}
+			if resumed {
+				scan.through, scan.took = 0, false
 			}
 		}
 		if err != nil {
@@ -764,15 +770,28 @@ func (q *taskIssueQueue) applyStopReached(ctx context.Context, hint intake.Issue
 	return q.applyStopNotice(ctx, hint.Event, fact)
 }
 
+const stopAfterReadmissionSource = "dispatch-stop-after-readmission"
+
+func readmittedBeforeStop(recipient *record.Issue, stop intake.StopReached) bool {
+	return recipient != nil && claim.IsTreeRoot(recipient.Key, recipient.Tree) && recipient.StoppedBy == "" && recipient.Readmitted() != nil && recipient.ReadmittedSeq < stop.Seq
+}
+
 func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact intake.StopReached) error {
 	id := intake.DispatchEventID(event)
 	taken, err := intake.Applied(ctx, q.work.pool, "dispatch", []string{id})
-	if err != nil || taken[id] {
+	if err != nil {
 		return err
 	}
 	recipient, err := q.readTaskIssue(ctx, "read the recipient of a stop notice", fact.Issue)
 	if err != nil {
 		return err
+	}
+	source := "dispatch"
+	if taken[id] {
+		if !readmittedBeforeStop(recipient, fact) {
+			return nil
+		}
+		source = stopAfterReadmissionSource
 	}
 	// The notice's own sequence orders the hold against the issue's todos (HoldStopSeq), also where
 	// the walk of the same stop took its fence first and the workflow applied nothing. Where another
@@ -807,7 +826,7 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 		_, err = q.work.records.HoldStopSeq(ctx, tx, stop.Issue, by, stop.Seq)
 		return err
 	})
-	result, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", id, fact, append(slices.Clone(q.lifecycleHandlers), holdSeq)...)
+	result, err := intake.ApplyFact(ctx, q.work.pool, source, id, fact, append(slices.Clone(q.lifecycleHandlers), holdSeq)...)
 	if err != nil || recipient == nil || result.Duplicate {
 		return err
 	}
@@ -1490,6 +1509,9 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	}
 	scan.parentChanged = scan.parentChanged || parentChanged
 	scan.through, scan.seen = through, local
+	if snapshot.Open && snapshot.Status == record.DoneStatus {
+		missed = afterLastTodo(missed)
+	}
 	held, took := local.StoppedBy != "", scan.took
 	root := claim.IsTreeRoot(local.Key, local.Tree)
 	defer func() { scan.took = took }()
@@ -1553,6 +1575,15 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 		}
 	}
 	return nil
+}
+
+func afterLastTodo(missed []intake.TaskMissedEvent) []intake.TaskMissedEvent {
+	for i := len(missed) - 1; i >= 0; i-- {
+		if life := missed[i].Lifecycle; life != nil && (life.Change.Resumed || life.Change.OwnTodo) {
+			return missed[i+1:]
+		}
+	}
+	return missed
 }
 
 func (q *taskIssueQueue) readTaskIssue(ctx context.Context, what, key string) (*record.Issue, error) {
