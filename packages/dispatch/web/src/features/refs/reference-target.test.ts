@@ -1,4 +1,14 @@
 import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
+import type {
+  Agent,
+  ArtifactWithTrees,
+  DispatchEvent,
+  DocumentReferenceSummary,
+  GraphReferences,
+  IssueDetails,
+  IssueReferenceSummary,
+  MessageRead,
+} from "@legion/contracts";
 import {
   focusManager,
   QueryClient,
@@ -21,16 +31,6 @@ import { artifactAtAddress } from "../../api/issue-cache";
 import { whoAmIQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
-import type {
-  Agent,
-  ArtifactWithTrees,
-  DispatchEvent,
-  DocumentReferenceSummary,
-  GraphReferences,
-  IssueDetails,
-  IssueReferenceSummary,
-  MessageRead,
-} from "../../api/types";
 import { artifact as artifactFixture } from "../issue-page/decisions-filter/decisions-fixtures";
 import { appClient, refocus } from "../issue-page/window-focus-fixture";
 import { anchoredAsk, comment as commentFixture } from "../margin/margin-fixture";

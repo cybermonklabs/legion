@@ -1,10 +1,6 @@
+import type { AgentStateRow, IssueCollaboratorAgent } from "@legion/contracts";
 import { createContext } from "react";
-
-import type {
-  AgentStateRow,
-  IssueCollaboratorAgent,
-  IssueCollaboratorLegionAgent,
-} from "../../api/types";
+import type { IssueCollaboratorLegionAgent } from "../../api/read-shapes";
 
 type HoldsRoles = Pick<AgentStateRow, "roles">;
 
