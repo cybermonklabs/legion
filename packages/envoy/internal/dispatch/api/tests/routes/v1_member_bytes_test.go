@@ -897,7 +897,7 @@ func v1MemberAPIProof(t *testing.T, strict bool) {
 	for _, write := range f.writes {
 		t.Run(write.name, func(t *testing.T) { keep(t, write, false) })
 	}
-	graphKinds := map[string]map[string]bool{"references": {}}
+	graphKinds := map[string]bool{}
 	for _, read := range reads {
 		for _, trees := range []bool{false, true} {
 			name := "read-" + read.name
@@ -933,7 +933,7 @@ func v1MemberAPIProof(t *testing.T, strict bool) {
 					v1MemberRequireProposed(t, f, strict, raw)
 				}
 				if read.operation == "GET /api/v1/references" {
-					v1MemberGraphKinds(t, raw, graphKinds["references"])
+					v1MemberGraphKinds(t, raw, graphKinds)
 					v1MemberRequireReference(t, f, read.name, strict, raw)
 				}
 				keep(t, v1MemberCapture{name: name, operation: read.operation, status: status, body: raw}, true)
@@ -941,14 +941,10 @@ func v1MemberAPIProof(t *testing.T, strict bool) {
 		}
 	}
 	t.Run("graph-surface-coverage", func(t *testing.T) {
-		for surface, expected := range map[string][]string{
-			"references": {"node:artifact", "node:block", "node:ask", "node:component", "parent:issue",
-				"parent:session", "parent:component", "parent:artifact", "parent:block"},
-		} {
-			for _, kind := range expected {
-				if !graphKinds[surface][kind] {
-					t.Errorf("%s fixture exercised no %s; observed %v", surface, kind, graphKinds[surface])
-				}
+		for _, kind := range []string{"node:artifact", "node:block", "node:ask", "node:component", "parent:issue",
+			"parent:session", "parent:component", "parent:artifact", "parent:block"} {
+			if !graphKinds[kind] {
+				t.Errorf("references fixture exercised no %s; observed %v", kind, graphKinds)
 			}
 		}
 	})

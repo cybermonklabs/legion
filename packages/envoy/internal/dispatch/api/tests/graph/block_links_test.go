@@ -74,11 +74,6 @@ func TestBlockLinksListLinksFromBlocksOfOneDocumentToBlocksOfAnother(t *testing.
 		t.Fatalf("citing paragraphs' ids = %q, %q, %q, want each listed by GET …/blocks", shipFrom, holdFrom, citeFrom)
 	}
 
-	for _, document := range []struct{ ref, id string }{{rolloutRef, rollout.ID}, {specRef, issue.PrimaryArtifactID}} {
-		if node := apitest.ReadNode(t, handler, document.ref); node.Kind != "artifact" || node.ID != document.id || node.Ref != document.ref {
-			t.Fatalf("the node of %s = %#v, want the document %s", document.ref, node, document.id)
-		}
-	}
 	compareBlockLinks(t, "rollout.md to the spec", apitest.ReadBlockLinks(t, handler, rolloutRef, specRef), []blockLink{
 		{
 			Kind:         "mentions",

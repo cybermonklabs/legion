@@ -260,18 +260,22 @@ var graphDocumentReads = []string{
 	"/api/v2/asks?source=comment:{comment}",
 }
 
-var issueDocumentReads = []string{
+var issueAddressReads = []string{
 	"/api/v1/references?from={issue_document}",
 	"/api/v2/references?from={issue_document}",
+}
+
+var issueIDReads = []string{
 	"/api/v1/artifacts/{id}/references",
 	"/api/v2/artifacts/{id}/references?direction=out",
 }
 
 // TestAGraphReadOfAPrivateProjectsDocumentAnswersAsAMissingOne: each read of the reference graph
 // that names a document of a project (graphDocumentReads) or a document of an issue beside its spec
-// (issueDocumentReads) answers the unlisted person, at a browser and by a personal token, a private
-// project's document exactly as it answers a document that does not exist (answerDifferences). The
-// address of the issue's document answers them the same before that document is written and after.
+// (issueAddressReads, issueIDReads) answers the unlisted person, at a browser and by a personal
+// token, a private project's document exactly as it answers a document that does not exist
+// (answerDifferences). Each of issueAddressReads answers them the same before the issue's document
+// is written and after.
 // The owner and the listed person read the private project's document, and the unlisted person reads
 // the public project's, each with an answer that is not a missing document's.
 func TestAGraphReadOfAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
@@ -330,9 +334,9 @@ func TestAGraphReadOfAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) 
 
 	unwritten, missing := rig.Private, testserver.MissingPlace
 	unwritten.DocumentSlug, missing.DocumentSlug = "verification-md", "verification-md"
-	callers, addresses := rig.DeniedCallers(t), issueDocumentReads[:2]
+	callers := rig.DeniedCallers(t)
 	before := map[string]*httptest.ResponseRecorder{}
-	for _, pattern := range addresses {
+	for _, pattern := range issueAddressReads {
 		for _, caller := range callers {
 			before[pattern+caller.Name] = rig.Answer(caller, http.MethodGet, target(unwritten, pattern), "", "")
 		}
@@ -348,7 +352,7 @@ func TestAGraphReadOfAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) 
 	if private.DocumentSlug != unwritten.DocumentSlug {
 		t.Fatalf("the issue's document has the slug %s, want %s, which was asked for before it was written", private.DocumentSlug, unwritten.DocumentSlug)
 	}
-	for _, pattern := range addresses {
+	for _, pattern := range issueAddressReads {
 		for _, caller := range callers {
 			after := rig.Answer(caller, http.MethodGet, target(private, pattern), "", "")
 			for _, difference := range apitest.AnswerDifferences(after, before[pattern+caller.Name], strings.NewReplacer()) {
@@ -356,7 +360,8 @@ func TestAGraphReadOfAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) 
 			}
 		}
 	}
-	compare(issueDocumentReads, private, public, missing)
+	compare(issueAddressReads, private, public, missing)
+	compare(issueIDReads, private, public, missing)
 }
 
 // TestAQuestionMapTagAnswersAsAMissingDocumentOnceItsReaderLeavesTheProject: a reader's sealed ETag
