@@ -407,24 +407,47 @@ func raceBefore(t *testing.T, fake *fakeBuckets, store *codegraphbases.Store, bu
 	return raced
 }
 
-// Record holds a target when one bucket refuses the create and the other creates it. It fails
-// when neither bucket creates or returns a record, and when the two buckets already hold
-// different commits.
+// Record holds a target only when the bucket of the pair's first region creates it or returns
+// its record: when that bucket refuses the create, Record fails and writes nothing to the other
+// bucket. When only the other bucket refuses, the first bucket's record holds. Record fails when
+// neither bucket creates or returns a record, when the two buckets already hold different
+// commits, and when it is given one bucket and not the pair.
 func TestRecordNeedsOneBucketAndOneCommit(t *testing.T) {
 	t.Parallel()
 	first := attemptTarget(firstCommit, "cgb-full-1", "00000000-0000-4000-8000-000000000001")
 	second := attemptTarget(secondCommit, "cgb-full-2", "00000000-0000-4000-8000-000000000002")
 	regions := targetBuckets.Regions()
-	t.Run("first bucket refuses", func(t *testing.T) {
+	t.Run("first region's bucket refuses", func(t *testing.T) {
 		t.Parallel()
 		fake, store := newFakeBuckets(t)
 		fake.writeFail[targetBuckets[regions[0]]] = http.StatusServiceUnavailable
+		if got, err := Record(t.Context(), store, targetBuckets, targetRepo, targetEngine, first); err == nil {
+			t.Fatalf("Record = %+v, %v; want an error when %s refuses the create", got, err, regions[0])
+		}
+		if stored, _, ok := fake.stored(t, targetBuckets[regions[1]]); ok {
+			t.Fatalf("%s holds %+v after %s refused the create; want no record", regions[1], stored, regions[0])
+		}
+	})
+	t.Run("second region's bucket refuses", func(t *testing.T) {
+		t.Parallel()
+		fake, store := newFakeBuckets(t)
+		fake.writeFail[targetBuckets[regions[1]]] = http.StatusServiceUnavailable
 		got, err := Record(t.Context(), store, targetBuckets, targetRepo, targetEngine, first)
 		if err != nil || got.Commit != first.Commit {
-			t.Fatalf("Record = %+v, %v; want commit %s from the second bucket", got, err, first.Commit)
+			t.Fatalf("Record = %+v, %v; want commit %s from %s", got, err, first.Commit, regions[0])
 		}
-		if stored, _, ok := fake.stored(t, targetBuckets[regions[1]]); !ok || stored.Commit != first.Commit {
-			t.Fatalf("second bucket holds %+v (present %t)", stored, ok)
+		if stored, _, ok := fake.stored(t, targetBuckets[regions[0]]); !ok || stored.Commit != first.Commit {
+			t.Fatalf("%s holds %+v (present %t); want commit %s", regions[0], stored, ok, first.Commit)
+		}
+	})
+	t.Run("one bucket", func(t *testing.T) {
+		t.Parallel()
+		fake, store := newFakeBuckets(t)
+		if got, err := Record(t.Context(), store, codegraphbases.BucketPair{"us-west1": targetWest}, targetRepo, targetEngine, first); err == nil {
+			t.Fatalf("Record of one bucket = %+v; want an error", got)
+		}
+		if stored, _, ok := fake.stored(t, targetWest); ok {
+			t.Fatalf("Record of one bucket wrote %+v", stored)
 		}
 	})
 	t.Run("both buckets refuse", func(t *testing.T) {
@@ -445,4 +468,139 @@ func TestRecordNeedsOneBucketAndOneCommit(t *testing.T) {
 			t.Fatalf("Record = %+v, %v; want an integrity error", got, err)
 		}
 	})
+}
+
+// Review finding 1: two attempts of a run both read no record, then record different commits
+// while buckets refuse the first attempt's creates and recover for the second attempt, which
+// records after the first attempt or between its two creates. Whatever the buckets refuse, the
+// two buckets never hold two commits, the next Read finds one target, every Record that
+// returned no error returned that target, and the second attempt records.
+func TestRecordLeavesOneTargetAcrossBucketOutages(t *testing.T) {
+	t.Parallel()
+	first := attemptTarget(firstCommit, "cgb-full-1", "00000000-0000-4000-8000-000000000001")
+	second := attemptTarget(secondCommit, "cgb-full-2", "00000000-0000-4000-8000-000000000002")
+	regions := targetBuckets.Regions()
+	for _, refused := range [][]string{nil, {regions[0]}, {regions[1]}, regions} {
+		for _, between := range []bool{false, true} {
+			t.Run(fmt.Sprintf("first attempt refused in %v, second attempt between its creates %t", refused, between), func(t *testing.T) {
+				t.Parallel()
+				fake, store := newFakeBuckets(t)
+				ctx := t.Context()
+				for attempt := range 2 {
+					if got, found, err := Read(ctx, store, targetBuckets, targetRepo, targetRepositoryID, targetEngine, targetRun); err != nil || found {
+						t.Fatalf("attempt %d's Read = %+v, found %t, %v; want no record", attempt+1, got, found, err)
+					}
+				}
+				outage := func(on bool) {
+					fake.mu.Lock()
+					defer fake.mu.Unlock()
+					for _, region := range refused {
+						if on {
+							fake.writeFail[targetBuckets[region]] = http.StatusForbidden
+						} else {
+							delete(fake.writeFail, targetBuckets[region])
+						}
+					}
+				}
+				var later Target
+				var laterErr error
+				recorded := make(chan struct{})
+				recordLater := func() {
+					outage(false)
+					later, laterErr = Record(ctx, store, targetBuckets, targetRepo, targetEngine, second)
+					outage(true)
+					close(recorded)
+				}
+				key := fakeKey{targetBuckets[regions[1]], targetObject(t)}
+				if between {
+					fake.mu.Lock()
+					fake.before[key] = recordLater
+					fake.mu.Unlock()
+				}
+				outage(true)
+				earlier, earlierErr := Record(ctx, store, targetBuckets, targetRepo, targetEngine, first)
+				fake.mu.Lock()
+				delete(fake.before, key)
+				fake.mu.Unlock()
+				select {
+				case <-recorded:
+				default:
+					recordLater()
+				}
+				outage(false)
+				stored := map[string]string{}
+				for _, region := range regions {
+					if target, _, ok := fake.stored(t, targetBuckets[region]); ok {
+						stored[region] = target.Commit
+					}
+				}
+				if len(stored) == 2 && stored[regions[0]] != stored[regions[1]] {
+					t.Fatalf("%s holds commit %s and %s holds commit %s; first Record = %s, %v; second Record = %s, %v",
+						regions[0], stored[regions[0]], regions[1], stored[regions[1]], earlier.Commit, earlierErr, later.Commit, laterErr)
+				}
+				got, found, err := Read(ctx, store, targetBuckets, targetRepo, targetRepositoryID, targetEngine, targetRun)
+				if err != nil || !found {
+					t.Fatalf("the next Read = %+v, found %t, %v with records %v; want one target", got, found, err, stored)
+				}
+				if earlierErr == nil && earlier.Commit != got.Commit {
+					t.Errorf("the first Record returned commit %s, but the run's target is %s", earlier.Commit, got.Commit)
+				}
+				if laterErr != nil || later.Commit != got.Commit {
+					t.Errorf("the second Record = %s, %v; want the run's target %s", later.Commit, laterErr, got.Commit)
+				}
+			})
+		}
+	}
+}
+
+// Review finding 3: after a create lost with HTTP 412, Record reads the record that holds. A
+// record that does not decode, in either bucket, is an integrity error, and a read-back that
+// fails is an error: Record returns no commit it did not see recorded.
+func TestRecordRefusesARecordItCannotReadAfterALostCreate(t *testing.T) {
+	t.Parallel()
+	first := attemptTarget(firstCommit, "cgb-full-1", "00000000-0000-4000-8000-000000000001")
+	second := attemptTarget(secondCommit, "cgb-full-2", "00000000-0000-4000-8000-000000000002")
+	regions := targetBuckets.Regions()
+	for _, tc := range []struct {
+		name      string
+		region    string
+		body      string
+		integrity bool
+	}{
+		{name: "malformed record in the second region", region: regions[1], body: `{"extra":"a record that does not decode"}`, integrity: true},
+		{name: "malformed record in the first region", region: regions[0], body: `{"extra":"a record that does not decode"}`, integrity: true},
+		{name: "unreadable record in the second region", region: regions[1]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fake, store := newFakeBuckets(t)
+			bucket := targetBuckets[tc.region]
+			key := fakeKey{bucket, targetObject(t)}
+			fake.mu.Lock()
+			fake.before[key] = func() {
+				if tc.body != "" {
+					fake.putBody(t, bucket, []byte(tc.body))
+					return
+				}
+				fake.put(t, bucket, second)
+				fake.mu.Lock()
+				fake.readFail[bucket] = http.StatusForbidden
+				fake.mu.Unlock()
+			}
+			fake.mu.Unlock()
+			got, err := Record(t.Context(), store, targetBuckets, targetRepo, targetEngine, first)
+			fake.mu.Lock()
+			conflicts := fake.refused[key]
+			fake.mu.Unlock()
+			if conflicts != 1 {
+				t.Fatalf("control: %s refused %d creates with HTTP 412, want 1", tc.region, conflicts)
+			}
+			if err == nil || got != (Target{}) {
+				t.Fatalf("Record after the %s create was lost = %+v, %v; want an error and no commit", tc.region, got, err)
+			}
+			if tc.integrity && !errors.Is(err, codegraphbases.ErrObjectIntegrity) {
+				t.Fatalf("Record after the %s create was lost to a record that does not decode = %v; want ErrObjectIntegrity", tc.region, err)
+			}
+		})
+	}
 }
