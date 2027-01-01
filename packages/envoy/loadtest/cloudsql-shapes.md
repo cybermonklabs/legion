@@ -133,6 +133,9 @@ It also times 1,000 calls of `SELECT 1`, one after another on one open connectio
 Both readings leave the opening of the connection out and go the way that the servers' connections go, through the Auth Proxy where the run has one, from the driving pod while it sends no load.
 The campaign's result posts each reading's median, p95 and number of calls, and says of a median above 1 ms that it must be looked at before the run's response times count, since every statement of a server waits for that round trip.
 It voids nothing, and a reading that fails is named and ends nothing.
+Each replay of the run, the measured one and every later step, also times the fixed calculation on the instance and on each Dispatch server, before its load and after it, as *fixed-calculation.json* ([README.md](README.md#the-limits-the-judge-holds)), and the campaign's result posts every time.
+The calculation on the instance writes about 270 MB of temporary files each time at the default `work_mem`, so it reads the disk as well as the processor.
+With `--after-hour-bound`, the measured step's count of `search_items_queue` once a second goes on beside its second reading.
 Then it measures the most bytes the instance sends as *network-limit.json* (`loadgen server-network`): one pod takes rows that the server makes itself on 32 connections for a minute.
 The measured step also gives what one of Dispatch's database sessions takes of the instance's memory, and how much is left for the file cache ([below](#what-one-database-session-takes)).
 `loadgen run` and `neighbour-drive` end that warm-up at the file that the campaign, or a person for a run without one, touches (`-warmup-end-file`, looked for every 10 s from `-warmup-min` on, `-warmup` at the latest), and the measured hour and the neighbour hour start at that end, which summary.json's and neighbour.json's `warmup` record.

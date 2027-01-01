@@ -421,6 +421,7 @@ go_library(
         "failover_report.go",
         "failover_rules.go",
         "families.go",
+        "fixed_calculation.go",
         "fleet_peers.go",
         "free_database.go",
         "gitfiles.go",
@@ -1118,6 +1119,7 @@ go_test(
         "editors_test.go",
         "effects_test.go",
         "events_test.go",
+        "fixed_calculation_report_test.go",
         "fixture_json_test.go",
         "github_fake_window_test.go",
         "go_source_test.go",
@@ -4615,6 +4617,25 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# gazelle:exclude fixed_calculation_test.go
+# keep
+go_test(
+    name = "loadtest_fixed_calculation_test",
+    size = "small",
+    srcs = [
+        "fixed_calculation_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
 

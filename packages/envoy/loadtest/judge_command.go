@@ -311,7 +311,7 @@ func reportOf(in judgeInput, run reportRun, measures []measure) report {
 	run.FamiliesVersion, run.NamedChanges = familiesVersion, in.NamedChanges
 	return report{Schema: reportSchema, Run: run, Measures: measures, Fleet: in.Fleet, CPU: reportCPUOf(in.CPU, in.CPUFile),
 		Layout: in.Layout, Background: in.Background, Rollout: in.Rollout, Minutes: in.Minutes, StandIns: in.StandIns,
-		DisturbedPods: in.DisturbedPods, Sizing: sizingOf(in, measures), FixturePreparation: in.FixturePreparation, Readings: reportReadingsOf(in),
+		DisturbedPods: in.DisturbedPods, FixedCalculation: in.FixedCalculation, Sizing: sizingOf(in, measures), FixturePreparation: in.FixturePreparation, Readings: reportReadingsOf(in),
 		SearchSlots: in.SearchSlots.withRelatedChecks(in.RelatedChecks), LoadPlan: in.loadPlan(), Closes: in.closesReport(), RouteCalls: in.comparedRoutes(), Refusals: in.refusals()}
 }
 

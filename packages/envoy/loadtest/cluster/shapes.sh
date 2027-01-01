@@ -1363,7 +1363,7 @@ connection_memory_record() {
   local name=$1 dir=$2
   [ -n "$CONNECTION_MEMORY_DRAIN_AT" ] || return 0
   # shellcheck disable=SC2016 # jq's variables
-  jq --arg from "$CONNECTION_MEMORY_DRAIN_AT" --arg stopping "$REPLAY_STOPPING_AT" --arg stopped "$REPLAY_STOPPED_AT" --arg next "$(utc_ms)" \
+  jq --arg from "$CONNECTION_MEMORY_DRAIN_AT" --arg stopping "$REPLAY_DRAINED_AT" --arg stopped "$REPLAY_STOPPED_AT" --arg next "$(utc_ms)" \
     '.states[0] += {from: $from, to: $stopping} | .states += [{name: "stopped", from: $stopped, to: $next, counts: []}]' \
     "$dir/dispatch-sessions.json" >"$dir/$CONNECTION_MEMORY_STATES_FILE" || {
     note "replay-mix $name: writing $dir/$CONNECTION_MEMORY_STATES_FILE failed, so the run ships none"

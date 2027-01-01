@@ -1075,6 +1075,10 @@ Without `-floors tenfold` the load lines are reported and not gated.
 The judge's other lines are reported: the count, p50 and 5xx count of each family and kind and of each route of more than 1,000 requests a day, each pool's acquire p99, live delivery's p50 and the deliveries whose commit stamp did not come within 60 s, the outbox's oldest unsent age, the database's lock waits, disk operations and top statements, the replay's counts for each mix entry, and each family's p95 beside its request lines' p95.
 `loadgen judge` writes no `open_docs.*` line; `loadgen open-docs-judge -h` gives that judge's clauses and limits.
 The report's Disturbed pods section lists each pod of the run the cluster preempted, evicted or failed, and where in the step, and gates nothing (`cluster.sh --help`).
+Its fixed calculation section tells a slow machine from a slow shape, except one that is slow during the window alone, and gates nothing either.
+Every `replay-mix` step times one calculation that never changes, three times in a row, with no load running: right before the warm-up (before the pre-window phase, in a run that has one), and after the drain, before the servers stop.
+The database sums the hashes of 20,000,000 numbers with no parallel worker, then each Dispatch server sorts 5,000,000 fixed numbers on one thread in its own container (`loadgen fixed-calculation`).
+*fixed-calculation.json* keeps each time, and a reading that fails keeps its reason there; the report names it, or the missing file, and the run counts all the same.
 
 ### Missing request lines
 

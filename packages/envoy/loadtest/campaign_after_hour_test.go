@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -119,6 +120,31 @@ func TestTheResultPostsTheFixedComputationOfTheIdleInstance(t *testing.T) {
 	}
 	if s := speedText(dir); !strings.Contains(s, "took 1.011, 0.998, 1.250 s on the idle instance") {
 		t.Errorf("three times read %q", s)
+	}
+}
+
+func TestTheResultPostsTheFixedCalculationOfEachStep(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if got := (&campaign{}).readingsAfterHourText(&campaignJob{Dir: dir, Kind: shapeKindControl}); !slices.ContainsFunc(got, func(l string) bool { return strings.Contains(l, "hold no "+fixedCalculationFile) }) {
+		t.Errorf("a run without the file reads %q, want it lost by name", got)
+	}
+	for file, record := range map[string]string{
+		fixedCalculationFile:                  `[{"when": "before", "where": "database", "seconds": [3.25, 3.5]}, {"when": "after", "where": "dispatch-a", "node": "node-1", "seconds": [1.125], "error": "ended with 137"}]`,
+		"fixed-calculation-headroom-1.2.json": `[{"when": "after", "where": "database", "seconds": null, "error": "connection refused"}]`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(record), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := (&campaign{}).readingsAfterHourText(&campaignJob{Dir: dir, Kind: shapeKindControl})
+	for _, want := range []string{
+		"fixed calculation (fixed-calculation.json): before the load, database took 3.250, 3.500 s; after the load, dispatch-a on node-1 took 1.125 s failed: ended with 137",
+		"fixed calculation (fixed-calculation-headroom-1.2.json): after the load, database failed: connection refused",
+	} {
+		if !slices.Contains(got, want) {
+			t.Errorf("the result lacks %q: %q", want, got)
+		}
 	}
 }
 
