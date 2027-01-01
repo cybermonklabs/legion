@@ -16,7 +16,11 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -344,4 +348,36 @@ func (r *sidesRig) mailOf(t *testing.T, role string) int {
 		copies += int(count)
 	}
 	return copies
+}
+
+func TestASendThatIsPassedOnPastTheBoundOnlyWithItsStampIsRefusedOnlyWhileThatLimitIsOn(t *testing.T) {
+	t.Parallel()
+	for _, limit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("limit_%t", limit), func(t *testing.T) {
+			t.Parallel()
+			rig := onlyService(t)
+			rig.takes(t, rig.register(t, sidesHolder, "epoch-1", "INFRA"), sidesHolder, sidesRole)
+			rig.register(t, sidesOther, "epoch-1", "INFRA")
+			rig.deps.finishedBodyLimit, rig.deps.finishedBodyRefused = limit, newFinishedBodyRefusedCounter(rig.met)
+			topic := contracts.RoleTopicPrefix + sidesRole
+			unstamped := bandText(t, func(text string) int {
+				return readersFormSize(t, marshalListenerEnvelope(t, contracts.MessageEnvelope(listenerMessage(listenerwire.MessageBody{Source: "agent", SourceSession: sidesOther, Message: text}, contracts.ExpectsReplyUnset), topic, bus.PublishDedupePrefix+id.New())))
+			}, copyrules.MaxFinishedBody-20)
+			acts := rig.watchActs(t)
+			answer, record := serveRecorded(t, func(logger *logging.Logger) http.HandlerFunc { return publishHandler(rig.deps, logger) }, postJSON(publishRoute, sendBody(map[string]any{
+				"topic": topic, "source": "agent", "source_session": sidesOther, "message": unstamped,
+			})).WithContext(testwait.Context(t)))
+			if !limit {
+				if sent := len(rig.heard(t, acts)); sent == 0 || answer.Code != http.StatusOK {
+					t.Fatalf("limit off: status %d after %d calls of the role service, want 200 and the send; %.300s", answer.Code, sent, answer.Body.String())
+				}
+				return
+			}
+			requireFinishedBodyRefusal(t, answer, record)
+			rig.heardNothing(t, "a send past the bound", acts)
+			if refused := counterValue(t, string(rig.met.Text(finishedBodyRefusedMetric)), finishedBodyRefusedMetric); refused != 1 {
+				t.Errorf("the refusal is counted %d times, want once", refused)
+			}
+		})
+	}
 }

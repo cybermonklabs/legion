@@ -2755,6 +2755,7 @@ _FANOUT_CONTROLS = [
     ("no_first_measure", "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn", "finished-body refusal: status"),
     ("no_after_stamp_measure_send", "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn/send_limit_true", "finished-body refusal: status"),
     ("no_after_stamp_measure_publish", "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn/publish_limit_true", "finished-body refusal: status"),
+    ("no_after_stamp_measure_passed", "TestASendThatIsPassedOnPastTheBoundOnlyWithItsStampIsRefusedOnlyWhileThatLimitIsOn/limit_true", "finished-body refusal: status"),
     ("limit_while_off", "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn", "limit off: status"),
     ("stored_bytes_measure", "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn", "finished-body refusal: status"),
     ("no_refusal_count", "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn", "quoted refusal stored"),

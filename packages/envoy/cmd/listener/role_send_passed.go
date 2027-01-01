@@ -117,6 +117,10 @@ func (s *roleSend) pass(r *http.Request, request listenerwire.PublishRequest, si
 		return
 	}
 	s.stamp()
+	if err := s.d.stampedTooLarge(s.item); err != nil {
+		s.refused(err)
+		return
+	}
 	send, err := s.passedRequest(caller)
 	if err != nil {
 		s.notPassed(err)
