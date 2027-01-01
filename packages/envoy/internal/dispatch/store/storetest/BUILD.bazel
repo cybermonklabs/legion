@@ -13,6 +13,7 @@ go_library(
         "check_rows.go",
         "clock.go",
         "clones.go",
+        "commit_times.go",
         "document_storage.go",
         "elsewhere.go",
         "event_recipients.go",
