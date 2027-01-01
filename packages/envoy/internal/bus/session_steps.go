@@ -56,7 +56,8 @@ func (c *SentCreate) Sends() {
 }
 
 // Answers records how the create sent last ended: with the consumer, with a refusal, or before a
-// server took it. Any other error is no answer.
+// server took it, also where an earlier create that can still be made kept it from being sent
+// (ErrSessionConsumerCreating). Any other error is no answer.
 func (c *SentCreate) Answers(info *jetstream.ConsumerInfo, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -113,7 +114,7 @@ func (c *SessionConsumerCreate) Disown() { c.sent.Disown() }
 
 func neverServed(err error) bool {
 	var unsent notSent
-	return errors.As(err, &unsent) || errors.Is(err, ErrConsumerNotGranted) || errors.Is(err, nats.ErrNoResponders)
+	return errors.As(err, &unsent) || errors.Is(err, ErrConsumerNotGranted) || errors.Is(err, nats.ErrNoResponders) || errors.Is(err, ErrSessionConsumerCreating)
 }
 
 type consumerSteps struct {
