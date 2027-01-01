@@ -1064,6 +1064,7 @@ func askDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix rep
 // (window.admit), refuses the write as the publish is about to go out; either ends it with no answer
 // (errNoDefiniteAnswer).
 func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix replyPrefix, admit func() (written func(), err error)) (*nats.Msg, error) {
+	subject := msg.Subject
 	reply := nc.NewInbox()
 	if prefix != nil {
 		reply = prefix(nc) + rand.Text()
@@ -1088,21 +1089,21 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 			return nil, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
 		}
 	}
-	refusals.sentTo(msg.Subject)
-	err = nc.PublishMsg(&nats.Msg{Subject: msg.Subject, Reply: reply, Header: msg.Header, Data: msg.Data})
+	refusals.sentTo(subject)
+	err = nc.PublishMsg(&nats.Msg{Subject: subject, Reply: reply, Header: msg.Header, Data: msg.Data})
 	written()
 	if err != nil {
-		return nil, refusals.orRefusal(ctx, nc, reply, msg.Subject, err)
+		return nil, refusals.orRefusal(ctx, nc, reply, subject, err)
 	}
 	afterDefiniteAskPublish(nc)
-	refusals.wrote(msg.Subject)
+	refusals.wrote(subject)
 	beforeDefiniteAskFlush(nc)
 	flushed := make(chan error, 1)
 	go func(flushed chan<- error) {
 		err := nc.FlushWithContext(ctx)
 		if err == nil {
 			afterDefiniteAskFlushAnswered(nc)
-			refusals.flushedBehind(msg.Subject)
+			refusals.flushedBehind(subject)
 		}
 		flushed <- err
 	}(flushed)
@@ -1115,7 +1116,7 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 				got, gotErr := replyAnswer(answer)
 				return got, true, gotErr
 			}
-			return nil, true, refusals.orRefusal(ctx, nc, reply, msg.Subject, err)
+			return nil, true, refusals.orRefusal(ctx, nc, reply, subject, err)
 		}
 		afterDefiniteAskFlush(nc)
 		checked = make(chan error, 1)
@@ -1125,14 +1126,14 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 	var replyRefused error
 	for {
 		changed := refusals.changes()
-		if denial := refusals.confirmed(msg.Subject); denial != nil {
+		if denial := refusals.confirmed(subject); denial != nil {
 			return nil, denial
 		}
 		if replyRefused == nil {
 			replyRefused = refusals.replyRefusal(reply)
 		}
 		if replyRefused != nil && lastRead {
-			return nil, refusals.answerOnceHeard(ctx, nc, reply, msg.Subject, replyRefused)
+			return nil, refusals.answerOnceHeard(ctx, nc, reply, subject, replyRefused)
 		}
 		select {
 		case answer := <-replies:
@@ -1145,8 +1146,8 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 			}
 		case last := <-checked:
 			checked, lastRead = nil, true
-			if subject, ok := publishRefusalOf(last); ok {
-				return nil, deniedPublishError(subject, last)
+			if denied, ok := publishRefusalOf(last); ok {
+				return nil, deniedPublishError(denied, last)
 			}
 		case <-changed:
 		case <-refusals.ended:
@@ -1163,12 +1164,12 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 			if answer, ok := replyIn(replies, reply); ok {
 				return replyAnswer(answer)
 			}
-			return nil, refusals.orRefusal(ctx, nc, reply, msg.Subject, nats.ErrConnectionClosed)
+			return nil, refusals.orRefusal(ctx, nc, reply, subject, nats.ErrConnectionClosed)
 		case <-ctx.Done():
 			if answer, ok := replyIn(replies, reply); ok {
 				return replyAnswer(answer)
 			}
-			return nil, refusals.orRefusal(ctx, nc, reply, msg.Subject, ctx.Err())
+			return nil, refusals.orRefusal(ctx, nc, reply, subject, ctx.Err())
 		}
 	}
 }
