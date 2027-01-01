@@ -364,11 +364,13 @@ export const knownReadKinds = [
   "retro_bound",
   "role_holders_publish",
   "role_message",
+  "selected_claims_refresh",
   "state_admission",
   "state_boot",
   "state_change",
   "step_record",
   "supervise",
+  "task_launch_execution",
   "update_ask",
   "wait_due",
 ];
