@@ -130,17 +130,28 @@ func (s *Server) HoldOpenViewer(message string, next http.HandlerFunc) http.Hand
 
 type heldForFullMembersKey struct{}
 
-// CallerAfterWait reads ctx's caller again after a wait and repeats what HoldForFullMembers asked of them. It answers the
-// context to go on with.
+type heldToRowKey struct{}
+
+// HoldToRow is ctx with refusalOf, the check that the caller may use the row that the route's path names, for CallerAfterWait
+// to repeat.
+func HoldToRow(ctx context.Context, refusalOf func(context.Context, model.Viewer) error) context.Context {
+	return context.WithValue(ctx, heldToRowKey{}, refusalOf)
+}
+
+// CallerAfterWait reads ctx's caller again after a wait and repeats what HoldOpenViewer and HoldToRow hold them to. It
+// answers the context to go on with.
 func (s *Server) CallerAfterWait(ctx context.Context) (context.Context, error) {
 	ctx, viewer, err := SnapshotViewerOf(ctx, s.Database())
 	if err == nil {
 		err = heldMemberRefusal(ctx, viewer)
 	}
+	if refusalOf, held := ctx.Value(heldToRowKey{}).(func(context.Context, model.Viewer) error); held && err == nil {
+		err = refusalOf(ctx, viewer)
+	}
 	return ctx, err
 }
 
-// heldMemberRefusal is what HoldForFullMembers answers viewer on the route of ctx, and nil on a route that it does not hold.
+// heldMemberRefusal is what HoldOpenViewer answers viewer on the route of ctx, and nil on a route that it does not hold.
 func heldMemberRefusal(ctx context.Context, viewer model.Viewer) error {
 	if message, held := ctx.Value(heldForFullMembersKey{}).(string); held {
 		return FullMemberRefusal(message, viewer)

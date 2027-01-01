@@ -6,7 +6,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 
@@ -33,12 +32,7 @@ func (s *Server) issueSubscribers(w http.ResponseWriter, r *http.Request, key st
 	if !ok {
 		return nil, false
 	}
-	after, subscribers, ok := conversationkit.Of(s.Server).OwnerSubscribersForAPI(w, r, core.IssueOwner(key), issueSubjects(project, key)...)
-	return subscribers, ok && s.requireIssueAfterWait(w, r.WithContext(after))
-}
-
-func (s *Server) requireIssueAfterWait(w http.ResponseWriter, r *http.Request) bool {
-	return (&apiaccess.Server{Server: s.Server}).RequireSeenRow(w, r, routing.ProjectPathIssue)
+	return conversationkit.Of(s.Server).OwnerSubscribersForAPI(w, r, core.IssueOwner(key), issueSubjects(project, key)...)
 }
 
 var errNoSeenIssue = errors.New("api: an issue's subscriber removal reached its handler with no issue its caller rule held the caller to")

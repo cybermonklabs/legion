@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  After each wait for the Envoy listener or for the pods, a request whose path names an issue or a
+  document repeats the check of that issue or document, or that of a credential which is tied to one
+  project, and is refused as the next request would be. So turning on a check-in repeats it too.
+time: 2027-01-01T21:30:00Z
+custom:
+  Issue: INFRA-10471
