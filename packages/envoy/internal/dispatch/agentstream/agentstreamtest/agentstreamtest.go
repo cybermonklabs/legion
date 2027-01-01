@@ -105,6 +105,13 @@ func StandIn(t *testing.T, uri, seed, sessionID, running string) {
 				SessionID string       `json:"session_id"`
 				Frames    [1]turnFrame `json:"frames"`
 			}{Version: 1, SessionID: sessionID, Frames: [1]turnFrame{nextTurn()}}
+		case "history":
+			payload = struct {
+				Version   int          `json:"v"`
+				Kind      string       `json:"kind"`
+				SessionID string       `json:"session_id"`
+				Frames    [1]turnFrame `json:"frames"`
+			}{Version: 1, Kind: "history", SessionID: sessionID, Frames: [1]turnFrame{nextTurn()}}
 		case "interrupt":
 			answer := `{"v":1,"outcome":"nothing_to_stop"}`
 			if running != "" && running == input.TurnID {
