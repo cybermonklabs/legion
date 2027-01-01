@@ -26,7 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ASK_KIND_INPUT for a question it refuses, 400 CAP_EXCEEDED past a bound, 400 ARTIFACT_LINKED for an issue's " +
 			"document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND. " + askDryRunText + "A dry run gives each " +
 			"upload the address its upload to the document's project would get.",
-		Handler:  (&Server{Server: s}).openDocumentAskV2,
+		Recovery: core.RecoverableWrite[core.AskRecovery]{Write: (&Server{Server: s}).openDocumentAskV2, Replay: (&Server{Server: s}).replayDocumentAskV2, KeepsAnswer: true}.On(s),
 		Resource: "asks", Kind: routing.KindCollection, Key: "{id}",
 		Query: askroutes.AskWriteQuery{},
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: askroutes.CreateAskV2Input{}},
@@ -35,7 +35,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			OtherAdvice: []any{displaymodel.SuggestionsOnlyAdvice{}}, Refusals: core.AnchorRefusalAnswers(), Also: []core.RouteAnswer{askDryRunAnswer},
 		},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact,
-		Replay:   core.ReplayKeptOrRecovered(s, (&Server{Server: s}).replayDocumentAskV2),
 		KeyedFor: askDryRunKey,
 		IDs:      documentkit.V2DocumentIDs(),
 		Refusals: askDryRunRefusals(AskOpenRefusals(core.ProjectDocumentRefusals()...)),
