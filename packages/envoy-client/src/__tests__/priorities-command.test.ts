@@ -195,7 +195,7 @@ const server = Bun.serve({
         total: items.length,
       } satisfies PrioritiesV2);
     }
-    if (pathname === "/api/v1/issues" && request.method === "POST") {
+    if (pathname === "/api/v2/issues" && request.method === "POST") {
       const advances = (body.advances ?? []) as string[];
       return Response.json(
         {
@@ -207,16 +207,16 @@ const server = Bun.serve({
         { status: 201 }
       );
     }
-    if (pathname === "/api/v1/issues/DSP-1/status-change" && request.method === "POST") {
-      if (body?.status !== "done" || body?.dry_run !== true) {
-        throw new Error(`expected a dry-run close, got ${JSON.stringify(body)}`);
-      }
-      return Response.json({ issue: { ...issueBody(), status: "done" }, changed: [] });
-    }
-    if (pathname === "/api/v1/issues/DSP-1/messages" && request.method === "POST") {
+    if (pathname === "/api/v2/issues/DSP-1/messages" && request.method === "POST") {
       return Response.json({ id: "message-1", issue_key: "DSP-1" });
     }
-    if (pathname === "/api/v1/issues/DSP-1" && request.method === "PATCH") {
+    if (pathname === "/api/v2/issues/DSP-1" && request.method === "PATCH") {
+      if (body.dry_run === true) {
+        if (body.status !== "done") {
+          throw new Error(`expected a dry-run close, got ${JSON.stringify(body)}`);
+        }
+        return Response.json({ issue: { ...issueBody(), status: "done" }, changed: [] });
+      }
       if (patchRefusal !== undefined) return Response.json(patchRefusal, { status: 409 });
       if (body.advances !== undefined) ownAdvances = body.advances as string[];
       return Response.json(issueBody());
@@ -295,7 +295,7 @@ describe("the priorities an issue advances", () => {
 
     expect(code).toBe(0);
     expect(stdout).toContain("Created DSP-12");
-    expect(sent("POST", "/api/v1/issues").body).toMatchObject({
+    expect(sent("POST", "/api/v2/issues").body).toMatchObject({
       advances: ["ship-the-daemon", "cut-the-latency"],
     });
   });
@@ -312,7 +312,7 @@ describe("the priorities an issue advances", () => {
     ]);
 
     expect(code).toBe(0);
-    const patch = sent("PATCH", "/api/v1/issues/DSP-1").body as Record<string, unknown>;
+    const patch = sent("PATCH", "/api/v2/issues/DSP-1").body as Record<string, unknown>;
     expect(Object.keys(patch).sort()).toEqual(["actor", "advances"]);
     expect(patch).toMatchObject({ advances: ["ship-the-daemon", "cut-the-latency"] });
     expect(stdout).toContain("DSP-1: advances ship-the-daemon, cut-the-latency");
@@ -362,10 +362,12 @@ describe("the priorities an issue advances", () => {
     );
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
       "GET /api/v1/issues/DSP-1",
-      "POST /api/v1/issues/DSP-1/status-change",
-      "POST /api/v1/issues/DSP-1/messages",
-      "PATCH /api/v1/issues/DSP-1",
+      "PATCH /api/v2/issues/DSP-1",
+      "POST /api/v2/issues/DSP-1/messages",
+      "PATCH /api/v2/issues/DSP-1",
     ]);
+    expect(requests[1]?.body).toMatchObject({ status: "done", dry_run: true });
+    expect(requests[3]?.body).not.toHaveProperty("dry_run");
   });
 
   test("another refusal of the update reads as Dispatch wrote it", async () => {
@@ -402,7 +404,7 @@ describe("the priorities an issue advances", () => {
     ]);
 
     expect(code).toBe(0);
-    const patch = sent("PATCH", "/api/v1/issues/DSP-1").body as Record<string, unknown>;
+    const patch = sent("PATCH", "/api/v2/issues/DSP-1").body as Record<string, unknown>;
     expect(Object.keys(patch).sort()).toEqual(["actor", "advances", "advances_revision"]);
     expect(patch).toMatchObject({
       advances: ["ship-the-daemon", "cut-the-latency"],
@@ -415,7 +417,7 @@ describe("the priorities an issue advances", () => {
     const { code, stdout } = await run(["issue-update", "--issue", "DSP-1", "--clear-advances"]);
 
     expect(code).toBe(0);
-    const patch = sent("PATCH", "/api/v1/issues/DSP-1").body as Record<string, unknown>;
+    const patch = sent("PATCH", "/api/v2/issues/DSP-1").body as Record<string, unknown>;
     expect(Object.keys(patch).sort()).toEqual(["actor", "advances"]);
     expect(patch).toMatchObject({ advances: [] });
     expect(stdout).toContain("DSP-1: advances cleared");

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -25,6 +26,9 @@ type scriptedWriter struct {
 	movedInAWriteOut int64
 	writeOuts        int
 	err              error
+	names            []string
+	namesAlone       [][]string
+	besideSteps      bool
 }
 
 func (w *scriptedWriter) SearchItemsUnwritten(context.Context) (store.SearchItemsUnwritten, error) {
@@ -32,13 +36,41 @@ func (w *scriptedWriter) SearchItemsUnwritten(context.Context) (store.SearchItem
 	return store.SearchItemsUnwritten{Rows: w.unwritten, Moved: w.moved}, nil
 }
 
-func (w *scriptedWriter) WriteOutSearchIndexes(context.Context, store.SearchItemsUnwritten) error {
+func (w *scriptedWriter) WriteOutSearchIndexes(_ context.Context, _ store.SearchItemsUnwritten, besideSteps bool) ([]string, error) {
 	w.writeOuts++
+	w.besideSteps = besideSteps
 	w.moved += w.movedInAWriteOut
-	if w.err == nil {
-		w.unwritten = 0
+	if w.err != nil {
+		return nil, w.err
 	}
-	return w.err
+	w.unwritten = 0
+	return w.names, nil
+}
+
+func (w *scriptedWriter) WriteOutSearchNames(_ context.Context, names []string, _ bool) ([]string, error) {
+	w.namesAlone = append(w.namesAlone, names)
+	return w.names, w.err
+}
+
+// process starts a worker process that writes out beside the steps, with the one keyword list or with the
+// lists of each kind, and answers what runs its next pass. That pass must write every index out writeOuts
+// times and answer ok.
+func (w *scriptedWriter) process(t *testing.T, c clock.Clock, oneList bool) (run func(when string, writeOuts int, ok bool)) {
+	return w.processWith(t, c, search.SearchIndexUpkeep{OneList: oneList, JoinsInSteps: true})
+}
+
+func (w *scriptedWriter) processWith(t *testing.T, c clock.Clock, upkeep search.SearchIndexUpkeep) (run func(when string, writeOuts int, ok bool)) {
+	pass := search.NewSearchIndexWriteOutForTest(c, w, upkeep)
+	return func(when string, writeOuts int, ok bool) {
+		t.Helper()
+		before := w.writeOuts
+		if ran := search.SearchIndexWriteOutRunForTest(pass, t.Context()); ran != ok {
+			t.Errorf("%s the pass answers %t, want %t", when, ran, ok)
+		}
+		if wrote := w.writeOuts - before; wrote != writeOuts {
+			t.Errorf("%s the pass writes every index out %d times, want %d", when, wrote, writeOuts)
+		}
+	}
 }
 
 // While a step of one job runs, the other job writes the indexes out and clears the notes of the rows
@@ -88,7 +120,10 @@ func TestTheNotesAreClearedWhileAStepRuns(t *testing.T) {
 			ended <- struct{}{}
 		}()
 	}
-	start(search.RunSearchIndexCompaction)
+	upkeep := search.SearchIndexUpkeep{OneList: true, JoinsInSteps: true}
+	start(func(ctx context.Context, database *store.Store) {
+		search.RunSearchIndexCompaction(ctx, database, upkeep)
+	})
 	stepRuns := func() bool {
 		t.Helper()
 		return is(`exists (select from pg_locks where locktype = 'advisory' and classid = 0 and objid = $1::int::oid and not granted
@@ -101,7 +136,7 @@ func TestTheNotesAreClearedWhileAStepRuns(t *testing.T) {
 	if !is(`count(*) = $1 from search_items_unwritten where id like 'beside-%'`, store.SearchItemsUnwrittenDue) {
 		t.Fatal("the saves beside the step left another number of notes than rows")
 	}
-	start(search.RunSearchIndexWriteOut)
+	start(func(ctx context.Context, database *store.Store) { search.RunSearchIndexWriteOut(ctx, database, upkeep) })
 	testwait.Eventually(t, "the write-out to clear every note", func() bool {
 		return is(`not exists (select from search_items_unwritten)`)
 	})
@@ -129,7 +164,7 @@ func TestAWriteOutPassWithoutTheNotesSaysNothing(t *testing.T) {
 	if _, err := database.Pool.Exec(testwait.Context(t), `alter table search_items_unwritten rename to search_items_unwritten_away`); err != nil {
 		t.Fatal(err)
 	}
-	if !search.SearchIndexWriteOutRunForTest(search.NewSearchIndexWriteOutForTest(clock.Real(), database), testwait.Context(t)) {
+	if !search.SearchIndexWriteOutRunForTest(search.NewSearchIndexWriteOutForTest(clock.Real(), database, search.SearchIndexUpkeep{OneList: true}), testwait.Context(t)) {
 		t.Error("the pass failed")
 	}
 	for _, record := range records.Records() {
@@ -139,26 +174,23 @@ func TestAWriteOutPassWithoutTheNotesSaysNothing(t *testing.T) {
 	}
 }
 
-// A pass writes the indexes out once enough notes can be cleared, or ten minutes after it first saw
-// one. A write-out that finds the lease held is tried again at the next pass and is no failure; one
-// that fails makes the pass a failed one.
+// The first write-out of a process needs one note. After it, a pass writes the indexes out once enough
+// notes can be cleared, or ten minutes after it first saw one. A write-out that finds the lease held,
+// or search_items being rebuilt, is tried again at the next pass and is no failure; one that fails
+// makes the pass a failed one.
 //
-// Negative control: a pass that counts the ten minutes from its last write-out writes out at once.
+// Negative controls: a pass that counts the ten minutes from its last write-out writes out at once; one
+// that asks as much of the first write-out as of a later one leaves the first note.
 func TestAPassWritesTheIndexesOutAtEnoughNotesOrTenMinutesAfterTheFirst(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Unix(0, 0))
 	writer := &scriptedWriter{}
-	pass := search.NewSearchIndexWriteOutForTest(fake, writer)
-	run := func(when string, writeOuts int, ok bool) {
-		t.Helper()
-		before := writer.writeOuts
-		if ran := search.SearchIndexWriteOutRunForTest(pass, t.Context()); ran != ok {
-			t.Errorf("%s the pass answers %t, want %t", when, ran, ok)
-		}
-		if wrote := writer.writeOuts - before; wrote != writeOuts {
-			t.Errorf("%s the pass writes out %d times, want %d", when, wrote, writeOuts)
-		}
-	}
+	run := writer.process(t, fake, true)
+	run("with no note at the start", 0, true)
+	writer.unwritten, writer.err = 1, store.ErrSearchIndexStepHeld
+	run("with a note, no write-out yet and the lease held", 1, true)
+	writer.err = nil
+	run("with a note and no write-out yet", 1, true)
 	run("with no note", 0, true)
 	fake.Advance(time.Hour)
 	writer.unwritten = 1
@@ -172,11 +204,29 @@ func TestAPassWritesTheIndexesOutAtEnoughNotesOrTenMinutesAfterTheFirst(t *testi
 	writer.unwritten = store.SearchItemsUnwrittenDue
 	writer.err = store.ErrSearchIndexStepHeld
 	run("with enough notes and the lease held", 1, true)
+	writer.err = store.ErrSearchItemsRebuilt
+	run("with enough notes and search_items being rebuilt", 1, true)
+	writer.err = store.ErrSearchIndexJoinsInWrites
+	run("with enough notes and an index that joins in its writes", 1, true)
 	writer.err = errors.New("the server went away")
 	run("with a write-out that fails", 1, false)
 	writer.err = nil
 	run("with enough notes", 1, true)
 	run("after the write-out", 0, true)
+	if !writer.besideSteps {
+		t.Error("the write-outs run between the steps, want them beside the steps")
+	}
+
+	between := writer.processWith(t, fake, search.SearchIndexUpkeep{OneList: true})
+	writer.unwritten = 1
+	between("between the steps, with a note and no write-out yet", 1, true)
+	writer.unwritten = store.SearchItemsUnwrittenDueBetweenSteps - 1
+	between("between the steps, with one note too few", 0, true)
+	writer.unwritten = store.SearchItemsUnwrittenDueBetweenSteps
+	between("between the steps, with enough notes", 1, true)
+	if writer.besideSteps {
+		t.Error("the write-outs run beside the steps, want them between the steps")
+	}
 }
 
 // A key fill leaves no note of the rows that it moves, and moves a sequence on. The next pass writes the
@@ -189,17 +239,7 @@ func TestAPassWritesTheIndexesOutAtEnoughNotesOrTenMinutesAfterTheFirst(t *testi
 func TestAPassWritesTheIndexesOutWhereAKeyFillMovedRows(t *testing.T) {
 	t.Parallel()
 	writer := &scriptedWriter{}
-	pass := search.NewSearchIndexWriteOutForTest(clocktest.New(time.Unix(0, 0)), writer)
-	run := func(when string, writeOuts int, ok bool) {
-		t.Helper()
-		before := writer.writeOuts
-		if ran := search.SearchIndexWriteOutRunForTest(pass, t.Context()); ran != ok {
-			t.Errorf("%s the pass answers %t, want %t", when, ran, ok)
-		}
-		if wrote := writer.writeOuts - before; wrote != writeOuts {
-			t.Errorf("%s the pass writes out %d times, want %d", when, wrote, writeOuts)
-		}
-	}
+	run := writer.process(t, clocktest.New(time.Unix(0, 0)), true)
 	run("before any key fill", 0, true)
 	writer.moved = 3
 	run("after a key fill", 1, true)
@@ -212,11 +252,72 @@ func TestAPassWritesTheIndexesOutWhereAKeyFillMovedRows(t *testing.T) {
 	writer.moved++
 	writer.err = store.ErrSearchIndexStepHeld
 	run("with the lease held", 1, true)
+	writer.err = store.ErrSearchItemsRebuilt
+	run("with search_items being rebuilt", 1, true)
 	writer.err = errors.New("the server went away")
 	run("with a write-out that fails", 1, false)
 	writer.err = nil
-	run("after both", 1, true)
+	run("after all three", 1, true)
 	run("at the end", 0, true)
+}
+
+// A write-out clears the notes and leaves two indexes of the names. The process writes those two out
+// again a minute later, and no other index, then the one that is still left, and then none. A later
+// write-out of every index takes the place of what was left.
+//
+// Negative control: a process that takes the first write-out as done never writes the two out.
+func TestAPassWritesTheNamesThatWereLeftOutAgainAlone(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Unix(0, 0))
+	writer := &scriptedWriter{moved: 1, names: []string{"one", "two"}}
+	pass := writer.process(t, fake, true)
+	run := func(when string, writeOuts int, alone ...string) {
+		t.Helper()
+		writer.namesAlone = nil
+		pass(when, writeOuts, true)
+		if got := slices.Concat(writer.namesAlone...); !slices.Equal(got, alone) {
+			t.Errorf("%s the pass writes the names %v out alone, want %v", when, got, alone)
+		}
+	}
+	run("with a moved sequence", 1)
+	run("right after it", 0)
+	fake.Advance(time.Minute)
+	writer.names = []string{"two"}
+	run("a minute later", 0, "one", "two")
+	fake.Advance(time.Minute)
+	writer.err = store.ErrSearchIndexStepHeld
+	run("with the lease held", 0, "two")
+	writer.err = nil
+	run("once the lease is free", 0, "two")
+	fake.Advance(time.Minute)
+	writer.names, writer.unwritten = nil, store.SearchItemsUnwrittenDue
+	run("with enough notes", 1)
+	fake.Advance(time.Minute)
+	run("with none left", 0)
+}
+
+// With the lists of each kind no search reads a note, so a pass writes out only to keep the notes few: at
+// store.SearchItemsUnwrittenKept of them, and neither after ten minutes nor where the sequence has moved.
+// A process that starts with the one list on what this left writes out at its first pass, where the
+// sequence stands moved and where only the notes are many.
+//
+// Negative control: a pass of the one list in place of the first one writes out at its first run.
+func TestAPassForTheListsOfKindsWritesOutOnlyToKeepTheNotesFew(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Unix(0, 0))
+	writer := &scriptedWriter{}
+	ofKinds := writer.process(t, fake, false)
+	writer.moved, writer.unwritten = 1, store.SearchItemsUnwrittenKept-1
+	ofKinds("with one note too few and rows that moved", 0, true)
+	fake.Advance(time.Hour)
+	ofKinds("an hour later", 0, true)
+	writer.unwritten = 1
+	writer.process(t, fake, true)("with the one list, on a moved sequence,", 1, true)
+	writer.moved, writer.unwritten = 0, store.SearchItemsUnwrittenKept-1
+	writer.process(t, fake, true)("with the one list, on many notes,", 1, true)
+	writer.moved, writer.unwritten = 1, store.SearchItemsUnwrittenKept
+	ofKinds("with enough notes", 1, true)
+	ofKinds("after that write-out", 0, true)
 }
 
 // Between two passes the job waits, on its clock, so an idle database is read once in each interval.
@@ -230,7 +331,7 @@ func TestTheSearchIndexWriteOutWaitsBetweenItsPasses(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		search.RunSearchIndexWriteOutOnForTest(ctx, fake, writer)
+		search.RunSearchIndexWriteOutOnForTest(ctx, fake, writer, search.SearchIndexUpkeep{OneList: true, JoinsInSteps: true})
 	}()
 	first := fake.AwaitArmed(t, "the wait after the first pass", 1)[0]
 	fake.Set(first)

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Session tools explain that a plugin which answers the listener can remain
+  unresponsive past the gone horizon. Agents use the listener's returned state
+  rather than calculating it from the last registration time.
+time: 2026-12-27T09:20:00Z
+custom:
+  Issue: INFRA-9352

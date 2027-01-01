@@ -137,8 +137,8 @@ export const PAUSE_CONTROLS: readonly Control[] = [
     edits: [
       [
         "session-answers.ts",
-        'next.kind === "page" && (isFurther ||',
-        'next.kind === "page" && page.retry_after_ms === undefined && (isFurther ||',
+        'next.kind === "page" && isProgress',
+        'next.kind === "page" && !isWaitNamed && isProgress',
       ],
     ],
     expects: /^silence: the host hears of a standstill, and nothing has stood still/,

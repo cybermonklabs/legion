@@ -5,14 +5,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var myThreadsPositionRefusal = apicode.Refusal{Condition: apicode.MyThreadsPositionOutsideDismissed, Code: apicode.InvalidQuery}
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/me/threads", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodGet, Pattern: "/me/threads", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Read:  s.DeclaredRead("GET /api/v1/me/replies"),
 		Description: "The caller's Inbox threads (the person scope), of the kinds kind=<kind>,<kind> names: reply (the " +
 			"default) lists the threads they take part in by writing or being mentioned, in projects they can read. It includes " +
@@ -26,7 +27,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"dismissed_at,thread_id, each bound <RFC3339 time>,<thread id>, the position of a row a page answered: " +
 			"after keeps the rows dismissed after that row, oldest dismissal first, and before the rows dismissed before " +
 			"it, newest first where no after is given (an after or a before that is no time and thread id, and an after " +
-			"above the newest dismissal, are 400 POSITION_INVALID naming the parameter and dismissed_at,thread_id). " +
+			"above the newest dismissal that this list shows the caller under any filter, are 400 POSITION_INVALID " +
+			"naming the parameter and dismissed_at,thread_id). " +
 			"issue=<key> or artifact=<document id> narrows to one owner, and an agent row, which has neither, is then in " +
 			"no answer; both, and an after or a before under a state other than dismissed, are 400 INVALID_QUERY. " +
 			"limit 1 to 200 (default 50) and offset; total the exact " +
@@ -48,7 +50,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"An ask's thread row carries ask_type: decision for a document ask block, approval for an approval " +
 			"request, otherwise question.",
 		Handler:  (&Server{Server: s}).listMyThreadsV2,
-		Resource: "threads", Kind: core.KindLogForAPI, Position: dismissedPosition,
+		Resource: "threads", Kind: routing.KindLog, Position: dismissedPosition,
 		Query: myThreadsV2Query{},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: myThreadsV2{},

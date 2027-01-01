@@ -8,12 +8,15 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -68,7 +71,7 @@ func (w *reasonWorld) refusedClaims(t *testing.T, status int, code string, check
 	}
 }
 
-func TestARefusedClaimsSentenceGivesTheHoldersTitleOnlyToWhoMaySeeIt(t *testing.T) {
+func TestARefusedClaimsSentenceTellsOfTheHolderOnlyToWhoMaySeeIt(t *testing.T) {
 	t.Parallel()
 	trace := &apitest.ListReadStatements{}
 	judged := func(w *reasonWorld, reader reasonReader) int {
@@ -102,15 +105,35 @@ func TestARefusedClaimsSentenceGivesTheHoldersTitleOnlyToWhoMaySeeIt(t *testing.
 			t.Errorf("a refused claim reads which agents its caller sees %d times while nothing is private, want none", count)
 		}
 	})
-	w.refusedClaims(t, http.StatusConflict, "ISSUE_CLAIMED", func(what string, told bool, full, sentence string) {
-		want := full
-		if !told {
-			want = strings.Replace(full, " ("+reasonTitle+")", "", 1)
-		}
-		if !strings.HasPrefix(full, titled) || sentence != want {
-			t.Errorf("%s: %q, want %q", what, sentence, want)
+	silent := time.Now().Add(-contracts.IssueClaimUnresponsiveGrace / 2)
+	for state, seen := range map[string]time.Time{envoy.StateLive: time.Now(), envoy.StateUnresponsive: silent} {
+		w.listener.set(func(l *reasonListener) {
+			l.states = map[string]reasonState{apitest.SightHiddenSession: {state: state, seen: seen}}
+		})
+		w.refusedClaims(t, http.StatusConflict, "ISSUE_CLAIMED", func(what string, told bool, full, sentence string) {
+			want := full
+			if !told {
+				claimed, _, _ := strings.Cut(strings.Replace(full, " ("+reasonTitle+")", "", 1), " and is ")
+				_, asks, _ := strings.Cut(full, "; ask that session ")
+				want = claimed + " and still holds it; ask that session " + asks
+			}
+			if !strings.HasPrefix(full, titled) || sentence != want {
+				t.Errorf("%s, whose holder is %s: %q, want %q", what, state, sentence, want)
+			}
+		})
+	}
+	daemon := contracts.LegionDaemonSessionPrefix + apitest.SightHidden
+	w.heldBy(t, daemon)
+	w.listener.set(func(l *reasonListener) {
+		l.titles[daemon] = "the daemon"
+		l.states = map[string]reasonState{daemon: {state: envoy.StateLive, seen: time.Now()}}
+	})
+	w.refusedClaims(t, http.StatusConflict, "ISSUE_CLAIMED", func(what string, told bool, _, sentence string) {
+		if told != strings.HasPrefix(sentence, "session "+daemon) || !told && !strings.HasPrefix(sentence, "system dispatch claimed this issue at ") {
+			t.Errorf("%s, whose holder is the daemon of a hidden project: %q", what, sentence)
 		}
 	})
+	w.heldBy(t, apitest.SightHiddenSession)
 	if count := judged(w, w.outsider); count != 2 {
 		t.Errorf("a refused claim reads which agents its caller sees %d times, want once for its sentence and once for the claim it holds", count)
 	}

@@ -23,7 +23,7 @@ func TestStatusMessagesParkedBeforeThisBuildAreAppliedOnce(t *testing.T) {
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})
 	epoch := r.streamEpoch()
 	item := ciEnvelope(contracts.GithubStatusKind, "delivery-status", statusDeliveryBody)
-	item.Topic = "notifications.github.octo-org.octo-repo.ci.status.success"
+	item.Topic = ciCopySubjectOf(contracts.GithubStatusKind, "success")
 	r.insertParked(contracts.GithubStatusKind, item, epoch, 5, parkedPublished(5))
 	r.start()
 	testwait.Until(t, "the parked status to be replayed", func() (int, bool) {

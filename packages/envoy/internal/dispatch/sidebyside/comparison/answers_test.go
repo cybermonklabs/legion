@@ -1,6 +1,7 @@
 package comparison
 
 import (
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -354,8 +355,8 @@ func TestAnEnvelopeOnlyOneSidePublishedIsNamedByItsLaneAndPlace(t *testing.T) {
 	}
 }
 
-// Both sides leave a rebuilt document's settlement to the resumption pass. A side that alone does has
-// forgotten to begin one.
+// A side that alone leaves a rebuilt document's settlement to the resumption pass has forgotten to
+// begin one.
 func TestASettlementOnlyOneSideHadToResumeIsADifference(t *testing.T) {
 	t.Parallel()
 	const base1, base2 = "0c5f2e5e-6f0b-4b0e-9d55-0a8f5f1f7a01", "0c5f2e5e-6f0b-4b0e-9d55-0a8f5f1f7a02"
@@ -499,6 +500,35 @@ func TestAPageTokenMatchesByItsPlaceAndItsList(t *testing.T) {
 		namedOnly(t, answered(t, c, 0, link(mine, 1, start.Add(continuation.Life)), link(theirs, 1, start.Add(continuation.Life+50*time.Millisecond))))
 		if got := answered(t, c, 1, link(mine, 2, start.Add(continuation.Life)), tc.later); len(got) != len(tc.want) {
 			t.Errorf("%s: differences %+v, want them at %q", name, got, tc.want)
+		}
+	}
+}
+
+// A cursor of a list names the state that the list was read in, so each side's holds times and ids of its own.
+func TestACursorIsComparedByTheObjectItHolds(t *testing.T) {
+	t.Parallel()
+	const mine, theirs = "c3f1a2b4-5d6e-4f70-8a9b-0c1d2e3f4a5b", "9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902"
+	held := func(id, at, branch string) string {
+		return `{"Branch":"` + branch + `","Source":"3` + at + `/` + id + `"}`
+	}
+	page := func(form *base64.Encoding, cursor string) Answer {
+		return jsonAnswer(200, `{"cursor":"`+form.EncodeToString([]byte(cursor))+`"}`)
+	}
+	const baseTime, headTime = "2026-12-27 10:00:00.5001+00", "2026-12-27 10:00:02.5002+00"
+	left := page(base64.RawURLEncoding, held(mine, baseTime, "ACME-11"))
+	for name, tc := range map[string]struct {
+		right Answer
+		equal bool
+	}{
+		"each side's own id and time": {page(base64.RawURLEncoding, held(theirs, headTime, "ACME-11")), true},
+		"another branch":              {page(base64.RawURLEncoding, held(theirs, headTime, "ACME-12")), false},
+		"a time before the run":       {page(base64.RawURLEncoding, held(theirs, "2026-12-26 10:00:02.5002+00", "ACME-11")), false},
+		"a padded form of base64":     {page(base64.URLEncoding, held(theirs, headTime, "ACME-11")), false},
+		"no object":                   {page(base64.RawURLEncoding, `{"Branch":`), false},
+	} {
+		got := answered(t, onePlainRequest(), 0, left, tc.right)
+		if tc.equal && len(got) != 0 || !tc.equal && (len(got) != 1 || got[0].Where != "body /cursor") {
+			t.Errorf("%s: differences %+v, want equal %v, and a difference at the cursor alone", name, got, tc.equal)
 		}
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -220,7 +221,7 @@ func TestASendThatWillBeRetriedStopsTheSendsBehindIt(t *testing.T) {
 // (renewPendingIntentClaims), and a relay's wait for its turn and its send can together last
 // longer than that. A message to a session the listener has no record of, past the listener's
 // take-over window, is queued by the relay itself once it has taken its claim again
-// (renewMessageIntentClaim, queueForUnknownSession). That write takes the attempt while it
+// (renewMessageIntentClaim, QueueForUnknownSession). That write takes the attempt while it
 // carries the intent's own claim, renewed or not, so the relay still queues the message rather
 // than reading its claim lost and settling it failed with nothing queued (dispatch://INFRA-7343,
 // Decision 1). Two issue messages are written before the outbox runs: the first to r-gone, a role
@@ -236,7 +237,7 @@ func TestAClaimRenewedWhileARelayWaitsForItsTurnLeavesItTheRelays(t *testing.T) 
 	// The stand-in knows no session s-gone - its registry answers 404, no live session - and
 	// names it r-gone's holder, live.
 	listener := newStandInListener(t, nil, map[string]string{role: session})
-	queued := api.NewAgentPublishRecorder()
+	queued := conversations.NewAgentPublishRecorder()
 	rig := newRelayRig(t, listener, func(input *api.DepsInput) {
 		input.AgentPublisher = queued
 

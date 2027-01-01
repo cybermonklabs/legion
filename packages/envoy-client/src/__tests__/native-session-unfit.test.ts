@@ -38,7 +38,7 @@ for (const [name, refusal] of [
   ["receipt", { code: "no_list" }],
   ["refuse", { code: "no_list" }],
 ] as const satisfies readonly (readonly [keyof typeof out, SessionCallRefusal])[])
-  test(`RD8: ${refusal.code} to ${name === "end" ? "the end of a list" : `a ${name} call`} is told once, and that call rests until the regular beat`, () => {
+  test(`RD8: ${refusal.code} to ${name === "end" ? "the end of a list is told once, and answers it" : `a ${name} call is told once, and that call rests until the regular beat`}`, () => {
     const rig = out[name]();
     const verb = name === "end" ? "list" : name;
     const { store } = rig.state.mailbox;
@@ -51,6 +51,11 @@ for (const [name, refusal] of [
     expect(rig.calls(verb)).toHaveLength(count);
     expect(rig.state.mailbox.store).toBe(store);
     rig.event({ kind: "beat" }).run();
+    if (name === "end") {
+      expect(rig.calls(verb)).toHaveLength(count);
+      expect(hasEnded(rig.event({ kind: "presence-ended" }).run().state, rig.now)).toBe(true);
+      return;
+    }
     expect(rig.calls(verb)).toHaveLength(count + 1);
     expect(rig.last(verb).request).toEqual(request);
     answerTo(rig, rig.last(verb), { refusal });

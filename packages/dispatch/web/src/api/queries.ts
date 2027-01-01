@@ -11,18 +11,9 @@ import {
   replaceEqualDeep,
   skipToken,
 } from "@tanstack/react-query";
-
-import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-freshness";
-import {
-  INBOX_WAITING_ON_ME,
-  inboxAsksOf,
-  inboxThreadsOf,
-  readsOnePerson,
-  withoutAsks,
-} from "../features/inbox/one-read";
 import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
-
+import { beginInboxFetch, finishInboxFetch } from "./ask-thread-freshness";
 import {
   ApiError,
   api,
@@ -33,10 +24,18 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
+import {
+  INBOX_WAITING_ON_ME,
+  inboxAsksOf,
+  inboxThreadsOf,
+  readsOnePerson,
+  withoutAsks,
+} from "./inbox-one-read";
 import { everyIssue, ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { APP_QUERY_DEFAULTS, queryRetry } from "./query-client";
+import { type ReadContext, readContext, readingAs, sameRead, sharedRead } from "./read-purpose";
 import type {
   ArtifactV2,
   AuthenticatedUser,
@@ -53,6 +52,7 @@ import type {
   PriorityAct,
   PriorityRow,
   ReferenceTarget,
+  ShownArtifact,
 } from "./types";
 import { WALKS, wholeList } from "./whole-list";
 
@@ -68,7 +68,7 @@ function signedInUser({ event_head: _eventHead, ...user }: AuthenticatedUser): S
 export const whoAmIQuery = () =>
   queryOptions({
     queryKey: ["whoami"],
-    queryFn: () => api.whoAmI(),
+    queryFn: ({ signal }) => api.whoAmI(signal),
     select: signedInUser,
   });
 
@@ -140,6 +140,7 @@ export const myInboxCountQuery = (client?: QueryClient) =>
 
 interface PendingInboxReads {
   readonly callers: {
+    readonly context: ReadContext;
     readonly waitingOn: string | undefined;
     readonly settle: (read: Promise<MyInboxRead>) => void;
   }[];
@@ -156,39 +157,42 @@ function readMyInbox(client: QueryClient, waitingOn?: string): Promise<MyInboxRe
     pendingInboxReads.set(client, batch);
     queueMicrotask(() => {
       pendingInboxReads.delete(client);
+      const anyWho = batch.callers.find(({ waitingOn }) => waitingOn !== undefined)?.waitingOn;
+      const whoOf = (caller: { readonly waitingOn: string | undefined }) =>
+        caller.waitingOn ?? anyWho ?? INBOX_WAITING_ON_ME;
       const reads = new Map<string, Promise<MyInboxRead>>();
-      const readOf = (who: string): Promise<MyInboxRead> => {
+      const readOf = (who: string, instead?: ReadContext): Promise<MyInboxRead> => {
         const started = reads.get(who);
         if (started !== undefined) return started;
+        const asking = batch.callers.filter((caller) => whoOf(caller) === who);
+        const context = instead ?? sharedRead(asking.map((caller) => caller.context));
         const countKey = myInboxCountQuery().queryKey;
         const sentAt = Date.now();
-        const sent = api
-          .getMyInbox(who === INBOX_WAITING_ON_ME ? {} : { waiting_on: who })
-          .then((answered) => {
-            if ((client.getQueryState(countKey)?.dataUpdatedAt ?? 0) <= sentAt) {
-              client.setQueryData(countKey, answered.answer.counts);
-            }
-            return answered;
-          });
+        const sent = readingAs(context, () =>
+          api.getMyInbox(who === INBOX_WAITING_ON_ME ? {} : { waiting_on: who })
+        ).then((answered) => {
+          if ((client.getQueryState(countKey)?.dataUpdatedAt ?? 0) <= sentAt) {
+            client.setQueryData(countKey, answered.answer.counts);
+          }
+          return answered;
+        });
         const read = readsOnePerson(who)
           ? sent.catch((error: unknown) => {
               if (!apiErrorCodeIn(error, UNKNOWN_PERSON)) throw error;
-              return readOf(INBOX_WAITING_ON_ME).then(withoutAsks);
+              return readOf(INBOX_WAITING_ON_ME, context).then(withoutAsks);
             })
           : sent;
         reads.set(who, read);
         return read;
       };
-      const anyWho = batch.callers.find(({ waitingOn: who }) => who !== undefined)?.waitingOn;
-      for (const { settle, waitingOn: who } of batch.callers) {
-        settle(readOf(who ?? anyWho ?? INBOX_WAITING_ON_ME));
-      }
+      for (const caller of batch.callers) caller.settle(readOf(whoOf(caller)));
     });
     pending = batch;
   }
   const { callers } = pending;
+  const context = readContext();
   return new Promise((resolve, reject) => {
-    callers.push({ settle: (read) => read.then(resolve, reject), waitingOn });
+    callers.push({ context, settle: (read) => read.then(resolve, reject), waitingOn });
   });
 }
 
@@ -243,6 +247,16 @@ function olderIssue(next: unknown, cached: unknown): boolean {
   );
 }
 
+function refusedJustNow({
+  state,
+}: {
+  readonly state: Pick<QueryState, "error" | "errorUpdatedAt">;
+}): boolean {
+  return (
+    isReadRefusal(state.error) && Date.now() - state.errorUpdatedAt < APP_QUERY_DEFAULTS.staleTime
+  );
+}
+
 export const issueQuery = (key: string | undefined, full = false) =>
   queryOptions({
     queryKey: full ? ["issue", key, "full"] : ["issue", key],
@@ -255,6 +269,12 @@ export const issueQuery = (key: string | undefined, full = false) =>
     },
     structuralSharing: (cached: unknown, next: unknown) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
+    // A refusal is the server's answer: the issue page leaves the issue at the first one
+    // (`hasNothingToShow` in features/issue/IssuePage.tsx). A retry of a background read waits for
+    // a start from the background budget, behind the retries of every other refused read, so after
+    // a loss of access it would keep the issue on screen for many seconds.
+    retry: (count, error) => !isReadRefusal(error) && queryRetry(count, error),
+    retryOnMount: (query) => !refusedJustNow(query),
   });
 
 export function heldIssueQuery(client: QueryClient, key: string | undefined) {
@@ -467,8 +487,14 @@ export const myRepliesKey = ["me", "replies"] as const;
 
 export const artifactQueryOptions = (artifactId: string) =>
   queryOptions({
-    queryFn: () => api.getArtifact(artifactId),
+    queryFn: () => api.getArtifactWithVersions(artifactId),
     queryKey: ["artifact", artifactId],
+  });
+
+export const artifactRowQuery = (artifactId: string) =>
+  queryOptions({
+    queryFn: (): Promise<ShownArtifact> => api.getArtifact(artifactId),
+    queryKey: ["artifact", artifactId, "row"],
   });
 
 export const askThreadQuery = (threadId: string) =>
@@ -505,12 +531,15 @@ export const inboxThreadsQuery = () =>
 export const dismissedThreadsQuery = () =>
   infiniteQueryOptions({
     queryKey: [...inboxThreadsKey, "dismissed"],
-    queryFn: ({ pageParam }) =>
-      api.listMyReplies({
-        kind: INBOX_THREAD_KINDS,
-        state: "dismissed",
-        ...(pageParam === undefined ? {} : { cursor: pageParam }),
-      }),
+    queryFn: ({ pageParam, signal }) =>
+      api.listMyReplies(
+        {
+          kind: INBOX_THREAD_KINDS,
+          state: "dismissed",
+          ...(pageParam === undefined ? {} : { cursor: pageParam }),
+        },
+        signal
+      ),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last: MyRepliesResponse) => last.next_cursor,
   });
@@ -625,12 +654,15 @@ export const projectIssuesQuery = (project: string, labels: readonly string[], o
   queryOptions({
     queryKey: [...projectIssuesQueryKey(project, labels), ...(open ? ["open"] : [])],
     queryFn: async (context) => {
+      const same = sameRead();
       await boardMovesSettled(context, project);
-      return api.listIssues({
-        project,
-        ...(labels.length ? { label: [...labels] } : {}),
-        ...(open ? { open: true } : {}),
-      });
+      return same(() =>
+        api.listIssues({
+          project,
+          ...(labels.length ? { label: [...labels] } : {}),
+          ...(open ? { open: true } : {}),
+        })
+      );
     },
   });
 
@@ -740,15 +772,18 @@ export const prioritySummaryQuery = (projects: readonly string[] = []) =>
   });
 
 async function everyPriorityAct(id: string): Promise<PriorityAct[]> {
+  const same = sameRead();
   for (let walk = 0; walk < WALKS; walk += 1) {
     const acts: PriorityAct[] = [];
     for (;;) {
       const last = acts.at(-1);
-      const { items, total } = await api.listPriorityActs(id, {
-        limit: LARGEST_PAGE,
-        offset: last === undefined ? 0 : acts.length - 1,
-        sort: "at",
-      });
+      const { items, total } = await same(() =>
+        api.listPriorityActs(id, {
+          limit: LARGEST_PAGE,
+          offset: last === undefined ? 0 : acts.length - 1,
+          sort: "at",
+        })
+      );
       const read = items ?? [];
       if (last !== undefined && JSON.stringify(read[0]) !== JSON.stringify(last)) break;
       const next = last === undefined ? read : read.slice(1);
@@ -794,12 +829,6 @@ function subscribeLive<K extends keyof DeliveryLiveBodies>(
 
 export { GITHUB, LIVE, subscribeLive };
 
-export const deliverySettingsQuery = () =>
-  queryOptions({
-    queryKey: ["delivery-settings"],
-    queryFn: () => api.getDeliverySettings(),
-  });
-
 export const nextOffsetPage = (last: {
   offset: number;
   rows?: readonly unknown[] | null;
@@ -814,7 +843,8 @@ export const myAnswersQuery = () =>
   infiniteQueryOptions({
     getNextPageParam: nextOffsetPage,
     initialPageParam: 0,
-    queryFn: ({ pageParam }) => api.listMyAnswers({ limit: MY_ANSWERS_PAGE, offset: pageParam }),
+    queryFn: ({ pageParam, signal }) =>
+      api.listMyAnswers({ limit: MY_ANSWERS_PAGE, offset: pageParam }, signal),
     queryKey: ["me", "answers"],
   });
 
@@ -825,6 +855,7 @@ export const myAgreementsQuery = (askIds: readonly string[]) =>
   queryOptions({
     queryKey: [...myAgreementsKey, askIds],
     queryFn: async (): Promise<MyAgreementsResponse> => {
+      const same = sameRead();
       const ask = askIds.join(",");
       const rows: MyAgreementRow[] = [];
       let page = await api.listMyAgreements({ ask, limit: MY_AGREEMENTS_PAGE, offset: 0 });
@@ -835,7 +866,9 @@ export const myAgreementsQuery = (askIds: readonly string[]) =>
         if (next === undefined || pageRows.length === 0) {
           return { limit: MY_AGREEMENTS_PAGE, offset: 0, rows, total: rows.length };
         }
-        page = await api.listMyAgreements({ ask, limit: MY_AGREEMENTS_PAGE, offset: next });
+        page = await same(() =>
+          api.listMyAgreements({ ask, limit: MY_AGREEMENTS_PAGE, offset: next })
+        );
       }
     },
   });
@@ -860,12 +893,6 @@ export async function listAllProjectDocuments(
   );
   return rows;
 }
-
-export const projectDocumentsQuery = (project: string) =>
-  queryOptions({
-    queryKey: ["project", project, "artifacts"],
-    queryFn: () => listAllProjectDocuments(project),
-  });
 
 export const legionDaemonQuery = (project: string) =>
   queryOptions({

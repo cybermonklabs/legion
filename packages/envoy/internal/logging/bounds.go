@@ -63,7 +63,7 @@ func boundJSON(held any) (bounded any) {
 			bounded = nil
 		}
 	}()
-	encoded, err := json.Marshal(held)
+	encoded, err := lineJSON(held)
 	if err != nil || len(encoded) <= textBytes {
 		return nil
 	}
@@ -73,10 +73,18 @@ func boundJSON(held any) (bounded any) {
 		return nil
 	}
 	bounded = boundDecoded(bounded)
-	if kept, err := json.Marshal(bounded); err != nil || len(kept) > valueBytes {
+	if kept, err := lineJSON(bounded); err != nil || len(kept) > valueBytes {
 		return fmt.Sprintf("%T… (%d bytes)", held, len(encoded))
 	}
 	return bounded
+}
+
+func lineJSON(value any) ([]byte, error) {
+	var written bytes.Buffer
+	encoder := json.NewEncoder(&written)
+	encoder.SetEscapeHTML(false)
+	err := encoder.Encode(value)
+	return bytes.TrimSuffix(written.Bytes(), []byte("\n")), err
 }
 
 func boundDecoded(value any) any {
@@ -97,7 +105,7 @@ func boundList[T any](list []T, bound func(T) any) []any {
 	kept, size := []any{}, 0
 	for i, item := range list {
 		entry := bound(item)
-		encoded, _ := json.Marshal(entry)
+		encoded, _ := lineJSON(entry)
 		if size += len(encoded) + len(","); size > listBytes {
 			return append(kept, fmt.Sprintf("… and %d more", len(list)-i))
 		}

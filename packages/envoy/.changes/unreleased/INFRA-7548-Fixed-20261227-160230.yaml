@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The three triggers on Dispatch's `events` that keep `issue_last_event` no longer fail with
+  `relation "issue_last_event" does not exist` for a write with an empty `search_path`: their
+  functions now name each table with its schema (migration `20261227160230`). Dispatch's own
+  writes were not affected.
+time: 2026-12-27T16:02:30Z
+custom:
+    Issue: INFRA-7548

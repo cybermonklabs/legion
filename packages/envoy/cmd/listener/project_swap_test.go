@@ -82,7 +82,11 @@ func (c *accessCase) anotherEdge(t *testing.T, machine string) *accessCase {
 		func(relays *sessionRelays) { relays.machineID, relays.nakDelay = machine, 20*time.Millisecond })}
 	onStillClock(other.rig.deps, other.rig.harness.sessionClock)
 	other.serveSharedRepository()
-	other.rig.relays.setOwned(machine != c.rig.relays.machineID)
+	if machine != c.rig.relays.machineID {
+		other.rig.relays.setOwned(endlessTerm())
+	} else {
+		other.rig.relays.clearOwned(nil)
+	}
 	other.rig.broker, other.rig.caller = c.rig.broker, c.rig.caller
 	routes, logger := http.NewServeMux(), other.rig.harness.config.logger
 	registerV1Routes(routes, other.rig.deps, machine, logger)

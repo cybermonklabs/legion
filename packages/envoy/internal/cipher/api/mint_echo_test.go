@@ -94,7 +94,8 @@ type kmsGrant struct {
 }
 
 var kmsGrants = map[string]func(*testing.T, secrets.KMSSigners) kmsGrant{
-	policy.TypeGitHubAppKMS: grantGitHubAppKMS,
+	policy.TypeGitHubAppKMS:  grantGitHubAppKMS,
+	policy.TypeGoogleSession: grantGoogleSession,
 }
 
 func (ts *testServer) kmsGranted(t *testing.T, c caller, name, version string) kmsGrant {
@@ -134,6 +135,33 @@ func grantGitHubAppKMS(t *testing.T, signers secrets.KMSSigners) kmsGrant {
 	})
 	id, key := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
 	return ts.kmsGranted(t, caller{id, key}, name, policytest.FixtureKMSKeyVersion)
+}
+
+func grantGoogleSession(t *testing.T, signers secrets.KMSSigners) kmsGrant {
+	t.Helper()
+	const (
+		slug    = "legion-acme-dev-worker"
+		account = "system:serviceaccount:legion:" + slug
+		version = policytest.FixtureGoogleSessionKeyVersion
+	)
+	minter := secrets.GoogleSession{Signers: signers, KeyVersions: map[string]string{testSession: version}}
+	ts := newTestServerWith(t, func(d *api.Deps) {
+		value := strings.Replace(policytest.TypeValue(policy.TypeGoogleSession),
+			`"fleet":["dev-box-acme-dev"]`, `"`+approverService+`":["`+slug+`"]`, 1)
+		secret := policytest.TypeSecret(testSession, policy.OwnerShared, policy.TierAgent, policy.TypeGoogleSession, value)
+		secret.Tags[policy.TagRequesters] = approverService
+		local := d.Machine.Secrets.(*memory.Store)
+		local.Put(secret)
+		current := policytest.Roll(t, d.Machine.Policy, local, d.Machine.Store, policytest.ProfilesFile(), approverService)
+		d.Policy, d.Machine.Policy, d.MachineLogin.Policy = current, current, current
+		d.Machine.ServicesByAccount = map[string]string{account: approverService}
+		d.Machine.Minters = map[string]requests.TypeMinter{policy.TypeGoogleSession: {Mint: minter.Mint, Metadata: minter.Metadata}}
+	})
+	id, key := ts.newServicePod(t)
+	if _, err := ts.Store.Pool.Exec(t.Context(), `update enrollments set subject=$2, session_id='Enrolled-42' where id=$1`, id, account); err != nil {
+		t.Fatal(err)
+	}
+	return ts.kmsGranted(t, caller{id, key}, testSession, version)
 }
 
 // TestAFailedKMSReleaseQuotesNeitherCloudKMSNorItsLibrary: a release that Cloud KMS does not sign

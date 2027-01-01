@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -28,10 +29,10 @@ var (
 	inboxRestoreReplyThreads = inboxReplyMatchQuery(inboxsql.MyRepliesDismissed, "dismissed_at")
 )
 
-const inboxDismissNamedThreads = `
+var inboxDismissNamedThreads = `
 	select t.thread_id::text, t.issue_key, t.artifact_id::text, t.version
 	from user_threads t
-	where t.login = $1 and t.thread_id = any($2::uuid[])
+	where t.login = $1 and t.thread_id = any($2::uuid[]) and ` + store.ProjectThreadPartSQL("t") + `
 	order by t.thread_id`
 
 const (
@@ -68,23 +69,24 @@ var inboxDismissCheckAgentRoots = inboxsql.MyAgentMarks + `
 	roots as (
 		select drawn.root as root_id, drawn.newest
 		from unnest($3::uuid[], $4::uuid[]) as drawn(root, newest)
-	)
-	select r.root_id::text` + inboxsql.MyAgentRootsWithFacts + `
+	)` + agentVisibilityOf("$6") + `
+	select r.root_id::text` + inboxsql.MyAgentRootsWithFacts(agentVisibility) + `
 	where agent.reply_id = r.newest
 	  and agent.unread_reply_ids::uuid[] <@ $5::uuid[]`
 
-const (
+var (
 	inboxDismissMarkThreads = `
 	update user_threads t
 	set dismissed_at = least($2::text::timestamptz, now()),
 	    read_through = greatest(t.read_through, least($2::text::timestamptz, now()))
 	from unnest($3::uuid[], $4::bigint[]) as seen(thread_id, version)
 	where t.login = $1 and t.thread_id = seen.thread_id and t.dismissed_at is null
-	  and t.version = seen.version
+	  and t.version = seen.version and ` + store.ProjectThreadPartSQL("t") + `
 	returning t.project_key`
 	inboxRestoreThreads = `
 	update user_threads set dismissed_at = null
 	where login = $1 and thread_id = any($2::uuid[]) and dismissed_at is not null
+	  and ` + store.ProjectThreadPartSQL("user_threads") + `
 	returning project_key`
 )
 
@@ -189,7 +191,7 @@ func (s *Server) dismissInboxUnder(
 		return
 	}
 	s.Publish(r.Context(), events...)
-	core.WriteJSON(w, http.StatusOK, inboxDismissResponse{Dismissed: dismissed})
+	routing.WriteJSON(w, http.StatusOK, inboxDismissResponse{Dismissed: dismissed})
 }
 
 func (s *Server) dismissInboxThreads(
@@ -239,7 +241,7 @@ func (s *Server) dismissInboxThreadsIn(
 		if err := lockInboxAgentRoots(ctx, tx, read.agentRoots); err != nil {
 			return 0, 0, nil, err
 		}
-		if err := checkInboxDismissAgentRoots(ctx, tx, actor, &read); err != nil {
+		if err := checkInboxDismissAgentRoots(ctx, tx, actor, &read, scope.credential); err != nil {
 			return 0, 0, nil, err
 		}
 	}
@@ -295,7 +297,7 @@ func readInboxDismissThreads(
 		}
 	}
 	if roots := slices.DeleteFunc(slices.Clone(rows.roots), hidden); len(roots) > 0 {
-		args := append(core.UnreadDirectRepliesArgs(actor.ID, nil), roots)
+		args := append(core.UnreadDirectRepliesArgs(actor.ID, nil), roots, scope.credential)
 		if err := readInboxAgentRows(ctx, tx, &read, plan.agentByID, args); err != nil {
 			return read, err
 		}
@@ -307,7 +309,7 @@ func readInboxDismissThreads(
 }
 
 func checkInboxDismissAgentRoots(
-	ctx context.Context, tx pgx.Tx, actor model.Actor, read *inboxReadThreads,
+	ctx context.Context, tx pgx.Tx, actor model.Actor, read *inboxReadThreads, credential []byte,
 ) error {
 	marks := core.UnreadDirectRepliesArgs(actor.ID, nil)
 	newest := inboxDismissSeenOf(read.rootVersions, read.agentRoots)
@@ -315,7 +317,7 @@ func checkInboxDismissAgentRoots(
 	if drawn == nil {
 		drawn = []string{}
 	}
-	args := append(marks[:2:2], read.agentRoots, newest, drawn)
+	args := append(marks[:2:2], read.agentRoots, newest, drawn, credential)
 	rows, err := tx.Query(ctx, inboxDismissCheckAgentRoots, args...)
 	if err != nil {
 		return fmt.Errorf("check the agent threads' replies: %w", err)

@@ -44,7 +44,7 @@ func ReadCopies(ctx context.Context, urls []string, after uint64) ([]StoredCopy,
 	if err != nil {
 		return nil, err
 	}
-	stream, err := js.Stream(ctx, native.MailboxStream)
+	stream, err := openStream(ctx, js, native.MailboxStream)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +98,7 @@ func AwaitPlaces(ctx context.Context, urls []string, seq uint64) error {
 	if err != nil {
 		return err
 	}
-	kv, err := bus.OpenKeyValue(ctx, conn, js, native.FanoutBucket)
+	kv, err := openBucket(ctx, conn, js)
 	if err != nil {
 		return err
 	}
@@ -130,7 +130,7 @@ func ReadLogTimes(ctx context.Context, urls []string, from, to uint64) ([]int64,
 	if err != nil {
 		return nil, err
 	}
-	log, err := js.Stream(ctx, bus.Stream)
+	log, err := openStream(ctx, js, bus.Stream)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +175,7 @@ func RequireNoCopies(ctx context.Context, urls []string) error {
 	if err != nil {
 		return err
 	}
-	mailboxes, err := js.Stream(ctx, native.MailboxStream)
+	mailboxes, err := openStream(ctx, js, native.MailboxStream)
 	if err != nil {
 		return err
 	}
@@ -197,7 +197,7 @@ func TakeSlices(ctx context.Context, urls []string, process string) error {
 	if err != nil {
 		return err
 	}
-	kv, err := bus.OpenKeyValue(ctx, conn, js, native.FanoutBucket)
+	kv, err := openBucket(ctx, conn, js)
 	if err != nil {
 		return err
 	}

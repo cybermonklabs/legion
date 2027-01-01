@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/tunnelconn"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -70,12 +71,14 @@ const (
 // interval reads nothing more. While any call of a grant runs longer, the grant costs one connection
 // read per interval, the three indexed reads AirlockConnection makes, whatever the count of its
 // calls, and beside it a read of the policy version and the clock to see whether the cached values
-// need refreshing.
+// need refreshing. Cached values spent by their time alone cost one check of the grant with no
+// value read each storedRecheck (carriedValues), which mints nothing.
 const watchInterval = 13 * time.Second
 
 // GrantSource is the reads of requests.Machine the proxy makes: one per connection, one per value
-// generation of a grant on each pod, and the policy version that says whether what a pod holds was
-// read under the policy in force now.
+// generation of a grant on each pod, a check with no value read where the watch of carried calls
+// holds values spent by their time alone, and the policy version that says whether what a pod holds
+// was read under the policy in force now.
 //
 // The airlock remains a port of cipherd. The methods below are the current
 // in-process grant source, not a remote API. Any future airlock process must
@@ -102,6 +105,12 @@ type GrantSource interface {
 	// the grant's first request here, and each read after its held values stopped being usable -
 	// and keeps what it answered, that version with it (valuesFor).
 	AirlockValues(ctx context.Context, grantID string) (map[string]requests.AirlockSecret, string, error)
+	// AirlockCheck runs the release checks AirlockValues runs, with the same refusals and the
+	// same ends of the grant, and reads and mints nothing; it answers the policy version it ran
+	// under. The watch of carried calls runs it in place of AirlockValues where the values held
+	// for the grant are spent by their time alone (carriedValues), so a call that carries a token
+	// has no next token minted for it, and the grant is still checked.
+	AirlockCheck(ctx context.Context, grantID string) (string, error)
 	// PolicyVersion is the version of the policy the broker holds now. The values a pod holds
 	// are the ones a read made under one version, and a version that has moved since is what
 	// says they must be read again: the broker's periodic reload reaches this and reaches no
@@ -321,7 +330,7 @@ type Server struct {
 	// what the outer one decrypted, through innerLn.
 	outer   *http.Server
 	inner   *http.Server
-	innerLn *chanListener
+	innerLn *tunnelconn.Listener
 	// upstream carries every request to a bound host's service, and the Azure token exchange.
 	// Its TLSClientConfig trusts the host's roots as any client does, or Options.UpstreamRoots
 	// when a caller named roots of its own. forward carries every plain-HTTP request the proxy
@@ -443,7 +452,7 @@ func New(o Options) *Server {
 		dialAllow:      o.DialAllow,
 		keepValues:     o.KeepValues,
 		noKind:         o.NoKind,
-		innerLn:        newChanListener(),
+		innerLn:        tunnelconn.NewListener(),
 		grantReadBound: wire.ReleaseDeadline,
 		open:           map[io.Closer]struct{}{},
 	}

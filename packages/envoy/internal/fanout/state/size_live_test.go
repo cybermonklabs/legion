@@ -26,10 +26,9 @@ const (
 	maximumPlaceStoredBytes          = maximumOwnerConditionHeaderBytes + native.FanoutPlaceMaxBytes
 	maximumOwnerStoredBytes          = maximumConditionHeaderBytes + native.FanoutOwnerMaxBytes
 	maximumSignStoredBytes           = maximumOwnerConditionHeaderBytes + native.FanoutSignMaxBytes
-	maximumMailStoredBytes           = maximumConditionHeaderBytes + native.AnswerMaxBytes
 	maximumLossStoredBytes           = maximumConditionHeaderBytes + native.FanoutLossMaxBytes
 	gapRowMaxBytes                   = native.FanoutRowMaxBytes - len("log_time") + len("gap_at")
-	signByWriteIDMaxBytes            = native.FanoutSignMaxBytes - len(`"publication_digest":""`) - 64 + len(`"write_id":""`) + 32
+	signByTimeMaxBytes               = native.FanoutSignMaxBytes - len(`,"look_sum":"","look_seq":"","look_at":""`) - 3*16
 )
 
 func TestMaximumStoredFanoutForms(t *testing.T) {
@@ -88,18 +87,6 @@ func TestMaximumStoredFanoutForms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mailKey, err := native.MailKey(strings.Repeat("a", native.MarkOwnerMaxBytes), sid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len("$KV.envoy_fanout."+mailKey) != native.FanoutMailSubjectMaxBytes {
-		t.Fatalf("mail subject has %d bytes, want %d", len("$KV.envoy_fanout."+mailKey), native.FanoutMailSubjectMaxBytes)
-	}
-	seeded, err := raw(mailKey, nats.Header{"KV-Operation": {"DEL"}}, nil)()
-	if err != nil {
-		t.Fatal(err)
-	}
-	mailRevision := seeded.Seq
 	owner, taken, err := st.TakeOwner(ctx, 7, "seed", 0)
 	if err != nil || taken.Outcome != Stored {
 		t.Fatalf("the slice's owner: %+v, %v", taken, err)
@@ -136,11 +123,8 @@ func TestMaximumStoredFanoutForms(t *testing.T) {
 	row := native.FanoutRow{Copy: seq, Gap: true, StoredAt: ns, MailboxID: store, MessageID: digest, LogID: store, LogSeq: seq, LogTime: ns, Change: seq, FromChange: seq, FromListLogSeq: seq, List: list, PreviousList: list, RemovalSeq: seq, Steps: steps, SubagentBeforeList: &native.FanoutSubagentBeforeList{LogSeq: seq, StoredAt: ns}, ReadyOwed: &native.FanoutListID{LogSeq: seq, WriteID: id}}
 	gapRow := row
 	gapRow.LogTime, gapRow.GapAt = 0, ns
-	mark := native.FanoutBehind{LogID: store, LogSeq: seq, LogAt: ns, List: json.RawMessage(`{"a":"` + strings.Repeat("l", native.SessionListMaxBytes-8) + `"}`), ListLogSeq: seq, ListLogID: store, ListWriteID: id, ListCountFrom: seq, Change: seq, Reason: native.FanoutBehindRightsNotReadable, NewSession: &native.FanoutNewSession{Counts: counts, LogFirst: seq}}
-	place := native.FanoutPlace{LogID: store, LogSeq: seq, LogAt: ns, MailboxID: store, MailboxSeq: seq, NamedSeq: seq, NamedLogID: store, NamedAt: ns, EmptyAt: ns, Stopped: &native.FanoutStop{Cause: native.FanoutStopHubRefused, Since: ns}}
-	mail := func() ([]byte, error) {
-		return native.EncodeAnswer(native.Answer{ID: strings.Repeat("f", 32), State: native.AnswerStateNone, UpTo: &native.MailCopy{Copy: native.JSONSequenceMax, Stores: strings.Repeat("f", 32)}})
-	}
+	mark := native.FanoutBehind{LogID: store, LogSeq: seq, LogAt: ns, List: json.RawMessage(`{"a":"` + strings.Repeat("l", native.SessionListMaxBytes-8) + `"}`), ListLogSeq: seq, ListLogID: store, ListWriteID: id, ListCountFrom: seq, Change: seq, Reason: native.FanoutBehindRightsNotReadable, NewSession: &native.FanoutNewSession{Counts: counts, LogFirst: seq}, OwesSince: native.JSONSequenceMax}
+	place := native.FanoutPlace{LogID: store, LogSeq: seq, LogAt: ns, LookSum: strings.Repeat("f", 16), LookSeq: seq, LookAt: ns, Began: &native.FanoutBegan{LogID: store, LogSeq: seq}, MailboxID: store, MailboxSeq: seq, NamedSeq: seq, NamedLogID: store, NamedAt: ns, EmptyAt: ns, Stopped: &native.FanoutStop{Cause: native.FanoutStopHubRefused, Since: ns}}
 	forms := []struct {
 		name, key             string
 		write                 func() (Answer, error)
@@ -151,13 +135,14 @@ func TestMaximumStoredFanoutForms(t *testing.T) {
 		{"behind", behindKey, func() (Answer, error) { return st.WriteBehind(ctx, 7, sid, mark, owner) }, native.FanoutBehindMaxBytes, maximumBehindStoredBytes},
 		{"behind_end", behindKey, func() (Answer, error) { return st.EndBehind(ctx, 7, sid, owner) }, 0, maximumBehindEndStoredBytes},
 		{"place", placeKey, func() (Answer, error) { return st.WritePlace(ctx, 7, place, owner) }, native.FanoutPlaceMaxBytes, maximumPlaceStoredBytes},
-		{"sign", signKey, written(signKey, ownerCondition, native.FanoutSign{Store: store, Bucket: store, Seq: seq, PublicationDigest: digest, StoredAt: ns}.Encode), native.FanoutSignMaxBytes, maximumSignStoredBytes},
-		{"sign_by_write_id", signKey, written(signKey, ownerCondition, native.FanoutSign{Store: store, Bucket: store, Seq: seq, WriteID: id, StoredAt: ns}.Encode), signByWriteIDMaxBytes, maximumSignStoredBytes},
+		{"sign_of_a_place", signKey, written(signKey, ownerCondition, native.FanoutSign{Store: store, Bucket: store, Seq: seq, StoredAt: seq, LookSum: strings.Repeat("f", 16), LookSeq: seq, LookAt: seq}.Encode), native.FanoutSignMaxBytes, maximumSignStoredBytes},
+		{"sign_by_digest", signKey, written(signKey, ownerCondition, native.FanoutSign{Store: store, Bucket: store, Seq: seq, PublicationDigest: digest, StoredAt: seq}.Encode), signByTimeMaxBytes + len(`,"publication_digest":""`) + len(digest), maximumSignStoredBytes},
+		{"sign_by_write_id", signKey, written(signKey, ownerCondition, native.FanoutSign{Store: store, Bucket: store, Seq: seq, WriteID: id, StoredAt: seq}.Encode), signByTimeMaxBytes + len(`,"write_id":""`) + len(id), maximumSignStoredBytes},
+		{"sign_by_time", signKey, written(signKey, ownerCondition, native.FanoutSign{Store: store, Bucket: store, Seq: seq, StoredAt: seq}.Encode), signByTimeMaxBytes, maximumSignStoredBytes},
 		{"owner", ownerKey, func() (Answer, error) {
 			_, answer, err := st.TakeOwner(ctx, 7, strings.Repeat("\"", 256), owner.Revision)
 			return answer, err
 		}, native.FanoutOwnerMaxBytes, maximumOwnerStoredBytes},
-		{"mail", mailKey, written(mailKey, ownCondition(mailRevision), mail), native.AnswerMaxBytes, maximumMailStoredBytes},
 	}
 	measure := func(t *testing.T, key string, write func() (Answer, error), dataBytes, totalBytes int) uint64 {
 		t.Helper()

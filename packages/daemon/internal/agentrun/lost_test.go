@@ -20,12 +20,11 @@ const (
 	ran     = "\n\nThese background jobs of yours still ran then. Their results are not known, and a command among them may still run:\n"
 	done    = "\n\nThese background jobs of yours had ended before, and their results may not have reached you:\n"
 	advice  = "\n\nLook at what each job did before you start it again."
-	anew    = "\n\nYou were started anew. So first run `dispatch start-task` again, also when the text of your task is already in this conversation: without that, a report of yours is refused. Then go on with your work where it stopped."
+	anew    = "\n\nYou were started anew. So first run `dispatch task start` again, also when the text of your task is already in this conversation: without that, a report of yours is refused. Then go on with your work where it stopped."
 	livesOn = "while the launcher and its adapter live on"
 	promise = "Your background job One ended. Its result is still to come."
 )
 
-// starts plays a turn that leaves these jobs running.
 func (r *rig) starts(names ...string) {
 	r.t.Helper()
 	play := r.agent.Play
@@ -38,7 +37,6 @@ func (r *rig) starts(names ...string) {
 	r.agent.Play = play
 }
 
-// afterDeath is the end of the message after this death. A launcher that starts again has no launch any more.
 func afterDeath(death string) string {
 	if death == livesOn {
 		return advice
@@ -250,7 +248,7 @@ func TestAJobThatEndsInItsTurnWritesNothingToTheJournal(t *testing.T) {
 		}
 		r.turn("m-1", "Do it.").next()
 		pass(time.Hour)
-		if !os.SameFile(before, after) { // Each save puts a new file in the place of the old one.
+		if !os.SameFile(before, after) {
 			t.Error("the journal was written for a job that ended in its turn")
 		}
 		wantHeld(t, r)
@@ -329,7 +327,7 @@ func TestAResultThatTheLauncherHasOutlivesTheProgram(t *testing.T) {
 		}
 		r.turn("m-1", "Do it.").next()
 		r.jobEnds("job:call_1", result)
-		r.sendJob(map[string]any{"id": "job:One", "name": "job One", "untold": true}) // The model has this result.
+		r.sendJob(map[string]any{"id": "job:One", "name": "job One", "untold": true})
 		s.untold.Store("")
 		r.agent.Send(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"died": true}})
 		pass(time.Minute)

@@ -341,6 +341,9 @@ func TestDeclaredIndexesReadsNoneWhereItsTableDoesNotStand(t *testing.T) {
 	shadowed := openWithSearchPath(t, database, "ib_shadow,public")
 	shadowed.migrations = database.migrations
 	for which, store := range map[string]*Store{"the store": database, "a store whose search_path names ib_shadow first": shadowed} {
+		if err := store.SettleFirstTries(ctx); err != nil {
+			t.Errorf("with public.index_build_declarations dropped, %s's SettleFirstTries answered %v, want nil", which, err)
+		}
 		if declared, err := store.DeclaredIndexes(ctx); err != nil || len(declared) != 0 {
 			t.Errorf("with public.index_build_declarations dropped, %s's DeclaredIndexes answered %+v, %v; want no row and no error", which, declared, err)
 		}

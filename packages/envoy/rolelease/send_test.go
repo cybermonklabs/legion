@@ -22,6 +22,10 @@ func sending(t *testing.T, f rolelease.Facts, from rolelease.Sender, change ...f
 
 func connectedOnly(in *rolelease.SendInput) { in.Mode = rolelease.ModeConnectedOnly }
 
+func asks(mode string) func(*rolelease.SendInput) {
+	return func(in *rolelease.SendInput) { in.Delivery = rolelease.Delivery{Asked: true, Mode: mode} }
+}
+
 func knowsStored(in *rolelease.SendInput) { in.KnowsStored = true }
 
 func alreadyThere(in *rolelease.SendInput) { in.Found = true }
@@ -128,6 +132,9 @@ func TestWhatElseDecidesASend(t *testing.T) {
 	was := rolelease.SendAnswer{Result: rolelease.SendDelivered, Holder: &rolelease.AnswerHolder{Session: "s0", Process: "p0", State: native.HolderLive, Epoch: 9}}
 	unclaimed := rolelease.SendAnswer{Result: rolelease.SendRefused, Reason: rolelease.SendUnclaimed}
 	sighted := heldBy(func(l *rolelease.Lease) { l.Holder.Sees = rolelease.Visibility{} })
+	entry := func(asked native.LoginEntry) func(*rolelease.SendInput) {
+		return func(in *rolelease.SendInput) { in.Copy.Login, in.Public = asked, everyoneSees }
+	}
 	for _, row := range []struct {
 		what           string
 		in             rolelease.SendInput
@@ -143,6 +150,10 @@ func TestWhatElseDecidesASend(t *testing.T) {
 		{"nobody can say whether the holder sees it", sending(t, atWork, fromSession, names("ACME", "CORE"), func(in *rolelease.SendInput) { in.Public = nobodyKnows }), "stored", "", true, true},
 		{"nobody knows what the holder sees", sending(t, facts(sighted, seen(0)), fromSession, names("ACME", "CORE")), "delivered", "", true, true},
 		{"it could not be placed", sending(t, atWork, fromSession, func(in *rolelease.SendInput) { in.Copy.Placed = false }), "stored", "", true, true},
+		{"the holder's login names one of the projects that it asks for", sending(t, atWork, fromSession, entry("login:ACME,CORE")), "delivered", "", true, true},
+		{"the holder's login names none of the projects that it asks for", sending(t, atWork, fromSession, entry("login:CORE")), "stored", "", true, true},
+		{"it is for no login", sending(t, atWork, fromSession, entry("login:")), "stored", "", true, true},
+		{"nobody knows what the holder's login names", sending(t, facts(sighted, seen(0)), fromSession, entry("login:ACME")), "stored", "", true, true},
 		{"it was answered before", sending(t, away, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-1"})), "delivered", "", false, false},
 		{"it was refused before", sending(t, atWork, fromDaemon, recorded(rolelease.Outcome{Answer: unclaimed, Mailbox: "stream-1"})), "refused", "unclaimed", false, false},
 		{"it was answered for a mailbox that is gone", sending(t, away, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-0"})), "stored", "", true, true},
@@ -163,6 +174,40 @@ func TestWhatElseDecidesASend(t *testing.T) {
 		}
 		if row.reason == "topic_not_in_project" && d.Answer.Holder != nil {
 			t.Errorf("%s: names %+v", row.what, d.Answer.Holder)
+		}
+	}
+}
+
+func TestAHolderGetsOnlyADeliveryModeThatItTakes(t *testing.T) {
+	const minutes = 30 * time.Minute
+	for _, row := range []struct {
+		what           string
+		f              rolelease.Facts
+		from           rolelease.Sender
+		change         []func(*rolelease.SendInput)
+		result, reason string
+	}{
+		{"it takes the mode", facts(heldBy(), seen(0), takes("aside", "steer")), fromSession, []func(*rolelease.SendInput){asks("steer")}, "delivered", ""},
+		{"it takes another", facts(heldBy(), seen(0), takes("aside")), fromSession, []func(*rolelease.SendInput){asks("steer")}, "refused", "forbidden_mode"},
+		{"it takes another, and the sender names no session", facts(heldBy(), seen(0), takes("aside")), fromUnnamed, []func(*rolelease.SendInput){asks("steer")}, "refused", "forbidden_mode"},
+		{"it takes none", facts(heldBy(), seen(0), takes()), fromDaemon, []func(*rolelease.SendInput){asks("steer")}, "refused", "forbidden_mode"},
+		{"the message asks for nothing", facts(heldBy(), seen(0), takes()), fromSession, nil, "delivered", ""},
+		{"what it asks for cannot be read", facts(heldBy(), seen(0), takes("steer")), fromSession, []func(*rolelease.SendInput){asks("")}, "refused", "forbidden_mode"},
+		{"nobody knows what the holder takes", facts(heldBy(), seen(0)), fromSession, []func(*rolelease.SendInput){asks("steer")}, "delivered", ""},
+		{"it is silent, and takes none", facts(heldBy(), seen(minutes), takes()), fromSession, []func(*rolelease.SendInput){asks("steer")}, "refused", "forbidden_mode"},
+		{"it is silent, and a daemon asks", facts(heldBy(), seen(minutes), takes()), fromDaemon, []func(*rolelease.SendInput){asks("steer")}, "refused", "holder_lapsed"},
+		{"it is silent, and the message needs a running agent", facts(heldBy(), seen(minutes), takes()), fromSession, []func(*rolelease.SendInput){asks("steer"), connectedOnly}, "refused", "session_stopped"},
+		{"it is suspended, and takes none", facts(heldBy(), seen(minutes), suspended, takes()), fromDaemon, []func(*rolelease.SendInput){asks("steer"), knowsStored}, "refused", "forbidden_mode"},
+		{"it handed the role back", facts(released(ago(minute), time.Time{}), seen(0), takes()), fromSession, []func(*rolelease.SendInput){asks("steer")}, "stored", ""},
+		{"nobody holds the role", facts(leaseless(), takes()), fromSession, []func(*rolelease.SendInput){asks("steer")}, "stored", ""},
+		{"the message is there already", facts(heldBy(), seen(0), takes()), fromSession, []func(*rolelease.SendInput){asks("steer"), alreadyThere}, "stored", ""},
+	} {
+		d := rolelease.Send(sending(t, row.f, row.from, row.change...))
+		if d.Answer.Result != row.result || d.Answer.Reason != row.reason || d.Record == nil {
+			t.Errorf("%s: %+v, records %+v", row.what, d.Answer, d.Record)
+		}
+		if d.Store && row.result == "refused" {
+			t.Errorf("%s: a refused message is stored", row.what)
 		}
 	}
 }

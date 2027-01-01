@@ -70,6 +70,7 @@ function connectionOf(
     callbacks: {
       deleteCount: undefined,
       onAdmission: () => {},
+      onBusy: () => {},
       onDeletedSinceOpened: () => {},
       onOutsideSchema: () => {},
       onPending: () => {},
