@@ -148,7 +148,7 @@ func TestTaskIdentitiesUseQualifiedIndexOrSavedStarts(t *testing.T) {
 			t.Fatalf("parse version %d: %v", number, err)
 		}
 		_, save, err := versionInsert(artifactID, source, author, number, time.Now(), false, nil, 0,
-			renderStampOf(nil, artifactID, tree, pmdoc.ServedSchema()), pmdoc.DocumentSince(tree), nil)
+			renderStampOf(nil, artifactID, renderedTree{tree: tree}, pmdoc.ServedSchema()), pmdoc.DocumentSince(tree), nil)
 		if err != nil {
 			t.Fatalf("prepare version %d: %v", number, err)
 		}
@@ -216,8 +216,19 @@ func TestTaskIdentitiesUseQualifiedIndexOrSavedStarts(t *testing.T) {
 		t.Fatalf("take the rows of dropped out of the index: %v", err)
 	}
 	check("with the rows of dropped out of the index", want, 39)
-	if fill, err := (&store.TaskRunStartsFiller{}).Fill(ctx, database.Pool, time.Now, time.Time{}); err != nil || fill.Filled < versionCount {
-		t.Fatalf("fill task run starts: filled %d: %v", fill.Filled, err)
+	for number := 1; number <= versionCount; number++ {
+		ids, err := versions.StoredPlanTaskIDs(markdownOf(number))
+		if err != nil {
+			t.Fatalf("read the tasks of version %d: %v", number, err)
+		}
+		starts, err := versions.TaskRunStartsForWrite(ctx, database.Pool, artifactID, number, ids, nil)
+		if err != nil {
+			t.Fatalf("compute the task run starts of version %d: %v", number, err)
+		}
+		if _, err := database.Pool.Exec(ctx, `update artifact_version_forms f set task_run_starts = $3::jsonb
+			from artifact_versions v where f.version_id = v.id and v.artifact_id = $1 and v.number = $2`, artifactID, number, starts); err != nil {
+			t.Fatalf("store the task run starts of version %d: %v", number, err)
+		}
 	}
 	saved, _, err := versions.ReadTaskRunStarts(ctx, database.Pool, artifactID, versionCount)
 	if err != nil || !maps.Equal(saved, map[string]int{"steady": 1, "step.one": 1, "dropped": 8}) {

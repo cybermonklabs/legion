@@ -52,7 +52,7 @@ func TestExcerptStatementPlans(t *testing.T) {
 		where r.to_kind = 'issue' and r.to_id = $1 and r.from_kind = 'artifact' and r.kind = 'mentions'
 		order by 2 desc, r.from_id limit 1`, issue)
 	runner.After(t, "reference excerpts: MarkStaleExcerpts' list of the documents it owes, from the start of its walk",
-		benchtime.Statement{SQL: staleExcerptDocumentsQuery, Args: []any{staleExcerptsWalkStart, staleExcerptsBatch}})
+		benchtime.Statement{SQL: staleExcerptDocumentsQuery, Args: []any{staleExcerptsWalkStart, staleExcerptsBatch, lastDocument}})
 	runner.After(t, "reference excerpts: MarkStaleExcerpts' mark of the document citing the most cited issue",
 		benchtime.Statement{SQL: markStaleDocumentStatement, Args: []any{document}})
 	citing, err := citingDocuments(ctx, runner.Conn(), "issue", issue)

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type storedVersionInput struct {
@@ -24,7 +25,7 @@ type storedVersionAnswer struct {
 }
 
 func (s *Server) seedStoredVersion(w http.ResponseWriter, r *http.Request) {
-	artifact, err := documentkit.Of(s.Server).LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
+	artifact, err := documentkit.Of(s.Server).LoadArtifactRowForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -56,6 +57,6 @@ func (s *Server) seedStoredVersion(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	default:
-		core.WriteJSON(w, http.StatusOK, storedVersionAnswer{Version: version})
+		routing.WriteJSON(w, http.StatusOK, storedVersionAnswer{Version: version})
 	}
 }

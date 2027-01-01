@@ -491,6 +491,21 @@
       "effect": "adds"
     },
     {
+      "name": "kept_outbox_rows_first_reading",
+      "sha256": "adc12da1f97d9492107d8d13b33c6c5a778855e402081daecd927ac3eeec2839",
+      "effect": "adds"
+    },
+    {
+      "name": "task_launch_sandbox_worktree",
+      "sha256": "f27b2b205cc5f6c02531d11afacd2c8c75484e6dc81c3675b338e455bb667948",
+      "effect": "adds"
+    },
+    {
+      "name": "actor_owners",
+      "sha256": "2752d5f9e48603a55a08f97ccf7ed74902a7f411066b7f5e1227d66124cac0ce",
+      "effect": "adds"
+    },
+    {
       "name": "project_release_cluster",
       "sha256": "7e45d6a1f61eb83dee1fbf302fd08ffc13089907314b208948afc0582e0d3a5c",
       "effect": "adds"
@@ -781,6 +796,7 @@
     "message-refused",
     "next-change",
     "next-change-workspace",
+    "outstanding_delivery_check_read",
     "owner-step",
     "parked-decision",
     "phase-finished",

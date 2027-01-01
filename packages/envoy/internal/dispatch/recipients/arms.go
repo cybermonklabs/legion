@@ -13,16 +13,17 @@ import (
 )
 
 // Rules are the rules of model that the arms and Statement read, since this package imports no
-// package of the server: as SQL text, model.MentionSessionSQL and model.MentionAbandonedSQL,
-// model.RoleRoutePattern and model.SessionRoutePattern, model.PersonWordsSQL, which Statement
-// writes as person_words, and the rows of asks' followers, which asks/followrows selects.
+// package of the server: as SQL text, model.MentionSessionSQL, whether a delivery reads one of
+// model.DeliveryTakenStatesSQL, model.RoleRoutePattern and model.SessionRoutePattern,
+// model.PersonWordsSQL, which Statement writes as person_words, and the rows of asks' followers,
+// which asks/followrows selects.
 // events.StaticRecipientsRules is the one value every caller passes. Arms and Statement refuse
 // Rules that leave any of them out, since a statement built from them would record no row, or the
 // wrong rows, and say nothing.
 type Rules struct {
-	MentionSession, MentionAbandoned, PersonWords func(row string) string
-	RoleRoutePattern, SessionRoutePattern         string
-	AskFollowers                                  string
+	MentionSession, MentionTaken, PersonWords func(row string) string
+	RoleRoutePattern, SessionRoutePattern     string
+	AskFollowers                              string
 }
 
 func (r Rules) complete() error {
@@ -32,7 +33,7 @@ func (r Rules) complete() error {
 		set  bool
 	}{
 		{"MentionSession", r.MentionSession != nil},
-		{"MentionAbandoned", r.MentionAbandoned != nil},
+		{"MentionTaken", r.MentionTaken != nil},
 		{"RoleRoutePattern", r.RoleRoutePattern != ""},
 		{"SessionRoutePattern", r.SessionRoutePattern != ""},
 		{"PersonWords", r.PersonWords != nil},
@@ -62,6 +63,7 @@ type Event struct {
 // event's insert stores: a field of another JSON type reads as absent.
 type Payload struct {
 	ID, AskID, ReplyTo, InReplyTo, SessionID, ArtifactID, Target string
+	PreviousSessionID                                            string
 	// AnchorArtifactID is anchor.artifact_id.
 	AnchorArtifactID string
 	// NamedTargets are the strings of named_targets, in their order.
@@ -74,7 +76,10 @@ type Payload struct {
 	// Mentions is whether mentions names any mention.
 	Mentions       bool
 	Under, AskedOf string
-	NodeAuthors    []string
+	// NodeAuthors are the sessions that wrote the nodes a node.changed names, in the order of nodes
+	// and each once: model.Actor.ActingSession of each node's author. The author of a question or a
+	// post that the write moved is none of them (model.ChangedNode.MovesPost).
+	NodeAuthors []string
 }
 
 // DecodePayload decodes an event's Payload from the JSON its insert writes. A payload that is no
@@ -88,19 +93,20 @@ func DecodePayload(raw []byte) (Payload, error) {
 		return Payload{}, fmt.Errorf("decode an event's payload: %w", err)
 	}
 	payload := Payload{
-		ID:               stringOf(fields["id"]),
-		AskID:            stringOf(fields["ask_id"]),
-		ReplyTo:          stringOf(fields["reply_to"]),
-		InReplyTo:        stringOf(fields["in_reply_to"]),
-		SessionID:        stringOf(fields["session_id"]),
-		ArtifactID:       stringOf(fields["artifact_id"]),
-		Target:           stringOf(fields["target"]),
-		AnchorArtifactID: stringOf(objectOf(fields["anchor"])["artifact_id"]),
-		Quiet:            string(fields["quiet"]) == "true",
-		Pending:          string(fields["pending"]) == "true",
-		Mentions:         len(listOf(fields["mentions"])) > 0,
-		Under:            stringOf(fields["under"]),
-		AskedOf:          stringOf(fields["asked_of"]),
+		ID:                stringOf(fields["id"]),
+		AskID:             stringOf(fields["ask_id"]),
+		ReplyTo:           stringOf(fields["reply_to"]),
+		InReplyTo:         stringOf(fields["in_reply_to"]),
+		SessionID:         stringOf(fields["session_id"]),
+		PreviousSessionID: stringOf(fields["previous_session_id"]),
+		ArtifactID:        stringOf(fields["artifact_id"]),
+		Target:            stringOf(fields["target"]),
+		AnchorArtifactID:  stringOf(objectOf(fields["anchor"])["artifact_id"]),
+		Quiet:             string(fields["quiet"]) == "true",
+		Pending:           string(fields["pending"]) == "true",
+		Mentions:          len(listOf(fields["mentions"])) > 0,
+		Under:             stringOf(fields["under"]),
+		AskedOf:           stringOf(fields["asked_of"]),
 	}
 	for _, target := range listOf(fields["named_targets"]) {
 		if value, ok := stringValue(target); ok {
@@ -113,7 +119,7 @@ func DecodePayload(raw []byte) (Payload, error) {
 	}
 	for _, listed := range listOf(fields["nodes"]) {
 		node := objectOf(listed)
-		if kind := stringOf(node["kind"]); (kind == "ask" || kind == "comment") && stringOf(node["act"]) == "moved" {
+		if movesPost(node) {
 			continue
 		}
 		if author := actingSession(objectOf(node["author"])); author != "" && !slices.Contains(payload.NodeAuthors, author) {
@@ -121,6 +127,12 @@ func DecodePayload(raw []byte) (Payload, error) {
 		}
 	}
 	return payload, nil
+}
+
+// movesPost is model.ChangedNode.MovesPost of a node as the payload stores it.
+func movesPost(node map[string]json.RawMessage) bool {
+	kind := stringOf(node["kind"])
+	return (kind == "ask" || kind == "comment") && stringOf(node["act"]) == "moved"
 }
 
 func actingSession(actor map[string]json.RawMessage) string {
@@ -160,22 +172,24 @@ func listOf(raw json.RawMessage) []json.RawMessage {
 }
 
 // Arm is one arm of the write's statement: a row of the route table. Order is its place among the
-// arms, Route its number in the table ("1", "2", "3", "4a" … "4g", "5", "6", "7", "8", "9"), and Select a
+// arms, Route its number in the table ("1", "2", "3", "4a" … "4g", "5", "6", "7", "8", "9", "10"), and Select a
 // select of (reason, kind, addressee, rank) that may name the statement's CTEs e and owner. Where
 // Follows is set, Select also answers follows: whether the addressee is of the comment's thread
-// and has not left it.
+// and has not left it. Where Undecided is set, Select answers undecided last: whether nothing but an
+// earlier mention of the edited comment, which no attempt has brought to the addressee yet, makes the
+// edit go there.
 type Arm struct {
-	Order   int
-	Route   string
-	Select  string
-	Follows bool
+	Order              int
+	Route              string
+	Select             string
+	Follows, Undecided bool
 }
 
 // Arms answers the arms of the route table that event's type, notify, target, actor and payload
 // admit, in the table's order, each value an arm reads bound through bind, which answers the
 // statement's placeholder for it. A controller feed takes arm 8 alone, its project's controller
 // role, whether it notifies or not. Of every other event, arms 1 to 4g apply only to one that
-// notifies and is not a targeted message, and arms 5 to 7 and 9 to any, as eventDestinations
+// notifies and is not a targeted message, and arms 5 to 7, 9 and 10 to any, as eventDestinations
 // (internal/dispatch/outbox) applies them. The route, claimant and unrouted gates are SQL over
 // owner, so they read the routing at the commit, as arm 8 reads the event's project there, and
 // the leave, claim and mention rules are SQL inside each Select. A payload id that an arm reads as
@@ -201,13 +215,14 @@ func Arms(event Event, rules Rules, bind func(value any) string) ([]Arm, error) 
 	a.followers()
 	a.answerParties()
 	a.previousClaimant()
+	a.checkInSessions()
 	return a.arms, nil
 }
 
 // MayAdmitArm reports whether an event of eventType that notifies where notify can admit an arm
 // whatever its payload holds: arms 1 to 4g need it to notify, arms 5 to 7 apply only to the types
-// of an ask, a comment and a claim change, arm 8 to a controller feed and arm 9 to an unsubscribe
-// request. Arms admits no arm for any other event, so its writer need not decode its payload.
+// of an ask, a comment and a claim change, arm 8 to a controller feed, arm 9 to an unsubscribe
+// request and arm 10 to a check-in change. Arms admits no arm for any other quiet event.
 func MayAdmitArm(eventType string, notify bool) bool {
 	if notify {
 		return true
@@ -215,7 +230,7 @@ func MayAdmitArm(eventType string, notify bool) bool {
 	switch eventType {
 	case "ask.edited", "ask.resolved", "ask.answered", "ask.handed_back",
 		"comment.created", "comment.resolved", "comment.reopened", "comment.edited", "comment.deleted",
-		"issue.claimed", "issue.released", unsubscribeRequest, controllerFeed:
+		"issue.claimed", "issue.released", unsubscribeRequest, controllerFeed, "check_in.changed":
 		return true
 	}
 	return false
@@ -231,6 +246,16 @@ type armBuilder struct {
 
 func (a *armBuilder) add(order int, route string, sql string) {
 	a.arms = append(a.arms, Arm{Order: order, Route: route, Select: sql})
+}
+
+func (a *armBuilder) addCredits(order int, route, credit, undecided, from string) {
+	columns := "'credit' as reason, 'session' as kind, " + credit + " as addressee, credited.rank"
+	if undecided != "" {
+		columns += ", " + undecided + " as undecided"
+	}
+	a.arms = append(a.arms, Arm{Order: order, Route: route, Undecided: undecided != "", Select: `
+	select ` + columns + `
+	from ` + from})
 }
 
 func (a *armBuilder) param(value, cast string) string {
@@ -346,10 +371,9 @@ func (a *armBuilder) primaryCredits() {
 		routing = []string{"(select owner.claimant = '' and coalesce(owner.route, '') = '' from owner)"}
 	}
 	conditions := a.stays(a.notActor(routing, credit), credit)
-	a.add(3, "3", `
-	select 'credit' as reason, 'session' as kind, `+credit+` as addressee, credited.rank
-	from `+numbered(PrimaryDocumentAuthors("array["+a.text(*a.event.IssueKey)+"]"), "key, session_id")+` as credited`+
-		where(conditions))
+	a.addCredits(3, "3", credit, a.undecided(credit),
+		numbered(PrimaryDocumentAuthors("array["+a.text(*a.event.IssueKey)+"]"), "key, session_id")+` as credited`+
+			where(conditions))
 }
 
 func (a *armBuilder) authors() {
@@ -385,16 +409,23 @@ func (a *armBuilder) threadMembers() {
 	}
 	const member = "reached.session_id"
 	conditions := a.stays(a.notActor(nil, member), member)
+	var leftOut []string
 	if a.claims() {
 		conditions = append(conditions, "(reached.how <> '"+HowDocument+"' or owner.claimant = ''"+a.orMentioned(member)+")")
+		leftOut = append(leftOut, "(reached.how = '"+HowDocument+"' and owner.claimant <> '')")
 	}
 	follows := "reached.how <> '" + HowDocument + "'"
 	if a.orMentioned(member) != "" {
 		follows += " and not " + a.left(member)
 	}
-	a.arms = append(a.arms, Arm{Order: 4, Route: "4a", Follows: true, Select: `
+	columns := follows + " as follows"
+	undecided := a.undecided(member, leftOut...)
+	if undecided != "" {
+		columns += ", " + undecided + " as undecided"
+	}
+	a.arms = append(a.arms, Arm{Order: 4, Route: "4a", Follows: true, Undecided: undecided != "", Select: `
 	select case when reached.how = '` + HowDocument + `' then 'credit' else 'author' end as reason,
-	       'session' as kind, ` + member + ` as addressee, reached.rank, ` + follows + ` as follows
+	       'session' as kind, ` + member + ` as addressee, reached.rank, ` + columns + `
 	from owner
 	cross join ` + numbered(Recipients("array["+thread+"]"), "key, session_id, how") + ` as reached` +
 		where(conditions)})
@@ -414,12 +445,12 @@ func (a *armBuilder) documentCredits() {
 	}
 	const credit = "credited.session_id"
 	conditions := a.stays(a.notActor(nil, credit), credit)
+	var leftOut []string
 	if a.claims() {
 		conditions = append(conditions, "(owner.claimant = ''"+a.orMentioned(credit)+")")
+		leftOut = append(leftOut, "owner.claimant <> ''")
 	}
-	a.add(5, "4b", `
-	select 'credit' as reason, 'session' as kind, `+credit+` as addressee, credited.rank
-	from owner
+	a.addCredits(5, "4b", credit, a.undecided(credit, leftOut...), `owner
 	cross join `+numbered(DocumentSessionAuthors("array["+artifact+"]"), "key, session_id")+` as credited`+
 		where(conditions))
 }
@@ -498,6 +529,17 @@ func (a *armBuilder) requestedSession() {
 	}
 	a.add(11, "9", `
 select 'author' as reason, 'session' as kind, `+a.text(session)+` as addressee, 0 as rank`)
+}
+
+func (a *armBuilder) checkInSessions() {
+	current, previous := a.event.Payload.SessionID, a.event.Payload.PreviousSessionID
+	if a.event.Type != "check_in.changed" || current == "" && previous == "" {
+		return
+	}
+	a.add(16, "10", `
+	select 'check-in-change' as reason, 'session' as kind, named.session_id as addressee, named.rank
+	from unnest(`+a.bind([]string{current, previous})+`::text[]) with ordinality as named (session_id, rank)
+	where named.session_id <> ''`)
 }
 
 func (a *armBuilder) followers() {
@@ -608,22 +650,53 @@ func (a *armBuilder) left(column string) string {
 		" where gone.session_id = " + column + ")"
 }
 
-func (a *armBuilder) orMentioned(column string) string {
+func (a *armBuilder) mentioningComment() (string, bool) {
 	if !a.event.Payload.Mentions || (a.event.Type != "comment.created" && a.event.Type != "comment.edited") {
+		return "", false
+	}
+	return a.uuid(a.event.Payload.ID)
+}
+
+func (a *armBuilder) orMentioned(column string) string {
+	comment, ok := a.mentioningComment()
+	switch {
+	case !ok:
+		return ""
+	case a.event.Type == "comment.created":
+		return " or " + named(comment, column, "")
+	}
+	return " or " + editAdds(comment, column) + " or (" + a.attempted(comment, column, "d.state in ('failed', 'pending')") +
+		" and not " + a.attempted(comment, column, a.rules.MentionTaken("d")) + ")"
+}
+
+func (a *armBuilder) undecided(column string, leftOut ...string) string {
+	if a.event.Type != "comment.edited" {
 		return ""
 	}
-	comment, ok := a.uuid(a.event.Payload.ID)
+	if left := a.left(column); left != "" {
+		leftOut = append(leftOut, left)
+	}
+	if len(leftOut) == 0 {
+		return ""
+	}
+	comment, ok := a.mentioningComment()
 	if !ok {
 		return ""
 	}
-	named := "exists (select 1 from comment_mentions m where m.comment_id = " + comment + " and m.target = 'session:' || " + column
-	if a.event.Type == "comment.created" {
-		return " or " + named + ")"
-	}
-	return " or " + named + " and m.added_at = now())" +
-		" or exists (select 1 from comment_deliveries d where d.comment_id = " + comment +
-		" and " + a.rules.MentionSession("d") + " = " + column +
-		" and (d.state = 'failed' or (d.state = 'pending' and " + a.rules.MentionAbandoned("d") + ")))"
+	return "((" + strings.Join(leftOut, " or ") + ") and not " + editAdds(comment, column) + ")"
+}
+
+func editAdds(comment, column string) string {
+	return named(comment, column, " and m.added_at = now()")
+}
+
+func named(comment, column, condition string) string {
+	return "exists (select 1 from comment_mentions m where m.comment_id = " + comment + " and m.target = 'session:' || " + column + condition + ")"
+}
+
+func (a *armBuilder) attempted(comment, column, condition string) string {
+	return "exists (select 1 from comment_deliveries d where d.comment_id = " + comment +
+		" and " + a.rules.MentionSession("d") + " = " + column + " and " + condition + ")"
 }
 
 // numbered selects read's rows, named columns, with each one's place in read's own order as rank:

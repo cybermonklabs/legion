@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
@@ -29,11 +30,13 @@ type moveRecord struct {
 	err        error
 	onNewPath  bool
 	change     uint64
+	opened     int64
 	began      time.Time
 	log        string
 	start      uint64
 	startKnown bool
 	topics     []string
+	lost       []native.TransferLoss
 }
 
 func readMove(ctx context.Context, store *stores.Store, session string) moveRecord {
@@ -47,10 +50,22 @@ func readMove(ctx context.Context, store *stores.Store, session string) moveReco
 	return moveOf(transfer)
 }
 
+func knownMove(ctx context.Context, store *stores.Store, session string) (moveRecord, error) {
+	record := readMove(ctx, store, session)
+	if record.state == moveUnread || record.state == moveUnknown {
+		return record, &lists.TryAgain{Why: "the session's move is " + record.state, Err: record.err}
+	}
+	return record, nil
+}
+
 func moveOf(transfer native.Transfer) moveRecord {
 	switch transfer.State {
 	case native.TransferOpen:
-		return moveRecord{state: moveOpen}
+		record := moveRecord{state: moveOpen, opened: transfer.OpenedAt.UnixMilli()}
+		if change := transfer.Change; change != nil && change.TransferID == transfer.TransferID {
+			record.change = change.Place
+		}
+		return record
 	case native.TransferClosed:
 		return endedMove(transfer.OpenedAt, transfer.Change)
 	}
@@ -68,6 +83,10 @@ func endedMove(opened time.Time, change *native.TransferChange) moveRecord {
 		if opened.Before(record.began) {
 			record.began = opened
 		}
+		if !start.At.IsZero() {
+			record.began = start.At
+		}
+		record.lost = start.Lost
 	}
 	return record
 }
@@ -82,10 +101,9 @@ func (c *Calls) admit(session string, record moveRecord, request native.SessionL
 	if request.Start {
 		named = request.PathChange
 	}
-	access := mailrules.MoveAccess(mailrules.MoveAccessFacts{
-		State: record.state, PathChange: named, LastCameBy: cameBy, LastLeftBy: valueOf(last.LeftBy),
-		RecordChange: record.change, OnNewPath: record.onNewPath,
-	})
+	facts := accessFacts(record, named, last)
+	facts.Start, facts.Saved = request.Start, readSavedWord(request.PathChangeSaved)
+	access := mailrules.MoveAccess(facts)
 	if access.Alarm {
 		c.settings.Found(MoveUnknown, session)
 	}
@@ -95,11 +113,19 @@ func (c *Calls) admit(session string, record moveRecord, request native.SessionL
 	return &lists.TryAgain{Why: "the session's move is " + record.state, Err: record.err}
 }
 
+func accessFacts(record moveRecord, named *uint64, last listentry.List) mailrules.MoveAccessFacts {
+	return mailrules.MoveAccessFacts{
+		State: record.state, PathChange: named, LastCameBy: valueOf(last.CameBy), LastLeftBy: valueOf(last.LeftBy),
+		RecordChange: record.change, OnNewPath: record.onNewPath,
+	}
+}
+
 type stay struct {
 	mailrules.MoveDecision
-	move  uint64
-	old   []string
-	saved string
+	move     uint64
+	moveLost uint64
+	old      []string
+	saved    string
 }
 
 func stayOf(record moveRecord, request native.SessionListRequest, at lists.State) stay {
@@ -112,6 +138,9 @@ func stayOf(record moveRecord, request native.SessionListRequest, at lists.State
 		if out.GetsOldTopics {
 			out.old = record.topics
 		}
+	}
+	if len(record.lost) != 0 && !out.Gap {
+		out.moveLost = record.change
 	}
 	return out
 }
@@ -127,7 +156,7 @@ func moveFacts(record moveRecord, at lists.State, word string) mailrules.MoveFac
 		facts.LastFrom = &mailrules.LogPosition{LogID: from.LogID, LogSeq: from.LogSeq}
 	}
 	if at.RowStands {
-		facts.Newest.Seq, facts.CopyMove = newestCopy(at.Row, at.Mailboxes), at.Row.Change
+		facts.Newest.Seq, facts.CopyMove = chains.Index(at.Row, at.Mailboxes).Newest, at.Row.Change
 	}
 	return facts
 }

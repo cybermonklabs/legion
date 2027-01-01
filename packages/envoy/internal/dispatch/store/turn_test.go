@@ -554,6 +554,42 @@ func TestACancelFromOutsideEndsNoWaitInLine(t *testing.T) {
 	}
 }
 
+type contextEndsWithTheWait struct {
+	stepSight
+	end context.CancelFunc
+}
+
+func (c *contextEndsWithTheWait) TraceBatchEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	if ReadSQLState(data.Err).Is(pgerrcode.QueryCanceled) {
+		c.end()
+	}
+}
+
+func TestAWriteWhoseContextEndsAsPostgresEndsItsWaitEndsWithTheContext(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	limits := refusingTurnLimits
+	limits.Wait = time.Minute
+	ctx, end := context.WithCancel(turnRequestContext(t))
+	defer end()
+	process := newTracedTurnProcess(t, database, "turn-ended-twice", limits, &contextEndsWithTheWait{end: end})
+	holdOutside(t, database, issues...)
+	writer := process.start(ctx, "the write", lockEach(issues...))
+	got := testwait.Until(t, "the write to end with its wait", func() (turnWriteResult, bool) {
+		process.cancelWait(database, time.Time{})
+		select {
+		case got := <-writer:
+			return got, true
+		default:
+			return turnWriteResult{}, false
+		}
+	})
+	if !errors.Is(got.err, context.Canceled) {
+		t.Errorf("the write ended with %v, want the end of its context", got.err)
+	}
+	process.requireNobodyLeft()
+}
+
 func TestAWaitThatIsCancelledAgainAndAgainStillEndsAtItsLimit(t *testing.T) {
 	t.Parallel()
 	database, issues := openTestStore(t), turnIssues(1)
@@ -1144,6 +1180,9 @@ func TestOnlyACommitOfARequestsOwnChangeEndsItsLimit(t *testing.T) {
 		{"a commit beside the request's change", true, func(ctx context.Context) error {
 			return commits(write)(AsideFromRequest(ctx))
 		}},
+		{"a commit of work that outlives the request", true, func(ctx context.Context) error {
+			return commits(write)(WithoutAttempt(ctx))
+		}},
 		{"a rollback", true, func(ctx context.Context) error {
 			tx, err := begin(ctx, write)
 			if err != nil {
@@ -1209,8 +1248,13 @@ func TestOnlyACommitOfARequestsOwnChangeEndsItsLimit(t *testing.T) {
 			t.Errorf("after %s the request's wait has a limit = %t, want %t", step.name, got, step.limited)
 		}
 	}
-	if turnRequestOf(AsideFromRequest(turnRequestContext(t))).limited() {
-		t.Error("a write beside the request's change has the request's limit")
+	for name, ctx := range map[string]context.Context{
+		"a write beside the request's change":       AsideFromRequest(turnRequestContext(t)),
+		"a write of work that outlives the request": WithoutAttempt(turnRequestContext(t)),
+	} {
+		if turnRequestOf(ctx).limited() {
+			t.Errorf("%s has the request's limit", name)
+		}
 	}
 }
 

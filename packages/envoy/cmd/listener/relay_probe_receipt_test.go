@@ -64,7 +64,7 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 			rig, fake := newRelayRigUnownedOnFakeClockAs(t, edge, answeredPublishes(t))
 			var publishes atomic.Int32
 			rig.relays.cfg.publishDeadLetter = countingPublish(&publishes, 0)(rig.relays.cfg.publishDeadLetter)
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			session := startSessionStandIn(t, rig.url, holder, nil)
 			rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 			item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
@@ -169,7 +169,7 @@ func TestATakenOverProbeIsForgottenAndItsLateDoneCountsOnce(t *testing.T) {
 	holdRouteBounds(base.deps)
 	rig := outcomeRigOver(base)
 	_, lines := withRelayLog(t, rig)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.register(t, holder)
 	item, header, _ := owedFrame(role, receiptDaemon, holder, key, true)
@@ -229,7 +229,7 @@ func TestAProbeTakeoversAcknowledgementSettlesTheMessage(t *testing.T) {
 	base := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	holdRouteBounds(base.deps)
 	rig := outcomeRigOver(base)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.register(t, holder)
 	item, header, _ := owedFrame(role, receiptDaemon, holder, key, false)
@@ -505,7 +505,7 @@ func TestAStopSendsTheReceiptOfAProbeWhoseStreamIsGone(t *testing.T) {
 	r := newOrderRelay(orderMessage{role: true, age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 0}}})
 	defer close(r.abandoned)
 	m := r.relays
-	m.probeIncarnationRead = func(context.Context, *relayRun, *relayFrame) (*jetstream.ConsumerInfo, *natsgo.RawStreamMsg, probeIncarnation) {
+	m.probeIncarnationRead = func(context.Context, *relayRun, *relayFrame) (*jetstream.ConsumerInfo, *bus.StreamValue, probeIncarnation) {
 		return nil, nil, probeMismatch
 	}
 	r.probed(2)

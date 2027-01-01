@@ -20,12 +20,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead ends the daemon's token while
@@ -135,7 +136,7 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 			owner := store.IssueOwner(f.Issue.Key)
 			var introspections atomic.Int32
 			var recheckArmed atomic.Bool
-			verifier := newVerifier(&http.Client{Transport: apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			verifier := newVerifier(&http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				if r.URL.Path == ciphertoken.IntrospectPath {
 					introspections.Add(1)
 					if recheckArmed.Load() {
@@ -216,7 +217,7 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 					}
 					heldGitHub(w, r)
 				})
-				deps.ConflictWorker = conflicts.NewClient("http://conflict-worker.invalid", &http.Client{Transport: apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				deps.ConflictWorker = conflicts.NewClient("http://conflict-worker.invalid", &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 					t.Errorf("unexpected conflict worker request %s %s", r.Method, r.URL.Path)
 					return nil, errors.New("unexpected conflict worker request")
 				})})
@@ -426,7 +427,7 @@ func mintLaunchAuthorityDaemon(t *testing.T, broker *ciphertest.Rig, brokerURL s
 func revokeLaunchAuthorityToken(t *testing.T, ctx context.Context, brokerURL, accountToken, presented string) {
 	t.Helper()
 	form := url.Values{
-		"client_id":       {oauthwire.ExchangeClientID},
+		"client_id":       {cipheroauth.ExchangeClientID},
 		"token_type_hint": {"access_token"},
 		"token":           {presented},
 	}

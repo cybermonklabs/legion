@@ -5,12 +5,14 @@ package testserver
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type TaskTextRig struct {
@@ -26,6 +28,17 @@ func NewTaskTextRig(t *testing.T) TaskTextRig {
 	team := uuid.NewString()
 	return TaskTextRig{TaskWorkflowRig: rig, Team: team, Attempt: rig.Take(t, "work", team), Binding: uuid.NewString(),
 		Bound: rig.Worker(t, "session-0123456789abcdef")}
+}
+
+// SeedAgentTask gives session an open launch of a task of issue, with its text saved and not read.
+func SeedAgentTask(t *testing.T, tour *RouteTour, issue apitest.TourIssue, session string) {
+	t.Helper()
+	rig := TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
+	const task = "agent-task"
+	rig.SetPlan(t, map[string]any{"id": task, "role": "implementer"})
+	team := uuid.NewString()
+	text := TaskTextRig{TaskWorkflowRig: rig, Attempt: rig.Take(t, task, team), Team: team, Binding: uuid.NewString()}
+	text.Saved(t, "save the seeded task's text", session, map[string]any{"text": "Work.", "plan_id": text.PlanID(t)})
 }
 
 func (rig TaskTextRig) PlanID(t *testing.T) string {
@@ -58,9 +71,20 @@ func (rig TaskTextRig) Saved(t *testing.T, what, session string, given map[strin
 	return *confirmation.TaskText
 }
 
-func (rig TaskTextRig) Read(t *testing.T, caller TourCaller) *httptest.ResponseRecorder {
+func (rig TaskWorkflowRig) AgentTask(t *testing.T, session string, caller TourCaller, reported ...string) *httptest.ResponseRecorder {
 	t.Helper()
-	return rig.Call(t, http.MethodPost, "/runs/"+rig.Attempt+"/launches/1/task-text", caller, nil)
+	route := core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{
+		Method: http.MethodGet, Pattern: core.InternalPrefix + "/agents/" + session + "/task"}})
+	request := TourRequest{As: caller}
+	if len(reported) > 0 {
+		request.Query = url.Values{"reported": reported}
+	}
+	return rig.Serve(rig.Request(t, *route, request, ""))
+}
+
+func (rig TaskTextRig) TaskKey(t *testing.T, task string) string {
+	t.Helper()
+	return apitest.TaskSlotIn(t, *ReadDependencyWorkflow(t, rig.TaskWorkflowRig).TaskWorkflow, task).Key
 }
 
 func (rig TaskTextRig) Eligibility(t *testing.T) report.TaskLaunchEligibility {

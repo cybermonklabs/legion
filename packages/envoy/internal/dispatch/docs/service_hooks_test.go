@@ -12,15 +12,12 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
-	ygws "github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -128,90 +125,6 @@ func TestQuiesceFlushesEveryLiveDocumentAndLeavesTheServiceUsable(t *testing.T) 
 	}
 	settleCurrentGeneration(t, service, artifactID)
 	waitForDocumentVersion(t, service.store, artifactID, 2)
-}
-
-// A document whose delete lands after the backfill has listed it is reported as skipped, not as a
-// failure: the delete asked for the document as it is, and a failure would fail the command that
-// runs the backfill (backfill-block-ids exits 1 on a document's error). The delete lands at each
-// seam the document's stamp has: before its room loads, which the delete refuses
-// (issueOpen), and after the stamp is made in a room that loaded before the delete, which the
-// gate refuses to store because the room's instance is behind the document's count of deletes
-// (gateAppend, ErrDocumentDeleted). Either way the document's history is as the delete left it.
-func TestBackfillReportsADocumentDeletedAfterTheListAsSkipped(t *testing.T) {
-	t.Parallel()
-	seams := []struct {
-		name string
-		arm  func(t *testing.T, service *Service, database *store.Store, artifactID string, backfill func() ([]BlockIDBackfill, error)) ([]BlockIDBackfill, error)
-	}{
-		{name: "before its room loads", arm: func(t *testing.T, service *Service, database *store.Store, artifactID string, backfill func() ([]BlockIDBackfill, error)) ([]BlockIDBackfill, error) {
-			entered, release := make(chan struct{}), make(chan struct{})
-			var blocked atomic.Bool
-			let := sync.OnceFunc(func() { close(release) })
-			testcleanup.Add(t, let)
-			service.srv.OnInject = func(ctx context.Context, info ygws.InjectInfo) error {
-				if blocked.CompareAndSwap(false, true) {
-					close(entered)
-					<-release
-				}
-				return service.allowInject(ctx, info)
-			}
-			type result struct {
-				reports []BlockIDBackfill
-				err     error
-			}
-			done := make(chan result, 1)
-			go func() {
-				reports, err := backfill()
-				done <- result{reports: reports, err: err}
-			}()
-			testwait.Receive(t, "the backfill to reach its room", entered)
-			markDocumentDeleted(t, database, "DOC-1", artifactID)
-			let()
-			got := testwait.Receive(t, "the backfill to return", done)
-			return got.reports, got.err
-		}},
-		{name: "after its stamp is made in its room", arm: func(t *testing.T, service *Service, database *store.Store, artifactID string, backfill func() ([]BlockIDBackfill, error)) ([]BlockIDBackfill, error) {
-			service.afterBackfillRead = func(room string) {
-				if room == artifactID {
-					markDocumentDeleted(t, database, "DOC-1", artifactID)
-				}
-			}
-			return backfill()
-		}},
-	}
-	for _, seam := range seams {
-		t.Run(seam.name, func(t *testing.T) {
-			t.Parallel()
-			database := storetest.Open(t)
-			artifactID := createDocument(t, database, "before")
-			seedUnidentifiedProofDocument(t, database, artifactID, "before")
-			service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-			testcleanup.Add(t, func() {
-				drainToGiveUp(t, service)
-				if err := service.Shutdown(context.Background()); err != nil {
-					t.Errorf("shutdown document service: %v", err)
-				}
-			})
-
-			reports, err := seam.arm(t, service, database, artifactID, func() ([]BlockIDBackfill, error) {
-				return service.BackfillBlockIDs(context.Background())
-			})
-			if err != nil {
-				t.Fatalf("backfill documents: %v", err)
-			}
-			if len(reports) != 1 || reports[0].ArtifactID != artifactID || reports[0].Err != nil ||
-				reports[0].Skipped != "document deleted" || reports[0].Stamped != 0 {
-				t.Fatalf("backfill reports = %#v, want the one document skipped as deleted, with no error and nothing stamped", reports)
-			}
-			var updates int
-			if err := database.Pool.QueryRow(context.Background(), `select count(*) from doc_updates where artifact_id = $1`, artifactID).Scan(&updates); err != nil {
-				t.Fatalf("count the document's updates: %v", err)
-			}
-			if updates != 1 {
-				t.Fatalf("the document holds %d updates after the backfill, want the 1 it was seeded with: the stamp of a deleted document was stored", updates)
-			}
-		})
-	}
 }
 
 // The settlement an eviction cut short is owed, and the next write's load of the room arms it

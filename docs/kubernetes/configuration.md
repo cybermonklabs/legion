@@ -30,7 +30,7 @@ runtime:
       volume_mounts: [...]
     repository_cache:           # optional: the cache of each repository a live record names (docs/kubernetes/the-repository-cache.md)
       volume: 20Gi              # default 20Gi; the cache's own volume, which holds the bare clone
-      refresh_minutes: 10       # default 10; how long between the cache's fetches from GitHub
+      refresh_minutes: 10       # default 10; the least time between the cache's fetches from GitHub, which push notices, issue pods' tips and an hourly backstop start
       retain_hours: 168         # default 168; how long a cache outlives the last live record that names its repository
       resources: { cpu: 1, memory: 4Gi, ephemeral_storage: 2Gi, ephemeral_storage_request: 1Gi }   # the defaults
       bucket: example-legion-packs                # optional with service_account: a Cloud Storage bucket name or s3://<bucket>
@@ -260,8 +260,8 @@ Exempt, each for a reason the list above does not hold:
   Oh My Pi's state-class directories (`run/daemons`, `logs`, `browser-profiles`, `reports`, `terminal-sessions`) hang under `$XDG_STATE_HOME/omp`, so they are this path's and not the shared data home's.
   A Claude Code agent's `CLAUDE_CONFIG_DIR` is this path's `claude` directory, its transcripts, its plugin data and the rest of Claude Code's own state, so it is held back with the rest of the path.
 
-- `/legion/scratch/leak-check` — the shared public leak check the pod's launcher installs once before any role starts, and which every role's `legion gh`, every push but one that can only write to a local path, and the shim read; installed software rather than a cache.
-  Nothing installs it again while the pod's launcher runs, so once it is gone every `legion gh` write, every push but one that can only write to a local path, and every agent start of the issue's roles refuses.
+- `/legion/scratch/leak-check` — the shared public leak check the pod's launcher installs once before any role starts, and which every role's `legion gh` and the shim read; installed software rather than a cache.
+  Nothing installs it again while the pod's launcher runs, so once it is gone every `legion gh` write and every agent start of the issue's roles refuses.
 
 - `/legion/scratch/data` — the shared `XDG_DATA_HOME`, the data-class home of the tools that honour it.
   Nothing re-derives it: the caches above are rebuilt by the next build or install, where what a tool stores in its data home is gone when it is deleted.
@@ -548,7 +548,7 @@ the worker image carries the claude-envoy plugin and Claude Code's pin, and such
 claude> -p …` in place of Oh My Pi, its launch failing loudly when the fetch fails or does not verify (the image's contents in [Worker image](worker-image.md#worker-image);
 the refusal that named `runtime: tmux` is gone; the loader still refuses the architect, whom no harness but Oh My Pi runs).
 What an operator supplies for such a role is its model route (`model_key_command` or `provider_keys`, and `pod.env`, above).
-Every address a pod is handed must be one a pod can reach, so `daemon_url`, `envoy_url`, `dispatch_url` and each `nats_urls` entry may be neither loopback nor the unspecified address, and neither may the worker-stream host a pod dials:
+Every address a pod is handed must be one a pod can reach, so `daemon_url`, `envoy_url`, `dispatch_url` and each `nats_urls` and `native_nats_urls` entry may be neither loopback nor the unspecified address, and neither may the worker-stream host a pod dials:
 `advertise_host` when the file sets one, `bind` otherwise.
 `bind` and the host of each of those URLs and of `agent_secrets.url` must be ASCII.
 This is a breaking configuration change for a file that names a host in Unicode; write it in its `xn--` form.
@@ -557,6 +557,11 @@ This is a breaking configuration change for a file that has either; put credenti
 `envoy_url`, `dispatch_url`, `daemon_url` and each `nats_urls` entry also refuse an `@` after the host, which is how a token or password holding an unescaped `/`, `?` or `#` written in the userinfo parses; write such a credential percent-encoded (`%2F`, `%3F`, `%23`).
 The check reads the decoded path, so a `%40` in the path is refused as an `@` is; an endpoint's path that holds one has to drop it.
 The refusal names the key, or a `nats_urls` entry by its position, and quotes none of the URL.
+`native_nats_urls` is optional, and each of its entries has the form and the checks of a `nats_urls` entry.
+It lists the NATS servers that a pod's Envoy client connects to when the Envoy listener puts the session on the native path, and every pod receives it as `ENVOY_NATIVE_NATS_URL`.
+The daemon itself connects to the servers of `nats_urls` alone, so where one set of servers carries both paths, name it in both keys.
+Without the key the variable is not set, and an agent has servers for the native path only where its own `envoy.json` names them (`envoy.nativeNatsUrls`).
+On a machine whose `envoy.json` asks for the broker's token (`natsAuth: broker`) and whose environment sets no `NATS_AUTH`, name the same servers in that file's `envoy.nativeNatsUrls` first: a session there leaves out a list that the file does not name, says so at its start and stays on the relay.
 A `runtime.kubernetes.plugins` http(s) source refuses an `@` in its query, in its fragment, or in any path segment other than the plugins' scope `@sjawhar`, which a registry tarball URL holds as a segment of its own (`/@sjawhar/pi-legion/-/pi-legion-<v>.tgz`, Artifactory's `/api/npm/<repo>/@sjawhar/…`, GitHub Packages' `/download/@sjawhar/…`), naming the key alone.
 The fragment and the path are read decoded, so a `%40` in either counts as an `@`; the query is read as written, so a `%40` there loads, and it is no userinfo for a credential to land in.
 A credential pasted as the URL's user lands there when it holds a `/`, `?` or `#`: write it percent-encoded (`%2F`, `%3F`, `%23`); an `@` the path itself holds outside the scope, remove.
@@ -613,7 +618,8 @@ After its `Config OK: project=…` line it prints one line per deployment capabi
 add to legion.yaml: capabilities.decided.<name>: "<reason>"`), and still exits 0:
 a report, not a refusal ([The deployment's capability report](the-deployments-capability-report.md#the-deployments-capability-report)).
 It prints each loader warning after that line too, and exits 0:
-`projects.<KEY>.deploys` is one, since the key is still accepted and read for nothing — no deploy run wakes a production check any more — and `legion start` logs the same warning as it boots.
+For example, the loader accepts `projects.<KEY>.deploys` and warns that the key is unused.
+`legion start` logs the same warning as it boots.
 What it does not do is what boot writes or runs: the state directory, secretsd's provider keys, the plugin gate and the image probe.
 
 The NATS nkey seed is optional, as on tmux:
@@ -641,7 +647,7 @@ The daemon's own NATS seed is optional too, and no pod ever gets it:
 `nats_daemon_nkey_seed_file` (relative to `legion.yaml`'s directory), else `NATS_DAEMON_NKEY_SEED_FILE`, else `NATS_DAEMON_NKEY_SEED` in the daemon's environment, is the `legion-daemon` user the daemon's connection authenticates as.
 That user's grants, which `legion-pane` does not hold, cover what the connection uses:
 publish `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS`, `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>`, `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>`, `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>` and `$JS.ACK.ENVOY_NOTIFICATIONS.>` (which its five durables for unscoped intake, `legion-go-<project>-dispatch`, `-wake`, `-wake-project`, `-private-wake` and `-kept`, use; the trailing `>` reaches every other consumer of the stream too, except that the auth service or a GCP hub denies the create, pull and acknowledgement of each protected consumer that a daemon does not own, and it lets the seed create a push consumer that delivers stream messages to any subject), `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` (the stored-message get with which `legion state` reads a consumer's oldest waiting message where the daemon does not hold it;
-without it the state's `consumers` show `unavailable: read the oldest waiting message: context deadline exceeded` on a consumer whose oldest waiting message the daemon does not hold, its waiting count still shown), and subscribe `notifications.github.repository_cache` (without it the daemon reads a renamed or changed repository again only on demand, and says so in a warning) and `_INBOX.>` (which receives every reply any client on the server gets, key-value reads and watch updates included, such as the listener's `envoy_roles` and `envoy_sessions` watchers).
+without it the state's `consumers` show `unavailable: read the oldest waiting message: context deadline exceeded` on a consumer whose oldest waiting message the daemon does not hold, its waiting count still shown), and subscribe `notifications.github.repository_cache` (without it the daemon reads a renamed or changed repository again only on demand, and says so in a warning, and each repository cache fetches only on an issue pod's tip and its hourly backstop) and `_INBOX.>` (which receives every reply any client on the server gets, key-value reads and watch updates included, such as the listener's `envoy_roles` and `envoy_sessions` watchers).
 The `legion-go-<project>-kept` durable takes the notices Envoy stores for the project's daemon, filtered on `notifications.envoy.kept.daemon.<project>.>` ([Envoy](https://cybermonklabs.github.io/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver) says what they carry), and needs no grant beyond those subjects.
 Since they reach every project's daemon consumers, its filter alone keeps one project's notices from another project's daemon.
 The daemon publishes on no core subject: role and controller notices go to the Envoy listener over HTTP, and control directives over the worker stream, so the Go daemon needs no `legion.ctl` grant.
@@ -761,7 +767,7 @@ Opt in only on `GATE OPEN` (exit 0): `GATE SHUT` (exit 1) means the pin or a run
 A project whose daemon runs no pod gives `GATE SHUT` where its pin is too old, and `UNKNOWN` where its pin passes.
 For a project with `replicas: 0` or `daemon: false` in the project manifest, the gate does not read the pin and gives `UNKNOWN` whatever the pin is.
 On either `UNKNOWN`, before the first start, read from the commit of the pinned image that it holds the first scoped release's commit.
-Its [guide](../../packages/envoy/scripts/README.md#daemon-release-gatesh) names the project manifest and the renderer that it needs.
+Run with no arguments, [the script](../../packages/envoy/scripts/daemon-release-gate.sh) names the project manifest and the renderer that it needs.
 Run `packages/envoy/scripts/scoped-daemon-proof.py --help` for the release proof inputs.
 The proof exits 0 when every check passed, 1 when a check failed or neither try of a refusal check completed, 2 for an invalid input, and 3 (`UNKNOWN`) when it could not read the candidate or its scratch data, when another client of the daemon's account is connected, or when the hub refused a check at the second try alone.
 Start the exact candidate daemon on a disposable loopback hub named `legion-scoped-proof-<id>` with scratch-only credentials and a scoped broker entry.
@@ -832,9 +838,9 @@ each refusal reaches the log at warn as `NATS reported an asynchronous error` na
 The hub ends each login at most 15 minutes after it began (`natscred.LoginLife`), however long the token lives, and NATS renews no login on a live connection.
 A hub that draws the length of each login can end one at seven tenths of that, or of the rest of the token when less is left (`natscred.ShortestCalloutLife`; all of it in the token's last two minutes).
 So the daemon starts to check the token file for its next login at a moment that it draws for each login, 2 minutes before that shortest end at the latest (`natscred.ServiceLoginRenewBefore`): 5 minutes 6 seconds to 8 minutes 30 seconds after a login on a token with 15 minutes or more left.
-The token it presented is, of the tokens its own connection presented since the login before and still alive at the login, refused tries included, the one that expires first, or the last token its connection read when there is none.
 From that start it reads the file again a second after each attempt that finds no token it may take: a read that begins more than 10 minutes before the token it presented expires (`natscred.ServiceRenewBefore`) takes a token that expires no sooner than it, and a later read takes only a later token, one the kubelet has written.
-When the file holds such a token, the daemon dials a throwaway connection with it to learn whether the auth service admits it, and a refused dial is an attempt that finds no token it may take.
+The token it presented is, of the tokens its own connection presented since the login before and still alive at the login, refused tries included, the one that expires first, or the last token its connection read when there is none.
+When the file holds a token it may take, the daemon dials a throwaway connection with it to learn whether the auth service admits it, and a refused dial is an attempt that finds no token it may take.
 Only once the auth service admits that dial does the daemon reconnect its own connection, which reads the file again; a reconnect that succeeds logs one `NATS connection restored` line and no `NATS connection lost` line, since nats.go reports a reconnect the client forced with no cause.
 A reconnect that nats.go makes by itself while the daemon dials counts as the new login, so the daemon does not reconnect again after it.
 While its own connection is down, the daemon dials no throwaway connection and waits for the reconnect nats.go makes by itself, so it adds no login to nats.go's tries during an outage.
@@ -982,13 +988,19 @@ The pass reads the callers from the runtime's watch cache.
 After a watch breaks, the cache keeps its last state until a new list returns.
 While that list runs, a pass writes that state: a caller that ended stays in the record, and a new caller has no entry until then.
 If the list or the watch call fails, the pass fails and writes nothing.
-No running caller gets a class that it should not have: each pass reads the classes from the store, and the UID of a pod that ended is not used again.
+A pass writes `high` for the controller, with no read of the store, and for each other caller the class that the pass read from the store.
+The UID of a pod that ended is not used again.
+When the class of an issue drops, for example when the issue is no longer P0, a write based on a read after the drop replaces the previous class.
+A pass that read the classes before the drop can still write the previous class again.
+A failed pass can leave the previous class in the record, and it can also have changed the record: an update whose answer was lost can have reached the API server.
+The gateway stops counting the record at the latest 3 minutes after its `writtenAt` ([Removing the block, and rolling back](#removing-the-block-and-rolling-back)).
 
 The grant that the daemon needs is get and update on `configmaps`, with `resourceNames: [<project>-callers]`, in the namespace `model-gateway-callers`, in the cluster where the gateway reads the record ([RBAC the Go daemon needs](rbac-the-go-daemon-needs.md#rbac-the-go-daemon-needs)).
 The grant has no create, no delete, no list and no watch.
 The daemon makes these requests as its own in-cluster ServiceAccount, unless `caller_records.kubeconfig` and `caller_records.context` name another identity.
-The user of that kubeconfig must give a token, a token file or a client certificate.
-The daemon refuses a user that runs a credential command (`exec` or `auth-provider`), because client-go does not end that command when a request ends, so a pass could last longer than one minute.
+The daemon refuses an `exec` user of that kubeconfig, because client-go does not end its credential command when a request ends, so a pass could last longer than one minute.
+The daemon also refuses an `auth-provider` user, because client-go does not make an `auth-provider` plugin end its work when a request ends, so a pass could last longer than one minute.
+The daemon reads the user from the kubeconfig file, so it refuses these users for an `http` server too, where client-go leaves `exec` and `auth-provider` out of the client configuration.
 Without the object or the grant, the daemon still boots and runs its pods.
 It writes nothing, logs one warning, and tries again each minute.
 When a pass writes the record again, the daemon logs one line.

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 var operatorPhases = []natsgrant.OperatorPhase{
@@ -108,6 +109,23 @@ func matchesAny(entries []string, subject string, emptyMatches bool) bool {
 	return slices.ContainsFunc(entries, func(entry string) bool { return server.SubjectMatchesFilter(subject, entry) })
 }
 
+// A user with a right to answer could answer on whatever subject a request names, past the crossings of its
+// account.
+func TestNoSignedUserMayAnswerWhereItIsAsked(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	for _, admitted := range everyAdmittedGrant(t) {
+		decision := Decision{Grant: admitted.grant, Expires: now.Add(time.Hour)}
+		user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: "UUSER", ServerID: "NSERVER", Received: now}, decision, nil, now, nil)
+		if refused != nil {
+			account := natslayout.SystemAccount
+			user, refused = admit(account, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: "UUSER", ServerID: "NSERVER", Received: now}, decision, nil, now, nil)
+		}
+		require.Nil(t, refused, admitted.name)
+		require.Nil(t, user.Resp, "%s may answer each request that it gets", admitted.name)
+	}
+}
+
 // No kind this service admits, in any phase, may publish a stream's barrier but the operator in the
 // held phase: an admitted grant's publish allow does not admit the barrier, or its publish deny
 // refuses it.
@@ -153,6 +171,7 @@ func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 			"envoy.catchup.v1.mail.session.ses_a." + contextID,
 			"envoy.catchup.v1.receipt.session.ses_a." + contextID,
 			"envoy.catchup.v1.refuse.session.ses_a." + contextID,
+			"envoy.catchup.v1.read.session.ses_a." + contextID,
 		},
 	}
 	for _, admitted := range everyAdmittedGrant(t) {

@@ -24,5 +24,11 @@ paths:
   - packages/envoy/internal/dispatch/api/delivery/deps_deploys.go
   - packages/envoy/internal/dispatch/api/core/deps_deploys.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_deploys.go
+  - packages/envoy/cmd/dispatch/boot_config_deploys.go
   - packages/envoy/cmd/dispatch/settings_deploys.go
+  - packages/envoy/cmd/dispatch/settings_deploys_test.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/module_deploys.go
+  - packages/envoy/internal/dispatch/api/testdata/issue_key_census/deploys.txt
+  - packages/envoy/internal/dispatch/api/tests/access/module_deploys_test.go
+  - packages/envoy/internal/dispatch/api/tests/routes/module_deploys_test.go
 ---

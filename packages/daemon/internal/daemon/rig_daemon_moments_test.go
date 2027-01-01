@@ -137,7 +137,7 @@ func (r *rigDaemon) configureMoment(o *overrides, file rigWorldFile) {
 		}
 		if base != nil {
 			r.world.basePull = base
-			r.standIn.openOn(base.Number, base.Branch, base.HeadSHA, base.Base)
+			r.standIn.seedRigBasePull(*base)
 		}
 	}
 	if file.Moment != "retro-closed" {

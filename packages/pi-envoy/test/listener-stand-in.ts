@@ -14,6 +14,9 @@ import {
   type Status,
 } from "@nats-io/nats-core";
 import { connect as realConnect } from "@nats-io/transport-node";
+import { fromEndedRow, rowCheck } from "./row-scope";
+
+export * from "./row-scope";
 
 type MessageHeaders = { readonly get: (name: string) => string };
 
@@ -90,33 +93,6 @@ Object.defineProperty(globalThis, "fetch", {
   },
 });
 
-const rowBody = new AsyncLocalStorage<number>();
-
-export let rowGeneration = 0;
-
-export function advanceRowGeneration(): void {
-  rowGeneration += 1;
-}
-
-export function rowCheck(): () => boolean {
-  const generation = rowBody.getStore() ?? rowGeneration;
-  return () => generation === rowGeneration;
-}
-
-export function stillOn(ownRow: () => boolean, what: string): void {
-  if (!ownRow()) throw new Error(`stopped ${what}: the row ended`);
-}
-
-export function fromEndedRow(): boolean {
-  return !rowCheck()();
-}
-
-export { rowBody as rowScope, rowGeneration as currentRow };
-
-export function inRow(body: () => Promise<unknown>): () => Promise<unknown> {
-  return () => rowBody.run(rowGeneration, body);
-}
-
 function relayControls(subject: string): SubscriptionControls | undefined {
   if (!relayCarries(subject)) return undefined;
   const AGENT_PREFIX = "notifications.agent.";
@@ -176,7 +152,10 @@ export const natsState = {
   presented: [] as string[],
   timeline: [] as string[],
   closedNames: [] as string[],
-  connections: [] as { readonly close: () => Promise<void> }[],
+  connections: [] as {
+    readonly close: () => Promise<void>;
+    readonly reconnect: () => Promise<void>;
+  }[],
   failConnects: 0,
   failError: (): unknown => new errors.ConnectionError("connection refused"),
   closeError: undefined as Error | undefined,
@@ -434,7 +413,7 @@ export function responseWithRegistration(
   const { url, method } = callOf(input, init);
   const path = url.pathname;
   const written =
-    (method === "POST" || method === "PATCH") && path.startsWith("/api/v1/")
+    (method === "POST" || method === "PATCH") && /^\/api\/v[12]\//.test(path)
       ? leastAnswerFor(method, path)
       : undefined;
   if (written !== undefined) {

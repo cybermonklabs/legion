@@ -2,13 +2,10 @@ package issues
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -16,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -37,6 +35,15 @@ type pointerWritten struct {
 	To     graphkit.ReasoningEnd  `json:"to"`
 	From   *graphkit.ReasoningEnd `json:"from"`
 }
+
+func (pointer *pointerWritten) nodes() (live, gone []string) {
+	if pointer.From == nil {
+		return []string{pointer.Node.Address, pointer.To.Address}, nil
+	}
+	return []string{pointer.Node.Address, pointer.To.Address, pointer.From.Address}, nil
+}
+
+var withholdsStoredPointer = graphkit.WithholdsStoredGraphNodes((*pointerWritten).nodes)
 
 func pointerEnd(ctx context.Context, q store.Queryer, who model.Actor, key, kind, address string) (model.GraphNode, graphkit.StoredEnd, error) {
 	if kind == graphstore.TupleHasKind {
@@ -96,22 +103,16 @@ func (s *Server) writePointerFrom(w http.ResponseWriter, r *http.Request, input 
 		return
 	}
 	ctx, key, reader := r.Context(), r.PathValue("key"), caller.Reader
-	tx, err := s.Begin(ctx)
+	var checks []string
+	if input.Kind == graphstore.TuplePreventedBy && input.Action != issuekit.PointerRetract {
+		checks = append(checks, input.To)
+	}
+	tx, unlocked, err := issuekit.Of(s.Server).BeginCheckedWrite(ctx, reader, key, checks)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	var unlocked issuekit.UnlockedDocuments
-	if input.Kind == graphstore.TuplePreventedBy && input.Action != issuekit.PointerRetract {
-		if unlocked, err = issuekit.LockReasoningOwners(ctx, tx, reader, key, []string{input.To}); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				err = graphkit.NodeNotFound(key, r.PathValue("id"))
-			}
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
 	at, err := issuekit.TransactionNow(ctx, tx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -160,5 +161,5 @@ func (s *Server) writePointerFrom(w http.ResponseWriter, r *http.Request, input 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }

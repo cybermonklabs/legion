@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/nats"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -58,7 +57,7 @@ func usersOfEachInput(t *testing.T) map[string][]gcp.NATSUserArgs {
 			user("static-everything", func(u *gcp.NATSUserArgs) {
 				u.Permissions = &gcp.PermissionsArgs{
 					Publish: nats.RulesArgs{Allow: []string{">"}, Deny: append(core.RequiredDenySubjects(),
-						bus.CatchupSessionSubjects, "$JS.API.CONSUMER.CREATE.*", "$JS.API.CONSUMER.DURABLE.CREATE.>")},
+						"envoy.catchup.v1.>", "$JS.API.CONSUMER.CREATE.*", "$JS.API.CONSUMER.DURABLE.CREATE.>")},
 					Subscribe: nats.RulesArgs{Allow: []string{"_INBOX.>"}},
 				}
 			}),
@@ -82,7 +81,7 @@ func TestNoStaticUserReachesFanout(t *testing.T) {
 	}
 	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
 		render := func(change func(args *gcp.ClusteredNatsHubArgs)) ([]core.ConfUser, error) {
-			args := clusteredArgs()
+			args := withoutTailnet(clusteredArgs())
 			args.Users, args.AuthCallout = append(slices.Clone(users), authServiceUser()), authCallout()
 			for _, u := range users {
 				args.ProtectedConsumers.ListenerMachineIDs = append(args.ProtectedConsumers.ListenerMachineIDs, u.Name)
@@ -112,7 +111,7 @@ func TestNoStaticUserReachesFanout(t *testing.T) {
 				t.Parallel()
 				rendered, err := render(change)
 				require.NoError(t, err)
-				require.Len(t, rendered, len(users)+3, "the users above, the auth service's, the session user and the hub's own listener")
+				require.Len(t, rendered, len(users)+2, "the users above, the auth service's and the session user")
 				for _, u := range rendered {
 					require.NotNil(t, u.Publish, u.Name)
 					require.Empty(t, natsgrant.FanoutCallsOf(natsgrant.Permissions{Publish: u.Publish.Allow, PublishDeny: u.Publish.Deny}), "the static user %s reaches what fan-out keeps", u.Name)

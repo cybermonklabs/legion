@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var SessionPositionRefusal = apicode.Refusal{Condition: apicode.SessionPositionConflict, Code: apicode.InvalidQuery}
@@ -21,8 +22,8 @@ const SessionOrderText = "sort=-last_seen (the default) lists the newest heartbe
 
 type SessionListQuery struct {
 	PageQuery `dispatch:"private"`
-	Sort      QuerySort `query:"sort" enum:"last_seen,session_id" default:"-last_seen"`
-	After     *string   `query:"after"`
+	Sort      routing.QuerySort `query:"sort" enum:"last_seen,session_id" default:"-last_seen"`
+	After     *string           `query:"after"`
 }
 
 // SessionPosition is the order and the page of a list of sessions, checked by SessionListQuery.Position.
@@ -30,13 +31,13 @@ type SessionPosition struct {
 	query SessionListQuery
 }
 
-// Position refuses a read whose after does not go with its order or its offset.
-func (query SessionListQuery) Position() (SessionPosition, error) {
-	if query.After != nil && query.Sort != (QuerySort{Field: "session_id"}) {
-		return SessionPosition{}, Errorf(apicode.InvalidQuery, "after reads the order of sort=session_id alone: send sort=session_id beside it")
+// Position refuses with the code conflict a read whose after does not go with its order or its offset.
+func (query SessionListQuery) Position(conflict apicode.Code) (SessionPosition, error) {
+	if query.After != nil && query.Sort != (routing.QuerySort{Field: "session_id"}) {
+		return SessionPosition{}, Errorf(conflict, "after reads the order of sort=session_id alone: send sort=session_id beside it")
 	}
 	if query.After != nil && query.Offset > 0 {
-		return SessionPosition{}, Errorf(apicode.InvalidQuery, "after and offset each say where the page starts: send one of them")
+		return SessionPosition{}, Errorf(conflict, "after and offset each say where the page starts: send one of them")
 	}
 	return SessionPosition{query}, nil
 }
@@ -46,11 +47,11 @@ func SessionPage[T any](newestFirst []T, position SessionPosition, sessionID fun
 	rows := newestFirst
 	byID := func(left, right T) int { return strings.Compare(sessionID(left), sessionID(right)) }
 	switch position.query.Sort {
-	case QuerySort{Field: "session_id"}:
+	case routing.QuerySort{Field: "session_id"}:
 		slices.SortFunc(rows, byID)
-	case QuerySort{Field: "session_id", Descending: true}:
+	case routing.QuerySort{Field: "session_id", Descending: true}:
 		slices.SortFunc(rows, func(left, right T) int { return byID(right, left) })
-	case QuerySort{Field: "last_seen"}:
+	case routing.QuerySort{Field: "last_seen"}:
 		slices.Reverse(rows)
 	}
 	return OrderedSessionPage(rows, position, sessionID)

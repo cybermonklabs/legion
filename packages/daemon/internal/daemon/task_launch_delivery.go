@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"sync"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
 func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
@@ -57,6 +59,17 @@ func (w *workflowRuntime) settleTaskDelivery(ctx context.Context, snapshot dispa
 	if !over {
 		return nil
 	}
+	if !a.Current && slices.ContainsFunc(a.Launches, func(held dispatch.WorkflowLaunch) bool {
+		return held.Number == launch.Launch && held.EndResult == report.RepositoryCorrected
+	}) {
+		busy, shared, err := w.formerTaskAgentUse(ctx, snapshot, launch)
+		if err != nil {
+			return err
+		}
+		if !busy && !shared {
+			return w.endReleasedTaskLaunch(ctx, launch)
+		}
+	}
 	m, unpin, exists, err := w.outbox.supervisor.MachineOf(ctx, launch.Claim)
 	if err != nil || !exists {
 		return err
@@ -93,6 +106,7 @@ func taskLeftPlan(snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaun
 type taskEnds struct {
 	mu     sync.Mutex
 	issues map[string][]taskEnd
+	unread map[string][]taskEnd
 }
 
 // taskEnd is one open task launch as the task reconcile last read it.
@@ -102,6 +116,33 @@ type taskEnd struct {
 	generation uint64
 	session    string
 	ended      bool
+	waiting    bool
+}
+
+func taskEndOfLaunch(launch store.SavedTaskLaunch) taskEnd {
+	return taskEnd{launch: launch.TaskLaunch, claim: launch.Claim, generation: launch.ProcessGeneration, session: launch.Session}
+}
+
+func (e *taskEnds) restore(ctx context.Context, st *store.Store, runs map[claim.Token]taskway.Run) error {
+	if e == nil {
+		return nil
+	}
+	unread := map[string][]taskEnd{}
+	for token, run := range runs {
+		launches, err := st.TaskProcessLaunches(ctx, token, run.Generation)
+		if err != nil {
+			return fmt.Errorf("read the task launches of the recorded agent run of %s: %w", token, err)
+		}
+		for _, launch := range launches {
+			if launch.EndedAt == nil && !launch.Settled {
+				unread[launch.Issue] = append(unread[launch.Issue], taskEndOfLaunch(launch))
+			}
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.unread = unread
+	return nil
 }
 
 func (e *taskEnds) read(snapshot dispatch.WorkflowSnapshot, launches []store.SavedTaskLaunch) {
@@ -110,12 +151,15 @@ func (e *taskEnds) read(snapshot dispatch.WorkflowSnapshot, launches []store.Sav
 	}
 	read := make([]taskEnd, 0, len(launches))
 	for _, launch := range launches {
-		ended := taskLeftPlan(snapshot, launch)
-		if a, found := taskAttemptOf(snapshot, launch.Attempt); found && !ended {
-			ended = !a.Current || taskReportReceipted(a, launch)
+		end := taskEndOfLaunch(launch)
+		end.ended = taskLeftPlan(snapshot, launch)
+		if a, found := taskAttemptOf(snapshot, launch.Attempt); found && !end.ended {
+			end.ended = !a.Current || taskReportReceipted(a, launch)
 		}
-		read = append(read, taskEnd{launch: launch.TaskLaunch, claim: launch.Claim, generation: launch.ProcessGeneration,
-			session: launch.Session, ended: ended})
+		end.waiting = slices.ContainsFunc(snapshot.TaskWaits(), func(wait report.TaskWait) bool {
+			return wait.Current && wait.Attempt == launch.Attempt && wait.Launch == launch.Launch && wait.Session == launch.Session
+		})
+		read = append(read, end)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -123,6 +167,7 @@ func (e *taskEnds) read(snapshot dispatch.WorkflowSnapshot, launches []store.Sav
 		e.issues = map[string][]taskEnd{}
 	}
 	e.issues[snapshot.Issue] = read
+	delete(e.unread, snapshot.Issue)
 }
 
 // ended says whether the task of the launch has ended as the reconcile last read it. A launch that the
@@ -142,10 +187,15 @@ func (e *taskEnds) ended(launch claim.TaskLaunch) bool {
 	return at < 0 || read[at].ended
 }
 
-// boundOpen says whether a launch bound to the session and process generation of the claim has a task
-// that has not ended. Before the reconcile reads the claim's issue, it says so as well, since the
-// claim may hold one. A daemon that reconciles no task holds no launch.
 func (e *taskEnds) boundOpen(c supervise.Claim) bool {
+	return e.boundWhere(c, func(taskEnd) bool { return true })
+}
+
+func (e *taskEnds) boundWaiting(c supervise.Claim) bool {
+	return e.boundWhere(c, func(end taskEnd) bool { return end.waiting })
+}
+
+func (e *taskEnds) boundWhere(c supervise.Claim, counts func(taskEnd) bool) bool {
 	if e == nil || c.Session == "" {
 		return false
 	}
@@ -154,10 +204,16 @@ func (e *taskEnds) boundOpen(c supervise.Claim) bool {
 	if _, read := e.issues[c.Issue]; !read {
 		return true
 	}
+	bound := func(end taskEnd) bool {
+		return end.claim == c.Token && end.generation == c.Generation && end.session == c.Session
+	}
+	for _, unread := range e.unread {
+		if slices.ContainsFunc(unread, bound) {
+			return true
+		}
+	}
 	for _, read := range e.issues {
-		if slices.ContainsFunc(read, func(end taskEnd) bool {
-			return end.claim == c.Token && end.generation == c.Generation && end.session == c.Session && !end.ended
-		}) {
+		if slices.ContainsFunc(read, func(end taskEnd) bool { return bound(end) && !end.ended && counts(end) }) {
 			return true
 		}
 	}

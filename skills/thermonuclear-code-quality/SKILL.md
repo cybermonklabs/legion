@@ -3,7 +3,7 @@ name: thermonuclear-code-quality
 description: Use when asked for a thermonuclear code-quality review, a deep maintainability audit of a branch or PR diff, or a review of abstractions, oversized files or ad-hoc branching growth.
 disable-model-invocation: true
 metadata:
-  plugins: pi-envoy pi-legion
+  plugins: pi-envoy pi-legion claude-envoy codex-envoy
 ---
 
 # Thermonuclear Code Quality

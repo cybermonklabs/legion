@@ -25,7 +25,7 @@ import (
 
 func requireNoRetry(t *testing.T, name string, response *httptest.ResponseRecorder, code string, words ...string) {
 	t.Helper()
-	apitest.ExpectRefusal(t, name, response, http.StatusBadRequest, code, words...)
+	apitest.RequireRefused(t, response, http.StatusBadRequest, code, words...)
 	if retry := response.Header().Get("Retry-After"); retry != "" {
 		t.Fatalf("%s: Retry-After %q, want none: the same write is refused again", name, retry)
 	}
@@ -293,11 +293,11 @@ func TestAPointerNoIndexCanMakeValidIsRefusedForGoodWhileItsTargetIsOwed(t *test
 				return upload("issues/"+rig.Issue, apitest.CheckServing("c1", requirement)+"\n"+apitest.CheckServing("c2", absent))
 			},
 			[]string{`"serves"`, absent, "which no document holds"}},
-		{"an owed pointer beside a requirement of a conversation tree, which this build does not create yet", "INVALID_MARKDOWN",
+		{"an owed pointer beside a requirement that no conversation tree holds", "INVALID_MARKDOWN",
 			func() *httptest.ResponseRecorder {
 				return upload("issues/"+rig.Issue, apitest.CheckServing("c1", requirement)+"\n"+apitest.PlanTaskServing("t1", treeRequirement))
 			},
-			[]string{`"serves"`, treeRequirement, "cannot introduce a requirement of a conversation tree"}},
+			[]string{`"serves"`, treeRequirement, "names no requirement of the conversation tree of " + rig.Issue}},
 		{"an owed pointer beside a decision shaped by another issue", "INVALID_MARKDOWN",
 			besideOwed("shaped", foreign), []string{`"shaped"`, foreign, "its own issue"}},
 		{"an owed pointer beside a decision from another issue's ask", "INVALID_MARKDOWN",

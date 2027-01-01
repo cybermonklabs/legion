@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/roundtrip"
 
 	"github.com/sjawhar/legion/daemon/internal/answerloop"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -234,7 +235,7 @@ func TestAStatusWriteThatTheEarlierReleaseLandedHappensOnceAgainstScratchDispatc
 				earlier()
 			}
 			var writes []string
-			client := dispatch.New(r.board.base, api.DaemonAPIVersion(), roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := dispatch.New(r.board.base, api.DaemonAPIVersion(), roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 				if request.Method != http.MethodPatch {
 					return r.signed.RoundTrip(request)
 				}

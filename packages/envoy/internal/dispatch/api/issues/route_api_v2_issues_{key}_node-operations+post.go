@@ -1,7 +1,10 @@
 package issues
 
 import (
+	"context"
 	"net/http"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -10,13 +13,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/node-operations", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/issues/{key}/node-operations", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Write the issue's requirement and check nodes, the spec its conversation produces, and supersede branches of it: {actor?, ops}, " +
 			"1 to 100 ops applied in order in one transaction, so a refused op writes nothing. An op is " +
 			"create {kind: requirement|check, text, under, after, serves, informed_by, fields}, text {node, text}, " +
@@ -87,26 +93,26 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"words again and a move that leaves a node where it stands included, appends none. A person's write notifies the sessions a person's comment on the issue reaches and " +
 			"the author session of each requirement, check and supersession it changed; a write that only moves asks and comments, and an " +
 			"agent's write, notify nobody, and a move of a post is no reason to notify its author.",
-		Handler:  (&Server{Server: s}).writeNodeOperations,
-		Resource: "node-operations", Kind: core.KindCollectionForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: requestkit.NodeOperationsInput{}},
+		Recovery: core.RecoverableWrite[core.NodeOperationsRecovery]{Write: (&Server{Server: s}).writeNodeOperations, Replay: (&Server{Server: s}).replayNodeOperations, KeepsAnswer: true}.On(s),
+		Resource: "node-operations", Kind: routing.KindCollection,
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: requestkit.NodeOperationsInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: core.NodeOperationsWritten{},
-			Refusals: []core.RouteAnswer{
+			Refusals: []routing.StatusBody{
 				{Status: http.StatusConflict, Body: core.NodeChangedBody{}},
 				{Status: http.StatusConflict, Body: core.RequirementHasChecksBody{}},
 			},
 		},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		Replay: core.ReplayKeptOrRecovered(s, (&Server{Server: s}).replayNodeOperations),
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal,
 			{Condition: apicode.NodeOperationInvalid, Code: apicode.NodeOperationInput},
 			{Condition: apicode.NodeSourceIneligible, Code: apicode.NodeNeedsSource},
 			conversationkit.AfterRefusal,
 			{Condition: apicode.NodeRevisionMoved, Code: apicode.NodeChanged},
 			{Condition: apicode.NodeHeadSuperseded, Code: apicode.SupersessionExists},
 			{Condition: apicode.NodeMissing, Code: apicode.NotFound},
+			{Condition: apicode.NodePostMissing, Code: apicode.NotFound},
 			{Condition: apicode.NodeHeldGone, Code: apicode.NodeGone},
 			{Condition: apicode.NodeHeldNotProposed, Code: apicode.NodeNotProposed},
 			{Condition: apicode.NodeHeldNotSettled, Code: apicode.NodeNotSettled},
@@ -117,7 +123,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.NodeCheckControlMissing, Code: apicode.NegativeControlRequired},
 			{Condition: apicode.RequirementChecksStranded, Code: apicode.RequirementHasChecks},
 			{Condition: apicode.NodeUnderItsOwnTree, Code: apicode.NodeUnderItself},
-			{Condition: apicode.NodePostMissing, Code: apicode.NotFound},
 			{Condition: apicode.NodePostDeleted, Code: apicode.NodeGone},
 			{Condition: apicode.NodePostNotMovable, Code: apicode.NodeOperationInput},
 			{Condition: apicode.NodeCommentUnderMessage, Code: apicode.UnderInput},
@@ -127,8 +132,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	}
 })
 
-func (s *Server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
-	if s.AnsweredUnderWriteSchema(w, r, s.writeNodeOperations) {
+func (s *Server) writeNodeOperations(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.NodeOperationsRecovery]) {
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.writeNodeOperations(w, r, recovery)
+	}) {
 		return
 	}
 	key := r.PathValue("key")
@@ -150,8 +157,14 @@ func (s *Server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writer.Credential = proving.Credential
+	if err := conversationnodes.CheckSize(input.Ops); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	ctx := r.Context()
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.IssueOwner(key))
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -166,7 +179,7 @@ func (s *Server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
 	for index, node := range written {
 		answer.Nodes[index] = core.NodeOperationWritten{Address: node.Address(), State: node.State, Revision: node.Revision}
 	}
-	if err := core.BindRequestKeyRecovery(ctx, tx, core.NodeOperationsRecovery{Issue: core.PointIssue{Key: key}, Answer: answer}); err != nil {
+	if err := recovery.Bind(ctx, tx, core.NodeOperationsRecovery{Issue: core.PointIssue{Key: key}, Answer: answer}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -175,7 +188,7 @@ func (s *Server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Publish(ctx, changed...)
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) replayNodeOperations(w http.ResponseWriter, r *http.Request, point core.NodeOperationsRecovery, _ []byte) {
@@ -197,5 +210,5 @@ func (s *Server) replayNodeOperations(w http.ResponseWriter, r *http.Request, po
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, point.Answer)
+	routing.WriteJSON(w, http.StatusOK, point.Answer)
 }

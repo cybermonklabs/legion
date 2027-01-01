@@ -2,11 +2,27 @@ package core
 
 import (
 	"context"
+	"encoding/base64"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+func QuoteSnapshotBytes(value string) ([]byte, error) {
+	snapshot, err := base64.StdEncoding.DecodeString(value)
+	if err != nil || len(snapshot) == 0 {
+		return nil, InputErrorf("anchor.source_snapshot", apicode.InvalidAnchor, "anchor source_snapshot requires a base64-encoded snapshot")
+	}
+	return snapshot, nil
+}
+
+func CommentMarkKind(input CommentInput) docs.MarkKind {
+	if input.Suggestion != nil {
+		return docs.MarkSuggestion
+	}
+	return docs.MarkComment
+}
 
 func (s *Server) ReadAnchorArtifact(ctx context.Context, q Queryer, owner Owner, artifactRef string) (model.Artifact, error) {
 	if owner.IssueKey != nil {

@@ -149,11 +149,13 @@ func (s *Server) ServeLiveSocket(w http.ResponseWriter, r *http.Request) {
 	aged := s.Clock().NewTimer(s.LiveSocketAge())
 	defer aged.Stop()
 	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.Deps.LiveSocketClock)
+	defer socket.CloseAfter(r.Context())()
 	socket.Caller = actor
 	socket.Read, _ = r.Context().Value(LiveSocketReadKey{}).(core.LiveSocketRead)
 	socket.Hooks = s.LiveSocketHooks
 	socket.Shut.AfterAgeStarts(aged)
 	socket.RelayClock, socket.RelayLatency = s.Clock(), s.AgentFrameRelayLatency
+	socket.Delivery = s.Deps.Events.Delivery()
 	if retired {
 		s.Log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.ClipShown(build))
 		socket.CloseUnserved(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
@@ -231,12 +233,6 @@ func (s *Server) liveSocketFrame(socket *core.LiveSocket, data []byte) {
 		if err := decodeSocketClientFrame(data, &frame); err != nil {
 			socket.Send(core.LiveRefusal(sub, apicode.InvalidFrame, "a subscribe frame: "+core.JSONFaultText(err)))
 			return
-		}
-		if frame.View.Query != nil {
-			if refusal := UnstorableQuery(*frame.View.Query); refusal != nil {
-				socket.Send(core.LiveRefusal(sub, refusal.Code, refusal.Message))
-				return
-			}
 		}
 		s.subscribeLive(socket, frame)
 	case "unsubscribe":

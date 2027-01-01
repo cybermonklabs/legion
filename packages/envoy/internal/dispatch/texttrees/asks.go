@@ -24,7 +24,8 @@ func (r *Reader) RewriteOriginal(read *displaymodel.AskRewriteRead, original mod
 	})
 }
 
-func newAskRewrite(rewrite *model.TextRewrite, reader *Reader) *displaymodel.AskRewriteRead {
+// AskRewrite is rewrite as an ask's read carries it, with its display trees from reader, or nil for none.
+func AskRewrite(rewrite *model.TextRewrite, reader *Reader) *displaymodel.AskRewriteRead {
 	if rewrite == nil {
 		return nil
 	}
@@ -37,7 +38,7 @@ func (r *Reader) ShapeAsk(a *displaymodel.ShapedAsk) {
 	a.Options = AskOptions(a.Ask.Options)
 	a.Answer = askAnswerWithTree(a.Ask.Answer)
 	a.Resolution = AskResolutionWithTree(a.Ask.Resolution)
-	a.Rewrite = newAskRewrite(a.Ask.Rewrite, r)
+	a.Rewrite = AskRewrite(a.Ask.Rewrite, r)
 	a.NamedDocument = model.NamedDocumentOf(a.Scope)
 	RegisterAskTexts(r, AskContentOf(a.Ask), func(text AskText) *displaymodel.DisplayTree {
 		return askTreeField(a, text)

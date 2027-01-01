@@ -29,7 +29,7 @@ func newReceiptRelayRigAs(t *testing.T, edge *edgeGrant, seam func(next func(con
 	if seam != nil {
 		rig.relays.cfg.publishDeadLetter = seam(rig.relays.cfg.publishDeadLetter)
 	}
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	return rig
 }
 
@@ -76,7 +76,7 @@ func TestADoneForARetainedProbeSendsTheRoleReceipt(t *testing.T) {
 	rig, fake := newRelayRigUnownedOnFakeClock(t)
 	met := countOutcomes(rig)
 	rig.relays.cfg.outcomes = rig.deps.consumers.outcomes
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 	item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
@@ -134,7 +134,7 @@ func checkRetainedProbeReceiptRetry(t *testing.T, nakLag time.Duration) {
 	rig, fake := newRelayRigUnownedOnFakeClock(t)
 	rig.relays.nakDelay = firstDelay
 	rig.relays.cfg.publishDeadLetter = countingPublish(&calls, 1)(rig.relays.cfg.publishDeadLetter)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 	item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
@@ -437,7 +437,7 @@ func TestAWithheldRoleMessageCountsItsRefusalAndSendsNoReceipt(t *testing.T) {
 	t.Parallel()
 	const holder, role, key = "ses_withheld_receipt", "withheld-receipt", "legion-outbox:32"
 	rig := newEdgeOutcomeRig(t)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.register(t, holder)
 	rig.awaitStarted(t, holder)
@@ -478,7 +478,7 @@ func TestADoneDuringTheProbesClaimReadKeepsTheReceiptRetry(t *testing.T) {
 	var calls atomic.Int32
 	rig, fake := newRelayRigUnownedOnFakeClock(t)
 	rig.relays.cfg.publishDeadLetter = countingPublish(&calls, 1)(rig.relays.cfg.publishDeadLetter)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 	item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
@@ -542,13 +542,13 @@ func TestADoneDuringTheProbesClaimReadKeepsTheReceiptRetry(t *testing.T) {
 }
 
 // A near-limit role message goes out whole and is left unanswered, so the relay pauses on it; its
-// pause probe sends it again under a repository gap mark it now owes, which leaves the frame no
-// room, so the probe's copy goes out as its notice, under a reply subject of its own. The session
-// answers one of the two copies done, and the probe's settlement acknowledges the message: a done
-// to the whole copy completes it and sends the role receipt to its sender. The counts are read once
-// the relay has read the done, which retires the frame, so a wrong count fails before the
-// settlement is awaited. Control: a done to the notice counts the message's too_large refusal and
-// no completion, and sends no receipt.
+// pause probe sends it again naming its sending, which leaves the frame no room, so the probe's
+// copy goes out as its notice, under a reply subject of its own. The session answers one of the two
+// copies done, and the probe's settlement acknowledges the message: a done to the whole copy
+// completes it and sends the role receipt to its sender. The counts are read once the relay has
+// read the done, which retires the frame, so a wrong count fails before the settlement is awaited.
+// Control: a done to the notice counts the message's too_large refusal and no completion, and sends
+// no receipt.
 func TestAWholeFrameDoneSendsItsReceiptWhateverNoticeWentOutUnderTheFrame(t *testing.T) {
 	t.Parallel()
 	const (
@@ -565,18 +565,17 @@ func TestAWholeFrameDoneSendsItsReceiptWhateverNoticeWentOutUnderTheFrame(t *tes
 			met := countOutcomes(rig)
 			var publishes atomic.Int32
 			rig.relays.cfg.publishDeadLetter = countingPublish(&publishes, 0)(rig.relays.cfg.publishDeadLetter)
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			session := startSessionStandIn(t, rig.url, holder, nil)
 			rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 			message := newNearLimitRoleMessage(t, rig, holder, role, key)
 			seq := storeOwed(t, rig, holder, message.item, message.header)
 			whole := session.receive(t, 1)[0]
-			message.requireWholeFitsAndMarkedDoesNot(t, whole)
+			message.requireWholeFitsAndItsProbeDoesNot(t, whole)
 			awaitSessionConsumerStored(t, rig.harness.client.Conn, holder)
 			expireReceiptWait(t, fake)
 			backoff := fake.Now().Add(relayPauseFirst)
 			fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
-			oweRepositoryGap(rig.relays, holder)
 			fake.Set(backoff)
 			notice := session.receive(t, 1)[0]
 			requireNoticeOf(t, notice, seq)

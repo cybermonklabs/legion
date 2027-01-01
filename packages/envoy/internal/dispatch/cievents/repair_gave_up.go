@@ -1,14 +1,14 @@
 package cievents
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -37,61 +37,69 @@ type giveUpKey struct {
 type givenUp struct {
 	key                      giveUpKey
 	repo                     string
-	need                     int32
+	need                     int
 	origin, gaveUp, lastRead time.Time
 	canHold, headOpen        bool
 }
 
-func givenUpObjects(ctx context.Context, q store.Queryer, now time.Time) ([]givenUp, error) {
-	return collect(ctx, q, `select distinct on (n.kind, lower(n.repo), n.head_sha, n.object_id, n.object_name, n.attempt)
-			n.kind, n.repo, n.head_sha, n.object_id, n.object_name, n.attempt, n.need, n.origin, n.gave_up_at,
-			coalesce(n.read_at, n.gave_up_at), n.can_hold,
-			exists (select 1 from pull_request_heads h
-				where lower(h.repo) = lower(n.repo) and h.head_sha = n.head_sha and h.state = 'open')
-		from ci_repair_needs n
-		where n.gave_up_at <= $1
-		order by n.kind, lower(n.repo), n.head_sha, n.object_id, n.object_name, n.attempt, n.gave_up_at`, func(g *givenUp) []any {
-		return []any{&g.key.kind, &g.repo, &g.key.sha, &g.key.id, &g.key.name, &g.key.attempt, &g.need, &g.origin,
-			&g.gaveUp, &g.lastRead, &g.canHold, &g.headOpen}
-	}, now)
-}
-
-func (s *RepairStep) noteGaveUp(ctx context.Context, now time.Time) error {
-	var all []givenUp
-	if err := s.underNeedsLimit(ctx, readOfGaveUp, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) (err error) {
-		all, err = givenUpObjects(ctx, tx, now)
-		return err
-	}); err != nil {
-		return err
-	}
+func (s *RepairStep) noteGaveUp(ctx context.Context, search *needSearch, now time.Time) error {
 	s.mu.Lock()
-	seen, primed := s.seen, s.primed
+	before, beforeWhole := s.given, s.givenWhole
 	s.mu.Unlock()
-	counts := map[[2]bool]int64{}
-	current := map[giveUpKey]bool{}
-	var fresh []givenUp
-	for _, g := range all {
-		g.key.repo = strings.ToLower(g.repo)
-		counts[[2]bool{g.canHold, g.headOpen}]++
-		current[g.key] = true
-		isNew := !seen[g.key]
-		if !primed {
-			isNew = now.Sub(latest(g.gaveUp, g.lastRead)) < giveUpAfter
+	given, givenWhole, seen := map[HeadRef][]givenUp{}, []givenUp(nil), map[giveUpKey]bool{}
+	for ref, all := range before {
+		for _, g := range all {
+			seen[g.key] = true
 		}
-		if isNew {
+		if !search.compared || search.left[ref] {
+			given[ref] = all
+		}
+	}
+	for _, g := range beforeWhole {
+		seen[g.key] = true
+	}
+	if !search.wholeRead {
+		givenWhole = beforeWhole
+	}
+	for _, n := range search.rows {
+		if n.gaveUp == nil || n.gaveUp.After(now) {
+			continue
+		}
+		o := n.object
+		g := givenUp{key: giveUpKey{kind: o.Kind, repo: strings.ToLower(o.Repo), sha: o.HeadSHA, id: o.ID, name: o.Name, attempt: int32(o.Attempt)},
+			repo: o.Repo, need: n.need, origin: n.origin, gaveUp: *n.gaveUp, lastRead: *n.lastRead, canHold: n.canHold, headOpen: n.headOpen}
+		if ref := (HeadRef{Repo: g.key.repo, SHA: g.key.sha}); isReadWhole(n.need) {
+			givenWhole = append(givenWhole, g)
+		} else {
+			given[ref] = append(given[ref], g)
+		}
+	}
+	first := map[giveUpKey]givenUp{}
+	for _, g := range slices.Concat(slices.Concat(slices.Collect(maps.Values(given))...), givenWhole) {
+		if held, ok := first[g.key]; !ok || g.gaveUp.Before(held.gaveUp) {
+			first[g.key] = g
+		}
+	}
+	counts := map[[2]bool]int64{}
+	var fresh []givenUp
+	for _, g := range first {
+		counts[[2]bool{g.canHold, g.headOpen}]++
+		if !seen[g.key] && now.Sub(latest(g.gaveUp, g.lastRead)) < giveUpAfter {
 			fresh = append(fresh, g)
 		}
 	}
+	slices.SortFunc(fresh, func(a, b givenUp) int {
+		return cmp.Or(a.gaveUp.Compare(b.gaveUp), strings.Compare(fmt.Sprint(a.key), fmt.Sprint(b.key)))
+	})
 	s.setGaveUp(counts)
-	type head struct{ repo, sha string }
-	var heads []head
+	var heads []HeadRef
 	for _, g := range fresh {
-		if h := (head{g.key.repo, g.key.sha}); !slices.Contains(heads, h) {
+		if h := (HeadRef{Repo: g.key.repo, SHA: g.key.sha}); !slices.Contains(heads, h) {
 			heads = append(heads, h)
 		}
 	}
 	for _, h := range heads {
-		if err := oweHead(ctx, s.Pool, h.repo, h.sha); err != nil {
+		if err := oweHead(ctx, s.Pool, h.Repo, h.SHA); err != nil {
 			return err
 		}
 	}
@@ -101,7 +109,7 @@ func (s *RepairStep) noteGaveUp(ctx context.Context, now time.Time) error {
 			"gave_up_at", g.gaveUp, "can_hold", g.canHold, "head_open", g.headOpen)
 	}
 	s.mu.Lock()
-	s.seen, s.primed = current, true
+	s.given, s.givenWhole = given, givenWhole
 	s.mu.Unlock()
 	return nil
 }

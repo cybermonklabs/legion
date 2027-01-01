@@ -10,7 +10,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -327,8 +327,7 @@ func TestAFrameHidesTheActAndOriginOfABrokerTokensWriter(t *testing.T) {
 		if act == nil || act.Session != apitest.BrokerTestSession || !act.SessionProven || stored.Payload.Answer == nil || !reflect.DeepEqual(stored.Payload.Answer.Act, act) {
 			t.Fatalf("UNKNOWN: the stored answer has the act %+v and the answer %+v; want the session that the broker proved in both", act, stored.Payload.Answer)
 		}
-		hidden, answer := *act, *stored.Payload.Answer
-		hidden.Session, hidden.SessionProven = contracts.DispatchHiddenWorkflowActorID, false
+		hidden, answer := model.ActorAct{Session: contracts.DispatchHiddenWorkflowActorID}, *stored.Payload.Answer
 		answer.Act = &hidden
 		want := stored
 		want.Actor.Act, want.Payload.Answer = &hidden, &answer

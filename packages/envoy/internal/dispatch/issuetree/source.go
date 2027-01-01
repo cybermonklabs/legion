@@ -226,7 +226,7 @@ func (s *StoreSource) Documents(ctx context.Context) (*displaymodel.IssueTreeDoc
 			roles.Verification = &doc.ArtifactID
 		case role == "plan" || doc.Slug == "plan-md":
 			roles.Plan = &doc.ArtifactID
-		case role == "decisions" || doc.Slug == "decisions-md":
+		case role == "decisions" || doc.Slug == refs.RetiredDecisionsSlug:
 		default:
 			list = append(list, doc)
 		}
@@ -239,12 +239,13 @@ var treeIndexOwed = `with behind as materialized (
 	from artifacts a where a.issue_key=$1 and a.kind='doc' and ` + visibleDocumentWith("a", "$2", "$3") + ` and ` + refs.BlockIndexBehind("a.id") + `
 )
 select ` + refs.IndexOwed(`(
-	select * from behind where $4='issue' or behind.ref_key=split_part($5,'#',1) or `+refs.MayHoldBlocks("behind.id", "array['check']")+`
+	select * from behind where $4='issue' or behind.ref_key=split_part($5,'#',1) or `+refs.MayHoldBlocks("behind.id", "array['check','requirement']")+`
 )`)
 
 // IndexOwed names the documents that the branch at position draws blocks from, or their counts, and
 // whose newest version the block index does not hold yet. Beside the branch's own document those are
-// the documents with checks, because a check stands under the requirement that it serves.
+// the documents with checks or requirements, because a check stands under a requirement only
+// while it serves no other one.
 func (s *StoreSource) IndexOwed(ctx context.Context, position Position) (*displaymodel.IndexOwed, error) {
 	switch position.Kind {
 	case "issue", "artifact", "block":
@@ -271,7 +272,7 @@ func visibleDocument(a string) string {
 
 var typedBlock = `(` + store.QuoteLiterals(refs.IssueTreeBlockTypes) + `)`
 
-const roleDocument = `(a.is_primary or coalesce(a.role,'') in ('verification','plan','decisions') or a.slug in ('verification-md','plan-md','decisions-md'))`
+const roleDocument = `(a.is_primary or coalesce(a.role,'') in ('verification','plan','decisions') or a.slug in ('verification-md','plan-md','` + refs.RetiredDecisionsSlug + `'))`
 
 func eligibleBlock(alias, actor string) string {
 	return fmt.Sprintf("octet_length(%s.node_id)<=%d and ", alias, graphstore.MaxAddressBytes) +

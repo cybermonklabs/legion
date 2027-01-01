@@ -22,24 +22,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 )
 
-func answerTypes(route core.ApiRoute) map[reflect.Type]bool {
+func answersAny(route core.ApiRoute, types ...reflect.Type) bool {
 	shape := route.ShapeForAPI()
-	reached := map[reflect.Type]bool{}
-	for _, answer := range append([]core.RouteAnswer{{Body: shape.Response}}, shape.Also...) {
-		if answer.Body != nil {
-			openAPIReach(reflect.TypeOf(answer.Body), reached, nil)
+	for _, answer := range append([]routing.StatusBody{{Body: shape.Response}}, shape.Also...) {
+		if answer.Body == nil {
+			continue
+		}
+		reached := typesReachedFrom(reflect.TypeOf(answer.Body))
+		if slices.ContainsFunc(types, func(wanted reflect.Type) bool { return reached[wanted] }) {
+			return true
 		}
 	}
-	return reached
+	return false
 }
 
 func answersDeliveries(route core.ApiRoute) bool {
-	types := answerTypes(route)
-	return types[reflect.TypeFor[model.CommentDelivery]()] || types[reflect.TypeFor[model.MessageDelivery]()] ||
-		types[reflect.TypeFor[conversations.AcceptedDelivery]()] || types[reflect.TypeFor[model.Mention]()]
+	return answersAny(route, reflect.TypeFor[model.CommentDelivery](), reflect.TypeFor[model.MessageDelivery](),
+		reflect.TypeFor[conversations.AcceptedDelivery](), reflect.TypeFor[model.Mention]())
 }
 
 func (s *server) hidesRows(ctx context.Context) bool {

@@ -1487,6 +1487,23 @@ test.each([
   }
 });
 
+test.each(["Alt", "Control", "Meta"])(
+  "an arrow with %s walks the rows of the open list as the arrow alone does",
+  async (modifier) => {
+    const user = userEvent.setup();
+    const view = render(<SingleHost initial="docs" options={["api", "docs", "frontend"]} />);
+    try {
+      await user.click(screen.getByRole("button", { name: pickNamed("Epic") }));
+      await user.keyboard(`{${modifier}>}{ArrowDown}{/${modifier}}`);
+      openedAsClicked("frontend");
+      await user.keyboard(`{${modifier}>}{ArrowUp}{/${modifier}}`);
+      openedAsClicked("docs");
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
 test("a character typed on the closed trigger opens the list with it in the search, the options narrowed by it", async () => {
   const user = userEvent.setup();
   const queries: string[] = [];

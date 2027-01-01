@@ -110,6 +110,9 @@ func TestABasePushEnablesReadsOnlyForSubscribedPullRequestsOnThatBase(t *testing
 	if err := l.Observe(context.Background(), "push", push); err != nil {
 		t.Fatal(err)
 	}
+	if err := l.WorkPushes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	for p, want := range map[PullRequest]bool{onMain: true, onRelease: false, closed: false, gone: false} {
 		r, _ := readRecord(t, b, p)
 		if due := r.Due(l.now()); due != want {
@@ -141,7 +144,8 @@ func TestTheRecordDecidesOneEventForEachConfirmedHead(t *testing.T) {
 	if !r.Apply(answer("h1", Conflicting, 1), t0.Add(140*time.Second)) || r.Pending == nil || r.Standing == nil {
 		t.Fatalf("two CONFLICTING reads a minute apart decided no event: %+v", r)
 	}
-	r.Published("h1", []string{"s1"})
+	r.Published("h1")
+	r.recordDelivery("h1", "s1")
 	r.Owe("")
 	if r.Apply(answer("h1", Conflicting, 2), t0.Add(10*time.Minute)) || r.Pending != nil {
 		t.Fatalf("a told head was decided again: %+v", r)
@@ -375,6 +379,7 @@ func TestASubscriptionNamesAPullRequestByItsNumber(t *testing.T) {
 		"notifications.github.>":                                        false,
 		"notifications.github.cybermonklabs.legion.pr.06058.>":          false,
 		"notifications.github.*.legion.pr.6058.>":                       false,
+		"notifications.github.cybermonklabs.legion\x01.pr.6058.>":       false,
 	} {
 		p, ok := NamesPullRequest(pattern)
 		if ok != want || (ok && p != testPR) {

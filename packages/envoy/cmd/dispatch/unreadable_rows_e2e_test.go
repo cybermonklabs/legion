@@ -23,7 +23,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -466,14 +467,6 @@ var unreadableLiveProcessOwn = []string{"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOM
 
 func unreadableLiveSameCredentials(t *testing.T, served, hooked *dispatchProcess) {
 	t.Helper()
-	environment := func(process *dispatchProcess) map[string]string {
-		held := map[string]string{}
-		for _, entry := range process.Cmd.Env {
-			name, value, _ := strings.Cut(entry, "=")
-			held[name] = value
-		}
-		return held
-	}
 	servedSum, hookedSum := liveProgramSum(t, served), liveProgramSum(t, hooked)
 	t.Logf("the pair-serving head: pid %d, binary %s, sha256 %s, port %d, database %s",
 		served.Cmd.Process.Pid, served.Cmd.Path, servedSum, served.port, served.database)
@@ -485,7 +478,7 @@ func unreadableLiveSameCredentials(t *testing.T, served, hooked *dispatchProcess
 		t.Errorf("the pair-serving head is built with tags %q and\n%s\nand the read-check process with tags %q and\n%s\nwant one source and the tag testhooks at the read-check process alone",
 			servedTags, servedBuild, hookedTags, hookedBuild)
 	}
-	servedEnv, hookedEnv := environment(served), environment(hooked)
+	servedEnv, hookedEnv := environmentMap(served.Cmd.Env), environmentMap(hooked.Cmd.Env)
 	names := map[string]bool{}
 	for name := range servedEnv {
 		names[name] = true
@@ -598,7 +591,7 @@ var unreadableLiveReadCheckKinds = map[unreadableLiveKind]string{
 func (l *unreadableLiveServer) askReadCheck(t *testing.T, process *dispatchProcess, caller unreadableLiveCaller, kind unreadableLiveKind, id string) serviceDescReply {
 	t.Helper()
 	path := "/api/v2/_test/read-check/" + unreadableLiveReadCheckKinds[kind] + "/" + id
-	return capabilityLiveSend(t, l.client, process, caller.credential, http.MethodGet, path, "", "")
+	return liveSend(t, l.client, process, caller.credential, http.MethodGet, path, "", "")
 }
 
 func (l *unreadableLiveServer) requireNoHooks(t *testing.T) {
@@ -636,7 +629,7 @@ func (l *unreadableLiveServer) send(t *testing.T, caller unreadableLiveCaller, r
 	if route.version() == "/api/v2" || caller.approveOnly {
 		key = "unreadable-rows-" + e2eRandom(t)
 	}
-	reply := capabilityLiveSend(t, l.client, l.server.process, credential, route.method, strings.Replace(route.path, "{id}", id, 1), key, body)
+	reply := liveSend(t, l.client, l.server.process, credential, route.method, strings.Replace(route.path, "{id}", id, 1), key, body)
 	answer := unreadableLiveAnswer{status: reply.status, body: strings.ReplaceAll(string(reply.body), id, "{id}")}
 	if reply.status >= http.StatusBadRequest {
 		answer.code = errorCodeOf(answer.body)
@@ -1153,16 +1146,16 @@ func unreadableLiveDelegatedResolution(t *testing.T, servers [2]*unreadableLiveS
 		}
 		unreadableLiveChange(t, live.server, "the delegated person's private-project access grant",
 			`insert into project_access (project_key, principal_kind, principal, added_by) values ($1, 'person', $2, $3::jsonb)`,
-			capabilityLiveProject, e2ePerson, `{"kind":"user","id":"`+unreadableLiveOwner+`"}`)
+			liveProject, e2ePerson, `{"kind":"user","id":"`+unreadableLiveOwner+`"}`)
 		defer unreadableLiveChange(t, live.server, "removing the delegated person's private-project access grant",
 			`delete from project_access where project_key = $1 and principal_kind = 'person' and principal = $2`,
-			capabilityLiveProject, e2ePerson)
+			liveProject, e2ePerson)
 	}
 	var issues, ids [2]string
 	var original [2]model.Actor
 	for i, live := range servers {
-		created := capabilityLiveSend(t, live.client, live.server.process, browsers[i].credential, http.MethodPost, "/api/v1/issues", "",
-			unreadableJSON(t, map[string]any{"project": capabilityLiveProject, "title": "A delegated resolution's fresh issue", "spec": unreadableLiveSpec, "force": true}))
+		created := liveSend(t, live.client, live.server.process, browsers[i].credential, http.MethodPost, "/api/v1/issues", "",
+			unreadableJSON(t, map[string]any{"project": liveProject, "title": "A delegated resolution's fresh issue", "spec": unreadableLiveSpec, "force": true}))
 		created.require(t, http.StatusCreated, "")
 		issue := openAPILiveJSON[struct {
 			Key string `json:"key"`
@@ -1170,7 +1163,7 @@ func unreadableLiveDelegatedResolution(t *testing.T, servers [2]*unreadableLiveS
 		if issue.Key == "" {
 			t.Fatalf("%s: supported issue creation answered no key", live.name)
 		}
-		created = capabilityLiveSend(t, live.client, live.server.process, browsers[i].credential, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", "",
+		created = liveSend(t, live.client, live.server.process, browsers[i].credential, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", "",
 			`{"body":"A fresh unresolved comment for the original delegated resolver."}`)
 		created.require(t, http.StatusCreated, "")
 		comment := openAPILiveJSON[model.Comment](t, created)
@@ -1196,7 +1189,7 @@ func unreadableLiveDelegatedResolution(t *testing.T, servers [2]*unreadableLiveS
 		if route.version() == "/api/v2" {
 			key = "unreadable-rows-" + e2eRandom(t)
 		}
-		reply := capabilityLiveSend(t, live.client, live.server.process, callers[i].credential, route.method,
+		reply := liveSend(t, live.client, live.server.process, callers[i].credential, route.method,
 			strings.Replace(route.path, "{id}", ids[i], 1), key, route.body)
 		reply.require(t, http.StatusOK, "")
 		comment := openAPILiveJSON[model.Comment](t, reply)
@@ -1243,7 +1236,7 @@ func (l *unreadableLiveServer) delegatedResolutionState(t *testing.T, id, issue 
 		t.Fatal(err)
 	}
 	if state.ID != id || state.IssueKey == nil || *state.IssueKey != issue || state.ArtifactID != nil ||
-		state.Project != capabilityLiveProject || state.Visibility != "private" || state.Owner != unreadableLiveOwner ||
+		state.Project != liveProject || state.Visibility != "private" || state.Owner != unreadableLiveOwner ||
 		state.Author.Kind != "user" || state.Author.ID != e2ePerson {
 		t.Fatalf("%s: the stored row is not the browser's supported own-private-project issue comment: %s", l.name, raw)
 	}
@@ -1252,9 +1245,9 @@ func (l *unreadableLiveServer) delegatedResolutionState(t *testing.T, id, issue 
 
 func requireUnreadableDelegatedResolver(t *testing.T, actor *model.Actor) {
 	t.Helper()
-	if actor == nil || actor.Kind != "session" || actor.ID != "capability-checks-delegated-session" || !actor.Proven ||
-		actor.Owner == nil || *actor.Owner != e2ePerson || actor.Service != nil || actor.Project == nil || *actor.Project != capabilityLiveProject ||
-		actor.Act == nil || actor.Act.Session != ciphertoken.LegionDaemonSessionPrefix+capabilityLiveProject || !actor.Act.SessionProven ||
+	if actor == nil || actor.Kind != "session" || actor.ID != "live-delegated-session" || !actor.Proven ||
+		actor.Owner == nil || *actor.Owner != e2ePerson || actor.Service != nil || actor.Project == nil || *actor.Project != liveProject ||
+		actor.Act == nil || actor.Act.Session != cipheroauth.LegionDaemonSessionPrefix+liveProject || !actor.Act.SessionProven ||
 		actor.Act.TokenID != "" || len(actor.Act.Scopes) != 0 {
 		t.Fatalf("the resolver must be the original proven delegated session with its daemon act: %+v", actor)
 	}
@@ -1276,7 +1269,7 @@ func unreadableLiveFixtures(t *testing.T, rig *e2eRig, client *http.Client, name
 		unreadableLiveRestricted)
 	live.write(t, "project "+unreadableLivePublic, "/api/v1/projects",
 		map[string]any{"key": unreadableLivePublic, "name": "Readable rows", "default_assignee": e2ePerson}, nil)
-	private, spec := live.issue(t, capabilityLiveProject, "The rows a caller may not read", "", true)
+	private, spec := live.issue(t, liveProject, "The rows a caller may not read", "", true)
 	live.issueRows(t, live.hidden, private, spec, "project-hidden")
 	child, _ := live.issue(t, unreadableLivePublic, "A child whose check is its private parent's", private, false)
 	own, _ := live.result(t, private)
@@ -1297,8 +1290,8 @@ func unreadableLiveFixtures(t *testing.T, rig *e2eRig, client *http.Client, name
 		live.hidden[kind] = append(live.hidden[kind], rows...)
 	}
 	live.noParty = live.noPartyRows(t, rig)
-	server.exec(t, "project "+capabilityLiveProject+" made private",
-		`update projects set visibility = 'private', owner = $2 where key = $1`, capabilityLiveProject, unreadableLiveOwner)
+	server.exec(t, "project "+liveProject+" made private",
+		`update projects set visibility = 'private', owner = $2 where key = $1`, liveProject, unreadableLiveOwner)
 	live.readable, _ = live.issue(t, unreadableLivePublic, "The rows every caller reads", "", true)
 	return live
 }
@@ -1306,23 +1299,23 @@ func unreadableLiveFixtures(t *testing.T, rig *e2eRig, client *http.Client, name
 func unreadableLiveCallers(t *testing.T, rig *e2eRig, credentials []openAPILiveCredential) []unreadableLiveCaller {
 	t.Helper()
 	return []unreadableLiveCaller{
-		{name: "browser", credential: capabilityLiveCredential(t, credentials, "browser"), reads: true},
-		{name: "personal token", credential: capabilityLiveCredential(t, credentials, "writing-personal"), acting: true, reads: true},
-		{name: "project-scoped token", credential: capabilityLiveProjectScoped(rig), scoped: true, reads: true},
+		{name: "browser", credential: liveCredentialNamed(t, credentials, "browser"), reads: true},
+		{name: "personal token", credential: liveCredentialNamed(t, credentials, "writing-personal"), acting: true, reads: true},
+		{name: "project-scoped token", credential: liveProjectScoped(rig), scoped: true, reads: true},
 		{name: "restricted member's project-scoped token", scoped: true, restricted: true, credential: unreadableLiveBroker(rig,
 			"unreadable-rows-restricted-scoped", "unreadable-rows-restricted-scoped-session", unreadableLiveRestricted,
-			ciphertoken.ProjectScopeNamed, unreadableLivePublic)},
-		{name: "delegated token", credential: capabilityLiveDelegated(rig), delegated: true, reads: true},
-		{name: "approve-only token", credential: capabilityLiveCredential(t, credentials, "approve-only"), approveOnly: true, reads: true},
+			cipheroauth.ProjectScopeNamed, unreadableLivePublic)},
+		{name: "delegated token", credential: liveDelegated(rig), delegated: true, reads: true},
+		{name: "approve-only token", credential: liveCredentialNamed(t, credentials, "approve-only"), approveOnly: true, reads: true},
 		{name: "restricted member's token", restricted: true, credential: unreadableLiveBroker(rig,
-			"unreadable-rows-restricted", "unreadable-rows-restricted-session", unreadableLiveRestricted, ciphertoken.ProjectScopePerson, "")},
+			"unreadable-rows-restricted", "unreadable-rows-restricted-session", unreadableLiveRestricted, cipheroauth.ProjectScopePerson, "")},
 	}
 }
 
 func unreadableLiveBroker(rig *e2eRig, token, session, person, projectScope, project string) openAPILiveCredential {
 	answer := ciphertoken.Introspection{
 		Active: true, Session: session, Person: person, ProjectScope: projectScope, Scope: "dispatch.write",
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: rig.agent.JKT(),
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID, Thumbprint: rig.agent.JKT(),
 	}
 	if project != "" {
 		answer.Projects = []string{project}
@@ -1334,7 +1327,7 @@ func unreadableLiveBroker(rig *e2eRig, token, session, person, projectScope, pro
 }
 
 func unreadableLiveOwnerToken(rig *e2eRig) openAPILiveCredential {
-	return unreadableLiveBroker(rig, "unreadable-rows-owner", "unreadable-rows-owner-session", unreadableLiveOwner, ciphertoken.ProjectScopePerson, "")
+	return unreadableLiveBroker(rig, "unreadable-rows-owner", "unreadable-rows-owner-session", unreadableLiveOwner, cipheroauth.ProjectScopePerson, "")
 }
 
 func (l *unreadableLiveServer) issueRows(t *testing.T, rows map[unreadableLiveKind][]unreadableLiveRow, issue, spec, relationship string) {
@@ -1353,7 +1346,7 @@ func (l *unreadableLiveServer) conversationRows(t *testing.T, rig *e2eRig) map[u
 	agent := openAPILiveCredential{name: "shared agent", headers: func(*testing.T, string, string) http.Header {
 		return http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}}
 	}}
-	sweep := unreadableLiveBroker(rig, "unreadable-rows-sweep", unreadableLiveSweep, unreadableLiveOwner, ciphertoken.ProjectScopeNamed, capabilityLiveProject)
+	sweep := unreadableLiveBroker(rig, "unreadable-rows-sweep", unreadableLiveSweep, unreadableLiveOwner, cipheroauth.ProjectScopeNamed, liveProject)
 	rows := map[unreadableLiveKind][]unreadableLiveRow{}
 	for _, conversation := range []struct {
 		session, comment, ask, what, relationship string
@@ -1362,7 +1355,7 @@ func (l *unreadableLiveServer) conversationRows(t *testing.T, rig *e2eRig) map[u
 	}{
 		{unreadableLiveStranger, unreadableLiveFileComment, unreadableLiveFileAsk, "session " + unreadableLiveStranger, "conversation-credentialless-session", agent, true},
 		{unreadableLiveSweep, unreadableLiveSweepComment, unreadableLiveSweepAsk,
-			"session " + unreadableLiveSweep + ", whose credential names " + capabilityLiveProject + ",", "conversation-project-scoped-sweep", sweep, false},
+			"session " + unreadableLiveSweep + ", whose credential names " + liveProject + ",", "conversation-project-scoped-sweep", sweep, false},
 	} {
 		message := l.direct(t, rig, conversation.session)
 		file := l.conversationFile(t, conversation.session, conversation.uploader, conversation.namesActor)
@@ -1380,7 +1373,7 @@ func (l *unreadableLiveServer) conversationRows(t *testing.T, rig *e2eRig) map[u
 			name: "the question on " + files, relationship: conversation.relationship, id: conversation.ask, author: conversation.session, askKind: "question"})
 	}
 	l.server.exec(t, "the project of session "+unreadableLiveStranger,
-		`insert into session_projects (session_id, project_key) values ($1, $2)`, unreadableLiveStranger, capabilityLiveProject)
+		`insert into session_projects (session_id, project_key) values ($1, $2)`, unreadableLiveStranger, liveProject)
 	return rows
 }
 
@@ -1405,7 +1398,7 @@ func (l *unreadableLiveServer) noPartyRows(t *testing.T, rig *e2eRig) [2]unreada
 
 func (l *unreadableLiveServer) direct(t *testing.T, rig *e2eRig, session string) string {
 	t.Helper()
-	sent := capabilityLiveSend(t, l.client, l.server.process, unreadableLiveOwnerToken(rig), http.MethodPost, "/api/v1/agents/"+session+"/messages", "",
+	sent := liveSend(t, l.client, l.server.process, unreadableLiveOwnerToken(rig), http.MethodPost, "/api/v1/agents/"+session+"/messages", "",
 		`{"body":"A direct message of the unreadable rows check.","delivery":"steer"}`)
 	sent.require(t, http.StatusCreated, "")
 	message := openAPILiveJSON[struct{ ID string }](t, sent)

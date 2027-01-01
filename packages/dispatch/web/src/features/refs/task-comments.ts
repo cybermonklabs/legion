@@ -1,10 +1,9 @@
+import type { DisplayTree } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import {
   isTaskFormCommentParagraph,
   TASK_FORM_COMMENT,
 } from "@legion/proof-editor/task-form-comment";
-
-import type { DisplayTree } from "../../api/types";
 
 export type TaskCommentScope =
   | { readonly kind: "whole" }
@@ -12,6 +11,23 @@ export type TaskCommentScope =
       readonly kind: "cut";
       readonly eligible: readonly number[];
     };
+
+declare global {
+  const __DISPATCH_TEST_HOOKS__: boolean | undefined;
+
+  interface Window {
+    __taskDrawingProbe?: (
+      name:
+        | "paintInlineMarkdown"
+        | "paintBlock"
+        | "replaceBlockInSlices"
+        | "buildBlockInSlices"
+        | "plainLines",
+      doc: ProseMirrorNode,
+      scope: TaskCommentScope
+    ) => void;
+  }
+}
 
 export const WHOLE_TEXT: TaskCommentScope = Object.freeze({ kind: "whole" });
 

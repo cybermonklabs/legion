@@ -43,7 +43,13 @@ export {
   DISPLAY_HIGHLIGHT_MARK,
   type DisplaySchemaOptions,
 } from "./proof-schema";
-export { type QuoteAnchor, quoteAnchor } from "./quote-anchor";
+export {
+  type BlockQuoteRange,
+  blockQuoteRange,
+  type QuoteAnchor,
+  quoteAnchor,
+} from "./quote-anchor";
+export { activateOnTouch, documentQuoteRange } from "./quote-selection";
 export type {
   EditorReferences,
   OfferedReference,

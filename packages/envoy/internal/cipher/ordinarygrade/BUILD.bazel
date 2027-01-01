@@ -30,4 +30,5 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":ordinarygrade"],
+    deps = ["//packages/envoy/roundtrip"],
 )

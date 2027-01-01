@@ -281,12 +281,13 @@ type IssueTreeAnswer struct {
 // IssueTreeResolution is the close of an ask that no answer ended: the kind of close its writer
 // chose (resolved, retracted or declined), the reason they gave, who wrote it and when. An ask
 // carries it in place of an answer, and an ask that is neither answered nor closed carries
-// neither.
+// neither. Under `Dispatch-Trees: 1`, ReasonTree holds the reason's display tree.
 type IssueTreeResolution struct {
-	Kind   string      `json:"kind"`
-	Reason string      `json:"reason"`
-	By     model.Actor `json:"by"`
-	At     time.Time   `json:"at"`
+	Kind       string      `json:"kind"`
+	Reason     string      `json:"reason"`
+	ReasonTree DisplayTree `json:"reason_tree,omitempty"`
+	By         model.Actor `json:"by"`
+	At         time.Time   `json:"at"`
 }
 
 // IssueTreeParent is the node a node of a tree read stands under, named so a page can draw it in
@@ -312,7 +313,7 @@ type IssueTreeTuple struct {
 }
 
 // IssueTreeDocument is where a node of a document stands: the document's artifact id and slug,
-// and the node's position in the list GET /api/v1/artifacts/{id}/blocks answers for it.
+// and a position that rises from each block of the document to the next. It has gaps and is no index.
 type IssueTreeDocument struct {
 	ArtifactID string `json:"artifact_id"`
 	Slug       string `json:"slug"`

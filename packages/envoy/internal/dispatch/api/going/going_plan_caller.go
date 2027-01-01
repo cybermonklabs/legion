@@ -101,6 +101,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		return agentwire.CallAnswer{}, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	defer leave()
+	ctx = store.WithTurnClock(ctx)
 	for {
 		var busy time.Duration
 		answer, refusal := a.tryApprovedRow(ctx, request, admitted, final, &busy)
@@ -218,7 +219,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 			if l.Answer.Status == http.StatusFailedDependency {
 				return none, GoingAgentRefusal(apicode.AgentRowSkipped, "a required change did not land")
 			}
-			return l.Answer, nil
+			return backend.landedAnswer(l.Answer), nil
 		}
 		if sameRow || sameKey {
 			return denied("the row or the call key has already run")
@@ -272,7 +273,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	if !goingplan.SameSinceShown(row, before, *plan, landings) {
-		return none, a.refreshGoingRow(ctx, request, *plan, row.Number, before)
+		return none, a.refreshGoingRow(ctx, request, backend.viewer, *plan, row.Number, before)
 	}
 	if err := backend.Authorize(ctx, resolved.Change(), plan.Rows[:row.Number]); err != nil {
 		return unless(err, "the run's person can no longer make this change")
@@ -308,7 +309,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		}
 		mutation.Sequence = &issue.LastSeq
 	}
-	mutation.Keep = func(ctx context.Context, tx pgx.Tx, effect *goingplan.Effect, status int) error {
+	mutation.Keep = func(ctx context.Context, tx pgx.Tx, kept core.GoingKept) error {
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
 		}
@@ -332,13 +333,12 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
 		}
-		kept := landing
-		kept.Answer = goingLandedAnswer(status, effect)
-		if mutation.AnswerBody != nil {
-			kept.Answer.Body = mutation.AnswerBody
+		landed := landing
+		landed.Answer, landed.Effect = goingLandedAnswer(kept.Status, kept.Effect), kept.Effect
+		if kept.Body != nil {
+			landed.Answer.Body = kept.Body
 		}
-		kept.Effect = effect
-		return goingplan.KeepLanding(ctx, tx, request.Run, kept, "done")
+		return goingplan.KeepLanding(ctx, tx, request.Run, landed, "done")
 	}
 	answer, code, wait := Of(a.S).ServeGoingWrite(core.WithoutAuthTime(ctx), caller, calls[0], mutation)
 	if wait > 0 {
@@ -367,7 +367,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		var refused goingplan.Refusal
 		switch {
 		case err == nil && (!documentConflict || !goingplan.SameBefore(row.Observation, fresh)):
-			return none, a.refreshGoingRow(ctx, request, *plan, row.Number, fresh)
+			return none, a.refreshGoingRow(ctx, request, reader.viewer, *plan, row.Number, fresh)
 		case err != nil && (!documentConflict || !errors.As(err, &refused)):
 			return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 		}
@@ -454,7 +454,7 @@ func (a *AgentListener) finishGoingCall(ctx context.Context, req agentwire.CallR
 	return tx.Commit(ctx)
 }
 
-func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallRequest, plan goingplan.Plan, index int, before goingplan.Observation) *apirefusal.AgentRefusal {
+func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallRequest, seen model.Viewer, plan goingplan.Plan, index int, before goingplan.Observation) *apirefusal.AgentRefusal {
 	tx, err := a.S.Begin(ctx)
 	if err != nil {
 		return Of(a.S).GoingWorkerError(agentwire.CallCall, req.Run, err)
@@ -475,10 +475,18 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 	if err == nil {
 		err = goingrun.PlanFrame(ctx, tx, req.Run, plan.Number, plan.State)
 	}
+	var row []byte
 	if err == nil {
-		if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
+		row, err = json.Marshal(plan.Rows[index])
+	}
+	if err == nil {
+		caller, refusal := a.authorizeCallOn(ctx, tx, req, true)
+		if refusal != nil {
 			return refusal
 		}
+		err = goingrun.NoteSources(ctx, tx, req.Run, req.LeaseToken, caller.Actor, seen, sourcesShownIn(row))
+	}
+	if err == nil {
 		err = goingrun.ResumePlan(ctx, tx, req.Run, "waiting")
 	}
 	if err == nil {
