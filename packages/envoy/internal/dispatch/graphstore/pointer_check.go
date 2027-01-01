@@ -463,16 +463,6 @@ func (e pointerEnds) checkEndKinds(rule *pointerRule, tuple *Tuple) error {
 	return nil
 }
 
-// CheckTupleEnds checks a pointer tuple's endpoint kinds against pointerRules without reading the
-// database; rules that require a stored block type are skipped.
-func CheckTupleEnds(tuple Tuple) error {
-	rule := pointerRuleOf(tuple.Kind, tuple.FromKind)
-	if rule == nil || typesBlocks(rule.from) || typesBlocks(rule.to) {
-		return nil
-	}
-	return pointerEnds{}.checkEndKinds(rule, &tuple)
-}
-
 func (e pointerEnds) acrossProjects(rule *pointerRule, tuple *Tuple, near, far string) error {
 	foreign := e.keyedFar(rule, tuple, " of project "+far)
 	return &InvalidPointerError{
