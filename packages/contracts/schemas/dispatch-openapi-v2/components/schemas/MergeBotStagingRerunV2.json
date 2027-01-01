@@ -1,0 +1,50 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "advanced": {
+      "type": "boolean"
+    },
+    "attempt": {
+      "type": "integer"
+    },
+    "commit": {
+      "type": "string"
+    },
+    "completed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "intended_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "requested_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "rerun_attempt": {
+      "type": "integer"
+    },
+    "run": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "run",
+    "attempt",
+    "commit",
+    "intended_at",
+    "requested_at",
+    "rerun_attempt",
+    "advanced",
+    "completed_at"
+  ],
+  "type": "object"
+}

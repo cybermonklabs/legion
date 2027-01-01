@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "attempt": {
+      "type": "integer"
+    },
     "base_runs": {
       "items": {
         "$ref": "#/components/schemas/BaseRun"
@@ -38,6 +41,12 @@
     },
     "ref": {
       "type": "string"
+    },
+    "reruns": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotStagingRerunV2"
+      },
+      "type": "array"
     },
     "retry": {
       "items": {

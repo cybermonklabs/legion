@@ -42,19 +42,43 @@ type mergeBotStagingV2 struct {
 	MainRuns  []mergeBotMainRunV2       `json:"main_runs,omitzero" nullable:"false"`
 }
 
+// mergeBotStagingPushV2 is one push of a staging. Attempt and Reruns are given only to a read with
+// attempts=true, so a reader built before them, which refuses a member it does not know, reads the
+// answer without it unchanged. Attempt is the attempt of the push's run whose end the bot read, 0
+// before it read one; Reruns is each Actions run whose failed jobs the bot ran once more after the
+// push's checks failed (spec R5), absent for a push with none.
 type mergeBotStagingPushV2 struct {
-	N          int                   `json:"n"`
-	Ref        string                `json:"ref"`
-	Reason     string                `json:"reason" enum:"first,outside_cancel,runs_again,retry,second_run"`
-	IntendedAt time.Time             `json:"intended_at"`
-	SentAt     *time.Time            `json:"sent_at"`
-	Run        int64                 `json:"run"`
-	RunURL     string                `json:"run_url"`
-	Retry      []mergeBotRetryPairV2 `json:"retry" nullable:"false"`
-	BaseRuns   []mergebot.BaseRun    `json:"base_runs" nullable:"false"`
-	Build      *mergeBotBuildRunV2   `json:"build,omitempty"`
-	Named      []string              `json:"named,omitempty"`
-	NamedOf    int                   `json:"named_of,omitempty"`
+	N          int                      `json:"n"`
+	Ref        string                   `json:"ref"`
+	Reason     string                   `json:"reason" enum:"first,outside_cancel,runs_again,retry,second_run"`
+	IntendedAt time.Time                `json:"intended_at"`
+	SentAt     *time.Time               `json:"sent_at"`
+	Run        int64                    `json:"run"`
+	RunURL     string                   `json:"run_url"`
+	Retry      []mergeBotRetryPairV2    `json:"retry" nullable:"false"`
+	BaseRuns   []mergebot.BaseRun       `json:"base_runs" nullable:"false"`
+	Build      *mergeBotBuildRunV2      `json:"build,omitempty"`
+	Named      []string                 `json:"named,omitempty"`
+	NamedOf    int                      `json:"named_of,omitempty"`
+	Attempt    *int                     `json:"attempt,omitempty"`
+	Reruns     []mergeBotStagingRerunV2 `json:"reruns,omitempty"`
+}
+
+// mergeBotStagingRerunV2 is one Actions run whose failed jobs the bot ran once more at the staging
+// commit: Attempt is the failed attempt and RerunAttempt the newer one the bot read, 0 before it
+// read one. RequestedAt is when GitHub took the bot's rerun, null where the bot did not ask, as
+// where GitHub already held a newer attempt when the bot read the run again (Advanced): the entry
+// then names that attempt, which the bot read. CompletedAt is when the bot read the newer
+// attempt's end, null before.
+type mergeBotStagingRerunV2 struct {
+	Run          int64      `json:"run"`
+	Attempt      int        `json:"attempt"`
+	Commit       string     `json:"commit"`
+	IntendedAt   time.Time  `json:"intended_at"`
+	RequestedAt  *time.Time `json:"requested_at"`
+	RerunAttempt int        `json:"rerun_attempt"`
+	Advanced     bool       `json:"advanced"`
+	CompletedAt  *time.Time `json:"completed_at"`
 }
 
 type mergeBotMainRunV2 struct {
@@ -131,7 +155,8 @@ type mergeBotStagingLeftV2 struct {
 
 type mergeBotStagingQuery struct {
 	mergeBotDayQuery
-	By string `query:"by" enum:"started,ended" default:"started"`
+	By       string `query:"by" enum:"started,ended" default:"started"`
+	Attempts bool   `query:"attempts"`
 }
 
 func (s *Server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request, query mergeBotDayQuery) (repo string, day time.Time, viewer model.Viewer, ok bool) {
@@ -176,7 +201,7 @@ func (s *Server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	answer, err := mergeBotStagingDay(r.Context(), s.Deps.Store.Pool, s.Deps.MergeBot, viewer, repo, day, query.By == "ended", false)
+	answer, err := mergeBotStagingDay(r.Context(), s.Deps.Store.Pool, s.Deps.MergeBot, viewer, repo, day, query.By == "ended", query.Attempts)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -242,6 +267,10 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 			if push.Run != 0 {
 				p.RunURL = fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, push.Run)
 			}
+			if attempts {
+				attempt := push.Attempt
+				p.Attempt, p.Reruns = &attempt, mergeBotStagingRerunsOf(push.Reruns)
+			}
 			for k, pair := range push.Retry {
 				p.Retry[k] = mergeBotRetryPairV2{Target: pair.Target, Key: pair.Key}
 			}
@@ -304,6 +333,21 @@ func mergeBotDepartureVisible(viewer model.Viewer, l mergebot.StagingLeftTold, m
 		}
 	}
 	return true
+}
+
+func mergeBotStagingRerunsOf(reruns []mergebot.StagingRerun) []mergeBotStagingRerunV2 {
+	if len(reruns) == 0 {
+		return nil
+	}
+	out := make([]mergeBotStagingRerunV2, len(reruns))
+	for i, rerun := range reruns {
+		out[i] = mergeBotStagingRerunV2{
+			Run: rerun.Run, Attempt: rerun.Attempt, Commit: rerun.Commit, IntendedAt: rerun.IntendedAt.UTC(),
+			RequestedAt: mergeBotTime(rerun.RequestedAt), RerunAttempt: rerun.RerunAttempt, Advanced: rerun.Advanced,
+			CompletedAt: mergeBotTime(rerun.CompletedAt),
+		}
+	}
+	return out
 }
 
 func mergeBotTime(at time.Time) *time.Time {

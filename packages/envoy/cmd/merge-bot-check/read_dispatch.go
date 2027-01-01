@@ -43,20 +43,41 @@ type dispatchStagingMember struct {
 	Rank   int    `json:"rank"`
 }
 
+// A dispatchStagingPush's attempt and reruns are those the route gives to a read with
+// attempts=true, which dispatchDayRaw asks for. A recording made before them gives neither, so both
+// are optional: an absent attempt is unknown, not 0.
 type dispatchStagingPush struct {
 	closedObject
-	N          int                 `json:"n"`
-	Ref        string              `json:"ref"`
-	Reason     string              `json:"reason" enum:"first|outside_cancel|runs_again|retry|second_run"`
-	IntendedAt time.Time           `json:"intended_at"`
-	SentAt     *time.Time          `json:"sent_at"`
-	Run        int64               `json:"run"`
-	RunURL     string              `json:"run_url"`
-	Retry      []dispatchRetryPair `json:"retry"`
-	BaseRuns   []dispatchBaseRun   `json:"base_runs"`
-	Build      *dispatchBuildRun   `json:"build,omitempty"`
-	Named      []string            `json:"named,omitempty"`
-	NamedOf    int                 `json:"named_of,omitempty"`
+	N          int                    `json:"n"`
+	Ref        string                 `json:"ref"`
+	Reason     string                 `json:"reason" enum:"first|outside_cancel|runs_again|retry|second_run"`
+	IntendedAt time.Time              `json:"intended_at"`
+	SentAt     *time.Time             `json:"sent_at"`
+	Run        int64                  `json:"run"`
+	RunURL     string                 `json:"run_url"`
+	Retry      []dispatchRetryPair    `json:"retry"`
+	BaseRuns   []dispatchBaseRun      `json:"base_runs"`
+	Build      *dispatchBuildRun      `json:"build,omitempty"`
+	Named      []string               `json:"named,omitempty"`
+	NamedOf    int                    `json:"named_of,omitempty"`
+	Attempt    *int                   `json:"attempt,omitempty"`
+	Reruns     []dispatchStagingRerun `json:"reruns,omitempty"`
+}
+
+// A dispatchStagingRerun is one Actions run whose failed jobs the bot ran once more after a push's
+// checks failed: the failed attempt, and the newer attempt the bot read, 0 before it read one.
+// requested_at is null where the bot did not ask GitHub, as where GitHub already held the newer
+// attempt (advanced); completed_at is null before the bot read that attempt's end.
+type dispatchStagingRerun struct {
+	closedObject
+	Run          int64      `json:"run"`
+	Attempt      int        `json:"attempt"`
+	Commit       string     `json:"commit"`
+	IntendedAt   time.Time  `json:"intended_at"`
+	RequestedAt  *time.Time `json:"requested_at"`
+	RerunAttempt int        `json:"rerun_attempt"`
+	Advanced     bool       `json:"advanced"`
+	CompletedAt  *time.Time `json:"completed_at"`
 }
 
 type dispatchMainRun struct {
@@ -288,8 +309,15 @@ func (c *apiClient) dispatchRaw(ctx context.Context, path string, query url.Valu
 	return raw, err
 }
 
+// dispatchDayRaw reads a day route. It reads the staging route with attempts=true, so each push
+// gives its attempt and its reruns. A Dispatch before that parameter refuses it (400
+// QUERY_KEY_UNKNOWN), and so does the journal route, which is read without it.
 func (c *apiClient) dispatchDayRaw(ctx context.Context, path, repo, day string) (json.RawMessage, error) {
-	return c.dispatchRaw(ctx, "merge-bot/"+path, url.Values{"repo": {repo}, "day": {day}})
+	query := url.Values{"repo": {repo}, "day": {day}}
+	if path == "staging" {
+		query.Set("attempts", "true")
+	}
+	return c.dispatchRaw(ctx, "merge-bot/"+path, query)
 }
 
 func (c *apiClient) dispatchTargetReportsRaw(ctx context.Context, repo, commit string) (json.RawMessage, error) {

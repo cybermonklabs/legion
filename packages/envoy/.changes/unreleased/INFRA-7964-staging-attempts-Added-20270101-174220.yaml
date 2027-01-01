@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `GET /api/v2/merge-bot/staging` takes the optional boolean query parameter `attempts`. With `attempts=true`, each push gives `attempt`, the attempt of its run whose end the bot read (0 before it read one), and a push whose checks failed gives `reruns`: each Actions run whose failed jobs the bot ran once more at the staging commit, with `run`, `attempt` (the failed attempt), `commit`, `intended_at`, `requested_at` (null where the bot did not ask GitHub), `rerun_attempt` (the newer attempt the bot read, 0 before it read one), `advanced` (GitHub already held that newer attempt, so the bot read it and did not ask) and `completed_at` (null before the bot read that attempt's end).
+  Without `attempts=true` the response does not change, so a reader that refuses members it does not know still reads it.
+  The strict staging reader of `merge-bot-check` asks for `attempts=true` and reads both members, also from a recording without them. A Dispatch before this change refuses that read with 400 `QUERY_KEY_UNKNOWN`.
+time: 2027-01-01T17:42:20Z
+custom:
+  Issue: INFRA-7964

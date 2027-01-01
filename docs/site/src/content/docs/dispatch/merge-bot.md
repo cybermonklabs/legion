@@ -1359,6 +1359,12 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
   and comment links for an issue require access to that issue's project, even if the pull request
   claimed another issue when staging began. This does not redact retry target or key fields. The operator's
   `dispatch merge-bot-staging --repo acme/widgets --day 2026-12-07 --json` prints the wire answer.
+  With `attempts=true`, each push also gives `attempt`, the attempt of its run whose end the bot
+  read (0 before it read one), and a push whose checks failed gives `reruns`: each Actions run whose
+  failed jobs the bot ran once more at the staging commit, with both attempts. An entry's
+  `requested_at` is null where the bot did not ask GitHub, and `advanced` is true where GitHub
+  already held the newer attempt, which the bot then read. Without `attempts=true` no push gives
+  either member, so a reader that refuses members it does not know still reads the answer.
 - `GET /api/v2/merge-bot/journal` reads the merge journal: each row written, posted, confirmed,
   refused or whose failure was posted on that day, or a layer of which landed that day, and each
   unit row open at that day's start (written before it, and neither confirmed nor its failure
