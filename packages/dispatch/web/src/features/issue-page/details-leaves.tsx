@@ -197,10 +197,11 @@ export function Row({
         </div>
       )}
       <div
-        {...valueFocus}
-        className={`flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 outline-none [overflow-wrap:break-word] ${pageInkText}`}
+        {...(valueFocus === undefined
+          ? {}
+          : { ...valueFocus, style: { outline: "none" }, tabIndex: -1 })}
+        className={`flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 [overflow-wrap:break-word] ${pageInkText}`}
         ref={valueRef}
-        tabIndex={valueFocus === undefined ? undefined : -1}
       >
         {children}
       </div>
