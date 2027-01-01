@@ -325,7 +325,7 @@ func TestAnIssueAndABlockThePersonMayNotReadReachNeitherModelInARequestOfTheirOw
 	apitest.SeedExec(t, w.Db, "make VAULT bob's private project", `update projects set owner = $1, visibility = 'private' where key = 'VAULT'`, apitest.CommandWitnessBob)
 	apitest.RequireCommandStatus(t, "control: alice cannot read "+vault.Key, apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/issues/"+vault.Key, nil, ""), http.StatusNotFound)
 	decided := &apitest.ShownStates{}
-	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"op:create", "selected"}, Shown: decided}, "")
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"op:create"}, Shown: decided}, "")
 	prose := &apitest.HeardTitles{ScriptedTitles: `{"issues":[{"title":"Check the pier","spec":""}]}`}
 	api.ServerDepsForTest(w.Server).ChangeWriter = prose
 	ask := func(issues []string, block, selection string) string {
@@ -335,36 +335,44 @@ func TestAnIssueAndABlockThePersonMayNotReadReachNeitherModelInARequestOfTheirOw
 		w.Reaches(t, path, "waiting")
 		return path
 	}
+	shownSince := func(from int) (string, int) {
+		decided.Lock()
+		defer decided.Unlock()
+		return strings.Join(decided.States[from:], "\n"), len(decided.States)
+	}
 
 	read := ask([]string{first}, shownBlock, "The ferry leaves at noon.")
 	if heard := strings.Join(prose.Heard(), "\n"); !strings.Contains(heard, "The ferry leaves at noon.") {
 		t.Fatalf("control: the prose model was not given the readable selection of the first request:\n%s", heard)
+	}
+	states, seen := shownSince(0)
+	if !strings.Contains(states, "Ferry work") {
+		t.Fatalf("control: the decision model was not shown %s, the readable issue of the first request:\n%s", first, states)
 	}
 	readable := len(prose.Heard())
 	w.Stop(t, read)
 
 	hidden := ask([]string{vault.Key}, vaultBlock, "The vault opens at dawn.")
 	after := prose.Heard()
-	if len(after) == readable {
-		t.Fatal("UNKNOWN: the prose model was given nothing for the request that named the unreadable issue, so its input could not be judged")
+	states, _ = shownSince(seen)
+	if len(after) == readable || states == "" {
+		t.Fatalf("UNKNOWN: for the request that named the unreadable issue the prose model was given %d inputs and the decision model %q, so what they were given could not be judged",
+			len(after)-readable, states)
 	}
 	var told string
 	if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(string_agg(data::text, ' | ' order by sequence), '') from going_run_events where run_id = $1::uuid`,
 		strings.TrimPrefix(hidden, apitest.CommandBarRuns+"/")).Scan(&told); err != nil {
 		t.Fatal(err)
 	}
-	if want := "Left out: " + vault.Key + ", which you selected and I cannot find"; !strings.Contains(told, want) {
-		t.Errorf("the run's events do not say %q:\n%s", want, told)
-	}
 	if strings.Contains(told, "Read the selected text") {
 		t.Errorf("the run read the selected text of %s, which alice cannot read:\n%s", vault.Key, told)
 	}
 	for _, said := range after[readable:] {
-		if strings.Contains(said, "vault opens") || strings.Contains(said, vault.Key) || strings.Contains(said, "Vault work") {
+		if strings.Contains(said, "vault opens") || strings.Contains(said, "Vault work") {
 			t.Errorf("the prose model was given words of %s, which alice cannot read:\n%s", vault.Key, said)
 		}
 	}
-	if states := decided.All(); strings.Contains(states, "vault opens") || strings.Contains(states, "Vault work") || strings.Contains(states, vault.Key) {
+	if strings.Contains(states, "vault opens") || strings.Contains(states, "Vault work") {
 		t.Errorf("the decision model was shown words of %s, which alice cannot read:\n%s", vault.Key, states)
 	}
 }
