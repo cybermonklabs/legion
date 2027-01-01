@@ -126,6 +126,7 @@ func (f *agentRoutesFixture) plant(t *testing.T, sight *testserver.SightFixture)
 	f.plantOnIssue(t, sight, privateAgent, sight.Seen.Issue, plantedWord+" public issue")
 	file := f.files[publicAgent]
 	f.plantPosts(t, sight, publicAgent, nil, &file, openWord+" file")
+	(&testserver.AnswersFixture{Database: rig.Database}).CatchUpAnswers(t)
 }
 
 func (f *agentRoutesFixture) replyToBlock(t *testing.T, handler http.Handler, login string) *httptest.ResponseRecorder {
@@ -199,7 +200,7 @@ func keyFor(parts ...string) string {
 	return strings.NewReplacer("/", ".", "@", ".").Replace(strings.Join(parts, "-"))
 }
 
-var perRequestValues = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{4}-\d\d-\d\dT[0-9:.]+Z|"cursor":"[^"]*"`)
+var perRequestValues = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{4}-\d\d-\d\dT[0-9:.]+Z`)
 
 func requireAnswersAsUnknown(t *testing.T, what string, private, unknown *httptest.ResponseRecorder) {
 	t.Helper()

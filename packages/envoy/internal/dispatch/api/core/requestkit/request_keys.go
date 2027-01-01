@@ -272,7 +272,8 @@ func (s *Server) PrepareKeyedBody(
 		established, refusal = s.discardKeyedRequest(w, r, mounted, wildcards, prepared, inspect)
 	} else {
 		digest := sha256.New()
-		writeRequestFields(digest, r, mounted.Method, mounted.Pattern, wildcards)
+		method, pattern := mounted.KeyedAddress()
+		writeRequestFields(digest, r, method, pattern, wildcards)
 		prepared.body, prepared.Err = readKeyedBody(r.Body, digest, r.Header.Get("Content-Type"), mounted.BodyLimit.Bytes)
 		prepared.Digest, prepared.Size = hex.EncodeToString(digest.Sum(nil)), prepared.body.Size
 	}
@@ -329,7 +330,8 @@ func (s *Server) discardKeyedRequest(
 	w http.ResponseWriter, r *http.Request, mounted *core.ApiRoute, wildcards []string, prepared *PreparedKeyedRequest, inspect KeyedRequestInspector,
 ) (established bool, refusal error) {
 	digest := sha256.New()
-	writeRequestFields(digest, r, mounted.Method, mounted.Pattern, wildcards)
+	method, pattern := mounted.KeyedAddress()
+	writeRequestFields(digest, r, method, pattern, wildcards)
 	target, flush := bodyDigest(digest, r.Header.Get("Content-Type"))
 	read := &keyedDigestReader{Reader: io.TeeReader(io.LimitReader(r.Body, mounted.BodyLimit.Bytes+1), target)}
 	r.Body = io.NopCloser(read)
@@ -737,7 +739,7 @@ func storedAnswer(answer *core.KeyedAnswer) bool {
 		// retention, and the Legion daemon retries a contended status write under the same key.
 		// IDEMPOTENCY_KEY_IN_FLIGHT asks for the same retry.
 		switch answer.RefusalCode() {
-		case apicode.StaleEpoch.Name(), apicode.ParentContended.Name(), apicode.KeyInFlight.Name():
+		case apicode.StaleEpoch.Name(), apicode.ParentContended.Name(), apicode.KeyInFlight.Name(), apicode.AnchorMissing.Name():
 			return false
 		}
 	case http.StatusServiceUnavailable:

@@ -33,10 +33,6 @@ func ValidNativeSessionID(sid string) bool {
 	return len(sid) <= NativeSessionIDMaxBytes && sessionIDPattern.MatchString(sid)
 }
 
-func ValidLegacySessionID(sid string) bool {
-	return len(sid) <= LegacySessionIDMaxBytes && sessionIDPattern.MatchString(sid)
-}
-
 func checkNativeSessionID(sid string) error {
 	if !ValidNativeSessionID(sid) {
 		return fmt.Errorf("native: %q is not a session id of the native path", sid)
@@ -79,6 +75,16 @@ func bounded(subject string) (string, error) {
 
 func SessionMailboxSubject(sid, ctx string) (string, error) {
 	return underContext(SessionMailboxPrefix, sid, ctx)
+}
+
+// ParseSessionMailbox reads the session and the context of a subject in a session's mailbox.
+func ParseSessionMailbox(subject string) (session, contextID string, ok bool) {
+	rest, found := strings.CutPrefix(subject, SessionMailboxPrefix)
+	if !found {
+		return "", "", false
+	}
+	session, contextID, found = strings.Cut(rest, ".")
+	return session, contextID, found && ValidNativeSessionID(session) && ValidContextID(contextID)
 }
 
 func underRole(prefix, project, role string) (string, error) {
@@ -270,29 +276,6 @@ func TransferKeySubject(sid string) (string, error) {
 func PresenceKeySubject(sid, clientInstanceID string) (string, error) {
 	key, err := PresenceKey(sid, clientInstanceID)
 	return keySubject(PresenceBucket, key, err)
-}
-
-func LegacyPositionKeySubject(sid string) (string, error) {
-	key, err := LegacyPositionKey(sid)
-	return keySubject(PositionsBucket, key, err)
-}
-
-func NativePositionKeySubject(sid, ctx string) (string, error) {
-	key, err := NativePositionKey(sid, ctx)
-	return keySubject(PositionsBucket, key, err)
-}
-
-func NativePositionDirectGetSubject(sid, ctx string) (string, error) {
-	subject, err := NativePositionKeySubject(sid, ctx)
-	if err != nil {
-		return "", err
-	}
-	return jetStreamDirectGetPrefix + kvStreamPrefix + PositionsBucket + "." + subject, nil
-}
-
-func PredecessorProgressKeySubject(sid, ctx, predecessor string) (string, error) {
-	key, err := PredecessorProgressKey(sid, ctx, predecessor)
-	return keySubject(PositionsBucket, key, err)
 }
 
 func legionToken(token string) (string, error) {

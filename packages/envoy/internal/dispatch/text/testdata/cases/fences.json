@@ -8,6 +8,8 @@
   {"name": "a fence at the top level", "text": "```\n:::ask{#q1}\n```\n", "line": 1, "reads": "code", "fenced": true},
   {"name": "a fence at the top level", "text": "```\n:::ask{#q1}\n```\n", "line": 2, "reads": "closes", "fenced": true},
 
+  {"name": "an ask block after a line of two backticks, which open no fence", "text": "``\n:::ask{#q1}\nWhich?\n:::\n", "line": 1, "reads": "prose"},
+
   {"name": "a fence after a paragraph line, which it interrupts", "text": "A paragraph line.\n```\n:::ask{#q1}\n```\n", "line": 0, "reads": "prose"},
   {"name": "a fence after a paragraph line, which it interrupts", "text": "A paragraph line.\n```\n:::ask{#q1}\n```\n", "line": 1, "reads": "opens", "fenced": true},
   {"name": "a fence after a paragraph line, which it interrupts", "text": "A paragraph line.\n```\n:::ask{#q1}\n```\n", "line": 2, "reads": "code", "fenced": true},

@@ -7,7 +7,7 @@
 +++ b/packages/envoy/internal/cipher/oauth/member_word.go
 @@ -17,8 +17,8 @@
  
- func (p *Provider) memberWord(ctx context.Context, form url.Values, decided oauthwire.Claims, keyHolder string) (string, error) {
+ func (p *Provider) memberWord(ctx context.Context, form url.Values, decided oauthwire.Claims, keyHolder string) (word, noWord string, err error) {
  	values, asked := form[oauthwire.FormMember]
 -	person := cmp.Or(decided.Person, decided.HeldFor)
 -	_, listed := p.exchange.Registry.Policy().Listed(keyHolder)
@@ -15,4 +15,4 @@
 +	person := cmp.Or(decided.Person, holder.Person)
  	switch {
  	case !asked:
- 		return "", nil
+ 		return "", "", nil

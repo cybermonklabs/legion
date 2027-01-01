@@ -209,4 +209,4 @@ legs_unique as (
 totals as (
   select $14::bigint as total, $15::bigint as reachable, $16::boolean as capped
 ),
-`, searchWordsFirstLead) + searchPresentPageAndTail(7)
+`, searchWordsFirstLead) + searchPresentPageAndTail(7, false)

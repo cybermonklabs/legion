@@ -289,28 +289,31 @@ func TestAReadOfSeveralRecordsNamesTheRoutesOfItsReadsOnItsLine(t *testing.T) {
 	}
 	for _, outer := range []struct {
 		version  string
+		page     string
 		statuses []int
 		routes   string
 	}{
-		{"v1", []int{http.StatusOK, http.StatusBadRequest, http.StatusBadRequest, http.StatusOK},
-			"GET /api/v1/comments/{id}=2,unmatched=2"},
-		{"v2", []int{http.StatusOK, http.StatusOK, http.StatusBadRequest, http.StatusOK},
-			"GET /api/v1/comments/{id}=2,GET /api/v2/comments/{id}=1,unmatched=1"},
+		{"v1", "", []int{http.StatusOK, http.StatusBadRequest, http.StatusBadRequest, http.StatusOK},
+			"/api/v1/comments/{id}=2,unmatched=2"},
+		{"v2", "", []int{http.StatusOK, http.StatusOK, http.StatusBadRequest, http.StatusOK},
+			"/api/v1/comments/{id}=2,/api/v2/comments/{id}=1,unmatched=1"},
+		{"v2", "&limit=2&offset=2", []int{http.StatusBadRequest, http.StatusOK},
+			"/api/v1/comments/{id}=1,unmatched=1"},
 	} {
-		line, response := lineOf(apitest.ReferenceReadsOf(outer.version, reads...), "/api/"+outer.version+"/reference-reads")
+		line, response := lineOf(apitest.ReferenceReadsOf(outer.version, reads...)+outer.page, "/api/"+outer.version+"/reference-reads")
 		var statuses []int
 		for _, member := range apitest.DecodeBody[core.PageForTest[graph.ReferenceReadForTest]](t, response).Items {
 			statuses = append(statuses, member.Status)
 		}
 		if !slices.Equal(statuses, outer.statuses) {
-			t.Errorf("%s: the reads answered %v, want %v: %s", outer.version, statuses, outer.statuses, response.Body.String())
+			t.Errorf("%s%s: the reads answered %v, want %v: %s", outer.version, outer.page, statuses, outer.statuses, response.Body.String())
 		}
 		if named := apitest.MembersNamed(line, "member_routes"); !slices.Equal(named, []string{outer.routes}) {
-			t.Errorf("%s: the line names member_routes %q, want %q once: %s", outer.version, named, outer.routes, line)
+			t.Errorf("%s%s: the line names member_routes %q, want %q once: %s", outer.version, outer.page, named, outer.routes, line)
 		}
 		for _, sent := range []string{first.ID, second.ID, issue.Key, "no-such-route", "marker", "of-the-query"} {
 			if strings.Contains(line, sent) {
-				t.Errorf("%s: the line holds %q, text of the request: %s", outer.version, sent, line)
+				t.Errorf("%s%s: the line holds %q, text of the request: %s", outer.version, outer.page, sent, line)
 			}
 		}
 	}
@@ -552,8 +555,8 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 			}
 		} else {
 			member, ok := recovered.(*graph.MemberPanicForTest)
-			if !ok || graph.MemberPanicPathForTest(member) != "/api/v1/comments/panics" || graph.MemberPanicValueForTest(member) != panicked {
-				t.Fatalf("after %d aborts, the request's goroutine recovered %#v, want the panic of /api/v1/comments/panics", c.aborts, recovered)
+			if !ok || graph.MemberPanicPathForTest(member) != "/api/v1/comments/{id}" || graph.MemberPanicValueForTest(member) != panicked {
+				t.Fatalf("after %d aborts, the request's goroutine recovered %#v, want the panic of /api/v1/comments/{id}", c.aborts, recovered)
 			}
 			message := member.Error()
 			if !strings.Contains(message, fmt.Sprint(panicked)) || !strings.Contains(message, "reference_reads_test.go") {
@@ -654,7 +657,7 @@ func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
 	if len(members) != 1 {
 		t.Fatalf("member lines %q, want one, for the member that answered 503", members)
 	}
-	apitest.Carries(t, members[0], "method=GET", "route=/api/v1/comments/{id}", "path=/api/v1/comments/busy", "status=503",
+	apitest.Carries(t, members[0], "method=GET", "route=/api/v1/comments/{id}", "path=/api/v1/comments/{id}", "status=503",
 		"member_of=/api/v2/reference-reads")
 	if _, err := strconv.ParseInt(accesslogtest.Field(members[0], "elapsed_ms"), 10, 64); err != nil {
 		t.Errorf("member line %q carries no elapsed_ms: %v", members[0], err)

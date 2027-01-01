@@ -74,7 +74,8 @@ const BOX_CELL =
 const renderings = (
   userState: UserState | undefined,
   onMark: (key: string) => void,
-  wrapTitles: boolean
+  wrapTitles: boolean,
+  showTitleDetails: boolean
 ): Record<ColumnId, Partial<ColumnDef<Item>>> => ({
   select: {
     header: ({ table }) => (
@@ -174,22 +175,24 @@ const renderings = (
             {row.original.issue.title}
           </span>
         </Link>
-        <span className="flex flex-wrap items-center gap-1">
-          {row.original.issue.open_asks > 0 ? (
-            <AttentionBadge count={row.original.issue.open_asks} />
-          ) : null}
-          <ProgressChips progress={row.original.issue.progress} />
-          <UnreachableRouteMarker issue={row.original.issue} />
-          {row.original.issue.parent ? (
-            <Link
-              className={`text-xs ${linkText} ${linkHoverText}`}
-              to={buildIssuePath({ key: row.original.issue.parent, kind: "issue" })}
-              {...referenceTriggerProps({ key: row.original.issue.parent, kind: "issue" })}
-            >
-              {row.original.issue.parent}
-            </Link>
-          ) : null}
-        </span>
+        {showTitleDetails ? (
+          <span className="flex flex-wrap items-center gap-1">
+            {row.original.issue.open_asks > 0 ? (
+              <AttentionBadge count={row.original.issue.open_asks} />
+            ) : null}
+            <ProgressChips progress={row.original.issue.progress} />
+            <UnreachableRouteMarker issue={row.original.issue} />
+            {row.original.issue.parent ? (
+              <Link
+                className={`text-xs ${linkText} ${linkHoverText}`}
+                to={buildIssuePath({ key: row.original.issue.parent, kind: "issue" })}
+                {...referenceTriggerProps({ key: row.original.issue.parent, kind: "issue" })}
+              >
+                {row.original.issue.parent}
+              </Link>
+            ) : null}
+          </span>
+        ) : null}
       </div>
     ),
   },
@@ -212,13 +215,6 @@ const renderings = (
         </span>
       );
     },
-  },
-  epic: {
-    header: "Epic",
-    accessorFn: (item) => item.epic,
-    cell: ({ getValue }) => (
-      <span className={`line-clamp-2 ${textSecondaryOnCanvas}`}>{getValue<string>()}</span>
-    ),
   },
   assignee: {
     header: "Assignee",
@@ -394,7 +390,6 @@ export function issueTableLayout(
   const yielding = named.flatMap(([id, { leaves }]) =>
     leaves === undefined ? [] : [[id, leaves] as const]
   );
-  const wrapped = set.flatMap(([id, { leaves }]) => (leaves === undefined ? [] : [id]));
   const registryPins = ISSUE_TABLE_COLUMNS.pins;
   const layout: LayoutColumns = {
     ...ISSUE_TABLE_COLUMNS,
@@ -422,9 +417,8 @@ export function issueTableLayout(
       ...Object.fromEntries(set.map(([id, { min }]) => [id, min])),
       ...Object.fromEntries(fitted.map(([id]) => [id, 0])),
     },
-    ...(fitted.length === 0 ? {} : { fits: Object.fromEntries(fitted) }),
+    fits: { ...ISSUE_TABLE_COLUMNS.fits, ...Object.fromEntries(fitted) },
     ...(yielding.length === 0 ? {} : { yields: Object.fromEntries(yielding) }),
-    ...(wrapped.length === 0 ? {} : { wholeHeaders: wrapped }),
     ...(pins === undefined || registryPins === undefined
       ? {}
       : { pins: { ...registryPins, wide: { ...registryPins.wide, columns: pins } } }),
@@ -442,13 +436,15 @@ export function useIssueTableColumns(
   {
     priorityTitles,
     wrapTitles = false,
+    showTitleDetails = true,
   }: {
     readonly priorityTitles?: ReadonlyMap<string, string>;
     readonly wrapTitles?: boolean;
+    readonly showTitleDetails?: boolean;
   }
 ): ColumnDef<Item>[] {
   return useMemo<ColumnDef<Item>[]>(() => {
-    const rendering = renderings(userState, onMark, wrapTitles);
+    const rendering = renderings(userState, onMark, wrapTitles, showTitleDetails);
     const places = new Map([...(priorityTitles?.keys() ?? [])].map((id, at) => [id, at + 1]));
     const priorityOf: PriorityOf = (id) => ({
       place: places.get(id),
@@ -475,7 +471,7 @@ export function useIssueTableColumns(
           ...(picks?.order === undefined ? {} : { order: picks.order }),
           ...(picks?.show === undefined ? {} : { show: picks.show }),
           ...(picks?.always === undefined ? {} : { always: picks.always }),
-          ...(layout.wholeHeaders?.includes(column.id) === true ? { wrap: true } : {}),
+          ...(layout.yields?.[column.id] === undefined ? {} : { wrap: true }),
           ...(column.id === "select" ? { fillsByTouch: true } : {}),
         },
       };
@@ -494,5 +490,5 @@ export function useIssueTableColumns(
     );
     const after = registered.findIndex(({ id }) => id === "title") + 1;
     return [...registered.slice(0, after), ...listing, ...registered.slice(after)];
-  }, [userState, compact, onMark, layout, priorityTitles, wrapTitles]);
+  }, [userState, compact, onMark, layout, priorityTitles, wrapTitles, showTitleDetails]);
 }

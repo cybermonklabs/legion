@@ -44,28 +44,27 @@ type PullRequestCloses interface {
 // (RecordDeployedEvents). A worker without an App can replay kept events through its reader,
 // or replay only the pull request heads it can store without one.
 type Reconcile struct {
-	pool              *store.Pool
-	github            *githubapp.Client
-	withoutApp        *githubapp.Client
-	replayPulls       bool
-	pullReplayAfter   owedPullPosition
-	events            *events.Broker
-	attributor        *Attributor
-	branches          *Branches
-	prCloses          PullRequestCloses
-	ciRepair          *cievents.RepairStep
-	appCoverage       ProjectAppCoverage
-	interval          time.Duration
-	gitHubReads       githubreads.Recorder
-	mergedHeadRecords CIRecords
-	pushes            PushImports
-	outcomes          *EventOutcomes
-	clock             reconcileClock
-	parentReadEvery   time.Duration
-	buildCommit       string
-	warnedRuns        map[warnedProductionRun]struct{}
-	log               *slog.Logger
-	jobConsumer       *jobConsumerRemoval
+	pool            *store.Pool
+	github          *githubapp.Client
+	withoutApp      *githubapp.Client
+	replayPulls     bool
+	pullReplayAfter owedPullPosition
+	events          *events.Broker
+	attributor      *Attributor
+	branches        *Branches
+	prCloses        PullRequestCloses
+	ciRepair        *cievents.RepairStep
+	appCoverage     ProjectAppCoverage
+	interval        time.Duration
+	gitHubReads     githubreads.Recorder
+	pushes          PushImports
+	outcomes        *EventOutcomes
+	clock           reconcileClock
+	parentReadEvery time.Duration
+	buildCommit     string
+	warnedRuns      map[warnedProductionRun]struct{}
+	log             *slog.Logger
+	jobConsumer     *jobConsumerRemoval
 }
 
 type reconcileClock interface {
@@ -91,13 +90,6 @@ func (r *Reconcile) ReadWithoutApp(reader *githubapp.Client) *Reconcile {
 // ReplayPullRequestsWithoutReader runs the kept pull request pass for a worker with a pull request intake.
 func (r *Reconcile) ReplayPullRequestsWithoutReader(enabled bool) *Reconcile {
 	r.replayPulls = enabled
-	return r
-}
-
-// ReadMergedHeadCI supplies the listener's CI records for replaying saved merges and settlements.
-// Without a reader, reconcile leaves those deliveries for a server that has one.
-func (r *Reconcile) ReadMergedHeadCI(records CIRecords) *Reconcile {
-	r.mergedHeadRecords = records
 	return r
 }
 
@@ -195,6 +187,7 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 }
 
 func (r *Reconcile) runOnce(ctx context.Context) {
+	ctx = store.WithBackgroundPass(ctx)
 	if !r.HasApp() {
 		r.passWithoutApp(ctx, r.clock.Now())
 		return
@@ -213,7 +206,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	r.runCIRepair(caller)
 	r.retireJobConsumer(ctx)
 	r.pruneReceipts(ctx, now)
-	coverageCtx, cancelCoverage := context.WithTimeout(ctx, time.Minute)
+	coverageCtx, cancelCoverage := context.WithTimeout(githubrate.WithCaller(ctx, AppCoverageCaller), time.Minute)
 	r.appCoverage.Check(coverageCtx, now, r.pool, r.github, r.logger(), "dispatch delivery")
 	cancelCoverage()
 	r.pruneChangeLog(ctx)
@@ -300,6 +293,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 	record("warn of deploy runs that count as no deploy", r.warnOfRunsThatCountAsNoDeploy(ctx, settings, now))
 	recordRead("attribute merged pull requests to deploys", r.reconcileDeployAttribution(ctx))
+	recordRead("move attributions to earlier deploys", r.reconcileDeployAttributionRepair(ctx))
 	if written, err := RecordDeployedEvents(ctx, r.pool, settings, r.events); err != nil {
 		record("record issue.deployed events", err)
 	} else if written > 0 {

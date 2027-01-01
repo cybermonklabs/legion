@@ -207,7 +207,7 @@ func TestAStreamedListingAnswersAnErrorBeforeItsFirstWriteAsAWholeAnswer(t *test
 		<-ctx.Done()
 		return errors.New("the listing's first read failed at its bound")
 	})
-	server, _ := apitest.AnswerSocketServer(t, handler, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: listingAnswerWhole}, Logger: logger})
+	server, _ := apitest.AnswerSocketServer(t, handler, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: listingAnswerWhole, Read: 300 * time.Millisecond}, Logger: logger})
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/api/v1/issues?project=PRE", nil)
 	if err != nil {
 		t.Fatal(err)

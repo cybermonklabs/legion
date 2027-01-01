@@ -4,14 +4,14 @@
 # must fail: TestTheLaterReadsOfACallTakeTheFirstAnswer
 --- a/packages/envoy/internal/catchup/stores/snapshots.go
 +++ b/packages/envoy/internal/catchup/stores/snapshots.go
-@@ -186,9 +186,7 @@
+@@ -196,9 +196,7 @@
  
- func (s *Store) request(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
+ func (s *Store) request(ctx context.Context, conn *nats.Conn, subject string, body []byte) (*nats.Msg, error) {
  	if !strings.Contains(subject, infoRequest) {
 -		return s.asks.Request(ctx, "STREAM.MSG.GET", func(ctx context.Context) (*nats.Msg, error) {
--			return bus.RequestConfirmedOnConn(ctx, s.conn, subject, body)
+-			return bus.RequestConfirmedOnConn(ctx, conn, subject, body)
 -		})
-+		return bus.RequestConfirmedOnConn(ctx, s.conn, subject, body)
++		return bus.RequestConfirmedOnConn(ctx, conn, subject, body)
  	}
  	return askInfo(ctx, func(question context.Context) (*nats.Msg, error) {
- 		return s.requestInfo(question, subject, body)
+ 		return s.requestInfo(question, conn, subject, body)

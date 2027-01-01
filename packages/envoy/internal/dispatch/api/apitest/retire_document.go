@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -20,7 +21,7 @@ func RetireTestDocument(t *testing.T, database *store.Store, artifactID string) 
 		t.Fatalf("begin the retirement: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	retirement, err := docs.RetireDocument(ctx, tx, artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it.")
+	retirement, err := docs.RetireDocument(ctx, tx, events.NewBroker(), artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it.")
 	if err != nil {
 		t.Fatalf("retire %s: %v", artifactID, err)
 	}

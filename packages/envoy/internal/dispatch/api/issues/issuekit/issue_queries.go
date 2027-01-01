@@ -299,6 +299,7 @@ func cloneActor(src *model.Actor) *model.Actor {
 		credential := *src.Credential
 		credential.Scopes = slices.Clone(src.Credential.Scopes)
 		credential.Projects = slices.Clone(src.Credential.Projects)
+		credential.LostProjects = slices.Clone(src.Credential.LostProjects)
 		if src.Credential.CI != nil {
 			run := *src.Credential.CI
 			credential.CI = &run
@@ -309,6 +310,7 @@ func cloneActor(src *model.Actor) *model.Actor {
 		viewer := *src.Viewer
 		viewer.Sees = slices.Clone(src.Viewer.Sees)
 		viewer.Lists = slices.Clone(src.Viewer.Lists)
+		viewer.Issued = slices.Clone(src.Viewer.Issued)
 		buf.actor.Viewer = &viewer
 	}
 	return &buf.actor
@@ -407,7 +409,7 @@ var IssueRowStatements = func() map[IssueRowForm]string {
 
 func IssueRowFormAt(ctx context.Context, progress bool) IssueRowForm {
 	_, atCut := asof.CutFrom(ctx)
-	return IssueRowForm{Progress: progress, AtCut: atCut, Eligibility: core.ContextAPIVersion(ctx) == core.ApiV2 && !core.JudgeCalls(ctx)}
+	return IssueRowForm{Progress: progress, AtCut: atCut, Eligibility: core.ContextAPIVersion(ctx) == core.ApiV2}
 }
 
 func (form IssueRowForm) Scan(row pgx.Row) (model.Issue, model.IssueProgress, error) {

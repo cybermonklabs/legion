@@ -36,7 +36,7 @@
 // another status than the recorder, a side holds no row a request names, neither side has an item in a
 // list the recorder filled, a drive or a tour step failed on the recorder, as a step does that is
 // answered another status than it expects, a kind of request was neither sent to a route nor named, no
-// request of the plan reached a route that production answers 2xx, or 1xx for a socket, or no request was
+// request of the plan reached a route that production answers 2xx (1xx for a socket), or no request was
 // sent at all. It could not run either where --out holds a file or a checkout has a change that is in no
 // commit. go run answers 1 for both 1 and 2. A side whose work does not
 // end within five minutes of a request is a difference, and its world ends there. Where the base and the
@@ -248,7 +248,7 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 	if sameCode {
 		say(progress, "both sides are the same code: the run judges no change")
 	}
-	env := append(os.Environ(), "DISPATCH_TEST_DATABASE_URL="+opts.databaseURL, testSlots)
+	env := append(os.Environ(), "DISPATCH_TEST_DATABASE_URL="+opts.databaseURL, testSlots, noWriteOracle)
 	list, err := listMounts(ctx, binaries[comparison.Base], opts, env)
 	if err != nil {
 		return report{}, err
@@ -309,6 +309,10 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 }
 
 const testSlots = "DISPATCH_TEST_SLOTS=1000"
+
+// noWriteOracle is for the change log: each row that it writes would stand as a write that the record of
+// its transaction lacks.
+const noWriteOracle = "DISPATCH_TEST_WRITE_ORACLE=off"
 
 type sharedWriter struct {
 	mu sync.Mutex

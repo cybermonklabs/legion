@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -192,7 +191,7 @@ func requireTheSameAnswers(t *testing.T, what string, want, got map[string]strin
 
 func requireTheCensusAgrees(t *testing.T, what string, database *store.Store) {
 	t.Helper()
-	report, err := graphcensus.StoreCensus(t.Context(), database.Pool.Config().ConnString(), false, docs.ReturnDeclined)
+	report, err := graphcensus.StoreCensus(t.Context(), database.Pool.Config().ConnString(), false)
 	if err != nil {
 		t.Fatalf("take the census of %s: %v", what, err)
 	}

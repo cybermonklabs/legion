@@ -34,6 +34,8 @@ func composedLaunchIdentity(t *testing.T) {
 		return true
 	})
 	issue := f.issue(f.home, "Launch from Dispatch's recorded pull request identity", "backlog", "")
+	checkPrerequisite := f.issue(f.home, "Open prerequisite for the launch identity check", "backlog", "")
+	checkNeeds := "dispatch://" + checkPrerequisite.Key
 	listener := f.deliveryListener()
 	f.workerRuntimes[f.home].ScriptPodRepository(f.home.architectToken(issue.Key), composedSourceRepo)
 	f.home.boot()
@@ -41,13 +43,16 @@ func composedLaunchIdentity(t *testing.T) {
 	pull := f.openDeliveryPull(listener, issue.Key, claim.IssueBranch(issue.Key), "main")
 	f.waitForPullOfIssue(pull, issue.Key)
 	team := f.planTeam(f.home, issue.Key)
-	plan := f.publishPlan("launch-identity-plan-document", team, issue.Key, composedPlanMarkdown("a"))
+	markdown := composedPlanMarkdown("a") + composedCheckMarkdown(issue.Key, "check", "a", checkNeeds)
+	plan := f.publishPlan("launch-identity-plan-document", team, issue.Key, markdown)
 	build := composedOutsideTask("a")
 	build["repository"], build["pull_request"], build["merges"] = composedSourceRepo, pull.number, true
+	check := composedCheckingTask("check", "a", checkNeeds)
 
 	contradicts.Store(true)
 	mark := f.proxy.count()
-	f.selectAs("launch-identity-selected-plan", team, issue.Key, uuid.NewString(), composedPlanBody("owner", plan, 1, build), http.StatusOK)
+	f.selectAs("launch-identity-selected-plan", team, issue.Key, uuid.NewString(),
+		composedPlanBody("owner", plan, 1, build, check), http.StatusOK)
 	var confirmations []proxyRecord
 	testwait.WithinPolling(t, time.Minute, testwait.Poll, "Dispatch's first response to launch confirmation", func() bool {
 		confirmations = f.launchConfirmations(mark, issue.Key)
@@ -70,6 +75,9 @@ func composedLaunchIdentity(t *testing.T) {
 
 	receipt := f.report(worker, report.Facts{Summary: "Work from the launch confirmed by the pull request event", Commit: pull.head, Body: `{}`, PullRequest: pull.result()})
 	f.completed("event-confirmed-launch-reported", issue.Key, worker, receipt)
+	if pending := f.workflow("launch-identity-check-waits", issue.Key).slot(t, "check"); pending.Ready || pending.Attempt != "" {
+		t.Fatalf("the checker started while its prerequisite was still open: %+v", pending)
+	}
 	confirmations = f.launchConfirmations(mark, issue.Key)
 	composedCapture(t, name+"-accepted.json", map[string]any{
 		"confirmations": confirmations, "repository_metadata_reads": repositoryMetadataReads.Load(),

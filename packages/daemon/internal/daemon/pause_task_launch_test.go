@@ -27,16 +27,21 @@ import (
 // its work comes by task launch. The rig's board holds no task attempt and answers a task launch's binding
 // 404 (dispatch_board_test.go bindRunLaunch).
 type pauseTaskWork struct {
-	r       *pauseDaemonRig
-	mu      sync.Mutex
-	runs    map[string]string
-	binding map[string][]report.Binding
+	r          *pauseDaemonRig
+	mu         sync.Mutex
+	runs       map[string]string
+	closeIssue string
+	binding    map[string][]report.Binding
 }
 
 // taskWork puts the front in place. Call it before the rig boots.
 func (r *pauseDaemonRig) taskWork() *pauseTaskWork {
+	return r.taskWorkForBacklog("")
+}
+
+func (r *pauseDaemonRig) taskWorkForBacklog(issue string) *pauseTaskWork {
 	r.t.Helper()
-	work := &pauseTaskWork{r: r, runs: map[string]string{}, binding: map[string][]report.Binding{}}
+	work := &pauseTaskWork{r: r, runs: map[string]string{}, closeIssue: issue, binding: map[string][]report.Binding{}}
 	front := httptest.NewServer(http.HandlerFunc(work.serve))
 	r.t.Cleanup(front.Close)
 	r.cfg.DispatchURL = front.URL
@@ -56,6 +61,10 @@ func (w *pauseTaskWork) launchOf(path string) (string, bool) {
 }
 
 func (w *pauseTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
+	if w.closeIssue != "" && req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+w.closeIssue+"/tasks/build/release/close" {
+		w.closeBackloggedGrant(rw, req)
+		return
+	}
 	path, execution := strings.CutSuffix(req.URL.Path, "/execution")
 	issue, ours := w.launchOf(path)
 	switch {
@@ -84,6 +93,36 @@ func (w *pauseTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 	default:
 		w.r.board.ServeHTTP(rw, req)
 	}
+}
+
+func (w *pauseTaskWork) closeBackloggedGrant(rw http.ResponseWriter, req *http.Request) {
+	var input dispatch.TaskReleaseClose
+	err := json.NewDecoder(req.Body).Decode(&input)
+	board := w.r.board
+	board.mu.Lock()
+	snapshot := board.workflows[w.closeIssue]
+	if err != nil || len(snapshot.Tasks) != 1 || board.issues[w.closeIssue].status != "backlog" ||
+		snapshot.Tasks[0].TeamRun != input.TeamRun || snapshot.Tasks[0].Attempt != input.Attempt {
+		board.mu.Unlock()
+		w.r.t.Errorf("close custody of %s: input %+v, error %v, want its exact backlogged task", w.closeIssue, input, err)
+		rw.WriteHeader(http.StatusConflict)
+		return
+	}
+	snapshot.Tasks = slices.Clone(snapshot.Tasks)
+	slot := &snapshot.Tasks[0]
+	if slot.ClosedAt == nil {
+		closed := w.r.clock.Now().UTC()
+		release := input.ReleaseID
+		if release == "" {
+			release = uuid.NewString()
+		}
+		slot.ClosedAt, slot.ReleaseID, slot.LaunchReady = &closed, release, false
+		snapshot.Status, snapshot.Admission.Eligible = "backlog", false
+		board.workflows[w.closeIssue] = snapshot
+	}
+	answer := dispatch.TaskRelease{Task: slot.Key, ReleaseID: slot.ReleaseID, ClosedAt: slot.ClosedAt}
+	board.mu.Unlock()
+	writeOutsideTaskTestJSON(w.r.t, rw, answer)
 }
 
 // pauseTaskWorkRevision is the Dispatch revision of the task workflow that give shows.
@@ -149,11 +188,15 @@ func (r *pauseDaemonRig) taskRoot(issue string) record.Issue {
 // waits for the boot to give it: the task-synchronized engine resumes no positional step by rule
 // (workflow/resume.go).
 func (r *pauseDaemonRig) bootTaskImplementers(issues ...string) {
+	r.bootTaskImplementersForBacklog("", issues...)
+}
+
+func (r *pauseDaemonRig) bootTaskImplementersForBacklog(backlog string, issues ...string) {
 	r.t.Helper()
 	for _, issue := range issues {
 		r.seed(r.taskRoot(issue), inIssueWorkspace(r.running(issue, claim.RoleImplementer, supervise.StateIdle)))
 	}
-	work := r.taskWork()
+	work := r.taskWorkForBacklog(backlog)
 	for _, issue := range issues {
 		work.give(issue, claim.RoleImplementer)
 	}
