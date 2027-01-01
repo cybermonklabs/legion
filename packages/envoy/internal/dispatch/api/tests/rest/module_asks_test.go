@@ -6,7 +6,6 @@ var _ = shotReadPathsByModule.Add("shotReadPathsByModule", map[string]func(c sho
 	"asks": func(c shotCorpus) map[string]string {
 		return map[string]string{
 			"/api/v1/me/asks/by-session":                "/api/v1/me/asks/by-session",
-			"/api/v1/me/asks/waiting-count":             "/api/v1/me/asks/waiting-count",
 			"/api/v1/projects/{key}/asks/waiting-count": "/api/v1/projects/" + c.project + "/asks/waiting-count",
 		}
 	},

@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -147,6 +147,7 @@ func (r joinedInputRig) mergeCarries(t *testing.T, number int, head, merge strin
 // the protected merge lands a tree without it, nothing is carried, the joined task stays undelivered
 // and verified close names it.
 func TestAJoinedMergeDeliversOnlyInputsItsHeadContains(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		joinsB bool
@@ -157,6 +158,7 @@ func TestAJoinedMergeDeliversOnlyInputsItsHeadContains(t *testing.T) {
 		{name: "the head holds input b but the landed tree drops it", joinsB: true, landsB: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := newJoinedInputRig(t)
 			const joinedPull, aPull, bPull = 70, 71, 72
 			aHead := r.Commit(t, r.base, "Contribute a", map[string]string{"a.txt": "a\n"})
@@ -217,13 +219,13 @@ func TestAJoinedMergeDeliversOnlyInputsItsHeadContains(t *testing.T) {
 			testserver.WantCloseRefused(t, closer.Close(t, closer.Daemon, uuid.NewString(), closer.Revision(t)), apicode.CloseDeliveryMissing, "joined")
 
 			// The forward-merge read never answers: the settler's gate has no forward-merge worker.
-			marks, _, err := apiMoveDelivery.DueMarksOfForTest(t.Context(), r.Database.Pool, r.Issue.Key)
+			marks, _, err := apidelivery.DueMarksOfForTest(t.Context(), r.Database.Pool, r.Issue.Key)
 			if err != nil || len(marks) == 0 {
 				t.Fatalf("the merge and the closes left no due settlement: marks=%v err=%v", marks, err)
 			}
-			settler := apiMoveDelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+			settler := apidelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 			for round := 1; ; round++ {
-				more, err := apiMoveDelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
+				more, err := apidelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
 				if err != nil {
 					t.Fatalf("settle round %d after the merge: %v", round, err)
 				}
@@ -264,76 +266,90 @@ func TestAJoinedMergeDeliversOnlyInputsItsHeadContains(t *testing.T) {
 	}
 }
 
-// TestAJoinedReviewDoesNotWaitOnItsInputPullRequestsReadiness reads the successor of a review of a
-// joined input that passed on the input's own pull request. After the review, that pull request
-// takes a forward merge of main, or closes before the joined merge. Once Dispatch reads GitHub
-// readiness for the repository, the input's pull request no longer stands at the reviewed head (or
-// is closed), and it never merges. When the joined pull request holds the review, the review's
-// successor does not wait on the input's pull request. When the joined pull request does not hold
-// the review, the successor still waits.
-func TestAJoinedReviewDoesNotWaitOnItsInputPullRequestsReadiness(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		forward     bool
-		joinedHolds bool
-	}{
-		{name: "a forward merge moved the input pull request", forward: true, joinedHolds: true},
-		{name: "the input pull request closed before the joined merge", joinedHolds: true},
-		{name: "the joined pull request does not hold the review", joinedHolds: false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newJoinedInputRig(t)
-			const joinedPull, aPull = 70, 71
-			aHead := r.Commit(t, r.base, "Contribute a", map[string]string{"a.txt": "a\n"})
-			r.Open(t, aPull, "input-a", aHead)
-			r.SetPlan(t, map[string]any{"id": "a", "role": "implementer"},
-				map[string]any{"id": "a-review", "role": "reviewer", "attests": []string{"a"}},
-				map[string]any{"id": "joined", "role": "joiner", "needs": []string{"a"}, "merges": true},
-				map[string]any{"id": "accept", "role": "acceptance", "needs": []string{"a-review"}})
-			r.Run(t, "a", "session-a", aHead, aPull, "{}")
-			review := r.Run(t, "a-review", "session-a-review", aHead, aPull, "{}")
-			if tc.forward {
-				advanced := r.Commit(t, r.base, "Advance main", map[string]string{"main.txt": "main\n"})
-				r.git(t, "checkout", "--quiet", "--detach", aHead)
-				r.git(t, "merge", "--quiet", "--no-ff", "-m", "Merge main into a", advanced)
-				moved := r.git(t, "rev-parse", "HEAD")
-				if moved == aHead || !r.contains(t, moved, aHead) || !r.contains(t, moved, advanced) {
-					t.Fatalf("forward merge %s must contain the reviewed head %s and main %s", moved, aHead, advanced)
-				}
-				r.git(t, "push", "--quiet", "origin", moved+":refs/heads/input-a")
-				r.h.Push(aPull, moved)
-				apitest.VerifyFixturePullRepository(t, r.Database, mergewindowtest.Repo, aPull)
-			} else {
-				r.writeFact(t, aPull, "input-a", aHead, "closed", "")
-			}
-			joinedHead := aHead
-			if !tc.joinedHolds {
-				joinedHead = r.Commit(t, aHead, "Join a", map[string]string{"joined.txt": "joined\n"})
-			}
-			r.Open(t, joinedPull, "joined", joinedHead)
-			r.Run(t, "joined", "session-joined", joinedHead, joinedPull, "")
+type joinedReviewReadinessCase struct {
+	forward     bool
+	joinedHolds bool
+}
 
-			acceptanceReady := func(stage string, want bool) {
-				t.Helper()
-				w := r.Workflow(t)
-				if got := apitest.TaskAttemptIn(t, w, review.Run); !got.PassStands || got.Report == nil || got.Report.ID != review.ID || got.Report.Commit != aHead {
-					t.Fatalf("%s: the input review's pass at %s does not stand: %+v", stage, aHead, got)
-				}
-				input := w.Pull(mergewindowtest.Repo, aPull)
-				if input == nil || tc.forward && (input.State != "open" || input.Head == aHead) || !tc.forward && input.State != "closed" {
-					t.Fatalf("%s: the input pull request is %+v, want it moved by the forward merge (%t) or closed", stage, input, tc.forward)
-				}
-				if got := apitest.TaskSlotIn(t, w, "accept"); got.Ready != want {
-					t.Fatalf("%s: the review's successor is ready=%t, want %t: %+v", stage, got.Ready, want, got)
-				}
-			}
-			acceptanceReady("before Dispatch reads GitHub readiness for the repository", true)
-			if err := delivery.ConfigureTaskReadinessRepositories(t.Context(), r.Database.Pool, []string{mergewindowtest.Repo}); err != nil {
-				t.Fatal(err)
-			}
-			acceptanceReady("with GitHub readiness read for the repository", tc.joinedHolds)
-		})
+// TestAJoinedReviewDoesNotWaitOnItsInputPullRequestsReadinessAfterAForwardMerge: a review of a
+// joined input passed on the input's own pull request, which then takes a forward merge of main.
+// Once Dispatch reads GitHub readiness, that pull request no longer stands at the reviewed head, and
+// it never merges. The joined pull request holds the review, so the review's successor does not
+// wait on the input's pull request.
+func TestAJoinedReviewDoesNotWaitOnItsInputPullRequestsReadinessAfterAForwardMerge(t *testing.T) {
+	t.Parallel()
+	joinedReviewReadiness(t, joinedReviewReadinessCase{forward: true, joinedHolds: true})
+}
+
+// TestAJoinedReviewDoesNotWaitOnItsInputPullRequestsReadinessOnceItClosed: a review of a joined
+// input passed on the input's own pull request, which then closes before the joined merge. The
+// joined pull request holds the review, so the review's successor does not wait on the input's
+// pull request.
+func TestAJoinedReviewDoesNotWaitOnItsInputPullRequestsReadinessOnceItClosed(t *testing.T) {
+	t.Parallel()
+	joinedReviewReadiness(t, joinedReviewReadinessCase{joinedHolds: true})
+}
+
+// TestAJoinedReviewWaitsOnItsInputPullRequestsReadinessWhereTheJoinedPullRequestLacksIt: a review of
+// a joined input passed on the input's own pull request, which then closes before the joined merge.
+// The joined pull request does not hold the review, so the review's successor still waits on the
+// input's pull request.
+func TestAJoinedReviewWaitsOnItsInputPullRequestsReadinessWhereTheJoinedPullRequestLacksIt(t *testing.T) {
+	t.Parallel()
+	joinedReviewReadiness(t, joinedReviewReadinessCase{joinedHolds: false})
+}
+
+func joinedReviewReadiness(t *testing.T, tc joinedReviewReadinessCase) {
+	r := newJoinedInputRig(t)
+	const joinedPull, aPull = 70, 71
+	aHead := r.Commit(t, r.base, "Contribute a", map[string]string{"a.txt": "a\n"})
+	r.Open(t, aPull, "input-a", aHead)
+	r.SetPlan(t, map[string]any{"id": "a", "role": "implementer"},
+		map[string]any{"id": "a-review", "role": "reviewer", "attests": []string{"a"}},
+		map[string]any{"id": "joined", "role": "joiner", "needs": []string{"a"}, "merges": true},
+		map[string]any{"id": "accept", "role": "acceptance", "needs": []string{"a-review"}})
+	r.Run(t, "a", "session-a", aHead, aPull, "{}")
+	review := r.Run(t, "a-review", "session-a-review", aHead, aPull, "{}")
+	if tc.forward {
+		advanced := r.Commit(t, r.base, "Advance main", map[string]string{"main.txt": "main\n"})
+		r.git(t, "checkout", "--quiet", "--detach", aHead)
+		r.git(t, "merge", "--quiet", "--no-ff", "-m", "Merge main into a", advanced)
+		moved := r.git(t, "rev-parse", "HEAD")
+		if moved == aHead || !r.contains(t, moved, aHead) || !r.contains(t, moved, advanced) {
+			t.Fatalf("forward merge %s must contain the reviewed head %s and main %s", moved, aHead, advanced)
+		}
+		r.git(t, "push", "--quiet", "origin", moved+":refs/heads/input-a")
+		r.h.Push(aPull, moved)
+		apitest.VerifyFixturePullRepository(t, r.Database, mergewindowtest.Repo, aPull)
+	} else {
+		r.writeFact(t, aPull, "input-a", aHead, "closed", "")
 	}
+	joinedHead := aHead
+	if !tc.joinedHolds {
+		joinedHead = r.Commit(t, aHead, "Join a", map[string]string{"joined.txt": "joined\n"})
+	}
+	r.Open(t, joinedPull, "joined", joinedHead)
+	r.Run(t, "joined", "session-joined", joinedHead, joinedPull, "")
+
+	acceptanceReady := func(stage string, want bool) {
+		t.Helper()
+		w := r.Workflow(t)
+		if got := apitest.TaskAttemptIn(t, w, review.Run); !got.PassStands || got.Report == nil || got.Report.ID != review.ID || got.Report.Commit != aHead {
+			t.Fatalf("%s: the input review's pass at %s does not stand: %+v", stage, aHead, got)
+		}
+		input := w.Pull(mergewindowtest.Repo, aPull)
+		if input == nil || tc.forward && (input.State != "open" || input.Head == aHead) || !tc.forward && input.State != "closed" {
+			t.Fatalf("%s: the input pull request is %+v, want it moved by the forward merge (%t) or closed", stage, input, tc.forward)
+		}
+		if got := apitest.TaskSlotIn(t, w, "accept"); got.Ready != want {
+			t.Fatalf("%s: the review's successor is ready=%t, want %t: %+v", stage, got.Ready, want, got)
+		}
+	}
+	acceptanceReady("before Dispatch reads GitHub readiness for the repository", true)
+	if err := delivery.ConfigureTaskReadinessRepositories(t.Context(), r.Database.Pool, []string{mergewindowtest.Repo}); err != nil {
+		t.Fatal(err)
+	}
+	acceptanceReady("with GitHub readiness read for the repository", tc.joinedHolds)
 }
 
 // TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest follows a review of a joined input that
@@ -349,6 +365,7 @@ func TestAJoinedReviewDoesNotWaitOnItsInputPullRequestsReadiness(t *testing.T) {
 // When no joined pull request joins the input, the review keeps reading the input's pull request,
 // which no longer stands at the reviewed head, and keeps waiting.
 func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
+	t.Parallel()
 	const (
 		joinedAtInput = "the joined head is the reviewed commit"
 		joinCommit    = "the joined head is a join commit on the reviewed commit"
@@ -368,6 +385,7 @@ func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
 		{name: "no joined pull request joins the input", joined: noJoin},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := newJoinedInputRig(t)
 			const joinedPull, aPull = 70, 71
 			const ciRun, ciSuite = int64(9101), int64(9100)
@@ -446,9 +464,9 @@ func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
 				!slices.Equal(owed, []string{review.ID}) {
 				t.Fatalf("the end of the CI owes the review checks of %v, want the review %s: %v", owed, review.ID, err)
 			}
-			settler := apiMoveDelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+			settler := apidelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 			for round := 1; ; round++ {
-				more, err := apiMoveDelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
+				more, err := apidelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
 				if err != nil {
 					t.Fatalf("settle round %d after the CI ended: %v", round, err)
 				}
@@ -470,7 +488,7 @@ func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
 			// The review's own CI credits the joined merge with nothing: the gate's joined containment
 			// proof finds the reviewed commit outside the joined head, so it names the review.
 			reviewKey := apitest.TaskSlotIn(t, r.Workflow(t), "a-review").Key
-			gate, err := apiMoveDelivery.NewGateReader(r.deps, nil).ResultsAt(t.Context(), r.Issue.Key, joinedHead, mergewindowtest.Repo, r.base, joinedPull)
+			gate, err := apidelivery.NewGateReader(r.deps, nil).ResultsAt(t.Context(), r.Issue.Key, joinedHead, mergewindowtest.Repo, r.base, joinedPull)
 			if err != nil {
 				t.Fatalf("the gate's answer for #%d at %s: %v", joinedPull, joinedHead, err)
 			}
@@ -494,6 +512,7 @@ func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
 // waiting review as the task's result, so no second review can take the task, and the end of the CI
 // settles that same receipt to a standing pass.
 func TestAReleasedReviewThatWaitsOnItsChecksKeepsItsReceipt(t *testing.T) {
+	t.Parallel()
 	r := newJoinedInputRig(t)
 	const aPull = 71
 	const ciRun, ciSuite = int64(9201), int64(9200)
@@ -538,9 +557,9 @@ func TestAReleasedReviewThatWaitsOnItsChecksKeepsItsReceipt(t *testing.T) {
 		!slices.Equal(owed, []string{review.ID}) {
 		t.Fatalf("the end of the CI owes the review checks of %v, want the kept review %s: %v", owed, review.ID, err)
 	}
-	settler := apiMoveDelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	settler := apidelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 	for round := 1; ; round++ {
-		more, err := apiMoveDelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
+		more, err := apidelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
 		if err != nil {
 			t.Fatalf("settle round %d after the CI ended: %v", round, err)
 		}

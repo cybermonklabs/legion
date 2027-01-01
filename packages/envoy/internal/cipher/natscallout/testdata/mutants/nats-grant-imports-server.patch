@@ -3,16 +3,16 @@
 # must fail: TestTheGrantPackagesLinkNoNatsServer
 --- a/packages/envoy/natsgrant/flow_control.go
 +++ b/packages/envoy/natsgrant/flow_control.go
-@@ -3,6 +3,8 @@
+@@ -2,6 +2,8 @@
+ 
  import (
  	"slices"
- 
-+	"github.com/nats-io/nats-server/v2/server"
 +
++	"github.com/nats-io/nats-server/v2/server"
+ 
  	"github.com/sjawhar/envoy/internal/bus"
- 	"github.com/sjawhar/envoy/listenerwire/native"
  )
-@@ -55,7 +57,7 @@
+@@ -51,7 +53,7 @@
  // nats-server applies (bus.SubjectsOverlap): the one overlap rule of the grants, their census and
  // the layout's checks, with no link to nats-server.
  func SubjectsOverlap(a, b string) bool {

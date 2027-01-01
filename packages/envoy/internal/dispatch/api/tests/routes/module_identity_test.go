@@ -11,7 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
+	// Its handler judges the caller by what the request names (callerValueChecks).
+	"PUT /api/v2/credential-requests/{id}/state",
+})
 
 var _ = apitest.AddRows(callerUnadmitted, "callerUnadmitted", map[string]string{
 	"POST /api/v2/session-moves":         callerNoBoxSession,
@@ -31,6 +37,8 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "the broker's refusal of the states", Change: brokerRefuses(http.MethodGet, "/v1/pending", "STATE_INPUT", http.StatusBadRequest), Code: apicode.StateInput},
 	},
 	"PUT /api/v2/credential-requests/{id}/state": {
+		{Name: "a denial that names scopes", Change: credentialStateWithScopes("denied"), Code: apicode.InvalidBody},
+		{Name: "a dismissal that names scopes", Change: credentialStateWithScopes("dismissed"), Code: apicode.InvalidBody},
 		{Name: "a code that is not the login's", Change: brokerRefuses(http.MethodPost, "/v1/credential-requests/{id}/approve", "CODE_MISMATCH", http.StatusForbidden), Code: apicode.CodeMismatch},
 		{Name: "a secret request, decided on the broker's page", Change: brokerAnswers(http.MethodPost, "/v1/credential-requests/{id}/approve", http.StatusForbidden, map[string]string{
 			"code": "DECIDE_ON_BROKER_PAGE", "error": "decide it on the broker's page", "approve_url": "https://secrets.example.com/approve/tour", "answer_id": "tour-broker-answer",
@@ -84,6 +92,13 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/session-moves/assign":  {postCall: noObject},
 	"POST /api/v2/session-moves/consume": {postCall: noObject},
 })
+
+func credentialStateWithScopes(state string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
+	return func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+		request.Body = map[string]any{"state": state, "scopes": []string{model.ScopePerson}}
+		return request
+	}
+}
 
 func refusalAsUpload(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 	request.Body = apitest.TourUpload{Filename: "body.json", ContentType: "application/json", Content: []byte("{}")}

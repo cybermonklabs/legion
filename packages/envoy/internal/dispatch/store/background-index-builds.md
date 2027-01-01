@@ -9,6 +9,7 @@ The owed set (`Store.OwedIndexes`) is each owable index whose version `schema_mi
 So neither a valid index of the name on another table nor a valid index of a unique build's name that is not unique hides an owed build, and the job's build refuses each (`*pgmigrate.IndexNameTakenError`).
 Each is owed since its version's `applied_at`, and its age is read on the database's clock, so a host whose clock is off neither hides nor invents one.
 An index an operator built by hand is not owed where the catalog reads it as built, and one dropped by hand or by its down file is owed again.
+Run no statement of an owed index by hand, which would race the job's build.
 A marked build whose version is not recorded is not owed.
 
 **The job holds a key of its own and builds one index at a time, on one session.**
@@ -81,7 +82,8 @@ The job knows an index by its schema and its name held apart (`store.IndexName`)
 `platform.RunIndexBuildOverdueCheck`, the `index build overdue check` job of every role, reads `Store.OwedIndexes` and `Store.DeclaredIndexes` as the process starts and then once an hour (`platform.IndexBuildOverdueEvery`), in every process, whether or not it runs the job.
 At each read it writes `dispatch: an index build is overdue` at ERROR (`index`, `table`, `owed_since`, `building`) once for each index owed for more than six hours (`platform.IndexBuildOverdueAfter`), one line where both reads hold the index.
 A read that fails logs `dispatch: reading the owed index builds failed` at ERROR, and the other read's lines are still written.
-A clean-up of the first-try rows (below) that fails is logged by that line too, and the lines of the declarations are still written: one can then name an index whose row the clean-up would have deleted.
+Before each read it settles the first-try rows (`Store.SettleFirstTries`, below).
+Where that fails it logs `dispatch: clearing the first tries of settled index builds failed` at ERROR and reads all the same, so a line can then name an index whose row it would have deleted.
 The failed and overdue lines are the contract with the deployment's two alert policies, which select a line by its level and its message alone, so their words, fields and rate change only with those policies.
 
 **The declarations outlive a roll back.**
@@ -90,7 +92,7 @@ The step writes a marked build's row, built in the step or owed, in the transact
 It writes none for an index that the set it runs retires.
 A row records what a build declared and no state of the build: the catalog decides at each read whether the index is built, so a hand build, a restore or a clone cannot leave the table wrong.
 Each read of the declarations (`Store.DeclaredIndexes`) answers each row of whose index the catalog reads no index on the row's own table as built, by the row's `unique_build`, except a row whose index the reading build retires.
-The read deletes version-zero first-try rows once their index is built, never a migration's declaration.
+It writes nothing: `Store.SettleFirstTries` deletes the version-zero first-try rows of built indexes, and neither deletes a migration's declaration.
 Where the table does not stand, as on a database no migration run of this build has reached yet, which a step-on process reads while it waits for its release prerequisites, the read answers no row and creates nothing, so the process's own owed set still writes its lines.
 A migration declaration goes only when a release retires its index: the retirement (`Store.RetireIndexes`) deletes the rows of the indexes its build retires, by schema and name, before its drops.
 So the overdue check of an earlier build reports an index that only a later build declared and that is not valid, after a roll back onto it, beside a migrating operator command from a newer image, or while a release's new pods never become ready, while only a build whose set declares the index builds it.
@@ -103,13 +105,14 @@ A later try leaves that time unchanged, including one held back by another build
 A search index pass records each missing index it would build before it reads a key or another build.
 A meaning-vector pass has many graphs to build, one or a few at a time, so a graph's first try is its first turn: the pass records the graph when it is the next to build, before it reads the owed set, a key or another build for it.
 So a graph does not count the time of the graphs before it, and a long queue that moves is not overdue.
-A pass builds no graph without its row: where a write of the project keeps the row from being written within 500 ms, the pass leaves the graph out, says so at INFO and goes on to the next one, and a later pass takes it up.
-Any other failure to write the row ends the pass.
+A pass builds no graph without its row: where the project stays busy for 1 s, or the graph's partition for 500 ms, the pass leaves the graph out, says so at INFO and goes on to the next one, and a later pass takes it up.
+The pass ends where no connection comes for the row within that second, and at any other failure to write it.
 A search index whose definition changes is recorded under the name its replacement is built by, `<name>_next`, and the swap of the names deletes that row in its own transaction.
 Where a finished `<name>_next` of another definition stands, the pass drops it and writes the row right after, before the new build, so the time before that drop is not counted.
 The task and each process's overdue check delete the row once the catalog reads its index valid; a try after a later drop starts its own time.
 A task also deletes a row it no longer needs, such as a BM25 index when neither the process's ranking nor the database's installed `pg_textsearch` needs it, or a partition that is gone.
-A worker clears settled search rows at start even when it needs no build pass.
+A worker clears settled search rows at start even when it needs no build pass, and again once its build task finds every search index built.
+A pass can write the row of `<name>_next` just after another worker swapped the names, and no index of that name would ever settle that row.
 While the fill of `meaning_vectors` is paused or not done, no graph is built, so the pass and the overdue check delete the row of each graph and of their queue, and write none.
 
 **One row stands for the queue of the meaning graphs.**
@@ -117,12 +120,18 @@ Graphs can wait while none of them has a row, since no worker process runs or si
 The hourly check of every process then writes a row with the index `meaning_vectors_*_hnsw` and the table `meaning_vectors`, which name no graph.
 The transaction that writes a graph's row deletes it, and so does the check once no graph waits; a pass that ends before a turn leaves it, with its time.
 So an overdue line that names `public.meaning_vectors_*_hnsw` says that for six hours graphs have waited and none has had a turn: look for a running worker process, and for the INFO or ERROR line with which each of its passes ends.
-A release that does not know this row never deletes it, and writes the overdue line for it each hour.
-So where that line goes on after a rollback, delete the row by hand:
+
+**After a rollback to a release that writes no first tries, delete them by hand.**
+Such a release deletes no row of version zero.
+A graph's row names its partition, and so the project's key: where the project turns private on that release, the row stays and `dispatch_reader` can still read the key.
+That release also writes the overdue line each hour for each such row whose index it does not find valid, such as the queue's row, the `<name>_next` of a changed definition or a graph whose partition it dropped.
+So once no process of the newer release runs, delete every row of version zero, not only the queue's:
 
 ```sql
-delete from public.index_build_declarations where version = 0 and schema = 'public' and index_name = 'meaning_vectors_*_hnsw';
+delete from public.index_build_declarations where version = 0;
 ```
+
+A release that knows the rows writes those that it needs again, with a new time.
 
 **The other tasks give way, except each BM25 scan.**
 Search, meaning-vector and retirement sessions carry `dispatch-index-build`, keep their own advisory keys and close rather than return those named connections to a pool.

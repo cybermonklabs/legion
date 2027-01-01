@@ -13,11 +13,14 @@ import (
 
 const issueKeyCensusFolder = "../../testdata/issue_key_census"
 
-type issueKeyCensusRow struct{ takes, at string }
+type issueKeyCensusRow struct{ takes, read, at string }
 
 // readIssueKeyCensus reads what the write routes of Dispatch's server take as an issue key, from
 // each .txt file of the folder. A row is <request type> <JSON path> issue|none: "issue" where the
-// route takes the value as an issue key, and "none" for every other value. The request type "path"
+// route takes the value as an issue key, and "none" for every other value. A map's keys have the
+// path with {key}, its values the path with {}. A field whose contents the census cannot walk (raw
+// JSON, any, bytes, or a value with its own decoding that takes a JSON object or array) says after
+// its class how the server reads those contents; no other field may. The request type "path"
 // stands for the paths of the routes, and its JSON path is a wildcard after the literal segment
 // before it. Each "issue" needs a row in issueKeyPathRows or issueKeyBodyRows.
 //
@@ -42,8 +45,8 @@ func readIssueKeyCensus(folder string) (map[string]map[string]issueKeyCensusRow,
 				continue
 			}
 			at := fmt.Sprintf("%s:%d", file, index+1)
-			if len(fields) != 3 || fields[2] != "issue" && fields[2] != "none" {
-				return nil, fmt.Errorf("%s: %q is not <request type> <JSON path> issue|none", at, line)
+			if len(fields) < 3 || fields[2] != "issue" && fields[2] != "none" {
+				return nil, fmt.Errorf("%s: %q is not <request type> <JSON path> issue|none [how the server reads it]", at, line)
 			}
 			if census[fields[0]] == nil {
 				census[fields[0]] = map[string]issueKeyCensusRow{}
@@ -51,7 +54,7 @@ func readIssueKeyCensus(folder string) (map[string]map[string]issueKeyCensusRow,
 			if other, twice := census[fields[0]][fields[1]]; twice {
 				return nil, fmt.Errorf("%s and %s both record %s %s: one file holds a row", other.at, at, fields[0], fields[1])
 			}
-			census[fields[0]][fields[1]] = issueKeyCensusRow{takes: fields[2], at: at}
+			census[fields[0]][fields[1]] = issueKeyCensusRow{takes: fields[2], read: strings.Join(fields[3:], " "), at: at}
 		}
 	}
 	if len(census) == 0 {
@@ -83,12 +86,13 @@ func TestTheIssueKeyCensusReadsEachModulesFile(t *testing.T) {
 		t.Error("reading a folder that does not exist answered a census, want an error")
 	}
 	folder := t.TempDir()
-	writeIssueKeyCensus(t, folder, map[string]string{"asks.txt": "path asks/{id} none\n", "posts.txt": "path issues/{key} issue\n"})
+	writeIssueKeyCensus(t, folder, map[string]string{"asks.txt": "path asks/{id} none\n", "posts.txt": "path issues/{key} issue as the key of a message's issue\n"})
 	census, err := readIssueKeyCensus(folder)
 	if err != nil {
 		t.Fatalf("read a census of two files: %v", err)
 	}
-	if rows := census["path"]; len(rows) != 2 || rows["asks/{id}"].takes != "none" || rows["issues/{key}"].takes != "issue" {
+	if rows := census["path"]; len(rows) != 2 || rows["asks/{id}"].takes != "none" || rows["asks/{id}"].read != "" ||
+		rows["issues/{key}"].takes != "issue" || rows["issues/{key}"].read != "as the key of a message's issue" {
 		t.Errorf("a census of two files holds %v, want the row of each", census)
 	}
 }

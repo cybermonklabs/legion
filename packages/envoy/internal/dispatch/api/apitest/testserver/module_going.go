@@ -9,7 +9,6 @@ import (
 )
 
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
-	"GET /api/v2/going-actions":       {From: "GET /api/v1/going/catalogue", Target: "/api/v2/going-actions"},
 	"GET /api/v2/settings/text-model": {From: "GET /api/v1/going/capability", Target: "/api/v2/settings/text-model"},
 })
 
@@ -21,4 +20,5 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 		Statement: apitest.StatementOf(`\bfrom\s+going_plans\s+p\b`),
 		Status:    http.StatusNotFound,
 	},
+	"GET /api/v2/going-actions": {Target: "/api/v2/going-actions", FromMemory: "the catalogue is built from the table when it is registered"},
 })

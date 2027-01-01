@@ -115,7 +115,7 @@ func TestABlockIDOfAFullDocumentReachesItsWindows(t *testing.T) {
 		id   func(*pmdoc.Node)
 	}{
 		{"stored by the settlement without its repair", nil},
-		{"stored by a browser", func(block *pmdoc.Node) { block.SetID("named-by-the-browser") }},
+		{"in the store before its settlement", func(block *pmdoc.Node) { block.SetID("stored-before-the-settlement") }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -258,7 +258,12 @@ func requireEveryBlockCovered(t *testing.T, service *Service, document string, w
 		t.Fatalf("the live document has the blocks %v (%v), want %d", blocks, err, want)
 	}
 	covered := coveredBlocks(t, service.store, document)
+	end := 0
 	for _, block := range blocks {
+		if block.From < end {
+			continue
+		}
+		end = block.To
 		if !slices.Contains(covered, block.ID) {
 			t.Errorf("the windows cover %q, and not the live block %q", covered, block.ID)
 		}

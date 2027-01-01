@@ -90,7 +90,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	questions := apitest.UploadDocument(t, handler, owner, "questions.md", questionBlocks(
 		"answered", "declined", "resolved", "handed_on", "followed_v1", "followed_v2", "moved_v2", "snoozed")).Artifact
 	rewrites := apitest.UploadDocument(t, handler, owner, "rewrites.md",
-		questionBlocks("rewritten_v1", "rewritten_v2", "instructed_v1", "instructed_v2")).Artifact
+		questionBlocks("rewritten_v2", "instructed_v1", "instructed_v2")).Artifact
 	threads := apitest.UploadDocument(t, handler, owner, "threads.md", "Threads.\n\nA passage the comments quote.\n").Artifact
 	testserver.AwaitSettled(t, tour.Database, removedV1.ID, removedV2.ID, reviewed.ID, plan.ID, premortem.ID, choices.ID, questions.ID, rewrites.ID, threads.ID)
 	question := func(block string) string { return askOfBlock(t, handler, owner+"/asks", questions.ID, block) }
@@ -100,6 +100,15 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	request := func(method, target string, body any) func(t *testing.T) *httptest.ResponseRecorder {
 		return func(t *testing.T) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, handler, method, target, body, "alice")
+		}
+	}
+	replacement := func(target string, document model.Artifact, content string) func(t *testing.T) *httptest.ResponseRecorder {
+		return func(t *testing.T) *httptest.ResponseRecorder {
+			t.Helper()
+			// The modules' probes run after the v1 rename, and the slug alone outlives it.
+			return apitest.DispatchRequest(t, handler, http.MethodPost, target, map[string]any{
+				"name": document.Slug, "content": content, "precondition": apitest.UploadBase(t, handler, document.ID),
+			}, "alice")
 		}
 	}
 	instructedRewrite := func(version, id string) func(t *testing.T) *httptest.ResponseRecorder {
@@ -192,6 +201,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		snoozed:           snoozed,
 		snoozedUntil:      snoozedUntil,
 		request:           request,
+		replacement:       replacement,
 		instructedRewrite: instructedRewrite,
 		insert:            insert,
 		suggest:           suggest,
@@ -199,11 +209,12 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		mentioned:         mentioned,
 		reply:             reply,
 	}
-	probes := apitest.JoinRows("contentWriteProbes", func(probe contentWriteProbe) string { return probe.route }, []contentWriteProbe{
+	// A route can need more than one probe, which apitest.JoinRows refuses.
+	probes := slices.Concat([]contentWriteProbe{
 		{"POST /api/v1/issues/{key}/artifacts", notes.ID, http.StatusCreated,
-			request(http.MethodPost, owner+"/artifacts", map[string]string{"name": "notes.md", "content": "Notes, uploaded at v1.\n"})},
+			replacement(owner+"/artifacts", notes, "Notes, uploaded at v1.\n")},
 		{"POST /api/v1/projects/{key}/artifacts", projectNotes.ID, http.StatusCreated,
-			request(http.MethodPost, "/api/v1/projects/TEST/artifacts", map[string]string{"name": "project-notes.md", "content": "Project notes at v1.\n"})},
+			replacement("/api/v1/projects/TEST/artifacts", projectNotes, "Project notes at v1.\n")},
 		{"POST /api/v1/artifacts/{id}/edits", spec, http.StatusOK,
 			request(http.MethodPost, "/api/v1/artifacts/"+spec+"/edits", insert("Added at v1."))},
 		{"POST /api/v1/issues/{key}/artifacts/{slug}/edits", notes.ID, http.StatusOK,
@@ -269,10 +280,6 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			return apitest.SessionRequest(t, handler, http.MethodDelete, "/api/v1/asks/"+followedV1+"/followers/"+askFollowerV1,
 				map[string]any{"actor": map[string]any{"kind": "session", "id": askFollowerV1}})
 		}},
-		{"PUT /api/v1/me/asks/{id}/snooze", questions.ID, http.StatusOK,
-			request(http.MethodPut, "/api/v1/me/asks/"+snoozed+"/snooze", map[string]any{"snoozed_until": snoozedUntil})},
-		{"DELETE /api/v1/me/asks/{id}/snooze", questions.ID, http.StatusNoContent,
-			request(http.MethodDelete, "/api/v1/me/asks/"+snoozed+"/snooze", nil)},
 
 		{"POST /api/v1/comments/{id}/accept", spec, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+suggest(t, "Context", "Background")+"/accept", map[string]any{}, "alice")
@@ -307,7 +314,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		{"POST /api/v1/comments/{id}/reply", threads.ID, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
 			return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+mentioned(t)+"/reply", reply)
 		}},
-	}, apitest.RowsFor(&contentWriteProbesByModule, f)...)
+	}, slices.Concat(apitest.RowsFor(&contentWriteProbesByModule, f)...))
 
 	table := map[string]bool{}
 	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))) {
@@ -384,6 +391,7 @@ type contentProbeFixture struct {
 	snoozed           string
 	snoozedUntil      string
 	request           func(method, target string, body any) func(t *testing.T) *httptest.ResponseRecorder
+	replacement       func(target string, document model.Artifact, content string) func(t *testing.T) *httptest.ResponseRecorder
 	instructedRewrite func(version, id string) func(t *testing.T) *httptest.ResponseRecorder
 	insert            func(words string) map[string]any
 	suggest           func(t *testing.T, quote, replaceWith string) string

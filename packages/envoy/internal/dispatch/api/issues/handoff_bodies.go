@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -112,8 +113,7 @@ func (s *Server) readHandoffBodies(ctx context.Context, key string, ids []string
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	var issue string
-	if err := tx.QueryRow(ctx, `select key from issues where key = $1`, key).Scan(&issue); err != nil {
+	if err := tx.QueryRow(ctx, issueKeyQuery, key).Scan(new(string)); err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `select id::text, body from handoffs where issue_key = $1 and id = any($2::uuid[])`, key, ids)
@@ -156,7 +156,7 @@ func answerHandoffBodies(ids []string, stored map[string]string, trees bool) (ha
 		sizes = append(sizes, size)
 	}
 	if trees {
-		reads := make([]core.HandoffRead, len(entries))
+		reads := make([]documentkit.HandoffRead, len(entries))
 		texttrees.ShapeBuilt(true, func(reader *texttrees.Reader) {
 			for index, entry := range entries {
 				if entry.Body != nil {

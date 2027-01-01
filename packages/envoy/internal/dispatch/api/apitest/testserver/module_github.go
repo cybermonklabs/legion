@@ -25,6 +25,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/me/github-account":                            {From: "GET /api/v1/me/github-account"},
 	"GET /api/v2/repositories/{owner}/{repo}/snippet":          {From: "GET /api/v1/repositories/{owner}/{repo}/snippet"},
+	"GET /api/v2/snippets":                                     {From: "GET /api/v1/repositories/{owner}/{repo}/snippet", Target: "/api/v2/snippets?repo=$githubOwner/$githubRepo&blob=" + apitest.ShaOne + "/" + apitest.DriveSnippetPath + "&from=1&to=2"},
 	"GET /api/v2/_test/github/authority":                       {From: "GET /api/v1/github/_test/authority", Target: "/api/v2/_test/github/authority?kind=generation&repository=acme/widgets"},
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": {From: "GET /api/v1/github/app-installation/{owner}/{repo}", Target: "/api/v2/repositories/acme/widgets/app-installation"},
 })

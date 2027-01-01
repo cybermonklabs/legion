@@ -43,8 +43,8 @@ const RepeatAfter = 30000 * time.Millisecond
 // not-known.
 const StopTimeout = 3500 * time.Millisecond
 
-// How long the launcher waits for the daemon, before it answers start-task with wait, and
-// declare-wait with saved. The dispatch command waits a little longer than this.
+// How long the launcher waits for the daemon, before it answers start-task with wait. The dispatch
+// command waits a little longer than this.
 const DaemonTimeout = 30000 * time.Millisecond
 
 // One request on the connection.
@@ -890,10 +890,9 @@ func (v NoTask) MarshalJSON() ([]byte, error) {
 
 // An answer to declare-wait.
 //
-// Each DeclareWaitAnswer is a WaitAnswered, WaitSaved, WaitRefused or VersionRefused.
+// Each DeclareWaitAnswer is a WaitSaved, WaitRefused or VersionRefused.
 type DeclareWaitAnswer interface{ isDeclareWaitAnswer() }
 
-func (WaitAnswered) isDeclareWaitAnswer()   {}
 func (WaitSaved) isDeclareWaitAnswer()      {}
 func (WaitRefused) isDeclareWaitAnswer()    {}
 func (VersionRefused) isDeclareWaitAnswer() {}
@@ -901,45 +900,10 @@ func (VersionRefused) isDeclareWaitAnswer() {}
 // DecodeDeclareWaitAnswer reads a DeclareWaitAnswer.
 func DecodeDeclareWaitAnswer(data []byte) (DeclareWaitAnswer, error) {
 	return readOneOf("DeclareWaitAnswer", data, 0, []string{"state", "code"},
-		choice[DeclareWaitAnswer]{waitAnsweredMembers, readAs[DeclareWaitAnswer, WaitAnswered]},
 		choice[DeclareWaitAnswer]{waitSavedMembers, readAs[DeclareWaitAnswer, WaitSaved]},
 		choice[DeclareWaitAnswer]{waitRefusedMembers, readAs[DeclareWaitAnswer, WaitRefused]},
 		choice[DeclareWaitAnswer]{versionRefusedMembers, readAs[DeclareWaitAnswer, VersionRefused]},
 	)
-}
-
-// Dispatch's final answer to the wait, from a launcher that still passes the wait on itself before
-// it answers. It goes away when the launcher answers saved at once. No command may rely on it.
-type WaitAnswered struct {
-	// The request that this answers.
-	ID string `json:"id"`
-	// The HTTP status of the answer.
-	Status int `json:"status"`
-	// The exact text of the answer.
-	Body string `json:"body"`
-}
-
-var waitAnsweredMembers = []member{
-	{key: "id", required: true},
-	{key: "state", required: true, values: []any{"answered"}},
-	{key: "status", required: true},
-	{key: "body", required: true},
-}
-
-// UnmarshalJSON refuses an object that lacks a required field, or has a value that the contract
-// does not have. It ignores a field that it does not know.
-func (v *WaitAnswered) UnmarshalJSON(data []byte) error {
-	type fields WaitAnswered
-	return readObject("WaitAnswered", data, waitAnsweredMembers, (*fields)(v))
-}
-
-// MarshalJSON adds the fields that every WaitAnswered has with the same value.
-func (v WaitAnswered) MarshalJSON() ([]byte, error) {
-	type fields WaitAnswered
-	return json.Marshal(struct {
-		State string `json:"state"`
-		fields
-	}{"answered", fields(v)})
 }
 
 // The launcher has read the file. It says so at once, because it asks nobody. That does not mean
@@ -1047,9 +1011,15 @@ type SavedReport struct {
 	BindingID string `json:"binding_id"`
 	// The session of that launch.
 	Session string `json:"session"`
-	// The clock at the save, in UTC with milliseconds, such as 2026-12-28T06:52:42.318Z. The launcher
-	// sends the requests of one launch in the order of this time.
+	// The clock at the save, in UTC with milliseconds, such as 2026-12-28T06:52:42.318Z. It gives the
+	// order only between two files without a number or with the same one.
 	SavedAt time.Time `json:"saved_at"`
+	// The place of this request in the order of the saves: one more than the greatest number in the
+	// directory at the save, and 1 in an empty one. A later request of a launch ends the waits before
+	// it, and the launcher sends requests in this order, which no step of the clock changes. Two
+	// commands that save at the same moment can take the same number. A file without one comes before
+	// each file that has one.
+	Number uint64 `json:"number,omitempty"`
 }
 
 var savedReportMembers = []member{
@@ -1065,6 +1035,7 @@ var savedReportMembers = []member{
 	{key: "binding_id", required: true},
 	{key: "session", required: true},
 	{key: "saved_at", required: true},
+	{key: "number", least: 1},
 }
 
 // UnmarshalJSON refuses an object that lacks a required field, or has a value that the contract
@@ -1091,7 +1062,9 @@ func (v SavedReport) MarshalJSON() ([]byte, error) {
 //
 // Only a wait of the launch that declared it holds, and no later launch sends it. The launcher does
 // not send a wait when a later wait or report of the same launch is saved, or when its wake_at is
-// over.
+// over. It does not send a wait with own_job after the run has ended. The next start of the agent
+// waits for the answer to a report and for none to a wait, so when the launcher itself dies before
+// that answer, a new launch can begin before Dispatch has the wait.
 type SavedWait struct {
 	// A UUID, made once. It names the file, it is the Idempotency-Key of each send, and it is the ID
 	// of the wait in Dispatch.
@@ -1105,9 +1078,8 @@ type SavedWait struct {
 	// WorkflowWaitRequest of Dispatch's API with task_wait alone, which has the task_key and the
 	// team_run of the answer to agent.
 	Body string `json:"body"`
-	// Whether the agent waits for a job of its own in this pod. The launcher reads it, and Dispatch
-	// does not get it. Such a wait keeps the pod awake, holds a planned replacement of the pod back
-	// for a limited time, and ends when the pod is replaced.
+	// Whether the agent waits for a job of its own in this pod. The launcher reads it here and not in
+	// the body. Such a wait is over when the program of the agent ends, because the job ends with it.
 	OwnJob bool `json:"own_job"`
 	// The key of the issue of the task, as task_issue in the answer to agent.
 	Issue string `json:"issue"`
@@ -1120,9 +1092,15 @@ type SavedWait struct {
 	// The session of that launch, also when another session runs now. Each send logs in as this
 	// session.
 	Session string `json:"session"`
-	// The clock at the save, in UTC with milliseconds, such as 2026-12-28T06:52:42.318Z. The launcher
-	// sends the requests of one launch in the order of this time.
+	// The clock at the save, in UTC with milliseconds, such as 2026-12-28T06:52:42.318Z. It gives the
+	// order only between two files without a number or with the same one.
 	SavedAt time.Time `json:"saved_at"`
+	// The place of this request in the order of the saves: one more than the greatest number in the
+	// directory at the save, and 1 in an empty one. A later request of a launch ends the waits before
+	// it, and the launcher sends requests in this order, which no step of the clock changes. Two
+	// commands that save at the same moment can take the same number. A file without one comes before
+	// each file that has one.
+	Number uint64 `json:"number,omitempty"`
 }
 
 var savedWaitMembers = []member{
@@ -1139,6 +1117,7 @@ var savedWaitMembers = []member{
 	{key: "binding_id", required: true},
 	{key: "session", required: true},
 	{key: "saved_at", required: true},
+	{key: "number", least: 1},
 }
 
 // UnmarshalJSON refuses an object that lacks a required field, or has a value that the contract

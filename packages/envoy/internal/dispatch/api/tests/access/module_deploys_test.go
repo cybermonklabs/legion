@@ -4,7 +4,7 @@ package access_test
 
 import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 
-var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
-	"GET /api/v2/deploys": "deploys of a repository's commits, which the walk's server does not record; " +
-		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []string{
+	"GET /api/v2/deploys",
+	"POST /api/v2/deploys",
 })

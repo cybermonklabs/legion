@@ -7,19 +7,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
 var _ = apitest.AddRows(routeCacheControls, "routeCacheControls", map[string]string{
 	"GET /api/v2/request-keys/{key}/received": "private, no-store",
-})
-
-var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
-	"GET /api/v2/source-maps/{file}": {
-		{Name: "a name that is no chunk's map", Change: refusalPath("file", "index-tour.js"), Code: apicode.SourceMapNotFound},
-	},
 })
 
 var _ = callerWriteRows.Add("callerWriteRows",

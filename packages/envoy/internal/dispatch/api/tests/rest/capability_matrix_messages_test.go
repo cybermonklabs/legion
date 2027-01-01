@@ -13,11 +13,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -227,18 +230,16 @@ func fillCapabilityMatrixMessages(t *testing.T, fill capabilityMatrixFill) error
 	fill.handler.ServeHTTP(withdrawn, apitest.BrokerRequest(t, http.MethodDelete, "/api/v1/messages/"+matrixMessageID(matrixSessionWithdrawnMessage),
 		map[string]any{"actor": session}, "Bearer agent-token", ""))
 	apitest.RequireTaken(t, "delete the session's message", withdrawn, http.StatusOK)
-	tx, err := fill.database.Pool.Begin(fill.ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(fill.ctx) }()
-	if _, _, err := access.SetOwner(fill.ctx, tx, fill.deps.Events, matrixMessagesPrivate, apitest.BrokerTestPerson, person); err != nil {
-		return err
-	}
-	if _, _, err := access.SetVisibility(fill.ctx, tx, fill.deps.Events, matrixMessagesPrivate, model.ProjectPrivate, person); err != nil {
-		return err
-	}
-	return tx.Commit(fill.ctx)
+	apitest.AccessWrite(t, fill.database, "make "+matrixMessagesPrivate+" private", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(fill.ctx, tx, fill.deps.Events, matrixMessagesPrivate, apitest.BrokerTestPerson, person); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(fill.ctx, tx, fill.deps.Events, matrixMessagesPrivate, model.ProjectPrivate, person); err != nil {
+			return err
+		}
+		return nil
+	})
+	return nil
 }
 
 func writeStatedMessage(fill capabilityMatrixFill, id string, author model.Actor, parties []string, insert string, args ...any) error {
@@ -351,7 +352,7 @@ func TestACheckOfAnAnswerToADeletedMessageDecidesAsItsCall(t *testing.T) {
 	t.Parallel()
 	rig := newCapabilityMatrixRig(t, capabilityMatrixFamilies["messages"], "person-broker")
 	const pattern = "/api/v2/messages/{id}/replies"
-	route := api.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Check.Served), http.MethodPost, pattern)
+	route := requestkit.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Check.Served), http.MethodPost, pattern)
 	body, err := json.Marshal(mergeMap(matrixPostBody, map[string]any{"attempt": 1, "actor": apitest.NamedSession(apitest.BrokerTestSession)}))
 	if err != nil {
 		t.Fatal(err)
@@ -359,14 +360,20 @@ func TestACheckOfAnAnswerToADeletedMessageDecidesAsItsCall(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		message int
+		reached string
 		want    apitest.MatrixWant
 		status  int
 	}{
-		{"holding the answer", matrixAnsweredWithdrawnMessage, apitest.WantAllowed(), http.StatusOK},
-		{"holding no answer", matrixUnansweredWithdrawnMessage, apitest.WantDenied("POST_DELETED"), http.StatusConflict},
+		{"holding the answer", matrixAnsweredWithdrawnMessage, apitest.BrokerTestSession, apitest.WantAllowed(), http.StatusOK},
+		{"holding no answer", matrixUnansweredWithdrawnMessage, apitest.BrokerTestSession, apitest.WantDenied("POST_DELETED"), http.StatusConflict},
+		{"holding another session's answer", matrixAnsweredWithdrawnMessage, "session-another", apitest.WantRuleAtCall("POST_DELETED"), http.StatusConflict},
+		{"holding no answer of another session", matrixUnansweredWithdrawnMessage, "session-another", apitest.WantRuleAtCall("POST_DELETED"), http.StatusConflict},
 	} {
 		id := matrixMessageID(row.message)
-		step := *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
+		for _, rows := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
+			apitest.SeedExec(t, rows.Database, "the session of the attempt", `update message_deliveries set session_id = $2 where message_id = $1::uuid`, id, row.reached)
+		}
+		step := *requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{
 			Route: route, Path: strings.Replace(pattern, "{id}", id, 1), Values: core.StepPathForTest{"id": id}, Body: body,
 		})
 		advice := testserver.DirectStepAdvice(t, rig.Check, rig.class, step)

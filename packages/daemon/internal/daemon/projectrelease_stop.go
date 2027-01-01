@@ -575,7 +575,7 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 					acceptanceArchitects[c.Token] = issue
 				}
 			default:
-				start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, issue, c.Token, c.Role, r.now())
+				start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, issue, c.Token, r.now())
 				if err != nil {
 					return err
 				}

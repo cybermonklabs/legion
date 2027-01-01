@@ -35,7 +35,7 @@ type readerRig struct {
 	sent   []readerRequest
 }
 
-func newReaderRig(t *testing.T, answer http.HandlerFunc) *readerRig {
+func newReaderRig(t *testing.T, answer http.HandlerFunc, options ...githubapp.Option) *readerRig {
 	t.Helper()
 	rig := &readerRig{}
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -51,7 +51,7 @@ func newReaderRig(t *testing.T, answer http.HandlerFunc) *readerRig {
 	}})
 	_, key := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cievents", PEM: key}, base,
-		githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+		append([]githubapp.Option{githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))}, options...)...)
 	if err != nil {
 		t.Fatalf("new GitHub client: %v", err)
 	}
@@ -134,9 +134,7 @@ func statusContextAnswer(context string) string {
 
 // A status read is one GraphQL query of the context's newest status at the head, with the owner,
 // name, commit and context as its variables, answered as one status answer: that status, its state
-// lower-cased, its createdAt and texts, and no creator (INFRA-7179's spec v29 dropped it); a
-// context GitHub names none of is no status. The answer body names no creator member. Mutant: the
-// creator member kept in the answer (fails).
+// lower-cased, its createdAt and texts, and no creator; a context GitHub names none of is no status.
 func TestTheStatusReadAsksForOneContextInOneGraphQLQuery(t *testing.T) {
 	object := lanerepair.Object{Kind: contracts.GithubStatusKind, Repo: testRepo, HeadSHA: readerSHA, Name: "ci/marked"}
 	for _, row := range []struct {
@@ -326,6 +324,19 @@ func TestAListingPageGitHubFailsEndsTheListingWithTheSuitesStatus(t *testing.T) 
 				t.Fatalf("the answers after the %d runs = %+v, want %+v", listed, answers[listed:], want)
 			}
 		})
+	}
+}
+
+// An entry with no id ends the listing with an error that names its page and its number there. The
+// entry's own text stays out of it, because the pass logs the error.
+func TestAListedRunWithNoIDIsNamedByItsPlaceAlone(t *testing.T) {
+	const marked = "text-of-the-entry"
+	rig := newReaderRig(t, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"total_count":2,"check_runs":[%s,{"name":%q}]}`, listedSuiteRun(1), marked)
+	})
+	_, err := rig.read(t, lanerepair.Object{Kind: lanerepair.SuiteRuns, Repo: testRepo, HeadSHA: readerSHA, ID: 9001, Attempt: 2})
+	if err == nil || strings.Contains(err.Error(), marked) || !strings.Contains(err.Error(), "page 1, lists a run with no id as its entry 2") {
+		t.Fatalf("the listing's error is %v, want one that names page 1 and entry 2, and not the entry's text", err)
 	}
 }
 

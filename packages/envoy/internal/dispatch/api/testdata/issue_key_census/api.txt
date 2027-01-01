@@ -2,10 +2,38 @@ inbox.agentMarkV2Input cleared_before none
 inbox.agentMarkV2Input pinned none
 inbox.agentMarkV2Input read_replies[] none
 inbox.agentMarkV2Input read_through none
-inbox.AskMarkV2Input snoozed_until none
-api.capabilityCheckRequest command none
-api.capabilityCheckRequest policy{} issue
-api.capabilityCheckRequest targets{} issue
+inbox.AskMarkV2Input snoozed_until none decoded as null or an RFC 3339 time, else refused; holds no issue key
+requestkit.CapabilityCheckRequest command none
+requestkit.CapabilityCheckRequest policy{key} none
+requestkit.CapabilityCheckRequest policy{} issue any JSON value, placed in the judged step's path or body; that route's own checks judge an unknown or foreign issue key
+requestkit.CapabilityCheckRequest targets{key} none
+requestkit.CapabilityCheckRequest targets{} issue
+api.checkInClockInput offset_seconds none
+api.checkInInput interval_hours none
+api.checkInInput prompt none
+api.checkInInput session_id none
+api.checkInInput state none
+api.checkInInput thread_id none
+api.recordCheckInReminderInput actor.act.agent none
+api.recordCheckInReminderInput actor.act.run none
+api.recordCheckInReminderInput actor.act.scopes[] none
+api.recordCheckInReminderInput actor.act.session none
+api.recordCheckInReminderInput actor.act.session_proven none
+api.recordCheckInReminderInput actor.act.token_id none
+api.recordCheckInReminderInput actor.act.token_name none
+api.recordCheckInReminderInput actor.id none
+api.recordCheckInReminderInput actor.kind none
+api.recordCheckInReminderInput actor.origin.cwd none
+api.recordCheckInReminderInput actor.origin.host none
+api.recordCheckInReminderInput actor.origin.machine none
+api.recordCheckInReminderInput actor.origin.pane none
+api.recordCheckInReminderInput actor.origin.session_title none
+api.recordCheckInReminderInput actor.origin.tmux none
+api.recordCheckInReminderInput actor.owner none
+api.recordCheckInReminderInput actor.project none
+api.recordCheckInReminderInput actor.proven none
+api.recordCheckInReminderInput actor.service none
+api.recordCheckInReminderInput check_in_id none
 inbox.documentMarkV2Input read_version none
 inbox.documentReadInput version none
 inbox.inboxDismissRequest artifact none
@@ -15,7 +43,8 @@ inbox.inboxDismissRequest kind[] none
 inbox.inboxDismissRequest priority[] none
 inbox.inboxDismissRequest project[] none
 inbox.inboxDismissRequest restore none
-inbox.inboxDismissRequest seen_replies{} none
+inbox.inboxDismissRequest seen_replies{key} none
+inbox.inboxDismissRequest seen_replies{} none decoded as {version} for a reply row or {newest_reply, unread_replies} reply uuids for an agent row, else refused; holds no issue key
 inbox.inboxDismissRequest threads[] none
 inbox.inboxDismissRequest urgency[] none
 inbox.inboxReadRequest artifact none
@@ -111,4 +140,3 @@ inbox.userIssueStateInput seq none
 path marks/{id} issue
 path marks/{kind} none
 path threads/{id} none
-routes.AskSnoozeInput snoozed_until none

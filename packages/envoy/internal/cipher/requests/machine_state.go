@@ -1147,35 +1147,45 @@ type createDecisionOptions struct {
 // if it finds that request gone after locking.
 func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing, replaces string, options createDecisionOptions) (Request, error) {
 	enrollmentID := principal.Enrollment
-	var err error
-	if enr.Restricted, err = m.restrictedOperator(ctx, enr); err != nil {
-		return Request{}, err
+	set := m.Policy.Get()
+	type answered struct {
+		enr               enrollmentRow
+		set               *policy.Set
+		facts, candidates projectFacts
 	}
-	set, err := m.rereadMissing(ctx, enrollmentID, names, m.Policy.Get())
+	got, err := settled(m.expectCredential(ctx, enr, names, set), func(ctx context.Context) (answered, error) {
+		got := answered{enr: enr}
+		var err error
+		if got.enr.Restricted, err = m.restrictedOperator(ctx, enr); err != nil {
+			return answered{}, err
+		}
+		if got.set, err = m.rereadMissing(ctx, enrollmentID, names, m.Policy.Get()); err != nil {
+			return answered{}, err
+		}
+		for _, name := range names {
+			if m.Policy.PendingValue(got.set, name) {
+				return answered{}, fmt.Errorf("%s %w", name, policy.ErrPendingValue)
+			}
+		}
+		got.facts, err = m.projectFactsFor(ctx, principal, got.enr, names, got.set)
+		if err == nil && narrowing != nil {
+			got.candidates, err = m.projectFactsFor(ctx, principal, got.enr, append([]string{names[0]}, got.set.ProfilesOf(names[0])...), got.set)
+		}
+		return got, err
+	})
 	if err != nil {
 		return Request{}, err
 	}
-	for _, name := range names {
-		if m.Policy.PendingValue(set, name) {
-			return Request{}, fmt.Errorf("%s %w", name, policy.ErrPendingValue)
-		}
-	}
+	enr, set = got.enr, got.set
+	facts := got.facts
 	target := obj.Details[0].Target()
 	lifetime := defaultLifetime(set, names, obj.LifetimeSeconds)
-	facts, err := m.projectFactsFor(ctx, principal, enr, names, set)
-	if err != nil {
-		return Request{}, err
-	}
 	if narrowing != nil {
-		candidateFacts, err := m.projectFactsFor(ctx, principal, enr, append([]string{names[0]}, set.ProfilesOf(names[0])...), set)
+		chosen, err := m.gitHubAppProfile(ctx, principal, enr, set, got.candidates, names[0], *narrowing, obj.Reason)
 		if err != nil {
 			return Request{}, err
 		}
-		chosen, err := m.gitHubAppProfile(ctx, principal, enr, set, candidateFacts, names[0], *narrowing, obj.Reason)
-		if err != nil {
-			return Request{}, err
-		}
-		names, target, facts = []string{chosen}, narrowing.target(), candidateFacts
+		names, target, facts = []string{chosen}, narrowing.target(), got.candidates
 		lifetime = defaultLifetime(set, names, obj.LifetimeSeconds)
 		answer.FromContext(ctx).NoteSecrets(chosen)
 	}
@@ -1733,16 +1743,10 @@ type denial struct{ name, reason string }
 // the record does not describe.
 func (m *Machine) evaluate(set *policy.Set, names []string, requester policy.Requester, reason string) (evaluation, error) {
 	e := evaluation{decisions: make([]SecretDecision, 0, len(names)), state: "granted"}
-	var refusal string
-	switch {
-	case m.SignInOff:
-		refusal = policy.ReasonSignInOff
-	case strings.TrimSpace(reason) == "":
-		refusal = policy.ReasonNoReason
-	}
+	noReason := strings.TrimSpace(reason) == ""
 	denied := false
 	for _, name := range names {
-		d, err := set.Evaluate(name, requester)
+		d, err := m.requestDecision(set, name, requester)
 		if err != nil {
 			return evaluation{}, err
 		}
@@ -1757,10 +1761,10 @@ func (m *Machine) evaluate(set *policy.Set, names []string, requester policy.Req
 			} else {
 				e.unexplained = true
 			}
-		case d.Outcome == policy.Approval && refusal != "":
+		case d.Outcome == policy.Approval && noReason:
 			denied = true
 			d.Outcome = policy.Deny
-			e.denials = append(e.denials, denial{name: name, reason: refusal})
+			e.denials = append(e.denials, denial{name: name, reason: policy.ReasonNoReason})
 		case d.Outcome == policy.Approval:
 			if e.approver != "" && e.approver != d.Approver {
 				return evaluation{}, ErrMixedApprovers
@@ -1776,6 +1780,15 @@ func (m *Machine) evaluate(set *policy.Set, names []string, requester policy.Req
 		e.state = "pending"
 	}
 	return e, nil
+}
+
+func (m *Machine) requestDecision(set *policy.Set, name string, requester policy.Requester) (policy.Decision, error) {
+	d, err := set.Evaluate(name, requester)
+	if d.Outcome == policy.Approval && m.SignInOff {
+		d.Outcome = policy.Deny
+		d.Reason = policy.ReasonSignInOff
+	}
+	return d, err
 }
 
 // newRequest is one request row as Create writes it. lifetime is the seconds its grant lasts, nil
@@ -2166,8 +2179,10 @@ type Dismissal struct {
 // Dispatch, and no call to Dispatch runs in a transaction that holds locks; so is whether a machine
 // login is a person's machine's (personalLogin), from its signed request, and login's member kind,
 // after the rule and only for a record whose list holds login as one of its approvers
-// (dismissApproves). A machine with no client of Dispatch asks neither: every approver stands as
-// the record names it, so whose machine a login is decides nothing.
+// (dismissApproves). The rule and the member kind are one decision (settled), so a loss of access
+// that comes while the second is read takes from login what the rule gave. A machine with no client
+// of Dispatch asks neither: every approver stands as the record names it, so whose machine a login is
+// decides nothing.
 // The rule reads the record's rows rather than its signed request, so a record signed for another
 // broker address is refused an outsider as an unknown id too, not with the error of a request
 // this broker cannot verify.
@@ -2188,20 +2203,29 @@ type Dismissal struct {
 // the first's insert returns the row it wrote, and the second inserts nothing and reads the first
 // one's row back.
 func (m *Machine) Dismiss(ctx context.Context, recordID, login string) (Dismissal, error) {
-	facts, err := m.hideUnseenRecord(ctx, recordID, login)
-	if err != nil {
-		return Dismissal{}, err
-	}
 	login = record.CanonicalLogin(login)
-	var personal bool
-	if facts.kind == record.KindLauncherCredential && m.Projects != nil {
-		if personal, err = m.personalLogin(ctx, recordID); err != nil {
-			return Dismissal{}, err
-		}
+	type answered struct {
+		personal bool
+		standing approverStanding
 	}
-	standing, err := m.dismissApproves(ctx, login, facts, personal)
-	if err != nil {
+	got, err := settled(ctx, func(ctx context.Context) (answered, error) {
+		facts, err := m.hideUnseenRecord(ctx, recordID, login)
+		if err != nil {
+			return answered{}, err
+		}
+		var personal bool
+		if facts.kind == record.KindLauncherCredential && m.Projects != nil {
+			if personal, err = m.personalLogin(ctx, recordID); err != nil {
+				return answered{}, err
+			}
+		}
+		return answered{personal, m.dismissApproves(ctx, login, facts, personal)}, nil
+	})
+	switch {
+	case err != nil:
 		return Dismissal{}, err
+	case got.standing.unread != nil:
+		return Dismissal{}, got.standing.unread
 	}
 	tx, err := m.Store.Pool.Begin(ctx)
 	if err != nil {
@@ -2215,8 +2239,8 @@ func (m *Machine) Dismiss(ctx context.Context, recordID, login string) (Dismissa
 	switch {
 	case !dismissAdmits(m.Groups, approver, login):
 		return Dismissal{}, record.ErrNotApprover
-	case approverRow(kind, approver, login, personal) && !standing.approves:
-		if standing.restricted {
+	case approverRow(kind, approver, login, got.personal) && !got.standing.approves:
+		if got.standing.restricted {
 			return Dismissal{}, ErrRestrictedDismissal
 		}
 		return Dismissal{}, record.ErrNotApprover
@@ -2279,19 +2303,19 @@ func dismissAdmits(groups record.Groups, approver, login string) bool {
 // login to, which the transaction refuses whatever it is, so a group read that comes to admit login
 // between the two reads admits nothing unasked. A machine with no client of Dispatch asks nothing,
 // and every approver stands as the record names it.
-func (m *Machine) dismissApproves(ctx context.Context, login string, facts rowFacts, personal bool) (approverStanding, error) {
+func (m *Machine) dismissApproves(ctx context.Context, login string, facts rowFacts, personal bool) approverStanding {
 	approver := deref(facts.approver)
 	switch {
 	case m.Projects == nil || !approverRow(facts.kind, approver, login, personal):
-		return approverStanding{approves: true}, nil
+		return approverStanding{approves: true}
 	case !dismissAdmits(m.Groups, approver, login):
-		return approverStanding{}, nil
+		return approverStanding{}
 	}
 	approves, err := m.approvesSecrets(ctx, login)
 	if err != nil {
-		return approverStanding{}, err
+		return approverStanding{unread: err}
 	}
-	return approvesAsReadBy(approves), nil
+	return approvesAsReadBy(approves)
 }
 
 // ExpirePending expires every pending request past its deadline, writing the state transition,
@@ -3104,29 +3128,34 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	if err != nil {
 		return Decision{}, false, err
 	}
-	var restricted bool
-	var facts projectFacts
-	var deciderRestricted bool
-	var deciderUnread error
-	reads, cancel := m.decisionReads(ctx, who)
-	defer cancel()
-	if approve || who.isJudge() && who.denial == DeniedByCheck {
-		if restricted, err = m.restrictedOperator(reads, pre.holder); err != nil {
-			return Decision{}, false, err
-		}
+	type answered struct {
+		restricted, deciderRestricted bool
+		deciderUnread                 error
+		facts                         projectFacts
 	}
-	switch {
-	case approve || !who.isJudge():
-		if facts, err = m.decisionFacts(reads, recordID, who, pre, set); err != nil {
-			return Decision{}, false, err
+	asks := m.expectRow(m.expectCredential(ctx, pre.holder, pre.names, set), who.login, nil, pre.sessionProjects, pre.reason)
+	reads, cancel := m.decisionReads(asks, who)
+	defer cancel()
+	got, err := settled(reads, func(ctx context.Context) (answered, error) {
+		var got answered
+		var err error
+		if approve || who.isJudge() && who.denial == DeniedByCheck {
+			if got.restricted, err = m.restrictedOperator(ctx, pre.holder); err != nil {
+				return answered{}, err
+			}
 		}
-		if !who.isJudge() {
-			deciderRestricted, deciderUnread = m.restrictedPerson(reads, record.CanonicalLogin(who.login))
+		if !approve && who.isJudge() {
+			got.facts, err = m.projectFacts(ctx, pre.holder, pre.names, set)
+			return got, err
 		}
-	default:
-		if facts, err = m.projectFacts(reads, pre.holder, pre.names, set); err != nil {
-			return Decision{}, false, err
+		got.facts, err = m.decisionFacts(ctx, recordID, who, pre, set)
+		if err == nil && !who.isJudge() {
+			got.deciderRestricted, got.deciderUnread = m.restrictedPerson(ctx, record.CanonicalLogin(who.login))
 		}
+		return got, err
+	})
+	if err != nil {
+		return Decision{}, false, err
 	}
 	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -3170,7 +3199,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	if holder != enr.ID || enr.ID != pre.holder.ID {
 		return Decision{}, true, nil
 	}
-	enr.Restricted, enr.roster = restricted, pre.holder.roster
+	enr.Restricted, enr.roster = got.restricted, pre.holder.roster
 	parsed, err := verifyRecordBody(recordID, body)
 	if err != nil {
 		return Decision{}, false, err
@@ -3209,9 +3238,9 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		switch {
 		case err != nil:
 			return Decision{}, false, err
-		case deciderUnread != nil:
-			return Decision{}, false, deciderUnread
-		case deciderRestricted:
+		case got.deciderUnread != nil:
+			return Decision{}, false, got.deciderUnread
+		case got.deciderRestricted:
 			return Decision{}, false, ErrRestrictedDecider
 		}
 	}
@@ -3251,11 +3280,11 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		for i, secret := range requested {
 			names[i] = secret.name
 		}
-		requester, err := m.requesterForNames(ctx, tx, m.principalOf(enr), enr, facts, set, names)
+		requester, err := m.requesterForNames(ctx, tx, m.principalOf(enr), enr, got.facts, set, names)
 		if err != nil {
 			return Decision{}, false, err
 		}
-		if err := m.factsHeld(facts); err != nil {
+		if err := m.factsHeld(got.facts); err != nil {
 			return Decision{}, false, err
 		}
 		if err := currentPolicyAdmits(requested, set, requester, who, parsed.Approver, lifetime); err != nil && !errors.As(err, &denied) {

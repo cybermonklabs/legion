@@ -7,7 +7,7 @@ import (
 	"net/url"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
@@ -62,7 +62,7 @@ var _ = apitest.AddRows(deletedRoutes, "deletedRoutes", map[string]deletedRoute{
 	}, fixed(map[string]any{"state": graphstore.StateOvertaken})),
 	"POST /api/v2/issues/{key}/nodes/{id}/pointers": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
 		return "/api/v2/issues/" + f.issue + apitest.NodePath(s.lens, "pointers")
-	}, fixed(map[string]any{"kind": graphstore.TupleHasKind, "action": core.PointerRetargetForTest, "from": graphstore.LensKindPreMortem, "to": "trade-off"})),
+	}, fixed(map[string]any{"kind": graphstore.TupleHasKind, "action": issuekit.PointerRetargetForTest, "from": graphstore.LensKindPreMortem, "to": "trade-off"})),
 })
 
 var _ = apitest.AddRows(deletedListings, "deletedListings", map[string]deletedListing{
@@ -74,7 +74,8 @@ var _ = scopedReadInventoryByModule.Add("scopedReadInventoryByModule", map[strin
 		{route: "/api/v2/issues/{key}/decisions", form: "open questions and entries", kinds: []string{"ask"},
 			target: scopedIssueV2("/decisions?include=open_questions,entries"),
 			texts: []scopedTextAt{{path: "open_questions[]", kind: "ask"}, {path: "entries[]", id: scopedReadNode},
-				{path: "items[]", id: scopedReadHolder}, {path: "open_questions[].thread.replies[]", kind: "comment"},
+				{path: "entries[].shaped[].to", id: scopedReadHolder}, {path: "items[]", id: scopedReadHolder},
+				{path: "items[].links[].to", id: scopedReadHolder}, {path: "open_questions[].thread.replies[]", kind: "comment"},
 				{path: "open_questions[].thread.replies[].reply_block", id: scopedReadHolder}},
 			expect: scopedNames("bq1", "bq2", "bn1", "aS", "aD2", "aD3")},
 		{route: "/api/v2/references", form: "the texts linking to an issue", kinds: scopedEveryKind(),
@@ -105,6 +106,11 @@ var _ = scopedReadInventoryByModule.Add("scopedReadInventoryByModule", map[strin
 				return "/api/v2/issues/" + f.target + "/references?relation=members,links,linked_from&limit=200"
 			},
 			texts: []scopedTextAt{{path: "items[].node"}}, expect: scopedMentioning(), etag: true},
+		{route: "/api/v2/issues/{key}/references", form: "mentions in", kinds: scopedEveryKind(),
+			target: func(f *scopedReadFixture) string {
+				return "/api/v2/issues/" + f.target + "/references?relation=mentions_in&limit=200"
+			},
+			texts: []scopedTextAt{{path: "items[].node"}}, expect: scopedMentioning(), etag: true},
 		{route: "/api/v2/nodes", form: "a person", kinds: []string{"comment"}, target: scopedFixed("/api/v2/nodes?person=alice&limit=200"),
 			texts: []scopedTextAt{{path: "items[]"}}, expect: scopedNames("cS", "cD2", "cD3")},
 	},
@@ -113,4 +119,6 @@ var _ = scopedReadInventoryByModule.Add("scopedReadInventoryByModule", map[strin
 var _ = apitest.AddRows(scopedPlacesWithoutText, "scopedPlacesWithoutText", map[string]string{
 	"GET /api/v2/issues/{key}/decisions open_questions[].thread.replies[]":             scopedNoThread,
 	"GET /api/v2/issues/{key}/decisions open_questions[].thread.replies[].reply_block": scopedNoThread,
+	"GET /api/v2/issues/{key}/decisions entries[].shaped[].to":                         scopedDocumentBlock,
+	"GET /api/v2/issues/{key}/decisions items[].links[].to":                            scopedDocumentBlock,
 })

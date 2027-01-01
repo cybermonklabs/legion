@@ -6,6 +6,7 @@
  *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). */
 import { expect } from "@playwright/test";
 
+import { expectView, viewPanel } from "./issue-views";
 import { layoutFixture } from "./stub/fixtures/layout-fixture";
 
 const { scene, test } = layoutFixture({
@@ -27,9 +28,7 @@ test("tablet keeps the Conversation readable and exposes the review sheet", asyn
 
   await expect(page.getByRole("button", { name: "Open navigation" })).toBeVisible();
   await expect(page.getByRole("button", { name: /Open review panel/ })).toBeVisible();
-  const conversationBounds = await page
-    .getByRole("tabpanel", { name: "Conversation" })
-    .boundingBox();
+  const conversationBounds = await viewPanel(page, "Conversation").boundingBox();
   expect(conversationBounds?.width ?? 0).toBeGreaterThanOrEqual(400);
 
   await page.setViewportSize({ height: 768, width: 1024 });
@@ -53,10 +52,7 @@ test("a comment deep link keeps the compact review-panel toggle hit-testable", a
 
   await page.setViewportSize({ height: 768, width: 1024 });
   await page.goto(`/issues/${scene.issue}/comments/${scene.comment}`);
-  await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
-    "aria-selected",
-    "true"
-  );
+  await expectView(page, "Conversation");
   await expect(
     page.locator(`li[data-turn="comment:${scene.comment}"][aria-current="true"]`)
   ).toBeVisible();

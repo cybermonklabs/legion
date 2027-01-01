@@ -132,6 +132,29 @@ func TestACutTextHoldsNoPartOfACredential(t *testing.T) {
 	}
 }
 
+func TestATextThatWasCutBeforeHoldsNoPartOfACredential(t *testing.T) {
+	t.Parallel()
+	for _, planted := range credentialformtest.Planteds(t) {
+		for left := len(planted.Text) - 1; left >= 4; left-- {
+			stored := "a " + planted.Text[:left]
+			kept := credentialform.MaskCutAgain(stored, len(stored)+len(credentialform.Mark))
+			if strings.Contains(kept, "No") || strings.Contains(kept, "NO") || strings.Contains(kept, "eyJ") {
+				t.Fatalf("MaskCutAgain of the first %d bytes of %s = %q, want no part of the credential", left, planted.Name, kept)
+			}
+		}
+		encoded := base64.StdEncoding.EncodeToString([]byte(planted.Text + "!!"))
+		if kept := credentialform.MaskCutAgain(encoded[:len(encoded)/2], 1<<10); kept != "" {
+			t.Errorf("MaskCutAgain of the first half of the base64 of %s = %q, want nothing", planted.Name, kept)
+		}
+	}
+	for _, ordinary := range credentialformtest.Ordinary {
+		text := ordinary + " and more"
+		if kept := credentialform.MaskCutAgain(text, 1<<10); kept != text {
+			t.Errorf("MaskCutAgain of %q = %q, want it whole", text, kept)
+		}
+	}
+}
+
 func TestACutTextIsReadToItsBoundAlone(t *testing.T) {
 	t.Parallel()
 	const reads = 16 << 10

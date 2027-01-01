@@ -21,7 +21,7 @@ func (p partitionedProject) graph(kind MeaningGraphKind) string {
 func (p partitionedProject) turn(t *testing.T, kind MeaningGraphKind) error {
 	t.Helper()
 	_, err := p.db.runMeaningGraphBuilds(t.Context(), GraphBuildBudget{},
-		awaiting(MeaningGraphBuild{Partition: p.partition, Kind: kind, Index: meaningGraphIndexBuild(p.partition, kind)}))
+		awaiting(MeaningGraphBuild{Project: p.key, Partition: p.partition, Kind: kind, Index: meaningGraphIndexBuild(p.partition, kind)}))
 	return err
 }
 
@@ -53,10 +53,8 @@ func (p partitionedProject) passBesideTheOwedJob(t *testing.T) {
 
 func (p partitionedProject) recordFirstTry(t *testing.T) (recorded bool) {
 	t.Helper()
-	if err := p.db.meaningVectorStep(t.Context(), func(tx pgx.Tx) (err error) {
-		recorded, err = recordMeaningGraphFirstTry(t.Context(), tx, p.key, p.partition, p.graph(MeaningGraphKinds[0]))
-		return err
-	}); err != nil {
+	recorded, err := p.db.recordMeaningGraphFirstTry(t.Context(), p.key, p.partition, p.graph(MeaningGraphKinds[0]))
+	if err != nil {
 		t.Fatal(err)
 	}
 	return recorded
@@ -99,6 +97,35 @@ func TestAHiddenProjectsPartitionHasNoFirstTry(t *testing.T) {
 			}
 			p.requireNoFirstTries(t)
 		})
+	}
+}
+
+// TestAProjectDeletedAfterTheListHasNoFirstTry: a pass lists a project's graphs, and the project is
+// deleted before their turn, while its partition still stands. The pass builds none of them and
+// records no first try.
+func TestAProjectDeletedAfterTheListHasNoFirstTry(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := openLabelTestStore(t)
+	otherTaskExec(t, db, "insert into projects (key, name, default_assignee) values ('LATE', 'Later', 'alice@example.test')")
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	readyMeaningFill(t, ctx, db)
+	built, err := db.runMeaningGraphBuilds(ctx, GraphBuildBudget{}, func(ctx context.Context, conn *pgx.Conn) ([]MeaningGraphBuild, error) {
+		builds, err := prepareAwaitedMeaningGraphs(ctx, conn)
+		builds = slices.DeleteFunc(builds, func(b MeaningGraphBuild) bool { return b.Partition != "meaning_vectors_p_late" })
+		if len(builds) != len(MeaningGraphKinds) {
+			t.Errorf("the pass lists %d graphs of LATE, want %d", len(builds), len(MeaningGraphKinds))
+		}
+		otherTaskExec(t, db, "delete from projects where key = 'LATE'")
+		return builds, err
+	})
+	if err != nil || len(built) != 0 {
+		t.Errorf("the pass over a deleted project's graphs built %v and answered %v, want none and no error", built, err)
+	}
+	if rows := meaningFirstTries(t, db); len(rows) != 0 {
+		t.Errorf("the pass left the first tries %q of a deleted project's graphs, want none", rows)
 	}
 }
 
@@ -173,6 +200,24 @@ func TestAFirstTryLeftByAnEarlierReleasesDropHoldsTheKeyUntilTheNextPass(t *test
 	p.holdsKey(t, "after the next pass", false)
 }
 
+func TestAFirstTryThatGetsNoConnectionDoesNotCallItsProjectBusy(t *testing.T) {
+	t.Parallel()
+	p, free := partitionAwaitingItsGraph(t)
+	free()
+	stat := p.db.Pool.Stat()
+	for range stat.MaxConns() - stat.AcquiredConns() {
+		held, err := p.db.Pool.Acquire(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Release()
+	}
+	recorded, err := p.db.recordMeaningGraphFirstTry(t.Context(), p.key, p.partition, p.graph(MeaningGraphKinds[0]))
+	if recorded || !errors.Is(err, errFirstTryNoConnection) {
+		t.Fatalf("the first try beside a full pool = %t, %v, want %v", recorded, err, errFirstTryNoConnection)
+	}
+}
+
 func TestAFirstTryAsksWhetherItsProjectIsHiddenUnderTheOwnerLock(t *testing.T) {
 	t.Parallel()
 	t.Run("hidden after the pass read it", func(t *testing.T) {
@@ -195,13 +240,16 @@ func TestAFirstTryAsksWhetherItsProjectIsHiddenUnderTheOwnerLock(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-		if recorded, err := recordMeaningGraphFirstTry(ctx, tx, p.key, p.partition, p.graph(MeaningGraphKinds[0])); err != nil || !recorded {
+		if err := LockOwner(ctx, tx, ProjectOwner(p.key)); err != nil {
+			t.Fatal(err)
+		}
+		if recorded, err := recordMeaningGraphFirstTryInTx(ctx, tx, p.key, p.partition, p.graph(MeaningGraphKinds[0])); err != nil || !recorded {
 			t.Fatalf("record the first try: %t, %v", recorded, err)
 		}
 		switched := make(chan error, 1)
 		go func() { switched <- p.switchUnderItsLock(ctx, "private", 1, "preparing") }()
 		testwait.Until(t, "the switch to wait for the first try", func() (int, bool) {
-			return p.waitingFor(t, int(tx.Conn().PgConn().PID()))
+			return p.waitingFor(t, int(BackendPID(tx)))
 		})
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
@@ -223,7 +271,10 @@ func TestAFirstTryAsksWhetherItsProjectIsHiddenUnderTheOwnerLock(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-		if _, err := lockMeaningVectorPartition(t.Context(), tx, "OTHER", ProjectOwner("OTHER")); err != nil {
+		if err := LockOwner(t.Context(), tx, ProjectOwner("OTHER")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lockMeaningVectorPartition(t.Context(), tx, "OTHER"); err != nil {
 			t.Fatal(err)
 		}
 		p.heldTurns(t)
@@ -311,6 +362,38 @@ func TestAGraphIsNotBuiltBeforeItsFirstTryIsRecorded(t *testing.T) {
 		}
 		requireBuilt(t, p.db, "the pass after the write", graphsOf(p.partition))
 	})
+	type pass struct {
+		built []string
+		err   error
+	}
+	startPass := func(t *testing.T, db *Store) <-chan pass {
+		passed := make(chan pass, 1)
+		go func() {
+			built, err := db.BuildMeaningVectorIndexes(t.Context(), GraphBuildBudget{})
+			passed <- pass{built, err}
+		}()
+		return passed
+	}
+	t.Run("a write of this process holds the project", func(t *testing.T) {
+		t.Parallel()
+		p, free := partitionAwaitingItsGraph(t)
+		free()
+		holder, release := p.holdInTurn(t)
+		endStatementSnapshot(t, holder)
+		passed := startPass(t, p.db)
+		waiting := testwait.Until(t, "the pass to wait for the project in memory, or to end", func() (int, bool) {
+			waiting := p.db.Pool.WritersInMemoryForTest()
+			return waiting, waiting == 1 || len(passed) > 0
+		})
+		if waiting != 1 {
+			t.Errorf("%d steps wait in memory for the project, want the first try", waiting)
+		}
+		got := testwait.Receive(t, "the pass beside a write of this process", passed)
+		requireGraphs(t, "the pass beside a write of this process", got.built, got.err, graphsOf("meaning_vectors_p_labl"))
+		p.requireNoFirstTries(t)
+		release()
+		requireBuilt(t, p.db, "the pass after the write", graphsOf(p.partition))
+	})
 	t.Run("the project is hidden while its row waits", func(t *testing.T) {
 		t.Parallel()
 		p, free := partitionAwaitingItsGraph(t)
@@ -327,17 +410,9 @@ func TestAGraphIsNotBuiltBeforeItsFirstTryIsRecorded(t *testing.T) {
 			t.Fatal(err)
 		}
 		endStatementSnapshot(t, tx)
-		type pass struct {
-			built []string
-			err   error
-		}
-		passed := make(chan pass, 1)
-		go func() {
-			built, err := p.db.BuildMeaningVectorIndexes(t.Context(), GraphBuildBudget{})
-			passed <- pass{built, err}
-		}()
+		passed := startPass(t, p.db)
 		testwait.Until(t, "the pass to wait for the project's owner", func() (int, bool) {
-			return p.waitingFor(t, int(tx.Conn().PgConn().PID()))
+			return p.waitingFor(t, int(BackendPID(tx)))
 		})
 		if err := tx.Commit(t.Context()); err != nil {
 			t.Fatal(err)
@@ -406,13 +481,13 @@ func meaningFirstTries(t *testing.T, db *Store) []string {
 	return names
 }
 
-// TestTheDeclarationsReadKeepsARowForTheQueueOfMeaningGraphs: while graphs wait and none of them has
-// a first try, the read writes one row for their queue, which each later read and each pass that ends
-// before a turn leave as it is. It goes with a graph's turn, and with the read where no graph waits:
+// TestSettlingKeepsARowForTheQueueOfMeaningGraphs: while graphs wait and none of them has a first
+// try, SettleFirstTries writes one row for their queue, which each later call and each pass that ends
+// before a turn leave as it is. It goes with a graph's turn, and with the call where no graph waits:
 // each is built, or its project is hidden. A graph that is built does not count as one with a first
-// try. While the fill is paused or not done, the read and the pass each delete the rows of the queue
+// try. While the fill is paused or not done, the call and the pass each delete the rows of the queue
 // and of the graphs, and write none. A database without meaning vectors has no such row.
-func TestTheDeclarationsReadKeepsARowForTheQueueOfMeaningGraphs(t *testing.T) {
+func TestSettlingKeepsARowForTheQueueOfMeaningGraphs(t *testing.T) {
 	t.Parallel()
 	queue := []string{meaningGraphQueueIndex}
 	first := MeaningGraphName("meaning_vectors_p_labl", MeaningGraphKinds[0].Key)
@@ -427,6 +502,9 @@ func TestTheDeclarationsReadKeepsARowForTheQueueOfMeaningGraphs(t *testing.T) {
 	}
 	read := func(t *testing.T, db *Store) (names []string) {
 		t.Helper()
+		if err := db.SettleFirstTries(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 		declared, err := db.DeclaredIndexes(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -477,7 +555,7 @@ func TestTheDeclarationsReadKeepsARowForTheQueueOfMeaningGraphs(t *testing.T) {
 		t.Parallel()
 		db := open(t)
 		if built, err := db.runMeaningGraphBuilds(t.Context(), GraphBuildBudget{},
-			awaiting(MeaningGraphBuild{Partition: "meaning_vectors_p_labl", Kind: MeaningGraphKinds[0], Index: meaningGraphIndexBuild("meaning_vectors_p_labl", MeaningGraphKinds[0])})); err != nil || len(built) != 1 {
+			awaiting(MeaningGraphBuild{Project: "LABL", Partition: "meaning_vectors_p_labl", Kind: MeaningGraphKinds[0], Index: meaningGraphIndexBuild("meaning_vectors_p_labl", MeaningGraphKinds[0])})); err != nil || len(built) != 1 {
 			t.Fatalf("build %s: %v, %v", first, built, err)
 		}
 		requireRows(t, "once the first graph is built", meaningFirstTries(t, db), []string{first})

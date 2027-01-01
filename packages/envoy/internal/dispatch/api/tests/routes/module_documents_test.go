@@ -5,7 +5,6 @@ package routes_test
 import (
 	"maps"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,6 +19,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
+
+var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
+	// They admit the session that the request names, on its own token, and no other caller.
+	"POST /api/v1/agents/{session_id}/artifacts",
+	"POST /api/v2/agents/{session_id}/artifacts",
+	// A person who is no administrator approves.
+	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep",
+	"POST /api/v2/artifacts/{id}/reviews",
+})
 
 var _ = apitest.AddRows(callerUnadmitted, "callerUnadmitted", map[string]string{
 	"POST /api/v1/artifacts/{id}/restores": callerNoRestore,
@@ -79,6 +87,7 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "a check that breaks a rule of a check CI proves", Change: refusalBody("content", tourCICheckBroken), Code: apicode.InvalidCICheck},
 		{Name: "an agent's upload dropping an answered ask's block", Change: refusalUploadDropsAnsweredAsk(false), Code: apicode.AnsweredAskKept},
 		{Name: "a precondition behind the document it replaces", Change: refusalStaleIssueUpload, Code: apicode.PreconditionFailed},
+		{Name: "a replacement of a document that names no version of it", Change: refusalUploadNamesNoVersion(false), Code: apicode.PreconditionRequired},
 		{Name: "a precondition behind the file it replaces", Change: refusalStaleFileUpload("/api/v2/issues/{key}/artifacts"), Code: apicode.PreconditionFailed},
 		{Name: "a document named decisions.md", Change: refusalBody("name", "decisions.md"), Code: apicode.DecisionsAreNodes},
 		{Name: "an upload over a retired document", Change: refusalUploadOverRetired(false), Code: apicode.DocumentRetired},
@@ -91,6 +100,7 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "content that is no Proof document", Change: refusalBody("content", tourMarkdownRefused), Code: apicode.InvalidMarkdown},
 		{Name: "an agent's upload dropping an answered ask's block", Change: refusalUploadDropsAnsweredAsk(true), Code: apicode.AnsweredAskKept},
 		{Name: "a precondition behind the document it replaces", Change: refusalStaleProjectUpload, Code: apicode.PreconditionFailed},
+		{Name: "a replacement of a document that names no version of it", Change: refusalUploadNamesNoVersion(true), Code: apicode.PreconditionRequired},
 		{Name: "a precondition behind the file it replaces", Change: refusalStaleFileUpload("/api/v2/projects/{key}/artifacts"), Code: apicode.PreconditionFailed},
 	},
 	"POST /api/v2/agents/{session_id}/artifacts": {
@@ -119,14 +129,6 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	},
 })
 
-var _ = routeProbeQueriesByModule.Add("routeProbeQueriesByModule", map[string]func(owned crossProject) map[string]string{
-	"documents": func(owned crossProject) map[string]string {
-		return map[string]string{
-			"GET /api/v2/words": url.Values{"reader": {"alice"}}.Encode(),
-		}
-	},
-})
-
 var _ = callerWriteRows.Add("callerWriteRows",
 	callerDocumentHook("POST /api/v1/artifacts/{id}/_test/hold-persistence", map[string]any{"duration": "10ms"}),
 	callerDocumentHook("PUT /api/v1/artifacts/{id}/_test/live-write-pauses/{point}", nil),
@@ -146,6 +148,7 @@ var _ = callerWriteRows.Add("callerWriteRows",
 	callerDocumentHook("POST /api/v1/artifacts/{id}/_test/compactions", map[string]any{}),
 	callerDocumentHook("POST /api/v1/artifacts/{id}/_test/delete-mark", map[string]any{"action": "clear"}),
 	callerPlainHook("PUT /api/v1/artifacts/_test/create-staged", map[string]any{"on": false}),
+	callerPlainHook("PUT /api/v1/artifacts/_test/room-limit", map[string]any{"full": false}),
 	callerPlainHook("PUT /api/v1/artifacts/_test/safe-delete", map[string]any{}),
 	callerPlainHook("PUT /api/v1/artifacts/_test/room-faults", map[string]any{}),
 	callerPlainHook("PUT /api/v1/artifacts/_test/version-pass", nil),
@@ -255,6 +258,20 @@ func refusalUploadDropsAnsweredAsk(project bool) func(*testing.T, *testserver.Ro
 			"content":      "The replacement leaves out the answered ask.\n",
 			"precondition": apitest.UploadBase(t, tour.Handler, document.ID),
 		}
+		return request
+	}
+}
+
+func refusalUploadNamesNoVersion(project bool) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
+	return func(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+		t.Helper()
+		const name, held = "tour-replaced.md", "# Notes\n\nWhat the document holds.\n"
+		if project {
+			testserver.CreateProjectDocument(t, tour.Handler, request.Path["key"], name, held)
+		} else {
+			tour.IssueDocument(t, request.Path["key"], name, held)
+		}
+		request.Body = map[string]any{"name": name, "content": "# Notes\n\nWhat the upload would put in its place.\n"}
 		return request
 	}
 }

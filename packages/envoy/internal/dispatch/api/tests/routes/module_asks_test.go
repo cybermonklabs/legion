@@ -12,8 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
+var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
+	// The approve-only gate reads the kind of an ask that its token sees.
+	"PUT /api/v2/asks/{id}/state",
+})
+
 var _ = apitest.AddRows(postCalls, "postCalls", map[string]postCall{
-	"POST /api/v1/asks/{id}/rewrites":            noObject,
 	"POST /api/v1/asks/{id}/instructed-rewrites": noObject,
 })
 
@@ -43,6 +47,9 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "an after above the newest thread", Change: refusalQueryReplaced("after", "2999-01-01T00:00:00.000000Z,"+uuid.NewString()), Code: apicode.PositionInvalid},
 		{Name: "an empty author", Change: refusalQueryReplaced("author", ""), Code: apicode.InvalidQuery},
 	},
+	"PATCH /api/v2/asks/{id}": {
+		{Name: "a reword made over words a later reword replaced", Change: refusalRewordOverOlderWords, Code: apicode.NodeChanged},
+	},
 	"POST /api/v2/asks/{id}/rewrites": {
 		{Name: "an ask id that is no UUID", Change: refusalPath("id", "not-a-uuid"), Code: apicode.AskIDInput},
 	},
@@ -53,6 +60,11 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "an ask id that is no UUID", Change: refusalPath("id", "not-a-uuid"), Code: apicode.AskIDInput},
 	},
 })
+
+func refusalRewordOverOlderWords(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	request.Body = map[string]any{"question": "Which way did the tour go?", "words_revision": "0"}
+	return request
+}
 
 var _ = callerWriteRows.Add("callerWriteRows",
 	callerHook("POST /api/v1/issues/{key}/_test/ask-repair", func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {

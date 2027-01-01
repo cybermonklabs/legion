@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -292,8 +293,10 @@ var refsIndexes = map[string][]string{
 	"refs_pkey":             {"from_id", "from_kind", "to_id", "to_kind"},
 	"refs_to":               {"to_id", "to_kind"},
 	"refs_to_block_range":   {"to_id", "to_kind"},
+	"refs_to_on_purpose":    {"kind", "to_id", "to_kind"},
 	"refs_excerpt_drift":    {"excerpt_version", "from_id", "from_kind"},
 	"refs_from_block_owner": {"from_id", "from_kind"},
+	"refs_from_on_purpose":  {"from_id", "from_kind", "kind"},
 }
 
 const refsIndexQuery = `
@@ -1280,4 +1283,22 @@ func writeStateOfNewProject(t *testing.T, database *store.Store, slug string) st
 	t.Helper()
 	writeInTx(t, context.Background(), database.Pool, func(tx pgx.Tx) { createReferenceProject(t, tx, "CORE") })
 	return writeState(t, database, slug, excerptState{})
+}
+
+func issueTarget(key string) Target {
+	return Target{Kind: "issue", ID: key}
+}
+
+func compareTargets(a, b Target) int {
+	return cmp.Or(strings.Compare(a.Kind, b.Kind), strings.Compare(a.ID, b.ID))
+}
+
+func linesOnly(reading, other []string) []string {
+	lines := []string{}
+	for _, line := range reading {
+		if !slices.Contains(other, line) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }

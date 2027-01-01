@@ -79,9 +79,9 @@ var _ = contentWriteProbesByModule.Add("contentWriteProbesByModule", map[string]
 	"documents": func(f *contentProbeFixture) []contentWriteProbe {
 		return []contentWriteProbe{
 			{"POST /api/v2/issues/{key}/artifacts", f.notes.ID, http.StatusCreated,
-				f.request(http.MethodPost, "/api/v2/issues/"+f.issueKey+"/artifacts", map[string]string{"name": f.notes.Slug, "content": "Notes, uploaded at v2.\n"})},
+				f.replacement("/api/v2/issues/"+f.issueKey+"/artifacts", f.notes, "Notes, uploaded at v2.\n")},
 			{"POST /api/v2/projects/{key}/artifacts", f.projectNotes.ID, http.StatusCreated,
-				f.request(http.MethodPost, "/api/v2/projects/TEST/artifacts", map[string]string{"name": "project-notes.md", "content": "Project notes at v2.\n"})},
+				f.replacement("/api/v2/projects/TEST/artifacts", f.projectNotes, "Project notes at v2.\n")},
 			{"POST /api/v2/artifacts/{id}/edits", f.spec, http.StatusOK,
 				f.request(http.MethodPost, "/api/v2/artifacts/"+f.spec+"/edits", f.insert("Added at v2."))},
 			{"POST /api/v2/artifacts/{id}/rebuilds", f.rebuiltV2, http.StatusOK,

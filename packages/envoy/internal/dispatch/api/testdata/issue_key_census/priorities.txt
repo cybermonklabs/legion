@@ -41,8 +41,8 @@ issues.patchPriorityInput actor.project none
 issues.patchPriorityInput actor.proven none
 issues.patchPriorityInput actor.service none
 issues.patchPriorityInput description none
-issues.patchPriorityInput expected.description none
-issues.patchPriorityInput expected.title none
+issues.patchPriorityInput expected.description none decoded as null, a string or a list of strings, compared with the stored description; holds no issue key
+issues.patchPriorityInput expected.title none decoded as null, a string or a list of strings, compared with the stored title; holds no issue key
 issues.patchPriorityInput owner none
 issues.patchPriorityInput rank.after none
 issues.patchPriorityInput rank.before none

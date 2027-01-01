@@ -2,7 +2,11 @@
 
 package testserver
 
-import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+import (
+	"net/url"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+)
 
 var (
 	continuedIssueList = apitest.StatementOf(`\binsert\s+into\s+issue_continuations\b.*\binsert\s+into\s+issue_continuation_keys\b`)
@@ -27,14 +31,39 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v2/issues/{key}/pull-requests":           {Target: "/api/v2/issues/$pullRequestIssue/pull-requests", Statement: apitest.StatementOf(`\bfrom\s+pull_request_heads\s+h\b`)},
 	"GET /api/v2/issues/{key}/role-holder-session-set": {Target: "/api/v2/issues/$issue/role-holder-session-set", Statement: apitest.StatementOf(`\bleft\s+join\s+issue_role_session_holders\b`)},
 	"GET /api/v2/near-copy-checks/{id}":                {Target: "/api/v2/near-copy-checks/$nearCopy", Statement: apitest.StatementOf(`\bfrom\s+near_copy_checks\b`)},
+	"GET /api/v2/projects/{key}/near-copy-checks":      {Target: "/api/v2/projects/$project/near-copy-checks", Statement: apitest.StatementOf(`\bfrom\s+near_copy_checks\b`)},
+})
+
+var _ = apitest.AppendRows(&AsOfEqualityRows, "AsOfEqualityRows", asOfRoute, []AsOfRow{
+	{Route: "GET /api/v2/issues/{key}", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		include := "include=blocks,comment_count,open_asks,children,progress,approval_gate"
+		return []apitest.AsOfRead{
+			{Target: "/api/v2/issues/" + w.Parent},
+			{Target: "/api/v2/issues/" + w.Parent + "?" + include},
+			{Target: "/api/v2/issues/" + w.child + "?exclude=artifacts"},
+			{Target: "/api/v2/issues/" + w.other + "?exclude=artifacts&" + include},
+		}
+	}},
+	{Route: "GET /api/v2/issues", Reads: func(*AsOfWorld) []apitest.AsOfRead {
+		return []apitest.AsOfRead{
+			{Target: "/api/v2/issues?project=" + apitest.AsOfProject},
+			{Target: "/api/v2/issues?advances=" + apitest.AsOfKeptPriority},
+			{Target: "/api/v2/issues?" + url.Values{"ref": {apitest.AsOfExternalRef}}.Encode()},
+			{Target: "/api/v2/issues?sort=rank&open=true&limit=1&offset=1"},
+		}
+	}},
+	{Route: "GET /api/v2/projects/{key}/issues", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/projects/" + apitest.AsOfProject + "/issues"
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "?status=triage&priority=none"}, {Target: list + "?parent=" + w.Parent}}
+	}},
 })
 
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
-	"GET /api/v2/issues/{key}/collaborators":      {From: "GET /api/v1/issues/{key}/collaborators"},
-	"GET /api/v2/issues/{key}/subscribers":        {From: "GET /api/v1/issues/{key}/subscribers"},
-	"GET /api/v2/settings/new-issue":              {From: "GET /api/v1/settings/new-issue"},
-	"GET /api/v2/issues/{key}":                    {From: "GET /api/v1/issues/{key}", Target: "/api/v2/issues/$issue?include=design_gates,reach,legion"},
-	"GET /api/v2/issues/{key}/events":             {From: "GET /api/v1/issues/{key}/events"},
-	"GET /api/v2/issues/{key}/role-holder-set":    {From: "GET /api/v1/issues/{key}/role-holders", Target: "/api/v2/issues/$issue/role-holder-set"},
-	"GET /api/v2/projects/{key}/near-copy-checks": {From: "GET /api/v1/near-copy-checks", Target: "/api/v2/projects/$project/near-copy-checks"},
+	"GET /api/v2/issues/{key}/collaborators":     {From: "GET /api/v1/issues/{key}/collaborators"},
+	"GET /api/v2/issues/{key}/subscribers":       {From: "GET /api/v1/issues/{key}/subscribers"},
+	"GET /api/v2/settings/new-issue":             {From: "GET /api/v1/settings/new-issue"},
+	"GET /api/v2/issues/{key}":                   {From: "GET /api/v1/issues/{key}", Target: "/api/v2/issues/$issue?include=design_gates,reach,legion"},
+	"GET /api/v2/issues/{key}/events":            {From: "GET /api/v1/issues/{key}/events"},
+	"GET /api/v2/issues/{key}/role-holder-set":   {From: "GET /api/v1/issues/{key}/role-holders", Target: "/api/v2/issues/$issue/role-holder-set"},
+	"GET /api/v2/issues/{key}/reference-summary": {From: "GET /api/v1/issues/{key}/references", Target: "/api/v2/issues/$issue/reference-summary"},
 })

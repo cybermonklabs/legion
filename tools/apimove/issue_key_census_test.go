@@ -20,7 +20,7 @@ func TestRewriteIssueKeyCensusUsesTypedPlacements(t *testing.T) {
 	const original = "\r\n\tapi.request\t key  issue \r\napi.retained\u2003field\t none\npath /{issue} issue\r\napi.privateRequest\tname none"
 	const expected = "\r\n\tcore.Request\t key  issue \r\napi.retained\u2003field\t none\npath /{issue} issue\r\ngithub.privateRequest\tname none"
 	path := writeCensusFixture(t, root, censusFixtureFile, original)
-	second := writeCensusFixture(t, root, "testdata/issue_key_census/posts.txt", "api.request body none\n")
+	second := writeCensusFixture(t, root, "testdata/issue_key_census/posts.txt", "api.request body none any JSON value; holds no issue key\n")
 	unmoved := writeCensusFixture(t, root, "testdata/issue_key_census/search.txt", "api.retained query none\n")
 
 	out, err := rw.prepare(root)
@@ -30,7 +30,7 @@ func TestRewriteIssueKeyCensusUsesTypedPlacements(t *testing.T) {
 	if got := string(out[path]); got != expected {
 		t.Errorf("staged census = %q, want %q", got, expected)
 	}
-	if got, want := string(out[second]), "core.Request body none\n"; got != want {
+	if got, want := string(out[second]), "core.Request body none any JSON value; holds no issue key\n"; got != want {
 		t.Errorf("staged second file = %q, want %q", got, want)
 	}
 	if content, staged := out[unmoved]; staged {
@@ -121,6 +121,10 @@ func TestRewriteIssueKeyCensusRewritesEachFileOfTheFolder(t *testing.T) {
 	issues := writeCensusFixture(t, root, "testdata/issue_key_census/issues.txt", "api.request key issue\n")
 	github := writeCensusFixture(t, root, "testdata/issue_key_census/github.txt", "api.privateRequest name none\n")
 	kept := writeCensusFixture(t, root, "testdata/issue_key_census/kept.txt", "api.retained field none\n")
+	linked := filepath.Join(filepath.Dir(issues), "linked.txt")
+	if err := os.Symlink(writeCensusFixture(t, root, "elsewhere.txt", "api.request other issue\n"), linked); err != nil {
+		t.Fatal(err)
+	}
 
 	out, err := rw.prepare(root)
 	if err != nil {
@@ -133,6 +137,9 @@ func TestRewriteIssueKeyCensusRewritesEachFileOfTheFolder(t *testing.T) {
 	}
 	if _, changed := out[kept]; changed {
 		t.Errorf("staged kept.txt, whose row names a type that stays")
+	}
+	if _, changed := out[linked]; changed {
+		t.Errorf("staged linked.txt, a link to a file outside the folder")
 	}
 }
 
@@ -153,8 +160,8 @@ func TestRewriteIssueKeyCensusRefusesASubjectAndWireTypeOfOneName(t *testing.T) 
 	}
 }
 
-// After the repair of INFRA-7486's implementer-3 (eb540c05): #16226's census rows name request
-// types of internal/dispatch/issues and internal/dispatch/workflowstore, beside the API.
+// Census rows also name request types of internal/dispatch/issues and
+// internal/dispatch/workflowstore, which stand beside the API.
 func TestRewriteIssueKeyCensusKnowsThePackagesBesideTheAPI(t *testing.T) {
 	t.Parallel()
 	rw := censusFixtureRewriter(t)
@@ -227,7 +234,7 @@ func MakeRequest() request { return request{} }
 
 func censusFixtureRoot(t *testing.T) string {
 	t.Helper()
-	return filepath.Join(t.TempDir(), "internal", "dispatch", "api")
+	return filepath.Join(t.TempDir(), "checkout [1]", "internal", "dispatch", "api")
 }
 
 func writeCensusFixture(t *testing.T, root, relativePath, content string) string {

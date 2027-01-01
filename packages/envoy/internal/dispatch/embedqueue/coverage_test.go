@@ -488,7 +488,7 @@ func embeddedTexts(e *placeEmbedder) map[string]bool {
 
 func TestASpecEditRequeuesTheIssueWithItsTitleAndSpec(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	database := openBeforeUpkeepSwitch(t)
 	const title = "Ünïcödé title — 日本語 ✓"
 	seedIssue(t, database, "SPEC", "SPEC-1", title)
 	spec := seedSpec(t, database.Pool, "SPEC", "SPEC-1", "")
@@ -521,7 +521,7 @@ func TestASpecEditRequeuesTheIssueWithItsTitleAndSpec(t *testing.T) {
 
 func TestAVersionOfAnotherDocumentLeavesTheIssuesTextAlone(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	database := openBeforeUpkeepSwitch(t)
 	seedIssue(t, database, "NPRI", "NPRI-1", "Title")
 	seedSpec(t, database.Pool, "NPRI", "NPRI-1", "The spec")
 	var notes string
@@ -687,10 +687,10 @@ func TestCoverKeepsATriggerWriteThatLandsBetweenItsReadAndItsUpdate(t *testing.T
 	if _, err := writer.Exec(ctx, `update issues set title = 'Live title' where key = 'CASW-1'`); err != nil {
 		t.Fatalf("live write: %v", err)
 	}
+	enqueueIssueFixture(t, writer, "CASW-1")
 	if _, err := writer.Exec(ctx, `
-		update embedding_queue q set text_snapshot=e.text_snapshot, content_hash=e.content_hash,
-			attempt_count = 2, confirmed_failures = 1, next_attempt_at = $1
-		from embeddings e where (e.kind,e.id)=(q.kind,q.id) and q.kind = 'issue' and q.id = 'CASW-1'`, retryAt); err != nil {
+		update embedding_queue set attempt_count = 2, confirmed_failures = 1, next_attempt_at = $1
+		where kind = 'issue' and id = 'CASW-1'`, retryAt); err != nil {
 		t.Fatalf("write the live row's queue state: %v", err)
 	}
 	mustExec(t, writer, holdEmbedderWrites)
@@ -732,7 +732,7 @@ func TestCoverDropsAnotherIdentitysVectors(t *testing.T) {
 	seedIssue(t, database, "FRGN", "FRGN-2", "Pending elsewhere")
 	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(foreignIdentity)})
 	mustExec(t, database.Pool, `update issues set title = 'Pending elsewhere, edited' where key = 'FRGN-2'`)
-	enqueueLegacyFixtures(t, database)
+	enqueueIssueFixture(t, database.Pool, "FRGN-2")
 	retryAt := time.Now().Add(time.Hour).Truncate(time.Microsecond)
 	waitingSince := time.Now().Add(-3 * time.Hour).Truncate(time.Microsecond)
 	mustExec(t, database.Pool, `
@@ -810,7 +810,7 @@ func TestCoverReadmitsARowDeadUnderAnotherIdentityOnce(t *testing.T) {
 	}
 
 	held, hold := takeTestQueue(t, deps)
-	row := pendingRow{kind: "issue", id: "DEDA-1", contentHash: contentHashOf(t, database, "issue", "DEDA-1")}
+	row := queuedRow(t, database, "issue", "DEDA-1")
 	for row.confirmedFailures < retry.DeadLetterAttempts {
 		if _, failed := retryRows(ctx, held, []pendingRow{row}, true); failed {
 			t.Fatal("could not record a confirmed failure")
@@ -962,6 +962,7 @@ func TestASuccessfulEmbedProvesTheEmbedderForThePass(t *testing.T) {
 	database := storetest.Open(t)
 	seedForeignRows(t, database, "PRVN")
 	seedIssue(t, database, "PRVN", "PRVN-3", "Pending here")
+	enqueueIssueFixture(t, database.Pool, "PRVN-3")
 	embedder := newPlaceEmbedder(configuredIdentity)
 	deps := Deps{Store: database, Embedder: embedder, proven: newProof()}
 	drain(t, deps)
@@ -1205,8 +1206,8 @@ func TestCoverageCountsEveryStateAnItemCanBeIn(t *testing.T) {
 	})
 	for i, title := range []string{"Current", "Stale", "Foreign", "No vector", "Dead"} {
 		seedIssue(t, database, "CVRG", fmt.Sprintf("CVRG-%d", i+2), title)
+		embedRowAs(t, database.Pool, "issue", fmt.Sprintf("CVRG-%d", i+2), configuredIdentity)
 	}
-	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
 	withTriggersOff(t, database, func(q querier) {
 		mustExec(t, q, `update issues set title = 'Stale, restored' where key = 'CVRG-3'`)
 	})
@@ -1217,7 +1218,6 @@ func TestCoverageCountsEveryStateAnItemCanBeIn(t *testing.T) {
 	mustExec(t, database.Pool, `update embeddings set pending_since = now() - interval '5 hours' where id = 'CVRG-4'`)
 	mustExec(t, database.Pool, `update issues set created_at = now() - interval '3 hours' where key in ('CVRG-4', 'CVRG-5')`)
 	mustExec(t, database.Pool, `update embeddings set pending_since = now() - interval '30 minutes' where id = 'CVRG-5'`)
-	mustExec(t, database.Pool, `update search_upkeep_state set activated_at=null where id`)
 
 	before := databaseNow(t, database)
 	report, err := Coverage(ctx, database, configuredIdentity)
@@ -1252,6 +1252,31 @@ func TestCoverageCountsEveryStateAnItemCanBeIn(t *testing.T) {
 	}
 	if got := unconfigured.Total; got.Items != 6 || got.Current != 0 || got.Failed != 1 || got.Lacking != 5 {
 		t.Errorf("no embedder: total %+v, want 6 items, 0 current, 1 failed, 5 lacking", got)
+	}
+}
+
+func TestCoverageWaitsForARefillAfterAnOfflineReset(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "RFIL", "RFIL-1", "An issue waiting through an offline reset")
+	activateTestQueue(t, database)
+	enqueueLegacyFixtures(t, database)
+	mustExec(t, database.Pool, `update search_upkeep_state set activated_at=null,ages_filled_at=null where id`)
+	if _, err := Coverage(t.Context(), database, configuredIdentity); !errors.Is(err, ErrCoverageNotFilled) {
+		t.Fatalf("Coverage after an offline reset = %v, want %v", err, ErrCoverageNotFilled)
+	}
+	var kept bool
+	if err := database.Pool.QueryRow(t.Context(), `select exists (select from search_upkeep_switched)
+		and exists (select from embedding_queue where kind='issue' and id='RFIL-1')
+		and (select marking from search_upkeep_state where id)
+		and not search_upkeep_kept_triggers_stand()`).Scan(&kept); err != nil || !kept {
+		t.Fatalf("the offline reset kept the switch, queued issue and marking without legacy authority = %t, %v", kept, err)
+	}
+	stop := headCoverageWorker(t, database, nil)()
+	waitForHeadCoverage(t, database)
+	stop()
+	if report, err := Coverage(t.Context(), database, configuredIdentity); err != nil || report.Total.Items != 1 || report.Total.Lacking != 1 {
+		t.Fatalf("Coverage after the refill = %+v, %v, want the one waiting issue", report.Total, err)
 	}
 }
 
@@ -1460,6 +1485,7 @@ func TestRunsCoveragePassIsNotRefusedWhileTheScanLoopHoldsACursor(t *testing.T) 
 		mustExec(t, q, `update issues set title = 'Title changed with the triggers off' where key = 'SIDE-3'`)
 	})
 	seedIssue(t, database, "SIDE", "SIDE-2", longTitle)
+	enqueueIssueFixture(t, database.Pool, "SIDE-2")
 	recountCounts(t, database)
 
 	config := database.Pool.Config().Copy()

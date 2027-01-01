@@ -282,7 +282,7 @@ func startProcess(t *testing.T, name string, database *store.Store, url string, 
 // can be nil.
 func startProcessWith(t *testing.T, name string, database *store.Store, url string, counter *sendCounter, with func(*envoybustest.Client, *Deps), set func(*Outbox), options ...envoybustest.ConnectOption) *process {
 	t.Helper()
-	client, err := envoybustest.Connect([]string{url}, options...)
+	client, err := envoybustest.Connect([]string{url}, append([]envoybustest.ConnectOption{envoybustest.WithLogger(envoybustest.Logger(t))}, options...)...)
 	if err != nil {
 		t.Fatalf("connect %s's NATS client: %v", name, err)
 	}
@@ -487,7 +487,7 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	holdClock := clocktest.New(time.Time{})
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := envoybustest.Connect([]string{url}, envoybustest.WithWindowClock(holdClock))
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithWindowClock(holdClock), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}
@@ -1119,6 +1119,51 @@ func TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses(t *tes
 	}
 }
 
+func TestOneCommitWakesTheOutboxOnceWhereTheProcessReadsTheLogForIt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	ctx := testwait.Context(t)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into duty_holds (name, holder, expires_at) values ($1, $2, now() + $3::interval)
+	`, publisherHold, uuid.New(), stagedAhead); err != nil {
+		t.Fatalf("give the publisher hold to another process, so that nothing takes the outbox's wakes: %v", err)
+	}
+	log, ranks := make(chan struct{}, 1), make(chan struct{}, 1)
+	broker := events.NewBroker()
+	outbox := New(Deps{
+		Store: database, Publisher: &recordingPublisher{}, Broker: broker, Listen: database.Pool.Listener, Events: log,
+		RunRankOrders: func(ctx context.Context, wake <-chan struct{}) {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-wake:
+					ranks <- struct{}{}
+				}
+			}
+		},
+	})
+	t.Cleanup(runOn(t, outbox))
+	testwait.Receive(t, "the outbox's LISTEN", ranks)
+	testwait.Receive(t, "the catch-up wake after it", outbox.wake)
+
+	writeMessage(t, &process{store: database, broker: broker}, "one commit")
+	for _, channel := range []string{events.EventsChannel, "dispatch_rank_orders"} {
+		if _, err := database.Pool.Exec(ctx, `select pg_notify($1, '')`, channel); err != nil {
+			t.Fatalf("notify %s: %v", channel, err)
+		}
+	}
+	testwait.Receive(t, "a notification sent after the event's", ranks)
+	select {
+	case <-outbox.wake:
+		t.Fatal("the commit's own notification or broadcast woke the outbox, which the process's read of the log wakes too")
+	default:
+	}
+	log <- struct{}{}
+	testwait.Receive(t, "the outbox's one wake for the commit", outbox.wake)
+}
+
 // A standby waits for the hold to be released or to lapse, or for its NATS connection
 // to change. With those wakes excluded, 100 commits must cause no take or expiry read.
 func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
@@ -1135,7 +1180,7 @@ func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 	waitFor(t, "the holder taking the publisher hold", holder.outbox.Publishing)
 	stagePublisherHold(t, database, holder.outbox.instance)
 
-	client, err := envoybustest.Connect([]string{url})
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the standby's NATS client: %v", err)
 	}
@@ -1451,7 +1496,7 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	renewals := steppingClock{clocktest.New(time.Time{})}
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := envoybustest.Connect([]string{url}, envoybustest.WithWindowClock(renewals))
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithWindowClock(renewals), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}

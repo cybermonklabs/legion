@@ -3,7 +3,6 @@
 package routes_test
 
 import (
-	"net/url"
 	"strings"
 	"testing"
 
@@ -11,6 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
+
+var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
+	// A credential that holds no scope, and a session's own token, are held to what the request names.
+	"GET /api/v2/agents/{session_id}/answers",
+})
 
 var _ = apitest.AddRows(postCalls, "postCalls", map[string]postCall{
 	"POST /api/v1/agents/{session_id}/interrupts": noObject,
@@ -41,20 +45,6 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	},
 	"GET /api/v2/agents": {
 		{Name: "an after outside the order of session_id", Change: refusalQuery("after", "ses_tour"), Code: apicode.InvalidQuery},
-	},
-})
-
-var _ = routeProbeQueriesByModule.Add("routeProbeQueriesByModule", map[string]func(owned crossProject) map[string]string{
-	"agents": func(owned crossProject) map[string]string {
-		return map[string]string{
-			"GET /api/v1/agents/states":                      url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
-			"GET /api/v1/agents/pods":                        url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
-			"GET /api/v2/known-sessions":                     url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
-			"GET /api/v2/agents/states":                      url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
-			"GET /api/v2/agents/pods":                        url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
-			"GET /api/v1/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
-			"GET /api/v2/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
-		}
 	},
 })
 

@@ -21,10 +21,10 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"text, with their separating newline, must fit %s UTF-16 code units. A longer value returns 400 "+
 		"CAP_EXCEEDED. An invalid project key returns 400 INVALID_PROJECT. An unknown project returns 404 "+
 		"PROJECT_NOT_FOUND.",
-		relatedExcludeLimit, core.SearchOwnWindowBudgetDescription(core.RelatedVectorArmsLead), contracts.SearchQueryMax, core.RouteDescriptionNumbers.Sprintf("%d", contracts.SearchQueryMax),
+		relatedExcludeLimit, SearchOwnWindowBudgetDescription(core.RelatedVectorArmsLead), contracts.SearchQueryMax, core.RouteDescriptionNumbers.Sprintf("%d", contracts.SearchQueryMax),
 	),
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).getRelated(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).getRelated(arg0, arg1)
 	},
 	Successor: core.DeletedFor(http.MethodPost, "/projects/{key}/related-searches"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI, WriteNote: "Writes nothing: the related-item check reads the word counts the database keeps, or counts over search_items where those do not cover the project yet, and starts no refresh of the term statistics."},

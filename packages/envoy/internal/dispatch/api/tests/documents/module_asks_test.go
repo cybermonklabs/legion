@@ -17,7 +17,6 @@ var _ = apitest.AddRows(deletedDocumentAnswers, "deletedDocumentAnswers", map[st
 	"GET /api/v2/issues/{key}/ask-threads":          answerLive,
 	"PUT /api/v2/asks/{id}/state":                   answer410,
 	"PATCH /api/v2/asks/{id}":                       answer410,
-	"POST /api/v1/asks/{id}/rewrites":               answer410,
 	"POST /api/v2/asks/{id}/rewrites":               answer410,
 	"POST /api/v1/asks/{id}/instructed-rewrites":    answer410,
 	"POST /api/v2/asks/{id}/instructed-rewrites":    answer410,
@@ -32,7 +31,6 @@ var _ = apitest.AddRows(deletedRoutes, "deletedRoutes", map[string]deletedRoute{
 	"GET /api/v2/issues/{key}/ask-threads":          sentAt(issueDocument, issueTarget("v2", "/ask-threads"), nil),
 	"PATCH /api/v2/asks/{id}": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask },
 		fixed(map[string]any{"question": "Which store keeps the walk's records, reworded again?"})),
-	"POST /api/v1/asks/{id}/rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v1/asks/" + s.ask + "/rewrites" }, nil),
 	"POST /api/v2/asks/{id}/rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask + "/rewrites" }, nil),
 	"POST /api/v1/asks/{id}/instructed-rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v1/asks/" + s.ask + "/instructed-rewrites"
@@ -112,8 +110,6 @@ var _ = contentWriteProbesByModule.Add("contentWriteProbesByModule", map[string]
 				f.request(http.MethodDelete, "/api/v2/asks/"+f.followedV2+"/followers/"+askFollowerV2, nil)},
 			{"PUT /api/v2/asks/{id}/state", f.questions.ID, http.StatusOK,
 				f.request(http.MethodPut, "/api/v2/asks/"+f.question("moved_v2")+"/state", map[string]any{"state": "answered", "selected": []string{"Postgres"}, "expected_edited_at": nil})},
-			{"POST /api/v1/asks/{id}/rewrites", f.rewrites.ID, http.StatusAccepted,
-				f.request(http.MethodPost, "/api/v1/asks/"+f.rewritten("rewritten_v1")+"/rewrites", nil)},
 			{"POST /api/v2/asks/{id}/rewrites", f.rewrites.ID, http.StatusAccepted,
 				f.request(http.MethodPost, "/api/v2/asks/"+f.rewritten("rewritten_v2")+"/rewrites", nil)},
 			{"POST /api/v1/asks/{id}/instructed-rewrites", f.rewrites.ID, http.StatusAccepted,

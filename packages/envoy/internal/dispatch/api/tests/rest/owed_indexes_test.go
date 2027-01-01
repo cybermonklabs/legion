@@ -124,13 +124,18 @@ func startOwedIndexBuild(t *testing.T, fake *clocktest.Fake, build ownedBuild, r
 	})
 }
 
-func startOverdueCheck(t *testing.T, fake *clocktest.Fake, reads []func(context.Context) ([]store.OwedIndex, error), every, after time.Duration) (stop func()) {
+func startOverdueCheck(t *testing.T, fake *clocktest.Fake, database *store.Store, every, after time.Duration) (stop func()) {
+	t.Helper()
+	return startOverdueCheckOn(t, fake, database.SettleFirstTries, platform.OwedIndexBuildReadsForTest(database), every, after)
+}
+
+func startOverdueCheckOn(t *testing.T, fake *clocktest.Fake, settle func(context.Context) error, reads []func(context.Context) ([]store.OwedIndex, error), every, after time.Duration) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		platform.RunIndexBuildOverdueCheckOnForTest(ctx, fake, reads, every, after)
+		platform.RunIndexBuildOverdueCheckOnForTest(ctx, fake, settle, reads, every, after)
 	}()
 	stop = func() {
 		cancel()
@@ -696,7 +701,7 @@ func TestTheOverdueCheckWritesTheOverdueLineAtEachRead(t *testing.T) {
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	fake := clocktest.New(time.Now())
-	startOverdueCheck(t, fake, platform.OwedIndexBuildReadsForTest(later), time.Hour, 6*time.Hour)
+	startOverdueCheck(t, fake, later, time.Hour, 6*time.Hour)
 	fake.AwaitArmed(t, "the check's wait after its first read", 1)
 	requireOverdueLines(t, records, "public.t1_k", "public.t1", t1Since, false, 1, "at the first read")
 	requireOverdueLines(t, records, "public.t2_k", "public.t2", time.Time{}, false, 0, "at the first read")
@@ -732,7 +737,7 @@ func TestTheOverdueCheckGoesOnAfterAFailedRead(t *testing.T) {
 		return later.DeclaredIndexes(ctx)
 	}}
 	fake := clocktest.New(time.Now())
-	startOverdueCheck(t, fake, reads, time.Hour, 6*time.Hour)
+	startOverdueCheckOn(t, fake, later.SettleFirstTries, reads, time.Hour, 6*time.Hour)
 	fake.AwaitArmed(t, "the check's wait after its failed read", 1)
 	failed := apitest.LinesOf(records, slog.LevelError, platform.OwedIndexReadFailedLineForTest)
 	if len(failed) != 1 {
@@ -750,17 +755,17 @@ func TestTheOverdueCheckGoesOnAfterAFailedRead(t *testing.T) {
 	}
 }
 
-// A clean-up of the first-try rows that fails is logged as a failed read and hides no declaration:
-// the test refuses the delete of a built index's first-try row, and the earlier build's check, whose
-// set lacks t1_k's migration, still writes the overdue line of t1_k from its declaration, 7 hours
-// old.
+// A clean-up of the first-try rows that fails is logged and hides no declaration: the test refuses
+// the delete of a built index's first-try row, 7 hours old, and the earlier build's check, whose set
+// lacks t1_k's migration, still writes the overdue line of t1_k from its declaration, which is 7
+// hours old too, and none of the built index.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the check's lines.
 func TestTheOverdueCheckReportsADeclarationBesideAFailedCleanUp(t *testing.T) {
 	earlier, later := owingStores(t, map[string]string{
 		"29991231000001_t1.up.sql": `create table t1 (k integer); insert into t1 select generate_series(1, 10);
 			create index t1_built on t1 (k);
-			insert into index_build_declarations (version, schema, table_name, index_name, owed_since) values (0, 'public', 't1', 't1_built', now());
+			insert into index_build_declarations (version, schema, table_name, index_name, owed_since) values (0, 'public', 't1', 't1_built', now() - interval '7 hours');
 			create function refuse_clean_up() returns trigger language plpgsql as $$ begin raise exception 'the test refuses the clean-up'; end $$;
 			create trigger refuse_clean_up before delete on index_build_declarations for each row execute function refuse_clean_up()`,
 		"29991231000002_t1_k.up.sql": markedIndexBuild("t1_k", "t1 (k)"),
@@ -769,14 +774,14 @@ func TestTheOverdueCheckReportsADeclarationBesideAFailedCleanUp(t *testing.T) {
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	fake := clocktest.New(time.Now())
-	startOverdueCheck(t, fake, platform.OwedIndexBuildReadsForTest(earlier), time.Hour, 6*time.Hour)
+	startOverdueCheck(t, fake, earlier, time.Hour, 6*time.Hour)
 	fake.AwaitArmed(t, "the check's wait after its first read", 1)
-	failed := apitest.LinesOf(records, slog.LevelError, platform.OwedIndexReadFailedLineForTest)
+	failed := apitest.LinesOf(records, slog.LevelError, platform.FirstTriesUnsettledLineForTest)
 	if len(failed) != 1 {
-		t.Fatalf("the check wrote %d read failed lines beside the refused clean-up; want 1", len(failed))
+		t.Fatalf("the check wrote %d lines of the refused clean-up; want 1", len(failed))
 	}
 	if value, ok := attrOf(failed[0], "error"); !ok || errorOf(value) == nil || !strings.Contains(errorOf(value).Error(), "the test refuses the clean-up") {
-		t.Errorf("the read failed line's error is %v (present %t); want the clean-up's", value, ok)
+		t.Errorf("the line's error is %v (present %t); want the clean-up's", value, ok)
 	}
 	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 1, "beside the refused clean-up")
 	requireOverdueLines(t, records, "public.t1_built", "public.t1", time.Time{}, false, 0, "beside the refused clean-up")
@@ -800,7 +805,7 @@ func TestTheOverdueCheckWithNoDeclarationsTableWritesItsOwnSetsLines(t *testing.
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	fake := clocktest.New(time.Now())
-	startOverdueCheck(t, fake, platform.OwedIndexBuildReadsForTest(later), time.Hour, 6*time.Hour)
+	startOverdueCheck(t, fake, later, time.Hour, 6*time.Hour)
 	fake.AwaitArmed(t, "the check's wait after its first read", 1)
 	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 1, "at the first read")
 	fake.Advance(time.Hour)
@@ -827,7 +832,7 @@ func TestTheOverdueCheckReportsADeclarationItsSetLacks(t *testing.T) {
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	fake := clocktest.New(time.Now())
-	stop := startOverdueCheck(t, fake, platform.OwedIndexBuildReadsForTest(earlier), time.Hour, 6*time.Hour)
+	stop := startOverdueCheck(t, fake, earlier, time.Hour, 6*time.Hour)
 	fake.AwaitArmed(t, "the earlier build's check's wait after its first read", 1)
 	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 1, "at the earlier build's first read")
 	fake.Advance(time.Hour)
@@ -835,7 +840,7 @@ func TestTheOverdueCheckReportsADeclarationItsSetLacks(t *testing.T) {
 	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 2, "at the earlier build's second read")
 	stop()
 	laterFake := clocktest.New(time.Now())
-	startOverdueCheck(t, laterFake, platform.OwedIndexBuildReadsForTest(later), time.Hour, 6*time.Hour)
+	startOverdueCheck(t, laterFake, later, time.Hour, 6*time.Hour)
 	laterFake.AwaitArmed(t, "the later build's check's wait after its first read", 1)
 	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 3, "at the later build's first read")
 }
@@ -863,7 +868,7 @@ func TestTheOverdueCheckReportsNoDeclarationOfAnIndexItsBuildRetires(t *testing.
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	fake := clocktest.New(time.Now())
-	startOverdueCheck(t, fake, platform.OwedIndexBuildReadsForTest(retiring), time.Hour, 6*time.Hour)
+	startOverdueCheck(t, fake, retiring, time.Hour, 6*time.Hour)
 	fake.AwaitArmed(t, "the retiring build's check's wait after its first read", 1)
 	fake.Advance(time.Hour)
 	fake.AwaitArmed(t, "the retiring build's check's wait after its second read", 1)
@@ -1024,7 +1029,7 @@ func TestTheOverdueCheckNamesAQueueOfMeaningGraphsThatStandsStill(t *testing.T) 
 			logtest.SetDefault(t, records)
 			passes()
 			fake := clocktest.New(time.Now())
-			startOverdueCheck(t, fake, platform.OwedIndexBuildReadsForTest(database), time.Hour, 6*time.Hour)
+			startOverdueCheck(t, fake, database, time.Hour, 6*time.Hour)
 			fake.AwaitArmed(t, "the check's wait after its first read", 1)
 			check := func(which string) {
 				t.Helper()
@@ -1098,7 +1103,7 @@ func TestTheOverdueCheckIsSilentWhileTheQueueOfMeaningGraphsMoves(t *testing.T) 
 			records := &logtest.Recorder{}
 			logtest.SetDefault(t, records)
 			fake := clocktest.New(time.Now())
-			startOverdueCheck(t, fake, platform.OwedIndexBuildReadsForTest(database), time.Hour, 6*time.Hour)
+			startOverdueCheck(t, fake, database, time.Hour, 6*time.Hour)
 			fake.AwaitArmed(t, "the check's wait after its first read", 1)
 			end := snapshot()
 			answered := make(chan error, 1)

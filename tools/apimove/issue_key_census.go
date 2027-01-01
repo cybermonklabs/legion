@@ -17,9 +17,15 @@ import (
 
 func (rw *rewriter) rewriteIssueKeyCensus(root, moduleDir string, out fileChanges) error {
 	folder := filepath.Join(root, "testdata", "issue_key_census")
-	files, err := filepath.Glob(filepath.Join(folder, "*.txt"))
-	if err != nil {
+	entries, err := os.ReadDir(folder)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	var files []string
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && filepath.Ext(entry.Name()) == ".txt" {
+			files = append(files, filepath.Join(folder, entry.Name()))
+		}
 	}
 	if len(files) == 0 {
 		return fmt.Errorf("no .txt file of the issue-key census stands in %s", folder)
@@ -60,8 +66,8 @@ func (rw *rewriter) rewriteIssueKeyCensus(root, moduleDir string, out fileChange
 				continue
 			}
 			fields := strings.Fields(trimmed)
-			if len(fields) != 3 || fields[2] != "issue" && fields[2] != "none" {
-				return fmt.Errorf("%s: %q is not <request type> <JSON path> issue|none", at, strings.TrimSpace(line))
+			if len(fields) < 3 || fields[2] != "issue" && fields[2] != "none" {
+				return fmt.Errorf("%s: %q is not <request type> <JSON path> issue|none [how the server reads the value]", at, strings.TrimSpace(line))
 			}
 			key := fields[0]
 			final, err := census.resolve(key)

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -399,9 +401,16 @@ func (r *xpRig) settle() {
 
 // lostTodoReadDispatch serves the child's event log, but Dispatch cannot read its stored todo back
 // by id (IssueEvent finds nothing).
-type lostTodoReadDispatch struct{ *eventLogDispatch }
+type lostTodoReadDispatch struct {
+	*eventLogDispatch
+	reads atomic.Int32
+}
 
-func (lostTodoReadDispatch) IssueEvent(context.Context, string, int64) (json.RawMessage, bool, error) {
+func (d *lostTodoReadDispatch) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	if key != writeChild || id != 1002 {
+		return d.eventLogDispatch.IssueEvent(ctx, key, id)
+	}
+	d.reads.Add(1)
 	return nil, false, nil
 }
 
@@ -412,7 +421,7 @@ func (lostTodoReadDispatch) IssueEvent(context.Context, string, int64) (json.Raw
 // back from Dispatch and applies it as a delivery: the child resumes at its own move, once, and
 // last_dispatch_seq moves only forward. The snapshot recovery (recoverTaskChildTodo) does not cover
 // this child: it takes only a reopen with retained check results. Where the stored event cannot be
-// read back, the stop and the hold stay and the issue is read and listed again.
+// read back, the stop and the hold stay while the worker retries that event.
 func TestAStoppedChildsOwnTodoWhoseStreamEventIsLostResumesFromTheListingOnce(t *testing.T) {
 	t.Parallel()
 	person := dispatch.Actor{Kind: "user", ID: "a-person"}
@@ -431,8 +440,10 @@ func TestAStoppedChildsOwnTodoWhoseStreamEventIsLostResumesFromTheListingOnce(t 
 			r := newListedTodoRig(t, person, map[string]any{})
 			gate := make(chan struct{})
 			r.queue.ready = gate
+			var missing *lostTodoReadDispatch
 			if tc.lostRead {
-				r.w.dispatch = lostTodoReadDispatch{r.w.dispatch.(*eventLogDispatch)}
+				missing = &lostTodoReadDispatch{eventLogDispatch: r.w.dispatch.(*eventLogDispatch)}
+				r.w.dispatch = missing
 			}
 			drained := func() {
 				t.Helper()
@@ -448,11 +459,15 @@ func TestAStoppedChildsOwnTodoWhoseStreamEventIsLostResumesFromTheListingOnce(t 
 			}
 			close(gate)
 			if tc.lostRead {
-				testwait.Eventually(t, "the listing owes another read of "+writeChild+" at its todo's sequence 2", func() bool {
-					r.queue.mu.Lock()
-					defer r.queue.mu.Unlock()
-					return r.queue.retryReads[writeChild] == 2
-				})
+				for want := int32(1); want <= 2; want++ {
+					testwait.Eventually(t, "the stopped child's exact Todo replay to remain owed", func() bool {
+						events, _ := owedListedReplay(r.queue, writeChild)
+						return missing.reads.Load() == want && slices.Equal(events, []int64{1002})
+					})
+					if want == 1 {
+						r.queue.retry(t.Context())
+					}
+				}
 				if got := readIssue(t, r.w.pool, writeChild); got.StoppedBy != writeRoot || got.Generation != 1 || got.LastDispatchSeq != 1 {
 					t.Fatalf("%s whose stored todo cannot be read back stands at sequence %d, generation %d, stopped by %q; want it still held, "+
 						"stopped by %s at generation 1 and sequence 1", writeChild, got.LastDispatchSeq, got.Generation, got.StoppedBy, writeRoot)
@@ -526,5 +541,103 @@ func TestALostVerifiedChildCloseIsTakenOnceFromTheCurrentWorkflowRead(t *testing
 			t.Fatalf("after %s %s stands at %s/%s, sequence %d, generation %d, its close applied %d times: want it closed once at its verified close (sequence 2)",
 				read, writeChild, got.Phase, got.Status, got.LastDispatchSeq, got.Generation, applied)
 		}
+	}
+}
+
+func TestAListingCannotSpendARunningChildsTodo(t *testing.T) {
+	t.Parallel()
+	for _, order := range []string{"listing first", "event first", "event replay", "older todo after a stop", "session todo"} {
+		t.Run(order, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			parent := writeRoot
+			person := dispatch.Actor{Kind: "user", ID: "a-person"}
+			actor := person
+			if order == "session todo" {
+				actor = dispatch.Actor{Kind: "session", ID: "ses_worker"}
+			}
+			todo := nativeStatusMove(writeChild, 2, actor, "todo", map[string]any{
+				"parent": parent, "rank": "B", "labels": []string{}, "blocked_by": []string{"CAPTURE-999"},
+			})
+			events := []json.RawMessage{todo}
+			if order == "older todo after a stop" {
+				events = append(events, nativeStatusMove(writeChild, 3, person, "backlog", map[string]any{
+					"parent": parent, "rank": "B", "labels": []string{},
+				}))
+			}
+			w, _, logs := writeBoard(t, "todo", 2, events, nil)
+			putOutboxIssue(t, w.pool, w.records, record.Issue{Key: writeChild, Tree: parent, Project: "CAPTURE",
+				Title: writeChild, Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "in_progress",
+				DispatchStatus: "todo", Rank: "B", LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+			snapshot := dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Open: true, Status: "todo", Revision: 2,
+				Parent: &dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "default/child"}}
+			queue, err := newTaskIssueQueue(w, missedCancellationSnapshots{snapshot: snapshot},
+				func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			queue.life, queue.ready, queue.lifecycleHandlers = ctx, make(chan struct{}), admit.Handlers(w.records, "CAPTURE", w.engine, w.admission)
+			w.taskIssues, w.life = queue, ctx
+			r := listedTodoRig{t: t, w: w, queue: queue, todo: snapshot}
+			nextRun := func(when string) {
+				t.Helper()
+				got := readIssue(t, w.pool, writeChild)
+				if got.Status != "todo" || got.LastDispatchSeq != 2 || got.Generation != 2 ||
+					got.ReadmittedSeq != 2 || got.Tree != parent || got.StoppedBy != "" {
+					t.Errorf("%s, want generation 2 from todo 2: %+v\n%s", when, got, logs.String())
+				}
+			}
+			switch order {
+			case "listing first":
+				r.listed()
+				nextRun("after the listing")
+				r.todoEvent()
+			case "event first":
+				r.todoEvent()
+				nextRun("after the event")
+				r.listed()
+			case "event replay":
+				r.todoEvent()
+				nextRun("after the first delivery")
+				r.todoEvent()
+			case "session todo":
+				r.listed()
+				r.todoEvent()
+			case "older todo after a stop":
+				stopped := snapshot
+				stopped.Status, stopped.Revision = "backlog", 3
+				if _, err := queue.applyLifecycle(ctx, stopped, nativeLifecycleHint(writeChild, 3), w.dispatch.IssueEvent); err != nil {
+					t.Fatalf("apply the child's backlog at sequence 3: %v", err)
+				}
+				before := readIssue(t, w.pool, writeChild)
+				if before.StoppedBy != writeChild || before.StopSeq != 3 || before.Generation != 1 {
+					t.Fatalf("the stop must hold the first generation: %+v", before)
+				}
+				r.todoEvent()
+			}
+			got := readIssue(t, w.pool, writeChild)
+			id := intake.DispatchEventID(1002)
+			applied, err := intake.Applied(ctx, w.pool, "dispatch", []string{id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch order {
+			case "session todo":
+				if got.Status != "in_progress" || got.LastDispatchSeq != 2 || got.Generation != 1 ||
+					got.ReadmittedSeq != 0 || got.StoppedBy != "" || !applied[id] {
+					t.Fatalf("the worker's todo must keep generation 1: %+v, event processed=%t\n%s", got, applied[id], logs.String())
+				}
+			case "older todo after a stop":
+				if got.Status != "backlog" || got.StoppedBy != writeChild || got.StopSeq != 3 ||
+					got.LastDispatchSeq != 3 || got.Generation != 1 || got.ReadmittedSeq != 0 || !applied[id] {
+					t.Fatalf("todo 2 after stop 3 must leave the child held at generation 1: %+v, event processed=%t\n%s", got, applied[id], logs.String())
+				}
+			default:
+				nextRun("after both operations")
+				if !applied[id] {
+					t.Fatal("todo 2 was not recorded as processed")
+				}
+			}
+		})
 	}
 }

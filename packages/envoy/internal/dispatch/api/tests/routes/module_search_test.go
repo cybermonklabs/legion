@@ -46,16 +46,6 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	},
 })
 
-var _ = routeProbeQueriesByModule.Add("routeProbeQueriesByModule", map[string]func(owned crossProject) map[string]string{
-	"search": func(owned crossProject) map[string]string {
-		return map[string]string{
-			"GET /api/v1/search-records": routeProbeSearchedWindow(),
-			"GET /api/v2/search-results": url.Values{"q": {"project"}}.Encode(),
-			"GET /api/v2/search-records": routeProbeSearchedWindow(),
-		}
-	},
-})
-
 func refusalWindowOverADay(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 	request = refusalWithoutWindow(t, tour, request)
 	to := time.Now().UTC()

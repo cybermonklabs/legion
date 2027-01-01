@@ -60,13 +60,13 @@ func TestTheDispatchRecoveryWayBackLetsTheNextUpgradeMakeTheSchemaAgain(t *testi
 	}
 }
 
-// TestAnInterruptedDispatchRecoveryWayBackKeepsTheSchemaAndItsVersionTogether: the runbook runs a
+// TestAnInterruptedDispatchRecoveryWayBackKeepsTheSchemaAndItsVersionTogether: a
 // way back with psql -X -v ON_ERROR_STOP=1, which sends each statement on its own and commits each
 // one it finishes. A way back of separate statements that fails at its last one, the delete of its
 // version row, would leave the drops before it committed: the schema gone and the version still
 // recorded, so the next upgrade would skip the file over a schema it no longer holds. The way back
 // is one DO statement, so that failure takes back the drops with it. A planted trigger fails that
-// delete. The two callers each keep the schema and the version row together: psql as the runbook
+// delete. The two callers each keep the schema and the version row together: psql
 // runs it, and a caller that runs the way back inside a transaction of its own
 // (TestDispatchRecoveryPublishesWholeGenerationsAndRollsBackOnlyPublishedRows), whose rollback must
 // still take back a way back that succeeded, which a COMMIT in the block would have made final.
@@ -77,7 +77,7 @@ func TestAnInterruptedDispatchRecoveryWayBackKeepsTheSchemaAndItsVersionTogether
 	t.Parallel()
 	psql, err := exec.LookPath("psql")
 	if err != nil {
-		t.Fatalf("find psql, which the runbook runs a way back with: %v", err)
+		t.Fatalf("find psql: %v", err)
 	}
 	st := emptyStore(t)
 	migrateThrough(t, st, dispatchRecoveryGenerationsVersion)
@@ -162,8 +162,8 @@ func TestAnInterruptedDispatchRecoveryWayBackKeepsTheSchemaAndItsVersionTogether
 	}
 }
 
-// runWayBackWithPsql runs block through psql on the store's database as the runbook does
-// (docs/kubernetes/the-ways-back-a-rollback-runs.md, step 5), and returns psql's exit status and
+// runWayBackWithPsql runs block through psql on the store's database,
+// and returns psql's exit status and
 // what it wrote.
 func runWayBackWithPsql(t *testing.T, psql string, st *Store, block string) (int, string) {
 	t.Helper()
