@@ -95,7 +95,7 @@ func madeMinute(t *testing.T, path string) string {
 				}
 			}
 		case 2:
-			if k == madeChange+2 {
+			if k >= madeChange && k < madeChange+8 {
 				m.DataBytes = fanouttest.MostBodyBytes + 10_000
 			}
 			direct(sessions[one])

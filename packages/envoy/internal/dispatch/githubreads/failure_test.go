@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -35,8 +36,8 @@ func TestAFailureTellsItsKindAndTheLogItsWords(t *testing.T) {
 		{OfKind(NotFound, errors.New(words)), NotFound},
 		{fmt.Errorf("%s: %w", words, OfKind(Refused, errors.New("status 403"))), Refused},
 		{errors.Join(errors.New(words), OfKind(RateLimited, errors.New("status 429"))), RateLimited},
-		{OfKind(NoAnswer, fmt.Errorf("%s: %w", words, &pgconn.PgError{Code: "57014"})), NoAnswer},
-		{fmt.Errorf("%s: %w", words, &pgconn.PgError{Code: "57014"}), Database},
+		{OfKind(NoAnswer, fmt.Errorf("%s: %w", words, &pgconn.PgError{Code: pgerrcode.QueryCanceled})), NoAnswer},
+		{fmt.Errorf("%s: %w", words, &pgconn.PgError{Code: pgerrcode.QueryCanceled}), Database},
 		{fmt.Errorf("%s: %w", words, unreached), Database},
 	} {
 		for _, hold := range []bool{false, true} {

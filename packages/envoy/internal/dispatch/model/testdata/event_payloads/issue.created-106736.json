@@ -28,11 +28,7 @@
     "number": 53,
     "parent": null,
     "status": "triage",
-    "changed": [
-      "title",
-      "status",
-      "rank"
-    ],
+    "changed": ["title", "status", "rank"],
     "project": "ACME",
     "assignee": null,
     "last_seq": 1,

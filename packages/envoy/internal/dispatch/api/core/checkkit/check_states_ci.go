@@ -163,11 +163,6 @@ func CiRecordedHeadOf(reads []ciRecordRead) ciRecordedHead {
 		}
 	}
 	slices.SortFunc(head.Runs, func(a, b cichecks.Run) int { return cmp.Compare(a.ID, b.ID) })
-	for key := range record.TrimmedSuites() {
-		if id, err := strconv.ParseInt(key, 10, 64); err == nil {
-			head.HeldSuites[id] = true
-		}
-	}
 	for key, facts := range record.SuiteFacts {
 		id, err := strconv.ParseInt(key, 10, 64)
 		if err != nil {
@@ -189,7 +184,7 @@ func CiRecordedHeadOf(reads []ciRecordRead) ciRecordedHead {
 	return head
 }
 func verifiedCIRecord(state *cistore.State) bool {
-	return !state.Overflowed && state.RunsWhole && state.SettledHash != "" && state.SettledHash == state.Hash()
+	return !state.Overflowed && state.RunsWhole && state.VerifiedSettlementStands()
 }
 func listenerAbsenceVerified(reads []ciRecordRead) bool {
 	if len(reads) == 0 {

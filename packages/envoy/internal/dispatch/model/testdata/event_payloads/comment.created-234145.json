@@ -42,9 +42,7 @@
     "resolved_by": null,
     "artifact_name": "",
     "artifact_slug": "lorem ipsum d",
-    "thread_logins": [
-      "alice@example.com"
-    ],
+    "thread_logins": ["alice@example.com"],
     "suppress_route": false,
     "thread_root_id": "0c511b31-b304-4525-a6e0-edbb74497a57",
     "mentions_decide_routes": true

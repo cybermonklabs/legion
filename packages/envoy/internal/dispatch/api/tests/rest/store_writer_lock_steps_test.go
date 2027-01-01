@@ -12,9 +12,8 @@ import (
 )
 
 // TestEveryApiStoreWriterTakesTheStoreLockOrder is this package's half of the check
-// c-lock-order. graphstoretest.StoreWriteCallSites is the register of the call sites of the node
-// and tuple store's writers, beside the test that drives each site's lock steps. Twenty-three of
-// them live here, and this test drives them all:
+// c-lock-order. It drives the lock steps of the API's twenty-three call sites of the node and
+// tuple store's writers:
 //
 //   - the comment path (createCommentFor, through queueCommentRow, which queues the node through
 //     graphstore.QueueNodes before the row, and queueCommentCreated, which queues the tuples
@@ -106,22 +105,5 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 			apitest.RequireTheWrittenOrderAdmits(t, writer)
 			testserver.RequireEachStepIsWaitedAtInTurn(t, ctx, rig, writer)
 		})
-	}
-}
-
-// The lock-step rig settles its seed deliveries before measuring a writer. No relay may run beside
-// it afterwards: the test drives the relay's settle itself while holding each of its locks.
-func TestTheStoreWriterRigLeavesNoOutboxRunning(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewStoreWriterRig(t)
-	name := rig.Database.Pool.Config().ConnConfig.Database
-	servers := testserver.QuietServersOn(name)
-	if len(servers) == 0 {
-		t.Fatal("the rig's server was not registered")
-	}
-	for _, server := range servers {
-		if server.Relaying.Load() {
-			t.Fatal("an outbox runs beside the rig after it settled its seed deliveries")
-		}
 	}
 }

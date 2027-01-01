@@ -32,8 +32,8 @@ var (
 
 var (
 	// ActingSessionMismatch is a request naming, in its body's actor, its session parameter or
-	// its path, a session other than the one its credential proved, or one that a broker-issued
-	// token proved last for a person other than the one its credential names.
+	// its path, a session other than the one its credential proved, or one that now acts for a
+	// person other than the one its credential names.
 	ActingSessionMismatch = Condition{"acting session other than the one the credential proved, or another person's"}
 )
 
@@ -145,6 +145,7 @@ var (
 	SessionMoveStale                      = Condition{"the current assignment supersedes the report, reservation, or retry"}
 	SessionMoveLegacyWatchRequired        = Condition{"the caller is not the configured legacy move watch"}
 	SessionMoveLegacyRegistryUnavailable  = Condition{"Dispatch cannot confirm the stopped Envoy registration for a legacy move"}
+	SessionMoveLegacySourceRegistered     = Condition{"the legacy source session still has an Envoy registration"}
 	SessionMoveLegacyRegistrationConflict = Condition{"the stopped registration is neither keyless and untagged nor keyed to the configured legacy account"}
 	SessionMoveLegacyBoxReserved          = Condition{"the session has a live box reservation"}
 )

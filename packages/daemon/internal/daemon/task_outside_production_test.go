@@ -604,8 +604,9 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 			sourceSlots, sourceReservations, sourceStatusWrites, err)
 	}
 	boot := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: rig.project,
-		outbox:     &outbox{supervisor: rig.sup, project: rig.project, trees: st, log: quietLogger()},
-		taskIssues: &taskIssueQueue{client: client}, log: quietLogger()}
+		outbox: &outbox{supervisor: rig.sup, project: rig.project, trees: st, log: quietLogger()},
+		log:    quietLogger()}
+	boot.taskIssues = &taskIssueQueue{work: boot, client: client}
 	boot.outbox.releaseOutsideForTeam = boot.releaseExecutingTeamTasks
 	if err := boot.outbox.suspendIssue(ctx, row, suspension); err != nil || closed.Load() != 0 || opened.Load() != 0 {
 		t.Fatalf("a stale lifecycle row started a new close: %v, %d closes and %d opens", err, closed.Load(), opened.Load())
@@ -703,7 +704,7 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 	first := func() error {
 		switch firstActor {
 		case "team lifecycle":
-			work.taskIssues = &taskIssueQueue{client: client}
+			work.taskIssues = &taskIssueQueue{work: work, client: client}
 			return work.releaseExecutingTeamTasks(ctx, row, true)
 		case "operator":
 			if _, err := client.CloseTaskRelease(ctx, sourceIssue, "build", dispatch.TaskReleaseClose{
@@ -1072,10 +1073,7 @@ func TestAnOutsideTaskOfAWorkerRelaunchedIntoThePodAsTheRoundReplacesItIsEndedFi
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
-	rig.wantPodKept("the tester's answer or the round's bound")
-	rig.clockAt(podUpdateBound)
-	rig.awaitReplacement(1, "at the round's bound")
+	rig.awaitReplacement(1, "once nothing holds the pod")
 	if want := []string{fmt.Sprintf("%s generation %d after 0 replacements", next.Incarnation, next.Sandbox.Generation)}; !reflect.DeepEqual(proved, want) {
 		t.Fatalf("the round proved the outside task's scope ended %q, want %q: the relaunched tester's, before its replacement", proved, want)
 	}

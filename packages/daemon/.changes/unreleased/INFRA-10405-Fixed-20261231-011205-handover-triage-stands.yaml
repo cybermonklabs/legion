@@ -1,0 +1,25 @@
+kind: Fixed
+body: >-
+  A retry of the daemon's write of a person's handover no longer moves the root to `todo` a second
+  time after a person moved it back. When Dispatch took an earlier attempt's `todo` but the reply was
+  lost, and a person then moved the root back to its earlier status with the `legion` label still on,
+  the retry used to write `todo` again over the person's move. The outbox row now keeps the issue's
+  sequence that its first attempt read (the new column `outbox.first_reading`), and the retry reads
+  Dispatch's events after it. Intake deletes the first attempt's own-write record when it applies the
+  `todo`, often before the retry, so the record alone cannot answer: intake now keeps the record's
+  sequence on the row the record names as it deletes it. A row whose first attempt the release before
+  made has only that record: intake or the first retry that finds it keeps its sequence in the column,
+  so the sequence outlasts the record. The retry also reads a record keyed with its reading as well
+  (`legion:outbox:<row>:<reading>`), so a rollback from a later release lands those records. If the
+  events show the root at `todo`, the person's
+  later move stands: the retry writes nothing and keeps the sequence of that `todo` on the earlier
+  attempt's record where it is still there. A retry that finds the root moved to a third status keeps
+  that sequence too. If the events do not show `todo`, as when the earlier attempt never reached
+  Dispatch, the retry writes the handover. A retry that cannot read the events keeps its row. The
+  retry reads the events only up to the first one that shows `todo`, so a later page that Dispatch
+  cannot answer does not hold it back. One case stays as before: where the release before's own intake
+  deleted the first attempt's record before the upgrade, nothing keeps that attempt's sequence, and the
+  first retry after the upgrade can still write a second `todo` over the person's move.
+time: 2026-12-31T01:12:05Z
+custom:
+    Issue: INFRA-10405

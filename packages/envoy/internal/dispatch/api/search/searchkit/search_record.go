@@ -43,8 +43,8 @@ const (
 	searchStepPage            = "statement_page"
 	searchStepHelpers         = "statement_helpers"
 	searchStepKeywordFallback = "keyword_fallback"
+	searchStepRerank          = "rerank"
 	searchStepPostMarks       = "post_marks"
-	searchStepAsksAtCut       = "asks_at_cut"
 	searchStepDisplay         = "display"
 	searchStepColdDropped     = "cold_dropped"
 	searchStepFilteredPass    = "filtered_pass"
@@ -353,9 +353,9 @@ func (t *SearchTrace) noteEmbedding(us int64, reason string) {
 	}
 }
 
-func (t *SearchTrace) noteUncollectedEmbedding(us int64, reason string) {
+func (t *SearchTrace) noteUncollectedEmbedding(reason string) {
 	if t != nil && t.fallback == "" {
-		t.noteEmbedding(us, reason)
+		t.fallback = reason
 	}
 }
 

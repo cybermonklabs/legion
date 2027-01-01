@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -526,25 +527,26 @@ func TestARecordMarksNoEventAfterItsReadOfTheHold(t *testing.T) {
 	scene := newLaneScene(t)
 	hold := takeHold(t, scene.outbox)
 	event := scene.append(t, 1, 0, 0, 0)[0]
-	var ended time.Time
+	ended := false
+	var before *time.Time
+	reads := storetest.NewCommitBetweenReads("from duty_holds")
+	reads.Arm(func() {
+		lapseHold(t, scene.database, scene.outbox.instance)
+		before, ended = publishedAt(t, scene.database, event.ID), true
+	})
 	deps := scene.outbox.deps
 	deps.take = hold.TakeID()
-	deps.Store = tracedStore(t, scene.database, &afterFirstQuery{fragment: "from duty_holds", then: func() {
-		lapseHold(t, scene.database, scene.outbox.instance)
-		if err := scene.database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&ended); err != nil {
-			t.Fatalf("read when the hold ended: %v", err)
-		}
-	}})
+	deps.Store = tracedStore(t, scene.database, reads)
 	held, _, err := recordBatch(t.Context(), deps, []outcome{{id: event.ID, state: published, reached: laneSubjects(), batched: laneSubjects()}}, scene.outbox.instance, graphWrite{})
-	if err != nil || ended.IsZero() {
-		t.Fatalf("the record answered %v, and the hold ended behind its read at %v; want no error and a hold that ended", err, ended)
+	if err != nil || !ended {
+		t.Fatalf("the record answered %v, and the hold ended behind its read: %t; want no error and a hold that ended", err, ended)
 	}
 	marked := publishedAt(t, scene.database, event.ID)
 	if held != (marked != nil) {
 		t.Errorf("the record answered that it held the hold: %t, and the event was marked at %v; want it marked only under the hold", held, marked)
 	}
-	if marked != nil && !marked.Before(ended) {
-		t.Errorf("the event was marked at %s, after the hold had ended at %s", marked, ended)
+	if marked != nil && before == nil {
+		t.Errorf("the event was not marked as the hold ended behind the record's read of it, and is marked now")
 	}
 }
 
@@ -629,22 +631,15 @@ func (f *failingRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx
 	return ctx
 }
 
-func (*failingRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-type afterFirstQuery struct {
-	fragment string
-	then     func()
-	once     sync.Once
-}
-
-type followedQuery struct{}
-
-func (f *afterFirstQuery) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	return context.WithValue(ctx, followedQuery{}, strings.Contains(data.SQL, f.fragment))
-}
-
-func (f *afterFirstQuery) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
-	if followed, _ := ctx.Value(followedQuery{}).(bool); followed {
-		f.once.Do(f.then)
+func (f *failingRead) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		ctx = f.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: query.SQL, Args: query.Arguments})
 	}
+	return ctx
 }
+
+func (*failingRead) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*failingRead) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (*failingRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}

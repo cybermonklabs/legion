@@ -59,7 +59,7 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 		t.Helper()
 		registerProjectControllerAs(t, r.runner.pool.Config().ConnString(), "legion", "ses_controller")
 		r.service.Holds(legionController, "ses_controller", notify.StateLive, 0)
-		enqueueOutbox(t, r.runner.pool, r.runner.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
+		enqueueOutbox(t, r.runner.pool, r.runner.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"}, time.Now()))
 	}
 
 	for _, tc := range []struct {

@@ -51,7 +51,7 @@ func TestArchitectSelectedTaskPlanWakesItsOwnIssueOnce(t *testing.T) {
 	architect := holder.Worker(t, "session-architect")
 	planID := uuid.NewString()
 	selection := map[string]any{"source": "default", "generation": 2, "tasks": []map[string]any{
-		{"id": "work", "role": "implementer"}, {"id": "check", "role": "tester"},
+		{"id": "work", "role": "implementer"}, apitest.GraphTester("check", "work"),
 	}}
 
 	before := apitest.EventHead(t, source.Database)

@@ -286,7 +286,7 @@
 ["TestARelaunchedArchitectsCatchUpNamesTheDecisionsKeptForIt"]	300
 ["TestARemedysWorkingCopyIsOneLiteralShellArgument"]	300
 ["TestAReopenedRootsCheckStartsNoLookWhileItRunsAgain"]	300
-["TestAReparentReadNamesR1sPathOnlyWhereItIsOpen"]	300
+["TestAReparentReadTellsTheRootItStaysItsOwnTree"]	300
 ["TestARepeatReportOfOneFailedAttemptTellsNoOneAgain"]	300
 ["TestAReplyDeliveredBeforeItsAsksCloseLeavesTheCloseToIt"]	300
 ["TestAReplyOnAnAskTheRootCannotWaitOnDeclaresNothing"]	300
@@ -742,7 +742,7 @@
 ["TestTheIssueHeldForAFailedClaimOfATaskIsDatedWhereItsWriteHoldsIt"]	300
 ["TestTheIssueStandsAtTheFirstPhaseOfItsRunningTasks"]	300
 ["TestTheIssuesMessagesOfATasksCountsNameTheTask"]	300
-["TestTheKeptDecisionsTaskNamesThePersonsApprovalAndR1sPath"]	300
+["TestTheKeptDecisionsTaskNamesThePersonsApproval"]	300
 ["TestTheLastStepOfALineThatDoesNotMergeMovesToDone"]	300
 ["TestTheLastWorkerOfARoleOnATaskIsThatTasksAgent"]	300
 ["TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero"]	300

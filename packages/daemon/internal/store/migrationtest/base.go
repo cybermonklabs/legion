@@ -104,3 +104,72 @@ func AddedVersions(base, head []migrations.Migration) ([]int, error) {
 	}
 	return added, nil
 }
+
+// EditedMigrations names each migration of base that head lacks, holds under another name, or
+// holds with other statements. A database that has run a migration does not run it again, so a
+// changed statement reaches only databases that have not run it yet. A change to "--" comments
+// alone, the header included, is not named: comments do not run, and headers are edited on
+// purpose. The way back that migrations.WayBack reads from a header can change that way.
+func EditedMigrations(base, head []migrations.Migration) []string {
+	byVersion := make(map[int]migrations.Migration, len(head))
+	for _, migration := range head {
+		byVersion[migration.Version] = migration
+	}
+	var edits []string
+	for _, was := range base {
+		now, found := byVersion[was.Version]
+		switch {
+		case !found:
+			edits = append(edits, fmt.Sprintf("%s is in the change base but not in this tree", was.Name))
+		case now.Name != was.Name:
+			edits = append(edits, fmt.Sprintf("%s is named %s in this tree", was.Name, now.Name))
+		default:
+			if edit := statementEdit(was.Name, statementLines(was.SQL), statementLines(now.SQL)); edit != "" {
+				edits = append(edits, edit)
+			}
+		}
+	}
+	return edits
+}
+
+// statementLine is a line of a migration with its "--" comment and trailing blanks removed.
+type statementLine struct {
+	number int
+	text   string
+}
+
+// statementLines returns the lines of sql that hold statement text. A "--" inside a string in
+// single quotes is statement text. Blank lines and lines that hold only a comment are left out.
+// Indentation is statement text.
+func statementLines(sql string) []statementLine {
+	var lines []statementLine
+	quoted := false
+	for index, line := range strings.Split(sql, "\n") {
+		text := line
+		for at := range len(line) {
+			if line[at] == '\'' {
+				quoted = !quoted
+			} else if !quoted && strings.HasPrefix(line[at:], "--") {
+				text = line[:at]
+				break
+			}
+		}
+		if text = strings.TrimRight(text, " \t\r"); text != "" {
+			lines = append(lines, statementLine{number: index + 1, text: text})
+		}
+	}
+	return lines
+}
+
+// statementEdit describes the first statement line where now differs from was, or returns "".
+func statementEdit(name string, was, now []statementLine) string {
+	for index := range max(len(was), len(now)) {
+		switch {
+		case index >= len(now):
+			return fmt.Sprintf("%s lacks the change base's statement on the base's line %d", name, was[index].number)
+		case index >= len(was) || was[index].text != now[index].text:
+			return fmt.Sprintf("%s changes the change base's statements from its line %d", name, now[index].number)
+		}
+	}
+	return ""
+}

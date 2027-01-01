@@ -1,10 +1,6 @@
 package main
 
 import (
-	"bytes"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -19,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
@@ -327,13 +324,7 @@ func plantedID(t *testing.T, client *bus.Client, logical string) string {
 	if !client.UsesKeyedMessageIDs() {
 		return logical
 	}
-	named, err := json.Marshal([2]string{"envelope", logical})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mac := hmac.New(sha256.New, bytes.Repeat([]byte{0x19}, sha256.Size))
-	mac.Write(named)
-	return "envoy.storage.v1." + hex.EncodeToString(mac.Sum(nil))
+	return bustest.StorageMsgID(logical)
 }
 
 func keepUnderCallersKey(t *testing.T, client *bus.Client, role string, item contracts.Envelope, keep bus.Keep) {

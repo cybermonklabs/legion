@@ -174,7 +174,8 @@ type Config struct {
 	// BROKER_API_ACCOUNTS: the accounts that call the broker's named-caller routes — the approval
 	// routes Dispatch's server calls on a person's behalf, the introspection route a resource server
 	// reads one of the broker's access tokens back through, the grant-log route a quarterly access
-	// review reads the broker's audit trail through, and the GitHub App operations route —
+	// review reads the broker's audit trail through, the GitHub App operations route, and the group
+	// members route a sync tells the broker every group's members through —
 	// whitespace-separated <caller>=<account> entries.
 	// An account is a Kubernetes service account, written as the subject a projected token carries
 	// and, where the entry names the issuers its token is taken from, =<issuer name>[,<issuer
@@ -200,17 +201,21 @@ type Config struct {
 	// Either token is refused if it lives longer than an hour from its issue, as a service's login
 	// token is. A project's default Google accounts and Google-managed service agents are refused here
 	// as they are in BROKER_VM_SERVICES, since a token from one proves nothing about which machine is
-	// asking. The caller's name decides what the account may do, and the broker knows five: dispatch
-	// reaches every one of those routes but the grant log, the ten Dispatch's server relays a
-	// person's decisions and reads through as well as introspection and every App operation;
+	// asking. The caller's name decides what the account may do, and the broker knows six: dispatch
+	// reaches every one of those routes but the grant log and the group members route, the ten
+	// Dispatch's server relays a person's decisions and reads through as well as introspection and
+	// every App operation;
 	// listener reaches introspection alone, since the Envoy listener reads a token back and relays
 	// no decision, and may say there which session it is about to serve; token-reader reaches
 	// introspection alone too, for every other service that reads a token back; access-review reaches
 	// GET /v1/grant-log alone, which answers every audit row of a closed period, so whoever runs the
 	// quarterly review reads the whole trail and can decide nothing, release no secret value and write
-	// no row; and legion-daemond, the Legion daemons'
+	// no row; legion-daemond, the Legion daemons'
 	// service, reaches the App operations that read the App and its installations alone
-	// (BROKER_GITHUB_APP_OPERATIONS binds it to its App). Dispatch's server is deliberately not
+	// (BROKER_GITHUB_APP_OPERATIONS binds it to its App); and group-sync, the sync that tells the
+	// broker every group's members, reaches PUT /v1/groups alone, where it replaces the set the
+	// broker keeps in its store (no admission check reads that set yet; BROKER_DIRECTORY_ACCOUNT's
+	// reader still decides who is a member). Dispatch's server is deliberately not
 	// given the grant log: it already holds approval authority over every person's secrets, and the
 	// review is a reader, so the two stay
 	// separate names and separate accounts. A name the broker does not know refuses the boot naming
@@ -1197,7 +1202,8 @@ type Config struct {
 	// proof-frontier/-/<KEY>[,<KEY>…] entry for a Kubernetes ServiceAccount. Its scope cannot be *,
 	// -, or empty;
 	// stepdown is the leader step-down service, whose grant only publishes the leader
-	// step-downs of ENVOY_NOTIFICATIONS and its consumers and subscribes its own inbox
+	// step-downs of ENVOY_NOTIFICATIONS and of fan-out's two stores, with those of the readers of
+	// ENVOY_NOTIFICATIONS and of envoy_fanout, and subscribes its own inbox
 	// (natsgrant.StepDown): its entry takes no machine id and refuses -, a deployment may list
 	// more than one, each its own account, and a client asks for one with the CONNECT user
 	// stepdown (natscred.StepDownUser), so its account may also hold an entry for the default
@@ -1227,6 +1233,12 @@ type Config struct {
 	// sessions' heartbeats (natsgrant.CatchupAnswer), each asked for by the CONNECT user of its kind's
 	// name (natscred.CatchupStoreUser, natscred.CatchupAnswerUser). They take no machine id and require
 	// * and a Kubernetes ServiceAccount, and a release from before them refuses to start on either;
+	// fanout and fanout-answer, the two logins of fan-out, whose one account has an entry of each: the
+	// first reads the stores and writes the copies (natsgrant.Fanout) and the second tells Dispatch who
+	// follows a topic (natsgrant.FanoutAnswer), each asked for by the CONNECT user of its kind's name
+	// (natscred.FanoutUser, natscred.FanoutAnswerUser). They take no machine id, no second entry of
+	// their kind and no other account than each other's, and require * and a Kubernetes ServiceAccount,
+	// and a release from before them refuses to start on either;
 	// capture-read, which reads stored messages and the state of ENVOY_NOTIFICATIONS and
 	// its clickhouse-notifications consumer (natsgrant.CaptureRead): it takes no machine id,
 	// requires * and a Kubernetes ServiceAccount, and uses the CONNECT user capture-read;
