@@ -313,6 +313,29 @@ func TestAReceiptIsRepeatedAndTheMessageIsNot(t *testing.T) {
 	})
 }
 
+func TestAReceiptWithoutAnAnswerGoesOutAtTheNextWord(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, h := newService(), newHost(holder)
+		keep(service, 1, "a", bodyOf("a", ""))
+		keep(service, 2, "b", bodyOf("b", ""))
+		r := startReader(t, service, h)
+		r.Push(push(7))
+		synctest.Wait()
+		service.Does(func() { service.Unsettled = true })
+		require.False(t, r.Done(t.Context(), holder, reviewer, "a"))
+		service.Does(func() { service.Unsettled = false })
+		require.Empty(t, service.Receipts())
+		r.Push(push(7))
+		synctest.Wait()
+		require.Equal(t, []string{"a"}, service.Receipts())
+		require.Equal(t, PassOver, r.Judge(t.Context(), holder, reviewer, "a"))
+		r.Push(push(7))
+		synctest.Wait()
+		require.Equal(t, []string{"a"}, service.Receipts(), "a receipt that the service has goes out again")
+		require.Equal(t, stored(7, "a", "b"), h.heard())
+	})
+}
+
 func TestAMessageThatTheHolderCannotTakeEndsAtTheService(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		service, h := newService(), newHost(holder)

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -340,6 +341,14 @@ var errLater = errors.New("the role service answers that nobody can say now")
 
 func (r *Reader) page(b *mailbox) (later time.Duration, err error) {
 	r.mu.Lock()
+	owed := slices.Collect(maps.Keys(b.owed))
+	r.mu.Unlock()
+	for _, copyID := range owed {
+		if !r.receipt(r.ctx, b, copyID) {
+			break
+		}
+	}
+	r.mu.Lock()
 	by, after, gap, turn := b.by, b.after, b.gap, b.turn
 	r.mu.Unlock()
 	page, err := r.catchup(r.ctx, by, native.RoleCatchupRequest{HeldRole: b.held(), After: after}, callWait)
@@ -559,7 +568,8 @@ func (r *Reader) ended(b *mailbox, copyID string) {
 }
 
 // Done sends the receipt for a copy whose message the client has acknowledged, and answers whether
-// nothing more is owed for it: the service took it, or the role has another holder.
+// nothing more is owed for it: the service took it, or the role has another holder. A receipt that the
+// service did not answer goes out again before each read of the mailbox.
 func (r *Reader) Done(ctx context.Context, session string, held native.HeldRole, copyID string) bool {
 	b, verdict := r.boxOf(session, held)
 	if b == nil {
@@ -567,9 +577,16 @@ func (r *Reader) Done(ctx context.Context, session string, held native.HeldRole,
 	}
 	r.mu.Lock()
 	b.owed[copyID] = true
+	r.mu.Unlock()
+	return r.receipt(ctx, b, copyID)
+}
+
+func (r *Reader) receipt(ctx context.Context, b *mailbox, copyID string) bool {
+	r.mu.Lock()
 	by, place := b.by, b.places[copyID]
 	r.mu.Unlock()
 	if place == 0 {
+		var verdict Verdict
 		if place, verdict = r.find(ctx, b, copyID); verdict != Give {
 			return verdict == PassOver
 		}
