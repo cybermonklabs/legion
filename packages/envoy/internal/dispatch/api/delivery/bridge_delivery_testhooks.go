@@ -65,8 +65,6 @@ type MergeBotStagingCancelV2ForTest = mergeBotStagingCancelV2
 
 type MergeBotStagingLeftV2ForTest = mergeBotStagingLeftV2
 
-type MergeBotStagingV2ForTest = mergeBotStagingV2
-
 type MergeBotStagingsV2ForTest = mergeBotStagingsV2
 
 var MergeBotTellBodyForTest = mergeBotTellBody
