@@ -5,7 +5,9 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -748,31 +750,39 @@ func TestTheStepOfDirectPostsWaitsForThePassOnlyWhereADirectPostStands(t *testin
 	requireDirectPostsStep(t, database, "after a pass that found nothing to bring", true)
 }
 
-// TestTheReleaseBeginsTheStepsOfCommentsAgainWhereOneIsUnfinished: an ended step passes by a direct post that is stored
-// already. Where none is stored, and no other comment waits, the steps that have ended stay so and the fill goes on.
+// TestTheReleaseBeginsTheStepsOfCommentsAgainWhereOneIsUnfinished: a step passes by a direct post that is stored already, or
+// that is made later from a message without keys. Where neither can be, the steps that have ended stay so. The fill is
+// paused only where it had ended.
 func TestTheReleaseBeginsTheStepsOfCommentsAgainWhereOneIsUnfinished(t *testing.T) {
 	t.Parallel()
 	before := versionBeforeDirectPosts(t)
-	for _, posts := range []bool{true, false} {
-		t.Run(fmt.Sprintf("a direct post stands %t", posts), func(t *testing.T) {
+	whole, again := stepsOfTheReleaseBefore(), RowSecurityClasses.stepsThatBeginAgain()
+	for _, state := range []struct {
+		name         string
+		begun, ended []string
+		post         bool
+		again        []string
+		paused       bool
+	}{
+		{name: "the fill had ended beside a direct post", ended: whole, post: true, again: again, paused: true},
+		{name: "the fill had ended without a direct post", ended: whole},
+		{name: "the fill had ended the comments and not begun the messages", ended: []string{"artifact_versions", "artifacts", "asks", "comments"}, again: []string{"comments"}},
+		{name: "the fill was under way in the comments", begun: []string{"comments"}, ended: []string{"artifact_versions", "artifacts", "asks"}, post: true, again: []string{"comments"}},
+		{name: "the fill had not begun", post: true},
+	} {
+		t.Run(state.name, func(t *testing.T) {
 			t.Parallel()
 			database := openMigratedTestStore(t, before)
-			changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select unnest($1::text[]), now(), now()`, RowSecurityClasses.stepsBeforeDirectPosts())
-			changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) values ('session_titles', now(), now())`)
+			setKeyFillSteps(t, database, state.begun, 1, state.ended)
 			changeRow(t, database, unpauseKeyFill)
-			if posts {
+			if state.post {
 				changeRow(t, database, `insert into comments (author, body, direct_session_id) values ($1, 'Words.', 'direct-unknown')`, carolWrites)
 			}
 			migrateAbove(t, database, before, latestVersion)
-			again := readNames(t, database.Pool, `select table_name from key_fills where done_at is null and started_at is not null order by table_name`)
-			var want []string
-			if posts {
-				want = RowSecurityClasses.stepsThatBeginAgain()
+			if begun := readNames(t, database.Pool, `select table_name from key_fills where done_at is null and started_at is not null and next_block = 0 order by table_name`); !slices.Equal(begun, state.again) {
+				t.Errorf("the steps %v begin again, want %v", begun, state.again)
 			}
-			if !slices.Equal(again, want) {
-				t.Errorf("the steps %v begin again, want %v", again, want)
-			}
-			contentWant(t, database, `select paused::text from key_fill_control`, fmt.Sprint(posts))
+			contentWant(t, database, `select paused::text from key_fill_control`, strconv.FormatBool(state.paused))
 			requireDirectPostsStep(t, database, "after the migration", false)
 		})
 	}
@@ -1143,12 +1153,26 @@ func TestTheCopyOfMessagesLeavesNoPostWithoutItsKeys(t *testing.T) {
 	}
 }
 
+var stepsNamedByFile = regexp.MustCompile(`(?:array\[|table_name in \()([^])]*)`)
+
 // TestTheMigrationOfDirectPostsBeginsEachStepThatNeedsIt: the file is written once, and the steps follow the registry.
 func TestTheMigrationOfDirectPostsBeginsEachStepThatNeedsIt(t *testing.T) {
 	t.Parallel()
-	_, named, found := strings.Cut(directPostMigration(t, "direct_posts_fill"), "table_name in (")
-	named, _, closed := strings.Cut(named, ")")
-	if want := QuoteLiterals(RowSecurityClasses.stepsThatBeginAgain()); !found || !closed || named != want {
-		t.Errorf("the file begins the steps %s again, want %s", named, want)
+	file := directPostMigration(t, "direct_posts_fill")
+	var named []string
+	for _, found := range stepsNamedByFile.FindAllStringSubmatch(file, -1) {
+		named = append(named, found[1])
+	}
+	var sources []string
+	for _, table := range RowSecurityClasses {
+		for _, twin := range []string{table.WriterFactsFrom, table.ErrorAuthorFrom} {
+			if twin != "" {
+				sources = append(sources, withErrorSteps(twin)...)
+			}
+		}
+	}
+	slices.Sort(sources)
+	if want := []string{QuoteLiterals(slices.Compact(sources)), QuoteLiterals(RowSecurityClasses.stepsThatBeginAgain())}; !slices.Equal(named, want) {
+		t.Errorf("the file names the steps %q, want those of the messages and then those that begin again, %q", named, want)
 	}
 }
