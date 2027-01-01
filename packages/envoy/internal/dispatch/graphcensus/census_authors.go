@@ -193,12 +193,9 @@ var goneRunsAuthored = currentAuthors(`held.kind = '` + graphstore.KindInteracti
 // of its authored_by, which no table projects (the tuple table), so the
 // row read for it is the tuple itself, the authored_by each reading's node not gone states now, as
 // graph_edges' tuple arm would answer it. An ask's author is read the same way, off the
-// authored_by every ask node states now: an ask one of whose documents is past the store's bound
-// keeps a row that names no node (graphstore.AskPlaces.Fit), which the ask author arms of
-// commentPeople leave out, while its writer states the ask's node, its authored_by and its
-// author's node all the same. Each names a node the store must hold, so a writer that stated the
-// tie and not the node is a difference here. An ask a build before the store wrote states no
-// authored_by until the backfill marks its row, so it names no author here.
+// authored_by every ask node states now. Each names a node the store must hold, so a writer that
+// stated the tie and not the node is a difference here. An ask a build before the store wrote
+// states no authored_by until the backfill marks its row, so it names no author here.
 //
 // A node is history and never goes: a decision or a reading deleted or retyped since takes its
 // row and its current tie away and leaves its author's node standing, so every person and session

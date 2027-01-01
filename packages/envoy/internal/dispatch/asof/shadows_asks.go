@@ -18,22 +18,31 @@ func AskEventsAtCut(ids, cut string) string {
 		where ev.created_at <= ` + cut + `) e`
 }
 
-// OpenAskCandidates selects, by the rows as they are now, the id of each ask of scope that can be
-// open at the cut. A read at the cut joins it to build those asks and no other, and tests what it
-// built, since the select can hold an ask too many and never one too few: the write that closes an
-// open ask stamps the row's answer or resolution with the current time, so no ask was open later
-// than its closed row's stamp. The margin is for a time from a server whose clock runs behind the
-// database's, which dates the events. A closed row with no stamp is a candidate at every cut after
-// its creation. scope is a condition on the ask a, its issue i and its document ar that names of
-// the last two only i.project_key, ar.project_key and ar.session_id, and of the ask its keys and
-// its author, each of which the shadows take from the row, so it answers of the row what it answers
-// at the cut. The issue and the document are looked up by key for each ask (offset 0 keeps the
-// planner from joining the tables): a hash of a whole table grows with every document and issue,
-// asked about or not, and past the memory a hash may take it is written to disk.
+// OpenAskCandidates selects, by the rows and the facts as they are now, the id of each ask of scope
+// that can be open at the cut. A read at the cut joins it to build those asks and no other, and
+// tests what it built, since the select can hold an ask too many and never one too few: each write
+// that closes an ask states so in a fact answer_state of the current time, so no ask that is closed
+// now was open later than its newest such fact. The margin is for a time from a server whose clock
+// runs behind the database's, which dates the events.
+//
+// The facts come from public.graph_tuples: without its schema the name is the shadow, which has no
+// row. They are listed once, materialized, and joined. With a.id in (select ...) in the or instead,
+// PostgreSQL compares each ask with each fact once the list is longer than a hash may hold.
+//
+// scope is a condition on the ask a, its issue i and its document ar that names of the last two only
+// i.project_key, ar.project_key and ar.session_id, and of the ask its keys and its author, each of
+// which the shadows take from the row, so it answers of the row what it answers at the cut. The
+// issue and the document are looked up by key for each ask (offset 0 keeps the planner from joining
+// the tables): a hash of a whole table grows with every document and issue, asked about or not, and
+// past the memory a hash may take it is written to disk.
 func OpenAskCandidates(cut, scope string) string {
-	return askCandidates(cut, scope) + `
-			and (a.state = 'open'
-				or coalesce(greatest((a.answer->>'at')::timestamptz, (a.resolution->>'at')::timestamptz), 'infinity') >= ` + cut + ` - ` + rowClockMargin + `)`
+	return `with stated as materialized (
+			select distinct fact.from_id from public.graph_tuples fact
+			where fact.from_kind = 'ask' and fact.kind = 'answer_state' and fact.at >= ` + cut + ` - ` + rowClockMargin + `
+		)
+		` + askCandidates(cut, scope, `
+		left join stated on stated.from_id = a.id::text`) + `
+			and (a.state = 'open' or stated.from_id is not null)`
 }
 
 // AskCandidatesSince selects the id of each ask of scope (OpenAskCandidates) whose row is dated from
@@ -41,14 +50,14 @@ func OpenAskCandidates(cut, scope string) string {
 // that asks if there is one: the first that existed at the cut answers it, so such a read builds one
 // ask and not each of them.
 func AskCandidatesSince(cut, since, scope string) string {
-	return askCandidates(cut, scope) + `
+	return askCandidates(cut, scope, "") + `
 			and a.created_at >= ` + since
 }
 
 const rowClockMargin = `interval '1 hour'`
 
-func askCandidates(cut, scope string) string {
-	return `select a.id from public.asks a
+func askCandidates(cut, scope, joined string) string {
+	return `select a.id from public.asks a` + joined + `
 		left join lateral (select one.project_key from public.issues one where one.key = a.issue_key offset 0) i on true
 		left join lateral (select one.project_key, one.session_id from public.artifacts one where one.id = a.artifact_id offset 0) ar on true
 		where ` + scope + `
@@ -130,10 +139,34 @@ var (
 
 var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", askEvents)
 
+var (
+	askStateAt      = `coalesce(s.payload->>'state', 'open')`
+	askAnswerAt     = askValueAt(`answer`, `answered`)
+	askResolutionAt = askValueAt(`resolution`, `resolved`)
+)
+
+func askValueAt(value, state string) string {
+	return `case when a.node_kind is null or ` + askStateAt + ` = '` + state + `' then ` + jsonValue(`s.payload->'`+value+`'`) + ` end`
+}
+
+func newestAskEvent(cut string) string {
+	return `
+	cross join lateral (
+		select ev.payload from (` + askEvents("a.id") + `) ev
+		where ev.created_at <= ` + cut + `
+		order by ev.id desc limit 1
+	) s`
+}
+
+func askAnswersShadow(cut string) string {
+	return `select a.id as ask_id,
+		` + askAnswerAt + ` as answer,
+		` + askResolutionAt + ` as resolution
+	from public.asks a` + newestAskEvent(cut)
+}
+
 func asksShadow(cut string) string {
 	question, options := askWordingAt.question, askWordingAt.options
-	answer := jsonValue(`s.payload->'answer'`)
-	state := `coalesce(s.payload->>'state', 'open')`
 	return `select a.id as id,
 		a.issue_key as issue_key,
 		a.author as author,
@@ -142,17 +175,17 @@ func asksShadow(cut string) string {
 		` + askWordingAt.multiple + ` as multiple,
 		` + askWordingAt.urgency + ` as urgency,
 		` + jsonValue(`s.payload->'anchor'`) + ` as anchor,
-		` + state + ` as state,
-		case when a.node_kind is null or ` + state + ` = 'answered' then ` + answer + ` end as answer,
+		` + askStateAt + ` as state,
+		` + askAnswerAt + ` as answer,
 		a.created_at as created_at,
-		case when a.node_kind is null or ` + state + ` = 'resolved' then ` + jsonValue(`s.payload->'resolution'`) + ` end as resolution,
+		` + askResolutionAt + ` as resolution,
 		a.artifact_id as artifact_id,
 		(s.payload->>'edited_at')::timestamptz as edited_at,
 		a.kind as kind,
 		` + jsonValue(`s.payload->'approval'`) + ` as approval,
 		s.payload->>'block_id' as block_id,
 		coalesce((s.payload->'block_artifact'->>'id')::uuid, a.block_artifact_id) as block_artifact_id,
-		public.search_vector('', public.search_text(` + question + ` || ' ' || public.ask_search_suffix(` + options + `, ` + answer + `))) as search,
+		public.search_vector('', public.search_text(` + question + ` || ' ' || public.ask_search_suffix(` + options + `, ` + jsonValue(`s.payload->'answer'`) + `))) as search,
 		case when a.kind = 'approval' then (
 			select (r.payload->>'id')::uuid
 			from (
@@ -175,18 +208,19 @@ func asksShadow(cut string) string {
 		null::text as node_address,
 		a.project_key,
 		a.turn as turn
-	from public.asks a
-	cross join lateral (
-		select ev.payload from (` + askEvents("a.id") + `) ev
-		where ev.created_at <= ` + cut + `
-		order by ev.id desc limit 1
-	) s`
+	from public.asks a` + newestAskEvent(cut)
 }
 
 func askFollowersShadow(cut string) string {
-	return `select a.id as ask_id, f.session_id as session_id, f.since as since,
+	return `select follows.ask_id, follows.session_id, follows.since,
 		null::text as node_kind, null::text as node_address,
 		current_keys.project_key
+	from (` + askFollowsShadow(cut) + `) follows
+	left join public.ask_followers current_keys on current_keys.ask_id = follows.ask_id and current_keys.session_id = follows.session_id`
+}
+
+func askFollowsShadow(cut string) string {
+	return `select a.id as ask_id, f.session_id as session_id, f.since as since
 	from public.asks a
 	cross join lateral (
 		select v.session_id, min(v.created_at) filter (where v.follows and v.id > v.left_at) as since
@@ -212,7 +246,6 @@ func askFollowersShadow(cut string) string {
 		) v
 		group by v.session_id
 	) f
-	left join public.ask_followers current_keys on current_keys.ask_id = a.id and current_keys.session_id = f.session_id
 	where f.since is not null`
 }
 

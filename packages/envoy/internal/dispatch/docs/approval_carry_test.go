@@ -388,7 +388,7 @@ func TestApproverAnswersAreTheApproversOwnGivenSinceTheApproval(t *testing.T) {
 		return versionAsks{
 			nodes:   map[string]*pmdoc.Node{"wave": wave},
 			rows:    map[string]asks.Ask{"wave": {ID: "wave-ask", State: asks.StateAnswered, Answer: &model.AskAnswer{User: by, Selected: []string{}, At: at, Act: act}}},
-			answers: map[string]askNodeAnswer{"wave-ask": {NodeAnswer: asks.NodeAnswer{Named: true, State: asks.StateAnswered, AnsweredBy: user, AnsweredAt: &at}}},
+			answers: map[string]askNodeAnswer{"wave-ask": {NodeAnswer: asks.NodeAnswer{Named: true, State: asks.StateAnswered, AnsweredBy: user, AnsweredAt: &at, Act: act}}},
 		}
 	}
 	since, before := approvedAt.Add(time.Minute), approvedAt.Add(-time.Minute)

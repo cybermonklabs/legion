@@ -258,6 +258,7 @@ func TestMigrateLogsTheOutsideAnchorCountEvenWhenItIsZero(t *testing.T) {
 			db := storetest.Open(t)
 			env := migrateEnv(t, db.Pool.Config().ConnString())
 			if count > 0 {
+				facts.LetRowsDiffer(t, db.Pool)
 				migrateSQL(t, db, migrateProject+`
 					insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
 					values ('REL-1', 'REL', 'body', 'body.md', 'doc', true, '{"kind":"session","id":"old"}');

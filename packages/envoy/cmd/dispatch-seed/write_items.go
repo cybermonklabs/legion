@@ -39,7 +39,7 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 		if err := store.LockOwners(ctx, tx, owners...); err != nil {
 			return fmt.Errorf("the asks' owners: %w", err)
 		}
-		nodes, tuples, marked, err := r.askStoreWrite(batch)
+		nodes, tuples, err := r.askStoreWrite(batch)
 		if err != nil {
 			return err
 		}
@@ -52,7 +52,7 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 		followedBy := make([]graphstore.Tuple, 0, len(batch))
 		followed := map[string]struct{}{}
 		opened := make([][]any, 0, len(batch))
-		for position, row := range batch {
+		for _, row := range batch {
 			ask, index := row.plan, row.index
 			var issueKey, blockID *string
 			var artifactID, blockArtifact *string
@@ -85,7 +85,6 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 				}
 				resolutionJSON = new(string(encoded))
 			}
-			nodeKind, nodeAddress := graphstore.AskRowNode(ask.ID, marked[position])
 			if _, err := tx.Exec(ctx, `
 				insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency,
 				                  anchor, state, answer, resolution, created_at, kind, block_id, block_artifact_id,
@@ -93,7 +92,7 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 				values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, false, 'med', $7::jsonb, $8, $9::jsonb, $10::jsonb, $11, 'question', $12, $13,
 				        $14, $15)
 			`, ask.ID, issueKey, artifactID, seedAuthor, row.question, string(optionsJSON), row.anchor, ask.State,
-				answerJSON, resolutionJSON, ask.CreatedAt, blockID, blockArtifact, nodeKind, nodeAddress); err != nil {
+				answerJSON, resolutionJSON, ask.CreatedAt, blockID, blockArtifact, graphstore.KindAsk, ask.ID); err != nil {
 				return fmt.Errorf("ask %s: %w", ask.ID, err)
 			}
 			// The ask's own references as the server's write reads them: an ask a document block
@@ -221,10 +220,9 @@ func (r *seedRun) drawAnchor(documentIndex int, tableRow bool) *string {
 	return &value
 }
 
-func (r *seedRun) askStoreWrite(batch []askRow) ([]graphstore.Node, []graphstore.Tuple, []bool, error) {
+func (r *seedRun) askStoreWrite(batch []askRow) ([]graphstore.Node, []graphstore.Tuple, error) {
 	nodes := make([]graphstore.Node, 0, len(batch)+1)
 	tuples := make([]graphstore.Tuple, 0, 4*len(batch))
-	marked := make([]bool, len(batch))
 	people := map[[2]string]struct{}{}
 	addPeople := func(made []graphstore.Node) {
 		for _, node := range made {
@@ -237,27 +235,26 @@ func (r *seedRun) askStoreWrite(batch []askRow) ([]graphstore.Node, []graphstore
 			nodes = append(nodes, node)
 		}
 	}
-	for position, row := range batch {
+	for _, row := range batch {
 		ask := row.plan
-		made, facts, fits := graphstore.AskFacts(ask.ID, r.itemProject(ask.Issue, ask.Document), nil, seedAuthor,
+		made, facts := graphstore.AskFacts(ask.ID, r.itemProject(ask.Issue, ask.Document), nil, seedAuthor,
 			ask.CreatedAt, r.askOpenedEventID(row.index), r.askPlaces(ask))
 		nodes = append(nodes, made[0])
 		addPeople(made[1:])
 		tuples = append(tuples, facts...)
-		marked[position] = fits
-		if !fits || ask.State == asks.StateOpen {
+		if ask.State == asks.StateOpen {
 			continue
 		}
 		change := asks.Recorded(ask.State, row.answer, row.resolution)
 		change.Who, change.At, change.Event = seedAuthor, ask.CreatedAt, r.askOpenedEventID(row.index)
 		answerers, answerFacts, err := asks.AnswerFacts(ask.ID, change, nil, nil)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("ask %s: %w", ask.ID, err)
+			return nil, nil, fmt.Errorf("ask %s: %w", ask.ID, err)
 		}
 		addPeople(answerers)
 		tuples = append(tuples, answerFacts...)
 	}
-	return nodes, tuples, marked, nil
+	return nodes, tuples, nil
 }
 
 func (r *seedRun) askPlaces(ask askPlan) graphstore.AskPlaces {

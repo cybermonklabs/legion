@@ -121,7 +121,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 	`, notesID)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	stated := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
-	nodes, tuples, _ := graphstore.AskFacts(storedAsk, "CORE", nil, alice, stated, graphstore.NoEvent,
+	nodes, tuples := graphstore.AskFacts(storedAsk, "CORE", nil, alice, stated, graphstore.NoEvent,
 		graphstore.AskPlaces{Anchor: notesRef, Owner: notesRef})
 	nodes = append(nodes, graphstore.SessionNode("session-stored", alice, stated, graphstore.NoEvent))
 	tuples = append(tuples,
@@ -412,6 +412,50 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 	}
 }
 
+// A follow is a fact of the question, and ask_followers may have no row of it.
+func TestAFollowWithoutItsRowIsAnEdgeAndABacklink(t *testing.T) {
+	t.Parallel()
+	const ask, session = "5eed0000-a5c0-4000-8000-000000000001", "session-without-row"
+	database := storetest.Open(t)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	stated := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
+	nodes, facts := graphstore.AskFacts(ask, "CORE", nil, alice, stated, graphstore.NoEvent, graphstore.AskPlaces{})
+	nodes = append(nodes, graphstore.SessionNode(session, alice, stated, graphstore.NoEvent))
+	follow := graphstore.Tuple{FromKind: graphstore.KindAsk, FromID: ask, Kind: graphstore.LinkFollowedBy,
+		ToKind: graphstore.KindSession, ToID: session, At: stated, Who: alice, Asserted: true}
+	ended := follow
+	ended.At, ended.Asserted = stated.Add(time.Hour), false
+	for _, step := range []struct {
+		name  string
+		nodes []graphstore.Node
+		facts []graphstore.Tuple
+		want  int
+	}{
+		{"a follow", nodes, append(facts, follow), 1},
+		{"a follow that was taken back", nil, []graphstore.Tuple{ended}, 0},
+	} {
+		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			return graphstore.Write(t.Context(), tx, step.nodes, step.facts)
+		}); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		var rows, edges int
+		if err := database.Pool.QueryRow(t.Context(), `
+			select (select count(*) from ask_followers),
+				(select count(*) from graph_edges where (from_kind, from_id, kind, to_kind, to_id) = ('ask', $1, 'followed_by', 'session', $2))`,
+			ask, session).Scan(&rows, &edges); err != nil {
+			t.Fatal(err)
+		}
+		counts, err := BacklinkCounts(t.Context(), database.Pool, alice, graphstore.KindSession, []string{session}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rows != 0 || edges != step.want || counts[session] != step.want {
+			t.Errorf("%s, with %d rows in ask_followers: %d edges and %d backlinks, want %d of each", step.name, rows, edges, counts[session], step.want)
+		}
+	}
+}
+
 func execFixture(t *testing.T, tx pgx.Tx, what, statement string, args ...any) {
 	t.Helper()
 	if _, err := tx.Exec(context.Background(), statement, args...); err != nil {
@@ -691,15 +735,10 @@ var graphViewArms = []graphViewArm{
 	{table: "issues", fromKind: "issue", kind: "child_of", toKind: "issue"},
 	{table: "issue_links", fromKind: "issue", kind: "blocked_by", toKind: "issue"},
 	{table: "artifacts", fromKind: "artifact", kind: "attached_to", toKind: "issue"},
-	{table: "asks", fromKind: "ask", kind: "anchored_to", toKind: "artifact"},
-	{table: "comments", fromKind: "comment", kind: "anchored_to", toKind: "artifact"},
-	{table: "asks", fromKind: "ask", kind: "owned_by", toKind: "artifact"},
-	{table: "comments", fromKind: "comment", kind: "owned_by", toKind: "artifact"},
 	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment"},
 	{table: "comments", fromKind: "comment", kind: "answers", toKind: "comment"},
 	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "ask"},
 	{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message"},
-	{table: "ask_followers", fromKind: "ask", kind: "followed_by", toKind: "session"},
 	{table: "components", fromKind: "component", kind: "part_of", toKind: "component"},
 	{table: "component_depends", fromKind: "component", kind: "depends_on", toKind: "component"},
 	{table: "issue_component_members", fromKind: "issue", kind: "affects", toKind: "component"},

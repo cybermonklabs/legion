@@ -271,9 +271,8 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 	}
 	for _, seed := range []struct{ name, site string }{
 		{"list seed's asks", "store/storetest/listseed/listseed.go#asksStatement insert asks"},
-		{"list seed's thread asks", "store/storetest/listseed/listseed.go#threadAsksStatement insert asks"},
-		{"list seed's issue comments", "store/storetest/listseed/listseed.go#issueCommentsStatement insert comments"},
-		{"list seed's document comments", "store/storetest/listseed/listseed.go#documentCommentsStatement insert comments"},
+		{"list seed's answers", "store/storetest/listseed/listseed.go#end asks.AnswerFacts"},
+		{"list seed's comments", "store/storetest/listseed/listseed.go#commentsStatement insert comments"},
 		{"list seed's direct messages", "store/storetest/listseed/listseed.go#rootsStatement insert messages"},
 		{"list seed's sessions' answers", "store/storetest/listseed/listseed.go#answersStatement insert messages"},
 		{"list seed's answers to answers", "store/storetest/listseed/listseed.go#answersAgainStatement insert messages"},
@@ -282,7 +281,7 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 		rows = append(rows, apitest.OwnDismissRow{Name: seed.name, Site: seed.site, Route: "no HTTP route (storetest)",
 			Reason: "the list seed inserts generated history into a list-page test's or the load stack's database before the reads they measure, not a person's own write"})
 	}
-	rows = append(rows, apitest.OwnDismissRow{Name: "issue list seed's board asks", Site: "store/storetest/issuelistseed/issuelistseed.go#writeBoard insert asks",
+	rows = append(rows, apitest.OwnDismissRow{Name: "issue list seed's board asks", Site: "store/storetest/issuelistseed/issuelistseed.go#writeBoardAsks insert asks",
 		Route:  "no HTTP route (storetest)",
 		Reason: "the issue list seed inserts generated open asks into an issue-list test's or the load stack's database before the reads they measure, not a person's own write"})
 	return rows

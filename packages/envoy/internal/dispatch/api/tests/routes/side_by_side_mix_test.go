@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const mixRequests = 20
@@ -60,7 +61,7 @@ func callerWorldWritesAsSession(w *callerfixture.CallerWorld, t *testing.T, moun
 			t.Fatalf("encode the actor of %s: %v", session, err)
 		}
 		named := mount.PathValues(built.Send.Target)
-		apitest.SeedExec(t, w.Database, "what "+mount.Name()+" writes given to "+session, writer.own, cmp.Or(named["id"], named["key"]), string(actor))
+		facts.ExecItems(t, w.Database.Pool, writer.own, cmp.Or(named["id"], named["key"]), string(actor))
 	}
 	if writer.body != nil {
 		built.Send.Body, built.Send.Raw, built.Send.ContentType = writer.body(session), nil, ""

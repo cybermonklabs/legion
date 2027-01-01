@@ -67,7 +67,7 @@ func (rig *privacyRig) keepAsComment(t *testing.T, message, agent string, answer
 			select m.author, m.body, node.parties from messages m join graph_nodes node on node.kind = 'message' and node.id = m.id::text
 			where m.id = $2::uuid
 		), kept as (
-			insert into comments (id, direct_session_id, reply_to, author, body) select $1::uuid, $3::text, $4::uuid, author, body from post
+			insert into comments (id, direct_session_id, reply_to, author, body, created_at) select $1::uuid, $3::text, $4::uuid, author, body, now() from post
 		), placed as (
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
 			select 'comment', $1::text, 'comment', 'project', 'live', now(), author, 0, parties from post

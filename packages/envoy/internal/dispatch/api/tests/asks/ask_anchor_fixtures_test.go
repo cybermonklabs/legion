@@ -30,6 +30,7 @@ func secondDocument(t *testing.T, handler http.Handler, issueKey string) (string
 
 func storeAnchorArtifactID(t *testing.T, database *store.Store, askID, blockDocument, rawJSON string) {
 	t.Helper()
+	facts.LetRowsDiffer(t, database.Pool)
 	facts.ExecItems(t, database.Pool, `
 		update asks
 		set anchor = jsonb_set(anchor, '{artifact_id}', $3::jsonb), block_artifact_id = $2

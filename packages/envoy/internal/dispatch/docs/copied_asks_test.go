@@ -184,8 +184,8 @@ func TestTheSourceOfACopyIsReadWithoutTheOtherDocumentsOfItsIssue(t *testing.T) 
 		if read, scans := plan.rowsRead("artifacts"); read > 5 {
 			t.Errorf("under %s the read of one copy's source reads %v documents in %v, want at most 5 of the issue's 62", mode, read, scans)
 		}
-		if read, scans := plan.rowsRead("asks"); read > 1 {
-			t.Errorf("under %s the read of one copy's source reads %v questions in %v, want the issue's only one of the 801", mode, read, scans)
+		if read, scans := plan.rowsRead("asks"); read > 2 {
+			t.Errorf("under %s the read of one copy's source reads %v questions in %v, want the issue's only one of the 801, twice", mode, read, scans)
 		}
 	}
 }

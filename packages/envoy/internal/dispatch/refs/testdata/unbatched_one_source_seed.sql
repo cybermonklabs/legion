@@ -4,7 +4,9 @@
 -- tests hold the batched seed to owe the same rows (TestTheBatchedSeedOwesWhatTheOneStatementSeedOwed);
 -- nothing runs it on a database outside a test.
 insert into refs_one_source_seed_owed (kind, id)
-select 'ask', k.id from asks k
+select 'ask', k.id from (
+  select id, block_id, question, options, (select held.answer from ask_answers held where held.ask_id = asks.id) as answer from asks
+) k
 where k.block_id is not null
    or k.question ~ '[`\t]|~~~| {4}'
    or (coalesce(k.options::text, '') || coalesce(k.answer::text, '')) ~ '[`\t]|~~~| {4}|\\t'

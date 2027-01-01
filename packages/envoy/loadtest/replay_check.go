@@ -278,7 +278,7 @@ func checkSizesAndAnchors(ctx context.Context, conn *pgx.Conn, form versions.For
 						continue
 					}
 					var seeded string
-					if err := conn.QueryRow(ctx, `select coalesce(answer->>'at', '') from public.asks where id = $1`, localAsk).Scan(&seeded); err != nil {
+					if err := conn.QueryRow(ctx, `select coalesce(answer->>'at', '') from public.ask_answers where ask_id = $1`, localAsk).Scan(&seeded); err != nil {
 						return r, err
 					}
 					if seeded != "" {

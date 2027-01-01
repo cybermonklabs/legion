@@ -224,9 +224,9 @@ func logicalDump(ctx context.Context, conn *pgx.Conn, w *bufio.Writer) (int, err
 		BlockID                                 *string
 		BlockArtifact                           *string
 	}
-	rows, err = conn.Query(ctx, `select id::text, issue_key, kind, state, question, urgency, options, anchor, answer, approval,
-		resolution, multiple, block_id, block_artifact_id::text
-		from public.asks order by issue_key, created_at, coalesce(block_id, ''), question, id`)
+	rows, err = conn.Query(ctx, `select id::text, issue_key, kind, state, question, urgency, options, anchor, held.answer, approval,
+		held.resolution, multiple, block_id, block_artifact_id::text
+		from public.asks left join public.ask_answers held on held.ask_id = id order by issue_key, created_at, coalesce(block_id, ''), question, id`)
 	if err != nil {
 		return lines, fmt.Errorf("asks: %w", err)
 	}

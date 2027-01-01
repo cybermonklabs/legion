@@ -7,9 +7,8 @@ import (
 )
 
 // ownsAsk is the SQL predicate, on the ask that the alias a names, that holds when the session $1
-// owns that ask: it wrote the ask (asks.author) or follows it, read through the primary
-// key of its followers (ask_id, session_id). It is false, never null, where a is null: a comment outside an
-// ask's thread.
+// owns that ask: it wrote the ask (asks.author) or follows it. It is false, never null, where a is
+// null: a comment outside an ask's thread.
 const ownsAsk = `((a.author->>'kind' = 'session' and a.author->>'id' = $1) is true
 	       or exists (select 1 from ` + askrows.FollowersUnchecked + ` f where f.ask_id = a.id and f.session_id = $1))`
 
@@ -120,9 +119,9 @@ func readableMessage(viewer string, atCut bool) string {
 	  and not_for_login.hides is null)`
 }
 
-// itemRows reads each item that itemSources lists at its current words, an ask's answer as its
-// node holds it (askrows.Answer). At a cut the asks shadow names no node, so that read takes
-// the answer that the ask's newest state event at the cut carries. A message that only a failed
+// itemRows reads each item that itemSources lists at its current words, an ask's answer as the graph
+// holds it (askrows.Answer). At a cut that is the answer that the ask's newest state event at the cut
+// carries. A message that only a failed
 // receipt names is listed where the session's accepted attempt of the command had failed with an
 // outcome or stopped: as of the position's event id bound where bound is not empty
 // (failedCommandAt), else as the attempt, or at a cut its shadow, holds it now, and either way with
@@ -137,7 +136,7 @@ func itemRows(viewer string, atCut bool, bound string) string {
 	return `
 	select 'answer' as kind, a.id::text as id, (a.answer->>'at')::timestamptz as at,
 	       null::timestamptz as edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
-	       null::jsonb as author, null::text as body, null::text as dispatch_words, a.answer, a.row_answer,
+	       null::jsonb as author, null::text as body, null::text as dispatch_words, a.answer,
 	       (select count(distinct ae.answer->>'at') from answer_events ae
 	         where ae.id = x.id and ae.actor->>'kind' = 'user' and ae.actor->>'id' = ae.answer->>'user') > 1 as replaced,
 	       a.id::text as ask_id, a.question as ask_question,
@@ -148,12 +147,12 @@ func itemRows(viewer string, atCut bool, bound string) string {
 	       ''::text as command_outcome,
 	       false as targeted
 	from answer_ids x
-	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.EditedAt, askrows.Question, askrows.Answer, askrows.RowAnswer) + ` a on a.id::text = x.id` +
+	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.EditedAt, askrows.Question, askrows.Answer) + ` a on a.id::text = x.id` +
 		postOwnerJoins("a", access.WriterLoginsSQL(answeredBy("a.answer->>'user'"), asked), viewer, atCut) + `
 	where a.answer is not null and (a.answer->>'at')::timestamptz >= $2
 	  and ` + readablePost(viewer, atCut) + `
 	union all
-	select 'comment', c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, null, false,
+	select 'comment', c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, false,
 	       a.id::text, a.question,
 	       i.key, i.title, ar.project_key, ar.slug, ar.name,
 	       x.mentioned,
@@ -170,7 +169,7 @@ func itemRows(viewer string, atCut bool, bound string) string {
 	where c.author->>'kind' = 'user' and c.created_at >= $2
 	  and ` + readablePost(viewer, atCut) + `
 	union all
-	select 'message', m.id::text, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.author, m.body, null, null, null, false,
+	select 'message', m.id::text, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.author, m.body, null, null, false,
 	       null, null,
 	       i.key, i.title, null, null, null,
 	       false, false, false,
@@ -256,7 +255,7 @@ func itemRows(viewer string, atCut bool, bound string) string {
 	-- after the resolution it carries.
 	select 'declined', a.id::text, (x.resolution->>'at')::timestamptz, null, null, null,
 	       x.resolution->'actor', x.resolution->>'reason', x.resolution->>'dispatch_words',
-	       null, null, false,
+	       null, false,
 	       a.id::text, a.question,
 	       i.key, i.title, ar.project_key, ar.slug, ar.name,
 	       false, false, false,

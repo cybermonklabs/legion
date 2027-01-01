@@ -7,6 +7,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // TestContentRowSecurityMigrationMatchesRegistry compares each generated migration with what the registry renders.
@@ -112,6 +114,7 @@ func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
 	const first, triggers = 20261229080204, 20261229080211
 	last := migrationBefore(t, first)
 	database := openMigratedTestStore(t, last)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	write := func(body string) {
 		changeRow(t, database, `insert into messages (issue_key, author, body) values ('KEYCASE-1', '{"kind":"user","id":"carol"}', $1)`, body)

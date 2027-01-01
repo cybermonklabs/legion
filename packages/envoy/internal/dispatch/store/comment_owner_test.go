@@ -4,11 +4,14 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestACommentBelongsToExactlyOneIssueDocumentOrSession(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedQueueRows(t, database)
 	const document = `'00000000-0000-4000-8000-0000000000d1'`
 	for _, row := range []struct {

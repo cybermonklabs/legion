@@ -62,45 +62,38 @@ func ReadNewComment(ctx context.Context, tx pgx.Tx, comment model.Comment) (comm
 func QueueCommentRow(
 	ctx context.Context, tx pgx.Tx, queue core.WriteQueue, comment *model.Comment, visibility, suggestionKind string, reads commentReads,
 	placed ...graphstore.Tuple,
-) (CommentStoreWrite, error) {
-	author, err := core.EncodeJSON(comment.Author)
-	if err != nil {
-		return CommentStoreWrite{}, err
-	}
-	var anchor any
+) (graphstore.Uncaused, error) {
+	var anchor, suggestion any
+	var err error
 	if comment.Anchor != nil {
 		if anchor, err = core.EncodeJSON(comment.Anchor); err != nil {
-			return CommentStoreWrite{}, err
+			return graphstore.Uncaused{}, err
 		}
 	}
-	var suggestion any
 	if comment.Suggestion != nil {
 		if suggestion, err = core.EncodeJSON(storedSuggestion{Suggestion: *comment.Suggestion, Kind: suggestionKind}); err != nil {
-			return CommentStoreWrite{}, err
+			return graphstore.Uncaused{}, err
 		}
 	}
 	comment.CreatedAt = reads.createdAt
 	stored, err := CommentStored(ctx, tx, comment.ID, comment.Author, comment.CreatedAt, visibility, comment.Anchor, comment.ArtifactID, reads.project, reads.parties, placed...)
 	if err != nil {
-		return CommentStoreWrite{}, err
+		return graphstore.Uncaused{}, err
 	}
-	if !stored.Unprojected {
-		if err := queue.Queue(func(b *store.WriteBatch) error {
-			graphstore.QueueNodes(b, stored.Written)
-			return nil
-		}); err != nil {
-			return CommentStoreWrite{}, err
-		}
+	if err := queue.Queue(func(b *store.WriteBatch) error {
+		graphstore.QueueNodes(b, stored)
+		return nil
+	}); err != nil {
+		return graphstore.Uncaused{}, err
 	}
-	nodeKind, nodeAddress := stored.RowNode()
 	quote, occurrence := ReplyQuote(comment.ReplyBlock)
 	if err := core.QueueExec(queue, `
 		insert into comments (id, issue_key, artifact_id, author, body, anchor, reply_to, ask_id, turn, suggestion, replies_to_block,
 		                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
-	`, comment.ID, comment.IssueKey, comment.ArtifactID, author, comment.Body, anchor, comment.ReplyTo, comment.AskID, comment.Turn,
-		suggestion, comment.RepliesToBlock, quote, occurrence, comment.Answers, nodeKind, nodeAddress, comment.CreatedAt); err != nil {
-		return CommentStoreWrite{}, err
+		values ($1, $2, $3, null, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, null)
+	`, comment.ID, comment.IssueKey, comment.ArtifactID, comment.Body, anchor, comment.ReplyTo, comment.AskID, comment.Turn,
+		suggestion, comment.RepliesToBlock, quote, occurrence, comment.Answers, graphstore.KindComment, comment.ID); err != nil {
+		return graphstore.Uncaused{}, err
 	}
 	return stored, nil
 }
@@ -116,7 +109,7 @@ func (s *Server) QueueCommentReferences(ctx context.Context, tx pgx.Tx, queue co
 func (s *Server) QueueCommentCreated(
 	ctx context.Context, tx pgx.Tx, queue core.WriteQueue, owner core.Owner, comment *model.Comment, artifactName string,
 	thread CommentThreadTarget, waitingOn string, references model.ReferenceChanges, resolved CommentResolution,
-	stored CommentStoreWrite, reads commentReads,
+	stored graphstore.Uncaused, reads commentReads,
 ) (*model.Event, error) {
 	ledger, _ := queue.(*docs.Ledger)
 	payload, err := s.CommentEventPayload(ctx, tx, ledger, comment, artifactName, thread.EventThread(waitingOn), references)
@@ -134,18 +127,10 @@ func (s *Server) QueueCommentCreated(
 	if err != nil {
 		return nil, err
 	}
-	if stored.Unprojected {
-		return event, nil
-	}
 	return event, queue.Queue(func(b *store.WriteBatch) error {
-		graphstore.QueueCaused(b, stored.Written, graphstore.LatestEvent)
+		graphstore.QueueCaused(b, stored, graphstore.LatestEvent)
 		return graphstore.QueueAuthored(b, graphstore.KindComment, comment.ID, comment.Author, comment.CreatedAt, graphstore.LatestEvent)
 	})
-}
-
-type CommentStoreWrite struct {
-	Written     graphstore.Uncaused `json:"-" dispatch:"private"`
-	Unprojected bool                `json:"-" dispatch:"private"`
 }
 
 func CommentStored(
@@ -160,7 +145,7 @@ func CommentStored(
 	project string,
 	parties []string,
 	placed ...graphstore.Tuple,
-) (CommentStoreWrite, error) {
+) (graphstore.Uncaused, error) {
 	var artifacts []string
 	if anchor != nil {
 		artifacts = append(artifacts, anchor.ArtifactID)
@@ -170,7 +155,7 @@ func CommentStored(
 	}
 	addresses, err := artifactAddresses(ctx, tx, artifacts)
 	if err != nil {
-		return CommentStoreWrite{}, err
+		return graphstore.Uncaused{}, err
 	}
 	anchorAddress, ownerAddress := "", ""
 	if anchor != nil {
@@ -179,25 +164,9 @@ func CommentStored(
 	if ownerArtifactID != nil {
 		ownerAddress = addresses[*ownerArtifactID]
 	}
-	if (anchorAddress != "" && !graphstore.AddressFits(anchorAddress)) ||
-		(ownerAddress != "" && !graphstore.AddressFits(ownerAddress)) {
-		if err := graphstore.CheckVisibilityAdmitted(graphstore.KindComment, rowID, visibility); err != nil {
-			return CommentStoreWrite{}, err
-		}
-		return CommentStoreWrite{Unprojected: true}, nil
-	}
 	node, tuples := graphstore.CommentFacts(nil, rowID, author, at, graphstore.NoEvent, anchorAddress, ownerAddress, project, parties)
 	node.Visibility = visibility
-	return CommentStoreWrite{Written: graphstore.PlanUncaused([]graphstore.Node{graphstore.Created(node)}, append(tuples, placed...))}, nil
-}
-
-func (w CommentStoreWrite) RowNode() (nodeKind, nodeAddress *string) {
-	if w.Unprojected {
-		return nil, nil
-	}
-	node := w.Written.Nodes[0]
-	kind := node.Type.Kind()
-	return &kind, &node.ID
+	return graphstore.PlanUncaused([]graphstore.Node{graphstore.Created(node)}, append(tuples, placed...)), nil
 }
 
 func artifactAddresses(ctx context.Context, q core.Queryer, ids []string) (map[string]string, error) {

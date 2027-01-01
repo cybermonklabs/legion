@@ -250,19 +250,23 @@ func requireNoUnexpectedDeferredCheckOnAProjection(t *testing.T, ctx context.Con
 	expected := []string{
 		"comments constraint comments_scope_marks deferred=true type=t",
 		"comments constraint comments_watermark deferred=true type=t",
+		"comments constraint item_guard_insert deferred=true type=t",
+		"comments constraint item_guard_update deferred=true type=t",
 		"comments constraint meaning_vectors_comment_hidden deferred=true type=t",
 		"comments constraint meaning_vectors_comment_hidden_delete deferred=true type=t",
 		"comments constraint person_nodes_note_comment_deleted deferred=true type=t",
 		"comments constraint person_nodes_note_comment_updated deferred=true type=t",
 		"comments trigger comments_scope_marks function=public.comments_scope_marks enabled=A deferred=true events=29",
 		"comments trigger comments_watermark function=public.comments_watermark enabled=A deferred=true events=29",
+		"comments trigger item_guard_insert function=public.comments_guard enabled=O deferred=true events=5",
+		"comments trigger item_guard_update function=public.comments_guard enabled=O deferred=true events=17",
 		"comments trigger meaning_vectors_comment_hidden function=public.meaning_vectors_owner_hidden enabled=O deferred=true events=17",
 		"comments trigger meaning_vectors_comment_hidden_delete function=public.meaning_vectors_owner_hidden enabled=O deferred=true events=9",
 		"comments trigger person_nodes_note_comment_deleted function=public.person_nodes_note_comment enabled=O deferred=true events=9",
 		"comments trigger person_nodes_note_comment_updated function=public.person_nodes_note_comment enabled=O deferred=true events=17",
 	}
 	if !slices.Equal(deferred, expected) {
-		t.Errorf("the projected tables carry deferred objects %v, want only the two cache counters, the two that take a hidden comment out of meaning_vectors and the two that note a comment for person_nodes %v", deferred, expected)
+		t.Errorf("the projected tables carry deferred objects %v, want only the two cache counters, the two that compare a comment with the graph, the two that take a hidden comment out of meaning_vectors and the two that note a comment for person_nodes %v", deferred, expected)
 	}
 	keys, err := apitest.ReadStrings(ctx, run.database.Pool, `
 		select c.relname || ' deferred=' || n.condeferrable::text
@@ -709,18 +713,18 @@ func projectionWriters(t *testing.T, run *projectionRun) []projectionWriter {
 				return err
 			}
 			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-				graphstore.QueueNodes(b, conversationkit.CommentStoreWriteWrittenForTest(&stored))
+				graphstore.QueueNodes(b, stored)
 				return nil
 			}); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `
-				insert into comments (id, issue_key, author, body, node_kind, node_address)
-				values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'A watched remark.', $3, $1)
+				insert into comments (id, issue_key, author, body, node_kind, node_address, created_at)
+				values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'A watched remark.', $3, $1, null)
 			`, commentID, run.issue, graphstore.KindComment); err != nil {
 				return err
 			}
-			return graphstore.Caused(ctx, tx, conversationkit.CommentStoreWriteWrittenForTest(&stored), graphstore.NoEvent)
+			return graphstore.Caused(ctx, tx, stored, graphstore.NoEvent)
 		},
 		left: func(ctx context.Context) ([]string, error) {
 			return apitest.ReadStrings(ctx, run.database.Pool, `

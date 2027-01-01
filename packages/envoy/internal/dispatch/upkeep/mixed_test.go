@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -202,7 +203,7 @@ func (f *fixture) mixedWrites(t *testing.T, issue model.Issue) map[itemID]itemSt
 
 	destination := f.create(t, "Move the document here", "A specification the move displaces.")
 	exec(t, f.Pool, `update artifacts set is_primary=false, slug='displaced-md' where id=$1`, destination.PrimaryArtifactID)
-	exec(t, f.Pool, `update artifacts set issue_key=$2 where id=$1`, issue.PrimaryArtifactID, destination.Key)
+	facts.ExecItems(t, f.Pool, `update artifacts set issue_key=$2 where id=$1`, issue.PrimaryArtifactID, destination.Key)
 	exec(t, f.Pool, `update artifacts set is_primary=false where id=$1`, issue.PrimaryArtifactID)
 	exec(t, f.Pool, `update artifacts set is_primary=true where id=$1`, issue.PrimaryArtifactID)
 	return windows

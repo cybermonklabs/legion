@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags testhooks
 
@@ -37,9 +37,13 @@ go_library(
     ],
 )
 
+# keep
+_OPEN_CANDIDATES = ["TestOpenAskCandidatesAreThoseTheFactsOfTheirStateGive"]
+
 go_test(
     name = "asof_test",
     srcs = [
+        "answer_shadow_test.go",
         "bind_bench_test.go",
         "bind_test.go",
         "bounded_read_test.go",
@@ -50,6 +54,7 @@ go_test(
         "import_test.go",
         "indexes_test.go",
         "issue_needs_test.go",
+        "open_candidates_test.go",
         "payload_shapes_test.go",
         "pool_rows_test.go",
         "request_abort_test.go",
@@ -62,10 +67,16 @@ go_test(
         "undated_writes_test.go",
         "waiting_post_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_OPEN_CANDIDATES),
+    ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/asof/asof_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":asof"],
     services = ["postgres_dispatch"],
+    shards = 1,  # keep
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/ownerrule",
@@ -74,6 +85,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/aborttest",
+        "//packages/envoy/internal/dispatch/store/storetest/facts",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
@@ -84,6 +96,20 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+)
+
+# keep
+go_test_part(
+    name = "asof_open_candidates_test",
+    size = "small",
+    timeout = "short",
+    of = "asof_test",
+    args = [
+        "-test.run",
+        anchored(_OPEN_CANDIDATES),
+    ],
+    deadline = 60,
+    shared = True,
 )
 
 # keep

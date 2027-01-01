@@ -58,11 +58,18 @@ _ONE_SOURCE = [
     "TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges",
     "TestOneSourceFactsHoldWhereTheNodeIsReplacedOrNotCommittedYet",
     "TestOneSourceFactsLetTheSecondOfTwoWritersSeeTheFirst",
+    "TestOneSourceFactsLetTheSecondWriterOfAnItemSeeTheFirst",
+    "TestOneSourceFactsLetTwoWritersOfTwoItemsEnd",
     "TestOneSourceFactsPassWhereBothSidesAgree",
+    "TestOneSourceFactsReadTheFactsOfOneItemAlone",
     "TestOneSourceFactsRefuseAFixedSnapshot",
+    "TestOneSourceFactsRefuseAnItemWhereOneSideChangesAlone",
+    "TestOneSourceFactsRefuseTruncate",
     "TestOneSourceFactsRefusedWhereOneSideChangesAlone",
     "TestOneSourceFactsStartNoFunctionForAnotherItem",
     "TestOneSourceFactsStopTheMigrationAtARowThatDiffers",
+    "TestOneSourceFactsStopTheMigrationAtAnItemThatDiffers",
+    "TestOneSourceFactsWaitForNoWriterOfAnItemOrItsNode",
     "TestOneSourceFactsWaitForNoWriterOfTheNodeOrTheRow",
 ]
 

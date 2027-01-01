@@ -40,7 +40,11 @@ select 'ask',
        count(*) filter (where block_id is not null or ((question ~ '`|(^|\n)\ufeff?([ \t>*+.)0-9-]|\[\^([^]\\\n]|\\[^\n])*\]:)*( {4}|\t|~~~)' or (coalesce(options::text, '') || coalesce(answer::text, '')) ~ '`|("|\\n)\ufeff?([ >*+.)0-9-]|\\t|\[\^([^]"\\]|\\.|\\\\\])*\]:)*( {4}|\\t|~~~)') and (question || (coalesce(options::text, '') || coalesce(answer::text, ''))) ~ '[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*|#[A-Za-z0-9_-]')),
        count(*),
        null
-  from asks tablesample system (1)
+  from (
+    select block_id, question, options,
+           (select held.answer from ask_answers held where held.ask_id = sampled.id) as answer
+      from asks sampled tablesample system (1)
+  ) asks
 union all
 select 'artifact',
        count(*) filter (where (markdown ~ '`|(^|\n)\ufeff?([ \t>*+.)0-9-]|\[\^([^]\\\n]|\\[^\n])*\]:)*( {4}|\t|~~~)' and markdown ~ '(^|[^A-Za-z0-9])([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*|#[A-Za-z0-9_-])') or (strpos(markdown, ':::') > 0 and (strpos(markdown, 'selected=') > 0 or strpos(markdown, 'answer=') > 0))),

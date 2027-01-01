@@ -116,15 +116,15 @@ type Marked struct {
 func HoldMarked(ctx context.Context, tx pgx.Tx, owner store.Owner, askID string, event int64) (Marked, error) {
 	var state string
 	var at *string
-	var recorded, answer, nodeAnswer []byte
+	var recorded, nodeAnswer []byte
 	if err := store.LockOwnerAndRead(ctx, tx, owner, `
-		select x.answer, x.answer->>'at', a.state, a.answer, `+rows.NodeAnswerColumn("a")+`
+		select x.answer, x.answer->>'at', a.state, `+rows.NodeAnswerColumn("a")+`
 		from asks a
 		left join (
 			`+rows.AnswerEvents(`e.id as event_id, e.payload->'answer' as answer`, `events e`, `e.payload->>'id' = $2`)+`
 		) x on x.event_id = $3
 		where a.id = $1
-	`, []any{askID, askID, event}, &recorded, &at, &state, &answer, &nodeAnswer); err != nil {
+	`, []any{askID, askID, event}, &recorded, &at, &state, &nodeAnswer); err != nil {
 		return Marked{}, err
 	}
 	if recorded == nil || at == nil {
@@ -135,7 +135,7 @@ func HoldMarked(ctx context.Context, tx pgx.Tx, owner store.Owner, askID string,
 		return Marked{}, fmt.Errorf("decode the answer event %d records: %w", event, err)
 	}
 	var err error
-	marked.Ask, err = ReadAnswer(askID, state, answer, nodeAnswer)
+	marked.Ask, err = ReadAnswer(askID, state, nodeAnswer)
 	return marked, err
 }
 
@@ -156,13 +156,13 @@ func (r *Reads) Agreements(ctx context.Context, login string, viewer model.Viewe
 	made := map[int]string{}
 	for found.Next() {
 		var row model.MyAgreementRow
-		var markedAnswer, askAnswer, nodeAnswer, changedBy []byte
+		var markedAnswer, nodeAnswer, changedBy []byte
 		var askState string
 		var changeID *int64
 		var changeAt *time.Time
 		var agreed Agreed
 		if err := found.Scan(&row.AskID, &row.AnswerEventID, &row.AnswerAt, &row.AgreedAt, &markedAnswer,
-			&askState, &askAnswer, &nodeAnswer, &changeID, &changeAt, &changedBy, &agreed.TokenID, &agreed.Session, &total); err != nil {
+			&askState, &nodeAnswer, &changeID, &changeAt, &changedBy, &agreed.TokenID, &agreed.Session, &total); err != nil {
 			return nil, 0, fmt.Errorf("scan my agreement: %w", err)
 		}
 		row.ThroughToken = agreed.Token()
@@ -177,7 +177,7 @@ func (r *Reads) Agreements(ctx context.Context, login string, viewer model.Viewe
 			}
 			markedAt = marked.At
 		}
-		ask, err := ReadAnswer(row.AskID, askState, askAnswer, nodeAnswer)
+		ask, err := ReadAnswer(row.AskID, askState, nodeAnswer)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -221,7 +221,7 @@ func agreementsOf(seen string) string {
 		limit $3 offset $4
 	)
 	select g.ask_id::text, g.answer_event_id, g.answer_at, g.agreed_at, marked.payload->'answer',
-	       a.state, a.answer, ` + rows.NodeAnswerColumn("a") + `,
+	       a.state, ` + rows.NodeAnswerColumn("a") + `,
 	       change.event_id, change.at, change.actor, g.token_id, g.session, g.total
 	from page g
 	join asks a on a.id = g.ask_id

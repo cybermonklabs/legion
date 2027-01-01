@@ -9,8 +9,8 @@ A part runs the binary of its package's go_test, which the race detector instrum
 hold a test to a plan, a count or a time that the race detector changes run one plain build of the
 package, which they share. So does each part that _PARTS lists after the package's first plain part: a
 part whose tests need the race detector comes before it. The parts caller_writes_N,
-document_refusals_N, held_refusals_N and sight_walk_N run plain because the race detector makes them
-too slow, and no other target runs their tests.
+document_refusals_N, held_refusals_N, keyed_writes_N and sight_walk_N run plain because the race
+detector makes them too slow, and no other target runs their tests.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
@@ -457,8 +457,33 @@ _PARTS = {
         check = _SKIPS_CHECK,
     ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
+    "one_source_followers_test": _part(
+        ["one_source_followers"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
     "one_source_test": _part(
         ["one_source"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "one_source_answers_test": _part(
+        ["one_source_answers"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "one_source_past_test": _part(
+        ["one_source_past"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "one_source_reads_1_test": _part(
+        ["one_source_reads_1"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "one_source_reads_2_test": _part(
+        ["one_source_reads_2"],
         limit = _SHORT,
         check = _SKIPS_CHECK,
     ),
@@ -825,6 +850,17 @@ _PARTS = {
         tags = _MEMORY + ["cpu:4"],
     )
     for group in ["caller_writes_%d" % part for part in range(1, 19)] + ["document_refusals_%d" % part for part in range(1, 5)] + ["held_refusals_%d" % part for part in range(1, 5)] + ["sight_walk_%d" % part for part in range(1, 13)]
+} | {
+    # Each test keeps three servers and their databases until it ends, so two run at one time: four
+    # fill the room that a small test's PostgreSQL has in /dev/shm.
+    "keyed_writes_%d_test" % part: _part(
+        ["keyed_writes_%d" % part],
+        check = _SKIPS_CHECK,
+        parallel = 2,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
+    )
+    for part in range(1, 13)
 }
 
 # These parts add a build, a server or a setting to a test, hold one that the race build leaves

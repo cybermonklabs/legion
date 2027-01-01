@@ -19,11 +19,11 @@ import (
 )
 
 var shadowedTables = []string{
-	"events", "issues", "delivery_rank_issue_revisions", "asks", "comments", "messages", "artifacts", "artifact_retirements", "artifact_deletions",
+	"events", "issues", "delivery_rank_issue_revisions", "asks", "ask_answers", "comments", "messages", "artifacts", "artifact_retirements", "artifact_deletions",
 	"artifact_version_counts", "artifact_versions", "artifact_reviews", "check_results", "check_result_retractions",
 	"check_result_supersessions",
 	"issue_links", "issue_external_links", "issue_components", "priority_tuples", "projects",
-	"ask_followers", "comment_deliveries", "message_deliveries", "graph_tuples",
+	"ask_followers", "ask_follows", "comment_deliveries", "message_deliveries", "graph_tuples",
 	"pull_request_heads", "merge_window_repositories", "workflow_task_slots", "workflow_tuples", "workflow_nodes",
 	"workflow_task_pull_requests", "workflow_run_reports", "workflow_run_launches",
 }

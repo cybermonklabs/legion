@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -1376,6 +1377,7 @@ func TestAnAfterReadReadsEachArmByAnIndexRange(t *testing.T) {
 		       jsonb_build_object('id', gen_random_uuid()::text), false, now(), now()
 		from generate_series(1, 8) n
 	`)
+	facts.LoadHandWrittenRows(t, f.database.Pool)
 	f.exec(`insert into asks (issue_key, author, question) select $1, '{"kind":"user","id":"alice"}', 'A thread of its own?' from generate_series(1, 1000)`, f.items.onIssue.IssueKey)
 	f.exec(`insert into comments (issue_key, author, body, ask_id) select issue_key, author, 'Noted.', id from asks where question = 'A thread of its own?'`)
 	f.send()

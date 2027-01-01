@@ -21,7 +21,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 		Statement: apitest.StatementOf(`\bfrom\s+asks\s+a\b`),
 		Volatile:  []apitest.VolatileMember{{Path: "as_of", Reason: apitest.ReadTime}},
 	},
-	"GET /api/v2/asks/{id}":                {Target: "/api/v2/asks/$ask?include=thread", Statement: apitest.StatementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)},
+	"GET /api/v2/asks/{id}":                {Target: "/api/v2/asks/$ask?include=thread", Statement: apitest.StatementOf(`\bfrom\s+ask_follows\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)},
 	"GET /api/v2/issues/{key}/ask-threads": {Target: "/api/v2/issues/$issue/ask-threads", Statement: apitest.StatementOf(`\bfrom\s+comments\s+c\s+where\s+c\.ask_id\s*=\s*a\.id\b`)},
 })
 

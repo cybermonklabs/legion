@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -31,6 +32,7 @@ func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
 		t.Fatalf("the tables that take keys from %v are %v, want %v: write a row of each new one below", contentStampedAlone, followers, want)
 	}
 	tables := slices.Concat(contentStampedAlone, followers)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	stamps := func(turn string) {
 		for _, name := range contentStampedAlone {
 			changeRow(t, database, "alter table "+name+" "+turn+" trigger zz_row_security_stamp")
@@ -103,6 +105,7 @@ var writtenAgain = map[string]string{
 	"function workflow_truncate_step_order":                            "the first one also empties two tables that a later release turns into views",
 	"trigger zz_row_security_stamp_unfilled on document_blocks":        "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
 	"trigger zz_row_security_stamp_unfilled on document_block_texts":   "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
+	"view graph_edges":                                                 "the first one also reads the tables of comments and questions, which another file only later compares with the graph",
 }
 
 // writtenAgainBy names a file that writes many of them again, with the one reason for all.

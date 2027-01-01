@@ -312,6 +312,21 @@ func answeredAskState(t *testing.T, w *callerfixture.CallerWorld, mount callerfi
 	return built, "", nil
 }
 
+func copyNode(t *testing.T, w *callerfixture.CallerWorld, kind, id, twin string) {
+	t.Helper()
+	apitest.SeedExec(t, w.Database, "the node of a copy of "+kind+" "+id, `
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key, parties)
+		select kind, $3, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key, parties
+		from graph_nodes where kind = $1 and id = $2`, kind, id, twin)
+	apitest.SeedExec(t, w.Database, "the facts of a copy of "+kind+" "+id, `
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select from_kind, $3, kind, to_kind, to_id, at, who, source_event, asserted
+		from graph_tuples
+		where from_kind = $1 and from_id = $2 and (from_kind <> 'ask' or kind <> 'part_of'
+			and (kind <> 'anchored_to' or exists (select from asks where id::text = $2 and anchor ->> 'artifact_id' is not null)))
+		order by seq`, kind, id, twin)
+}
+
 func twinRecordState(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, built callerfixture.CallerBuilt) (callerfixture.CallerBuilt, string, func(*testing.T)) {
 	t.Helper()
 	table, id := recordKind(mount.Pattern), mount.PathValues(built.Send.Target)["id"]
@@ -324,6 +339,11 @@ func twinRecordState(t *testing.T, w *callerfixture.CallerWorld, mount callerfix
 	for range 2 {
 		twin := shared + uuid.NewString()[len(shared):]
 		change := map[string]any{"id": twin}
+		if table == "asks" || table == "comments" {
+			kind := strings.TrimSuffix(table, "s")
+			change["node_kind"], change["node_address"] = kind, twin
+			copyNode(t, w, kind, id, twin)
+		}
 		switch table {
 		case "artifacts":
 			change["slug"], change["name"], change["is_primary"] = "twin-"+twin, "twin-"+twin+".md", false
@@ -347,6 +367,8 @@ func twinRecordState(t *testing.T, w *callerfixture.CallerWorld, mount callerfix
 			apitest.SeedExec(t, w.Database, "what the copies of "+table+" "+id+" hold taken away", held, twins)
 		}
 		apitest.SeedExec(t, w.Database, "the copies of "+table+" "+id+" taken away", `delete from `+name+` where id = any($1::uuid[])`, twins)
+		apitest.SeedExec(t, w.Database, "the facts of the copies of "+table+" "+id+" taken away", `delete from graph_tuples where from_id = any($1::text[])`, twins)
+		apitest.SeedExec(t, w.Database, "the nodes of the copies of "+table+" "+id+" taken away", `delete from graph_nodes where id = any($1::text[])`, twins)
 	}
 }
 

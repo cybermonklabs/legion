@@ -66,9 +66,8 @@ func TestASessionThatWritesOrFollowsHasAnIDOfAtMost1024Bytes(t *testing.T) {
 			t.Errorf("the refused %s requests left %d rows, want none", version, rows)
 		}
 
-		apitest.SeedExec(t, database, "a stored follower past the bound", `insert into ask_followers (ask_id, session_id) values ($1, $2) on conflict do nothing`, ask, past)
-		if left := follower(http.MethodDelete, version, "asks/"+ask, past); left.Code != http.StatusNoContent {
-			t.Errorf("a %s unfollow of a stored session of 1025 bytes: status=%d body=%.400s, want 204", version, left.Code, left.Body.String())
+		if left := follower(http.MethodDelete, version, "asks/"+ask, past); left.Code != http.StatusNotFound || apitest.ResponseCode(t, left) != "FOLLOWER_NOT_FOUND" {
+			t.Errorf("a %s unfollow by a session of 1025 bytes: status=%d body=%.400s, want 404 FOLLOWER_NOT_FOUND", version, left.Code, left.Body.String())
 		}
 	}
 

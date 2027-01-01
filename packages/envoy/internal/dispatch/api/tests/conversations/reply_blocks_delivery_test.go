@@ -5,6 +5,7 @@ package conversations_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -137,4 +138,37 @@ func TestAMessageDeliveryReplyNamesABlockOfAnOwedMessage(t *testing.T) {
 	requireItemIndexed(t, database, "the owed message after the reply", `
 		select body_sha256, owed_at is null from message_block_state where message_id = $1
 	`, targeted.ID, body)
+}
+
+func TestAReplyIndexesAnOwedMessageUnderTheIDOfItsRow(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A reply to an owed message", "before")
+	named := apitest.CreateIssue(t, handler, map[string]any{"project": "TEST", "title": "The issue that the message names"}, "alice")
+	body := "Ship tonight?\n\nOr after " + named.Key + "?"
+	asked := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": body}, "alice")
+	oweMessageIndex(t, database, asked.ID)
+
+	reply := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
+		"body": "After it.", "in_reply_to": strings.ToUpper(asked.ID), "in_reply_to_block": "b2",
+	}, "alice")
+	requireItemIndexed(t, database, "the owed message after the reply", `
+		select body_sha256, owed_at is null from message_block_state where message_id = $1
+	`, asked.ID, body)
+	var kept, respelled []string
+	if err := database.Pool.QueryRow(context.Background(), `
+		with named (place, id, stored) as (
+			select 'block', node_id, 'message/' || message_id || '#' || block_id from message_blocks where message_id = $1
+			union all select 'reference of a block', from_node, 'message/' || message_id || '#' || block_id from message_block_refs where message_id = $1
+			union all select 'reference of the message', from_id, $1::uuid::text from refs where from_kind = 'message' and lower(from_id) = $1::uuid::text
+			union all select 'answered block', replies_to_block, 'message/' || in_reply_to || '#b2' from messages where id = $2
+		)
+		select coalesce(array_agg(distinct place order by place) filter (where id = stored), '{}'),
+			coalesce(array_agg(place || ' ' || id order by place, id) filter (where id is distinct from stored), '{}') from named
+	`, asked.ID, reply.ID).Scan(&kept, &respelled); err != nil {
+		t.Fatalf("read how the index spells the message: %v", err)
+	}
+	if want := "answered block, block, reference of a block, reference of the message"; strings.Join(kept, ", ") != want || len(respelled) != 0 {
+		t.Fatalf("the index names the message by its own id in %q and in another spelling in %q, want %q and none", strings.Join(kept, ", "), respelled, want)
+	}
 }

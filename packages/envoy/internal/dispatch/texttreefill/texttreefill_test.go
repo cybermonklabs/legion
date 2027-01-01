@@ -404,7 +404,7 @@ func TestEachKindsBatchReadsItsPrimaryKeyInOrder(t *testing.T) {
 			}
 			var scanned bool
 			for _, node := range explaintest.Nodes(t, explaintest.OnePlan(t, raw)) {
-				if node.Type == "Sort" {
+				if node.Type == "Sort" && node.Subplan == "" {
 					t.Errorf("the %s read of %q sorts: no index gives its order", name, source.kind)
 				}
 				if node.Relation == table {

@@ -347,19 +347,18 @@ var projections = []projection{{
 	edgeProjection(graphstore.TupleFollowedBy+edgeSuffix, graphstore.TupleFollowedBy,
 		"graph_edges' followed_by: the row side is every followed_by edge graph_edges answers out of an ask node"+
 			" not gone, read node by node, as the triple of that node, followed_by and its session, against every"+
-			" followed_by an ask node not gone states now, an edge the old arm answers from an unmarked row aside",
+			" followed_by an ask node not gone states now",
 		followerRowUnmarked, `
 		select count(*) from ask_followers f where octet_length(f.session_id) > `+addressBound, graphstore.KindAsk),
 	edgeProjection("ask_parent"+edgeSuffix, graphstore.TupleOwnedBy,
 		"graph_edges' half of an ask's placement, its owned_by: the row side is every owned_by edge graph_edges"+
 			" answers out of an ask node not gone, read node by node, as the triple of that node, owned_by and the"+
 			" document owning it, against every owned_by an ask node not gone states now; no arm of graph_edges answers"+
-			" an ask's part_of, which ask_parent holds against asks alone; an edge the old arm answers from an unmarked"+
-			" row aside", askRowUnmarked, askPastBound, graphstore.KindAsk),
+			" an ask's part_of, which ask_parent holds against asks alone", askRowUnmarked, askPastBound, graphstore.KindAsk),
 	edgeProjection("ask_anchor"+edgeSuffix, graphstore.TupleAnchoredTo,
 		"graph_edges' anchor of an ask: the row side is every anchored_to edge graph_edges answers out of an ask"+
 			" node not gone, read node by node, as the triple of that node, anchored_to and its document, against"+
-			" every anchored_to an ask node not gone states now, an edge the old arm answers from an unmarked row aside",
+			" every anchored_to an ask node not gone states now",
 		askRowUnmarked, askPastBound, graphstore.KindAsk),
 	baseAttributeCensus(graphstore.KindInteraction, graphstore.KindInteraction, nil, graphstore.VisibilityAuthor),
 	baseAttributeCensus(graphstore.KindLens, graphstore.KindLens, nil, ""),

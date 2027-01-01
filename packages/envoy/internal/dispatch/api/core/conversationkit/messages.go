@@ -259,7 +259,7 @@ func (s *Server) PrepareStoredMessage(
 		}
 	}
 	quote, occurrence := ReplyQuote(message.ReplyBlock)
-	mention := threads.Write{ThreadID: root, Kind: "message", ItemKind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor}
+	mention := threads.Write{ThreadID: root, Kind: "message", ItemKind: "message", IssueKey: issueKey, ID: messageID, Author: actor}
 	var mentionTargets []string
 	if input.MentionPeople != nil {
 		*input.MentionPeople = nil

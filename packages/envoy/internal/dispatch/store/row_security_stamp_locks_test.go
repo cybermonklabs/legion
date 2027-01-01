@@ -124,6 +124,7 @@ const (
 func raceCommentChildWithMove(t *testing.T, database *Store, insert string, steps ...string) {
 	t.Helper()
 	ctx := testwait.Context(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedRacedChildren(t, database)
 	plant(t, database, "issues", map[string]any{"key": "BETA-1", "project_key": "BETA", "number": 1})
 	holder, holderPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})

@@ -239,7 +239,6 @@
 ["TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables"]	300
 ["TestTheCensusHoldsAPersonWhoseAnswerWasTakenOff"]	300
 ["TestTheCensusHoldsAnAgentWhoseOnlyActsAreADecisionAndAReading"]	300
-["TestTheCensusHoldsTheAuthorOfAnAskPastTheBound"]	300
 ["TestTheCensusReadsAReadingInAnAnsweredAskAsTheAskBlocksChild"]	300
 ["TestTheDaemonsIDIsNoWriterButAsASession"]	300
 ["TestTheDecisionsReadAnswersEveryDecisionInOrder"]	300
@@ -267,7 +266,6 @@
 ["TestTheStreamEndsWhenTheRunStops"]	300
 ["TestTheTextADocumentReadPrintsHoldsNoServerOwnedAskAttributeAndUploadsBackUnchanged"]	300
 ["TestTheTextOfADocumentWithNoAskBlockAnswersNoAsksMember"]	300
-["TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow"]	300
 ["TestTheTextRoutesServeAReaderOfAsksNoAskAttributeAndEveryOtherReaderTheKeptForm"]	300
 ["TestTheV2ReadOfPlansKeepsThePlannedOrRatedIssues"]	300
 ["TestTheWritersOwnAnswerOrDeclineDismissesTheThreadAndTheirReplyKeepsIt"]	300

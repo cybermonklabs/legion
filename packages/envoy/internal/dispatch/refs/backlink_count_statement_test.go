@@ -9,10 +9,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -274,6 +276,98 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
 		if read > askCountBuffers[mode] {
 			t.Errorf("the asks' count under its %s plan reads %.0f buffers, more than %.0f, for five citing blocks of 20,000:\n%s",
 				mode, read, askCountBuffers[mode], explaintest.Outline(t, plan))
+		}
+	}
+}
+
+func TestBacklinkCountsOfTheStoreStayKeyedUnderStaleStatistics(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
+	ctx := t.Context()
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze`); err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+	for _, table := range []string{"graph_nodes", "graph_tuples"} {
+		if _, err := database.Pool.Exec(ctx, `alter table `+table+` set (autovacuum_enabled = false)`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const few, many = 3, 20000
+	seedInOneTransaction(t, ctx, database.Pool, "questions, comments, follows and lenses", []struct{ what, statement string }{
+		{"store their nodes", `
+			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			select item.kind, n::text, item.kind, 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
+			from generate_series(1, 20000) n cross join (values ('ask'), ('comment'), ('lens')) item (kind)`},
+		{"state what each question points at", `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			select stated.from_kind, n::text, stated.kind, stated.to_kind, stated.name || case when n <= 3 then '-few' else '-many' end,
+				now(), '{"kind":"user","id":"alice"}', 0
+			from generate_series(1, 20000) n cross join (values
+				('ask', 'anchored_to', 'artifact', 'STAT/doc'), ('ask', 'owned_by', 'artifact', 'STAT/doc'), ('ask', 'followed_by', 'session', 'session')) stated (from_kind, kind, to_kind, name)`},
+		{"state what each comment points at", `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			select stated.from_kind, n::text, stated.kind, stated.to_kind, stated.name || case when n <= 3 then '-few' else '-many' end,
+				now(), '{"kind":"user","id":"alice"}', 0
+			from generate_series(1, 20000) n cross join (values
+				('comment', 'anchored_to', 'artifact', 'STAT/doc'), ('comment', 'owned_by', 'artifact', 'STAT/doc')) stated (from_kind, kind, to_kind, name)`},
+		{"state what each lens points at", `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			select stated.from_kind, n::text, stated.kind, stated.to_kind, stated.name || case when n <= 3 then '-few' else '-many' end,
+				now(), '{"kind":"user","id":"alice"}', 0
+			from generate_series(1, 20000) n cross join (values
+				('lens', 'part_of', 'issue', 'STAT'), ('lens', 'changed_by_run', 'interaction', 'run')) stated (from_kind, kind, to_kind, name)`},
+	})
+
+	connection, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Release()
+	reader := model.Actor{Kind: "user", ID: "alice"}
+	seen, _ := VisibilityArg(reader).(json.RawMessage)
+	for _, statistics := range []string{"stale", "fresh"} {
+		if statistics == "fresh" {
+			if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze`); err != nil {
+				t.Fatalf("analyze: %v", err)
+			}
+		}
+		for _, target := range []struct {
+			kind, id string
+			arms     int
+		}{
+			{graphstore.KindArtifact, "STAT/doc-few", 4}, {graphstore.KindSession, "session-few", 1},
+			{graphstore.KindIssue, "STAT-few", 1}, {graphstore.KindInteraction, "run-few", 1},
+		} {
+			ids := []string{target.id, "nothing-points-at-this"}
+			counts, err := BacklinkCounts(ctx, connection, reader, target.kind, ids, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := map[string]int{target.id: few * target.arms}; !maps.Equal(counts, want) {
+				t.Fatalf("the %s backlinks are %v, want %v", target.kind, counts, want)
+			}
+			for _, shape := range backlinkAddressShapes(ids) {
+				addressed := ids
+				if shape.one {
+					addressed = ids[:1]
+				}
+				statement, args, err := backlinkCountStatement(ctx, reader, target.kind, addressed, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				types := []string{shape.sqlType, "text[]", "jsonb"}
+				literals := []string{shape.literal, textArrayLiteral(nodeKinds), `'` + string(seen) + `'::jsonb`}
+				for _, mode := range []string{"custom", "generic"} {
+					name := strings.Join([]string{"few", statistics, target.kind, strings.ReplaceAll(shape.name, " ", "_"), mode}, "_")
+					read, plan := planBuffers(t, ctx, connection, connection, mode, name, statement, types, literals, args...)
+					t.Logf("%s reads %.0f buffers", name, read)
+					if read > askCountBuffers[mode] {
+						t.Errorf("%s reads %.0f buffers, more than %.0f, for %d sources of %d:\n%s",
+							name, read, askCountBuffers[mode], few, many, explaintest.Outline(t, plan))
+					}
+				}
+			}
 		}
 	}
 }

@@ -160,7 +160,7 @@ var askTypes = askrows.Judged(askrows.ID, askrows.Type)
 // rankOf is the highest-ranked priority, live now, that the issue issue names advances, its own or
 // inherited (priority_members), as a lateral of three columns: its id, its title and its rank. An
 // inherited one counts for the viewer where a parent that advances it itself is reached through parents
-// the viewer sees, as the v2 issue list counts it (api/issues/issue_list_v2.go). Every issue between a
+// the viewer sees, as the v2 issue list counts it (api/issues/lists/issue_list_v2.go). Every issue between a
 // member and the parent it inherits from is a member too, so a priority with no member hidden from the
 // viewer counts without the climb.
 func rankOf(issue string) string {
@@ -616,7 +616,7 @@ func rankJoin(atCut bool, issue string) string {
 }
 
 // pageTexts is every text the page's asks may register with the request's reader, each in the
-// mode it registers it in (latest and body name the one-element mode arrays): an ask's own texts,
+// mode it registers it in (latest and body name the one-element mode arrays): an open ask's own texts,
 // the excerpt of an ask's part a reply names and its rewordings in the latest mode, and a reply's
 // body and the excerpt of a comment's block it names in the body mode (texttrees.ModeOfKind). A text
 // it leaves out is read for display instead, so it errs on the side of naming more.
@@ -625,16 +625,12 @@ func pageTexts(askIDs, latest, body string) string {
 		return `cross join lateral jsonb_array_elements(case when jsonb_typeof(` + options + `) = 'array' then ` + options + ` else '[]'::jsonb end) choice
 			cross join (values ('label'), ('description')) field(name)`
 	}
-	texts := askrows.Judged(askrows.ID, askrows.Question, askrows.Options, askrows.RowAnswer, askrows.RowResolution)
+	texts := askrows.Judged(askrows.ID, askrows.Question, askrows.Options)
 	return `
 			select a.question as text, ` + latest + ` as mode from ` + texts + ` a where a.id = any(` + askIDs + `)
 			union all
 			select choice.value->>field.name, ` + latest + ` from ` + texts + ` a ` + optionTexts(`a.options`) + `
 			where a.id = any(` + askIDs + `)
-			union all
-			select a.row_answer->>'text', ` + latest + ` from ` + texts + ` a where a.id = any(` + askIDs + `)
-			union all
-			select a.row_resolution->>'reason', ` + latest + ` from ` + texts + ` a where a.id = any(` + askIDs + `)
 			union all
 			select b.excerpt, ` + latest + ` from ask_named b
 			union all

@@ -658,6 +658,7 @@ func TestEveryContentRelationHasItsRequiredPolicy(t *testing.T) {
 		})
 	}
 	requireContentCatalogConsumers(t, database, required)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	requireContentPolicyRows(t, database, required)
 }
 
@@ -771,6 +772,8 @@ func contentPolicyDifferences(ctx context.Context, tx pgx.Tx, name string, polic
 
 // viewProofs names the test that reads a view of content as a request does.
 var viewProofs = map[string]string{
+	"ask_answers":                   "TestEachViewOfAQuestionsFactsIsReadByTheRuleOfItsQuestion",
+	"ask_follows":                   "TestEachViewOfAQuestionsFactsIsReadByTheRuleOfItsQuestion",
 	"document_block_history":        "TestEachViewOfBlockTextsIsReadByTheRuleOfItsDocument",
 	"document_block_text_store":     "TestEachViewOfBlockTextsIsReadByTheRuleOfItsDocument",
 	"event_delivery":                "TestTheDeliveryViewsReadTheEventLogByItsRule",

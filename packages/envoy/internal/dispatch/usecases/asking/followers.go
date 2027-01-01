@@ -2,11 +2,11 @@ package asking
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,8 +30,6 @@ type undoKey struct{}
 func WithUndo(ctx context.Context, undo Undo) context.Context {
 	return context.WithValue(ctx, undoKey{}, undo)
 }
-
-var errFollowsAlready = errors.New("usecases: the session follows the ask already")
 
 // Follow changes whether a session follows an ask. It returns the event of the change, or none
 // where the session followed the ask already.
@@ -70,17 +68,12 @@ func (a *Asks) Follow(ctx context.Context, follow Follow, who model.Actor, read 
 			return err
 		case !follow.Follows:
 			return RefuseUnfollowing(false)
-		case undoes:
+		}
+		return writes.Queue(func(b *store.WriteBatch) error {
+			following.QueueCaused(b, graphstore.NoEvent)
 			return nil
-		}
-		if err := readBack(ctx, tx); err != nil {
-			return err
-		}
-		return errFollowsAlready
+		})
 	})
-	if errors.Is(err, errFollowsAlready) {
-		return nil, time.Time{}, nil
-	}
 	if err != nil {
 		return nil, time.Time{}, err
 	}

@@ -25,7 +25,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -217,7 +216,7 @@ func list(ctx context.Context, q store.Queryer, viewer model.Viewer, session str
 func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 	var (
 		item                                               model.SessionAnswer
-		author, answer, rowAnswer, deletedBy               []byte
+		author, answer, deletedBy                          []byte
 		deletedAt                                          *time.Time
 		body, dispatchWords, askID, askQuestion            *string
 		issueKey, issueTitle, docProject, docSlug, docName *string
@@ -226,7 +225,7 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 	)
 	if err := row.Scan(
 		&item.Kind, &item.ID, &item.At, &item.EditedAt, &deletedAt, &deletedBy,
-		&author, &body, &dispatchWords, &answer, &rowAnswer, &item.Replaced,
+		&author, &body, &dispatchWords, &answer, &item.Replaced,
 		&askID, &askQuestion, &issueKey, &issueTitle, &docProject, &docSlug, &docName,
 		&mentioned, &inCommentThread, &onDocument, &repliesToSession, &owns,
 		&item.CommandOutcome, &item.Targeted,
@@ -244,17 +243,6 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 		var current model.AskAnswer
 		if err := json.Unmarshal(answer, &current); err != nil {
 			return model.SessionAnswer{}, fmt.Errorf("decode ask %s answer: %w", item.ID, err)
-		}
-		// The node holds no act: the answer carries the row's where the node holds the row's answer
-		// (asks.NodeAnswer.Gave), the one test asks.NodeAnswer.ApplyTo lays the act by.
-		if current.Act == nil && len(rowAnswer) > 0 {
-			var row model.AskAnswer
-			if err := json.Unmarshal(rowAnswer, &row); err != nil {
-				return model.SessionAnswer{}, fmt.Errorf("decode ask %s row answer: %w", item.ID, err)
-			}
-			if (asks.NodeAnswer{AnsweredAt: &current.At, AnsweredBy: current.User}).Gave(row) {
-				current.Act = row.Act
-			}
 		}
 		item.Relation = model.SessionAnswerRelationAnsweredAnAsk
 		if owns {

@@ -89,6 +89,10 @@ func TestAnAnswerGoesToTheCredentialThatAskedForIt(t *testing.T) {
 	for at := range questions {
 		asked := &questions[at]
 		asked.id = w.ask(t, asked.asker, asked.project)
+		byToken := slices.ContainsFunc(append(tokens, stranger), func(token goingCaller) bool { return token.name == asked.asker.name })
+		if named := w.count(t, `select count(asked_by) from going_requests where id = $1::uuid`, asked.id) == 1; named != byToken {
+			t.Errorf("the row of a question asked %s names its asker: %t, want %t", asked.name, named, byToken)
+		}
 		if asked.unnamed {
 			apitest.SeedExec(t, w.rig.Database, "the question's row names no asker", `update going_requests set asked_by = null where id = $1::uuid`, asked.id)
 		}

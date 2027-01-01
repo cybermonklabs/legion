@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -86,6 +87,7 @@ const (
 
 func seedPersonNodeOwners(t *testing.T, s *Store) {
 	t.Helper()
+	facts.LetRowsDiffer(t, s.Pool)
 	ctx := context.Background()
 	seedVersionCountIssue(t, ctx, s, "PNODE", "PNODE-1", 1)
 	seedVersionCountIssue(t, ctx, s, "PELSE", "PELSE-1", 1)
@@ -534,7 +536,7 @@ func commitTimeTriggersThatStartAnother(t *testing.T, s *Store, idleBehind map[s
 func TestNoOtherCommitTimeTriggerRunsBesideOrBehindPersonNodes(t *testing.T) {
 	t.Parallel()
 	s := openTestStore(t)
-	seedPersonNodeOwners(t, s)
+	seedVersionCountIssue(t, t.Context(), s, "PNODE", "PNODE-1", 1)
 	settle := []string{"person_node_notes.person_nodes_settle"}
 	want := map[string][]string{
 		"artifacts.person_nodes_note_document":       settle,

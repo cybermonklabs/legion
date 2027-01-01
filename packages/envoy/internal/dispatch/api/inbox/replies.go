@@ -721,11 +721,11 @@ func queueMyReplyAnswers(b *pgx.Batch, page []displaymodel.MyReplyRow, answered 
 
 func scanMyReplyAnswer(row pgx.Row) (asks.Ask, error) {
 	var id, state string
-	var answer, nodeAnswer []byte
-	if err := row.Scan(&id, &state, &answer, &nodeAnswer); err != nil {
+	var nodeAnswer []byte
+	if err := row.Scan(&id, &state, &nodeAnswer); err != nil {
 		return asks.Ask{}, fmt.Errorf("scan the answer of my reply: %w", err)
 	}
-	return asks.ReadAnswer(id, state, answer, nodeAnswer)
+	return asks.ReadAnswer(id, state, nodeAnswer)
 }
 
 func answerReply(reply *displaymodel.MyReplyReply, ask asks.Ask, origins text.Origins) {

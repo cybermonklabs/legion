@@ -373,6 +373,13 @@ begin
   end loop;
 end $$;
 
+do $$
+begin
+  perform by_hand.write('ask', ended.id::text, ended.created_at, ended.author, array[('ask', ended.id::text, null, null)::by_hand.node], '{}'),
+          by_hand.write_answer(ended.id::text, ended.state, ended.answer, ended.resolution)
+     from public.asks ended where ended.state <> 'open';
+end $$;
+
 -- The comments: each comment a comment.created or comment.answered names, its body and its other
 -- changing columns from its newest event of its state; its reply_to and answers once every
 -- comment is written. A comment whose newest event is its comment.deleted reads as the delete left
