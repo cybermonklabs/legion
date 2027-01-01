@@ -2,11 +2,7 @@ import {
   INBOX_DISMISS_ROW_PREFIXES,
   inboxThreadRow,
 } from "@legion/contracts/dispatch-api-constants";
-import type {
-  MarkItemV2,
-  MarkUpdatesV2,
-  MeInboxCounts,
-} from "@legion/contracts/dispatch-api-v2";
+import type { MarkItemV2, MarkUpdatesV2, MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -148,10 +144,7 @@ interface KeptDismissBody {
   readonly threads?: readonly string[];
 }
 
-export function dismissKeptText(
-  body: KeptDismissBody | undefined,
-  kept: KeptEnding
-): string {
+export function dismissKeptText(body: KeptDismissBody | undefined, kept: KeptEnding): string {
   const count = body?.items?.length ?? body?.threads?.length;
   const restore = body?.restore === true || (body?.set ?? body?.items?.[0])?.dismissed === false;
   return keptNote(kept, dismissalOf(count, restore), DISMISS_MADE);

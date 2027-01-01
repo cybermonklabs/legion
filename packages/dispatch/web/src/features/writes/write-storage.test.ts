@@ -3,12 +3,7 @@ import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants
 
 import { keptTab, keyMinted } from "../../__tests__/kept-sends-harness";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
-import {
-  ApiError,
-  issueStateRequest,
-  type SentRequest,
-  type WriteMethod,
-} from "../../api/client";
+import { ApiError, issueStateRequest, type SentRequest, type WriteMethod } from "../../api/client";
 import {
   endedWithoutVerdict,
   endingOf,
@@ -349,7 +344,12 @@ test("unknown outcome: a write a reload interrupted after its PUT went out may h
 test("unknown outcome: a mark a reload interrupted after it went out says that a repeat sets the same, and so does one whose key is spent", () => {
   const { method, path, repeatSetsTheSame } = issueStateRequest("CORE-2", { pinned: true });
   for (const now of [READ_BACK_AT, PRESSED_AT + IDEMPOTENCY_KEY_TTL_MS]) {
-    const refusal = refusalFrom(keptRefusal(new SendInterruptedError()), KEY, { method, path, repeatSetsTheSame }, now);
+    const refusal = refusalFrom(
+      keptRefusal(new SendInterruptedError()),
+      KEY,
+      { method, path, repeatSetsTheSame },
+      now
+    );
     expect(
       notConfirmedRowNote({ keyed: true, label: "CORE-2 pinned", made: "saved" }, refusal)
     ).toBe(

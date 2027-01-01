@@ -121,7 +121,7 @@ describe("the read mark (R9)", () => {
   test("a record whose newest entry stood on screen under a second sends no mark, and once it stood a second one, with the thread's id and the newest entry's time", async () => {
     const window = stubWindow(1440);
     const control = installIntersectionObserver();
-    const mark = answerThreadReads().mockResolvedValue(undefined);
+    const mark = answerThreadReads().mockResolvedValue({ updated: 1 });
     answerThreads();
     const drawn = drawThreads(threadsAt(REMARK.comment.id));
     try {
@@ -148,7 +148,7 @@ describe("the read mark (R9)", () => {
   test("a row drawn and not opened sends no mark", async () => {
     const window = stubWindow(1440);
     const control = installIntersectionObserver();
-    const mark = answerThreadReads().mockResolvedValue(undefined);
+    const mark = answerThreadReads().mockResolvedValue({ updated: 1 });
     answerThreads();
     const drawn = drawThreads(threadsAt());
     try {
@@ -172,7 +172,7 @@ describe("the read mark (R9)", () => {
   test("a second record opened sends its own mark and reads the reader's unread threads no second time", async () => {
     const window = stubWindow(1440);
     const control = installIntersectionObserver();
-    const mark = answerThreadReads().mockResolvedValue(undefined);
+    const mark = answerThreadReads().mockResolvedValue({ updated: 1 });
     const sent = answerThreads();
     const drawn = drawThreads(threadsAt(REMARK.comment.id));
     try {
@@ -208,7 +208,7 @@ describe("the read mark (R9)", () => {
   test("a record of a thread outside the reader's unread set sends no mark", async () => {
     const window = stubWindow(1440);
     const control = installIntersectionObserver();
-    const mark = answerThreadReads().mockResolvedValue(undefined);
+    const mark = answerThreadReads().mockResolvedValue({ updated: 1 });
     const sent = answerThreads();
     const drawn = drawThreads(threadsAt(SETTLED?.id));
     try {
@@ -232,7 +232,7 @@ describe("the read mark (R9)", () => {
   test("a new entry while the record is open sends a mark through its time once it dwells", async () => {
     const window = stubWindow(1440);
     const control = installIntersectionObserver();
-    const mark = answerThreadReads().mockResolvedValue(undefined);
+    const mark = answerThreadReads().mockResolvedValue({ updated: 1 });
     answerThreads();
     const drawn = drawThreads(threadsAt(REMARK.comment.id));
     const later = "2026-11-26T12:00:00Z";

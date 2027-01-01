@@ -402,6 +402,7 @@ function AgentMessageList({
   const queryClient = useQueryClient();
   const messages = useQuery(agentMessagesQuery(agent.session_id));
   const agentState = useQuery(agentStateQuery(agent.session_id));
+  const listed = useQuery(userAgentStateQuery()).data?.[agent.session_id];
   const [showOlder, setShowOlder] = useState(false);
   const [showCleared, setShowCleared] = useState(false);
   // A retry's hold through this conversation's read, and why that read has not settled once the
@@ -410,7 +411,8 @@ function AgentMessageList({
   const [unsettled, holdThrough] = useReadBound(messagesKey);
   const holdThroughRead = (press: WritePress) =>
     holdThrough(invalidateWaitingForPaused(queryClient, messagesKey), press);
-  const clearedBefore = agentState.data?.cleared_before;
+  const held = agentState.data ?? listed;
+  const clearedBefore = held?.cleared_before;
   const all = messages.data ?? [];
   const unread = exchangesAfter(all, clearedBefore);
   const visible = showCleared ? all : unread;
@@ -426,7 +428,7 @@ function AgentMessageList({
     newest === undefined ? [] : [newest, ...olderShown, ...(showOlder ? olderFolded : [])];
   useMarkRepliesRead(
     agent.session_id,
-    !open || messages.isPending || agentState.isPending ? undefined : rendered
+    !open || messages.isPending || held === undefined ? undefined : rendered
   );
   const text = useAgentText(agent.session_id);
   const label = text.sessionText(agent.session_id, agent.title);
@@ -442,14 +444,18 @@ function AgentMessageList({
     onSuccess: (updated, cutoff) => {
       setShowCleared(false);
       if (updated === null) return;
-      replaceQueryData(queryClient, agentStateQuery(agent.session_id).queryKey, (state: UserAgentState | undefined) => ({
-        ...state,
-        cleared_before: cutoff,
-      }));
+      replaceQueryData(
+        queryClient,
+        agentStateQuery(agent.session_id).queryKey,
+        (state: UserAgentState | undefined) => ({
+          ...state,
+          cleared_before: cutoff,
+        })
+      );
     },
   });
-  if (messages.isPending || agentState.isPending) return null;
-  if (messages.isError || agentState.isError) {
+  if (messages.isPending || (agentState.isPending && held === undefined)) return null;
+  if (messages.isError || held === undefined) {
     return <p className={`mt-3 text-sm ${dangerText}`}>{CONVERSATION_NOT_LOADED}</p>;
   }
   if (all.length === 0) return null;

@@ -65,7 +65,7 @@ function renderThread(set: MyRepliesResponse, props: { at: string | undefined; t
 test("a thread outside the viewer's unread set is never watched or marked", async () => {
   jest.useFakeTimers();
   const screen = installIntersectionObserver();
-  const mark = answerThreadReads().mockResolvedValue(undefined);
+  const mark = answerThreadReads().mockResolvedValue({ updated: 1 });
   const { view } = renderThread(unreadSet([row("other-thread")]), {
     at: "2026-10-12T00:00:00Z",
     threadId: "thread-1",
@@ -85,7 +85,7 @@ test("a thread outside the viewer's unread set is never watched or marked", asyn
 test("an unread thread is marked through its newest reply once that reply dwells, once per reply", async () => {
   jest.useFakeTimers();
   const screen = installIntersectionObserver();
-  const mark = answerThreadReads().mockResolvedValue(undefined);
+  const mark = answerThreadReads().mockResolvedValue({ updated: 1 });
   const first = "2026-10-12T00:00:00.123456Z";
   const second = "2026-10-12T00:05:00Z";
   const { rerender, view } = renderThread(unreadSet([row("thread-1")]), {
@@ -123,7 +123,7 @@ test("an unread thread is marked through its newest reply once that reply dwells
 test("an owner with more unread threads than its set holds watches every thread", async () => {
   jest.useFakeTimers();
   const screen = installIntersectionObserver();
-  const mark = answerThreadReads().mockResolvedValue(undefined);
+  const mark = answerThreadReads().mockResolvedValue({ updated: 1 });
   const { view } = renderThread(unreadSet([row("other-thread")], 201), {
     at: "2026-10-12T00:00:00Z",
     threadId: "thread-1",
@@ -183,7 +183,7 @@ test("a mark Dispatch refused is sent again at the next read of the unread set",
   const screen = installIntersectionObserver();
   const mark = answerThreadReads()
     .mockRejectedValueOnce(new ApiError(400, { code: "MARK_INPUT", error: "refused" }))
-    .mockResolvedValue(undefined);
+    .mockResolvedValue({ updated: 1 });
   const { readAgain, view } = renderCountedThread(() => [row("thread-1")]);
   try {
     await dwellOn(screen, view.getByTestId("newest"));

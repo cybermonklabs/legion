@@ -5027,6 +5027,7 @@ test("Snooze folds a row into Snoozed until the reader un-snoozes it", async () 
   });
   const unsnoozeAsk = answerAskUnsnoozes().mockImplementation(async (id) => {
     served = served.map((row) => (row.id === id ? { ...row, snoozed_until: null } : row));
+    return { updated: 1 };
   });
   const getAsk = mockAskReads([askA, askB]);
   const { unmount } = renderInbox("/?group=waiting-on", { pane: false });
@@ -5450,6 +5451,7 @@ test("an Un-snooze press keeps its button held in Snoozed through the commit aft
   const unsnoozeAsk = answerAskUnsnoozes().mockImplementation(async (id) => {
     await landing.promise;
     served = served.map((row) => (row.id === id ? { ...row, snoozed_until: null } : row));
+    return { updated: 1 };
   });
   const getAsk = mockAskReads([askA, askB, askC]);
   const commits = recordCommits<null>(() => drawnSnooze("ask-b", "CORE-2: Which format?"));
@@ -6430,7 +6432,7 @@ test("a press on the Snooze of a row the bar's Snooze is saving writes nothing, 
     served = served.map((each) => (each.id === id ? { ...each, snoozed_until: until } : each));
     return { updated: 1 };
   });
-  const unsnoozeAsk = answerAskUnsnoozes().mockResolvedValue(undefined);
+  const unsnoozeAsk = answerAskUnsnoozes().mockResolvedValue({ updated: 1 });
   const getAsk = mockAskReads(rows);
   const marked = [
     ["ask-a", "CORE-1: Which approach?"],
@@ -6699,8 +6701,7 @@ test("a snooze whose write never answers keeps its row where it was, and the sto
   const snoozeAsk = answerAskSnoozes().mockImplementation(() => {
     const silent = Promise.withResolvers<MarksAnswered>();
     setTimeout(
-      () =>
-        silent.reject(new RequestTimeoutError("/api/v2/me/marks", KEYED_SEND_ATTEMPT_MS)),
+      () => silent.reject(new RequestTimeoutError("/api/v2/me/marks", KEYED_SEND_ATTEMPT_MS)),
       KEYED_SEND_ATTEMPT_MS
     );
     return silent.promise;
@@ -8400,7 +8401,11 @@ test.each(["Enter", "o", "e", "x"] as const)(
         expect(within(shortRow(second)).getByRole("checkbox")).toBeChecked();
         expect(within(shortRow(first)).getByRole("checkbox")).not.toBeChecked();
       } else {
-        await waitFor(() => expect(dismiss?.mock.calls[0]?.[0].items?.map(({ id }) => `reply:${id}`)).toEqual([second]));
+        await waitFor(() =>
+          expect(dismiss?.mock.calls[0]?.[0].items?.map(({ id }) => `reply:${id}`)).toEqual([
+            second,
+          ])
+        );
       }
     } finally {
       unmount();

@@ -176,7 +176,7 @@ function mockCommentReads(): void {
 
 test("a card read by the dwell rule stays in the list, drawn as read", async () => {
   const viewport = installIntersectionObserver();
-  const mark = answerThreadReads().mockResolvedValue(undefined);
+  const mark = answerThreadReads().mockResolvedValue({ updated: 1 });
   mockCommentReads();
   const row = commentRow("comment-1", "The retry budget");
   const client = seeded([row]);
@@ -206,7 +206,7 @@ test("a row read in the column stays in the list after the selection moves off i
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const viewport = installIntersectionObserver();
-  const mark = answerThreadReads().mockResolvedValue(undefined);
+  const mark = answerThreadReads().mockResolvedValue({ updated: 1 });
   mockCommentReads();
   const rows = [commentRow("comment-1", "The retry budget"), commentRow("comment-9", "Timeouts")];
   const client = seeded(rows);
@@ -382,7 +382,7 @@ test("a Mark read's Retry marks what the stopped press marked, not the row's new
         reply: { ...row.reply, created_at: "2026-10-12T01:30:00Z", id: "comment-1-later" },
       })
     );
-    mark.mockResolvedValue(undefined);
+    mark.mockResolvedValue({ updated: 1 });
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await tick(1_000);
 
@@ -429,7 +429,7 @@ function message(id: string, body: string, overrides: Partial<Message> = {}): Me
 test("an Agent thread is read by reply id, and moves no session read mark", async () => {
   const viewport = installIntersectionObserver();
   const state = answerAgentStates().mockResolvedValue({ updated: 1 });
-  const threadMark = answerThreadReads().mockResolvedValue(undefined);
+  const threadMark = answerThreadReads().mockResolvedValue({ updated: 1 });
   restores.push(
     spyOn(api, "listAgents").mockResolvedValue([session]),
     spyOn(api, "listAgentStates").mockImplementation(statesOf([session]))
@@ -574,6 +574,7 @@ test.each(["comment", "message", "ask"] as const)(
     let readThrough = READ_BEFORE;
     const mark = answerThreadReads().mockImplementation(async (_id, body) => {
       if (compareTimestamps(body.read_through, readThrough) > 0) readThrough = body.read_through;
+      return { updated: 1 };
     });
     const unreadSet = spyOn(api, "listMyReplies").mockImplementation(async () =>
       threadsRead(compareTimestamps(readThrough, LATER) < 0 ? [newer] : [])
@@ -638,7 +639,7 @@ test("a question's thread is not read while its newest reply is below the fold, 
   const reads = threadReads("ask");
   restores.push(reads.read);
   reads.read.mockResolvedValue(reads.both as never);
-  const mark = answerThreadReads().mockResolvedValue(undefined);
+  const mark = answerThreadReads().mockResolvedValue({ updated: 1 });
   const row = replyRow("thread-1", {
     issue: { key: "CORE-1", title: "Fix the thing" },
     kind: "ask",
@@ -687,7 +688,7 @@ test("a question's thread with neither a reply nor an answer is read once the qu
     replies: [],
   } as never);
   restores.push(read);
-  const mark = answerThreadReads().mockResolvedValue(undefined);
+  const mark = answerThreadReads().mockResolvedValue({ updated: 1 });
   const row = replyRow("thread-1", {
     issue: { key: "CORE-1", title: "Fix the thing" },
     kind: "ask",
@@ -719,6 +720,7 @@ test("an Agent thread marks the unread replies on screen at the dwell, and a lat
   const viewport = installIntersectionObserver();
   const state = answerAgentStates().mockResolvedValue({ updated: 1 });
   restores.push(
+    spyOn(api, "getMyAgentState").mockResolvedValue({ planner: { unread_replies: 1 } }),
     spyOn(api, "listAgents").mockResolvedValue([session]),
     spyOn(api, "listAgentStates").mockImplementation(statesOf([session]))
   );

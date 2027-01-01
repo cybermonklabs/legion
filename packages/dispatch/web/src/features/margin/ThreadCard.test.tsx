@@ -1438,7 +1438,7 @@ async function renderUnreadCard(expanded: boolean) {
   await warmMarkdownRenderer();
   jest.useFakeTimers();
   const screen = installIntersectionObserver();
-  const mark = answerThreadReads().mockResolvedValue(undefined);
+  const mark = answerThreadReads().mockResolvedValue({ updated: 1 });
   const queryClient = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },

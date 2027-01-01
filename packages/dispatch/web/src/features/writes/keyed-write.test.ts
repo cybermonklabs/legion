@@ -525,7 +525,9 @@ test("a stopped mark says that a repeat sets the same, and a stopped snooze or d
     "an agent's mark": await noteOf(agentStateRequest("session-1", { pinned: true })),
     "an agreement": await noteOf(agreementRequest(7, true)),
     "a snooze": await noteOf(askSnoozeRequest("ask-1", null)),
-    "a dismissal": await noteOf(markItemsRequest([{ dismissed: false, id: "ask-1", kind: "thread" }])),
+    "a dismissal": await noteOf(
+      markItemsRequest([{ dismissed: false, id: "ask-1", kind: "thread" }])
+    ),
   }).toEqual({
     "a pin": sameAgain,
     "a thread's read mark": sameAgain,

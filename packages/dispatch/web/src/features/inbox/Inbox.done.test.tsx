@@ -2021,7 +2021,7 @@ test("the drawer's card of an answered ask is one card: its one head band holds 
       askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
     )
   );
-  const reads = answerThreadReads().mockResolvedValue(undefined);
+  const reads = answerThreadReads().mockResolvedValue({ updated: 1 });
   const { unmount } = renderInbox("/?show=done", { pane: false });
   try {
     await waitFor(() => expect(rowIds()).toEqual(["reply:ask-1", "ask-plain"]));

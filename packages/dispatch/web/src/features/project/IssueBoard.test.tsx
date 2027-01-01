@@ -268,7 +268,7 @@ function askChange(card: IssueSummary, opened: boolean): DispatchEvent {
 }
 
 const heldClaim = { actor: person, at: eventTime } as const;
-const readState = { pinned: false, last_read_seq: 4, pinned_items: [], seq: 3 };
+const read = { pinned: false, last_read_seq: 4, seq: 3 };
 
 interface MembershipCase {
   readonly name: string;
@@ -316,12 +316,16 @@ const membership: readonly MembershipCase[] = [
       payload: (askChange(card, true) as Extract<DispatchEvent, { type: "ask.opened" }>).payload,
     }),
     leaves: (card, state) => {
-      state[card.key] = readState;
+      state[card.key] = { ...read, pinned_items: [] };
       return {
         ...eventOf(card, 3),
         issue_key: null,
         type: "user_state.updated",
-        payload: { login: "alice", state: readState, changed: ["last_read_seq"] },
+        payload: {
+          changed: ["last_read_seq"],
+          login: "alice",
+          state: { ...read, dismissed: [] },
+        },
       };
     },
   },

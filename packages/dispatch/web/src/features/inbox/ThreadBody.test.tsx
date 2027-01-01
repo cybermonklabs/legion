@@ -2265,7 +2265,7 @@ test.each([
     const reads = spyOn(api, read as "getComment");
     const answer = (late: boolean) =>
       reads.mockResolvedValue(LATE_WRITE_READS[write](late) as unknown as CommentRead);
-    const mark = answerThreadReads().mockResolvedValue(undefined);
+    const mark = answerThreadReads().mockResolvedValue({ updated: 1 });
     restores.push(reads, mark);
     const sight = installIntersectionObserver();
     const newest = (late = false) => {

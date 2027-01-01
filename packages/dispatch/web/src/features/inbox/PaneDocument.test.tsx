@@ -485,7 +485,7 @@ test("another thread that is opened while the document is away has its own box a
 
 test("a reply that arrives while the document is away is read once its thread is back in view", async () => {
   const viewport = installIntersectionObserver();
-  const mark = answerThreadReads().mockResolvedValue(undefined);
+  const mark = answerThreadReads().mockResolvedValue({ updated: 1 });
   const { client, returnsAs, runtime, view } = await writeAReply(drawAnchoredBlock);
   try {
     act(() => {

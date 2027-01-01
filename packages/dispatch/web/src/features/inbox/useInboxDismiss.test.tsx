@@ -216,10 +216,10 @@ test("a kept dismissal's refused own Retry is the list's one alert, in Dispatch'
 
 test("nothing went out: a Move to Inbox under the narrowing a reload interrupted says Not sent of every selected thread", () => {
   expect(
-    dismissKeptText(inboxDismissRequest({ filters: {}, restore: true, through: AS_OF }).body, {
-      method: "PATCH",
-      refusal: new SendInterruptedError(),
-    })
+    dismissKeptText(
+      inboxDismissRequest({ filters: {}, restore: true, through: AS_OF }).body as MarksPatchV2Input,
+      { method: "PATCH", refusal: new SendInterruptedError() }
+    )
   ).toBe(
     "Not sent: this page was closed before the move of every selected thread back to the Inbox went out. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be made twice."
   );

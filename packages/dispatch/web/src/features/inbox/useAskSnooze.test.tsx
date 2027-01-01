@@ -933,7 +933,7 @@ test("nothing went out: a snooze a reload interrupted before its request went ou
     await waitFor(() => expect(snoozed).toHaveBeenCalledTimes(1));
     const [id, body, bounds] = snoozed.mock.calls[0] ?? [];
     expect(id).toBe("ask-1");
-    expect(asked).toEqual(body);
+    expect(asked).toEqual({ items: [{ id: "ask-1", kind: "ask", ...body }] });
     expect(bounds).toEqual(keyedAttempt);
     expect(bounds?.key).toBe(key);
     await act(async () => landed.resolve({ updated: 1 }));

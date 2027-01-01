@@ -609,7 +609,7 @@ async function renderUnreadAsk(props: {
   await warmMarkdownRenderer();
   jest.useFakeTimers();
   const screen = installIntersectionObserver();
-  const mark = answerThreadReads().mockResolvedValue(undefined);
+  const mark = answerThreadReads().mockResolvedValue({ updated: 1 });
   const ask = answeredAsk(props.answer === undefined ? {} : { answer: props.answer });
   const replies = [
     askReply("reply-1", "2026-10-08T03:00:00Z"),

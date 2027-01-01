@@ -4539,7 +4539,7 @@ function renderThreads(lists: Lists, unread: readonly string[], focusItemId?: st
   const viewport = installIntersectionObserver();
   const stub = stubLists(lists);
   const putIssueState = answerIssueStates().mockResolvedValue({ updated: 1 });
-  const mark = answerThreadReads().mockResolvedValue(undefined);
+  const mark = answerThreadReads().mockResolvedValue({ updated: 1 });
   const scrollIntoView = stubScrollIntoView();
   const queryClient = newQueryClient();
   seedUnread(queryClient, { issue: "CORE-1" }, unread);

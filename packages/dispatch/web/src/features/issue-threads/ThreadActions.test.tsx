@@ -866,7 +866,7 @@ test("a reply that came while the thread could not be read again is marked read 
     total: 1,
   });
   const read = spyOn(api, "getComment").mockRejectedValue(new ApiError(503, { error: "down" }));
-  const mark = answerThreadReads().mockResolvedValue(undefined);
+  const mark = answerThreadReads().mockResolvedValue({ updated: 1 });
   const sight = installIntersectionObserver();
   const lastTurn = () => {
     const turn = [...document.querySelectorAll("[data-inbox-thread-turn]")].at(-1);
