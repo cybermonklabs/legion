@@ -53,12 +53,33 @@ func TestTheRoleServiceNeedsAMachineID(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the start was refused: %v", err)
 			}
-			want, id := roleDeliveryListener, ""
+			want, id := deliveryListener, ""
 			if row.delivery == roleDeliveryService {
 				want, id = roleDeliveryService, row.machineID
 			}
 			if boot.RoleDelivery != want || boot.RoleCaller.MachineID != id {
 				t.Errorf("the server delivers by %q as %q, want %q as %q", boot.RoleDelivery, boot.RoleCaller.MachineID, want, id)
+			}
+		})
+	}
+	for _, row := range []struct{ name, delivery, machineID, refusal string }{
+		{"sessions at envoy without an id", "envoy", "", "ENVOY_MACHINE_ID is required at DISPATCH_SESSION_DELIVERY=envoy"},
+		{"sessions at envoy with a dot in the id", "envoy", "example.dispatch", "ENVOY_MACHINE_ID is no id for DISPATCH_SESSION_DELIVERY=envoy"},
+		{"sessions at envoy with an id", "envoy", "a/b", ""},
+		{"sessions at the listener without an id", "listener", "", ""},
+		{"sessions at the role service's word", "service", "dispatch", `DISPATCH_SESSION_DELIVERY="service" (expected listener, envoy or unset)`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			boot, err := resolveBootConfig(bootEnvironment(map[string]string{sessionDeliverySetting: row.delivery, machineIDSetting: row.machineID}))
+			if row.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), row.refusal) {
+					t.Fatalf("the start answered %v, want a refusal that says %q", err, row.refusal)
+				}
+				return
+			}
+			if err != nil || boot.SessionDelivery != row.delivery || boot.RoleDelivery != deliveryListener {
+				t.Errorf("the start answered %v, with sessions at %q and roles at %q, want %q and %q", err, boot.SessionDelivery, boot.RoleDelivery, row.delivery, deliveryListener)
 			}
 		})
 	}
@@ -70,12 +91,16 @@ func TestTheRoleServiceNeedsAMachineID(t *testing.T) {
 		}
 		workerless := maps.Clone(env)
 		workerless["DISPATCH_ROLES"] = "api,rooms"
+		sessions := maps.Clone(env)
+		delete(sessions, roleDeliverySetting)
+		sessions[sessionDeliverySetting] = sessionDeliveryEnvoy
 		for _, row := range []struct {
 			env     map[string]string
 			command []string
 		}{
 			{env, []string{"config", "check"}}, {env, []string{"migrate"}}, {env, nil},
 			{workerless, []string{"config", "check"}}, {workerless, []string{"migrate"}},
+			{sessions, []string{"config", "check"}}, {sessions, []string{"migrate"}}, {sessions, nil},
 		} {
 			code, out, errOut := runReleaseCommand(t, row.env, row.command...)
 			if code != 1 || !strings.Contains(out+errOut, machineIDSetting) {
@@ -90,7 +115,7 @@ func TestTheRoleServiceNeedsAMachineID(t *testing.T) {
 // (answeredBy in internal/dispatch/api/conversations).
 func TestAProcessThatServesTheAPIAloneKnowsHowRolesAreSentTo(t *testing.T) {
 	t.Parallel()
-	for _, delivery := range []string{roleDeliveryService, roleDeliveryListener} {
+	for _, delivery := range []string{roleDeliveryService, deliveryListener} {
 		boot, err := resolveBootConfig(bootEnvironment(map[string]string{
 			roleDeliverySetting: delivery, machineIDSetting: "dispatch", "DISPATCH_ROLES": "api",
 		}))

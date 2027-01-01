@@ -300,7 +300,7 @@ func (state *startupState) serve() {
 	if state.replyPath != nil {
 		outbox = state.replyPath
 	}
-	health := natsHealth{client: natsClient, outbox: outbox, presence: state.presence, roleDelivery: boot.RoleDelivery, access: state.natsAccess}
+	health := natsHealth{client: natsClient, outbox: outbox, presence: state.presence, roleDelivery: boot.RoleDelivery, sessionDelivery: boot.SessionDelivery, access: state.natsAccess}
 	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, health, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,

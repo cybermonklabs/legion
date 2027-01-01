@@ -105,6 +105,9 @@ type DepsInput struct {
 	PushPublicKey       string
 	PushEndpointOrigins []string
 	EnvoyURL            string
+	// EnvoyDirectory gives the Directory that the server asks, over the client of EnvoyURL's listener
+	// (cmd/dispatch: DISPATCH_SESSION_DELIVERY=envoy). Nil keeps the client.
+	EnvoyDirectory func(*envoy.Client) envoy.Directory
 	// EnvoyToken is the bearer the listener client sends (cmd/dispatch: ENVOY_TOKEN); empty sends
 	// none.
 	EnvoyToken string
@@ -248,7 +251,11 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		if input.Clock != nil {
 			options = append(options, envoy.WithClock(input.Clock))
 		}
-		directory = envoy.New(envoyURL, options...)
+		client := envoy.New(envoyURL, options...)
+		directory = client
+		if input.EnvoyDirectory != nil {
+			directory = input.EnvoyDirectory(client)
+		}
 	}
 	gitHub, err := apigithub.NewGitHubDeps(input.GitHubDepsInput, input.Store)
 	if err != nil {

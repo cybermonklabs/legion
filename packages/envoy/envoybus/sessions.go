@@ -58,7 +58,7 @@ type DispatchSessions struct {
 
 // ConnectDispatchSessions connects in the background, as Dispatch's identity. It refuses an empty
 // inboxPrefix: the listener drops a request whose reply is not under Dispatch's own prefix.
-func ConnectDispatchSessions(name string, urls []string, environment func(string) (string, bool), inboxPrefix, identity string) (*DispatchSessions, error) {
+func ConnectDispatchSessions(name string, urls []string, environment func(string) (string, bool), inboxPrefix, identity string, options ...ConnectOption) (*DispatchSessions, error) {
 	subjects := make(map[string]string)
 	for _, endpoint := range native.DispatchEndpoints() {
 		subject, err := native.DispatchEndpointSubject(endpoint, identity)
@@ -67,7 +67,15 @@ func ConnectDispatchSessions(name string, urls []string, environment func(string
 		}
 		subjects[endpoint] = subject
 	}
-	requester, err := bus.ConnectEndpointRequester(name, urls, environment, inboxPrefix)
+	var dial []bus.DialOption
+	credential, err := credentialOf(options)
+	if err != nil {
+		return nil, err
+	}
+	if credential != nil {
+		dial = append(dial, credential)
+	}
+	requester, err := bus.ConnectEndpointRequester(name, urls, environment, inboxPrefix, dial...)
 	if err != nil {
 		return nil, err
 	}

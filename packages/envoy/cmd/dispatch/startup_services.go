@@ -171,6 +171,7 @@ func (startup *startupState) configureRuntime() {
 		GitHubRate:     gitHubCalls,
 		AgentStream:    agentStream,
 		PostsDepsInput: startup.postsDeps(),
+		EnvoyDirectory: startup.envoyDirectory,
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,

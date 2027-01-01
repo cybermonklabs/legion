@@ -222,6 +222,25 @@ func (d *Direct) readSend(ctx context.Context, sessionID string) (listenerwire.R
 	return *answer.Session, nil
 }
 
+// PrivateCopyRefusal is why a copy of something of the private project may not go to the session, in the
+// endpoint's word, or "" where it may.
+func PrivateCopyRefusal(ctx context.Context, sessions SessionsClient, sessionID, project string) (string, error) {
+	answer, err := sessions.Read(ctx, listenerwire.SendsResolveReadRequest{
+		ReadOnly: listenerwire.ResolveReadSend, SessionID: sessionID, Project: &project,
+	})
+	switch {
+	case err != nil:
+		return "", err
+	case answer.Outcome == listenerwire.DispatchOutcomeOutsideProjects:
+		return answer.Outcome, nil
+	case answer.Session == nil || answer.Session.SessionID != sessionID:
+		return "", fmt.Errorf("the endpoint answered %q, and not of this session", answer.Outcome)
+	case answer.Session.State == listenerwire.ResolvedGone, answer.Session.State == listenerwire.ResolvedUnknown:
+		return answer.Session.State, nil
+	}
+	return "", nil
+}
+
 func resolvedSession(read listenerwire.ResolvedSession) Session {
 	found := Session{
 		SessionID: read.SessionID, Title: read.Title, Capabilities: read.Capabilities, LastSeen: read.LastSeen, State: read.State,
