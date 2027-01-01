@@ -58,8 +58,11 @@ func (w *workflowRuntime) wakeTaskSlotSoon(c supervise.Claim) {
 // with a write of the claim or a move of its issue's status, so the mark stays unset after the last open check of the
 // claim's role closes. Each of those ends reports the claim's durable state where it leaves the claim over
 // (supervise's endReportsOver, and the task process's end), and the claim's task observation of that state wakes
-// this reconcile, which then releases the task. A check's close reports no state of the claim, so the reconcile that
-// runs next releases the task. A stop of the issue keeps none. The keep is
+// this reconcile, which then releases the task. A check's close reports no state of the claim and wakes no reconcile,
+// so the task stays held until the issue's next reconcile; only a check that an earlier release opened can keep a
+// claim so, since the daemon opens no production check now and each boot closes the open ones. The keep's reads (the
+// open retros and checks, then each claim) are not one snapshot: a check that closes between them keeps the task until
+// that next reconcile. A stop of the issue keeps none. The keep is
 // narrower than workflow's: stopMembers spares the retro's agent and the grant route still keeps it under a stop,
 // but a person's stop ends the issue's work, so the reconcile releases the task and ends the session that retro
 // uses. Nor does a done root without its legion label keep one: the label's removal is a stop (R36) that no stop

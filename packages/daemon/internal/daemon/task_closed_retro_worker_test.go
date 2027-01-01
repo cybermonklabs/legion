@@ -633,7 +633,8 @@ func TestTheDaemonsEndOfTheRetroAgentsSessionReleasesItsTask(t *testing.T) {
 // TestAnOpenProductionCheckKeepsTheStoppedRetroAgentsTask: the retro agent's role holds an open production check of
 // the done issue when the controller stops the agent. The stop leaves the claim queued, and a queued claim whose role
 // holds an open production check is not over: the check may still start it again, so the reconcile keeps the task.
-// Once the check closes, the same claim is over, and the next reconcile releases the task.
+// Once that check closes, the same claim is over, and the next reconcile releases the task, though a check of another
+// role is still open: only a check of the claim's own role keeps it.
 func TestAnOpenProductionCheckKeepsTheStoppedRetroAgentsTask(t *testing.T) {
 	t.Parallel()
 	rig := newRetroWorkerRig(t, nil)
@@ -644,6 +645,9 @@ func TestAnOpenProductionCheckKeepsTheStoppedRetroAgentsTask(t *testing.T) {
 	check := record.ProductionCheck{Issue: issue.Key, Project: issue.Project, Tree: issue.Tree, Repo: "sjawhar/legion", Number: 1209,
 		MergeSHA: checkWakeMerge, Role: worker.Role, OpenedAt: opened, BoundAt: opened, Looks: 1}
 	putRetroWorkerCheck(t, rig, check)
+	other := check
+	other.Role, other.Number, other.OpenedAt, other.BoundAt = builderTask.role, 1210, opened.Add(time.Second), opened.Add(time.Second)
+	putRetroWorkerCheck(t, rig, other)
 	if err := launched.machine.Handle(t.Context(), supervise.RequestStop{Claim: worker.Token, By: supervise.AskedByController, Asked: true}); err != nil {
 		t.Fatalf("setup: the controller's stop of the retro's agent: %v", err)
 	}
@@ -660,7 +664,7 @@ func TestAnOpenProductionCheckKeepsTheStoppedRetroAgentsTask(t *testing.T) {
 	closed := time.Now().UTC().Truncate(time.Microsecond)
 	check.ClosedAt, check.Outcome = &closed, record.CheckNotRun
 	putRetroWorkerCheck(t, rig, check)
-	why = "the reconcile after the production check of the stopped retro agent's role closed"
+	why = "the reconcile after the production check of the stopped retro agent's role closed, with a check of another role open"
 	rig.reconcile()
 	if closes := rig.client.closes(workerTask.key); closes != 1 {
 		t.Errorf("%s: the daemon asked Dispatch %d times to close task %s, want once", why, closes, workerTask.key)

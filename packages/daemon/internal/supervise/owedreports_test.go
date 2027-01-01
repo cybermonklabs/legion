@@ -131,6 +131,9 @@ func TestAnEndIsReportedWhereItLeavesTheClaimOver(t *testing.T) {
 		{"the root's architect's own exit", rootClaim(), true, func(h *harness) Event {
 			return RequestExit{Claim: rootClaim().Token, Generation: h.generation(), Session: h.claim().Session, Reason: "tree waiting"}
 		}},
+		{"the daemon's end of the root's architect's session", rootClaim(), true, func(*harness) Event {
+			return RequestEnd{Claim: rootClaim().Token, Reason: "the test ends its session"}
+		}},
 	}
 	for _, tc := range ends {
 		for _, done := range []bool{true, false} {
