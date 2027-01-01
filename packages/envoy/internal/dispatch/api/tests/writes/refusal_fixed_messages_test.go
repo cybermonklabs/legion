@@ -15,7 +15,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -23,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -62,7 +62,7 @@ type fixedMessageCase struct {
 }
 
 func fixedMessageRoutes() []core.ApiRouteForTest {
-	return api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{}))
+	return apptest.Table(false)
 }
 
 func fixedMessageCodeName(code apicode.Code) string { return cmp.Or(code.Name(), code.V1Name()) }

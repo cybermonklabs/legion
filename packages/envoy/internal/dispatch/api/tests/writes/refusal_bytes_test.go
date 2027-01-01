@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -554,7 +555,7 @@ func apiBrokerRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Sto
 	if calls := broker.Calls(); len(calls) != 0 {
 		t.Errorf("Dispatch's own refusals called the broker: %v", calls)
 	}
-	installation := testserver.AppInstallationServer(t, func(w http.ResponseWriter, _ *http.Request) {
+	installation := testserver.AppInstallationServer(t, apptest.RegisterModules, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = io.WriteString(w, `{"message":"Bad credentials","documentation_url":"https://docs.github.com/rest","status":"401"}`)
 	})

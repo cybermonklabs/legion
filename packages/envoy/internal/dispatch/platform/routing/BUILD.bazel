@@ -12,6 +12,7 @@ go_library(
         "client_shape.go",
         "compare.go",
         "doc.go",
+        "internal_address.go",
         "mount.go",
         "mount_nohooks.go",
         "mount_testhooks.go",

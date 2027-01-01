@@ -1,0 +1,47 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "routes",
+    srcs = [
+        "account.go",
+        "app_installation.go",
+        "bridge_testhooks.go",
+        "routes.go",
+        "snippet.go",
+        "snippet_authority.go",
+        "snippet_eviction.go",
+        "snippet_files.go",
+        "snippet_waits.go",
+        "test_hooks_nohooks.go",
+        "test_hooks_testhooks.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/github/routes",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/commitid",
+        "//packages/envoy/dispatchops/github",
+        "//packages/envoy/dispatchwire/github",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/apirefusal",
+        "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/bytelru",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/github",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githuboauth",
+        "//packages/envoy/internal/dispatch/httpanswer",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "//packages/envoy/internal/dispatch/reponame",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/metrics",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@org_golang_x_sync//singleflight",
+    ],
+)

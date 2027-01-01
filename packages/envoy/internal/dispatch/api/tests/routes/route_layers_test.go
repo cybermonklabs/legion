@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -42,7 +43,7 @@ func TestEachRouteIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 		})
 	}
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
-	routes := api.ServerRoutesForTest(served)
+	routes := apptest.Table(true)
 	if len(routes) == 0 {
 		t.Fatal("the table holds no route")
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
+	githubroutes "github.com/sjawhar/envoy/internal/dispatch/github/routes"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -21,6 +22,15 @@ import (
 // answers the server it mounted.
 func RegisterModules(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
 	return app.MountForTest(mux, lifetime, deps)
+}
+
+// RegisterWithGitHub is RegisterModules for a test that reads or changes the hot copies of the snippet
+// operations: it puts in handlers what serves github's operations on the server it mounts.
+func RegisterWithGitHub(handlers **githubroutes.Handlers) func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
+	return func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
+		modules := app.ModulesTellingGitHub(func(built *githubroutes.Handlers) { *handlers = built })
+		return app.Build(modules, deps).MountForTest(mux, lifetime)
+	}
 }
 
 // ComposedModules is each route of Dispatch's module list with its module.

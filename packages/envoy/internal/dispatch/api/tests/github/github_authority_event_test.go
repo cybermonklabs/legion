@@ -19,10 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
+	githubroutes "github.com/sjawhar/envoy/internal/dispatch/github/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -52,9 +53,9 @@ func endSnippetAuthority(t *testing.T, rig *snippetAuthorityRig, change dispatch
 	}
 }
 
-func startSnippetAuthorityListener(t *testing.T, rig *snippetAuthorityRig, served *api.ServerForTest) (disconnect func(), reconnect func()) {
+func startSnippetAuthorityListener(t *testing.T, rig *snippetAuthorityRig, handlers *githubroutes.Handlers) (disconnect func(), reconnect func()) {
 	compared := make(chan struct{}, 16)
-	(*core.GitHubSnippetFilesComparedForTest(api.ServerGithubSnippetsForTest(served))) = func() {
+	*githubroutes.SnippetFilesComparedForTest(githubroutes.HandlersSnippetsForTest(handlers)) = func() {
 		select {
 		case compared <- struct{}{}:
 		default:
@@ -88,7 +89,7 @@ func startSnippetAuthorityListener(t *testing.T, rig *snippetAuthorityRig, serve
 	hub.OnDisconnected(func() { disconnected <- struct{}{} })
 	hubDone, loopDone := make(chan struct{}), make(chan struct{})
 	go func() { defer close(hubDone); hub.Run(ctx) }()
-	go func() { defer close(loopDone); api.ServerRunGitHubSnippetEvictionsForTest(served, ctx, wake) }()
+	go func() { defer close(loopDone); handlers.RunSnippetEvictions(ctx, wake) }()
 	testcleanup.Add(t, func() {
 		cancel()
 		testwait.Receive(t, "authority listener stopped", hubDone)
@@ -113,30 +114,30 @@ func warmSnippetAuthority(t *testing.T, rig *snippetAuthorityRig) {
 	t.Helper()
 	apitest.SeedExec(t, rig.database, "unrelated repository generation", `insert into github_repository_generations
 		(repository,repository_id,generation) values ('acme/untouched',44,9)`)
-	for process, served := range rig.servers {
+	for process, handlers := range rig.routes {
 		answer, _ := testserver.SnippetAnswer(t, rig.response(t, process, "alice", "main", "main.go"))
 		requireLines(t, answer, apitest.SnippetBranchHead, 10, 12)
-		cache := &(*api.ServerGithubSnippetsForTest(served))
-		core.GitHubSnippetFilesMuForTest(cache).Lock()
-		core.GitHubSnippetFilesFilesForTest(cache).Put("acme/untouched@commit:main.go", "unrelated bytes")
-		core.GitHubSnippetFilesUndrawableForTest(cache).Put(apitest.SnippetRepository+"@commit:missing.go", "")
-		core.GitHubSnippetFilesGenerationsForTest(cache)["acme/untouched"] = 9
-		core.GitHubSnippetFilesMuForTest(cache).Unlock()
+		cache := githubroutes.HandlersSnippetsForTest(handlers)
+		githubroutes.SnippetFilesMuForTest(cache).Lock()
+		githubroutes.SnippetFilesFilesForTest(cache).Put("acme/untouched@commit:main.go", "unrelated bytes")
+		githubroutes.SnippetFilesUndrawableForTest(cache).Put(apitest.SnippetRepository+"@commit:missing.go", "")
+		githubroutes.SnippetFilesGenerationsForTest(cache)["acme/untouched"] = 9
+		githubroutes.SnippetFilesMuForTest(cache).Unlock()
 	}
 }
 
-func awaitSnippetEviction(t *testing.T, served *api.ServerForTest) {
+func awaitSnippetEviction(t *testing.T, handlers *githubroutes.Handlers) {
 	t.Helper()
 	testwait.Until(t, "targeted hot snippet eviction", func() (string, bool) {
-		cache := &(*api.ServerGithubSnippetsForTest(served))
-		core.GitHubSnippetFilesMuForTest(cache).Lock()
-		defer core.GitHubSnippetFilesMuForTest(cache).Unlock()
-		_, file := core.GitHubSnippetFilesFilesForTest(cache).Get(apitest.SnippetRepository + "@" + apitest.SnippetBranchHead + ":main.go")
-		_, negative := core.GitHubSnippetFilesUndrawableForTest(cache).Get(apitest.SnippetRepository + "@commit:missing.go")
-		_, branch := core.GitHubSnippetFilesBranchesForTest(cache)[apitest.SnippetRepository+"@main/main.go"]
-		_, generation := core.GitHubSnippetFilesGenerationsForTest(cache)[apitest.SnippetRepository]
-		_, untouched := core.GitHubSnippetFilesFilesForTest(cache).Get("acme/untouched@commit:main.go")
-		if !untouched || core.GitHubSnippetFilesGenerationsForTest(cache)["acme/untouched"] != 9 {
+		cache := githubroutes.HandlersSnippetsForTest(handlers)
+		githubroutes.SnippetFilesMuForTest(cache).Lock()
+		defer githubroutes.SnippetFilesMuForTest(cache).Unlock()
+		_, file := githubroutes.SnippetFilesFilesForTest(cache).Get(apitest.SnippetRepository + "@" + apitest.SnippetBranchHead + ":main.go")
+		_, negative := githubroutes.SnippetFilesUndrawableForTest(cache).Get(apitest.SnippetRepository + "@commit:missing.go")
+		_, branch := githubroutes.SnippetFilesBranchesForTest(cache)[apitest.SnippetRepository+"@main/main.go"]
+		_, generation := githubroutes.SnippetFilesGenerationsForTest(cache)[apitest.SnippetRepository]
+		_, untouched := githubroutes.SnippetFilesFilesForTest(cache).Get("acme/untouched@commit:main.go")
+		if !untouched || githubroutes.SnippetFilesGenerationsForTest(cache)["acme/untouched"] != 9 {
 			t.Fatal("targeted invalidation removed an unrelated repository")
 		}
 		return fmt.Sprintf("file=%t negative=%t branch=%t generation=%t", file, negative, branch, generation), !file && !negative && !branch && !generation
@@ -147,8 +148,8 @@ func TestGitHubAuthorityEventHintEvictsBothProcessesAndReachesBrowserRelay(t *te
 	t.Parallel()
 	rig := newSnippetAuthorityRig(t, "PUBLIC")
 	warmSnippetAuthority(t, rig)
-	for _, served := range rig.servers {
-		startSnippetAuthorityListener(t, rig, served)
+	for _, handlers := range rig.routes {
+		startSnippetAuthorityListener(t, rig, handlers)
 	}
 	subscription, err := (*api.ServerEventRelayForTest(rig.servers[1])).Subscribe(testwait.Context(t), 16)
 	if err != nil {
@@ -156,8 +157,8 @@ func TestGitHubAuthorityEventHintEvictsBothProcessesAndReachesBrowserRelay(t *te
 	}
 	defer subscription.Cancel()
 	endSnippetAuthority(t, rig, dispatchgithub.AuthorityChange{RepositoryIDs: []int64{3130}}, true)
-	for _, served := range rig.servers {
-		awaitSnippetEviction(t, served)
+	for _, handlers := range rig.routes {
+		awaitSnippetEviction(t, handlers)
 	}
 	for {
 		notice := testwait.Receive(t, "browser relay repository invalidation", subscription.Events)
@@ -181,8 +182,8 @@ func TestGitHubAuthorityEventMissedHintUsesDurableStateAndReconnectCatchup(t *te
 	rig := newSnippetAuthorityRig(t, "PUBLIC")
 	warmSnippetAuthority(t, rig)
 	var reconnects []func()
-	for _, served := range rig.servers {
-		disconnect, reconnect := startSnippetAuthorityListener(t, rig, served)
+	for _, handlers := range rig.routes {
+		disconnect, reconnect := startSnippetAuthorityListener(t, rig, handlers)
 		disconnect()
 		reconnects = append(reconnects, reconnect)
 	}
@@ -197,19 +198,20 @@ func TestGitHubAuthorityEventMissedHintUsesDurableStateAndReconnectCatchup(t *te
 	for _, reconnect := range reconnects {
 		reconnect()
 	}
-	for _, served := range rig.servers {
-		awaitSnippetEviction(t, served)
+	for _, handlers := range rig.routes {
+		awaitSnippetEviction(t, handlers)
 	}
 }
 
 func TestTheSnippetEvictionLoopReadsAgainASecondAfterEachFailedRead(t *testing.T) {
 	t.Parallel()
-	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	var handlers *githubroutes.Handlers
+	_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterWithGitHub(&handlers)})
 	apitest.SeedExec(t, database, "a generation table that no read finds",
 		`alter table github_repository_generations rename to github_repository_generations_away`)
 	fake := clocktest.New(time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC))
 	wake := make(chan struct{}, 1)
-	loop := api.ServerGitHubSnippetEvictionsForTest(served, wake, fake)
+	loop := githubroutes.HandlersSnippetEvictionsForTest(handlers, wake, fake)
 	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop { return loop })
 	waitsASecond := func(passes int64, read string) {
 		t.Helper()
@@ -222,10 +224,10 @@ func TestTheSnippetEvictionLoopReadsAgainASecondAfterEachFailedRead(t *testing.T
 		}
 	}
 	apitest.RestAfter(t, run, 1, "the wait after the pass at boot, which holds no copy and so reads no generation")
-	cache := api.ServerGithubSnippetsForTest(served)
-	core.GitHubSnippetFilesMuForTest(cache).Lock()
-	core.GitHubSnippetFilesGenerationsForTest(cache)["acme/ended"] = 9
-	core.GitHubSnippetFilesMuForTest(cache).Unlock()
+	cache := githubroutes.HandlersSnippetsForTest(handlers)
+	githubroutes.SnippetFilesMuForTest(cache).Lock()
+	githubroutes.SnippetFilesGenerationsForTest(cache)["acme/ended"] = 9
+	githubroutes.SnippetFilesMuForTest(cache).Unlock()
 
 	wake <- struct{}{}
 	for pass := int64(2); pass <= 4; pass++ {
@@ -246,9 +248,9 @@ func TestTheSnippetEvictionLoopReadsAgainASecondAfterEachFailedRead(t *testing.T
 		`alter table github_repository_generations_away rename to github_repository_generations`)
 	fake.Advance(time.Second)
 	apitest.RestAfter(t, run, 7, "the wait after a read that succeeds")
-	core.GitHubSnippetFilesMuForTest(cache).Lock()
-	defer core.GitHubSnippetFilesMuForTest(cache).Unlock()
-	if generation, held := core.GitHubSnippetFilesGenerationsForTest(cache)["acme/ended"]; held {
+	githubroutes.SnippetFilesMuForTest(cache).Lock()
+	defer githubroutes.SnippetFilesMuForTest(cache).Unlock()
+	if generation, held := githubroutes.SnippetFilesGenerationsForTest(cache)["acme/ended"]; held {
 		t.Errorf("the repository whose generation ended is still held at generation %d", generation)
 	}
 }

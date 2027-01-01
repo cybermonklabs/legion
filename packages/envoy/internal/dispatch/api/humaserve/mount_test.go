@@ -109,6 +109,9 @@ func sentToEachForm() map[routing.OperationRef][]sentPaint {
 			written("a generated write", red, http.StatusCreated, created),
 			written("a generated write that its handler refuses", scratchops.NewPaint{}, http.StatusBadRequest, unnamed),
 		},
+		scratchops.LabelPaint.Ref(): {
+			written("a typed write with an internal address", red, http.StatusCreated, created),
+		},
 		scratchops.ReadPalette.Ref(): {
 			{why: "JSON bytes", name: "dusk", decoded: &core.V2Request{Query: scratchops.PaletteQuery{}}, status: http.StatusOK,
 				starting: "{ \"hues\": [\"red & <blue>\"] }\n"},

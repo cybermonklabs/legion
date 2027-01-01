@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
@@ -126,9 +127,8 @@ func TestTheTwoRefusalChecksReadEveryV2Row(t *testing.T) {
 		}
 		documents[path] = document
 	}
-	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
 	read := map[string]int{}
-	for _, route := range api.ServerRoutesForTest(served) {
+	for _, route := range apptest.Table(true) {
 		if route.Version != core.ApiV2ForTest {
 			continue
 		}

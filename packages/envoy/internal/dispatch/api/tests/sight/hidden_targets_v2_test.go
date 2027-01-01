@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 var (
@@ -532,7 +533,7 @@ func compareHiddenTargets(t *testing.T, walk string) {
 	part := testPartOf(t, len(tests), tests)
 	broker := testserver.NewBrokerCaller(t)
 	const open = "OPENTARGET"
-	shared := &hiddenTour{RouteTour: testserver.NewRouteTour(t), broker: broker, open: open}
+	shared := &hiddenTour{RouteTour: testserver.NewRouteTourServing(t, apptest.RegisterModules), broker: broker, open: open}
 	shared.seed(t)
 	var unproven, silent []string
 	compared := 0

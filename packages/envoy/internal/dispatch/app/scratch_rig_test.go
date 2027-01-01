@@ -148,11 +148,11 @@ func (forms scratchForms) same(t *testing.T, why string, sent scratchRequest) *r
 	return row
 }
 
-// startsAs says that body starts as want states it. A refusal of /api/v2 holds the members of want behind
+// startsAs says that body starts as want states it. A refusal of /api/v2 or /api/internal holds the members of want behind
 // the ones that a problem adds, except from a route that reads its own query, which keeps the form of
 // /api/v1.
 func startsAs(path string, status int, body, want string) bool {
-	if status < http.StatusBadRequest || !strings.HasPrefix(path, "/api/v2/") || strings.Contains(path, "/scratch-drying") {
+	if status < http.StatusBadRequest || strings.HasPrefix(path, "/api/v1/") || strings.Contains(path, "/scratch-drying") {
 		return strings.HasPrefix(body, want)
 	}
 	problem, refusal, held := strings.Cut(body, `,"code":`)

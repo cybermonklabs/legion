@@ -17,7 +17,7 @@ import (
 
 func TestGitHubAuthorityHooksAreAbsentWithoutTestHooks(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	for _, target := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/github/_test/authority?kind=generation&repository=acme/widgets"},
 		{http.MethodPost, "/api/v1/github/_test/age"},

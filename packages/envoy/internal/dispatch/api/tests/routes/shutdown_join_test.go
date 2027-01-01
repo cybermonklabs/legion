@@ -27,8 +27,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	githubroutes "github.com/sjawhar/envoy/internal/dispatch/github/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -65,9 +67,9 @@ func joinEveryKind(t testing.TB, outlivesExit bool, last string) {
 	logged, logger := apitest.ServerLog()
 	lifetime, endLifetime := context.WithCancel(t.Context())
 	defer endLifetime()
-	served := api.RegisterForTest(http.NewServeMux(), lifetime, core.Deps{CredentialCheck: time.Hour, LiveSocketClock: clocktest.Held(), Logger: logger})
+	var handlers *githubroutes.Handlers
+	served := apptest.RegisterWithGitHub(&handlers)(http.NewServeMux(), lifetime, core.Deps{CredentialCheck: time.Hour, LiveSocketClock: clocktest.Held(), Logger: logger})
 	served.Hooks.Fanout = &core.TestHookFanout{Server: served.Server, Lifetime: lifetime}
-	core.GitHubSnippetFilesInitForTest(api.ServerGithubSnippetsForTest(served))
 
 	var mu sync.Mutex
 	var ended []string
@@ -124,13 +126,13 @@ func joinEveryKind(t testing.TB, outlivesExit bool, last string) {
 	fetch := hold("fetches")
 	fetching := make(chan struct{})
 	go func() {
-		_, _ = api.ServerGithubSnippetsForTest(served).Shared(context.Background(), "held", func() (core.GitHubSnippetFile, bool, error) {
-			return core.GitHubSnippetFile{}, false, nil
-		}, func(core.GitHubSnippetFile, error) {}, func(context.Context) (core.GitHubSnippetFile, error) {
+		_, _ = githubroutes.SnippetFilesSharedForTest(githubroutes.HandlersSnippetsForTest(handlers), context.Background(), "held", func() (githubroutes.SnippetFileForTest, bool, error) {
+			return githubroutes.SnippetFileForTest{}, false, nil
+		}, func(githubroutes.SnippetFileForTest, error) {}, func(context.Context) (githubroutes.SnippetFileForTest, error) {
 			defer note("fetches")
 			close(fetching)
 			<-fetch
-			return core.GitHubSnippetFile{}, nil
+			return githubroutes.SnippetFileForTest{}, nil
 		})
 	}()
 	testwait.Receive(t, "the shared snippet fetch to start", fetching)

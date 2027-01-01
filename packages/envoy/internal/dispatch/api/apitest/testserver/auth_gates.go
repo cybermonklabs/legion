@@ -217,11 +217,19 @@ func (g *GateReads) watched(by string, handler http.HandlerFunc) http.HandlerFun
 	}
 }
 
+// Serve serves the routes of served with a watch around each route's handler and one around its layers.
+// An operation has the outer one alone: its answer begins once its handler has returned, when only a
+// timer that the handler never stopped is still open, and the outer watch sees that timer too.
 func (g *GateReads) Serve(served *api.ServerForTest) http.Handler {
 	mux := http.NewServeMux()
 	for _, route := range api.ServerRoutesForTest(served) {
+		name := route.Method + " " + route.Pattern
+		if route.Ref.NamesOperation() {
+			mux.Handle(name, api.ServerMountedForTest(served))
+			continue
+		}
 		route.Handler = g.watched("its handler", route.Handler)
-		mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(served, route))
+		mux.HandleFunc(name, api.ServerRouteHandlerForTest(served, route))
 	}
 	return g.watched("a layer of its route", mux.ServeHTTP)
 }
@@ -238,8 +246,8 @@ func (g *GateReads) Inside(served *api.ServerForTest, asked *http.Request, gate 
 	}
 }
 
-func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
-	w := NewCookieCommandWitnessOn(t, TestServerOptions{Store: storetest.TracedStore(t, storetest.Open(t), gates), Metrics: metrics.New(), Serve: gates.Serve})
+func PlanGateRows(t *testing.T, gates *GateReads, register RegisterServer) []apitest.GateRow {
+	w := NewCookieCommandWitnessOn(t, TestServerOptions{Register: register, Store: storetest.TracedStore(t, storetest.Open(t), gates), Metrics: metrics.New(), Serve: gates.Serve})
 	CreateTestIssue(t, w.Bob, "HIDE", "Out of alice's sight")
 	apitest.SeedExec(t, w.Db, "another person's project made private", `update projects set owner = $1, visibility = 'private' where key = 'HIDE'`, apitest.CommandWitnessBob)
 	issue := CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Unpublished chart")

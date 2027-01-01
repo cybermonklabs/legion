@@ -14,6 +14,7 @@ import (
 	githubwire "github.com/sjawhar/envoy/dispatchwire/github"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -22,7 +23,7 @@ import (
 
 func TestAgentReadsWhetherTheAppInstallationExists(t *testing.T) {
 	t.Parallel()
-	handler := testserver.AppInstallationServer(t, func(w http.ResponseWriter, r *http.Request) {
+	handler := testserver.AppInstallationServer(t, apptest.RegisterModules, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/acme/widgets/installation":
 			fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{}}`)
@@ -48,7 +49,7 @@ func TestAgentReadsWhetherTheAppInstallationExists(t *testing.T) {
 func TestASuspendedInstallationIsAnsweredAsNotInstalled(t *testing.T) {
 	t.Parallel()
 	body := githubtest.ReadFixture(t, "installations-suspended.json")
-	handler := testserver.AppInstallationServer(t, func(w http.ResponseWriter, r *http.Request) {
+	handler := testserver.AppInstallationServer(t, apptest.RegisterModules, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/acme/widgets/installation" {
 			githubtest.Unexpected(t, w, r)
 			return
@@ -66,7 +67,7 @@ func TestASuspendedInstallationIsAnsweredAsNotInstalled(t *testing.T) {
 
 func TestAppInstallationWithoutAnAppKeyAnswers503(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	response := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/github/app-installation/acme/widgets", nil, "agent-token")
 	body := apitest.DecodeBody[map[string]string](t, response)
 	if response.Code != http.StatusServiceUnavailable || body["code"] != "GITHUB_APP_UNCONFIGURED" {
@@ -78,7 +79,7 @@ const installationUnreadable = "GitHub could not be read for the GitHub App inst
 
 func TestAppInstallationGitHubFailureAnswers502(t *testing.T) {
 	t.Parallel()
-	handler := testserver.AppInstallationServer(t, func(w http.ResponseWriter, _ *http.Request) {
+	handler := testserver.AppInstallationServer(t, apptest.RegisterModules, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		fmt.Fprint(w, `{"message":"Server Error"}`)
 	})
@@ -92,7 +93,7 @@ func TestAppInstallationGitHubFailureAnswers502(t *testing.T) {
 func TestAppInstallationGitHubFailureWithAPageAnswersAFixedMessage(t *testing.T) {
 	t.Parallel()
 	page := "<html>" + strings.Repeat("x", 4096) + "</html>"
-	handler := testserver.AppInstallationServer(t, func(w http.ResponseWriter, _ *http.Request) {
+	handler := testserver.AppInstallationServer(t, apptest.RegisterModules, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
 		fmt.Fprint(w, page)
 	})
@@ -109,7 +110,7 @@ func TestAppInstallationGitHubFailureWithAPageAnswersAFixedMessage(t *testing.T)
 func TestAppInstallationGitHubFailureWithARateLimitAnswersAFixedMessage(t *testing.T) {
 	t.Parallel()
 	const message = "API rate limit exceeded for installation ID 77."
-	handler := testserver.AppInstallationServer(t, func(w http.ResponseWriter, _ *http.Request) {
+	handler := testserver.AppInstallationServer(t, apptest.RegisterModules, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		fmt.Fprint(w, `{"message":"`+message+`"}`)
 	})
@@ -133,7 +134,7 @@ func TestAppInstallationFailuresKeepUpstreamCanariesOutOfBothVersionsAndLogs(t *
 	}})
 	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
 		App: &auth.AppConfig{ClientID: "Iv1.test", PEM: apitest.FixtureAppPEM(t)}, GithubAPIBase: upstream,
-		Logger: slog.New(logs),
+		Logger: slog.New(logs), Register: apptest.RegisterModules,
 	})
 	_, failure := deps.GitHub.Installed(t.Context(), "acme", "widgets")
 	var statusError *githubapp.StatusError
@@ -176,7 +177,7 @@ func TestAppInstallationFailuresKeepUpstreamCanariesOutOfBothVersionsAndLogs(t *
 func TestAppInstallationPathIsHeldToTheNamesGitHubAllows(t *testing.T) {
 	t.Parallel()
 	var asked atomic.Int32
-	handler := testserver.AppInstallationServer(t, func(w http.ResponseWriter, r *http.Request) {
+	handler := testserver.AppInstallationServer(t, apptest.RegisterModules, func(w http.ResponseWriter, r *http.Request) {
 		asked.Add(1)
 		t.Errorf("GitHub was asked %s %s", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusNotFound)

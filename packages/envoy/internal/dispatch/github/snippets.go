@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/github/ownerrules"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -39,7 +40,7 @@ func Authority(ctx context.Context, q store.Queryer, repository string, reader R
 	var decided, proved *time.Time
 	var generation *int64
 	var granted *bool
-	err := store.AsOwnerIn(ctx, q, OwnerReadsSnippetAuthority, func(q store.Queryer) error {
+	err := store.AsOwnerIn(ctx, q, ownerrules.OwnerReadsSnippetAuthority, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `select clock_timestamp(), coalesce(g.generation, 0),
 			coalesce(v.repository_id, 0), v.visibility, v.generation, v.validated_at, p.granted, p.validated_at
 			from (select $1::text as repository) r
@@ -78,7 +79,7 @@ func CacheKey(parts ...string) string {
 
 func Claim(ctx context.Context, pool *store.Pool, repository, key string) (ReadClaim, bool, error) {
 	c, won := ReadClaim{Repository: repository}, false
-	err := store.AsOwnerIn(ctx, pool, OwnerClaimsSnippetRead, func(q store.Queryer) error {
+	err := store.AsOwnerIn(ctx, pool, ownerrules.OwnerClaimsSnippetRead, func(q store.Queryer) error {
 		if err := execOn(ctx, q, `insert into github_repository_generations (repository) values ($1) on conflict do nothing`, repository); err != nil {
 			return err
 		}
@@ -90,7 +91,7 @@ func Claim(ctx context.Context, pool *store.Pool, repository, key string) (ReadC
 }
 
 func Release(ctx context.Context, pool *store.Pool, c ReadClaim) error {
-	return store.AsOwnerIn(ctx, pool, OwnerClaimsSnippetRead, func(q store.Queryer) error {
+	return store.AsOwnerIn(ctx, pool, ownerrules.OwnerClaimsSnippetRead, func(q store.Queryer) error {
 		return c.End(ctx, q)
 	})
 }
@@ -113,7 +114,7 @@ type File struct {
 // file back until Authority lets the reader have it.
 func FileForNobody(ctx context.Context, q store.Queryer, repository, commit, path string) (File, bool, error) {
 	f := File{Commit: commit, Path: path}
-	err := store.AsOwnerIn(ctx, q, OwnerReadsSnippetCache, func(q store.Queryer) error {
+	err := store.AsOwnerIn(ctx, q, ownerrules.OwnerReadsSnippetCache, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `update github_snippet_files set used_at = clock_timestamp()
 			where cache_key = $1 and repository = $2 and commit_sha = $3 and path = $4 returning content, undrawable`,
 			CacheKey(repository, commit, path), repository, commit, path).Scan(&f.Content, &f.Undrawable)
@@ -129,7 +130,7 @@ func FileForNobody(ctx context.Context, q store.Queryer, repository, commit, pat
 func BranchForNobody(ctx context.Context, q store.Queryer, repository, blob string, now time.Time) (File, time.Time, bool, error) {
 	var commit, path string
 	var at time.Time
-	err := store.AsOwnerIn(ctx, q, OwnerReadsSnippetCache, func(q store.Queryer) error {
+	err := store.AsOwnerIn(ctx, q, ownerrules.OwnerReadsSnippetCache, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `select commit_sha, path, resolved_at from github_snippet_refs
 			where cache_key = $1 and repository = $2 and blob = $3`, CacheKey(repository, blob), repository, blob).Scan(&commit, &path, &at)
 	})
@@ -164,7 +165,7 @@ func Publish(ctx context.Context, pool *store.Pool, c ReadClaim, result Publicat
 	}
 	defer tx.Rollback(ctx)
 	published := false
-	err = store.AsOwner(ctx, tx, OwnerPublishesSnippetRead, func(tx pgx.Tx) error {
+	err = store.AsOwner(ctx, tx, ownerrules.OwnerPublishesSnippetRead, func(tx pgx.Tx) error {
 		err := c.Check(ctx, tx)
 		if errors.Is(err, duty.ErrHoldLost) {
 			return nil
