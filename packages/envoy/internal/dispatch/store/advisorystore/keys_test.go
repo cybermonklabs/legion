@@ -257,7 +257,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		try, _ := take.Fragment()
 		return take.Embed(`select item from unnest($1::text[]) as chosen (item) where `+try, []string{in["item"]})
 	case &SearchWordCounts:
-		take := LockSearchWordCounts()
+		take := LockSearchWordCounts(in["project"])
 		lock, _ := take.Fragment()
 		return take.Embed(`select `+lock+` from (select hashtext($1::text) as project) projects`, in["project"])
 	case &SearchIndexBuild:
@@ -504,7 +504,7 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 			must(t, err)
 			granted, err := pgx.CollectRows(rows, pgx.RowTo[string])
 			must(t, err)
-			tried := cmp.Or(want.input["ask"], want.input["receipt"])
+			tried := cmp.Or(want.input["ask"], want.input["item"], want.input["receipt"])
 			if !slices.Equal(granted, []string{tried}) {
 				t.Fatalf("an uncontended try answered %q, want what it tried, %q", granted, tried)
 			}

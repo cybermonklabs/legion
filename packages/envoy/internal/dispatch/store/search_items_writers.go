@@ -384,7 +384,7 @@ func untilSearchItemsAlone[T any](ctx context.Context, attempt func() (T, error)
 }
 
 var lockSearchWordCountsOfItems = func() string {
-	lock, _ := advisorystore.LockSearchWordCounts().Fragment()
+	lock, _ := advisorystore.LockSearchWordCounts("").Fragment()
 	return `
 	select ` + lock + `
 	  from (select distinct hashtext(project_key) as project from counted where project_key is not null order by project offset 0) projects`

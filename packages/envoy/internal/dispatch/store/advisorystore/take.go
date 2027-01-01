@@ -308,8 +308,11 @@ func TrySearchItems() Take { return answeringGrants(&SearchItem, SearchItem.Stat
 // LockSearchWordCounts is the lock of a project's word counts, for a select over project, the hashtext
 // of each project's key in ascending order. The statement that writes the items embeds the fragment
 // (Fragment) and does most of its work before the lock, so it goes out as the caller's own and the
-// registry times none of it.
-func LockSearchWordCounts() Take { return take(&SearchWordCounts, Exclusive, Transaction, "") }
+// registry times none of it. projectKey is the one project that the take's own key is of, and empty
+// where the select names several.
+func LockSearchWordCounts(projectKey string) Take {
+	return take(&SearchWordCounts, Exclusive, Transaction, projectKey)
+}
 
 func LockSearchIndexBuild() Take {
 	return take(&SearchIndexBuild, Tried, Session, "", SearchIndexLockKey)
