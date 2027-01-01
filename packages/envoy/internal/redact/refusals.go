@@ -103,7 +103,6 @@ var refusalTemplates = []refusalTemplate{
 	{text: sessionHeld + ": a Kubernetes service account's pods, which hold" + untilExpiry + ownName, general: true},
 	{text: sessionHeld + ": a GitHub Actions workflow, which holds" + untilExpiry + ownName, general: true},
 	{text: sessionHeld + ", which holds" + untilExpiry + ownName, general: true},
-	{text: "The session name '{session}' belongs to another daemon: a pod trades only under a session name the daemon that registered it holds.", general: true, code: "session_name_not_this_registrars"},
 	{text: "The session name '{session}' is bound to no daemon: a pod trades only under a session name the daemon that registered it holds.", general: true, code: "session_name_not_this_registrars"},
 	{text: "No registration says this pod may write under the session name '{session}'. A pod writes under a session name its deployment registered for it.", general: true, code: "pod_session_not_registered"},
 	{text: "Refused: this pod's registration for session '{session}' is bound to another key; a role trades only for its own session.", general: true},
