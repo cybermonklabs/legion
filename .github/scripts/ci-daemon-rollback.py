@@ -967,7 +967,7 @@ def judge(run, jobs, needed, ran=()):
         elif (conclusion := latest[name].get("conclusion")) != "success":
             problems.append(f"{url}: job {name!r}, which this merge needs, concluded {conclusion}")
     for name in ran:
-        if name in latest and (conclusion := latest[name].get("conclusion")) not in ("success", "skipped"):
+        if name in latest and (conclusion := latest[name].get("conclusion")) != "success":
             problems.append(f"{url}: job {name!r}, which the run ran for this merge, concluded {conclusion}")
     if not problems and run.get("conclusion") != "success":
         problems.append(f"{url} concluded {run.get('conclusion')}")
