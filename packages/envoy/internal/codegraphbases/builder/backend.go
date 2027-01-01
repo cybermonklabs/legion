@@ -135,7 +135,7 @@ func (b jobStorage) readTarget(ctx context.Context) (string, error) {
 	}
 	b.job.result.TargetCommit = record.Commit
 	if record.DefaultBranch != b.request.DefaultBranch {
-		return "", fmt.Errorf("run %s recorded target %s on branch %q, not on the run's branch %q", b.request.Run, record.Commit, record.DefaultBranch, b.request.DefaultBranch)
+		return "", otherBranch(b.request, record)
 	}
 	if b.request.Commit != "" && b.request.Commit != record.Commit {
 		return "", fmt.Errorf("the request names commit %s, but run %s recorded target %s", b.request.Commit, b.request.Run, record.Commit)
@@ -166,7 +166,7 @@ func (b jobStorage) recordTarget(ctx context.Context, input SourceInputs) error 
 	}
 	b.job.result.TargetCommit = held.Commit
 	if held.DefaultBranch != b.request.DefaultBranch {
-		return fmt.Errorf("run %s recorded target %s on branch %q, not on the run's branch %q", b.request.Run, held.Commit, held.DefaultBranch, b.request.DefaultBranch)
+		return otherBranch(b.request, held)
 	}
 	if held.Commit == candidate {
 		return nil
@@ -180,6 +180,13 @@ func (b jobStorage) recordTarget(ctx context.Context, input SourceInputs) error 
 	}
 	input.Commit = held.Commit
 	return CheckoutSource(ctx, input)
+}
+
+func otherBranch(req Request, record sourcetarget.Target) error {
+	return &typedReason{
+		reason: fmt.Sprintf("run %s recorded target %s on another branch than the run's", req.Run, record.Commit),
+		err:    fmt.Errorf("run %s recorded target %s on branch %q, not on the run's branch %q", req.Run, record.Commit, record.DefaultBranch, req.DefaultBranch),
+	}
 }
 
 func (b jobStorage) newestNamesTarget(ctx context.Context, target string) bool {
