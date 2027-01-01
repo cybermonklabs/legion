@@ -109,6 +109,7 @@ go_test(
         "queue_hooks_test.go",
         "queue_nohooks_test.go",
         "queue_test.go",
+        "removal_fence_test.go",
         "report_hooks_test.go",
         "report_test.go",
         "settled_row_versions_test.go",
