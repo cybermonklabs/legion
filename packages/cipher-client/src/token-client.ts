@@ -405,6 +405,11 @@ export class BrokerTokenClient {
     this.#held = { token: held.token, renewsAt: 0, kept: true };
   }
 
+  // discard forgets an explicitly replaced token so a redial checks the session's current path.
+  discard(accessToken: string): void {
+    if (this.#held?.token.accessToken === accessToken) this.#held = null;
+  }
+
   admitted(): void {
     this.#replaces = "";
   }
