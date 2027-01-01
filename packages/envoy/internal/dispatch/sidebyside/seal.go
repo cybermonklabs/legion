@@ -17,7 +17,7 @@ type GitHubConnection struct {
 }
 
 // OpenGitHubToken opens a token of kind (access or refresh) that a server stored for the connection of,
-// sealed under key and a random nonce (store.GitHubConnections). A token that a server could not open
+// sealed under key and a random nonce (github.Connections). A token that a server could not open
 // for that connection and kind does not open here.
 func OpenGitHubToken(key []byte, kind string, of GitHubConnection, sealed string) (string, error) {
 	encoded, ok := strings.CutPrefix(sealed, "gh1:")
