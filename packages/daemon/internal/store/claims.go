@@ -1210,7 +1210,7 @@ func (s *Store) LiftClaimStop(ctx context.Context, token claim.Token, mark int64
 		if err != nil {
 			return fmt.Errorf("lift stop mark %d of claim %s: %w", mark, token, err)
 		}
-		if queue := s.newsLooks.Load(); queue != nil && tree != "" {
+		if queue := s.newsLooks.Load(); queue != nil && tree == "-" {
 			if err := (*queue)(ctx, tx, tree); err != nil {
 				return fmt.Errorf("lift stop mark %d of claim %s: queue the look at the news of tree %s: %w", mark, token, tree, err)
 			}
