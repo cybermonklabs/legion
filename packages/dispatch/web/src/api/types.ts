@@ -257,6 +257,9 @@ export type {
   CreatePriorityInput,
   CredentialPendingRow,
   CredentialRequestsPageV2,
+  DefineInput,
+  Definition,
+  DefinitionAgent,
   LauncherCredentialResp,
   Member,
   PageOfArtifactV2,
@@ -278,20 +281,9 @@ export type {
   Suggestions,
   WriteSuggestion,
 } from "@legion/contracts/dispatch-api-v2";
-
-import type { Artifact, IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
-import type { ArtifactV2, SignedInUserV2 } from "@legion/contracts/dispatch-api-v2";
-
-export type DispatchUser = Pick<SignedInUserV2, "login">;
-export type ShownArtifact = Artifact | ArtifactV2;
-
-export interface ProjectDefaultAssignee {
-  readonly assignee: string;
-  readonly project: string;
-}
-
-export type IssueCollaboratorLegionAgent = IssueCollaboratorAgent & {
-  readonly legion: IssueCollaboratorLegion;
-};
-
-export type { DefineInput, Definition, DefinitionAgent } from "@legion/contracts/dispatch-api-v2";
+export type {
+  DispatchUser,
+  IssueCollaboratorLegionAgent,
+  ProjectDefaultAssignee,
+  ShownArtifact,
+} from "./read-shapes";

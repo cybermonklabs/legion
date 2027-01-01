@@ -42,6 +42,7 @@ import {
   treeNode,
 } from "./tree-fixtures";
 import { TREE_WORDS } from "./tree-words";
+import { StalePlaceError } from "./useConversationTree";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -1211,6 +1212,38 @@ test("j and k move the selection, a accepts and r rejects the selected proposal"
   });
 });
 
+test("r on a row that is not a proposal opens a new row under it, as Enter and Write under it do; where nothing may stand under the row, and in the new row's field, r opens nothing", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    const lines = () => [...document.querySelectorAll<HTMLElement>("[data-tree-line]")];
+    for (const parent of [POST, R2]) {
+      await pick(user, row(parent));
+      await user.keyboard("r");
+      await waitFor(() => expect(lines().map((line) => line.dataset.treeParent)).toEqual([parent]));
+      const [line] = lines();
+      if (line === undefined) throw new Error(`r opened no row under ${parent}`);
+      expect(line.getAttribute("aria-level")).toBe(
+        String(Number(row(parent).getAttribute("aria-level")) + 1)
+      );
+      const field = within(line).getByRole<HTMLTextAreaElement>("textbox", {
+        name: TREE_WORDS.fieldLabel,
+      });
+      await waitFor(() => expect(document.activeElement).toBe(field));
+      await user.keyboard("r");
+      expect(field.value).toBe("r");
+      expect(lines()).toHaveLength(1);
+      await user.clear(field);
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(lines()).toEqual([]));
+    }
+    await pick(user, row(Q2));
+    await user.keyboard("r");
+    await act(() => Bun.sleep(0));
+    expect(lines()).toEqual([]);
+    expect(given.sent).toEqual([]);
+  });
+});
+
 test("on a narrow touch screen a first tap beside a row's words only selects it and moves no row, a second opens a line under it, and one tap on the words of a row the reader may edit opens its editor with the caret in it", async () => {
   const testWindow = window as unknown as {
     happyDOM: { setViewport(size: { width: number }): void };
@@ -1303,6 +1336,34 @@ test("a first read of the tree that fails shows the error in the tree's place wi
     { waitForTree: false }
   );
 });
+
+for (const [named, refusal, retries] of [
+  ["whose cursor was refused to the last", new StalePlaceError(400, { code: "INVALID_QUERY" }), 1],
+  ["whose first page was refused", new ApiError(400, { code: "INVALID_QUERY" }), 0],
+  ["that Dispatch refuses the reader", new ApiError(403, { code: "FORBIDDEN" }), 0],
+] as const) {
+  test(`a read of the tree ${named} ${retries === 1 ? "offers Retry" : "offers no Retry"}, in the tree's place and above its rows`, async () => {
+    const given = server();
+    given.refuseRead = refusal;
+    await withTree(
+      given,
+      async () => {
+        await screen.findByText(TREE_WORDS.failed);
+        expect(screen.queryAllByRole("button", { name: "Retry" })).toHaveLength(retries);
+      },
+      { waitForTree: false }
+    );
+    const later = server();
+    await withTree(later, async ({ client }) => {
+      later.refuseRead = refusal;
+      await act(async () => {
+        await client.refetchQueries({ queryKey: conversationTreeKey(KEY) });
+      });
+      await screen.findByText(TREE_WORDS.refreshFailed);
+      expect(screen.queryAllByRole("button", { name: "Retry" })).toHaveLength(retries);
+    });
+  });
+}
 
 test("a later read of the tree that fails keeps every row and says so in one line with Retry above them; Retry reads the tree and the line leaves", async () => {
   const given = server();
@@ -2074,6 +2135,7 @@ test("the key help lists the tree's keys: zoom, the next proposal and question, 
         "Next proposal that waits for you",
         "Put the row under the one above it",
         "Answer; write beside a post, under a post you zoomed into, or under any other row",
+        "Reject the proposal; on any other row, write a new row under it",
       ]) {
         expect(within(list).getByText(label)).toBeTruthy();
       }

@@ -118,9 +118,7 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 			tx.Rollback(ctx)
 		}
 		if err == nil {
-			for _, event := range changed {
-				broker.Publish(event)
-			}
+			broker.Publish(changed...)
 			e.mu.Lock()
 			if e.lendingTold == nil {
 				e.lendingTold = map[string]bool{}
@@ -175,21 +173,23 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 			repo, l.PullRequest.Number, l.Issue, l.LenderPullRequest.Number, l.Lender, l.Stack.Number, l.Stack.Trunk, passAt)
 		edges[i] = model.StackLendingEdge{Lower: l.PullRequest.Number, Lender: l.LenderPullRequest.Number, Stack: l.Stack.Number, Trunk: l.Stack.Trunk}
 	}
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return nil, err
-	}
 	slices.SortFunc(edges, func(a, b model.StackLendingEdge) int {
 		if a.Lower != b.Lower {
 			return a.Lower - b.Lower
 		}
 		return a.Lender - b.Lender
 	})
-	if told && slices.Equal(stored, edges) {
-		return nil, nil
+	var projects []string
+	if !told || !slices.Equal(stored, edges) {
+		if projects, err = broker.LockRepositoryProjects(ctx, tx, repo); err != nil {
+			return nil, err
+		}
 	}
-	projects, err := events.RepositoryProjects(ctx, tx, repo)
-	if err != nil || len(projects) == 0 {
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
+	}
+	if len(projects) == 0 {
+		return nil, nil
 	}
 	var pass int64
 	if err := tx.QueryRow(ctx, `select nextval('merge_window_judgements')`).Scan(&pass); err != nil {

@@ -24,6 +24,7 @@ go_test(
         "headers_test.go",
         "once_live_test.go",
     ],
+    shards = 1,  # keep
     deps = [
         ":kvpublish",
         "//packages/envoy/internal/bus",

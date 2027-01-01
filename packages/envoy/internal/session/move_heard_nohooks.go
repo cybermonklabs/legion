@@ -4,4 +4,4 @@ package session
 
 import "github.com/sjawhar/envoy/internal/kvwatch"
 
-func (c sessionCache) hear(entry kvwatch.Entry) { c.apply(entry) }
+func aroundMoveHeard(apply func(kvwatch.Entry)) func(kvwatch.Entry) { return apply }

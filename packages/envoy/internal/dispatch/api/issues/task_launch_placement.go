@@ -57,19 +57,18 @@ func importedTaskWorktreePlacement(ctx context.Context, tx pgx.Tx, issue, attemp
 	placement.RepositoryID, placement.PullID = 0, 0
 	var imported bool
 	err := tx.QueryRow(ctx, `select exists (
-		select from workflow_task_attempts a
-		cross join lateral (
+		select from (
 			select imported.attempt
 			from workflow_task_imports i
 			cross join lateral jsonb_array_elements(nullif(i.contents->'attempts', 'null'::jsonb)) imported(attempt)
-			where i.issue_key = a.issue_key
+			where i.issue_key = $1
 			union all
 			select c.contents->'attempt'
 			from workflow_task_import_continuations c
-			where c.issue_key = a.issue_key and c.run_id = a.id
+			where c.issue_key = $1 and c.run_id = $2::uuid
 		) saved(attempt)
 		cross join lateral jsonb_array_elements(saved.attempt->'launches') l(launch)
-		where a.issue_key = $1 and a.id = $2::uuid and saved.attempt->>'id' = a.id::text
+		where saved.attempt->>'id' = $2::uuid::text
 		  and saved.attempt->>'legacy_task' <> '' and (saved.attempt->>'legacy_place')::int > 0
 		  and ((l.launch->'placement') - array['repository_id', 'pull_id']) = $3::jsonb
 	)`, issue, attempt, placement).Scan(&imported)

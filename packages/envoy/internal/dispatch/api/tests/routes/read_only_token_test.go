@@ -258,7 +258,7 @@ func TestRegisterRefusesTargetsPathIssueOnARouteThatIsNoCommentCreate(t *testing
 	t.Parallel()
 	for _, route := range []string{
 		"POST /api/v1/issues/{key}/claim", "GET /api/v1/issues/{key}/comments", "GET /api/v1/issues/{key}",
-		"POST /api/v1/projects/{key}/artifacts", "POST /api/v1/priorities",
+		"POST /api/v1/projects/{key}/artifacts", "PATCH /api/v1/priorities/{id}",
 		"GET /api/v1/asks/{id}", "POST /api/v1/asks/{id}/answer", "PUT /api/v1/me/threads/{id}/read",
 	} {
 		refusal := plantedRefusal(t, routeChange{route, func(declaration *core.RouteDeclForTest) { declaration.TargetsPathIssue = true }})

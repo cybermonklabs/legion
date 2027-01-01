@@ -133,7 +133,7 @@ func TestTheSearchRecordsRoutePagesAWindowOnce(t *testing.T) {
 	for _, search := range slices.Sorted(maps.Keys(opened)) {
 		for _, rank := range opened[search] {
 			body := map[string]any{"kind": "issue", "id": fmt.Sprintf("PAGE-%d", rank), "rank": rank}
-			if response := openHit(t, handler, "/api/v2", search, "alice", uuid.NewString(), body); response.Code != http.StatusCreated {
+			if response := openHit(t, handler, search, "alice", uuid.NewString(), body); response.Code != http.StatusCreated {
 				t.Fatalf("alice's opened hit at rank %d of %s answered %d %s, want 201", rank, search, response.Code, response.Body.String())
 			}
 		}
@@ -223,8 +223,6 @@ func TestTheSearchRecordsRoutePagesAWindowOnce(t *testing.T) {
 		{"an after that is no time and id", window(url.Values{"after": {"yesterday"}}), apicode.PositionInvalid},
 		{"a before whose id is no uuid", window(url.Values{"before": {from.Format(time.RFC3339Nano) + ",PAGE-1"}}), apicode.PositionInvalid},
 		{"an after above the newest record", window(url.Values{"after": {above}}), apicode.PositionInvalid},
-		{"an after that is no time and id, at /api/v1", strings.Replace(window(url.Values{"after": {"yesterday"}}), "/api/v2/", "/api/v1/", 1),
-			apicode.InvalidQuery},
 		{"a limit past 500", window(url.Values{"limit": {"501"}}), apicode.InvalidLimit},
 		{"no window", "/api/v2/search-records?limit=10", apicode.SearchRecordsWindowOver24Hours},
 		{"from alone", "/api/v2/search-records?" + url.Values{"from": {from.Format(time.RFC3339Nano)}}.Encode(),
@@ -232,7 +230,6 @@ func TestTheSearchRecordsRoutePagesAWindowOnce(t *testing.T) {
 		{"a window of 24 hours and one second", "/api/v2/search-records?" + url.Values{
 			"from": {from.Format(time.RFC3339Nano)}, "to": {from.Add(apisearch.SearchRecordsWindowMaxForTest + time.Second).Format(time.RFC3339Nano)}}.Encode(),
 			apicode.SearchRecordsWindowOver24Hours},
-		{"no window, at /api/v1", "/api/v1/search-records", apicode.SearchRecordsWindowOver24Hours},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, row.target, nil, "bob")
@@ -374,7 +371,7 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 			return err
 		}
 		if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-			Kind: graphstore.KindComment, ID: private.ID, Supertag: graphstore.KindComment,
+			Type: graphstore.TypeComment, ID: private.ID,
 			State: graphstore.StateLive, MadeAt: private.CreatedAt, MadeBy: by, SourceEvent: graphstore.NoEvent,
 		}); err != nil {
 			return err
@@ -399,7 +396,7 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	api.ServerDetachedForTest(served).Wait()
 	for _, hit := range []string{hiddenHit, seenHit} {
 		kind, id, _ := strings.Cut(hit, " ")
-		if opened := openHit(t, handler, "/api/v2", search, "alice", uuid.NewString(), map[string]any{"kind": kind, "id": id, "rank": rank[hit]}); opened.Code != http.StatusCreated {
+		if opened := openHit(t, handler, search, "alice", uuid.NewString(), map[string]any{"kind": kind, "id": id, "rank": rank[hit]}); opened.Code != http.StatusCreated {
 			t.Fatalf("alice opens %s at rank %d: %d %s", hit, rank[hit], opened.Code, opened.Body.String())
 		}
 	}
@@ -652,25 +649,15 @@ func TestASearchOfEveryProjectIsListedOnlyToItsMakerAndToWhoeverSeesEveryProject
 	}
 	newest := oneSearchRecord(t, database, "id = $1::uuid", hidden[len(hidden)-1])
 	afterNewest := url.Values{"after": {newest.SearchedAt.UTC().Format(time.RFC3339Nano) + "," + hidden[len(hidden)-1]}}.Encode()
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		t.Run(version, func(t *testing.T) {
-			path := version + "/search-records?" + window
-			requireRead(t, path, "alice", all)
-			requireRead(t, path, dan, all)
-			requireRead(t, path, "bob", ofBob)
-			readSearchRecords(t, handler, path+"&"+afterNewest, "alice")
-			code := apicode.PositionInvalid
-			if version == "/api/v1" {
-				code = apicode.InvalidQuery
-			}
-			requireOpenedHitRefused(t, "bob's read after the service's search, which he may not read",
-				apitest.DispatchRequest(t, handler, http.MethodGet, path+"&"+afterNewest, nil, "bob"), code)
-		})
-	}
+	path := "/api/v2/search-records?" + window
+	requireRead(t, path, "alice", all)
+	requireRead(t, path, dan, all)
+	requireRead(t, path, "bob", ofBob)
+	readSearchRecords(t, handler, path+"&"+afterNewest, "alice")
+	requireOpenedHitRefused(t, "bob's read after the service's search, which he may not read",
+		apitest.DispatchRequest(t, handler, http.MethodGet, path+"&"+afterNewest, nil, "bob"), apicode.PositionInvalid)
 	visibility("make VAULT public", model.ProjectPublic)
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		requireRead(t, version+"/search-records?"+window, "bob", all)
-	}
+	requireRead(t, path, "bob", all)
 }
 
 // An agent is the maker only of what its own session searched, not of what another agent of the same
@@ -717,45 +704,38 @@ func TestAnAgentReadsNoSearchOfEveryProjectThatAnotherAgentOfItsPersonMade(t *te
 		}
 	}
 	now := time.Now().UTC()
-	window := "/search-records?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
+	window := "/api/v2/search-records?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
 	newest := oneSearchRecord(t, rig.Database, "id = $1::uuid", others)
 	afterNewest := "&" + url.Values{"after": {newest.SearchedAt.UTC().Format(time.RFC3339Nano) + "," + others}}.Encode()
 	all := []string{own, naming, others}
-	for version, code := range map[string]apicode.Code{"/api/v1": apicode.InvalidQuery, "/api/v2": apicode.PositionInvalid} {
-		t.Run(version, func(t *testing.T) {
-			path := version + window
-			for name, reader := range map[string]struct {
-				send sendAs
-				want []string
-			}{
-				"the agent that lists OPEN":           {ofOpen, []string{own, naming}},
-				"the agent that lists OPEN and VAULT": {ofVault, all},
-				"alice at her sign-in":                {atSignIn, all},
-			} {
-				body := requireListedRecords(t, name, reader.send, path, reader.want)
-				requireNoSession(t, name+"'s list", body)
-				if !slices.Contains(reader.want, others) && (strings.Contains(body, overEvery) || strings.Contains(body, others)) {
-					t.Errorf("%s's list holds the words or the id of the other agent's search %s, which it must not list: %s", name, others, body)
-				}
-			}
-			requireOpenedHitRefused(t, "the read of the agent that lists OPEN after the other's search", ofOpen(http.MethodGet, path+afterNewest, nil), code)
-			readSearchRecords(t, rig.Handler, path+afterNewest, "alice")
-			opened := ofVault(http.MethodPost, version+"/search-records/"+others+"/opened-hits",
-				map[string]any{"kind": "issue", "id": issue.Key, "rank": rankOnPage(t, hits, "issue", issue.Key)})
-			if opened.Code != http.StatusCreated {
-				t.Fatalf("the agent's opened hit of its own search answered %d %s, want 201", opened.Code, opened.Body.String())
-			}
-			requireNoSession(t, "the answer to an opened hit", opened.Body.String())
-		})
+	for name, reader := range map[string]struct {
+		send sendAs
+		want []string
+	}{
+		"the agent that lists OPEN":           {ofOpen, []string{own, naming}},
+		"the agent that lists OPEN and VAULT": {ofVault, all},
+		"alice at her sign-in":                {atSignIn, all},
+	} {
+		body := requireListedRecords(t, name, reader.send, window, reader.want)
+		requireNoSession(t, name+"'s list", body)
+		if !slices.Contains(reader.want, others) && (strings.Contains(body, overEvery) || strings.Contains(body, others)) {
+			t.Errorf("%s's list holds the words or the id of the other agent's search %s, which it must not list: %s", name, others, body)
+		}
 	}
+	requireOpenedHitRefused(t, "the read of the agent that lists OPEN after the other's search", ofOpen(http.MethodGet, window+afterNewest, nil), apicode.PositionInvalid)
+	readSearchRecords(t, rig.Handler, window+afterNewest, "alice")
+	opened := ofVault(http.MethodPost, "/api/v2/search-records/"+others+"/opened-hits",
+		map[string]any{"kind": "issue", "id": issue.Key, "rank": rankOnPage(t, hits, "issue", issue.Key)})
+	if opened.Code != http.StatusCreated {
+		t.Fatalf("the agent's opened hit of its own search answered %d %s, want 201", opened.Code, opened.Body.String())
+	}
+	requireNoSession(t, "the answer to an opened hit", opened.Body.String())
 	apitest.AccessWrite(t, rig.Database, "make VAULT public", func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(context.Background(), tx, rig.Deps.Events, "VAULT", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		requireListedRecords(t, "the agent that lists OPEN, once VAULT is public", ofOpen, version+window, all)
-		requireListedRecords(t, "the agent that lists OPEN and VAULT, once VAULT is public", ofVault, version+window, all)
-	}
+	requireListedRecords(t, "the agent that lists OPEN, once VAULT is public", ofOpen, window, all)
+	requireListedRecords(t, "the agent that lists OPEN and VAULT, once VAULT is public", ofVault, window, all)
 }
 
 // The session of a search of every project is the one its record names, or its caller where the
@@ -825,17 +805,15 @@ func TestASearchOfEveryProjectIsAnAgentsOwnOnlyByItsSession(t *testing.T) {
 		return apitest.DispatchRequest(t, rig.Handler, method, target, body, "alice")
 	}
 	now := time.Now().UTC()
-	window := "/search-records?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
+	window := "/api/v2/search-records?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
 	requireEach := func(when string, ofAlice, ofFirst []string) {
-		for _, version := range []string{"/api/v1", "/api/v2"} {
-			t.Run(version+", "+when, func(t *testing.T) {
-				requireListedRecords(t, "alice at her sign-in", atSignIn, version+window, ofAlice)
-				requireListedRecords(t, "her agent that lists OPEN and VAULT", ofVault, version+window, ofFirst)
-				requireListedRecords(t, "her agent that lists OPEN", ofOpen, version+window, idsOf(5, 6, 7))
-				requireListedRecords(t, "her personal token that lists OPEN", throughPersonal, version+window, nil)
-				requireListedRecords(t, "the service's token that lists OPEN", holderOf(t, rig, machine, "a-token-of-the-service"), version+window, idsOf(8))
-			})
-		}
+		t.Run(when, func(t *testing.T) {
+			requireListedRecords(t, "alice at her sign-in", atSignIn, window, ofAlice)
+			requireListedRecords(t, "her agent that lists OPEN and VAULT", ofVault, window, ofFirst)
+			requireListedRecords(t, "her agent that lists OPEN", ofOpen, window, idsOf(5, 6, 7))
+			requireListedRecords(t, "her personal token that lists OPEN", throughPersonal, window, nil)
+			requireListedRecords(t, "the service's token that lists OPEN", holderOf(t, rig, machine, "a-token-of-the-service"), window, idsOf(8))
+		})
 	}
 	requireEach("while alice sees every project", ids, ids)
 	apitest.AccessWrite(t, rig.Database, "give DANS to dan and make it private", func(tx pgx.Tx) error {
@@ -887,16 +865,14 @@ func TestOnlyAPersonAtTheirOwnSignInFindsWhatTheirAgentsSearchedInEveryProject(t
 		all[index], _ = searchPageAs(t, rig, readers[index].send, "/api/v1/search?q="+words)
 	}
 	now := time.Now().UTC()
-	window := "/search-records?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
+	window := "/api/v2/search-records?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
 	requireEach := func(when string, finds [][]string) {
-		for _, version := range []string{"/api/v1", "/api/v2"} {
-			for index, reader := range readers {
-				what := version + ", " + when + ": " + reader.what
-				body := requireListedRecords(t, what, reader.send, version+window, finds[index])
-				for _, held := range []string{ofVault, ofOpen, ofNone, "acting_session"} {
-					if strings.Contains(body, held) {
-						t.Errorf("%s: the answer holds %q, want no record's session in it: %s", what, held, body)
-					}
+		for index, reader := range readers {
+			what := when + ": " + reader.what
+			body := requireListedRecords(t, what, reader.send, window, finds[index])
+			for _, held := range []string{ofVault, ofOpen, ofNone, "acting_session"} {
+				if strings.Contains(body, held) {
+					t.Errorf("%s: the answer holds %q, want no record's session in it: %s", what, held, body)
 				}
 			}
 		}
@@ -933,13 +909,11 @@ func TestADelegatedTokensSearchIsTheSessionsItActsForNotTheDaemons(t *testing.T)
 		t.Errorf("the delegated token's search holds %s, want the session it acts for, %q, not the daemon's", stored, rig.Subject)
 	}
 	now := time.Now().UTC()
-	window := "/search-records?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
+	window := "/api/v2/search-records?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
 	requireEach := func(when string, daemonFinds []string) {
-		for _, version := range []string{"/api/v1", "/api/v2"} {
-			requireListedRecords(t, version+", "+when+": the delegated token", delegated, version+window, []string{search})
-			requireListedRecords(t, version+", "+when+": the session's own token", session, version+window, []string{search})
-			requireListedRecords(t, version+", "+when+": the daemon's own token", daemon, version+window, daemonFinds)
-		}
+		requireListedRecords(t, when+": the delegated token", delegated, window, []string{search})
+		requireListedRecords(t, when+": the session's own token", session, window, []string{search})
+		requireListedRecords(t, when+": the daemon's own token", daemon, window, daemonFinds)
 	}
 	requireEach("while VAULT is private", nil)
 	requireAnsweredAsNoRecord(t, rig.BrokerTokenRig, daemon, "while VAULT is private, the daemon's own token", search, "issue", issue.Key, rank)
@@ -1449,25 +1423,23 @@ func requireSearchRecordItem(t *testing.T, what string, item map[string]json.Raw
 	}
 }
 
-// The route reads no record for a request that names no caller: GET /api/v1/search-records and
-// its /api/v2 path, with no credential and with a bearer that is nobody's, are each 401 and
-// answer no record's words.
+// The route reads no record for a request that names no caller: GET /api/v2/search-records, with no
+// credential and with a bearer that is nobody's, is 401 and answers no record's words.
 func TestTheSearchRecordsRouteRefusesNoCredential(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	apitest.SeedSearchRecords(t, database, apitest.SeededSearchRecord{CallerID: "alice"})
-	for _, path := range []string{"/api/v1/search-records", "/api/v2/search-records"} {
-		for name, bearer := range map[string]string{"no credential": "", "a bearer that is nobody's": "a-token-nobody-holds"} {
-			t.Run(path+", "+name, func(t *testing.T) {
-				request := apitest.NewDispatchRequest(t, http.MethodGet, path, nil, "")
-				if bearer != "" {
-					request.Header.Set("Authorization", "Bearer "+bearer)
-				}
-				response := apitest.ServeSearch(handler, request)
-				if response.Code != http.StatusUnauthorized || strings.Contains(response.Body.String(), "seeded words") {
-					t.Fatalf("GET %s with %s answered %d %s, want 401 and no record", path, name, response.Code, response.Body.String())
-				}
-			})
-		}
+	const path = "/api/v2/search-records"
+	for name, bearer := range map[string]string{"no credential": "", "a bearer that is nobody's": "a-token-nobody-holds"} {
+		t.Run(name, func(t *testing.T) {
+			request := apitest.NewDispatchRequest(t, http.MethodGet, path, nil, "")
+			if bearer != "" {
+				request.Header.Set("Authorization", "Bearer "+bearer)
+			}
+			response := apitest.ServeSearch(handler, request)
+			if response.Code != http.StatusUnauthorized || strings.Contains(response.Body.String(), "seeded words") {
+				t.Fatalf("GET %s with %s answered %d %s, want 401 and no record", path, name, response.Code, response.Body.String())
+			}
+		})
 	}
 }

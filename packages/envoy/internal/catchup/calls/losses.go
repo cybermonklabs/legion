@@ -1,6 +1,7 @@
 package calls
 
 import (
+	"cmp"
 	"slices"
 	"time"
 
@@ -32,14 +33,14 @@ type standing struct {
 	StoredAt int64
 }
 
-func standingOf(entry copies.Entry, found chains.Found) *standing {
-	switch found {
+func standingOf(got chains.Single) *standing {
+	switch got.Found {
 	case chains.NoAnswer:
 		return nil
 	case chains.Here:
 		return &standing{
-			StartEntry: mailrules.StartEntry{Readable: true, SessionMatches: true, Before: entry.Header.MailboxBefore},
-			StoredAt:   entry.StoredAt,
+			StartEntry: mailrules.StartEntry{Readable: true, SessionMatches: true, Before: got.Entry.Header.MailboxBefore},
+			StoredAt:   got.Entry.StoredAt,
 		}
 	}
 	return &standing{}
@@ -58,9 +59,9 @@ type lossFacts struct {
 	Store   bus.StreamInfo
 	MustAsk []mailrules.CopyQuestion
 	Run     chains.Run
-	// Read has what toRead has named, and nil for a read without an answer. toRead is asked again until it names no new
-	// number, since an entry that was read can lead to another one.
-	Read map[uint64]*standing
+	// Read has what toRead has named. toRead is asked again until it names no new number, since an entry that was read can
+	// lead to another one.
+	Read map[uint64]chains.Single
 	// Nowhere has the numbers of which one question has shown that no server has a copy to read. None of them waits.
 	Nowhere []uint64
 }
@@ -71,6 +72,8 @@ type lossVerdict struct {
 	// EndsBefore is the number before which the page ends with a wait, and 0 if it waits for none. A page that waits tells
 	// no loss, since the entry that it waits for can name what seems to stand beside the chain.
 	EndsBefore uint64
+	// Held is for what the page waits then, and at which number.
+	Held holdup
 	// MustAsk are the numbers that have to stand in must_ask before the page goes out, last the one at which it waits.
 	// Settled are those that leave it, since their copies are known to have ended.
 	MustAsk []uint64
@@ -96,7 +99,7 @@ func lostWithoutAge(f lossFacts) []uint64 {
 	if _, known := hasEnded(f.Now, f.Run.Gone, f.Index, f.Row, f.Store); known && f.Run.Gone < f.Run.First {
 		return nil
 	}
-	return (&lossJudge{lossFacts: f}).lostNumbers()
+	return lostNumbers(f.Index, f.After, f.Run)
 }
 
 type lossJudge struct {
@@ -130,13 +133,13 @@ func (j *lossJudge) gone() {
 	if last == 0 {
 		return
 	}
-	numbers := j.lostNumbers()
+	numbers := lostNumbers(j.Index, j.After, j.Run)
 	unproven := slices.DeleteFunc(slices.Clone(numbers), func(number uint64) bool { return slices.Contains(j.Nowhere, number) })
 	goesOn := len(unproven) == 0 || j.waitedEnough(unproven[len(unproven)-1])
 	if last >= j.Run.First {
 		j.verdict.MustAsk = unproven
 		if !goesOn {
-			j.verdict.EndsBefore = last
+			j.verdict.EndsBefore, j.verdict.Held = last, holdup{chains.ForCopy, unproven[len(unproven)-1]}
 			j.found(ServerNotAsked)
 			return
 		}
@@ -151,7 +154,7 @@ func (j *lossJudge) gone() {
 		ended = goesOn
 	}
 	if !ended {
-		j.verdict.EndsBefore = last
+		j.verdict.EndsBefore, j.verdict.Held = last, holdup{forYoung, last}
 		j.found(CopyTooYoung)
 		return
 	}
@@ -183,6 +186,7 @@ func (j *lossJudge) splitChain() {
 	if !known {
 		j.verdict.MustAsk = append(j.verdict.MustAsk, j.After)
 		j.verdict.EndsBefore = first.Seq
+		j.verdict.Held = holdup{cmp.Or(j.Read[j.After].Why, chains.ForCopy), j.After}
 		return
 	}
 	if passed {
@@ -217,24 +221,27 @@ func (j *lossJudge) settles(through uint64) {
 	}
 }
 
-func (j *lossJudge) lostNumbers() (lost []uint64) {
-	for _, number := range j.Index.Numbers {
-		if number > max(j.After, j.Run.Behind) && number < j.Run.Gone && !slices.Contains(j.Run.Beside, number) {
+func lostNumbers(index mailrules.MailboxIndex, after uint64, run chains.Run) (lost []uint64) {
+	for _, number := range index.Numbers {
+		if number > max(after, run.Behind) && number < run.Gone && !slices.Contains(run.Beside, number) {
 			lost = append(lost, number)
 		}
 	}
-	return append(lost, j.Run.Gone)
+	return append(lost, run.Gone)
 }
 
 func (j *lossJudge) entryAt(number uint64) *standing {
 	if at := slices.IndexFunc(j.Run.Entries, func(e copies.Entry) bool { return e.Seq == number }); at >= 0 {
-		return standingOf(j.Run.Entries[at], chains.Here)
+		return standingOf(chains.Single{Entry: j.Run.Entries[at], Found: chains.Here})
 	}
-	at, asked := j.Read[number]
-	if !asked && !slices.Contains(j.missing, number) {
+	got, asked := j.Read[number]
+	if asked {
+		return standingOf(got)
+	}
+	if !slices.Contains(j.missing, number) {
 		j.missing = append(j.missing, number)
 	}
-	return at
+	return nil
 }
 
 func (j *lossJudge) beginOf(number uint64) (since int64, open bool) {

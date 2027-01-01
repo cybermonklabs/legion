@@ -102,7 +102,7 @@ func (rig *originRig) as(t *testing.T, session, method, path string, body map[st
 func (rig *originRig) write(t *testing.T) {
 	t.Helper()
 	rig.issue = rig.Issue(t, apitest.BrokerTestProject, "Rebuild the quay", nil)
-	apitest.RequireTaken(t, "make a priority", rig.as(t, agentOnceInPrivate, http.MethodPost, "/api/v1/priorities",
+	apitest.RequireTaken(t, "make a priority", rig.as(t, agentOnceInPrivate, http.MethodPost, "/api/v2/priorities",
 		map[string]any{"id": "mend-the-harbour", "title": "Mend the harbour"}), http.StatusCreated)
 	parked := rig.Issue(t, apitest.BrokerTestProject, "Dredge the basin", map[string]any{"advances": []string{"mend-the-harbour"}})
 	apitest.RequireTaken(t, "park an issue", rig.as(t, agentOnceInPrivate, http.MethodPatch, "/api/v1/issues/"+parked, map[string]any{"status": "backlog"}), http.StatusOK)

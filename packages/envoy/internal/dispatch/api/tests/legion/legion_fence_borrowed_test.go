@@ -77,22 +77,29 @@ func borrowedOperations(prefix string, scene apitest.DelegationScene) []apitest.
 			Kind: "dry-run", Body: result})
 }
 
-func borrowedScene(t *testing.T, rig *testserver.DelegationAPIRig, project apitest.ProjectFixture, operation string) apitest.DelegationScene {
+func borrowedOperation(t *testing.T, rig *testserver.DelegationAPIRig, project apitest.ProjectFixture, prefix string, index int) apitest.DelegationOperation {
 	t.Helper()
-	scene := rig.Scene(t, project)
-	if operation == "result dry run" {
+	named := func(scene apitest.DelegationScene) apitest.DelegationOperation {
+		return borrowedOperations(prefix, scene)[index]
+	}
+	scene := rig.OperationScene(t, project, named)
+	operation := named(scene)
+	if operation.Name == "result dry run" {
 		apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+project.Issue, "verification.md", apitest.TwoChecks)
 	}
-	if operation == "project delivery rank" {
+	if operation.Name == "project delivery rank" {
 		apitest.StoreRankOrder(t, rig.Database, project.Key, "board_rank_alone")
 	}
-	if operation == "own conversation follow-up" {
+	if operation.Name == "own conversation follow-up" {
 		first := apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/messages/"+scene.Conversation+"/reply", map[string]any{
 			"actor": model.Actor{Kind: "session", ID: rig.Subject}, "attempt": 1, "body": "The subject's first answer.",
 		})
 		apitest.RequireDelegationStatus(t, "the first answer before the follow-up", first, http.StatusCreated)
 	}
-	return scene
+	if scene.Mentioned != "" || scene.Delivered != "" || scene.Conversation != "" {
+		testserver.AwaitRelayAndOutboxIdle(t, rig.Database)
+	}
+	return operation
 }
 
 func borrowedOperationAnswer(t *testing.T, rig *testserver.DelegationAPIRig, operation apitest.DelegationOperation, response *httptest.ResponseRecorder) {
@@ -292,8 +299,7 @@ func TestABorrowedTokensWriteIsTheDaemons(t *testing.T) {
 					borrowedRaise(t, shared, 2)
 					key := fmt.Sprintf("borrowed-%s-%d", version, index)
 					rig := shared.ActingFor(cipherfake.Token{Session: key, Person: shared.Person})
-					scene := borrowedScene(t, rig, project, template.Name)
-					operation := borrowedOperations("/api/"+version, scene)[index]
+					operation := borrowedOperation(t, rig, project, "/api/"+version, index)
 					borrowedTie(t, rig, false)
 					before := borrowedSnapshot(t, rig)
 					for _, row := range []struct {
@@ -323,8 +329,7 @@ func TestABorrowedTokensWriteIsTheDaemons(t *testing.T) {
 					t.Run("fence zero without a header", func(t *testing.T) {
 						apitest.SeedExec(t, rig.Database, "restore the fence to zero", `delete from legion_fences where project_key = 'ACME'`)
 						fresh := shared.ActingFor(cipherfake.Token{Session: key + "-zero", Person: shared.Person})
-						scene := borrowedScene(t, fresh, project, template.Name)
-						operation := borrowedOperations("/api/"+version, scene)[index]
+						operation := borrowedOperation(t, fresh, project, "/api/"+version, index)
 						borrowedTie(t, fresh, false)
 						var before map[string]string
 						if operation.Event == "" {

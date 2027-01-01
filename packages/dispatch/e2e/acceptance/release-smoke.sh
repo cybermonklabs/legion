@@ -20,8 +20,9 @@ usage: release-smoke.sh <tag> <row>... [--earlier <build directory> [--no-earlie
                      The spec calls no test hook, its seed included: a release's production build
                      answers 410 there, and an older release 404.
   --earlier          a build directory of an earlier release (envoy-dispatch, web/, COMMIT), run
-                     as Dispatch B of the two-process harness, which also builds the bus of the
-                     two servers with Go.
+                     as Dispatch B of the two-process harness, which builds the bus of the two
+                     servers with Go, or takes the one in DISPATCH_E2E_BROKER_BIN_DIR, or the
+                     running one that DISPATCH_E2E_NATS_URLS names.
   --no-earlier-page  a negative control: Dispatch B serves Dispatch A's page.
   --serve-digest     a negative control: the stack runs the image of this digest.
 
@@ -212,7 +213,9 @@ if [[ -n $earlier ]]; then
     $(<"$earlier/COMMIT") =~ ^[0-9a-f]{40}$ ]] ||
     refuse "--earlier $earlier holds no build: an executable envoy-dispatch, web/index.html and a COMMIT"
 fi
-for command in git crane jq curl sha256sum cmp tar bun bunx; do
+needed=(git crane jq curl sha256sum cmp tar bun bunx)
+[[ -z $earlier || -n ${DISPATCH_E2E_BROKER_BIN_DIR:-}${DISPATCH_E2E_NATS_URLS:-} ]] || needed+=(go)
+for command in "${needed[@]}"; do
   command -v "$command" >/dev/null || refuse "the command $command is needed"
 done
 

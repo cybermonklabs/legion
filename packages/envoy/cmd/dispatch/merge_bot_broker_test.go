@@ -835,14 +835,10 @@ const (
 	brokerScratchPrefix = "GITHUB_MERGE_BOT_SCRATCH"
 )
 
-// scratchProfile is the scratch repository's name of one of Legion's stage and land profiles.
 func scratchProfile(profile string) string {
 	return brokerScratchPrefix + strings.TrimPrefix(profile, brokertokens.MergeBotPrefix)
 }
 
-// holdsRepository is whether the stand-in broker's profile holds repo, as the broker's profiles
-// file holds them: a scratch stage or land profile the scratch repository alone, Legion's stage and
-// land profiles Legion alone, and the checks and label profiles both.
 func holdsRepository(profile, repo string) bool {
 	switch {
 	case strings.HasPrefix(profile, brokerScratchPrefix+"_"):
@@ -898,22 +894,40 @@ func TestMergeBotTakesEachRepositorysOwnProfiles(t *testing.T) {
 		head := fmt.Sprintf("%040d", 7)
 		for _, repo := range []string{brokerBotRepo, brokerScratchRepo} {
 			for _, workflows := range []bool{false, true} {
-				stage, land := brokertokens.GITHUB_MERGE_BOT_STAGE, brokertokens.GITHUB_MERGE_BOT_LAND
+				stage, land, read := brokertokens.GITHUB_MERGE_BOT_STAGE, brokertokens.GITHUB_MERGE_BOT_LAND, brokertokens.GITHUB_MERGE_BOT_LAND
 				if workflows {
 					stage, land = brokertokens.GITHUB_MERGE_BOT_STAGE_WORKFLOWS, brokertokens.GITHUB_MERGE_BOT_LAND_WORKFLOWS
 				}
 				if repo == brokerScratchRepo {
-					stage, land = scratchProfile(stage), scratchProfile(land)
+					stage, land, read = scratchProfile(stage), scratchProfile(land), scratchProfile(read)
 				}
 				access, err := bot.Tokens.StagingAccess(t.Context(), repo, workflows)
 				if got := rig.PlaceholderProfile(access.Token); err != nil || got != stage {
 					t.Fatalf("staging access of %s with workflows %t carries %q, %v; want %s", repo, workflows, got, err, stage)
 				}
-				if _, err := bot.Writes.SquashMerge(t.Context(), repo, 7, head, "", workflows); err != nil {
-					t.Fatalf("merge in %s with workflows %t: %v", repo, workflows, err)
-				}
-				if call, want := github.last(), (brokerCall{what: "PUT /repos/" + repo + "/pulls/7/merge", profile: land}); call != want {
-					t.Fatalf("the merge in %s with workflows %t reached GitHub as %+v; want %+v", repo, workflows, call, want)
+				for _, write := range []struct {
+					what, profile string
+					send          func() error
+				}{
+					{"PUT /repos/" + repo + "/pulls/7/merge", land, func() error {
+						_, err := bot.Writes.SquashMerge(t.Context(), repo, 7, head, "", workflows)
+						return err
+					}},
+					{"PUT /repos/" + repo + "/pulls/8/merge-async", land, func() error {
+						_, err := bot.Writes.MergeStack(t.Context(), repo, 8, head, "", workflows)
+						return err
+					}},
+					{"GET /repos/" + repo + "/pulls/8/merge-async/request-1", read, func() error {
+						_, err := bot.Writes.StackMerge(t.Context(), repo, 8, "request-1")
+						return err
+					}},
+				} {
+					if err := write.send(); err != nil {
+						t.Fatalf("%s with workflows %t: %v", write.what, workflows, err)
+					}
+					if call, want := github.last(), (brokerCall{what: write.what, profile: write.profile}); call != want {
+						t.Fatalf("%s with workflows %t reached GitHub as %+v; want %+v", write.what, workflows, call, want)
+					}
 				}
 			}
 		}
@@ -937,9 +951,6 @@ func TestMergeBotTakesEachRepositorysOwnProfiles(t *testing.T) {
 	}
 }
 
-// brokerGitHubByRepo is a stand-in GitHub that answers a repository read, a merge and a check run
-// only for a token of a profile that holds the repository (holdsRepository), as GitHub answers an
-// installation token scoped to other repositories: 404.
 type brokerGitHubByRepo struct {
 	rig   *accountsession.Rig
 	mu    sync.Mutex
@@ -960,6 +971,10 @@ func (g *brokerGitHubByRepo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case r.Method == http.MethodPut && route == "pulls/7/merge":
 		answer = fmt.Sprintf(`{"sha":"%040d","merged":true}`, 70)
+	case r.Method == http.MethodPut && route == "pulls/8/merge-async":
+		status, answer = http.StatusAccepted, `{"status":"pending","uuid":"request-1"}`
+	case r.Method == http.MethodGet && route == "pulls/8/merge-async/request-1":
+		answer = `{"status":"pending"}`
 	case r.Method != http.MethodGet || route != "":
 		http.NotFound(w, r)
 		return
@@ -1003,6 +1018,18 @@ func TestMergeBotProfilesSetting(t *testing.T) {
 			t.Errorf("acme/widgets's checks profile = %s; want %s for every repository", got, brokertokens.GITHUB_DISPATCH_CHECKS)
 		}
 	})
+	t.Run("a prefix passes where the broker holds the profile names it makes", func(t *testing.T) {
+		for _, prefix := range []string{
+			"A", "GITHUB_MERGE_BOT_SCRATCH", "X9_Y2", strings.Repeat("LONG_", 20) + "PREFIX",
+			"GITHUB__X", "GITHUB_", "_GITHUB", "9X", "github_merge_bot", "github.scratch", "GITHUB-X", "GITHUB X",
+		} {
+			refused := ciphertest.ProfileNameRefused(prefix + "_STAGE")
+			_, err := parseMergeBotProfiles("acme/widgets="+prefix, []string{"acme/widgets"}, true)
+			if (err == nil) != (refused == nil) {
+				t.Errorf("the setting answers %v for the prefix %q; the broker answers %v for its profile %s_STAGE", err, prefix, refused, prefix)
+			}
+		}
+	})
 	for _, row := range []struct {
 		name, profiles, refusal string
 	}{
@@ -1013,6 +1040,7 @@ func TestMergeBotProfilesSetting(t *testing.T) {
 		{name: "empty entry", profiles: "acme/widgets=GITHUB_MERGE_BOT_A,", refusal: `entry "": want owner/name=<prefix>`},
 		{name: "lowercase prefix", profiles: "acme/widgets=github_merge_bot", refusal: `entry "acme/widgets=github_merge_bot": the prefix "github_merge_bot" is not`},
 		{name: "prefix ending in an underscore", profiles: "acme/widgets=GITHUB_MERGE_BOT_", refusal: `the prefix "GITHUB_MERGE_BOT_" is not`},
+		{name: "two underscores in a row", profiles: "acme/widgets=GITHUB__X", refusal: `entry "acme/widgets=GITHUB__X": the prefix "GITHUB__X" is not`},
 		{name: "blank prefix", profiles: "acme/widgets=", refusal: `the prefix "" is not`},
 	} {
 		t.Run(row.name, func(t *testing.T) {

@@ -80,7 +80,7 @@ For a direct `go test $(scripts/nats-server-stamp.sh) -tags natslive ./internal/
 A direct run of a test that starts a container through testcontainers-go, such as `go test $(scripts/nats-server-stamp.sh) -tags natslive ./internal/cipher/natscallout`, sets `TESTCONTAINERS_RYUK_DISABLED=true`, as every Bazel target that starts such a container does: without it the test fails before it reaches Docker (`internal/testbridge`, `RequireReaperOff`).
 GitHub's `ci` job runs the affected `small` Bazel tests, on a pull request and on each of the merge bot's staging pushes, and the deployment runs the full suite, with the tests that need Docker.
 
-The listener's mode-dependent answer-order tests run full walks in `listener_order_norace_test` and its named parts.
+The listener's mode-dependent answer-order tests run full walks in the parts of `listener_order_norace_test`.
 Their race parts run the reduced scopes; `-short` is a developer cut, not the plain CI workload.
 Each worker reuses metric registrations only after the preceding order's work drains, reads real counter deltas, and keeps fresh relay state and absolute gauges for every order.
 Four larger full walks are split by disjoint layout or scope groups into additional top-level plain tests, and `orderSplits` deals the orders of each of the six largest walks to two tests.

@@ -6,7 +6,7 @@
 // visual-guard.ts). What a page cannot stop is a write the server makes while it answers, so this
 // test sends each API read, each sign-in read and each live view those pages make
 // (testdata/visual-shot-reads.json, which a visual row fails without), and reads every statement
-// each one ran through read_only_token_test.go's tracer of a request's statements
+// each one ran through apitest/testserver/read_only_token.go's tracer of a request's statements
 // (markedStatements, writesOf). A write to any table its channel does not allow fails the test, by
 // the read or view and the table. It opens and closes a document's room as a page does too, and
 // holds the room to writing nothing.
@@ -333,7 +333,7 @@ func buildShotCorpus(t *testing.T, handler http.Handler) shotCorpus {
 	}
 	corpus.broadcast = apitest.DecodeBody[apitest.BroadcastResponse](t, sent).ID
 
-	priority := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{
+	priority := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/priorities", map[string]any{
 		"title": "Local testing is one command",
 	}, "alice")
 	if priority.Code != http.StatusCreated && priority.Code != http.StatusOK {

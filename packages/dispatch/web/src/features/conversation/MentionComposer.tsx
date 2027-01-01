@@ -28,6 +28,7 @@ import {
 import {
   ApiError,
   apiErrorMessage,
+  canReadAgain,
   isAnchorMissing,
   isCapExceeded,
   isDecisionBlockInBody,
@@ -1626,11 +1627,16 @@ function ComposerSendStateSection({
       : `${readFailure.words} ${apiErrorMessage(readFailure.error, COMPOSER_WORDS.refused.unanswered)}`;
   const conflictReadRefusal =
     readFailureText === undefined ? null : outline === undefined ? (
-      <QueryError message={readFailureText} onRetry={rereadComment} retrying={false} />
+      <QueryError
+        error={readFailure?.error}
+        message={readFailureText}
+        onRetry={rereadComment}
+        retrying={false}
+      />
     ) : (
       <OutlineRefusal
         message={readFailureText}
-        onRetry={rereadComment}
+        onRetry={canReadAgain(readFailure?.error) ? rereadComment : undefined}
         retryLabel={outline.retry}
         retrying={false}
       />
@@ -1794,7 +1800,10 @@ function OutlineControls({
   const { upload } = homes;
   const targetName = (target: string): string => targetNameOf(target, options, text.sessionShown);
   return (
-    <fieldset className="flex min-w-0 flex-col gap-[3px] border-0 p-0" {...controls.heldFieldset}>
+    <fieldset
+      className="flex min-w-0 flex-col gap-1 border-0 p-0 any-pointer-coarse:gap-2"
+      {...controls.heldFieldset}
+    >
       {outline.target === undefined ? null : (
         <OutlineTargetLine
           clearLabel={outline.cancelReply}

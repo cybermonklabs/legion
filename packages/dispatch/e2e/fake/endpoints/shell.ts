@@ -3,6 +3,7 @@ import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
 import type { Result } from "../../../web/src/api/paths";
 import type { AuthenticatedUser } from "../../../web/src/api/types";
 import { answers, type Endpoint, getEndpoint, singleQuery, UnmodelledQuery } from "../endpoint";
+import { pinnedIssues } from "./issues";
 import { myInbox, myReplies } from "./threads";
 
 export const shellEndpoints: readonly Endpoint[] = [
@@ -53,7 +54,7 @@ export const shellEndpoints: readonly Endpoint[] = [
     "/api/v1/issues",
     (world, ask) => {
       if (singleQuery(ask, "pinned") !== "true") throw new UnmodelledQuery("expected pinned=true");
-      return [...world.pinnedIssues];
+      return pinnedIssues(world);
     },
     ["pinned"]
   ),

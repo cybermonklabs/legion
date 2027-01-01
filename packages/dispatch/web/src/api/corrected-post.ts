@@ -1,5 +1,24 @@
-import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "@legion/contracts";
-import type { ReferencedByRowsV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  Artifact,
+  ArtifactVersionContent,
+  AskThread,
+  AskThreadPage,
+  CommentRead,
+  CommentThreadPage,
+  DispatchEvent,
+  GraphReferences,
+  IssueDetails,
+  IssueReferencesAnswer,
+  MessageRead,
+  MessageThreadPage,
+  MyAnswersResponse,
+  MyRepliesResponse,
+} from "@legion/contracts";
+import type {
+  PageOfPersonNode,
+  ReferencedByRowsV2,
+  SearchResultsV2,
+} from "@legion/contracts/dispatch-api-v2";
 import {
   type Mutation,
   partialMatchKey,
@@ -47,21 +66,6 @@ import {
 import { correctedPostAddresses, rowsOf } from "./event-refresh";
 import type { ReferenceTargetsAnswer } from "./queries";
 import { keepingUnanswered, replaceQueryData } from "./query-client";
-import type {
-  Artifact,
-  ArtifactVersionContent,
-  AskThread,
-  CommentRead,
-  DispatchEvent,
-  GraphReferences,
-  IssueDetails,
-  IssueReferencesAnswer,
-  MessageRead,
-  MyAnswersResponse,
-  MyRepliesResponse,
-  PageOfPersonNode,
-  SearchResultsV2,
-} from "./types";
 import { byViewer } from "./write-events";
 
 type RefusalWrite = (refusal: ApiError, post: CorrectedPost) => ApiError | undefined;

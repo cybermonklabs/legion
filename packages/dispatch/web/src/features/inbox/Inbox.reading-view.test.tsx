@@ -5,6 +5,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { disarm } from "../../__tests__/armed-press";
+import { backdropOf } from "../../__tests__/dialog-backdrop";
 import { jump, onFakeClock } from "../../__tests__/fake-clock";
 import { elementPaint, elementTimingObserver, spyOnRum } from "../../__tests__/first-screen-timing";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -538,9 +539,7 @@ test("Decline to answer returns focus to its opener after a backdrop click in th
     await user.keyboard("{Enter}");
     await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
     const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
-    const backdrop = dialog.parentElement?.previousElementSibling;
-    if (!(backdrop instanceof HTMLElement)) throw new Error("no dialog backdrop");
-    await user.click(backdrop);
+    await user.click(backdropOf(dialog));
 
     expect(dialog).not.toBeInTheDocument();
     expect(opener).toHaveFocus();

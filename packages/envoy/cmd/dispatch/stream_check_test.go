@@ -259,7 +259,7 @@ func TestALostStreamShowsByNameAndItsEventWaitsInTheOutbox(t *testing.T) {
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	waitForStreamHealthAndMetric(t, p, []string{}, 0)
 	waitForStreamCheckSettlement(t, database, key, "issue.created")
-	wantBothIssueStreamCopies(t, js, key, issue.id)
+	wantOneIssueStreamCopy(t, js, key, issue.id)
 	waitForStreamCheckSettlement(t, database, key, "subscription.remove_requested")
 }
 
@@ -288,7 +288,7 @@ func TestAnEventAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	testnats.AwaitStreamDeleteCleanups(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	waitForStreamCheckSettlement(t, database, key, "issue.created")
-	wantBothIssueStreamCopies(t, js, key, issue.id)
+	wantOneIssueStreamCopy(t, js, key, issue.id)
 }
 
 func streamCheckBus(t *testing.T, url string) (*natsgo.Conn, natsgo.JetStreamContext) {
@@ -369,9 +369,9 @@ func waitForStreamCheckSettlement(t *testing.T, database *store.Store, issue, ki
 	return row
 }
 
-func wantBothIssueStreamCopies(t *testing.T, js natsgo.JetStreamContext, key string, id int64) {
+func wantOneIssueStreamCopy(t *testing.T, js natsgo.JetStreamContext, key string, id int64) {
 	t.Helper()
-	forms := contracts.TopicForms(contracts.LegacyDispatchIssueSubject(key, "issue.created"))
+	want := contracts.DispatchIssueSubject("STOP", key, "issue.created")
 	eventID := fmt.Sprintf("dispatch-%d", id)
 	var got []string
 	for _, msg := range readStreamMessagesFrom(t, js, 0) {
@@ -379,9 +379,7 @@ func wantBothIssueStreamCopies(t *testing.T, js natsgo.JetStreamContext, key str
 			got = append(got, msg.subject)
 		}
 	}
-	slices.Sort(got)
-	slices.Sort(forms)
-	if len(forms) != 2 || !slices.Equal(got, forms) {
-		t.Fatalf("issue event %d stored on %v, want exactly one copy on each issue subject %v", id, got, forms)
+	if !slices.Equal(got, []string{want}) {
+		t.Fatalf("issue event %d stored on %v, want exactly one copy, on %s", id, got, want)
 	}
 }

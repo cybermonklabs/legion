@@ -338,10 +338,10 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   {
     kind: "reviewed",
     layers: ["scan"],
-    name: "project-finished",
-    path: (seed) => `/projects/${seed.project}/finished`,
-    pattern: "/projects/:key/finished",
-    ready: (page) => [page.getByRole("table", { exact: true, name: "Finished issues" })],
+    name: "project-done",
+    path: (seed) => `/projects/${seed.project}/issues?view=done`,
+    pattern: "/projects/:key/issues",
+    ready: (page) => [page.getByRole("table", { exact: true, name: "Done issues table" })],
   },
   {
     kind: "reviewed",
@@ -414,6 +414,14 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     reason:
       "It redirects to /projects/:key/issues, which the project-issues entry already reviews " +
       "(e2e/pipeline.e2e.ts).",
+  },
+  {
+    kind: "excluded",
+    name: "project-finished",
+    pattern: "/projects/:key/finished",
+    reason:
+      "It redirects to /projects/:key/issues?view=done, which the project-done entry already " +
+      "reviews (e2e/steps.e2e.ts).",
   },
   {
     kind: "excluded",

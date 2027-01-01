@@ -32,34 +32,35 @@ func (b *mailbox) judgesMove(v copies.Viewer, now int64) {
 		return
 	}
 	var known []native.TransferLoss
-	known, b.moveJudged = b.move.lossesKnownTo(v, b.numbers.MoveLost)
+	known, b.moveWaits = b.move.lossesKnownTo(v, b.numbers.MoveLost)
+	b.moveJudged = b.moveWaits == ""
 	for _, loss := range known {
-		b.loses(mailrules.Gap{Since: loss.Since.UnixMilli(), OpenStart: loss.OpenStart}, nil)
+		b.loses(mailrules.Gap{Since: max(loss.Since.UnixMilli(), 1), OpenStart: loss.OpenStart}, nil)
 	}
 }
 
-func (r moveRecord) lossesKnownTo(v copies.Viewer, move uint64) (known []native.TransferLoss, judged bool) {
+func (r moveRecord) lossesKnownTo(v copies.Viewer, move uint64) (known []native.TransferLoss, waits string) {
 	switch {
 	case r.state != moveClosed:
-		return nil, false
+		return nil, unreadMoves
 	case r.change != move:
-		return nil, true
+		return nil, ""
 	}
 	for _, loss := range r.lost {
 		answer := visible.Whole
 		if loss.AccessFacts != nil {
 			facts, err := session.ReadRecordedFacts(loss.AccessFacts)
 			if err != nil {
-				return nil, false
+				return nil, unreadMoves
 			}
 			answer, _ = visible.JudgeRecorded(v.Reader, v.Private, facts)
 		}
 		switch answer {
 		case visible.NotNow:
-			return nil, false
+			return nil, unreadPrivate
 		case visible.Whole, visible.Cut:
 			known = append(known, loss)
 		}
 	}
-	return known, true
+	return known, ""
 }
