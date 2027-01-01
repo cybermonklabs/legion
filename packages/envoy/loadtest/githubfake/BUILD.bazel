@@ -12,6 +12,7 @@ go_library(
         "routes.go",
         "runs.go",
         "sample.go",
+        "shape.go",
     ],
     embedsrcs = ["github-latency.json"],
     importpath = "github.com/sjawhar/envoy/loadtest/githubfake",

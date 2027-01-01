@@ -73,9 +73,12 @@ It counts every request by endpoint class and token class (%s, %s, %s, %s, %s), 
 installation's charged points by counter (core, graphql) and hour, and GraphQL pricing coverage
 (graphql_pricing: table_sha256, priced by kind, unpriced by query SHA-256), and serves them as JSON at
 %s, which loadgen run -github-fake reads at the window's start and end into
-github-fake.json. It logs to standard error the address it listens on, its latency, each
-installation and the heads it read, then one line for each request it has no route for, each
-limit switch and each making of the heads' CI. It counts no request to %s or %s.
+github-fake.json. It logs to standard error the address it listens on, its latency and how many
+installations, repositories and heads it holds, then one line for each request it cannot answer,
+each limit switch and each making of the heads' CI. The line for a request it cannot answer holds
+the method, the path's shape and the status: the shape keeps the fixed words of GitHub's API and has
+a placeholder for each other part. For a GraphQL query it adds what the fake cannot read or answer,
+at which byte, and the query's SHA-256. It counts no request to %s or %s.
 
 cluster.sh up --github-fake sample|0 --github-fake-image <ref> runs it as the Deployment and Service
 github-fake of the loadtest image, reading the copy's database, and results-load.sh runs it beside
@@ -114,20 +117,20 @@ type Command struct {
 // It refuses invalid arguments, unreadable inputs and invalid or duplicate cost entries.
 func (f *Flags) Command(ctx context.Context) (Command, error) {
 	if f.set.NArg() > 0 {
-		return Command{}, fmt.Errorf("github-fake takes no arguments, and was given %q", f.set.Args())
+		return Command{}, fmt.Errorf("github-fake takes no arguments, and was given %d", f.set.NArg())
 	}
 	latency := Latency(*f.latency)
 	if latency != LatencySample && latency != LatencyNone {
 		return Command{}, fmt.Errorf("-latency %q: want %s or %s", *f.latency, LatencySample, LatencyNone)
 	}
 	var repositories []string
-	for _, repository := range strings.Split(*f.repos, ",") {
+	for i, repository := range strings.Split(*f.repos, ",") {
 		repository = strings.TrimSpace(repository)
 		if repository == "" {
 			continue
 		}
-		if _, err := ownerOf(repository); err != nil {
-			return Command{}, fmt.Errorf("-repos: %w", err)
+		if _, ok := ownerOf(repository); !ok {
+			return Command{}, fmt.Errorf("-repos: entry %d is not owner/name", i+1)
 		}
 		repositories = append(repositories, repository)
 	}
@@ -207,11 +210,12 @@ func Serve(ctx context.Context, command Command, log io.Writer) error {
 	if err != nil {
 		return err
 	}
-	var installations []string
+	repositories := 0
 	for _, held := range fake.installations {
-		installations = append(installations, held.label+"="+held.owner)
+		repositories += len(held.repositories)
 	}
-	_, _ = fmt.Fprintf(log, "githubfake: listening on %s, latency %s, installations %s, heads %d\n", listener.Addr(), command.Options.Latency, strings.Join(installations, " "), len(command.Options.Heads))
+	_, _ = fmt.Fprintf(log, "githubfake: listening on %s, latency %s, installations %d, repositories %d, heads %d\n",
+		listener.Addr(), command.Options.Latency, len(fake.installations), repositories, len(command.Options.Heads))
 	server := &http.Server{Handler: fake, ReadHeaderTimeout: 10 * time.Second}
 	stopped := make(chan error, 1)
 	go func() {
