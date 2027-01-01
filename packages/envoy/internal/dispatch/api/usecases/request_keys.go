@@ -45,7 +45,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 	run := apiplatform.Of(s.Server).Slowed(handler)
 	base := mounted.Keyed()
 	if missing := mounted.HidesRow; missing != nil {
-		base.ReadsRow = func(w http.ResponseWriter, r *http.Request) bool {
+		base.ServesKept = func(w http.ResponseWriter, r *http.Request, _ core.HeldRequestKey) bool {
 			// The request's viewer was read before the key was claimed, so access that ended since would
 			// still pass: a repeat reads the caller's access again before it shows the kept answer.
 			ctx, _, err := core.SnapshotViewerOf(r.Context(), s.Deps.Store.Pool)
@@ -218,7 +218,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		}
 		requestkit.Of(s.Server).SettleRequestKey(detached, r, claim, answer, core.KeySettlement{
 			KeepsAnswer:             keepsAnswer && !dropsAnswer.Load() && (!releasesRefusals || answer.FinalStatus()/100 != 4),
-			AnsweredBeforeReadCheck: route.ReadsRow != nil && !readChecked.Load() || hidesPathTarget(r),
+			AnsweredBeforeReadCheck: route.ServesKept != nil && !readChecked.Load() || hidesPathTarget(r),
 			OutsideMayStand:         outsideMayStand.Load(),
 		})
 		if named && !keepsSteps {
@@ -418,7 +418,7 @@ func (s *Server) answerHeldKey(
 		}
 	}
 	tellsOfRow := state == core.KeyRecovered || state == core.KeyCommitted || state == core.KeyAnswered && !held.AnsweredBeforeReadCheck
-	if tellsOfRow && route.ReadsRow != nil && !route.ReadsRow(w, r) {
+	if tellsOfRow && route.ServesKept != nil && !route.ServesKept(w, r, held) {
 		held.NoteChargedSession(r.Context())
 		return true
 	}

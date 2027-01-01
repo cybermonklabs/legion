@@ -53,10 +53,10 @@ type KeyedRoute struct {
 	Replay  KeyedReplay `json:"-" dispatch:"private"`
 	Resumes bool        `json:"-" dispatch:"private"`
 	// A mode with its own replay must reach its handler to check current authority.
-	Unkeyed                bool                                                             `json:"-" dispatch:"private"`
-	Refuse                 func(http.ResponseWriter, *http.Request, error, json.RawMessage) `json:"-" dispatch:"private"`
-	Reread                 keyedReread                                                      `json:"-" dispatch:"private"`
-	ReadsRow               func(w http.ResponseWriter, r *http.Request) bool                `json:"-" dispatch:"private"`
+	Unkeyed                bool                                                                   `json:"-" dispatch:"private"`
+	Refuse                 func(http.ResponseWriter, *http.Request, error, json.RawMessage)       `json:"-" dispatch:"private"`
+	Reread                 keyedReread                                                            `json:"-" dispatch:"private"`
+	ServesKept             func(w http.ResponseWriter, r *http.Request, held HeldRequestKey) bool `json:"-" dispatch:"private"`
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) ([]byte, bool)
 	withholdsStoredSuccess func(*http.Request, []byte) (bool, error)
 	ReplayBeforeClaim      func(http.ResponseWriter, *http.Request, string, string, string) bool `json:"-" dispatch:"private"`
@@ -77,6 +77,13 @@ func (row RouteRow) Keyed() KeyedRoute {
 // commit mark and no recovery point; any other kept 4xx stays.
 func (row RouteRow) ReleasesRefusals() bool {
 	return row.WithholdsStoredSuccess != nil
+}
+
+// JudgingKeptSuccess is route with judge deciding who gets a kept success and what, as a row's
+// AuthorizeStoredSuccess does.
+func (route KeyedRoute) JudgingKeptSuccess(judge func(http.ResponseWriter, *http.Request, []byte) ([]byte, bool)) KeyedRoute {
+	route.authorizeStoredSuccess = judge
+	return route
 }
 
 // JudgesStoredSuccess is whether the route itself decides who gets this kept success.

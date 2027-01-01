@@ -97,10 +97,7 @@ func TestCheckInReminderRestartsWriteAdvice(t *testing.T) {
 
 	for hour := 1; hour <= 8; hour++ {
 		clock.Advance(time.Hour)
-		response := f.Request(t, http.MethodPost, path+"/check-in/reminders", map[string]any{"check_in_id": checkIn}, session)
-		if response.Code != http.StatusCreated {
-			t.Fatalf("record reminder %d: status=%d body=%s", hour, response.Code, response.Body.String())
-		}
+		recordCheckInReminder(t, f, path, checkIn, session)
 		post(session, thread, fmt.Sprintf("Answer %d", hour), 1)
 		if hour <= 6 {
 			post(other, thread, fmt.Sprintf("Second agent's post %d", hour), hour)
@@ -139,9 +136,9 @@ func TestWriteAdviceAfterCheckInReminder(t *testing.T) {
 				f.Write(t, http.MethodPost, "/api/v1/issues/"+f.Issue+"/claim", map[string]any{}, session)
 			}
 			thread := f.Write(t, http.MethodPost, path+"/comments", map[string]any{"body": "Report here every hour."}, "alice")
-			checkIn := f.Write(t, http.MethodPut, path+"/check-in", map[string]any{
+			checkIn := writeCheckIn(t, f, path, map[string]any{
 				"thread_id": thread, "session_id": session, "interval_hours": 1,
-			}, "alice")
+			})
 			post := func(issue, actor, body, replyTo string, want int) {
 				t.Helper()
 				input := map[string]any{"body": body}
@@ -157,10 +154,7 @@ func TestWriteAdviceAfterCheckInReminder(t *testing.T) {
 			remind := func() {
 				t.Helper()
 				clock.Advance(time.Hour)
-				response := f.Request(t, http.MethodPost, path+"/check-in/reminders", map[string]any{"check_in_id": checkIn}, session)
-				if response.Code != http.StatusCreated {
-					t.Fatalf("record a reminder: status=%d body=%s", response.Code, response.Body.String())
-				}
+				recordCheckInReminder(t, f, path, checkIn, session)
 			}
 
 			post(f.Issue, session, "Posted before the reminder.", "", 1)
@@ -172,9 +166,9 @@ func TestWriteAdviceAfterCheckInReminder(t *testing.T) {
 				secondIssue = testserver.CreateAdviceIssue(t, f.Handler, "ANS", "A separate issue", nil).Key
 				otherPath := "/api/v2/issues/" + secondIssue
 				otherThread := f.Write(t, http.MethodPost, otherPath+"/comments", map[string]any{"body": "Report on this issue."}, "alice")
-				f.Write(t, http.MethodPut, otherPath+"/check-in", map[string]any{
+				writeCheckIn(t, f, otherPath, map[string]any{
 					"thread_id": otherThread, "session_id": other, "interval_hours": 1,
-				}, "alice")
+				})
 				post(secondIssue, session, "Posted on the separate issue.", "", 1)
 			}
 			remind()
@@ -203,7 +197,7 @@ func TestWriteAdviceAfterCheckInReminder(t *testing.T) {
 						ID        string `json:"id"`
 						SessionID string `json:"session_id"`
 					} `json:"check_in"`
-				}](t, f.Request(t, http.MethodGet, path+"/check-in", nil, "alice"))
+				}](t, f.Request(t, http.MethodGet, path+"?include=check_in", nil, "alice"))
 				if view.CheckIn.ID != checkIn || view.CheckIn.SessionID != other {
 					t.Fatalf("after takeover: check-in %+v, want %s assigned to %s", view.CheckIn, checkIn, other)
 				}
@@ -211,15 +205,46 @@ func TestWriteAdviceAfterCheckInReminder(t *testing.T) {
 				post(f.Issue, session, "The former recipient posted after takeover.", "", 2)
 			case "moved away and back":
 				elsewhere := f.Write(t, http.MethodPost, path+"/comments", map[string]any{"body": "Move the check-in here."}, "alice")
-				moved := f.Write(t, http.MethodPut, path+"/check-in", map[string]any{"thread_id": elsewhere, "session_id": other}, "alice")
+				moved := writeCheckIn(t, f, path, map[string]any{"thread_id": elsewhere, "session_id": other})
 				clock.Advance(time.Hour)
-				f.Write(t, http.MethodPost, path+"/check-in/reminders", map[string]any{"check_in_id": moved}, other)
-				checkIn = f.Write(t, http.MethodPut, path+"/check-in", map[string]any{"thread_id": thread, "session_id": session}, "alice")
+				recordCheckInReminder(t, f, path, moved, other)
+				checkIn = writeCheckIn(t, f, path, map[string]any{"thread_id": thread, "session_id": session})
 				f.Write(t, http.MethodPost, path+"/comments", map[string]any{"body": "Keep reporting in the original thread."}, "alice")
 				post(f.Issue, session, "Posted before the reminder in the original thread.", "", 1)
 				remind()
 				post(f.Issue, session, "Answered the reminder after the move back.", thread, 1)
 			}
 		})
+	}
+}
+
+type checkInRead struct {
+	CheckIn *struct {
+		ID        string  `json:"id"`
+		NextDueAt *string `json:"next_due_at"`
+	} `json:"check_in"`
+}
+
+func writeCheckIn(t *testing.T, f *testserver.AnswersFixture, path string, input map[string]any) string {
+	t.Helper()
+	response := f.Request(t, http.MethodPatch, path, map[string]any{"check_in": input}, "alice")
+	written := apitest.DecodeBody[checkInRead](t, response)
+	if response.Code != http.StatusOK || written.CheckIn == nil || written.CheckIn.ID == "" {
+		t.Fatalf("write the check-in of %s with %v: status=%d body=%s, want 200 and the check-in", path, input, response.Code, response.Body.String())
+	}
+	return written.CheckIn.ID
+}
+
+func recordCheckInReminder(t *testing.T, f *testserver.AnswersFixture, path, checkIn, session string) {
+	t.Helper()
+	read := apitest.DecodeBody[checkInRead](t, f.Request(t, http.MethodGet, path+"?include=check_in", nil, "alice"))
+	if read.CheckIn == nil || read.CheckIn.ID != checkIn || read.CheckIn.NextDueAt == nil {
+		t.Fatalf("read the check-in of %s: %+v, want %s with a due time", path, read.CheckIn, checkIn)
+	}
+	response := f.Request(t, http.MethodPatch, path, map[string]any{
+		"check_in_reminder": map[string]any{"check_in_id": checkIn, "due_at": *read.CheckIn.NextDueAt},
+	}, session)
+	if response.Code != http.StatusOK {
+		t.Fatalf("record a reminder of %s for %s: status=%d body=%s, want 200", checkIn, session, response.Code, response.Body.String())
 	}
 }

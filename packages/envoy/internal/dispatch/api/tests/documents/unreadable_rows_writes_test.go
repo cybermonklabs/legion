@@ -476,7 +476,6 @@ func TestEachHandlerOfARouteThatHidesRowsAsksForTheRowWithNoGateBeforeIt(t *test
 	writes = append(writes, blankEdit,
 		seeds.As("PUT /api/v2/comments/{id}/state open", "of a comment that is open already", seeds.Comment("A remark that is open already.")),
 		seeds.As("PUT /api/v2/comments/{id}/state accepted", "of a suggestion accepted already", seeds.AcceptedSuggestion("echo")))
-	writes = append(writes, seeds.CheckInWrites()...)
 	rows := seeds.Seed(writes, private)
 	rig.MakePrivate(t)
 	by := newUnreadableRowCallers(t, rig, issuer)
@@ -505,13 +504,39 @@ func TestEachHandlerOfARouteThatHidesRowsAsksForTheRowWithNoGateBeforeIt(t *test
 	}
 }
 
+// TestEachWriteOfACheckInAsksForItsIssueWithNoGateBeforeIt checks that the handler of a check-in's
+// write, a part of its issue's PATCH, answers an issue its caller may not read as it answers a key
+// that no issue holds, with no gate in front of it.
+func TestEachWriteOfACheckInAsksForItsIssueWithNoGateBeforeIt(t *testing.T) {
+	t.Parallel()
+	issuer := apitest.NewServiceTokenIssuer(t)
+	rig, seeds := newUnreadableRowSeeds(t, issuer)
+	writes := seeds.CheckInWrites()
+	rows := seeds.Seed(writes, seeds.Place(apitest.PrivateTestProject))
+	rig.MakePrivate(t)
+	by := newUnreadableRowCallers(t, rig, issuer)
+	chains := http.NewServeMux()
+	for _, route := range api.ServerRoutesForTest(rig.Served) {
+		if route.Method == http.MethodPatch && route.Pattern == "/api/v2/issues/{key}" {
+			chains.Handle(route.Method+" "+route.Pattern, rig.HandlerWithNoGate(t, route))
+		}
+	}
+	sender := &testserver.UnreadableRowSender{Rig: rig, Chains: chains, Missing: apitest.PrivateTestProject + "-999999"}
+	for index, write := range writes {
+		t.Run(write.Route, func(t *testing.T) {
+			for _, caller := range []apitest.UnreadableRowCaller{by.browser, by.personalToken} {
+				sender.Pair(t, caller, write, "a request that no gate before the handler holds", write.Body, rows[index])
+			}
+		})
+	}
+}
+
 func TestAKeyedSuccessOfEveryRouteThatHidesRowsIsKeptAsMadeAfterItsReadCheck(t *testing.T) {
 	t.Parallel()
 	rig, seeds := newUnreadableRowSeeds(t, apitest.NewServiceTokenIssuer(t))
 	place := seeds.Place(apitest.BrokerTestProject)
 	sent := seeds.RouteWrites()
 	sent = append(sent, seeds.As("PUT /api/v2/comments/{id}/state open", "of a comment that is open already", seeds.Comment("A remark opened again under a key.")))
-	sent = append(sent, seeds.CheckInWrites()...)
 	writes := map[string][]testserver.UnreadableRowWrite{}
 	for _, write := range sent {
 		name := write.Method + " " + write.Path

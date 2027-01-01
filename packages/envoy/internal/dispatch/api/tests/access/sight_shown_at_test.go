@@ -188,7 +188,7 @@ var sightShownAt = map[string]string{
 	"planted92plan":                                 "GET /api/v2/going-runs/{id}/plan",
 	"planted92planrow":                              "GET /api/v2/going-runs/{id}/plan",
 	"planted92run":                                  "GET /api/v2/going-runs/{id}",
-	sightCheckInWord:                                sightCheckInList,
+	sightCheckInWord:                                "GET /api/v2/issues/{key}",
 	"the address of HIDDEN's Legion daemon":         "GET /api/v1/projects/{key}/legion/daemon",
 	"the head commit of its pull request in a visible repository": "GET /api/v2/issues/{key}/checks",
 	"the head commit of that pull request":                        "GET /api/v2/issues/{key}/checks",
