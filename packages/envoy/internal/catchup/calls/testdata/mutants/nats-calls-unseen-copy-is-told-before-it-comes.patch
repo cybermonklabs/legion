@@ -1,0 +1,14 @@
+# nats-calls-unseen-copy-is-told-before-it-comes: a page that gives an unseen copy itself tells it as lost.
+# package: ./internal/catchup/calls/
+# must fail: TestAnUnseenCopyIsToldOnlyByAPageThatBeginsAboveIt/below_the_copy
+--- a/packages/envoy/internal/catchup/calls/page.go
++++ b/packages/envoy/internal/catchup/calls/page.go
+@@ -128,7 +128,7 @@
+ 		b.from = b.behind(got.entry, b.from)
+ 	}
+ 	for _, number := range mailrules.UnseenLosses(b.numbers, b.at.Session, v.Reader.Session) {
+-		if number <= b.from.Seq {
++		if number != 0 {
+ 			since, open := mailrules.LostGapStart(now, nil)
+ 			b.loses(mailrules.Gap{LastLost: number, Since: since, OpenStart: open}, nil)
+ 			b.losses[len(b.losses)-1].Unseen = true

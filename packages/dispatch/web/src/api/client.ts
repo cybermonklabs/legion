@@ -543,7 +543,11 @@ export function isRetryableQueryError(error: unknown): boolean {
   );
 }
 
-const BUSY_CODES: ReadonlySet<string> = new Set(["DATABASE_BUSY", "REQUEST_TIMEOUT"]);
+const BUSY_CODES: ReadonlySet<string> = new Set([
+  "DATABASE_BUSY",
+  "REQUEST_BODIES_BUSY",
+  "REQUEST_TIMEOUT",
+]);
 const ENDED_ROUTE_CODES: ReadonlySet<string> = new Set(["API_V1_ENDED", "API_ROUTE_ENDED"]);
 
 export function busyRetryAfterMs(error: unknown): number | undefined {

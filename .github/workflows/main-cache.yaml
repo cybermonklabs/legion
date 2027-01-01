@@ -543,7 +543,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/dispatch-graph
           key: ${{ env.LEGION_GRAPH_KEY }}${{ env.LEGION_BASE_SHA }}
-          restore-keys: ${{ env.LEGION_GRAPH_KEY }}
+          restore-keys: ${{ env.LEGION_GRAPH_KEYS }}
 
       - name: Select affected targets with bazel-diff
         id: affected

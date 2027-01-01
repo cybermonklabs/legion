@@ -133,6 +133,7 @@ type RouteDecl struct {
 	// bytes to pass the kept answer through, or a cut of them. Where it returns false it has written the answer itself,
 	// and the bytes are ignored.
 	AuthorizeStoredSuccess func(*Server, http.ResponseWriter, *http.Request, []byte) ([]byte, bool)
+	WithholdsStoredSuccess func(*Server, *http.Request, []byte) (bool, error)
 
 	StatusChangeForm   bool
 	RefusesClosedOwner bool
