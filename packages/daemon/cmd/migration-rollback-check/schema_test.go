@@ -358,7 +358,9 @@ func TestAnIndexInASchemaOtherThanPublicRefusesBeforeTheReplay(t *testing.T) {
 // named for the daemon's role that someone made outside the migrations, and there it hides the
 // previous release's. So it refuses with its finding, which a record can accept after an audit. The
 // controls pass: a table and a view of a new name, a table that names public, a temporary table, a
-// table of a name that the previous release dropped, and one of a name it renamed a table from.
+// table of a name that the previous release dropped, one of a name it renamed a table from, and one of
+// the name of an index that it created on a temporary table, which PostgreSQL finds first for a table
+// named with no schema.
 // For each other statement kind that previousNames reads, a name that it leaves in public refuses, and
 // the control passes: the same kind in another schema, the old name of a rename, a name moved out of
 // public, and a dropped type or domain. A DROP of a type or domain in another schema keeps the one in
@@ -441,7 +443,9 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		"drop table shelf;\n" +
 		"create table public.named_public (id integer);\n" +
 		"create table dropped_by_name (id integer);\n" +
-		"drop table public.dropped_by_name;\n"
+		"drop table public.dropped_by_name;\n" +
+		"create temp table scratch_rows (id integer);\n" +
+		"create index scratch_by_id on scratch_rows (id);\n"
 	const view = "create view claims as select token from public.claims where false;"
 	const table = "create table if not exists claims (token text);"
 	const plain = "create table claims (token text);"
@@ -514,6 +518,7 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		{"control: a table of the name of a renamed index whose table was dropped", "create table shelf_by_id (id integer);", nil, nil},
 		refuses("a table that takes the name of a table created as public.name", "CREATE", "named_public", "create table named_public (id integer);"),
 		{"control: a table of the name of a table dropped as public.name", "create table dropped_by_name (id integer);", nil, nil},
+		{"control: a table of the name of an index on a temporary table", "create table scratch_by_id (id integer);", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := maps.Clone(claimsReader)
@@ -625,21 +630,22 @@ func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *te
 // index that one string of the source creates and then drops, since the daemon can stop between the
 // two, that of an index that one string creates on a table in another schema and then moves to public
 // with its table, also where another string first creates an index of that name on another table, or
-// that another string moves, and the name that a string creates after another statement, such as a
-// DROP or a LOCK, and the names in the other forms that a string can take: an
-// upper-case CREATE after white space, a + of constants, a CREATE in public, an ALTER ... RENAME TO,
-// and an ALTER ... SET SCHEMA public. A statement in another form that gives such a name in public
-// refuses with its finding too, a CREATE TABLE in public or a CREATE INDEX: on a database where the
-// previous daemon has not run yet, such as a fresh one, the name is free, so the statement succeeds,
-// and the daemon then runs without its index. The controls pass: a hash index of a new name, a table of
-// a new name, one of a name that the source only drops, one of a name that only a test file of the
-// source creates, one of a name that only a Go file under testdata creates, or only a Go file whose own
-// name starts with _ or with a dot, which the go tool ignores, one of the name that the rename takes
-// away, one of a name that a string creates in another schema or as a temporary table, and one of a
-// name in a string that does not parse, which the check cannot read. So does a file that the go tool
-// ignores and that is not Go: one under testdata, or under a directory whose name starts with _ or with
-// a dot. A previous daemon with no Go source, with only a test file, or with only a Go file under
-// testdata, fails the check, which then cannot read these names.
+// that another string moves, and the name that a string creates after another statement, such as a DROP
+// or a LOCK, and the names in the other forms that a string can take: an upper-case CREATE after white
+// space, a + of constants, a CREATE in public, an ALTER ... RENAME TO, and an ALTER ... SET SCHEMA
+// public. A statement in another form that gives such a name in public refuses with its finding too, a
+// CREATE TABLE in public or a CREATE INDEX: on a database where the previous daemon has not run yet,
+// such as a fresh one, the name is free, so the statement succeeds, and the daemon then runs without
+// its index. The controls pass: a hash index of a new name, and one of the name of an index that the
+// previous daemon builds on a temporary table that the migration creates, a table of a new name, one of
+// a name that the source only drops, one of a name that only a test file of the source creates, one of
+// a name that only a Go file under testdata creates, or only a Go file whose own name starts with _ or
+// with a dot, which the go tool ignores, one of the name that the rename takes away, one of a name that
+// a string creates in another schema, as a temporary table or as an index on one, and one of a name in
+// a string that does not parse, which the check cannot read. So does a file that the go tool ignores
+// and that is not Go: one under testdata, or under a directory whose name starts with _ or with a dot.
+// A previous daemon with no Go source, with only a test file, or with only a Go file under testdata,
+// fails the check, which then cannot read these names.
 func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 	const previous = daemon + "/internal/store/migrations/20260101000000_previous.up.sql"
 	const source = "package store\n\n" +
@@ -674,6 +680,7 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 	const locked = "create table claims_locked (id integer);"
 	const inPublic = "create table public.claims_architect (id integer);"
 	const hashIndex = "create index claims_architect on claims using hash (token);"
+	const scratchIndex = "create temp table claims_scratch (token text);\ncreate index claims_architect on claims_scratch using hash (token);"
 	const split = "create table claims_split_token (id integer);"
 	table := func(name string) string { return "create table " + name + " (id integer);" }
 	refuses := func(name string) []refusal { return []refusal{{"CREATE", table(name), takesName(name)}} }
@@ -702,6 +709,7 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 		{"a table in public of the name of an index that the previous daemon builds", inPublic, true, []refusal{{"CREATE", inPublic, takesRunTimeName("claims_architect")}}, "", nil},
 		{"a hash index of the name of an index that the previous daemon builds", hashIndex, true, []refusal{{"INDEX", hashIndex, takesRunTimeName("claims_architect")}}, "", nil},
 		{"control: a hash index of a new name", "create index claims_other on claims using hash (token);", true, nil, "", nil},
+		{"control: a hash index of the name of an index that the previous daemon builds, on a temporary table", scratchIndex, true, nil, "", nil},
 		{"a table of the name that an upper-case CREATE after white space gives", table("claims_spaced"), true, refuses("claims_spaced"), "", spaced},
 		{"a table of the name in a + of constants", table("claims_joined"), true, refuses("claims_joined"), "", joined},
 		{"a table of a name that a string creates in public", table("claims_public"), true, refuses("claims_public"), "",
@@ -714,6 +722,8 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 			form("const elsewhere = `create table side.claims_side (id integer)`")},
 		{"control: a table of the name of a temporary table", table("claims_temporary"), true, nil, "",
 			form("const temporary = `create temp table claims_temporary (id integer)`")},
+		{"control: a table of the name of an index on a temporary table", table("claims_scratch_token"), true, nil, "",
+			form("const scratch = `create temporary table claims_scratch (token text); create index claims_scratch_token on claims_scratch (token)`")},
 		{"control: a table of a name in a string that does not parse", table("claims_template"), true, nil, "",
 			form("const template = `create index claims_template on claims ({{.Column}})`")},
 		{"control: a table of a new name", "create table probe_rows (id integer);", true, nil, "", nil},
