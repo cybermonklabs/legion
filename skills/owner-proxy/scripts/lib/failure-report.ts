@@ -92,7 +92,7 @@ export async function deliverFailure(
   send: (
     delivery: ReportDelivery,
     reserveReplacement?: () => boolean
-  ) => Promise<string | FailureReceipt | void>,
+  ) => Promise<string | FailureReceipt | undefined>,
   previous?: ReportProgress
 ): Promise<ReportAttempt> {
   const destination = previous?.destination ?? config.report_to;
