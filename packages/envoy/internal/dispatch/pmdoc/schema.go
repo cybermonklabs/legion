@@ -197,7 +197,7 @@ func validateAttributeSchema(typeName, name string, attr BlockAttributeSchema) e
 		if !linkKindPattern.MatchString(name) {
 			return fmt.Errorf("type %q attribute %q is a block[] attribute, whose name is the kind of the links it makes and must match %s", typeName, name, linkKindPattern)
 		}
-		if slices.Contains(blockwire.GraphEdgeKinds, name) {
+		if !blockwire.NamesBlockEdges(name) {
 			return fmt.Errorf("type %q attribute %q is a block[] attribute named after a structural edge kind (%s)", typeName, name, strings.Join(blockwire.GraphEdgeKinds, ", "))
 		}
 	} else if attr.Targets != nil {
