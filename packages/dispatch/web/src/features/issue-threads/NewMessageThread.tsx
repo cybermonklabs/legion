@@ -1,5 +1,5 @@
 import type { Message, MessageDeliveryMode } from "@legion/contracts";
-import { Listbox, ListboxOption, PaletteScope } from "@legion/design/ui";
+import { Listbox, ListboxOption, PaletteScope, useListbox } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useState } from "react";
 import { issueCollaboratorsQuery } from "../../api/queries";
@@ -30,7 +30,6 @@ export function NewMessageThread({
   const live = useAgentRows();
   const collaborators = useQuery({ ...issueCollaboratorsQuery(issueKey), ...EVENT_FRESH });
   const [chosen, setChosen] = useState<string>();
-  const [filter, setFilter] = useState("");
   const listId = useId();
   const settled = !live.isPending && !collaborators.isPending;
   const parties = useMemo((): readonly Party[] => {
@@ -47,7 +46,19 @@ export function NewMessageThread({
     ];
   }, [collaborators.data, live.agents, live.current, settled, text]);
   const party = parties.find((one) => one.option.target === chosen);
-  const needle = filter.trim().toLocaleLowerCase();
+  const rowId = (target: string) => `${listId}-${target}`;
+  const list = useListbox({
+    labelOf: (target) => {
+      const option = parties.find((one) => one.option.target === target)?.option;
+      return option === undefined ? target : `${option.title}\n${option.detail}`;
+    },
+    normalize: (words) => words.toLocaleLowerCase(),
+    onMark: (target) =>
+      document.getElementById(rowId(target))?.scrollIntoView({ block: "nearest" }),
+    onPick: setChosen,
+    options: parties.map((one) => one.option.target),
+    startOn: null,
+  });
 
   return (
     <div className="flex min-w-0 flex-col gap-3" data-new-thread="">
@@ -61,13 +72,19 @@ export function NewMessageThread({
         </span>
         <SearchBox
           className="w-full"
-          combobox={{ controls: listId, expanded: true }}
+          combobox={{
+            activeId: list.active === undefined ? undefined : rowId(list.active),
+            controls: listId,
+            expanded: true,
+          }}
           label={MESSAGE_WORDS.agent_filter}
           maxLength={null}
-          onChange={setFilter}
+          onBlur={() => list.setActive(null)}
+          onChange={list.search}
+          onKeyDown={list.keys}
           placeholder={MESSAGE_WORDS.agent_filter}
           size="compact"
-          value={filter}
+          value={list.query}
         />
         <PaletteScope name="page">
           <Listbox
@@ -76,16 +93,12 @@ export function NewMessageThread({
             id={listId}
           >
             {parties
-              .filter(
-                ({ option }) =>
-                  needle === "" ||
-                  option.title.toLocaleLowerCase().includes(needle) ||
-                  option.detail.toLocaleLowerCase().includes(needle)
-              )
+              .filter(({ option }) => list.visible.includes(option.target))
               .map(({ option }) => (
                 <ListboxOption
-                  active={false}
+                  active={option.target === list.active}
                   data-thread-party={option.target}
+                  id={rowId(option.target)}
                   key={option.target}
                   mark="check"
                   onClick={() => setChosen(option.target)}

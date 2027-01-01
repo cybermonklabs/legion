@@ -14,7 +14,7 @@ function Fruit({
 }: {
   creates?: boolean;
   options?: readonly string[];
-  startOn?: string;
+  startOn?: string | null;
   startQuery?: string;
   taken?: ListboxKeys;
 }) {
@@ -82,6 +82,13 @@ test("with no row marked, ArrowDown marks the first and ArrowUp the last, and En
   fireEvent.click(screen.getByRole("button", { name: "Unmark" }));
   press("ArrowDown");
   expect(says("Marked")).toBe("Apple");
+});
+
+test("a list that starts on no row marks none until words or an arrow mark one", () => {
+  render(<Fruit startOn={null} />);
+  expect(says("Marked")).toBe("");
+  type("an");
+  expect(says("Marked")).toBe("Banana");
 });
 
 test("words keep the rows that hold them, and mark the first", () => {

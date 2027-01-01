@@ -43,7 +43,7 @@ function useMarkedRow(
   { hold = true, marksFirst = true, onMark, onPick, rows }: UseListboxRowsOptions,
   marking: {
     readonly kept: (marked: string) => string | undefined;
-    readonly startOn?: string | undefined;
+    readonly startOn?: string | null | undefined;
     readonly waits: boolean;
   }
 ): ListboxRowsState {
@@ -93,7 +93,7 @@ export interface UseListboxOptions {
   readonly onMark?: (row: string) => void;
   readonly onPick: (row: string) => void;
   readonly options: readonly string[];
-  readonly startOn?: string | undefined;
+  readonly startOn?: string | null | undefined;
   readonly startQuery?: string | undefined;
 }
 
