@@ -115,73 +115,68 @@ const resolveAttempts = 3
 // A file replaced while it is checked is checked again; when it is replaced during each of
 // resolveAttempts checks, the error wraps ErrReplaced.
 func ResolveSessionAgent(path string) (string, error) {
-	resolved, _, err := ResolveSessionAgentLaunch(path)
-	return resolved, err
-}
-
-// ResolveSessionAgentLaunch is ResolveSessionAgent that also says when the program is the omp.real
-// beside path, which is the double-wrapper layout.
-func ResolveSessionAgentLaunch(path string) (agent string, launched bool, err error) {
+	var err error
 	for range resolveAttempts {
-		if agent, launched, err = resolveSessionAgentOnce(path); !errors.Is(err, ErrReplaced) {
-			return agent, launched, err
+		var agent string
+		if agent, err = resolveSessionAgentOnce(path); !errors.Is(err, ErrReplaced) {
+			return agent, err
 		}
 	}
-	return "", false, err
+	return "", err
 }
 
-func resolveSessionAgentOnce(path string) (agent string, launched bool, err error) {
+func resolveSessionAgentOnce(path string) (string, error) {
 	if _, err := os.Stat(path); err != nil {
-		return "", false, err
+		return "", err
 	}
-	agent, err = filepath.EvalSymlinks(path)
+	agent, err := filepath.EvalSymlinks(path)
 	if err != nil || filepath.Base(agent) != "omp" {
-		return agent, false, err
+		return agent, err
 	}
 	entry, err := os.OpenFile(agent, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	defer entry.Close()
 	wrapper, err := entry.Stat()
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	if !wrapper.Mode().IsRegular() {
-		return "", false, fmt.Errorf("OMP entry %s is not a regular file", agent)
+		return "", fmt.Errorf("OMP entry %s is not a regular file", agent)
 	}
 	const marker = "#!/bin/sh\n# agent-session omp wrapper:"
 	var header [len(marker)]byte
 	if _, err := io.ReadFull(entry, header[:]); err != nil {
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			return agent, false, nil
+			return agent, nil
 		}
-		return "", false, err
+		return "", err
 	}
 	if string(header[:]) != marker {
-		return agent, false, nil
+		return agent, nil
 	}
 	runs := agent + ".real"
 	switch selected, err := inspectBacking(agent, wrapper, runs, true); {
 	case err != nil:
-		return "", false, err
+		return "", err
 	case selected:
-		return runs, false, nil
+		return runs, nil
 	}
 	parent, _ := filepath.Split(path)
 	dir, err := filepath.EvalSymlinks(cmp.Or(parent, "."))
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	if beside := filepath.Join(dir, "omp.real"); beside != runs {
 		switch selected, err := inspectBacking(agent, wrapper, beside, false); {
 		case selected:
-			return beside, true, nil
+			return beside, nil
 		case err != nil && !errors.Is(err, fs.ErrNotExist):
-			return "", false, err
+			return "", err
 		}
 	}
-	return "", false, fmt.Errorf("installed OMP wrapper %s runs %s, which is not a compiled executable, and the entry %s has no compiled omp.real beside it", agent, runs, path)
+	return "", fmt.Errorf("installed OMP wrapper %s runs %s, which is not a compiled executable, and the entry %s has no compiled omp.real beside it", agent, runs, path)
 }
 
 func inspectBacking(agent string, wrapper os.FileInfo, backing string, legacy bool) (bool, error) {
