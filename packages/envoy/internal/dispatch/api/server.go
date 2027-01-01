@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	apidelivery2 "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	apigithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
@@ -517,9 +516,11 @@ type Background struct {
 	// with a Store and a metrics registry.
 	StartHorizonObserver func()
 	// StartSocketAccessRefresh starts the loop that asks, every socketAccessRefreshInterval while a
-	// live socket is open, whether anything is restricted, and has each socket read its reader again
-	// if something is or was at the check before. It ends with the server's lifetime. Each process
-	// that serves live sockets calls it once, on a server registered with a Store.
+	// live socket is open, whether anything is restricted. Where something was at the check before, it
+	// has each socket read its reader again before it asks, so a check that gets no answer holds
+	// nothing up, and where the answer changed, it does so after it. It ends with the server's
+	// lifetime. Each process that serves live sockets calls it once, on a server registered with a
+	// Store.
 	StartSocketAccessRefresh func()
 }
 
@@ -746,7 +747,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes []core.ApiRoute) {
 }
 
 func (s *server) mountDocumentSocket(mux RouteMux) {
-	if websocket, ok := s.Deps.Docs.(apiMoveDocuments.DocumentSocket); ok {
+	if websocket, ok := s.Deps.Docs.(apidocuments.DocumentSocket); ok {
 		documentSocketPath.Handle(mux, apiusecases.Of(s.Server).DocumentSocketHandler(websocket))
 	}
 }
@@ -846,7 +847,13 @@ func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.Ha
 			handler = layer.wrap(s, route, handler)
 		}
 	}
-	return handler
+	// Outermost, so every layer and the handler read a task workflow under the server's settings
+	// (core.Deps.WorkflowContext), as the check states settler and the merge bot gate do. It reads
+	// the settings at the request, not when the route was mounted.
+	layered := handler
+	return func(w http.ResponseWriter, r *http.Request) {
+		layered(w, r.WithContext(s.Deps.WorkflowContext(r.Context())))
+	}
 }
 
 type routeLayer struct {

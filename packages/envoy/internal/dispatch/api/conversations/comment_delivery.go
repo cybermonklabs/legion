@@ -711,7 +711,7 @@ func (s *Server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) retryCommentMention(w http.ResponseWriter, r *http.Request, actor model.Actor, input createCommentDeliveryInput) {
-	if !conversationkit.ValidDelivery(input.Delivery) {
+	if !listenerwire.IsDeliveryMode(input.Delivery) {
 		core.WriteError(w, r, apicode.MentionInput, "delivery must be one of btw, aside, steer")
 		return
 	}

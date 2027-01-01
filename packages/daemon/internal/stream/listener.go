@@ -62,6 +62,7 @@ type Listener struct {
 	accepted          map[net.Conn]struct{}
 	registered        chan struct{}
 	closed            bool
+	shut              chan struct{}
 	launcherInstalled chan struct{}
 	launcherWait      time.Duration
 	launcherWaits     uint64
@@ -120,6 +121,7 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 		conns:             map[claim.Token]*Conn{},
 		accepted:          map[net.Conn]struct{}{},
 		registered:        make(chan struct{}),
+		shut:              make(chan struct{}),
 		launcherInstalled: make(chan struct{}),
 		launcherWait:      launcherWait,
 		started:           time.Now(),
@@ -136,6 +138,9 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 }
 
 func (l *Listener) Addr() string { return l.addr }
+
+// Closed is closed once the listener has shut down: from then on no worker and no launcher can connect through it.
+func (l *Listener) Closed() <-chan struct{} { return l.shut }
 
 func (l *Listener) Events() <-chan Event { return l.events.out }
 
@@ -511,6 +516,7 @@ func (l *Listener) shutdown() {
 	for nc := range l.accepted {
 		nc.Close()
 	}
+	close(l.shut)
 	l.mu.Unlock()
 	l.wg.Wait()
 	l.events.close()
