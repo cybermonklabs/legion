@@ -99,7 +99,7 @@ func (s *Start) followNamed(ctx context.Context, cfg Config, d Takeover, entry r
 	}
 	for _, entry := range entries {
 		if !slices.ContainsFunc(s.Lists, func(list StoredList) bool { return list.Entry.Session == entry.Session }) {
-			s.Lists = append(s.Lists, StoredList{Entry: entry})
+			s.Lists = append(s.Lists, StoredList{Entry: entry, counted: true})
 		}
 	}
 	return nil

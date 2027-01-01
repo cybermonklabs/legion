@@ -123,7 +123,7 @@ func (s *Start) readEarlierLists(ctx context.Context, cfg Config, d Takeover) er
 		}
 		for _, entry := range entries {
 			if _, ok := passed[entry.Session]; !ok {
-				s.Lists = append(s.Lists, StoredList{Entry: entry})
+				s.Lists = append(s.Lists, StoredList{Entry: entry, counted: true})
 			}
 		}
 	}

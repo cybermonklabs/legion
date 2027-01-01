@@ -146,11 +146,7 @@ func knownOf(standing *route.Message, log Bounds) *Known {
 	if standing == nil {
 		return nil
 	}
-	known := &Known{LogID: log.ID, Seq: standing.Seq, StoredAt: standing.StoredAt}
-	if writes := standing.Header[listentry.HeaderWrite]; len(writes) == 1 {
-		known.Write = writes[0]
-	}
-	return known
+	return &Known{LogID: log.ID, Seq: standing.Seq, StoredAt: standing.StoredAt, Write: listentry.WriteOf(standing.Subject, standing.Header)}
 }
 
 // Number looks at one log number that fan-out knows, and returns a Sign only confirmed.

@@ -156,6 +156,8 @@ type StoredList struct {
 	Origin ListOrigin
 
 	from uint64
+	// counted is an entry of History: its number is the one from which it counts, and another message can stand there.
+	counted bool
 }
 
 // ListOrigin is what an entry says of its own origin, and route has no use for: the number in its
