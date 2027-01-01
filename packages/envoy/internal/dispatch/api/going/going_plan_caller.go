@@ -210,7 +210,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		backend.Lookups.Sights = sights
 	}
 	if plan.State == "approved" && row.State == "unknown" && goingplan.IsCall(row.Tool) {
-		return a.finishUnknownCall(ctx, request, goingplan.Landing{Plan: plan.Number, Row: row.Number, Step: request.Step, Call: request.Call})
+		return a.finishUnknownCall(ctx, request, goingplan.Landing{Plan: plan.Number, Row: row.Number, Step: request.Step, Call: request.Call}, goingRowUnknownWords)
 	}
 	if err := goingplan.CheckVisibility(ctx, backend.Lookups, row); err != nil {
 		return unless(err, "the row's target is no longer available")

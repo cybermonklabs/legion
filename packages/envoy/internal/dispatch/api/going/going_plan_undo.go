@@ -810,6 +810,7 @@ func goingLaterWriter(ctx context.Context, q core.Queryer, viewer model.Viewer, 
 }
 
 func goingLaterWriterAmong(ctx context.Context, q core.Queryer, viewer model.Viewer, issue, run, field string, after int, created bool, unwritten []string) (*goingplan.UndoWriter, bool, error) {
+	defer core.AuthTimeOf(ctx).Span()()
 	var actor model.Actor
 	var kind, project string
 	var seen bool

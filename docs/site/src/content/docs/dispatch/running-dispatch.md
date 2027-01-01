@@ -562,7 +562,7 @@ The plan waits for a new approval, or for Auto-review in that mode.
 A second Continue of the same run, from any tab, answers the run the first one made, with status 200.
 To reconnect to a run's events, send `Last-Event-ID` on `GET /api/v2/going-runs/{id}/events`.
 
-The maintenance sweep removes a conversation seven days after its newest run starts.
+The maintenance sweep removes a conversation seven days after its most recent saved turn: the latest start or end of one of its runs.
 It stops, with Continue, a run whose worker lease ended more than three minutes ago and that no agent took up since.
 The server logs each terminal transition committed by the run store with `aid` set to `bar-run`.
 
@@ -579,8 +579,9 @@ A run has no time limit, and a server that stops leaves its runs for another to 
 
 The server plans in a second process of its own binary, `envoy-dispatch agent`, which it starts and watches.
 They talk over a Unix socket in a new directory, which only the server's user can open, under the temporary directory (`TMPDIR`, else `/tmp`), so that directory must be writable.
-The agent gets an empty environment with only the command bar's model settings, `DISPATCH_MODEL_DEPLOYMENT_QUOTAS`, `GOMEMLIMIT` of 3 GiB and `GOMAXPROCS` of 4, and it runs at nice 10.
-The server reads the agent's memory every 50 ms and kills it above 4 GiB, with the log line `dispatch: agent killed for memory`.
+The agent's environment holds only the socket's path (`DISPATCH_AGENT_SOCKET`), the command bar's model settings, `DISPATCH_MODEL_DEPLOYMENT_QUOTAS`, the test settings `DISPATCH_TEST_MODEL_URL`, `DISPATCH_TEST_HOOKS` and `DISPATCH_TEST_CLOCK_OFFSET` where they are set, `GOMEMLIMIT` and `GOMAXPROCS` of 4, and it runs at nice 10.
+The agent's memory ceiling is a sixth of the container's memory limit (cgroup `memory.max`) and at most 4 GiB, which is also the ceiling where the container has no limit; its `GOMEMLIMIT` is three quarters of that ceiling.
+The server reads the agent's memory every 50 ms and kills it above its ceiling, with the log line `dispatch: agent killed for memory`.
 It also kills an agent that has not renewed its runs for 30 seconds.
 After each exit, the server starts the agent again 1 second later, then twice as long after each quick exit, up to 30 seconds.
 Dispatch serves on while the agent is down, and the runs wait for it.

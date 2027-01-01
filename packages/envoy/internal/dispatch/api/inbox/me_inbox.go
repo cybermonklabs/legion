@@ -153,14 +153,14 @@ func (s *Server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	entries, err := s.readableInboxPlans(ctx, reader, &page)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	page.Total -= len(page.Entries) - len(entries)
+	page.Entries = entries
 	if !request.CountsOnly {
-		entries, err := s.readableInboxPlans(ctx, reader, page)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		page.Total -= len(page.Entries) - len(entries)
-		page.Entries = entries
 		ctx, _, err = core.WithSnapshotViewer(ctx, page.Viewer)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -368,17 +368,24 @@ func (s *Server) hideLostInboxPlaces(ctx context.Context, reader model.Actor, bo
 	return apigoing.Of(s.Server).HideLostPlaces(ctx, reader, places...)
 }
 
-func (s *Server) readableInboxPlans(ctx context.Context, who model.Actor, page inbox.Page) ([]inbox.Entry, error) {
-	runs := make([]string, 0, len(page.Plans))
-	for _, plan := range page.Plans {
-		runs = append(runs, plan.RunID)
-	}
+func (s *Server) readableInboxPlans(ctx context.Context, who model.Actor, page *inbox.Page) ([]inbox.Entry, error) {
+	runs := page.WaitingPlans
 	if len(runs) == 0 {
 		return page.Entries, nil
 	}
 	refused, err := apigoing.Of(s.Server).RefusedGoingPlans(ctx, who, runs)
 	if err != nil {
 		return nil, err
+	}
+	for _, run := range runs {
+		if refused[run] {
+			page.Counts.PlansWaiting--
+			page.Counts.NeedsYou--
+			page.Counts.ByType[inbox.TypePlan]--
+		}
+	}
+	if page.Counts.ByType[inbox.TypePlan] == 0 {
+		delete(page.Counts.ByType, inbox.TypePlan)
 	}
 	return slices.DeleteFunc(slices.Clone(page.Entries), func(entry inbox.Entry) bool {
 		return entry.Kind == inbox.KindPlan && refused[page.Plans[entry.Index].RunID]
