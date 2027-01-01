@@ -4,23 +4,25 @@ import { createPortal } from "react-dom";
 
 import { issueQuery } from "../../api/queries";
 import { useKeptElement } from "../../components/useKeptElement";
-import type { IssueFrameProps } from "../issue/issue-frame";
+import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
+import type { IssueFrameProps, IssuePageFrame } from "../issue/issue-frame";
+import { openedOnNewPage } from "../refs/page-routes";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { DrawerDock } from "./DrawerDock";
 import { useDrawerPage } from "./drawer-page";
+import { ChildrenSection } from "./IssueChildrenSection";
 import { useIssuePageDrawn } from "./issue-page-drawn";
+import { NewIssueTabs } from "./NewIssueTabs";
 import { DetailsSlot } from "./slots/details";
 import { HeaderSlot } from "./slots/header";
 import { IssueWritesProvider } from "./useIssueHeaderWrites";
 
-export { ChildrenSection } from "./IssueChildrenSection";
-export { NewIssueTabs } from "./NewIssueTabs";
 export { PAGE_WORDS } from "./NoTooltips";
 
-export default function NewIssueFrame({ beside, head, over, route }: IssueFrameProps): ReactNode {
+function NewIssueFrame({ beside, head, over, route }: IssueFrameProps): ReactNode {
   useIssuePageDrawn();
   useSelectionBarKeys("issue");
-  // The page reads the issue with its documents alone; Details lists its files too.
+  // The panels see the issue's documents alone; Details lists its files too.
   const whole = useQuery(issueQuery(route.key, true)).data;
   const issue = head === undefined ? undefined : (whole ?? head.issue);
   const [dock, holdDock] = useKeptElement();
@@ -38,3 +40,21 @@ export default function NewIssueFrame({ beside, head, over, route }: IssueFrameP
     </>
   );
 }
+
+export const NEW_FRAME: IssuePageFrame = {
+  Frame: NewIssueFrame,
+  OverPanels: ChildrenSection,
+  TabRow: NewIssueTabs,
+  body: {
+    attributes: { [DOCUMENT_SCROLL_ATTRIBUTE]: "" },
+    // biome-ignore lint/plugin: the end room the shell gives every other page
+    className: "pb-32 xl:pb-6",
+  },
+  contentsInSheet: true,
+  dashboard: "new",
+  detailsHoldHistory: true,
+  inset: "px-3 pt-2 min-[761px]:px-6",
+  opened: openedOnNewPage,
+  root: { "data-issue-page": "" },
+  threadsInset: "max-[761px]:px-2",
+};

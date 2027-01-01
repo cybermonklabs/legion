@@ -59,7 +59,11 @@ export async function issueRead(page: Page, path = page.url()): Promise<void> {
   await expect(
     page
       .getByTestId("issue-column")
-      .or(issuePage(page).getByRole("heading", { level: 1 }))
+      .or(
+        issuePage(page)
+          .getByRole("heading", { includeHidden: true, level: 1 })
+          .filter({ visible: true })
+      )
       .first(),
     `${path} is still loading its issue`
   ).toBeVisible();

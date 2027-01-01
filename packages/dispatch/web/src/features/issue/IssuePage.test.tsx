@@ -3030,6 +3030,36 @@ test("a refetch keeps the marks while it is out, and once it fails every mark go
   }
 });
 
+test("a coverage read that fails offers Retry, which asks once while it is out, keeps the focus, and takes the line away once the read answers", async () => {
+  const restore = stubIssuePage(issue);
+  const again = Promise.withResolvers<IssueCoverage | 500>();
+  const reads = answerCoverageReads(500, again.promise);
+  const view = renderIssuePage("/issues/CORE-1");
+  const user = userEvent.setup();
+
+  try {
+    await drawRequirements(await liveSpecEditor(view), ["r1", "r2"]);
+    const panel = specPanel(view.container);
+    await within(panel).findByText("Could not load the requirement coverage.");
+    const retry = within(panel).getByRole("button", { name: "Retry" });
+
+    await user.click(retry);
+    await waitFor(() => expect(reads()).toBe(2));
+    await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
+    await user.click(retry);
+    expect(retry).toHaveFocus();
+    expect(reads()).toBe(2);
+
+    await act(async () => again.resolve(ANSWERED));
+    await waitFor(() => expect(gapsOf(panel, "r2")).toEqual(["has no check", "has no plan task"]));
+    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, gaps: 2, toggles: 2 });
+  } finally {
+    view.unmount();
+    again.resolve(500);
+    restore();
+  }
+});
+
 test("a coverage read that finds no requirement says so once under the spec", async () => {
   const restore = stubIssuePage(issue);
   answerCoverageReads(coverageAnswer([]));

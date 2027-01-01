@@ -1,3 +1,4 @@
+import type { MyReplyRow } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -15,10 +16,8 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { userStateQuery, whoAmIQuery } from "../../api/queries";
-import type { MyReplyRow } from "../../api/types";
 import { JumpToLatest } from "../../components/JumpToLatest";
 import { PanelShown } from "../../components/KeptPanel";
 import { LoadingLine } from "../../components/LoadingLine";

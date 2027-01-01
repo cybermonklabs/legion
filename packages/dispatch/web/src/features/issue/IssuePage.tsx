@@ -264,10 +264,9 @@ function SpecDocument({
   trees: boolean;
 }): ReactNode {
   const coverage = useQuery(issueCoverageQuery(issueKey, trees));
+  const failed = coverage.isError || coverage.errorUpdatedAt > coverage.dataUpdatedAt;
   const requirements =
-    coverage.isError || coverage.data === undefined
-      ? undefined
-      : (coverage.data.requirements ?? []);
+    failed || coverage.data === undefined ? undefined : (coverage.data.requirements ?? []);
   const live = documentProps.version === undefined;
   const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
   return (
@@ -278,8 +277,13 @@ function SpecDocument({
         onFirstText={setDocumentHasWords}
         requirementCoverage={{ requirements }}
       />
-      {live && coverage.isError ? (
-        <p className={dangerText}>Could not load the requirement coverage.</p>
+      {live && failed ? (
+        <QueryError
+          error={coverage.error}
+          message="Could not load the requirement coverage."
+          onRetry={() => coverage.refetch()}
+          retrying={coverage.isFetching}
+        />
       ) : null}
       {live && !besideTree && requirements?.length === 0 ? (
         <EmptyState
@@ -329,12 +333,14 @@ function IssueDetail({
   Frame,
   OverPanels,
   TabRow,
+  body,
   contentsInSheet,
   dashboard,
   detailsHoldHistory = false,
   inset,
   root,
   route: address,
+  threadsInset = "",
 }: Omit<IssuePageFrame, "opened"> & { readonly route: IssueRoute }): ReactNode {
   const whole = dashboard === "new";
   const route = useBodyUnderDetails(address, detailsHoldHistory);
@@ -491,8 +497,9 @@ function IssueDetail({
           <Frame beside={beside} head={head} over={over} route={route} />
           <div className={`flex min-w-0 ${fills ? "min-h-0 flex-1" : "items-start"}`}>
             <div
-              className={`min-w-0 flex-1 ${inset} ${fills ? "flex min-h-0 flex-col" : ""}`}
+              className={`min-w-0 flex-1 ${inset} ${fills ? "flex min-h-0 flex-col" : (body?.className ?? "")}`}
               data-testid="issue-body"
+              {...(fills ? {} : body?.attributes)}
             >
               {children}
             </div>
@@ -783,7 +790,9 @@ function IssueDetail({
       {activatedTabs.threads ? (
         <KeptPanel
           aria-labelledby="issue-threads-tab"
-          className={activeTab === "threads" ? "flex min-h-0 flex-1 flex-col" : undefined}
+          className={
+            activeTab === "threads" ? `flex min-h-0 flex-1 flex-col ${threadsInset}` : undefined
+          }
           id="issue-threads-panel"
           shown={activeTab === "threads"}
         >

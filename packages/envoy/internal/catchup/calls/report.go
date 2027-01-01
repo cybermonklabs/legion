@@ -112,16 +112,14 @@ type reportSlice struct {
 
 type reportBox struct {
 	lists.Reading
-	own       bool
-	placed    bool
-	counts    bool
-	noRoom    bool
-	finished  bool
-	onlyAsked bool
-	err       error
-	replaced  replaced
-	slice     *reportSlice
-	lag       *int64
+	own      bool
+	placed   bool
+	counts   bool
+	noRoom   bool
+	err      error
+	replaced replaced
+	slice    *reportSlice
+	lag      *int64
 
 	current bool
 	noted   []mailrules.Gap
@@ -138,6 +136,7 @@ type reportBox struct {
 	oldest     *ReportCopy
 	oldestRead bool
 	stuck      stuck
+	replayHeld stuck
 	newestGone bool
 }
 
@@ -263,7 +262,7 @@ func (r *reporting) readMailboxes(ctx context.Context) {
 		r.lacks(unreadRecord, err)
 		return
 	}
-	names, onlyAsked := own.Record.Unfinished, 0
+	names := own.Record.Unfinished
 	r.forAPart(ctx, func(ctx context.Context) {
 		if ordered, err := r.mail.newestFirst(ctx, own.State); err == nil {
 			names = ordered
@@ -273,72 +272,58 @@ func (r *reporting) readMailboxes(ctx context.Context) {
 		}
 	})
 	readable := own.counts && r.at.ListUnread == nil
-	for len(names) != 0 && len(r.boxes)-onlyAsked <= replacedMax {
-		next := make([]*reportBox, min(len(names), replacedMax+1-len(r.boxes)+onlyAsked))
-		for i := range next {
-			next[i] = new(reportBox)
-			next[i].Session = names[i]
+	boxes, left, _ := chooses(names, func(names []string) ([]candidate[*reportBox], error) {
+		found := make([]candidate[*reportBox], len(names))
+		for i, name := range names {
+			found[i].mailbox = new(reportBox)
+			found[i].mailbox.Session = name
 		}
-		names = names[len(next):]
 		if readable {
-			next = each(ctx, next, func(ctx context.Context, box *reportBox) *reportBox {
-				box.err = r.readReplacedBox(ctx, own.State, box)
-				return box
+			found = each(ctx, found, func(ctx context.Context, one candidate[*reportBox]) candidate[*reportBox] {
+				one.finished, one.onlyAsked, one.mailbox.err = r.readReplacedBox(ctx, own.State, one.mailbox)
+				return one
 			})
 		}
-		for _, box := range next {
-			if !errors.Is(box.err, errPartsNamed) {
-				r.lacks(unreadRecord, box.err)
+		for _, one := range found {
+			if !errors.Is(one.mailbox.err, errPartsNamed) {
+				r.lacks(unreadRecord, one.mailbox.err)
 			}
-			r.mail.here = append(r.mail.here, leadingHere([]replaced{box.replaced})...)
-			if box.finished {
-				continue
-			}
-			r.boxes = append(r.boxes, box)
-			if box.onlyAsked {
-				onlyAsked++
-			}
+			r.mail.here = append(r.mail.here, leadingHere([]replaced{one.mailbox.replaced})...)
 		}
-	}
-	left := len(names)
-	for i := len(r.boxes) - 1; len(r.boxes) > replacedMax+1; i-- {
-		if r.boxes[i].onlyAsked {
-			r.boxes = slices.Delete(r.boxes, i, i+1)
-			left++
-		}
-	}
-	r.leftOut = new(uint64(left))
+		return found, nil
+	})
+	r.boxes, r.leftOut = append(r.boxes, boxes...), &left
 }
 
-func (r *reporting) readReplacedBox(ctx context.Context, own lists.State, box *reportBox) error {
+func (r *reporting) readReplacedBox(ctx context.Context, own lists.State, box *reportBox) (finished, onlyAsked bool, err error) {
 	read, err := r.follows(ctx, r.store, own, []string{box.Session}, r.foretells)
 	if err != nil {
-		return err
+		return false, false, err
 	}
 	box.replaced = read[0]
 	at := box.replaced.At
-	if box.finished, box.onlyAsked, err = box.replaced.finished(r.now); err != nil {
-		return err
+	if finished, onlyAsked, err = box.replaced.finished(r.now); err != nil {
+		return false, false, err
 	}
-	if (box.finished || box.onlyAsked) && box.replaced.Here {
+	if finished && box.replaced.Here {
 		_, wrong, err := placeAboveAll(at.State, true)
 		if err != nil {
-			return err
+			return false, false, err
 		}
-		box.finished, box.onlyAsked = box.finished && !wrong, box.onlyAsked && !wrong
+		finished = !wrong
 	}
-	if box.finished {
-		return nil
+	if finished {
+		return true, onlyAsked, nil
 	}
 	next, err := r.settings.Keeper.Present(at.State)
 	if examined, foretold := r.examinedAs(box.Session); foretold {
 		next, err = examined.Next, nil
 	}
 	if err != nil {
-		return err
+		return false, onlyAsked, err
 	}
 	box.Reading, box.placed, box.counts = at, true, true
-	return box.takes(next)
+	return false, onlyAsked, box.takes(next)
 }
 
 func (r *reporting) foretells(ctx context.Context, store *stores.Store, session string, read readsOne) (lists.Reading, error) {
@@ -469,8 +454,11 @@ func (r *reporting) answer() Report {
 			ListKnown: true, ListKind: kindList, ListWriting: examined.LogBehind != 0, ListLost: true, LogBehind: examined.LogBehind, ListWritingSince: r.now,
 			ListUnchecked: examined.Unchecked,
 		}
+		if writing := examined.Copy.Writing; writing != nil {
+			facts.ListWritingSince = writing.Since
+		}
 		if examined.Turning() && examined.LogBehind == 0 {
-			facts.ListWriting, facts.ListLost, facts.ListWritingSince = true, false, examined.Copy.Writing.Since
+			facts.ListWriting, facts.ListLost = true, false
 		}
 		ofOthers = append(ofOthers, ofSession(session, answered(mailrules.ReportReasons(facts)))...)
 	}

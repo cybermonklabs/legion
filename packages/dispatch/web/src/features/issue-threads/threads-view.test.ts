@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
-import type { AskThreadPage } from "@legion/contracts";
+import type { AskThreadPage, HandoffSummary, MyReplyThreadRow } from "@legion/contracts";
 
-import type { HandoffSummary, MyReplyThreadRow } from "../../api/types";
 import { rowId, rowLastActivityAt } from "../inbox/list-row";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import { type HandoffRow, type ThreadsRow, threadsRowId } from "./handoff-rows";

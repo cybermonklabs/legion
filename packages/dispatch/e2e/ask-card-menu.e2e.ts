@@ -180,13 +180,21 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
   await hand.grab();
   await page.keyboard.press("n");
   const decline = page.getByRole("dialog", { name: "Decline to answer" });
-  await expect(decline).toBeVisible();
-  await closeDialog(page, decline);
+  await expect(decline.getByRole("textbox")).toBeFocused();
+  await expect(card.getByRole("radio"), "a screen reader reaches the dialog alone").toHaveCount(0);
+  await decline.getByRole("heading").click();
+  await expect(decline, "a press on the dialog's title keeps the focus in it").toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(decline.getByRole("textbox")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(decline).toHaveCount(0);
+  await expect(card.getByRole("radio")).not.toHaveCount(0);
   await hand.grab();
   await page.keyboard.press("a");
   const picker = page.getByRole("dialog", { name: "Hand this question to" });
   await expect(picker).toBeVisible();
-  await closeDialog(page, picker);
+  await page.keyboard.press("Escape");
+  await expect(picker).toHaveCount(0);
 
   await hand.grab();
   await page.keyboard.press("r");
@@ -230,11 +238,6 @@ for (const surface of ALL_SURFACES) {
       await alice.close();
     }
   });
-}
-
-async function closeDialog(page: Page, dialog: Locator): Promise<void> {
-  await page.keyboard.press("Escape");
-  await expect(dialog).toHaveCount(0);
 }
 
 async function holdCard(page: Page, surface: Surface, hand: Hand, seeded: Seeded): Promise<void> {
@@ -514,7 +517,8 @@ test("an approval request's chevron opens Hand this question to and Define, and 
     const page = await alice.newPage();
     const rewrites: string[] = [];
     page.on("request", (request) => {
-      if (request.url().endsWith(`/api/v2/asks/${id}/rewrites`)) rewrites.push(request.url());
+      if (request.method() === "PUT" && request.url().endsWith(`/api/v2/asks/${id}/rewrite`))
+        rewrites.push(request.url());
     });
     await page.goto("/agents");
     await peekTrigger(page).click();

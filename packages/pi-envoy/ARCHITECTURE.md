@@ -24,6 +24,18 @@ claude-envoy is the same design for Claude Code.
   A start that names no path has none of this: it asks for no path and takes its mail from the relay.
   Who names the path also says whether this build asks Dispatch for removed subscriptions and reports them (`removalRequestsAndReports`), and without that the session names only the relay.
 
+- The check-in reminders (`extensions/check-in-reminders.ts`): the timer of `@legion/pi-shared/check-in-timer` for the Dispatch check-ins that name the session.
+  It runs in the terminal user interface of Oh My Pi.
+  A session that Legion launched (`LEGION_ROLE`) or manages starts no timer, and neither does a subagent.
+  Where the machine has a broker route, each Dispatch call carries the session's own broker token, bound to the session that the timer serves, also when `envoy.json` holds a token: a shared or personal token cannot see a check-in in a project its holder cannot read.
+  A checkout's own server and token stay as they are.
+  Without a broker route the calls carry the written token, and each record names the session as its actor, so the timer reminds of each check-in that token can see.
+  At a due time the reminder reaches the agent as an aside that starts or joins a turn, so it arrives during a running turn.
+  It takes its delivery from the card wake (`src/card-wake.ts`), as an Envoy card does, so a reminder that the host files with no turn gets the same hidden wake.
+  The timer serves its session only while the host's own session is that session, so a reminder that Dispatch records after the host has moved on, before the switch reaches the plugin, goes to no agent.
+  A `check_in.changed` event for the session, taken before the card step renders or drops it, and each new connection to Envoy make the timer read the check-ins again; neither shows a card or reaches the model.
+  `extensions/envoy.ts` only builds it and calls it from its session, inbound and connection steps, so the Dispatch plugin can take it over when the plugins split.
+
 ## Invariants
 
 - On the native path the session's topics are the list that its records hold, and the listener hears of no topic, role or session.
