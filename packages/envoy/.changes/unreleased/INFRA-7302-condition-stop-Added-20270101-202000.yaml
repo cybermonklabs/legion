@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Dispatch: `DISPATCH_SEARCH_CONDITION_STOP=on` lets a search of the present with quotes, an `OR` or
+  an excluded word stop looking for the items that meet its condition once it has found 1,001 that
+  the reader may read, where `DISPATCH_SEARCH_KEYWORD_LIST` is `one`. It finds the same items in the
+  same order with the same total, and is faster for a phrase that many items hold. Without the
+  setting, or with `off`, nothing changes. Any other value stops the boot.
+time: 2027-01-01T20:20:00Z
+custom:
+  Issue: INFRA-7302

@@ -52,6 +52,7 @@ type SearchParameters struct {
 	rerank         bool
 	lists          SearchKeywordLists
 	liveMean       bool
+	conditionStops bool
 	wideRows       int
 	lookedRows     int
 	listDepths     *SearchKeywordListDepths

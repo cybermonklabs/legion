@@ -72,13 +72,15 @@ func TestALookupCutOffChangesNoAnswerOfASearchWithQuotes(t *testing.T) {
 }
 
 // TestTheOneListOfAConditionIsTheExhaustiveOneWhereverItsLookupEnds asks the same searches of the one
-// list while its lookup lists every match, while a kind holds more matches than it lists, and while it
-// ends at its limit of rows. Each time a restricted member and a full one, who both may not read PRIV,
-// get the rows, the order and the total of every row that meets the condition, scored one by one.
+// list while its lookup lists every match, while a kind holds more matches than it lists, while it
+// ends at its limit of rows, and while it reads kind by kind. Each time a restricted member and a full
+// one, who both may not read PRIV, get the rows, the order and the total of every row that meets the
+// condition, scored one by one.
 func TestTheOneListOfAConditionIsTheExhaustiveOneWhereverItsLookupEnds(t *testing.T) {
 	t.Parallel()
 	database, searches := conditionWorld(t)
-	for way, looked := range map[string]int{"lists every match": 0, "scans the kinds of many matches": 130, "ends at its limit": 4} {
+	const byKind = -1
+	for way, looked := range map[string]int{"lists every match": 0, "scans the kinds of many matches": 130, "ends at its limit": 4, "reads kind by kind": byKind} {
 		for _, search := range searches {
 			inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
 				name := search.name + ", where the lookup " + way
@@ -92,7 +94,7 @@ func TestTheOneListOfAConditionIsTheExhaustiveOneWhereverItsLookupEnds(t *testin
 				}
 				all := slices.DeleteFunc(scoredItems(t, ctx, tx, engine, projects), func(item scoredItem) bool { return len(search.kinds) > 0 && !slices.Contains(search.kinds, item.kind) })
 				parameters := search.parameters(t, oneList)
-				*searchkit.SearchParametersLookedRowsForTest(&parameters) = looked
+				*searchkit.SearchParametersLookedRowsForTest(&parameters), *searchkit.SearchParametersConditionStopsForTest(&parameters) = max(looked, 0), looked == byKind
 				read := readKeywordList(t, ctx, tx, parameters)
 				requireSameList(t, name, bm25BodyList(read), itemNames(bestItems(all, search.kinds, true)))
 				if matched := *searchkit.SearchBM25ReadMatchedForTest(&read); matched == nil || *matched != int64(len(all)) {
