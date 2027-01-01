@@ -1170,7 +1170,7 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 		err := nc.FlushWithContext(ctx)
 		if err == nil {
 			afterDefiniteAskFlushAnswered(nc)
-			refusals.flushedBehind(subject)
+			refusals.flushedBehind(msg.Subject)
 		}
 		flushed <- err
 	}(flushed)
