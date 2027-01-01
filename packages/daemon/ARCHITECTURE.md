@@ -397,6 +397,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A listing newer than the record of a root that waits or runs at `todo` offers each stop in the log between them to the issue worker and leaves the record where it stands, so the root neither starts nor runs on over that stop (`listingPassesStopOfRoot` in `internal/daemon/listed_writes.go`).
   It reads that log once for each newer revision (`rootLogReadOnce`), because a queue can hold many roots and each comment raises a revision.
   Of a running root it reads the log only at `todo`, so a park that another actor moves on to `in_progress` before the daemon reads either stops nothing.
+  A stop notice that found its root closed is applied once more when an older `todo`, read later, starts that root.
+  A stop drops the queued `in_progress` of the run it ends, and the outbox drops that write where Dispatch's log holds an end of the run that the daemon has not taken (`rootStillRuns` in `internal/daemon/outbox.go`).
+  A listed `todo` of an issue that the daemon has no record of waits until the daemon has taken each stop and close that Dispatch shows above it, and it starts nothing where the issue's own log holds a stop newer than that `todo` (`stopAboveTodo` in `internal/daemon/task_admission.go`).
+  Without that wait the issue joins the tree that the stop is about to end, and stays in it with no slot.
+  A boot leaves the stop to the issue reconcile, which runs after it: the boot's listing has a time limit, and the stop can need several reads of Dispatch.
+  The daemon reads the log of such an issue once for each newer revision, and where a read fails it tries again on the timed retry of the admission reads.
   A listing that shows a stopped issue at `todo` records that status at the move it proves, and no later than a `todo` the record shows whose event has not arrived; that event still resumes the stop, once.
   On the task route, a stopped root's own `todo` whose event never arrives reaches the issue worker's custody write from the read that shows it, a snapshot reload or a listing; that write clears the stop on it only where no later stop of the root (a move to a parked status or the removal of the `legion` label) follows it in the root's own log.
   Resuming a parent does not resume its stopped descendants.

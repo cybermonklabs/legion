@@ -1725,12 +1725,43 @@ func (r *outbox) overAcceptance(ctx context.Context, row record.OutboxRow, paylo
 
 type ordinaryRule struct{}
 
-func (ordinaryRule) firstAttempt(context.Context, *outbox, record.OutboxRow, record.StatusWrite, dispatch.Issue) (bool, error) {
-	return true, nil
+func (ordinaryRule) firstAttempt(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
+	runs, err := r.rootStillRuns(ctx, row, payload, issue)
+	if err != nil || runs {
+		return runs, err
+	}
+	return false, r.finishWithReason(row, payload)
 }
 
 func (ordinaryRule) stillWanted(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
-	return r.statusStillWanted(ctx, row, payload, read)
+	if wanted, err := r.statusStillWanted(ctx, row, payload, read); err != nil || !wanted {
+		return false, err
+	}
+	return r.rootStillRuns(ctx, row, payload, read)
+}
+
+func (r *outbox) rootStillRuns(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, shown dispatch.Issue) (bool, error) {
+	if payload.Status != "in_progress" || shown.Status != "todo" {
+		return true, nil
+	}
+	issue, err := r.recordedIssue(ctx, row.Issue)
+	if err != nil || issue == nil || !claim.IsTreeRoot(issue.Key, issue.Tree) || !issue.Behind(shown.LastSeq) {
+		return err == nil, err
+	}
+	var unread error
+	ended, unsettled := intake.TaskRootEndedBy(ctx, notingReadFailure(r.dispatch.EventsPage, &unread), issue.Key, issue.LastDispatchSeq, shown.LastSeq)
+	switch {
+	case unread != nil:
+		return false, fmt.Errorf("read whether the run of %s ended before its status write: %w", row.Issue, unread)
+	case unsettled != nil:
+		r.log.Warn("outbox status write goes out though Dispatch's log does not show whether the root's run ended",
+			"row", row.ID, "issue", row.Issue, "status", payload.Status, "recorded", issue.LastDispatchSeq, "error", unsettled)
+		return true, nil
+	case ended != "":
+		r.log.Info("outbox status write finished without writing: Dispatch's log ends the root's run, and the daemon has not taken that event yet",
+			"row", row.ID, "issue", row.Issue, "status", payload.Status, "ended", ended)
+	}
+	return ended == "", nil
 }
 
 func (ordinaryRule) refused(r *outbox, row record.OutboxRow, payload record.StatusWrite, cause error) (func(context.Context, pgx.Tx) error, func(), bool) {
