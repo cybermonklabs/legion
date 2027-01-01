@@ -639,7 +639,7 @@ func TestAPushWithNoBodyMovesTheBaseByItsForceFlag(t *testing.T) {
 			if envelope.GithubBody != "" || envelope.GithubBodyOmitted != nil {
 				t.Fatalf("the envelope carries body %q and marker %v, want neither", envelope.GithubBody, envelope.GithubBodyOmitted)
 			}
-			if _, err := in.route(ctx, nil, &envelope); err != nil {
+			if err := in.route(ctx, &envelope); err != nil {
 				t.Fatalf("route the push: %v", err)
 			}
 			if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); err != nil {
