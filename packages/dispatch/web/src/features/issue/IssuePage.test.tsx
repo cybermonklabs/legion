@@ -8,7 +8,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
@@ -83,6 +83,7 @@ import {
 } from "../issue-page/verification-filter/verification-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { TO_DOCUMENT } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -307,8 +308,10 @@ function BackButton() {
   );
 }
 
+type InitialEntry = NonNullable<ComponentProps<typeof MemoryRouter>["initialEntries"]>[number];
+
 function renderIssuePage(
-  path = "/issues/CORE-1",
+  path: InitialEntry = "/issues/CORE-1",
   navigateTo?: string,
   seedText?: string,
   queryClient = new QueryClient({
@@ -2495,6 +2498,38 @@ test("an unanchored comment link that asks for the tree lands on its thread in T
         view.unmount();
       }
     }
+  } finally {
+    getComment.mockRestore();
+    getInbox.mockRestore();
+    restore();
+  }
+});
+
+test.each([
+  {
+    named: "a plain link",
+    state: null,
+    to: `/issues/CORE-1/threads/${itemComment.id}?conversation=tree`,
+  },
+  {
+    named: "a move to its document",
+    state: TO_DOCUMENT,
+    to: `/issues/CORE-1/spec?comment=${itemComment.id}`,
+  },
+])("$named at the address of a comment on a document's words opens $to", async ({ state, to }) => {
+  const restore = stubIssuePage(issue);
+  const getInbox = answerThreadsTab();
+  const getComment = spyOn(api, "getComment").mockResolvedValue({
+    comment: itemComment,
+    replies: [],
+  });
+  try {
+    renderIssuePage({
+      pathname: `/issues/CORE-1/comments/${itemComment.id}`,
+      search: "?conversation=tree",
+      state,
+    });
+    await waitFor(() => expect(screen.getByTestId("current-route").textContent).toBe(to));
   } finally {
     getComment.mockRestore();
     getInbox.mockRestore();

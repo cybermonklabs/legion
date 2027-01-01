@@ -89,6 +89,17 @@ test("with the tree turned off, an issue with no parent that works in its tree d
   });
 });
 
+test("the new page has a Threads tab on an issue whose Conversation is not the tree, and today's page has none there", () => {
+  const pages = "dispatch.issue.page:alice";
+  window.localStorage.setItem(pages, "outline");
+  try {
+    expect(choiceOn(true, null, "")).toEqual({ ...TODAY, threads: true, threadsRuledOut: false });
+  } finally {
+    window.localStorage.removeItem(pages);
+  }
+  expect(choiceOn(true, null, "")).toEqual(TODAY);
+});
+
 function unknownAt(search: string, stored: { page?: string; conversation?: string }): boolean {
   const pages = "dispatch.issue.page:alice";
   if (stored.page === undefined) window.localStorage.removeItem(pages);
@@ -134,7 +145,7 @@ test("the shell knows a Threads address where the page draws the Threads tab, wh
     "today stored, ?threads=1": false,
     "today stored, ?conversation=tree": false,
     "the rule": false,
-    "the new page and today stored": true,
+    "the new page and today stored": false,
     "the new page stored": false,
   });
 });

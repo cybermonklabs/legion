@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, AuthenticatedUser, IssueDetails } from "../../api/types";
+import { useIssuePageChoice } from "../issue-page/choice";
 import {
   conversationAskedOf,
   type IssueRoute,
@@ -138,16 +139,28 @@ export function conversationViewsDrawn(
   return treeViewsDrawn(true, written, requirement, failed);
 }
 
-export function threadsShown(search: string, treeDrawnHere: boolean): boolean;
 export function threadsShown(
   search: string,
-  treeDrawnHere: boolean | undefined
+  treeDrawnHere: boolean,
+  onEveryIssue: boolean
+): boolean;
+export function threadsShown(
+  search: string,
+  treeDrawnHere: boolean | undefined,
+  onEveryIssue: boolean
 ): boolean | undefined;
 export function threadsShown(
   search: string,
-  treeDrawnHere: boolean | undefined
+  treeDrawnHere: boolean | undefined,
+  onEveryIssue: boolean
 ): boolean | undefined {
-  return threadsTabOn(search) || treeDrawnHere;
+  return onEveryIssue || threadsTabOn(search) || treeDrawnHere;
+}
+
+/** The new issue page lists the threads of every issue. Today's page does it only where its
+ *  Conversation is the tree, since its other Conversation draws them. */
+export function useThreadsOnEveryIssue(): boolean {
+  return useIssuePageChoice()[0] === "outline";
 }
 
 export interface ThreadsHere {
@@ -204,6 +217,7 @@ function useDrawnHere(pathname: string, search: string): DrawnHere | undefined {
   const route = parseIssuePath(pathname, search);
   const key = route?.key;
   const asked = useConversationAsked(search);
+  const onEveryIssue = useThreadsOnEveryIssue();
   const issue = useQuery({ ...issueQuery(key), enabled: false, select: issueHere }).data;
   const tree = useQuery({
     ...conversationTreeQuery(key ?? ""),
@@ -213,7 +227,7 @@ function useDrawnHere(pathname: string, search: string): DrawnHere | undefined {
   if (route === undefined) return undefined;
   const works = worksInTree(issue, tree?.works);
   const drawn = conversationTreeDrawn(asked, issue, works, tree?.filled);
-  const threads = threadsShown(search, drawn);
+  const threads = threadsShown(search, drawn, onEveryIssue);
   const answered =
     issue === undefined
       ? undefined
@@ -223,7 +237,8 @@ function useDrawnHere(pathname: string, search: string): DrawnHere | undefined {
     drawn,
     route,
     threads,
-    undecided: route.kind === "threads" && threadsShown(search, answered) === undefined,
+    undecided:
+      route.kind === "threads" && threadsShown(search, answered, onEveryIssue) === undefined,
     unknownToShell: unknownToShell(pathname, threads),
     works,
   };

@@ -5,6 +5,7 @@ import { type IssueTabRowProps, useIssueTabs } from "../issue/issue-tab-list";
 import type { IssueTab } from "../refs/page-routes";
 import { useMediaQuery } from "../shell/useDialog";
 import { OutlineControl } from "./OutlineControl";
+import { usePageEscape } from "./usePageEscape";
 import { useViewCounts } from "./useViewCounts";
 
 const ONE_CONTROL_QUERY = "(width <= 1024px)";
@@ -30,8 +31,9 @@ export function NewIssueTabs(row: IssueTabRowProps): ReactNode {
   const tabs = useMemo(() => every.filter((tab) => tab.id !== "children"), [every]);
   const outlined =
     useMediaQuery(OUTLINE_QUERY) && row.page.tree === true && OUTLINED.has(row.activeTab);
+  const box = usePageEscape<HTMLDivElement>(row);
   return (
-    <div data-testid="issue-tabs">
+    <div data-testid="issue-tabs" ref={box}>
       <FittingTabs
         activeTab={row.activeTab}
         ariaLabel="Issue detail"

@@ -1,4 +1,4 @@
-import { type UseQueryResult, useQuery } from "@tanstack/react-query";
+import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as React from "react";
 import {
   type ComponentProps,
@@ -56,7 +56,7 @@ import {
   treeRowPath,
 } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
-import { buildReferencePath, documentRoute } from "../refs/routes";
+import { buildReferencePath, documentRoute, goesToDocument } from "../refs/routes";
 import { KeptPanel } from "../shell/KeptPanel";
 import { type KeyBinding, useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
@@ -93,10 +93,15 @@ export function IssuePage({ opened, ...frame }: IssuePageFrame): ReactNode {
   const { hash, pathname, search } = useLocation();
   const threadsRuledOut = useThreadsRuledOut(search);
   const route = parseIssuePath(pathname, search);
-  if (route === undefined) {
-    return <NotFoundPage />;
+  if (route === undefined || (route.kind === "threads" && threadsRuledOut)) {
+    return (
+      <section {...frame.root}>
+        <div className={frame.inset}>
+          <NotFoundPage />
+        </div>
+      </section>
+    );
   }
-  if (route.kind === "threads" && threadsRuledOut) return <NotFoundPage />;
   if (route.kind === "steps" && new URLSearchParams(search).has("task")) {
     return (
       <Navigate
@@ -160,6 +165,7 @@ function ItemLandingFailure({
 }
 
 const tabChords: readonly { keys: KeyBinding["keys"]; label: string; tab: IssueTab }[] = [
+  { keys: "t w", label: "Dashboard tab", tab: "dashboard" },
   { keys: "t c", label: "Conversation tab", tab: "conversation" },
   { keys: "t s", label: "Spec tab", tab: "spec" },
   { keys: "t k", label: "Verification tab", tab: "verification" },
@@ -244,12 +250,15 @@ function RoleDocumentPanel({
 function SpecDocument({
   besideTree,
   issueKey,
+  trees,
   ...documentProps
 }: Omit<ComponentProps<typeof ArtifactDocument>, "requirementCoverage"> & {
   besideTree: boolean;
   issueKey: string;
+  /** The form of the coverage that the rest of the page reads. */
+  trees: boolean;
 }): ReactNode {
-  const coverage = useQuery(issueCoverageQuery(issueKey, false));
+  const coverage = useQuery(issueCoverageQuery(issueKey, trees));
   const requirements =
     coverage.isError || coverage.data === undefined
       ? undefined
@@ -322,17 +331,18 @@ function IssueDetail({
   const landing = useItemLanding(route, issue.data);
   const { hash, search } = useLocation();
   const conversationPage = useConversationPage(route.key, issue.data, drawn, search);
+  const navigation = useNavigationState();
+  const toDocument = landing?.kind === "redirect" && goesToDocument(navigation);
   const threadsLanding = useThreadsLanding(
     route,
     landing,
-    conversationPage.threads === true,
+    conversationPage.threads === true && !toDocument,
     search
   );
   const waitsOnThreads =
     conversationPage.threads === undefined &&
     (route.kind === "threads" || route.kind === "handoff" || isItemRoute(route));
   const { pathname } = usePageAddress();
-  const navigation = useNavigationState();
   const conversationTree =
     route.kind === "conversation" && opensIssueDocumentQuote(navigation)
       ? false
@@ -363,6 +373,7 @@ function IssueDetail({
       activeTab in drawn
   );
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const panelScroll = useRef<Partial<Record<IssueTab, number>>>({});
   const page = useRef<HTMLElement>(null);
   const [over, holdOver] = useKeptElement<HTMLDivElement>();
@@ -471,7 +482,10 @@ function IssueDetail({
     </section>
   );
 
-  const readAgain = () => Promise.all([issue.refetch(), state.refetch()]);
+  // The head and Details read the issue with its files, under a key of its own.
+  const whole = { exact: true, queryKey: issueQuery(route.key, true).queryKey };
+  const readAgain = () =>
+    Promise.all([issue.refetch(), state.refetch(), queryClient.refetchQueries(whole)]);
   if (hasNothingToShow(issue) || hasNothingToShow(state)) {
     return framed(
       <IssueLoadError
@@ -593,6 +607,7 @@ function IssueDetail({
       {OverPanels === undefined ? null : <OverPanels activeTab={activeTab} issue={issue.data} />}
       <KeptPanel
         aria-labelledby="issue-dashboard-tab"
+        className={BELOW_THE_TABS}
         id="issue-dashboard-panel"
         shown={activeTab === "dashboard"}
       >
@@ -684,6 +699,7 @@ function IssueDetail({
               selectDocumentVersion(spec, version);
             }}
             showDiff={specShowDiff}
+            trees={dashboard === "new"}
             version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
           />
         ) : null}

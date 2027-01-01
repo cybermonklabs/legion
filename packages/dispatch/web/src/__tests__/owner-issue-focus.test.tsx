@@ -1,6 +1,7 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { http } from "msw";
 import { BrowserRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
@@ -15,6 +16,7 @@ import { realClock } from "./fake-clock";
 import { answerIssuePageReads } from "./issue-page-reads";
 import { installFakeLiveSockets } from "./live-socket-harness";
 import { messageCorrectionFields } from "./message-fixture";
+import { answerRequests } from "./network";
 import { answerRegistry } from "./registry-states";
 import { answerAgentStates } from "./send-answers";
 import "../features/agent-view/AgentConversationPage";
@@ -85,9 +87,9 @@ interface Held {
   readonly page: IssuePageChoice;
 }
 
-const PAGES: { named: string; page: IssuePageChoice }[] = [
-  { named: "today's page", page: "tabs" },
-  { named: "the new page", page: "outline" },
+const PAGES: { landed: string; named: string; page: IssuePageChoice }[] = [
+  { landed: `/issues/CORE-2/comments/${ownedComment.id}`, named: "today's page", page: "tabs" },
+  { landed: `/issues/CORE-2/threads/${ownedComment.id}`, named: "the new page", page: "outline" },
 ];
 
 async function onShell(at: string, body: () => Promise<void>, held: Held) {
@@ -142,6 +144,15 @@ async function onShell(at: string, body: () => Promise<void>, held: Held) {
         }
         return { comment: found, replies: [] };
       })
+    );
+    const none = { before: null, remaining: 0, threads: [] };
+    const missing = () => Response.json({ error: "not found" }, { status: 404 });
+    answerRequests(
+      http.get("/api/v1/issues/:key/asks", () => Response.json(none)),
+      http.get("/api/v1/issues/:key/messages", () => Response.json(none)),
+      http.get("/api/v1/asks/:id", missing),
+      http.get("/api/v1/issues/:key/messages/:id", missing),
+      http.get("/api/v1/handoffs/:id", missing)
     );
     answerIssuePageReads(
       (id) => [issue, owner].flatMap((each) => each.artifacts ?? []).find((each) => each.id === id),
@@ -205,7 +216,7 @@ async function issueTitle(landed: IssueDetails, address: string): Promise<Elemen
 
 test.each(PAGES)(
   "on $named an item's link under another issue's key, its read answering after the reader's key, leaves the focus on their control",
-  async ({ named, page }) => {
+  async ({ landed, named, page }) => {
     const read = Promise.withResolvers<void>();
     await onShell(
       `/issues/CORE-1/comments/${ownedComment.id}`,
@@ -219,7 +230,7 @@ test.each(PAGES)(
         expect(document.activeElement).toBe(control);
 
         await act(async () => read.resolve());
-        await issueTitle(owner, `/issues/CORE-2/comments/${ownedComment.id}`);
+        await issueTitle(owner, landed);
         expect(
           document.activeElement,
           `${named} took the focus from the reader's control as it went to the owner issue`
@@ -232,7 +243,7 @@ test.each(PAGES)(
 
 test.each(PAGES)(
   "on $named an item's link under another issue's key, its read answering before the reader acts, lands on main",
-  async ({ named, page }) => {
+  async ({ landed, named, page }) => {
     const read = Promise.withResolvers<void>();
     await onShell(
       `/issues/CORE-1/comments/${ownedComment.id}`,
@@ -241,7 +252,7 @@ test.each(PAGES)(
         expect(document.activeElement).toBe(document.body);
 
         await act(async () => read.resolve());
-        await issueTitle(owner, `/issues/CORE-2/comments/${ownedComment.id}`);
+        await issueTitle(owner, landed);
         expect(
           document.getElementById("main-content")?.contains(document.activeElement),
           `${named} left the focus off main as it went to the owner issue`

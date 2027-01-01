@@ -188,16 +188,18 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 | `l` | Edit labels |
 | `e` | Edit the title |
 | `Shift+P` | Pin or unpin the issue |
+| `t w` | Dashboard tab |
 | `t c` | Conversation tab |
 | `t s` | Spec tab |
 | `t k` | Verification tab |
 | `t d` | Decisions tab |
 | `t p` or `t e` | Plan tab |
+| `t t` | Threads tab |
 | `t h` | Children tab |
 | `t a` | Artifacts tab |
 | `t v` | Activity tab |
 | `t o` | Collaborators tab |
-| `Escape` | Back out of the focused status or priority |
+| `Escape` | Back out of the focused status or priority. On the new issue page, also close **Details**, then close the opened document for the **Artifacts** list, or go from Spec, Verification, Decisions or Plan back to Conversation |
 
 `0` – `3` and `Shift+P` do nothing while focus is in an ask's card or on a checkbox or option,
 where the key belongs to that control.

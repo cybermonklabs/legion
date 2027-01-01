@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 
 import {
   artifactBlocksQuery,
@@ -25,6 +26,8 @@ import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { issue, specArtifact } from "../margin/margin-fixture";
 import type { IssueTab } from "../refs/page-routes";
+import { KeymapProvider } from "../shell/KeymapProvider";
+import { useKeymapScope } from "../shell/keymap";
 import { NewIssueTabs } from "./NewIssueTabs";
 import { DASHBOARD_WORDS } from "./page-words";
 
@@ -50,15 +53,22 @@ const RESULTS = {
   checks: Array.from({ length: 20 }, (_, index) => ({ id: `c-${index}` })),
 } as unknown as IssueCheckResults;
 
+function IssueScope() {
+  useKeymapScope("issue");
+  return null;
+}
+
 function drawRow(
   width: number,
   {
     activeTab = "spec",
+    at = `/issues/CORE-1/${activeTab}`,
     onSelect = () => {},
     tree = true,
     views = "tree",
   }: {
     activeTab?: IssueTab;
+    at?: string;
     onSelect?: (tab: IssueTab) => void;
     tree?: boolean;
     views?: TreeViewsDrawn;
@@ -92,23 +102,33 @@ function drawRow(
     block("p-3", "plan_task"),
   ]);
   return render(
-    <QueryClientProvider client={client}>
-      <NewIssueTabs
-        activeTab={activeTab}
-        issue={planned}
-        onBeforeTabChange={() => {}}
-        onSelect={onSelect}
-        page={{ threads: true, tree, views, works: true, written: views !== "tree" }}
-      />
-      <Tiles
-        asks={[]}
-        coverage={COVERAGE}
-        issue={planned}
-        results={RESULTS}
-        viewer="alice"
-        views={views}
-      />
-    </QueryClientProvider>
+    <MemoryRouter initialEntries={[at]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <IssueScope />
+          <button type="button">Outside</button>
+          <NewIssueTabs
+            activeTab={activeTab}
+            issue={planned}
+            onBeforeTabChange={() => {}}
+            onSelect={onSelect}
+            page={{ threads: true, tree, views, works: true, written: views !== "tree" }}
+          />
+          <div role="tabpanel">
+            <a href="#row">A row</a>
+            <textarea aria-label="Words" />
+          </div>
+          <Tiles
+            asks={[]}
+            coverage={COVERAGE}
+            issue={planned}
+            results={RESULTS}
+            viewer="alice"
+            views={views}
+          />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
   );
 }
 
@@ -182,3 +202,39 @@ test("under 1024 px the row offers the conversation's list on the conversation a
   expect(offered(1024, "conversation")).toBe(false);
   expect(offered(1023, "conversation", false)).toBe(false);
 });
+
+test.each([
+  { activeTab: "spec", to: "conversation" },
+  { activeTab: "verification", to: "conversation" },
+  { activeTab: "decisions", to: "conversation" },
+  { activeTab: "plan", to: "conversation" },
+  { activeTab: "artifacts", at: "/issues/CORE-1/artifacts/notes", to: "artifacts" },
+  { activeTab: "artifacts", to: undefined },
+  { activeTab: "conversation", to: undefined },
+  { activeTab: "dashboard", to: undefined },
+  { activeTab: "threads", to: undefined },
+] as { activeTab: IssueTab; at?: string; to?: IssueTab }[])(
+  "Escape on $activeTab ($at) leads to $to, and not from a box of words or from outside the panel",
+  async ({ activeTab, at, to }) => {
+    const user = userEvent.setup();
+    const chosen: IssueTab[] = [];
+    drawRow(1280, { activeTab, at, onSelect: (tab) => chosen.push(tab) });
+    for (const held of [
+      screen.getByRole("textbox", { name: "Words" }),
+      screen.getByRole("button", { name: "Outside" }),
+    ]) {
+      held.focus();
+      await user.keyboard("{Escape}");
+    }
+    expect(chosen).toEqual([]);
+
+    const leads = to === undefined ? [] : [to];
+    const row = screen.getByRole("link", { name: "A row" });
+    row.focus();
+    await user.keyboard("{Escape}");
+    expect(chosen).toEqual(leads);
+    row.blur();
+    await user.keyboard("{Escape}");
+    expect(chosen).toEqual([...leads, ...leads]);
+  }
+);

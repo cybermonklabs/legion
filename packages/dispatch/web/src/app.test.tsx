@@ -962,7 +962,7 @@ test("a page identity change at an unchanged location leaves the focus on the bo
       removeEventListener: () => {},
       removeListener: () => {},
     }) as MediaQueryList) as typeof window.matchMedia;
-  window.localStorage.setItem(pageKey, "outline");
+  window.localStorage.setItem(pageKey, "tabs");
   window.localStorage.removeItem(conversationKey);
   const sockets = installFakeLiveSockets();
   const reads = [
@@ -991,11 +991,11 @@ test("a page identity change at an unchanged location leaves the focus on the bo
   try {
     await screen.findByRole("heading", { name: "Issue not found" });
     expect(screen.getByTestId("main-content")).not.toHaveFocus();
-    const navigation = within(screen.getByRole("navigation", { name: "App" })).getByRole("button", {
-      name: "Open navigation",
+    const leaving = within(screen.getByTestId("main-content")).getByRole("link", {
+      name: "Back to inbox",
     });
-    act(() => navigation.focus());
-    expect(navigation).toHaveFocus();
+    act(() => leaving.focus());
+    expect(leaving).toHaveFocus();
     await act(async () => {
       window.localStorage.setItem(conversationKey, "today");
       window.dispatchEvent(
@@ -1009,7 +1009,7 @@ test("a page identity change at an unchanged location leaves the focus on the bo
     });
     await screen.findByRole("heading", { name: "Page not found" });
     expect(routerAddress.pathname).toBe("/issues/CORE-1/threads");
-    expect(navigation.isConnected).toBe(false);
+    expect(leaving.isConnected).toBe(false);
     expect(document.body).toHaveFocus();
 
     await user.click(screen.getByRole("link", { name: "Back to inbox" }));

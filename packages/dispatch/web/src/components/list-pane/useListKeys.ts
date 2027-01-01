@@ -9,6 +9,7 @@ import { ASK_OPTION_KEYS, askOptionForKey, inOwnCard } from "../../features/inbo
 import { PANE_DOCUMENT_LOADING_SELECTOR } from "../../features/inbox/PaneDocument";
 import { PANE_READER_MOVE } from "../../features/inbox/pane-placement";
 import { COPY_REF_SELECTOR } from "../../features/refs/CopyRefButton";
+import { TO_DOCUMENT } from "../../features/refs/routes";
 import {
   DIALOG_SCOPE,
   type KeyBinding,
@@ -333,7 +334,7 @@ export function useListKeys({
     focusedRow,
     hand,
     hasRows: () => listRef.current?.querySelector(ROW_SELECTOR) != null,
-    navigate: (address) => navigate(address, { replace: false }),
+    navigate: (address) => navigate(address, { replace: false, state: TO_DOCUMENT }),
     noteScroll: (scroller) => scroller.dispatchEvent(new Event(PANE_READER_MOVE)),
     openRow: (event, target) => {
       const row = handRow();
