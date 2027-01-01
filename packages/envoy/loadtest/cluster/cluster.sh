@@ -11637,7 +11637,7 @@ tree_fill_bound() {
   fi
   copy=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json") ||
     die "replay-mix $name: reading $COPY_DIR/copy.json in the runner failed, so the wait for the display tree fill has no default bound; give --tree-fill-wait"
-  ready=$(copy_ready_from "$REPLAY_BASE_BUILD" <<<"$copy" 2>/dev/null)
+  ready=$(copy_ready_from "" <<<"$copy" 2>/dev/null)
   [ -n "$ready" ] && ready_s=$(date -u -d "${ready#* }" +%s 2>/dev/null) ||
     die "replay-mix $name: $COPY_DIR/copy.json holds no ready_at${REPLAY_BASE_BUILD:+ or finished_at} time, so the wait for the display tree fill has no default bound (the copy's ready time + 24 h - --duration - the slack); give --tree-fill-wait"
   [ -z "${OPT[background-multiple]:-}" ] || slack=$((slack + $(duration_seconds "${OPT[phase-duration]}")))
