@@ -156,6 +156,119 @@ fn a_run_in_which_every_unit_says_what_it_wrote_decides_once() {
     assert_eq!(scratch.read("aside-a"), "somebody's");
 }
 
+/// A project in which `maker` makes two files in one directory, and `reader` asks this about it, before `maker` or after it.
+/// `writer` comes last, and does this as soon as its source says "two", and says nothing of it.
+fn two_in_one_directory(
+    scratch: &Scratch,
+    question: &Question,
+    reads_first: bool,
+    unsaid: &dyn Fn(),
+    mut then: impl FnMut(&mut Closures),
+) {
+    ["maker.src", "writer.src"].iter().for_each(|name| scratch.write(name, "one"));
+    let run = |unit: &str| {
+        if unit == "reader" {
+            return asks(scratch, unit, question);
+        }
+        if unit == "writer" {
+            if scratch.read("writer.src") == "two" {
+                unsaid();
+            }
+            return asks(scratch, unit, &file("writer.src"));
+        }
+        let source = file("maker.src");
+        let got = World::new(scratch.path("")).answer(&source).unwrap();
+        ["made/deep/one", "made/deep/two"].into_iter().fold(done(unit, vec![Asked::Got(source, got)]), |ran, path| {
+            scratch.write(path, path);
+            with_path(ran, path, path)
+        })
+    };
+    let units = if reads_first {
+        vec![unit("reader"), needs("maker", &["reader"]), needs("writer", &["maker"])]
+    } else {
+        vec![unit("maker"), needs("reader", &["maker"]), needs("writer", &["reader"])]
+    };
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    looks_back(scratch, &mut plugin);
+    later();
+    then(&mut plugin);
+}
+
+/// What `reader` asks about the directory in which the two files are, beside them.
+fn beside_them() -> [(&'static str, Question); 3] {
+    let two = vec!["one".into(), "two".into()];
+    [
+        ("a file", file("made/deep/mine")),
+        ("the other entries", Question::OthersIn("made/deep".into(), two)),
+        ("the entries", Question::Dir("made/deep".into())),
+    ]
+}
+
+/// The engine looks at the way of each output as it puts it back. Where the directory was not there yet, or got another output
+/// before, that look shows nobody else's write.
+#[test]
+fn what_the_run_itself_puts_back_is_no_news_to_it() {
+    for (name, question) in beside_them() {
+        for gone in ["made", "made/deep/one", "made/deep/two"] {
+            for reads_first in [false, true] {
+                // The list of all that is there changes by what comes back, and that is another matter.
+                if reads_first && matches!(question, Question::Dir(_)) {
+                    continue;
+                }
+                let scratch = Scratch::new();
+                two_in_one_directory(&scratch, &question, reads_first, &|| (), |plugin| {
+                    let gone_at = scratch.path(gone);
+                    if gone == "made" {
+                        fs::remove_dir_all(gone_at).unwrap()
+                    } else {
+                        fs::remove_file(gone_at).unwrap()
+                    }
+                    later();
+                    let (count, ends) = rounds(&scratch, plugin);
+                    let what = format!("{name}, {gone} gone, read first {reads_first}: {count} {ends:?}");
+                    assert!(matches!(ends["maker"], End::Restored(_)) && ends["reader"] == KEPT, "{what}");
+                    assert_eq!(count, 0, "{what}");
+                });
+            }
+        }
+    }
+}
+
+/// But what somebody else does there in that run is found, also where the run put outputs back at the same place: a file that
+/// comes into the directory that the run made, and one that goes from a directory that was there.
+#[test]
+fn what_somebody_else_does_where_the_run_puts_something_back_is_found() {
+    for (name, question) in beside_them() {
+        for comes in [true, false] {
+            for reads_first in [false, true] {
+                let scratch = Scratch::new();
+                let mine = scratch.path("made/deep/mine");
+                if !comes {
+                    scratch.write("made/deep/mine", "mine");
+                }
+                let unsaid = || if comes { fs::write(&mine, "mine").unwrap() } else { fs::remove_file(&mine).unwrap() };
+                two_in_one_directory(&scratch, &question, reads_first, &unsaid, |plugin| {
+                    if comes {
+                        fs::remove_dir_all(scratch.path("made")).unwrap();
+                    } else {
+                        ["one", "two"]
+                            .iter()
+                            .for_each(|one| fs::remove_file(scratch.path("made/deep").join(one)).unwrap());
+                    }
+                    scratch.write("writer.src", "two");
+                    later();
+                    let (count, ends) = rounds(&scratch, plugin);
+                    let what = format!("{name}, comes {comes}, read first {reads_first}: {count} {ends:?}");
+                    assert!(matches!(ends["maker"], End::Restored(_)), "{what}");
+                    let now = World::new(scratch.path("")).answer(&question).unwrap();
+                    assert_eq!(scratch.read("out/reader"), format!("{now:?}"), "{what}");
+                    assert!(count == 1 || reads_first && matches!(question, Question::Dir(_)), "{what}");
+                });
+            }
+        }
+    }
+}
+
 /// A host that does not ask for it gets one round, and the next run decides with nothing else changed: right one run late, and
 /// never wrong for good. Also where the late write comes in the same tick of the clock as the look, leaves the size and sets
 /// the time of the content back.
