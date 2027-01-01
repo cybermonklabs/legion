@@ -2500,6 +2500,29 @@ dispatch_build_test(
 
 # keep
 dispatch_build_test(
+    name = "zz_floor_drops_test",
+    size = "medium",
+    builds = {
+        "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
+        "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
+    },
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
+    data = _CURRENT_DATA,
+    deadline = 1500,
+    declare = _CURRENT_DECLARE,
+    env = dict(_CURRENT_ENV, DISPATCH_TEST_LAZY_TEMPLATES = "1"),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres_dispatch_cold_start"],
+    tags = [
+        "cpu:5",
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestZZAnEarlierBuildServesWhileTheUnusedTablesGo",
+)
+
+# keep
+dispatch_build_test(
     name = "dispatch_previous_schema_test",
     size = "small",
     builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release"},
