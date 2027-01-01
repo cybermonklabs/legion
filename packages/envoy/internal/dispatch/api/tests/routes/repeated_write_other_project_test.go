@@ -383,9 +383,10 @@ func TestARepeatNamesNoOtherProjectThatItsCallerNoLongerSees4(t *testing.T) {
 	walkWithOtherProjectsHidden(t, 4)
 }
 
-// TestARepeatedReviewNamesNoIssueThatItsPersonNoLongerSees keeps a review that names an issue of another project in its
-// titles and in the reason of a row, whose landing tells that reason too. Once that project is a stranger's, the repeat
-// tells the row's reason as a fresh read of the plan tells it, and leaves out the issue's title.
+// TestARepeatedReviewNamesNoIssueThatItsPersonNoLongerSees keeps a review, by a run of an earlier shape that notes no
+// project, that names an issue of another project in its titles and in the reason of a row, whose landing tells that
+// reason too. Once that project is a stranger's, the run still stands, and the repeat tells the row's reason as a
+// fresh read of the plan tells it, and leaves out the issue's title.
 func TestARepeatedReviewNamesNoIssueThatItsPersonNoLongerSees(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
@@ -393,6 +394,7 @@ func TestARepeatedReviewNamesNoIssueThatItsPersonNoLongerSees(t *testing.T) {
 	other := testserver.CreateTestIssue(t, w.Bob, "VAULT", "Private chart")
 	path, _ := w.Propose(t, "Rename the chart", apitest.E4Rename(t, issue, "Renamed chart"))
 	review := rejectUnderKey(t, w, path)
+	review.ofAnEarlierShape(t)
 	read := func() []byte {
 		return review.read(t).Body.Bytes()
 	}
@@ -438,11 +440,12 @@ func TestARepeatedReviewNamesNoIssueThatItsPersonNoLongerSees(t *testing.T) {
 	}
 }
 
-// TestACutRepeatedReviewCarriesWhatEveryRepeatCarries repeats a review whose kept answer names an issue of another
-// project and holds headers of its own, first while that project is public and then once it is a stranger's, each time
-// with and without the preference for the write's recipients. The cut repeat carries what the uncut one carries: the
-// kept headers, the same Vary fields, the length of its own body and the same form for the preference. Of the answer,
-// only the members that the cut changed differ, and of its row only the reason.
+// TestACutRepeatedReviewCarriesWhatEveryRepeatCarries repeats a review, by a run of an earlier shape that notes no
+// project, whose kept answer names an issue of another project and holds headers of its own, first while that project
+// is public and then once it is a stranger's, each time with and without the preference for the write's recipients.
+// The cut repeat carries what the uncut one carries: the kept headers, the same Vary fields, the length of its own body
+// and the same form for the preference. Of the answer, only the members that the cut changed differ, and of its row
+// only the reason.
 func TestACutRepeatedReviewCarriesWhatEveryRepeatCarries(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
@@ -450,6 +453,7 @@ func TestACutRepeatedReviewCarriesWhatEveryRepeatCarries(t *testing.T) {
 	other := testserver.CreateTestIssue(t, w.Bob, "VAULT", "Private chart")
 	path, _ := w.Propose(t, "Rename the chart", apitest.E4Rename(t, issue, "Renamed chart"))
 	review := rejectUnderKey(t, w, path)
+	review.ofAnEarlierShape(t)
 	whole, needs := review.first.Body.String(), `"needs":[]`
 	if !strings.Contains(whole, `"titles":{`) || !strings.Contains(whole, needs) {
 		t.Fatalf("the review answers no titles or row needs: %s", whole)
