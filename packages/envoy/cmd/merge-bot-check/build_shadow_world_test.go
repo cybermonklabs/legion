@@ -71,6 +71,7 @@ type shadowWorldPart struct {
 	targets []shadowFailedTarget
 	bepExit *int
 	runs    map[string]int
+	extra   []string
 	spec    map[string]any
 	file    func(*mergebot.FailedTargetsFile)
 }
@@ -416,7 +417,7 @@ func shadowObjects(t *testing.T, part shadowWorldPart, commit, base string) map[
 	if part.bepExit != nil {
 		exit = *part.bepExit
 	}
-	files := map[string][]byte{"bep.json": bepLinesWith(t, part.read.BEP, bepShape{exit: exit, runs: part.runs, partial: !part.read.BEP.Complete})}
+	files := map[string][]byte{"bep.json": bepLinesWith(t, part.read.BEP, bepShape{exit: exit, runs: part.runs, partial: !part.read.BEP.Complete, extra: part.extra})}
 	if part.read.Exit != nil {
 		files["group.exit"] = fmt.Appendf(nil, "%d 0\n", *part.read.Exit)
 	}
@@ -427,8 +428,8 @@ func shadowObjects(t *testing.T, part shadowWorldPart, commit, base string) map[
 		files[testLogDir(label)+"test.xml"] = junitXML(cases)
 	}
 	if part.targets != nil {
-		file := mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, Complete: true, GlobalNames: []string{}, GlobalSuffixes: []string{}, GlobalDirs: []string{},
-			Packages: []string{}, BazelOptions: []string{"--config=ci"}}
+		file := mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, Complete: true, GlobalNames: []string{"MODULE.bazel"}, GlobalSuffixes: []string{},
+			GlobalDirs: []string{}, Packages: []string{"a", "b", "c"}, BazelOptions: []string{"--config=ci"}}
 		for _, target := range part.targets {
 			file.Targets = append(file.Targets, mergebot.FailedTarget{Label: target.Label, Status: target.Status, Inputs: []string{}, Class: "sh_test", Records: target.Records})
 		}

@@ -56,8 +56,8 @@ func TestBuildReaderReplaySelectors(t *testing.T) {
 		{"own-jobs", "pass", "--namespace", "builds-ns", "other-ns"},
 		{"own-jobs", "pass", "--principal", auditPrincipal, "other@example.com"},
 		{"own-jobs", "pass", "--foreign-job", "probe-foreign-k3j9x2", "other-job"},
-		{"own-jobs", "pass", "--own-job", "mbb-1a2b3c4d-1-q8w7e6-plan", "other-job"},
-		{"own-jobs", "pass", "--own-job-to-cancel", "mbb-1a2b3c4d-1-q8w7e6-p1", "other-job"},
+		{"own-jobs", "pass", "--own-job", "zb-1a2b3c4d-1-q8w7e6-plan", "other-job"},
+		{"own-jobs", "pass", "--own-job-to-cancel", "zb-1a2b3c4d-1-q8w7e6-p1", "other-job"},
 	} {
 		t.Run(tc.command+"/"+strings.TrimPrefix(tc.flag, "--"), func(t *testing.T) {
 			t.Parallel()

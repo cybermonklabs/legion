@@ -24,8 +24,9 @@ const (
 	ownJobsPerson    = "person@example.com"
 	ownJobsUnrelated = "unrelated@example-project.iam.gserviceaccount.com"
 	ownJobsForeign   = "probe-foreign-k3j9x2"
-	ownJobsDelete    = "mbb-1a2b3c4d-1-q8w7e6-plan"
-	ownJobsCancel    = "mbb-1a2b3c4d-1-q8w7e6-p1"
+	ownJobsDelete    = "zb-1a2b3c4d-1-q8w7e6-plan"
+	ownJobsCancel    = "zb-1a2b3c4d-1-q8w7e6-p1"
+	ownJobsPrefix    = "zb-"
 	buildJobsPath    = "batch/v1/namespaces/builds-ns/jobs/"
 )
 
@@ -187,12 +188,16 @@ func TestOwnJobsFromFile(t *testing.T) {
 	unrelated := func(method, job string) func(map[string]any) {
 		return editAuditRows(method, job, setField("principal", ownJobsUnrelated))
 	}
+	unrecorded := func(m map[string]any) { delete(m, "job_prefix") }
 	others := map[string][]string{
 		"access-denied-for-every-job":    {"no successful delete of Dispatch's Job " + ownJobsCancel},
 		"audit-log-empty":                {"no create of Dispatch's Job " + ownJobsCancel},
 		"hand-made-jobs-by-someone-else": {"Dispatch's Job hand-made-b is not named as the build service names its Jobs"},
 		"own-jobs-made-and-deleted-by-an-unrelated-principal": {
 			"Dispatch's Job " + ownJobsCancel + " was created by " + ownJobsUnrelated + " (create at 2026-12-25T13:02:00.87Z, ok, Job uid 5d1f0c3e-2b6a-4f61-9a0e-6a7c1b2d3e40), not by Dispatch's principal " + ownJobsDispatch,
+		},
+		"own-jobs-outside-the-name-scheme-and-no-recorded-prefix": {
+			"Dispatch's Job hand-made-b is not named as the build service names its Jobs, <prefix><8 hex>-<push n>-<6 lowercase alphanumerics>-plan or -p<i>, exactly or with the 5-character suffix generateName adds",
 		},
 	}
 	for _, tc := range []struct {
@@ -245,7 +250,18 @@ func TestOwnJobsFromFile(t *testing.T) {
 		{"principal-not-recorded", func(m map[string]any) { delete(m, "principal") }, 3,
 			"the record does not name the namespace, Dispatch's principal, the foreign Job, the Job to delete and the Job to cancel"},
 		{"own-job-outside-the-name-scheme", renamedOwnJob(ownJobsDelete, "probe-own-k3j9x3"), 3,
-			"Dispatch's Job probe-own-k3j9x3 is not named as the build service names its Jobs, mbb-<8 hex>-<push n>-<6 lowercase alphanumerics>-plan or -p<i>"},
+			"Dispatch's Job probe-own-k3j9x3 is not named as the build service names its Jobs, zb-<8 hex>-<push n>-<6 lowercase alphanumerics>-plan or -p<i>"},
+		{"own-job-with-another-prefix", renamedOwnJob(ownJobsDelete, "za-1a2b3c4d-1-q8w7e6-plan"), 3,
+			"Dispatch's Job za-1a2b3c4d-1-q8w7e6-plan is not named as the build service names its Jobs, zb-<8 hex>-<push n>-<6 lowercase alphanumerics>-plan or -p<i>, exactly or with the 5-character suffix generateName adds"},
+		{"job-prefix-not-recorded", unrecorded, 0, "Dispatch's principal " + ownJobsDispatch + " created " + ownJobsDelete + " and " + ownJobsCancel},
+		{"own-jobs-of-two-prefixes-and-no-recorded-prefix", allEdits(unrecorded, renamedOwnJob(ownJobsDelete, "za-1a2b3c4d-1-q8w7e6-plan")), 3,
+			"the build service's Job names give 2 prefixes, za- and zb-, and no --job-prefix names one"},
+		{"own-job-outside-the-name-scheme-and-no-recorded-prefix", allEdits(unrecorded, renamedOwnJob(ownJobsDelete, "probe-own-k3j9x3")), 3,
+			"Dispatch's Job probe-own-k3j9x3 is not named as the build service names its Jobs, zb-<8 hex>-<push n>-<6 lowercase alphanumerics>-plan or -p<i>, exactly or with the 5-character suffix generateName adds"},
+		{"own-jobs-outside-the-name-scheme-and-no-recorded-prefix", allEdits(unrecorded, renamedOwnJob(ownJobsDelete, "hand-made-a"), renamedOwnJob(ownJobsCancel, "hand-made-b")), 3,
+			"Dispatch's Job hand-made-a is not named as the build service names its Jobs, <prefix><8 hex>-<push n>-<6 lowercase alphanumerics>-plan or -p<i>, exactly or with the 5-character suffix generateName adds"},
+		{"job-prefix-recorded-without-its-hyphen", func(m map[string]any) { m["job_prefix"] = "zb" }, 3,
+			`the record names no prefix of the build service's Job names (lowercase letters, digits and hyphens, starting with a letter or digit and ending in -): "zb"`},
 		{"audit-log-unread", func(m map[string]any) {
 			delete(m, "entries")
 			m["read_error"] = "gcloud logging read in project build-project: gcloud exited 1: PERMISSION_DENIED"
@@ -399,7 +415,7 @@ func TestOwnJobsLiveReadsTheManagersAuditLog(t *testing.T) {
 		env  map[string]string
 		want []string
 	}{
-		{"build-cluster", nil, []string{
+		{"build-cluster", map[string]string{"--job-prefix": ownJobsPrefix}, []string{
 			"--project=build-project", `resource.labels.cluster_name="build-cluster"`,
 			`"` + buildJobsPath + ownJobsForeign + `"`, `"` + buildJobsPath + ownJobsDelete + `"`, `"` + buildJobsPath + ownJobsCancel + `"`,
 		}},
@@ -447,6 +463,9 @@ func TestOwnJobsLiveReadsTheManagersAuditLog(t *testing.T) {
 				t.Errorf("recorded filter %q, want the gcloud filter with %s and %s", filter, lower, upper)
 			} else {
 				t.Logf("recorded gcloud filter contains %s and %s", lower, upper)
+			}
+			if recorded["job_prefix"] != ownJobsPrefix {
+				t.Errorf("the record holds the Job prefix %v, want %q from --job-prefix", recorded["job_prefix"], ownJobsPrefix)
 			}
 			if len(entries) != len(fixture["entries"].([]any)) {
 				t.Fatalf("recorded %d audit rows, want %d: %s", len(entries), len(fixture["entries"].([]any)), b)
@@ -567,7 +586,7 @@ func TestBuildManagerNamesComeFromFlags(t *testing.T) {
 func TestOwnJobsReplayInvalidSelectors(t *testing.T) {
 	t.Parallel()
 	for _, arg := range []string{
-		"--cluster=", "--project=", "--namespace=", "--principal=", "--foreign-job=", "--own-job=", "--own-job-to-cancel=",
+		"--cluster=", "--project=", "--namespace=", "--principal=", "--foreign-job=", "--own-job=", "--own-job-to-cancel=", "--job-prefix=", "--job-prefix=zb",
 	} {
 		t.Run(arg, func(t *testing.T) {
 			name, _, _ := strings.Cut(arg, "=")
@@ -597,6 +616,70 @@ func TestOwnJobsLiveArguments(t *testing.T) {
 			code := run(t.Context(), append([]string{"own-jobs"}, tc.args...), &stdout, &stderr)
 			if code != 2 || !strings.Contains(stderr.String(), tc.want) {
 				t.Fatalf("exit = %d, want 2 naming %q: %s%s", code, tc.want, &stdout, &stderr)
+			}
+		})
+	}
+}
+
+// own-jobs and build-time take the build service's Job name prefix from --job-prefix when it is
+// given and refuse a value that is no such prefix. A replay judges by the recorded prefix: the same
+// value passes, and a flag naming another is UNKNOWN naming both. A record with no prefix takes it
+// from the flag, and without the flag from the Job names it holds, so it replays with the exit and
+// output of the record that names the prefix.
+func TestJobPrefixComesFromTheFlagOrTheRecord(t *testing.T) {
+	t.Parallel()
+	const ownJobsPass = "Dispatch's principal " + ownJobsDispatch + " created " + ownJobsDelete + " and " + ownJobsCancel +
+		"; the audit log holds 6 rows of the three Jobs in builds-ns on build-cluster\n" +
+		"the manager audit verifies calls that reached its API. Use TestMergeBotDeletesOnlyItsOwnJobs to verify Dispatch recorded refusals for foreign Jobs such as " + ownJobsForeign + "\n" +
+		"PASS: own-jobs\n"
+	const otherPrefix = "is not named as the build service names its Jobs, za-<8 hex>-<push n>-<6 lowercase alphanumerics>-plan or -p<i>, exactly or with the 5-character suffix generateName adds"
+	for _, tc := range []struct {
+		sub, fixture string
+		live         []string
+	}{
+		{"own-jobs", "pass", []string{"own-jobs", "--foreign-job", ownJobsForeign, "--own-job", ownJobsDelete, "--own-job-to-cancel", ownJobsCancel}},
+		{"build-time", "week", []string{"build-time", "--repo", "acme/widgets", "--ref-prefix", "checks/staged-build/", "--from", "2026-12-09T05:00:00Z"}},
+	} {
+		for _, value := range []string{"", "ZB-", "zb", "-zb-", "z_b-", "zb.-"} {
+			t.Run(tc.sub+"/live/--job-prefix="+value, func(t *testing.T) {
+				t.Parallel()
+				var stdout, stderr bytes.Buffer
+				code := run(t.Context(), append(append(slices.Clone(tc.live), managerFlags(nil)...), "--job-prefix="+value), &stdout, &stderr)
+				const want = "--job-prefix must be the prefix of the build service's Job names: lowercase letters, digits and hyphens, starting with a letter or digit and ending in -"
+				if code != 2 || !strings.Contains(stderr.String(), want) {
+					t.Fatalf("exit %d, want 2 naming %q: %s%s", code, want, &stdout, &stderr)
+				}
+			})
+		}
+		t.Run(tc.sub+"/replay", func(t *testing.T) {
+			t.Parallel()
+			r := readFixture[map[string]any](t, tc.sub, tc.fixture)
+			if r["job_prefix"] != ownJobsPrefix {
+				t.Fatalf("UNKNOWN: the %s fixture records the Job prefix %v, not %q", tc.sub, r["job_prefix"], ownJobsPrefix)
+			}
+			code, recorded := replayRecord(t, tc.sub, r)
+			if code != 0 || !strings.HasSuffix(recorded, "PASS: "+tc.sub+"\n") {
+				t.Fatalf("the %s fixture: exit %d, want 0: %s", tc.sub, code, recorded)
+			}
+			if tc.sub == "own-jobs" && recorded != ownJobsPass {
+				t.Errorf("the own-jobs fixture gives %q, want %q", recorded, ownJobsPass)
+			}
+			if code, text := replayRecord(t, tc.sub, r, "--job-prefix", ownJobsPrefix); code != 0 || text != recorded {
+				t.Errorf("the recorded prefix given again: exit %d, want 0 and the recorded output: %s", code, text)
+			}
+			const differs = `UNKNOWN: --job-prefix "za-" differs from the recorded job-prefix "zb-"`
+			if code, text := replayRecord(t, tc.sub, r, "--job-prefix", "za-"); code != 3 || !strings.Contains(text, differs) {
+				t.Errorf("another prefix: exit %d, want 3 naming %q: %s", code, differs, text)
+			}
+			delete(r, "job_prefix")
+			if code, text := replayRecord(t, tc.sub, r); code != 0 || text != recorded {
+				t.Errorf("a record with no prefix and no flag: exit %d and output %q, want exit 0 and the output %q", code, text, recorded)
+			}
+			if code, text := replayRecord(t, tc.sub, r, "--job-prefix", ownJobsPrefix); code != 0 || text != recorded {
+				t.Errorf("a record with no prefix, given it by the flag: exit %d, want 0 and the recorded output: %s", code, text)
+			}
+			if code, text := replayRecord(t, tc.sub, r, "--job-prefix", "za-"); code != 3 || !strings.Contains(text, otherPrefix) {
+				t.Errorf("a record with no prefix, given another by the flag: exit %d, want 3 naming %q: %s", code, otherPrefix, text)
 			}
 		})
 	}

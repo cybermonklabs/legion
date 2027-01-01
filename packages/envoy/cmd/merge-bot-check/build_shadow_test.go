@@ -600,82 +600,144 @@ func TestBuildShadowHelpGivesPurposeEvidenceRulesAndExits(t *testing.T) {
 	}
 }
 
-// Spec R3: build-shadow's code names no bucket, workflow, identity, Job name or operator: each
-// location comes from a flag. The control plants a literal of each kind, which the scan must find
-// alone, and the prose that names a gs:// prefix, which it must not find. An import path names a
-// Go module, not a location the check reads, so the scan leaves the import block out; a second
-// control shows it still finds a literal after that block.
+// Spec R3: the checker's code names no bucket, workflow, identity, Job name or operator: each
+// location comes from a flag. scanLocations reads every production Go file of a directory line by
+// line and leaves out the import block, whose paths name Go modules, not locations the check reads.
+// The controls run through that same file list: a temporary directory holds one planted file of
+// each kind, which the scan must report with exactly its pattern; a test file, prose that names the
+// gs:// scheme alone and an import path, which it must not report; and each allowed line of
+// GitHub's workflow directory, which it allows only in the file its allowance names. The scan of
+// the package then reports nothing, and it must have read the package's production files.
 func TestBuildShadowCodeNamesNoLocation(t *testing.T) {
 	t.Parallel()
+	const imported = "package main\n\nimport (\n\t\"github.com/sjawhar/envoy/clock\"\n)\n\n"
+	const workflowPath = `func workflowPath(name string) string { return ".github/workflows/" + name }`
+	const inputsHelp = ".github/workflows/ and test files. Tools lists each label, with its repository, that a reached"
+	const inputsScan = `if strings.HasPrefix(candidate, ".github/") && !strings.HasPrefix(candidate, ".github/workflows/") && !executedScript(candidate) && !executedTest(candidate) {`
+	planted := map[string]string{
+		"bucket.go":          "package main\n\nconst objects = \"gs://build-objects/out/\"\n",
+		"identity.go":        "package main\n\nconst who = \"dispatch@build-project.iam.gserviceaccount.com\"\n",
+		"member.go":          "package main\n\nconst member = \"build-project.svc.id.goog[builds/dispatch]\"\n",
+		"workflow_dir.go":    "package main\n\nconst dir = \".github/workflows/\"\n",
+		"workflow_file.go":   "package main\n\nconst workflow = \"ci.yaml\"\n",
+		"job.go":             "package main\n\nconst job = \"mbb-\" + key\n",
+		"repo.go":            "package main\n\nconst repo = \"cybermonklabs/legion\"\n",
+		"operator.go":        "package main\n\nconst who = \"sjawhar\"\n",
+		"after_imports.go":   imported + "const who = \"sjawhar\"\n",
+		"imports_only.go":    imported + "const who = \"\"\n",
+		"prose.go":           "package main\n\nvar errObjects = errors.New(\"--objects must be the gs:// prefix of the Jobs' objects\")\n",
+		"planted_test.go":    "package main\n\nconst objects = \"gs://build-objects/out/\"\n",
+		"commands.go":        "package main\n\n" + workflowPath + "\n",
+		"executed_inputs.go": "package main\n\nconst help = `\n" + inputsHelp + "\n`\n\nfunc scan() {\n\t" + inputsScan + "\n\t}\n}\n",
+		"workflow_path.go":   "package main\n\n" + workflowPath + "\n",
+		"inputs_help.go":     "package main\n\nconst help = `\n" + inputsHelp + "\n`\n",
+		"inputs_scan.go":     "package main\n\nfunc scan() {\n\t" + inputsScan + "\n\t}\n}\n",
+	}
+	want := map[string][]string{
+		"bucket.go":        {`gs://[a-z0-9]`},
+		"identity.go":      {`\.iam\.gserviceaccount\.com`},
+		"member.go":        {`svc\.id\.goog`},
+		"workflow_dir.go":  {`\.github/workflows/`},
+		"workflow_file.go": {`[A-Za-z0-9_-]\.ya?ml\b`},
+		"job.go":           {`mb[bm]-`},
+		"repo.go":          {`cybermonklabs`},
+		"operator.go":      {`sjawhar`},
+		"after_imports.go": {`sjawhar`},
+		"workflow_path.go": {`\.github/workflows/`},
+		"inputs_help.go":   {`\.github/workflows/`},
+		"inputs_scan.go":   {`\.github/workflows/`},
+	}
+	dir := t.TempDir()
+	for name, text := range planted {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	found, read := scanLocations(t, dir)
+	if read != 16 {
+		t.Fatalf("UNKNOWN: the scan read %d of the 16 planted production files", read)
+	}
+	for name := range planted {
+		if !slices.Equal(found[name], want[name]) {
+			t.Errorf("the scan reports %q in the planted %s, want %q", found[name], name, want[name])
+		}
+	}
+	found, read = scanLocations(t, ".")
+	if read < 50 {
+		t.Fatalf("UNKNOWN: the scan read %d production files of the package, and the package holds at least 50", read)
+	}
+	for name, patterns := range found {
+		t.Errorf("%s names %q", name, patterns)
+	}
+}
+
+func scanLocations(t *testing.T, dir string) (found map[string][]string, read int) {
+	t.Helper()
 	forbidden := []*regexp.Regexp{
 		regexp.MustCompile(`gs://[a-z0-9]`),
 		regexp.MustCompile(`\.iam\.gserviceaccount\.com`),
 		regexp.MustCompile(`svc\.id\.goog`),
-		regexp.MustCompile(`\.github/workflows/[A-Za-z0-9_.-]`),
+		regexp.MustCompile(`\.github/workflows/`),
 		regexp.MustCompile(`[A-Za-z0-9_-]\.ya?ml\b`),
 		regexp.MustCompile(`mb[bm]-`),
 		regexp.MustCompile(`cybermonklabs`),
 		regexp.MustCompile(`sjawhar`),
 	}
-	scan := func(text string) []string {
-		var found []string
-		for _, f := range forbidden {
-			if f.MatchString(text) {
-				found = append(found, f.String())
-			}
-		}
-		return found
+	type allowance struct {
+		file, pattern string
+		line          *regexp.Regexp
+		reason        string
 	}
-	for _, planted := range []struct{ text, want string }{
-		{`const objects = "gs://build-objects/out/"`, `gs://[a-z0-9]`},
-		{`const who = "dispatch@build-project.iam.gserviceaccount.com"`, `\.iam\.gserviceaccount\.com`},
-		{`const member = "build-project.svc.id.goog[builds/dispatch]"`, `svc\.id\.goog`},
-		{`const dir = ".github/workflows/ci"`, `\.github/workflows/[A-Za-z0-9_.-]`},
-		{`const workflow = "ci.yaml"`, `[A-Za-z0-9_-]\.ya?ml\b`},
-		{`const job = "mbb-" + key`, `mb[bm]-`},
-		{`const repo = "cybermonklabs/legion"`, `cybermonklabs`},
-		{`const who = "sjawhar"`, `sjawhar`},
-	} {
-		if found := scan(planted.text); !slices.Equal(found, []string{planted.want}) {
-			t.Errorf("the scan finds %q in the planted %s, want [%s]", found, planted.text, planted.want)
-		}
+	allowed := []allowance{
+		{"commands.go", `\.github/workflows/`, regexp.MustCompile(`^func workflowPath\(name string\) string \{ return "\.github/workflows/" \+ name \}$`),
+			"GitHub's required workflow directory joined with the caller's configured file name"},
+		{"executed_inputs.go", `\.github/workflows/`, regexp.MustCompile(`^\.github/workflows/ and test files\. `),
+			"the help names the standard directory that the scan leaves out"},
+		{"executed_inputs.go", `\.github/workflows/`, regexp.MustCompile(`^if strings\.HasPrefix\(candidate, "\.github/"\) && !strings\.HasPrefix\(candidate, "\.github/workflows/"\) && `),
+			"the standard directory left out of a scan"},
 	}
-	if found := scan(`errors.New("--objects must be the gs:// prefix of the Jobs' objects")`); len(found) != 0 {
-		t.Errorf("the scan finds %q in prose that names no location", found)
-	}
-	withoutImports := func(source string) string {
-		start := strings.Index(source, "\nimport (\n")
-		if start < 0 {
-			return source
-		}
-		end := strings.Index(source[start:], "\n)\n")
-		if end < 0 {
-			return source
-		}
-		return source[:start] + source[start+end+len("\n)\n"):]
-	}
-	const imported = "package main\n\nimport (\n\t\"github.com/sjawhar/envoy/clock\"\n)\n\n"
-	if found := scan(withoutImports(imported + "const who = \"sjawhar\"\n")); !slices.Equal(found, []string{"sjawhar"}) {
-		t.Fatalf("the scan finds %q in a literal after the import block, want [sjawhar]", found)
-	}
-	if found := scan(withoutImports(imported + "const who = \"\"\n")); len(found) != 0 {
-		t.Fatalf("the scan finds %q in an import path", found)
-	}
-	files, err := filepath.Glob("build_shadow*.go")
+	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	files = slices.DeleteFunc(files, func(name string) bool { return strings.HasSuffix(name, "_test.go") })
-	if len(files) == 0 {
-		t.Fatal("UNKNOWN: the scan read no build_shadow source")
-	}
-	for _, name := range files {
-		b, err := os.ReadFile(name)
+	found = map[string][]string{}
+	for _, file := range files {
+		name := filepath.Base(file)
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if found := scan(withoutImports(string(b))); len(found) > 0 {
-			t.Errorf("%s names %q", name, found)
+		read++
+		imports := false
+		for n, line := range strings.Split(string(b), "\n") {
+			if line == "import (" {
+				imports = true
+				continue
+			}
+			if imports {
+				imports = line != ")"
+				continue
+			}
+			line = strings.TrimSpace(line)
+			for _, f := range forbidden {
+				if !f.MatchString(line) {
+					continue
+				}
+				if i := slices.IndexFunc(allowed, func(a allowance) bool {
+					return a.file == name && a.pattern == f.String() && a.line.MatchString(line)
+				}); i >= 0 {
+					t.Logf("%s:%d: %s allowed: %s", file, n+1, f, allowed[i].reason)
+					continue
+				}
+				t.Logf("%s:%d: %s: %s", file, n+1, f, line)
+				if !slices.Contains(found[name], f.String()) {
+					found[name] = append(found[name], f.String())
+				}
+			}
 		}
 	}
+	return found, read
 }

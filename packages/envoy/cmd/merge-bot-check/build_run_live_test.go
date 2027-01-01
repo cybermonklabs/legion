@@ -29,6 +29,7 @@ type bepShape struct {
 	runs      map[string]int
 	workspace string
 	partial   bool
+	extra     []string
 }
 
 var bazelExitNames = map[int]string{0: "SUCCESS", 1: "BUILD_FAILURE", 2: "COMMAND_LINE_ERROR", 3: "TESTS_FAILED", 4: "NO_TESTS_FOUND", 8: "INTERRUPTED"}
@@ -77,6 +78,9 @@ func bepLinesWith(t *testing.T, bep *bepRead, shape bepShape) []byte {
 			runs = 1
 		}
 		add(fmt.Sprintf(`{"id":{"testSummary":{"label":%q,"configuration":{"id":"k8"}}},"testSummary":{"overallStatus":%q,"totalRunCount":%d}}`, label, test.Status, runs))
+	}
+	for _, event := range shape.extra {
+		add(event)
 	}
 	name, ok := bazelExitNames[shape.exit]
 	if !ok {
