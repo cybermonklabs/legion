@@ -246,7 +246,10 @@ func bootReadsMint(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&grant); err != nil {
 		t.Errorf("decode a token mint: %v", err)
 	}
-	token := map[string]any{"token": "ghs_bootreads", "expires_at": bootReadsGitHubTime(time.Now().Add(time.Hour)), "permissions": grant.Permissions}
+	// GitHub mints each installation tokens of its own. The GitHub counter names the installation of
+	// a call by its token, so one token for both installations would count 79's calls under 80.
+	installation := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/app/installations/"), "/access_tokens")
+	token := map[string]any{"token": "ghs_bootreads_" + installation, "expires_at": bootReadsGitHubTime(time.Now().Add(time.Hour)), "permissions": grant.Permissions}
 	if len(grant.RepositoryIDs) > 0 {
 		repositories := []any{}
 		for _, id := range grant.RepositoryIDs {

@@ -56,7 +56,9 @@ func TestNativeReceiptDaemonLifecycle(t *testing.T) {
 		if err := bootsOrExitsOn(t, cfg, nil, github.url, 60*time.Second, slog.New(slog.NewJSONHandler(&logs, nil)), quickAppMints()); err != nil {
 			t.Fatal(err)
 		}
-		testwait.Eventually(t, "the daemon's initial sampled pass to finish", func() bool { return len(rateLines(t, logs.String())) >= 2 })
+		testwait.Eventually(t, "the daemon's startup installation listing to finish", func() bool {
+			return strings.Contains(logs.String(), rateReadingStarts)
+		})
 	}) {
 		t.Fatalf("the subtest boot_and_stop failed; the daemon's log:\n%s", logs.String())
 	}
@@ -103,16 +105,20 @@ func TestNativeReceiptDaemonLifecycle(t *testing.T) {
 	if result.Verdict != "PASS" {
 		t.Fatalf("daemon's complete stream failed the shared reader: %+v", result)
 	}
-	readingRequests := int64(0)
+	var appLists, otherReadingRequests int64
 	for _, total := range result.Totals {
-		if total.Caller == callerRateReading && total.API == "rest" && total.Credential == "installation" {
-			readingRequests += total.Attempts
+		if total.Caller == callerRateReading {
+			if total.API == "rest" && total.Credential == "app" {
+				appLists += total.Attempts
+			} else {
+				otherReadingRequests += total.Attempts
+			}
 		}
 		if total.Caller == manifest.Caller {
 			t.Fatalf("quiet judged caller acquired another caller's charges: %+v", total)
 		}
 	}
-	if readingRequests == 0 {
-		t.Fatal("production daemon emitted no receipts for its sampled reader")
+	if appLists != 2 || otherReadingRequests != 0 {
+		t.Fatalf("rate reading receipts: %d App requests and %d others, want one startup list per App and no installation requests", appLists, otherReadingRequests)
 	}
 }

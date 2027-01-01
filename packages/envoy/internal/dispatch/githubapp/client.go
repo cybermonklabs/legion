@@ -571,6 +571,10 @@ type Client struct {
 	installations     *ttlCache[string, []Installation]
 	grants            *ttlCache[int64, map[string]string]
 	installationRepos *ttlCache[int64, []string]
+	// listedAt is when this client last asked GitHub for the App's installations, answered or
+	// not; onListed hears each list GitHub answers (OnInstallationsListed).
+	listedAt time.Time
+	onListed func([]Installation)
 }
 
 func (c *Client) callTimeout() time.Duration {
@@ -922,9 +926,7 @@ func (c *Client) ListInstallations(ctx context.Context) ([]Installation, error) 
 
 // ReadInstallations is ListInstallations as GitHub answers it now, read past the list cache and
 // leaving that cache as it was. Like every installation lookup, it refreshes the grants a token
-// mint can reuse. The rate reading lists the App's installations at every pass: the list cache's
-// ten minutes are the reading's whole interval, so through it a pass could miss a change for up
-// to a pass and name a count GitHub no longer answers.
+// mint can reuse.
 func (c *Client) ReadInstallations(ctx context.Context) ([]Installation, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
@@ -933,6 +935,11 @@ func (c *Client) ReadInstallations(ctx context.Context) ([]Installation, error) 
 }
 
 func (c *Client) listInstallations(ctx context.Context) ([]Installation, error) {
+	defer func() {
+		c.mu.Lock()
+		c.listedAt = c.now()
+		c.mu.Unlock()
+	}()
 	jwt, err := c.appJWT()
 	if err != nil {
 		return nil, err
@@ -971,7 +978,58 @@ func (c *Client) listInstallations(ctx context.Context) ([]Installation, error) 
 			c.grants.remember(installation.ID, installation.Granted)
 		}
 	}
+	c.mu.Lock()
+	listed := c.onListed
+	c.mu.Unlock()
+	if listed != nil {
+		listed(installations)
+	}
 	return installations, nil
+}
+
+// OnInstallationsListed has listed hear each list of the App's installations that GitHub answers
+// this client, whichever caller asked for it.
+func (c *Client) OnInstallationsListed(listed func([]Installation)) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.onListed = listed
+	c.mu.Unlock()
+}
+
+// ListedRecently reports whether this client asked GitHub for the App's installations within the
+// list cache's ten minutes, answered or not.
+func (c *Client) ListedRecently() bool {
+	_, recently := c.listed()
+	return recently
+}
+
+func (c *Client) listed() (ever, recently bool) {
+	if c == nil {
+		return false, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.listedAt.IsZero(), !c.listedAt.IsZero() && c.now().Sub(c.listedAt) < installationsCacheTTL
+}
+
+// relistWait bounds how long a mint waits for the list relistForGrant starts. The list goes on
+// without the mint, and the mint reads its own installation's grant in the time its lookup has left.
+const relistWait = 5 * time.Second
+
+// relistForGrant lists the App's installations again for a token mint whose installation's grant
+// has aged out of the grant cache, when this client has listed them before but not within the
+// list cache's ten minutes. One list refreshes every live installation's grant, as the ten-minute
+// list of the rate sampler it replaces did; a grant read at each mint would grow with the
+// installations. The list goes through the list cache, so mints at once with the same request
+// permit share one request, and a list that fails still counts as the ten minutes' list.
+func (c *Client) relistForGrant(ctx context.Context) {
+	if ever, recently := c.listed(); ever && !recently {
+		wait, cancel := context.WithTimeout(ctx, relistWait)
+		defer cancel()
+		_, _ = c.ListInstallations(wait)
+	}
 }
 
 // AppIdentity is the App's numeric id and its slug as GitHub's GET /app answers them to the App's
@@ -1404,6 +1462,10 @@ func limitCause(secondary bool) ratelimit.Cause {
 
 func (c *Client) installationGrant(ctx context.Context, id int64, jwt string) (map[string]string, error) {
 	return readInstallation(ctx, c.grants, id, func(ctx context.Context) (map[string]string, error) {
+		c.relistForGrant(ctx)
+		if granted, ok := c.grants.fresh(id); ok {
+			return granted, nil
+		}
 		target := c.base + "/app/installations/" + strconv.FormatInt(id, 10)
 		body, status, _, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: c.appScope})
 		if err != nil {
@@ -1642,19 +1704,6 @@ func (c *Client) RateBucket(installationID int64, resource string, bucket github
 	return c.rate.Observe(strconv.FormatInt(installationID, 10), resource, bucket)
 }
 
-// OwnCalls is installation id's own calls on each of its two counters, REST core and GraphQL, by
-// caller kind, since each counter's last reset, and the GraphQL points those GraphQL calls measured
-// and the bound of the points it could not measure, each by caller kind, all four read at once
-// (githubrate.Counter.OwnWithPoints): the calls of every client that counts on this client's
-// Counter, which in Dispatch is the whole process's. All four are empty, never nil, for a client
-// built without one (WithRateCounter).
-func (c *Client) OwnCalls(installationID int64) (core, graphql, points, bound map[string]int) {
-	if c == nil || c.rate == nil {
-		return map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
-	}
-	return c.rate.OwnWithPoints(strconv.FormatInt(installationID, 10), true)
-}
-
 // RateReading gives a GET /rate_limit reading of installation id's counter of resource to the
 // client's Counter (githubrate.Counter.ObserveReading), whose count enters the Counter's live
 // observations even at 0 used. A client without a Counter keeps nothing.
@@ -1723,41 +1772,6 @@ func (c *Client) AppJWTCalls() map[string]int {
 		return map[string]int{}
 	}
 	return c.rate.AppJWT()
-}
-
-// SecondaryUntil is the end of the latest secondary limit GitHub answered one of installation
-// id's tokens with, as the client's Counter noted it from GitHub's answer
-// (githubrate.Counter.SecondaryUntil), and the zero time when none was or the client has no
-// Counter. The Counter is the process's, so the limits every client of the process that counts
-// through it met are here, and another process's are not.
-func (c *Client) SecondaryUntil(installationID int64) time.Time {
-	if c == nil || c.rate == nil {
-		return time.Time{}
-	}
-	return c.rate.SecondaryUntil(strconv.FormatInt(installationID, 10))
-}
-
-// ReadPastHold is Read for the rate reading (githubrate): GET path with an installation token,
-// sent past a REST call's primary limit the shared ledger holds the token's installation to. The
-// reading reads an installation's counter, and GitHub names the counter in its answers,
-// a refusal at the limit among them, so that hold would keep the reading from the hour it is most
-// needed for: one in which the installation spent its budget, whose reading before the reset would
-// otherwise be an error with no count. GitHub asks that a client send nothing while limited, and
-// this read does send past a primary limit: one core request of a held installation a pass (two at
-// its first pass and after a 404, when its repository is listed again), and a pass every ten
-// minutes and before each counter reset of every installation, so about 6 + 2N core requests of a
-// held installation an hour from each process reading, N being the App's installations. The part
-// of a hold that holds every transport (Limits.SharedWait), a secondary limit or one whose kind no
-// reader can tell, holds it as it holds Read, since GitHub may ban an integration that goes on
-// through a secondary limit. The REST transport still records and notes any limit GitHub answers,
-// and the body, status and headers are returned as data, as in Read.
-func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, int, http.Header, error) {
-	if c == nil {
-		return nil, 0, nil, ErrNoAppKey
-	}
-	return c.readREST(ctx, http.MethodGet, c.base+path, token, restOptions{
-		scope: c.TokenScope(token), limit: responseLimit, pastHold: true, raw: true,
-	})
 }
 
 func (c *Client) send(ctx context.Context, scope string, graphQLScopes []string, target, token string, body []byte, limit int64, times *GraphQLTimes) ([]byte, int, http.Header, error) {

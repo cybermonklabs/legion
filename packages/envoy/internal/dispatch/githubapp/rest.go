@@ -32,10 +32,10 @@ const (
 )
 
 type restOptions struct {
-	scope, accept, etag    string
-	limit                  int64
-	pastHold, raw, oneTrip bool
-	wantStatus             int
+	scope, accept, etag string
+	limit               int64
+	raw, oneTrip        bool
+	wantStatus          int
 }
 
 type restCallKey struct{}
@@ -323,7 +323,7 @@ func (c *Client) buildREST() error {
 		}
 		if call != nil && call.bounded == nil {
 			known := c.holdInLedger(call.view())
-			held, read := c.heldLimit(call.caller, call.scope, call.pastHold)
+			held, read := c.heldLimit(call.caller, call.scope, false)
 			if read {
 				call.known = known
 			}
@@ -349,7 +349,7 @@ func (c *Client) buildREST() error {
 					attempt.Resource = resource
 				}
 				held = func() error {
-					held, _ := c.heldLimit(call.caller, call.scope, call.pastHold)
+					held, _ := c.heldLimit(call.caller, call.scope, false)
 					if held == nil {
 						return nil
 					}
@@ -758,7 +758,7 @@ type holdView struct {
 }
 
 func (call *restCall) view() holdView {
-	return holdView{scope: call.scope, pastPrimary: call.pastHold}
+	return holdView{scope: call.scope}
 }
 
 type rememberedHold struct {

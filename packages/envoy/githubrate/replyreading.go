@@ -2,7 +2,6 @@ package githubrate
 
 import (
 	"log/slog"
-	"maps"
 	"sync"
 	"time"
 )
@@ -116,7 +115,7 @@ func sameWindow(a, b time.Time) bool {
 	if a.IsZero() || b.IsZero() {
 		return false
 	}
-	return a.Sub(b) <= resetDrift && b.Sub(a) <= resetDrift
+	return a.Sub(b).Abs() <= resetDrift
 }
 
 func (r *ReplyReadings) write(installation string, identity ReadingIdentity, known map[string]Reply, at time.Time) {
@@ -126,38 +125,32 @@ func (r *ReplyReadings) write(installation string, identity ReadingIdentity, kno
 	core, coreKnown := known[Core]
 	graphQL, graphQLKnown := known[GraphQL]
 	reading.BeforeReset = coreKnown && InLastMinute(at, core.Reading.Reset) || graphQLKnown && InLastMinute(at, graphQL.Reading.Reset)
-	reading.Core, reading.GraphQL, reading.GraphQLPoints, reading.GraphQLPointsBound = r.Counter.replyCounts(installation, core, coreKnown, graphQL, graphQLKnown)
+	reading.Core, reading.GraphQL, reading.GraphQLPoints, reading.GraphQLPointsBound = r.Counter.replyCounts(installation, known)
 	reading.AppJWT = r.Counter.AppJWT()
-	for _, counter := range []string{Core, GraphQL} {
-		if reply, ok := known[counter]; ok && reply.Conflict != nil {
-			WriteConflict(r.Log, &reading, counter, &reply.Answer, reply.Conflict)
-		}
-	}
+	WriteConflict(r.Log, &reading, Core, &core.Answer, core.Conflict)
+	WriteConflict(r.Log, &reading, GraphQL, &graphQL.Answer, graphQL.Conflict)
 	Write(r.Log, reading)
 }
 
-// replyCounts is what a reply reading names of installation's counters: for each known one, its
+// replyCounts is what a reply reading names of installation's counters: for each one in known, its
 // reply's reading with the largest used count GitHub has named for that reset since, and the own
 // calls of the counter's established window; for each other one, no count and no own calls. The
 // GraphQL points are the established GraphQL window's, as a sampled reading names them.
-func (c *Counter) replyCounts(installation string, core Reply, coreKnown bool, graphQL Reply, graphQLKnown bool) (Bucket, Bucket, map[string]int, map[string]int) {
+func (c *Counter) replyCounts(installation string, known map[string]Reply) (core, graphQL Bucket, points, bound map[string]int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	counts := func(resource string, reply Reply, known bool) Bucket {
-		if !known {
+	counts := func(resource string) Bucket {
+		reply, ok := known[resource]
+		if !ok {
 			return Bucket{}
 		}
 		held := reply.Reading
-		if r := ownReset(c.resets[window{installation: installation, counter: resource}], held.Reset); r != nil && r.used > held.Used {
-			held.Used = r.used
+		if r := ownReset(c.resets[window{installation: installation, counter: resource}], held.Reset); r != nil {
+			held.Used = max(held.Used, r.used)
 		}
 		held.Own = c.own(installation, resource)
 		return held
 	}
-	points, bound := map[string]int{}, map[string]int{}
-	if counted := c.established(installation, GraphQL); counted != nil {
-		maps.Copy(points, counted.points)
-		maps.Copy(bound, counted.bound)
-	}
-	return counts(Core, core, coreKnown), counts(GraphQL, graphQL, graphQLKnown), points, bound
+	points, bound = c.graphQLPoints(installation)
+	return counts(Core), counts(GraphQL), points, bound
 }

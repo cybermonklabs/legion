@@ -725,6 +725,18 @@ func (c *Counter) own(installation, counter string) map[string]int {
 	return maps.Clone(counts.byKind)
 }
 
+// graphQLPoints is the GraphQL points installation's established GraphQL window measured and the
+// bound of the points it could not measure, each by caller kind: both empty, never nil, when no
+// window is established. The caller holds c.mu.
+func (c *Counter) graphQLPoints(installation string) (points, bound map[string]int) {
+	points, bound = map[string]int{}, map[string]int{}
+	if counts := c.established(installation, GraphQL); counts != nil {
+		maps.Copy(points, counts.points)
+		maps.Copy(bound, counts.bound)
+	}
+	return points, bound
+}
+
 func (c *Counter) established(installation, counter string) *counted {
 	counts := c.counts[window{installation: installation, counter: counter}]
 	if counts == nil || (!counts.reset.IsZero() && !c.now().Before(counts.reset)) {
@@ -736,11 +748,7 @@ func (c *Counter) established(installation, counter string) *counted {
 func (c *Counter) OwnWithPoints(installation string, includeCore bool) (core, graphql, points, bound map[string]int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	points, bound = map[string]int{}, map[string]int{}
-	if counts := c.established(installation, GraphQL); counts != nil {
-		maps.Copy(points, counts.points)
-		maps.Copy(bound, counts.bound)
-	}
+	points, bound = c.graphQLPoints(installation)
 	if includeCore {
 		core = c.own(installation, Core)
 	}

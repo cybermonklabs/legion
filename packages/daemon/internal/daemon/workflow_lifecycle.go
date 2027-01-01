@@ -207,7 +207,7 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	})
 	if w.rates != nil {
 		group.Go(func() error {
-			w.rates.run(running)
+			w.rates.start(running)
 			return nil
 		})
 	}

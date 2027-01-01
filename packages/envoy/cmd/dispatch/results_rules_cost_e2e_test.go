@@ -259,8 +259,6 @@ func costTreePath(commit, directory string) string {
 	return "/repos/" + rulesRepo + "/git/trees/" + commit + ":" + directory
 }
 
-var costRateReading = []string{"GET /app", "GET /app/installations"}
-
 type costRead struct {
 	issue, body, logged string
 	calls               int
@@ -283,6 +281,7 @@ type costBuild struct {
 func (b *costBuild) run(t *testing.T) {
 	t.Helper()
 	b.server = startRulesServer(t)
+	b.server.process.awaitLoggedLine(t, logLine(rateInstallationsListed, "installations", "0"))
 	b.steps = &costSteps{github: b.server.github}
 	b.reads = map[string]costRead{}
 	b.steps.during(costStepFixture, func() { b.fixture(t) })
@@ -410,16 +409,15 @@ func (b *costBuild) restart(t *testing.T) {
 	})
 	logOutputOnFailure(t, "the second envoy-dispatch", s.process)
 	s.process.waitHealthy(t)
-	testwait.Until(t, "the rate reading to ask for "+strings.Join(costRateReading, " and ")+
-		" and the architecture import's pass at its start to be skipped", func() (string, bool) {
+	s.process.awaitLoggedLine(t, logLine(rateInstallationsListed, "installations", "0"))
+	testwait.Until(t, "the architecture import's pass at its start to be skipped", func() (string, bool) {
 		var calls []string
 		for _, served := range s.github.served()[since:] {
 			calls = append(calls, costRequestOf("", served).call())
 		}
-		read := slices.Contains(calls, costRateReading[0]) && slices.Contains(calls, costRateReading[1])
-		imported := slices.ContainsFunc(calls, func(call string) bool { return !slices.Contains(costRateReading, call) })
+		imported := slices.ContainsFunc(calls, func(call string) bool { return call != "GET /app" && call != "GET /app/installations" })
 		skipped := s.process.loggedLine(logLine("dispatch duty: leased pass skipped", "lease", "architecture-import"))
-		return strings.Join(calls, ", "), read && (skipped || imported)
+		return strings.Join(calls, ", "), skipped || imported
 	})
 }
 
@@ -765,12 +763,11 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 		}
 	})
 
-	t.Run("outside the test's steps the loopback GitHub answered only the rate reading's GET /app and GET /app/installations", func(t *testing.T) {
+	t.Run("outside the marked steps GitHub saw one installation list and one App lookup per boot", func(t *testing.T) {
 		head.requireRan(t)
-		for _, request := range head.steps.of("") {
-			if !slices.Contains(costRateReading, request.call()) {
-				t.Errorf("the loopback GitHub answered %s", request)
-			}
+		want := []string{"GET /app", "GET /app", "GET /app/installations", "GET /app/installations"}
+		if got := costCalls(head.steps.of("")); !slices.Equal(got, want) {
+			t.Errorf("GitHub calls outside the marked steps = %q, want %q", got, want)
 		}
 	})
 

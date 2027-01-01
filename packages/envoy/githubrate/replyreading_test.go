@@ -110,7 +110,7 @@ func newReplyRig(t *testing.T, start time.Time) *replyRig {
 		},
 	}
 	readings.Start()
-	rig.client = &http.Client{Transport: rig.counter.Transport("", nil)}
+	rig.client = &http.Client{Transport: rig.counter.Transport(rig.server.url, nil)}
 	return rig
 }
 
@@ -393,9 +393,13 @@ func TestAnswersOfNoInstallationBudgetFeedNoReading(t *testing.T) {
 	rig.server.set(Core, replyAnswer{used: 12, limit: 5000, reset: start.Add(time.Hour)})
 	rig.answer("ghs_unknown", "/repos/acme/widgets/pulls/1", "outbox")
 	rig.answer("ghs_acme", "/rate_limit", "outbox")
+	callIn(t, rig.client, WithApp(WithCaller(t.Context(), "outbox"), "4242"), rig.server.url+"/app/installations", "Bearer app-jwt")
+	rig.server.set(Core, replyAnswer{used: 12, limit: 5000, reset: start.Add(time.Hour), status: http.StatusNotModified})
+	rig.answer("ghs_acme", "/repos/acme/widgets/pulls/1", "outbox")
 	if lines := rig.lines(); len(lines) != 0 {
 		t.Errorf("answers of no installation's budget wrote reading lines %+v, want none", lines)
 	}
+	rig.server.set(Core, replyAnswer{used: 12, limit: 5000, reset: start.Add(time.Hour)})
 	rig.answer("ghs_acme", "/repos/acme/widgets/pulls/1", "outbox")
 	if lines := rig.lines(); len(lines) != 1 {
 		t.Errorf("the control reply under installation 101 wrote %d lines, want 1", len(lines))

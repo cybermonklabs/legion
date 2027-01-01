@@ -2,8 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -12,6 +10,8 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -22,7 +22,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
@@ -44,7 +43,7 @@ const rateReadBound = 30 * time.Second
 
 const rateReadingKeyless = "github rate reading: the App is on token_command and holds no key to list its installations under, so it is not read"
 
-const rateReadingStarts = "github rate reading: reading the GitHub rate counters of each installation of each App the daemon holds a key for"
+const rateReadingStarts = "github rate reading: watching replies from listed GitHub App installations"
 
 var tlsTimeouts = &tlstimeout.Recorder{Client: "legion", Stderr: os.Stderr, Start: procgroup.NoReaper}
 
@@ -94,7 +93,6 @@ func (q *gitHubQuotaListener) close() {
 
 type rateApps interface {
 	ListInstallations(context.Context, appauth.AppRole) (appauth.AppInstallations, error)
-	ReadToken(context.Context, appauth.AppRole, string) (appauth.Lease, error)
 }
 
 type rateApp struct {
@@ -102,57 +100,34 @@ type rateApp struct {
 	id   string
 }
 
-type rateKept struct {
-	repository    ghrepo.Repository
-	core, graphQL rateReset
-	owner         string
-	permissions   map[string]string
+type rateListedInstallation struct {
+	identity  githubrate.ReadingIdentity
+	suspended bool
 }
 
-type rateReset struct {
-	at      time.Time
-	sampled bool
-}
-
-func (h rateReset) readAt(reset, at time.Time) rateReset {
-	if !reset.IsZero() {
-		h = rateReset{at: reset}
-	}
-	if githubrate.InLastMinute(at, h.at) {
-		h.sampled = true
-	}
-	return h
+type rateListing struct {
+	scopes        []githubrateevents.Scope
+	installations map[string]rateListedInstallation
+	refreshAt     time.Time
 }
 
 type rateReader struct {
-	apps                        rateApps
-	counter                     *githubrate.Counter
-	readable, keyless           []rateApp
-	viaCipher                   bool
-	project, process, githubAPI string
-	log                         *slog.Logger
-	readBound                   time.Duration
-	after                       func(time.Duration) <-chan time.Time
-	now                         func() time.Time
-	installations               map[string]map[string]rateKept
-	slugs                       map[string]string
-	listed                      atomic.Pointer[[]githubrateevents.Scope]
+	apps              rateApps
+	counter           *githubrate.Counter
+	readable, keyless []rateApp
+	project, process  string
+	log               *slog.Logger
+	now               func() time.Time
+	listed            atomic.Pointer[rateListing]
+	releasedApps      sync.Map
 }
 
-type rateTarget struct {
-	app          rateApp
-	slug         string
-	listed       int
-	installation appauth.ListedInstallation
-}
-
-func newRateReader(apps rateApps, counter *githubrate.Counter, configured config.GitHubApps, project, githubAPI string, log *slog.Logger) *rateReader {
+func newRateReader(apps rateApps, counter *githubrate.Counter, configured config.GitHubApps, project string, log *slog.Logger) *rateReader {
 	process, err := os.Hostname()
 	if err != nil {
 		log.Warn("github rate reading: the host's name cannot be read, so each line names no process", "error", err)
 	}
-	r := &rateReader{apps: apps, counter: counter, project: project, process: process, githubAPI: githubAPI, log: log,
-		readBound: rateReadBound, after: time.After, now: time.Now, installations: map[string]map[string]rateKept{}, slugs: map[string]string{}}
+	r := &rateReader{apps: apps, counter: counter, project: project, process: process, log: log, now: time.Now}
 	byRole := map[appauth.AppRole]config.GitHubApp{appauth.Implement: configured.Implement, appauth.Review: configured.Review}
 	seen := map[string]bool{}
 	for _, role := range appauth.Roles {
@@ -165,7 +140,6 @@ func newRateReader(apps rateApps, counter *githubrate.Counter, configured config
 		if app := byRole[role]; app.TokenCommand != "" && app.AppOperationsURL != "" && !seen[app.AppID] {
 			seen[app.AppID] = true
 			r.readable = append(r.readable, rateApp{role: role, id: app.AppID})
-			r.viaCipher = true
 		}
 	}
 	for _, role := range appauth.Roles {
@@ -177,7 +151,21 @@ func newRateReader(apps rateApps, counter *githubrate.Counter, configured config
 	return r
 }
 
-func (r *rateReader) run(ctx context.Context) {
+func countingRateReader(apps config.GitHubApps, githubAPI, project string, released func(context.Context, []appauth.Release), log *slog.Logger) (*appauth.Manager, *rateReader) {
+	reader := newRateReader(nil, nil, apps, project, log)
+	tokens, counter := countingTokens(apps, githubAPI, func(ctx context.Context, releases []appauth.Release) {
+		for _, release := range releases {
+			reader.releasedApps.Store(release.Installation, release.AppID)
+		}
+		if released != nil {
+			released(ctx, releases)
+		}
+	}, log)
+	reader.apps, reader.counter = tokens, counter
+	return tokens, reader
+}
+
+func (r *rateReader) start(ctx context.Context) {
 	for _, app := range r.keyless {
 		r.log.Info(rateReadingKeyless, "app", app.role, "app_id", app.id)
 	}
@@ -185,303 +173,132 @@ func (r *rateReader) run(ctx context.Context) {
 		return
 	}
 	ids := make([]string, 0, len(r.readable))
+	readable := make(map[string]bool, len(r.readable))
 	for _, app := range r.readable {
 		ids = append(ids, app.id)
+		readable[strings.TrimSpace(app.id)] = true
 	}
-	start := rateReadingStarts
-	if r.viaCipher {
-		start = "github rate reading: reading the GitHub rate counters of each listed installation"
+	refresh := make(chan *rateListing, 1)
+	readings := githubrate.ReplyReadings{
+		Counter: r.counter, Log: r.log, Program: "daemon", Process: r.process, Project: r.project,
+		Identify: func(id string) (githubrate.ReadingIdentity, bool) {
+			if listed := r.listed.Load(); listed != nil {
+				installation, ok := listed.installations[id]
+				return installation.identity, ok && !installation.suspended
+			}
+			return githubrate.ReadingIdentity{}, false
+		},
+		Unlisted: func(id string) {
+			listed := r.listed.Load()
+			if listed == nil || r.now().Before(listed.refreshAt) {
+				return
+			}
+			if _, known := listed.installations[id]; known {
+				return
+			}
+			if app, known := r.releasedApps.Load(id); known && !readable[app.(string)] {
+				return
+			}
+			select {
+			case refresh <- listed:
+			default:
+			}
+		},
 	}
-	r.log.Info(start, "app_ids", ids, "interval", githubrate.Interval.String())
-	for ctx.Err() == nil {
-		r.pass(ctx)
-		if ctx.Err() != nil {
-			return
-		}
-		now := r.now()
-		due, _ := githubrate.Next(now, r.heldResets(now))
+	readings.Start()
+	defer r.counter.OnReply(nil)
+
+	apps := make(map[string]appauth.AppInstallations, len(r.readable))
+	r.list(ctx, apps)
+	if ctx.Err() == nil {
+		r.log.Info(rateReadingStarts, "app_ids", ids)
+	}
+	for {
 		select {
 		case <-ctx.Done():
-		case <-r.after(due.Sub(now)):
-		}
-	}
-}
-
-func (r *rateReader) heldResets(now time.Time) []time.Time {
-	var resets []time.Time
-	for _, installations := range r.installations {
-		for id, kept := range installations {
-			for _, held := range []*rateReset{&kept.core, &kept.graphQL} {
-				if !held.at.After(now) {
-					*held = rateReset{}
-				} else if !held.sampled {
-					resets = append(resets, held.at)
-				}
+			return
+		case requested := <-refresh:
+			if requested == r.listed.Load() {
+				r.list(ctx, apps)
 			}
-			installations[id] = kept
 		}
 	}
-	return resets
 }
 
-func (r *rateReader) pass(ctx context.Context) {
+func (r *rateReader) list(ctx context.Context, apps map[string]appauth.AppInstallations) {
 	ctx = githubrate.WithCaller(ctx, callerRateReading)
-	var targets []rateTarget
-	kept := map[string]map[string]rateKept{}
 	for _, app := range r.readable {
 		if ctx.Err() != nil {
 			return
 		}
-		list, cancel := context.WithTimeout(ctx, r.readBound)
-		listed, err := r.apps.ListInstallations(list, app.role)
+		read, cancel := context.WithTimeout(ctx, rateReadBound)
+		listed, err := r.apps.ListInstallations(read, app.role)
 		cancel()
 		if ctx.Err() != nil {
 			return
 		}
 		if err != nil {
-			r.refusedList(app, err)
+			r.refusedList(app, apps[app.id].Slug, err)
 			continue
 		}
-		r.slugs[app.id] = listed.Slug
+		apps[app.id] = listed
 		if len(listed.Installations) == 0 {
-			delete(r.installations, app.id)
 			r.write(githubrate.Reading{AppID: app.id, AppSlug: listed.Slug, Error: "GET /app/installations listed no installation of the App"})
-			continue
 		}
-		kept[app.id] = make(map[string]rateKept, len(listed.Installations))
 		for _, installation := range listed.Installations {
-			targets = append(targets, rateTarget{app: app, slug: listed.Slug, listed: len(listed.Installations), installation: installation})
-		}
-	}
-	r.keepListed(kept, targets)
-	now := r.now()
-	soonest := func(target rateTarget) (time.Time, bool) {
-		held := r.installations[target.app.id][target.installation.ID]
-		var first time.Time
-		for _, reset := range []time.Time{held.core.at, held.graphQL.at} {
-			if githubrate.InLastMinute(now, reset) && (first.IsZero() || reset.Before(first)) {
-				first = reset
+			if installation.Suspended {
+				r.write(githubrate.Reading{
+					AppID: app.id, AppSlug: listed.Slug, Owner: installation.Owner, InstallationID: installation.ID,
+					Installations: len(listed.Installations), Permissions: installation.Permissions,
+					Error: "GitHub lists the installation as suspended, and mints no token of a suspended installation",
+				})
 			}
 		}
-		return first, !first.IsZero()
 	}
-	slices.SortStableFunc(targets, func(a, b rateTarget) int {
-		aReset, aLast := soonest(a)
-		bReset, bLast := soonest(b)
-		switch {
-		case aLast && bLast:
-			return aReset.Compare(bReset)
-		case aLast:
-			return -1
-		case bLast:
-			return 1
-		default:
-			return 0
-		}
-	})
-	for _, target := range targets {
-		if ctx.Err() != nil {
-			return
-		}
-		installation := target.installation
-		state := r.installations[target.app.id][installation.ID]
-		reading := r.readInstallation(ctx, target.app, installation, &state)
-		if ctx.Err() != nil {
-			return
-		}
-		state.owner, state.permissions = installation.Owner, installation.Permissions
-		kept[target.app.id][installation.ID] = state
-		reading.AppID, reading.AppSlug, reading.Owner, reading.InstallationID = target.app.id, target.slug, installation.Owner, installation.ID
-		reading.Installations, reading.Permissions = target.listed, installation.Permissions
-		r.write(reading)
-	}
-	maps.Copy(r.installations, kept)
+	r.keepListed(apps)
 }
 
-func (r *rateReader) keepListed(answered map[string]map[string]rateKept, targets []rateTarget) {
-	owners := map[string]map[string]string{}
-	for app, held := range r.installations {
-		if _, ok := answered[app]; ok {
+func (r *rateReader) keepListed(apps map[string]appauth.AppInstallations) {
+	listing := &rateListing{installations: map[string]rateListedInstallation{}}
+	for _, app := range slices.Sorted(maps.Keys(apps)) {
+		listed := apps[app]
+		appID, appErr := strconv.ParseInt(app, 10, 64)
+		owners := make(map[string]string, len(listed.Installations))
+		for _, installation := range listed.Installations {
+			listing.installations[installation.ID] = rateListedInstallation{
+				identity: githubrate.ReadingIdentity{
+					AppID: app, AppSlug: listed.Slug, Owner: installation.Owner,
+					Installations: len(listed.Installations), Permissions: installation.Permissions,
+				},
+				suspended: installation.Suspended,
+			}
+			owners[installation.ID] = installation.Owner
+		}
+		if appErr != nil {
 			continue
 		}
-		owners[app] = make(map[string]string, len(held))
-		for id, kept := range held {
-			owners[app][id] = kept.owner
-		}
-	}
-	for _, target := range targets {
-		if owners[target.app.id] == nil {
-			owners[target.app.id] = map[string]string{}
-		}
-		owners[target.app.id][target.installation.ID] = target.installation.Owner
-	}
-	var scopes []githubrateevents.Scope
-	for _, app := range slices.Sorted(maps.Keys(owners)) {
-		appID, err := strconv.ParseInt(app, 10, 64)
-		if err != nil {
-			continue
-		}
-		for _, id := range slices.Sorted(maps.Keys(owners[app])) {
-			if installation, err := strconv.ParseInt(id, 10, 64); err == nil {
-				scopes = append(scopes, githubrateevents.InstallationScope(appID, installation, owners[app][id]))
+		for _, id := range slices.Sorted(maps.Keys(owners)) {
+			if installationID, err := strconv.ParseInt(id, 10, 64); err == nil {
+				listing.scopes = append(listing.scopes, githubrateevents.InstallationScope(appID, installationID, owners[id]))
 			}
 		}
 	}
-	r.listed.Store(&scopes)
+	listing.refreshAt = r.now().Add(githubrate.Interval)
+	r.listed.Store(listing)
 }
 
 func (r *rateReader) listedScopes() []githubrateevents.Scope {
 	if listed := r.listed.Load(); listed != nil {
-		return *listed
+		return listed.scopes
 	}
 	return nil
 }
 
-func (r *rateReader) refusedList(app rateApp, err error) {
-	refusal := fmt.Sprintf("list the %s App's installations: %v", app.role, err)
-	held := r.installations[app.id]
-	if len(held) == 0 {
-		r.write(githubrate.Reading{AppID: app.id, AppSlug: r.slugs[app.id], Error: refusal})
-		return
-	}
-	at := r.now()
-	for _, id := range slices.Sorted(maps.Keys(held)) {
-		kept := held[id]
-		beforeReset := githubrate.InLastMinute(at, kept.core.at, kept.graphQL.at)
-		kept.core, kept.graphQL = kept.core.readAt(time.Time{}, at), kept.graphQL.readAt(time.Time{}, at)
-		held[id] = kept
-		r.write(githubrate.Reading{AppID: app.id, AppSlug: r.slugs[app.id], Owner: kept.owner, InstallationID: id,
-			Installations: len(held), Permissions: kept.permissions, BeforeReset: beforeReset, Error: refusal})
-	}
+func (r *rateReader) refusedList(app rateApp, slug string, err error) {
+	r.write(githubrate.Reading{AppID: app.id, AppSlug: slug, Error: fmt.Sprintf("list the %s App's installations: %v", app.role, err)})
 }
 
 func (r *rateReader) write(reading githubrate.Reading) {
 	reading.Program, reading.Process, reading.Project = "daemon", r.process, r.project
 	githubrate.Write(r.log, reading)
-}
-
-func (r *rateReader) readInstallation(ctx context.Context, app rateApp, installation appauth.ListedInstallation, state *rateKept) githubrate.Reading {
-	ctx, cancel := context.WithTimeout(ctx, r.readBound)
-	defer cancel()
-	core, graphQL, coreSchedule, err := r.readCounters(ctx, app, installation, state)
-	var points, bound map[string]int
-	if err == nil {
-		core.Own, graphQL.Own, points, bound = r.counter.OwnWithPoints(installation.ID, core.Reset.Equal(coreSchedule))
-	}
-	at := r.now()
-	state.core = state.core.readAt(coreSchedule, at)
-	state.graphQL = state.graphQL.readAt(graphQL.Reset, at)
-	beforeReset := githubrate.InLastMinute(at, state.core.at, state.graphQL.at)
-	if err != nil {
-		return githubrate.Reading{Error: err.Error(), BeforeReset: beforeReset}
-	}
-	if !at.Before(coreSchedule) || !at.Before(graphQL.Reset) {
-		return githubrate.Reading{Error: "a counter reset before its own-call snapshot; the reading spans two rate windows", BeforeReset: beforeReset}
-	}
-	return githubrate.Reading{Core: core, GraphQL: graphQL, GraphQLPoints: points, GraphQLPointsBound: bound, BeforeReset: beforeReset}
-}
-
-func (r *rateReader) readCounters(ctx context.Context, app rateApp, installation appauth.ListedInstallation, state *rateKept) (core, graphQL githubrate.Bucket, coreSchedule time.Time, err error) {
-	if installation.Suspended {
-		return core, graphQL, coreSchedule, errors.New("GitHub lists the installation as suspended, and mints no token of a suspended installation")
-	}
-	if err := r.secondaryHeld(installation.ID); err != nil {
-		return core, graphQL, coreSchedule, err
-	}
-	lease, err := r.apps.ReadToken(ctx, app.role, installation.Owner)
-	if err != nil {
-		return core, graphQL, coreSchedule, fmt.Errorf("mint the %s App's read token on %s: %w", app.role, installation.Owner, err)
-	}
-	if lease.Installation != installation.ID {
-		return core, graphQL, coreSchedule, fmt.Errorf("the %s App's read token on %s is of installation %q, not of the installation GitHub lists", app.role, installation.Owner, lease.Installation)
-	}
-	if core, err = r.core(ctx, installation.ID, lease.Token, state); err != nil {
-		return core, graphQL, coreSchedule, err
-	}
-	accepted, conflict := r.counter.Observe(installation.ID, githubrate.Core, core)
-	coreSchedule = accepted.Reset
-	if conflict != nil {
-		reading := githubrate.Reading{Program: "daemon", Process: r.process, AppID: app.id, Owner: installation.Owner, InstallationID: installation.ID}
-		githubrate.WriteConflict(r.log, &reading, githubrate.Core, &core, conflict)
-	}
-	if conflict == nil || !core.Reset.After(coreSchedule) {
-		core = accepted
-	}
-	if err := r.secondaryHeld(installation.ID); err != nil {
-		return core, graphQL, coreSchedule, err
-	}
-	var limits json.RawMessage
-	if err := (githubrest.Client{Token: lease.Token, API: githubrest.APIRoot(r.githubAPI)}).Get(ctx, "/rate_limit", &limits); err != nil {
-		return core, graphQL, coreSchedule, fmt.Errorf("read the GraphQL counter: GET /rate_limit: %w", err)
-	}
-	if graphQL, err = githubrate.GraphQLBucket(limits); err != nil {
-		return core, graphQL, coreSchedule, fmt.Errorf("read the GraphQL counter: %w", err)
-	}
-	accepted, conflict = r.counter.Observe(installation.ID, githubrate.GraphQL, graphQL)
-	if conflict != nil {
-		reading := githubrate.Reading{Program: "daemon", Process: r.process, AppID: app.id, Owner: installation.Owner, InstallationID: installation.ID}
-		githubrate.WriteConflict(r.log, &reading, githubrate.GraphQL, &graphQL, conflict)
-	}
-	graphQL = accepted
-	return core, graphQL, coreSchedule, nil
-}
-
-func (r *rateReader) secondaryHeld(installation string) error {
-	if r.counter == nil {
-		return nil
-	}
-	if until := r.counter.SecondaryUntil(installation); until.After(r.now()) {
-		return fmt.Errorf("a GitHub secondary rate limit holds installation %s until %s, as GitHub answered this daemon; nothing was sent", installation, until.UTC().Format(time.RFC3339))
-	}
-	return nil
-}
-
-func (r *rateReader) core(ctx context.Context, installation, token string, state *rateKept) (githubrate.Bucket, error) {
-	if state.repository.IsZero() {
-		repository, answered, err := r.firstRepository(ctx, token)
-		if err != nil {
-			if core, unread := githubrate.CoreBucket(answered); unread == nil {
-				return core, nil
-			}
-			return githubrate.Bucket{}, fmt.Errorf("read the installation's first repository: %w", err)
-		}
-		state.repository = repository
-		if err := r.secondaryHeld(installation); err != nil {
-			return githubrate.Bucket{}, err
-		}
-	}
-	repository := state.repository
-	headers, err := githubrest.Client{Token: token, API: githubrest.RepositoryAPI(r.githubAPI, repository)}.GetHeaders(ctx, "/actions/workflows?per_page=1", nil)
-	var refused *githubrest.Answer
-	if errors.As(err, &refused) && refused.Status == http.StatusNotFound {
-		state.repository = ghrepo.Repository{}
-	}
-	core, unread := githubrate.CoreBucket(headers)
-	if unread != nil {
-		if err == nil {
-			err = unread
-		}
-		return githubrate.Bucket{}, fmt.Errorf("read the core counter from GET /repos/%s/actions/workflows: %w", repository, err)
-	}
-	return core, nil
-}
-
-func (r *rateReader) firstRepository(ctx context.Context, token string) (repository ghrepo.Repository, answered http.Header, err error) {
-	var listed struct {
-		Repositories []struct {
-			FullName string `json:"full_name"`
-		} `json:"repositories"`
-	}
-	answered, err = githubrest.Client{Token: token, API: githubrest.APIRoot(r.githubAPI)}.GetHeaders(ctx, "/installation/repositories?per_page=1", &listed)
-	if err != nil {
-		return ghrepo.Repository{}, answered, err
-	}
-	if len(listed.Repositories) == 0 {
-		return ghrepo.Repository{}, answered, errors.New("the installation holds no repository to read the core counter on")
-	}
-	repository, err = ghrepo.Parse("the installation's first repository", listed.Repositories[0].FullName)
-	if err != nil {
-		return ghrepo.Repository{}, answered, err
-	}
-	return repository, answered, nil
 }

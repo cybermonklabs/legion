@@ -59,6 +59,15 @@ func (startup *startupState) startGitHubLoops() func() {
 	}
 	rateScopes := newGitHubRateScopes(primaryApp, cancelApp)
 	gitHubCalls.OnInstallation(rateScopes.see)
+	if runner.allows(jobGitHubRateReading) {
+		if gitHub := appCtx.GitHub(); gitHub != nil {
+			runner.startJob(jobGitHubRateReading, func() {
+				startGitHubReplyReadings(ctx, gitHub, gitHubCalls, slog.Default(), rateScopes)
+			})
+		} else {
+			slog.Info("dispatch: GitHub rate reading off: it needs the GitHub App private key")
+		}
+	}
 
 	var (
 		recordGitHubRead githubreads.Recorder
@@ -216,17 +225,6 @@ func (startup *startupState) startGitHubLoops() func() {
 		architecture.Run(ctx, appCtx.Architecture(), leases.jobs[jobArchitectureImport], boot.LeaseInterval)
 	})
 
-	if runner.allows(jobGitHubRateReading) {
-		if gitHub := appCtx.GitHub(); gitHub != nil {
-			slog.Info("dispatch: reading the GitHub rate counters of each installation of the App", "client_id", appCfg.ClientID, "interval", githubrate.Interval)
-			runner.startJob(jobGitHubRateReading, func() {
-				runRateReading(ctx, gitHub, slog.Default(),
-					cmp.Or(boot.RateReadingBeforeReset, githubrate.BeforeReset), rateScopes)
-			})
-		} else {
-			slog.Info("dispatch: GitHub rate reading off: it needs the GitHub App private key")
-		}
-	}
 	var gitHubRateStopped <-chan struct{}
 	rates, stopRates := context.WithCancel(context.WithoutCancel(ctx))
 	if natsClient != nil {
