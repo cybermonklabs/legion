@@ -7,7 +7,7 @@ Print the record of what failed in one arm of the skew test.
 scripts/e2e/daemon-dispatch-skew-go-failures.sh <script-log> <go-test.json>
 ```
 
-`<script-log>` is the log of [`daemon-dispatch-skew.sh`](daemon-dispatch-skew.md), and `<go-test.json>` is go test's `-json` events, which the script read as lines, skipping each line that is not a JSON object.
+`<script-log>` is the log of `daemon-dispatch-skew.sh`, and `<go-test.json>` is go test's `-json` events, which the script read as lines, skipping each line that is not a JSON object.
 A package fails without a failed test when go could not load it (`FAIL <package> [setup failed]`), could not build it (`FAIL <package> [build failed]`), or when its test binary failed outside a test (`FAIL <package> <time>`), and go's messages for the first two are in `build-output` events.
 A package counts as failed by its `fail` event with no `Test`.
 When the stream holds no terminal event of the package with no `Test` (`pass`, `fail` or `skip`), for example because it stopped early, it also counts as failed by an `output` event with no `Test` whose `Output` is go's summary line: `FAIL`, a tab, the package, and then a space, a tab or the end of the line.

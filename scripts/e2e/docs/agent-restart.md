@@ -3,7 +3,7 @@
 The script shows on staging that Legion notices by itself when an agent is stuck.
 It judges what the store refused and which notices the daemon wrote, and never what an agent answers.
 
-Call it as `scripts/e2e/agent-restart.sh --program NAME --case save-failure --spec-file FILE --run-dir DIR`, with the settings of [`staging-run.ts`](staging-run.md), which makes and cleans up the issue.
+Call it as `scripts/e2e/agent-restart.sh --program NAME --case save-failure --spec-file FILE --run-dir DIR`, with the settings of `staging-run.ts`, which makes and cleans up the issue.
 `FILE` asks for work that keeps the implementer busy for at least 15 minutes.
 
 In the case `save-failure`, the store that keeps the agent's conversation outside its pod refuses each write while the agent works.

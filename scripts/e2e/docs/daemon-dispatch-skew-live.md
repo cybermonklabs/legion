@@ -101,7 +101,7 @@ One `GOPROXY` serves both builds:
 go test puts its own `GOROOT/bin` first on the tests' `PATH` and passes its environment on, so the Dispatch build that the daemon's tests run reads the daemon's `GOPROXY`.
 go falls back to the second tree only where the first lacks a file, and it checks each module it reads against the `go.sum` and `go.work.sum` files of the build that reads it.
 A module that none of those files pins is not refused in a workspace: go adds its sum to `go.work.sum`, even with `-mod=readonly`.
-So [the skew script](daemon-dispatch-skew.md#output-and-exit-status) exits 3, naming each file, when go test changed or added a `.sum` file in either commit's worktree.
+So the skew script exits 3, naming each file, when go test changed or added a `.sum` file in either commit's worktree.
 Neither arm accepts exit 3, so no run passes in which a build read a module that its own commit does not pin.
 It copies `daemon-dispatch-skew.sh` into that repository, so the script takes the scratch repository as its root.
 
