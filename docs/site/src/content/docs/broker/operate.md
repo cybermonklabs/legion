@@ -2381,12 +2381,12 @@ TOKEN=$(kubectl create token example-operator --namespace example-ns --audience 
 
 1. Block the person's sign-in with Google: suspend their account in your Google Workspace.
    Otherwise they can sign in again at once with `agent-secrets login`, also while Dispatch is away.
-   A Google token from before the block still signs them in until it expires, which is an hour at most, so do step 2 again after an hour.
+   A Google token from before the block still signs them in until it expires, which is an hour at most, so do step 2 again after an hour, with a new token for the operator.
 2. End their sign-ins with Google.
    List them, and end each one by its `signin_id`:
 
    ```sh
-   printf 'Authorization: Bearer %s' "$TOKEN" | curl -s -H @- "$AGENT_SECRETS_URL/v1/person-signins?person=ada@example.com"
+   printf 'Authorization: Bearer %s' "$TOKEN" | curl -s -G -H @- --data-urlencode "person=ada@example.com" "$AGENT_SECRETS_URL/v1/person-signins"
    printf 'Authorization: Bearer %s' "$TOKEN" | curl -s -X POST -H @- -d '{"person":"ada@example.com"}' "$AGENT_SECRETS_URL/v1/person-signins/<signin_id>/revoke"
    ```
 
@@ -2394,18 +2394,21 @@ TOKEN=$(kubectl create token example-operator --namespace example-ns --audience 
    Then list their machine logins, and end each one by its `credential_id`:
 
    ```sh
-   printf 'Authorization: Bearer %s' "$TOKEN" | curl -s -H @- "$AGENT_SECRETS_URL/v1/launcher-credentials?approver=ada@example.com"
+   printf 'Authorization: Bearer %s' "$TOKEN" | curl -s -G -H @- --data-urlencode "approver=ada@example.com" "$AGENT_SECRETS_URL/v1/launcher-credentials"
    printf 'Authorization: Bearer %s' "$TOKEN" | curl -s -X POST -H @- -d '{"approver":"ada@example.com"}' "$AGENT_SECRETS_URL/v1/launcher-credentials/<credential_id>/revoke-by-approver"
    ```
 
    The operator gets the logins of the person's own machines and pods alone.
    The id of a service's login, or of another person's, is `404 NOT_FOUND` to it.
+
+   List the machine logins once more after an hour, with a new token for the operator, and end each one that is new.
+   For an account in `BROKER_POD_OPERATORS`, the broker does not ask the cluster whether the pod is still there, so whoever copied the pod's token can log in with it until it expires, which is an hour at most.
 4. End their browser sessions on the broker's approval page with [`end-sessions`](#ending-a-persons-sessions), which does not need Dispatch.
    Until then they can approve requests for secrets there, for up to 24 hours after they signed in.
 
 What ends with a sign-in or a machine login is the same as when the person clicks **Revoke** in Dispatch.
 The audit record names `operator:<account>` as the one who ended it, and not the person.
-Give the operator another account than Dispatch: one Google account for both, with one audience in `BROKER_GOOGLE_OIDC_AUDIENCE` and `BROKER_NATS_GOOGLE_AUDIENCE`, would record what a person ends in Dispatch as the operator's.
+Give the operator another account than Dispatch: one Google account for both, with the same audience in `BROKER_GOOGLE_OIDC_AUDIENCE` and `BROKER_NATS_GOOGLE_AUDIENCE`, would record what a person ends in Dispatch as the operator's, and Dispatch would no longer list any service's login or be able to end one.
 The refusal of an operator whose own pod or account was ended carries its name, `service_ended`, in the field `error`; each other refusal of these routes carries its name in `code`.
 
 If you cannot block the person's sign-in with Google, only the last answer that the broker keeps from Dispatch about them can stop a new sign-in: one that says that they are held, or one that is too old to use.
