@@ -35,6 +35,8 @@ create table public.text_links (
   to_kind text not null,
   to_id text not null,
   created_at timestamptz not null,
+  -- block_refs.created_version, which this column copies, is an integer.
+  -- squawk-ignore prefer-bigint-over-int
   created_version integer,
   source_seq bigint,
   source_event bigint,
