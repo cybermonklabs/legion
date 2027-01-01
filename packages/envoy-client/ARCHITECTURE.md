@@ -1308,7 +1308,7 @@ A word in a page that counts for nothing acts for the moment only: the first pag
 
 Each word is saved open in `projectRecord`, and a sign-in of its own then asks whether the project is still gone.
 Only a list under a token that was asked for after that save settles the word (the debt `fresh` in `follows.ts`): an older token can be from before the removal.
-A word waits beside a newer one of its project that has no such token yet.
+A word waits beside a newer one of its project that has no such token yet, also one that only a page that counts for nothing has brought.
 The receipt passes the word only once the record with it is saved, so a crash leaves it in the mailbox or in the record.
 A settled word stays in the record as closed for 72 hours, so a start that reads it again does nothing for it.
 

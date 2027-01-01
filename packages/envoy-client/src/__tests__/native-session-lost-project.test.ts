@@ -390,6 +390,36 @@ test("a host that gives no record of projects hears the loss at once, and the re
   expect(disk.lines).toEqual([{ kind: "mail-may-be-missing" }]);
 });
 
+test("RI18: a word in a dropped page keeps a loss open that an older word told", () => {
+  const disk = new Disk();
+  const rig = disk.start(both, 10 * HOUR).answer("mail", page([copy(1)], 1n, { more: true }));
+  comes(rig, removal(2, { first_at: 8 * HOUR }));
+  disk.save(rig);
+  rig.event({ kind: "signed-in-again" }).run();
+  rig.answer("list", { status: "no_list", last_write: null });
+  disk.save(rig);
+  ready(rig, [removal(6, { first_at: 9 * HOUR })]);
+  ready(disk.stores(rig), [copy(7)]);
+  disk.save(rig);
+  expect(disk.lines).toEqual([{ kind: "project-lost", project: "ACME", since: 8 * HOUR }]);
+  expect(messages(rig)).toEqual(["m1"]);
+  disk.signsIn(rig);
+  ready(rig, [copy(7)]);
+  expect(disk.lines.slice(1)).toMatchObject([{ kind: "project-back", since: 8 * HOUR }]);
+  expect(messages(rig)).toEqual(["m1", "m7"]);
+});
+
+test("RI18: a word in a dropped page keeps a loss open that the service's list told", () => {
+  const disk = new Disk();
+  const rig = disk.start(both, 10 * HOUR).answer("mail", page([copy(1)], 1n, { more: true }));
+  const lacks = { projects: ["ACME"], others: false };
+  rig.event(wish).run().answer("list", { status: "no_list", last_write: null, lacks });
+  disk.save(rig);
+  ready(rig, [removal(6, { first_at: 9 * HOUR })]);
+  disk.stores(rig);
+  expect(disk.lines).toEqual([]);
+});
+
 test("RI18: a page of an earlier connection takes no project away", () => {
   const disk = new Disk();
   const rig = disk.start(both, 10 * HOUR);
