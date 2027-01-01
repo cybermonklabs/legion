@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomwork"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -208,7 +209,7 @@ func (rig *lostSignalRig) removeOnTaskB(statements ...string) error {
 
 func (rig *lostSignalRig) retireOnTaskB() error {
 	return rig.commitOnTaskB(func(ctx context.Context, tx pgx.Tx) error {
-		_, err := RetireDocument(ctx, tx, rig.artifactID, model.Actor{Kind: "user", ID: "bob"}, "The test retires it.")
+		_, err := RetireDocument(ctx, tx, events.NewBroker(), rig.artifactID, model.Actor{Kind: "user", ID: "bob"}, "The test retires it.")
 		return err
 	})
 }

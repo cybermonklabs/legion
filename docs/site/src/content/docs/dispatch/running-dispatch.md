@@ -1573,6 +1573,8 @@ At boot, `dispatch: roles` logs the selected roles, the setting of each configur
 Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.
 The legacy CI reconcile and verify count as started in a process that watches the CI serving mode, also while the event-fed CI record serves and neither loop runs.
 
+The recipients' catch-up runs in `api`, once before the process serves and then on its tick, because the agents' answers view alone needs the rows it writes, and `api` serves that view, also while no `worker` of the same build runs.
+
 A process counts each pool and listener once if any of its roles opens it.
 The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 In a process whose roles include `worker`, the background index builds have a pool of six connections of their own: the owed and search index builds take their sessions and lock watches from it, and the meaning graph pass takes its one session from it, while the graph builds that the pass starts run on the shared pool and leave two of its connections to all other callers.

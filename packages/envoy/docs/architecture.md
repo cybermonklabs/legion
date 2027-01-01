@@ -4356,13 +4356,13 @@ hold no stream read, and the publish route refuses it. A legacy host's sessions 
 the stream's identity (`bus.StreamIDMetadataKey`), which the outbox reads at most every 30
 seconds: a stream created again numbers its notices below a cursor of the one before it, so the
 outbox sets such a cursor back to the new stream's start, with one Error line, and reads its
-notices from the first. It passes over a notice whose role is no valid role name, that was stored
-on another role's expiry subject, whose event was never routed to that role, or that does not
-name that event's copy: the notice's sequence is not below its own; the stream holds a message
-there on none of the role's kept lanes, one that no read can decode, or another copy than
-Dispatch's copy of that event under the notice's dedupe key; or the stream holds nothing there, and
-the sequence is at or past the first message that the server can read, so the stream's retention did not
-remove a copy there: the
+notices from the first. It passes over a notice whose role is no valid role name or is longer than
+2,600 bytes, that was stored on another role's expiry subject, whose event was never routed to that
+role, or that does not name that event's copy: the notice's sequence is not below its own; the stream
+holds a message there on none of the role's kept lanes, one that no read can decode, or another copy
+than Dispatch's copy of that event under the notice's dedupe key; or the stream holds nothing there,
+and the sequence is at or past the first message that the server can read, so the stream's retention
+did not remove a copy there: the
 stream removes kept-lane messages oldest first by their age alone, since it discards new messages at
 its byte limit and, under interest retention, the retention durable (`keep-to-max-age-g<stream
 generation>`) covers `notifications.envoy.kept.>`, so no acknowledgement removes one mid-stream; and
