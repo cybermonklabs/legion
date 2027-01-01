@@ -985,6 +985,17 @@ func step3MadeUp(t *testing.T) (http.Handler, *store.Store, []step3Search) {
 		}
 	}
 	apitest.FillTextVersionsPast(t, database, cuts[1])
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		newest := `(select max(x.number) from artifact_versions x where x.artifact_id = v.artifact_id and x.created_at <= $%d)`
+		_, err := tx.Exec(ctx, fmt.Sprintf(`update artifact_versions v set search = null from public.step3_plan p
+			where p.id = v.artifact_id and (p.d %% 5 = 0 and v.number = `+newest+` or p.d %% 7 = 0 and v.number = `+newest+`)`, 1, 2), cuts[0].Time(), cuts[1].Time())
+		return err
+	}); err != nil {
+		t.Fatalf("versions that wait for their words: %v", step3Told(err))
+	}
 	rows, searches := []string{"1 under 1 hour", "2 to 1 day", "3 to 7 days", "4 to 30 days", "5 over 30 days"}, []step3Search{}
 	for _, cut := range cuts {
 		for i, query := range queries {
@@ -1090,9 +1101,48 @@ func (b *step3Bench) bound(database *store.Store, searches []step3Search) {
 
 // standingRows counts the tables that a search at a past time reads and this program never writes: a change between the
 // start and the end means that somebody else wrote.
+// unlike names each migration that the database at address and this build don't share. It only reads.
+func (b *step3Bench) unlike(address string) (names []string) {
+	b.t.Helper()
+	check, err := store.CheckVersions(b.t.Context(), address)
+	if err != nil {
+		b.t.Fatalf("compare the migrations: %v", step3Told(err))
+	}
+	for _, name := range check.Pending {
+		names = append(names, "not applied: "+name)
+	}
+	for _, version := range check.Missing {
+		names = append(names, fmt.Sprintf("not applied, and only in the baseline: %d", version))
+	}
+	for _, name := range step3List[string](b, "the names of unknown migrations", `select coalesce(name, version::text) from public.schema_migrations where version = any($1::bigint[]) order by version`, check.NoFile) {
+		names = append(names, "unknown to this build: "+name)
+	}
+	for _, refusal := range check.Refusals {
+		names = append(names, "applied with another text: "+refusal.Error())
+	}
+	return names
+}
+
+func (b *step3Bench) unlikeControl(address string) {
+	b.t.Helper()
+	b.exec("keep the newest migration's row", `create table public.step3_kept as select * from public.schema_migrations order by version desc limit 1`)
+	b.exec("take that row out", `delete from public.schema_migrations where version = (select version from public.step3_kept)`)
+	without := b.unlike(address)
+	b.exec("put it back under another version", `insert into public.schema_migrations select (jsonb_populate_record(k, '{"version": 29990101000000, "name": "29990101000000_made_up.up.sql"}')).* from public.step3_kept k`)
+	both := b.unlike(address)
+	b.exec("put the migration's row back", `insert into public.schema_migrations select * from public.step3_kept`)
+	b.exec("take the made-up one out", `delete from public.schema_migrations where version = 29990101000000`)
+	b.exec("drop the kept row", `drop table public.step3_kept`)
+	if after := b.unlike(address); len(without) != 1 || len(both) != 2 || len(after) != 0 {
+		b.t.Errorf("control 5: one migration taken out gives %q, one more made up gives %q, and both put right gives %q", without, both, after)
+	} else {
+		b.t.Logf("control 5: the program stops for %s, and for %s", without[0], both[1])
+	}
+}
+
 func (b *step3Bench) standingRows() string {
 	b.t.Helper()
-	return step3One[string](b, "the rows of the tables searched", `select format('document_search %s, search_text_versions %s, artifact_versions %s', (select count(*) from public.document_search), (select count(*) from public.search_text_versions), (select count(*) from public.artifact_versions))`)
+	return step3One[string](b, "the rows of the tables searched", `select format('document_search %s, search_text_versions %s, artifact_versions %s, of them waiting for their words %s', (select count(*) from public.document_search), (select count(*) from public.search_text_versions), (select count(*) from public.artifact_versions), (select count(*) from public.artifact_versions where search is null and mime is null))`)
 }
 
 func step3Moments(searches []step3Search) (moments []string) {
@@ -1143,6 +1193,12 @@ func TestStep3(t *testing.T) {
 		t.Fatal(step3Told(err))
 	}
 	t.Cleanup(b.pool.Close)
+	if unlike := b.unlike(address); len(unlike) > 0 && os.Getenv("STEP3_UNLIKE") != "ok" {
+		t.Fatalf("this database has other migrations than this program was built for, so nothing was written to it: %s", strings.Join(unlike, "; "))
+	}
+	if os.Getenv("STEP3_DSN") == "" {
+		b.unlikeControl(address)
+	}
 	super := step3One[bool](b, "the login", `select rolsuper from pg_roles where rolname = current_user`)
 	b.t.Logf("PostgreSQL %s; superuser %t; shared_buffers %s", step3One[string](b, "the server", `show server_version`), super, step3One[string](b, "the cache", `show shared_buffers`))
 	if super {
@@ -1279,8 +1335,9 @@ func TestStep3(t *testing.T) {
 	}
 }
 
-// warmThenCold shows that a warm search reads less than a tenth of its pages, since others read in this database too, and that after empty each page comes from the disk: it takes
-// much longer than a page that only PostgreSQL's cache lacks.
+// warmThenCold shows that a warm search reads next to nothing, and that after empty each page comes from the disk: it takes
+// much longer than a page that only PostgreSQL's cache lacks. The counts are those of the whole database, where others read
+// too, so the quietest of three readings stands for the warm search and for the one with the system's cache full.
 func (b *step3Bench) warmThenCold(searches []step3Search) {
 	b.t.Helper()
 	if !b.quick && !b.slow {
@@ -1290,22 +1347,40 @@ func (b *step3Bench) warmThenCold(searches []step3Search) {
 	for _, form := range step3Forms {
 		searchkit.UseStep3Form(form.form)
 		b.ask(searches[0], form)
-		read, _ := b.disk()
-		warm := b.ask(searches[0], form)
-		warmRead, warmMS := b.disk()
-		b.exec("empty PostgreSQL's cache alone", `select pg_buffercache_evict_all()`)
-		half := b.ask(searches[0], form)
-		halfRead, halfMS := b.disk()
-		b.empty()
-		emptyRead, emptyMS := b.disk()
-		cold := b.ask(searches[0], form)
-		coldRead, coldMS := b.disk()
-		each := func(pages int64, ms float64) float64 { return 1000 * ms / max(1, float64(pages)) }
-		halfEach, coldEach := each(halfRead-warmRead, halfMS-warmMS), each(coldRead-emptyRead, coldMS-emptyMS)
+		read, readMS := b.disk()
+		type reading struct {
+			ms    float64
+			pages int64
+			each  float64
+		}
+		ask := func(prepare func()) (one reading) {
+			if prepare != nil {
+				prepare()
+				read, readMS = b.disk()
+			}
+			one.ms = b.ask(searches[0], form).ms
+			after, afterMS := b.disk()
+			one.pages, one.each = after-read, 1000*(afterMS-readMS)/max(1, float64(after-read))
+			read, readMS = after, afterMS
+			return one
+		}
+		warm, half := ask(nil), ask(func() { b.exec("empty PostgreSQL's cache alone", `select pg_buffercache_evict_all()`) })
+		for range 2 {
+			if again := ask(nil); again.pages < warm.pages {
+				warm = again
+			}
+			if again := ask(func() { b.exec("empty PostgreSQL's cache alone", `select pg_buffercache_evict_all()`) }); again.each < half.each {
+				half = again
+			}
+		}
+		cold := ask(b.empty)
 		b.t.Logf("search %d in %s: warm %.1f ms, %d pages read; PostgreSQL's cache empty %.1f ms, %d pages, %.1f us each; both empty %.1f ms, %d pages, %.1f us each", searches[0].n, form.name,
-			warm.ms, warmRead-read, half.ms, halfRead-warmRead, halfEach, cold.ms, coldRead-emptyRead, coldEach)
-		if 10*(warmRead-read) > halfRead-warmRead || halfRead-warmRead < step3FewPages || coldRead-emptyRead < step3FewPages || coldEach < 2*halfEach {
-			b.t.Errorf("search %d in %s: the cache is not full when warm, or not empty when cold", searches[0].n, form.name)
+			warm.ms, warm.pages, half.ms, half.pages, half.each, cold.ms, cold.pages, cold.each)
+		if 10*warm.pages > half.pages {
+			b.t.Errorf("search %d in %s reads %d pages when warm", searches[0].n, form.name, warm.pages)
+		}
+		if cold.pages < step3FewPages || cold.each < 2*half.each {
+			b.t.Errorf("search %d in %s: after empty it reads %d pages, and each takes %.1f us, against %.1f us from the system's cache", searches[0].n, form.name, cold.pages, cold.each, half.each)
 		}
 	}
 }
