@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodDelete, Pattern: "/projects/{key}/access/persons/{email}", Caller: core.CallerRule{Kind: core.CallerPersonApproveForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI, AdminsReach: true,
+		Method: http.MethodDelete, Pattern: "/projects/{key}/access/persons/{email}", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath, AdminsReach: true,
 		Description: "Take the person {email} off the project's list, as its owner or an administrator (DISPATCH_ADMINS), " +
 			"each a full member; an administrator's agent credential writes only a project its own list names. " +
 			"A person the list does not name leaves it as it was. Taking off a restricted member owes the revocation of " +
@@ -20,11 +21,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"project.access_changed naming the caller, and answers the project's access.",
 		Handler:   (&Server{Server: s}).deleteProjectAccessPerson,
 		Shape:     core.RouteShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
-		Scope:     core.ScopeProjectForAPI,
-		ProjectOf: core.ProjectPathProjectForAPI,
-		Resource:  "persons", Kind: core.KindItemForAPI, Key: "{email}",
+		Scope:     routing.ScopeProject,
+		ProjectOf: routing.ProjectPathProject,
+		Resource:  "persons", Kind: routing.KindItem, Key: "{email}",
 		Refusals:    projectAccessWriteRefusals(approvalInFlightRefusal),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 		Going:       goingapi.Declared{Own: goingapi.OwnAccess, Row: "Take a person off the list of", Words: goingPersonWords, Example: "take sam@example.com off the people who may see WEB"},
 	}
 })

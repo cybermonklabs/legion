@@ -38,7 +38,7 @@ func TestMergeBotGroupSizeStaysNAcrossJournalFailuresAndGitHubCapacity(t *testin
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: row.n}, Store: s,
 				GitHub: maximumEntriesReads{fakeReads: newFakeReads(t), maximum: row.maximum}, Now: now.Now,
 				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
-					return mergebot.IssueResults{Read: true}, nil
+					return acceptedIssueResults(), nil
 				}}
 			prs := readyPulls(row.heads)
 			in := botInput(prs, row.n)
@@ -60,6 +60,9 @@ func TestMergeBotGroupSizeStaysNAcrossJournalFailuresAndGitHubCapacity(t *testin
 						}
 						now.set(botPassAt.Add(time.Second))
 						in.Snapshot.BaseSHA = "next-base"
+						for i := range in.Snapshot.PullRequests {
+							in.Snapshot.PullRequests[i].GitHubReadiness.Base = in.Snapshot.BaseSHA
+						}
 					}
 					deliverEvaluation(t, pool, bot, botRepo, in.Snapshot, in.Evaluation)
 					bot.Step(t.Context())

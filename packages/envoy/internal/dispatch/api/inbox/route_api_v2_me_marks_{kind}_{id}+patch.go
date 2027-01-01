@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPatch, Pattern: "/me/marks/{kind}/{id}", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodPatch, Pattern: "/me/marks/{kind}/{id}", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Description: "Write the caller's mark of one kind on one object, the fields the body names under that kind's " +
 			"rules, and answer the mark. The body's fields are the path's kind's: " + markWriteText + " " +
 			"Needs the person scope, which a project-scoped session's token does " +
@@ -20,13 +21,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"agent mark's session is not held to exist.",
 		Going:    goingapi.Declared{Row: "Mark an item", Words: goingMarkWords, Arms: []goingapi.Arm{{Value: "agent", Example: "pin the deploy agent to my sidebar"}, {Value: "ask", Example: "snooze that ask until Monday"}, {Value: "document", Example: "mark the spec as read"}, {Value: "issue", Example: "mark WEB-4 as read"}, {Value: "message", Example: "dismiss that message thread from my Inbox"}, {Value: "thread", Example: "take this thread out of my Inbox"}}},
 		Handler:  (&Server{Server: s}).patchMarkV2,
-		Resource: "marks", Kind: core.KindItemForAPI, Key: "{kind}/{id}",
-		Body: core.RequestBodyForAPI{Kind: core.BodyKindUnionForAPI, Arms: MarkArms},
+		Resource: "marks", Kind: routing.KindItem, Key: "{kind}/{id}",
+		Body: routing.RequestBody{Kind: routing.BodyKindUnion, Arms: MarkArms},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: MarkV2{},
-			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: markStaleV2{}}},
+			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: markStaleV2{}}},
 		},
-		Scope:    core.ScopeSession,
+		Scope:    routing.ScopeSession,
 		IDs:      v2MarkIDs(),
 		Refusals: markWriteRefusals(),
 	}

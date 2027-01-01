@@ -6,14 +6,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodDelete, Pattern: "/tokens/{id}", Caller: core.CallerRule{Kind: core.CallerPersonApproveForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:      core.SightOwnForAPI,
-		OwnerRules: []store.OwnerRule{store.OwnerManagesPersonalTokens, store.OwnerRevokesAnyPersonalToken},
+		Method: http.MethodDelete, Pattern: "/tokens/{id}", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
+		Sight:      routing.SightOwn,
+		OwnerRules: []ownerrule.Rule{store.OwnerManagesPersonalTokens, store.OwnerRevokesAnyPersonalToken},
 		Description: "Revoke a personal agent token. The caller's own needs the person and approve scopes. Anybody's needs an " +
 			"administrator (DISPATCH_ADMINS) as well, at a browser or with a credential that lists no project and is no " +
 			"approve-only token. It fails authentication with 401 TOKEN_REVOKED from then on, and stays in its owner's list " +
@@ -24,12 +26,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		AuthorizeRequestKey:    (&Server{Server: s}).authorizeTokenRevokeKeyV2,
 		AuthorizeStoredSuccess: (&Server{Server: s}).authorizeStoredTokenRevokeV2,
 		Going:                  goingapi.Declared{Own: goingapi.OwnAccess, LeftOut: "it revokes an agent token"},
-		Resource:               "tokens", Kind: core.KindItemForAPI, Key: "{id}",
+		Resource:               "tokens", Kind: routing.KindItem, Key: "{id}",
 		Shape:       core.RouteShape{Status: http.StatusNoContent},
 		ApproveOnly: true,
-		Scope:       core.ScopeSessionForAPI,
+		Scope:       routing.ScopeSession,
 		IDs:         v2TokenIDs(),
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, agentTokenMissingRefusal},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

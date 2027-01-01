@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/credential-grants", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOwnForAPI,
+		Method: http.MethodGet, Pattern: "/credential-grants", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightOwn,
 		Read:  s.DeclaredRead("GET /api/v1/credential-grants"),
 		Description: "The live credential grants of the caller's Live grants page, from the secrets broker, newest " +
 			"first: those whose recorded approver is the caller, including those the model judge approved in the " +
@@ -35,11 +36,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"own rule. Needs the person scope. " + BrokerPageText + ". " +
 			BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).listCredentialGrantsV2,
-		Resource: "credential-grants", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Resource: "credential-grants", Kind: routing.KindCollection, Key: "{id}",
 		Going:       goingapi.Declared{LeftOut: "it lists credential grants, and the bar reads no credential"},
 		Query:       BrokerListV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.ApproverGrantResp]{}, Refusals: BrokerRefusalAnswers(brokerGrantsCall)},
 		Refusals:    core.ListRefusals(BrokerRefusals(nil, brokerGrantsCall)...),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

@@ -7,13 +7,14 @@ import (
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/artifacts/{id}/asks", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/artifacts/{id}/asks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Open a question ask on a project document, a " +
 			"bearer naming its session in actor: at most 8 options with unique labels, urgency low, med (the default), high " +
 			"or blocking. asked_of names a signed-in person's email; otherwise the project default receives the ask. " +
@@ -26,13 +27,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND.",
 		Going:    goingapi.Declared{Row: "Ask about", Words: goingAskWords, Example: "ask a question about the project charter document"},
 		Handler:  (&Server{Server: s}).openDocumentAskV2,
-		Resource: "asks", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: askroutes.CreateAskInput{}},
+		Resource: "asks", Kind: routing.KindCollection, Key: "{id}",
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: askroutes.CreateAskInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusCreated, Response: displaymodel.AskWriteV2{}, Advice: displaymodel.WriteAdvice{},
 			OtherAdvice: []any{displaymodel.SuggestionsOnlyAdvice{}}, Refusals: core.AnchorRefusalAnswers(),
 		},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact,
 		Replay:   core.ReplayKeptOrRecovered(s, (&Server{Server: s}).replayDocumentAskV2),
 		IDs:      documentkit.V2DocumentIDs(),
 		Refusals: AskOpenRefusals(core.ProjectDocumentRefusals()...),

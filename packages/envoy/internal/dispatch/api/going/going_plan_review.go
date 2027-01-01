@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -272,7 +273,7 @@ func (s *Server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		if hidden {
 			plan = s.planWithoutWords(plan)
 		}
-		core.WriteJSON(w, http.StatusOK, plan)
+		routing.WriteJSON(w, http.StatusOK, plan)
 	}
 }
 
