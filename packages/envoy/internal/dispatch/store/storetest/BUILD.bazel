@@ -72,7 +72,10 @@ go_library(
         "write_oracle_nohooks.go",
         "write_oracle_testhooks.go",
     ],
-    embedsrcs = ["outside_turn.txt"],
+    embedsrcs = [
+        "outside_fence.txt",
+        "outside_turn.txt",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
