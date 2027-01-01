@@ -528,22 +528,24 @@ func (a *AgentListener) readSources(ctx context.Context, reader model.Actor, bef
 	if answer.Status/100 != 2 {
 		return read, nil, nil
 	}
+	pattern := a.readPattern(ctx, path)
+	rows := a.S.GoingReadSources[pattern]
 	release, err := takeAnswerSlot(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	defer release()
-	pattern := a.readPattern(ctx, path)
-	rows := a.S.GoingReadSources[pattern]
 	everyProject := read.readFrom(a.S.GoingReadSources, pattern, path, answer.Body)
 	if rows.Own {
 		read.add(sourceOwn, cmp.Or(before.Person, "nobody"))
 	}
 	asked, err := url.Parse(path)
 	if err != nil {
+		release()
 		return read, nil, nil
 	}
-	names, mentioned, err := Of(a.S).readNames(ctx, reader, before, asked.Path, asked.Query(), answer.Body)
+	named := goingAnswerNamesOf(asked.Path, asked.Query(), answer.Body)
+	release()
+	names, mentioned, err := Of(a.S).readNames(ctx, reader, before, named)
 	if err != nil {
 		return nil, nil, err
 	}

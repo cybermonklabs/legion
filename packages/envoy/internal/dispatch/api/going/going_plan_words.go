@@ -412,10 +412,16 @@ func (s *Server) namesSeen(ctx context.Context, reader model.Actor, names []stri
 	return seen, mentioned, lost, nil
 }
 
-func (s *Server) readNames(ctx context.Context, reader model.Actor, before model.Viewer, path string, query url.Values, answer []byte) (read, mentioned []string, err error) {
+type goingAnswerNames struct{ answered, returned, addressed, asked []string }
+
+func goingAnswerNamesOf(path string, query url.Values, answer []byte) goingAnswerNames {
 	words, returned := goingAnswerRead(answer, path != goingProjectList)
-	answered, addressed := goingNamesIn(words), goingNamesIn(path)
-	seen, unseen, lost, err := s.namesSeen(ctx, reader, slices.Concat(goingNamesIn(query.Encode()), answered, returned, addressed), before)
+	return goingAnswerNames{answered: goingNamesIn(words), returned: returned, addressed: goingNamesIn(path), asked: goingNamesIn(query.Encode())}
+}
+
+func (s *Server) readNames(ctx context.Context, reader model.Actor, before model.Viewer, named goingAnswerNames) (read, mentioned []string, err error) {
+	answered, returned, addressed := named.answered, named.returned, named.addressed
+	seen, unseen, lost, err := s.namesSeen(ctx, reader, slices.Concat(named.asked, answered, returned, addressed), before)
 	if err != nil {
 		return nil, nil, err
 	}
