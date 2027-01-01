@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -30,6 +31,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).openIssueAsk(arg0, arg1)
 	},
+	OwnerRules: []store.OwnerRule{store.OwnerWeighsRelatedTerms},
 	Replay: func(s *core.Server) core.KeyedReplay {
 		return core.ReplayKeptOrRecovered(s, (&Server{Server: s}).replayIssueAsk)
 	},

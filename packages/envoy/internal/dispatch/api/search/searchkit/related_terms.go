@@ -258,19 +258,32 @@ func (s *Server) PickRelatedTerms(
 func readRelatedTermCounts(
 	ctx context.Context, q core.RelatedTermReader, project string, lexemes []string, exclude RelatedExclusion,
 	viewer model.Viewer,
-) (core.RelatedTermCounts, error) {
+) (counts core.RelatedTermCounts, err error) {
 	if !viewer.Reads(project) {
 		return core.RelatedTermCounts{}, nil
 	}
 	arguments := []any{pgx.QueryExecModeCacheDescribe, lexemes, project, exclude.issueKey, exclude.artifact()}
-	items, df, err := queryRelatedTermCounts(ctx, q, relatedTermSetSQL, arguments...)
-	switch {
-	case err != nil:
-		return core.RelatedTermCounts{}, err
-	case items == nil:
-		return countRelatedTerms(ctx, q, arguments)
+	err = weighRelatedTermsAsOwner(ctx, q, func(q core.RelatedTermReader) error {
+		items, df, err := queryRelatedTermCounts(ctx, q, relatedTermSetSQL, arguments...)
+		switch {
+		case err != nil:
+			return err
+		case items == nil:
+			counts, err = countRelatedTerms(ctx, q, arguments)
+			return err
+		}
+		counts = core.RelatedTermCounts{Items: *items, Df: df}
+		return nil
+	})
+	return counts, err
+}
+
+func weighRelatedTermsAsOwner(ctx context.Context, q core.RelatedTermReader, read func(core.RelatedTermReader) error) error {
+	tx, ok := q.(pgx.Tx)
+	if !ok {
+		return pgx.BeginFunc(ctx, q, func(tx pgx.Tx) error { return weighRelatedTermsAsOwner(ctx, tx, read) })
 	}
-	return core.RelatedTermCounts{Items: *items, Df: df}, nil
+	return store.AsOwner(ctx, tx, store.OwnerWeighsRelatedTerms, func(tx pgx.Tx) error { return read(tx) })
 }
 
 func countRelatedTerms(ctx context.Context, q core.RelatedTermReader, arguments []any) (core.RelatedTermCounts, error) {
