@@ -43,17 +43,15 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 			if test.owed {
 				execFixture(t, t.Context(), store, "drop the deletion's index", `drop index if exists event_recipients_deletable`)
 			}
-			published := "events"
 			if test.stateOnly {
-				published = "event_delivery_state"
 				execFixture(t, t.Context(), store, "end the writes of the events' own delivery columns", `update event_delivery_rollout set legacy_writes = false where seeded`)
 			}
-			requireTheDeletionPassKeepsWhatReadersNeed(t, store, published)
+			requireTheDeletionPassKeepsWhatReadersNeed(t, store)
 		})
 	}
 }
 
-func requireTheDeletionPassKeepsWhatReadersNeed(t *testing.T, store *Store, published string) {
+func requireTheDeletionPassKeepsWhatReadersNeed(t *testing.T, store *Store) {
 	t.Helper()
 	ctx := t.Context()
 	var now time.Time
@@ -88,7 +86,7 @@ func requireTheDeletionPassKeepsWhatReadersNeed(t *testing.T, store *Store, publ
 	} {
 		id := appendRecipientsEvent(t, store, event.kind, event.actor, event.payload, event.createdAt)
 		if event.published {
-			execFixture(t, ctx, store, "publish "+event.name, `update `+published+` set published_at = $2 where id = $1`, id, event.createdAt)
+			execFixture(t, ctx, store, "publish "+event.name, `update event_delivery_state set published_at = $2 where id = $1`, id, event.createdAt)
 		}
 		ids[id], events[event.name] = event.name, id
 	}
@@ -141,7 +139,7 @@ func requireTheDeletionPassKeepsWhatReadersNeed(t *testing.T, store *Store, publ
 	statements := 0
 	deleted, err := DeleteUnlistedRecipients(ctx, store.Pool, before, func() bool {
 		if statements++; statements == 2 {
-			if _, err := store.Pool.Exec(ctx, `update `+published+` set published_at = now() where id = $1`, events[publishing]); err != nil {
+			if _, err := store.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = $1`, events[publishing]); err != nil {
 				t.Errorf("publish an event between the pass's two statements: %v", err)
 			}
 		}

@@ -867,7 +867,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 
 func publishedEventIDs(t *testing.T, builds *twoBuilds) map[string]bool {
 	t.Helper()
-	rows, err := builds.database.Pool.Query(context.Background(), `select id::text from events where published_at is not null`)
+	rows, err := builds.database.Pool.Query(context.Background(), `select id::text from event_delivery where published_at is not null`)
 	if err != nil {
 		t.Fatalf("read the published events: %v", err)
 	}
