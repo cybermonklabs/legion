@@ -2154,10 +2154,41 @@ The four share one module, which pins their dependency versions, and one image; 
   Triggers on `asks` and `artifacts` move an item's owners with the ask or its document, and a deleted ask takes its rows by the foreign key.
   A row holds what the list is ordered and filtered by, and never what can change with no write of the item, the ask or its document: the reader's access to the item's project (`access.ProjectClause`) is tested when the list is read, in the count and in the page, and the root that an item names is walked for the page.
 
-- The list of what a person wrote and received (`GET /api/v1/people/{login}/nodes`, `GET /api/v2/nodes?person=`) steps from one session of the person to the next and reads the newest `alias_of` tie of each: each write that a session proves states its tie again, so a session holds dozens of equal ties.
+- `person_nodes` holds one narrow row for each node that a person wrote or received (`GET /api/v1/people/{login}/nodes`, `GET /api/v2/nodes?person=`), and `person_node_hours` counts its comments by project and UTC hour.
+  They are the source of nothing: each value is computed from `graph_tuples`, `comments`, `issues` and `artifacts`, and can be made again.
+  They answer only a reader from whom nothing is hidden (`access.SeesEveryRow`): a full member, while no project is private and none is being prepared to be private (`dispatch_privacy_active()`).
+  As soon as one is, that holds for no person, a member of the project included, and every page comes from `graph_tuples`, as the item after the next one says.
+  A kept row cannot answer such a reader, because it says that the person received a node and not through which session, and whether a reader sees a session follows from every project that the session touched.
+
+  | Table | What it holds | The nearest table | Why that one cannot do it |
+  | --- | --- | --- | --- |
+  | `person_nodes` | each node that a person wrote or received | `person_answers` | Each of its rows needs a question, and most comments of this list stand on none. |
+  | `person_node_hours` | how many of a person's comments fall in each hour, by project | `person_nodes` | Each page would count the whole list again for its total and its place. |
+  | `person_node_notes` | what one save still has to bring up to date before it commits | none | A queue of owed work is worked off after the commit, and this table is empty by then. |
+
+  A reply to a question stands in both `person_answers` and `person_nodes`: the first says what it answered and with which token, the second that the person wrote it.
+  A page adds up the person's hours for its total and its place, and reads the entries of its own hours alone, so its cost grows with the hours of the history and not with the list.
+  It sums the hours by day, and looks at single hours only in its own days: a running sum over every hour of a long history takes longer than a page may.
+  A comment that is gone or that only its author may see keeps its row and its count: the read finds the few such comments of the whole store first (`refs.UnlikeComments`) and takes them off.
+  An entry of any other kind is in no count, because it can enter or leave the list with no write of a tie, so each read judges those one by one.
+  A row of a kind that no list shows says so in `listed`, and the pages leave it out.
+  Whether a person's page exists for a reader is a question of its own, because a person can hold only such nodes: it asks the projects of the hours, and then each row outside the counts.
+
+- Only `person_nodes_bring` writes the rows and the counts: the triggers on `graph_tuples`, `comments` and `artifacts` call it in the writing transaction, and the release pass `person-nodes-fill` for what was stored before the triggers.
+  Once that pass has ended, no later release runs it again: nothing compares the rows with the graph, so a pass of a new name repairs once what a fault of a trigger left wrong.
+  A repair by hand of comments or of a document's project can also leave a row wrong: the header of `20261231213002_comments_person_nodes.up.sql` names the two cases and the call that puts them right.
+  The function reads the graph again instead of trusting what the write says, so the order in which the writes of one person commit does not matter.
+  The writes of one person take turns, on a lock that a transaction takes in the second round of its commit, after every trigger that waited when the commit began.
+  So a save holds a person for the last milliseconds of its commit, and none of its triggers asks for a lock after that; a commit-time trigger that starts another one with a lock of its own would let two saves wait for each other (`TestNoOtherCommitTimeTriggerRunsBesideOrBehindPersonNodes`).
+  The tie of a session to its person comes from `graph_tuples`, and never from `session_owners`: a token that may only record results writes no row there, and its session's deliveries are in the list all the same.
+  Each write that a session proves states that tie again, so a save looks at the session's deliveries only where the tie differs from the one before it.
+  Then it reads them from `graph_tuples_person_nodes_in` alone: without that index, the first tie of a session with thousands of deliveries runs past the limit of a statement.
+
+- For a reader from whom something is hidden, the list of what a person wrote and received comes from `graph_tuples`: the read steps from one session of the person to the next and reads the newest `alias_of` tie of each, since each write that a session proves states its tie again, so a session holds dozens of equal ties.
   It takes no session from `session_owners`: a token that may only record results writes no row there, and its session's tie counts for the list all the same.
-  For a reader from whom something is hidden, only a delivery to a session that they see puts a node on the list, in its rows, its total and the relations of a row: otherwise the list would say that the person has an agent that the reader may not see.
+  Only a delivery to a session that the reader sees puts a node on the list, in its rows, its total and the relations of a row: otherwise the list would say that the person has an agent that the reader may not see.
   Such a reader sees no session that has neither an owner nor a project on record, so its tie does not count for them.
+  Each page reads the whole list, so a person's longest list takes such a reader seconds, on every page.
   The sessions, the deliveries to them and what the person wrote come from `graph_tuples_person_nodes_in` alone, because the longest list has more than 200,000 of them and a visit to the table for each takes longer from disk than a statement may run.
   A column that this read needs and the index lacks brings those visits back.
   While the index is missing, a step can read every tie of the person: a person with a few hundred sessions waits a little longer, and the longest list runs past the limit of a statement.
