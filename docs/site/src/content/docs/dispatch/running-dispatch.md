@@ -1084,8 +1084,8 @@ the request to the end of its answer's last write, or, for an answer that stream
 upgrade, an event stream, a file download), to its first byte. `method` is a method a route is
 mounted under, with `HEAD` beside `GET`, or `other` for any other method. `route` is the route
 pattern the request line names, or `unmatched` or `refused`. A comparison of a question, which is a
-dry run of its create, is counted under that pattern with `?dry_run=true` at its end, which the
-request line does not show. `code` is the status class, `1xx` to
+dry run of its create, is counted under that pattern with `?dry_run=true` at its end, where
+the request line has `dry_run` set to true instead. `code` is the status class, `1xx` to
 `5xx` (a status of 600 or more counts as `5xx`), where a request its client closed counts as `4xx`
 and one whose handler panicked as `5xx`. Those two read the request as its handler left it, so
 they reach a reply; an answer that streams keeps the class it was counted under at its first byte.
