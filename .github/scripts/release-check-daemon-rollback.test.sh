@@ -16,10 +16,12 @@ oci.pull(
     image = "${image%@*}",
 )
 BZL
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+unset "${!GIT_@}"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1
+export HOME=$work XDG_CONFIG_HOME=$work/.config
+unset CHECKER_REFUSAL REPLAY_REFUSES GO_BUILD_FAILS DOCKER_RUN_FAILS DOCKER_RM_FAILS RM_FAILS WANT_DOCKER WANT_CALLS
 export LEGION_TEST_PG_DSN=postgres://replay.invalid/unused
 export CHECKER_CALLS=$work/checker-calls DOCKER_CALLS=$work/docker-calls REPLAY_DSN=$work/replay-dsn
-export RECORDED=packages/daemon/internal/store/migrations/20990101000000_recorded.up.sql
 mkdir -p "$work/bin" "$work/tmp" "$work/rm-fails"
 # On PATH for one case at a time (RM_FAILS): an rm that removes nothing.
 cat > "$work/rm-fails/rm" <<'SH'
@@ -65,15 +67,8 @@ fi
 cat > "$5" <<'CHECKER'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CHECKER_CALLS"
-if [[ $1 == --records ]]; then
-  if [[ $2 != --release ]]; then
-    echo "candidate $2 is not a release of main, so the record is ignored"
-    exit 0
-  fi
-  if [[ $(git ls-tree --full-tree "$3" -- "$RECORDED") == 100644\ blob\ * ]]; then
-    exit 0
-  fi
-  echo "record names $RECORDED, which candidate $3 does not have as a regular file" >&2
+if [[ $1 == --records && -n $CHECKER_REFUSAL ]]; then
+  echo "$CHECKER_REFUSAL" >&2
   exit 1
 fi
 if [[ $1 == --replay ]]; then
@@ -90,14 +85,19 @@ chmod +x "$work/bin/go"
 export PATH=$work/bin:$PATH
 
 repo=$work/repo
-git init -q "$repo"
+git init -q --template= "$repo"
 g() { git -C "$repo" -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
-mkdir -p "$repo/${RECORDED%/*}"
-echo 'create table recorded (id integer);' > "$repo/$RECORDED"
+echo 'the release before the new migration' > "$repo/README"
 g add -A
-g commit -q -m 'release with the recorded migration'
+g commit -q -m 'release before the new migration'
 g tag legion-v1.0.0
+migration=packages/daemon/internal/store/migrations/20990101000000_new.up.sql
+mkdir -p "$repo/${migration%/*}"
+echo 'create table new_table (id integer);' > "$repo/$migration"
+g add -A
+g commit -q -m 'a new migration'
 
+refusal='the stub checker refuses the records'
 failures=0
 no_verdict='Daemon rollback check gave no verdict: '
 # Runs the check of case $1 with the other arguments in the repository. Fails the case when the check leaves anything
@@ -123,9 +123,9 @@ run_check() {
   fi
 }
 expect() {
-  local name=$1 want_status=$2 want_output=$3 want_calls=$4 reserved=${5:-} candidate
+  local name=$1 version=$2 want_status=$3 want_output=$4 want_calls=$5 reserved=${6:-} refuse=${7:-} candidate
   candidate=$(g rev-parse HEAD)
-  run_check "$name" 1.0.0 "$candidate" "$reserved"
+  CHECKER_REFUSAL=$refuse run_check "$name" "$version" "$candidate" "$reserved"
   local calls=${want_calls//CANDIDATE/$candidate}
   if [[ $status != "$want_status" ]]; then
     printf 'FAIL %s: the wrapper exited %s, want %s\n%s\n' "$name" "$status" "$want_status" "$(<"$work/output")"
@@ -145,39 +145,39 @@ expect() {
   fi
 }
 
+expect 'a test image, a new migration' 1.0.0 0 '' $'--records refs/tags/legion-v1.0.0 CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
+g tag legion-v1.1.0
+expect 'a release of main, a new migration' 1.0.0 0 '' \
+  $'--records --release refs/tags/legion-v1.0.0 CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE' legion-v1.1.0
+expect 'a release of main whose records step refuses, a new migration' 1.0.0 1 "$refusal" \
+  '--records --release refs/tags/legion-v1.0.0 CANDIDATE' legion-v1.1.0 "$refusal"
+
 g commit -q --allow-empty -m 'no new migration'
-expect 'no new migration, the recorded file present' 0 'No new daemon migrations' '--records CANDIDATE'
-g tag legion-v1.0.1
-expect 'a release of main, no new migration, the recorded file present' 0 'No new daemon migrations' '--records --release CANDIDATE' legion-v1.0.1
+expect 'a test image, no new migration' 1.1.0 0 'No new daemon migrations' '--records refs/tags/legion-v1.1.0 CANDIDATE'
+expect 'a test image whose records step refuses, no new migration' 1.1.0 1 "$refusal" \
+  '--records refs/tags/legion-v1.1.0 CANDIDATE' '' "$refusal"
+g tag legion-v1.1.1
+expect 'a release of main, no new migration' 1.1.0 0 'No new daemon migrations' \
+  '--records --release refs/tags/legion-v1.1.0 CANDIDATE' legion-v1.1.1
+expect 'a release of main whose records step refuses, no new migration' 1.1.0 1 "$refusal" \
+  '--records --release refs/tags/legion-v1.1.0 CANDIDATE' legion-v1.1.1 "$refusal"
 
-g rm -q "$RECORDED"
-g commit -q -m 'no new migration, the recorded file deleted'
-expect 'a test image, no new migration, the recorded file deleted' 0 'No new daemon migrations' '--records CANDIDATE'
-g tag legion-v1.0.2
-expect 'a release of main, no new migration, the recorded file deleted' 1 'does not have as a regular file' '--records --release CANDIDATE' legion-v1.0.2
-
-g switch -q --detach legion-v1.0.0
-echo 'create table added (id integer);' > "$repo/${RECORDED%/*}/20990101000001_added.up.sql"
-g add -A
-g commit -q -m 'a new migration'
-expect 'a new migration' 0 '' $'--records CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
-g tag legion-v1.0.3
-expect 'a release of main, a new migration' 0 '' $'--records --release CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE' legion-v1.0.3
-REPLAY_REFUSES=1 expect 'a new migration that the replay refuses' 1 'fail on the candidate-migrated schema' \
-  $'--records CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
-REPLAY_REFUSES=3 expect 'a replay that exits 3' 3 'fail on the candidate-migrated schema' \
-  $'--records CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
+g switch -q --detach legion-v1.1.0
+REPLAY_REFUSES=1 expect 'a new migration that the replay refuses' 1.0.0 1 'fail on the candidate-migrated schema' \
+  $'--records refs/tags/legion-v1.0.0 CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
+REPLAY_REFUSES=3 expect 'a replay that exits 3' 1.0.0 3 'fail on the candidate-migrated schema' \
+  $'--records refs/tags/legion-v1.0.0 CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
 
 # With no LEGION_TEST_PG_DSN, the check starts PostgreSQL in docker for the replay and removes the container at exit.
 docker_calls="run $image"$'\nexec cid-test\nport cid-test 5432/tcp\nrm -f cid-test'
-LEGION_TEST_PG_DSN='' WANT_DOCKER=$docker_calls expect 'a new migration, replayed in a PostgreSQL container' 0 '' \
-  $'--records CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
+LEGION_TEST_PG_DSN='' WANT_DOCKER=$docker_calls expect 'a new migration, replayed in a PostgreSQL container' 1.0.0 0 '' \
+  $'--records refs/tags/legion-v1.0.0 CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
 if [[ $(<"$REPLAY_DSN") != 'postgres://legion:legion@127.0.0.1:55432/legion?sslmode=disable' ]]; then
   printf 'FAIL a new migration, replayed in a PostgreSQL container: the replay used the database %s\n' "$(<"$REPLAY_DSN")"
   failures=$((failures + 1))
 fi
-LEGION_TEST_PG_DSN='' DOCKER_RM_FAILS=1 WANT_DOCKER=$docker_calls expect 'a pass whose container docker rm cannot remove' 0 '' \
-  $'--records CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
+LEGION_TEST_PG_DSN='' DOCKER_RM_FAILS=1 WANT_DOCKER=$docker_calls expect 'a pass whose container docker rm cannot remove' 1.0.0 0 '' \
+  $'--records refs/tags/legion-v1.0.0 CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
 
 # The case fails unless the check exits with the status, prints exactly one no-verdict line that names the reason,
 # prints exactly one annotation, which is the ::error:: no-verdict line with the reason, and runs the checker as
@@ -224,20 +224,20 @@ expect_no_verdict 'a candidate that is not a full commit id' 1 '[[ $# -le 3 && $
 expect_no_verdict 'a previous version that is not a version' 1 '[[ $version =~' 1.0 "$head" ''
 expect_no_verdict 'a checkout that is not the candidate' 1 \
   'The daemon rollback check did not receive the selected image commit.' 1.0.0 "$(g rev-parse legion-v1.0.0)" ''
-expect_no_verdict 'a reserved tag at another commit' 1 "Reserved daemon tag legion-v1.0.2 is not at $head." \
-  1.0.0 "$head" legion-v1.0.2
+expect_no_verdict 'a reserved tag at another commit' 1 "Reserved daemon tag legion-v1.1.1 is not at $head." \
+  1.0.0 "$head" legion-v1.1.1
 expect_no_verdict 'an image commit without the previous release' 1 \
-  "Image commit $head does not contain the published daemon release legion-v1.0.2" 1.0.2 "$head" ''
+  "Image commit $head does not contain the published daemon release legion-v1.1.1" 1.1.1 "$head" ''
 GO_BUILD_FAILS=1 expect_no_verdict 'a checker build that fails' 1 'go -C "$root" build -o' 1.0.0 "$head" ''
 expect_no_verdict 'a reserved tag that does not exist' 128 \
   "line $(lineof 'tag_object=$(git show-ref') stopped with exit status 128: tag_object=\$(git show-ref" \
   1.0.0 "$head" legion-v9.9.9
-LEGION_TEST_PG_DSN='' DOCKER_RUN_FAILS=1 WANT_DOCKER="run $image" WANT_CALLS='--records CANDIDATE' \
+LEGION_TEST_PG_DSN='' DOCKER_RUN_FAILS=1 WANT_DOCKER="run $image" WANT_CALLS='--records refs/tags/legion-v1.0.0 CANDIDATE' \
   expect_no_verdict 'a PostgreSQL container that does not start' 125 'container=$(docker run' 1.0.0 "$head" ''
 
 # A failure in the check's own cleanup or output keeps the status.
-RM_FAILS=1 expect 'a pass whose scratch directory rm cannot remove' 0 '' \
-  $'--records CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
+RM_FAILS=1 expect 'a pass whose scratch directory rm cannot remove' 1.0.0 0 '' \
+  $'--records refs/tags/legion-v1.0.0 CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
 RM_FAILS=1 GO_BUILD_FAILS=7 expect_no_verdict 'a checker build that fails with status 7, and an rm that fails' 7 \
   'go -C "$root" build -o' 1.0.0 "$head" ''
 status=0
