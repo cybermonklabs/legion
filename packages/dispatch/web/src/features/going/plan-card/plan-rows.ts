@@ -727,6 +727,23 @@ function callHead(says: string | undefined, values: readonly PlanValue[]): strin
   return said === "" || said.startsWith(lead) ? "" : undefined;
 }
 
+const REVIEW_WAIT_WORDS: Readonly<Record<string, string>> = {
+  agent_session: "an agent session holds this issue or would be told of the change",
+  always_waits: "changes of this kind always wait",
+  another_holder: "another holder has this issue's claim",
+  needs: "it needs a change that waits",
+  not_asked: "your words did not ask for this change",
+  text: "it writes new text for you to read",
+  unsure: "the review was not sure of it",
+};
+
+export function reviewWaitWords(review: NonNullable<PlanRow["review"]>): string | undefined {
+  if (review.reason === "needs" && review.needs_row !== undefined) {
+    return `it needs change ${review.needs_row + 1}, which waits`;
+  }
+  return REVIEW_WAIT_WORDS[review.reason];
+}
+
 export function rowView(
   row: PlanRow,
   plan: Pick<ChangePlan, "rows" | "titles">,

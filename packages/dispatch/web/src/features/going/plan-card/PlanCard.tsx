@@ -99,6 +99,7 @@ import {
   type RowBody,
   type RowEdits,
   type RowView,
+  reviewWaitWords,
   rowView,
   specLead,
   type ValueChange,
@@ -1050,6 +1051,10 @@ function PlanRowItem({
       ? fields.filter((field) => field.ok).map((field) => `${subjectOf(field)} undone.`)
       : [];
   const warned = view.kept && row.state === "waiting";
+  const waitsWhy =
+    row.state === "waiting" && row.review?.outcome === "waits"
+      ? reviewWaitWords(row.review)
+      : undefined;
   const editing = useRowEditing(model, row, reviewing);
   const chips = reviewing
     ? view.chips
@@ -1066,14 +1071,19 @@ function PlanRowItem({
       : undefined;
   const marks = (
     <>
-      {view.needs.map((need) => (
-        <span className={`ml-2 ${QUIET_CHIP}`} key={need}>
-          after {need + 1}
+      {reviewing && view.needs.some((need) => !isTicked(model.ticks, need)) ? (
+        <span className={`ml-2 ${QUIET_CHIP}`} data-plan-needs="">
+          Needs the change above
         </span>
-      ))}
+      ) : null}
       {model.changed.has(row.row) ? (
         <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
-          Changed since the plan
+          {changedWords(view)}
+        </span>
+      ) : null}
+      {row.review?.outcome === "passed" && row.state === "done" ? (
+        <span className={`ml-2 ${QUIET_CHIP}`} data-plan-review="passed">
+          Ran · passed review
         </span>
       ) : null}
       {reversal === undefined && view.kept && row.state === "done" ? (
@@ -1162,6 +1172,14 @@ function PlanRowItem({
           {view.also === undefined ? null : (
             <p className={`min-w-0 break-words text-xs ${textMutedOnSurface}`} data-plan-also="">
               {view.also}
+            </p>
+          )}
+          {waitsWhy === undefined ? null : (
+            <p
+              className={`min-w-0 break-words text-xs ${inlineWarningText}`}
+              data-plan-review="waits"
+            >
+              Waits for you: {waitsWhy}
             </p>
           )}
         </div>
@@ -2007,6 +2025,15 @@ function saidNow({ phase, reply, writing }: RunModel): string | undefined {
     default:
       return undefined;
   }
+}
+
+function changedWords(view: RowView): string {
+  const now = view.changes
+    .map((change) => partsText(change.before))
+    .filter((words) => words !== "");
+  return now.length === 0
+    ? "Changed since the plan"
+    : `Changed since the plan: now ${now.join(", ")}`;
 }
 
 function RunEnd({
