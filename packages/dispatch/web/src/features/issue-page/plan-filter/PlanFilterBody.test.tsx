@@ -970,7 +970,12 @@ type DrawnSlot = RenderResult & { readonly redraw: (issue: IssueDetails) => void
 function renderSlot(
   client: QueryClient,
   shown: IssueDetails,
-  at?: { readonly path: string; readonly route: IssueRoute; readonly state?: unknown },
+  at?: {
+    readonly acts?: RefObject<AbortController | undefined>;
+    readonly path: string;
+    readonly route: IssueRoute;
+    readonly state?: unknown;
+  },
   onAddressDrawn?: (drawn: boolean) => void
 ): DrawnSlot {
   const route = at?.route ?? ({ key: KEY, kind: "issue" } as const);
@@ -989,6 +994,7 @@ function renderSlot(
               <IssueScope />
               <ViewStage>
                 <ViewPlanSlot
+                  {...(at?.acts === undefined ? {} : { acts: at.acts })}
                   issue={issue}
                   route={route}
                   {...(onAddressDrawn === undefined ? {} : { onAddressDrawn })}
@@ -1732,11 +1738,6 @@ test("under Steps a task says its estimate, and a task with no size says No esti
     view.unmount();
   }
 });
-
-/** The view's empty tree: busy while a read is out. */
-function emptyTree(view: RenderResult): Element | null {
-  return view.container.querySelector(`[role="tree"][aria-label="${CONTROL_LABELS.tree}"]`);
-}
 
 /** The page's names read, answered with no name, which every case through the slot sends. */
 function spyNames() {
@@ -2491,16 +2492,21 @@ test("dates of months that would touch take the multiple of 28 days that gives t
   ]);
 });
 
-test("an address of a plan task the timeline leaves out says a refused steps read failed with its Retry, whose read again opens the task's steps and runs", async () => {
+test("an address of a plan task the timeline leaves out says a refused steps read failed with its Retry, whose read again opens the task's steps and runs with the focus in them", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps")
     .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "forbidden" }))
     .mockResolvedValue(NO_STEPS);
   const names = spyNames();
+  const following = new AbortController();
   const view = renderSlot(
     slotClient({ steps: null, timeline: timelineRead([timelineTask("t1")], { omitted_tasks: 1 }) }),
     issueRead(),
-    { path: `/issues/${KEY}/plan?task=t2`, route: { key: KEY, kind: "plan" } }
+    {
+      acts: { current: following },
+      path: `/issues/${KEY}/plan?task=t2`,
+      route: { key: KEY, kind: "plan" },
+    }
   );
   try {
     await waitFor(() => expect(retryOf(view, "steps").textContent).toBe(CONTROL_LABELS.retry));
@@ -2508,6 +2514,7 @@ test("an address of a plan task the timeline leaves out says a refused steps rea
       STATE_LINES.steps_unreadable
     );
     expect(timelineRows(view.container)).toEqual(["t1"]);
+    following.abort();
     await userEvent.setup().click(retryOf(view, "steps"));
     await waitFor(() =>
       expect(
@@ -2515,6 +2522,12 @@ test("an address of a plan task the timeline leaves out says a refused steps rea
       ).toBe(true)
     );
     expect(view.container.querySelector('[data-plan-unreadable="steps"]')).toBeNull();
+    await waitFor(() =>
+      expect(
+        document.activeElement?.closest('details[data-plan-task="t2"]'),
+        "the focus is not in the task's steps and runs"
+      ).not.toBeNull()
+    );
   } finally {
     view.unmount();
     listSteps.mockRestore();
@@ -2526,14 +2539,16 @@ test.each([
   ["with plan tasks", [taskBlock("t1"), taskBlock("t2")]],
   ["with no plan task", []],
 ] as const)(
-  "a Steps address %s says a refused steps read failed with its Retry, whose read again opens its runs",
+  "a Steps address %s says a refused steps read failed with its Retry, whose read again opens its runs, with the focus in a task's runs where the plan has tasks",
   async (_, planBlocks) => {
     setViewport(1440);
     const listSteps = spyOn(api, "listSteps")
       .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "forbidden" }))
       .mockResolvedValue(NO_STEPS);
     const names = spyNames();
+    const following = new AbortController();
     const view = renderSlot(slotClient({ planBlocks, steps: null }), issueRead(), {
+      acts: { current: following },
       path: `/issues/${KEY}/plan`,
       route: { key: KEY, kind: "plan" },
       state: { fromSteps: true },
@@ -2541,9 +2556,18 @@ test.each([
     try {
       await waitFor(() => expect(retryOf(view, "steps").textContent).toBe(CONTROL_LABELS.retry));
       expect(view.container.querySelector("details[open]")).toBeNull();
+      following.abort();
       await userEvent.setup().click(retryOf(view, "steps"));
       await waitFor(() => expect(view.container.querySelector("details[open]")).not.toBeNull());
       expect(view.container.querySelector('[data-plan-unreadable="steps"]')).toBeNull();
+      if (planBlocks.length > 0) {
+        await waitFor(() =>
+          expect(
+            document.activeElement?.closest("details[open]"),
+            "the focus is not in the task's runs"
+          ).not.toBeNull()
+        );
+      }
     } finally {
       view.unmount();
       listSteps.mockRestore();

@@ -12,6 +12,7 @@ import {
 import { useLocation } from "react-router-dom";
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery, issueStepsQuery } from "../../../api/queries";
+import { abortOnReaderAct } from "../../../components/reader-acts";
 import { newestRun, planRuns } from "../../plan/plan-runs";
 import { standsFailed } from "../../refs/reference-target";
 import { StepHistory, TaskSection } from "../../steps/StepsTab";
@@ -91,12 +92,18 @@ export function ViewPlanSlot({
       : documentsAnswered
         ? { state: "answered" }
         : { state: "waiting" };
+  const retried = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => retried.current?.abort(), []);
   const stepsState: PlanStepsRead = standsFailed(stepsRead)
     ? {
         failed: {
           failure: stepsRead.errorUpdateCount,
           read: "steps",
-          retry: stepsRead.refetch,
+          retry: () => {
+            retried.current?.abort();
+            retried.current = abortOnReaderAct();
+            void stepsRead.refetch();
+          },
           retrying: stepsRead.isFetching,
         },
         state: "failed",
@@ -231,7 +238,11 @@ export function ViewPlanSlot({
                   replaced={id === task && otherTask !== undefined}
                   task={{ id, words: drawnLine(firstLineOf(nodeWords(node))) || id }}
                 >
-                  <AddressedRuns acts={acts} arrival={addressed ? arrival : undefined}>
+                  <AddressedRuns
+                    acts={acts}
+                    arrival={addressed ? arrival : undefined}
+                    retried={retried}
+                  >
                     <TaskSection task={rows ?? { needs: null, planned: [], rows: [], task: id }} />
                   </AddressedRuns>
                 </RunDetails>
@@ -257,6 +268,7 @@ export function ViewPlanSlot({
                         {otherTasks.map((rows) => (
                           <AddressedRuns
                             acts={acts}
+                            retried={retried}
                             arrival={rows === otherTask ? arrival : undefined}
                             key={rows.task}
                           >
@@ -329,24 +341,27 @@ function AddressedRuns({
   acts,
   arrival,
   children,
+  retried,
 }: {
   acts: RefObject<AbortController | undefined> | undefined;
   arrival: string | undefined;
   children: ReactNode;
+  retried: RefObject<AbortController | undefined>;
 }): ReactNode {
   const section = useRef<HTMLDivElement>(null);
   const held = useRef<AbortController | undefined>(undefined);
   useEffect(() => {
     const row = section.current;
     if (arrival === undefined || row === null) return;
-    const following = acts?.current?.signal;
+    const again = retried.current?.signal;
+    const following = again !== undefined && !again.aborted ? again : acts?.current?.signal;
     if (following?.aborted === true) return;
     const frame = requestAnimationFrame(() => landOnRow(row, held, undefined, following));
     return () => {
       cancelAnimationFrame(frame);
       held.current?.abort();
     };
-  }, [acts, arrival]);
+  }, [acts, arrival, retried]);
   return (
     <div ref={section} tabIndex={-1}>
       {children}
