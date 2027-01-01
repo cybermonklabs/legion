@@ -100,6 +100,7 @@ var loadgenCommands = []struct {
 	{"recall-dispose", "Dispose of one retained recall claim after recorded all-consumer last use and durable public records", runRecallDispose},
 	{"recall-observe", "Observe one frozen ten-times shape-A copy without a qualifying recall verdict", runRecallObserve},
 	{"recall-sessions", "Inside a prepared recall writer, confirm that its check's tagged database sessions ended", runRecallSessions},
+	{"recall-second", "Compute a recall check's verdict a second time from its evidence and compare it with the check's own", runRecallSecond},
 	{"effects", "Check write, numbering, cycle and frame-order invariants", runEffects},
 	{"prod-latency", "Compare production p95 from metrics and request logs", runProdLatency},
 	{"pg-statements", "Record Postgres statement deltas and lock waits", runPGStatements},
