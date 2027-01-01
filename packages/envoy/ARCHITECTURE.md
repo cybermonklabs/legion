@@ -808,6 +808,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - An issue's reference summary and the pages of its mentions (`refs.ClosureSummary`, `refs.ClosureMentions`) decide which nodes the reader sees before they load one, and load only the rows they answer.
   Finding the links and deciding on their nodes still grows with the issue's mentions; loading does not.
+  The summary without its mentions (`mentions=false`, `refs.ClosureDeliberate`) is the exception: three partial indexes hold only the links set on purpose, so that read does not grow with the mentions that comments make.
   They decide it from the loaders' own statements: each loader says which node a row of its statement is (`nodeLoad.identity`), and the summary selects that alone from the statement.
   So a kind's access rule stands in one place, and a new loader states its identity or the summary refuses its kind.
   A row that does not load fails the answers that hold it, and every other answer still counts it.
