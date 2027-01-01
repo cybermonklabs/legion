@@ -551,7 +551,11 @@ def replay_roots(tree):
     """Return (the directory the replay builds in, the packages it builds as `go test -c` names them), from
     REPLAY_PACKAGES in tree."""
     packages = []
-    for line in read_text(os.path.join(tree, REPLAY_PACKAGES)).split("\n"):
+    try:
+        text = read_text(os.path.join(tree, REPLAY_PACKAGES))
+    except FileNotFoundError:
+        text = "internal/store\ninternal/record\n"
+    for line in text.split("\n"):
         if not line or line.startswith("#"):
             continue
         if not REPLAY_PACKAGE_LINE.fullmatch(line):
