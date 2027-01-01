@@ -7,7 +7,7 @@ use common::*;
 use incremental::drive::{End, drive, rerun, status};
 use incremental::engine::Engine;
 use incremental::message::{
-    Answer, Asked, Asker, Before, Complete, Ended, Full, Given, Kept, Observer, Question, Unit, Verdict, Why,
+    Answer, Asked, Before, Complete, Ended, Full, Given, Kept, Observer, Question, Unit, Verdict, Why,
 };
 use incremental::plugin::{Event, Plugin, Program};
 use incremental::store::{InUse, Keeps, LOOKED_AT, Maker, Since, Store, Used, Withdrawal};
@@ -25,7 +25,7 @@ use std::time::Duration;
 
 /// The plug-in of `tests/programs/plugin.rs`, which behaves like this and can have so many requests open.
 fn program(behaves: &str, takes: usize) -> Vec<OsString> {
-    let greeting = json!({"speaks": 3, "name": "program", "version": "1", "takes": takes, "numbers": takes == 3});
+    let greeting = json!({"speaks": 3, "name": "program", "version": "1", "takes": takes});
     vec![env!("CARGO_BIN_EXE_test-plugin").into(), behaves.into(), greeting.to_string().into()]
 }
 
@@ -364,28 +364,27 @@ fn a_host_that_holds_the_order_itself() {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect::<Vec<Value>>()
     };
-    let found = |text: &str| json!({"found": {"asker": null, "facts": [[{"may_keep": "u"}, "yes"], [0, text]]}});
-    let names = json!({"names": [{"own": ["k", "v"]}]});
+    let found = |text: &str| json!({"found": {"asker": null, "facts": [[{"may_keep": "u"}, "yes"], [{"own": ["k", "v"]}, text]]}});
     let hold = json!({"hold": {"units": [{"unit": "u"}]}});
     scratch.write("out", "made");
     // A host that says that a unit ended waits until the clock moved after the unit's writes.
     std::thread::sleep(2 * TICK);
     let ran = json!({"ran": {"unit": "u", "ended": "done", "outputs": {"o": {"path": "out"}}, "shared": ["s"], "complete": true, "observed_by": "plug-in"}});
-    let shared = json!({"shared": {"name": "s", "asked": [[0, "1"]]}});
-    let first = host(&[names.clone(), found("1"), hold.clone(), ran, shared, json!("done")]);
+    let shared = json!({"shared": {"name": "s", "asked": [[{"own": ["k", "v"]}, "1"]]}});
+    let first = host(&[found("1"), hold.clone(), ran, shared, json!("done")]);
     assert_eq!(
         first,
         [json!({"verdict": {"unit": "u", "verdict": {"run": "no_record"}}}), json!("done"), json!("done")]
     );
     scratch.write("out", "edited");
     let give = json!({"give": {"units": ["u"]}});
-    let again = host(&[names.clone(), found("1"), hold.clone(), give]);
+    let again = host(&[found("1"), hold.clone(), give]);
     assert!(again[0]["verdict"]["verdict"]["restore"].is_object(), "{again:?}");
     assert!(again[2]["verdict"]["verdict"]["keep"].is_object(), "{again:?}");
     assert_eq!(scratch.read("out"), "made");
-    let changed = host(&[names.clone(), found("2"), hold.clone()]);
+    let changed = host(&[found("2"), hold.clone()]);
     assert_eq!(changed[0]["verdict"]["verdict"]["run"]["changed"]["question"], json!({"own": ["k", "v"]}));
-    let unsaid = host(&[names, hold]);
+    let unsaid = host(&[hold]);
     assert_eq!(unsaid[0]["verdict"]["verdict"]["run"]["changed"]["question"], json!({"may_keep": "u"}));
 }
 
@@ -420,10 +419,11 @@ impl Write for Gate {
 fn an_output_that_changed_after_the_host_said_that_its_unit_ended_and_before_the_engine_took_the_line() {
     for (what, early) in [("edited before the engine takes the line", true), ("control: edited after it", false)] {
         let scratch = Scratch::new();
-        let found = json!({"found": {"asker": null, "facts": [[{"may_keep": "u"}, "yes"], [0, "1"]]}});
-        let (names, hold) = (json!({"names": [{"own": ["k", "v"]}]}), json!({"hold": {"units": [{"unit": "u"}]}}));
+        let found =
+            json!({"found": {"asker": null, "facts": [[{"may_keep": "u"}, "yes"], [{"own": ["k", "v"]}, "1"]]}});
+        let hold = json!({"hold": {"units": [{"unit": "u"}]}});
         let ran = json!({"ran": {"unit": "u", "ended": "done", "outputs": {"o": {"path": "out"}}, "shared": ["s"], "complete": true, "observed_by": "plug-in"}});
-        let shared = json!({"shared": {"name": "s", "asked": [[0, "1"]]}});
+        let shared = json!({"shared": {"name": "s", "asked": [[{"own": ["k", "v"]}, "1"]]}});
         let (root, store) = (scratch.path(""), scratch.store_dir());
         let (mut host, from) = UnixStream::pair().unwrap();
         let ((waits, waiting), (open, gate)) = (channel(), channel());
@@ -434,7 +434,7 @@ fn an_output_that_changed_after_the_host_said_that_its_unit_ended_and_before_the
                 Engine::new(World::new(root), Store::open(&store).unwrap(), None, Maker::default()).unwrap();
             incremental::host::serve(&mut engine, BufReader::new(from), to).map_err(|error| error.to_string())
         });
-        for line in [&names, &found, &hold] {
+        for line in [&found, &hold] {
             writeln!(host, "{line}").unwrap();
         }
         waiting.recv().unwrap();
@@ -458,7 +458,7 @@ fn an_output_that_changed_after_the_host_said_that_its_unit_ended_and_before_the
         let said = String::from_utf8(heard.lock().unwrap().clone()).unwrap();
         assert!(said.contains(r#"{"run":"no_record"}"#), "{what}: {said}");
         let mut engine = scratch.engine_of_host();
-        let lines: String = [names, found, hold].iter().map(|line| format!("{line}\n")).collect();
+        let lines: String = [found, hold].iter().map(|line| format!("{line}\n")).collect();
         let mut again = Vec::new();
         incremental::host::serve(&mut engine, std::io::Cursor::new(lines.into_bytes()), &mut again).unwrap();
         let again: Value = serde_json::from_str(String::from_utf8(again).unwrap().lines().next().unwrap()).unwrap();
@@ -1920,7 +1920,7 @@ fn the_answers_for_all_are_asked_once_for_many_records() {
 }
 
 #[test]
-fn askers_are_asked_side_by_side_and_no_further_than_an_answer_that_differs() {
+fn askers_are_asked_no_further_than_an_answer_that_differs() {
     let scratch = Scratch::new();
     let view = Cell::new("old");
     // `A` gets another third answer and nothing it knows behind that, `B` another 101st, and `C` the same as before.
@@ -1952,7 +1952,7 @@ fn askers_are_asked_side_by_side_and_no_further_than_an_answer_that_differs() {
     // was kept before the two ended, by answers of which the plug-in does not say on what they rest: they are asked too.
     let first = round(&["A", "B", "C"], 200);
     let last = vec![("A".to_owned(), 3), ("B".to_owned(), 200), ("C".to_owned(), 200)];
-    assert_eq!(*plugin.many.borrow(), [first, round(&["A", "B", "C"], 64), round(&["B", "C"], 136), last]);
+    assert_eq!(*plugin.many.borrow(), [first, round(&["A", "B", "C"], 64), round(&["B", "C"], 136), last].concat());
 }
 
 #[test]
@@ -2020,29 +2020,6 @@ fn a_record_is_not_stated_anew_from_two_answers_that_saw_two_states_of_what_they
     scratch.write("in", "q y z");
     let next = scratch.drive(&mut plugin);
     assert_eq!(scratch.read("u.out"), "q", "u is kept on a record of two states of `in`: {ends:?}, then {next:?}");
-}
-
-#[test]
-fn each_asker_gets_its_own_answers_from_one_request() {
-    let scratch = Scratch::new();
-    let asks = [("A", vec!["x"]), ("B", vec!["x", "y", "z"]), ("C", vec!["y", "x"])];
-    for askers in [true, false] {
-        let mut command = program("askers", 1);
-        let greeting = json!({"speaks": 3, "name": "program", "version": "1", "askers": askers});
-        command[2] = greeting.to_string().into();
-        let mut plugin = Program::start(command, scratch.path("")).unwrap();
-        let ask = |(asker, asked): &(&str, Vec<&str>)| {
-            let questions = asked.iter().map(|of| own("q", of)).collect();
-            Asker { asker: (*asker).to_owned(), questions }
-        };
-        let given = plugin.answer_many(asks.iter().map(ask).collect()).unwrap();
-        let how = if askers { "many" } else { "one" };
-        let said = |(asker, asked): &(&str, Vec<&str>)| -> Vec<Given> {
-            asked.iter().map(|of| found(&format!("{how} {asker:?} {of:?}"))).collect()
-        };
-        assert_eq!(given, asks.iter().map(said).collect::<Vec<_>>());
-        plugin.end().unwrap();
-    }
 }
 
 /// A plug-in that names a load may answer an asker from what it read at its start. The engine does not yet keep that apart

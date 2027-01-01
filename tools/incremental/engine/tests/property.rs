@@ -191,8 +191,7 @@ fn the_plugin() {
         writeln!(out, "{reply}").unwrap();
         moment();
     };
-    let askers = std::env::var_os("ASKERS").is_some();
-    say(json!({"plugin": {"speaks": 3, "name": "random", "version": "1", "askers": askers}}));
+    say(json!({"plugin": {"speaks": 3, "name": "random", "version": "1"}}));
     for line in std::io::stdin().lock().lines() {
         let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
         moment();
@@ -200,12 +199,6 @@ fn the_plugin() {
         if let Some(asked) = ask["questions"].as_array() {
             let answer = |question| answer(question, ask["asker"].as_str(), ask["values"] != json!([]));
             say(json!({"answers": asked.iter().map(answer).collect::<Vec<_>>()}));
-        } else if let Some(many) = request["answer_many"].as_array() {
-            let of_asker = |one: &Value| {
-                let answer = |question| answer(question, one["asker"].as_str(), false);
-                one["questions"].as_array().unwrap().iter().map(answer).collect::<Vec<_>>()
-            };
-            say(json!({"answers": many.iter().flat_map(of_asker).collect::<Vec<_>>()}));
         } else {
             run_these["units"].as_array().unwrap().iter().for_each(|unit| say(run(text(&unit["unit"]))));
             say(json!({"done": run_these["id"]}));
@@ -302,9 +295,6 @@ fn command(project: &Project, root: &Path, jobs: usize) -> Command {
     engine.args(["run", "--jobs", &jobs.to_string(), "--store"]).arg(store).arg("--root").arg(root);
     engine.args(["--", "sh", "-c", "exec \"$0\" --exact the_plugin --nocapture 3>&1 >/dev/null"]);
     engine.arg(std::env::current_exe().unwrap()).env("LOG", &log);
-    if jobs.is_multiple_of(2) {
-        engine.env("ASKERS", "");
-    }
     engine.envs(project.get("$V").map(|text| ("V", text)));
     engine
 }

@@ -2,9 +2,6 @@
 //!
 //! The engine writes a [`Request`] to the plug-in's standard input and reads the [`Reply`] from its standard output.
 //! A host that drives the engine writes [`Host`] lines and reads [`Told`] lines.
-//!
-//! Wherever a message has a [`Named`] question, it is the question itself or its number. Only `names` lines give numbers:
-//! from 0 on, over all `names` lines of one side since the plug-in started. Each side has its own numbers.
 
 use crate::ability::Ability;
 use crate::clock::Said;
@@ -218,9 +215,9 @@ pub struct Used {
 /// Two answers to one question, of which the plug-in says where they differ.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Two<Q = Question> {
+pub struct Two {
     /// The question.
-    pub question: Q,
+    pub question: Question,
     /// The answer that a run got.
     pub then: Side,
     /// The answer of today.
@@ -254,16 +251,6 @@ pub struct Load {
 
 /// A question with its answer: `[question, answer]`.
 pub type Fact = (Question, Answer);
-
-/// A question in a message: in full, or by its number.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum Named {
-    /// Its place in the `names` lines of the side that says it.
-    Number(usize),
-    /// The question.
-    Full(Question),
-}
 
 /// A unit of work.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -351,24 +338,18 @@ pub struct Asks {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    /// The next questions of the engine that have numbers. There is no reply. Only a plug-in that asked for `numbers` gets
-    /// such lines, and each other message to it then has the numbers.
-    Names(Vec<Question>),
     /// Today's answers to these questions. The reply is [`Reply::Answers`], in the same order. One such request at most is
     /// open.
     Answer {
         /// Who asks: [`Unit::asker`], or null where the question is asked for all.
         asker: Option<String>,
         /// What is asked.
-        questions: Vec<Named>,
+        questions: Vec<Question>,
         /// Values that the plug-in gave before and that are still good, or that it gave just now: of what these questions
         /// rested on before, and of what the plug-in asked for with [`Given::First`].
-        values: Vec<Handed<Named>>,
+        values: Vec<Handed>,
     },
-    /// The same for several askers at once, without values. The reply is one [`Reply::Answers`], with the answers for the
-    /// first asker, then those for the second. Only a plug-in that says `askers` gets such a request.
-    AnswerMany(Vec<Asker<Named>>),
-    /// Do the work of these units. The reply is any number of [`Reply::Facts`], [`Reply::Shared`] and [`Reply::Ran`]
+    /// Do the work of these units. The reply is any number of [`Reply::Shared`] and [`Reply::Ran`]
     /// lines, with one `ran` for each unit as soon as it ends, and then [`Reply::Done`]. Several such requests can be open.
     Run {
         /// The number of this request.
@@ -376,32 +357,18 @@ pub enum Request {
         /// Any units that are ready. None of them needs another one of them.
         units: Vec<Do>,
     },
-    /// The engine has taken the end of the [`Request::Run`] with this number, and looks at nothing that its units used for their
-    /// records any more. So the plug-in can change or delete it. It comes once for each request that ended, and there is no
-    /// reply. Only a plug-in that asked for `taken` gets such lines.
-    Taken(u64),
     /// Under which keys do these answers give something else? The reply is [`Reply::Differs`], in the same order. The engine
     /// asks it only about questions in [`Unit::sees`], once for each two answers, and keeps the reply for this version of the
     /// plug-in. Where one answer is false, that is every key that the other one gives.
-    Differs(Vec<Two<Named>>),
-}
-
-/// `{"asker": …, "questions": […]}`: what is asked for one asker.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Asker<Q = Question> {
-    /// Who asks: [`Unit::asker`].
-    pub asker: String,
-    /// What is asked.
-    pub questions: Vec<Q>,
+    Differs(Vec<Two>),
 }
 
 /// A value that the engine hands back: `{"question": …, "value": …}` or `{"question": …, "file": "…"}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Handed<Q = Question> {
+pub struct Handed {
     /// The question whose answer had it.
-    pub question: Q,
+    pub question: Question,
     /// The value as [`Full::value`] gave it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<Rc<Value>>,
@@ -521,15 +488,6 @@ pub enum Reply {
         /// How many [`Request::Run`] can be open. While that many are, the engine asks nothing else.
         #[serde(default = "one")]
         takes: usize,
-        /// Whether the engine says when it needs what the units of a request used no more ([`Request::Taken`]).
-        #[serde(default)]
-        taken: bool,
-        /// Whether the engine says questions by their numbers.
-        #[serde(default)]
-        numbers: bool,
-        /// Whether one request may hold the questions of several askers ([`Request::AnswerMany`]).
-        #[serde(default)]
-        askers: bool,
         /// The places that it names beside the root, each by its path from the root, such as `{"lib": "build/lib"}`.
         /// An output below one of them is named `{"path": ["lib", "…"]}`, and is put back wherever the place is then.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -547,24 +505,20 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         abilities: Vec<Ability>,
     },
-    /// The next questions of the plug-in that have numbers.
-    Names(Vec<Question>),
     /// The answers, in the order asked.
-    Answers(Vec<Given<Named>>),
+    Answers(Vec<Given>),
     /// For each two answers, every key under which they give something else, also one that only the first gave, and one whose
     /// content the plug-in can not compare. Null where it does not know: then it is every key.
     Differs(Vec<Option<Vec<Group>>>),
-    /// Facts to which [`Asked::Fact`] refers. They are numbered from 0 on, over all such lines since the plug-in started.
-    Facts(Vec<Asked<Named>>),
     /// Questions that belong to no unit alone, such as those of the start-up of one process.
     Shared {
         /// The name that [`Ran::shared`] uses. No two processes have the same.
         name: String,
         /// The questions.
-        asked: Vec<Asked<Named>>,
+        asked: Vec<Asked>,
     },
     /// A unit ended.
-    Ran(Box<Ran<Named>>),
+    Ran(Box<Ran>),
     /// Nothing more comes for the `run` with this number.
     Done(u64),
     /// The plug-in cannot do what it was asked.
@@ -574,23 +528,23 @@ pub enum Reply {
 /// An answer from a plug-in.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum Given<Q = Question> {
+pub enum Given {
     /// The answer alone. The engine asks again on each attempt.
     Answer(Answer),
     /// The answer with more.
-    Full(Full<Q>),
+    Full(Full),
     /// `{"first": […]}`: the plug-in needs the values of these questions to answer. The engine finds them and asks again
     /// with them.
     First {
         /// Questions of the plug-in.
-        first: Vec<Q>,
+        first: Vec<Question>,
     },
 }
 
 /// `{"answer": …, "value": …, "rests_on": […], "complete": true}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Full<Q = Question> {
+pub struct Full {
     /// The answer. Where it is left out, it is the digest of the value or of the file.
     #[serde(default, deserialize_with = "given", skip_serializing_if = "Option::is_none")]
     pub answer: Option<Answer>,
@@ -612,7 +566,7 @@ pub struct Full<Q = Question> {
     /// was looked for and is not there, not only what was found. Where they are not all ([`Full::complete`]), each counts in
     /// this run: a unit that got the answer is decided again where another one writes there after that.
     #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
-    pub rests_on: Vec<Q>,
+    pub rests_on: Vec<Question>,
     /// Whether `rests_on` names all. The engine then keeps the answer, and next time asks those questions in its place, for
     /// as long as their answers stay the same.
     #[serde(default)]
@@ -630,13 +584,11 @@ fn one() -> usize {
 /// Something a unit asked while it ran.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum Asked<Q = Question> {
-    /// The number of a fact that a [`Reply::Facts`] line gives, before the end of this `run`.
-    Fact(usize),
+pub enum Asked {
     /// `[question, answer]`: with the answer that the run got.
-    Got(Q, Answer),
+    Got(Question, Answer),
     /// `[question, answer, text]`: with [`Full::text`].
-    Said(Q, Answer, String),
+    Said(Question, Answer, String),
     /// `{"question": question, "as_of": time}`: as [`Asked::Alone`], from a plug-in that knows a moment at which the
     /// answer was all that the run had got until then, and after which the run did not look again. It is a time of the
     /// system clock in nanoseconds. What changed before it is then no doubt, such as what the run itself wrote before it
@@ -660,11 +612,11 @@ pub enum Asked<Q = Question> {
 /// memory of earlier runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Part<Q = Question> {
+pub struct Part {
     /// Their paths. That of a directory stands for all that is below it.
     pub files: Vec<String>,
     /// The questions that stand for them all. They count for the unit, and the content of a file as a whole does not.
-    pub asked: Vec<Asked<Q>>,
+    pub asked: Vec<Asked>,
     /// Whether the program uses these files only because it starts, such as its own binary. They then go out only as far as the
     /// engine saw that no use of them came after the program looked at `$INCREMENTAL_MARK/ready/<unit>`, right before the
     /// unit's own code. Where nobody saw such a look they all count as a whole. What lies at the path of such a file, such as a
@@ -675,7 +627,7 @@ pub struct Part<Q = Question> {
     /// them again or handed them to another program. They count then beside `asked`, if the engine saw that each file was one and
     /// the same at each use. Without them, and where it was not, such a file counts as a whole.
     #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
-    pub after: Vec<Asked<Q>>,
+    pub after: Vec<Asked>,
     /// The programs whose own memory these files are, such as a compiler and its cache, each by the path of its file. Where any
     /// is named, the files go out only as far as the engine saw that no other program used them, or used what one of these did
     /// there. Its bytes have to be in the record of the unit; else it is as any other program. Where nobody watched, all count.
@@ -689,7 +641,7 @@ pub struct Part<Q = Question> {
     pub unless: Vec<String>,
 }
 
-impl<Q> Part<Q> {
+impl Part {
     /// Whether these files go out only as far as the engine saw how they were used.
     pub fn is_seen(&self) -> bool {
         self.start || !self.by.is_empty() || !self.unless.is_empty()
@@ -795,7 +747,7 @@ impl Own {
 /// How a unit ran.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Ran<Q = Question> {
+pub struct Ran {
     /// Its name.
     pub unit: String,
     /// How it ended.
@@ -815,10 +767,10 @@ pub struct Ran<Q = Question> {
     pub left: BTreeMap<String, Left>,
     /// What it asked.
     #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
-    pub asked: Vec<Asked<Q>>,
+    pub asked: Vec<Asked>,
     /// The files that it or its process opened and that it used only in part.
     #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
-    pub parts: Vec<Part<Q>>,
+    pub parts: Vec<Part>,
     /// Which keys it used of what its unit sees ([`Unit::sees`]), whichever question gives them. Where it is left out, it used
     /// all of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -828,7 +780,7 @@ pub struct Ran<Q = Question> {
     /// answer. One of the engine is `{"file": "path"}` for a file that the unit read and also wrote and that is no output,
     /// such as a counter: the engine looks there once the unit ended, so it is not in `asked`.
     #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
-    pub sets: Vec<Q>,
+    pub sets: Vec<Question>,
     /// The paths that it made or changed and that no output of it stands for, as an output's path is given. Compile-time
     /// code of a language writes such files, and the plug-in names none of them. They count for one thing alone: a unit that
     /// asks about such a path reads from this one, so it is decided again once this one has ended ([`crate::drive`]). They
@@ -852,12 +804,12 @@ pub struct Ran<Q = Question> {
     /// Of a unit that took over a result ([`Do::take_over`]): `[question, before, after]` for each of its questions, with the
     /// answer before the plug-in made what it makes in place of the run, and the answer after that. Both are of one look.
     #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
-    pub replaced: Vec<(Q, Answer, Answer)>,
+    pub replaced: Vec<(Question, Answer, Answer)>,
     /// Of such a unit: `[question, answer]` for own questions of the plug-in that its record has beside those of the result,
     /// with the answer after the plug-in made what it makes. Where the result has the question with that answer already, it
     /// stays as it is.
     #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
-    pub added: Vec<(Q, Answer)>,
+    pub added: Vec<(Question, Answer)>,
     /// Whether everything that this run used is noted, here or in the shared lines or in [`Asks::asks`]. Where this is left
     /// out, [`Asks::complete`] counts in its place. A record is never used where this says no.
     #[serde(default)]
@@ -878,19 +830,17 @@ pub struct Ran<Q = Question> {
     pub said_at: Option<Said>,
 }
 
-impl<Q> Ran<Q> {
-    /// What the unit made or changed: its outputs, the files in `sets`, whose path `file` gives, and `touched`.
-    pub(crate) fn wrote_where(&self, file: impl Fn(&Q) -> Option<String>) -> Vec<Output> {
+impl Ran {
+    /// What the unit made or changed: its outputs, the files in `sets`, and `touched`.
+    pub fn wrote(&self) -> Vec<Output> {
         let below = |path| Output::Path(Below { place: String::new(), path });
         let touched = self.touched.iter().cloned().map(Output::Path);
-        self.outputs.values().cloned().chain(self.sets.iter().filter_map(file).map(below)).chain(touched).collect()
-    }
-}
-
-impl Ran {
-    /// What the unit made or changed: its outputs, and the files in `sets`.
-    pub fn wrote(&self) -> Vec<Output> {
-        self.wrote_where(Question::file)
+        self.outputs
+            .values()
+            .cloned()
+            .chain(self.sets.iter().filter_map(Question::file).map(below))
+            .chain(touched)
+            .collect()
     }
 }
 
@@ -946,14 +896,12 @@ pub enum Output {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Host {
-    /// As [`Reply::Names`].
-    Names(Vec<Question>),
     /// Today's answers that the host already has, for the next `hold` only. The engine does not ask for them.
     Found {
         /// For whom they are the answers, or null for all.
         asker: Option<String>,
         /// The answers.
-        facts: Vec<(Named, Given<Named>)>,
+        facts: Vec<(Question, Given)>,
     },
     /// Which of these units hold? The host has settled all that they need. The reply is one [`Told::Verdict`] for each, in
     /// the same order, and then [`Told::Done`].
@@ -967,18 +915,16 @@ pub enum Host {
         /// Their names.
         units: Vec<String>,
     },
-    /// As [`Reply::Facts`], for units that the host ran.
-    Facts(Vec<Asked<Named>>),
     /// As [`Reply::Shared`].
     Shared {
         /// As in [`Reply::Shared`].
         name: String,
         /// As in [`Reply::Shared`].
-        asked: Vec<Asked<Named>>,
+        asked: Vec<Asked>,
     },
     /// As [`Reply::Ran`], for a unit about which the host asked with `hold` before it ran, and not again until
     /// [`Host::Done`] is answered.
-    Ran(Box<Ran<Named>>),
+    Ran(Box<Ran>),
     /// The host has said all that it ran. The engine keeps the records. The reply is a [`Told::Verdict`] with `run` for each
     /// unit whose result it gave out before something was withdrawn, and then [`Told::Done`]. Such a unit is to be held again.
     Done,

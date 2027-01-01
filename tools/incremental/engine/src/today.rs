@@ -3,7 +3,7 @@
 use crate::decide::holds;
 use crate::facts::{Facts, Map, Note, NoteNo, Numbers, QuestionNo, Set, step};
 use crate::left::Marks;
-use crate::message::{Answer, Asker, Complete, Fact, Full, Given, Handed, Kept, Question};
+use crate::message::{Answer, Complete, Fact, Full, Given, Handed, Kept, Question};
 use crate::place::{Below, Search};
 use crate::plugin::Plugin;
 use crate::store::{Maker, Store, output};
@@ -261,9 +261,6 @@ pub struct Sources<'a> {
 
 /// A question that the plug-in has to be asked, with those whose values it gets.
 type Ask = (QuestionNo, Vec<QuestionNo>);
-
-/// One request for several askers holds more questions than this only where one asker has more.
-const AT_ONCE: usize = 1 << 18;
 
 impl Today {
     /// Takes the layers that the store kept.
@@ -647,10 +644,10 @@ impl Today {
         self.settle(from, asker, questions, &mut Set::default())
     }
 
-    /// [`Today::find`] for several askers. What only the plug-in can answer goes into as few requests as can be.
+    /// [`Today::find`] for several askers. What only the plug-in can answer is asked first, for one asker after the other.
     pub fn find_many(&mut self, from: &mut Sources, asks: &[(AskerNo, Vec<QuestionNo>)]) -> Result<()> {
         if from.plugin.is_some() {
-            let (mut waiting, mut count) = (Vec::new(), 0);
+            let mut waiting = Vec::new();
             for (asker, questions) in asks {
                 let (keys, _) = self.below(from, Some(*asker), questions, &Set::default());
                 let is_own = |key: &Key| {
@@ -658,15 +655,9 @@ impl Today {
                     is_own && key.0.is_some() && !self.layers.contains_key(key)
                 };
                 let own: Vec<Ask> = keys.into_iter().filter(is_own).map(|key| (key.1, Vec::new())).collect();
-                if own.is_empty() {
-                    continue;
+                if !own.is_empty() {
+                    waiting.push((*asker, own));
                 }
-                if count + own.len() > AT_ONCE {
-                    self.ask_many(from, std::mem::take(&mut waiting))?;
-                    count = 0;
-                }
-                count += own.len();
-                waiting.push((*asker, own));
             }
             self.ask_many(from, waiting)?;
         }
@@ -676,13 +667,13 @@ impl Today {
 
     fn ask_many(&mut self, from: &mut Sources, asks: Vec<(AskerNo, Vec<Ask>)>) -> Result<()> {
         let Some(plugin) = from.plugin.as_deref_mut().filter(|_| !asks.is_empty()) else { return Ok(()) };
-        let of_asker = |(asker, asks): &(AskerNo, Vec<Ask>)| {
-            let questions = asks.iter().map(|(question, _)| from.store.facts.questions.get(*question).clone());
-            Asker { asker: self.askers.get(*asker).clone(), questions: questions.collect() }
-        };
         self.asked_at.set(Some(from.world.now()));
         self.say_looks(from.world, plugin);
-        let given = plugin.answer_many(asks.iter().map(of_asker).collect())?;
+        let mut given = Vec::with_capacity(asks.len());
+        for (asker, asks) in &asks {
+            let questions = asks.iter().map(|(question, _)| from.store.facts.questions.get(*question).clone());
+            given.push(plugin.answer(Some(self.askers.get(*asker).as_str()), questions.collect(), Vec::new())?);
+        }
         for ((asker, asks), given) in asks.into_iter().zip(given) {
             let mut open = Set::default();
             let again = self.take(from, Some(asker), asks, given, &mut open)?;

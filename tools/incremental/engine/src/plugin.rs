@@ -5,8 +5,8 @@ use crate::clock::Clock;
 use crate::drive::End;
 use crate::foreseen::Entry;
 use crate::message::{
-    Answer, Asked, Asker, Asks, Claim, Complete, Do, Full, Given, Group, Handed, Load, Named, Observer, Output, Part,
-    PutAnswer, Question, Ran, Reply, Request, SPEAKS, ToPut, Two, Unit, Use, Why,
+    Answer, Asked, Asks, Claim, Complete, Do, Given, Group, Handed, Load, Observer, Output, PutAnswer, Question, Ran,
+    Reply, Request, SPEAKS, ToPut, Two, Unit, Use, Why,
 };
 use crate::place::Places;
 use crate::profile::{self, Class, Span};
@@ -78,10 +78,6 @@ pub trait Plugin {
     fn asks(&mut self, _unit: &str) -> Option<Asks> {
         None
     }
-    /// Today's answers for several askers, for each in the order of its questions.
-    fn answer_many(&mut self, asks: Vec<Asker>) -> Result<Vec<Vec<Given>>> {
-        asks.into_iter().map(|one| self.answer(Some(&one.asker), one.questions, Vec::new())).collect()
-    }
     /// Under which keys these answers give something else, for each two in their order, or `None` where it does not know. That
     /// means every key. The engine asks it once for each two answers.
     fn differs(&mut self, two: Vec<Two>) -> Result<Vec<Option<Vec<Group>>>> {
@@ -89,10 +85,6 @@ pub trait Plugin {
     }
     /// Asks it to run these units.
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()>;
-    /// The engine looks at nothing that the units of these requests used any more for their records ([`Request::Taken`]).
-    fn taken(&mut self, _requests: &[u64]) -> Result<()> {
-        Ok(())
-    }
     /// The next thing that it says of the units that run. `None` where it says nothing until then.
     fn event(&mut self, until: Option<Instant>) -> Result<Option<Event>>;
     /// Asks for each of these units that no other run in this project writes what it reads or makes, until
@@ -306,8 +298,6 @@ pub struct OwnName {
 /// What a plug-in says of the units that run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// The next facts that have numbers.
-    Facts(Vec<Asked>),
     /// What several units of one process share.
     Shared(String, Vec<Asked>),
     /// A unit ended.
@@ -319,99 +309,6 @@ pub enum Event {
     Stamps(Stamps),
     /// Nothing more comes for this request.
     Done(u64),
-}
-
-/// The questions to which one side gave numbers.
-#[derive(Default)]
-pub(crate) struct Names(pub(crate) Vec<Question>);
-
-impl Names {
-    fn question(&self, named: Named) -> Result<Question> {
-        match named {
-            Named::Full(question) => Ok(question),
-            Named::Number(number) => {
-                let question = self.0.get(number).cloned();
-                question.ok_or_else(|| Error::new(format!("no question has the number {number}")))
-            }
-        }
-    }
-
-    pub(crate) fn asked(&self, asked: Vec<Asked<Named>>) -> Result<Vec<Asked>> {
-        let one = |one| {
-            Ok(match one {
-                Asked::Fact(place) => Asked::Fact(place),
-                Asked::Got(question, answer) => Asked::Got(self.question(question)?, answer),
-                Asked::Said(question, answer, text) => Asked::Said(self.question(question)?, answer, text),
-                Asked::AsOf { question, as_of, wrote_there } => Asked::AsOf { question, as_of, wrote_there },
-                Asked::Alone(question) => Asked::Alone(question),
-            })
-        };
-        asked.into_iter().map(one).collect()
-    }
-
-    pub(crate) fn ran(&self, ran: Ran<Named>) -> Result<Ran> {
-        let parts = ran.parts.into_iter();
-        let parts = parts.map(|part| {
-            Ok(Part {
-                files: part.files,
-                asked: self.asked(part.asked)?,
-                start: part.start,
-                after: self.asked(part.after)?,
-                by: part.by,
-                unless: part.unless,
-            })
-        });
-        Ok(Ran {
-            unit: ran.unit,
-            ended: ran.ended,
-            word: ran.word,
-            outputs: ran.outputs,
-            left: ran.left,
-            asked: self.asked(ran.asked)?,
-            parts: parts.collect::<Result<_>>()?,
-            used: ran.used,
-            touched: ran.touched,
-            only_made: ran.only_made,
-            own: ran.own,
-            sets: ran.sets.into_iter().map(|one| self.question(one)).collect::<Result<_>>()?,
-            shared: ran.shared,
-            replaced: ran
-                .replaced
-                .into_iter()
-                .map(|(one, before, after)| Ok((self.question(one)?, before, after)))
-                .collect::<Result<_>>()?,
-            added: ran
-                .added
-                .into_iter()
-                .map(|(one, answer)| Ok((self.question(one)?, answer)))
-                .collect::<Result<_>>()?,
-            complete: ran.complete,
-            observed_by: ran.observed_by,
-            took_ms: ran.took_ms,
-            said_at: ran.said_at,
-        })
-    }
-
-    pub(crate) fn given(&self, given: Given<Named>) -> Result<Given> {
-        let all = |questions: Vec<Named>| questions.into_iter().map(|one| self.question(one)).collect::<Result<_>>();
-        Ok(match given {
-            Given::Answer(answer) => Given::Answer(answer),
-            Given::First { first } => Given::First { first: all(first)? },
-            Given::Full(full) => Given::Full(Full {
-                answer: full.answer,
-                text: full.text,
-                value: full.value,
-                file: full.file,
-                by_asker: full.by_asker,
-                rests_on: all(full.rests_on)?,
-                complete: full.complete,
-            }),
-        })
-    }
-
-    pub(crate) fn fact(&self, (question, given): (Named, Given<Named>)) -> Result<(Question, Given)> {
-        Ok((self.question(question)?, self.given(given)?))
-    }
 }
 
 /// How long a program may take to say which plug-in it is, from its start: two minutes, or the seconds that
@@ -432,13 +329,9 @@ pub struct Program {
     from: Receiver<Result<Reply>>,
     events: VecDeque<Event>,
     open: HashMap<u64, HashSet<String>>,
-    said: Names,
-    sent: Option<HashMap<Question, usize>>,
     name: String,
     version: String,
     takes: usize,
-    taken: bool,
-    askers: bool,
     places: BTreeMap<String, String>,
     load: Option<Load>,
     abilities: Vec<Ability>,
@@ -490,13 +383,9 @@ impl Program {
             from,
             events: VecDeque::new(),
             open: HashMap::new(),
-            said: Names::default(),
-            sent: None,
             name,
             version: String::new(),
             takes: 1,
-            taken: false,
-            askers: false,
             places: BTreeMap::new(),
             ended: 0,
             load: None,
@@ -536,26 +425,12 @@ impl Program {
             );
         };
         match first {
-            Reply::Plugin {
-                speaks: SPEAKS,
-                name,
-                version,
-                takes,
-                taken,
-                numbers,
-                askers,
-                places,
-                hears,
-                load,
-                abilities,
-            } => {
-                (self.name, self.version, self.takes, self.askers) = (name, version, takes.max(1), askers);
-                self.taken = taken;
+            Reply::Plugin { speaks: SPEAKS, name, version, takes, places, hears, load, abilities } => {
+                (self.name, self.version, self.takes) = (name, version, takes.max(1));
                 let mut named = Places::new(self.root.clone());
                 named.name(places.clone())?;
                 self.process.greeted(named.locations(), hears);
                 (self.places, self.load, self.abilities) = (places, load, abilities);
-                self.sent = numbers.then(HashMap::new);
                 Ok(())
             }
             Reply::Plugin { speaks, .. } => {
@@ -608,19 +483,13 @@ impl Program {
     /// Takes a reply that belongs to the units that run. Gives back one that does not.
     fn take(&mut self, reply: Reply) -> Result<Option<Reply>> {
         let event = match reply {
-            Reply::Names(mut names) => {
-                self.said.0.append(&mut names);
-                return Ok(None);
-            }
-            Reply::Facts(facts) => Event::Facts(self.said.asked(facts)?),
-            Reply::Shared { name, asked } => Event::Shared(name, self.said.asked(asked)?),
+            Reply::Shared { name, asked } => Event::Shared(name, asked),
             Reply::Ran(ran) => {
                 if !self.open.values_mut().any(|units| units.remove(&ran.unit)) {
                     return Err(self.wrong(&format!("it says that {} ended, which does not run", ran.unit)));
                 }
                 self.ended += 1;
-                let ran = self.said.ran(*ran)?;
-                self.watched(ran)
+                self.watched(*ran)
             }
             Reply::Done(id) => match self.open.remove(&id) {
                 None => return Err(self.wrong(&format!("no request that is open has the number {id}"))),
@@ -648,12 +517,10 @@ impl Program {
         to.write_all(b"\n").and_then(|()| to.flush()).on(format_args!("plug-in {name}"))
     }
 
-    /// Asks this, which has so many questions. `new` holds those of them that get their numbers now.
-    fn answers(&mut self, new: Vec<Question>, request: &Request, count: usize) -> Result<Vec<Given>> {
-        match self.reply(new, request, count)? {
-            Reply::Answers(answers) if answers.len() == count => {
-                answers.into_iter().map(|given| self.said.given(given)).collect()
-            }
+    /// Asks this, which has so many questions.
+    fn answers(&mut self, request: &Request, count: usize) -> Result<Vec<Given>> {
+        match self.reply(request, count)? {
+            Reply::Answers(answers) if answers.len() == count => Ok(answers),
             Reply::Answers(answers) => {
                 Err(self.wrong(&format!("it gave {} answers to {count} questions", answers.len())))
             }
@@ -662,10 +529,7 @@ impl Program {
     }
 
     /// Asks this, and gives the first reply that belongs to no unit that runs.
-    fn reply(&mut self, new: Vec<Question>, request: &Request, count: usize) -> Result<Reply> {
-        if !new.is_empty() {
-            self.ask(&Request::Names(new))?;
-        }
+    fn reply(&mut self, request: &Request, count: usize) -> Result<Reply> {
         while let Ok(said) = self.from.try_recv() {
             let said = said.map_err(|error| self.wrong(&error.to_string()))?;
             if self.take(said)?.is_some() {
@@ -681,17 +545,6 @@ impl Program {
                 return Ok(reply);
             }
         }
-    }
-
-    fn named(sent: &mut Option<HashMap<Question, usize>>, new: &mut Vec<Question>, question: Question) -> Named {
-        let Some(sent) = sent else { return Named::Full(question) };
-        if let Some(number) = sent.get(&question) {
-            return Named::Number(*number);
-        }
-        let number = sent.len();
-        new.push(question.clone());
-        sent.insert(question, number);
-        Named::Number(number)
     }
 }
 
@@ -726,40 +579,12 @@ impl Plugin for Program {
 
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>> {
         let count = questions.len();
-        let mut new = Vec::new();
-        let mut named = |question| Self::named(&mut self.sent, &mut new, question);
-        let questions = questions.into_iter().map(&mut named).collect();
-        let values = values.into_iter().map(|one| {
-            let question = named(one.question);
-            Handed { question, value: one.value, file: one.file }
-        });
-        let values = values.collect();
-        self.answers(new, &Request::Answer { asker: asker.map(str::to_owned), questions, values }, count)
-    }
-
-    fn answer_many(&mut self, asks: Vec<Asker>) -> Result<Vec<Vec<Given>>> {
-        if !self.askers {
-            return asks.into_iter().map(|one| self.answer(Some(&one.asker), one.questions, Vec::new())).collect();
-        }
-        let counts: Vec<usize> = asks.iter().map(|one| one.questions.len()).collect();
-        let mut new = Vec::new();
-        let mut named = |question| Self::named(&mut self.sent, &mut new, question);
-        let asks = asks.into_iter().map(|one| {
-            let questions = one.questions.into_iter().map(&mut named).collect();
-            Asker { asker: one.asker, questions }
-        });
-        let asks = asks.collect();
-        let mut given = self.answers(new, &Request::AnswerMany(asks), counts.iter().sum())?.into_iter();
-        Ok(counts.into_iter().map(|count| given.by_ref().take(count).collect()).collect())
+        self.answers(&Request::Answer { asker: asker.map(str::to_owned), questions, values }, count)
     }
 
     fn differs(&mut self, two: Vec<Two>) -> Result<Vec<Option<Vec<Group>>>> {
         let count = two.len();
-        let mut new = Vec::new();
-        let mut named = |question| Self::named(&mut self.sent, &mut new, question);
-        let two = two.into_iter().map(|one| Two { question: named(one.question), then: one.then, now: one.now });
-        let two = two.collect();
-        match self.reply(new, &Request::Differs(two), count)? {
+        match self.reply(&Request::Differs(two), count)? {
             Reply::Differs(all) if all.len() == count => Ok(all),
             Reply::Differs(all) => {
                 Err(self.wrong(&format!("it said of {} answers where they differ, and {count} were asked", all.len())))
@@ -771,14 +596,6 @@ impl Plugin for Program {
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
         self.open.insert(id, units.iter().map(|unit| unit.unit.clone()).collect());
         self.ask(&Request::Run { id, units })
-    }
-
-    fn taken(&mut self, requests: &[u64]) -> Result<()> {
-        // One that was told to end needs no such line.
-        if !self.taken || self.to.is_none() {
-            return Ok(());
-        }
-        requests.iter().try_for_each(|id| self.ask(&Request::Taken(*id)))
     }
 
     fn event(&mut self, until: Option<Instant>) -> Result<Option<Event>> {
@@ -799,7 +616,7 @@ impl Plugin for Program {
         let (process, to, from) = spawn(&mut *self.starter, &self.command, &self.root, &self.clock)?;
         (self.process, self.to, self.from) = (process, Some(to), from);
         (self.launched, self.launched_at, self.starts) = (launched, launched_at, self.starts + 1);
-        (self.events, self.open, self.said) = (VecDeque::new(), HashMap::new(), Names::default());
+        (self.events, self.open) = (VecDeque::new(), HashMap::new());
         let before = (self.name.clone(), self.version.clone(), self.places.clone());
         self.greet()?;
         if before == (self.name.clone(), self.version.clone(), self.places.clone()) {
@@ -828,7 +645,7 @@ fn spawn(
     };
     let mut process = starter.start(command, root).on(format_args!("the plug-in {}", program.display()))?;
     let (to, from) = process.pipes().ok_or_else(|| Error::new("the plug-in has no input or no output"))?;
-    let ran: fn(&mut Reply) -> Option<&mut Ran<Named>> =
+    let ran: fn(&mut Reply) -> Option<&mut Ran> =
         |reply| if let Reply::Ran(ran) = reply { Some(&mut **ran) } else { None };
     Ok((process, BufWriter::new(to), read_lines(from, Arc::clone(clock), ran)))
 }
@@ -965,7 +782,7 @@ impl Drop for Reading {
 pub(crate) fn read_lines<T: DeserializeOwned + Send + 'static>(
     from: impl Read + Send + 'static,
     clock: Arc<Mutex<Option<Clock>>>,
-    ran: fn(&mut T) -> Option<&mut Ran<Named>>,
+    ran: fn(&mut T) -> Option<&mut Ran>,
 ) -> Receiver<Result<T>> {
     let (say, said) = channel();
     let refused = say.clone();
@@ -981,12 +798,7 @@ pub(crate) fn read_lines<T: DeserializeOwned + Send + 'static>(
             if let Ok(Some(ran)) = one.as_mut().map(ran)
                 && let Some(clock) = clock.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
             {
-                // A number is known to who takes the line. Most files lie where the root is.
-                let file = |named: &Named| match named {
-                    Named::Full(question) => question.file(),
-                    Named::Number(_) => Some(String::new()),
-                };
-                ran.said_at = Some(clock.take(&ran.wrote_where(file)));
+                ran.said_at = Some(clock.take(&ran.wrote()));
             }
             if say.send(one).is_err() {
                 return;
@@ -1023,7 +835,7 @@ mod tests {
         std::fs::write(&out, "made").unwrap();
         crate::clock::settle(std::slice::from_ref(&out));
         let (mut to, from) = UnixStream::pair().unwrap();
-        let ran: fn(&mut Reply) -> Option<&mut Ran<Named>> =
+        let ran: fn(&mut Reply) -> Option<&mut Ran> =
             |reply| if let Reply::Ran(ran) = reply { Some(&mut **ran) } else { None };
         let clock = Clock::new(dir.join("store"), Places::new(dir.clone()));
         let lines = read_lines(from, Arc::new(Mutex::new(Some(clock))), ran);

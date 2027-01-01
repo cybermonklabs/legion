@@ -7,8 +7,8 @@ use incremental::drive::{End, drive};
 use incremental::engine::Engine;
 use incremental::foreseen::Entry;
 use incremental::message::{
-    Answer, Asked, Asker, Claim, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Output, PutAnswer,
-    Question, Ran, ToPut, Two, Unit, Use, Why,
+    Answer, Asked, Claim, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Output, PutAnswer, Question, Ran,
+    ToPut, Two, Unit, Use, Why,
 };
 use incremental::plugin::{Coming, Event, OutOfDate, OwnName, Plugin, StartsLater, WithoutRun};
 use incremental::store::{Maker, Store};
@@ -186,9 +186,6 @@ pub type PutBack = (String, String, Vec<(PathBuf, Entry)>, Option<String>, usize
 pub type GoneWith<'a> = Box<dyn FnMut(&BTreeSet<String>) -> BTreeSet<String> + 'a>;
 pub type HearsLater<'a> = Box<dyn FnMut(&[StartsLater]) -> Result<bool> + 'a>;
 
-/// What a plug-in does with a unit of whose files the engine needs none any more.
-pub type HearsTaken<'a> = Box<dyn FnMut(&str) + 'a>;
-
 /// What a plug-in does with the results that may be out of date.
 pub type HearsOutOfDate<'a> = Box<dyn FnMut(&[OutOfDate]) -> Result<bool> + 'a>;
 
@@ -208,8 +205,8 @@ pub struct Closures<'a> {
     pub root: Option<PathBuf>,
     /// Each question that was asked, with the asker.
     pub asked: RefCell<Vec<(Option<String>, Question)>>,
-    /// For each request for several askers: who asks, and how many questions.
-    pub many: RefCell<Vec<Vec<(String, usize)>>>,
+    /// For each request for one asker: who asks, and how many questions.
+    pub many: RefCell<Vec<(String, usize)>>,
     /// Each value that the engine handed back.
     pub handed: RefCell<Vec<Handed>>,
     /// Each request to run units.
@@ -244,10 +241,6 @@ pub struct Closures<'a> {
     pub disturbed: Option<DisturbedWith<'a>>,
     /// The same for the results that may be out of date ([`Plugin::out_of_date`]).
     pub hears_out_of_date: Option<HearsOutOfDate<'a>>,
-    /// What it does with a unit whose files the engine needs no more ([`Plugin::taken`]).
-    pub hears_taken: Option<HearsTaken<'a>>,
-    /// The units of each request of which the engine did not say that yet.
-    pub not_taken: BTreeMap<u64, Vec<String>>,
     /// Each unit that ended without a run, with how many requests to run units came before the engine said so.
     pub without_run: RefCell<Vec<(usize, WithoutRun)>>,
     /// What [`Plugin::foresees`] said, in turn.
@@ -347,8 +340,6 @@ impl<'a> Closures<'a> {
             hears_later: None,
             gone: None,
             hears_out_of_date: None,
-            hears_taken: None,
-            not_taken: BTreeMap::new(),
             without_run: RefCell::default(),
             foreseen: Vec::new(),
             before_put: None,
@@ -467,19 +458,13 @@ impl Plugin for Closures<'_> {
     }
 
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>> {
+        if let Some(asker) = asker {
+            self.many.borrow_mut().push((asker.to_owned(), questions.len()));
+        }
         if let Some(begin) = &mut self.begin {
             begin();
         }
         Ok(self.answer_now(asker, questions, values))
-    }
-
-    fn answer_many(&mut self, asks: Vec<Asker>) -> Result<Vec<Vec<Given>>> {
-        let sizes = asks.iter().map(|one| (one.asker.clone(), one.questions.len()));
-        self.many.borrow_mut().push(sizes.collect());
-        if let Some(begin) = &mut self.begin {
-            begin();
-        }
-        Ok(asks.into_iter().map(|one| self.answer_now(Some(&one.asker), one.questions, Vec::new())).collect())
     }
 
     fn disturbed(&mut self, ended: &[&str]) -> Vec<(String, String)> {
@@ -499,7 +484,6 @@ impl Plugin for Closures<'_> {
 
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
         self.started.borrow_mut().push(units.clone());
-        self.not_taken.insert(id, units.iter().map(|one| one.unit.clone()).collect());
         for running in &mut self.running {
             for one in &units {
                 running.waits_for.remove(&one.unit);
@@ -549,16 +533,6 @@ impl Plugin for Closures<'_> {
             events.push_back(Event::Shared(shared, shares));
         }
         events.push_back(Event::Done(id));
-        Ok(())
-    }
-
-    fn taken(&mut self, requests: &[u64]) -> Result<()> {
-        for id in requests {
-            let units = self.not_taken.remove(id).expect("a request that it got, and only once");
-            if let Some(hears) = &mut self.hears_taken {
-                units.iter().for_each(|unit| hears(unit));
-            }
-        }
         Ok(())
     }
 
