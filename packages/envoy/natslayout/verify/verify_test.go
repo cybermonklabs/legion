@@ -117,12 +117,19 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = writers[reviewed.IdentityFanout]
 		case natsgrant.KindCatchupStore:
 			grant = writers[reviewed.IdentityCatchupStore]
+		case natsgrant.KindCatchupAnswer:
+			if l.Step != natslayout.StepNative {
+				continue
+			}
+			grant = natsgrant.CatchupAnswer()
 		case natslayout.KindSession:
 			grant = natsgrant.SessionPattern()
 		case natsgrant.KindOperator:
 			switch {
 			case p.Account == natslayout.SystemAccount:
 				grant = natsgrant.HoldCensus()
+			case p.Account == natslayout.ClientsAccount && l.Step == natslayout.StepNative:
+				grant = natsgrant.HeldClientsOperator()
 			case p.Account == natslayout.ClientsAccount:
 				grant = natsgrant.Operator(natsgrant.OperatorPhasePrepare)
 			default:
@@ -173,6 +180,12 @@ func TestTheDeclaredStepsPass(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestTheNativeLayoutPasses(t *testing.T) {
+	in := productionInput(t, natslayout.StepNative)
+	require.Empty(t, Check(in))
+	require.Contains(t, in.Captures["ENVOY_MAILBOXES"], "notifications.envoy.mailbox.session.>")
 }
 
 // Judged against today's listener and webhook listener grants in place of their cut writer sets,
@@ -1467,7 +1480,7 @@ func nameFields(t *testing.T, path string, v reflect.Value) []nameField {
 	case reflect.String:
 		require.True(t, v.CanSet(), "%s is not settable", path)
 		return []nameField{{path, v.SetString}}
-	case reflect.Int, reflect.Int64:
+	case reflect.Int, reflect.Int64, reflect.Bool:
 		return nil
 	case reflect.Pointer:
 		v.Set(reflect.New(v.Type().Elem()))

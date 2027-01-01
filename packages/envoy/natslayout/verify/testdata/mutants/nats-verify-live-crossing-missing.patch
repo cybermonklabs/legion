@@ -4,12 +4,12 @@
 # must fail: TestTheLiveNamesHaveExactlyOneCrossing/containment/no-crossing
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -1086,7 +1086,7 @@
+@@ -1136,7 +1136,7 @@
  			}
  		}
  	}
 -	if crossings != 1 {
 +	if crossings > 1 {
- 		j.refuse(RuleCatchupLiveExport, natslayout.ClientsAccount, live, "it takes %s from %s, the holder of %s, in %d same-name stream imports, not one", live, holder, native.MailboxStream, crossings)
+ 		j.refuse(RuleCatchupLiveExport, sessions, live, "it takes %s from %s, the holder of %s, in %d same-name stream imports, not one", live, holder, native.MailboxStream, crossings)
  	}
  }

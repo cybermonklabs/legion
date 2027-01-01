@@ -5,7 +5,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -13,6 +16,8 @@ import (
 // store at the first hold; the containment cut moves the other stores into the nine store accounts
 // after it. CLIENTS is the callout account, where every client the step places nowhere else sits.
 // Every other account holds the identities that must not share an account with CLIENTS' clients.
+// StepNative has no JETSTREAM and another callout account, GlobalAccount; SESSION, TOPOLOGY and STEPDOWN are
+// its alone.
 const (
 	JetStreamAccount      = "JETSTREAM"
 	ClientsAccount        = "CLIENTS"
@@ -33,6 +38,9 @@ const (
 	PresenceAccount       = "PRESENCE"
 	RedeliveryAccount     = "REDELIVERY"
 	StoreAccount          = "STORE"
+	SessionAccount        = "SESSION"
+	TopologyAccount       = "TOPOLOGY"
+	StepDownAccount       = "STEPDOWN"
 )
 
 // SystemAccount is nats-server's system account, which no step declares: the hold's census user and
@@ -41,8 +49,13 @@ const SystemAccount = "$SYS"
 
 // SourceGlobal is nats-server's global account, where every store and client sits with no layout.
 // It is only ever a move's source: NATS's own releases refuse an accounts block that declares it, and a
-// layout places no user in it, since it loses JetStream as soon as the render declares any account.
+// step that moves stores places no user in it, since it loses JetStream as soon as the render declares any
+// account.
 const SourceGlobal = "$G"
+
+// GlobalAccount is the same account as StepNative uses it: the auth service's own user signs in there, and
+// nobody else. nats-server puts a user that no account names into it, so a file need not declare it.
+const GlobalAccount = SourceGlobal
 
 const readerAccountPrefix = "READER_"
 
@@ -56,11 +69,34 @@ func ReaderAccount(storeAccount string) string { return readerAccountPrefix + st
 const CatchupSessionResponseThreshold = 30 * time.Minute
 
 // The occupant kinds a placement names beside natsgrant's: every static user of a hub's render,
-// and every session.
+// every session, and whoever copies the stores of one account.
 const (
 	KindStatic  = "static"
 	KindSession = "session"
+	KindBackup  = "backup"
 )
+
+// LiveSubjects are the live subjects of every session: the store of its mail repeats each message there, and
+// the role service says there that a role's mail waits.
+const LiveSubjects = native.SessionLivePrefix + "*.*"
+
+// SessionServices are the subjects on which StepNative lets a session hear the programs of CLIENTS: its live
+// subjects, and the addresses of its answers from the read service and the role service. The sessions'
+// account offers each as a service, and its subject is a pattern. So an answer of the server that somebody
+// in CLIENTS aims at a session stays in CLIENTS; a stream would carry it to a session on another server,
+// since servers pass an answer on as a plain message.
+func SessionServices() []string {
+	return []string{
+		LiveSubjects,
+		native.SessionInboxPrefix + "*.*." + native.CatchupReplyToken + ".>",
+		native.SessionInboxPrefix + "*.*." + native.RoleReplyToken + ".>",
+	}
+}
+
+// SessionCallSubjects are the subjects on which a session asks the read service and the role service.
+func SessionCallSubjects() []string {
+	return []string{bus.CatchupSessionSubjects, native.RoleServicePrefix + "*.session.>"}
+}
 
 // Occupant is a placed identity, by its kind and its CONNECT user: a natsgrant kind, KindSession or
 // KindStatic. User "" stands for every user of its kind.
@@ -75,9 +111,13 @@ type Placement struct {
 // ServiceImport is a service import of the account that lists it, of Subject from From's export
 // of it. Alias, "" for a same-name import, is the importing account's own subject for it: a literal
 // alias under $JS.<alias>.API. for a JetStream API request a JetStream-enabled account imports from
-// another account, whose own JetStream would otherwise answer the same $JS.API. request.
+// another account, whose own JetStream would otherwise answer the same $JS.API. request. With Share the
+// server tells the exporting account which login asks: its report on a change of a store names nobody
+// without it. On a subject that a store keeps, the same would write the login and its address into each
+// stored message.
 type ServiceImport struct {
 	Subject, From, Alias string
+	Share                bool
 }
 
 // LocalSubject is the subject a client of the importing account sends the import's requests on:
@@ -230,12 +270,14 @@ type Inputs struct {
 
 // Layout is one step's declaration: its accounts in render order, the account the callout places
 // an occupant it has no placement for in, each occupant's placement, the stores the step moves,
-// the listed disjoint pairs, and the context source and readers it was built from.
+// the listed disjoint pairs, and the context source and readers it was built from. Absent are the kinds that
+// have no place at the step: Place would give them the callout account, where none of them belongs.
 type Layout struct {
 	Step                  Step
 	CalloutAccount        string
 	Accounts              []Account
 	Placements            []Placement
+	Absent                []string
 	Moves                 []Move
 	Disjoint              []DisjointPair
 	ContextSourceServices []ContextService
@@ -287,6 +329,9 @@ func (l Layout) GlobalSourceStores() []string {
 // HolderAt is the account in which step declares stream: SourceGlobal at StepNone, and "" for a
 // stream that no step declares.
 func HolderAt(step Step, stream string) string {
+	if step == StepNative {
+		return nativeHolder(stream)
+	}
 	table := stores()
 	i := slices.IndexFunc(table, func(st store) bool { return st.stream == stream })
 	switch {
@@ -311,6 +356,25 @@ func AccountWord(account string) string {
 // OperatorUser is the CONNECT user of the held operator's user in storeAccount.
 func OperatorUser(storeAccount string) string {
 	return natscred.OperatorUserPrefix + AccountWord(storeAccount)
+}
+
+// StepDownCalls are the calls of natsgrant.StepDown on streams, which an account that holds streams exports.
+func StepDownCalls(streams []string) []string {
+	return slices.DeleteFunc(natsgrant.StepDown().Publish, func(call string) bool { return !slices.Contains(streams, calledStream(call)) })
+}
+
+func readerUser(storeAccount string) string {
+	return natscred.ReaderUserPrefix + AccountWord(storeAccount)
+}
+
+// JSReadUsers are the CONNECT users of the diagnostic readers at StepNative, one for each account with
+// stores. Together they see every stream of a server.
+func JSReadUsers() []string {
+	users := make([]string, len(nativeStoreAccounts))
+	for i, account := range nativeStoreAccounts {
+		users[i] = readerUser(account)
+	}
+	return users
 }
 
 // StoreAccountWords are the words (AccountWord) of every store account of every declared step.

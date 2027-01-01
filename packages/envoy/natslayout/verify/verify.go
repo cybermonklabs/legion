@@ -103,6 +103,9 @@ func (r Refusal) Error() string {
 	return text
 }
 
+// StaticAuthService is the kind, in Input.StaticKinds, of the static user as which the auth service signs in.
+const StaticAuthService = "auth-service"
+
 // Grants are the grants of a step's occupants.
 type Grants map[natslayout.Occupant]natsgrant.Permissions
 
@@ -111,7 +114,8 @@ type Grants map[natslayout.Occupant]natsgrant.Permissions
 // name, but a static user that Grants holds, whose grant is the one the hub renders), the subjects
 // each stream captures or can take by its name, the context source's consumer names, each account's consumers
 // by their names, and the kind, as natsgrant names it, of each static user whose grant a kind's
-// builder makes, by the user's name, where a rule reads that kind.
+// builder makes, by the user's name, where a rule reads that kind. The auth service's own user has the
+// kind StaticAuthService there.
 type Input struct {
 	Layout           natslayout.Layout
 	Grants           Grants
@@ -161,7 +165,8 @@ func CutWriters(step natslayout.Step) Grants {
 // and the two envoy lanes, which it can take), each bucket (its keys), each topology stream (its
 // subjects), the intake receiver's delivery stream (its subjects) and object store (its chunks and
 // metadata) and the control store (controlCaptures) that l places, and of no other stream l places,
-// the hold barrier, the mailboxes and catch-up's requests among them; each account's consumers that
+// the hold barrier, the mailboxes and catch-up's requests among them. At StepNative each store's captures are
+// the ones that reviewed writes for it. The input also holds each account's consumers that
 // topology and the intake stores declare on the streams l places there; and the writer sets each
 // planned cut leaves at l's step. It names no consumer of the context source, those come from the
 // tests, and no static user's kind, which the render sets.
@@ -214,6 +219,13 @@ func InputFor(l natslayout.Layout, grants Grants) Input {
 				for _, consumer := range store.Consumers {
 					in.AccountConsumers[a.Name] = append(in.AccountConsumers[a.Name], consumer.Config.Durable)
 				}
+			}
+		}
+	}
+	if l.Step == natslayout.StepNative {
+		for _, a := range reviewed.Native().Accounts {
+			for _, store := range a.Stores {
+				in.Captures[store.Stream] = store.Subjects
 			}
 		}
 	}
