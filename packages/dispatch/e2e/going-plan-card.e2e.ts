@@ -130,7 +130,7 @@ test("the bar plans a change on the real server, lands the ticked rows, keeps a 
   const plan = bar(page).getByRole("region", { name: "Plan" });
   const ticks = plan.getByRole("checkbox");
   await expect(ticks, "a tick for each row of the plan").toHaveCount(3);
-  await expect(plan).toContainText("3 changes on 3 issues");
+  await expect(plan).toContainText("Change 3 issues");
   for (const [key, title] of [
     [hull, "Hull plating survey"],
     [sextant, "Sextant calibration"],

@@ -427,6 +427,82 @@ func TestATimeIsWrittenAsAPersonWritesItWithTheYearOnlyWhenItIsAnotherYear(t *te
 	}
 }
 
+func TestAClockTimeTheDraftGivesWithNoZoneTakesTheZoneEverySourceGivesIt(t *testing.T) {
+	run := ferryRun(`At 11:30 p95 was 380 ms on [FERRY-7](1), and bo@example.com rolled it back at 10:05. The comment reads "380 ms at 11:30", and [380 ms at 11:30](1).`)
+	run.reads["/api/v2/issues/FERRY-7/comments?limit=100"] = `{"items":[{"id":"c1","author":{"kind":"user","id":"bo@example.com"},` +
+		`"body":"p95 is 380 ms at 11:30Z. I rolled it back at 10:05.","created_at":"2026-11-18T11:30:00Z"}],"total":1}`
+	run.yes = map[string]bool{aspectDiscussion: true}
+	outcome, err := Answer(t.Context(), run, Request{Words: "where is FERRY-7", Issue: "FERRY-7", Path: "/issues/FERRY-7", Now: noon})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"At 11:30 UTC p95 was 380 ms", "rolled it back at 10:05.", `"380 ms at 11:30"`, "[380 ms at 11:30]("} {
+		if !strings.Contains(outcome.Answer, want) {
+			t.Errorf("the answer does not hold %q:\n%s", want, outcome.Answer)
+		}
+	}
+}
+
+func TestAClockTimeTakesAZoneOnlyWhereEverySourceGivesItTheSameZone(t *testing.T) {
+	sources := []string{"p95 is 380 ms at 11:30Z.", "created 18 November, 11:30 UTC", `{"time":"2026-11-18T11:30:00Z"}`, "I rolled it back at 10:05.", "Rollback done at 10:05Z.",
+		"deploy at 09:15 UTC", "deploy at 09:15+01:00", "window opens 22:00 CET"}
+	for written, want := range map[string]string{
+		"p95 was 380 ms at 11:30.":           "p95 was 380 ms at 11:30 UTC.",
+		"p95 was 380 ms at 11:30 UTC.":       "p95 was 380 ms at 11:30 UTC.",
+		"p95 was 380 ms at 11:30Z.":          "p95 was 380 ms at 11:30Z.",
+		"nothing happened at 12:45.":         "nothing happened at 12:45.",
+		"it was rolled back at 10:05.":       "it was rolled back at 10:05.",
+		"the deploy was at 09:15.":           "the deploy was at 09:15.",
+		"the window opens at 22:00.":         "the window opens at 22:00.",
+		"it wrote “at 11:30” and \"11:30\".": "it wrote “at 11:30” and \"11:30\".",
+		"see [the 11:30 reading](3).":        "see [the 11:30 reading](3).",
+		"at 11:30 am it was 380 ms.":         "at 11:30 am it was 380 ms.",
+		"from 11:30-12:00 it held.":          "from 11:30-12:00 it held.",
+	} {
+		if got := zoneTimes(written, sources); got != want {
+			t.Errorf("%q is written as %q, want %q", written, got, want)
+		}
+	}
+}
+
+func TestATimeTheAnswerTakesFromItsSourcesCarriesItsInstantAndSaysHowLongAgoUnlessTheWordsAskWhen(t *testing.T) {
+	now := time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC)
+	sources := []string{"30 December, 08:30 UTC status changed by chen", "created 2 March 2025, 10:05 UTC"}
+	for _, tc := range []struct {
+		written, want string
+		exact         bool
+	}{
+		{"It moved on 30 December, 08:30 UTC.", "It moved on [30 December, 08:30 UTC](dispatch-time:2026-12-30T08:30:00Z?ago).", false},
+		{"It moved on 30 December, 08:30 UTC.", "It moved on [30 December, 08:30 UTC](dispatch-time:2026-12-30T08:30:00Z).", true},
+		{"It was made on 2 March 2025, 10:05 UTC.", "It was made on [2 March 2025, 10:05 UTC](dispatch-time:2025-03-02T10:05:00Z?ago).", false},
+		{"It closed on 29 December, 07:00 UTC.", "It closed on 29 December, 07:00 UTC.", false},
+		{"See [30 December, 08:30 UTC](dispatch://DEMO-7).", "See [30 December, 08:30 UTC](dispatch://DEMO-7).", false},
+		{"It wrote \"30 December, 08:30 UTC\".", "It wrote \"30 December, 08:30 UTC\".", false},
+	} {
+		if got := timeLinks(tc.written, sources, now, tc.exact); got != tc.want {
+			t.Errorf("%q (exact %t) is written as %q, want %q", tc.written, tc.exact, got, tc.want)
+		}
+	}
+}
+
+func TestATitleWrittenBesideTheChipThatShowsItIsLeftOut(t *testing.T) {
+	titles := map[string]string{"dispatch://DEMO-7": "Board: drag to reorder columns"}
+	for written, want := range map[string]string{
+		"[DEMO-7](dispatch://DEMO-7) (Board: drag to reorder columns) is in review.":    "[DEMO-7](dispatch://DEMO-7) is in review.",
+		"[DEMO-7](dispatch://DEMO-7): board: drag to reorder columns, in review.":       "[DEMO-7](dispatch://DEMO-7), in review.",
+		"[DEMO-7](dispatch://DEMO-7) \u201cBoard: drag to reorder columns\u201d waits.": "[DEMO-7](dispatch://DEMO-7) waits.",
+		"[DEMO-7](dispatch://DEMO-7) (the board work) is in review.":                    "[DEMO-7](dispatch://DEMO-7) (the board work) is in review.",
+		"[DEMO-8](dispatch://DEMO-8) (Board: drag to reorder columns) is in review.":    "[DEMO-8](dispatch://DEMO-8) (Board: drag to reorder columns) is in review.",
+		"Board: drag to reorder columns ([DEMO-7](dispatch://DEMO-7)) is in review.":    "[DEMO-7](dispatch://DEMO-7) is in review.",
+		"The new board: drag to reorder columns ([DEMO-7](dispatch://DEMO-7)) waits.":   "The new [DEMO-7](dispatch://DEMO-7) waits.",
+		"Reboard: drag to reorder columns ([DEMO-7](dispatch://DEMO-7)) waits.":         "Reboard: drag to reorder columns ([DEMO-7](dispatch://DEMO-7)) waits.",
+	} {
+		if got := untitled(written, titles); got != want {
+			t.Errorf("%q is written as %q, want %q", written, got, want)
+		}
+	}
+}
+
 func TestAWeekInABlocksRowsIsGivenAsTheDayAPersonWrites(t *testing.T) {
 	rows := []map[string]any{{"week": "2026-09-28", "issues": 2}}
 	if got, want := rowsText(rows, time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)), "issues 2, week 28 September"; got != want {
@@ -445,7 +521,7 @@ func TestASessionsTitleIsOneNameLinkedWholeToItsPage(t *testing.T) {
 		run := ferryRun(written)
 		run.pieces = len("The Planner of FE")
 		run.yes = map[string]bool{aspectWork: true}
-		run.reads["/api/v2/agents?limit=200&offset=0"] = `{"items":[{"session_id":"s-1","title":"Planner of FERRY-7","state":"live","last_seen":1763467140000}],"total":1}`
+		run.reads["/api/v2/agents?limit=200&sort=session_id"] = `{"items":[{"session_id":"s-1","title":"Planner of FERRY-7","state":"live","last_seen":1763467140000}],"total":1}`
 		outcome := ask(t, run, "what is the planner doing on FERRY-7")
 		if outcome.Answer != want {
 			t.Errorf("%q is answered as %q, want %q", written, outcome.Answer, want)

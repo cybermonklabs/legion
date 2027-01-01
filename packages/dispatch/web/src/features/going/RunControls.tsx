@@ -21,48 +21,27 @@ export interface RunControlsModel {
 }
 
 interface LevelBound {
-  readonly calls: number;
-  readonly effort: string;
-  readonly gives: string;
   readonly label: string;
   readonly level: RunLevel;
+  readonly says: string;
 }
 
 export const LEVEL_BOUNDS: readonly [LevelBound, LevelBound, LevelBound] = [
-  {
-    calls: 6,
-    effort: "low",
-    gives: "a quick answer from a few reads",
-    label: "Fast",
-    level: "fast",
-  },
-  {
-    calls: 24,
-    effort: "medium",
-    gives: "reads more before it answers",
-    label: "Standard",
-    level: "standard",
-  },
-  {
-    calls: 80,
-    effort: "high",
-    gives: "reads the most and thinks longest, for hard questions",
-    label: "Deep",
-    level: "deep",
-  },
+  { label: "Fast", level: "fast", says: "quick lookups" },
+  { label: "Standard", level: "standard", says: "most questions" },
+  { label: "Deep", level: "deep", says: "big changes and reports; can take minutes" },
 ];
 
 function boundOf(level: RunLevel): LevelBound {
   return LEVEL_BOUNDS.find((one) => one.level === level) ?? LEVEL_BOUNDS[1];
 }
 
-export function levelDetail(level: RunLevel): string {
+export function levelLine(level: RunLevel): string {
   const bound = boundOf(level);
-  const gives = `${bound.gives.charAt(0).toUpperCase()}${bound.gives.slice(1)}`;
-  return `${gives}. Up to ${bound.calls} model calls, ${bound.effort} reasoning effort.`;
+  return `${bound.label}: ${bound.says}`;
 }
 
-const MODE_LABELS: Readonly<Record<ApprovalMode, string>> = {
+export const MODE_LABELS: Readonly<Record<ApprovalMode, string>> = {
   ask: "Ask",
   auto_review: "Auto-review",
 };
@@ -127,34 +106,36 @@ export function RunControls({
   return (
     <div className="mt-2" data-testid="run-controls">
       <div className="flex flex-wrap items-center gap-2">
-        <DisplayMenu
-          closeOnChoice
-          footer={<WhatWaits />}
-          label="Approvals for this conversation"
-          onOpenChange={setModeOpen}
-          open={modeOpen}
-          openOnArrow
-          sections={[
-            {
-              id: "mode",
-              label: "Approvals for this conversation",
-              onChange: (value) => {
-                const mode = MODES.find((one) => one === value);
-                if (mode !== undefined) controls.setMode(mode);
+        <span className="contents" data-run-mode="">
+          <DisplayMenu
+            closeOnChoice
+            footer={<WhatWaits />}
+            label="Approvals for this conversation"
+            onOpenChange={setModeOpen}
+            open={modeOpen}
+            openOnArrow
+            sections={[
+              {
+                id: "mode",
+                label: "Approvals for this conversation",
+                onChange: (value) => {
+                  const mode = MODES.find((one) => one === value);
+                  if (mode !== undefined) controls.setMode(mode);
+                },
+                options: MODES.map((mode) => ({
+                  detail: MODE_DETAILS[mode],
+                  label: MODE_LABELS[mode],
+                  value: mode,
+                })),
+                value: controls.mode,
               },
-              options: MODES.map((mode) => ({
-                detail: MODE_DETAILS[mode],
-                label: MODE_LABELS[mode],
-                value: mode,
-              })),
-              value: controls.mode,
-            },
-          ]}
-          triggerClassName={TRIGGER}
-        >
-          Approvals: {MODE_LABELS[controls.mode]}
-          <Icon name="chevron-down" />
-        </DisplayMenu>
+            ]}
+            triggerClassName={TRIGGER}
+          >
+            Approvals: {MODE_LABELS[controls.mode]}
+            <Icon name="chevron-down" />
+          </DisplayMenu>
+        </span>
         <DisplayMenu
           closeOnChoice
           label="Level"
@@ -170,8 +151,7 @@ export function RunControls({
                 if (level !== undefined) controls.setLevel(level);
               },
               options: LEVEL_BOUNDS.map((bound) => ({
-                detail: levelDetail(bound.level),
-                label: bound.label,
+                label: levelLine(bound.level),
                 value: bound.level,
               })),
               value: controls.level,

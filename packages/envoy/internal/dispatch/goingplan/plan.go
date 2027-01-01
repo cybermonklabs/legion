@@ -30,7 +30,10 @@ type Holder struct {
 // Before may include inherited priority for display; it is not a value to write back. Tag is the
 // ETag of the read Before came from, where the call's route takes If-Match; it is never stored.
 // Also says, in fixed words with counts, what the change does beside what Says names, such as the
-// questions a close withdraws; Undo names each of these it leaves.
+// questions a close withdraws; Undo names each of these it leaves. Was is what the call's target
+// held as its row was shown, such as the text of each block a block edit changes, read as the
+// person once when the row is planned or shown anew, for the person to see beside the change: an
+// approval reads only the target's record, keeps it, and never compares it or writes it back.
 type Observation struct {
 	Item     string                `json:"item"`
 	Issue    string                `json:"issue,omitempty"`
@@ -42,6 +45,7 @@ type Observation struct {
 	Editable []string              `json:"editable,omitempty"`
 	Says     string                `json:"says,omitempty"`
 	Also     string                `json:"also,omitempty"`
+	Was      json.RawMessage       `json:"was,omitempty"`
 	Values   []goingapi.Value      `json:"values,omitempty"`
 	Source   *Source               `json:"source,omitempty"`
 	Deleted  bool                  `json:"-"`
@@ -50,18 +54,27 @@ type Observation struct {
 }
 
 // Row is a proposed change. Needs names zero-based earlier rows, not issue IDs. Created is the
-// key of the issue a done row filed, and Reason says in words why a row failed or was skipped;
-// only a read of the plan fills them, from what the rows' landings recorded.
+// key of the issue a done row filed, Reason says in words why a row failed or was skipped,
+// Unchanged says a done row's write found its change already made and changed nothing, and Retry
+// says a failed row's refusal may pass when the person asks for the change again; only a read of
+// the plan fills them, from what the rows' landings recorded. A row that Carry carried from the
+// plan of the run its run continues says what became of it there: OutcomeUnknown that its call was
+// sent there with no outcome kept, so the change may have been made, and ChangedSinceApproval that
+// its item no longer holds what its person approved there.
 type Row struct {
-	Number    int                   `json:"row"`
-	Tool      string                `json:"tool"`
-	Class     goingtools.WriteClass `json:"class" enum:"field,link,claim,create_plain,document,call"`
-	State     string                `json:"state" enum:"waiting,approved,done,failed,skipped,unknown"`
-	Arguments json.RawMessage       `json:"arguments"`
-	Needs     []int                 `json:"needs"`
-	Created   string                `json:"created,omitempty"`
-	Reason    string                `json:"reason,omitempty"`
-	Review    *RowReview            `json:"review,omitempty"`
+	Number               int                   `json:"row"`
+	Tool                 string                `json:"tool"`
+	Class                goingtools.WriteClass `json:"class" enum:"field,link,claim,create_plain,document,call"`
+	State                string                `json:"state" enum:"waiting,approved,done,failed,skipped,unknown"`
+	Arguments            json.RawMessage       `json:"arguments"`
+	Needs                []int                 `json:"needs"`
+	Created              string                `json:"created,omitempty"`
+	Reason               string                `json:"reason,omitempty"`
+	Unchanged            bool                  `json:"unchanged,omitempty"`
+	Retry                bool                  `json:"retry,omitempty"`
+	OutcomeUnknown       bool                  `json:"outcome_unknown,omitempty"`
+	ChangedSinceApproval bool                  `json:"changed_since_approval,omitempty"`
+	Review               *RowReview            `json:"review,omitempty"`
 	Observation
 }
 

@@ -256,7 +256,7 @@ func (f *filler) placeChange(called string, blocks []block, markdown string) (do
 			"for new words added in one place.", askedOn, called),
 	}
 	asks := f.asks
-	if state, err := json.Marshal(map[string]string{"request": f.request.Words, "page": f.page.Words(), "document": cut(markdown, documentShown)}); err == nil {
+	if state, err := json.Marshal(map[string]string{"request": f.request.Words, "page": f.page.Words(), "document": goingapi.Cut(markdown, documentShown)}); err == nil {
 		asks.state = state
 	}
 	found, err := asks.decide(questions)

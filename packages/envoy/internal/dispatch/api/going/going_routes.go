@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -219,8 +220,13 @@ func (s *Server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 	}
 	search := s.goingSeed(request.ID, request.Project, request.Words, s.GoingSearch(origin, request.Project, request.Author, caller))
 	err := s.Deps.Answerer.Run(answering, going.Request{
-		Words:  request.Words,
-		Page:   page,
+		Words: request.Words,
+		Page:  page,
+		Look: func(ctx context.Context) (going.Look, error) {
+			ctx, cancel := context.WithTimeout(ctx, goingLineTime)
+			defer cancel()
+			return question.LookAtWords(ctx, decideBy(s.Deps.Decider), request.Words, page, request.Project)
+		},
 		Search: search,
 		Bodies: s.GoingBodies(request.ID, caller),
 		Named:  s.goingNamed(request.Project, caller),

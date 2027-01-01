@@ -25,14 +25,15 @@ import (
 )
 
 const (
-	GoingPlanSummaryWords  = "Changes to issues"
-	goingRowRefusedWords   = "Dispatch refused this change."
-	goingRowWordsLost      = "This change was not made: its words came from something you could no longer see."
-	goingRowUnwrittenWords = "Dispatch failed while it wrote this change, and did not make it."
-	goingRowUntriedWords   = "This change was not tried: the run's last try ran out of time before it reached this change."
-	goingRowMovedWords     = "It changed after you approved this change, so Dispatch did not make it."
-	GoingKeptRefusedWords  = "kept; Dispatch refused to reverse it"
-	GoingUncheckedWords    = "not undone; Dispatch could not read it to check it, so Undo can try it again"
+	GoingPlanSummaryWords   = "Changes to issues"
+	goingRowRefusedWords    = "Dispatch refused this change."
+	goingRowWordsLost       = "This change was not made: its words came from something you could no longer see."
+	goingRowUnwrittenWords  = "Dispatch failed while it wrote this change, and did not make it."
+	goingRowUntriedWords    = "This change was not tried: the run's last try ran out of time before it reached this change."
+	goingRowMovedWords      = "It changed after you approved this change, so Dispatch did not make it."
+	goingDocumentMovedWords = "The document changed after this plan was made, so nothing was changed in it. Ask again to plan it on the new text."
+	GoingKeptRefusedWords   = "kept; Dispatch refused to reverse it"
+	GoingUncheckedWords     = "not undone; Dispatch could not read it to check it, so Undo can try it again"
 )
 
 var (
@@ -454,7 +455,7 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 			}
 		}
 	}
-	reasons, told := make(map[int]string), make(map[int]bool)
+	reasons, told, unchanged, retries := make(map[int]string), make(map[int]bool), make(map[int]bool), make(map[int]bool)
 	for _, landing := range landings {
 		if landing.Plan != plan.Number {
 			continue
@@ -463,8 +464,10 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 			name(landing.Effect.Item)
 			continue
 		}
-		var answer struct{ Message string }
+		var answer goingUnchanged
 		told[landing.Row] = json.Unmarshal(landing.Answer.Body, &answer) == nil && answer.Message != ""
+		unchanged[landing.Row] = answer.Unchanged
+		retries[landing.Row] = goingRowRetries(landing.Answer.Status, answer.Code)
 		if !told[landing.Row] {
 			answer.Message = goingRowRefusedWords
 		}
@@ -487,6 +490,8 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 				}
 			}
 		}
+		plan.Rows[i].Unchanged = plan.Rows[i].State == "done" && unchanged[plan.Rows[i].Number]
+		plan.Rows[i].Retry = plan.Rows[i].State == "failed" && retries[plan.Rows[i].Number]
 		said = append(said, GoingDispatchSaid(plan.Rows[i].Reason))
 	}
 	written, err := GoingRowWords(plan.Rows)
@@ -571,7 +576,7 @@ func GoingRowWords(rows []goingplan.Row) ([]GoingSaid, error) {
 				return nil, err
 			}
 		}
-		for _, written := range []json.RawMessage{row.Arguments, row.Before, row.After, source, called} {
+		for _, written := range []json.RawMessage{row.Arguments, row.Before, row.After, row.Was, source, called} {
 			if len(written) == 0 {
 				continue
 			}

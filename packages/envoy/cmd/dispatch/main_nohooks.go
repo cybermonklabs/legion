@@ -38,6 +38,8 @@ func processIDTestHook(func() string, *routes.AppContextOptions) {}
 
 func registrationTestHooks(*processes.Registration) {}
 
+func testHookAgentNow(settingValues) func() time.Time { return nil }
+
 func testHookModels(*routes.AppContextOptions, writingSettings, *modelpace.Pacer) error { return nil }
 
 func recordRequestStarts(handler http.Handler) http.Handler { return handler }

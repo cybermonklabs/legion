@@ -28,6 +28,9 @@ const (
 	targetsKept          = 3
 	childThreadsRead     = 4
 	hitThreadsRead       = 2
+	subjectHits          = 3
+	fewLines             = 3
+	subjectWordsMax      = 8
 	namedIssuesRead      = 10
 	subjectsOffered      = 8
 	listPage             = 200
@@ -42,6 +45,7 @@ const (
 	projectDocumentsRead = 100
 	documentsNamedRead   = 2
 	itemChars            = 3000
+	suggestedChars       = 500
 	documentChars        = 12000
 	workIssuesKept       = 12
 	sessionWordsChars    = 600
@@ -136,6 +140,7 @@ type hit struct {
 	ID      string `json:"id"`
 	Snippet string `json:"snippet"`
 	Href    string `json:"href"`
+	subject bool
 }
 
 type answer struct {
@@ -178,6 +183,7 @@ type answer struct {
 	meName       string
 	catalogued   bool
 	made         map[string]Read
+	early        map[string]Read
 }
 
 func newAnswer(run Run, request Request) *answer {
@@ -194,9 +200,14 @@ func (a *answer) getPart(ctx context.Context, label, path string) (Read, bool, e
 }
 
 func (a *answer) getRead(ctx context.Context, label, path string, into any, part bool) (Read, bool, error) {
-	read, err := a.run.Get(ctx, label, path)
-	if err != nil {
-		return read, false, err
+	read, early := a.early[path]
+	if early {
+		delete(a.early, path)
+	} else {
+		var err error
+		if read, err = a.run.Get(ctx, label, path); err != nil {
+			return read, false, err
+		}
 	}
 	a.made[path] = read
 	if why := unreadWhy(read); why != "" {
@@ -239,7 +250,7 @@ func unreadWhy(read Read) string {
 // unread records a read that did not answer, so that the answer says what it could not read
 // and never says that Dispatch holds nothing because of it.
 func (a *answer) unread(label, why string) {
-	said := fmt.Sprintf("This read did not answer: %q, because %s. Say in a few words that this part could not be read now, and answer from what the other reads hold. Never say that Dispatch holds nothing about it.", label, why)
+	said := fmt.Sprintf("This read did not answer: %q, because %s. Say in a few words that this part was not read, and why, and answer from what the other reads hold. Never say that Dispatch holds nothing about it.", label, why)
 	if !slices.Contains(a.facts, said) {
 		a.facts = append(a.facts, said)
 	}
@@ -322,6 +333,11 @@ func (a *answer) gather(ctx context.Context) error {
 		a.facts = append(a.facts, fmt.Sprintf("Of %s, Dispatch read the record alone, with its status, owner and claim, and none of its comments, asks, messages or documents.",
 			strings.Join(targets[targetsKept:], ", ")))
 	}
+	if len(targets) == 1 {
+		if err := a.searchSubject(ctx, targets[0]); err != nil {
+			return err
+		}
+	}
 	if len(targets) > 0 || !a.wantsListing(targets) {
 		if err := a.readHits(ctx, targets); err != nil {
 			return err
@@ -397,6 +413,93 @@ func (a *answer) readFirst(ctx context.Context) error {
 	}
 	a.hits = found.Items
 	return nil
+}
+
+// searchSubject searches Dispatch for the title of the one issue the question is about, where the
+// question's words do not hold it, so that what other issues say of its subject reaches the answer.
+// The hits on other issues come before those of the question's own words, and take none of their
+// places: readHits keeps and ranks the hits of each search on their own.
+func (a *answer) searchSubject(ctx context.Context, key string) error {
+	label, path, wanted := a.subjectSearch(key)
+	if !wanted {
+		return nil
+	}
+	var found list[hit]
+	if _, read, err := a.get(ctx, label, path, &found); err != nil || !read {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, earlier := range a.hits {
+		seen[earlier.Kind+" "+earlier.ID] = true
+	}
+	var first []hit
+	for _, found := range found.Items {
+		if owner := found.issue(); owner != "" && owner != key && !seen[found.Kind+" "+found.ID] && len(first) < subjectHits {
+			found.subject = true
+			first = append(first, found)
+		}
+	}
+	a.hits = append(first, a.hits...)
+	return nil
+}
+
+// subjectSearch is the search for the title of the issue key that searchSubject makes, where the
+// question's words do not hold its title.
+func (a *answer) subjectSearch(key string) (label, path string, wanted bool) {
+	issue, held := a.issues[key]
+	if !held {
+		return "", "", false
+	}
+	words, asked := subjectWords(issue.Title), contentWords(a.request.Words)
+	if !slices.ContainsFunc(words, func(word string) bool { return !asked[singular(word)] }) {
+		return "", "", false
+	}
+	searched := strings.Join(words, " ")
+	return fmt.Sprintf("Searched Dispatch for “%s”, the subject of %s", searched, key),
+		"/api/v2/search-results?" + query(map[string]string{"q": searched, "limit": strconv.Itoa(searchLimit)}), true
+}
+
+// readAhead makes side by side the first reads of the threads of the one issue a question is about,
+// and the search for its subject, so that the search adds no time of its own to the answer. Each get
+// of one of their paths that follows takes its read.
+func (a *answer) readAhead(ctx context.Context, issue issueRead, path string) error {
+	labels := []string{threadLabel("comments", issue.Key), threadLabel("asks", issue.Key), threadLabel("messages", issue.Key)}
+	paths := []string{threadPage(path+"/comments", commentsRead), threadPage(path+"/asks", asksRead), threadPage(path+"/messages", messagesRead)}
+	if label, searched, wanted := a.subjectSearch(issue.Key); wanted {
+		labels, paths = append([]string{label}, labels...), append([]string{searched}, paths...)
+	}
+	reads, err := a.run.GetEach(ctx, labels, paths)
+	if err != nil {
+		return err
+	}
+	if a.early == nil {
+		a.early = map[string]Read{}
+	}
+	for at, read := range reads {
+		a.early[paths[at]] = read
+	}
+	return nil
+}
+
+func threadLabel(noun, key string) string { return "Read the " + noun + " of " + key }
+
+// threadPage is the first page of a thread, which newestOf reads first.
+func threadPage(path string, limit int) string {
+	return path + "?" + url.Values{"limit": {strconv.Itoa(limit)}}.Encode()
+}
+
+var pictureMark = regexp.MustCompile(`!\[[^\]]*\]\([^)]*\)`)
+
+// subjectWords are the words of an issue's title that name its subject, in their order, without its
+// pictures and web addresses.
+func subjectWords(title string) []string {
+	var words []string
+	for _, word := range titleWord.FindAllString(strings.ToLower(webAddressIn.ReplaceAllString(pictureMark.ReplaceAllString(title, " "), " ")), -1) {
+		if len([]rune(word)) >= 2 && !plainWords[word] && !slices.Contains(words, word) && len(words) < subjectWordsMax {
+			words = append(words, word)
+		}
+	}
+	return words
 }
 
 func (a *answer) readPageDocument(ctx context.Context) error {
@@ -486,7 +589,7 @@ func (a *answer) heard(author actorRead, words spoken) {
 // hearSessions reads the comments of an issue an agent session works on for what the sessions
 // wrote last, which the Agents page shows as each one's newest activity; it cites no comment.
 func (a *answer) hearSessions(ctx context.Context, issue issueRead, path string) error {
-	comments, err := newestOf[commentRead](ctx, a, "Read the comments of "+issue.Key, path+"/comments", "comments", issue.Key, commentsRead)
+	comments, err := newestOf[commentRead](ctx, a, threadLabel("comments", issue.Key), path+"/comments", "comments", issue.Key, commentsRead)
 	if err != nil {
 		return err
 	}
@@ -597,9 +700,11 @@ type rosterRow struct {
 	LastActivity *string `json:"last_activity"`
 }
 
+// rosterList reads the roster in the order of session_id, each page after the last session it holds,
+// since a heartbeat moves a session in the roster's own order and a reader of pages could miss it.
 func rosterList() pageList[rosterRow] {
 	return pageList[rosterRow]{label: "Read the agent roster", path: "/api/v2/agents", limit: rosterPage, pages: rosterPages,
-		key: func(row rosterRow) string { return row.SessionID }}
+		values: url.Values{"sort": {"session_id"}}, after: "after", key: func(row rosterRow) string { return row.SessionID }}
 }
 
 // rosterPages reads the agent roster once, for the sessions an answer names and for their titles.
@@ -920,6 +1025,11 @@ func (a *answer) readIssue(ctx context.Context, key string, deep, whole bool) er
 		return nil
 	}
 	path := "/api/v2/issues/" + escapedPath(key)
+	if deep {
+		if err := a.readAhead(ctx, issue, path); err != nil {
+			return err
+		}
+	}
 	look := a.look
 	general := !look.children && !look.discussion && !look.document && !look.asks && !look.history && !look.blockers && !look.work
 	if deep || look.discussion || general {
@@ -975,17 +1085,15 @@ func (a *answer) readIssue(ctx context.Context, key string, deep, whole bool) er
 // more rows follow it, the last page as well, so that the newest rows are the ones the answer
 // holds. It says how many rows it left out.
 func newestOf[T any](ctx context.Context, a *answer, label, path, noun, owner string, limit int) ([]T, error) {
-	values := url.Values{}
-	values.Set("limit", strconv.Itoa(limit))
 	var first list[T]
-	_, found, err := a.get(ctx, label, path+"?"+values.Encode(), &first)
+	_, found, err := a.get(ctx, label, threadPage(path, limit), &first)
 	if err != nil || !found {
 		return nil, err
 	}
 	if first.Total <= len(first.Items) || len(first.Items) == 0 {
 		return first.Items, nil
 	}
-	values.Set("offset", strconv.Itoa(first.Total-limit))
+	values := url.Values{"limit": {strconv.Itoa(limit)}, "offset": {strconv.Itoa(first.Total - limit)}}
 	var last list[T]
 	if _, found, err := a.get(ctx, label+", the newest of them", path+"?"+values.Encode(), &last); err != nil {
 		return nil, err
@@ -1009,26 +1117,23 @@ func (a *answer) readThread(ctx context.Context, kind string, issue issueRead) e
 	return a.readMessages(ctx, issue, path)
 }
 
+// readComments gives the comments of an issue newest first, so that what its thread says now comes
+// before what it said earlier, and is among the items that the answer checks first.
 func (a *answer) readComments(ctx context.Context, issue issueRead, path string) error {
-	comments, err := newestOf[commentRead](ctx, a, "Read the comments of "+issue.Key, path+"/comments", "comments", issue.Key, commentsRead)
+	comments, err := newestOf[commentRead](ctx, a, threadLabel("comments", issue.Key), path+"/comments", "comments", issue.Key, commentsRead)
 	if err != nil {
 		return err
 	}
 	comments = slices.DeleteFunc(comments, func(comment commentRead) bool { return comment.DeletedAt != nil })
-	newest := -1
+	slices.SortStableFunc(comments, func(x, y commentRead) int { return madeAt(y.CreatedAt).Compare(madeAt(x.CreatedAt)) })
 	for at, comment := range comments {
-		if len(comments) > 1 && (newest < 0 || madeAt(comment.CreatedAt).After(madeAt(comments[newest].CreatedAt))) {
-			newest = at
-		}
-	}
-	for at, comment := range comments {
-		text := comment.whole(issue.Key, a.request.Now)
+		text := comment.whole(issue.Key, a.authorNamed(comment.Author), a.request.Now)
 		switch {
-		case newest < 0:
-		case at == newest:
+		case len(comments) < 2:
+		case at == 0:
 			text = strings.Replace(text, ":\n", " · the newest comment on "+issue.Key+" that Dispatch read:\n", 1)
 		default:
-			text = strings.Replace(text, ":\n", " · older than the newest comment on "+issue.Key+", of "+when(comments[newest].CreatedAt, a.request.Now)+":\n", 1)
+			text = strings.Replace(text, ":\n", " · older than the newest comment on "+issue.Key+", of "+when(comments[0].CreatedAt, a.request.Now)+":\n", 1)
 		}
 		a.heard(comment.Author, spoken{kind: "comment", owner: issue.Key, at: comment.CreatedAt, body: comment.Body})
 		a.cite(Item{Kind: "comment", ID: comment.ID, Title: "a comment on " + issue.Key,
@@ -1043,19 +1148,19 @@ func madeAt(stamp string) time.Time {
 }
 
 func (a *answer) readAsks(ctx context.Context, issue issueRead, path string) error {
-	asks, err := newestOf[askRead](ctx, a, "Read the asks of "+issue.Key, path+"/asks", "asks", issue.Key, asksRead)
+	asks, err := newestOf[askRead](ctx, a, threadLabel("asks", issue.Key), path+"/asks", "asks", issue.Key, asksRead)
 	if err != nil {
 		return err
 	}
 	for _, ask := range asks {
 		a.cite(Item{Kind: "ask", ID: ask.ID, Title: "an ask on " + issue.Key,
-			Href: "dispatch://" + issue.Key + "/ask/" + ask.ID}, cut(ask.whole(issue.Key, a.request.Now), itemChars))
+			Href: "dispatch://" + issue.Key + "/ask/" + ask.ID}, cut(ask.whole(issue.Key, a.authorNamed(ask.Author), a.request.Now), itemChars))
 	}
 	return nil
 }
 
 func (a *answer) readMessages(ctx context.Context, issue issueRead, path string) error {
-	messages, err := newestOf[messageRead](ctx, a, "Read the messages of "+issue.Key, path+"/messages", "messages", issue.Key, messagesRead)
+	messages, err := newestOf[messageRead](ctx, a, threadLabel("messages", issue.Key), path+"/messages", "messages", issue.Key, messagesRead)
 	if err != nil {
 		return err
 	}
@@ -1068,7 +1173,7 @@ func (a *answer) readMessages(ctx context.Context, issue issueRead, path string)
 func (a *answer) citeMessage(key string, message messageRead) {
 	a.heard(message.Author, spoken{kind: "message", owner: key, at: message.CreatedAt, body: message.Body})
 	a.cite(Item{Kind: "message", ID: message.ID, Title: "a message on " + key,
-		Href: "dispatch://" + key + "/message/" + message.ID}, cut(message.whole(key, a.request.Now), itemChars))
+		Href: "dispatch://" + key + "/message/" + message.ID}, cut(message.whole(key, a.authorNamed(message.Author), a.request.Now), itemChars))
 	for _, reply := range message.Replies {
 		a.citeMessage(key, reply)
 	}
@@ -1251,8 +1356,9 @@ func (a *answer) readArtifact(ctx context.Context, artifact artifactRead) error 
 		return nil
 	}
 	if artifact.Kind != "doc" && (artifact.Size > len(content) || len(content) > documentChars) {
-		a.cite(item, fmt.Sprintf("%s holds %d bytes, and this is its first part, the first %d characters:\n%s",
-			about, max(artifact.Size, len(content)), min(utf8.RuneCountInString(content), documentChars), cut(content, documentChars)))
+		a.cite(item, fmt.Sprintf("%s holds %d bytes, and this is its first part, the first %d characters:\n%s%s",
+			about, max(artifact.Size, len(content)), min(utf8.RuneCountInString(content), documentChars), cut(content, documentChars),
+			linesOf(content, len(content), artifact.Size > len(content))))
 		return nil
 	}
 	if len(content) > documentChars {
@@ -1267,6 +1373,39 @@ var fileText = []string{".md", ".txt", ".csv", ".tsv", ".json", ".yaml", ".yml",
 
 // skipFile says why a file is not read as text: a picture, a name that is no text file,
 // or a body too large for the answer.
+// linesOf says what the whole lines of a file's read part are: how many there are, and the few
+// different lines they are, or the first and the last of them. Where Dispatch read only a part of the
+// file, it says that the rest was not read.
+func linesOf(content string, read int, cut bool) string {
+	lines := strings.Split(strings.TrimRight(content, "\n"), "\n")
+	if cut && !strings.HasSuffix(content, "\n") {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	counts := map[string]int{}
+	var order []string
+	for _, line := range lines {
+		if counts[line] == 0 {
+			order = append(order, line)
+		}
+		counts[line]++
+	}
+	said := fmt.Sprintf("\nDispatch read %d bytes of it, %d whole lines: the first is %q, and the last is %q.", read, len(lines), lines[0], lines[len(lines)-1])
+	if len(order) <= fewLines && len(order) < len(lines) {
+		each := make([]string, len(order))
+		for at, line := range order {
+			each[at] = fmt.Sprintf("%q (%d times)", line, counts[line])
+		}
+		said = fmt.Sprintf("\nDispatch read %d bytes of it, %d whole lines, and they are only these %d different lines: %s.", read, len(lines), len(order), strings.Join(each, ", "))
+	}
+	if cut {
+		said += " The rest of the file was not read, so what it holds is not known: never say what the whole file holds."
+	}
+	return said
+}
+
 func skipFile(artifact artifactRead) (string, bool) {
 	if artifact.Kind == "doc" {
 		return "", false
@@ -1345,17 +1484,17 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 	if err != nil {
 		return err
 	}
-	kept, threads := 0, map[string]bool{}
+	kept, threadsOf, threads := map[bool]int{}, map[bool]int{}, map[string]bool{}
 	for _, found := range a.hits {
-		if kept == hitsKept {
-			break
+		if kept[found.subject] == hitsKept {
+			continue
 		}
 		owner := found.issue()
 		snippet := snippetWords(found.Snippet)
 		if owner != "" && slices.Contains(targets, owner) && (found.Kind == "issue" || a.holds(snippet)) {
 			continue
 		}
-		kept++
+		kept[found.subject]++
 		switch {
 		case found.Kind == "issue" && issues[owner].Key != "":
 			a.citeIssue(issues[owner], "issue "+issues[owner].line())
@@ -1364,8 +1503,9 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 				fmt.Sprintf("issue %s · %s · %s", owner, statusWords(found.Owner.Status), found.Owner.Title))
 		case found.Kind == "comment" || found.Kind == "ask" || found.Kind == "message":
 			thread := owner + " " + found.Kind
-			if owner != "" && !slices.Contains(targets, owner) && !threads[thread] && len(threads) < hitThreadsRead {
+			if owner != "" && !slices.Contains(targets, owner) && !threads[thread] && threadsOf[found.subject] < hitThreadsRead {
 				threads[thread] = true
+				threadsOf[found.subject]++
 				if err := a.readThread(ctx, found.Kind, issueRead{Key: owner, Title: found.Owner.Title}); err != nil {
 					return err
 				}
@@ -1376,7 +1516,7 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 					fmt.Sprintf("%s on %s (%s), in part: %s", found.Kind, owner, found.Owner.Title, cut(snippet, itemChars)))
 			}
 		case found.Kind == "document":
-			if err := a.readHitDocument(ctx, found, snippet, kept <= 2 || a.hitAnswers(found)); err != nil {
+			if err := a.readHitDocument(ctx, found, snippet, kept[found.subject] <= 2 || a.hitAnswers(found)); err != nil {
 				return err
 			}
 		}
@@ -1389,7 +1529,7 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 func (a *answer) hitIssues(ctx context.Context, targets []string) (map[string]issueRead, error) {
 	var keys []string
 	for _, found := range a.hits {
-		if owner := found.issue(); found.Kind == "issue" && owner != "" && !slices.Contains(targets, owner) && !slices.Contains(keys, owner) && len(keys) < hitsKept {
+		if owner := found.issue(); found.Kind == "issue" && owner != "" && !slices.Contains(targets, owner) && !slices.Contains(keys, owner) && len(keys) < hitsKept+subjectHits {
 			keys = append(keys, owner)
 		}
 	}
@@ -1501,7 +1641,7 @@ func (a *answer) readWork(ctx context.Context) error {
 			continue
 		}
 		a.cite(Item{Kind: "ask", ID: ask.ID, Title: "an ask on " + *ask.IssueKey, Href: "dispatch://" + *ask.IssueKey + "/ask/" + ask.ID},
-			cut(ask.whole(*ask.IssueKey, a.request.Now), itemChars))
+			cut(ask.whole(*ask.IssueKey, a.authorNamed(ask.Author), a.request.Now), itemChars))
 	}
 	return nil
 }

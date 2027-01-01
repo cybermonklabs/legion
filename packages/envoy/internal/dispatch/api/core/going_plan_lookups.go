@@ -52,7 +52,7 @@ func (s *Server) GoingPlanReader(ctx context.Context, q Queryer, person model.Ac
 	b := &PlanBackend{server: s, person: person, Q: q, viewer: viewer, visibility: access.VisibilityArgument(viewer),
 		Writer: IssueWriter{Actor: person, Credential: credential}, issues: make(map[string]model.Issue)}
 	b.Lookups = goingplan.Lookups{Person: goingplan.Holder{Kind: person.Kind, ID: person.ID},
-		Read: b.read, Catalogue: &s.GoingAPI, Get: b.Get}
+		Read: b.read, Catalogue: &s.GoingAPI, Get: b.Get, Was: b.callWas}
 	return b, nil
 }
 
@@ -94,8 +94,9 @@ func (b *PlanBackend) Landings(ctx context.Context, run string) ([]goingplan.Lan
 }
 
 // HidesNoWords is whether this reader sees every row (access.SeesEveryRow), so that no word of a run can name what it
-// may not see and a read of the run asks nothing to hide. A restricted member sees only the projects that name it, also
-// while every project is public, so its reads still hide.
+// may not see and a read of the run asks no word to hide. What a run was made from may still be deleted since, which
+// ListedRunSights says for this reader too. A restricted member sees only the projects that name it, also while every
+// project is public, so its reads still hide.
 func (b *PlanBackend) HidesNoWords() bool {
 	return access.SeesEveryRow(b.viewer)
 }

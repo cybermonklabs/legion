@@ -137,6 +137,27 @@ func requireSeen(ctx context.Context, q store.Queryer, viewer model.Viewer, proj
 	return nil
 }
 
+// Continued is the run that already follows run.Continues with that run's own words, where
+// run asks with those words too: a second Continue of an ended run, from the same tab or
+// another, is the run the first one made.
+func Continued(ctx context.Context, tx pgx.Tx, run NewRun) (string, error) {
+	if run.Continues == nil {
+		return "", nil
+	}
+	login := model.CanonicalLogin(run.Asker.ID)
+	if err := lockPersonRuns(ctx, tx, login); err != nil {
+		return "", fmt.Errorf("lock the person's runs: %w", err)
+	}
+	var id string
+	err := tx.QueryRow(ctx, `select r.id::text from going_runs r join going_runs c on c.id = r.continues
+		where r.author_login = $1 and r.continues = $2::uuid and r.words = $3 and c.words = $3
+		order by r.created_at limit 1`, login, *run.Continues, run.Words).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
 func lockPersonRuns(ctx context.Context, tx pgx.Tx, login string) error {
 	_, err := advisorystore.LockGoingRuns(login).Exec(ctx, tx)
 	return err

@@ -1,0 +1,5 @@
+kind: Changed
+body: "When a `do` request asks for something that no Dispatch write makes, the command bar now says what it cannot do (\"I can't book a meeting room from here.\") and, when a write serves the same purpose, which write it can make instead. Words that ask for nothing still get the generic question."
+time: 2026-12-31T23:11:20Z
+custom:
+  Issue: INFRA-1588

@@ -2,7 +2,6 @@ package changeplan
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -32,7 +31,11 @@ func PlanChosen(ctx context.Context, source Source, request Request, catalogue g
 		}
 	}
 	if !filled {
-		return Plan(ctx, source, request)
+		outcome, err := Plan(ctx, source, request)
+		if err != nil || len(chosen) != 0 || !outcome.NoChange {
+			return outcome, err
+		}
+		return cannotDo(ctx, source, request, catalogue, outcome)
 	}
 	var changes []agentwire.PlanChange
 	var parts []string
@@ -112,23 +115,7 @@ func shifted(change agentwire.PlanChange, by int) (agentwire.PlanChange, error) 
 	if by == 0 {
 		return change, nil
 	}
-	var arguments map[string]any
-	if err := json.Unmarshal(change.Arguments, &arguments); err != nil {
-		return change, err
-	}
-	if path, isText := arguments["path"].(string); isText {
-		segments := strings.Split(path, "/")
-		for at, segment := range segments {
-			segments[at] = shiftedRef(segment, by).(string)
-		}
-		arguments["path"] = strings.Join(segments, "/")
-	}
-	if body, isObject := arguments["body"].(map[string]any); isObject {
-		for name, value := range body {
-			body[name] = shiftedRef(value, by)
-		}
-	}
-	raw, err := json.Marshal(arguments)
+	raw, err := rewrittenRefs(change, func(index int) string { return "$" + strconv.Itoa(index+by) })
 	if err != nil {
 		return change, err
 	}
@@ -139,23 +126,4 @@ func shifted(change agentwire.PlanChange, by int) (agentwire.PlanChange, error) 
 		moved.Needs[at] = index + by
 	}
 	return moved, nil
-}
-
-func shiftedRef(value any, by int) any {
-	switch typed := value.(type) {
-	case string:
-		digits, prefixed := strings.CutPrefix(typed, "$")
-		index, err := strconv.Atoi(digits)
-		if !prefixed || err != nil || strings.Trim(digits, "0123456789") != "" {
-			return typed
-		}
-		return "$" + strconv.Itoa(index+by)
-	case []any:
-		moved := make([]any, len(typed))
-		for at, item := range typed {
-			moved[at] = shiftedRef(item, by)
-		}
-		return moved
-	}
-	return value
 }

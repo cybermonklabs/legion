@@ -5,6 +5,7 @@ import { realClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError } from "../../../api/client";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
+  type Bar,
   box,
   flush,
   focusOn,
@@ -440,16 +441,16 @@ function hintLine(): string | undefined {
   return document.querySelector("[data-bar-hint]")?.textContent ?? undefined;
 }
 
-test("with Reject focused the hint says that Enter rejects, not that it approves, and Approve shows no Enter mark", async () => {
+test("with Discard focused the hint says that Enter discards, not that it approves, and Approve shows no Enter mark", async () => {
   const bar = openBar();
   const place = placePlan([140, 140, 140], 700);
   try {
     await planSeen(bar, rowsOf(3));
     expect(enterHint()).toBe("Enter to approve");
     expect(enterMark()).not.toBeNull();
-    const reject = screen.getByRole("button", { name: "Reject" });
+    const reject = screen.getByRole("button", { name: "Discard" });
     await focusOn(reject);
-    expect(enterHint()).toBe("Enter to reject");
+    expect(enterHint()).toBe("Enter to discard");
     expect(enterMark()).toBeNull();
     await focusOn(box());
     expect(enterHint()).toBe("Enter to approve");
@@ -603,6 +604,115 @@ test("once every change was in view, a scroll back up starts no wait, and Enter 
     expect(enterHint()).toBe("Enter to approve");
     await enter(bar);
     expect(runView().scrollTop).toBe(0);
+    expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
+  } finally {
+    place.restore();
+    bar.restore();
+  }
+});
+
+const EARLY = "New changes came into view. Press Approve again.";
+
+function earlyWords(): HTMLElement | null {
+  const foot = approveControl().closest<HTMLElement>("[data-plan-foot]");
+  return foot === null ? null : within(foot).queryByText(EARLY);
+}
+
+const presses = [
+  [
+    "Approve",
+    async (bar: Bar) => {
+      await bar.user.click(approveControl());
+      await flush();
+    },
+  ],
+  [
+    "Enter",
+    async (bar: Bar) => {
+      await focusOn(box());
+      await enter(bar);
+    },
+  ],
+] as const;
+
+for (const [name, press] of presses) {
+  test(`a press of ${name} in the 600 ms after a scroll brought in a change not yet in view sends nothing and says so beside Approve, and the next press after the wait approves once`, async () => {
+    const bar = openBar();
+    const place = placePlan([140, 140, 140]);
+    try {
+      await planSeen(bar, rowsOf(3));
+      await tick(700, 100);
+      await scrollTo(150);
+      expect(approveControl().getAttribute("aria-disabled")).toBe("true");
+      expect(hintLine() ?? "").not.toContain("to approve");
+      expect(earlyWords()).toBeNull();
+      await press(bar);
+      expect(writes(bar, "PUT", REVIEW)).toEqual([]);
+      const words = earlyWords();
+      expect(words).not.toBeNull();
+      expect(approveControl().getAttribute("aria-describedby")?.split(" ")).toContain(
+        words?.id ?? "no words"
+      );
+      await tick(700, 100);
+      expect(earlyWords()).not.toBeNull();
+      expect(hintLine()).toBe("Enter to approve");
+      await press(bar);
+      expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
+      expect(earlyWords()).toBeNull();
+    } finally {
+      place.restore();
+      bar.restore();
+    }
+  });
+}
+
+test("the words beside Approve after a press in the wait go a few seconds later, and nothing is sent", async () => {
+  const bar = openBar();
+  const place = placePlan([140, 140, 140]);
+  try {
+    await planSeen(bar, rowsOf(3));
+    await tick(700, 100);
+    await scrollTo(150);
+    await bar.user.click(approveControl());
+    await flush();
+    expect(earlyWords()).not.toBeNull();
+    await tick(5_000, 500);
+    expect(earlyWords()).toBeNull();
+    expect(writes(bar, "PUT", REVIEW)).toEqual([]);
+  } finally {
+    place.restore();
+    bar.restore();
+  }
+});
+
+test("a small scroll that brings no change into view for the first time starts no wait: Approve is not refused and approves at once", async () => {
+  const bar = openBar();
+  const place = placePlan([140, 140, 140, 140, 140]);
+  try {
+    await planSeen(bar, rowsOf(5));
+    await tick(700, 100);
+    await scrollTo(20);
+    expect(approveControl().getAttribute("aria-disabled")).toBeNull();
+    await bar.user.click(approveControl());
+    await flush();
+    expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
+    expect(earlyWords()).toBeNull();
+  } finally {
+    place.restore();
+    bar.restore();
+  }
+});
+
+test("once every change was in view, a small scroll down starts no wait, and Enter at once approves", async () => {
+  const bar = openBar();
+  const place = placePlan([140, 140, 140]);
+  try {
+    await planSeen(bar, rowsOf(3));
+    await scrollTo(150);
+    await tick(700, 100);
+    await scrollTo(160);
+    expect(enterHint()).toBe("Enter to approve");
+    await enter(bar);
     expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
   } finally {
     place.restore();

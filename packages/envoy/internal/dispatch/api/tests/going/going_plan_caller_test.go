@@ -272,19 +272,21 @@ func TestCommandBarKeepsOnlyARefusalThatAnotherTryCannotChange(t *testing.T) {
 		name, words string
 		code        apicode.Code
 		state, told string
+		retry       bool
 	}{
-		{"DOC_NEWER_CONTENT", "a newer build wrote an element of the document", apicode.DocNewerContent, "approved", ""},
-		{"DOC_NEWER_CONTENT with a cut body", long, apicode.DocNewerContent, "approved", ""},
-		{"PARENT_CONTENDED", "the parent moved at each attempt", apicode.ParentContended, "approved", ""},
-		{"PARENT_CONTENDED with a cut body", long, apicode.ParentContended, "approved", ""},
-		{"RANK_CONTENDED", "the neighbours moved", apicode.RankContended, "approved", ""},
-		{"CLAIM_CONTENDED", "the claim moved twice", apicode.ClaimContended, "approved", ""},
-		{"ROUTE_CHANGED", "the delivery route moved", apicode.RouteChanged, "approved", ""},
-		{"EDIT_QUEUE_FULL", "the document's queue of edits is full", apicode.EditQueueFull, "approved", ""},
-		{"ISSUE_CHANGED with a cut body", long, apicode.IssueChanged, "waiting", ""},
-		{"ISSUE_CLOSED", "the issue is closed", apicode.IssueClosed, "failed", "the issue is closed"},
-		{"ISSUE_CLAIMED", "session s-1 (the sealed rewrite) claimed this issue", apicode.IssueClaimed, "failed", "the issue's claim is held by someone else"},
-		{"PARENT_STATUS_CONFLICT with a cut body", long, apicode.ParentStatusConflict, "failed", core.GoingRowRefusedWordsForTest},
+		{"DOC_NEWER_CONTENT", "a newer build wrote an element of the document", apicode.DocNewerContent, "approved", "", false},
+		{"DOC_NEWER_CONTENT with a cut body", long, apicode.DocNewerContent, "approved", "", false},
+		{"PARENT_CONTENDED", "the parent moved at each attempt", apicode.ParentContended, "approved", "", false},
+		{"PARENT_CONTENDED with a cut body", long, apicode.ParentContended, "approved", "", false},
+		{"RANK_CONTENDED", "the neighbours moved", apicode.RankContended, "approved", "", false},
+		{"CLAIM_CONTENDED", "the claim moved twice", apicode.ClaimContended, "approved", "", false},
+		{"ROUTE_CHANGED", "the delivery route moved", apicode.RouteChanged, "approved", "", false},
+		{"EDIT_QUEUE_FULL", "the document's queue of edits is full", apicode.EditQueueFull, "approved", "", false},
+		{"ISSUE_CHANGED with a cut body", long, apicode.IssueChanged, "waiting", "", false},
+		{"ISSUE_CLOSED", "the issue is closed", apicode.IssueClosed, "failed", "the issue is closed", false},
+		{"ISSUE_CLAIMED", "session s-1 (the sealed rewrite) claimed this issue", apicode.IssueClaimed, "failed", "the issue's claim is held by someone else", false},
+		{"PARENT_STATUS_CONFLICT with a cut body", long, apicode.ParentStatusConflict, "failed", core.GoingRowRefusedWordsForTest, false},
+		{"STATE_STALE", "the issue's state moved", apicode.StateStale, "failed", "the issue's state moved", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -294,9 +296,13 @@ func TestCommandBarKeepsOnlyARefusalThatAnotherTryCannotChange(t *testing.T) {
 			before := w.Issues(t)
 			writes := w.AnswerFirstWrites(1, tc.code, tc.words)
 			w.PlannerCarriesOut(t, lastTryAtOnce)
-			if row := w.ReadPlan(t, path).Rows[0]; row.State != tc.state || row.Reason != tc.told || writes.Load() != 1 {
+			row := w.ReadPlan(t, path).Rows[0]
+			if row.State != tc.state || row.Reason != tc.told || writes.Load() != 1 {
 				t.Fatalf("after %s the change is %s %q after %d writes, want %s %q after one, since a claim before the last "+
 					"gives back a refusal that may pass and leaves the change to the next claim", tc.code.Name(), row.State, row.Reason, writes.Load(), tc.state, tc.told)
+			}
+			if row.Retry != tc.retry {
+				t.Fatalf("after %s the %s change says that asking again may pass: %t, want %t", tc.code.Name(), row.State, row.Retry, tc.retry)
 			}
 			w.Unchanged(t, before)
 			if tc.state == "approved" {
@@ -350,6 +356,10 @@ func TestCommandBarFailsAChangeWhoseRefusalNeverPassesAndGoesOn(t *testing.T) {
 				if rows[0].State != "failed" || rows[0].Reason != refusal.reason || rows[1].State != behind.state || rows[1].Reason != behind.reason {
 					t.Fatalf("after the last try the changes are %s %q and %s %q, want failed %q and %s %q",
 						rows[0].State, rows[0].Reason, rows[1].State, rows[1].Reason, refusal.reason, behind.state, behind.reason)
+				}
+				if !rows[0].Retry || rows[1].Retry {
+					t.Fatalf("after the last try the failed change says that asking again may pass: %t, and the %s one: %t; want true and false",
+						rows[0].Retry, rows[1].State, rows[1].Retry)
 				}
 				var closedFirst, closedSecond int
 				if err := w.Db.Pool.QueryRow(t.Context(), `select

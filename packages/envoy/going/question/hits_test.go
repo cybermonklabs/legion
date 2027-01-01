@@ -1,11 +1,14 @@
 package question
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func searchFor(words string) string {
@@ -123,6 +126,50 @@ func TestADocumentOfAnotherIssueThatSearchFindsByTheQuestionsWordsIsRead(t *test
 	}
 	if facts := factsOf(run); !strings.Contains(facts, "40 minutes late") {
 		t.Errorf("the postmortem of FERRY-8 that search found by the question's words is not read on the page of FERRY-7:\n%.2000s", facts)
+	}
+}
+
+func TestTheHitsOfTheSubjectSearchTakeNoPlaceOfTheHitsOfTheQuestionsWords(t *testing.T) {
+	const words, answer = "what caused the outage on nov 3", "The deploy at 14:10 UTC doubled the retry rate."
+	var others []string
+	for n := 30; n < 35; n++ {
+		others = append(others, fmt.Sprintf(`{"kind":"issue","owner":{"kind":"issue","key":"FERRY-%d","title":"Harbour task %d","status":"todo"},"id":"FERRY-%d","snippet":"Harbour task %d"}`, n, n, n, n))
+	}
+	for _, c := range []struct {
+		name    string
+		subject bool
+	}{
+		{name: "with hits of the subject search", subject: true},
+		{name: "control: no hit of the subject search", subject: false},
+	} {
+		run := ferryRun("[A deploy](1).")
+		run.yes = map[string]bool{aspectRecords: true, aspectThis: true}
+		run.reads[searchFor(words)] = `{"items":[
+			{"kind":"document","owner":{"kind":"issue","key":"FERRY-8","title":"Follow-up: write the postmortem","status":"done"},"artifact":{"slug":"postmortem","name":"Postmortem"},"id":"p8","snippet":"A deploy at"},` +
+			strings.Join(others, ",") + `],"total":6}`
+		run.reads["/api/v2/artifacts/p8?include=text"] = `{"id":"p8","issue_key":"FERRY-8","project":"FERRY","slug":"postmortem","name":"Postmortem","kind":"doc","latest_version":1,` +
+			`"markdown":"# Postmortem\n\nA deploy at 14:10 UTC shipped a new worker. ` + answer + `"}`
+		if c.subject {
+			run.reads[searchFor("ferry timetable winter")] = `{"items":[
+				{"kind":"comment","owner":{"kind":"issue","key":"FERRY-20","title":"Winter: the timetable migration"},"id":"c20","snippet":"The <mark>timetable</mark> is at step 4 of 6."},
+				{"kind":"ask","owner":{"kind":"issue","key":"FERRY-21","title":"Winter ferry crews"},"id":"a21","snippet":"Who sails the winter <mark>ferry</mark>?"},
+				{"kind":"comment","owner":{"kind":"issue","key":"FERRY-22","title":"Ferry fares for winter"},"id":"c22","snippet":"The winter <mark>ferry</mark> fares hold."}],"total":3}`
+		}
+		if _, err := Answer(t.Context(), run, Request{Words: words, Issue: "FERRY-7", Path: "/issues/FERRY-7", Now: noon}); err != nil {
+			t.Fatal(err)
+		}
+		facts := factsOf(run)
+		if given := strings.Contains(facts, "The winter ferry fares hold."); given != c.subject {
+			t.Errorf("%s: the third hit of the subject search is given %t, want %t", c.name, given, c.subject)
+		}
+		if !strings.Contains(facts, answer) {
+			t.Errorf("%s: the postmortem that the question's words found first is not read whole:\n%.3000s", c.name, facts)
+		}
+		for n := 30; n < 35; n++ {
+			if title := fmt.Sprintf("Harbour task %d", n); !strings.Contains(facts, title) {
+				t.Errorf("%s: the hit %q of the question's words is not given", c.name, title)
+			}
+		}
 	}
 }
 
@@ -250,5 +297,130 @@ func TestTheOlderCommentsOfAnIssueGiveTheTimeOfItsNewest(t *testing.T) {
 	}
 	if newestHead := head("Step 5, the cutover"); strings.Contains(newestHead, when(older, noon)) {
 		t.Errorf("the newest comment of FERRY-20 gives the time of an older one: %q", newestHead)
+	}
+}
+
+func TestAQuestionAboutOneIssueSearchesItsSubjectWhereTheWordsDoNotNameIt(t *testing.T) {
+	const subject = "ferry timetable winter"
+	for _, c := range []struct {
+		name, words string
+		searched    bool
+	}{
+		{name: "words that name only the key", words: "is there an open question on FERRY-7", searched: true},
+		{name: "control: words that hold the subject", words: "is there an open question on the winter ferry timetable"},
+	} {
+		run := ferryRun("It waits for the window.")
+		run.yes = map[string]bool{aspectRecords: true, aspectThis: true, aspectAsks: true}
+		run.reads[searchFor(subject)] = `{"items":[
+			{"kind":"issue","owner":{"kind":"issue","key":"FERRY-7","title":"Ferry timetable for winter","status":"in_progress"},"id":"FERRY-7","snippet":"Ferry timetable"},
+			{"kind":"comment","owner":{"kind":"issue","key":"FERRY-20","title":"Winter: the timetable migration","status":"in_progress"},"id":"c20","snippet":"The <mark>timetable</mark> is at step 4 of 6."}],"total":2}`
+		run.reads["/api/v2/issues/FERRY-20/comments?limit=100"] = `{"items":[
+			{"id":"c20","author":{"kind":"user","id":"chen@example.com"},"body":"The timetable is at step 4 of 6.","created_at":"2026-11-16T09:00:00Z"},
+			{"id":"c21","author":{"kind":"user","id":"dana@example.com"},"body":"Step 5, the cutover, waits for the window on 20 November.","created_at":"2026-11-17T10:00:00Z"}],"total":2}`
+		askOn(t, run, Request{Words: c.words, Issue: "FERRY-7", Path: "/issues/FERRY-7"})
+		searched := slices.Contains(readPaths(run), searchFor(subject))
+		if searched != c.searched {
+			t.Errorf("%s: the subject of FERRY-7 is searched %t, want %t: %v", c.name, searched, c.searched, readPaths(run))
+		}
+		if made := len(slices.DeleteFunc(readPaths(run), func(path string) bool { return path != searchFor(subject) })); searched && made != 1 {
+			t.Errorf("%s: the subject of FERRY-7 is searched %d times, want once: %v", c.name, made, readPaths(run))
+		}
+		beside := slices.ContainsFunc(run.eachReads, func(paths []string) bool {
+			return slices.Contains(paths, searchFor(subject)) && slices.Contains(paths, "/api/v2/issues/FERRY-7/comments?limit=100")
+		})
+		if beside != c.searched {
+			t.Errorf("%s: the subject of FERRY-7 is searched beside the first read of its comments %t, want %t: %v", c.name, beside, c.searched, run.eachReads)
+		}
+		if got := strings.Contains(factsOf(run), "Step 5, the cutover"); got != c.searched {
+			t.Errorf("%s: the newest comment of FERRY-20 is given %t, want %t:\n%.3000s", c.name, got, c.searched, factsOf(run))
+		}
+	}
+}
+
+func TestASuggestionThatWasAcceptedOrRejectedIsGivenAsSuchAndNotAsOpen(t *testing.T) {
+	run := ferryRun("One suggestion is open.")
+	run.yes = map[string]bool{aspectRecords: true, aspectThis: true, aspectDiscussion: true}
+	suggestion := func(id, body, accepted, at string) string {
+		return `{"id":"` + id + `","author":{"kind":"user","id":"ana@example.com"},"body":"` + body + `","anchor":{"quote":"Whether the order is saved for each person"},` +
+			`"suggestion":{"replace_with":"` + body + `"` + accepted + `},"created_at":"` + at + `"}`
+	}
+	run.reads["/api/v2/issues/FERRY-7/comments?limit=100"] = `{"items":[` + strings.Join([]string{
+		suggestion("s1", "The order is saved for each person.", `,"accepted":false`, "2026-11-16T09:00:00Z"),
+		suggestion("s2", "The order is saved for the whole board.", `,"accepted":true`, "2026-11-16T10:00:00Z"),
+		suggestion("s3", "The order is saved for each team.", "", "2026-11-16T11:00:00Z"),
+		`{"id":"c4","author":{"kind":"user","id":"dana@example.com"},"body":"The order is saved for each sailing.","created_at":"2026-11-16T12:00:00Z"}`,
+	}, ",") + `],"total":4}`
+	askOn(t, run, Request{Words: "which suggestions on FERRY-7 are open", Issue: "FERRY-7", Path: "/issues/FERRY-7"})
+	lines := strings.Split(factsOf(run), "\n")
+	head := func(body string) string {
+		at := slices.IndexFunc(lines, func(line string) bool { return line == body })
+		if at < 1 {
+			t.Fatalf("no comment holds %q:\n%s", body, factsOf(run))
+		}
+		return lines[at-1]
+	}
+	for _, c := range []struct{ body, state string }{
+		{body: "The order is saved for each person.", state: "rejected"},
+		{body: "The order is saved for the whole board.", state: "accepted"},
+		{body: "The order is saved for each team.", state: "open"},
+	} {
+		said := head(c.body)
+		if !strings.Contains(said, "a suggestion to replace") || !strings.Contains(said, `"Whether the order is saved for each person"`) {
+			t.Errorf("the suggestion %q is not given as one, with the text it replaces: %q", c.body, said)
+		}
+		if got := strings.Contains(said, "not open"); got == (c.state == "open") {
+			t.Errorf("the %s suggestion %q is given as open %t: %q", c.state, c.body, !got, said)
+		}
+		if !strings.Contains(said, c.state) {
+			t.Errorf("the suggestion %q is not given as %s: %q", c.body, c.state, said)
+		}
+	}
+	if said := head("The order is saved for each sailing."); strings.Contains(said, "suggestion") {
+		t.Errorf("a comment that suggests no edit is given as a suggestion: %q", said)
+	}
+}
+
+func TestTheNewestCommentsOfALongThreadAreAmongTheItemsTheAnswerChecksFirst(t *testing.T) {
+	const words = "the winter timetable status"
+	var comments []string
+	for n := range 40 {
+		comments = append(comments, fmt.Sprintf(`{"id":"b%d","author":{"kind":"user","id":"ben@example.com"},"body":"Backfill batch %d ran; nothing to report.","created_at":"%s"}`,
+			n, n, time.Date(2026, 10, 1, n, 0, 0, 0, time.UTC).Format(time.RFC3339)))
+	}
+	comments = append(comments,
+		`{"id":"c20","author":{"kind":"user","id":"chen@example.com"},"body":"The timetable is at step 4 of 6.","created_at":"2026-11-16T09:00:00Z"}`,
+		`{"id":"c21","author":{"kind":"user","id":"dana@example.com"},"body":"Step 5, the cutover, waits for the window on 20 November.","created_at":"2026-11-17T10:00:00Z"}`)
+	run := ferryRun("It waits for the window.")
+	run.reads[searchFor(words)] = `{"items":[
+		{"kind":"comment","owner":{"kind":"issue","key":"FERRY-20","title":"Winter: the timetable migration","status":"in_progress"},"id":"c21","snippet":"Step 5 of the <mark>timetable</mark>, the cutover."}],"total":1}`
+	run.reads["/api/v2/issues/FERRY-20/comments?limit=100"] = `{"items":[` + strings.Join(comments, ",") + `],"total":` + strconv.Itoa(len(comments)) + `}`
+	askOn(t, run, Request{Words: words, Project: "FERRY", Path: "/projects/FERRY/issues"})
+	at := slices.IndexFunc(run.decided, func(ids []string) bool {
+		return slices.ContainsFunc(ids, func(id string) bool { return strings.HasPrefix(id, answersAsk) })
+	})
+	if at < 0 {
+		t.Fatalf("no decision asks which items answer the question: %v", run.decided)
+	}
+	var checked struct {
+		Items []string `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(run.states[at]), &checked); err != nil {
+		t.Fatal(err)
+	}
+	if len(checked.Items) < answeringChecked {
+		t.Fatalf("the answer checks %d items, fewer than the %d this case needs to prove anything:\n%s", len(checked.Items), answeringChecked, strings.Join(checked.Items, "\n"))
+	}
+	place := func(body string) int {
+		return slices.IndexFunc(checked.Items, func(item string) bool { return strings.Contains(item, body) })
+	}
+	newest, older := place("Step 5, the cutover"), place("at step 4 of 6")
+	if newest < 0 || older < 0 {
+		t.Fatalf("the items checked do not hold the two newest comments of FERRY-20, the newest at %d and the one before at %d:\n%s", newest, older, strings.Join(checked.Items, "\n"))
+	}
+	if newest > older {
+		t.Errorf("the newest comment of FERRY-20 is item %d, after the older one at %d", newest, older)
+	}
+	if oldest := place("Backfill batch 0 ran;"); oldest >= 0 {
+		t.Errorf("the oldest comment of FERRY-20 is checked, at %d, before its newer ones", oldest)
 	}
 }

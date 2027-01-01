@@ -7,6 +7,9 @@
     },
     "arguments": {},
     "before": {},
+    "changed_since_approval": {
+      "type": "boolean"
+    },
     "claim": {
       "$ref": "#/components/schemas/GoingPlanHolder"
     },
@@ -51,8 +54,14 @@
         "null"
       ]
     },
+    "outcome_unknown": {
+      "type": "boolean"
+    },
     "reason": {
       "type": "string"
+    },
+    "retry": {
+      "type": "boolean"
     },
     "review": {
       "$ref": "#/components/schemas/GoingPlanRowReview"
@@ -80,6 +89,9 @@
     "tool": {
       "type": "string"
     },
+    "unchanged": {
+      "type": "boolean"
+    },
     "undoable": {
       "type": "boolean"
     },
@@ -88,7 +100,8 @@
         "$ref": "#/components/schemas/GoingPlanValue"
       },
       "type": "array"
-    }
+    },
+    "was": {}
   },
   "required": [
     "row",

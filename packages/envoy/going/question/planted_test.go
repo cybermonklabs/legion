@@ -231,13 +231,24 @@ func TestAnIssueItemSaysWhoItIsWithBesideItsStatus(t *testing.T) {
 func TestARouteGivesTheTitleOfTheSessionItsUpdatesGoTo(t *testing.T) {
 	run := ferryRun("Updates of [FERRY-7](1) go to the Planner of FERRY-7.")
 	run.reads["/api/v2/issues/FERRY-7"] = strings.Replace(ferryIssue, `"key":"FERRY-7"`, `"key":"FERRY-7","route":"session:s-1"`, 1)
-	run.reads["/api/v2/agents?limit=200&offset=0"] = `{"items":[{"session_id":"s-1","title":"Planner of FERRY-7","state":"live","last_seen":1763467140000}],"total":1}`
+	run.reads["/api/v2/agents?limit=200&sort=session_id"] = `{"items":[{"session_id":"s-1","title":"Planner of FERRY-7","state":"live","last_seen":1763467140000}],"total":1}`
 	ask(t, run, "tldr FERRY-7")
 	if !strings.Contains(run.inputs[0], `route: updates go to the agent session "Planner of FERRY-7" (s-1)`) {
 		t.Errorf("the route does not give the title of its session:\n%.700s", run.inputs[0])
 	}
 	if !strings.Contains(factsOf(run), `The updates of FERRY-7 go to the agent session "Planner of FERRY-7" (s-1), by its route: say so.`) {
 		t.Errorf("the route of the one issue asked about is not a fact:\n%.700s", factsOf(run))
+	}
+}
+
+func TestTheWordsOfASessionAreGivenWithTheTitleOfTheSessionThatWroteThem(t *testing.T) {
+	run := ferryRun("The [Planner of FERRY-7](2) says p95 held.")
+	run.reads["/api/v2/issues/FERRY-7"] = strings.Replace(ferryIssue, `"key":"FERRY-7"`, `"key":"FERRY-7","route":"session:s-1"`, 1)
+	run.reads["/api/v2/agents?limit=200&sort=session_id"] = `{"items":[{"session_id":"s-1","title":"Planner of FERRY-7","state":"live","last_seen":1763467140000}],"total":1}`
+	run.reads["/api/v2/issues/FERRY-7/comments?limit=100"] = `{"items":[{"id":"c1","author":{"kind":"session","id":"s-1"},"body":"p95 has stayed under 400 ms since 10:05Z.","created_at":"2026-11-18T11:50:00Z"}],"total":1}`
+	ask(t, run, "where are we on FERRY-7")
+	if !strings.Contains(run.inputs[0], `comment on FERRY-7 by the agent session "Planner of FERRY-7" (s-1) at `) {
+		t.Errorf("the comment of the session s-1 does not give the session's title:\n%.1500s", run.inputs[0])
 	}
 }
 
@@ -280,14 +291,14 @@ func TestADraftThatLeavesOutWhoAnIssueIsWithOrWhereItsUpdatesGoIsWrittenAgainOnc
 	const bare, whole = "[FERRY-7](1) is in progress.", "[FERRY-7](1) is in progress, with ana@example.com, and its updates go to the Planner of FERRY-7."
 	run := ferryRun(bare, whole)
 	run.reads["/api/v2/issues/FERRY-7"] = strings.Replace(ferryIssue, `"key":"FERRY-7"`, `"key":"FERRY-7","assignee":"ana@example.com","route":"session:s-1"`, 1)
-	run.reads["/api/v2/agents?limit=200&offset=0"] = `{"items":[{"session_id":"s-1","title":"Planner of FERRY-7","state":"live","last_seen":1763467140000}],"total":1}`
+	run.reads["/api/v2/agents?limit=200&sort=session_id"] = `{"items":[{"session_id":"s-1","title":"Planner of FERRY-7","state":"live","last_seen":1763467140000}],"total":1}`
 	outcome := ask(t, run, "tldr FERRY-7")
 	if len(run.inputs) != 2 || !strings.Contains(run.inputs[1], "ana@example.com") || !strings.Contains(run.inputs[1], "Planner of FERRY-7") || !strings.HasPrefix(outcome.Answer, "[FERRY-7](dispatch://FERRY-7) is in progress, with ana@example.com") {
 		t.Errorf("the answer is %q after %d drafts, want the draft without who FERRY-7 is with and where its updates go written again:\n%s", outcome.Answer, len(run.inputs), run.inputs[len(run.inputs)-1])
 	}
 	kept := ferryRun(bare, bare)
 	kept.reads["/api/v2/issues/FERRY-7"] = run.reads["/api/v2/issues/FERRY-7"]
-	kept.reads["/api/v2/agents?limit=200&offset=0"] = run.reads["/api/v2/agents?limit=200&offset=0"]
+	kept.reads["/api/v2/agents?limit=200&sort=session_id"] = run.reads["/api/v2/agents?limit=200&sort=session_id"]
 	if outcome := ask(t, kept, "tldr FERRY-7"); outcome.Answer != "[FERRY-7](dispatch://FERRY-7) is in progress." || len(kept.inputs) != 2 {
 		t.Errorf("a second draft that still leaves them out is %q after %d drafts, want it kept after two", outcome.Answer, len(kept.inputs))
 	}

@@ -202,6 +202,20 @@ func AnswerLimit(call string) int {
 	return helloAnswerLimit
 }
 
+// RequestFits is whether request, sent as call, makes a frame within the call's RequestLimit: the
+// frame Client sends for it, under this build's Version and a secret of SecretSize bytes.
+func RequestFits(call string, request any) (bool, error) {
+	body, err := json.Marshal(request)
+	if err != nil {
+		return false, err
+	}
+	frame, err := json.Marshal(Request{Version: Version, Secret: make([]byte, SecretSize), Call: call, Body: body})
+	if err != nil {
+		return false, err
+	}
+	return len(frame) <= RequestLimit(call), nil
+}
+
 type Request struct {
 	Version string          `json:"version"`
 	Secret  []byte          `json:"secret"`
@@ -290,6 +304,9 @@ type ClaimedRun struct {
 	// RowsWait says that rows of the run's plan other than Rows wait for the person: once Rows are
 	// written, the run waits for them.
 	RowsWait bool `json:"rows_wait,omitempty"`
+	// Carry is the plan that this run carries on from the run it continues: the changes its person
+	// approved there that did not run. The run proposes it as its plan, with no model call.
+	Carry *PlanProposal `json:"carry,omitempty"`
 }
 
 // RunPage is the page the person had open when they asked: its path, the issue and project it

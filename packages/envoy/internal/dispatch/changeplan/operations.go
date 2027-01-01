@@ -25,11 +25,14 @@ const (
 	groupsWeighed = 3
 	routeFloor    = 0.4
 	summaryRunes  = 400
+	nothingPlace  = 45
 )
 
 var (
 	sentenceEnd   = regexp.MustCompile(`\.(\s|$)`)
 	parenthetical = regexp.MustCompile(`\s*\([^()]*\)`)
+	groupOrder    = []string{"issues", "comments", "messages", "agents", "broadcasts", "asks", "artifacts", "projects",
+		"priorities", "results", "me", "settings", "members", "deploys", "definitions"}
 )
 
 const askedOn = "`request` was typed by a person in Dispatch's command bar on `page`. "
@@ -81,31 +84,34 @@ const fewerChanges = "None: `request` asks for fewer than %d changes."
 // plans the change. A write whose route names another that makes its change is offered only for
 // the members it alone carries, and the other write's offer names the changes it makes for it;
 // when such a write is chosen, a further call asks whether the words ask for one of those members,
-// and the other write stands in for it when they do not. A
-// first write chosen with less than one and a half times the likelihood of the answer that there
-// is none counts as none. The first call also asks whether the words ask for more than one write.
-// When they do, the words are read change by change: each further call shows the write chosen for
-// each earlier change and asks which write makes the next change, among every write and the
-// answer that there is no such change. A write chosen for an earlier change may make it too, and
-// is then not chosen twice. The calls end at that answer, or at the fourth change.
+// and the other write stands in for it when they do not. The words ask for no write when the
+// answer that there is none, taken one and a half times, is more likely than every write
+// together; otherwise the most likely write is the first, so that near writes which share the
+// likelihood do not lose to none. The first call also asks whether the words ask for more than one write.
+// When they do, one further call shows the write chosen for the first change and asks, for each
+// change up to the fourth, which write makes it, among every write and the answer that there is no
+// such change; these questions do not wait on each other's answers. The changes end at the first
+// that is no such change. A write chosen for an earlier change may make a later one too, and is
+// then not chosen twice.
 func ChooseOperations(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) ([]string, error) {
+	c, err := newChooser(ctx, source, request, catalogue)
+	if err != nil || len(c.writes) == 0 {
+		return nil, err
+	}
+	return c.choose()
+}
+
+func newChooser(ctx context.Context, source decider, request Request, catalogue goingapi.Catalogue) (chooser, error) {
 	var writes []goingapi.Operation
 	for _, operation := range catalogue.Operations() {
 		if operation.Writes() {
 			writes = append(writes, operation)
 		}
 	}
-	if len(writes) == 0 {
-		return nil, nil
-	}
 	words, _, _ := request.whole()
 	page := going.Page{Path: request.Path, Project: request.Project, Issue: request.Issue, Block: request.Block, Session: request.Session}
 	state, err := json.Marshal(map[string]string{"request": words, "page": page.Words()})
-	if err != nil {
-		return nil, err
-	}
-	c := chooser{ctx: ctx, source: source, state: state, catalogue: catalogue, writes: writes}
-	return c.choose()
+	return chooser{ctx: ctx, source: source, state: state, catalogue: catalogue, writes: writes}, err
 }
 
 type chooser struct {
@@ -119,30 +125,33 @@ type chooser struct {
 
 func (c chooser) choose() ([]string, error) {
 	found, err := c.decide(map[string]agentloop.Question{
-		"route":   choice(c.options(nil, noWrite, writesNothing), "%s%sWhich write in Dispatch does `request` ask the assistant to make? When it asks for several writes, choose the first.", askedOn, writeRules),
+		"route":   c.choice(c.options(nil, noWrite, writesNothing), "%s%sWhich write in Dispatch does `request` ask the assistant to make? When it asks for several writes, choose the first.", askedOn, writeRules),
 		"several": noul("%s%s", askedOn, severalQuestion),
 	})
 	if err != nil {
 		return nil, err
 	}
-	route := found.pick("route")
-	if route == noWrite || found["route"].Probabilities[noWrite]*nothingMargin > chosenLikelihood(found["route"]) {
+	route, writes := bestWrite(found["route"])
+	if route == "" || found["route"].Probabilities[noWrite]*nothingMargin > writes {
 		return nil, nil
 	}
 	changes := []string{route}
-	several := found.yes("several")
-	for number := 2; several && number <= maxWrites; number++ {
-		answer, err := c.decide(map[string]agentloop.Question{
-			"change": choice(c.options(changes, noRoute, fmt.Sprintf(fewerChanges, number)), "%s%s"+changeQuestion, askedOn, writeRules, c.listed(changes), number),
-		})
+	if found.yes("several") {
+		questions := map[string]agentloop.Question{}
+		for number := 2; number <= maxWrites; number++ {
+			questions[changeID(number)] = c.choice(c.options(changes, noRoute, fmt.Sprintf(fewerChanges, number)), "%s%s"+changeQuestion, askedOn, writeRules, c.listed(changes), number)
+		}
+		later, err := c.decide(questions)
 		if err != nil {
 			return nil, err
 		}
-		next := answer.pick("change")
-		if next == noRoute {
-			break
+		for number := 2; number <= maxWrites; number++ {
+			next := later.pick(changeID(number))
+			if next == noRoute {
+				break
+			}
+			changes = append(changes, next)
 		}
-		changes = append(changes, next)
 	}
 	var chosen []string
 	for _, name := range changes {
@@ -152,6 +161,8 @@ func (c chooser) choose() ([]string, error) {
 	}
 	return c.beyondAsked(c.named(chosen))
 }
+
+func changeID(number int) string { return fmt.Sprintf("change:%d", number) }
 
 func (c chooser) beyondAsked(chosen []string) ([]string, error) {
 	questions := map[string]agentloop.Question{}
@@ -210,13 +221,73 @@ func (c chooser) options(changes []string, unfit, said string) map[string]string
 	return options
 }
 
+func (c chooser) choice(options map[string]string, format string, args ...any) agentloop.Question {
+	question := choice(options, format, args...)
+	question.Criteria = c.inOrder(options)
+	return question
+}
+
+func (c chooser) inOrder(options map[string]string) json.RawMessage {
+	var names, middle []string
+	for name := range options {
+		if _, write := c.catalogue.Named(name); write {
+			names = append(names, name)
+		} else {
+			middle = append(middle, name)
+		}
+	}
+	slices.SortFunc(names, func(a, b string) int {
+		return cmp.Or(cmp.Compare(c.rank(a), c.rank(b)), strings.Compare(placeKey(a), placeKey(b)))
+	})
+	slices.SortFunc(middle, func(a, b string) int {
+		switch {
+		case a == b:
+			return 0
+		case a == noWrite:
+			return -1
+		case b == noWrite:
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
+	at := min(nothingPlace-1, len(names))
+	var b strings.Builder
+	b.WriteByte('{')
+	for place, name := range slices.Concat(names[:at], middle, names[at:]) {
+		if place > 0 {
+			b.WriteByte(',')
+		}
+		b.Write(encoded(name))
+		b.WriteByte(':')
+		b.Write(encoded(options[name]))
+	}
+	b.WriteByte('}')
+	return json.RawMessage(b.String())
+}
+
+func (c chooser) rank(name string) int {
+	operation, _ := c.catalogue.Named(name)
+	if at := slices.Index(groupOrder, operation.Group); at >= 0 {
+		return at
+	}
+	return len(groupOrder)
+}
+
+func placeKey(name string) string {
+	fields := strings.Fields(name)
+	if len(fields) < 2 {
+		return name
+	}
+	return strings.Join(slices.Concat(fields[1:2], fields[:1], fields[2:]), " ")
+}
+
 func (c chooser) offered(operation goingapi.Operation) string {
 	if operation.Edits != "" {
 		return documentWords
 	}
 	said := described(operation) + picksSaid(operation)
 	if operation.Row != "" {
-		said = rowHead(c.catalogue, operation) + ". " + said
+		said = cmp.Or(operation.Lead, rowHead(c.catalogue, operation)) + ". " + said
 	}
 	if other, same := c.catalogue.Named(operation.Same); same && len(operation.Beyond) != 0 {
 		said = rowHead(c.catalogue, operation) + " " + oneOf(beyondWords(operation)) + ". Only for those: “" + rowHead(c.catalogue, other) +
@@ -398,4 +469,27 @@ func chosenLikelihood(answer agentloop.Decision) float64 {
 		return answer.Confidence
 	}
 	return answer.Probabilities[answer.Choice]
+}
+
+func bestWrite(answer agentloop.Decision) (string, float64) {
+	if len(answer.Probabilities) == 0 {
+		if answer.Choice == noWrite {
+			return "", 0
+		}
+		return answer.Choice, answer.Confidence
+	}
+	best, writes := "", 0.0
+	for _, name := range slices.Sorted(maps.Keys(answer.Probabilities)) {
+		if name == noWrite {
+			continue
+		}
+		writes += answer.Probabilities[name]
+		if best == "" || answer.Probabilities[name] > answer.Probabilities[best] {
+			best = name
+		}
+	}
+	if writes == 0 {
+		return "", 0
+	}
+	return best, writes
 }

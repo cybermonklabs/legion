@@ -73,16 +73,7 @@ func (s *Server) goingLine(ctx context.Context, reader model.Actor, words string
 	}
 	ctx, cancel := context.WithTimeout(ctx, goingLineTime)
 	defer cancel()
-	decide := func(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
-		result, err := decider.Decide(ctx, questions, state)
-		if err != nil {
-			return nil, err
-		}
-		if result.Fault != "" {
-			return nil, fmt.Errorf("the decision model answered with the fault %s", result.Fault)
-		}
-		return result.Answers, nil
-	}
+	decide := decideBy(decider)
 	request := changeplan.Request{Words: words, Person: reader.ID, Now: s.Clock().Now()}
 	if chip != nil {
 		request.Issue, request.Project, request.Path, request.Block, request.Session = chip.Issue, chip.Project, chip.Path, chip.Block, chip.Session
@@ -96,4 +87,17 @@ func (s *Server) readFirstLine(ctx context.Context, reader model.Actor, decide c
 		found, s.Clock().Now())
 	line, decided := question.FirstLine(reading)
 	return goingLine{Line: line, Decided: decided, FileSecond: question.FileSecond(reading)}
+}
+
+func decideBy(decider *core.Decider) changeplan.Decide {
+	return func(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+		result, err := decider.Decide(ctx, questions, state)
+		if err != nil {
+			return nil, err
+		}
+		if result.Fault != "" {
+			return nil, fmt.Errorf("the decision model answered with the fault %s", result.Fault)
+		}
+		return result.Answers, nil
+	}
 }

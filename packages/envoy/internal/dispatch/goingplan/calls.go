@@ -154,6 +154,9 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 	}
 	pattern, record, err := callTarget(ctx, lookups, operation, values)
 	nameValues(&shown, lookups, operation, pattern, record)
+	if err == nil && lookups.Was != nil {
+		shown.Was = lookups.Was(ctx, call)
+	}
 	return shown, err
 }
 
@@ -165,6 +168,9 @@ func nameValues(shown *Observation, lookups Lookups, operation goingapi.Operatio
 	segment := pattern[strings.LastIndex(pattern, "/")+1:]
 	name, placeholder := strings.CutPrefix(segment, "{")
 	called := lookups.Catalogue.CalledAt(pattern, item)
+	if operation.Own == goingapi.OwnAnswer {
+		called = lookups.Catalogue.QuotedAt(pattern, item)
+	}
 	if !placeholder || called == "" {
 		return
 	}
@@ -352,6 +358,15 @@ func checkCallVisibility(ctx context.Context, lookups Lookups, row Row) error {
 }
 
 func resolveCallCreates(row Row, created map[int]string) (Row, error) {
+	return rewriteCallRefs(row, func(index int) (string, error) {
+		if key := created[index]; key != "" {
+			return key, nil
+		}
+		return "", refusal("required change %d made no record", index)
+	})
+}
+
+func rewriteCallRefs(row Row, to func(int) (string, error)) (Row, error) {
 	call, err := parseCall(row.Arguments)
 	if err != nil {
 		return Row{}, err
@@ -362,10 +377,7 @@ func resolveCallCreates(row Row, created map[int]string) (Row, error) {
 		if !symbolic {
 			return value, nil
 		}
-		if key := created[index]; key != "" {
-			return key, nil
-		}
-		return nil, refusal("required change %d made no record", index)
+		return to(index)
 	}
 	segments := strings.Split(call.Path, "/")
 	for at, segment := range segments {
@@ -490,6 +502,30 @@ func sameCallSinceShown(row Row, now Observation, plan Plan, landings []Landing)
 		}
 	}
 	return row.Item == now.Item && !now.Deleted
+}
+
+// CallChangedNothing says whether a call row's 2xx answer shows that its write changed nothing:
+// the route declares that each change it makes appends an event, the call did not only try its
+// change, and the answer's write_recipients is a complete record that names no event.
+func CallChangedNothing(lookups Lookups, row Row, answer json.RawMessage) bool {
+	call, err := parseCall(row.Arguments)
+	if err != nil {
+		return false
+	}
+	operation, _, err := callOperation(lookups, call)
+	if err != nil || !operation.Evented || call.Body[goingapi.TrialMember] == true {
+		return false
+	}
+	var written struct {
+		Recipients *struct {
+			Known    bool              `json:"known"`
+			EventIDs []json.RawMessage `json:"event_ids"`
+		} `json:"write_recipients"`
+	}
+	if json.Unmarshal(answer, &written) != nil || written.Recipients == nil {
+		return false
+	}
+	return written.Recipients.Known && written.Recipients.EventIDs != nil && len(written.Recipients.EventIDs) == 0
 }
 
 // CallEffect is what a call row's landing records: the record it made where it made one, the
@@ -676,10 +712,10 @@ type Sight struct {
 // call row from them and read nothing.
 type Sights map[string]Sight
 
-// See reads, as the person, the record of each call row given, through lookups that hold no
-// sights.
+// See reads, as the person, the record of each call row given, and not its Was, through lookups
+// that hold no sights.
 func (s Sights) See(ctx context.Context, lookups Lookups, rows ...Row) {
-	lookups.Sights = nil
+	lookups.Sights, lookups.Was = nil, nil
 	for _, row := range rows {
 		if _, _, _, kept := keptCall(lookups, row); kept || !IsCall(row.Tool) {
 			continue

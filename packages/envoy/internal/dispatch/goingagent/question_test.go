@@ -1,11 +1,13 @@
 package goingagent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -173,6 +175,91 @@ func TestARefusedReadIsASavedStepThatSaysWhyAndOnlyARefusalOfTheRunEndsIt(t *tes
 				t.Errorf("a read refused with %s saved the step %s", code, e.step.Note)
 			}
 		}
+	}
+}
+
+// TestAReadWhoseStepWouldPassTheStepLimitIsSavedAsTooLargeAndTheRunGoesOn: a read whose answer
+// makes the step that saves it, at the widest step number, one byte longer than a step's frame may
+// be (agentwire.RequestLimit of a step) is saved as a read that did not answer, TOO_LARGE with its
+// sentence, in a step the wire takes, and the answer goes on; one byte shorter, the read is saved
+// whole, in a step the wire takes.
+func TestAReadWhoseStepWouldPassTheStepLimitIsSavedAsTooLargeAndTheRunGoesOn(t *testing.T) {
+	t.Parallel()
+	const label = "Read the roster"
+	const path = "/api/v2/users?limit=200&offset=0"
+	limit := agentwire.RequestLimit(agentwire.CallStep)
+	frameOf := func(t *testing.T, step agentwire.StepRequest) int {
+		t.Helper()
+		body, err := json.Marshal(step)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame, err := json.Marshal(agentwire.Request{Version: agentwire.Version, Secret: make([]byte, agentwire.SecretSize), Call: agentwire.CallStep, Body: body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(frame)
+	}
+	read := func(t *testing.T, answer []byte) (question.Read, agentwire.StepRequest) {
+		t.Helper()
+		wire := &fakeWire{}
+		wire.answer = func(context.Context, agentwire.CallRequest) (agentwire.CallAnswer, error) {
+			return agentwire.CallAnswer{Status: 200, Body: answer}, nil
+		}
+		got, err := NewWork(&Agent{Wire: wire}, agentwire.ClaimedRun{ID: "run-large", LeaseToken: "lease-large"}).Question().Get(t.Context(), label, path)
+		if err != nil {
+			t.Fatalf("a read of %d bytes ended the answer with %v, want the answer to go on", len(answer), err)
+		}
+		seen := wire.seen()
+		tool := seen[len(seen)-1].step
+		if tool == nil || tool.Kind != agentwire.StepTool || tool.Note != label {
+			t.Fatalf("a read of %d bytes did %v, want a saved step of the read", len(answer), wire.said())
+		}
+		if sent := frameOf(t, *tool); sent > limit {
+			t.Errorf("a read of %d bytes was saved in a step of %d bytes, which the wire refuses past %d", len(answer), sent, limit)
+		}
+		return got, *tool
+	}
+	widest := func(t *testing.T, step agentwire.StepRequest, answer []byte) int {
+		t.Helper()
+		saved, err := agentwire.ReadSavedResult(step.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		step.Step = math.MaxInt
+		if step.Body, err = agentwire.SavedResultBody(saved.Tool, saved.Arguments, math.MaxInt, saved.Call, 200, answer, false); err != nil {
+			t.Fatal(err)
+		}
+		return frameOf(t, step)
+	}
+	_, small := read(t, []byte("x"))
+	room := limit - widest(t, small, []byte("x")) + 1
+
+	under := bytes.Repeat([]byte("x"), room-1)
+	got, step := read(t, under)
+	if frame := widest(t, step, under); frame != limit-1 {
+		t.Fatalf("the answer one byte under the limit makes a step of %d bytes at the widest step number, want %d", frame, limit-1)
+	}
+	saved, err := agentwire.ReadSavedResult(step.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Unread != "" || !bytes.Equal(got.Body, under) || !bytes.Equal(saved.Body, under) {
+		t.Errorf("a read one byte under the step limit answered unread %q with %d bytes and saved %d bytes, want the whole %d bytes read and saved",
+			got.Unread, len(got.Body), len(saved.Body), len(under))
+	}
+
+	over := bytes.Repeat([]byte("x"), room+1)
+	if frame := widest(t, step, over); frame != limit+1 {
+		t.Fatalf("the answer one byte over the limit makes a step of %d bytes at the widest step number, want %d", frame, limit+1)
+	}
+	got, step = read(t, over)
+	if saved, err = agentwire.ReadSavedResult(step.Body); err != nil {
+		t.Fatal(err)
+	}
+	if got.Unread != "its answer is too large to read" || len(got.Body) != 0 || !strings.Contains(string(saved.Body), `"code":"`+apicode.AgentTooLarge.FrameName()+`"`) {
+		t.Errorf("a read one byte over the step limit answered unread %q with %d bytes and saved %.200s, want a read that did not answer, saved as %s",
+			got.Unread, len(got.Body), saved.Body, apicode.AgentTooLarge.FrameName())
 	}
 }
 
@@ -399,12 +486,65 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 	}
 }
 
+func TestTheAnswerBesideAPlanThatAsksThePersonKnowsItsQuestion(t *testing.T) {
+	t.Parallel()
+	reads := map[string]string{
+		"/api/v2/projects?limit=200":       `{"items":[{"key":"DEMO","name":"Demo"}]}`,
+		"/api/v2/users?limit=200&offset=0": `{"items":[],"total":0}`,
+		"/api/v2/issues/DEMO-1":            `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
+		"/api/v2/projects/DEMO/labels":     `{"labels":["wontfix"]}`,
+	}
+	wire := &fakeWire{}
+	wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+		switch {
+		case request.Kind == agentwire.KindDecision:
+			yes := map[string]bool{"asks": true, "op:label_add": true, "add:DEMO-9:wontfix": true}
+			return agentwire.CallAnswer{Status: 200, Decision: decided(yes, map[string]string{"wants": question.LineDo}, request.Decision)}, nil
+		case request.Kind == agentwire.KindGrant && request.Prose:
+			return agentwire.CallAnswer{Status: 200, Bound: &agentwire.ProseBound{OutputTokens: 4000, Effort: "low"}}, nil
+		case readOf(request) != "":
+			if answer, known := reads[readOf(request)]; known {
+				return agentwire.CallAnswer{Status: 200, Body: []byte(answer)}, nil
+			}
+			return agentwire.CallAnswer{Status: 404, Body: []byte(`{"code":"NOT_FOUND"}`)}, nil
+		}
+		return agentwire.CallAnswer{Status: 200}, nil
+	}
+	writer := &boundWriter{written: changeplan.Written{Words: "DEMO-1 is about the export page."}}
+	run := agentwire.ClaimedRun{ID: "run-asks", LeaseToken: "lease-asks", Words: "what is DEMO-1 about, and label DEMO-9 wontfix", Person: "person@example.com",
+		Page: &agentwire.RunPage{Issue: "DEMO-1"}}
+	(&Agent{Wire: wire, Writer: writer}).Work(t.Context(), run)
+	var replies []string
+	for _, e := range wire.seen() {
+		for _, frame := range stepFrames(e.step) {
+			var reply struct{ Text string }
+			if frame.Name == replyFrame && json.Unmarshal(frame.Data, &reply) == nil {
+				replies = append(replies, reply.Text)
+			}
+		}
+	}
+	if len(replies) != 2 {
+		t.Fatalf("the run replied %q, want the answer and then the plan's question:\n%s", replies, strings.Join(wire.said(), "\n"))
+	}
+	asked := fmt.Sprintf("Dispatch asks the person this before it plans that change: %q.", replies[1])
+	if len(writer.inputs) != 1 || !strings.Contains(writer.inputs[0], asked) {
+		t.Fatalf("the writer had the inputs %q, want one that holds %q:\n%s", writer.inputs, asked, strings.Join(wire.said(), "\n"))
+	}
+}
+
+func stepFrames(step *agentwire.StepRequest) []agentwire.Frame {
+	if step == nil {
+		return nil
+	}
+	return step.Frames
+}
+
 func TestARunReadsItsFirstLineOnThePageItsWordsWereTypedOn(t *testing.T) {
 	t.Parallel()
 	w := &Work{a: &Agent{Wire: &fakeWire{}}, run: agentwire.ClaimedRun{ID: "run-page", LeaseToken: "lease-page", Person: "person@example.com",
 		Words: "make highlights cover titles too, not just the body", Page: &agentwire.RunPage{Path: "/issues/DEMO-9/spec", Issue: "DEMO-9", Project: "DEMO"}}}
 	ask, _ := w.lineAsk()
-	if page, _ := ask.State["page"].(string); page != "the page /issues/DEMO-9/spec" {
+	if page, _ := ask.State["this_page"].(string); page != "the page /issues/DEMO-9/spec" {
 		t.Errorf("the run's first line read the page as %q; want the spec of DEMO-9 that the words were typed on, as the line route reads it", page)
 	}
 }

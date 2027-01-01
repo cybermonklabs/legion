@@ -71,8 +71,12 @@ func (s *Server) goingGrantAtCommit(run string) store.BeforeCommit {
 }
 
 func (s *Server) goingApprovalAtCommit(run string, plan int, login string) store.BeforeCommit {
+	grantStands := s.goingGrantAtCommit(run)
 	return func(ctx context.Context, tx pgx.Tx) error {
-		return s.goingApprovalStands(ctx, tx, run, plan, login, false, membershipNotEnded)
+		if err := s.goingApprovalStands(ctx, tx, run, plan, login, false, membershipNotEnded); err != nil {
+			return err
+		}
+		return grantStands(ctx, tx)
 	}
 }
 
@@ -262,6 +266,9 @@ func (a *AgentListener) carryOutCall(
 		return none, apirefusal.AgentError(agentCode, message, code.Name())
 	}
 	switch {
+	case answer.Status >= 200 && answer.Status < 300 && goingplan.CallChangedNothing(lookups, row, answer.Body):
+		landing.Answer = goingUnchangedAnswer(answer.Status)
+		return a.keepCallLanding(ctx, request, landing, "done")
 	case answer.Status >= 200 && answer.Status < 300:
 		effect, err := goingplan.CallEffect(lookups, row, answer.Status, answer.Body)
 		if err != nil {
@@ -286,8 +293,11 @@ func (a *AgentListener) carryOutCall(
 		return retry(apicode.AgentCallFailed, "the canonical route did not record the row's outcome")
 	}
 	told := GoingAnswerMessage(code, answer)
-	if call.IfMatch != "" && code == apicode.PreconditionFailed {
+	switch {
+	case call.IfMatch != "" && code == apicode.PreconditionFailed:
 		told = goingRowMovedWords
+	case code == apicode.DocumentVersionMoved:
+		told = goingDocumentMovedWords
 	}
 	if !named && answer.Status >= 500 {
 		code, told = try.refusal()

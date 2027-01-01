@@ -87,6 +87,8 @@ func GoingRowEventsForTest(ctx context.Context, s *Server, q store.Queryer, row 
 
 const GoingRowMovedWordsForTest = goingRowMovedWords
 
+const GoingDocumentMovedWordsForTest = goingDocumentMovedWords
+
 const GoingRowUnknownWordsForTest = goingRowUnknownWords
 
 var GoingRowWordsForTest = goingRowWords
@@ -135,6 +137,10 @@ var GoingEndReasonForTest = GoingEndReason
 type GoingGrantEndedForTest = GoingGrantEnded
 
 const GoingGrantSessionEndedForTest = goingGrantSessionEnded
+
+const GoingGrantMembershipEndedForTest = goingGrantMembershipEnded
+
+const GoingGrantTokenRevokedForTest = goingGrantTokenRevoked
 
 const GoingGrantSignInExpiredForTest = goingGrantSignInExpired
 
@@ -291,6 +297,8 @@ func GoingAgentResponseBodyForTest(v *goingAgentResponse) *bytes.Buffer { return
 const GoingBoundContinueForTest = goingBoundContinue
 
 const GoingGrantIAPForTest = goingGrantIAP
+
+const GoingGrantTokenForTest = goingGrantToken
 
 func GoingWorkerErrorForTest(call, run string, err error) *apirefusal.AgentRefusal {
 	return (&Server{}).GoingWorkerError(call, run, err)

@@ -3,6 +3,8 @@ import type { ChangePlan, PlanRow, UndoAnswer, UndoLine } from "./run-api";
 
 export const READING_AGAIN = "Dispatch is reading the plan again.";
 
+export const PRESSED_EARLY = "New changes came into view. Press Approve again.";
+
 export const APPROVAL_KEPT =
   "Your approval is kept. Dispatch makes the changes when changes are on again.";
 
@@ -14,8 +16,12 @@ export function ownFields(line: UndoLine | undefined): NonNullable<UndoLine["fie
   return (line?.fields ?? []).filter((field) => field.beside !== true);
 }
 
+export function madeChange(row: PlanRow): boolean {
+  return row.state === "done" && row.unchanged !== true;
+}
+
 export function reversalOf(row: PlanRow, plan: ChangePlan, undo: UndoAnswer | undefined): Reversal {
-  if (undo === undefined || row.state !== "done") return undefined;
+  if (undo === undefined || !madeChange(row)) return undefined;
   if (row.class === "send") return "kept";
   const fields = ownFields(
     (undo.lines ?? []).find((one) => one.plan === plan.plan && one.row === row.row)
@@ -33,9 +39,7 @@ export function undoStateOf(
   plan: ChangePlan,
   undo: UndoAnswer
 ): UndoState {
-  const reversals = rows
-    .filter((row) => row.state === "done")
-    .map((row) => reversalOf(row, plan, undo));
+  const reversals = rows.filter(madeChange).map((row) => reversalOf(row, plan, undo));
   const undone = reversals.filter((reversal) => reversal === "undone").length;
   if (undone > 0 || reversals.includes("part")) {
     return undone === reversals.length ? "all" : "part";
@@ -44,21 +48,28 @@ export function undoStateOf(
 }
 
 export function madeCounts(rows: readonly PlanRow[]): {
+  readonly already: number;
   readonly asked: number;
   readonly made: number;
 } {
+  const already = rows.filter((row) => row.state === "done" && row.unchanged === true).length;
   return {
-    asked: rows.filter(
-      (row) => row.state !== "waiting" && (row.state !== "skipped" || row.reason !== undefined)
-    ).length,
-    made: rows.filter((row) => row.state === "done").length,
+    already,
+    asked:
+      rows.filter(
+        (row) => row.state !== "waiting" && (row.state !== "skipped" || row.reason !== undefined)
+      ).length - already,
+    made: rows.filter(madeChange).length,
   };
 }
 
 function madeWords(rows: readonly PlanRow[]): string {
-  const { asked, made } = madeCounts(rows);
+  const { already, asked, made } = madeCounts(rows);
   const noun = asked === 1 ? "change" : "changes";
-  return made === asked ? `Made ${made} ${noun}` : `Made ${made} of ${asked} ${noun}`;
+  const words = made === asked ? `Made ${made} ${noun}` : `Made ${made} of ${asked} ${noun}`;
+  return already === 0
+    ? words
+    : `${words}. ${already} already ${already === 1 ? "was" : "were"} so`;
 }
 
 export function resultWords(plan: ChangePlan): string {
@@ -74,9 +85,7 @@ export function undoneWords(rows: readonly PlanRow[], plan: ChangePlan, undo: Un
     case "unread":
       return UNDO_UNREAD;
     case "part": {
-      const reversals = rows
-        .filter((row) => row.state === "done")
-        .map((row) => reversalOf(row, plan, undo));
+      const reversals = rows.filter(madeChange).map((row) => reversalOf(row, plan, undo));
       const whole = reversals.filter((reversal) => reversal === "undone").length;
       const some = reversals.filter((reversal) => reversal === "part").length;
       const all = reversals.length;
@@ -106,6 +115,9 @@ export function notMadeSentence(rows: readonly PlanRow[], plan: ChangePlan): str
   const failed = rows.filter((row) => row.state === "failed");
   if (failed.length === 0) return undefined;
   const named = failed.map((row) => partsText(rowView(row, plan, {}).sentence));
-  if (failed.length === 1) return `Not made: ${named[0]}. Ask for it again to try it.`;
-  return `Not made, ${failed.length} changes: ${named.join("; ")}. Ask for them again to try them.`;
+  const again = failed.every((row) => row.retry === true);
+  if (failed.length === 1) {
+    return `Not made: ${named[0]}.${again ? " Ask for it again to try it." : ""}`;
+  }
+  return `Not made, ${failed.length} changes: ${named.join("; ")}.${again ? " Ask for them again to try them." : ""}`;
 }

@@ -281,24 +281,27 @@ for (const [line, top] of [
   });
 }
 
-test("a line of file with hits leads with the new issue, and Do is the second line", async () => {
+const ASK_ROW = "search-option-ask";
+
+test("a line of file with hits leads with the new issue, then Ask, then Do", async () => {
   const bar = await barWithLine("file");
   try {
     await typeWords(bar, "Board: show the card count in each column header");
     await flush();
-    expect(rowIds().slice(0, 2)).toEqual([FILE_ROW, DO_ROW]);
+    expect(rowIds().slice(0, 3)).toEqual([FILE_ROW, ASK_ROW, DO_ROW]);
     expect(box().getAttribute("aria-activedescendant")).toBe(FILE_ROW);
   } finally {
     bar.restore();
   }
 });
 
-test("a line of do with hits leads with Do, and Enter runs Do", async () => {
+test("a line of do with hits leads with Do, Ask is the second line, and Enter runs Do", async () => {
   const bar = await barWithLine("do");
   try {
     await typeWords(bar, CHANGE_WORDS);
     await flush();
     expect(leadId()).toBe(DO_ROW);
+    expect(rowIds().slice(0, 2)).toEqual([DO_ROW, ASK_ROW]);
     expect(box().getAttribute("aria-activedescendant")).toBe(DO_ROW);
     await bar.user.keyboard("{Enter}");
     await flush();
@@ -346,15 +349,27 @@ for (const [line, top] of [
     try {
       await typeWords(bar, "Board: export the board as a CSV file");
       await flush();
-      expect(rowIds().slice(0, 2)).toEqual([top, FILE_ROW]);
+      const below = line === "do" ? [ASK_ROW, FILE_ROW] : [FILE_ROW];
+      expect(rowIds().slice(0, 1 + below.length)).toEqual([top, ...below]);
       expect(box().getAttribute("aria-activedescendant")).toBe(top);
       await bar.user.keyboard("{ArrowDown}");
-      expect(box().getAttribute("aria-activedescendant")).toBe(FILE_ROW);
+      expect(box().getAttribute("aria-activedescendant")).toBe(below[0]);
     } finally {
       bar.restore();
     }
   });
 }
+
+test("a line of ask puts File as a new issue right under Ask, above the hits", async () => {
+  const bar = await barWithLine("ask");
+  try {
+    await typeWords(bar, ASK_WORDS);
+    await flush();
+    expect(rowIds().slice(0, 3)).toEqual([ASK_ROW, FILE_ROW, HIT_ROW]);
+  } finally {
+    bar.restore();
+  }
+});
 
 test("words the server does not read as a new issue keep File below the hits", async () => {
   const bar = openBar({ asks: true, hits: [...tenHits] });

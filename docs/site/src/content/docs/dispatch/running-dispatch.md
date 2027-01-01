@@ -515,11 +515,17 @@ The full list of settings is in [Configuration](/legion/dispatch/reference/confi
 
 Dispatch stores command-bar runs separately from short answers.
 The creator reads a run with `GET /api/v2/going-runs/{id}` and stops it with `PUT /api/v2/going-runs/{id}/state` and the JSON body `{"state":"stopped"}`.
+The run ends stopped with the reason `STOPPED: its person stopped it`.
+When the person's next message replaces the run, the body is `{"state":"stopped","reason":"superseded"}` and the reason is `SUPERSEDED: its person's next message replaced it`.
 The stop releases the worker's lease before returning.
 While every project is public, each credential of the creator that holds the person scope can do so.
 Once a project is private, only the creator at their own sign-in and the personal token that asked the run can, and only while they see each project that the run, or a run that it continues, names.
 The token also loses its runs while its own list names a private project that the creator does not see, whatever each run names, because a reply can hold that project's words.
 Everybody else gets the answer for a missing run, because a run answers with all that the credential which started it may read, whichever project it was asked in.
+A follow-up with the words of the run it continues is a Continue.
+Where that run ended with approved changes that did not run, the Continue's plan is those changes, copied with no model call and read again; those whose outcome is unknown come first.
+The plan waits for a new approval, or for Auto-review in that mode.
+A second Continue of the same run, from any tab, answers the run the first one made, with status 200.
 To reconnect to a run's events, send `Last-Event-ID` on `GET /api/v2/going-runs/{id}/events`.
 
 The maintenance sweep removes a conversation seven days after its newest run starts.

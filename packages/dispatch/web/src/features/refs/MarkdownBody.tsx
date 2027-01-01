@@ -12,6 +12,7 @@ import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
+import { AgoWords } from "./dispatch-time";
 import { ItemChip } from "./ItemChip";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
 import { paintAgentInlineMarkdown, paintInlineMarkdown } from "./paint-inline-markdown";
@@ -25,7 +26,7 @@ import { buildDispatchReference, buildReferencePath } from "./routes";
 import { drawTaskCheckboxes } from "./task-checkboxes";
 import { drawnTree, type TaskCommentScope } from "./task-comments";
 import { isSessionMessage, type TextSource } from "./text-references";
-import { TIME_LINK_ATTRIBUTE, timeLinkIssue } from "./time-link";
+import { TIME_AGO_ATTRIBUTE, TIME_LINK_ATTRIBUTE, timeLinkIssue } from "./time-link";
 import { UnfurlRead } from "./Unfurl";
 import {
   ATTACH_BATCH,
@@ -255,6 +256,26 @@ function timeLinkAnchors(element: HTMLElement): ReferenceAnchor[] {
   return anchors;
 }
 
+interface AgoTime {
+  readonly at: string;
+  readonly host: HTMLElement;
+}
+
+const NO_AGO_TIMES: readonly AgoTime[] = [];
+
+function agoTimes(element: HTMLElement): readonly AgoTime[] {
+  const times: AgoTime[] = [];
+  for (const time of element.querySelectorAll<HTMLElement>(`time[${TIME_AGO_ATTRIBUTE}]`)) {
+    const at = time.getAttribute("datetime");
+    if (at === null || timeLinkIssue(time.textContent?.trim() ?? "") !== undefined) {
+      continue;
+    }
+    time.replaceChildren();
+    times.push({ at, host: time });
+  }
+  return times.length === 0 ? NO_AGO_TIMES : times;
+}
+
 function inBodyOrder(first: ReferenceAnchor, second: ReferenceAnchor): number {
   return first.anchor.compareDocumentPosition(second.anchor) & Node.DOCUMENT_POSITION_FOLLOWING
     ? -1
@@ -350,7 +371,9 @@ function PaintedBody({
   const gathered = useReadsTogether() !== undefined;
   const drawChips = chips && hostLinksReferences(host);
   const [chipAnchors, setChipAnchors] = useState<readonly IssueChip[]>(NO_CHIPS);
+  const [agoAnchors, setAgoAnchors] = useState<readonly AgoTime[]>(NO_AGO_TIMES);
   const takeIssueLinks = useCallback<TransformReferenceAnchors>((element, anchors) => {
+    setAgoAnchors(agoTimes(element));
     const timed = timeLinkAnchors(element);
     const links = timed.length === 0 ? anchors : [...anchors, ...timed].sort(inBodyOrder);
     const chipped = new Set<string>();
@@ -409,9 +432,14 @@ function PaintedBody({
   );
   useHoldReadsTogether(drawnReferences !== references);
   const chipPortals = drawChips
-    ? chipAnchors.map(({ anchor, hover, issue, key, titled }) =>
-        createPortal(<ItemChip hover={hover} issue={issue} titled={titled} />, anchor, key)
-      )
+    ? [
+        ...chipAnchors.map(({ anchor, hover, issue, key, titled }) =>
+          createPortal(<ItemChip hover={hover} issue={issue} titled={titled} />, anchor, key)
+        ),
+        ...agoAnchors.map(({ at, host }, index) =>
+          createPortal(<AgoWords at={at} />, host, `ago:${index}:${at}`)
+        ),
+      ]
     : null;
   useNamedScrollers(blockRoot, { enabled: namesScrollers && !inline });
   const links = (

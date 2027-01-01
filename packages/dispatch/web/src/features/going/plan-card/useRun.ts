@@ -2,9 +2,10 @@ import { onlineManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import { ApiError, isRefusal } from "../../../api/client";
+import { askSignInAgain } from "../../../api/query-client";
 import type { GoingBlockData } from "../../../api/types";
 import { useWrites } from "../../writes/write-store";
-import { type EndWords, endWords, failureWords, reasonCode } from "../run-states";
+import { type EndWords, endWords, failureWords, reasonCode, signInEnded } from "../run-states";
 import type { ValueEdits } from "./call-values";
 import type { RunBusy, RunPhase } from "./PlanCard";
 import {
@@ -20,6 +21,7 @@ import {
   type Ticks,
 } from "./plan-review";
 import type { RowEdits } from "./plan-rows";
+import { resultWords } from "./result-words";
 import {
   type ChangePlan,
   type ChangeRun,
@@ -30,6 +32,7 @@ import {
   reviewChangePlan,
   runEnded,
   runGone,
+  signInLost,
   stopChangeRun,
   type UndoAnswer,
   type UndoLine,
@@ -63,6 +66,7 @@ export interface RunLocal {
   readonly busy: RunBusy | undefined;
   readonly id: string | undefined;
   readonly note: string | undefined;
+  readonly reconnecting: boolean;
   readonly reply: string | undefined;
   readonly running: readonly RunningStep[];
   readonly steps: readonly RunStep[];
@@ -76,6 +80,26 @@ export interface RunLocal {
   readonly writing: string | undefined;
 }
 
+const ENDED_PRESS = "dispatch.going.signInEnded.";
+
+function endedPress(id: string | undefined): string | undefined {
+  if (id === undefined) return undefined;
+  try {
+    return sessionStorage.getItem(`${ENDED_PRESS}${id}`) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function keepEndedPress(id: string, words: string | undefined): void {
+  try {
+    if (words === undefined) sessionStorage.removeItem(`${ENDED_PRESS}${id}`);
+    else sessionStorage.setItem(`${ENDED_PRESS}${id}`, words);
+  } catch {
+    return;
+  }
+}
+
 function freshLocal(id: string | undefined): RunLocal {
   return {
     answer: undefined,
@@ -83,7 +107,8 @@ function freshLocal(id: string | undefined): RunLocal {
     blocks: [],
     busy: undefined,
     id,
-    note: undefined,
+    note: endedPress(id),
+    reconnecting: false,
     reply: undefined,
     running: [],
     steps: [],
@@ -97,6 +122,8 @@ function freshLocal(id: string | undefined): RunLocal {
 
 export const PLAN_READ_MS = 600;
 
+const EARLY_SHOWN_MS = 4_000;
+
 export const LANDING_READ_MS = 1000;
 
 const NEEDS_SIGN_IN = "RUN_NEEDS_PERSON_CREDENTIAL";
@@ -107,6 +134,7 @@ export const BOUND_CODES: Readonly<Record<string, true>> = {
   MODEL_CALL_TIME: true,
   MODEL_CONTENT_FILTER: true,
   OUTPUT_TOKEN_BUDGET: true,
+  TIME_BUDGET: true,
 };
 
 const NOTHING_CHANGED: ReadonlySet<number> = new Set();
@@ -130,6 +158,10 @@ export function errorWords(error: unknown, whenSilent: string): string {
 
 const LOST_WORDS = "Lost the connection to Dispatch. Trying again…";
 
+export const RECONNECTING_WORDS = "Reconnecting…";
+
+const RECONNECT_SAID_MS = 2000;
+
 const BUSY_STATUSES: ReadonlySet<number> = new Set([429, 503]);
 
 function readFailedWords(error: unknown): string {
@@ -142,6 +174,7 @@ function readFailedWords(error: unknown): string {
 export type StuckWay = "leave" | "new";
 
 interface Refusal {
+  readonly ended: string;
   readonly ownWords: boolean;
   readonly signIn: { readonly way: StuckWay; readonly words: string } | undefined;
   readonly silent: string;
@@ -149,6 +182,8 @@ interface Refusal {
 }
 
 const APPROVAL: Refusal = {
+  ended:
+    "Your approval was not saved because your sign-in had ended. Nothing was changed. Approve again.",
   ownWords: true,
   signIn: {
     way: "new",
@@ -161,17 +196,20 @@ const APPROVAL: Refusal = {
 };
 
 const REJECTION: Refusal = {
+  ended:
+    "Your discard was not saved because your sign-in had ended. Nothing was changed. Discard again.",
   ownWords: false,
   signIn: {
     way: "leave",
     words:
-      "This plan can no longer be rejected with your present sign-in. Leave this run and nothing changes.",
+      "This plan can no longer be discarded with your present sign-in. Leave this run and nothing changes.",
   },
-  silent: "The rejection did not reach Dispatch.",
-  unanswered: "Dispatch did not answer the rejection. Reject again.",
+  silent: "The discard did not reach Dispatch.",
+  unanswered: "Dispatch did not answer the discard. Discard again.",
 };
 
 const UNDO: Refusal = {
+  ended: "Your undo was not saved because your sign-in had ended. Nothing was undone. Undo again.",
   ownWords: false,
   signIn: undefined,
   silent: "The undo did not reach Dispatch.",
@@ -233,7 +271,7 @@ export function phaseOf(run: ChangeRun | undefined): Phase {
             BOUND_CODES[code] === true ? "stopped_bound" : "stopped_person",
             reason,
             run.level,
-            ""
+            plan !== undefined && signInEnded(reason) ? resultWords(plan) : ""
           );
   const failure =
     own && !made && ending !== undefined
@@ -268,7 +306,11 @@ function changedOf(plan: ChangePlan | undefined, approved: ChangePlan | undefine
   const returned = rows.some((row) => row.state === "approved")
     ? rows.filter((row) => row.state === "waiting").map((row) => row.row)
     : [];
-  return returned.length === 0 ? moved : new Set([...moved, ...returned]);
+  const carried = rows
+    .filter((row) => row.state === "waiting" && row.changed_since_approval === true)
+    .map((row) => row.row);
+  const more = [...returned, ...carried];
+  return more.length === 0 ? moved : new Set([...moved, ...more]);
 }
 
 function lineKey(line: UndoLine): string {
@@ -287,6 +329,7 @@ export function undoShown(
 }
 
 export interface Ended {
+  readonly replaced: boolean;
   readonly undoable: boolean;
 }
 
@@ -307,6 +350,7 @@ export interface Run extends Phase {
   readonly notKept: readonly NotKept[];
   readonly patch: (change: (current: RunLocal) => Partial<RunLocal>) => void;
   readonly plan: ChangePlan | undefined;
+  readonly pressedEarly: boolean;
   readonly readable: boolean;
   readonly reject: () => void;
   readonly reply: string | undefined;
@@ -417,6 +461,12 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     };
     const update = (change: (current: RunLocal) => Partial<RunLocal>) =>
       setLocal((current) => (current.id === id ? { ...current, ...change(current) } : current));
+    let slow: ReturnType<typeof setTimeout> | undefined;
+    let said = false;
+    const sayReconnecting = (now: boolean) => {
+      said = now;
+      update(() => ({ reconnecting: now }));
+    };
     void followChangeRun(
       id,
       (event) => {
@@ -486,9 +536,18 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
         } catch (error) {
           return runGone(error);
         }
+      },
+      (away) => {
+        clearTimeout(slow);
+        if (away) slow = setTimeout(() => sayReconnecting(true), RECONNECT_SAID_MS);
+        else if (said) sayReconnecting(false);
       }
     ).catch(() => undefined);
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      clearTimeout(slow);
+      if (said) sayReconnecting(false);
+    };
   }, [id, queryClient, following]);
 
   const endedReply = run !== undefined && runEnded(run.state) ? (run.reply ?? "") : undefined;
@@ -560,14 +619,30 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     return () => clearTimeout(timer);
   }, [planKey, readFrom]);
   const readable = planKey !== undefined && readKey === planKey;
+  const [early, setEarly] = useState<{ readonly key: string } | undefined>(undefined);
+  useEffect(() => {
+    if (early === undefined) return;
+    const timer = setTimeout(() => setEarly(undefined), EARLY_SHOWN_MS);
+    return () => clearTimeout(timer);
+  }, [early]);
 
   const failedWith = (forId: string, refusal: Refusal) => (error: unknown) => {
+    if (signInLost(error)) {
+      keepEndedPress(forId, refusal.ended);
+      void askSignInAgain(queryClient);
+      patchOf(forId, () => ({ busy: undefined, note: refusal.ended }));
+      return;
+    }
     patchOf(forId, () => ({ busy: undefined, note: refusalWords(error, refusal) }));
     reread();
   };
 
+  const pressed = (forId: string) => {
+    keepEndedPress(forId, undefined);
+  };
+
   const reviewFailed = (forId: string, sent: ChangePlan, refusal: Refusal) => (error: unknown) => {
-    if (!planMovedOn(error)) {
+    if (signInLost(error) || !planMovedOn(error)) {
       failedWith(forId, refusal)(error);
       return;
     }
@@ -603,8 +678,13 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
   const approve = () => {
     if (id === undefined || plan?.state !== "waiting" || local.busy !== undefined) return;
     if (approveHeld(rows, ticks, edits, values) !== undefined) return;
-    if (!readable) return;
+    if (!readable) {
+      if (planKey !== undefined) setEarly({ key: planKey });
+      return;
+    }
+    setEarly(undefined);
     const shownPlan = plan;
+    pressed(id);
     patchOf(id, () => ({
       approved: shownPlan,
       busy: "approve",
@@ -650,6 +730,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
   const reject = () => {
     if (id === undefined || plan?.state !== "waiting" || local.busy !== undefined) return;
     const shownPlan = plan;
+    pressed(id);
     patchOf(id, () => ({ busy: "reject", note: undefined, stuck: undefined }));
     reviewChangePlan(writes, id, {
       decision: "reject",
@@ -666,6 +747,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
 
   const undoRun = () => {
     if (id === undefined || local.busy !== undefined) return;
+    pressed(id);
     patchOf(id, () => ({ busy: "undo", note: undefined }));
     undoChangeRun(writes, id).then(
       (answer) => {
@@ -680,15 +762,16 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
   };
 
   const endBeforeNext = (): Promise<Ended | undefined> => {
-    if (id === undefined) return Promise.resolve({ undoable: false });
+    if (id === undefined) return Promise.resolve({ replaced: false, undoable: false });
     const forId = id;
     patchOf(forId, () => ({ busy: "follow", note: undefined }));
-    if (gone) return Promise.resolve({ undoable: false });
-    if (phase.ended) return Promise.resolve({ undoable: run?.undoable === true });
+    if (gone) return Promise.resolve({ replaced: false, undoable: false });
+    if (phase.ended) return Promise.resolve({ replaced: false, undoable: run?.undoable === true });
     const readEnded = (ended: ChangeRun | undefined): Ended => ({
+      replaced: ended?.state === "stopped" && ended.undoable !== true,
       undoable: ended?.undoable === true,
     });
-    return stopChangeRun(forId, login).then(readEnded, (error: unknown) => {
+    return stopChangeRun(forId, login, "superseded").then(readEnded, (error: unknown) => {
       patchOf(forId, () => ({
         busy: undefined,
         note: errorWords(error, "Dispatch could not end the change before the next one."),
@@ -724,6 +807,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
       if (id !== undefined) patchOf(id, change);
     },
     plan,
+    pressedEarly: early !== undefined && early.key === planKey,
     readable,
     reading,
     reject,

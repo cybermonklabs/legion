@@ -326,9 +326,12 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	rows, err := a.pendingGoingRows(ctx, caller, run.ID)
 	if err != nil {
 		var refusal *apirefusal.AgentRefusal
+		var ended GoingGrantEnded
 		switch {
 		case errors.Is(err, identity.ErrSignInUnavailable):
 			refusal = GoingAgentRefusal(apicode.AgentSignInUnavailable, "the server could not confirm the reviewer's sign-in")
+		case errors.As(err, &ended):
+			refusal = apirefusal.AgentError(apicode.AgentGrantEnded, ended.Error(), ended.Reason)
 		case GoingApprovalDenied(err):
 			refusal = GoingAgentRefusal(apicode.AgentCallRefused, "the approved plan is no longer available to its owner")
 		default:
@@ -544,6 +547,7 @@ var GoingEndWords = map[string]string{
 	apicode.AgentCallRefused.FrameName():      "Dispatch refused a call this run made",
 	apicode.AgentGrantEnded.FrameName():       "this run no longer holds the credential it acts with",
 	apicode.AgentWriteNotApproved.FrameName(): "a change this run would write is no longer approved",
+	apicode.AgentTooLarge.FrameName():         "a call of this run was too large to send or to answer",
 	goingModelCallTime:                        "the model did not answer in time",
 	goingModelRefused:                         "the model refused to plan this change",
 	goingModelContentFilter:                   "the model's content filter stopped this change",

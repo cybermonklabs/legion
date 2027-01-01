@@ -265,10 +265,10 @@ test("a plan rejected after a row was made shows what was made, and Undo", async
   });
   try {
     await planSeen(bar, changePlan(rows, { version: "v2" }));
-    await bar.user.click(screen.getByRole("button", { name: "Reject" }));
+    await bar.user.click(screen.getByRole("button", { name: "Discard" }));
     await flush();
     expect(runView().textContent).not.toContain("Nothing changed");
-    expect(planFoot().textContent).toContain("Made 1 change. You rejected the rest.");
+    expect(planFoot().textContent).toContain("Made 1 change. You discarded the rest.");
     expect(within(planFoot()).getByRole("button", { name: "Undo" })).toBeTruthy();
     expect(planRowElement(1).getAttribute("data-plan-mark")).toBe("rejected");
   } finally {
@@ -295,7 +295,9 @@ test("an approval refused for the sign-in shows Dispatch's own sentence, and Sta
     expect(screen.queryByRole("button", { name: "Leave this run" })).toBeNull();
     await bar.user.click(screen.getByRole("button", { name: "Start over" }));
     await flush();
-    expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/state")).toEqual([{ state: "stopped" }]);
+    expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/state")).toEqual([
+      { reason: "superseded", state: "stopped" },
+    ]);
     expect(
       bar.sent
         .filter((one) => one.method === "POST" && one.path === "/api/v2/going-runs")
@@ -347,10 +349,10 @@ test("a rejection refused for the sign-in says what to do, and Leave this run go
   });
   try {
     await planSeen(bar);
-    await bar.user.click(screen.getByRole("button", { name: "Reject" }));
+    await bar.user.click(screen.getByRole("button", { name: "Discard" }));
     await flush();
     expect(runView().textContent).toContain(
-      "This plan can no longer be rejected with your present sign-in. Leave this run and nothing changes."
+      "This plan can no longer be discarded with your present sign-in. Leave this run and nothing changes."
     );
     await bar.user.click(screen.getByRole("button", { name: "Leave this run" }));
     await flush();
@@ -473,7 +475,7 @@ test("an approval's late answer does not replace a newer version of the plan tha
       plan: changePlan(threeRows.slice(0, 2), { version: "v2" }),
     });
     await give(bar, "run-1", "plan", { plan: 1, state: "waiting" });
-    expect(runView().textContent).toContain("Plan2 changes");
+    expect(runView().textContent).toContain("Approve 2 changes");
     bar.readFault.current = new TypeError("Failed to fetch");
     await act(async () =>
       late.resolve(
@@ -484,7 +486,7 @@ test("an approval's late answer does not replace a newer version of the plan tha
       )
     );
     await flush();
-    expect(runView().textContent).toContain("Plan2 changes");
+    expect(runView().textContent).toContain("Approve 2 changes");
     expect(runView().textContent).not.toContain("Making the changes…");
   } finally {
     bar.restore();
@@ -553,7 +555,7 @@ test("Leave this run takes the run's line away", async () => {
   });
   try {
     await planSeen(bar);
-    await bar.user.click(screen.getByRole("button", { name: "Reject" }));
+    await bar.user.click(screen.getByRole("button", { name: "Discard" }));
     await flush();
     await bar.user.click(screen.getByRole("button", { name: "Leave this run" }));
     await flush();
@@ -619,6 +621,28 @@ test("ticks and titles are closed while an approval is on its way", async () => 
     expect(title.value).toBe("Parse footnotes");
   } finally {
     held.resolve();
+    bar.restore();
+  }
+});
+
+test("a row a Continue carried says what became of it: it may have been made, or it changed since its approval", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(
+      bar,
+      changePlan([
+        planRow(0, { outcome_unknown: true }),
+        planRow(1, { changed_since_approval: true }),
+        planRow(2),
+      ])
+    );
+    await tick(700, 100);
+    expect(planRowElement(0).textContent).toContain("May have been made");
+    expect(planRowElement(1).textContent).toContain("Changed since the plan");
+    expect(planRowElement(1).textContent).not.toContain("May have been made");
+    expect(planRowElement(2).textContent).not.toContain("May have been made");
+    expect(planRowElement(2).textContent).not.toContain("Changed since the plan");
+  } finally {
     bar.restore();
   }
 });

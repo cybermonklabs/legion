@@ -53,6 +53,7 @@ import { lineSavesAnswered, unsentLines } from "./features/conversation-tree/kep
 import { useConversationHere } from "./features/conversation-tree/tree-here";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { HISTORY_PATH } from "./features/going/history/history-route";
+import { openGoingRun } from "./features/going/open-ask";
 import { GoingOnPage } from "./features/going/page/GoingOnPage";
 import { usePanelCovers } from "./features/going/panel/panel-covers";
 import {
@@ -831,7 +832,10 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       inEditable: true,
       keys: "$mod+k",
       label: "Search and actions",
-      run: () => setBarOpen(true),
+      run: () => {
+        openGoingRun();
+        setBarOpen(true);
+      },
     },
     {
       effect: "moves the reader",

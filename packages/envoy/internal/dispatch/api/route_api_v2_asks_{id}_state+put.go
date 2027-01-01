@@ -93,6 +93,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 				{Value: "resolved", Example: "the question about the budget is settled now", Row: "Resolve"}, {Value: "retracted", Example: "take back my question about the launch date", Row: "Withdraw"},
 			},
 			Words: map[string]string{"text": "answer"},
+			Copied: goingapi.Copied{Read: "GET /asks/{id}", Members: map[string]string{"expected_edited_at": "edited_at", "expected_answer_at": "answer.at"},
+				Options: "selected", Labels: "options.label", Rest: "text"},
 		},
 	}
 })

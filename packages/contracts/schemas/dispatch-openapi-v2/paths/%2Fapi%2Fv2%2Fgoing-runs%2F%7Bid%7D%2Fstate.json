@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Set state to stopped on the caller's run and release its lease. An ended run is returned unchanged. A repeat under the same Idempotency-Key answers the run as the caller reads it now.",
+    "description": "Set state to stopped on the caller's run and release its lease. Omit reason or use stopped for Stop. Use superseded when the person's next message replaces the run. An ended run is returned unchanged. A repeat under the same Idempotency-Key answers the run as the caller reads it now.",
     "operationId": "putApiV2GoingRunsByIdState",
     "parameters": [
       {
@@ -180,6 +180,7 @@
       "GOING_RUN_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
+      "INVALID_BODY": 400,
       "INVALID_JSON": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,

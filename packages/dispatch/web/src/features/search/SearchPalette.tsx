@@ -23,7 +23,7 @@ import {
 import { useNavigate } from "react-router-dom";
 
 import { goingCapabilityQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
-import type { Project, SearchResult } from "../../api/types";
+import type { Project, SearchOperator, SearchResult } from "../../api/types";
 import type { FilterTriggerProps } from "../../components/list/ControlRow";
 import { StatusBadge, StatusGlyph } from "../../components/list/status";
 import { statusTone } from "../../components/list/status-glyph";
@@ -55,7 +55,9 @@ import { NO_MODEL_WORDS } from "../going/answer-status";
 import { HISTORY_PATH } from "../going/history/history-route";
 import { askInPanel, keepAtSide } from "../going/panel/panel-store";
 import { StepWords } from "../going/plan-card/DoRow";
+import { NewReply } from "../going/plan-card/NewReply";
 import { Spinner } from "../going/plan-card/plan-parts";
+import { QueuedWords } from "../going/plan-card/QueuedWords";
 import { RunHead } from "../going/plan-card/RunHead";
 import { loadRunView, useRunView } from "../going/plan-card/run-view-store";
 import { ASK_OPTION_ID, DO_OPTION_ID, usePlanBar } from "../going/plan-card/usePlanBar";
@@ -126,7 +128,10 @@ function boxPlaceholder(asks: boolean, changes: boolean): string {
   return changes ? "Search or say what to change…" : "Search…";
 }
 const NEXT_STEP_ID = "search-next-step";
-const OPERATOR_WORDS = /"|(?:^|\s)-\S|\sOR\s/u;
+const SECOND_ROW_NAMES: Readonly<Record<string, string>> = {
+  [ASK_OPTION_ID]: "Ask",
+  [NEW_ISSUE_OPTION_ID]: "New issue",
+};
 const ISSUE_KEY_LEAD = /^([A-Z][A-Z0-9]*-[1-9][0-9]*) (.+)$/u;
 const BAND = `flex min-w-0 items-center border-y px-3 py-1 text-xs font-semibold first:border-t-0 ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnSurfaceMuted}`;
 
@@ -575,10 +580,12 @@ type FilterListName = "author" | "project" | "status";
 function useSearchNarrowing({
   filters,
   onFilters,
+  operators,
   projects,
 }: {
   filters: SearchBarFilters;
   onFilters: (filters: SearchBarFilters) => void;
+  operators: readonly SearchOperator[];
   projects: UseQueryResult<Project[]>;
 }): FilterTriggerProps {
   const projectList = projects.data ?? emptyProjects;
@@ -643,6 +650,7 @@ function useSearchNarrowing({
             />
           </Field>
         ) : null}
+        <SearchOperators inUse={operators} />
       </>
     ),
   };
@@ -745,10 +753,10 @@ function PaletteDialog({
     waiting: waitingForQuery,
   } = useTieredSearch({ enabled: queryEnabled, request: narrowed, words: searchText });
   const projects = useQuery(projectsQuery());
-  const narrowing = useSearchNarrowing({ filters, onFilters: setFilters, projects });
   const results = search.data?.items ?? emptyResults;
   const broadened = search.data?.query?.broadened === true;
   const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
+  const narrowing = useSearchNarrowing({ filters, onFilters: setFilters, operators, projects });
   const degraded = search.data?.degraded;
   const lifted = exactHits(results, searchText);
   const groups = groupResults([...lifted, ...results.filter((result) => !lifted.includes(result))]);
@@ -842,13 +850,18 @@ function PaletteDialog({
       : changeBar.lead;
   const leadMarked = lead !== undefined && (fileLeads || changeBar.marked);
   const doRow = changeBar.lead?.line === "do" ? changeBar.lead : changeBar.foot;
+  const askRow = changeBar.lead?.line === "ask" ? changeBar.lead : changeBar.askBelow;
   const fileBelow = answered?.fileSecond === true && !fileLeads ? newIssue?.row : undefined;
-  const secondRows: readonly OfferRow[] =
-    fileLeads && doRow !== undefined
-      ? [doRow]
-      : leadMarked && fileBelow !== undefined
-        ? [fileBelow]
-        : [];
+  const fileRow = fileLeads ? undefined : newIssue?.row;
+  const secondRows: readonly OfferRow[] = (
+    !leadMarked
+      ? []
+      : fileLeads
+        ? [askRow, doRow]
+        : lead === askRow
+          ? [fileRow]
+          : [askRow, fileBelow]
+  ).filter((row): row is OfferRow => row !== undefined);
   const leadRows = lead === undefined ? [] : [lead];
   const footDoRows = [changeBar.lead, doRow].filter(
     (row, place, all): row is NonNullable<typeof row> =>
@@ -938,7 +951,9 @@ function PaletteDialog({
   const newIssueSection = offerSection(
     NEW_ISSUE_GROUP_ID,
     "New issue",
-    fileLeads || secondRows.length + fileAfterHit.length > 0 ? undefined : newIssue
+    fileLeads || fileAfterHit.length > 0 || secondRows.some((row) => row.id === NEW_ISSUE_OPTION_ID)
+      ? undefined
+      : newIssue
   );
   const moreActions: CommandSection = {
     id: MORE_ACTIONS_GROUP_ID,
@@ -1101,6 +1116,18 @@ function PaletteDialog({
     if (!opensRow && changeBar.onKeyDown(event)) {
       return;
     }
+    if (
+      event.key === "/" &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      searchText === "" &&
+      changeBar.box === undefined
+    ) {
+      event.preventDefault();
+      narrowing.onOpenChange?.(true);
+      return;
+    }
     if (event.key === "Escape" && stopAnswer.current?.()) {
       event.preventDefault();
       event.stopPropagation();
@@ -1190,8 +1217,6 @@ function PaletteDialog({
   const restRows = rows.length - leadRows.length;
   const runOpen = changeBar.box !== undefined;
   const listShown = listed && (rows.length > 0 || answer !== null);
-  const showOperators =
-    listed && !leadMarked && (operators.length > 0 || OPERATOR_WORDS.test(searchText));
   const hitsHead = hitGroups.every((group) => group.head.status !== undefined)
     ? "Issues"
     : "Issues and documents";
@@ -1280,7 +1305,7 @@ function PaletteDialog({
         <div
           aria-label="Search"
           aria-modal="true"
-          className={`pointer-events-auto flex h-full max-h-full w-full flex-col overflow-hidden rounded-b-lg border shadow-2xl md:h-auto md:max-w-180 md:rounded-lg ${card} ${borderDefault}`}
+          className={`pointer-events-auto flex h-full max-h-full w-full flex-col overflow-hidden rounded-b-lg border shadow-2xl md:max-w-180 md:rounded-lg ${runOpen ? "md:h-[80dvh]" : "md:h-auto"} ${card} ${borderDefault}`}
           ref={dialog.containerRef}
           role="dialog"
         >
@@ -1307,17 +1332,16 @@ function PaletteDialog({
           )}
           {runOpen ? null : boxBlock}
           {changeBar.view === undefined || runView === undefined ? null : (
-            <runView.RunView {...changeBar.view} />
+            <div className="relative flex min-h-0 flex-1 flex-col">
+              <runView.RunView {...changeBar.view} />
+              <NewReply onClick={changeBar.newReply} />
+            </div>
           )}
+          {changeBar.view === undefined ? null : <QueuedWords queued={changeBar.queued} />}
           {runOpen ? boxBlock : null}
           {changeBar.kept === undefined || runView === undefined ? null : (
             <runView.KeptRunLine {...changeBar.kept} />
           )}
-          {showOperators ? (
-            <div className="shrink-0">
-              <SearchOperators inUse={operators} />
-            </div>
-          ) : null}
           {answerAllowed && configured === false ? (
             <p className={barNoteClassName} data-testid="going-cannot-answer" role="status">
               {NO_MODEL_WORDS}
@@ -1354,7 +1378,7 @@ function PaletteDialog({
                 <div aria-label="Search results" id={RESULTS_ID} role="listbox">
                   {secondRows.map((row) => (
                     <fieldset
-                      aria-label={row === fileBelow ? "New issue" : "Change"}
+                      aria-label={SECOND_ROW_NAMES[row.id] ?? "Change"}
                       className="min-w-0"
                       key={row.id}
                     >

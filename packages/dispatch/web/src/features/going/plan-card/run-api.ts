@@ -13,7 +13,7 @@ import { ApiError, api, isRefusal, type WriteMethod, writeRequest } from "../../
 import { readEventStream, type StreamEvent } from "../../../api/event-stream";
 import type { GoingBlockData } from "../../../api/types";
 import { ACTION_BOUND_MS } from "../../../components/focus-place";
-import { WriteBoundError } from "../../writes/keyed-write";
+import { SignInEndedError, WriteBoundError } from "../../writes/keyed-write";
 import { type Attempt, plainWrite, type Writes } from "../../writes/write-store";
 import { goingBounds } from "../going-store";
 import type { ApprovalMode, RunLevel } from "../RunControls";
@@ -143,13 +143,18 @@ export function readChangeRun(id: string, signal?: AbortSignal): Promise<ChangeR
   );
 }
 
+export type StopReason = "superseded";
+
 export async function stopChangeRun(
   id: string,
-  login: string | undefined
+  login: string | undefined,
+  reason?: StopReason
 ): Promise<ChangeRun | undefined> {
+  const body =
+    reason === undefined ? { state: "stopped" as const } : { reason, state: "stopped" as const };
   const stop = (): Promise<ChangeRun> =>
     api.send(
-      writeRequest("put", "/api/v2/going-runs/{id}/state", { id }, { state: "stopped" }),
+      writeRequest("put", "/api/v2/going-runs/{id}/state", { id }, body),
       goingBounds(login)
     );
   let ended: ChangeRun;
@@ -183,7 +188,8 @@ function boundedPress<T>(
   writes: Writes,
   label: string,
   method: WriteMethod,
-  write: Attempt<T>
+  write: Attempt<T>,
+  signInEnds = false
 ): Promise<T | null> {
   return writes.run({
     detail: null,
@@ -193,6 +199,7 @@ function boundedPress<T>(
     label,
     method,
     presentation: "quiet",
+    signInEnds,
     write,
   });
 }
@@ -205,6 +212,10 @@ export function runGone(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404;
 }
 
+export function signInLost(error: unknown): boolean {
+  return error instanceof SignInEndedError;
+}
+
 export function reviewChangePlan(
   writes: Writes,
   id: string,
@@ -212,16 +223,21 @@ export function reviewChangePlan(
 ): Promise<ChangePlan | null> {
   return boundedPress(
     writes,
-    review.decision === "approve" ? "Approve the plan" : "Reject the plan",
+    review.decision === "approve" ? "Approve the plan" : "Discard the plan",
     "PUT",
     (bounds) =>
-      api.send(writeRequest("put", "/api/v2/going-runs/{id}/plan-review", { id }, review), bounds)
+      api.send(writeRequest("put", "/api/v2/going-runs/{id}/plan-review", { id }, review), bounds),
+    true
   );
 }
 
 export function undoChangeRun(writes: Writes, id: string): Promise<UndoAnswer | null> {
-  return boundedPress(writes, "Undo the changes", "PUT", (bounds) =>
-    api.send(writeRequest("put", "/api/v2/going-runs/{id}/reversal", { id }), bounds)
+  return boundedPress(
+    writes,
+    "Undo the changes",
+    "PUT",
+    (bounds) => api.send(writeRequest("put", "/api/v2/going-runs/{id}/reversal", { id }), bounds),
+    true
   );
 }
 
@@ -312,12 +328,19 @@ export async function followChangeRun(
   id: string,
   onEvent: (event: RunEvent) => void,
   signal: AbortSignal,
-  ended: () => Promise<boolean>
+  ended: () => Promise<boolean>,
+  onAway: (away: boolean) => void = () => undefined
 ): Promise<void> {
   const path = `/api/v2/going-runs/${encodeURIComponent(id)}/events`;
   let after: string | undefined;
   let fruitless = 0;
   let last = false;
+  let away = false;
+  const back = () => {
+    if (!away || signal.aborted) return;
+    away = false;
+    onAway(false);
+  };
   while (!signal.aborted) {
     const before = after;
     let finished = false;
@@ -325,6 +348,7 @@ export async function followChangeRun(
       path,
       (event) => {
         if (event.id !== undefined) after = event.id;
+        back();
         const read = runEvent(event);
         if (read === undefined) return;
         finished ||= read.kind === "end";
@@ -333,7 +357,14 @@ export async function followChangeRun(
       signal,
       after
     );
-    if (finished || signal.aborted || last) return;
+    if (finished || signal.aborted || last) {
+      back();
+      return;
+    }
+    if (!away) {
+      away = true;
+      onAway(true);
+    }
     if (await ended()) {
       last = true;
       continue;

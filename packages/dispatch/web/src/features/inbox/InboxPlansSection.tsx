@@ -8,11 +8,11 @@ import { useIsHuman } from "../../hooks/useIsHuman";
 import { compareTimestamps } from "../../lib/timestamps";
 import { commandBarWaitBorder, textPrimaryOnSurface } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
+import { planTitle } from "../going/plan-card/plan-rows";
 import { loadRunView, useRunView } from "../going/plan-card/run-view-store";
 import { restingModel } from "../going/plan-card/usePlanBar";
-import { useRun } from "../going/plan-card/useRun";
+import { useRun, useRunRead } from "../going/plan-card/useRun";
 import {
-  conversationPlaceWords,
   planSizeWords,
   type WaitingPlan,
   waitingPlansKey,
@@ -60,30 +60,31 @@ function WaitingPlanItem({
   readonly onToggle: () => void;
 }): ReactNode {
   const opener = useRef<HTMLButtonElement>(null);
-  const headline = waiting ? `The command bar waits for your approval: ${plan.title}` : plan.title;
+  const rows = useRunRead(plan.run).run?.plan?.rows ?? [];
+  const named = rows.length === 0 ? planSizeWords(plan) : planTitle(rows);
+  const said = ["Plan", named, ...(waiting ? [] : ["answered"]), `from ${plan.title}`];
   return (
     <article
-      aria-label={headline}
+      aria-label={said.join(" · ")}
       className={`rounded-xl border-l-4 px-4 pt-3 pb-3 shadow-sm ${card} ${commandBarWaitBorder}`}
       data-waiting-plan={plan.run}
     >
-      <p className={`text-xs font-semibold tracking-wide uppercase ${textMutedOnSurface}`}>
-        {waiting ? "Command bar · waits for you" : "Command bar · answered"}
-      </p>
-      {open ? null : (
-        <h3 className={`mt-1 text-sm break-words ${textPrimaryOnSurface}`}>{headline}</h3>
-      )}
-      <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
-        {planSizeWords(plan)}, {conversationPlaceWords(plan.context)} · <Timestamp at={plan.at} />
-      </p>
-      <div className="mt-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+        <h3 className={`min-w-0 flex-1 text-sm break-words ${textPrimaryOnSurface}`}>
+          <span className="font-semibold">Plan</span> · {named}
+          {waiting ? null : " · answered"}
+          <span className={textMutedOnSurface}>
+            {` · from ${plan.title} · `}
+            <Timestamp at={plan.at} />
+          </span>
+        </h3>
         <Button
           aria-expanded={open}
           onClick={onToggle}
           ref={opener}
           variant={open ? "secondary" : "primary"}
         >
-          {open ? "Close the plan" : "Open the plan"}
+          {open ? "Close the plan" : "Review"}
         </Button>
       </div>
       {open ? <OpenedPlan plan={plan} toBox={() => opener.current?.focus()} /> : null}

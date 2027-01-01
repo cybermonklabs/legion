@@ -130,7 +130,7 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 	if err != nil {
 		return line, false, err
 	}
-	if err := s.confirmGoingSignInOn(ctx, s.Deps.Store.Pool, signIn); err != nil {
+	if err := s.ConfirmGoingSignInOn(ctx, s.Deps.Store.Pool, signIn); err != nil {
 		return line, false, err
 	}
 	answer, code, passes, err := s.ServeGoingCallReversal(ctx, core.GoingBarCaller(person, true, id), call, fmt.Sprintf("going.%s.undo.%d.%d", id, l.Plan, l.Row), atCommit)
@@ -148,6 +148,11 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		for _, field := range effect.Fields {
 			line.Fields = append(line.Fields, keptGoingField(field, nil))
 		}
+	case answer.Status == http.StatusUnauthorized:
+		if err := s.ConfirmGoingSignInOn(ctx, s.Deps.Store.Pool, signIn); err != nil {
+			return line, false, err
+		}
+		return line, false, core.Errorf(apicode.NoIdentity, "%s", core.GoingAnswerMessage(code, answer))
 	case goingUndoRefusalPasses(answer.Status, code):
 		return line, false, core.Errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
 	case passes:
@@ -234,7 +239,7 @@ func (s *Server) keepCallReversal(ctx context.Context, id string, person model.A
 	if err := goingplan.KeepReversal(ctx, tx, id, l, line, reason); err != nil {
 		return err
 	}
-	if err := s.confirmGoingSignInOn(ctx, tx, signIn); err != nil {
+	if err := s.ConfirmGoingSignInOn(ctx, tx, signIn); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

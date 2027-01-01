@@ -64,7 +64,8 @@ async function readTheRunAgain(page: Page): Promise<void> {
       response.request().method() === "GET" &&
       /^\/api\/v2\/going-runs\/[^/]+$/u.test(new URL(response.url()).pathname)
   );
-  await openBar(page);
+  await pressOnceTheShellListens(page, "/");
+  await expect(bar(page), "the bar after /").toBeVisible();
   await closeBar(page);
   await read;
 }

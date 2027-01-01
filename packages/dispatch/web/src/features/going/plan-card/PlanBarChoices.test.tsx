@@ -12,6 +12,7 @@ import {
   runOf,
   runView,
   showPlan,
+  statusNow,
   threeRows,
   ticks,
   typeWords,
@@ -142,7 +143,7 @@ test("the newest words win over an old untick and an old title, and the bar says
     const said =
       "Not kept: you had unticked “Set the priority of ‘Export the board as CSV’ DEMO-15”; you had changed the title of the new issue “Parser” to “Parser v2”.";
     expect(runView().querySelector("[data-plan-carried]")?.textContent).toBe(said);
-    expect(within(runView()).getByRole("status").textContent).toContain(said);
+    expect(statusNow().textContent).toContain(said);
   } finally {
     bar.restore();
   }
@@ -173,6 +174,8 @@ test("an untick lives through a second correction typed while the first is plann
     await untickLast(bar);
     await say(bar, "and tell nobody");
     await say(bar, "and keep the old parent");
+    expect(started(bar)).toHaveLength(2);
+    await showPlan(bar, changePlan(threeRows, { run: "run-2" }), "run-2");
     expect(started(bar)).toHaveLength(3);
     await showPlan(bar, changePlan(threeRows, { run: "run-3" }), "run-3");
     expect(ticked()).toEqual(["true", "true", "false"]);

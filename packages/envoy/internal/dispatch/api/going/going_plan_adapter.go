@@ -98,14 +98,21 @@ func (s *Server) goingRunFor(ctx context.Context, run goingrun.Run, replies []st
 
 func (s *Server) readableGoingWords(ctx context.Context, caller model.Actor, reader *core.PlanBackend, run *goingrun.Run, replies []string,
 	plan *goingplan.Plan) (string, *goingplan.Plan, error) {
-	if reader.HidesNoWords() || len(replies) == 0 && plan == nil && run.StopReason == nil {
-		return strings.Join(replies, "\n\n"), plan, nil
+	if len(replies) == 0 && plan == nil && run.StopReason == nil {
+		return "", nil, nil
 	}
-	sights, err := s.GoingRunSights(ctx, caller, []string{run.ID})
+	sightsOf := s.GoingRunSights
+	if reader.HidesNoWords() {
+		sightsOf = s.ListedRunSights
+	}
+	sights, err := sightsOf(ctx, caller, []string{run.ID})
 	if err != nil {
 		return "", nil, err
 	}
 	sight, said := sights[run.ID], slices.Clone(replies)
+	if reader.HidesNoWords() && !sight.Hidden {
+		return strings.Join(replies, "\n\n"), plan, nil
+	}
 	if run.StopReason != nil {
 		said = append(said, *run.StopReason)
 	}

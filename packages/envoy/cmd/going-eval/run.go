@@ -128,7 +128,7 @@ func parseRunOptions(args []string) (runOptions, error) {
 	var o runOptions
 	flags := flag.NewFlagSet("run", flag.ContinueOnError)
 	flags.StringVar(&o.databaseURL, "database-url", "", "a Postgres server the eval makes its own databases on (postgres://...)")
-	flags.StringVar(&o.serverBin, "server-bin", "", "the Dispatch server binary to evaluate (go build ./cmd/dispatch)")
+	flags.StringVar(&o.serverBin, "server-bin", "", "the Dispatch server binary to evaluate, built with test hooks (go build -tags testhooks ./cmd/dispatch), which takes the clock offset that starts each try at the seed's now")
 	flags.StringVar(&o.out, "out", "", "the directory of the run's records; a run resumes from what it holds")
 	flags.StringVar(&o.only, "tasks", "", "task ids or kinds, separated by commas; empty runs every task of tasks.json")
 	flags.IntVar(&o.tries, "tries", eval.Tries, "tries of each task")
@@ -293,7 +293,8 @@ func (e *evalRun) models(checks map[string]answerCheck) error {
 	o := e.options
 	token := make([]byte, 16)
 	_, _ = rand.Read(token)
-	e.server = serverSettings{binary: o.serverBin, chatModel: o.chatModel, chatTokens: o.serverTokens(), agentToken: hex.EncodeToString(token)}
+	e.server = serverSettings{binary: o.serverBin, chatModel: o.chatModel, chatTokens: o.serverTokens(), agentToken: hex.EncodeToString(token),
+		clockStart: e.seed.Now}
 	upstream := o.chatEndpoint
 	var judgeModelOf agentloop.Model
 	switch o.models {

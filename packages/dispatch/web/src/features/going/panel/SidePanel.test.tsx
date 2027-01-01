@@ -116,6 +116,53 @@ test("a second question given to the panel while it shows the first opens the se
   }
 });
 
+test("words typed in the panel while its run works wait in a bubble and go when the run ends", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await followUp(shell, "and who owns it?");
+    const waiting = panel().querySelector<HTMLElement>("[data-queued-words]");
+    expect(waiting?.textContent).toContain("and who owns it?");
+    expect(waiting?.textContent).toContain("Sends when this run ends");
+    expect(runsStarted(shell)).toHaveLength(1);
+    await answered(shell, "run-1", "Two are open.");
+    await flush();
+    expect(runsStarted(shell)).toEqual([
+      expect.objectContaining({ words: ASKED }),
+      expect.objectContaining({ continues: "run-1", words: "and who owns it?" }),
+    ]);
+    expect(panel().querySelector("[data-queued-words]")).toBeNull();
+  } finally {
+    shell.restore();
+  }
+});
+
+test("an answer that ends in the panel while the person types in the bar's box leaves the focus in the bar", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await shell.user.click(searchBox());
+    expect(document.activeElement).toBe(searchBox());
+    await answered(shell, "run-1", "Two are open. Do you want the older one?");
+    expect(document.activeElement).toBe(searchBox());
+  } finally {
+    shell.restore();
+  }
+});
+
+test("an answer that ends in the panel while the focus is in the panel puts it in the panel's box", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    const view = within(panel()).getByTestId("plan-run");
+    act(() => view.focus());
+    await answered(shell, "run-1", "Two are open. Do you want the older one?");
+    expect(document.activeElement).toBe(panelBox());
+  } finally {
+    shell.restore();
+  }
+});
+
 test("the panel shows the answer with a link to the item it used", async () => {
   const shell = openShell();
   try {
@@ -585,6 +632,265 @@ test("a follow-up's answer that grows past the view's end keeps the new question
   }
 });
 
+function holdResizes(): { readonly grow: () => void; readonly restore: () => void } {
+  const watched: { readonly call: ResizeObserverCallback; readonly nodes: Set<Element> }[] = [];
+  const before = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    readonly #entry: { readonly call: ResizeObserverCallback; readonly nodes: Set<Element> };
+    constructor(call: ResizeObserverCallback) {
+      this.#entry = { call, nodes: new Set() };
+      watched.push(this.#entry);
+    }
+    observe(node: Element): void {
+      this.#entry.nodes.add(node);
+    }
+    unobserve(node: Element): void {
+      this.#entry.nodes.delete(node);
+    }
+    disconnect(): void {
+      this.#entry.nodes.clear();
+    }
+  } as unknown as typeof ResizeObserver;
+  return {
+    grow: () => {
+      for (const entry of watched) {
+        if (entry.nodes.size > 0) entry.call([], {} as ResizeObserver);
+      }
+    },
+    restore: () => {
+      globalThis.ResizeObserver = before;
+    },
+  };
+}
+
+test("an answer that grows with no new words, as its chips fill in, is still followed to its end", async () => {
+  const shell = openShell();
+  const resizes = holdResizes();
+  let reach = 300;
+  const scrolled = new WeakMap<Element, number>();
+  Object.defineProperty(HTMLDivElement.prototype, "scrollTop", {
+    configurable: true,
+    get(this: HTMLDivElement) {
+      return scrolled.get(this) ?? 0;
+    },
+    set(this: HTMLDivElement, value: number) {
+      scrolled.set(this, Math.max(0, Math.min(value, reach)));
+    },
+  });
+  const place = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const view = this.closest<HTMLElement>("[data-testid='plan-run']");
+    if (this.getAttribute("data-testid") === "plan-run") return rect(0, 600);
+    if (this.hasAttribute("data-plan-turn")) return rect(800 - (view?.scrollTop ?? 0), 40);
+    return rect(0, 0);
+  });
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    await give(shell, "run-2", "text", { text: "DEMO-10 waits longest: it has waited since May." });
+    const view = within(panel()).getByTestId("plan-run");
+    expect(view.scrollTop).toBe(300);
+    reach = 2000;
+    await act(async () => {
+      resizes.grow();
+    });
+    expect(view.scrollTop).toBe(800);
+  } finally {
+    place.mockRestore();
+    resizes.restore();
+    Reflect.deleteProperty(HTMLDivElement.prototype, "scrollTop");
+    shell.restore();
+  }
+});
+
+interface Resizable {
+  above: number;
+  high: number;
+  reach: number;
+  wide: number;
+}
+
+function resizableView(shape: Resizable): () => void {
+  const scrolled = new WeakMap<Element, number>();
+  Object.defineProperty(HTMLDivElement.prototype, "scrollTop", {
+    configurable: true,
+    get(this: HTMLDivElement) {
+      return scrolled.get(this) ?? 0;
+    },
+    set(this: HTMLDivElement, value: number) {
+      scrolled.set(this, Math.max(0, Math.min(value, shape.reach)));
+    },
+  });
+  const place = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const view = this.closest<HTMLElement>("[data-testid='plan-run']");
+    if (this.getAttribute("data-testid") === "plan-run") {
+      return { ...rect(0, shape.high), right: shape.wide, width: shape.wide };
+    }
+    if (this.hasAttribute("data-plan-turn")) return rect(shape.above - (view?.scrollTop ?? 0), 40);
+    return rect(0, 0);
+  });
+  return () => {
+    place.mockRestore();
+    Reflect.deleteProperty(HTMLDivElement.prototype, "scrollTop");
+  };
+}
+
+async function resize(view: HTMLElement, shape: Resizable, resizes: { grow: () => void }) {
+  shape.wide = 700;
+  shape.high = 900;
+  shape.above = 700;
+  shape.reach = 650;
+  view.scrollTop = Math.min(view.scrollTop, shape.reach);
+  await act(async () => {
+    view.dispatchEvent(new Event("scroll"));
+  });
+  await act(async () => {
+    resizes.grow();
+  });
+}
+
+test("a resize of the view while an answer streams is no scroll of the person's, so the view goes on following the new turn", async () => {
+  const shell = openShell();
+  const resizes = holdResizes();
+  const shape: Resizable = { above: 800, high: 600, reach: 2000, wide: 400 };
+  const restore = resizableView(shape);
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    const view = within(panel()).getByTestId("plan-run");
+    expect(view.scrollTop).toBe(800);
+    await give(shell, "run-2", "text", { text: "DEMO-10 waits longest" });
+    await resize(view, shape, resizes);
+    shape.reach = 2000;
+    await give(shell, "run-2", "text", { text: ": it has waited since May." });
+    await act(async () => {
+      resizes.grow();
+    });
+    expect(view.scrollTop).toBe(700);
+    expect(screen.queryByRole("button", { name: "New reply" })).toBeNull();
+  } finally {
+    restore();
+    resizes.restore();
+    shell.restore();
+  }
+});
+
+test("a resize after the person scrolled up does not start the follow again", async () => {
+  const shell = openShell();
+  const resizes = holdResizes();
+  const shape: Resizable = { above: 800, high: 600, reach: 2000, wide: 400 };
+  const restore = resizableView(shape);
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    const view = within(panel()).getByTestId("plan-run");
+    view.scrollTop = 200;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+    await resize(view, shape, resizes);
+    shape.reach = 2000;
+    await give(shell, "run-2", "text", { text: "DEMO-10 waits longest." });
+    await act(async () => {
+      resizes.grow();
+    });
+    expect(view.scrollTop).toBe(200);
+    expect(screen.getByRole("button", { name: "New reply" })).toBeTruthy();
+  } finally {
+    restore();
+    resizes.restore();
+    shell.restore();
+  }
+});
+
+test("a turn above that settles by a pixel or two as the follow-up starts does not stop the view following", async () => {
+  const shell = openShell();
+  const resizes = holdResizes();
+  let reach = 300;
+  let above = 800;
+  const scrolled = new WeakMap<Element, number>();
+  Object.defineProperty(HTMLDivElement.prototype, "scrollTop", {
+    configurable: true,
+    get(this: HTMLDivElement) {
+      return scrolled.get(this) ?? 0;
+    },
+    set(this: HTMLDivElement, value: number) {
+      scrolled.set(this, Math.max(0, Math.min(value, reach)));
+    },
+  });
+  const place = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const view = this.closest<HTMLElement>("[data-testid='plan-run']");
+    if (this.getAttribute("data-testid") === "plan-run") return rect(0, 600);
+    if (this.hasAttribute("data-plan-turn")) return rect(above - (view?.scrollTop ?? 0), 40);
+    return rect(0, 0);
+  });
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    const view = within(panel()).getByTestId("plan-run");
+    expect(view.scrollTop).toBe(300);
+    above = 802;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+    reach = 2000;
+    await act(async () => {
+      resizes.grow();
+    });
+    expect(view.scrollTop).toBe(802);
+    expect(screen.queryByRole("button", { name: "New reply" })).toBeNull();
+  } finally {
+    place.mockRestore();
+    resizes.restore();
+    Reflect.deleteProperty(HTMLDivElement.prototype, "scrollTop");
+    shell.restore();
+  }
+});
+
+test("new output while the person reads higher up shows New reply, which brings the newest turn back", async () => {
+  const shell = openShell();
+  const resizes = holdResizes();
+  const place = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const view = this.closest<HTMLElement>("[data-testid='plan-run']");
+    if (this.getAttribute("data-testid") === "plan-run") return rect(0, 600);
+    if (this.hasAttribute("data-plan-turn")) return rect(800 - (view?.scrollTop ?? 0), 40);
+    return rect(0, 0);
+  });
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    const view = within(panel()).getByTestId("plan-run");
+    expect(screen.queryByRole("button", { name: "New reply" })).toBeNull();
+    view.scrollTop = 200;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+    await act(async () => {
+      resizes.grow();
+    });
+    expect(view.scrollTop).toBe(200);
+    await shell.user.click(screen.getByRole("button", { name: "New reply" }));
+    expect(view.scrollTop).toBe(800);
+    expect(screen.queryByRole("button", { name: "New reply" })).toBeNull();
+  } finally {
+    place.mockRestore();
+    resizes.restore();
+    shell.restore();
+  }
+});
+
 test("a person who scrolls up while the answer grows keeps the place they scrolled to", async () => {
   const shell = openShell();
   const place = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
@@ -829,7 +1135,7 @@ test("the widened panel reads in one column of at most 48rem, its box under it, 
       within(panel()).getByRole("button", { name: "Widen to the whole page" })
     );
     await flush();
-    const column = within(panel()).getByTestId("plan-run").parentElement;
+    const column = within(panel()).getByTestId("plan-run").parentElement?.parentElement;
     expect(column?.className.split(/\s+/u)).toEqual(
       expect.arrayContaining(["mx-auto", "max-w-3xl"])
     );

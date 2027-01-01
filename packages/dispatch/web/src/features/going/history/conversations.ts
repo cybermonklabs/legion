@@ -44,11 +44,24 @@ export type ConversationState =
 export const STATE_WORDS: Readonly<Record<ConversationState, string>> = {
   done: "Done",
   failed: "Failed",
-  running: "Running",
+  running: "Working",
   stopped: "Stopped",
-  stopped_bound: "Stopped at its budget",
-  waits: "Waits for you",
+  stopped_bound: "Stopped",
+  waits: "Needs you",
 };
+
+export type DayGroup = "Today" | "Yesterday" | "This week" | "Earlier";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export function dayGroup(at: string, now: Date): DayGroup {
+  const today = new Date(now);
+  today.setHours(0, 0, 0, 0);
+  const when = new Date(at).getTime();
+  if (when >= today.getTime()) return "Today";
+  if (when >= today.getTime() - DAY_MS) return "Yesterday";
+  return when >= today.getTime() - 6 * DAY_MS ? "This week" : "Earlier";
+}
 
 export function conversationState(conversation: GoingConversation): ConversationState {
   const reason = conversation.stop_reason ?? "";

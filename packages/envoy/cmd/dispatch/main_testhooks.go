@@ -85,6 +85,21 @@ func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
 	built.TestHooks.SafeDelete = boot.SafeDeleteHooks
 	built.TestHooks.FrozenSearch = boot.GoingFrozenSearch
 	built.TestHooks.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
+	if boot.ClockOffset != 0 {
+		built.Clock = clock.Offset(clock.Real(), boot.ClockOffset)
+		slog.Warn("dispatch: this test process's clock reads the real time moved by its offset", "setting", clockOffsetSetting,
+			"offset", boot.ClockOffset.String(), "now", built.Clock.Now().UTC().Format(time.RFC3339))
+	}
+}
+
+// testHookAgentNow is the command bar agent's now under DISPATCH_TEST_CLOCK_OFFSET, the real time
+// moved by the offset its server was started with, or nil for the real time where none is set.
+func testHookAgentNow(env settingValues) func() time.Time {
+	var by time.Duration
+	if err := testHookClockOffset(env, &by); err != nil || by == 0 {
+		return nil
+	}
+	return clock.Offset(clock.Real(), by).Now
 }
 
 // processIDTestHook gives the forget hook this process's serving registration ID, by which each
