@@ -40,6 +40,20 @@ func (p AdmissionProducer) ownsName(name string) bool {
 	return p.App > 0 && p.Check != "" && name == p.Check
 }
 
+// ownApp is the App that posts the required check name itself, or zero: the producer's own check
+// from the producer's App, and the window's check `merge-window`, which the window posts on every
+// route, from Dispatch's own App. Neither is a condition of readiness (INFRA-7964's R1): where the
+// rules pin the check to that App alone it is skipped, and elsewhere a run of that App is.
+func (p AdmissionProducer) ownApp(name string) int64 {
+	switch {
+	case p.ownsName(name):
+		return p.App
+	case name == checknames.MergeWindowCheck && p.DispatchApp > 0:
+		return p.DispatchApp
+	}
+	return 0
+}
+
 // WindowReadiness applies the GitHub rule without withdrawing a confirmed queue entry.
 func WindowReadiness(pr PullRequest, base string, producer AdmissionProducer, policy AdmissionPolicy) Readiness {
 	if queuedAndRead(&pr) {
@@ -125,8 +139,7 @@ func admissionChecks(pr PullRequest, o *GitHubReadiness, producer AdmissionProdu
 		if verification && producer.DispatchApp > 0 && !slices.Contains(pins, producer.DispatchApp) {
 			pins = append(slices.Clone(pins), producer.DispatchApp)
 		}
-		own := producer.ownsName(name)
-		if own && len(pins) == 1 && pins[0] == producer.App {
+		if app := producer.ownApp(name); app > 0 && len(pins) == 1 && pins[0] == app {
 			continue
 		}
 		if o.HeadChecks == nil || o.HeadChecks.Commit != pr.Head || o.MergeChecks == nil || o.MergeChecks.Commit == "" {
@@ -148,10 +161,7 @@ func admissionChecks(pr PullRequest, o *GitHubReadiness, producer AdmissionProdu
 			}
 			checks = o.MergeChecks.Contexts
 		}
-		app := int64(0)
-		if own {
-			app = producer.App
-		}
+		app := producer.ownApp(name)
 		if why := requiredGitHubCheck(name, pins, app, checks); why != "" {
 			return Readiness{Failed: name, Reason: "the required check " + name + " " + why, Copied: true}
 		}

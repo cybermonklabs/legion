@@ -395,7 +395,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			// waits as a message for the agent's next session. Of the others, only an agent at rest needs a start beside
 			// a message that waits.
 			message := byCommand && held.GivenEntryOf(start.Role) == start.Entry && (held.StopHolds() || record.ClaimEnded(held.State))
-			if waits && (message || !supervise.RunsNothingState(held.State)) || record.NewsStartQueued(start.Run) || !message &&
+			if waits && (message || !supervise.RunsNothingState(held.State)) || record.NewsStartWaits(start.Run) || !message &&
 				(!byCommand && record.HoldsUntakenTask(held) || !record.RecordedClaimTakesNews(held, start.Role, start.Entry)) {
 				continue
 			}
@@ -627,4 +627,14 @@ func (w *workflowRuntime) queueDesignNews(ctx context.Context, trees []string) e
 		return fmt.Errorf("queue the reconcile of the news of %v: %w", trees, err)
 	}
 	return nil
+}
+
+// queueNewsAgain queues the look at the news of a tree in the transaction of a write that lets one of its agents take
+// news again (store.QueueNewsLooks). A tree with no design gate has no news.
+func (w *workflowRuntime) queueNewsAgain(ctx context.Context, tx pgx.Tx, tree string) error {
+	gates, err := w.records.GatesOf(ctx, tx, tree)
+	if err != nil || len(gates) == 0 {
+		return err
+	}
+	return record.QueueDesignNews(ctx, w.records, tx, tree, time.Now().UTC())
 }

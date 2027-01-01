@@ -167,6 +167,8 @@ func RegisterForTest(mux RouteMux, lifetime context.Context, deps core.Deps) *Se
 
 var RegisterWithForTest = registerWith
 
+var RegistryRoutesForTest = registryRoutes
+
 var RouteContextForTest = routeContext
 
 var RouteFactsOfForTest = routeFactsOf

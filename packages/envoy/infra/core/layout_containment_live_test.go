@@ -806,9 +806,10 @@ func requireReadsOldMail(t *testing.T, admin, store *natsgo.Conn, subject string
 	for range 2 {
 		require.NotContains(t, answerOf(t, store, "$JS.API.CONSUMER.RESET."+reader, []byte(`{"seq":1}`)), `"error"`)
 		var numbers [][2]uint64
-		require.NoError(t, bus.PullOwn(t.Context(), store, clock.Real(), own, 2, testwait.UntilGiveUp(t), func(_ *natsgo.Msg, meta *natsgo.MsgMetadata) {
+		_, err := bus.PullOwn(t.Context(), store, clock.Real(), own, 2, testwait.UntilGiveUp(t), func(_ *natsgo.Msg, meta *natsgo.MsgMetadata) {
 			numbers = append(numbers, [2]uint64{meta.Sequence.Stream, meta.Sequence.Consumer})
-		}))
+		})
+		require.NoError(t, err)
 		require.Equal(t, [][2]uint64{{1, 1}, {2, 2}}, numbers)
 	}
 }

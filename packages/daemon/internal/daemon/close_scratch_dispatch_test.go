@@ -17,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -342,6 +343,315 @@ func TestAReopenedIssueKeepsTheStatusThePersonGaveItAndTheCloseAsksNothing(t *te
 	}
 	if closed := recordOf(t, pool, records, issue); closed.Status != record.DoneStatus || closed.Generation != 2 {
 		t.Fatalf("after Dispatch's close event %s stands at status %s in generation %d, want done in generation 2", issue, closed.Status, closed.Generation)
+	}
+}
+
+type unavailableCloseHistory struct{ *dispatch.HTTPClient }
+
+func (unavailableCloseHistory) EventsPage(context.Context, string, int64) (dispatch.EventPage, error) {
+	return dispatch.EventPage{}, errors.New("issue event ranges are unavailable")
+}
+
+func (unavailableCloseHistory) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
+	return nil, errors.New("issue event ranges are unavailable")
+}
+
+func TestScratchDispatchMissedRootCloseAndReadmission(t *testing.T) {
+	t.Parallel()
+	testScratchDispatchRootReadmission(t, false, true)
+}
+
+func TestScratchDispatchMissedRootCloseAndControllerReadmission(t *testing.T) {
+	t.Parallel()
+	testScratchDispatchRootReadmission(t, true, true)
+}
+
+func TestScratchDispatchDeliveredControllerTodoAfterVerifiedClose(t *testing.T) {
+	t.Parallel()
+	testScratchDispatchRootReadmission(t, true, false)
+}
+
+func testScratchDispatchRootReadmission(t *testing.T, controller, missed bool) {
+	t.Helper()
+	const project = "LEGION"
+	ctx := t.Context()
+	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	issue := createScratchDispatchIssue(t, board.base, "legion")
+	setDispatchStatus(t, board.base, issue, "in_progress")
+	recordScratchProtectedMerges(t, board.database, scratchProtectedMerge{issue: issue})
+	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))
+	before, err := client.WorkflowSnapshot(ctx, issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+	putOutboxIssue(t, pool, records, record.Issue{
+		Key: issue, Tree: issue, Project: project, Title: issue, HandedOver: true, Status: before.Status, DispatchStatus: before.Status,
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
+		Phase: phase.Verifying, Generation: 1, LastDispatchSeq: before.Revision, Rank: "U",
+	})
+	holdSlot(t, pool, issue)
+	openTree(t, pool, project, issue)
+	var events dispatch.Client = client
+	if missed {
+		events = unavailableCloseHistory{client}
+	}
+	w := &workflowRuntime{pool: pool, records: records, engine: engine, dispatch: events,
+		dispatchProject: project, projectID: "legion", log: quietLogger(), now: time.Now}
+	queue, err := newTaskIssueQueue(w, client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.taskIssues = queue
+	w.admission = admit.New(records, engine, 1, project, w.log)
+	queue.lifecycleHandlers = admit.Handlers(records, project, engine, w.admission)
+	closed, err := client.RequestClose(ctx, issue, dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: before.Revision})
+	if err != nil || closed.Outcome != closedOutcome {
+		t.Fatalf("Dispatch close = %+v, %v", closed, err)
+	}
+	deliver := func(revision int64) {
+		t.Helper()
+		for _, event := range scratchEventsOf(t, board.base, issue) {
+			if event.Seq == revision {
+				if err := queue.reconcile(ctx, intake.IssueHint{Issue: issue, Event: event.ID, Revision: event.Seq,
+					Kind: event.Type, Lifecycle: true}); err != nil {
+					t.Fatalf("deliver %s at %d: %v", event.Type, revision, err)
+				}
+				return
+			}
+		}
+		t.Fatalf("Dispatch has no event at revision %d", revision)
+	}
+	if !missed {
+		deliver(closed.Revision)
+	}
+	setDispatchStatus(t, board.base, issue, "todo")
+	if controller {
+		db, err := pgx.Connect(ctx, board.database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close(context.Background()) })
+		var move int64
+		if err := db.QueryRow(ctx, `update events
+			set actor = '{"kind":"session","id":"controller"}', payload = payload || '{"status_role":"controller"}'
+			where issue_key = $1 and seq = $2 and type = 'issue.updated' returning seq`, issue, closed.Revision+1).Scan(&move); err != nil {
+			t.Fatalf("attribute the direct Todo to the controller: %v", err)
+		}
+	}
+	after, err := client.WorkflowSnapshot(ctx, issue)
+	if err != nil || !after.Open || after.Status != "todo" || after.Revision <= closed.Revision {
+		t.Fatalf("Dispatch after Todo = %+v, %v", after, err)
+	}
+	if missed {
+		for range 2 {
+			if err := queue.reconcile(ctx, intake.IssueHint{Issue: issue, Revision: after.Revision, Reload: true}); err != nil {
+				t.Fatalf("reconcile missed close and Todo with event ranges unavailable: %v", err)
+			}
+		}
+	} else {
+		deliver(after.Revision)
+	}
+	want := recordOf(t, pool, records, issue)
+	if want.Generation != 2 || want.ReadmittedSeq != after.Revision || want.ClosedOnChecksAt == nil {
+		t.Fatalf("verified close and Todo left generation %d, readmission %d, verified close %v", want.Generation, want.ReadmittedSeq, want.ClosedOnChecksAt)
+	}
+	if !missed {
+		return
+	}
+	if held, err := w.reopenedRootCloseWaits(ctx, after); err != nil || held == controller {
+		t.Fatalf("automatic close hold after readmission with event ranges unavailable: %t, want %t, error %v", held, !controller, err)
+	}
+	start := supervise.Claim{Token: mustClaimToken(t, issue, claim.RoleArchitect), Project: "legion", Tree: issue, Issue: issue,
+		Role: claim.RoleArchitect, Generation: 2, ServingGeneration: 1, State: supervise.StateLaunching}
+	stored, err := client.IssueRow(ctx, issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.SetStatusAt(ctx, stored, "in_progress"); err != nil {
+		t.Fatalf("promote the issue as the daemon after readmission: %v", err)
+	}
+	if err := w.checkArchitectProcessStart(ctx, start); err != nil {
+		t.Fatalf("start the readmitted architect after promotion with event ranges unavailable: %v", err)
+	}
+	for _, e := range scratchEventsOf(t, board.base, issue) {
+		if e.Seq < closed.Revision || e.Type != "issue.closed" && e.Type != "issue.updated" {
+			continue
+		}
+		if err := queue.reconcile(ctx, intake.IssueHint{Issue: issue, Event: e.ID, Revision: e.Seq, Kind: e.Type, Lifecycle: true}); err != nil {
+			t.Fatalf("late %s at %d: %v", e.Type, e.Seq, err)
+		}
+	}
+	if got := recordOf(t, pool, records, issue); got.Generation != want.Generation || got.ReadmittedSeq != want.ReadmittedSeq || got.Status != want.Status {
+		t.Fatalf("late notices changed generation, readmission or status: before %+v, after %+v", want, got)
+	}
+}
+
+func TestScratchDispatchMissedBoundChildCloseAndReadmission(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"person", "controller", "worker", "park", "reparent", "fresh Todo after reparent", "second close"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newBacklogReopenRigOf(t, true)
+			before, _ := r.read()
+			parent := before.Parent.Issue
+			w := r.w
+			w.dispatch = unavailableCloseHistory{r.client}
+			w.engine = workflow.New(w.records, workflow.Config{Project: before.Project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+			r.queue.lifecycleHandlers = []intake.Handler{w.engine}
+			putOutboxIssue(t, w.pool, w.records, record.Issue{
+				Key: parent, Tree: parent, Project: before.Project, Title: parent, HandedOver: true, Status: "in_progress", DispatchStatus: "in_progress",
+				Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Phase: phase.Implementing, Generation: 1, Rank: "U",
+			})
+			openTree(t, w.pool, before.Project, parent)
+			if _, err := w.pool.Exec(r.ctx, `update issues set parent = $1, tree = $1,
+				last_dispatch_seq = $3, dispatch_status = 'in_progress', repo = 'acme/widgets', github_repo = 'acme/widgets', default_branch = 'main'
+				where key = $2`, parent, r.issue, before.Revision); err != nil {
+				t.Fatal(err)
+			}
+
+			db, err := pgx.Connect(r.ctx, r.board.database)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Close(context.Background()) })
+			write := func(kind string, actor dispatch.Actor, fields map[string]any) int64 {
+				t.Helper()
+				var seq int64
+				if err := db.QueryRow(r.ctx, `insert into events(issue_key, seq, type, actor, payload, notify)
+					values ($1, (select max(seq)+1 from events where issue_key = $1), $2, $3, $4, false) returning seq`,
+					r.issue, kind, map[string]string{"kind": actor.Kind, "id": actor.ID}, fields).Scan(&seq); err != nil {
+					t.Fatal(err)
+				}
+				return seq
+			}
+			writeClose := func() int64 {
+				return write("issue.closed", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(r.issue)},
+					map[string]any{"key": r.issue, "status": "done", "parent": parent,
+						"closed_at": time.Now(), "close": map[string]string{"disposition": "verified", "request_id": uuid.NewString()}})
+			}
+			closedAtSeq := writeClose()
+			returnsToParent := name == "reparent" || name == "fresh Todo after reparent"
+			wantStart := name == "person" || name == "controller" || name == "fresh Todo after reparent"
+			for _, result := range []string{rvResultA, rvResultB} {
+				write("result.recorded", rvPerson(), map[string]any{
+					"issue": r.issue, "check_issue": r.issue, "result_id": result, "check_block_id": "verify-doc", "verdict": "fail", "commit_sha": rvHead,
+				})
+			}
+			write("result.retracted", rvPerson(), map[string]any{
+				"issue": r.issue, "check_issue": r.issue, "result_id": rvResultB, "check_block_id": "verify-doc", "commit_sha": rvHead,
+			})
+			actor := rvPerson()
+			todo := map[string]any{"key": r.issue, "status": "todo", "parent": parent, "changed": []string{"status", "closed_at"}}
+			if name == "worker" || name == "controller" {
+				actor = dispatch.Actor{Kind: "session", ID: name}
+				if name == "controller" {
+					todo["status_role"] = "controller"
+				}
+			}
+			firstTodo := write("issue.updated", actor, todo)
+			todoSeq := firstTodo
+			status := "todo"
+			if returnsToParent {
+				status = "in_progress"
+				write("issue.updated", rvPerson(), map[string]any{"key": r.issue, "status": status, "parent": parent, "changed": []string{"status"}})
+				for _, p := range []string{"LEGION-9999", parent} {
+					write("issue.updated", rvPerson(), map[string]any{"key": r.issue, "status": status, "parent": p, "changed": []string{"parent"}})
+				}
+				if wantStart {
+					status = "todo"
+					todoSeq = write("issue.updated", rvPerson(), map[string]any{"key": r.issue, "status": status, "parent": parent, "changed": []string{"status"}})
+				}
+			}
+			switch name {
+			case "park":
+				status = "backlog"
+				write("issue.updated", rvPerson(), map[string]any{"key": r.issue, "status": status, "parent": parent, "changed": []string{"status"}})
+			case "second close":
+				status = "done"
+				writeClose()
+			}
+			if _, err := db.Exec(r.ctx, `update issues set status = $2, closed_at = case when $2 = 'done' then now() end,
+				last_seq = (select max(seq) from events where issue_key = $1) where key = $1`, r.issue, status); err != nil {
+				t.Fatal(err)
+			}
+			snapshot, err := r.client.WorkflowSnapshot(r.ctx, r.issue)
+			if err != nil || snapshot.Status != status || snapshot.Revision <= closedAtSeq {
+				t.Fatalf("Dispatch after the missed changes = %+v, %v", snapshot, err)
+			}
+			reload := intake.IssueHint{Issue: r.issue, Revision: snapshot.Revision, Reload: true}
+			for range 2 {
+				if err := r.queue.reconcile(r.ctx, reload); err != nil {
+					t.Fatalf("reconcile missed child close and Todo with event ranges unavailable: %v", err)
+				}
+			}
+			current := recordOf(t, w.pool, w.records, r.issue)
+			wantGeneration := uint64(1)
+			if wantStart {
+				wantGeneration = 2
+			}
+			if current.Generation != wantGeneration || wantStart && current.ReadmittedSeq != todoSeq {
+				t.Fatalf("child generation %d and readmission %d, want generation %d after Todo %d",
+					current.Generation, current.ReadmittedSeq, wantGeneration, todoSeq)
+			}
+			if !wantStart {
+				return
+			}
+			for _, e := range scratchEventsOf(t, r.board.base, r.issue) {
+				if e.Seq < closedAtSeq || returnsToParent && e.Type == "issue.updated" && e.Seq != firstTodo && e.Seq != todoSeq {
+					continue
+				}
+				if err := r.queue.reconcile(r.ctx, intake.IssueHint{Issue: r.issue, Event: e.ID, Revision: e.Seq, Kind: e.Type,
+					Lifecycle: e.Type == "issue.closed" || e.Type == "issue.updated"}); err != nil {
+					t.Fatalf("late %s at %d: %v", e.Type, e.Seq, err)
+				}
+			}
+			var noticeID int64
+			var notices int
+			if err := w.pool.QueryRow(r.ctx, `select count(*), coalesce(min(id), 0) from outbox
+				where issue = $1 and payload->>'kind' = 'child-closed'`, r.issue).Scan(&notices, &noticeID); err != nil || notices != 1 {
+				t.Fatalf("parent has %d child-closed notices, want one, error %v", notices, err)
+			}
+			sup := w.outbox.supervisor
+			architectClaim(t, sup, parent, supervise.StateWorking)
+			publisher := &holderPublisher{}
+			runner := &outbox{pool: w.pool, records: w.records, dispatch: w.dispatch, dispatchProject: before.Project,
+				project: "legion", supervisor: sup, notices: publisher, log: w.log, now: time.Now,
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+			for range 2 {
+				if err := runner.runRow(r.ctx, record.OutboxRow{ID: noticeID, Kind: record.OutboxKindNotice, Issue: r.issue}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, delivered := publisher.snapshot()
+			if len(delivered) != 1 || delivered[0].topic != architectTopic(t, parent) {
+				t.Fatalf("child close reached %+v, want one notice to the parent architect", delivered)
+			}
+			defects, err := store.ReadOnly(r.ctx, w.pool, "read the child's carried results", func(ctx context.Context, tx pgx.Tx) ([]record.Defect, error) {
+				return w.records.OpenDefects(ctx, tx, r.issue)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var failures []string
+			for _, defect := range defects {
+				if defect.Kind == record.DefectKindCheck {
+					failures = append(failures, defect.Result)
+				}
+			}
+			wantFailures := []string{rvResultA}
+			if returnsToParent {
+				wantFailures = nil
+			}
+			if !slices.Equal(failures, wantFailures) {
+				t.Fatalf("the next run carried failed results %v, want %v", failures, wantFailures)
+			}
+			if late := recordOf(t, w.pool, w.records, r.issue); late.Generation != current.Generation || late.ReadmittedSeq != current.ReadmittedSeq {
+				t.Fatalf("late notices changed the child's run from %d/%d to %d/%d",
+					current.Generation, current.ReadmittedSeq, late.Generation, late.ReadmittedSeq)
+			}
+		})
 	}
 }
 

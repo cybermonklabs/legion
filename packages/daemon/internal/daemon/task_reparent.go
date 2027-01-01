@@ -27,9 +27,16 @@ func (q *taskIssueQueue) applyRootParent(ctx context.Context, snapshot dispatch.
 	if hint.ParentChanged {
 		shown, err = w.issueAfterEvent(ctx, snapshot, hint, readEvent)
 	} else {
-		edited, unread := intake.TaskParentChangedAfter(ctx, w.dispatch.EventsPage, hint.Issue, max(hint.Revision, recorded.LastDispatchSeq), snapshot.Revision)
-		if unread != nil || !edited {
-			return unread
+		after := max(hint.Revision, recorded.LastDispatchSeq)
+		if fact := intake.TaskReadmissionFact(snapshot); fact != nil {
+			if fact.ParentChangeSeq <= after || fact.ParentChangeSeq > snapshot.Revision {
+				return nil
+			}
+		} else {
+			edited, unread := intake.TaskParentChangedAfter(ctx, w.dispatch.EventsPage, hint.Issue, after, snapshot.Revision)
+			if unread != nil || !edited {
+				return unread
+			}
 		}
 		shown, err = w.issueShownAt(ctx, snapshot)
 		shown.ParentKnown = true
