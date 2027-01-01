@@ -163,6 +163,9 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 			}{{"with the flush hook", true, wait}, {"with no hook", false, wait}, {"at the flush reply", false, 0}} {
 				hooked := variant.hooked
 				t.Run(variant.name, func(t *testing.T) {
+					// Distinct start times expose a budget armed from the service's start.
+					// Keep the whole suite below the live hub's authorization window.
+					fake.Advance(100 * time.Millisecond)
 					start := fake.Now()
 					probeFake := clocktest.New(start)
 					flushedErr := make(chan error, 1)
@@ -194,7 +197,6 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 									"the connection had recorded an error when its subscribe was flushed")
 							}
 							probeFake.Set(waitAt)
-							fake.Set(waitAt)
 						}
 					}
 					if !exited {
