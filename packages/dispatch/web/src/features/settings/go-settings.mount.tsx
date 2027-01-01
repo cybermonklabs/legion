@@ -12,6 +12,7 @@ function GoToSettings(): ReactNode {
       id: "go-settings",
       keys: "g s",
       label: "Go to Settings",
+      order: 70,
       run: () => goTo("/settings"),
     },
   ]);

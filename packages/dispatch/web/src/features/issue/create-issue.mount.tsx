@@ -13,6 +13,7 @@ function CreateIssue(): ReactNode {
       id: "create",
       keys: "c",
       label: "Create issue",
+      order: 40,
       run: () => setOpen(true),
     },
   ]);

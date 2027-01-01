@@ -12,6 +12,7 @@ function GoToAgents(): ReactNode {
       id: "go-agents",
       keys: "g a",
       label: "Go to Agents",
+      order: 60,
       run: () => goTo("/agents"),
     },
   ]);

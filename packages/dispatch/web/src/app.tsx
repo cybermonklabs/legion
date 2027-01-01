@@ -750,6 +750,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       id: "help",
       keys: "?",
       label: "Keyboard shortcuts",
+      order: 30,
       run: () => setHelpSnapshot(appKeymap.describe()),
     },
     {
@@ -757,6 +758,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       id: "toggle-sidebar",
       keys: "Shift+S",
       label: "Toggle sidebar",
+      order: 110,
       run: () => {
         const focused = document.activeElement;
         const region = workspace.area.current?.parentElement;
@@ -774,6 +776,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           id: "toggle-margin",
           keys: "Shift+M",
           label: "Toggle margin",
+          order: 120,
           run: () => {
             armBarFor(document.activeElement);
             setMarginHidden(!marginHidden);
@@ -785,6 +788,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           id: "toggle-details",
           keys: "Shift+M",
           label: "Open or close Details",
+          order: 120,
           run: () => detailsDrawer.setOpen(!detailsDrawer.open, "reader"),
         },
   ]);

@@ -187,7 +187,13 @@ export function ShortcutHelp({
                   <ShortcutSection
                     key={id}
                     label={label}
-                    rows={shown.filter((entry) => entry.scope === id)}
+                    rows={shown
+                      .filter((entry) => entry.scope === id)
+                      .sort(
+                        (a, b) =>
+                          (a.order ?? Number.MAX_SAFE_INTEGER) -
+                          (b.order ?? Number.MAX_SAFE_INTEGER)
+                      )}
                   />
                 ))}
                 {writing.length === 0 ? null : (

@@ -20,6 +20,12 @@ export interface KeyBinding {
   help?: boolean;
   palette?: boolean;
   suppressRepeat?: boolean;
+  /**
+   * The place of the binding's row in its section of `?`: lower first. Rows without one follow,
+   * in the order their bindings registered. Bindings of one scope that several features register
+   * (the shell mounts' `global` keys) give one, so the section does not follow mount order.
+   */
+  order?: number;
 }
 
 export interface KeyBindingDescription {
@@ -28,6 +34,7 @@ export interface KeyBindingDescription {
   keys: readonly string[];
   label: string;
   scope: KeymapScope;
+  order?: number;
 }
 
 export interface KeyConflict {
@@ -538,6 +545,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
             keys: keysOf(binding),
             label: binding.label,
             scope,
+            ...(binding.order === undefined ? {} : { order: binding.order }),
           });
         } else {
           seen.enabled ||= enabled;

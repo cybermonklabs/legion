@@ -1578,3 +1578,49 @@ test("a live socket refused once the person is signed out takes the page to sign
     sockets.restore();
   }
 });
+
+test("? lists the Global bindings in the order they had before the shell mounts drew them", async () => {
+  const user = userEvent.setup();
+  const reads = [
+    spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    spyOn(api, "listIssues").mockResolvedValue([]),
+    spyOn(api, "listProjects").mockResolvedValue([]),
+    spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
+  ];
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter initialEntries={["/projects/CORE/issues"]}>
+      <QueryClientProvider client={queryClient}>
+        <AuthGate />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await screen.findByTestId("app-shell");
+    await user.keyboard("?");
+    const global = await screen.findByRole("region", { name: "Global" });
+    const labels = within(global)
+      .getAllByRole("listitem")
+      .map((row) => row.firstElementChild?.textContent ?? "");
+    const before = [
+      "Search and actions",
+      "Search",
+      "Keyboard shortcuts",
+      "Create issue",
+      "Go to Inbox",
+      "Go to Agents",
+      "Go to Settings",
+      "Go to Documents",
+      "Go to project…",
+      "Open the inbox",
+      "Toggle sidebar",
+      "Toggle margin",
+    ];
+    expect(labels.slice(0, before.length)).toEqual(before);
+  } finally {
+    view.unmount();
+    for (const read of reads) read.mockRestore();
+  }
+});

@@ -22,6 +22,7 @@ function InboxDrawerMount(): ReactNode {
       id: "inbox-drawer",
       keys: "i",
       label: "Open the inbox",
+      order: 100,
       run: () => {
         void preloadInboxDrawer();
         setOpen((was) => !was);

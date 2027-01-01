@@ -14,6 +14,7 @@ function Search(): ReactNode {
       inEditable: true,
       keys: "$mod+k",
       label: "Search and actions",
+      order: 10,
       run: () => setOpen(true),
     },
     {
@@ -21,6 +22,7 @@ function Search(): ReactNode {
       id: "search-only",
       keys: "/",
       label: "Search",
+      order: 20,
       palette: false,
       run: () => setOpen(true),
     },
@@ -29,6 +31,7 @@ function Search(): ReactNode {
       id: "go-project",
       keys: "g p",
       label: "Go to project…",
+      order: 90,
       palette: false,
       run: () => setOpen(true),
     },

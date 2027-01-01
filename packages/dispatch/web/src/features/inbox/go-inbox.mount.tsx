@@ -12,6 +12,7 @@ function GoToInbox(): ReactNode {
       id: "go-inbox",
       keys: "g i",
       label: "Go to Inbox",
+      order: 50,
       run: () => goTo("/"),
     },
   ]);
