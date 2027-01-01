@@ -40,7 +40,7 @@ function isDirect(subject: string, project: string, session: string): boolean {
 export function readSessionCopy(
   session: string,
   mail: Exclude<SessionMailCopy, { readonly kind: "project_removed" }>,
-  capabilities: readonly string[]
+  capabilities: readonly string[] | "any"
 ): SessionCopyReading {
   if (mail.kind === "newer_format")
     return { kind: "unreadable", messageId: mail.message_id, reason: { kind: "newer_format" } };
@@ -68,6 +68,7 @@ export function readSessionCopy(
     };
   }
   if (
+    capabilities !== "any" &&
     isDirect(mail.origin_subject, mail.origin_project, session) &&
     !showsDelivery(envelope, capabilities)
   )

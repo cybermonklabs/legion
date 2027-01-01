@@ -57,6 +57,7 @@ go_library(
         "premortem_convert.go",
         "project_artifact_stream.go",
         "project_artifacts.go",
+        "read_bounds.go",
         "read_classes.go",
         "reference_graph_reads.go",
         "references.go",

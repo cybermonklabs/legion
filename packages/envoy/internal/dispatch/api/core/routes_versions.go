@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -32,6 +33,7 @@ type Successor struct {
 	Query   string
 	Path    map[string]string
 	Deleted bool
+	None    string
 	Threads string
 }
 
@@ -51,6 +53,11 @@ func SuccessorIs(method, target string, bindings ...string) Successor {
 func DeletedFor(method, target string, bindings ...string) Successor {
 	next := SuccessorIs(method, target, bindings...)
 	next.Deleted = true
+	return next
+}
+
+func (next Successor) WhenNone(pattern string) Successor {
+	next.None = pattern
 	return next
 }
 
@@ -276,7 +283,7 @@ type RouteRow struct {
 	RefusesCut             bool
 	AbsentFields           []asof.AbsentField
 	Freshness              Freshness
-	Deadline               Deadline
+	Deadline               time.Duration
 	GoingExempt            string
 }
 

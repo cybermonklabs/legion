@@ -214,7 +214,7 @@ func (r *Reconcile) firstHoldingDeploy(
 			if end, ok := mayCall(); !ok {
 				return 0, end, nil
 			}
-			answer, failure = r.branches.CommitHolds(ctx, r.pool, r.github, pr.repo, candidate.commit, pr.merge, time.Now(), false)
+			answer, failure = r.branches.CommitHolds(ctx, r.pool, r.github, nil, pr.repo, candidate.commit, pr.merge, time.Now(), false)
 			budget.settle(1, 1)
 		}
 		if answer == HoldUnknown {

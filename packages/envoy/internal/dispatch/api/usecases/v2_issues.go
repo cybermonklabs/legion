@@ -20,11 +20,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
+	if !core.DeclareReadBoundAtCut(w, r, apiissues.IssueReadAtCutReadBound) {
+		httpanswer.DeclareReadBound(w, apiissues.IssueReadReadBound)
+	}
 	key := r.PathValue("key")
 	query := core.V2Query[apiissues.IssueReadV2Query](r)
 	var shape core.ReadShape

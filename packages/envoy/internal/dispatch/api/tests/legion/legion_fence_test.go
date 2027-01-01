@@ -1420,15 +1420,14 @@ func (rig *fenceRig) requireChecksCounted(t *testing.T, what string, before, mov
 }
 
 type fenceRouteWrite struct {
-	route          string
-	also           string
-	before         func(t *testing.T)
-	request        func(t *testing.T) *http.Request
-	key            string
-	file           []byte
-	reads          bool
-	refusedAtLeast int64
-	admitted       func(t *testing.T, response *httptest.ResponseRecorder)
+	route    string
+	also     string
+	before   func(t *testing.T)
+	request  func(t *testing.T) *http.Request
+	key      string
+	file     []byte
+	reads    bool
+	admitted func(t *testing.T, response *httptest.ResponseRecorder)
 }
 
 // TestARaiseRefusesEachDaemonRouteBeforeItCommits: for each write that the table here lists, a
@@ -1444,8 +1443,7 @@ type fenceRouteWrite struct {
 // publication and a message POST at /api/v2 under keys that keep no row, write a new text of a
 // document whose approval is asked, and upload a file, which leaves at most its object in the file
 // store, which no row names. The marked status write at /api/v2 also runs under a key, with a fresh
-// write_id and the issue's current sequence. The outage join and the handoff write also run under
-// an Idempotency-Key, which keeps no row either. The delivery rank's
+// write_id and the issue's current sequence. The delivery rank's
 // POST, which the daemon's client sends and which writes nothing, answers 200 once released and
 // stores nothing, its read-only transaction counted nowhere. Each other write moves the request
 // counter's passed by one, and the transaction counter's stale_epoch by one for each of its
@@ -1768,9 +1766,6 @@ func (rig *fenceRig) requireARaiseRefusesWrite(t *testing.T, memory *filestest.M
 	moved := map[string]int64{"request/passed": 1}
 	if !write.reads {
 		moved[refusals] = 1
-		if write.refusedAtLeast > 0 {
-			moved[refusals] = max(write.refusedAtLeast, rig.checkCounts(t)[refusals]-checks[refusals])
-		}
 	}
 	rig.requireChecksCounted(t, name, checks, moved)
 	if write.admitted == nil || t.Failed() {
@@ -2960,8 +2955,8 @@ func TestARefusedCloseSettlementThatReconciledAnAskBlockFailsItsRoom(t *testing.
 	rig.requireRoomReloaded(t, spec, text)
 
 	apitest.WantStatus(t, "the close at FENCEA/3", rig.Serve(rig.closeAt(t, issue.Key, 3)), http.StatusOK)
-	if got := rig.history(t, spec, issue.Key); got.asks != before.asks+1 || got.versions != before.versions+1 {
-		t.Errorf("the close at FENCEA/3 left the stored history %+v, want close-decision's ask opened and one more version than %+v", got, before)
+	if got := rig.history(t, spec, issue.Key); got.asks != before.asks+1 || got.versions+got.owed != before.versions+2 {
+		t.Errorf("the close at FENCEA/3 left the stored history %+v, want close-decision's ask opened, one more version than %+v, and one settlement owed or stored as a version too", got, before)
 	}
 	if markdown := apitest.NewestVersionMarkdown(t, rig.Database, spec); !strings.Contains(markdown, "Typed before the close.") {
 		t.Errorf("the close at FENCEA/3 left the newest version of the spec %q, want the typed paragraph in it", markdown)

@@ -739,7 +739,7 @@ func storedAnswer(answer *core.KeyedAnswer) bool {
 		// retention, and the Legion daemon retries a contended status write under the same key.
 		// IDEMPOTENCY_KEY_IN_FLIGHT asks for the same retry.
 		switch answer.RefusalCode() {
-		case apicode.StaleEpoch.Name(), apicode.ParentContended.Name(), apicode.KeyInFlight.Name():
+		case apicode.StaleEpoch.Name(), apicode.ParentContended.Name(), apicode.KeyInFlight.Name(), apicode.AnchorMissing.Name():
 			return false
 		}
 	case http.StatusServiceUnavailable:

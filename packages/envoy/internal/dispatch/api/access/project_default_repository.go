@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Server) recordProjectRepository(ctx context.Context, repo *string) {
@@ -22,9 +21,6 @@ func (s *Server) recordProjectRepository(ctx context.Context, repo *string) {
 }
 
 func (s *Server) writeProjectDefaultRepository(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, repo *string) (*model.Event, error) {
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(key)); err != nil {
-		return nil, err
-	}
 	written, err := tx.Exec(ctx, `
 		update projects set default_repo = $2
 		where key = $1 and default_repo is distinct from $2

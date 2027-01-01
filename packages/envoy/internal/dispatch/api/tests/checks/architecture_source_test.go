@@ -123,10 +123,16 @@ func TestArchitectureSourcesListAddAndChangeBranch(t *testing.T) {
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("CORE sources = %q, want %q", got, want)
 	}
-	if got, want := apitest.SourceStrings(apitest.ListSources(t, handler, "APP")), []string{
+	settings := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/settings/architecture-sources", nil, "alice")
+	if settings.Code != http.StatusOK {
+		t.Fatalf("list every source: status=%d body=%s", settings.Code, settings.Body.String())
+	}
+	if got, want := apitest.SourceStrings(apitest.DecodeStrict[[]apitest.ArchitectureSourceResponse](t, settings)), []string{
 		"APP acme/infra@main enabled=true commit=- error=- components=0",
+		"CORE legion/arch@main enabled=true commit=- error=- components=0",
+		"CORE acme/infra@main enabled=true commit=- error=- components=0",
 	}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("APP sources = %q, want %q", got, want)
+		t.Fatalf("every source = %q, want %q", got, want)
 	}
 
 	if got, want := apitest.SourceStrings(syncSources(t, handler, "CORE")), []string{
@@ -285,9 +291,11 @@ func TestAgentUsesEveryArchitectureSourceRoute(t *testing.T) {
 		t.Fatalf("source authors = %q (err %v)", authors, err)
 	}
 
-	listed := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/projects/CORE/architecture-sources", nil, "agent-token")
-	if listed.Code != http.StatusOK || len(apitest.DecodeStrict[[]apitest.ArchitectureSourceResponse](t, listed)) != 2 {
-		t.Fatalf("agent list of CORE's sources: status=%d body=%s", listed.Code, listed.Body.String())
+	for _, target := range []string{"/api/v1/settings/architecture-sources", "/api/v1/projects/CORE/architecture-sources"} {
+		listed := apitest.AgentRequest(t, handler, http.MethodGet, target, nil, "agent-token")
+		if listed.Code != http.StatusOK || len(apitest.DecodeStrict[[]apitest.ArchitectureSourceResponse](t, listed)) != 2 {
+			t.Fatalf("agent GET %s: status=%d body=%s", target, listed.Code, listed.Body.String())
+		}
 	}
 	one := apitest.AgentRequest(t, handler, http.MethodPost, apitest.SourcesSyncPath("CORE"), apitest.SyncOf("legion/arch"), "agent-token")
 	if one.Code != http.StatusOK {
@@ -1051,5 +1059,57 @@ func TestASyncShowsNoAgentOfAHiddenProject(t *testing.T) {
 		if names(sync.name, sync.body) {
 			t.Errorf("a sync of %s names HIDDEN's agent to somebody who doesn't see HIDDEN", sync.name)
 		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAChangeOfASourceWaitsForItsSyncWithoutTheProject(t *testing.T) {
+	t.Parallel()
+	for _, change := range []struct {
+		name, method string
+		body         any
+		want         int
+	}{
+		{name: "a put", method: http.MethodPut, body: map[string]string{"branch": "release"}, want: http.StatusOK},
+		{name: "the removal", method: http.MethodDelete, want: http.StatusNoContent},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database := testserver.NewArchitectureSourceServer(t, apitest.TwoSourceFake())
+			apitest.CreateTestProject(t, handler, "CORE")
+			testserver.PutSource(t, handler, "CORE", "legion/arch", "main")
+			ctx := testwait.Context(t)
+			importing, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the sync: %v", err)
+			}
+			defer func() { _ = importing.Rollback(context.Background()) }()
+			if _, err := importing.Exec(ctx, `select 1 from architecture_sources where project_key = 'CORE' order by id for update`); err != nil {
+				t.Fatalf("lock the source as its sync does: %v", err)
+			}
+			answered := apitest.ServeRequest(t, handler, change.method, apitest.SourcePath("CORE", "legion/arch"), change.body, "alice")
+			testwait.Until(t, change.name+" to wait for the source", func() (string, bool) {
+				select {
+				case early := <-answered:
+					t.Fatalf("%s answered %d %s before it waited for the source", change.name, early.Code, early.Body.String())
+				default:
+				}
+				atLock, err := storetest.CountLockWaits(ctx, database, "%")
+				if err != nil {
+					t.Fatalf("count the waits at a lock: %v", err)
+				}
+				inMemory := database.Pool.WritersInMemoryForTest()
+				return fmt.Sprintf("%d wait at a lock and %d in memory", atLock, inMemory), atLock+inMemory > 0
+			})
+			if err := store.LockOwner(ctx, importing, store.ProjectOwner("CORE")); err != nil {
+				t.Fatalf("the sync, which has the source, takes the project: %v", err)
+			}
+			if err := importing.Commit(ctx); err != nil {
+				t.Fatalf("commit the sync: %v", err)
+			}
+			if response := apitest.AwaitResponse(t, answered); response.Code != change.want {
+				t.Errorf("%s answered %d %s after the sync, want %d", change.name, response.Code, response.Body.String(), change.want)
+			}
+		})
 	}
 }
