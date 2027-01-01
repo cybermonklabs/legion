@@ -11,7 +11,7 @@ export const ARCHITECT_COMMANDS = [
     name: PLAN_REGISTER_COMMAND,
     sentence: "Register a version of an issue's plan with the Legion daemon",
     help: () =>
-      `dispatch plan-register --issue <key> --document <slug or ID> --version <n> [--cancellations <json>] [--transfers <json>] [--archives <json>] [--dry-run]\n\nRegister a version of an issue's plan with the Legion daemon. Prints the registered version and its tasks.\n\n--cancellations  A list of {"task", "reason"}: each running task that the new version stops.\n--transfers      A list of {"task", "binding"}: each task that keeps its work under a new binding.\n--archives       A list of {"task", "repository", "tag", "commit"}: where the work of a removed task is kept.\n\nOnly the architect that owns the issue's plan can do this: the issue's own, or the one that manages the issue where it has none.\n${NEEDS}`,
+      `dispatch plan-register --issue <key> --document <slug or ID> --version <n> [--cancellations <json>] [--transfers <json>] [--archives <json>] [--dry-run]\n\nRegister a version of an issue's plan with the Legion daemon. Prints the registered version and its tasks.\n\n--cancellations  A list of {"task", "reason"}: each running task that the new version stops.\n--transfers      A list of {"task", "binding"}: each task that keeps its work under a new binding.\n--archives       A list of {"task", "repository", "tag", "commit"}: where the work of a removed task is kept.\n\nOnly the architect that owns the issue's plan can do this, or the one whose team took the task @plan of the issue. The issue's own architect owns the plan, and the one that manages the issue where it has none.\n${NEEDS}`,
   },
   {
     name: TASK_TAKE_COMMAND,
