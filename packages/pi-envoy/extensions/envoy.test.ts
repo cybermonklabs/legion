@@ -22509,10 +22509,42 @@ describe("envoy OMP extension", () => {
         const { context, fixture } = await bootDirectSession("killed-call", {
           branch,
           entries: branch,
+          idle: () => true,
         });
         await attachViewer();
         const replay = await replayedFrames("inbox-killed-call");
         expect(statuses(replay)).toEqual({ "call-done": "none", "call-killed": "incomplete" });
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      });
+
+      test("runs on after a reload in the middle of its turn, and reads incomplete once that turn ends with no result", async () => {
+        const timestamp = (at: number) => new Date(at).toISOString();
+        const branch = [
+          { id: "u", message: { content: "go", role: "user", timestamp: 1 }, type: "message" },
+          { id: "a1", message: calls(2, ["call-running", "call-done"]), type: "message" },
+          { id: "r1", message: answer(3, "call-done"), type: "message" },
+        ].map((entry, index) => ({ ...entry, timestamp: timestamp(index + 1) }));
+        let idle = false;
+        const { context, fixture } = await bootDirectSession("reloaded-mid-turn", {
+          branch,
+          entries: branch,
+          idle: () => idle,
+        });
+        await attachViewer();
+        expect(statuses(await replayedFrames("inbox-reloaded-mid-turn"))).toEqual({
+          "call-done": "none",
+          "call-running": "none",
+        });
+        idle = true;
+        await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
+        await until("the running call sent again as incomplete once its turn ended", () => {
+          const part = livePart("call-running");
+          return part?.type === "tool-call" && part.status === "incomplete";
+        });
+        expect(statuses(await replayedFrames("inbox-reloaded-turn-ended"))).toEqual({
+          "call-done": "none",
+          "call-running": "incomplete",
+        });
         await fixture.handlers.get("session_shutdown")?.({}, context);
       });
 
