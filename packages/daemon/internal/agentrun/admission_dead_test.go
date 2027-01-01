@@ -20,7 +20,7 @@ func TestTheGateCountsTheJobsOfADeadProgramBeforeTheyAreAnItem(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = kept.Close() })
-	r := &runner{journal: kept, log: slog.New(slog.DiscardHandler), settings: Settings{Saved: t.TempDir()}, changed: make(chan struct{})}
+	r := &runner{journal: kept, program: idle{}, log: slog.New(slog.DiscardHandler), settings: Settings{Saved: t.TempDir()}, changed: make(chan struct{})}
 	r.mu.Lock()
 	r.cut, r.dead = []journal.Held{{ID: "job:One", Name: "command `make`"}}, true
 	r.mu.Unlock()
@@ -34,3 +34,8 @@ func TestTheGateCountsTheJobsOfADeadProgramBeforeTheyAreAnItem(t *testing.T) {
 		t.Fatalf("the gate says %+v once the jobs of the dead program were told, want no job that runs", got)
 	}
 }
+
+// idle is a program that says of no job of its own (Program.Busy).
+type idle struct{ Program }
+
+func (idle) Busy() bool { return false }
