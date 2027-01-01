@@ -182,18 +182,22 @@ function BoardRow({
   );
 }
 
-const measuredCards = new Map<string, { issue: IssueSummary; height: number }>();
+const measuredCards = new WeakMap<IssueSummary, number>();
+const lastMeasured = new Map<string, IssueSummary>();
 
 const cardHeights: RowHeights<IssueSummary> = {
   get(issue) {
-    const measured = measuredCards.get(issue.key);
-    if (measured === undefined || replaceEqualDeep(measured.issue, issue) !== measured.issue) {
-      return undefined;
+    const last = lastMeasured.get(issue.key);
+    if (!measuredCards.has(issue) && last !== undefined && replaceEqualDeep(last, issue) === last) {
+      const height = measuredCards.get(last);
+      if (height !== undefined) measuredCards.set(issue, height);
     }
-    measured.issue = issue;
-    return measured.height;
+    return measuredCards.get(issue);
   },
-  set: (issue, height) => measuredCards.set(issue.key, { height, issue }),
+  set(issue, height) {
+    measuredCards.set(issue, height);
+    lastMeasured.set(issue.key, issue);
+  },
 };
 
 const NO_CARDS: readonly string[] = [];

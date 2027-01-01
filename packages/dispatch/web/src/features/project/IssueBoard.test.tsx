@@ -37,7 +37,12 @@ import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { type BoardPages, boardPageQuery, boardProjectKey } from "../../api/board-reads";
+import {
+  type BoardCellAddress,
+  type BoardPages,
+  boardPageQuery,
+  boardProjectKey,
+} from "../../api/board-reads";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { boardMoveMutationKey } from "../../api/queries";
@@ -3998,6 +4003,77 @@ describe("each Board column mounts one window of its cards", () => {
     }
   });
 });
+
+for (const apart of ["columns", "lanes"] as const) {
+  test(`two cards that move one after the other are drawn in both ${apart} while the read of the one they left is out`, async () => {
+    const lanes = apart === "lanes";
+    const from: BoardCellAddress = lanes ? { lane: 0, status: "triage" } : { status: "triage" };
+    const to: BoardCellAddress = lanes ? { lane: 3, status: "triage" } : { status: "todo" };
+    const left = [
+      issue({ key: "CORE-1", priority: 0, rank: "a", title: "First to move" }),
+      issue({ key: "CORE-2", priority: 0, rank: "b", title: "Second to move" }),
+    ];
+    const moved = left.map(
+      (card): IssueSummary =>
+        lanes ? { ...card, priority: 3, resolved_priority: 3 } : { ...card, status: "todo" }
+    );
+    const { cleanup, listIssues, queryClient } = renderBoard(
+      {},
+      undefined,
+      left,
+      "/projects/CORE",
+      lanes
+    );
+    const late = Promise.withResolvers<void>();
+    const reads: Promise<void>[] = [];
+    const read = (cell: BoardCellAddress) =>
+      queryClient.refetchQueries({ queryKey: boardPageQuery("CORE", {}, cell).queryKey });
+    const cardsOf = ({ lane, status }: BoardCellAddress) =>
+      [
+        ...document.querySelectorAll<HTMLElement>(
+          `[data-board-column="${status}"]${lane === undefined ? "" : `[data-board-lane="${lane}"]`} [data-board-card]`
+        ),
+      ].map((card) => card.dataset.boardCard);
+    try {
+      await waitFor(() => expect(cardsOf(from)).toEqual(["CORE-1", "CORE-2"]));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      answerRequests(
+        http.get("/api/v2/projects/:key/issues", async ({ request }) => {
+          const params = new URL(request.url).searchParams;
+          if (
+            params.get("status") === from.status &&
+            (from.lane === undefined || params.get("priority") === String(from.lane))
+          ) {
+            await late.promise;
+          }
+        })
+      );
+      act(() => {
+        reads.push(read(from));
+      });
+
+      listIssues.mockImplementation(async () => [...moved.slice(0, 1), ...left.slice(1)]);
+      await act(() => read(to));
+      expect([cardsOf(from), cardsOf(to)]).toEqual([["CORE-1", "CORE-2"], ["CORE-1"]]);
+
+      listIssues.mockImplementation(async () => moved);
+      await act(() => read(to));
+      expect([cardsOf(from), cardsOf(to)]).toEqual([
+        ["CORE-1", "CORE-2"],
+        ["CORE-1", "CORE-2"],
+      ]);
+
+      await act(async () => {
+        late.resolve();
+        await Promise.all(reads);
+      });
+      expect([cardsOf(from), cardsOf(to)]).toEqual([[], ["CORE-1", "CORE-2"]]);
+    } finally {
+      late.resolve();
+      cleanup();
+    }
+  });
+}
 
 test("a column off the screen reads no page, though its last card is mounted", async () => {
   const column = pagedTodoColumn();
