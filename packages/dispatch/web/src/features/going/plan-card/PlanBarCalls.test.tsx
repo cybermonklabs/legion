@@ -187,7 +187,24 @@ const issueMessageCall = callRow(
   ],
   {
     issue: "DEMO-15",
+    leaves: "sent",
     says: "Post a message on: issue DEMO-15; message Rebase first.",
+    undoable: false,
+  }
+);
+
+const threadPostCall = callRow(
+  3,
+  "POST",
+  "/api/v2/issues/DEMO-15/messages",
+  [
+    { editable: false, in: "path", label: "issue", name: "key", type: "string", value: "DEMO-15" },
+    { editable: true, in: "body", label: "message", name: "body", type: "string", value: "Noted." },
+  ],
+  {
+    issue: "DEMO-15",
+    leaves: "sent",
+    says: "Post a message on: issue DEMO-15; message Noted.",
     undoable: false,
   }
 );
@@ -201,23 +218,24 @@ const newDocumentCall = callRow(
     { editable: true, in: "body", name: "name", type: "string", value: "runbook.md" },
     { editable: true, in: "body", name: "content", type: "string", value: "# Runbook" },
   ],
-  { says: "Upload a document to: project DEMO; name runbook.md", stays: true, undoable: false }
+  { leaves: "stays", says: "Upload a document to: project DEMO; name runbook.md", undoable: false }
 );
 
-const lasting = [answerCall, issueMessageCall, newDocumentCall];
+const lasting = [answerCall, issueMessageCall, newDocumentCall, threadPostCall];
 
 function lastingChip(row: number): string | null | undefined {
   return planRowElement(row).querySelector("[data-plan-lasting]")?.textContent;
 }
 
-test("a row with no Undo says before approval what stays: a delivery once sent, a new document after Undo", async () => {
+test("a row with no Undo says before approval what stays: a message once sent, a new document after Undo", async () => {
   const bar = openBar();
   try {
     await planSeen(bar, changePlan(lasting));
-    expect([0, 1, 2].map(lastingChip)).toEqual([
+    expect([0, 1, 2, 3].map(lastingChip)).toEqual([
       "Cannot be undone",
       "Cannot be undone once sent",
       "Stays after Undo",
+      "Cannot be undone once sent",
     ]);
   } finally {
     bar.restore();
@@ -238,6 +256,7 @@ test("after Undo a row with no Undo names what it kept in the words it gave befo
         kept(0, "text", "its route has no Undo"),
         kept(1, "body", "sent, not undone: its route has no Undo"),
         kept(2, "content", "made, not undone: its route has no Undo"),
+        kept(3, "body", "sent, not undone: its route has no Undo"),
       ],
       run: "run-1",
     };
@@ -252,17 +271,19 @@ test("after Undo a row with no Undo names what it kept in the words it gave befo
       undoable: true,
     });
     await give(bar, "run-1", "end", { offers: [], state: "done" });
-    expect([0, 1, 2].map(lastingChip)).toEqual([
+    expect([0, 1, 2, 3].map(lastingChip)).toEqual([
       "Cannot be undone",
       "Sent, not undone",
       "Stays after Undo",
+      "Sent, not undone",
     ]);
     await bar.user.click(within(planFoot()).getByRole("button", { name: "Undo" }));
     await flush();
-    expect([0, 1, 2].map(lastingChip)).toEqual([
+    expect([0, 1, 2, 3].map(lastingChip)).toEqual([
       "Not undone",
       "Sent, not undone",
       "Stays after Undo",
+      "Sent, not undone",
     ]);
   } finally {
     bar.restore();

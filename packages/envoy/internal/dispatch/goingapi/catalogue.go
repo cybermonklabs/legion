@@ -44,10 +44,9 @@ import (
 // asks for one of them; Edits says the write changes a document's text by a batch the bar
 // builds from a person's words; Evented says each change the write makes appends an event, so
 // a write that answers 2xx and names no event in its write_recipients changed nothing; Copied
-// names the body members a write takes from the record its path names; and Stays, on a write
-// with no Undo, says that it makes a record of its own, such as a new document, which stays where
-// it is after an Undo of the run, so its row says that it stays rather than that it cannot be
-// undone.
+// names the body members a write takes from the record its path names; and Leaves, on a write
+// with no Undo, says what an Undo of the run leaves behind of it, so its row says so before the
+// person approves it.
 type Declared struct {
 	LeftOut       string
 	Own           Own
@@ -76,8 +75,20 @@ type Declared struct {
 	Edits         Edits
 	Evented       bool
 	Copied        Copied
-	Stays         bool
+	Leaves        Leaves
 }
+
+// Leaves is what an Undo of the run leaves behind of a write that has no Undo: LeavesNothing says
+// nothing of it, LeavesMade that it makes a record of its own, such as a new document, which stays
+// where it is, and LeavesSent that what it sends, such as a message, is sent.
+type Leaves string
+
+// The values of Leaves.
+const (
+	LeavesNothing Leaves = ""
+	LeavesMade    Leaves = "stays"
+	LeavesSent    Leaves = "sent"
+)
 
 // Copied is how a write fills body members from the record its path names, which the bar reads as
 // the person once it has chosen the path. Read is the method and pattern of that read
@@ -245,7 +256,7 @@ type Parameter struct {
 // Idempotency-Key, so a request repeated under the key it was first sent with replays that answer
 // rather than writing again; a route that chooses per request whether it keys counts as unkeyed.
 // Records, Prefix, Fills, Choices, People, Label, Of, Noun, Row, Heading, Count, Words, Example,
-// Lead, Same, Beyond, Edits, Evented, Copied and Stays are as the route declares them, Records naming each
+// Lead, Same, Beyond, Edits, Evented, Copied and Leaves are as the route declares them, Records naming each
 // read, Copied its read and Same a write by the name of its operation in the catalogue, and Of a
 // served pattern; Needs holds the arm's.
 type Operation struct {
@@ -286,7 +297,7 @@ type Operation struct {
 	Edits         Edits
 	Evented       bool
 	Copied        Copied
-	Stays         bool
+	Leaves        Leaves
 }
 
 // Waits is why a write of the operation waits for the person when the run is in Auto-review, or ""

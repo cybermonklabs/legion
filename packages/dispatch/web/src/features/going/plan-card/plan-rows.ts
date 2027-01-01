@@ -727,7 +727,7 @@ function delivers(row: PlanRow): boolean {
 }
 
 export function lastingWords(row: PlanRow, at: LastingAt): string {
-  if (row.stays === true) return "Stays after Undo";
+  if (row.leaves === "stays") return "Stays after Undo";
   if (delivers(row)) {
     if (at === "waiting") return "Cannot be undone once sent";
     const state = row.delivery_state ?? "sent";

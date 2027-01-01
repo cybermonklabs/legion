@@ -40,8 +40,8 @@ func UpdateReview(ctx context.Context, tx pgx.Tx, plan Plan) error {
 }
 
 // Effect is written by the ordinary route under its target lock, not inferred
-// from what a worker says happened or from a later read. Stays says that the call had no Undo and
-// made a record that its route says stays after an Undo of the run.
+// from what a worker says happened or from a later read. Leaves says, for a call that had no Undo,
+// what its route says an Undo of the run leaves behind of it.
 type Effect struct {
 	Kind     string                     `json:"kind"`
 	Item     string                     `json:"item"`
@@ -55,7 +55,7 @@ type Effect struct {
 	Read     string                     `json:"read,omitempty"`
 	Compare  []string                   `json:"compare,omitempty"`
 	Beside   *Beside                    `json:"beside,omitempty"`
-	Stays    bool                       `json:"stays,omitempty"`
+	Leaves   goingapi.Leaves            `json:"leaves,omitempty"`
 }
 
 type Landing struct {

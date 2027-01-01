@@ -54,6 +54,13 @@
     "item": {
       "type": "string"
     },
+    "leaves": {
+      "enum": [
+        "stays",
+        "sent"
+      ],
+      "type": "string"
+    },
     "needs": {
       "items": {
         "type": "integer"
@@ -94,9 +101,6 @@
         "unknown"
       ],
       "type": "string"
-    },
-    "stays": {
-      "type": "boolean"
     },
     "tool": {
       "type": "string"

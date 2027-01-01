@@ -65,6 +65,8 @@ const GoingSentNotUndoneWordsForTest = goingSentNotUndoneWords
 
 const GoingMadeNotUndoneWordsForTest = goingMadeNotUndoneWords
 
+const GoingKeptNotUndoneWordsForTest = goingKeptNotUndoneWords
+
 const GoingStreamPollForTest = goingStreamPoll
 
 var GoingToolsLeftOutForTest = GoingToolsLeftOut
