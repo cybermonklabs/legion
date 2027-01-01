@@ -166,16 +166,16 @@ func TestASearchAtACutByTheCopiesAnswersTheSameWhileAProjectsVectorsMove(t *test
 			t.Errorf("where each project has its partition, a search of %s by the copies answers other rows", search.name)
 		}
 	}
-	apitest.SeedExec(t, s.database, "half of the project's vectors in the default partition, the rest in none", `
-		do $move$
-		declare
-		  part constant regclass := (select c.tableoid::regclass from public.meaning_vectors c where c.project_key = '`+s.project+`' limit 1);
-		  columns constant text := (select string_agg(quote_ident(a.attname), ', ') from pg_attribute a
-		                             where a.attrelid = part and a.attnum > 0 and not a.attisdropped and a.attgenerated = '');
-		begin
-		  execute format('alter table public.meaning_vectors detach partition %s', part);
-		  execute format('insert into public.meaning_vectors (%1$s) select %1$s from %2$s where hashtext(id) %% 2 = 0', columns, part);
-		end $move$`)
+	var part, columns string
+	if err := s.database.Pool.QueryRow(t.Context(), `
+		select p.part::text, (select string_agg(quote_ident(a.attname), ', ') from pg_attribute a
+		                       where a.attrelid = p.part and a.attnum > 0 and not a.attisdropped and a.attgenerated = '')
+		  from (select c.tableoid::regclass as part from public.meaning_vectors c where c.project_key = $1 limit 1) p`, s.project).Scan(&part, &columns); err != nil {
+		t.Fatal(err)
+	}
+	apitest.SeedExec(t, s.database, "the project's partition taken out", "alter table public.meaning_vectors detach partition "+part)
+	apitest.SeedExec(t, s.database, "half of the project's vectors in the default partition, the rest in none",
+		"insert into public.meaning_vectors ("+columns+") select "+columns+" from "+part+" where hashtext(id) % 2 = 0")
 	var moved, missing int
 	if err := s.database.Pool.QueryRow(t.Context(), `
 		select count(c.id) filter (where c.tableoid = 'public.meaning_vectors_default'::regclass), count(*) filter (where c.id is null)
