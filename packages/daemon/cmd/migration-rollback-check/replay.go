@@ -490,14 +490,15 @@ func extractTree(ref, destination string, paths ...string) error {
 const replayRunfiles = "runfiles"
 const replayMigrationBase = "daemon_migrations_base/state"
 
-// writeReplayMigrationBase writes the change base of the store migrations for the previous release's
-// tests below base, as the repository @daemon_migrations_base holds it for a Bazel test
-// (bazel/change_base.bzl): the state file says base, and files.tar beside it holds the migrations at
-// their paths in the tree. The replay builds the tests outside Bazel, which gives them no base: then
-// migrationtest.LoadBase skips its test, and fails it where GITHUB_ACTIONS is true, as on the release
-// runner, on both schemas. The base is the previous release itself, the merge base with main of a
-// commit that main holds, as a local Bazel run takes it: the previous release's tree adds no migration
-// to it.
+// writeReplayMigrationBase writes below base the two files that migrationtest.LoadBase reads for the
+// previous release's tests, as the repository @daemon_migrations_base holds them for a Bazel test
+// (bazel/change_base.bzl): the state file, which says base, and files.tar beside it, which holds the
+// store migrations of the commit previous at their paths in the tree. previous is the commit that the
+// check was given as the previous release; for a release, it is a commit that main holds. The replay
+// builds the tests outside Bazel, which gives them no runfiles, so runReplayPackage points
+// RUNFILES_DIR at the runfiles directory below base and DAEMON_MIGRATION_BASE_STATE at the state file
+// in it. Without the two files, migrationtest.LoadBase skips its test, and fails it where
+// GITHUB_ACTIONS is true, as on the release runner, on both schemas.
 func writeReplayMigrationBase(base, previous string) error {
 	state := filepath.Join(base, replayRunfiles, filepath.FromSlash(replayMigrationBase))
 	if err := os.MkdirAll(filepath.Dir(state), 0o700); err != nil {
