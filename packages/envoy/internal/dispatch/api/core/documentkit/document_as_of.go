@@ -18,7 +18,7 @@ import (
 
 var versionAtTheCutStatement = `
 		select v.number, coalesce(` + versions.TextOf("v") + `, ''), coalesce(` + versions.SchemaVersionOf("v") + `, 0), v.document_token,
-			` + versions.IsFile("v") + ` and v.content is null and v.sha256 is null
+			` + versions.IsLost("v") + `
 		from artifact_versions v where v.artifact_id = $1 and ($2 = 0 or v.number = $2)
 		order by v.number desc limit 1`
 
@@ -130,6 +130,12 @@ func blocksAtTheCut(ctx context.Context, markdown string, blocks []model.Artifac
 		return
 	}
 	asof.LeaveOut(ctx, place+"/*/token", place+"/*/embedding", place+"/*/references")
+	offsets := make([]pmdoc.BlockOffset, len(blocks))
+	for index, block := range blocks {
+		offsets[index] = pmdoc.BlockOffset{Type: block.Type, From: block.From, To: block.To}
+	}
+	// A list that changed only its marker keeps the digest of the text it had before.
+	firstMarker := refs.FirstMarkerSum(markdown, offsets)
 	digestOf := make([]string, len(blocks))
 	untyped := make(map[string]int, len(blocks))
 	for index := range blocks {
@@ -137,11 +143,12 @@ func blocksAtTheCut(ctx context.Context, markdown string, blocks []model.Artifac
 			delete(digests, blocks[index].ID)
 			continue
 		}
-		digestOf[index] = refs.BlockTextSum(markdown[blocks[index].From:blocks[index].To])
+		digestOf[index] = firstMarker(refs.BlockTextSum(markdown[blocks[index].From:blocks[index].To]))
 		untyped[digestOf[index]]++
 	}
 	holders := make(map[string][]string, len(digests))
 	for id, digest := range digests {
+		digest = firstMarker(digest)
 		holders[digest] = append(holders[digest], id)
 	}
 	at := asof.ElementsOf(place)
