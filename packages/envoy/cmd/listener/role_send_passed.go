@@ -150,13 +150,20 @@ func (s *roleSend) passedForNobody(side roleSide) {
 	held = shown
 	s.holder, s.holderEpoch, s.shown = held.Holder, held.HolderEpoch, held
 	outcome := sendHolderLapsed
-	var sameName []string
 	if held.State == roles.Unclaimed {
-		outcome, sameName = sendUnclaimed, s.heldUnderProjects()
+		outcome = sendUnclaimed
 	}
 	refuse := s.record.refuseRoleNoSourceSession
 	if !s.keep {
 		refuse = s.record.refuseRoleHolder
+	}
+	s.refuseWithHolder(refuse, outcome, held)
+}
+
+func (s *roleSend) refuseWithHolder(refuse func(http.ResponseWriter, string, roles.Resolution, []string), outcome sendOutcome, held roles.Resolution) {
+	var sameName []string
+	if outcome == sendUnclaimed {
+		sameName = s.heldUnderProjects()
 	}
 	refuse(s.w, s.role, held, sameName)
 	s.settle(outcome)
@@ -243,11 +250,11 @@ func (s *roleSend) passedRefused(reason string, held roles.Resolution) {
 	outcome := sendFailed
 	switch reason {
 	case native.RoleSendRefusalUnclaimed:
-		outcome = sendUnclaimed
-		s.record.refuseRoleHolder(s.w, s.role, roles.Resolution{State: roles.Unclaimed}, s.heldUnderProjects())
+		s.refuseWithHolder(s.record.refuseRoleHolder, sendUnclaimed, roles.Resolution{State: roles.Unclaimed})
+		return
 	case native.RoleSendRefusalHolderLapsed:
-		outcome = sendHolderLapsed
-		s.record.refuseRoleHolder(s.w, s.role, held, nil)
+		s.refuseWithHolder(s.record.refuseRoleHolder, sendHolderLapsed, held)
+		return
 	case native.RoleSendRefusalSessionStopped:
 		s.record.refuse(s.w, http.StatusConflict, outcomeSessionStopped,
 			fmt.Sprintf("role %s has no live holder, and a publish that asks for a running session keeps nothing", s.role))
