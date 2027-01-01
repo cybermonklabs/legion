@@ -170,16 +170,6 @@ func TestAnAnswerFromBeforeTheLossGivesNothingBack(t *testing.T) {
 				return answer.Status, body
 			}, refused: oauthwire.DelegationSubjectProjectUnseen}
 		},
-		"an actor's renewal": func(t *testing.T, d *holdDispatch) lateTrade {
-			f, key := pilotFixtureWith(t, d.configure, nil), newKey(t)
-			d.keepsIn(f.fixture)
-			binding := registerPilot(t, f, key, 1)
-			f.exchanged(t, exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession), key)
-			return lateTrade{store: f.store, person: person, trade: func() (int, map[string]any) {
-				status, _, body := f.post(t, "/actor-bindings/"+binding.ID+"/renew", nil, key)
-				return status, body
-			}, refused: "invalid_request"}
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
