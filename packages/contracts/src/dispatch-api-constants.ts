@@ -644,9 +644,10 @@ export const RESULT_CARRY_REASON_MAX = 300;
  * 401 and for `403 ISSUE_CREATE_SCOPE_REQUIRED`, which wrote nothing and whose missing grant can be
  * turned on. The page and the `dispatch` command both retry by this rule, and each first takes
  * some answers as Dispatch's refusal, before consulting it. The page takes a Define's 5xx that
- * names a code of Dispatch's own (`INTERNAL`, `DEFINE_NO_MODEL`), and a close's
- * `503 ISSUE_CHECKS_UNREADABLE` (the reads of the issue's checks failed). The command takes an
- * answer that carries `TEXT_REFUSAL_HEADER`.
+ * names a code of Dispatch's own (`INTERNAL`, `DEFINE_NO_MODEL`), a Rewrite's
+ * `503 REWRITE_NO_MODEL` (the deployment configures no model for it; a model busy or down for a
+ * moment never answers it), and a close's `503 ISSUE_CHECKS_UNREADABLE` (the reads of the issue's
+ * checks failed). The command takes an answer that carries `TEXT_REFUSAL_HEADER`.
  */
 export function retriesUnderKey(status: number, code: string | undefined): boolean {
   if (status === 503 && code === CHECK_STATES_UNSETTLED) return false;
@@ -934,6 +935,13 @@ export const SEARCH_OPERATORS = [
  *  the `dispatch_search` tool's description word it once, here. */
 export const SEARCH_BROADENED_NOTICE =
   "No item met the phrase, -word or OR as written, so those conditions were dropped.";
+
+/** The line a client shows beside the hits of an answer whose keyword half left words out
+ *  (`query.words_left_out`). The dashboard and `dispatch search` word it once, here. */
+export function searchWordsLeftOutNotice(count: number): string {
+  const left = count === 1 ? "1 word was" : `${count} words were`;
+  return `This search has too many different words, so ${left} left out of the keyword search. Items that match only what was left out can be missing from the results and the count.`;
+}
 
 /** The members `GET /api/v1/search` carried before `GET /api/v1/search/results` was added.
  *  `session` is among them because every build's search accepts it, so a request carrying it is one
