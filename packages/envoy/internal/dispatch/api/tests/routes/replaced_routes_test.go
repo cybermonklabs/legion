@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 )
 
 type replacedRoute struct {
@@ -72,30 +73,30 @@ func TestEachCallerIsAnsweredAtTheFinalRouteAsAtTheReplacedOne(t *testing.T) {
 // stream, and the access log names the final route.
 func TestAFinalRouteStreamsAndHidesAsTheReplacedOne(t *testing.T) {
 	t.Parallel()
-	for _, server := range []callerServer{{}, {public: true}} {
+	for _, server := range []callerfixture.CallerServer{{}, {Public: true}} {
 		t.Run(server.String(), func(t *testing.T) {
 			t.Parallel()
 			logged, logger := apitest.ServerLog()
-			w := newCallerReads(t, server, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), logger)
-			mounts := map[string]callerMount{}
-			for _, mount := range callerMounts(t) {
+			w := callerfixture.NewCallerReads(t, server, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), logger)
+			mounts := map[string]callerfixture.CallerMount{}
+			for _, mount := range callerfixture.CallerMounts(t) {
 				mounts[mount.Name()] = mount
 			}
-			send := func(t *testing.T, kind capturedCaller, name, id, accept string) *httptest.ResponseRecorder {
+			send := func(t *testing.T, kind callerfixture.CapturedCaller, name, id, accept string) *httptest.ResponseRecorder {
 				t.Helper()
 				mount := mounts[name]
-				built := w.readsBuild(mount, func(*testing.T) callerSend {
-					return callerSend{method: mount.method, target: strings.Replace(mount.pattern, "{id}", id, 1), header: http.Header{"Accept": {accept}}}
+				built := w.ReadsBuild(mount, func(*testing.T) callerfixture.CallerSend {
+					return callerfixture.CallerSend{Method: mount.Method, Target: strings.Replace(mount.Pattern, "{id}", id, 1), Header: http.Header{"Accept": {accept}}}
 				})(t)
 				response := httptest.NewRecorder()
-				request := kind.present(t, w, built.send, built.target)
+				request := kind.Present(t, w, built.Send, built.Target)
 				before := len(apitest.AccessLines(t, logged))
-				w.handler.ServeHTTP(response, request)
-				apitest.RequestLineSince(t, logged, before, mount.method, mount.pattern)
+				w.Handler.ServeHTTP(response, request)
+				apitest.RequestLineSince(t, logged, before, mount.Method, mount.Pattern)
 				return response
 			}
 			hidden := map[string]int{}
-			hides := func(t *testing.T, kind capturedCaller, name, id, accept string) {
+			hides := func(t *testing.T, kind callerfixture.CapturedCaller, name, id, accept string) {
 				t.Helper()
 				held := send(t, kind, name, id, accept)
 				if held.Code != http.StatusNotFound {
@@ -106,17 +107,17 @@ func TestAFinalRouteStreamsAndHidesAsTheReplacedOne(t *testing.T) {
 				none := send(t, kind, name, missing, accept)
 				if body := strings.ReplaceAll(held.Body.String(), id, missing); none.Code != held.Code || body != none.Body.String() ||
 					!maps.EqualFunc(held.Header(), none.Header(), slices.Equal) {
-					t.Errorf("%s as %s accepting %s: a hidden one answers %d %v %s, and one that does not exist %d %v %s", name, kind.id, accept,
+					t.Errorf("%s as %s accepting %s: a hidden one answers %d %v %s, and one that does not exist %d %v %s", name, kind.Id, accept,
 						held.Code, held.Header(), held.Body, none.Code, none.Header(), none.Body)
 				}
 			}
-			ids := map[string]string{"/api/v2/asks/{id}/rewrite": w.drive.Values["ask"], "/api/v2/definitions/{id}": w.drive.Values["definition"]}
+			ids := map[string]string{"/api/v2/asks/{id}/rewrite": w.Drive.Values["ask"], "/api/v2/definitions/{id}": w.Drive.Values["definition"]}
 			table := readCallerAnswers(t).byRow(t)
-			for _, kind := range capturedCallers() {
-				if kind.only != nil {
+			for _, kind := range callerfixture.CapturedCallers() {
+				if kind.Only != nil {
 					continue
 				}
-				t.Run(kind.id, func(t *testing.T) {
+				t.Run(kind.Id, func(t *testing.T) {
 					for _, route := range replacedRoutes {
 						method, pattern, _ := strings.Cut(route.final, " ")
 						id, one := ids[pattern]
@@ -126,13 +127,13 @@ func TestAFinalRouteStreamsAndHidesAsTheReplacedOne(t *testing.T) {
 						if method == http.MethodGet {
 							before, now := send(t, kind, route.replaced, id, apitest.EventStream), send(t, kind, route.final, id, apitest.EventStream)
 							body := before.Body.String()
-							was, is := callerReplyOf(t, route.replaced, before.Code, before.Header(), before.Body, ""), callerReplyOf(t, route.final, now.Code, now.Header(), strings.NewReader(now.Body.String()), "")
-							if was.code = route.wants(was.code); was != is || is.status == http.StatusOK && body != now.Body.String() {
+							was, is := callerfixture.CallerReplyOf(t, route.replaced, before.Code, before.Header(), before.Body, ""), callerfixture.CallerReplyOf(t, route.final, now.Code, now.Header(), strings.NewReader(now.Body.String()), "")
+							if was.Code = route.wants(was.Code); was != is || is.Status == http.StatusOK && body != now.Body.String() {
 								t.Errorf("the stream at %s answers %s %s, and %s answers %s %s", route.final, is, now.Body, route.replaced, was, body)
 							}
 							hides(t, kind, route.final, id, apitest.EventStream)
 							hides(t, kind, route.final, id, "application/json")
-						} else if table[callerRow{pattern: pattern, method: method, hooks: callerSetting(server.hooks), projects: server.projectsSetting(), caller: kind.id}].Status == http.StatusNotFound {
+						} else if table[callerRow{pattern: pattern, method: method, hooks: callerfixture.CallerSetting(server.Hooks), projects: callerServerProjectsSetting(server), caller: kind.Id}].Status == http.StatusNotFound {
 							hides(t, kind, route.final, id, "application/json")
 						}
 					}
@@ -143,16 +144,16 @@ func TestAFinalRouteStreamsAndHidesAsTheReplacedOne(t *testing.T) {
 					t.Errorf("%s hid its item from no caller", route.final)
 				}
 			}
-			if !server.public {
-				elsewhere := capturedCaller{id: "person-elsewhere", present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
-					return w.personSessionToken(callerElsewhere, "alice", []string{callerOtherProject}, false)
+			if !server.Public {
+				elsewhere := callerfixture.CapturedCaller{Id: "person-elsewhere", Present: callerfixture.CallerBrokered(func(_ *testing.T, w *callerfixture.CallerWorld, _ callerfixture.CallerTarget) string {
+					return w.PersonSessionToken(callerfixture.CallerElsewhere, "alice", []string{callerfixture.CallerOtherProject}, false)
 				})}
-				id := w.drive.Values["ask"]
+				id := w.Drive.Values["ask"]
 				route := replacedRewrite("POST /api/v2/asks/{id}/rewrites", "PUT /api/v2/asks/{id}/rewrite")
 				before, now := send(t, elsewhere, route.replaced, id, "application/json"), send(t, elsewhere, route.final, id, "application/json")
-				was := callerReplyOf(t, route.replaced, before.Code, before.Header(), before.Body, "")
-				is := callerReplyOf(t, route.final, now.Code, now.Header(), now.Body, "")
-				if was.code = route.wants(was.code); is.status < http.StatusBadRequest || is != was {
+				was := callerfixture.CallerReplyOf(t, route.replaced, before.Code, before.Header(), before.Body, "")
+				is := callerfixture.CallerReplyOf(t, route.final, now.Code, now.Header(), now.Body, "")
+				if was.Code = route.wants(was.Code); is.Status < http.StatusBadRequest || is != was {
 					t.Errorf("a token of another project's Rewrite: PUT answers %s, and POST answered %s: want one refusal", is, was)
 				}
 			}

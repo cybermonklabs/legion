@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -21,44 +22,44 @@ func firstCommitsBesideTheTour() map[string]prepareFirstCommit {
 	return map[string]prepareFirstCommit{
 		"POST /api/v2/issues/{key}/notice-comments": func(t *testing.T, _ *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
 			rig := testserver.NewNoticeReceiverRig(t)
-			return tourOnBroker(rig.BrokerTokenRig), firstCommitSend(callerSend{method: http.MethodPost,
-				target: "/api/v2/issues/" + rig.Issue + "/notice-comments", body: rig.Input("A notice.\n\n<!-- legion-outbox:7 -->")},
+			return tourOnBroker(rig.BrokerTokenRig), firstCommitSend(callerfixture.CallerSend{Method: http.MethodPost,
+				Target: "/api/v2/issues/" + rig.Issue + "/notice-comments", Body: rig.Input("A notice.\n\n<!-- legion-outbox:7 -->")},
 				testserver.TourCaller{Token: "notice-daemon", Broker: rig.Caller})
 		},
 		"PUT /api/v2/issues/{key}/workflow/import": func(t *testing.T, _ *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
 			rig := testserver.NewTaskWorkflowRig(t)
-			return rig.RouteTour, firstCommitSend(callerSend{method: http.MethodPut,
-				target: "/api/v2/issues/" + rig.Issue.Key + "/workflow/import", body: taskImportBody()}, rig.Daemon)
+			return rig.RouteTour, firstCommitSend(callerfixture.CallerSend{Method: http.MethodPut,
+				Target: "/api/v2/issues/" + rig.Issue.Key + "/workflow/import", Body: callerfixture.TaskImportBody()}, rig.Daemon)
 		},
 		"PUT /api/v2/issues/{key}/workflow/import/continuation": func(t *testing.T, _ *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
 			rig := testserver.NewTaskWorkflowRig(t)
-			return rig.RouteTour, firstCommitSend(callerSend{method: http.MethodPut,
-				target: "/api/v2/issues/" + rig.Issue.Key + "/workflow/import/continuation", body: taskImportContinuationBody(t, rig)}, rig.Daemon)
+			return rig.RouteTour, firstCommitSend(callerfixture.CallerSend{Method: http.MethodPut,
+				Target: "/api/v2/issues/" + rig.Issue.Key + "/workflow/import/continuation", Body: callerfixture.TaskImportContinuationBody(t, rig)}, rig.Daemon)
 		},
 		"PUT /api/v2/issues/{key}/workflow/waits/{id}": func(t *testing.T, _ *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
 			f := testserver.NewPeopleReviewFixture(t)
 			ask := f.Open(t)
 			opened := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.opened")
-			return f.Tour, firstCommitSend(callerSend{method: http.MethodPut, target: f.Path + "/workflow/waits/" + uuid.NewString(),
-				body: map[string]any{"ask_id": ask.ID, "ask_revision": opened.Seq}}, f.Architect)
+			return f.Tour, firstCommitSend(callerfixture.CallerSend{Method: http.MethodPut, Target: f.Path + "/workflow/waits/" + uuid.NewString(),
+				Body: map[string]any{"ask_id": ask.ID, "ask_revision": opened.Seq}}, f.Architect)
 		},
 		"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement": func(t *testing.T, _ *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
 			f := testserver.NewPeopleReviewFixture(t)
 			ask, wait := f.Wait(t)
 			f.Answer(t, ask, f.Person, "Ship the release branch.", nil)
 			answered := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.answered")
-			return f.Tour, firstCommitSend(callerSend{method: http.MethodPut, target: f.Path + "/workflow/waits/" + wait + "/acknowledgement",
-				body: apilegion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answered.ID, Disposition: "received"}}, f.Architect)
+			return f.Tour, firstCommitSend(callerfixture.CallerSend{Method: http.MethodPut, Target: f.Path + "/workflow/waits/" + wait + "/acknowledgement",
+				Body: apilegion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answered.ID, Disposition: "received"}}, f.Architect)
 		},
 		"POST /api/v2/session-moves": func(t *testing.T, _ *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
 			move := newSessionMoveRig(t)
-			return tourOnBroker(move.BrokerTokenRig), firstCommitSend(callerSend{method: http.MethodPost, target: "/api/v2/session-moves",
-				body: map[string]string{"sandbox_uid": movedSandbox, "registration_proof": movedRegistrationProof}}, move.box)
+			return tourOnBroker(move.BrokerTokenRig), firstCommitSend(callerfixture.CallerSend{Method: http.MethodPost, Target: "/api/v2/session-moves",
+				Body: map[string]string{"sandbox_uid": movedSandbox, "registration_proof": movedRegistrationProof}}, move.box)
 		},
 		"POST /api/v2/session-moves/assign": func(t *testing.T, _ *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
 			move := newSessionMoveRig(t)
-			return tourOnBroker(move.BrokerTokenRig), firstCommitSend(callerSend{method: http.MethodPost, target: "/api/v2/session-moves/assign",
-				body: map[string]string{"session_id": apitest.BrokerTestSession, "sandbox_uid": movedSandbox, "person": apitest.BrokerTestPerson,
+			return tourOnBroker(move.BrokerTokenRig), firstCommitSend(callerfixture.CallerSend{Method: http.MethodPost, Target: "/api/v2/session-moves/assign",
+				Body: map[string]string{"session_id": apitest.BrokerTestSession, "sandbox_uid": movedSandbox, "person": apitest.BrokerTestPerson,
 					"generation": "2026-12-21T14:25:00.123456789Z"}}, move.watch)
 		},
 		"POST /api/v2/session-moves/consume": func(t *testing.T, _ *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
@@ -66,8 +67,8 @@ func firstCommitsBesideTheTour() map[string]prepareFirstCommit {
 			apitest.SeedExec(t, move.Database, "a pending reservation", `
 				insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at)
 				values ($1, $2, 'box', $3::uuid, clock_timestamp() + interval '15 minutes')`, apitest.BrokerTestSession, apitest.BrokerTestPerson, movedSandbox)
-			return tourOnBroker(move.BrokerTokenRig), firstCommitSend(callerSend{method: http.MethodPost, target: "/api/v2/session-moves/consume",
-				body: map[string]string{"session_id": apitest.BrokerTestSession, "sandbox_uid": movedSandbox, "person": apitest.BrokerTestPerson}}, move.watch)
+			return tourOnBroker(move.BrokerTokenRig), firstCommitSend(callerfixture.CallerSend{Method: http.MethodPost, Target: "/api/v2/session-moves/consume",
+				Body: map[string]string{"session_id": apitest.BrokerTestSession, "sandbox_uid": movedSandbox, "person": apitest.BrokerTestPerson}}, move.watch)
 		},
 	}
 }

@@ -1,12 +1,11 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { Definition } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { createElement } from "react";
-
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { ApiError, api, NetworkError, RequestTimeoutError } from "../../api/client";
-import type { Definition } from "../../api/types";
 import { WriteBoundError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { plainWrite, Writes, writesOf } from "../writes/write-store";
