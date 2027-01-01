@@ -1,13 +1,17 @@
 import { expect, test } from "bun:test";
+import type {
+  ApprovalGateLine,
+  DispatchEvent,
+  IssueDetails,
+  MyRepliesResponse,
+} from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
-
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { issue as issueFixture } from "../features/margin/margin-fixture";
 import { replyRow } from "../features/threads/replies-fixture";
 import { eventRefreshTargets } from "./event-refresh";
 import { dismissedThreadsQuery, inboxQuery, inboxThreadsQuery, issueQuery } from "./queries";
 import { refreshQueries } from "./query-refresh";
-import type { ApprovalGateLine, DispatchEvent, IssueDetails, MyRepliesResponse } from "./types";
 
 const VIEWER = "alice@example.com";
 const ISSUE_KEY = "CORE-1";

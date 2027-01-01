@@ -21,9 +21,7 @@ import (
 type sessionView struct {
 	envoybustest.NoBatches
 	mu      sync.Mutex
-	issue   string
 	refused string
-	ownOnly bool
 	copies  []sessionCopy
 }
 
@@ -34,10 +32,6 @@ type sessionCopy struct {
 }
 
 const mentionChannel = "mention"
-
-func (v *sessionView) topicFamily() string {
-	return "notifications.dispatch.issue." + v.issue + "."
-}
 
 func (v *sessionView) mentionLanded(send apitest.MentionListenerSend) {
 	if send.Session != "s1" {
@@ -72,7 +66,7 @@ func (v *sessionView) PublishAsync(item contracts.Envelope) <-chan error {
 		answer <- errors.New("the stream does not capture " + item.Topic)
 		return answer
 	}
-	if (!v.ownOnly && strings.HasPrefix(item.Topic, v.topicFamily())) || item.Topic == contracts.LegacyAgentSubject("s1") {
+	if item.Topic == contracts.LegacyAgentSubject("s1") {
 		id, err := strconv.ParseInt(item.SourceEventID, 10, 64)
 		if err != nil {
 			answer <- err

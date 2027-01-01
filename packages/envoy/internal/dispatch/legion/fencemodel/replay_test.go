@@ -705,7 +705,7 @@ func (r *replay) queueBehind(epoch int64, moves bool) error {
 }
 
 func (r *replay) queueWrite(epoch int64) error {
-	tx, err := r.database.Pool.BeginTx(store.WithFenceStep(r.ctx, legion.TransactionStep(r.project, epoch, nil, legion.StepHooks{})),
+	tx, err := r.database.Pool.BeginTx(store.WithFenceStep(r.ctx, legion.TransactionStep(r.project, epoch, func(string, *legion.StaleEpochError) {}, legion.StepHooks{})),
 		pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return unavailable("begin the probe's write at epoch %d: %w", epoch, err)
