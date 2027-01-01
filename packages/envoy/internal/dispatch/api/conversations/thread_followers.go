@@ -250,11 +250,19 @@ func (s *Server) ChangeThreadFollower(w http.ResponseWriter, r *http.Request, se
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
+	duplicate, err := s.AppendEvent(ctx, tx, kind.New(own.Event(actor), actor, model.ThreadFollowerEventPayload{
+		CommentID: root, SessionID: sessionID, By: actor,
+	}))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
 	if err := tx.Commit(ctx); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
 	s.Publish(ctx, event)
+	s.Publish(ctx, duplicate)
 	return true
 }
 
