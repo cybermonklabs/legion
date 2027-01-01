@@ -158,7 +158,6 @@ var workerTakeovers = []workerTakeover{
 	{name: "search-index-compaction", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
-	{name: "fill-task-run-starts", otherTest: bootRepairTakeoverTest},
 	{name: "seed-event-delivery-state", otherTest: bootRepairTakeoverTest},
 }
 
@@ -619,9 +618,7 @@ var workerAloneWork = []workerAloneRow{
 		exists (select from schema_migrations where version = 20261222175305)
 		and exists (select from pg_index where indexrelid = to_regclass('public.issue_task_progress_rules_rule')
 			and indisvalid and indisready and indislive)`)},
-	{job: jobBootRepairs, seed: (*workerAloneRig).seedStoredDocument, check: workerAloneSQL(`select exists (
-		select from artifact_version_forms f join artifact_versions v on v.id = f.version_id join artifacts a on a.id = v.artifact_id
-		where a.slug = 'stored-document' and f.task_run_starts is not null)`),
+	{job: jobBootRepairs, seed: (*workerAloneRig).seedDeliveryState, check: workerAloneSQL(`select seeded from event_delivery_rollout`),
 		unitTests: []string{"TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"}},
 	{job: jobCIIntake, after: (*workerAloneRig).publishCICopy, check: (*workerAloneRig).checkCIIntake},
 	{job: jobTesterWaitNotices, seed: (*workerAloneRig).seedTesterWait, check: (*workerAloneRig).checkTesterWait, unitTests: []string{

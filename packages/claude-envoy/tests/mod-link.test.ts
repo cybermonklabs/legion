@@ -469,6 +469,7 @@ test("a link with a mod goes to the socket of its present session only for a que
     await asksToLeave(link.socketPath, "another session")
     await looksAgain()
     await Promise.all([asksToLeave(link.socketPath, left), asksToLeave(link.socketPath, left)])
+    await until("the link at its next socket", () => link.socketPath === next)
     await looksAgain()
     expect(paths).toEqual([older, older, next])
     void outcome(call(next, "POST", MOD_ROUTE_REQUESTS, {}, "mod-one"))
@@ -490,10 +491,12 @@ test("a link without a mod goes to the free socket of its present session by its
   links.push(link)
   await writeSessionHandoff(handoffFile, "s38")
   passes(MOD_POLL_HOLD_MS)
-  for (let probe = 0; probe < 20; probe += 1) {
-    await outcome(call(link.socketPath, "GET", MOD_ROUTE_HEALTH))
-  }
   const path = sessionModSocket("s38", env)
+  await until("the link at the free socket of its present session", () => link.socketPath === path)
+  await until(
+    "the previous socket to be gone",
+    async () => (await readdir(dirname(path))).length === 1,
+  )
   expect({ path: link.socketPath, sockets: await readdir(dirname(path)) }).toEqual({
     path,
     sockets: [basename(path)],
@@ -533,22 +536,35 @@ test("two links at each other's sockets stay there and ask nobody, also where a 
 async function linkBetweenSockets() {
   const { passes } = heldClock({ holdsLooks: true })
   const dir = await directory()
-  const handoffFile = join(dir, "session-id")
-  await writeSessionHandoff(handoffFile, "s27")
-  const link = await startModLink({ sessionId: "s27", env: { XDG_RUNTIME_DIR: dir }, handoffFile })
+  const file = join(dir, "session-id")
+  await writeSessionHandoff(file, "s27")
+  let reads = 0
+  const link = await startModLink({
+    sessionId: "s27",
+    env: { XDG_RUNTIME_DIR: dir },
+    get handoffFile() {
+      reads += 1
+      return file
+    },
+  })
   links.push(link)
   const older = link.socketPath
   const posts = (mod: string, body: unknown) =>
     outcome(call(older, "POST", MOD_ROUTE_EVENTS, body, mod))
   await posts("mod-one", naming("s27"))
-  await writeSessionHandoff(handoffFile, "s28")
-  await asksToLeave(older, "another session")
+  await writeSessionHandoff(file, "s28")
+  for (const look of ["a look at the file", "the next look, once that one has ended"]) {
+    const before = reads
+    await asksToLeave(older, "another session")
+    await until(look, () => reads > before)
+  }
   const early = await call(older, "POST", MOD_ROUTE_REQUESTS, {}, "mod-two")
   expect(early.status).toBe(MOD_STATUS_TAKEN)
   passes(MOD_POLL_HOLD_MS)
   await asksToLeave(older, "s27")
   await until("the link at its next socket", () => link.socketPath !== older)
   passes(MOD_POLL_HOLD_MS)
+  await roundTrips(link.socketPath)
   return { link, older, posts }
 }
 
