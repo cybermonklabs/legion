@@ -22,13 +22,17 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 	named := readBusyTables(string(list))
 	migrations := slices.DeleteFunc(slices.Clone(shippedMigrations(t)), func(m pgmigrate.Migration) bool { return m.Baseline != nil || m.Name < slices.Min(named) })
 	st := openMigratedTestStore(t, migrationBefore(t, migrations[0].Version))
-	before := unreadColumns(readColumnCensus(t, st.Pool))
+	var before []string
 	withheld := func(q readerQuerier) (unread, fresh []string) {
 		unread = unreadColumns(readColumnCensus(t, q))
 		return unread, slices.DeleteFunc(slices.Clone(unread), func(column string) bool { return slices.Contains(before, column) })
 	}
 	controlled := false
-	for _, migration := range migrations {
+	for index, migration := range migrations {
+		held := slices.Contains(named, migration.Name)
+		if held && (index == 0 || !slices.Contains(named, migrations[index-1].Name)) {
+			before, _ = withheld(st.Pool)
+		}
 		if migration.Name == control {
 			controlled = true
 			ungranted, _, _ := strings.Cut(migration.SQL, "do $$")
@@ -53,8 +57,11 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 		for _, statement := range statements {
 			execScript(t, t.Context(), st, "apply "+migration.Name, statement)
 		}
+		if !held {
+			continue
+		}
 		unread, fresh := withheld(st.Pool)
-		if len(fresh) != 0 && slices.Contains(named, migration.Name) {
+		if len(fresh) != 0 {
 			t.Errorf("%s adds %v and gives dispatch_reader no right to read them", migration.Name, fresh)
 		}
 		before = unread
