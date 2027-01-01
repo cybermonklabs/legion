@@ -110,6 +110,11 @@ func newSideOn(t *testing.T, url string) *side {
 func (n *side) createLogStores(t *testing.T) {
 	t.Helper()
 	testnats.CreateStreamOn(t, n.conn, nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.dispatch.>"}, Storage: nats.MemoryStorage})
+	n.createPrivateProjects(t)
+}
+
+func (n *side) createPrivateProjects(t *testing.T) {
+	t.Helper()
 	const projects = "$KV." + topology.PrivateProjectsBucket + "."
 	testnats.CreateStreamOn(t, n.conn, nats.StreamConfig{
 		Name: "KV_" + topology.PrivateProjectsBucket, Subjects: []string{projects + ">"}, Storage: nats.MemoryStorage, MaxMsgsPerSubject: 1,
