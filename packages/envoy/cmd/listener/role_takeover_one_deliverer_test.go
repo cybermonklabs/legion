@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -62,7 +61,7 @@ func newDelivererRig(t *testing.T) *delivererRig {
 	}
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
 	relays.clock = newRelayBounds()
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	consumers.deps.confirmed = newConfirmedRecord(t)
 	rig := &delivererRig{relayRig: &relayRig{sessionConsumerRig: consumers, relays: relays, url: url}, clock: clock}
 	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{
@@ -96,8 +95,7 @@ func (rig *delivererRig) serveOK(t *testing.T, path string, body any) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recorder := httptest.NewRecorder()
-	rig.mux.ServeHTTP(recorder, postJSON(path, string(encoded)))
+	recorder := answeredByTheGiveUp(t, rig.mux, postJSON(path, string(encoded)))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("POST %s %s: status %d, body %s; want 200", path, encoded, recorder.Code, recorder.Body.String())
 	}
@@ -272,7 +270,7 @@ func TestTheRelaySaysItCopiedARoleMessageOnlyWhereItStoredTheCopy(t *testing.T) 
 				}
 			}
 			before := len(storedEnvelopes(t, harness.client, bus.KeptRoleSubject(role)))
-			relays := &sessionRelays{cfg: cfg, logger: cfg.logger}
+			relays := &sessionRelays{cfg: cfg, logger: cfg.logger, term: endlessTerm()}
 			msg := bus.SessionMessage{Subject: contracts.LegacyAgentSubject(reader), Data: marshalListenerEnvelope(t, item),
 				StreamSeq: seq, Delivered: 1, StoredAt: time.Now(), SessionAcker: &failingAcker{}}
 			taken := relays.takeOverCheckedFrame(ctx, reader, "stream-1", msg, checkedStoredFrame(t, msg.Subject, msg.Data), nil)
@@ -657,6 +655,73 @@ func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 	})
 }
 
+// A role takeover acknowledges the session's message outside any frame's answer once it copied the
+// message to the role's kept lane for the role's new holder, and that acknowledgement settles the
+// message: once the stream removes the message the removal counts no stream_removed. Where the
+// session naked its copy, no client entry of the message is open, and the floor that the next start
+// reads drops it from the record. Where the session answered received and a new epoch of the same
+// client sent the message again, the client's entry and its receipt stay open, so that floor keeps
+// it and the session's done through the forgotten reply token counts one completion.
+// Control: a takeover's acknowledgement that the record does not take leaves the message owed, so
+// its removal counts one stream_removed.
+func TestARoleTakeoversAcknowledgementSettlesTheMessage(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, holder string
+		open         bool
+	}{
+		{"the session naked its copy", "ses_taken_ack_naked", false},
+		{"the session's entry is open", "ses_taken_ack_open", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newDelivererRig(t)
+			rig.relays.nakDelay = 20 * time.Millisecond
+			counted := &outcomeRig{relayRig: rig.relayRig, met: countOutcomes(rig.relayRig)}
+			const role = "taken-ack"
+			taker := row.holder + "_taker"
+			standIn := startSessionStandIn(t, rig.url, row.holder, nil)
+			rig.subscribe(t, consumerRegistration(row.holder, "epoch-1"))
+			rig.claim(t, row.holder, role, "")
+			event := rig.storeDispatchMessage(t, row.holder, role)
+			frame := standIn.receive(t, 1)[0]
+			if frame.item.EventID != event {
+				t.Fatalf("the holder was sent %s, want the role message %s", frame.item.EventID, event)
+			}
+			rig.subscribe(t, consumerRegistration(taker, "epoch-1"))
+			rig.claim(t, taker, role, "")
+			if row.open {
+				standIn.reply(frame, bus.RelayReplyReceived)
+				awaitCounts(t, counted.met, outcomeCounts{outcomeSeries(outcomeReceived): 1, openReceiptsMetric: 1})
+				awaitSessionConsumerStored(t, rig.harness.client.Conn, row.holder)
+				rig.subscribe(t, consumerRegistration(row.holder, "epoch-2"))
+			} else {
+				standIn.reply(frame, bus.RelayReplyNak)
+			}
+			awaitAcked(t, rig.consumers, row.holder, frame.seq)
+			relayPassedTo(t, rig.relayRig, standIn, row.holder)
+			counted.streamRemoved(t, frame.seq)
+			open := 0.0
+			if row.open {
+				open = 1
+			}
+			requireCounts(t, counted.met, outcomeCounts{expirySeries(expiryStreamRemoved): 0, openReceiptsMetric: open})
+			view := counted.restartedView(t, standIn, row.holder, consumerRegistration(row.holder, "epoch-3"))
+			if held := slices.Contains(view.kept, frame.seq) || slices.Contains(view.identities, frame.seq); held != row.open {
+				t.Fatalf("after the restart's floor read the record holds messages %v and settled %v, want %d held: %t", view.identities, view.kept, frame.seq, row.open)
+			}
+			if !row.open {
+				return
+			}
+			standIn.reply(frame, bus.RelayReplyDone)
+			awaitCounts(t, counted.met, outcomeCounts{outcomeSeries(outcomeDone): 3})
+			requireCounts(t, counted.met, outcomeCounts{
+				expirySeries(expiryStreamRemoved): 0, outcomeSeries(outcomeReceived): 3, openReceiptsMetric: 0,
+			})
+		})
+	}
+}
+
 const (
 	relayBenchSession = "ses_relay_bench"
 	relayBenchRole    = "relay-bench"
@@ -694,22 +759,17 @@ func newRelayBench(b *testing.B) *relayBench {
 	if err := sessions.WaitForCacheReady(ready); err != nil {
 		b.Fatalf("wait for the session registry's cache: %v", err)
 	}
-	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
-	attemptCache := dedupe.New[bus.MsgKey](5 * time.Minute)
-	b.Cleanup(dedupeCache.Stop)
-	b.Cleanup(attemptCache.Stop)
 	met := metrics.New()
 	logger := logging.NewWithWriter("relay-bench", io.Discard)
 	held := newHeldBounds()
 	cfg := wireRoleForwarder(listenerDeliveryHandlerConfig{
 		client:              client,
-		forwardRole:         startRoleForward(client, held),
+		forwardRole:         startRoleForward(client, held, servesEachRole),
 		registry:            registry,
 		sessions:            sessions,
 		machineID:           "test-machine",
 		clock:               held,
-		dedupeCache:         dedupeCache,
-		attemptCache:        attemptCache,
+		ledger:              testDeliveryLedger(b, client.Conn, "test-machine", "boot-bench"),
 		logger:              logger,
 		messagesReceived:    met.NewCounter("bench_messages_received", "bench"),
 		messagesDelivered:   met.NewCounter("bench_messages_delivered", "bench"),
@@ -719,7 +779,7 @@ func newRelayBench(b *testing.B) *relayBench {
 		roleDeadLetters:     met.NewCounter("bench_role_dead_letters", "bench"),
 		roleReceipts:        met.NewCounter("bench_role_receipts", "bench"),
 		roleKeptUndecodable: met.NewCounter("bench_role_kept_undecodable", "bench"),
-		publishDeadLetter:   client.PublishStoredAs,
+		publishDeadLetter:   client.PublishOwnNotice,
 		publishExpiryNotice: client.PublishKeptCopyExpiry,
 		keepPublish:         client.PublishStoredAckKeptFor,
 		deferredUnplaceable: newUnplaceableDeferrals(0),
@@ -744,7 +804,7 @@ func newRelayBench(b *testing.B) *relayBench {
 	}
 	b.Cleanup(func() { relays.stop(testwait.Context(b)) })
 	relays.clock = newRelayBounds()
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	mux := http.NewServeMux()
 	registerV1Routes(mux, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery, delivery: &cfg}, "test-machine", logger)
 

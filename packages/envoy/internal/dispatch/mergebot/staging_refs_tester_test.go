@@ -21,7 +21,8 @@ func TestMergeBotStagingPushesUnderItsTestersPrefix(t *testing.T) {
 			t.Parallel()
 			r := newStagingRig(t)
 			gate := &stagingStop{at: "after_record_build"}
-			built := &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: &stoppingStagingStore{StagingStore: r.s, stop: gate}, StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller, Log: r.b.Log}
+			built := &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: &stoppingStagingStore{StagingStore: r.s, stop: gate}, StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller, Log: r.b.Log, Rules: r.b.Rules}
+			r.evaluate(t, built)
 			mergebot.StagingStepForTest(t.Context(), built, stagingRepo)
 			s := r.first(t)
 			if s.SHA == "" || len(s.Pushes) != 0 {

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  On a project's Access page, the switch of a private project asks before it makes the project public.
+  The question names the project and says that everybody can then read it, and only its button "Make public" sends the change.
+  A switch to private is still one press.
+time: 2026-12-31T14:15:00Z
+custom:
+  Issue: INFRA-9504

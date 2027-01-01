@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
+import { KeptPanel } from "../../components/KeptPanel";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
@@ -23,6 +24,7 @@ export function ArtifactRoutePanel({
   documentHasWords,
   isClosed,
   isPrimaryArtifactRoute,
+  listSearch,
   mounted,
   onShowDiffChange,
   route,
@@ -40,20 +42,16 @@ export function ArtifactRoutePanel({
   documentHasWords?: boolean;
   isClosed: boolean;
   isPrimaryArtifactRoute: boolean;
+  listSearch: string;
   mounted: boolean;
   onShowDiffChange(next: boolean): void;
   route: DispatchRoute;
   showDiff: boolean;
   toolbar: DocumentToolbar | undefined;
 }): ReactNode {
+  const listOf = (key: string) => `${buildIssuePath({ key, kind: "artifacts" })}${listSearch}`;
   return (
-    <div
-      aria-hidden={!active}
-      aria-labelledby="issue-artifacts-tab"
-      hidden={!active}
-      id="issue-artifacts-panel"
-      role="tabpanel"
-    >
+    <KeptPanel aria-labelledby="issue-artifacts-tab" id="issue-artifacts-panel" shown={active}>
       {mounted ? (
         route.kind === "artifacts" ? (
           <ArtifactsTab isClosed={isClosed} />
@@ -72,31 +70,25 @@ export function ArtifactRoutePanel({
               />
             </div>
           ) : artifact === undefined ? (
-            <DeletedDocumentRoute
-              missing={
-                <section className="space-y-3">
-                  <p className={dangerText} {...{ elementtiming: "issue-panel-empty" }}>
-                    No artifact {artifactRoute.slug} on {artifactRoute.key}.
-                  </p>
-                  <Link
-                    className={`font-medium underline ${linkText} ${linkHoverText}`}
-                    to={buildIssuePath({ key: artifactRoute.key, kind: "artifacts" })}
-                  >
-                    View artifacts
-                  </Link>
-                  <KeptEditsNotFound
-                    owner={{ issue: artifactRoute.key }}
-                    slug={artifactRoute.slug}
-                  />
-                </section>
-              }
-              owner={{ issue: artifactRoute.key }}
-              slug={artifactRoute.slug}
-            />
+            <DeletedDocumentRoute owner={{ issue: artifactRoute.key }} slug={artifactRoute.slug}>
+              <section className="space-y-3">
+                <p className={dangerText} {...{ elementtiming: "issue-panel-empty" }}>
+                  No artifact {artifactRoute.slug} on {artifactRoute.key}.
+                </p>
+                <Link
+                  className={`font-medium underline ${linkText} ${linkHoverText}`}
+                  to={listOf(artifactRoute.key)}
+                >
+                  View artifacts
+                </Link>
+                <KeptEditsNotFound owner={{ issue: artifactRoute.key }} slug={artifactRoute.slug} />
+              </section>
+            </DeletedDocumentRoute>
           ) : (
             <div className="space-y-4">
               <ArtifactHeader
                 artifact={artifact}
+                artifactsList={listOf(artifactRoute.key)}
                 highlight
                 isClosed={isClosed}
                 nameTiming={
@@ -125,6 +117,6 @@ export function ArtifactRoutePanel({
           )
         ) : null
       ) : null}
-    </div>
+    </KeptPanel>
   );
 }

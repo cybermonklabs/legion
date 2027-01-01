@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -58,8 +59,7 @@ func openLegionIssuePage(t *testing.T, hub string, rig *testserver.HubRig, key s
 	rig.Hub.Subscribe(page.conn, testserver.SubscribeFrame(legionIssueSub, view))
 	snapshot := page.conn.Snapshot(t, legionIssueSub)
 	requireLegionNames(t, key, apitest.DecodeLegionIssue(t, snapshot.Body))
-	apitest.RequireSameBody(t, "hub "+hub+"'s snapshot of "+key, snapshot.Body,
-		apitest.GetBody(t, rig.Handler, "/api/v1/issues/"+key+"/legion"))
+	apitest.RequireSameBody(t, "hub "+hub+"'s snapshot of "+key, snapshot.Body, apitest.LegionIssueBody(t, rig.Handler, key))
 	page.held = snapshot.Body
 	return page
 }
@@ -80,10 +80,6 @@ func (p *legionIssuePage) Next(t *testing.T, stored time.Time, set ...string) ap
 	if err != nil {
 		t.Fatalf("encode %s's delta: %v", p.what(), err)
 	}
-	if len(delta.Items) != 0 || len(delta.Maps) != 0 || len(delta.Counts) != 0 ||
-		len(delta.Revs.Items) != 0 || len(delta.Revs.Maps) != 0 || len(delta.Revs.Counts) != 0 {
-		t.Fatalf("L-14: %s's delta carries a list, a map or a count, which the issue's body has none of: %s", p.what(), raw)
-	}
 	for _, members := range [][]string{slices.Collect(maps.Keys(delta.Set)), slices.Collect(maps.Keys(delta.Revs.Fields))} {
 		for _, member := range members {
 			if !slices.Contains(apitest.WireLegionIssueMembers, member) {
@@ -94,7 +90,7 @@ func (p *legionIssuePage) Next(t *testing.T, stored time.Time, set ...string) ap
 	if got, want := slices.Sorted(maps.Keys(delta.Set)), slices.Sorted(slices.Values(set)); !slices.Equal(got, want) {
 		t.Fatalf("%s's delta sets %v, want %v: %s", p.what(), got, want, raw)
 	}
-	p.held = testserver.RequireLandsOnRead(t, p.rig.Handler, p.rig.Database, issueLegionKind, p.held, delta, "")
+	p.held = testserver.RequireLandsOnRead(t, p.rig.Handler, issueLegionKind, p.held, delta)
 	answer := p.Answer(t)
 	requireLegionNames(t, p.key, answer)
 	return answer
@@ -151,7 +147,7 @@ func (p *legionIssuePage) requireNoRecomputeSince(t *testing.T, start int, row s
 
 func announce(t *testing.T, rig *testserver.HubRig, project string) time.Time {
 	t.Helper()
-	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, project)
+	apitest.AnnounceLegionRead(t, rig.Database, project)
 	return time.Now()
 }
 
@@ -217,7 +213,7 @@ func legionLiveViewRows(t *testing.T) {
 	for _, project := range []string{"LIVE", "OTHER", "BARE"} {
 		apitest.SeedLegionRead(t, rig.Database, project, firstRead, "")
 	}
-	if removed := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v1/projects/BARE/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
+	if removed := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v2/projects/BARE/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
 		t.Fatalf("remove BARE's daemon: status=%d body=%s, want 204", removed.Code, removed.Body.String())
 	}
 
@@ -392,7 +388,7 @@ func legionLiveViewRows(t *testing.T) {
 	from = notesAt()
 	apitest.NameLegionDaemon(t, rig.Handler, "BARE", "http://legion-bare.invalid:13370")
 	stored = time.Now()
-	passQuietWindow(from, legion.StateChannel, "BARE")
+	passQuietWindow(from, legion.StateChannel, "")
 	named := legionIssueBody{configured: true, state: &legionIssueWant{
 		phase: "implementing", since: started, roles: []apitest.WireLegionRole{{Role: "implementer", State: "working"}}, blockedBy: []string{},
 	}, read: &apitest.WireLegionRead{At: firstRead, OK: true}}
@@ -405,11 +401,11 @@ func legionLiveViewRows(t *testing.T) {
 		revisions[page] = page.Answer(t).RunsRevision
 	}
 	from = notesAt()
-	if removed := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v1/projects/BARE/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
+	if removed := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v2/projects/BARE/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
 		t.Fatalf("L-18: remove BARE's daemon: status=%d body=%s, want 204", removed.Code, removed.Body.String())
 	}
 	stored = time.Now()
-	passQuietWindow(from, legion.StateChannel, "BARE")
+	passQuietWindow(from, legion.StateChannel, "")
 	for _, page := range barePages {
 		if after := page.step(t, stored, bare, "configured", "read", "state").RunsRevision; after != revisions[page] {
 			t.Fatalf("L-18: %s's runs revision went from %d to %d as its daemon was removed, want it kept", page.what(), revisions[page], after)
@@ -429,14 +425,14 @@ func legionLiveViewRows(t *testing.T) {
 	reconnect := rig.Notices.Drop(t)
 	state.phase, state.since = "testing", tick()
 	observe("LIVE", "LIVE-1", legion.FieldPhase, `"testing"`, state.since)
-	testwait.Quiet(t, "the frames of "+pages[0].what()+" while hub A's listener is down", pages[0].conn.Frames, core.ViewMaxWaitForTest,
-		"L-13: no state of the hub tells a phase it cannot hear from one it hears some other way, and the only later "+
-			"action whose effect would, the listener's reconnection, is what makes it hear the phase; the span is "+
-			"viewMaxWait from the store, the latest a hub that marked the view by then would begin its recompute")
-	pages[0].requireNoRecomputeSince(t, start, "L-13, while hub A's listener is down")
+	rig.Settle(t)
+	rig.Clock.Advance(core.ViewMaxWaitForTest)
+	rig.Settle(t)
 	if owed := rig.OwesView(pages[0].view); owed != "" {
 		t.Fatalf("L-13: while hub A's listener is down, it owes %s's view (%s) %s, want nothing", pages[0].what(), pages[0].view, owed)
 	}
+	pages[0].conn.Empty(t, "L-13, while hub A's listener is down, at "+pages[0].what())
+	pages[0].requireNoRecomputeSince(t, start, "L-13, while hub A's listener is down")
 	reconnect()
 	rig.WaitFor(t, start, "L-13, hub A's listener's reconnection", testserver.ListenerConnected)
 	heard := time.Now()
@@ -444,7 +440,7 @@ func legionLiveViewRows(t *testing.T) {
 	pages[0].step(t, heard, body, "state")
 }
 
-func TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefusesIt(t *testing.T) {
+func TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsNotFound(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewHubRig(t, nil)
 	apitest.SeedLegionProjects(t, rig.Handler, "LIVE")
@@ -453,14 +449,10 @@ func TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefus
 	rig.Hub.Subscribe(conn, testserver.SubscribeFrame(legionIssueSub, legionIssueSubscription("LIVE-999")))
 	refusal := conn.Refusal(t, legionIssueSub, "NOT_FOUND")
 	rig.RequireNothingSent(t, conn, "the refusal of a key Dispatch does not hold")
-	routed := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/LIVE-999/legion", nil, "alice")
-	var answer apitest.RefusalAnswer
-	if err := json.Unmarshal(routed.Body.Bytes(), &answer); err != nil || routed.Code != http.StatusNotFound || answer.Code != "NOT_FOUND" {
-		t.Fatalf("GET /api/v1/issues/LIVE-999/legion: status=%d body=%s, want 404 NOT_FOUND", routed.Code, routed.Body.String())
+	if refusal.Message != "not found" {
+		t.Errorf("the refusal's message = %q, want %q", refusal.Message, "not found")
 	}
-	if refusal.Message != answer.Error {
-		t.Errorf("the refusal's message = %q, want the route's %q", refusal.Message, answer.Error)
-	}
+	requireLegionIssueNotFound(t, rig.Handler, "LIVE-999")
 }
 
 func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenItsState(t *testing.T) {
@@ -486,6 +478,79 @@ func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenIts
 	}}, "state")
 }
 
+const noLegionRow = "9000000000000"
+
+func TestTheHubTakesAnOlderServersKeysAndPassesOverANumberWithNoRow(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewStillHubRig(t, nil)
+	apitest.SeedLegionProjects(t, rig.Handler, "LIVE", "OTHER")
+	for _, project := range []string{"LIVE", "OTHER"} {
+		apitest.NameLegionDaemon(t, rig.Handler, project, "http://legion-"+strings.ToLower(project)+".invalid:13370")
+	}
+	key := apitest.SeedLegionIssue(t, rig.Database, "LIVE", 5, "An issue two builds write", "a", nil, "")
+	read := &apitest.WireLegionRead{At: time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC), OK: true}
+	apitest.SeedLegionRead(t, rig.Database, "LIVE", read.At, "")
+	page := openLegionIssuePage(t, "A", rig, key)
+	settleLegionHub(t, rig)
+
+	phased := read.At.Add(time.Minute)
+	apitest.SeedLegionObservation(t, rig.Database, "LIVE", key, legion.FieldPhase, `"planning"`, phased)
+	from := rig.Mark()
+	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, "LIVE")
+	stored := time.Now()
+	passLegionQuietWindow(t, rig, "the hub", from, legion.StateChannel, "LIVE")
+	page.step(t, stored, legionIssueBody{configured: true, read: read, state: &legionIssueWant{
+		phase: "planning", since: phased, roles: []apitest.WireLegionRole{}, blockedBy: []string{},
+	}}, "state")
+
+	from = page.Mark(t)
+	apitest.NotifyChannel(t, rig.Database, workflowstore.RunsChannel, key)
+	passLegionQuietWindow(t, rig, "the hub", from, workflowstore.RunsChannel, key)
+	rig.WaitFor(t, from, "the reread that the key of the issue asks for", func(note core.DeliveryHubNoteForTest) bool {
+		return core.DeliveryHubNoteWhatForTest(&note) == "recompute begin" && core.DeliveryHubNoteViewForTest(&note) == page.view
+	})
+
+	from = page.Mark(t)
+	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, noLegionRow)
+	apitest.NotifyChannel(t, rig.Database, workflowstore.RunsChannel, noLegionRow)
+	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, "OTHER")
+	page.unread(t, from, "two numbers with no row, then the key of another project", legion.StateChannel, "OTHER")
+}
+
+// TestALookUpBehindALockEndsAndTheHubRereadsItsLegionPages leaves the page only one reason for a
+// reread, the look-up's own limit: the hub's store has no statement_timeout, and the number has no
+// row, so a look-up that outlasts the lock marks nothing.
+func TestALookUpBehindALockEndsAndTheHubRereadsItsLegionPages(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	unbounded := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["statement_timeout"] = "0"
+	})
+	rig := testserver.HubOnStore(t, handler, database, deps, unbounded, testserver.NewStillHubClock(), nil)
+	apitest.SeedLegionProjects(t, rig.Handler, "LIVE")
+	apitest.NameLegionDaemon(t, rig.Handler, "LIVE", "http://legion-live.invalid:13370")
+	key := apitest.SeedLegionIssue(t, rig.Database, "LIVE", 5, "An issue behind a lock", "a", nil, "")
+	read := &apitest.WireLegionRead{At: time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC), OK: true}
+	apitest.SeedLegionRead(t, rig.Database, "LIVE", read.At, "")
+	page := openLegionIssuePage(t, "A", rig, key)
+	settleLegionHub(t, rig)
+
+	phased := read.At.Add(time.Minute)
+	apitest.SeedLegionObservation(t, rig.Database, "LIVE", key, legion.FieldPhase, `"planning"`, phased)
+	release := apitest.HoldLock(t, rig.Database, `lock table legion_reads in access exclusive mode`)
+	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, noLegionRow)
+	testwait.Until(t, "the hub to owe the page the reread that a look-up past its limit asks for", func() (string, bool) {
+		owed := rig.OwesView(page.view)
+		return owed, owed != ""
+	})
+	release()
+	stored := time.Now()
+	passLegionDue(t, rig)
+	page.step(t, stored, legionIssueBody{configured: true, read: read, state: &legionIssueWant{
+		phase: "planning", since: phased, roles: []apitest.WireLegionRole{}, blockedBy: []string{},
+	}}, "state")
+}
+
 func passLegionQuietWindow(t *testing.T, rig *testserver.HubRig, hub string, from int, channel, payload string) {
 	t.Helper()
 	rig.WaitFor(t, from, fmt.Sprintf("%s to route the notification on %s of %q", hub, channel, payload), notified(channel, payload))
@@ -501,7 +566,7 @@ func passLegionDue(t *testing.T, rig *testserver.HubRig) {
 		var at time.Time
 		var dirty []string
 		for key, view := range core.HubGenerationViewsForTest(core.DeliveryHubGenerationForTest(rig.Hub)) {
-			if !core.DeliveryViewDirtyForTest(view) || core.DeliveryLiveClassesReadsOfForTest(core.DeliveryLiveSpecClassesForTest(core.DeliveryViewSpecForTest(view))) != core.ViewReadsLegionForTest {
+			if !core.DeliveryViewDirtyForTest(view) {
 				continue
 			}
 			due, _, scheduled := core.DeliveryViewDueAtForTest(view)

@@ -59,6 +59,36 @@ func TestEachMembersCooldownCountsItsOwnEndingsInAnyGroup(t *testing.T) {
 	})
 }
 
+// Rules 1 and 2: a wait belongs to a pull request at one head, and a new head ends the row. #1 ends
+// stalled at head one, ends stalled at head two, and comes back to head one and ends stalled
+// again: the last wait is the first of a row, 30 minutes, not two hours or one. The control, with
+// no staging at head two, is an hour: the second ending in a row.
+func TestAHeadThatComesBackStartsANewRowOfWaits(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		between bool
+		want    time.Duration
+	}{
+		{"control_the_same_head_twice", false, time.Hour},
+		{"another_head_between", true, 30 * time.Minute},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s, p := openStore(t)
+			insertEnding(t, p, "acme/widgets", `[{"number":1,"head":"one"}]`, "stalled", 1, 2*time.Hour)
+			if c.between {
+				insertEnding(t, p, "acme/widgets", `[{"number":1,"head":"two"},{"number":2,"head":"other"}]`, "stalled", 1, 90*time.Minute)
+			}
+			last := insertEnding(t, p, "acme/widgets", `[{"number":1,"head":"one"}]`, "stalled", 1, time.Minute)
+			waits, err := s.StagingMemberCooldowns(t.Context(), "acme/widgets", []mergebot.Member{{Number: 1, Head: "one"}})
+			if w := waits[1]; err != nil || !w.Active || !w.Until.Equal(last.Add(c.want)) {
+				t.Fatalf("#1's wait at head one = %+v %v; want until %v, %v after its last ending", waits, err, last.Add(c.want), c.want)
+			}
+		})
+	}
+}
+
 // cooldown_count decides no wait of this build. The release before reads it while this release
 // rolls out, so this build still writes it: the number of such endings in a row of the staging's
 // exact members, at most 4. It counts the endings, whatever count each stored: a build that no
@@ -90,7 +120,7 @@ func TestTheCooldownCountWrittenForTheReleaseBeforeCountsTheEndings(t *testing.T
 			if err != nil || !active {
 				t.Fatal(active, err)
 			}
-			if ok, err := s.EndStalledStaging(t.Context(), st.Repo, st.ID, snapshot.Progress(), "worker unavailable", mergebot.ModeStage); err != nil || !ok {
+			if ok, err := s.EndStalledStaging(t.Context(), st.Repo, st.ID, snapshot.Progress(), "worker unavailable", mergebot.ModeStage, nil); err != nil || !ok {
 				t.Fatal(ok, err)
 			}
 			var count int
@@ -117,7 +147,7 @@ func TestInfrastructureNoticesGiveEachMemberItsOwnDeadline(t *testing.T) {
 				if err != nil || !active {
 					t.Fatal(active, err)
 				}
-				if ok, err := s.EndStalledStaging(t.Context(), st.Repo, st.ID, snapshot.Progress(), "worker unavailable", mergebot.ModeLand); err != nil || !ok {
+				if ok, err := s.EndStalledStaging(t.Context(), st.Repo, st.ID, snapshot.Progress(), "worker unavailable", mergebot.ModeLand, nil); err != nil || !ok {
 					t.Fatal(ok, err)
 				}
 			} else {
@@ -157,7 +187,7 @@ func TestInfrastructureNoticesUseTheRecordedRetryDeadline(t *testing.T) {
 				if err != nil || !active {
 					t.Fatal(active, err)
 				}
-				if ok, err := s.EndStalledStaging(t.Context(), st.Repo, st.ID, snapshot.Progress(), "worker unavailable", mergebot.ModeLand); err != nil || !ok {
+				if ok, err := s.EndStalledStaging(t.Context(), st.Repo, st.ID, snapshot.Progress(), "worker unavailable", mergebot.ModeLand, nil); err != nil || !ok {
 					t.Fatal(ok, err)
 				}
 			} else {

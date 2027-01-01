@@ -18,23 +18,18 @@ func (s *testerModeStore) EndStaging(_ context.Context, _ string, _ uuid.UUID, _
 	return true, nil
 }
 
-func TestMergeBotRedGroupGitHubVerdictEndsWithoutLanding(t *testing.T) {
-	for _, tc := range []struct {
-		tester string
-		mode   string
-	}{
-		{TesterGitHub, ModeStage},
-		{TesterBuild, ModeLand},
-	} {
-		t.Run(tc.tester, func(t *testing.T) {
-			s := Staging{Repo: "acme/widgets", Tester: tc.tester, StartedMode: ModeLand}
+// A pass in land mode ends in land mode under either tester, so the landing proves and merges it.
+func TestMergeBotAPassInLandModeEndsInLandModeUnderEitherTester(t *testing.T) {
+	for _, tester := range []string{TesterGitHub, TesterBuild} {
+		t.Run(tester, func(t *testing.T) {
+			s := Staging{Repo: "acme/widgets", Tester: tester, StartedMode: ModeLand}
 			store := &testerModeStore{}
 			bot := Bot{Stagings: store, Modes: Modes{s.Repo: ModeLand}}
 			if _, err := bot.endStaging(t.Context(), s, 1, 0, StagingPassed, nil, nil); err != nil {
 				t.Fatal(err)
 			}
-			if store.mode != tc.mode || store.verdict != StagingPassed {
-				t.Fatalf("saved verdict %q in mode %q, want pass in mode %q", store.verdict, store.mode, tc.mode)
+			if store.mode != ModeLand || store.verdict != StagingPassed {
+				t.Fatalf("saved verdict %q in mode %q, want pass in mode %q", store.verdict, store.mode, ModeLand)
 			}
 		})
 	}

@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/look/compare.go b/packages/envoy/internal/fanout/look/compare.go
+--- a/packages/envoy/internal/fanout/look/compare.go
++++ b/packages/envoy/internal/fanout/look/compare.go
+@@ -63,6 +63,9 @@
+ }
+ 
+ func (l *Log) compare(ctx context.Context, known []Known) (Compared, error) {
++	known = slices.Clone(known)
++	slices.SortFunc(known, func(a, b Known) int { return cmp.Compare(b.Seq, a.Seq) })
++	known = known[:min(len(known), 1)]
+ 	standing := make([]*Known, len(known))
+ 	gets, at := errgroup.WithContext(ctx)
+ 	gets.SetLimit(compareReads)

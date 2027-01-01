@@ -1,0 +1,15 @@
+ARTIFACT_INPUT upload input refused
+ARTIFACT_KIND_MISMATCH upload of another kind than its artifact
+ARTIFACT_ROLE_NAME name of a role document
+DELETE_COUNT_NOT_READ delete count above the document's
+DOCUMENT_DELETED_SINCE_READ document deleted since its read
+INVALID_ARTIFACT upload invalid
+INVALID_ASK_BLOCK ask block refused
+INVALID_CHECK_BRANCHES check branches invalid
+INVALID_CI_CHECK ci check rule broken
+INVALID_MARKDOWN document's block pointer breaks a rule
+INVALID_MARKDOWN markdown refused
+INVALID_PRECONDITION precondition malformed
+INVALID_UTF8 upload text not utf-8
+NOT_FOUND issue missing
+NUL_CHARACTER upload text holds nul

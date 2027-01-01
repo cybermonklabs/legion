@@ -1,33 +1,22 @@
-import {
-  type ReactNode,
-  type Ref,
-  type RefObject,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { DisclosureButton, PaletteScope } from "@legion/design/ui";
+import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import { StatusGlyph } from "../../components/list/status";
 import { ListMoreControl, type ListMoreValue, ShowMoreLabel } from "../../components/ShowMore";
+import { SHOW_MORE_WORDS } from "../../components/show-more-words";
 import { usePressAndFocus } from "../../hooks/usePressAndFocus";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText, pageQuietText, pressClearanceRow } from "../../theme/shell-classes";
+import type { ReadAgainFocus } from "../doc/read-again-focus";
 import { IssueLine } from "./BlockedByControl";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "./details-rows";
 import { authorText, MARGIN_SECTION_NAMES, type MarginSection, pageChrome } from "./page-structure";
-import { CONTROL_LABELS } from "./page-words";
 import type { MarginSections } from "./useMarginSections";
 
 const LIST_PAGE = 20;
 
-export const LIST_MORE_WORDS = {
-  authorText,
-  pageChrome,
-  show_more: CONTROL_LABELS.show_more,
-  show_more_left: CONTROL_LABELS.show_more_left,
-};
+export const LIST_MORE_WORDS = { authorText, pageChrome, ...SHOW_MORE_WORDS };
 
 const SECTION_ROWS: Readonly<Record<MarginSection, readonly DetailsRow[]>> = {
   development: ["labels", "parent", "route"],
@@ -37,10 +26,11 @@ const SECTION_ROWS: Readonly<Record<MarginSection, readonly DetailsRow[]>> = {
 
 export function IssueList({
   issues,
+  pages,
 }: {
   issues: readonly { readonly key: string; readonly title: string | undefined }[];
+  pages: ListPages<HTMLDivElement>;
 }): ReactNode {
-  const pages = useListPages<HTMLDivElement>();
   return (
     <div className="flex w-full min-w-0 flex-col gap-1" ref={pages.list}>
       {issues.slice(0, pages.drawn).map((one) => (
@@ -55,8 +45,6 @@ export interface ListPages<E extends Element> {
   readonly drawn: number;
   readonly list: RefObject<E | null>;
   readonly more: (count: number, options?: ListMore) => ListMoreValue | null;
-  readonly reveal: (count: number) => void;
-  readonly words: ListMoreValue["words"];
 }
 
 export interface ListMore {
@@ -67,12 +55,9 @@ export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
   const [drawn, setDrawn] = useState(LIST_PAGE);
   const { busy, press } = usePressAndFocus();
   const list = useRef<E>(null);
-  const reveal = useCallback((count: number) => setDrawn(Math.max(LIST_PAGE, count)), []);
   return {
     drawn,
     list,
-    reveal,
-    words: LIST_MORE_WORDS,
     more: (count, { entry = (index: number) => list.current?.children[index] } = {}) => {
       if (count <= drawn) return null;
       return {
@@ -80,7 +65,7 @@ export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
         left: count - drawn,
         onMore: () =>
           void press({
-            draw: () => reveal(drawn + LIST_PAGE),
+            draw: () => setDrawn(drawn + LIST_PAGE),
             focusTarget: () => entry(drawn),
           }),
         words: LIST_MORE_WORDS,
@@ -139,18 +124,20 @@ export function PropertySection({
   }, [drawerBox, name]);
   return (
     <section data-margin-section={name}>
-      <h2>
-        <button
-          aria-expanded={open}
-          className={`flex min-h-11 w-full items-center justify-between gap-2 text-xs leading-4 font-semibold tracking-[0.08em] uppercase md:min-h-8 ${pageQuietText}`}
-          onClick={() => sections.toggle(name)}
-          ref={headingRef}
-          type="button"
-          {...pageChrome}
-        >
-          <span>{MARGIN_SECTION_NAMES[name]}</span>
-          <span aria-hidden="true">{open ? "−" : "+"}</span>
-        </button>
+      <h2
+        className={`grid min-h-11 grid-cols-1 text-xs font-semibold md:min-h-8 any-pointer-coarse:min-h-11 ${pageQuietText}`}
+      >
+        <PaletteScope name="page">
+          <DisclosureButton
+            dense
+            onClick={() => sections.toggle(name)}
+            open={open}
+            ref={headingRef}
+            {...pageChrome}
+          >
+            {MARGIN_SECTION_NAMES[name]}
+          </DisclosureButton>
+        </PaletteScope>
       </h2>
       <div className="flex min-w-0 flex-col" hidden={!open}>
         {children}
@@ -164,28 +151,32 @@ export const STATUS_ROW_GLYPH = <StatusGlyph decorative status="in_progress" tes
 export function Row({
   children,
   clearsPresses = false,
+  count,
   glyph,
   label,
   row,
   testId,
+  valueFocus,
   valueRef,
   wide = false,
 }: {
   children: ReactNode;
   clearsPresses?: boolean;
+  count?: number;
   glyph?: ReactNode;
-  label?: ReactNode;
+  label?: string;
   row?: DetailsRow;
   testId?: string;
+  valueFocus?: ReadAgainFocus;
   valueRef?: Ref<HTMLDivElement>;
   wide?: boolean;
 }): ReactNode {
   return (
     <div
-      className={`grid min-w-0 gap-2.5 border-b py-2 text-sm leading-5 ${
+      className={`grid min-w-0 gap-2 border-b py-2 text-sm ${
         wide ? "grid-cols-1" : "grid-cols-[112px_minmax(0,1fr)]"
       } ${clearsPresses ? `${pressClearanceRow} ` : ""}${pageRowBorder}`}
-      data-details-property={typeof label === "string" ? label : (row ?? testId)}
+      data-details-property={label ?? row ?? testId}
       data-testid={testId}
       {...(row === undefined ? {} : { [DETAILS_ROW_ATTRIBUTE]: row })}
     >
@@ -196,10 +187,19 @@ export function Row({
           </span>
           <span className="min-w-0" {...pageChrome}>
             {label}
+            {count === undefined ? null : (
+              <>
+                {" · "}
+                <span {...authorText}>{count}</span>
+              </>
+            )}
           </span>
         </div>
       )}
       <div
+        {...(valueFocus === undefined
+          ? {}
+          : { ...valueFocus, style: { outline: "none" }, tabIndex: -1 })}
         className={`flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 [overflow-wrap:break-word] ${pageInkText}`}
         ref={valueRef}
       >

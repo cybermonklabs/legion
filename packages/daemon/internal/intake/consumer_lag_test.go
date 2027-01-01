@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -119,15 +120,16 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	served, stream := testJetStream(t)
-	standIn := &lagStandIn{JetStream: served}
 	clock := clocktest.New(time.Now())
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Clock = clock
 	wake := wakeConsumerName(spec.Project)
-	consumers, err := OpenConsumers(ctx, standIn, testpg.ForProject(migratedPool(t)), spec)
+	consumers, err := OpenConsumers(ctx, served, testpg.ForProject(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
+	standIn := &lagStandIn{JetStream: consumers.js}
+	consumers.js = standIn
 	publishStored(t, served, stream, legionWakeSubject, nativeWakeEnvelope(t, "wake-1"))
 	awaitWaiting(t, stream, wake, 1)
 	clock.Advance(consumerStallAfter + time.Second)
@@ -242,6 +244,76 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 	}
 	if !slices.Equal(lags, want) {
 		t.Fatalf("Lag with the stored-message get refused =\n%+v\nwant\n%+v", lags, want)
+	}
+}
+
+func answersPending(t *testing.T, consumers *Consumers, pending uint64, counting bool) {
+	t.Helper()
+	reads, ok := consumers.js.(countingReads)
+	if !ok {
+		t.Fatalf("the consumers read their info through %T, want %T", consumers.js, reads)
+	}
+	ctx, conn := testwait.Context(t), reads.Conn()
+	prefix := fmt.Sprintf("answers.%d.%t", pending, counting)
+	answered, err := conn.Subscribe(prefix+".CONSUMER.INFO.>", func(request *nats.Msg) {
+		answer, err := conn.RequestWithContext(ctx, "$JS.API"+strings.TrimPrefix(request.Subject, prefix), request.Data)
+		if err != nil {
+			t.Errorf("read the info that %s answers: %v", request.Subject, err)
+			return
+		}
+		fields := map[string]any{}
+		if err := json.Unmarshal(answer.Data, &fields); err != nil {
+			t.Errorf("decode the info that %s answers: %v", request.Subject, err)
+			return
+		}
+		fields["num_pending"] = pending
+		if counting {
+			fields["counting"] = true
+		}
+		data, err := json.Marshal(fields)
+		if err != nil {
+			t.Errorf("encode the info that %s answers: %v", request.Subject, err)
+			return
+		}
+		if err := request.Respond(data); err != nil {
+			t.Errorf("answer %s: %v", request.Subject, err)
+		}
+	})
+	if err != nil {
+		t.Fatalf("answer the consumer reads under %s: %v", prefix, err)
+	}
+	t.Cleanup(func() { _ = answered.Unsubscribe() })
+	js, err := jetstream.NewWithAPIPrefix(conn, prefix)
+	if err != nil {
+		t.Fatalf("open JetStream under %s: %v", prefix, err)
+	}
+	consumers.js = countingReads{js}
+}
+
+func TestTheLagIsUnknownWhileNATSCountsWhatWaits(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		pending  uint64
+		counting bool
+		want     ConsumerLag
+	}{
+		{name: "still counting", pending: 5, counting: true,
+			want: ConsumerLag{Unavailable: "the number of waiting messages is not known yet: NATS is still counting them"}},
+		{name: "still counting with nothing waiting", counting: true},
+		{name: "counted", pending: 5, want: ConsumerLag{Waiting: 5, Unavailable: OldestNotHeld}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			js, _ := testJetStream(t)
+			spec := consumerSpec(&lockedBuffer{})
+			consumers := openLagConsumers(t, js, migratedPool(t), spec)
+			answersPending(t, consumers, tc.pending, tc.counting)
+			tc.want.Name = wakeConsumerName(spec.Project)
+			if lag := lagNamed(t, consumers.Lag(testwait.Context(t)), tc.want.Name); lag != tc.want {
+				t.Errorf("Lag = %+v, want %+v", lag, tc.want)
+			}
+		})
 	}
 }
 

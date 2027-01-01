@@ -11,8 +11,12 @@ import (
 	"github.com/google/uuid"
 )
 
+// buildStagings is the bot's store in the build rig. Like the store's in-flight read, which gives
+// a staging with its pushes, IntendPush adds each push to the rig's staging (staging), so the bot's
+// count of runs that ended without a result (noResultRuns) sees the retries.
 type buildStagings struct {
 	StagingStore
+	staging              *Staging
 	ended                []StagingVerdict
 	unknown              []string
 	pushes               []StagingPush
@@ -43,7 +47,7 @@ func (s *buildStagings) EndStaging(_ context.Context, _ string, _ uuid.UUID, _ i
 	return true, nil
 }
 
-func (s *buildStagings) EndUnknownStaging(_ context.Context, _ string, _ uuid.UUID, _ int, _ int64, reason string, _ bool, _ string) (bool, error) {
+func (s *buildStagings) EndUnknownStaging(_ context.Context, _ string, _ uuid.UUID, _ int, _ int64, reason string, _ bool, _ string, _ map[int]string) (bool, error) {
 	s.unknown = append(s.unknown, reason)
 	return true, nil
 }
@@ -61,11 +65,14 @@ func (s *buildStagings) ObserveCancels(_ context.Context, _ string, _ uuid.UUID,
 func (s *buildStagings) IntendPush(_ context.Context, repo string, staging uuid.UUID, n int, run int64, push StagingPush) (bool, error) {
 	s.pushes = append(s.pushes, push)
 	s.pushParents = append(s.pushParents, buildPushParent{repo, staging, n, run})
+	if s.staging != nil {
+		s.staging.Pushes = append(s.staging.Pushes, push)
+	}
 	return true, nil
 }
 
 func (r *buildRig) bot() (*Bot, *buildStagings) {
-	stagings := &buildStagings{}
+	stagings := &buildStagings{staging: &r.s}
 	return &Bot{Modes: Modes{r.s.Repo: ModeStage}, Stagings: stagings, BuildTester: r.tester, NewStagingTester: TesterBuild}, stagings
 }
 
@@ -74,6 +81,14 @@ func (r *buildRig) stepBot(b *Bot) {
 	r.now = r.now.Add(time.Second)
 	if b.testerOf(r.s) == nil {
 		r.t.Fatalf("a staging of tester %q has no tester to step it", r.s.Tester)
+	}
+	// The store gives the bot every push of the staging: the first, then each push the fake took.
+	if stagings, ok := b.Stagings.(*buildStagings); ok {
+		first := r.push
+		if len(r.s.Pushes) > 0 {
+			first = r.s.Pushes[0]
+		}
+		r.s.Pushes = append([]StagingPush{first}, stagings.pushes...)
 	}
 	if _, err := b.stepTester(context.Background(), r.s, r.push, r.now, &causeCache{}); err != nil {
 		r.t.Fatalf("step: %v", err)
@@ -106,7 +121,7 @@ func TestMergeBotBuildServiceResumesAStoredRecovery(t *testing.T) {
 	}
 }
 
-func TestMergeBotBuildServiceWithoutWorker(t *testing.T) {
+func TestMergeBotBuildServiceWitnessesTheWorker(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -145,10 +160,8 @@ func TestMergeBotBuildServiceWithoutWorker(t *testing.T) {
 			if read.State != tc.want {
 				t.Fatalf("after all parts completed: state %v (%s), want %v", read.State, read.Reason, tc.want)
 			}
-			for _, kind := range []string{BuildJobWorker, BuildPodSeen, BuildPodEnd} {
-				if events := r.jr.kinds(kind); len(events) != 0 {
-					t.Fatalf("journal recorded worker observations: %+v", events)
-				}
+			for _, job := range append(plans, parts...) {
+				r.requireWorkerWitness(job)
 			}
 			if tc.want == BuildFailed {
 				if len(read.Failures.Jobs) != 1 || read.Failures.Jobs[0].Evidence.File == nil ||
@@ -287,10 +300,28 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		}},
 		{"job_gone", "no Job with its run token", func(r *buildRig) BuildRead {
 			r.read()
-			plan := r.jobName(r.jobsOf(BuildRolePlan)[0])
-			r.mgr.mu.Lock()
-			delete(r.mgr.jobs, plan)
-			r.mgr.mu.Unlock()
+			r.mgr.remove(r.jobName(r.jobsOf(BuildRolePlan)[0]))
+			return r.read()
+		}},
+		{"job_marked_for_deletion", "marked for deletion", func(r *buildRig) BuildRead {
+			r.read()
+			plan := r.jobsOf(BuildRolePlan)[0]
+			r.admit(plan)
+			r.read()
+			r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) { j.job.DeletionAt = r.now })
+			return r.read()
+		}},
+		{"job_completed_after_its_deletion_mark", "marked for deletion", func(r *buildRig) BuildRead {
+			r.read()
+			plan := r.jobsOf(BuildRolePlan)[0]
+			r.run(plan, jobRun{objects: r.planObjects()})
+			r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) { j.job.DeletionAt = j.job.CompletedAt.Add(-time.Second) })
+			return r.read()
+		}},
+		{"part_missing_no_result", "no Job with its run token", func(r *buildRig) BuildRead {
+			parts := r.toParts(jobRun{})
+			r.completeServiceJob(parts[0], r.partObjects(1, 0, nil))
+			r.mgr.remove(r.jobName(parts[1]))
 			return r.read()
 		}},
 		{"evidence_off_plan", "share is not the plan's", func(r *buildRig) BuildRead {
@@ -328,6 +359,29 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 			}
 		})
 	}
+	t.Run("job_marked_for_deletion_after_it_completed", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		markAfterCompletion := func(name string) {
+			r.mgr.edit(r.jobName(name), func(j *fakeBuildJob) { j.job.DeletionAt = j.job.CompletedAt.Add(time.Second) })
+		}
+		r.read()
+		plan := r.jobsOf(BuildRolePlan)[0]
+		r.run(plan, jobRun{objects: r.planObjects()})
+		markAfterCompletion(plan)
+		if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != len(r.plan().Parts) {
+			t.Fatalf("a plan Job marked for deletion after it completed: state %v (%s), %d part Jobs; want its result taken and its parts started",
+				read.State, read.Reason, len(r.jobsOf(BuildRolePart)))
+		}
+		parts := r.jobsOf(BuildRolePart)
+		for i, part := range parts {
+			r.run(part, jobRun{objects: r.partObjects(i+1, 0, nil)})
+			markAfterCompletion(part)
+		}
+		if read := r.read(); read.State != BuildPassed {
+			t.Fatalf("part Jobs marked for deletion after they completed: state %v (%s); want passed", read.State, read.Reason)
+		}
+	})
 	t.Run("admitted_at_59", func(t *testing.T) {
 		t.Parallel()
 		r := newBuildRig(t)
@@ -383,6 +437,62 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		r.now = r.now.Add(r.tester.Settings.Deadline + 16*time.Minute)
 		wantNoResult(t, r.read(), "no terminal condition")
 	})
+	t.Run("completed_before_read_after_deadline", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name          string
+			afterDeadline time.Duration
+			dropWorkload  bool
+			noCompletion  bool
+			wantLoss      string
+		}{
+			{name: "within_grace", afterDeadline: 14 * time.Minute},
+			{name: "within_grace_without_workload", afterDeadline: 14 * time.Minute, dropWorkload: true},
+			{name: "past_grace", afterDeadline: 16 * time.Minute, wantLoss: "the Job reached its terminal condition 16m0s after its deadline, past the limit of 15m0s"},
+			{name: "past_grace_without_workload", afterDeadline: 16 * time.Minute, dropWorkload: true, wantLoss: "the Job reached its terminal condition 16m0s after its deadline, past the limit of 15m0s"},
+			{name: "no_completion_time", afterDeadline: 16 * time.Minute, noCompletion: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := newBuildRig(t)
+				r.read()
+				plan := r.jobsOf(BuildRolePlan)[0]
+				r.admit(plan)
+				deadline := r.now.Add(r.tester.Settings.Deadline)
+				r.read()
+				r.now = deadline.Add(tc.afterDeadline)
+				r.completeServiceJob(plan, r.planObjects())
+				name, uid := r.jobName(plan), r.jobUID(plan)
+				if tc.dropWorkload {
+					r.mgr.edit(name, func(j *fakeBuildJob) { j.workload = BuildWorkload{} })
+				}
+				if tc.noCompletion {
+					r.mgr.edit(name, func(j *fakeBuildJob) { j.job.CompletedAt = time.Time{} })
+				}
+				r.now = deadline.Add(17 * time.Minute)
+				read := r.read()
+				parts := r.jobsOf(BuildRolePart)
+				if tc.wantLoss != "" {
+					wantNoResult(t, read, tc.wantLoss)
+					if len(parts) != 0 || len(r.bkt.reads) != 0 {
+						t.Fatalf("the late plan started part Jobs %v or read objects %v", parts, r.bkt.reads)
+					}
+					if !slices.Equal(r.mgr.deletes, []string{name + "/" + uid}) {
+						t.Fatalf("manager deletes = %v, want a single delete of %s with UID %s", r.mgr.deletes, name, uid)
+					}
+					return
+				}
+				if read.State != BuildPending || len(parts) != 2 {
+					t.Fatalf("state %v (%s), parts %v; want two part Jobs", read.State, read.Reason, parts)
+				}
+				for i, part := range parts {
+					r.completeServiceJob(part, r.partObjects(i+1, 0, nil))
+				}
+				if read := r.read(); read.State != BuildPassed {
+					t.Fatalf("state %v (%s), want passed", read.State, read.Reason)
+				}
+			})
+		}
+	})
 	t.Run("admitted_after_61", func(t *testing.T) {
 		t.Parallel()
 		r := newBuildRig(t)
@@ -391,7 +501,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		created := r.now
 		r.now = r.now.Add(70 * time.Minute)
 		r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) {
-			j.workload = BuildWorkload{Admitted: true, AdmittedAt: created.Add(61 * time.Minute)}
+			j.workload = BuildWorkload{Admitted: true, AdmittedAt: created.Add(61 * time.Minute), Cluster: rigWorker}
 		})
 		wantNoResult(t, r.read(), "past the limit")
 	})
@@ -442,7 +552,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		r.read()
 		plan := r.jobsOf(BuildRolePlan)[0]
 		r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) {
-			j.workload = BuildWorkload{Admitted: true}
+			j.workload = BuildWorkload{Admitted: true, Cluster: rigWorker}
 		})
 		wantNoResult(t, r.read(), "admitted without an admission timestamp")
 	})
@@ -484,22 +594,21 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		if _, err := r.tester.step(context.Background(), b, r.s, r.push, r.now, &causeCache{}); err == nil {
 			t.Fatal("the cut-off end reported no error")
 		}
-		r.tester = &BuildTester{Settings: r.tester.Settings, Manager: newFakeManager(), Bucket: r.bkt, Journal: r.jr,
-			PublishTargetReports: r.tester.PublishTargetReports}
+		r.restart(func(tester *BuildTester) { tester.Manager = newFakeManager() })
 		b.BuildTester = r.tester
 		r.stepBot(b)
 		if !slices.Equal(stagings.ended, []StagingVerdict{StagingPassed}) || len(stagings.pushes) != 0 {
 			t.Fatalf("after the restart the staging ended %v with pushes %v, want the recorded pass", stagings.ended, stagings.pushes)
 		}
 		results := r.jr.kinds(BuildResult)
-		if len(results) != 1 || len(r.publications) != 1 || results[0].TargetReportsDigest != r.publications[0].digest {
+		if len(results) != 1 || !results[0].Bound || len(r.publications) != 1 || results[0].TargetReportsDigest != r.publications[0].digest {
 			t.Fatalf("restart left results %+v and publications %+v; want exactly the original accepted publication", results, r.publications)
 		}
 	})
 	t.Run("old_result_replayed_without_reports", func(t *testing.T) {
 		t.Parallel()
 		r := newBuildRig(t)
-		if err := r.jr.AppendBuildEvent(t.Context(), BuildEvent{Repo: r.s.Repo, Staging: r.s.ID, Push: r.push.N, Kind: BuildResult, Result: "passed"}); err != nil {
+		if err := r.jr.AppendBuildEvent(t.Context(), BuildEvent{Repo: r.s.Repo, Staging: r.s.ID, Push: r.push.N, Kind: BuildResult, Result: "passed", Bound: true}); err != nil {
 			t.Fatal(err)
 		}
 		b, stagings := r.bot()
@@ -508,6 +617,53 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 			len(r.publications) != 0 || len(r.mgr.creates) != 0 {
 			t.Fatalf("old pass gave ends %v, pushes %v, publications %v, new Jobs %v; want a rerun request without using the incomplete pass",
 				stagings.ended, stagings.pushes, r.publications, r.mgr.creates)
+		}
+	})
+	t.Run("unbound_pass_with_target_reports", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		r.read()
+		plan := r.jobsOf(BuildRolePlan)[0]
+		r.admit(plan)
+		r.finishJob(plan, jobRun{})
+		if err := r.jr.AppendBuildEvent(t.Context(), BuildEvent{
+			Repo: r.s.Repo, Staging: r.s.ID, Push: r.push.N, Kind: BuildResult, Result: "passed",
+			TargetReportsDigest: strings.Repeat("a", 64),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		b, stagings := r.bot()
+		r.now = r.now.Add(r.tester.Settings.EndGrace)
+		r.stepBot(b)
+		if len(stagings.ended) != 0 || len(stagings.pushes) != 1 || len(r.bkt.reads) != 0 {
+			t.Fatalf("legacy receipt gave ends %v, pushes %v, bucket reads %v; want a rerun without a verdict",
+				stagings.ended, stagings.pushes, r.bkt.reads)
+		}
+	})
+	t.Run("keeps_the_submitted_pod_selection_mode", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name          string
+			submit, later []byte
+			wantLoss      string
+		}{
+			{name: "one_shot", submit: rigNativeJob, later: rigArmJob, wantLoss: "stored no pod name in its one-shot claim"},
+			{name: "successful_pod", submit: rigArmJob, later: rigNativeJob},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := newBuildRig(t)
+				r.tester.Settings.NativeJob = tc.submit
+				r.read()
+				plan := r.jobsOf(BuildRolePlan)[0]
+				r.run(plan, jobRun{objects: r.planObjects(), claim: "-"})
+				r.restart(func(tester *BuildTester) { tester.Settings.NativeJob = tc.later })
+				read := r.atReadAgain(r.read())
+				if tc.wantLoss != "" {
+					wantNoResult(t, read, tc.wantLoss)
+				} else if parts := r.jobsOf(BuildRolePart); read.State != BuildPending || len(parts) != 2 {
+					t.Fatalf("state %v (%s), parts %v; want two part Jobs", read.State, read.Reason, parts)
+				}
+			})
 		}
 	})
 	t.Run("failed_readable_incomplete_alone", func(t *testing.T) {
@@ -545,7 +701,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		r.admit(plan)
 		r.publish(plan, jobRun{objects: r.planObjects()})
 		r.mgr.beforeWorkload = func() {
-			r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) { j.job.Complete = true })
+			r.finishJob(plan, jobRun{})
 			r.mgr.beforeWorkload = nil
 		}
 		if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 0 || len(r.bkt.reads) != 0 {
@@ -1051,11 +1207,11 @@ func TestMergeBotBuildServiceLostCreateRejectsTheSameGeneratedJob(t *testing.T) 
 	if err != nil || !exists || !strings.HasPrefix(name, plan+"-") || job.UID == "" || job.Labels[rigLabel] != r.token(plan) {
 		t.Fatalf("the generated Job does not match the intent's name and token: %+v, %t, %v", job, exists, err)
 	}
+	r.publishForJob(plan, name, jobRun{objects: r.planObjects()})
 	r.mgr.edit(name, func(j *fakeBuildJob) {
-		j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now}
-		j.job.Complete = true
+		j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now, Cluster: rigWorker}
+		j.job.Complete, j.job.CompletedAt = true, r.now
 	})
-	r.publish(plan, jobRun{objects: r.planObjects()})
 
 	wantNoResult(t, r.read(), "outcome is unknown")
 	if len(r.jr.kinds(BuildJobCreated)) != 0 || len(r.bkt.reads) != 0 || len(r.mgr.deletes) != 0 {

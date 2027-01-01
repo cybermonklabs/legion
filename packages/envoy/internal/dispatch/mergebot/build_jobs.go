@@ -21,16 +21,14 @@ const (
 	DefaultBuildAdmitLimit = 60 * time.Minute
 	DefaultBuildEndGrace   = 15 * time.Minute
 	DefaultBuildDeadline   = 10800 * time.Second
-	DefaultBuildInterval   = 30 * time.Second
 	// DefaultBuildMaxObject bounds each object of a run that Dispatch reads into memory.
 	DefaultBuildMaxObject = 256 << 20
 	// DefaultBuildMaxRun bounds the bytes of all of a run's objects that Dispatch holds at once.
 	DefaultBuildMaxRun = 1 << 30
-	// DefaultBuildNativePlatform is the platform used to query and run native parts.
-	DefaultBuildNativePlatform = "@rules_go//go/platform:linux_amd64"
 	// DefaultBuildArmPlatform is the platform whose compatibility the plan reads for a target that
-	// the native platform cannot run.
-	DefaultBuildArmPlatform = "@rules_go//go/platform:linux_arm64"
+	// the native platform cannot run, and on which the Arm part tests: rules_go's linux_arm64
+	// platform. Its go/platform labels are config settings, which Bazel refuses as a platform.
+	DefaultBuildArmPlatform = "@rules_go//go/toolchain:linux_arm64"
 	maxBuildManifestBytes   = 4 << 20
 	// BuildServiceWork is the work that a run with no result counts as cancelled, so the existing
 	// lost-runner path runs the same commit again and ends the staging at its third such end.
@@ -61,7 +59,6 @@ type BuildSettings struct {
 	AdmitLimit                 time.Duration
 	EndGrace                   time.Duration
 	Deadline                   time.Duration
-	Interval                   time.Duration
 	MaxObjectBytes             int64
 	MaxRunBytes                int64
 	NativePlatform             string
@@ -72,7 +69,9 @@ type BuildSettings struct {
 	WriterPin                  map[string]WriterPin
 }
 
-// WithDefaults fills each unset limit with the spec's value.
+// WithDefaults fills each unset limit with the spec's value. It leaves NativePlatform unset, so
+// the native parts test, and the plan queries them, on Bazel's default platform, the one main's
+// full suite tests on.
 func (s BuildSettings) WithDefaults() BuildSettings {
 	if s.Parts == 0 {
 		s.Parts = DefaultBuildParts
@@ -86,17 +85,11 @@ func (s BuildSettings) WithDefaults() BuildSettings {
 	if s.Deadline == 0 {
 		s.Deadline = DefaultBuildDeadline
 	}
-	if s.Interval == 0 {
-		s.Interval = DefaultBuildInterval
-	}
 	if s.MaxObjectBytes == 0 {
 		s.MaxObjectBytes = DefaultBuildMaxObject
 	}
 	if s.MaxRunBytes == 0 {
 		s.MaxRunBytes = DefaultBuildMaxRun
-	}
-	if s.NativePlatform == "" {
-		s.NativePlatform = DefaultBuildNativePlatform
 	}
 	if s.ArmPlatform == "" {
 		s.ArmPlatform = DefaultBuildArmPlatform
@@ -168,8 +161,9 @@ type buildJobRequest struct {
 }
 
 type preparedBuildJob struct {
-	req  buildJobRequest
-	body json.RawMessage
+	req     buildJobRequest
+	body    json.RawMessage
+	oneShot bool
 }
 
 func randomLower(n int) (string, error) {
@@ -272,24 +266,18 @@ func (s BuildSettings) PartCommand(job, arch string, part, parts int, commit, ba
 	return s.command(buildJobRequest{Name: job, Role: BuildRolePart, Arch: arch, Part: part, Parts: parts, Commit: commit, Base: base})
 }
 
-func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
-	template, runner := s.NativeJob, "native"
-	switch req.Arch {
-	case BuildArchArm:
-		template, runner = s.ArmJob, "Arm"
-	case BuildArchKata:
-		template, runner = s.KataJob, "Kata"
-	}
+func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, bool, error) {
+	template, runner := s.jobTemplate(req.Arch)
 	if len(template) == 0 {
-		return nil, fmt.Errorf("build-service tester: the deployment gives no %s Job template", runner)
+		return nil, false, fmt.Errorf("build-service tester: the deployment gives no %s Job template", runner)
 	}
 	var job map[string]any
 	if err := json.Unmarshal(template, &job); err != nil {
-		return nil, errors.New("build-service tester: the Job template does not decode as a JSON object")
+		return nil, false, errors.New("build-service tester: the Job template does not decode as a JSON object")
 	}
 	test, err := testContainer(job)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	env, _ := test["env"].([]any)
 	old := map[string]string{}
@@ -300,7 +288,7 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 		old[name] = value
 	}
 	if old["RT_RUN"] == "" || old["RT_REF"] == "" {
-		return nil, errors.New("build-service tester: the Job template's test container has no RT_RUN or RT_REF")
+		return nil, false, errors.New("build-service tester: the Job template's test container has no RT_RUN or RT_REF")
 	}
 	replacer := strings.NewReplacer(old["RT_RUN"], req.Name, old["RT_REF"], req.Commit)
 	job = replaceStrings(job, replacer).(map[string]any)
@@ -314,29 +302,25 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	delete(meta, "resourceVersion")
 	meta["generateName"] = req.Name + "-"
 	meta["namespace"] = s.Namespace
-	labels, _ := meta["labels"].(map[string]any)
-	if labels == nil {
-		labels = map[string]any{}
-	}
-	labels[s.TokenLabel] = req.Token
-	meta["labels"] = labels
+	setBuildLabel(job, s.TokenLabel, req.Token)
 	spec, _ := job["spec"].(map[string]any)
 	if spec == nil {
-		return nil, errors.New("build-service tester: the Job template has no spec")
+		return nil, false, errors.New("build-service tester: the Job template has no spec")
 	}
 	deadline := int64(s.Deadline / time.Second)
 	spec["activeDeadlineSeconds"] = deadline
 	podTemplate, _ := spec["template"].(map[string]any)
 	podSpec, _ := podTemplate["spec"].(map[string]any)
 	if podSpec == nil {
-		return nil, errors.New("build-service tester: the Job template has no pod spec")
+		return nil, false, errors.New("build-service tester: the Job template has no pod spec")
 	}
+	setBuildLabel(podTemplate, s.TokenLabel, req.Token)
 	if current, ok := podSpec["activeDeadlineSeconds"].(float64); !ok || int64(current) > deadline {
 		podSpec["activeDeadlineSeconds"] = deadline
 	}
 	test, err = testContainer(job)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	set := map[string]string{"RT_REF": req.Commit, "RT_RUN": req.Name}
 	if _, ok := old["RT_STORE_KEY"]; ok {
@@ -377,7 +361,33 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 		}
 	}
 	test["env"] = kept
-	return json.Marshal(job)
+	body, err := json.Marshal(job)
+	return body, buildUsesOneShot(kept), err
+}
+
+func (s BuildSettings) jobTemplate(arch string) (json.RawMessage, string) {
+	switch arch {
+	case BuildArchArm:
+		return s.ArmJob, "Arm"
+	case BuildArchKata:
+		return s.KataJob, "Kata"
+	default:
+		return s.NativeJob, "native"
+	}
+}
+
+func setBuildLabel(object map[string]any, key, value string) {
+	meta, _ := object["metadata"].(map[string]any)
+	if meta == nil {
+		meta = map[string]any{}
+		object["metadata"] = meta
+	}
+	labels, _ := meta["labels"].(map[string]any)
+	if labels == nil {
+		labels = map[string]any{}
+		meta["labels"] = labels
+	}
+	labels[key] = value
 }
 
 func testContainer(job map[string]any) (map[string]any, error) {
@@ -391,6 +401,16 @@ func testContainer(job map[string]any) (map[string]any, error) {
 		}
 	}
 	return nil, fmt.Errorf("build-service tester: the Job template has no container %q", buildTestContainer)
+}
+
+func buildUsesOneShot(env []any) bool {
+	for _, item := range env {
+		entry, _ := item.(map[string]any)
+		if entry["name"] == "RT_ONE_SHOT" && entry["value"] == "1" {
+			return true
+		}
+	}
+	return false
 }
 
 func replaceStrings(v any, r *strings.Replacer) any {

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -135,7 +136,7 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 			"actor": apitest.SessionActor(), "ops": []map[string]string{apitest.ReplaceOp(find, with)},
 		})
 		testserver.AdviceFromResponse(t, response.Code, response.Body.String())
-		if answer := apitest.DecodeBody[core.EditArtifactResponseForTest](t, response); answer.Applied != 1 || !answer.Changed {
+		if answer := apitest.DecodeBody[documents.EditArtifactResponseForTest](t, response); answer.Applied != 1 || !answer.Changed {
 			t.Fatalf("the edit of %q answered %+v, want one op applied and the document changed", find, answer)
 		}
 		apitest.WaitForArtifactVersion(t, handler, choices.Id, next)
@@ -321,7 +322,7 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 		if keep.Code != race.status || !strings.Contains(keep.Body.String(), race.code) {
 			t.Fatalf("the Keep that waited behind %s answers status=%d body=%s, want %d %s", race.what, keep.Code, keep.Body.String(), race.status, race.code)
 		}
-		for _, kind := range []string{refs.TupleKeptBy, refs.ValueKeptTextSum} {
+		for _, kind := range []string{graphstore.TupleKeptBy, refs.ValueKeptTextSum} {
 			if held, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, d1, kind); err != nil || len(held) != 0 {
 				t.Fatalf("after the Keep that waited behind %s d1 holds the %s tuples %+v (%v), want none", race.what, kind, held, err)
 			}

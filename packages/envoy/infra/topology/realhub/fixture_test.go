@@ -37,16 +37,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/topology"
 )
 
 var (
-	serverPath   = flag.String("nats-server", "", "Bazel data path of nats-server 2.15.4")
-	infraPath    = flag.String("envoy-infra", "", "Bazel data path of envoy-infra")
-	calloutPath  = flag.String("calloutd", "", "Bazel data path of calloutd")
-	receiverPath = flag.String("envoy-intake-receiver", "", "Bazel data path of envoy-intake-receiver")
+	serverPath  = flag.String("nats-server", "", "Bazel data path of nats-server 2.15.4")
+	infraPath   = flag.String("envoy-infra", "", "Bazel data path of envoy-infra")
+	calloutPath = flag.String("calloutd", "", "Bazel data path of calloutd")
 )
 
 type binaries struct{ server, infra, callout string }
@@ -107,6 +105,15 @@ type hub struct {
 
 func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 	t.Helper()
+	h := newHubWithoutLog(t, bin, natsgrant.Topology(), cutConsumerCreate)
+	h.open(t, user("admin")).api(t, "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS", nats.StreamConfig{
+		Name: "ENVOY_NOTIFICATIONS", Subjects: bus.StreamCarriedSubjects(), Storage: nats.FileStorage, Replicas: 3, MaxBytes: 1 << 20,
+	}, nil)
+	return h
+}
+
+func newHubWithoutLog(t *testing.T, bin binaries, topologyGrant natsgrant.Permissions, cutConsumerCreate bool) *hub {
+	t.Helper()
 	h := &hub{bin: bin, dir: t.TempDir(), seeds: map[string]string{}, tokens: map[string]string{}, ctx: testwait.Context(t)}
 	h.http = &http.Client{Transport: &http.Transport{}}
 	t.Cleanup(h.http.CloseIdleConnections)
@@ -115,7 +122,7 @@ func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 	h.keys = filepath.Join(h.dir, "keys")
 	require.NoError(t, os.Mkdir(h.keys, 0o700))
 	require.NoError(t, keys.WriteSeeds(h.keys))
-	seededGrant := natsgrant.Topology()
+	seededGrant := topologyGrant
 	if cutConsumerCreate {
 		before := len(seededGrant.Publish)
 		seededGrant.Publish = slices.DeleteFunc(seededGrant.Publish, func(subject string) bool {
@@ -718,10 +725,42 @@ func (p *probe) refused(t *testing.T, subject string, value any) {
 	}
 }
 
-func webhookCreates() bool {
-	grant := natsgrant.WebhookListener(webhookHost, natslayout.StoreAccountWords())
-	admits := func(pattern string) bool { return bus.SubjectContains(pattern, createSubject) }
-	return slices.ContainsFunc(grant.Publish, admits) && !slices.ContainsFunc(grant.PublishDeny, admits)
+func (p *probe) streamNames(t *testing.T) []string {
+	t.Helper()
+	var inventory struct {
+		Total   int      `json:"total"`
+		Streams []string `json:"streams"`
+	}
+	p.api(t, jsAPI+"STREAM.NAMES", nil, &inventory)
+	require.Len(t, inventory.Streams, inventory.Total)
+	return inventory.Streams
+}
+
+var defaultDurables = map[string][]string{
+	"ENVOY_CI_EVENTS":   {"clickhouse-ci"},
+	"ENVOY_CI_COPIES":   {"dispatch-ci"},
+	"ENVOY_CI_RECEIPTS": {"dispatch-ci-receipts"},
+	"ENVOY_MAILBOXES":   {"catchup-old-mail"},
+	intakeStream:        {githubDurable, slackDurable},
+	"KV_envoy_fanout": {
+		"fanout-rows-0", "fanout-rows-1", "fanout-rows-2", "fanout-rows-3",
+		"fanout-rows-4", "fanout-rows-5", "fanout-rows-6", "fanout-rows-7",
+	},
+}
+
+func (h *hub) settle(t *testing.T) {
+	t.Helper()
+	admin := h.open(t, user("admin"))
+	js, err := admin.conn.JetStream()
+	require.NoError(t, err)
+	names := admin.streamNames(t)
+	require.NotEmpty(t, names, "apply left no streams to settle")
+	for _, name := range names {
+		testnats.AwaitStreamCopies(t, js, name, len(h.members))
+		for _, durable := range defaultDurables[name] {
+			testnats.AwaitConsumerCopies(t, js, name, durable, len(h.members))
+		}
+	}
 }
 
 func cleanEnvironment() []string {
@@ -785,7 +824,7 @@ func (h *hub) topology(t *testing.T, word string, id identity, extra ...string) 
 
 func (h *hub) topologyThrough(t *testing.T, servers []string, stderrLine func(string), word string, id identity, extra ...string) result {
 	t.Helper()
-	args := []string{"topology", word, "--servers", strings.Join(servers, ",")}
+	args := []string{"topology", word, "--set", "one", "--servers", strings.Join(servers, ",")}
 	if id.seeded {
 		args = append(args, "--seed-file", h.seeds[id.name])
 	} else {
@@ -796,7 +835,7 @@ func (h *hub) topologyThrough(t *testing.T, servers []string, stderrLine func(st
 
 func (h *hub) topologyAdmission(t *testing.T, word, tokenFile, wait string, stderrLine func(string)) result {
 	t.Helper()
-	args := []string{word, "--servers", strings.Join(h.urls, ","), "--token-file", tokenFile, "--admit-wait", wait}
+	args := []string{word, "--set", "one", "--servers", strings.Join(h.urls, ","), "--token-file", tokenFile, "--admit-wait", wait}
 	var got result
 	synctest.Test(t, func(t *testing.T) {
 		var stdout bytes.Buffer

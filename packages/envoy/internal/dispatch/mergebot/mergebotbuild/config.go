@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
+	"slices"
 	"time"
 
 	"cloud.google.com/go/storage"
@@ -19,6 +21,8 @@ import (
 
 // Config is the build-service tester's settings file, which the deployment writes and
 // DISPATCH_MERGE_BOT_BUILD_TESTER_FILE names. Every name of the build service comes from it.
+// Workers holds each worker cluster where the Job templates place Dispatch's Jobs, by its name
+// as the manager's Workloads give it.
 type Config struct {
 	Namespace             string                        `json:"namespace"`
 	TokenLabel            string                        `json:"token_label"`
@@ -28,7 +32,6 @@ type Config struct {
 	AdmitLimit            string                        `json:"admit_limit"`
 	EndGrace              string                        `json:"end_grace"`
 	Deadline              string                        `json:"deadline"`
-	Interval              string                        `json:"interval"`
 	MaxObjectBytes        int64                         `json:"max_object_bytes"`
 	MaxRunBytes           int64                         `json:"max_run_bytes"`
 	NativePlatform        string                        `json:"native_platform"`
@@ -42,9 +45,8 @@ type Config struct {
 	ArmJobFile            string                        `json:"arm_job_file"`
 	KataJobFile           string                        `json:"kata_job_file"`
 	Manager               EndpointFile                  `json:"manager"`
-	LegacyWorker          json.RawMessage               `json:"worker"`
+	Workers               map[string]EndpointFile       `json:"workers"`
 	LegacyKataWorker      json.RawMessage               `json:"kata_worker"`
-	LegacyWorkers         json.RawMessage               `json:"workers"`
 	GoogleServiceAccount  string                        `json:"google_service_account"`
 	WorkloadAPIVersion    string                        `json:"workload_api_version"`
 }
@@ -55,10 +57,11 @@ type EndpointFile struct {
 	CAFile string `json:"ca_file"`
 }
 
-// Loaded is a settings file with the tester's settings and manager endpoint.
+// Loaded is a settings file with the tester's settings and cluster endpoints.
 type Loaded struct {
 	Settings             mergebot.BuildSettings
 	Manager              Endpoint
+	Workers              map[string]Endpoint
 	GoogleServiceAccount string
 	WorkloadAPIVersion   string
 }
@@ -88,7 +91,7 @@ func LoadConfig(path string) (Loaded, error) {
 	for name, d := range map[string]struct {
 		text string
 		to   *time.Duration
-	}{"admit_limit": {c.AdmitLimit, &s.AdmitLimit}, "end_grace": {c.EndGrace, &s.EndGrace}, "deadline": {c.Deadline, &s.Deadline}, "interval": {c.Interval, &s.Interval}} {
+	}{"admit_limit": {c.AdmitLimit, &s.AdmitLimit}, "end_grace": {c.EndGrace, &s.EndGrace}, "deadline": {c.Deadline, &s.Deadline}} {
 		if d.text == "" {
 			continue
 		}
@@ -130,6 +133,18 @@ func LoadConfig(path string) (Loaded, error) {
 	if out.Manager, err = c.Manager.load("manager"); err != nil {
 		return Loaded{}, fmt.Errorf("%s: %w", path, err)
 	}
+	if len(c.Workers) == 0 {
+		return Loaded{}, fmt.Errorf("%s: no workers", path)
+	}
+	out.Workers = make(map[string]Endpoint, len(c.Workers))
+	for _, name := range slices.Sorted(maps.Keys(c.Workers)) {
+		if name == "" {
+			return Loaded{}, fmt.Errorf("%s: a worker name is empty", path)
+		}
+		if out.Workers[name], err = c.Workers[name].load(fmt.Sprintf("worker %q", name)); err != nil {
+			return Loaded{}, fmt.Errorf("%s: %w", path, err)
+		}
+	}
 	return out, nil
 }
 
@@ -162,7 +177,7 @@ func (e EndpointFile) load(name string) (Endpoint, error) {
 	return out, nil
 }
 
-// NewTester builds the manager client and Cloud Storage reader with Dispatch's Google identity.
+// NewTester builds the Kubernetes clients and Cloud Storage reader with Dispatch's Google identity.
 func NewTester(ctx context.Context, l Loaded, journal mergebot.BuildJournal, log *slog.Logger) (*mergebot.BuildTester, error) {
 	scopes := []string{"https://www.googleapis.com/auth/cloud-platform", "https://www.googleapis.com/auth/userinfo.email"}
 	tokens, err := google.DefaultTokenSource(ctx, scopes...)
@@ -179,10 +194,18 @@ func NewTester(ctx context.Context, l Loaded, journal mergebot.BuildJournal, log
 		return nil, err
 	}
 	manager.WorkloadAPIVersion = l.WorkloadAPIVersion
+	workers := make(map[string]mergebot.BuildWatchSource, len(l.Workers))
+	for name, endpoint := range l.Workers {
+		worker, err := NewKube(endpoint, l.Settings.Namespace, tokens)
+		if err != nil {
+			return nil, fmt.Errorf("worker %q: %w", name, err)
+		}
+		workers[name] = worker
+	}
 	client, err := storage.NewClient(ctx, option.WithTokenSource(tokens))
 	if err != nil {
 		return nil, fmt.Errorf("mergebotbuild: Cloud Storage client: %w", err)
 	}
-	return &mergebot.BuildTester{Settings: l.Settings, Manager: manager,
+	return &mergebot.BuildTester{Settings: l.Settings, Manager: manager, Workers: workers,
 		Bucket: Bucket{Handle: client.Bucket(l.Settings.Bucket)}, Journal: journal, Log: log}, nil
 }

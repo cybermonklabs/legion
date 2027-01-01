@@ -249,19 +249,7 @@ func TestStagingANewHeadEndsTheWaitOfItsPullRequest(t *testing.T) {
 		t.Fatalf("control: while #1 and #2 wait the group holds %v and leaves out\n%s\nwant #3 and #4", botMembers(g), leftOutText(g.LeftOut))
 	}
 	const head = "head-2-new"
-	for i, pr := range r.readiness.Snapshot.PullRequests {
-		if pr.Number == 2 {
-			pr.Head, pr.FactsHead, pr.ChecksHead = head, head, head
-			pr.Approvals[0].Commit = head
-			r.readiness.Snapshot.PullRequests[i] = pr
-		}
-	}
-	for i, a := range r.readiness.Evaluation.Admissions {
-		if a.Number == 2 {
-			a.Head = head
-			r.readiness.Evaluation.Admissions[i] = a
-		}
-	}
+	movePullRequestHead(r, 2, head)
 	r.g.pull[2] = mergebot.PullRequestState{Head: head, Base: botBranch}
 	deliverStagingPass(t, r)
 	for range 3 {
@@ -292,9 +280,9 @@ func (w *waitReads) ClaimStagingStep(context.Context, string, time.Duration) (bo
 }
 
 // Rule 4: a step builds the group again when a wait of one of its pull requests begins. Under size
-// 2 the group is #1, #2, and #3, #4 are beyond its size. The step reads the waits of #1 and #2 to
-// find a change. When #1 begins to wait, it builds the group from those reads and reads only the
-// waits of #3 and #4 besides: no wait is read twice. The new group is #2, #3, with #1 cooling_down.
+// 2 the group is #1, #2, and #3, #4 are beyond its size. The step reads the waits of all four
+// to find a change. When #1 begins to wait, it builds the group from those reads: no wait is read
+// twice. The new group is #2, #3, with #1 cooling_down.
 // The staging step does not run, so every read counted is the group's.
 func TestStagingAStepThatBuildsTheGroupAgainReadsEachWaitOnce(t *testing.T) {
 	t.Parallel()
@@ -315,8 +303,8 @@ func TestStagingAStepThatBuildsTheGroupAgainReadsEachWaitOnce(t *testing.T) {
 	}
 	clear(reads.reads)
 	r.b.Step(t.Context())
-	if same, _, err := r.s.LastGroup(t.Context(), stagingRepo); err != nil || same.ID != first.ID || !maps.Equal(reads.reads, map[int]int{1: 1, 2: 1}) {
-		t.Fatalf("control: a step in which no wait changed recorded group %v (want %v, %v) and read the waits %v; want those of #1 and #2 once", same.ID, first.ID, err, reads.reads)
+	if same, _, err := r.s.LastGroup(t.Context(), stagingRepo); err != nil || same.ID != first.ID || !maps.Equal(reads.reads, map[int]int{1: 1, 2: 1, 3: 1, 4: 1}) {
+		t.Fatalf("control: a step in which no wait changed recorded group %v (want %v, %v) and read the waits %v; want those of #1 to #4 once", same.ID, first.ID, err, reads.reads)
 	}
 	if _, err := r.p.Exec(t.Context(), `insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,ended_at)
 		values($1,gen_random_uuid(),gen_random_uuid(),'base','[{"number":1,"head":"head-1"}]','[]','stalled',now())`, stagingRepo); err != nil {
@@ -431,6 +419,8 @@ func TestStagingAHalfStackedOnAWaitingLayerWaitsForThatLayer(t *testing.T) {
 		}
 		if pr.Number == 2 {
 			pr.BaseRef = "branch-1"
+			setStagingGitHubInputs(&pr, "head-1")
+			pr.GitHubReadiness.Rules.Ref = botBranch
 		}
 		r.readiness.Snapshot.PullRequests[i] = pr
 	}
@@ -573,7 +563,7 @@ func TestStagingHalvesThatEndUnknownDoNotStageTheGroupForEver(t *testing.T) {
 		if ok, err := r.s.StartStaging(t.Context(), s, nil); err != nil || !ok {
 			t.Fatalf("control: the half %v did not start: %t %v", stagedNumbers(s), ok, err)
 		}
-		if ok, err := r.s.EndUnknownStaging(t.Context(), stagingRepo, s.ID, 0, 0, "fixture: unknown cause", true, mergebot.ModeStage); err != nil || !ok {
+		if ok, err := r.s.EndUnknownStaging(t.Context(), stagingRepo, s.ID, 0, 0, "fixture: unknown cause", true, mergebot.ModeStage, nil); err != nil || !ok {
 			t.Fatalf("control: the half %v did not end unknown: %t %v", stagedNumbers(s), ok, err)
 		}
 	}

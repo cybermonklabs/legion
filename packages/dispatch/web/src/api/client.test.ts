@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
 import { setImmediate as nextTask } from "node:timers/promises";
-import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/contracts";
+import {
+  type CommentRead,
+  type MessageRead,
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+  type Sleep,
+  sleep,
+} from "@legion/contracts";
 
 import { spyOnRum } from "../__tests__/first-screen-timing";
 import { runningPage } from "../__tests__/running-page";
@@ -18,7 +24,7 @@ import {
   type UploadImplementation,
 } from "./client";
 import { dispatchNow } from "./dispatch-clock";
-import type { CommentRead, MessageRead } from "./types";
+import { webSocketParameters } from "./request-context";
 
 function noRoute(method: string, path: string): Response {
   return Response.json(
@@ -56,6 +62,39 @@ function recordedSleep(): { sleep: (ms: number) => Promise<void>; waits: number[
     waits,
   };
 }
+
+test("the machine logins and the sign-ins are read whole from /api/v2, and a revoke of one deletes it there", async () => {
+  const logins = Array.from({ length: 201 }, (_, index) => ({ credential_id: `cred-${index}` }));
+  const signIns = Array.from({ length: 201 }, (_, index) => ({ signin_id: `signin-${index}` }));
+  const pages = (rows: readonly object[]) =>
+    [0, 199].map(
+      (offset) => () =>
+        Response.json({ items: rows.slice(offset, offset + 200), limit: 200, offset, total: 201 })
+    );
+  const { fetch, requests } = scriptedFetch([
+    ...pages(logins),
+    ...pages(signIns),
+    () => new Response(null, { status: 204 }),
+    () => Response.json({ tokens_ended: 3 }),
+  ]);
+  const client = createApiClient(fetch);
+
+  expect((await client.getMachineLogins()).map(({ credential_id }) => ({ credential_id }))).toEqual(
+    logins
+  );
+  expect((await client.getSignIns()).map(({ signin_id }) => ({ signin_id }))).toEqual(signIns);
+  await client.revokeMachineLogin("cred/1", { key: "press-1" });
+  await client.revokeSignIn("signin/1", { key: "press-2" });
+
+  expect(requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
+    ["GET", "/api/v2/machine-logins?limit=200&offset=0"],
+    ["GET", "/api/v2/machine-logins?limit=200&offset=199"],
+    ["GET", "/api/v2/me/signins?limit=200&offset=0"],
+    ["GET", "/api/v2/me/signins?limit=200&offset=199"],
+    ["DELETE", "/api/v2/machine-logins/cred%2F1"],
+    ["DELETE", "/api/v2/me/signins/signin%2F1"],
+  ]);
+});
 
 test("a no-route answer is sent again, and the next answer resolves the request", async () => {
   const stub = scriptedFetch([
@@ -200,8 +239,8 @@ test("a rebuild of supplied markdown carries its count of deletes, and one from 
   );
   await api.rebuildArtifact("artifact-1", undefined, { key: "rebuild-2" });
   expect(stub.requests.map(({ init, path }) => [path, JSON.parse(String(init?.body))])).toEqual([
-    ["/api/v1/artifacts/artifact-1/rebuild", { delete_count: 2, markdown: "# Notes\n" }],
-    ["/api/v1/artifacts/artifact-1/rebuild", {}],
+    ["/api/v2/artifacts/artifact-1/rebuilds", { delete_count: 2, markdown: "# Notes\n" }],
+    ["/api/v2/artifacts/artifact-1/rebuilds", {}],
   ]);
 });
 
@@ -320,7 +359,7 @@ test("a media reread can bypass the browser's immutable response cache", async (
     () => new Response("synthetic", { headers: { "Content-Disposition": "attachment" } }),
   ]);
   const api = createApiClient(stub.fetch);
-  await api.getArtifactVersion("artifact-1", 1, { cache: "no-store" });
+  await api.getArtifactVersionBytes("artifact-1", 1, { cache: "no-store" });
   expect(stub.requests).toHaveLength(1);
   expect(stub.requests[0]?.init?.cache).toBe("no-store");
 });
@@ -348,8 +387,7 @@ test("a hidden Inbox tab downloads an attachment without waiting for timers", as
   };
   Object.defineProperty(window, "setTimeout", { configurable: true, value: schedule });
   try {
-    const answer = await api.getArtifactVersion("artifact-1", 1);
-    if (!("blob" in answer)) throw new Error("expected an attachment");
+    const answer = await api.getArtifactVersionBytes("artifact-1", 1);
     expect(new Uint8Array(await answer.blob.arrayBuffer())).toEqual(bytes);
   } finally {
     if (timer === undefined) Reflect.deleteProperty(window, "setTimeout");
@@ -383,7 +421,7 @@ test("an attachment download resumes when its tab hides during a yield", async (
     return -1;
   };
   Object.defineProperty(window, "setTimeout", { configurable: true, value: schedule });
-  const download = api.getArtifactVersion("artifact-1", 1).then((answer) => {
+  const download = api.getArtifactVersionBytes("artifact-1", 1).then((answer) => {
     completed = true;
     return answer;
   });
@@ -396,7 +434,6 @@ test("an attachment download resumes when its tab hides during a yield", async (
     await nextTask();
     expect(completed).toBe(true);
     const answer = await download;
-    if (!("blob" in answer)) throw new Error("expected an attachment");
     expect(new Uint8Array(await answer.blob.arrayBuffer())).toEqual(bytes);
   } finally {
     if (timer === undefined) Reflect.deleteProperty(window, "setTimeout");
@@ -422,7 +459,7 @@ test("aborting a read stops forwarding slices already buffered by the browser", 
 
 const CAPABILITIES = "document-delete,send-at-commit,unsubscribe-request";
 
-test("every request names the page build and each web capability", async () => {
+test("every request names the page build, its browser, its tab, its purpose and each web capability", async () => {
   const script = runningPage("/assets/index-current.js");
   const stub = scriptedFetch([
     () => Response.json({ event_head: "0", kind: "user", login: "alice" }),
@@ -449,14 +486,20 @@ test("every request names the page build and each web capability", async () => {
     expect(
       [...stub.requests.map((request) => request.init), ...uploads].map((init) => {
         const headers = new Headers(init?.headers);
-        return [headers.get("Dispatch-Web-Build"), headers.get("Dispatch-Web-Capabilities")];
+        return [
+          ...["Build", "Browser", "Tab", "Read"].map((name) => headers.get(`Dispatch-Web-${name}`)),
+          headers.get("Dispatch-Web-Capabilities"),
+        ];
       })
-    ).toEqual([
-      ["/assets/index-current.js", CAPABILITIES],
-      ["/assets/index-current.js", CAPABILITIES],
-      ["/assets/index-current.js", CAPABILITIES],
-      ["/assets/index-current.js", CAPABILITIES],
-    ]);
+    ).toEqual(
+      ["initial", "write", "write", "write"].map((read) => [
+        "/assets/index-current.js",
+        webSocketParameters().web_browser,
+        webSocketParameters().web_tab,
+        read,
+        CAPABILITIES,
+      ])
+    );
   } finally {
     script.remove();
   }

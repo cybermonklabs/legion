@@ -2,7 +2,7 @@ import { signInScopes } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { api } from "../../api/client";
+import { api, revokeMachineLoginRequest } from "../../api/client";
 import type { LauncherCredentialResp } from "../../api/types";
 import { signInScopesText } from "../settings/dispatch-scope-choices";
 import { credentialGrantsQuery } from "./logic/grants";
@@ -63,7 +63,7 @@ const columns: readonly RevocableColumn<LauncherCredentialResp>[] = [
 
 export function MachineLoginsSection(): ReactNode {
   const queryClient = useQueryClient();
-  const logins = useQuery({ ...machineLoginsQuery(), select: (data) => data.credentials ?? [] });
+  const logins = useQuery(machineLoginsQuery());
 
   return (
     <RevocableList
@@ -73,14 +73,15 @@ export function MachineLoginsSection(): ReactNode {
         `Revoke the ${loginKind(login)} for ${machineName(login)}? ${revokeOutcome(login)}`
       }
       empty="No live machine logins."
-      heading="Machine logins"
-      headingId="machine-logins-heading"
+      heading="Live logins"
+      headingId="live-logins-heading"
       noun="machine logins"
       onRevoked={() => {
         void queryClient.invalidateQueries({ queryKey: credentialGrantsQuery().queryKey });
         return queryClient.invalidateQueries({ queryKey: machineLoginsQuery().queryKey });
       }}
       query={logins}
+      request={(login) => revokeMachineLoginRequest(login.credential_id)}
       revoke={(login, bounds) => api.revokeMachineLogin(login.credential_id, bounds)}
       rowKey={(login) => login.credential_id}
       rowName={(login) => `the ${loginKind(login)} for ${machineName(login)}`}

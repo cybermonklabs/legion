@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -30,14 +31,14 @@ type deliveryBootConfig struct {
 	MergeBotMainFailureDocument    string
 	MergeBotGroupSizes             mergebot.GroupSizes
 	MergeBotStacks                 mergebot.Stacks
+	MergeBotProfiles               brokertokens.MergeBotProfiles
 	MergeBotBroker                 brokertokens.Config
 	MergeGroupCancels              []mergecancel.Entry
 	CancelApp                      *auth.AppConfig
-	MergeWindowApprovalCheck       mergewindow.ApprovalCheck
-	ReconcileAtStart               bool
-	MergeBotFast                   bool
 	MergeBotNewStagingTester       string
 	MergeBotBuildTester            *mergebotbuild.Loaded
+	DeliveryReconcileInterval      time.Duration
+	ParentPullRequestReadEvery     time.Duration
 }
 
 func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
@@ -100,6 +101,12 @@ func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *s
 		}
 	}
 	if mergeWindowReposValid {
+		boot.MergeBotProfiles, err = mergeBotProfiles(env, boot.MergeWindowRepos)
+	} else {
+		err = mergeBotProfilesWithoutRepos(env)
+	}
+	problems.invalid(mergeBotProfilesSetting, err)
+	if mergeWindowReposValid {
 		boot.MergeWindowCIGate, err = mergeWindowCIGate(env, boot.MergeWindowRepos)
 	} else {
 		err = mergeWindowCIGateWithoutRepos(env)
@@ -109,12 +116,6 @@ func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *s
 	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
 	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)
 	boot.CancelApp = cancelApp(env, boot.MergeGroupCancels, problems)
-	if mergeWindowReposValid {
-		boot.MergeWindowApprovalCheck, err = mergeWindowApprovalCheck(env, boot.MergeWindowRepos)
-	} else {
-		err = mergeWindowApprovalCheckWithoutRepos(env)
-	}
-	problems.group("invalid", err, "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
 	if !mergeWindowReposValid && boot.NATSDisabled && !problems.stop() {
 		collectMergeWindowMembership(env, nil, problems)
 	}
@@ -238,29 +239,6 @@ func mergeBotStacks(env settingValues, repos []string) (mergebot.Stacks, error) 
 func mergeBotStacksWithoutRepos(env settingValues) error {
 	if err := mergebot.CheckStacks(env.get("DISPATCH_MERGE_BOT_STACKS")); err != nil {
 		return fmt.Errorf("DISPATCH_MERGE_BOT_STACKS: %w", err)
-	}
-	return nil
-}
-
-func mergeWindowApprovalCheck(env settingValues, repos []string) (mergewindow.ApprovalCheck, error) {
-	appID, _, err := integerSetting(env, "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
-	if err != nil {
-		return mergewindow.ApprovalCheck{}, err
-	}
-	check, err := mergewindow.ParseApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), appID, repos)
-	if err != nil {
-		return mergewindow.ApprovalCheck{}, fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
-	}
-	return check, nil
-}
-
-func mergeWindowApprovalCheckWithoutRepos(env settingValues) error {
-	appID, _, err := integerSetting(env, "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
-	if err != nil {
-		return err
-	}
-	if err := mergewindow.CheckApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), appID); err != nil {
-		return fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
 	}
 	return nil
 }

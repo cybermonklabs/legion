@@ -30,12 +30,15 @@ import {
 } from "./api";
 import { controlRow, listTrigger } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus } from "./focus";
+import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
 import { holdRequests } from "./held-press";
+import { drawer } from "./inbox-drawer";
 import { inboxList, inboxPane } from "./inbox-pane";
 import { agentRowId, seedAgentThread } from "./inbox-threads";
 import { answerTo, keptWrites, keyedWrite, pendingWrites } from "./keyed-writes";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
-import { holdPosts } from "./sends";
+import { refPicker } from "./ref-picker";
+import { expectRoomOfLateLine, holdPosts, navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
 import { INBOX_TOP, readBar, resetScroll, topOf } from "./table-controls";
 import { expect, type Locator, type Page, type Request, type Response, test } from "./test";
@@ -136,7 +139,7 @@ function watchAgentWrites(page: Page, includeComments = false): Request[] {
     const path = new URL(request.url()).pathname;
     if (
       request.method() === "POST" &&
-      (path === "/api/v1/broadcasts" ||
+      (path === "/api/v2/broadcasts" ||
         /^\/api\/v1\/agents\/[^/]+\/messages$/.test(path) ||
         (includeComments && /^\/api\/v1\/issues\/[^/]+\/comments$/.test(path)))
     ) {
@@ -345,7 +348,7 @@ test("releasing a recipient while the secondary button is held ends the broadcas
       await page.mouse.up({ button: "right" });
     }
     await expect(checkbox).not.toBeChecked();
-    await expect(page.locator("[data-agent-select]:checked")).toHaveCount(1);
+    await expect(page.locator('[data-agent-select][aria-checked="true"]')).toHaveCount(1);
     await checkbox.click();
     await expect(checkbox).toBeChecked();
   } finally {
@@ -410,10 +413,10 @@ test("a live fold drops the press on a connected broadcast recipient row", async
     );
     expect(afterFold, "scroll while the pressed row is folded").toBe(before);
     expect(await page.evaluate(() => window.scrollY), "scroll after the row returns").toBe(before);
-    await expect(page.locator("[data-agent-select]:checked")).toHaveCount(0);
+    await expect(page.locator('[data-agent-select][aria-checked="true"]')).toHaveCount(0);
     await checkbox.click();
     await expect(checkbox).toBeChecked();
-    await expect(page.locator("[data-agent-select]:checked")).toHaveCount(1);
+    await expect(page.locator('[data-agent-select][aria-checked="true"]')).toHaveCount(1);
   } finally {
     await alice.close();
   }
@@ -450,10 +453,10 @@ test("a fresh broadcast press works when a send moves Checker beyond the pressed
       await page.mouse.up();
     }
     await expect(checkbox).not.toBeChecked();
-    await expect(page.locator("[data-agent-select]:checked")).toHaveCount(1);
+    await expect(page.locator('[data-agent-select][aria-checked="true"]')).toHaveCount(1);
     await checkbox.click();
     await expect(checkbox).toBeChecked();
-    await expect(page.locator("[data-agent-select]:checked")).toHaveCount(2);
+    await expect(page.locator('[data-agent-select][aria-checked="true"]')).toHaveCount(2);
   } finally {
     await alice.close();
   }
@@ -523,7 +526,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     await composer.getByRole("textbox", { name: "Broadcast message" }).fill(many);
     const agentsMany = page.waitForRequest(
       (request) =>
-        request.method() === "POST" && new URL(request.url()).pathname === "/api/v1/broadcasts"
+        request.method() === "POST" && new URL(request.url()).pathname === "/api/v2/broadcasts"
     );
     await composer.getByRole("button", { name: "Send to 3" }).click();
     const agentsManyInput = keyedWrite(await agentsMany).input;
@@ -588,7 +591,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     expect(
       writes.map((request) => new URL(request.url()).pathname),
       `the writes the dialog sent for three recipients:\n${described(writes)}`
-    ).toEqual(["/api/v1/broadcasts"]);
+    ).toEqual(["/api/v2/broadcasts"]);
     await expect(outcomes).toBeVisible();
     const [broadcastWrite] = writes;
     if (broadcastWrite === undefined) throw new Error("the dialog sent no broadcast");
@@ -856,11 +859,11 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await expect(broadcastBox, "the message after they were added back").toHaveValue(body);
 
     const { promise: readHeld, resolve: releaseRead } = Promise.withResolvers<void>();
-    await page.route(/\/api\/v1\/broadcasts\/[^/]+$/, async (route) => {
+    await page.route(/\/api\/v2\/broadcasts\/[^/]+$/, async (route) => {
       await readHeld;
       await route.continue();
     });
-    const answer = answerTo(page, "POST", "/api/v1/broadcasts");
+    const answer = answerTo(page, "POST", "/api/v2/broadcasts");
     await dialog.getByRole("button", { name: "Send to 3" }).click();
     const created = (await (await answer).json()) as BroadcastCreated;
     await expect(dialog).toBeVisible();
@@ -871,11 +874,11 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
       );
     }
     const broadcastRead = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === `/api/v1/broadcasts/${created.id}`
+      (response) => new URL(response.url()).pathname === `/api/v2/broadcasts/${created.id}`
     );
     releaseRead();
     await broadcastRead;
-    await page.unroute(/\/api\/v1\/broadcasts\/[^/]+$/);
+    await page.unroute(/\/api\/v2\/broadcasts\/[^/]+$/);
     await expect(outcomeOf(page, running.session_id)).toContainText("Sent");
     await expect(outcomeOf(page, stalled.session_id)).toContainText(
       "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours"
@@ -1134,13 +1137,13 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
       .fill("Freeze at five, please.");
     const mode = listTrigger(dialog, "Delivery mode");
     await expect(mode).toHaveAccessibleName("Delivery mode BTW");
-    await page.route("**/api/v1/broadcasts", async (route) => {
+    await page.route("**/api/v2/broadcasts", async (route) => {
       if (route.request().method() !== "POST") return route.continue();
       const response = await route.fetch();
       await sleep(2_000);
       await route.fulfill({ response });
     });
-    const broadcastAnswer = answerTo(page, "POST", "/api/v1/broadcasts");
+    const broadcastAnswer = answerTo(page, "POST", "/api/v2/broadcasts");
     await dialog.getByRole("button", { name: "Send to 2" }).click();
     await expect(mode).toHaveAttribute("aria-disabled", "true");
     await mode.click({ force: true });
@@ -1153,7 +1156,7 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
     ).toBe("false");
     await expect(mode).toHaveAccessibleName("Delivery mode BTW");
     await (await broadcastAnswer).finished();
-    await page.unroute("**/api/v1/broadcasts");
+    await page.unroute("**/api/v2/broadcasts");
 
     await done.click();
     await page.mouse.move(0, 0);
@@ -1371,3 +1374,375 @@ test("Compose keeps a stopped issue comment through recipient changes until Disc
     held.release();
   }
 });
+
+for (const width of [1280, 390]) {
+  // SLOW(>=2s): a send is held past its deadline in the live view, then two more from the dialog.
+  test(`by touch at ${width} px, Stop trying in the New message dialog takes a 44 px press clear of its neighbours, and its line takes room only where its box is lower than the press`, async ({
+    browser,
+  }) => {
+    const room = width === 1280 ? 12 : 0;
+    await setLiveSessions([builder, checker]);
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      const page = await context.newPage();
+      await page.clock.install();
+      const messages = await holdPosts(page, `**/api/v1/agents/${builder.session_id}/messages`);
+      const broadcasts = await holdPosts(page, "**/api/v2/broadcasts");
+      try {
+        const dialog = composeDialog(page);
+        const stopTrying = dialog.getByRole("button", { exact: true, name: "Stop trying" });
+        await page.goto(`/agents/${builder.session_id}/live`);
+        await page.getByTestId("agent-composer").locator("textarea").fill("The first message");
+        await page.getByRole("button", { exact: true, name: "Send" }).tap();
+        await expect.poll(messages.posts).toBeGreaterThan(0);
+        await page.clock.fastForward(SEND_DEADLINE_MS);
+        await expect(page.getByRole("button", { exact: true, name: "Stop trying" })).toBeVisible();
+
+        await navigateInApp(page, "/");
+        await newMessage(page).tap();
+        await pickRecipients(page, [builder.title]);
+        await dialog.getByRole("textbox", { name: "Comment" }).fill("The second message");
+        await dialog.getByRole("button", { exact: true, name: "Send" }).tap();
+        await expect(
+          dialog.getByText("Waiting for an earlier message to this agent.")
+        ).toBeVisible();
+        await expectRoomOfLateLine(stopTrying, room, "Stop trying under a waiting message");
+
+        await page.goto("/");
+        await newMessage(page).tap();
+        await pickRecipients(page, [builder.title, checker.title]);
+        await dialog.getByRole("textbox", { name: "Broadcast message" }).fill("To both");
+        await dialog.getByRole("button", { exact: true, name: "Send to 2" }).tap();
+        await expect.poll(broadcasts.posts).toBeGreaterThan(0);
+        await page.clock.fastForward(SEND_DEADLINE_MS);
+        await expectRoomOfLateLine(stopTrying, room, "Stop trying under a late broadcast");
+      } finally {
+        messages.release();
+        broadcasts.release();
+      }
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+// SLOW(>=2s): its own signed-in context and the Inbox's first draw take about 1.8 s before the dialog opens.
+test("while New message is open a screen reader reaches only it, and Escape or a press outside asks before it drops a typed message", async ({
+  browser,
+}) => {
+  await setLiveSessions([builder]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto("/");
+    const opener = newMessage(page);
+    await expect(opener).toBeVisible();
+    await blurFocus(page);
+    await page.keyboard.press("n");
+    const dialog = composeDialog(page);
+    await expect(dialog).toBeVisible();
+    await expect(opener, "the Inbox's New message behind the dialog").toHaveCount(0);
+
+    await pickRecipients(page, [builder.title]);
+    const box = dialog.getByRole("textbox", { name: "Comment" });
+    await box.fill("Status, please.");
+    const ask = dialog.getByRole("alert");
+    await page.keyboard.press("Escape");
+    await expect(ask).toContainText("Discard draft?");
+    await ask.getByRole("button", { name: "Keep" }).click();
+    await expect(box).toHaveValue("Status, please.");
+    await page.mouse.click(8, 8);
+    await expect(ask).toContainText("Discard draft?");
+    await ask.getByRole("button", { name: "Keep" }).click();
+    await expect(box).toHaveValue("Status, please.");
+
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await ask.getByRole("button", { name: "Discard" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(opener).toHaveCount(1);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the Inbox is drawn, and a message is written, asked about six times and kept.
+test("after Escape in a message to one agent and Cancel, Keep answers Discard draft?, and the next Escape or Cancel asks once and keeps the message @webkit @firefox", async ({
+  browser,
+}) => {
+  await setLiveSessions([builder]);
+  const alice = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await alice.newPage();
+    await page.goto("/");
+    await newMessage(page).click();
+    await pickRecipients(page, [builder.title]);
+    const dialog = composeDialog(page);
+    const box = dialog.getByRole("textbox", { name: "Comment" });
+    const cancel = dialog.getByRole("button", { name: "Cancel" });
+    const keep = dialog.getByRole("button", { exact: true, name: "Keep" });
+    const ask = dialog.getByText("Discard draft?");
+    await box.click();
+    await page.keyboard.type("Status, please.");
+
+    for (const next of ["Escape", "Cancel"] as const) {
+      await box.click();
+      await page.keyboard.press("Escape");
+      await expect(ask).toHaveCount(1);
+      await cancel.click();
+      await keep.first().click();
+      await box.click();
+      if (next === "Escape") await page.keyboard.press("Escape");
+      else await cancel.click();
+      await expect(box, `the message after Keep and ${next}`).toHaveValue("Status, please.");
+      await expect(ask).toHaveCount(1);
+      await keep.click();
+      await expect(ask).toHaveCount(0);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+const PANELS = /\/assets\/panel-parts-[\w-]+\.js$/;
+
+for (const script of ["has come", "is still to come"] as const) {
+  // SLOW(>=2s): a project's page is drawn, and the drawer and New message are opened over it.
+  test(`n pressed before the drawer's first frame opens New message with the focus, and Escape gives it to the drawer's Close while the panels' script ${script} @webkit @firefox`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    await createIssue({ project: "CORE", title: "A row behind the drawer" });
+    const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+    try {
+      const page = await context.newPage();
+      const asked = page.waitForRequest(PANELS);
+      const came = page.waitForResponse(PANELS);
+      came.catch(() => undefined);
+      if (script === "is still to come") {
+        await page.route(PANELS, () => new Promise(() => undefined));
+      }
+      await page.goto("/projects/CORE/issues", { waitUntil: "commit" });
+      await expect(page.getByText("A row behind the drawer").first()).toBeVisible();
+      await asked;
+      if (script === "has come") {
+        await (await came).finished();
+        await frameAndTask(page);
+      }
+      await blurFocus(page);
+
+      await holdFrames(page);
+      await page.keyboard.press("i");
+      await expect(drawer(page)).toBeFocused();
+      await expect(newMessage(drawer(page))).toBeAttached();
+      await page.keyboard.press("n");
+      await expect(composeDialog(page)).toBeVisible();
+      await releaseFrames(page);
+      await frameAndTask(page);
+      await expect(composeDialog(page).getByRole("button", { name: "Recipients" })).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(composeDialog(page)).toHaveCount(0);
+      await expect(drawer(page).getByRole("button", { exact: true, name: "Close" })).toBeFocused();
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+// SLOW(>=2s): the Inbox is drawn with a held script, and a message is written, asked about twice and dropped.
+test("a press beside New message before the panels' script has come asks once and leaves the focus in the message, and one Escape then drops it @webkit @firefox", async ({
+  browser,
+}) => {
+  const named = session("planner", "nibs jokes");
+  await setLiveSessions([named]);
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await context.newPage();
+    const asked = page.waitForRequest(PANELS);
+    await page.route(PANELS, () => new Promise(() => undefined));
+    await page.goto("/", { waitUntil: "commit" });
+    await expect(newMessage(page)).toBeVisible();
+    await asked;
+    await blurFocus(page);
+    await page.keyboard.press("n");
+    const dialog = composeDialog(page);
+    await expect(dialog).toBeVisible();
+    await pickRecipients(page, [named.title]);
+    const box = dialog.getByRole("textbox", { name: "Comment" });
+    await box.click();
+    await page.keyboard.type("Status");
+
+    const ask = dialog.getByText("Discard draft?");
+    await page.mouse.click(8, 8);
+    await expect(ask).toHaveCount(1);
+    await expect(box).toBeFocused();
+    await dialog.getByRole("button", { exact: true, name: "Keep" }).click();
+    await expect(ask).toHaveCount(0);
+    await expect(box).toBeFocused();
+    await page.keyboard.type(", please.");
+    await expect(box).toHaveValue("Status, please.");
+
+    await page.mouse.click(8, 8);
+    await expect(ask).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+for (const script of [
+  "has come",
+  "has been refused",
+  "is still to come",
+  "is refused between two letters",
+] as const) {
+  // SLOW(>=2s): the Inbox is drawn, and a name typed while no frame is drawn picks a recipient.
+  test(`a name typed straight after n, before any frame is drawn, stands whole in the search of Recipients while the panels' script ${script}, and no letter reaches the Inbox @webkit @firefox`, async ({
+    browser,
+  }) => {
+    const named = session("planner", "nibs jokes");
+    await setLiveSessions([named]);
+    const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+    try {
+      const page = await context.newPage();
+      const panels = Promise.withResolvers<void>();
+      const ended = script === "has come" || script === "has been refused";
+      const refused = script === "has been refused" || script === "is refused between two letters";
+      const asked = page.waitForRequest(PANELS);
+      if (ended) panels.resolve();
+      await page.route(PANELS, async (route) => {
+        await panels.promise;
+        await (refused ? route.fulfill({ status: 404 }) : route.continue());
+      });
+      await page.goto("/", { waitUntil: "commit" });
+      await expect(newMessage(page)).toBeVisible();
+      const url = (await asked).url();
+      const untilEnded = async () => {
+        const came = await page.evaluate(
+          (from) =>
+            import(from).then(
+              () => true,
+              () => false
+            ),
+          url
+        );
+        expect(came, "whether the panels' script came").toBe(!refused);
+      };
+      if (ended) {
+        await untilEnded();
+        await frameAndTask(page);
+      }
+      await blurFocus(page);
+      const address = page.url();
+      const search = page.getByRole("combobox", { name: "Search agents" });
+
+      await holdFrames(page);
+      await page.keyboard.type(`n${named.title.slice(0, 5)}`);
+      if (script === "is refused between two letters") {
+        panels.resolve();
+        await untilEnded();
+      }
+      await page.keyboard.type(named.title.slice(5));
+      await expect(search).toHaveValue(named.title);
+      await expect(search).toBeFocused();
+      expect(await heldFrameCount(page), "no frame was held").toBeGreaterThan(0);
+      await releaseFrames(page);
+      await frameAndTask(page);
+      await expect(search, "the first frame took the focus").toBeFocused();
+      await expect(search).toHaveValue(named.title);
+      expect(page.url(), "a letter moved the Inbox").toBe(address);
+      await expect(page.getByRole("dialog")).toHaveCount(1);
+
+      await expect(
+        recipientsList(page).getByRole("option", { exact: true, name: named.title })
+      ).toBeVisible({ timeout: REGISTRY_MS });
+      await page.keyboard.press("Enter");
+      await closeRecipients(page);
+      await expect(stateOf(page, named.session_id)).toBeVisible();
+      await expect(composeDialog(page).getByRole("button", { name: "Recipients" })).toBeFocused();
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+for (const end of ["comes", "is refused"] as const) {
+  // SLOW(>=2s): the Inbox is drawn with a held script, and a message is written and dropped.
+  test(`New message opened with n before the panels' script has come keeps its recipient, its text and the focus when the script ${end} @webkit @firefox`, async ({
+    browser,
+  }) => {
+    const named = session("planner", "nibs jokes");
+    await setLiveSessions([named]);
+    const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+    try {
+      const page = await context.newPage();
+      const asked = Promise.withResolvers<string>();
+      const ended = Promise.withResolvers<void>();
+      await page.route(PANELS, async (route) => {
+        asked.resolve(route.request().url());
+        await ended.promise;
+        await (end === "comes" ? route.continue() : route.fulfill({ status: 404 }));
+      });
+      await page.goto("/", { waitUntil: "commit" });
+      await expect(newMessage(page)).toBeVisible();
+      const panels = await asked.promise;
+
+      await blurFocus(page);
+      await page.keyboard.press("n");
+      const dialog = composeDialog(page);
+      await expect(dialog.getByRole("button", { name: "Recipients" })).toBeFocused();
+      await page.keyboard.type(named.title);
+      const search = page.getByRole("combobox", { name: "Search agents" });
+      await expect(search).toHaveValue(named.title);
+      await expect(
+        recipientsList(page).getByRole("option", { exact: true, name: named.title })
+      ).toBeVisible({ timeout: REGISTRY_MS });
+      await page.keyboard.press("Enter");
+      await closeRecipients(page);
+      await expect(stateOf(page, named.session_id)).toBeVisible();
+
+      const box = dialog.getByRole("textbox", { name: "Comment" });
+      await box.click();
+      await page.keyboard.type("Status, @nibs");
+      const references = refPicker(page);
+      await expect(references).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(references).toHaveCount(0);
+      const ask = dialog.getByRole("alert");
+      await expect(ask).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(ask).toContainText("Discard draft?");
+
+      const drawn = await dialog.elementHandle();
+      const before = { focus: await describeFocus(page), place: await dialog.boundingBox() };
+      ended.resolve();
+      await page.evaluate(
+        (url) =>
+          import(url).then(
+            () => undefined,
+            () => undefined
+          ),
+        panels
+      );
+      await frameAndTask(page);
+      expect(await drawn?.evaluate((node) => node.isConnected), "the dialog was drawn anew").toBe(
+        true
+      );
+      expect({ focus: await describeFocus(page), place: await dialog.boundingBox() }).toEqual(
+        before
+      );
+      await expect(stateOf(page, named.session_id)).toBeVisible();
+      await expect(ask).toContainText("Discard draft?");
+      await ask.getByRole("button", { name: "Keep" }).click();
+      await expect(box).toBeFocused();
+      await page.keyboard.type("!");
+      await expect(box).toHaveValue("Status, @nibs!");
+    } finally {
+      await context.close();
+    }
+  });
+}

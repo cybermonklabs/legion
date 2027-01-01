@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import type { ArtifactBlock, IssueDetails, IssueSteps } from "@legion/contracts";
 import { useQueries } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -14,10 +14,9 @@ import {
   useState,
 } from "react";
 import { Link, useNavigate } from "react-router-dom";
-
 import { roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery } from "../../../api/queries";
-import type { ArtifactBlock, IssueDetails, IssueSteps } from "../../../api/types";
+import { LoadingLine } from "../../../components/LoadingLine";
 import { pageHairBorder, textMutedOnCanvas } from "../../../theme/classes";
 import { pageMutedText, pressClearance } from "../../../theme/shell-classes";
 import {
@@ -33,10 +32,11 @@ import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { focusedNodeOf, IssueTree, landOnRow } from "../IssueTree";
 import { heldBy, type NodeChip, type NodeFact, type TreeNode } from "../issue-tree";
-import { lineOrKindWord, useNodeLine } from "../node-line";
+import { renderNodeLineName, useNodeLine } from "../node-line";
 import type { OutlineReads } from "../outline-reads";
+import { PageButton } from "../PageButton";
 import { authorText, pageChrome } from "../page-structure";
-import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
+import { ANSWER_LINES, CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
 import type { FailedRead } from "../tree-read-state";
 import { GanttChart, type GanttChartProps } from "./GanttChart";
@@ -66,6 +66,7 @@ export type PlanFailedRead = Pick<FailedRead, "failure" | "retry" | "retrying"> 
 export type PlanReads =
   | { readonly state: "waiting" }
   | { readonly state: "answered" }
+  | { readonly state: "runs-again" }
   | {
       readonly state: "failed";
       readonly failed: readonly PlanFailedRead[];
@@ -143,14 +144,15 @@ export function PlanFilterBody({
       })
     );
   }, [artifacts, documentIds, issue, plan, planId, stepsRead, written]);
-  // How many ticks the chart's axis column allows, as the chart says (`onAxisTicks`), and the
-  // reader's zone, which the chart is drawn in (`PlanChart`).
-  const [axisTicks, setAxisTicks] = useState<number | undefined>(undefined);
+  // The reader's zone, which the chart is drawn in (`PlanChart`).
   const timeZone = useMemo(() => new Intl.DateTimeFormat().resolvedOptions().timeZone, []);
   // The view's tasks by id, each as the view gives it and once, as the order holds it: the rows
   // drawn are those holding one of them, and none until the reads have answered, or until only
-  // the steps read stands failed (`slots/view-plan.tsx`).
-  const drawsRows = reads.state === "answered" || (reads.state === "failed" && reads.held);
+  // the steps read stands failed or is read again (`slots/view-plan.tsx`).
+  const drawsRows =
+    reads.state === "answered" ||
+    reads.state === "runs-again" ||
+    (reads.state === "failed" && reads.held);
   const inView = useMemo(() => {
     const held = new Map<string, TreeNode>();
     if (!drawsRows) return held;
@@ -221,7 +223,7 @@ export function PlanFilterBody({
     })),
     ...namesLine,
   ];
-  const saysEmpty = empty && drawsRows && emptyLine !== undefined;
+  const saysEmpty = empty && drawsRows && reads.state !== "runs-again" && emptyLine !== undefined;
   const emptyLineId = useId();
   const leaves = useContext(FailedLineLeaves);
   const treeBox = useCallback(
@@ -270,7 +272,11 @@ export function PlanFilterBody({
   };
 
   const drawnBody = (
-    <div className="mt-3 mb-8 flex w-full min-w-0 flex-col max-[761px]:mt-0" data-plan-body="">
+    <div
+      aria-busy={reads.state === "runs-again" || undefined}
+      className="mt-3 mb-8 flex w-full min-w-0 flex-col max-[761px]:mt-0"
+      data-plan-body=""
+    >
       {}
       {failedLines.map((line) => (
         <div className="mb-2.5" data-plan-unreadable={line.key} key={line.key}>
@@ -283,10 +289,10 @@ export function PlanFilterBody({
         </div>
       ))}
       {/* The one control: the chart of time, or the ordered steps. A plan with no row has
-          nothing to switch between. The box is 22 px under the view row, and 10 px at 760 px
-          and below, as the prototype's `.plan` is: the issue's column already stands 10 px
-          under the row (`pt-2.5` of `[data-testid="issue-column"]`), so the box adds 12 px, and
-          nothing at 760 px and below. */}
+          nothing to switch between. The box is 24 px under the view row, and 12 px at 760 px
+          and below: the issue's column already stands 12 px under the row (`pt-3` of
+          `[data-testid="issue-column"]`), so the box adds 12 px, and nothing at 760 px and
+          below. */}
       {empty ? null : (
         // biome-ignore lint/a11y/useSemanticElements: two toggles of one control; a fieldset would draw a frame the picture has none of.
         <div
@@ -295,28 +301,32 @@ export function PlanFilterBody({
           data-plan-switch=""
           role="group"
         >
-          <Button
+          <PageButton
             aria-pressed={!steps}
             data-plan-view="chart"
             onClick={() => show(false)}
             variant={steps ? "secondary" : "primary"}
           >
             {PLAN_WORDS.chart}
-          </Button>
-          <Button
+          </PageButton>
+          <PageButton
             aria-pressed={steps}
             data-plan-view="steps"
             onClick={() => show(true)}
             variant={steps ? "primary" : "secondary"}
           >
             {PLAN_WORDS.tasks}
-          </Button>
+          </PageButton>
         </div>
       )}
       {empty ? (
         <div className="mb-3 flex min-w-0 flex-col" ref={treeBox}>
           <div
-            aria-busy={reads.state === "waiting" || (reads.state === "failed" && reads.out)}
+            aria-busy={
+              reads.state === "waiting" ||
+              reads.state === "runs-again" ||
+              (reads.state === "failed" && reads.out)
+            }
             aria-describedby={saysEmpty ? emptyLineId : undefined}
             aria-label={CONTROL_LABELS.tree}
             className="flex min-w-0 flex-col"
@@ -345,43 +355,53 @@ export function PlanFilterBody({
       ) : (
         <PlanChart
           {...(tree.addressActs === undefined ? {} : { addressActs: tree.addressActs })}
-          axisTicks={axisTicks}
           draws={draws}
           due={due}
           entries={entries}
           heading={PLAN_WORDS.steps}
           holdsEscape={tree.holdsEscape}
           land={landing ? revealed : undefined}
-          onAxisTicks={setAxisTicks}
           onEnterRow={enterRow}
           onFocusRow={focusRow}
           onLanded={setTaken}
-          renderCycle={(rows) => (
-            <CycleLine inChart tasks={rows.flatMap((row) => tasks.get(row.key) ?? [])} />
-          )}
-          renderFacts={(row) => {
-            const task = tasks.get(row.key);
-            return task === undefined ? (
-              <EstimateWords minutes={row.estimate} />
-            ) : (
-              <TaskFacts row={row} task={task} tasks={tasks} />
-            );
-          }}
-          renderLabel={label}
           reveal={revealed}
           rowMarks={rowMarks}
-          third={{
-            heading: PLAN_WORDS.serves,
-            render: (row) => {
-              const task = tasks.get(row.key);
-              return task === undefined ? null : (
-                <TaskServes readings={published.readings} task={task} />
-              );
-            },
-          }}
+          thirdHeading={PLAN_WORDS.serves}
           timeZone={timeZone}
-        />
+        >
+          {(part) => {
+            switch (part.kind) {
+              case "cycle":
+                return (
+                  <CycleLine inChart tasks={part.rows.flatMap((row) => tasks.get(row.key) ?? [])} />
+                );
+              case "facts": {
+                const task = tasks.get(part.row.key);
+                return task === undefined ? (
+                  <EstimateWords minutes={part.row.estimate} />
+                ) : (
+                  <TaskFacts row={part.row} task={task} tasks={tasks} />
+                );
+              }
+              case "label":
+                return label(part.row);
+              case "third": {
+                const task = tasks.get(part.row.key);
+                return task === undefined ? null : (
+                  <TaskServes readings={published.readings} task={task} />
+                );
+              }
+              default:
+                return part satisfies never;
+            }
+          }}
+        </PlanChart>
       )}
+      {reads.state === "runs-again" ? (
+        <LoadingLine className="mt-2 text-sm" {...pageChrome}>
+          {ANSWER_LINES.steps_loading}
+        </LoadingLine>
+      ) : null}
       {children?.(steps)}
     </div>
   );
@@ -390,10 +410,10 @@ export function PlanFilterBody({
 
 /**
  * The Plan view's chart (`GanttChart`) of `entries` at now, taken each minute (`useMinute`), in
- * the reader's zone, with as many ticks as its axis column allows: `axisTicks`, and 12 until the
- * chart says and where it draws no axis column. The body draws it only where it draws the chart,
- * so the minute's timer and its render reach the chart alone, and not the body under Steps,
- * while its reads are out, or on an empty view.
+ * the reader's zone, with at most 12 ticks, which the chart lays again for the width of its axis
+ * column. The body draws it only where it draws the chart, so the minute's timer and its render
+ * reach the chart alone, and not the body under Steps, while its reads are out, or on an empty
+ * view.
  *
  * An address that names a task puts the focus on its row, a cycle's included, and holds the row
  * on screen until the reader acts, by the outline's own landing (`IssueTree.tsx`'s `landOnRow`):
@@ -403,15 +423,12 @@ export function PlanFilterBody({
  */
 function PlanChart({
   addressActs,
-  axisTicks,
   due,
   entries,
   onLanded,
   ...chart
 }: Omit<GanttChartProps, "layout" | "onLand"> & {
   readonly addressActs?: RefObject<AbortController | undefined>;
-  /** How many ticks the chart's axis column allows, where the chart has said. */
-  readonly axisTicks: number | undefined;
   /** The issue's due date, `YYYY-MM-DD`, where it has one. */
   readonly due: string | undefined;
   /** The chart's rows in their order (`planOrder`). */
@@ -421,8 +438,8 @@ function PlanChart({
   const now = useMinute();
   const { timeZone } = chart;
   const layout = useMemo(
-    () => planChart(entries, { due, now, ticks: axisTicks ?? 12, timeZone }),
-    [axisTicks, due, entries, now, timeZone]
+    () => planChart(entries, { due, now, ticks: 12, timeZone }),
+    [due, entries, now, timeZone]
   );
   const landingHold = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => landingHold.current?.abort(), []);
@@ -479,7 +496,7 @@ function CycleLine({
 }): ReactNode {
   return (
     <p
-      className={`mb-2.5 flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm leading-5 ${pageMutedText}`}
+      className={`mb-3 flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm ${pageMutedText}`}
       data-plan-cycle=""
     >
       <span {...pageChrome}>{PLAN_WORDS.cycle}</span>
@@ -490,27 +507,13 @@ function CycleLine({
   );
 }
 
-function useTaskLine(task: TreeNode): {
-  readonly marks: Readonly<Record<string, string>>;
-  readonly reads: ReactNode;
-  readonly words: string;
-} {
-  const { line, reads } = useNodeLine(task, { surface: "plan-task-line" });
-  return {
-    marks: line === "" ? pageChrome : authorText,
-    reads,
-    words: lineOrKindWord(line, task.type),
-  };
-}
-
-/** A task's line (`useTaskLine`) in the marks that say whose words it is: the label of its row
- *  in the chart, and the row a row that waits on it names. */
+/** A task's chart label and its name in another task's dependencies. */
 function TaskLine({ task }: { task: TreeNode }): ReactNode {
-  const line = useTaskLine(task);
+  const title = useNodeLine(task, { surface: "plan-task-line" });
   return (
-    <span {...line.marks}>
-      {line.reads}
-      {line.words}
+    <span {...(title.line === "" ? pageChrome : authorText)}>
+      {title.reads}
+      {renderNodeLineName(title, task.type)}
     </span>
   );
 }
@@ -528,21 +531,23 @@ function chipLine(
 function TaskLink({ inChart, task }: { inChart: boolean; task: TreeNode }): ReactNode {
   const route = task.reference === undefined ? undefined : parseNodeReference(task.reference);
   const href = route === undefined ? undefined : referenceHref(route);
-  const line = useTaskLine(task);
+  const title = useNodeLine(task, { surface: "plan-task-line" });
+  const marks = title.line === "" ? pageChrome : authorText;
+  const words = renderNodeLineName(title, task.type);
   return href === undefined ? (
-    <span className="min-w-0 break-words" {...line.marks}>
-      {line.reads}
-      {line.words}
+    <span className="min-w-0 break-words" {...marks}>
+      {title.reads}
+      {words}
     </span>
   ) : (
     <Link
       className={`dispatch-inline-link min-w-0 break-words underline decoration-page-hair underline-offset-[3px] ${pageMutedText}`}
       {...(inChart ? { tabIndex: -1 } : {})}
       to={href}
-      {...line.marks}
+      {...marks}
     >
-      {line.reads}
-      {line.words}
+      {title.reads}
+      {words}
     </Link>
   );
 }
@@ -624,12 +629,12 @@ function TaskServes({
     // The chip is a box of its own, `data-plan-serve` for either kind, which draws its border and
     // padding and wraps a long first word inside the column rather than run past it. A linked
     // chip's link inside it draws none: below 1280 px a `dispatch-inline-link` takes 6 px of
-    // padding above and below (`styles.css`), which an inline link inside the box's 18 px line
+    // padding above and below (`styles.css`), which an inline link inside the box's 16 px line
     // takes without growing the box. The chip draws a border and padding around its link, so the
     // link is stretched over the whole box, its border included (the link's `::after`, laid over
     // the box it is `relative` to): a press anywhere on the chip opens the statement, where a
     // press on its edge would land on the row and give the row the focus.
-    const look = `min-w-0 rounded-[5px] border px-1.5 text-xs leading-[18px] font-semibold text-page-statement [overflow-wrap:anywhere] ${pageHairBorder}`;
+    const look = `min-w-0 rounded-md border px-2 py-px text-xs font-semibold text-page-statement [overflow-wrap:anywhere] ${pageHairBorder}`;
     return href === undefined ? (
       <span className={look} data-plan-serve="" key={one.key} {...authorText}>
         {one.line}

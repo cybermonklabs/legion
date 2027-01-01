@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  An API write or rebuild may now add the address of a requirement of a conversation tree,
+  `dispatch://requirement/<uuid>`, to a `plan_task`'s `serves`; the release before refused it
+  with "this Dispatch build reads but cannot introduce a requirement of a conversation tree". The
+  requirement must be of the document's issue or of an issue above it that the writer can read,
+  and not deleted or rejected; any other address is refused with 400 (`INVALID_MARKDOWN` for an
+  upload, `INVALID_OP` for an edit), in the same words whatever the reason. Deploy this only after
+  a release that reads the address has served on every process: a build before that release
+  cannot read a document that holds the address.
+time: 2027-01-01T00:16:36Z
+custom:
+  Issue: INFRA-1253

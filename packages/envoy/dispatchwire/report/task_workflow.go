@@ -66,7 +66,7 @@ type TaskRelease struct {
 type LaunchEnd struct {
 	Attempt   string `json:"attempt" required:"true"`
 	Number    int64  `json:"number" required:"true" minimum:"1"`
-	Result    string `json:"result,omitempty" enum:"checkout_mismatch"`
+	Result    string `json:"result,omitempty" enum:"checkout_mismatch,repository_corrected"`
 	BindingID string `json:"binding_id,omitempty"`
 }
 
@@ -78,7 +78,7 @@ type TaskLaunchQuery struct {
 // TaskLaunchEligibility confirms that the exact bound launch may receive work.
 type TaskLaunchEligibility struct {
 	Eligible bool           `json:"eligible"`
-	TaskText *SavedTaskText `json:"task_text,omitempty" description:"When the launch's task text was saved and first read. It never holds the text."`
+	TaskText *SavedTaskText `json:"task_text,omitempty" description:"When the task text was saved and first read. Includes the saved text for the executing daemon with exact launch proof."`
 }
 
 // IssueWorkflowSnapshot is the answer to GET /api/v2/issues/{key}/workflow.
@@ -95,6 +95,46 @@ type WorkflowIssueFacts struct {
 	Parent    *WorkflowParentTask     `json:"parent"`
 	Children  []WorkflowChildSnapshot `json:"children" nullable:"false"`
 	Admission WorkflowAdmissionFacts  `json:"admission"`
+	Lifecycle *TaskLifecycle          `json:"lifecycle,omitempty"`
+}
+
+// TaskLifecycle shows the stop boundary and whether that stop still holds the issue.
+type TaskLifecycle struct {
+	Last             *TaskLifecycleEvent    `json:"last"`
+	Holding          *TaskLifecycleEvent    `json:"holding"`
+	Resumed          *TaskLifecycleEvent    `json:"resumed"`
+	HoldSeq          int64                  `json:"hold_sequence,omitempty"`
+	CloseSeq         int64                  `json:"close_sequence,omitempty"`
+	UnattributedTodo *TaskLifecycleEventRef `json:"unattributed_todo,omitempty"`
+}
+
+// TaskLifecycleEventRef names the stored event without assigning it an effect on the hold.
+type TaskLifecycleEventRef struct {
+	ID  int64 `json:"event_id"`
+	Seq int64 `json:"sequence"`
+}
+
+// TaskLifecycleEvent identifies the committed stop or Todo in the issue's own sequence.
+type TaskLifecycleEvent struct {
+	ID           int64              `json:"event_id"`
+	Seq          int64              `json:"sequence"`
+	Cause        string             `json:"cause,omitempty"`
+	By           string             `json:"by,omitempty"`
+	BySeq        int64              `json:"by_seq,omitempty"`
+	Actor        TaskLifecycleActor `json:"actor"`
+	WriterRole   string             `json:"writer_role,omitempty"`
+	Status       string             `json:"status,omitempty" closedset:"issue_status"`
+	Parent       string             `json:"parent,omitempty"`
+	Labeled      bool               `json:"labeled"`
+	StopProof    int64              `json:"todo_after_stop,omitempty"`
+	ExplicitStop bool               `json:"explicit_stop,omitempty"`
+	ClearsSeq    int64              `json:"clears_sequence,omitempty"`
+}
+
+// TaskLifecycleActor identifies the person or session that wrote a stop or Todo.
+type TaskLifecycleActor struct {
+	Kind string `json:"kind,omitempty"`
+	ID   string `json:"id,omitempty"`
 }
 
 // WorkflowParentTask identifies the task that owns this issue.
@@ -156,6 +196,7 @@ type TaskSlot struct {
 	ID                     string                 `json:"id"`
 	Key                    string                 `json:"key"`
 	Role                   string                 `json:"role"`
+	TakeRepository         string                 `json:"take_repository,omitempty"`
 	Serves                 *string                `json:"serves" nullable:"true"`
 	MergeOccurrence        *string                `json:"merge_occurrence" nullable:"true"`
 	ReadinessRevision      int64                  `json:"readiness_revision"`
@@ -167,7 +208,7 @@ type TaskSlot struct {
 	CompletedWithoutCommit bool                   `json:"completed_without_commit,omitempty"`
 	DeliveryReady          *bool                  `json:"delivery_ready,omitempty"`
 	Cancelled              bool                   `json:"cancelled"`
-	CancelReason           *string                `json:"cancel_reason"`
+	CancelReason           *string                `json:"cancel_reason" description:"The reason for the most recent cancellation. It stays on the slot when a plan restores the task. Null means no reason is stored. Use cancelled for the current status."`
 	Ready                  bool                   `json:"ready"`
 	LaunchReady            bool                   `json:"launch_ready"`
 	Child                  *TaskChild             `json:"child" nullable:"true"`
@@ -204,7 +245,7 @@ type AttemptLaunch struct {
 	Retired           bool              `json:"retired"`
 	Agent             string            `json:"agent_key,omitempty"`
 	Placement         *Placement        `json:"placement,omitempty"`
-	EndResult         string            `json:"result,omitempty" enum:"checkout_mismatch"`
+	EndResult         string            `json:"result,omitempty" enum:"checkout_mismatch,repository_corrected"`
 	ReadinessRevision int64             `json:"readiness_revision,omitempty"`
 	ExecutionModel    *string           `json:"execution_model" required:"true"`
 	EndedAt           *time.Time        `json:"ended_at" required:"true"`
@@ -240,16 +281,20 @@ type TaskAttempt struct {
 	Definition        AttemptPlanTask        `json:"definition"`
 	RoleType          string                 `json:"role_type,omitempty"`
 	Previous          string                 `json:"previous_attempt,omitempty"`
+	HeldWork          *string                `json:"held_work,omitempty" description:"For a merger's attempt: the attempt id of the work that the merger holds from a separate CI fix now, or empty when it holds none. Absent for any other attempt."`
 	CustodyPrevious   *string                `json:"custody_previous,omitempty"`
 	StartedAt         *time.Time             `json:"started_at,omitempty"`
 	FixCheck          string                 `json:"fix_check,omitempty"`
 	Inputs            []AttemptInput         `json:"inputs" nullable:"false"`
 	Launches          []AttemptLaunch        `json:"launches" nullable:"false"`
 	PreparedPlacement *Placement             `json:"prepared_placement,omitempty"`
+	BoundPull         *ResultPullRequest     `json:"bound_pull,omitempty" description:"The assigned pull's recorded GitHub IDs and its newest observed repository name. The name is empty when no current observation can be shown for those IDs."`
 	LegacyReviewID    int64                  `json:"legacy_review_id,omitempty"`
 	Report            *Receipt               `json:"report,omitempty"`
 	Decision          TaskDecision           `json:"decision,omitempty"`
 	CheckSerial       int64                  `json:"check_serial,omitempty"`
+	TestedCommit      string                 `json:"tested_commit,omitempty" description:"For a testing task's report: the commit whose checks decide it. That is the commit the report names, or else the head of the task's pull request when the report arrived."`
+	ChecksNotPassed   []string               `json:"checks_not_passed,omitempty" description:"For a testing task's report that the checks failed: each applicable check, other than CI, that did not pass at the tested commit."`
 	Current           bool                   `json:"current"`
 	PassStands        bool                   `json:"pass_stands"`
 	Delivered         bool                   `json:"delivered"`

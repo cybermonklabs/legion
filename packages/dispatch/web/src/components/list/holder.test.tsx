@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { ClaimHolderLiveness, Issue, IssueDetails, Subscriber } from "@legion/contracts";
 import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
@@ -12,7 +13,6 @@ import { statesOf } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { ClaimHolderLiveness, Issue, IssueDetails, Subscriber } from "../../api/types";
 import { runningAgent } from "../../features/credentials/agent-fixture";
 import { idlePriorityWrite, mockHeaderReads } from "../../features/issue/header-fixture";
 import { IssueHeader } from "../../features/issue/IssueHeader";
@@ -64,6 +64,7 @@ function header(
   const view = render(
     <IssueHeader
       documentArtifact={undefined}
+      documentPageVersion={undefined}
       isClosed={false}
       issue={details}
       priorityWrite={idlePriorityWrite}
@@ -391,7 +392,7 @@ async function unsubscribePlanner(user: UserEvent, held: boolean) {
   await (held ? userOnFakeClock() : user).click(confirm);
 }
 
-test("a release the reader stopped says Retry sends it again, not that it failed", async () => {
+test("a release the reader stopped says that it may have been made, and not that a Retry is harmless", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
@@ -404,11 +405,9 @@ test("a release the reader stopped says Retry sends it again, not that it failed
     await userOnFakeClock().click(button);
     await stopTheLateWrite(view.client);
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the release of this claim", "made", {
-        method: "DELETE",
-        stopped: new SendStoppedError(),
-      })
+      "Dispatch has not confirmed the release of this claim: it may have been made."
     );
+    expect(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" })).toBeVisible();
   } finally {
     realClock();
     view.unmount();

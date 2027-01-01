@@ -117,6 +117,11 @@ Name a repository only after one asynchronous squash merge of a stack's top laye
 An empty list is the default: the component omits the variable.
 Each name must be one of `mergeWindowRepos`, named once without regard to case; the component refuses any other name and the list with `clusterOnly`.
 
+`mergeBotProfiles` is an optional map of a repository's `owner/name` to the prefix of its merge bot's secrets broker profiles, rendered in `DISPATCH_MERGE_BOT_PROFILES` as `owner/name=<prefix>` entries, in the order of the names, separated by commas.
+The bot of a named repository takes `<prefix>_STAGE`, `<prefix>_STAGE_WORKFLOWS`, `<prefix>_LAND` and `<prefix>_LAND_WORKFLOWS` in place of the `GITHUB_MERGE_BOT_*` profiles; a repository the map does not name keeps them, and every repository keeps `GITHUB_DISPATCH_CHECKS` and `GITHUB_MERGE_WINDOW_LABEL`.
+An empty map is the default: the component omits the variable.
+Each name must be one of `mergeWindowRepos`, named once without regard to case, and each prefix capital letters and digits in words joined by single underscores, from a letter, as the secrets broker's names are; the component refuses any other entry without echoing its prefix, and the map with `clusterOnly`.
+
 The [merge bot site guide](https://cybermonklabs.github.io/legion/dispatch/merge-bot/) describes exact groups, staging refs, recovery, retries and landing.
 
 `mergeBotRunnerGoogleServiceAccount` is an optional email of a project-owned Google IAM service account, `<account>@<project>.iam.gserviceaccount.com`.
@@ -153,20 +158,47 @@ NetworkPolicy admits on port 8766.
 hub's NATS auth service. Unset, the app and the listener connect as the NATS user whose seed
 `natsSeedSecret` holds. Set, each pod presents a projected token of its own ServiceAccount for that
 audience instead, the app's `<hostname>` and the listener's `<hostname>-listener`, as user
-`service`, and nothing of the seed is registered: no SecretProviderClass `<hostname>-nats-seed`
-and no grant of the seed, by name or by uid (The pods). Both pods connect as Dispatch
-of machine id `<hostname>`, with the one grant they share as they share the seed
-(`natsgrant.Dispatch`), so the broker that runs the hub's auth service lists both accounts in its
-`BROKER_NATS_SERVICES`, each with `*`:
+`service`, and nothing of the seed is registered: no SecretProviderClass `<hostname>-nats-seed` (`mountedSecrets`, `packages/envoy/infra/gcp/dispatch_kube.go`)
+and no grant of the seed, by name or by uid (`natsSeedGrantsByName`, `packages/envoy/infra/gcp/dispatch.go`).
+The broker that runs the hub's auth service lists both accounts in its `BROKER_NATS_SERVICES`, for one machine id, `<hostname>`, and each with `*`:
 
 ```text
 dispatch/<hostname>/*=system:serviceaccount:<namespace>:<hostname>
-dispatch/<hostname>/*=system:serviceaccount:<namespace>:<hostname>-listener
+dispatch-listener/<hostname>/*=system:serviceaccount:<namespace>:<hostname>-listener
 ```
 
-Each entry is of kind `dispatch`, the listener's account's too: a `listener` entry would grant the
-listener pod the session consumers' calls, which Dispatch's listener never had. With `-` in place
-of `*` the auth service refuses the connection, since it cannot hold the grant to projects.
+The app gets Dispatch's grant (`natsgrant.Dispatch`).
+The listener gets what it uses (`natsgrant.DispatchListener`), with the right to read who serves a role and to call the role service in its own name.
+Neither can act as the other: the app cannot claim a role as a listener, and the listener cannot speak as Dispatch or write the list of private projects.
+Of Dispatch's lane, `notifications.dispatch.>`, the listener may publish `notifications.dispatch.agent.<project>.<session>`, on which it stores Dispatch's sends to a session with `DISPATCH_SESSION_COPY_FORM=on`.
+The hub refuses it each other family of that lane that `contracts.SubjectProjectFamilies` names.
+Of a family that the table lacks, it refuses each subject but those with as many tokens as these copies have.
+Before you turn that setting on, read `publish.deny` under `dispatch-listener` in the `listener-grant.json` of the auth service's release: where it holds `notifications.dispatch.>`, NATS refuses each of these copies and the send answers `403`.
+Keep the machine id of the two the same, since the listener's durable consumer, its queue group and its delivery lease carry it.
+A `listener` entry does not fit this listener: it also grants the session consumers' calls and the role service's hand-overs, which it does not use.
+With `-` in place of `*` the auth service refuses the connection, since it cannot hold the grant to projects.
+
+A stack whose listener still has a `dispatch` entry runs as before: that listener gets Dispatch's whole grant, and no right to read who serves a role.
+Change the entry in this order:
+
+1. Move every program of the stack that reads `BROKER_NATS_SERVICES` to a release that knows the kind `dispatch-listener`.
+   An older one refuses the whole setting and does not start, and then no program that signs in through it can connect to the hub.
+
+2. Where the stack runs the [audit reader](../../cmd/audit-reader/README.md), add `--maker dispatch-listener/<hostname>` to it, beside `--maker dispatch/<hostname>`.
+   This listener raises the copies of streams, and its name at the hub changes with its entry.
+
+3. Change the listener's entry from `dispatch` to `dispatch-listener`, and let the auth service roll out with it.
+   The listener gets the new grant when it next signs in, within 15 minutes, or at once after a restart.
+   Where the stack places its `dispatch` clients in a NATS account of their own, name `dispatch-listener` in that setting in the same deploy.
+   Otherwise this listener signs in to the hub's default account, `$G`, apart from the streams that it reads.
+
+4. Only then deploy a listener that reads who serves a role: without the right, it ends at its start.
+   `listener-grant.json` of each release holds the rights of a `dispatch-listener` entry, so a deployment can compare the listener's release with the auth service's first.
+
+Go back in the other order: first the listener, then the old entry, and the auth service's release last.
+Where the auth service must go back to 79.2.0 at once, the hub's other listeners go on serving, and only the listener beside Dispatch has to go back before it.
+Under 79.2.0 the hub's other listeners lack one right that they use, the write of the record `_listeners` in the presence store, as long as they run without the intake settings.
+
 `natsAudience` must be the broker's `BROKER_NATS_K8S_AUDIENCE`, the broker's
 `BROKER_K8S_OIDC_ISSUER` must be the issuer of the cluster Dispatch runs in, the
 `serviceAccountIssuer` output, since the auth service picks a token's verifier by the token's own
@@ -197,6 +229,32 @@ under `_INBOX.`, and sends one event at a time. An image that does not read the 
 Each change of the input replaces the app's pods once. `clusterOnly` refuses it, since that mode
 runs no Dispatch.
 
+`nativeNatsUrls`, a list of plain strings and empty by default, names a second set of NATS servers,
+for agents that do not connect to `natsUrl`'s. The component joins the list with commas in
+`DISPATCH_NATIVE_NATS_URLS` on `envoy-dispatch`, and Dispatch's live view of an agent then reads
+both sets. It uses `natsUrl`'s login and proxy, so the second set must admit the same identity. The
+URLs are not secret, so write no user name or password in them. The component refuses a URL that
+holds a seed, names a local server, is empty, holds a comma or a control character, or that Dispatch
+could not read. The migrate Job of `migrateStep` gets the variable too. An image that does not know
+it ignores it, so the live view then reads `natsUrl`'s servers alone, and its migrate Job does what
+`roleDelivery` (below) says of a name that it does not know. Each change of the input replaces the
+app's pods once. `clusterOnly` refuses it, since that mode runs no Dispatch.
+
+`roleDelivery` says who delivers what Dispatch sends to a role: `listener`, the default, or `service`,
+Envoy's role service. At `service` the component sets `DISPATCH_ROLE_DELIVERY=service` on
+`envoy-dispatch` in the Deployment of every `roles` entry, and on the migrate Job with `migrateStep`.
+At `listener`, or unset, it leaves the variable unset. It refuses any other value, and `clusterOnly`
+refuses the input, since that mode runs no Dispatch.
+Before you set `service`, set `envoyImage` to an image that knows `DISPATCH_ROLE_DELIVERY`. The
+component does not read the image's release, and an image that does not know the name goes on sending
+through the listener. With `migrateStep`, that image's migrate Job logs
+`dispatch: migrate goes on past a setting this build does not know`, or, where the image is older than
+that line, refuses the name, and the update stops there. An image that knows the name gives the
+setting's value as `role_delivery` on `/healthz`.
+Turn `ownReplyInbox` on first too. An image that knows the setting refuses to start at `service`
+without `ENVOY_MACHINE_ID`, and the component does not check that both inputs are set.
+Each change between `listener` and `service` replaces the app's pods once.
+
 `existingCluster`, `existingDatabaseInstance` and `existingNetwork` run the component in a cluster,
 on a Cloud SQL instance and on a VPC network that another program makes, and `regionalNetwork`
 controls the regional part of its network (A cluster and a database instance the component does
@@ -222,27 +280,47 @@ Use plain strings for both paths and leave `existingCluster`, `existingDatabaseI
 `existingNetwork` and `regionalNetwork` unset.
 
 To transfer an existing network, use the stack that runs this component as the source and the stack that will own the network as the destination.
-Keep `adoptedNetwork` unset until step 3, since enabling it drops the source declarations and can delete live network resources.
+Keep `adoptedNetwork` unset until step 4, since enabling it drops the source declarations and can delete live network resources.
 
-1. Export the source stack to record the original physical IDs.
+1. Before you change either stack, show that the component can take the network back.
+   No live run has yet shown that the return procedure below works, so preview it and apply nothing.
+   In a disposable stack that runs this component version with `adoptedNetwork` unset, add the return procedure's `transforms` callback with `import` set to the physical IDs from a source export, and run `pulumi preview`.
+   Continue only if the preview lists every network child as an import of its recorded physical ID, with no create, replacement or deletion of a network child.
+   Otherwise stop: the component cannot take the network back, so the transfer could not be reversed.
+
+2. Export the source stack to record the original physical IDs.
    Use the component's `transforms` resource option to set `retainOnDelete` on every network resource it will stop registering.
-   Preview the change, apply only if the live network settings stay unchanged, and export the source stack again.
+   Run a preview and apply only if it shows no changes other than setting `retainOnDelete` on those registrations.
+   If it shows any other change, apply or remove that change separately and preview again.
+   Export the source stack again after applying.
    Verify that each affected registration has `retainOnDelete` set and keeps its original physical ID, even if the preview reports zero resource changes.
 
-2. Declare the imports in the destination stack and run a preview.
+3. Declare the imports in the destination stack.
+   Set `retainOnDelete: true` on each import declaration so reverting the declarations leaves the live resources in place.
+   Run a preview.
    Apply only if the preview shows exactly those imports, with zero creates, updates, replacements, or deletions.
    If it shows other operations, correct the destination settings to match the live resources and preview again.
    After applying, confirm that a second preview shows zero resource changes.
    Export the destination stack and verify that each physical ID matches the source checkpoint.
 
-3. After the retention and import checks pass, enable `adoptedNetwork` in the source stack and preview the release.
+4. After the retention and import checks pass, enable `adoptedNetwork` in the source stack and preview the release.
    Apply only if the network registrations leave with retention set, the cluster and Cloud SQL instance stay registered without changes, and the preview shows no other resource changes.
    Export both stacks after the apply.
    Check that the source no longer holds the transferred registrations and that the destination still holds every original physical ID.
+   Run `pulumi preview --refresh` on the destination stack and confirm it succeeds with zero resource changes.
 
 Keep `adoptedNetwork` set after the transfer and use a component version that supports it.
-Unsetting it or downgrading to a version without it makes the component declare a new network and plan a cluster replacement.
-To return ownership, retain the network in the destination and import the same physical IDs back into the source before disabling the input.
+Unsetting the input on its own or downgrading to a version without it makes the component declare a new network and plan a cluster replacement.
+
+To return ownership to the component, leave the destination declarations in place with `retainOnDelete` set and export the destination stack to record their physical IDs.
+In one source update, unset `adoptedNetwork` and add a `transforms` callback to the component.
+Use the original source export to match each returning network child by resource type and logical name.
+Set its `import` option to the recorded physical ID and preserve its other options.
+Apply only if the preview shows exactly those child imports and no other resource changes, including to the cluster and Cloud SQL instance.
+Export the source stack and verify that each child has its original physical ID under the component.
+Remove the temporary `import` options and confirm `pulumi preview --refresh` on the source succeeds with zero resource changes.
+Then remove the destination declarations.
+Apply the destination change only if its preview shows that the transferred registrations leave with retention set and shows no other resource changes.
 
 `rbacSecurityGroup`, unset by default, a plain string, is the security group of Google Groups for
 RBAC, `gke-security-groups@<domain>`. With it, the Autopilot cluster that the component makes
@@ -526,11 +604,10 @@ its own uid alone.
 
 `databaseTier`, `db-custom-4-15360` (4 vCPU and 15 GB) by default, is sized by connections.
 Cloud SQL's default `max_connections` follows the instance's memory, and from 15 to under 30 GB it is 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags), `max_connections`).
-An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (142), among them a shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`), the background index builds' pool of 6 (`store.IndexBuildConnections`), which holds the sessions and lock watches of the owed and search index builds and the session of the meaning graph pass, the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (50), a health retirement allowance of 1, dedicated Postgres listener and sender connections and the direct HNSW freeze connection.
+An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (142), among them a shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`), which the server divides into a request pool of 4 (`store.requestPartSize`) and a system pool of 38, the background index builds' pool of 6 (`store.IndexBuildConnections`), which holds the sessions and lock watches of the owed and search index builds and the session of the meaning graph pass, the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (52), a health retirement allowance of 1, dedicated Postgres listener connections and the direct HNSW freeze connection.
 An entry's `poolSizes.shared` is 48 by default (`store.sharedPoolSize`), whatever its roles.
-An entry whose roles include `worker` counts the background index builds' pool in that size, set or not: its shared pool is the size less `store.IndexBuildConnections`, and the component, like `envoy-dispatch`, refuses a size below 9 there.
-An entry whose roles leave out `worker` opens no background index builds' pool, its shared pool is that size, and the floor of the size is 3.
-The event stream relay opens its listener only while subscribed.
+An entry whose roles include `worker` counts the background index builds' pool in that size, set or not: its shared pool is the size less `store.IndexBuildConnections`, and the component, like `envoy-dispatch`, refuses a size below 11 there.
+An entry whose roles leave out `worker` opens no background index builds' pool, its shared pool is that size, and the floor of the size is 5: 2 for the request pool and 3 for the system pool.
 The listener and front door open none.
 With `roles`, each entry counts only its roles' pools and dedicated connections at their configured sizes.
 Use the fixed replica count or the autoscaler's maximum as the pod count for each entry.
@@ -615,7 +692,7 @@ naming the input and never echoing the value. `clusterOnly` refuses all three in
 ### Database roles on an instance of your own
 
 A Dispatch release that holds the migration `20261225163000_request_roles` needs the roles `dispatch_app` and `dispatch_row_limited`.
-One that holds the migration `20261229080401_open_role` also needs `dispatch_open`.
+One that holds the migration `20261229080400_open_role` also needs `dispatch_open`.
 Where `databaseUser` holds `CREATEROLE`, each migration makes the role that is missing; where it doesn't, the start stops at that migration.
 When `databaseUser` on an `existingDatabaseInstance` lacks `CREATEROLE`, a database administrator must provision `dispatch_app`, `dispatch_open`, `dispatch_row_limited` and the read role `dispatch_reader`, and grant `SET` membership in `dispatch_app` and `dispatch_open`, before the migration Job or first server startup (connected to `databaseName` with psql variable `dispatch_service` set to `databaseUser`):
 
@@ -636,6 +713,9 @@ Keep the `SET LOCAL` line: without it, a function `format` that another login ma
 `dispatch_open` sees every row by design, so grant it to `databaseUser` and to no other login.
 
 Before running that SQL on a server that already has `dispatch_app`, `dispatch_open` or `dispatch_row_limited`, inspect its attributes (none of them may log in), memberships, `public` schema ownership and `CREATE` grants (including any legacy `PUBLIC` `CREATE` grant on `public`), and `TRUNCATE`, `TRIGGER` or `REFERENCES` grants on row-secured tables: row security does not hold a role with any of those, and the migrations do not check for them.
+Each start of Dispatch checks `dispatch_app` and `dispatch_open`, and not `dispatch_row_limited`, for what lets a role pass the row policies.
+While row security is off and nobody is limited, a server that finds a fault in one of the two logs it, and runs its requests as the tables' owner until it starts again.
+Otherwise it refuses to start.
 
 **The database's own settings.** From the release that holds the migration `20261230125920_one_process_maintenance` on, the migrations set a default of the database `databaseName` (`ALTER DATABASE … SET`), which needs the owner's rights.
 So `databaseUser` must own that database, or be a member of the role that owns it with `INHERIT`: on Cloud SQL, `cloudsqlsuperuser` owns a database made through the API, and a login made through the API is its member.
@@ -654,10 +734,33 @@ GRANT CONNECT ON DATABASE <database> TO <service login>, <read login>, <export l
 `REVOKE` stops new connections only.
 So end the ones that any other login already holds to each of these databases (`pg_stat_activity` lists them, `pg_terminate_backend` ends one) before a second database holds these roles.
 
-**A dump by a login that does not own the tables.** From the release that holds the migration `20261225194950_issue_row_security` on, the table `issues` has row security, whose policies admit every row to such a login.
-`pg_dump` switches row security off by default and then fails on that table with `query would be affected by row-level security policy for table "issues"`.
-Pass `--enable-row-security`, and the dump holds every row.
+**A dump by a login that does not own the tables.** From the release that holds the migration `20261225194950_issue_row_security` on, the table `issues` has row security, and from the release that holds `20261229080407_content_policy_other` on, so does every table of content and every table that no request uses.
+`pg_dump` switches row security off by default and then fails on the first such table, for example with `query would be affected by row-level security policy for table "issues"`.
+Pass `--enable-row-security`.
+While every project is public, the policies admit every row to such a login.
 A dump by the tables' owner needs no option.
+
+A login that inherits `dispatch_row_limited` alone and may not read `projects` and `project_privacy_preparations` gets `permission denied` on `going_request_sources`, `going_request_posts` and `going_events`, also while every project is public, because the policy of these three tables reads both.
+So give such a login `SELECT` on the two.
+
+While a project is private or is being made private, a dump login that inherits `dispatch_reader` or `dispatch_row_limited` also needs the role `dispatch_dump_reader`.
+Without it the dump lacks every row of `going_request_sources` and `going_request_posts` and each row of `going_events` whose `name` is `item`, and `pg_dump` still ends with exit code 0.
+No migration and no bootstrap makes the role, so a database administrator makes it and gives it to the dump login before anyone starts to make a project private:
+
+```sql
+CREATE ROLE dispatch_dump_reader NOLOGIN;
+GRANT dispatch_dump_reader TO <dump login> WITH INHERIT TRUE;
+```
+
+The migration `20261229080403_role_for_build_step_two` lets `dispatch_dump_reader` run `dispatch_privacy_active()`, which answers whether a project is private or is being made private.
+Only that function answers a login that sets `row_security = off`, since `projects` and `project_privacy_preparations` have row security too.
+Where the role is made after that migration ran, the owner of the tables gives it the right:
+
+```sql
+GRANT EXECUTE ON FUNCTION public.dispatch_privacy_active() TO dispatch_dump_reader;
+```
+
+A dump login that inherits neither of the two roles needs no `dispatch_dump_reader` for its rows.
 
 On AWS, the administrator bootstrap creates `dispatch_app`, `dispatch_open` and `dispatch_row_limited` where they are missing and lets `databaseUser` take the first two.
 Apply the component version that makes these roles before moving `image` to a Dispatch release that needs them.
@@ -669,30 +772,76 @@ It grants each of the two with `SET TRUE, INHERIT FALSE` where the login cannot 
 Without `roles`, `replicas` sets the app's pod count (1 by default).
 `frontDoorReplicas` and `listenerReplicas` set those workloads' pod counts (2 and 1 by default).
 The component refuses each count below 1 before it registers a resource.
-Each Deployment takes its update strategy from its own count, except when `replaceUnderHold`
-applies to the app or listener (The pods). The front door
-runs two by default, since with one pod every node drain,
-upgrade or scale-down that moves it takes Dispatch off the tailnet until its replacement is ready.
-Raise `replicas` above 1 only on an envoy image that meets "Running more than one process" in
-`docs/site/src/content/docs/dispatch/server/processes.md` (below). Raise `listenerReplicas` above 1 only on an envoy
-image whose listener does all of this:
+Each Deployment takes its update strategy from its own count (`dispatchStrategyFor`, `packages/envoy/infra/gcp/dispatch.go`),
+except when `replaceUnderHold` applies to the app or listener (`heldReplacement`, which `newDispatchKubernetes` in `packages/envoy/infra/gcp/dispatch_kube.go` calls).
+The front door runs two by default, since with one pod every node drain, upgrade or scale-down that moves it takes Dispatch off the tailnet until its replacement is ready.
+Raise `replicas` above 1 only on an envoy image that meets "Running more than one process" in `docs/site/src/content/docs/dispatch/server/processes.md` (below).
+Raise `listenerReplicas` above 1 only on an envoy image whose listener does all of this
+(dispatch://INFRA-6344/comment/93e9ef91-4bbd-4861-9068-1614cce244a4 lists items 4 to 7, as its points 1, 4, 2 and 3):
 
-- It holds a delivery lease. A standby pod is then ready and serves `/v1` and the webhooks while
-  only the lease holder delivers, a stopping holder hands the lease over in about a second, and a
-  killed holder's lease is taken over in about six.
-- Its session relays and its consumer deletes end with the pod's delivery term
-  (cybermonklabs/legion#6206).
-- Its relay restart keeps the session's consumer (cybermonklabs/legion#14818), and a restart that
-  still deletes the consumer stores the session's floor first.
-- After a take-over from a lost node, an idle session gets its next message in time and in order: the
-  lost pod's pull request takes none (`packages/envoy/cmd/listener/README.md`, "Hard stop"). No build
-  does this yet.
+1. It holds a delivery lease (cybermonklabs/legion#2404).
+   A standby pod is then ready and serves `/v1` and the webhooks while only the lease holder delivers, a stopping holder hands the lease over in about a second, and a killed holder's lease is taken over in about six.
 
-This repository's listener does the first alone, so keep one replica per machine id. A pod that
-stops while it restarts a relay can leave that session without messages until its next registration
+2. Its session relays and its consumer deletes end with the pod's delivery term (cybermonklabs/legion#17818, which supersedes #6206).
+
+3. Its relay restart keeps the session's consumer (cybermonklabs/legion#14818),
+   a restart that still deletes the consumer stores the session's floor first (cybermonklabs/legion#16509),
+   and the pod that takes over finishes a restart that a stop cut before its create (cybermonklabs/legion#17887).
+
+4. After a take-over from a lost node, an idle session gets its next message in time and in order:
+   the lost pod's pull requests deliver to the new holder (cybermonklabs/legion#17842, which adds "A lost pod's relay pull requests" to `packages/envoy/cmd/listener/README.md`).
+
+5. A take-over that loses one answer of NATS still delivers within 15 seconds (cybermonklabs/legion#17757).
+
+6. Every pod agrees on which projects are private after the private-projects bucket is lost:
+   a listener holds back private frames over a missing bucket from its first read (cybermonklabs/legion#17741).
+   Until then, of this component's inputs, only `streamsOperatorMade` (below), an input for a hub behind the NATS auth service, has the listener do so
+   (`privateProjectsFor`, `packages/envoy/cmd/listener/private_projects.go`).
+   Without it, a pod that starts after the loss reads no project as private, and a take-over by that pod relays the frames that the old pod held back.
+
+7. The guard that keeps a role with its live holder sees every pod's failed renewals (cybermonklabs/legion#17896):
+   `roleOwnSessionVerdict` (`packages/envoy/cmd/listener/role_holder.go`) reads the pod's own record and then the key `renewal.<durable>.<digest>` in `envoy_listener` that every pod of the machine writes
+   (`RenewalFailedFor`, `packages/envoy/internal/store/role_renewal_shared.go`; `packages/envoy/cmd/listener/README.md`, "State the pods share").
+
+This repository's listener meets 1, 5, 7 and the first two parts of 3 (#2404, #14818, #16509, #17757 and #17896).
+The rest waits for open pull requests: item 2 for #17818, the last part of 3 for #17887, 4 for #17842 and 6 for #17741.
+Until a released envoy image meets all seven, keep one replica per machine id in production.
+For item 6 alone, a deployment behind the NATS auth service may set `streamsOperatorMade` in the meantime, once the hub holds every store that the listener and Dispatch need;
+the input also has Dispatch's own container open its webhook redelivery bucket without creating or raising it ([NATS routing, replicas and consumers](#nats-routing-replicas-and-consumers)).
+A pod that stops while it restarts a relay can leave that session without messages until its next registration
 (`packages/envoy/cmd/listener/README.md`, "Two builds of the listener").
 
-`preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 by default, are the app pod's pre-stop wait and its termination grace period (The pods).
+A staging deployment may run two pods on an image with the delivery lease, to measure the hand-over and the take-over
+(dispatch://INFRA-4808/comment/9e1be2f5-6e82-4558-8b4e-9a49f6042943).
+Such a deployment is open to the faults of the items it does not meet.
+An image without the delivery lease runs a second pod that waits 135 seconds to bind the durable, exits, and restarts again and again
+(`packages/envoy/infra/docs/nats-hub.md`, "The session listener").
+
+With two or more pods, one is active and the others are Ready standbys when:
+
+- The Deployment rolls with `maxSurge` 1 and `maxUnavailable` 0, so a new pod is Ready before an old one stops.
+  The component gives the listener that strategy above one replica (`dispatchStrategyFor`, `packages/envoy/infra/gcp/dispatch.go`),
+  unless `replaceUnderHold` applies, which recreates every pod at once (`heldReplacement`, `packages/envoy/infra/gcp/writer_hold.go`).
+
+- `listenerPdbMinAvailable` is `listenerReplicas` less 1, so a node drain evicts one pod at a time.
+  At `listenerReplicas` the budget refuses every eviction.
+
+- The pods run on different nodes and spread over two zones or more:
+  every Dispatch pod carries pod anti-affinity on `kubernetes.io/hostname` and a spread on `topology.kubernetes.io/zone` with `maxSkew` 1, `minDomains` 2 and `DoNotSchedule`
+  (`dispatchSpread`, `packages/envoy/infra/gcp/dispatch_kube.go`).
+
+- The listener's NATS user may read and write its machine's keys in the bucket `envoy_listener`:
+  the lease, the hand-back and standby marks, the delivery ledger and the renewal records (`natsgrant.ListenerState`).
+  It may also read and write every session's record in the bucket `envoy_last_seen` (`natsgrant.LastSeen`).
+  The hub's renderer gives these grants to a static user, and the NATS auth service gives them to a pod behind it under a `dispatch` entry (`natsgrant.Dispatch`), since both read `natsgrant`;
+  the envoy image does not (`packages/envoy/infra/docs/nats-hub.md`, "Updating a hub").
+  Under a `dispatch-listener` entry the auth service's grant (`natsgrant.DispatchListener`) holds the same calls of both buckets but the create of `envoy_last_seen`.
+  No session registers at this listener.
+  A role claim sent to it refreshes the claimant's entry and its last-seen record.
+  Deploy an auth service that gives the calls of `envoy_last_seen` before the listener: under an older one the listener logs `last-seen bucket refused by the NATS grant; keeping last-seen in process and retrying`, and each pod keeps its sessions' last-seen times in its own memory.
+  A pod that starts before its user holds the grant logs `listener lease unavailable` once and delivers without a lease until it restarts.
+
+`preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 by default, are the app pod's pre-stop wait and its termination grace period (`newDispatchDrain`, `packages/envoy/infra/gcp/dispatch.go`).
 A load balancer that takes longer than 5 seconds to stop sending requests to a stopping pod needs a longer wait, and a grace period raised with it.
 The kubelet spends the wait and then the 30 seconds of `envoy-dispatch`'s shutdown inside the one grace period.
 So the component refuses a `terminationGracePeriodSeconds` under `preStopSeconds` plus 30, set or defaulted, naming `terminationGracePeriodSeconds`.
@@ -713,7 +862,7 @@ Its fields:
   The matching budget is required for each Deployment and renders as `DISPATCH_CONNECTION_BUDGET`. A budget with no matching Deployment counts only against the instance.
   A non-API entry cannot be named `server` when `connectionBudget` is set: that key is reserved for the API entry.
 
-- `otherProcesses`, optional: one entry for each other kind of Dispatch process that opens connections to the database, with its `kind`, the `count` that hold connections at one time and the `connections` one of them opens, each at least 1, such as the migration runner's lock watch and a file backfill Job.
+- `otherProcesses`, optional: one entry for each other kind of Dispatch process that opens connections to the database, with its `kind`, the `count` that hold connections at one time and the `connections` one of them opens, each at least 1, such as the migration runner's lock watch, each migration run's shared-key session and a file backfill Job.
 
 - `previousReplicas`, optional: under the key that `roles` gives a Deployment, the replicas that an apply lowering that Deployment's replicas lowers from, at least 1; for an autoscaled entry, the maximum it lowers from.
   Set it in such an apply: the Deployment's old pods in their grace period are counted at the larger of the two counts.
@@ -721,7 +870,9 @@ Its fields:
   An apply that moves an entry from an autoscaler to fixed replicas deletes the autoscaler only after the roll, and the component does not see it.
   To lower such an entry, first lower its autoscaler to the new count in an apply of its own.
 
-`DISPATCH_CONNECTION_PROCESSES` is the most processes of that Deployment that hold connections at one time: its pods under its update rule (The pods) and, with `migrateStep`, in the Deployment of the entry that runs `api` or the single app Deployment, the two migrate Jobs below.
+`DISPATCH_CONNECTION_PROCESSES` is the most processes of that Deployment that hold connections at one time:
+its pods under its update rule (`dispatchRolePods`, `packages/envoy/infra/gcp/dispatch_roles.go`, which takes `heldReplacementStrategy` under `replaceUnderHold` and `dispatchStrategyFor` otherwise)
+and, with `migrateStep`, in the Deployment of the entry that runs `api` or the single app Deployment, the two migrate Jobs below.
 Rolled, the pods are the new replicas, the `maxSurge` pods, and the old pods still in their grace period, as many as the larger of the replicas and the Deployment's `previousReplicas`.
 The new replicas of an autoscaled Deployment count at the larger of the two as well, because its autoscaler changes only after the roll.
 Recreated, including under `replaceUnderHold`, the pods are one set, as many as the larger of the two counts.
@@ -744,44 +895,45 @@ When splitting an all-role Deployment into separate API/rooms and worker Deploym
 
 An example deployment, whose instance has `max_connections` 800 with 3 reserved for a superuser, counts each process that connects at the most connections it is configured to open:
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
-The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`: raise it with that constant.
-This account assumes `migrateStep` off: with it on, the two migrate Jobs are a sixth and a seventh process, `roles.server` is 7 times `dispatchConnectionsPerPod`, 994 in this build, the account and the `maxConnections` that covers it each grow by two `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=7`.
-The other Dispatch processes in this baseline are the migration runner's lock watch (1), the backend of each concurrent index build that runs on after its worker process stopped (4: the search index build and the owed index build, each kept to one at a time by the advisory key its backend holds, and two meaning graph builds for each CPU of `meaningGraphBuildCpus`, 1 by default), `versions` (1) and the operator's read login (2), which are 8 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
-Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`, the default of a store opened with every role, as each operator command opens its own) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection and one lock watch total at most 52, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
+The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time.
+Budget each process at the larger of `dispatchConnectionsPerPod` and the most connections that a compatible bridge release opens, so both a roll and a rollback fit.
+The bridge releases 65.7.0 to 65.9.0 open 145 connections and no other opens more than 144, so 145 sets the larger bound in this example: five processes need `roles.server: 725`.
+This account assumes `migrateStep` off.
+With it on, the two migrate Jobs are a sixth and a seventh process: budget seven times that larger bound, `roles.server: 1015` with the bridge, and raise `maxConnections` by twice that bound, from 910 to 1200 in the block below.
+The app pods and the migrate Job then render `DISPATCH_CONNECTION_PROCESSES=7`.
+The other Dispatch connections in this step-off baseline are the migration runner's lock watch (1), each migration run's shared-key session (3, one for each new or surge pod), the backend of each concurrent index build that runs on after its worker process stopped (4: the search index build and the owed index build, each kept to one at a time by the advisory key its backend holds, and two meaning graph builds for each CPU of `meaningGraphBuildCpus`, 1 by default), `versions` (1) and the operator's read login (2), which are 11 together.
+With the migrate step on, replace the shared-key session count with 2, for the two migrate Jobs.
+Each shared-key session has a 60-second idle timeout renewed every 20 seconds and ends when the run finishes.
+Also count two Jobs, each while declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
+Each migrates the database before it runs, so its shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`, the default of a store opened with every role, as each operator command opens its own) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection, one lock watch and one migration-run-key session total at most 53, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
 
-The transition operators `restore-answered-asks` and `convert-decisions` also connect as the server's role.
 Declare each concurrently running operator in `otherProcesses`, with its command as `kind` and its process count.
-Use one conservative bound for each command's modes: 68 connections, the sum of shared 42, the two GitHub GraphQL lanes' 8, rooms 4, document checks 3, room-appends 8, compaction 2 and one dedicated room-sync sender.
-Reserve the sender even when a run sends no room notification.
-The migration phase ends before the document service starts; that phase's shared pool and lanes, one detached migration connection and one lock watch total at most 52, within the same 68 bound.
-The command starts no block-index reconciliation loop, so it opens no separate block-index horizon pool; the decision step's own horizon uses the shared pool.
-For example, one `restore-answered-asks` process adds `- { kind: restore-answered-asks, count: 1, connections: 68 }`; keep the same bound when using `--dry-run`.
-`keyword-versions-restore` and `refill-issue-list-times` can each open only the shared pool, the lanes and the migration-phase connections, so declare each with `connections: 52`.
-Neither starts a document service or a permanent listener.
-`lens-kind-add` and `premortem-convert` can open only the shared pool and the lanes and migrate nothing, so declare each with `connections: 50`, though each holds one connection for its one transaction.
+`lens-kind-add` can open only the shared pool and the lanes and migrates nothing, so declare it with `connections: 50`, though it holds one connection for its one transaction.
+`graph-copies` opens one connection and migrates nothing, so declare it with `connections: 1`.
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 
 The instance's budget is 800 less 165 less 3, 632.
-With no backfill Job or restore/conversion operator declared the account holds 5 × `dispatchConnectionsPerPod` + 8, which this build's constant puts above 632, so at that `max_connections` the component refuses the account until `maxConnections` covers it (below).
-A block of this shape, with `roles.server` at 5 × `dispatchConnectionsPerPod` and a `maxConnections` that covers the account, is accepted:
+With no backfill Job or other operator declared the account holds `roles.server` + 11, or 736 at the bridge bound, above 632, so at that `max_connections` the component refuses the account until `maxConnections` covers it (below).
+The following block budgets for five processes at that larger bound and is accepted:
 
 ```yaml
 connectionBudget:
   maxConnections: 910
   otherDatabases: 165
   roles:
-    server: 710 # 5 × dispatchConnectionsPerPod
+    server: 725
   otherProcesses:
     - { kind: migration-lock-watch, count: 1, connections: 1 }
+    - { kind: migration-run-key, count: 3, connections: 1 }
     - { kind: outlived-index-build, count: 4, connections: 1 }
     - { kind: versions, count: 1, connections: 1 }
     - { kind: dispatch-read, count: 1, connections: 2 }
 ```
 
-With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 52 }` or `- { kind: backfill-graph-store, count: 1, connections: 52 }` adds 52 to the account, and with both 104; the preview refuses each account that passes the instance's budget, naming each kind with its count and connections, the total and the budget.
+With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 53 }` or `- { kind: backfill-graph-store, count: 1, connections: 53 }` adds 53 to the account, and with both 106; the preview refuses each account that passes the instance's budget, naming each kind with its count and connections, the total and the budget.
 The other databases' backends also pass 165 while the daemons roll: over 24 hours the four daemon databases each reached 53 to 63 and all the other databases together 193, which at 800 leaves a budget of 604.
-So the deployment either raises the instance's `max_connections` to cover the account beside the other databases' backends and PostgreSQL's 3, with each declared Job's 52 on top;
-or lowers the app's shared pool with `roles` and an entry's `poolSizes` (Dispatch role Deployments), setting `shared` to the `requests` pool's peak that a measurement under the deployment's own load reads, plus `store.IndexBuildConnections` in an entry whose roles include `worker`, while the `leases` pool stays at its entry's lease callers, its floor;
+So the deployment either raises the instance's `max_connections` to cover the account beside the other databases' backends and PostgreSQL's 3, with each declared Job's 53 on top;
+or lowers the app's shared pool with `roles` and an entry's `poolSizes` (Dispatch role Deployments), setting `shared` to the `requests` pool's peak (the server's system pool) that a measurement under the deployment's own load reads, plus the 4 connections of the request pool (`store.requestPartSize`), or 2 in an entry that runs `worker` alone, and plus `store.IndexBuildConnections` in an entry whose roles include `worker`, while the `leases` pool stays at its entry's lease callers, its floor;
 or does both.
 Keeping the daemons' pools within the 165 keeps the other databases' backends within what `otherDatabases` declares; it does not change the account.
 
@@ -826,7 +978,7 @@ Its bounded startup check still refuses a confirmed missing notification stream 
 The hub must hold every store that these programs need before you turn the input on.
 Set the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE=true` only after every program beside the auth service runs in that mode.
 The auth service then removes stream create, update, delete and restore permissions from every client's grant but the operator's and the topology Job's.
-The topology Job (`envoy-infra topology apply`) keeps the create and update of each stream in its table, by name, and holds no delete or restore.
+The topology Job (`envoy-infra topology apply`) keeps the create and update of each stream in its table and the update of `ENVOY_NOTIFICATIONS`, by name, and holds no restore and no delete of a stream but `ENVOY_CI_REVISIONS`, [a leftover](nats-hub.md#the-auth-service).
 The two audit drills, `audit-drill` and `audit-drill-control`, keep the delete of `audit/drill`, a stream that cannot exist.
 [The auth service](nats-hub.md#the-auth-service) says how to make a store that the Job does not make.
 Unset or `false` renders no `ENVOY_STREAMS_OPERATOR_MADE` variable.
@@ -873,8 +1025,8 @@ Look for pods on an older image of each writer, and replace them before both wai
 A changed setting that moves a writer to another subject starts both waits again, as a new build does.
 Dispatch must set `DISPATCH_SESSION_COPY_FORM=on` and send its role messages by another way than the listener's role publish route, which refuses them with `400`.
 This release of Dispatch has no setting that changes that way, so the check cannot be turned on beside it yet.
-A Dispatch message that the role service hands to a listener is refused with `400` too: the check judges it on the role's topic, where `dispatch` may not publish.
-Turn the check on for a stack only once that hand-over carries its send subject as the origin.
+A Dispatch message that the role service hands to a listener passes the check, which judges it on the subject that Dispatch sent it on.
+A listener of an earlier release judges it on the role's topic and answers `400`, so update every listener of the stack before you turn the check on.
 
 - **Messages to a role: wait 75 hours** from the latest of: the end of the last Dispatch process that stored role messages itself instead of sending them through the role service; the last role message stored without its origin header under a publisher's source; and the last request to a role under source `envoy`, shown by `listener send` or `listener publish` with `source` and `role` or `topic`.
 - **Messages to one session: wait 72 hours** from the latest of: the last message a publisher, including the listener's own notices, wrote on a session's agent subject; the last such copy handed over to a successor, logged at INFO as `listener handed over a publisher's copy that was first published on an agent subject`; and the last such message stored without its origin header under a publisher's source.
@@ -884,7 +1036,7 @@ The WARN line `listener sends a copy without the header that names the subject i
 Where that line starts a wait, add one hour: wait 76 hours for a role and 73 hours for one session.
 Have `BROKER_ENVOY_WAKE_LANE=brokerwake` on for 72 hours first, and keep it on while the check is on: the listener refuses a wake that the broker sends to a session's agent subject.
 The broker's old path logs at INFO `broker: a wake went out on its session's agent subject, through the listener`.
-A deployment must first add `notifications.envoy.brokerwake.>` and `notifications.envoy.notice.>` to the stream's subjects; consumer filters alone do not store either lane.
+A deployment must first add `notifications.envoy.brokerwake.>` and `notifications.envoy.notice.>` to the stream's subjects, as the topology Job does where `ENVOY_TOPOLOGY_ADD_LANES` names them; consumer filters alone do not store either lane.
 Keep both in the stream while the check is on.
 With the source check on, the listener keeps a kept letter and a pending handover notice owed until the stream takes the notice lane.
 A letter whose session name has no notice subject is refused without blocking the role's next message.
@@ -1066,6 +1218,9 @@ deadline counts the Job pod's start, the wait for a node, the image pull and the
 sidecar's start, before `envoy-dispatch migrate` runs, so the component refuses a value below 120,
 naming `migrateDeadlineSeconds`. It also refuses a value above 9,223,372,036, the longest wait
 Pulumi's engine reads as a duration, and the input without `migrateStep`, whose Job alone it bounds.
+A new value makes a new Job, so `envoy-dispatch migrate` runs again: Pulumi replaces the migrate Job
+on any change of it and never updates it in place, because Kubernetes refuses a change of a Job's
+pod template.
 
 `eventStore`, unset by default, is the ClickHouse of Legion's event store, whose event schema
 Dispatch applies and whose views it reads. It is an object of three required fields and an
@@ -1159,6 +1314,11 @@ Set it after every daemon that takes outside tasks sends `architect_session` wit
 While the input is false, a proven daemon may omit the field only under the named run's active native plan grant and a proven current architect.
 `clusterOnly` refuses the input because that mode runs no Dispatch.
 
+`forwardMergeManualResults`, `false` by default, renders `DISPATCH_FORWARD_MERGE_MANUAL_RESULTS=on` on the Dispatch container when true.
+While it is false, the merge gate counts a manual check's pass at the commit before a merge of `main` for the merge commit.
+While it is true, such a check has no result at the merge commit until its decider records a new result or a carry, and the merge bot does not waive it there, also where it names no branch.
+`clusterOnly` refuses the input because that mode runs no Dispatch.
+
 ### Pod priority and disruption budgets
 
 `priorityClassName`, `appPdbMinAvailable`, `frontDoorPdbMinAvailable` and
@@ -1189,7 +1349,7 @@ The front door and listener budgets do not change.
 
 Each budget sets `minAvailable` and selects only its own Deployment's `app` label.
 A Deployment with a budget loses the
-`safe-to-evict` annotation (The pods): the budget bounds every voluntary eviction,
+`safe-to-evict` annotation (`dispatchPodAnnotations`, `packages/envoy/infra/gcp/dispatch_kube.go`): the budget bounds every voluntary eviction,
 the cluster autoscaler's scale-down among them, and lets the autoscaler move those pods as far as
 the budget allows. It also makes a drain wait, a manual upgrade, a node repair or an auto-upgrade
 among them, and at its Deployment's replica count it refuses every voluntary eviction. So at one
@@ -1427,7 +1587,7 @@ service-account token for the audience `azureFederationAudience` (plain; unset,
 `api://AzureADTokenExchange`), valid for an hour and rotated before it runs out, into the volume
 `azure-federation` at `/var/run/secrets/azure-federation/token`, which
 `DISPATCH_AZURE_FEDERATED_TOKEN_FILE` names, and Dispatch exchanges it with Microsoft Entra for an
-access token on renewal. Either `azureEmbedEndpoint` or `azureChatEndpoint` can use that sign-in.
+access token on renewal. `azureEmbedEndpoint`, `azureChatEndpoint` and `azureRerankEndpoint` can each use that sign-in.
 Without `azureEmbedEndpoint`, the embedder stays on Bedrock. The endpoint, deployment name,
 key secret path and Azure IDs can come from other resources. Use a new `azureEmbedDeployment`
 when changing the embedding model, because the vectors identify the deployment, not the model
@@ -1458,6 +1618,18 @@ deployment, and the app's pod renders as it did before the three existed. Turnin
 the second deployment on or off is one change of the inputs a stack gives the component, which
 rolls the app's pods as any change of their environment does, and a stack's program passes the
 component only the inputs it reads.
+
+`azureRerankEndpoint` turns on the reranker of full searches. The app's `envoy-dispatch` container
+alone then gets `DISPATCH_RERANKER=azure` and `DISPATCH_AZURE_RERANK_ENDPOINT`, the base URL of the
+Azure account that holds the reranking deployment. It needs `azureRerankDeployment`, the
+deployment's name (`DISPATCH_AZURE_RERANK_DEPLOYMENT`), `rerankTimeout`, a positive Go duration such
+as `500ms` (`DISPATCH_RERANK_TIMEOUT`, which Dispatch refuses at boot from `15s` up), and the
+keyless sign-in. Dispatch then reranks only a full search whose request asks for it. The optional
+boolean `rerankEverySearch` renders `DISPATCH_RERANK_EVERY_SEARCH`: `true` renders `on`, which
+reranks every full search, and `false` renders `off`; unset, nothing renders and Dispatch takes
+`off`. After the timeout a search keeps the order it had. The endpoint and the deployment can come
+from other resources; `rerankTimeout` and `rerankEverySearch` are plain. The reranker needs no Azure
+embedder. To turn it off, unset the four inputs, and the sign-in too where nothing else uses it.
 
 For a Dispatch image that supports the older answerer, set one form: Azure's `azureChatEndpoint`,
 `azureChatDeployment` and `azureChatTokensPerMinute` with the keyless sign-in (and optional
@@ -1497,7 +1669,7 @@ only when given: with none given, nothing renders and existing pods stay unchang
 | Input | Variable | Unset, Dispatch uses | What the component accepts |
 | --- | --- | --- | --- |
 | `meaningVectorArms` | `DISPATCH_MEANING_VECTOR_ARMS` | `off` | A boolean: `true` renders `on` and `false` renders `off`. |
-| `meaningSlots` | `DISPATCH_MEANING_SLOTS` | `4` | An integer of at least 2, and at most a fifth of the shared pool of the app that runs `api`: by default 9, or 8 where that app also runs `worker`. |
+| `meaningSlots` | `DISPATCH_MEANING_SLOTS` | `4` | An integer of at least 2, and at most a fifth of the system pool of the app that runs `api`, which is its shared pool less the 4 connections of the request pool: by default 8, or 7 where that app also runs `worker`. |
 | `meaningPrewarmScope` | `DISPATCH_MEANING_PREWARM_SCOPE` | `graphs` | `graphs` or `rerank`. |
 | `meaningPrewarmSessions` | `DISPATCH_MEANING_PREWARM_SESSIONS` | `1` | An integer of at least 1. |
 | `meaningGraphBuildMemory` | `DISPATCH_MEANING_GRAPH_BUILD_MEMORY` | `1GB` | A whole number and `kB`, `MB`, `GB` or `TB`, such as `44GB`: at least `64MB`, at most `2147483647kB`, and at most `44GB` when `meaningGraphBuildWorkers` is above 0. |
@@ -1513,9 +1685,6 @@ one as unset. Its rules are a copy of Dispatch's own (`meaningGraphBuildBudget`,
 Size the three build inputs by the database, not by the pod: the builds run in PostgreSQL. The
 settings' own descriptions in `packages/envoy/cmd/dispatch/settings_meaning_vectors.go` and
 `settings_meaning_prewarm.go` give the sizing rules.
-
-The component has no input for `DISPATCH_SEARCH_HEDGE_AFTER` and never renders it. Dispatch refuses
-to boot with that setting beside `DISPATCH_MEANING_VECTOR_ARMS=on`.
 
 Changing any of the seven replaces the app's pods. `clusterOnly` refuses each of them, since that mode
 runs no Dispatch.
@@ -1566,7 +1735,7 @@ already binds (above), a `replicas`,
 `frontDoorReplicas` or `listenerReplicas` below 1, a
 `natsReplicas` outside 1 to 5 or a `streamMaxBytes` below 1, a `senderMessagesPerMinute` outside
 1 to 60000, a `senderMessageBurst` below 1 or without `senderMessagesPerMinute`, a `consumerNames`
-other than `fixed` or `fresh`, a `priorityClassName` that is empty, not a DNS subdomain or a
+other than `fixed` or `fresh`, a `roleDelivery` other than `listener` or `service`, a `priorityClassName` that is empty, not a DNS subdomain or a
 `system-` class, an
 `appPdbMinAvailable`, `frontDoorPdbMinAvailable` or `listenerPdbMinAvailable` outside 1 to its
 Deployment's replica count, a `databaseAvailabilityType` other than `ZONAL` or `REGIONAL`, a
@@ -1624,7 +1793,10 @@ of the Azure embedder's group, any `azureEmbed` input without `azureEmbedEndpoin
 without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither, an
 `azureEmbedKeepWarmInterval` that is empty, no Go duration as written, negative, or above 0 and
 below `1s`, `azureTenantId` or `azureClientId` without the other, an `azureFederationAudience`
-without them or empty, and any of the three without `azureEmbedEndpoint` or `azureChatEndpoint`.
+without them or empty, and any of the three without `azureEmbedEndpoint`, `azureChatEndpoint` or
+`azureRerankEndpoint`; and, of the reranker's inputs, `azureRerankDeployment`, `rerankTimeout` or
+`rerankEverySearch` without `azureRerankEndpoint`, that endpoint without either of them or without the keyless sign-in,
+and a `rerankTimeout` that is not a positive Go duration below `15s`.
 
 With the tailnet group otherwise complete, the component refuses these before registering
 anything:
@@ -1652,8 +1824,8 @@ unset: tailnetDnsName, tags, tailscaleImage, frontDoorToolsImage)`.
 Once each Pulumi input resolves, before any child takes it, it refuses a seed in
 `tailnetAuthKey`, `signInClientSecret`, `natsSeedSecret`, `databaseWaitsFor`, `databasePassword`,
 `azureEmbedEndpoint`, `azureEmbedDeployment`, `azureEmbedHedgeDeployment`,
-`azureEmbedKeepWarmDeployment`, `azureEmbedKeySecret`, `azureTenantId`, `azureClientId` and
-`existingDatabaseInstance`; a blank or
+`azureEmbedKeepWarmDeployment`, `azureEmbedKeySecret`, `azureRerankEndpoint`,
+`azureRerankDeployment`, `azureTenantId`, `azureClientId` and `existingDatabaseInstance`; a blank or
 whitespace-only `tailnetAuthKey`, `signInClientSecret` or `databasePassword`, none of which can work
 blank (the front door cannot join the tailnet, Dispatch refuses a blank sign-in secret at boot, and
 no login takes a blank password) — each a
@@ -1734,12 +1906,12 @@ the subject never names): the cluster's own issuer,
 and `system:serviceaccount:<namespace>:<hostname>`. For the component's own cluster, `<location>`
 is `region` and `<cluster name>` is `hostname`. With `existingCluster` they are the location that
 the lookup reports and the name that `existingCluster` gives. The keyless Azure form rests on
-them, for the embedder: the
+them, for the embedder and the reranker: the
 managed identity `azureClientId` names holds a federated identity credential whose issuer is
 `serviceAccountIssuer`, whose subject is `serviceAccountSubject` and whose audience is
 `api://AzureADTokenExchange` (or the `azureFederationAudience` set), which admits the app pods'
-projected tokens and no other, and the identity needs a role on the Azure AI Foundry resource that
-lets it call each deployment it is given, the embedding deployment's and the chat deployment's.
+projected tokens and no other, and the identity needs a role on each Azure AI Foundry resource that
+lets it call each deployment it is given: the embedding, the chat and the reranking deployment's.
 The component writes nothing in Azure: the consumer's Azure program
 declares the credential and the role from these two outputs.
 

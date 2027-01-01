@@ -54,7 +54,7 @@
       "form": "CopyBody",
       "path": ["first_at"],
       "go": ["FirstAt"],
-      "kind": "ms",
+      "kind": "int",
       "zero": false,
       "most": "9007199254740991",
       "past": "9007199254740992"
@@ -63,7 +63,7 @@
       "form": "RemovalBody",
       "path": ["first_at"],
       "go": ["FirstAt"],
-      "kind": "ms",
+      "kind": "int",
       "zero": false,
       "most": "9007199254740991",
       "past": "9007199254740992"
@@ -79,9 +79,27 @@
     },
     {
       "form": "FanoutGap",
+      "path": ["log_seq"],
+      "go": ["LogSeq"],
+      "kind": "uint",
+      "zero": false,
+      "most": "9007199254740991",
+      "past": "9007199254740992"
+    },
+    {
+      "form": "FanoutGap",
+      "path": ["log_time"],
+      "go": ["LogTime"],
+      "kind": "time",
+      "zero": false,
+      "most": "9223372036854775807",
+      "past": "9223372036854775808"
+    },
+    {
+      "form": "FanoutGap",
       "path": ["since"],
       "go": ["Since"],
-      "kind": "ms",
+      "kind": "int",
       "zero": false,
       "most": "9007199254740991",
       "past": "9007199254740992"
@@ -124,6 +142,15 @@
     },
     {
       "form": "FanoutRow",
+      "path": ["gap_at"],
+      "go": ["GapAt"],
+      "kind": "time",
+      "zero": false,
+      "most": "9223372036854775807",
+      "past": "9223372036854775808"
+    },
+    {
+      "form": "FanoutRow",
       "path": ["change"],
       "go": ["Change"],
       "kind": "uint",
@@ -135,6 +162,15 @@
       "form": "FanoutRow",
       "path": ["from_change"],
       "go": ["FromChange"],
+      "kind": "uint",
+      "zero": false,
+      "most": "9007199254740991",
+      "past": "9007199254740992"
+    },
+    {
+      "form": "FanoutRow",
+      "path": ["from_list_log_seq"],
+      "go": ["FromListLogSeq"],
       "kind": "uint",
       "zero": false,
       "most": "9007199254740991",
@@ -259,6 +295,24 @@
     },
     {
       "form": "FanoutPlace",
+      "path": ["look_seq"],
+      "go": ["LookSeq"],
+      "kind": "uint",
+      "zero": true,
+      "most": "9007199254740991",
+      "past": "9007199254740992"
+    },
+    {
+      "form": "FanoutPlace",
+      "path": ["look_at"],
+      "go": ["LookAt"],
+      "kind": "time",
+      "zero": true,
+      "most": "9223372036854775807",
+      "past": "9223372036854775808"
+    },
+    {
+      "form": "FanoutPlace",
       "path": ["began", "log_seq"],
       "go": ["Began", "LogSeq"],
       "kind": "uint",
@@ -323,6 +377,15 @@
     },
     {
       "form": "FanoutBehind",
+      "path": ["log_at"],
+      "go": ["LogAt"],
+      "kind": "time",
+      "zero": false,
+      "most": "9223372036854775807",
+      "past": "9223372036854775808"
+    },
+    {
+      "form": "FanoutBehind",
       "path": ["list_log_seq"],
       "go": ["ListLogSeq"],
       "kind": "uint",
@@ -376,6 +439,15 @@
       "past": "9007199254740992"
     },
     {
+      "form": "FanoutBehind",
+      "path": ["owes_since"],
+      "go": ["OwesSince"],
+      "kind": "int",
+      "zero": false,
+      "most": "9007199254740991",
+      "past": "9007199254740992"
+    },
+    {
       "form": "FanoutSign",
       "path": ["seq"],
       "go": ["Seq"],
@@ -388,10 +460,28 @@
       "form": "FanoutSign",
       "path": ["stored_at"],
       "go": ["StoredAt"],
-      "kind": "time",
+      "kind": "uint",
       "zero": false,
-      "most": "9223372036854775807",
-      "past": "9223372036854775808"
+      "most": "9007199254740991",
+      "past": "9007199254740992"
+    },
+    {
+      "form": "FanoutSign",
+      "path": ["look_seq"],
+      "go": ["LookSeq"],
+      "kind": "uint",
+      "zero": true,
+      "most": "9007199254740991",
+      "past": "9007199254740992"
+    },
+    {
+      "form": "FanoutSign",
+      "path": ["look_at"],
+      "go": ["LookAt"],
+      "kind": "uint",
+      "zero": true,
+      "most": "9007199254740991",
+      "past": "9007199254740992"
     },
     {
       "form": "FanoutLoss",
@@ -408,6 +498,42 @@
       "go": ["At"],
       "kind": "uint",
       "zero": false,
+      "most": "9007199254740991",
+      "past": "9007199254740992"
+    },
+    {
+      "form": "FanoutQuestion",
+      "path": ["v"],
+      "go": ["V"],
+      "kind": "int",
+      "zero": false,
+      "most": "1",
+      "past": "2"
+    },
+    {
+      "form": "FanoutAnswer",
+      "path": ["v"],
+      "go": ["V"],
+      "kind": "int",
+      "zero": false,
+      "most": "1",
+      "past": "2"
+    },
+    {
+      "form": "FanoutAnswer",
+      "path": ["slice"],
+      "go": ["Slice"],
+      "kind": "int",
+      "zero": true,
+      "most": "7",
+      "past": "8"
+    },
+    {
+      "form": "FanoutAnswer",
+      "path": ["log_seq"],
+      "go": ["LogSeq"],
+      "kind": "int",
+      "zero": true,
       "most": "9007199254740991",
       "past": "9007199254740992"
     }

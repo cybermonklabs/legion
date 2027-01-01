@@ -20,8 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -90,8 +94,8 @@ func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 	}
 	outsider := &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{apitest.SightSeen}}
 	hidden, missing := resolve(outsider, hiddenCheck), resolve(outsider, missingCheck)
-	if hidden == nil || missing == nil || hidden.Error() != core.NodeNotFoundForTest(f.Seen.Issue, hiddenCheck).Error() ||
-		missing.Error() != core.NodeNotFoundForTest(f.Seen.Issue, missingCheck).Error() {
+	if hidden == nil || missing == nil || hidden.Error() != graphkit.NodeNotFoundForTest(f.Seen.Issue, hiddenCheck).Error() ||
+		missing.Error() != graphkit.NodeNotFoundForTest(f.Seen.Issue, missingCheck).Error() {
 		t.Fatalf("HIDDEN's check as a far end for a viewer that sees SEEN alone: %v; an address nobody holds: %v; want each the 404 of an address nobody holds", hidden, missing)
 	}
 	insider := &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{apitest.SightSeen, apitest.SightHidden}}
@@ -127,7 +131,7 @@ func TestAReferencesReadOfASeenRowNamesNoHiddenRow(t *testing.T) {
 	apitest.CreateReferenceAPIComment(t, handler, f.Seen.Issue, "dispatch://"+f.Hidden.Issue)
 	apitest.CreateReferenceAPIComment(t, handler, f.Seen.Issue, hiddenDocument)
 	apitest.CreateReferenceAPIComment(t, handler, f.Seen.Issue, hiddenFile)
-	testserver.CreateProjectDocument(t, handler, apitest.SightSeen, "notes.md", "# Notes\n\nSEEN's notes cite "+hiddenDocument+" and "+hiddenFile+".\n")
+	apitest.UploadDocument(t, handler, "/api/v1/projects/"+apitest.SightSeen, "notes.md", "# Notes\n\nSEEN's notes cite "+hiddenDocument+" and "+hiddenFile+".\n")
 	title := f.Lookup(`select title from issues where key = $1`, f.Hidden.Issue)
 	reads := []string{
 		"/api/v1/issues/" + f.Seen.Issue + "/references", "/api/v2/issues/" + f.Seen.Issue + "/references",
@@ -152,6 +156,42 @@ func TestAReferencesReadOfASeenRowNamesNoHiddenRow(t *testing.T) {
 	}
 }
 
+func TestTheFormsOfTheDecisionsAndChecksReadsAreHeldToWhoSeesTheIssue(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewSightFixture(t)
+	caller := testserver.NewBrokerCaller(t)
+	f.Rig.Broker.Says("reader", apitest.ReadOnlyToken(caller.Jkt))
+	const missing = apitest.SightHidden + "-404"
+	for _, form := range []struct{ path, holds string }{
+		{"/api/v1/issues/%s/decisions?view=spec-marks", `"entries":[]`},
+		{"/api/v2/issues/%s/decisions?view=spec-marks&include=entries", `"entries":[]`},
+		{"/api/v2/issues/%s/decisions?include=entries", f.Hidden.Ask},
+		{"/api/v1/issues/%s/results?results=standing&comparisons=none", f.Hidden.Result},
+		{"/api/v2/issues/%s/checks?results=standing&comparisons=none", f.Hidden.Result},
+		{"/api/v1/issues/%s/results?check=k1", f.Hidden.Result},
+		{"/api/v2/issues/%s/checks?check=k1", f.Hidden.Result},
+	} {
+		read := func(key, login string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, fmt.Sprintf(form.path, key), nil, login)
+		}
+		hidden, absent := read(f.Hidden.Issue, apitest.SightOutsider), read(missing, apitest.SightOutsider)
+		if hidden.Code != http.StatusNotFound || strings.ReplaceAll(hidden.Body.String(), f.Hidden.Issue, missing) != absent.Body.String() {
+			t.Errorf("GET %s of %s as %s: %d %s, want the 404 of an issue nobody holds, %s",
+				form.path, f.Hidden.Issue, apitest.SightOutsider, hidden.Code, hidden.Body.String(), absent.Body.String())
+		}
+		if entitled := read(f.Hidden.Issue, apitest.SightControl); entitled.Code != http.StatusOK || !strings.Contains(entitled.Body.String(), form.holds) {
+			t.Errorf("GET %s of %s as %s, who sees HIDDEN: %d %s, want %s in the answer",
+				form.path, f.Hidden.Issue, apitest.SightControl, entitled.Code, entitled.Body.String(), form.holds)
+		}
+		if reader := f.Rig.Serve(caller.Presenting(t, http.MethodGet, fmt.Sprintf(form.path, f.Seen.Issue), "reader", nil)); reader.Code != http.StatusOK {
+			t.Errorf("GET %s of %s with a read-only token: %d %s, want 200", form.path, f.Seen.Issue, reader.Code, reader.Body.String())
+		}
+		if anonymous := read(f.Seen.Issue, ""); anonymous.Code != http.StatusUnauthorized {
+			t.Errorf("GET %s of %s with no credential: %d %s, want 401", form.path, f.Seen.Issue, anonymous.Code, anonymous.Body.String())
+		}
+	}
+}
+
 func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)
@@ -163,27 +203,26 @@ func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 		"admission":{"cap":1,"active":[],"waiting":[%[3]q,%[2]q],"blocked":[{"issue":%[2]q,"blockedBy":[%[3]q,%[4]q,%[5]q]}]},
 		"issues":{%[2]q:{"key":%[2]q,"phase":"implementing"}}}`,
 		apitest.SightSeen, f.Seen.Issue, f.Hidden.Issue, unheld, foreign))
-	for _, path := range []string{"/api/v1/issues/" + f.Seen.Issue + "/legion", "/api/v2/issues/" + f.Seen.Issue + "?include=legion"} {
-		named := func(login string) []string {
-			read := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, login)
-			if read.Code != http.StatusOK {
-				t.Fatalf("GET %s as %s: %d %s", path, login, read.Code, read.Body.String())
-			}
-			var blockers []string
-			for _, key := range []string{f.Hidden.Issue, unheld, foreign} {
-				if strings.Contains(read.Body.String(), key) {
-					blockers = append(blockers, key)
-				}
-			}
-			return blockers
+	path := "/api/v2/issues/" + f.Seen.Issue + "?include=legion"
+	named := func(login string) []string {
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, login)
+		if read.Code != http.StatusOK {
+			t.Fatalf("GET %s as %s: %d %s", path, login, read.Code, read.Body.String())
 		}
-		if control := named(apitest.SightControl); !slices.Equal(control, []string{f.Hidden.Issue, unheld, foreign}) {
-			t.Fatalf("GET %s as %s, who sees HIDDEN, names %v, want all three blockers", path, apitest.SightControl, control)
-		}
-		for _, login := range []string{apitest.SightOutsider, apitest.SightRestricted} {
-			if blockers := named(login); !slices.Equal(blockers, []string{foreign}) {
-				t.Errorf("GET %s as %s names %v, want only %s, the key of no project", path, login, blockers, foreign)
+		var blockers []string
+		for _, key := range []string{f.Hidden.Issue, unheld, foreign} {
+			if strings.Contains(read.Body.String(), key) {
+				blockers = append(blockers, key)
 			}
+		}
+		return blockers
+	}
+	if control := named(apitest.SightControl); !slices.Equal(control, []string{f.Hidden.Issue, unheld, foreign}) {
+		t.Fatalf("GET %s as %s, who sees HIDDEN, names %v, want all three blockers", path, apitest.SightControl, control)
+	}
+	for _, login := range []string{apitest.SightOutsider, apitest.SightRestricted} {
+		if blockers := named(login); !slices.Equal(blockers, []string{foreign}) {
+			t.Errorf("GET %s as %s names %v, want only %s, the key of no project", path, login, blockers, foreign)
 		}
 	}
 	for _, held := range []struct {
@@ -352,7 +391,7 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 				plain.PrimaryArtifactID, asked.login, read.SpecForm, opened.Body.String(), root, asked.sees)
 		}
 	}
-	form, err := core.SpecFormSpecFormOfForTest(api.ServerDepsForTest(f.Rig.Served).SpecForm, context.Background(), f.Rig.Database.Pool, core.TermsUnheld(),
+	form, err := core.SpecFormSpecFormOfForTest(api.ServerDepsForTest(f.Rig.Served).SpecForm, context.Background(), f.Rig.Database.Pool, conversationkit.TermsUnheld(),
 		[]model.AskApprovalDocument{{ArtifactID: document, Name: "spec.md", Version: 1}}, specform.ActRequest)
 	if err != nil {
 		t.Fatalf("judge %s: %v", document, err)
@@ -415,6 +454,72 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 		if !slices.Equal(kept, want) {
 			t.Errorf("for %s, the findings whose words name no key are held as %+v, want %+v", held.what, kept, want)
 		}
+	}
+}
+
+func galeUnderHiddensRoot(t *testing.T) (f *testserver.SightFixture, root string) {
+	t.Helper()
+	root = apitest.SightHidden + "-1"
+	f = testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *testserver.SightFixture) {
+		terms := testserver.UploadFormDocument(t, f.Rig.Handler, f.Hidden.Issue, "terms.md", apitest.TermsMd(apitest.TermLine("gale", "A strong wind.")))
+		apitest.ApproveFormDocument(t, f.Rig.Handler, terms.ID)
+	})
+	if f.Hidden.Issue != root {
+		t.Fatalf("HIDDEN's issue is %s, and the server's spec root is %s", f.Hidden.Issue, root)
+	}
+	return f, root
+}
+
+func seenSpecUnder(t *testing.T, f *testserver.SightFixture, root, title, spec string) string {
+	t.Helper()
+	issue := apitest.CreatedIssue(t, "file a SEEN issue under HIDDEN's root", apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": apitest.SightSeen, "title": title, "parent": root, "force": true, "spec": spec}, "alice"))
+	testserver.AwaitSettled(t, f.Rig.Database, issue.PrimaryArtifactID)
+	return issue.PrimaryArtifactID
+}
+
+func approvalRequester(t *testing.T, f *testserver.SightFixture) func(path, key, project string) *httptest.ResponseRecorder {
+	t.Helper()
+	caller := testserver.NewBrokerCaller(t)
+	return func(path, key, project string) *httptest.ResponseRecorder {
+		token := "sightControl's token naming " + project
+		answer := apitest.LiveNamedToken(caller.Jkt)
+		answer.Person, answer.Projects = apitest.SightControl, []string{project}
+		f.Rig.Broker.Says(token, answer)
+		request := caller.Presenting(t, http.MethodPost, path, token, map[string]any{})
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		response := httptest.NewRecorder()
+		f.Rig.Handler.ServeHTTP(response, request)
+		return response
+	}
+}
+
+func TestAKeyedRepeatOfAnApprovalRequestTellsItsFormToAReaderOfEveryProjectAlone(t *testing.T) {
+	t.Parallel()
+	f, root := galeUnderHiddensRoot(t)
+	send := approvalRequester(t, f)
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			path := "/api/" + version + "/artifacts/" + seenSpecUnder(t, f, root, "Asked for on "+version, "# The Spec\n\nThe design of the written account.\n") + "/approval-requests"
+			key := uuid.NewString()
+			first := send(path, key, apitest.SightHidden)
+			opened := testserver.RequireFormRequestOpened(t, first)
+			if apitest.Replayed(first) || opened.SpecForm == nil || opened.SpecForm.Root != root || opened.SpecForm.Terms != 1 {
+				t.Fatalf("the first request (replayed %t) answers spec_form %+v, want the root %s and its one term", apitest.Replayed(first), opened.SpecForm, root)
+			}
+			if again := send(path, key, apitest.SightHidden); !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
+				t.Errorf("the repeat by the token naming HIDDEN (replayed %t) answers\n  %s\nwant the first answer\n  %s",
+					apitest.Replayed(again), again.Body.String(), first.Body.String())
+			}
+			repeat := send(path, key, apitest.SightSeen)
+			held := testserver.RequireFormRequestOpened(t, repeat)
+			if !apitest.Replayed(repeat) || held.Ask.ID != opened.Ask.ID {
+				t.Fatalf("the repeat by the token naming SEEN (replayed %t) answers the ask %s, want a replay of %s", apitest.Replayed(repeat), held.Ask.ID, opened.Ask.ID)
+			}
+			if held.SpecForm != nil || strings.Contains(repeat.Body.String(), root) {
+				t.Errorf("the repeat by the token naming SEEN answers spec_form %+v, want none and nothing of the root %s: %s", held.SpecForm, root, repeat.Body.String())
+			}
+		})
 	}
 }
 
@@ -606,7 +711,7 @@ func TestTheIssueWalkStopsBelowAHiddenIssue(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the issues under %s: %v", f.Seen.Issue, err)
 		}
-		held, err := core.SeenDescendantsForTest(ctx, f.Rig.Database.Pool, f.Seen.Issue, under)
+		held, err := documentkit.SeenDescendantsForTest(ctx, f.Rig.Database.Pool, f.Seen.Issue, under)
 		if err != nil {
 			t.Fatalf("hold the issues under %s to the viewer: %v", f.Seen.Issue, err)
 		}
@@ -838,7 +943,7 @@ func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.
 
 	t.Run("a pointer's far end", func(t *testing.T) {
 		issuePath := "/api/v1/issues/" + f.Seen.Issue
-		premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, apitest.WantStatus(t, "invoke a pre-mortem on SEEN's issue", apitest.DispatchRequest(t, handler, http.MethodPost, issuePath+"/lenses",
+		premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, apitest.WantStatus(t, "invoke a pre-mortem on SEEN's issue", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+f.Seen.Issue+"/lenses",
 			map[string]any{"on": "dispatch://" + f.Seen.Issue, "kind": graphstore.LensKindPreMortem}, "alice"), http.StatusCreated))
 		risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, apitest.WantStatus(t, "write a risk under it", apitest.DispatchRequest(t, handler, http.MethodPost, issuePath+"/risks", map[string]any{
 			"lens": premortem.Address, "heading": "A write runs twice.", "early_warning": "Rows double.", "prevention": "Key every write.",
@@ -849,7 +954,7 @@ func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.
 		hiddenCheck, missingCheck := verification+"#"+block, verification+"-nobody#"+block
 		point := func(token, to string) *httptest.ResponseRecorder {
 			return send(token, http.MethodPost, issuePath+apitest.NodePath(risk.Address, "pointers"),
-				map[string]any{"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": to})
+				map[string]any{"kind": graphstore.TuplePreventedBy, "action": issuekit.PointerAppendForTest, "to": to})
 		}
 		hidden, missing := point(outsider, hiddenCheck), point(outsider, missingCheck)
 		if hidden.Code != http.StatusNotFound || hidden.Code != missing.Code ||

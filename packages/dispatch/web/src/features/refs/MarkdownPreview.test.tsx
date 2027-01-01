@@ -1,13 +1,12 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { DisplayTree, IssueReferenceSummary } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ComponentProps, ReactNode } from "react";
-
 import { displayTree, snippetSource, snippetTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { api } from "../../api/client";
-import type { DisplayTree, IssueReferenceSummary } from "../../api/types";
 import fixtures from "./__fixtures__/display-trees.json";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -78,6 +77,41 @@ const CORE_1_DRAWN = '[aria-label="CORE-1, In progress, Design decision"]';
 afterEach(() => {
   restoreParseWorker();
   cleanup();
+});
+
+test("only the preview with a session author converts the message's UTC timestamp", async () => {
+  const utc = "2026-03-08T06:30:00Z";
+  const markdown = `**Start** at ${utc}.`;
+  const selector = `time[datetime="${utc}"]`;
+  const identity = {
+    document: undefined,
+    id: "message-1",
+    issue: undefined,
+    kind: "message",
+  } as const;
+  const session = renderPreview({
+    lines: 1,
+    markdown,
+    source: { ...identity, authorKind: "session" },
+  });
+  const unknown = renderPreview({
+    lines: 1,
+    markdown,
+    source: { ...identity, authorKind: undefined },
+  });
+  try {
+    await waitFor(() => {
+      const time = session.preview().querySelector(selector);
+      expect(time?.textContent).toBeTruthy();
+      expect(time?.textContent).not.toBe(utc);
+      expect(unknown.preview().querySelector("strong")?.textContent).toBe("Start");
+      expect(words(unknown.preview())).toBe(`Start at ${utc}.`);
+      expect(unknown.preview().querySelector(selector)).toBeNull();
+    });
+  } finally {
+    session.view.unmount();
+    unknown.view.unmount();
+  }
 });
 
 test("a hit inside bold or code text is marked inside the formatting, with no syntax left", async () => {

@@ -55,7 +55,8 @@ const MintMessage = "broker: a token was minted for a call"
 // id, which a tailscale-federation secret's stored value names (client_id); the account,
 // which is the service account a google-service-account, anthropic-federation or userdata token
 // is minted as (the stored value's service_account, which must match the deployment's binding of
-// the secret), or the one GitHub account a scope of one account mints for; and the
+// the secret), the account slug a google-session assertion names (googleSessionRuntime), or the one
+// GitHub account a scope of one account mints for; and the
 // repositories and permissions of the GitHub scope the mint asked for (gitHubScope), the request's
 // target's where it named one. A scope whose value is githubname.ValueApp gives no account,
 // repository or permission: the App's JSON Web Token has none, whatever the profile names. None of
@@ -75,7 +76,7 @@ type mintedFrom struct {
 // whole already, so a field it lacks names nothing. A scope whose value is githubname.ValueApp
 // leaves the account, repositories and permissions empty, since the JSON Web Token it mints has
 // none.
-func mintedFromOf(secretType, value string, scope *secrets.GitHubScope) mintedFrom {
+func mintedFromOf(request secrets.MintRequest, scope *secrets.GitHubScope) mintedFrom {
 	var from mintedFrom
 	if scope != nil && scope.Value != githubname.ValueApp {
 		from.repositories, from.permissions = scope.Repositories, scope.Permissions
@@ -89,16 +90,18 @@ func mintedFromOf(secretType, value string, scope *secrets.GitHubScope) mintedFr
 		ClientID       string `json:"client_id"`
 	}
 	switch {
-	case policy.ActsAsGitHubApp(secretType):
-		if json.Unmarshal([]byte(value), &named) == nil {
+	case policy.ActsAsGitHubApp(request.Type):
+		if json.Unmarshal([]byte(request.Value), &named) == nil {
 			from.app = named.AppID
 		}
-	case secretType == policy.TypeGoogleServiceAccount || secretType == policy.TypeAnthropicFederation || secretType == policy.TypeUserData:
-		if json.Unmarshal([]byte(value), &named) == nil {
+	case request.Type == policy.TypeGoogleSession:
+		from.account = request.Runtime
+	case request.Type == policy.TypeGoogleServiceAccount || request.Type == policy.TypeAnthropicFederation || request.Type == policy.TypeUserData:
+		if json.Unmarshal([]byte(request.Value), &named) == nil {
 			from.account = named.ServiceAccount
 		}
-	case secretType == policy.TypeTailscaleFederation:
-		if json.Unmarshal([]byte(value), &named) == nil {
+	case request.Type == policy.TypeTailscaleFederation:
+		if json.Unmarshal([]byte(request.Value), &named) == nil {
 			from.clientID = named.ClientID
 		}
 	}
@@ -168,7 +171,7 @@ func (m *Machine) logMinted(grantID, enrollmentID, name, way string, released re
 // What the command does not hold is what loggedCommand redacts (redact.go): each value this
 // release handed out of eight bytes or more, each string of eight bytes or more inside a stored
 // JSON value, each token inside a minted document, each airlock placeholder, and every credential
-// of a shape knownCredential matches, whatever its source. A secret that is none of these — a
+// of a form of credentialform, whatever its source. A secret that is none of these — a
 // value from another store, a password typed in, a token of a shape not listed — is logged as
 // the session typed it. A session passes its secrets in the command's environment, as the exec
 // form does, and never on its command line.
@@ -179,10 +182,28 @@ const ReleasedMessage = "broker: released a grant"
 // differ from the reason of the request the grant came of, since a session that asks again for
 // names it holds a live grant of gets that grant back (reuseLiveGrant) and its new reason goes
 // into no request row. A client from before either field sends neither.
+//
+// A route that has checked its caller before the release says so here, so that a release that waited
+// makes that check again with its own (auditGrantUsed): CheckedAt is no later than the start of that
+// check, by Machine.Clock's time, and Recheck makes it again for operator, the person the session's
+// enrollment names, "" for none. Both are zero for a caller that checked nothing.
 type ReleaseCall struct {
-	Command []string
-	Reason  string
+	Command   []string
+	Reason    string
+	CheckedAt time.Time
+	Recheck   func(ctx context.Context, operator string) error
 }
+
+// releaseCheck is the whole check a release made before its reads: when it began, and how the
+// release makes it again.
+type releaseCheck struct {
+	began time.Time
+	again func(context.Context) error
+}
+
+// errCheckAged is that a release's check began more than CheckLife before its grant.used row was to
+// be committed, which auditGrantUsed answers by a new check.
+var errCheckAged = errors.New("the release's check is too old to commit its grant.used row on")
 
 // grantUse is one release as its grant.used row and its ReleasedMessage line record it, beside
 // the reason of the grant's request, which checkRelease read: the names it released and what its
@@ -303,7 +324,6 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		}
 	}()
 	rules := checked.set.ProxyRules()
-	person := m.releasePerson(checked.enr)
 	for _, g := range checked.granted {
 		// The name's binding, nil for a name whose secret's proxy tag names no kind. Every kind
 		// binds at least one host (proxyrules.Validate), so a binding is a name the airlock holds
@@ -340,7 +360,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 			return nil, err
 		}
 		if entry != nil && !want.airlockOnly {
-			released, handled, err := m.airlockSlots(ctx, grantID, checked, g, served, person)
+			released, handled, err := m.airlockSlots(ctx, grantID, checked, g, served)
 			if err != nil {
 				return nil, err
 			}
@@ -349,7 +369,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 				continue
 			}
 		}
-		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served, entry != nil, person)
+		minted, from, err := m.readValue(ctx, grantID, checked, g, served, entry != nil)
 		if err != nil {
 			if !secrets.MintUnanswered(err) {
 				m.dropGoogleTokenReservation(ctx, reservation)
@@ -734,6 +754,13 @@ func releasedNames(read []releasedName) []string {
 // holds (enroll's handOver), and a pod in the middle of a release must stay one it can hand to.
 // The line follows the commit, so a release whose row or commit failed logs nothing.
 //
+// What the transaction reads does not say whether the person still sees the grant's projects, has
+// become a restricted member or is held: check, which asked that, began before the reads, the mint
+// and each wait for a lock. So the transaction commits only on a check that began at most CheckLife
+// ago, measured after the last statement that can wait. Otherwise it is rolled back, which gives its
+// locks back while Dispatch is asked, the check is made again, and the transaction begins anew. A
+// refusal of that check is the release's answer, and the caller gives back what it minted.
+//
 // The transaction's first read takes the policy head for share and compares it with the set the
 // release captured, needing its shared full validation too (fence): a head that moved while the
 // values were read or minted, or an observation PolicyAgeLimit old, writes no row and answers
@@ -742,7 +769,7 @@ func releasedNames(read []releasedName) []string {
 // (recheckStoredSources), whose end of the grant commits in this transaction. A release that
 // reserved a Google account confirms its token here, which locks the account's row, so its
 // transaction takes boundGoogleTokenHold's limits; no other release's does.
-func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse, read []releasedName) error {
+func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, check releaseCheck, use grantUse, read []releasedName) error {
 	fields := use.recorded(checked.reason)
 	if revision := revisionText(checked.set.Head.Revision); revision != "" {
 		fields = append(fields, recordedField{"policy_revision", revision})
@@ -754,6 +781,25 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 		detail[field.key] = field.value
 		attrs = append(attrs, field.key, field.value)
 	}
+	for {
+		err := m.commitGrantUsed(ctx, grantID, checked, check.began, detail, read)
+		if err == nil {
+			m.logger().Info(ReleasedMessage, attrs...)
+		}
+		if !errors.Is(err, errCheckAged) {
+			return err
+		}
+		check.began = m.clock().Now()
+		if err := check.again(ctx); err != nil {
+			return err
+		}
+	}
+}
+
+// commitGrantUsed is auditGrantUsed's transaction, which writes detail as the grant.used row and
+// answers errCheckAged, with nothing written, where the release's check began too long before the
+// commit.
+func (m *Machine) commitGrantUsed(ctx context.Context, grantID string, checked grantRelease, began time.Time, detail auditDetail, read []releasedName) error {
 	// READ COMMITTED, as beginFenced begins every fenced transaction whatever the pool's default: the
 	// read after the grant's lock must see what a writer the lock waited for committed, where
 	// REPEATABLE READ would fail the lock itself with 40001.
@@ -791,9 +837,8 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if err := audit(ctx, tx.Tx, "grant.used", checked.enrollmentID, checked.requestID, &grantID, sessionActor(checked.enrollmentID), detail); err != nil {
 		return err
 	}
-	if err := tx.commit(ctx); err != nil {
-		return err
+	if m.clock().Now().Sub(began) > CheckLife {
+		return errCheckAged
 	}
-	m.logger().Info(ReleasedMessage, attrs...)
-	return nil
+	return tx.commit(ctx)
 }

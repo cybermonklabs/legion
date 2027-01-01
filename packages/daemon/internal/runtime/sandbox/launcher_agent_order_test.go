@@ -10,8 +10,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func agentOrderSpec(t *testing.T) runtime.SpawnSpec {
@@ -30,6 +33,8 @@ func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.
 		t.Fatal(err)
 	}
 	spec := agentOrderSpec(t)
+	const keyCommand = "cat /etc/model-key"
+	spec.Secrets[runtime.ClaudeModelKeyCommandSecret] = keyCommand
 	l := launchOf(t, r, spec)
 	start := launcherCommand(l, r)
 	if start.Agent == nil {
@@ -46,7 +51,7 @@ func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.
 		{name: "role", got: order.Role, want: string(spec.Role)},
 		{name: "role type", got: order.RoleType, want: string(spec.Role)},
 		{name: "directory", got: order.Directory, want: l.workspace},
-		{name: "executable", got: order.Executable, want: claudeCodeBinary(roleStateHome(slot), spec.Generation)},
+		{name: "executable", got: order.Executable, want: rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), spec.Generation)},
 		{name: "model", got: order.Model, want: spec.Model},
 		{name: "role text file", got: order.RoleTextFile, want: systemPromptPath(spec.Generation)},
 		{name: "skill installer", got: order.SkillInstaller, want: skillInstaller},
@@ -56,11 +61,15 @@ func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.
 			t.Errorf("the order's %s is %q, want %q", tc.name, tc.got, tc.want)
 		}
 	}
+	pointer := startEnv(start)[runtime.ClaudeModelKeyCommandFileVariable]
+	if want := generationDir(spec.Generation) + "/" + runtime.ClaudeModelKeyCommandSecret; pointer != want || start.Files[runtime.ClaudeModelKeyCommandSecret] != keyCommand {
+		t.Errorf("the start names the model key command at %q with the text %q, want %q with %q", pointer, start.Files[runtime.ClaudeModelKeyCommandSecret], want, keyCommand)
+	}
 	if !slices.Equal(order.PluginDirs, []string{claudePluginDir}) {
 		t.Errorf("the order names the plugin directories %q, want %q", order.PluginDirs, []string{claudePluginDir})
 	}
-	if order.NewTries != agentNewTries {
-		t.Errorf("the order allows %d new tries after a model error, want %d", order.NewTries, agentNewTries)
+	if order.NewTries != 6 {
+		t.Errorf("the order allows %d new tries after a model error, want 6", order.NewTries)
 	}
 	if len(order.ToolServers) != 1 || order.ToolServers[0].Name != claudelaunch.MCPServer ||
 		order.ToolServers[0].Command == "" || len(order.ToolServers[0].Args) == 0 {
@@ -100,6 +109,31 @@ func TestTheStartOfARunOfTheNewWayRunsTheAdapterWithNoShimAndNoResume(t *testing
 	}
 	if start.Files[runtime.SystemPromptFile] == "" {
 		t.Error("the start carries no system prompt file for the role text the order names")
+	}
+}
+
+func TestAnOrderedStartAsksForTheCodeGraphIndexUnlessItIsTheControllers(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, want string
+		change     func(*runtime.SpawnSpec)
+	}{
+		{"an implementer", "1", func(*runtime.SpawnSpec) {}},
+		{"the controller", "", func(spec *runtime.SpawnSpec) { spec.Role = claim.RoleController }},
+		{"a role that starts through the shim, whose argument says it", "", func(spec *runtime.SpawnSpec) { spec.AgentProgram = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l := launchOf(t, r, agentOrderSpec(t))
+			tc.change(&l.spec)
+			if got := startEnv(launcherCommand(l, r))[shimwire.WarmCodegraphEnv]; got != tc.want {
+				t.Errorf("the start has %s=%q, want %q", shimwire.WarmCodegraphEnv, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -146,20 +180,28 @@ func TestAPodThatMountsProviderKeysTellsTheirDirectoryInTheOrder(t *testing.T) {
 	}
 }
 
-func TestAnOrderOfTheNewWayIsRefusedForEachRoleButTheImplementer(t *testing.T) {
+func TestAnOrderOfTheNewWayIsTakenForTheRolesThatReadTheirTaskByCommand(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, spec := range []runtime.SpawnSpec{claudeWorkerSpec(t), rootSpec(t)} {
-		spec.Backend, spec.AgentProgram = runtime.BackendClaude, shimwire.AgentProgramClaudeCode
-		if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "the "+string(spec.Role)+" ") {
-			t.Errorf("an order of the new way for the %s = %v, want a refusal that names the role", spec.Role, err)
+	for role, taken := range map[claim.Role]bool{
+		claim.RolePlanner: true, claim.RoleImplementer: true, claim.RoleTester: true, claim.RoleReviewer: true, claim.RoleMerger: true,
+		claim.RoleArchitect: false, "critic": false,
+	} {
+		token, err := claim.NewToken("legion", testTree, role)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if _, err := r.prepare(agentOrderSpec(t)); err != nil {
-		t.Errorf("an order of the new way for the implementer = %v, want none", err)
+		spec := testSpec(t, token, role, testTree)
+		spec.Backend, spec.AgentProgram = runtime.BackendClaude, shimwire.AgentProgramClaudeCode
+		switch _, err := r.prepare(spec); {
+		case taken && err != nil:
+			t.Errorf("an order of the new way for the %s = %v, want none", role, err)
+		case !taken && (err == nil || !strings.Contains(err.Error(), "the "+string(role)+" ")):
+			t.Errorf("an order of the new way for the %s = %v, want a refusal that names the role", role, err)
+		}
 	}
 }
 
@@ -235,6 +277,9 @@ func TestAnUnsupportedAgentProgramIsRefusedBeforeTaskConfirmation(t *testing.T) 
 			if agent {
 				if confirmed || err == nil || !strings.Contains(err.Error(), shimwire.AgentProgramClaudeCode) {
 					t.Fatalf("unsupported program: confirmed %t, error %v; want refusal before confirmation", confirmed, err)
+				}
+				if !errors.Is(err, runtime.ErrProgramMissing) || !errors.Is(err, supervise.ErrLaunchWaits) {
+					t.Fatalf("unsupported program: %v; want a start that waits and costs its claim no launch", err)
 				}
 			} else if !confirmed || !errors.Is(err, refused) {
 				t.Fatalf("legacy start: confirmed %t, error %v; want the confirmation refusal", confirmed, err)

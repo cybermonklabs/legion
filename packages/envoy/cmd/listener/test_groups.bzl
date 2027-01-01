@@ -1,20 +1,25 @@
-"""The groups of //packages/envoy/cmd/listener's top-level race tests that its targets run apart.
+"""The groups of //packages/envoy/cmd/listener's top-level tests that its targets run apart.
 
 Each of the first four groups runs in parts that share the listener_test race
-binary. The primary target runs every other case across its own Bazel shards,
-except the cases that BUILD.bazel reserves for other targets.
+binary. listener_test runs every other case across its own shards, except
+the cases that BUILD.bazel reserves for other targets.
 
 The groups were dealt by measured run time. The parts subdivide each group by
 position, without maintaining another per-part list. The property walks take
 one part each so that their independent NATS servers can run in separate
-CI jobs.
+CI jobs. ARCHITECTURE_DOC_READERS, the cases that read docs/architecture.md, run
+apart in listener_docs_test, the one target with that document as data, so an
+edit of the document reruns only them. ORDER_TESTS, the exhaustive answer-order
+walks, each check their orders on every CPU, so each runs alone in a part of its
+own, where it neither starves nor is starved by the timed cases beside it.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test_part")
+load("//bazel/go:test_pipeline.bzl", "part_names", "parts_suite")
 
-def listener_test_parts(name, cases, parts, services = None, case_caps = None):
-    for index in range(parts):
-        label = name if index == 0 else "%s_shard_%d" % (name, index + 1)
+def listener_test_parts(name, cases, parts, services = None, case_caps = None, **kwargs):
+    parts_suite(name, parts)
+    for index, label in enumerate(part_names(name, parts)):
         go_test_part(
             name = label,
             case_caps = case_caps,
@@ -22,7 +27,121 @@ def listener_test_parts(name, cases, parts, services = None, case_caps = None):
             args = ["-test.run", anchored(cases[index::parts])],
             services = services,
             shared = True,
+            **kwargs
         )
+
+def listener_order_test_parts(name, cases):
+    parts_suite(name, len(cases))
+    for label, case in zip(part_names(name, len(cases)), cases):
+        go_test_part(
+            name = label,
+            size = "small",
+            timeout = "short",
+            tags = ["cpu:4", "resources:memory:5000"],
+            of = "listener_test",
+            args = ["-test.run", anchored([case])],
+            deadline = 60,
+            services = [],
+            shared = True,
+        )
+
+def listener_order_norace_test_parts(name, cases):
+    parts_suite(name, len(cases))
+    labels = part_names(name, len(cases))
+    go_test_part(
+        name = labels[0],
+        size = "small",
+        timeout = "short",
+        tags = ["cpu:4", "resources:memory:5000"],
+        of = "listener_test",
+        args = ["-test.run", anchored(cases[:1])],
+        deadline = 60,
+        race = "off",
+        env = {"GOGC": "400"},
+        services = [],
+        shared_inner = True,
+    )
+    for index in range(1, len(cases)):
+        go_test_part(
+            name = labels[index],
+            size = "small",
+            timeout = "short",
+            tags = ["cpu:4", "resources:memory:5000"],
+            of = labels[0],
+            args = ["-test.run", anchored([cases[index]])],
+            deadline = 60,
+            services = [],
+            shared = True,
+        )
+
+ARCHITECTURE_DOC_READERS = [
+    "TestTheBindingMoveEstimateMissesALiveUnseenRelay",
+    "TestTheRefusalCausesAreTheDocsList",
+    "TestTheRestartCountsWrongCasesAreTheDocsList",
+]
+
+ORDER_TESTS = [
+    "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterANoticeAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterAProbeAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterTwoWholeCopiesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfItsOwnAcknowledgementsAtTheRecordsLimitAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfPulledCopiesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTheRelaysOwnAcknowledgementsAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesToAClientWithoutItsHostAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFrameAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderTwoFramesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfItsOwnAcknowledgementsAtTheRecordsLimitPartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesPartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesPartTwoAsTheOracleDoes",
+]
+
+RESTART_WALKS = [
+    "TestTheRestartCountInEveryShortOrderWithFixedNames",
+    "TestTheRestartCountInEveryShortOrderWithFreshNames",
+    "TestTheWalksStatesWithFixedNamesGoOnAlike",
+    "TestTheWalksStatesWithFreshNamesGoOnAlike",
+]
+
+ORDER_NORACE_TESTS = [
+    "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterANoticeAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterAProbeAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterTwoWholeCopiesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfItsOwnAcknowledgementsAtTheRecordsLimitAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfPulledCopiesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTheRelaysOwnAcknowledgementsAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFrameAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderTwoFramesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesPartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesPartThreeAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesPartFourAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesPartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesPartThreeAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesPartFourAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartThreeAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartFourAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesPartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesPartThreeAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesPartFourAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesPartFiveAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartFiveAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartSixAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartSevenAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartEightAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterANoticePartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterAProbePartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfItsOwnAcknowledgementsAtTheRecordsLimitPartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesPartTwoAsTheOracleDoes",
+]
 
 def listener_notice_previous(name):
     """Build listener_lib's program with the oversized-notice code that testdata/notice-before-projection.patch restores.
@@ -107,13 +226,12 @@ GROUPS = [
         "TestADeleteRestoresTheConsumerWithTheTopicItsCacheHasNotHeardOf",
         "TestADeleteThatRacesARegistrationLeavesTheConsumerWithTheTopicItAnswered",
         "TestADeletedSessionsConsumerIsNotBroughtBackByTheRelaysRetry",
-        "TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce",
+        "TestTwoDistinctDeliveryExceptionsAreBothStoredAndAnOversizedOneLogsOneError",
         "TestADeniedPublishIsRefusedPermanentlyAndNotRecordedAsBusUnavailable",
         "TestADeregistrationAnswersWhileItsConsumerDeleteWaits",
         "TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotAReadPerClaim",
         "TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages",
         "TestADirectMessageSentAfterTheClaimsHourIsHandedOver",
-        "TestADirectMessagesKeysAreTheOnesDispatchWrites",
         "TestADispatchRoleRoutedEventToAnUnheldRoleReachesTheNextHolder",
         "TestADrainStopsWhenTheRoleChangesHolderUnderIt",
         "TestADrainThatFailedAForwardLeavesThatCopyAndTheRestToTheNextDrain",
@@ -297,7 +415,7 @@ GROUPS = [
         "TestASecondRegistrationWithoutATmuxPlaceClearsTheStoredTmuxPlace",
         "TestASendAnsweredNotFoundAndDispatchsQueuedCopyStoreOneWake",
         "TestASendAnswersConnectedWhenTheListenerMayNotProbe",
-        "TestASendReadsASessionWhoseConnectionClosedAsStopped",
+        "TestASendReadsASessionWhoseConnectionClosedUnderItsEntryAsUnresponsive",
         "TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed",
         "TestASendWhileTheDeployedStreamLacksTheAgentSubjectAnswers503AndStoresNothing",
         "TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored",
@@ -894,7 +1012,7 @@ GROUPS = [
         "TestAListenerWithNoKnownSessionStoreCarriesNeitherCount",
         "TestAListenerWithTheCILaneUnsetPublishesWhatItPublishedBefore",
         "TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone",
-        "TestAListenerWithoutAPrivateListLeavesTheWakesItCannotJudgeToTheOthers",
+        "TestTheListenerBesideDispatchLeavesTheFollowedWakesToTheOthers",
         "TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503",
         "TestALostConditionalWriteOnAReplicatedBucketIsTheStoresAnswer",
         "TestALostLateForwardCheckLetsTheKeptRoleGuardGo",
@@ -911,6 +1029,7 @@ GROUPS = [
         "TestAMarkedSendWithKeepForReachesItsLiveTargetWhileTheSessionsCopyIsBehind",
         "TestAMessageNATSCannotTakeWholeIs413BeforeTheBusIsAskedWhateverIsLeftOfTheDeadline",
         "TestAMessageOnATopicTheSessionNeverFollowedWakesNothing",
+        "TestAMessageThatCannotBeCutIsNotHeldForAWake",
         "TestAMessageTheSessionPublishedItselfWakesNothing",
         "TestAMessageToAStoppedAgentWhoseInterestNamesThisListenerIsHandedToItsDaemon",
         "TestAMissingBucketDoesNotHideAnotherFailureFromHealthz",
@@ -945,7 +1064,6 @@ GROUPS = [
         "TestAPublishToALaneTheListenerOwnsIsRefused",
         "TestAPublishToARoleNoClaimCanNameIsRefusedAndKeepsNothing",
         "TestAPublishToARoleTopicCarriesNeitherCount",
-        "TestAPublishToTheListenersKeptLaneIsRefused",
         "TestAPublishWhoseBudgetEndsDuringAHeldReconnectHandshakeIsAnsweredAtItsBudget",
         "TestAPublishWhoseReadOfTheSubjectsGoesUnansweredIsNotRefused",
         "TestAPublishWithKeepFalseToALapsedClaimIsRefusedAndKeepsNothing",
@@ -1081,7 +1199,7 @@ GROUPS = [
         "TestASecondProcessOfOneSessionIdTakesTheRoleOnceTheRoleClaimViewAnswersAgain",
         "TestASendAndAPublishAnswerABusThatStoppedAnsweringInsideTheBudget",
         "TestASendIsStoredForAStalledSessionAndRefusedForAGoneOne",
-        "TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry",
+        "TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotWhereItStands",
         "TestASendRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy",
         "TestASendToASessionNeitherStoreKnowsIsTheNotFound",
         "TestASendToAStoppedLegionAgentTheKnownStoreHoldsIsHandedToItsDaemon",

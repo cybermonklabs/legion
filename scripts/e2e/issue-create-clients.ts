@@ -448,16 +448,16 @@ async function whoami(label: string, credential: Credential, expected: string[])
   return ok;
 }
 async function unrelated() {
-  const answer = await person("GET", "/api/v1/projects");
-  const parsed = z.array(z.object({ key: z.string() })).safeParse(answer.data);
+  const answer = await person("GET", "/api/v2/projects?limit=200");
+  const parsed = z.object({ items: z.array(z.object({ key: z.string() })) }).safeParse(answer.data);
   record(
     "clients-unrelated-public-project-read",
     answer.status === 200 &&
       parsed.success &&
-      parsed.data.some((project) => project.key === "CLNT"),
+      parsed.data.items.some((project) => project.key === "CLNT"),
     {
       status: answer.status,
-      project_keys: parsed.success ? parsed.data.map((project) => project.key) : [],
+      project_keys: parsed.success ? parsed.data.items.map((project) => project.key) : [],
     }
   );
 }
@@ -476,19 +476,19 @@ async function seed() {
     tokens.push(token);
   }
   await privateJSON("old-tokens.json", tokens);
-  const project = await person("POST", "/api/v1/projects", {
+  const project = await person("POST", "/api/v2/projects", {
     key: "CLNT",
     name: "Client proof",
     default_assignee: input.person,
   });
   need(project.status === 201, "producer-creates-public-project");
-  const parent = await person("POST", "/api/v1/issues", {
+  const parent = await person("POST", "/api/v2/issues", {
     project: "CLNT",
     title: "Client proof ordinary parent",
     force: true,
     priority: 2,
   });
-  const p0 = await person("POST", "/api/v1/issues", {
+  const p0 = await person("POST", "/api/v2/issues", {
     project: "CLNT",
     title: "Client proof P0 parent",
     force: true,
@@ -661,7 +661,7 @@ async function consent() {
       await typed.fill(code);
       const lookup = activePage.waitForResponse(
         (response) =>
-          new URL(response.url()).pathname === "/api/v1/credential-requests/machine-lookup" &&
+          new URL(response.url()).pathname === "/api/v2/machine-login-lookups" &&
           response.request().method() === "POST"
       );
       await activePage.getByRole("button", { name: "Look up", exact: true }).click();
@@ -688,7 +688,7 @@ async function consent() {
       await screenshot(
         "machine-consent",
         activePage.locator("section").filter({
-          has: activePage.getByRole("heading", { name: "Enter machine login code", exact: true }),
+          has: activePage.getByRole("heading", { name: "Machine logins", exact: true }),
         }),
         typed
       );

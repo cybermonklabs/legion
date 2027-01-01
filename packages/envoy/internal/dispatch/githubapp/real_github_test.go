@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestRealGitHubRefReadsALargeHead(t *testing.T) {
@@ -92,7 +93,7 @@ func TestRealGitHubListsAPageAfterAShortOneByItsLink(t *testing.T) {
 	const commit = "91933da61a4a1d0c4633ec1a75b61a0bd5dbab54"
 	var linkedID int64
 	var firstShortened bool
-	transport := realGitHubTransport(func(r *http.Request) (*http.Response, error) {
+	transport := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		response, err := http.DefaultTransport.RoundTrip(r)
 		if err != nil || response.StatusCode != http.StatusOK {
 			return response, err
@@ -196,10 +197,6 @@ func realGitHubInstallation(t *testing.T) (string, string, string) {
 	}
 	return owner, repo, hostsFileToken(t, hosts)
 }
-
-type realGitHubTransport func(*http.Request) (*http.Response, error)
-
-func (fn realGitHubTransport) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
 
 func hostsFileToken(t *testing.T, path string) string {
 	t.Helper()

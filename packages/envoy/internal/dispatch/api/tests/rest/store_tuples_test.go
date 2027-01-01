@@ -19,10 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -82,8 +84,8 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	}
 	event := apitest.CommentCreatedEvent(t, database, written.ID)
 	switch {
-	case node.Supertag != "comment":
-		t.Fatalf("the node's supertag is %q, want comment", node.Supertag)
+	case node.Type.Supertag() != "comment":
+		t.Fatalf("the node's supertag is %q, want comment", node.Type.Supertag())
 	case node.Visibility != graphstore.VisibilityProject || node.State != graphstore.StateLive:
 		t.Fatalf("the node is %s/%s, want %s/%s", node.Visibility, node.State,
 			graphstore.VisibilityProject, graphstore.StateLive)
@@ -98,7 +100,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	for attribute, want := range map[string]string{
 		"visibility": graphstore.VisibilityProject, "state": graphstore.StateLive,
 	} {
-		value, ok, err := graphstore.CurrentValue(ctx, database.Pool, "comment", written.ID, attribute)
+		value, ok, err := graphstoretest.CurrentValue(ctx, database.Pool, "comment", written.ID, attribute)
 		if err != nil || !ok || value != want {
 			t.Fatalf("the node's %s reads %q (held %t, err %v), want %q", attribute, value, ok, err, want)
 		}
@@ -108,24 +110,24 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	commentRelations := 0
 	for _, tuple := range tuples {
 		baseAttribute := tuple.ToKind == graphstore.KindValue &&
-			(tuple.Kind == "visibility" || tuple.Kind == "state")
+			(tuple.Name() == "visibility" || tuple.Name() == "state")
 		switch {
 		case baseAttribute && tuple.SourceEvent == graphstore.NoEvent:
 			t.Errorf("the %s base-attribute tuple of %s %s reads cause 0, the sentinel, and not the write's own event %d",
-				tuple.Kind, tuple.FromKind, tuple.FromID, event)
+				tuple.Name(), tuple.FromKind, tuple.FromID, event)
 		case tuple.SourceEvent != event:
 			t.Errorf("the %s tuple of %s %s (%s %q) carries cause %d, want the write's own event %d",
-				tuple.Kind, tuple.FromKind, tuple.FromID, tuple.ToKind, tuple.ToID, tuple.SourceEvent, event)
+				tuple.Name(), tuple.FromKind, tuple.FromID, tuple.ToKind, tuple.ToID, tuple.SourceEvent, event)
 		}
 		if !tuple.At.Equal(written.CreatedAt) {
 			t.Errorf("the %s tuple of %s %s is stated at %s, and the record at %s",
-				tuple.Kind, tuple.FromKind, tuple.FromID, tuple.At, written.CreatedAt)
+				tuple.Name(), tuple.FromKind, tuple.FromID, tuple.At, written.CreatedAt)
 		}
 		if tuple.FromKind != "comment" || tuple.FromID != written.ID {
 			continue
 		}
 		if baseAttribute {
-			commentAttributes[tuple.Kind] = true
+			commentAttributes[tuple.Name()] = true
 		} else if tuple.ToKind != graphstore.KindValue {
 			commentRelations++
 		}
@@ -166,34 +168,34 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	nodes := writtenNodes(t, database)
 	for _, kind := range []string{graphstore.KindPerson, graphstore.KindRole, graphstore.KindSession,
 		graphstore.KindPage, "comment", "block"} {
-		if !slices.ContainsFunc(nodes, func(node graphstore.Node) bool { return node.Kind == kind }) {
+		if !slices.ContainsFunc(nodes, func(node graphstore.Node) bool { return node.Type.Kind() == kind }) {
 			t.Fatalf("the run wrote no %s node, so the loop below reads none of that kind", kind)
 		}
 	}
 	documentBlocks := false
 	for _, held := range nodes {
 		if held.Visibility == "" || held.State == "" {
-			t.Fatalf("%s %s carries visibility %q and state %q", held.Kind, held.ID,
+			t.Fatalf("%s %s carries visibility %q and state %q", held.Type.Kind(), held.ID,
 				held.Visibility, held.State)
 		}
 		document, _, _ := strings.Cut(held.ID, "#")
-		ofDocument := held.Kind == refs.BlockNodeKind && slices.ContainsFunc(nodes, func(node graphstore.Node) bool {
-			return node.Kind == graphstore.KindArtifact && node.ID == document
+		ofDocument := held.Type.Kind() == refs.BlockNodeKind && slices.ContainsFunc(nodes, func(node graphstore.Node) bool {
+			return node.Type.Kind() == graphstore.KindArtifact && node.ID == document
 		})
 		documentBlocks = documentBlocks || ofDocument
 		for _, attribute := range []string{"visibility", "state"} {
-			value, ok, err := graphstore.CurrentValue(ctx, database.Pool, held.Kind, held.ID, attribute)
+			value, ok, err := graphstoretest.CurrentValue(ctx, database.Pool, held.Type.Kind(), held.ID, attribute)
 			if err != nil {
-				t.Fatalf("read the %s of %s %s: %v", attribute, held.Kind, held.ID, err)
+				t.Fatalf("read the %s of %s %s: %v", attribute, held.Type.Kind(), held.ID, err)
 			}
 			if ofDocument && attribute == "visibility" {
 				if ok {
-					t.Fatalf("%s %s carries a visibility tuple, %q, beside its document's", held.Kind, held.ID, value)
+					t.Fatalf("%s %s carries a visibility tuple, %q, beside its document's", held.Type.Kind(), held.ID, value)
 				}
 				continue
 			}
 			if !ok || value == "" {
-				t.Fatalf("%s %s carries no %s tuple", held.Kind, held.ID, attribute)
+				t.Fatalf("%s %s carries no %s tuple", held.Type.Kind(), held.ID, attribute)
 			}
 		}
 	}
@@ -213,7 +215,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 
 func tupleTo(tuples []graphstore.Tuple, kind string) string {
 	for _, tuple := range tuples {
-		if tuple.Kind == kind {
+		if tuple.Name() == kind {
 			return tuple.ToKind + ":" + tuple.ToID
 		}
 	}
@@ -285,7 +287,7 @@ func requireADeletedBlockStaysGone(t *testing.T, database *store.Store, artifact
 			t.Fatalf("begin the index of version %d: %v", version, err)
 		}
 		defer tx.Rollback(ctx)
-		_, won, written, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, artifactID, version, time.Now().UTC(), markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
+		_, won, written, err := refsindex.IndexBlocks(ctx, tx, versions.HeadForm, artifactID, version, time.Now().UTC(), markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 		if err != nil {
 			t.Fatalf("index version %d: %v", version, err)
 		}
@@ -327,7 +329,7 @@ func requireADeletedBlockStaysGone(t *testing.T, database *store.Store, artifact
 	if node.State != graphstore.StateGone {
 		t.Errorf("the dropped block's node row reads state %q, want %q", node.State, graphstore.StateGone)
 	}
-	if state, ok, err := graphstore.CurrentValue(ctx, database.Pool, "block", dropped, "state"); err != nil {
+	if state, ok, err := graphstoretest.CurrentValue(ctx, database.Pool, "block", dropped, "state"); err != nil {
 		t.Fatalf("read the dropped block's state: %v", err)
 	} else if !ok || state != graphstore.StateGone {
 		t.Errorf("the dropped block's state tuple reads %q (held %t), want %q", state, ok, graphstore.StateGone)
@@ -343,7 +345,7 @@ func requireADeletedBlockStaysGone(t *testing.T, database *store.Store, artifact
 	if want := []string{graphstore.StateLive, graphstore.StateGone}; !slices.Equal(states, want) {
 		t.Errorf("the dropped block's state history reads %v, want %v: the gone appended after the live", states, want)
 	}
-	if state, ok, err := graphstore.CurrentValue(ctx, database.Pool, "block", refKey+"#kept", "state"); err != nil {
+	if state, ok, err := graphstoretest.CurrentValue(ctx, database.Pool, "block", refKey+"#kept", "state"); err != nil {
 		t.Fatalf("read the kept block's state: %v", err)
 	} else if !ok || state != graphstore.StateLive {
 		t.Errorf("the kept block's state reads %q (held %t), want %q", state, ok, graphstore.StateLive)

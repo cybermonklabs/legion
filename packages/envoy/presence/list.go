@@ -43,7 +43,7 @@ var errNoResults = errors.New("the copy of the stream that answered holds none o
 // It serves Dispatch's two Agents lists alone. The leader lists the keys, and any copy of the stream
 // that holds what the leader held then may answer for the records, so the list can be a moment behind
 // the leader and a decision about one session takes ReadSession. It makes no consumer, since a right
-// to make one under a free name covers fan-out's reader of the bucket too.
+// to make one under a free name covers each other reader of the bucket too.
 //
 // ctx alone does not bound it: a caller with a deadline bounds the call from outside, for the reason
 // that ReadSession gives.

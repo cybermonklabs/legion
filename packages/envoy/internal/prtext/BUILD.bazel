@@ -1,10 +1,17 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "prtext",
-    srcs = ["prtext.go"],
+    srcs = [
+        "nohooks.go",
+        "prtext.go",
+        "testhooks.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/prtext",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/contracts/keyshape"],
 )
 
 go_test(
@@ -15,7 +22,8 @@ go_test(
         "body_inputs_test.go",
         "citation_boundary_test.go",
         "citation_corpus_test.go",
-        "citation_reach_test.go",
+        "citation_cost_hooks_test.go",
+        "citation_reach_hooks_test.go",
         "cited_issues_test.go",
         "github_addresses_test.go",
         "unique_strings_test.go",

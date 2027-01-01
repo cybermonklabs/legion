@@ -2,7 +2,6 @@
 ["TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity"]	300
 ["TestADefineStoresItsSelectionsAndTheModelsDefinitionsWithLineFeeds"]	300
 ["TestADefineUseWithNoReplyNamesTheDeploymentWithLineFeeds"]	300
-["TestAFailedLegionReadLeavesTheDeliveryFeedRunning"]	300
 ["TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim"]	300
 ["TestAKeyedHandoffWritePastAMegabyteSpillsAndReplays"]	300
 ["TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt"]	300
@@ -10,7 +9,6 @@
 ["TestALegionCardSaysWhyItWaits"]	300
 ["TestALimitedMemberIsRefusedAHiddenProjectsBoardAtBothDoors"]	300
 ["TestAMergedIssueWaitingForItsChecksStandsInTheVerifyingColumn"]	300
-["TestAPrivateProjectsDaemonOpensItsOutageByItsList"]	300
 ["TestARecordPostgresRefusesIsAFailedReadAndTheBoardKeepsTheLastGoodRead"]	300
 ["TestARetriedHandoffWriteReplaysItsAnswerAndRecordsOneVersion"]	300
 ["TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAccessIsRead"]	300
@@ -22,7 +20,7 @@
 ["TestAnIssuesHandoffBodiesRead"]	300
 ["TestAnIssuesLegionLiveView"]	300
 ["TestAnIssuesLegionLiveViewAloneRefusesAnIssueThatIsNotAString"]	300
-["TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefusesIt"]	300
+["TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsNotFound"]	300
 ["TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenItsState"]	300
 ["TestAnIssuesLegionReadCountsTheRunsRevision"]	300
 ["TestAnIssuesLegionReadLogsAWaitItCannotRead"]	300
@@ -39,7 +37,6 @@
 ["TestDesignGateWriteRecordsOneChange"]	300
 ["TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR"]	300
 ["TestDocumentEntityWritesDoNotStoreLoneCR"]	300
-["TestEachProjectsDaemonAnswersItsOwnLegionBoardAndMetrics"]	300
 ["TestEachProjectsLegionBoardIsItsOwn"]	300
 ["TestHandoffBodyCapIsEnforcedInBytes"]	300
 ["TestHandoffBodyReadsBackExactlyAsWritten"]	300
@@ -66,12 +63,8 @@
 ["TestResultScreenshotsWarnOfALoneCRAndKeepTheExistingReferenceCheck"]	300
 ["TestSessionAndGateIdentifierWritesWarnOfALoneCR"]	300
 ["TestTheAgentsListStillAnswersAsBefore"]	300
-["TestTheBoardAndTheMetricsDropWhatTheNewestReadNoLongerCarries"]	300
-["TestTheBoardAndTheMetricsPutAnIssueInTheSameTree"]	300
-["TestTheBoardAndTheMetricsStopBelowAnIssueThatIsNoLegionIssue"]	300
 ["TestTheBoardClimbsThroughAnIssueWithOnlyPhaseWork"]	300
 ["TestTheBoardHeaderShowsAFailedWholeReadWhileTheReadIsOwed"]	300
-["TestTheBoardReadsPhaseWorkAsTheOneReadDoesAfterARename"]	300
 ["TestTheIssuesDaemonWritesAStepsHandoffAsItselfNamingTheStepsSession"]	300
 ["TestTheLegionBoardHeaderGivesTheDaemonsP0Holders"]	300
 ["TestTheLegionBoardOfADaemonThatNeverAnsweredIsEmptyWithItsFailure"]	300
@@ -80,14 +73,9 @@
 ["TestTheLegionBoardQueuesByRankUntilADaemonRecordsItsWaitingLine"]	300
 ["TestTheLegionBoardReadsADaemonOnTheNewAdmissionShape"]	300
 ["TestTheMergingColumnHoldsMergingAndAwaitingMerge"]	300
-["TestTheMetricsClimbThroughPhaseWorkWhereNothingClosed"]	300
 ["TestTheServedModelIsStoredWithLineFeeds"]	300
 ["TestTheStatesReadAnswersTheListenersRefusals"]	300
 ["TestTheStatesReadChangesOnlyWithItsSessions"]	300
 ["TestTheStatesReadIsTheSameBytesAcrossAHeartbeat"]	300
 ["TestTheStatesReadOrdersBySessionID"]	300
 ["TestTheStatesReadRefusesABadQuery"]	300
-["TestTheTaskProgressWorkerHooksAreMountedOnlyUnderTestHooks"]	300
-["TestThisBuildWritesATasksIssueIntoAPlanThatHoldsNone"]	300
-["TestWorkflowChangesAnswersEachWriteOnce"]	300
-["TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay"]	300

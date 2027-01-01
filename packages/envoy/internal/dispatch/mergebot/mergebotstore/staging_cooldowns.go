@@ -21,10 +21,11 @@ func stagingCooldownUntil(endedAt, level string) string {
 }
 
 func memberCooldownLevel(repo, number, head, endedAt, id string) string {
-	return `(select coalesce(min(e.n) filter (where e.verdict not in ` + stagingInfrastructureVerdicts + `)-1,count(*)) from (
- select x.verdict,row_number() over (order by x.ended_at desc,x.id desc) n from merge_bot_stagings x
+	return `(select coalesce(min(e.n) filter (where e.verdict not in ` + stagingInfrastructureVerdicts + ` or not e.same_head)-1,count(*)) from (
+ select x.verdict,x.members @> jsonb_build_array(jsonb_build_object('number',` + number + `,'head',` + head + `)) same_head,
+ row_number() over (order by x.ended_at desc,x.id desc) n from merge_bot_stagings x
  where x.repo=` + repo + ` and x.ended_at is not null and (x.ended_at,x.id)<=(` + endedAt + `,` + id + `)
- and x.members @> jsonb_build_array(jsonb_build_object('number',` + number + `,'head',` + head + `))
+ and x.members @> jsonb_build_array(jsonb_build_object('number',` + number + `))
  order by x.ended_at desc,x.id desc limit 4) e)`
 }
 
@@ -55,8 +56,10 @@ func (r holdReader) StagingMemberCooldowns(ctx context.Context, repo string, mem
 }
 
 // StagingMemberCooldowns reads each member's retry deadline at its head. It holds while the latest
-// staging that held the member ended stalled or thrice cancelled. Its level is that run of such
-// endings, whatever else each of them held: 30 minutes for one, then 1 hour, 2 hours and 4 hours.
+// staging that held the member at that head ended stalled or thrice cancelled. Its level is the row
+// of such endings of the member at that head, whatever else each of them held; any other ending of
+// the member, or a staging of it at another head, ends the row: 30 minutes for one, then 1 hour,
+// 2 hours and 4 hours.
 func (s *Store) StagingMemberCooldowns(ctx context.Context, repo string, members []mergebot.Member) (map[int]mergebot.StagingCooldown, error) {
 	return (holdReader{s.pool}).StagingMemberCooldowns(ctx, repo, members)
 }

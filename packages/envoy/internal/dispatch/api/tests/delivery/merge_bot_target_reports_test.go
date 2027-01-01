@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -35,11 +37,16 @@ const targetReportFixtureLabel = "//pkg:example_test"
 
 func stageForTargetReports(t *testing.T, db *store.Store) mergebot.Staging {
 	t.Helper()
+	return stageRankedForTargetReports(t, db, mergewindow.DeliveryRank{})
+}
+
+func stageRankedForTargetReports(t *testing.T, db *store.Store, rank mergewindow.DeliveryRank) mergebot.Staging {
+	t.Helper()
 	s := mergebot.Staging{
 		ID: uuid.MustParse("01940000-0000-7000-8000-000000000904"), Repo: "acme/widgets", Tester: mergebot.TesterBuild,
 		Group: uuid.Must(uuid.NewV7()), StartedMode: mergebot.ModeStage,
 		SHA: strings.Repeat("c", 40), BaseSHA: strings.Repeat("b", 40),
-		Members: []mergebot.Member{{Number: 17, Head: strings.Repeat("a", 40)}},
+		Members: []mergebot.Member{{Number: 17, Head: strings.Repeat("a", 40), Rank: rank}},
 	}
 	records := mergebotstore.New(db.Pool)
 	if ok, err := records.StartStaging(t.Context(), s, nil); err != nil || !ok {
@@ -100,7 +107,7 @@ func targetReportMessagesWithCases(t *testing.T, s mergebot.Staging, push int, m
 
 func recordAcceptedTargetRun(t *testing.T, db *store.Store, s mergebot.Staging, push int, digest string) {
 	t.Helper()
-	event := mergebot.BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push, Kind: mergebot.BuildResult, Result: "passed", TargetReportsDigest: digest}
+	event := mergebot.BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push, Kind: mergebot.BuildResult, Result: "passed", Bound: true, TargetReportsDigest: digest}
 	if err := mergebotstore.New(db.Pool).AppendBuildEvent(t.Context(), event); err != nil {
 		t.Fatalf("record accepted build result: %v", err)
 	}
@@ -153,6 +160,155 @@ func TestMergeBotTargetReportsRouteServesAcceptedCIIntakeBatch(t *testing.T) {
 	unauthenticated := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/target-reports?"+query, nil, "")
 	if unauthenticated.Code != http.StatusUnauthorized {
 		t.Fatalf("anonymous reports response = %d; want 401", unauthenticated.Code)
+	}
+}
+
+func TestMergeBotLegacyTargetReportsAreReadableAndCannotProveACheck(t *testing.T) {
+	t.Parallel()
+	handler, db := testserver.NewTestHandlerWithStore(t)
+	s := stageForTargetReports(t, db)
+	digest, items := targetReportMessages(t, s, 1, false, false)
+	var seq atomic.Uint64
+	apitest.ApplyCIEnvelopes(t, db.Pool, 1, &seq, items...)
+	if err := mergebotstore.New(db.Pool).AppendBuildEvent(t.Context(), mergebot.BuildEvent{
+		Repo: s.Repo, Staging: s.ID, Push: 1, Kind: mergebot.BuildResult, Result: "passed", TargetReportsDigest: digest,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	query := "repo=acme/widgets&commit=" + s.SHA
+	if got := botDayJSON(t, handler, "target-reports", "alice", query)["batches"].([]any); len(got) != 1 {
+		t.Fatalf("historical reports = %v; want one batch", got)
+	}
+	if selected, passed := proveStagingTargetFixture(t, db, s, 1, targetReportFixtureLabel, ""); selected || passed {
+		t.Fatalf("the legacy batch gives selected=%t passed=%t; want neither", selected, passed)
+	}
+	recordAcceptedTargetRun(t, db, s, 1, digest)
+	if selected, passed := proveStagingTargetFixture(t, db, s, 1, targetReportFixtureLabel, ""); !selected || !passed {
+		t.Fatalf("the rebound batch gives selected=%t passed=%t; want both true", selected, passed)
+	}
+}
+
+// TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInTheTargetReports: a build staging tests a
+// pull request that ranks by VAULT-1. Once VAULT is private, bob, whom its list does not name, reads
+// the batch's run, commit, results and member, but no target, test case or selected target of it, as
+// the staging page names him no test of a batch that holds a hidden pull request. Alice reads the
+// bytes of before, and so does bob while VAULT is public.
+func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInTheTargetReports(t *testing.T) {
+	t.Parallel()
+	handler, db := testserver.NewTestHandlerWithStore(t)
+	apitest.SeedPeople(t, db, "alice", "bob")
+	apitest.CreateTestProject(t, handler, "VAULT")
+	s := stageRankedForTargetReports(t, db, outsiderRank("VAULT-1"))
+	digest, items := targetReportMessages(t, s, 1, false, false)
+	var seq atomic.Uint64
+	apitest.ApplyCIEnvelopes(t, db.Pool, 1, &seq, items...)
+	recordAcceptedTargetRun(t, db, s, 1, digest)
+	target := "/api/v2/merge-bot/target-reports?repo=acme/widgets&commit=" + s.SHA
+	alice, bob := outsiderPerson(t, "alice"), outsiderPerson(t, "bob")
+	before := outsiderAnswer(t, handler, alice(target))
+	for _, word := range []string{targetReportFixtureLabel, "pkg.Example.ok", `"result":"PASSED"`, `"number":17`, s.Members[0].Head, s.ID.String() + "/1"} {
+		if !strings.Contains(before, word) {
+			t.Fatalf("the target reports lack %q before VAULT is private: %s", word, before)
+		}
+	}
+	if got := outsiderAnswer(t, handler, bob(target)); got != before {
+		t.Fatalf("bob reads, before VAULT is private,\n%s\nwant\n%s", got, before)
+	}
+	makeVault := func(visibility string) {
+		t.Helper()
+		apitest.SeedExec(t, db, "VAULT made "+visibility, `update projects set owner = 'alice', visibility = $1 where key = 'VAULT'`, visibility)
+	}
+	makeVault("private")
+	if got := outsiderAnswer(t, handler, alice(target)); got != before {
+		t.Fatalf("alice reads, once VAULT is private,\n%s\nwant\n%s", got, before)
+	}
+	outside := outsiderAnswer(t, handler, bob(target))
+	for _, word := range []string{targetReportFixtureLabel, "pkg.Example.ok", "VAULT"} {
+		if strings.Contains(outside, word) {
+			t.Errorf("the target reports show bob %q of a pull request of VAULT's: %s", word, outside)
+		}
+	}
+	for _, word := range []string{`"result":"PASSED"`, `"number":17`, s.Members[0].Head, s.ID.String() + "/1", s.SHA} {
+		if !strings.Contains(outside, word) {
+			t.Errorf("the target reports no longer show bob %q: %s", word, outside)
+		}
+	}
+	makeVault("public")
+	if got := outsiderAnswer(t, handler, bob(target)); got != before {
+		t.Fatalf("bob reads, once VAULT is public again,\n%s\nwant\n%s", got, before)
+	}
+}
+
+// TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInABuildStaging: a build staging tests a pull
+// request that ranks by VAULT-1. Its push's build run stores a test log, a pod of its worker ends with
+// a container message that names a failed test, the run loses its Job over that log and ends with no
+// result for a missing test output. Once VAULT is private, bob reads on the staging page the run's
+// outcome, its Job, the pod, the container's exit code and the states, but not the result's reason,
+// the Job's lost reason, the stored object's name or the container's message, which name the batch's
+// test. Alice reads the bytes of before, and so does bob while VAULT is public.
+func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInABuildStaging(t *testing.T) {
+	t.Parallel()
+	handler, db := testserver.NewTestHandlerWithStore(t)
+	apitest.SeedPeople(t, db, "alice", "bob")
+	apitest.CreateTestProject(t, handler, "VAULT")
+	s := stageRankedForTargetReports(t, db, outsiderRank("VAULT-1"))
+	const testLog = "testlogs/pkg/example_test/test.xml"
+	const job = "mbb-x-1-a-plan"
+	const failure = "--- FAIL: " + targetReportFixtureLabel
+	records := mergebotstore.New(db.Pool)
+	for _, event := range []mergebot.BuildEvent{
+		{Kind: mergebot.BuildJobIntent, Job: job, Token: "t1", Role: mergebot.BuildRolePlan, Arch: "amd64"},
+		{Kind: mergebot.BuildJobCreated, Job: job, Name: job + "-q7x2k", UID: "uid-m"},
+		{Kind: mergebot.BuildJobAdmitted, Job: job, Worker: "dispatch"},
+		{Kind: mergebot.BuildJobWorker, Job: job, Worker: "dispatch", Name: job + "-q7x2k", UID: "uid-w"},
+		{Kind: mergebot.BuildPodEnd, Job: job, Worker: "dispatch", Pod: &mergebot.BuildPod{Name: "p", UID: "uid-p", OwnerUID: "uid-w", Phase: "Failed",
+			Ended: []mergebot.BuildContainerEnd{{Name: "test", ExitCode: 3, Message: failure}}}},
+		{Kind: mergebot.BuildEvidence, Job: job, Digest: strings.Repeat("a", 64), Objects: []mergebot.BuildObjectRef{{Name: testLog, Generation: 5, SHA256: "s"}}},
+		{Kind: mergebot.BuildJobLost, Job: job, Reason: "stored object " + testLog + " is truncated"},
+		{Kind: mergebot.BuildResult, Result: "none", Reason: "missing test output for " + targetReportFixtureLabel},
+	} {
+		event.Repo, event.Staging, event.Push = s.Repo, s.ID, 1
+		if err := records.AppendBuildEvent(t.Context(), event); err != nil {
+			t.Fatalf("record build event %s: %v", event.Kind, err)
+		}
+	}
+	var started time.Time
+	if err := db.Pool.QueryRow(t.Context(), `select started_at from merge_bot_stagings where id=$1`, s.ID).Scan(&started); err != nil {
+		t.Fatalf("read the staging's start: %v", err)
+	}
+	target := "/api/v2/merge-bot/staging?repo=acme/widgets&day=" + started.UTC().Format(time.DateOnly)
+	alice, bob := outsiderPerson(t, "alice"), outsiderPerson(t, "bob")
+	before := outsiderAnswer(t, handler, alice(target))
+	for _, word := range []string{testLog, targetReportFixtureLabel, failure, `"exit_code":3`, `"outcome":"none"`, `"end":"lost"`, job, s.ID.String()} {
+		if !strings.Contains(before, word) {
+			t.Fatalf("the staging page lacks %q before VAULT is private: %s", word, before)
+		}
+	}
+	if got := outsiderAnswer(t, handler, bob(target)); got != before {
+		t.Fatalf("bob reads, before VAULT is private,\n%s\nwant\n%s", got, before)
+	}
+	makeVault := func(visibility string) {
+		t.Helper()
+		apitest.SeedExec(t, db, "VAULT made "+visibility, `update projects set owner = 'alice', visibility = $1 where key = 'VAULT'`, visibility)
+	}
+	makeVault("private")
+	if got := outsiderAnswer(t, handler, alice(target)); got != before {
+		t.Fatalf("alice reads, once VAULT is private,\n%s\nwant\n%s", got, before)
+	}
+	outside := outsiderAnswer(t, handler, bob(target))
+	for _, word := range []string{testLog, targetReportFixtureLabel, "example_test", "--- FAIL", "VAULT"} {
+		if strings.Contains(outside, word) {
+			t.Errorf("the staging page shows bob %q of a pull request of VAULT's: %s", word, outside)
+		}
+	}
+	for _, word := range []string{`"outcome":"none"`, `"end":"lost"`, job, `"generation":5`, `"uid":"uid-p"`, `"exit_code":3`, s.ID.String(), s.SHA} {
+		if !strings.Contains(outside, word) {
+			t.Errorf("the staging page no longer shows bob %q: %s", word, outside)
+		}
+	}
+	makeVault("public")
+	if got := outsiderAnswer(t, handler, bob(target)); got != before {
+		t.Fatalf("bob reads, once VAULT is public again,\n%s\nwant\n%s", got, before)
 	}
 }
 

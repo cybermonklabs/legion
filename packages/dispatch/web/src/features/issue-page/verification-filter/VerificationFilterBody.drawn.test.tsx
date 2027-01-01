@@ -1,4 +1,5 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import type { Actor, CheckBlock, IssueCheckResults, IssueCoverage } from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -12,12 +13,10 @@ import {
 import userEvent from "@testing-library/user-event";
 import type { ReactElement, ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../../__tests__/display-trees";
 import { jump, onFakeClock } from "../../../__tests__/fake-clock";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
 import { api } from "../../../api/client";
-import type { Actor, CheckBlock, IssueCheckResults, IssueCoverage } from "../../../api/types";
 import { shortCommit } from "../../../lib/commits";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -807,6 +806,13 @@ test("a statement's parent line draws a deleted comment as its deleted line, and
   }
 });
 
+function resultsDrawn(view: { readonly container: HTMLElement }) {
+  return [...view.container.querySelectorAll("[data-verification-result]")].map((one) => [
+    one.getAttribute("data-node-id"),
+    one.hasAttribute("data-result-stands"),
+  ]);
+}
+
 test("a check draws its newest result, folds the rest behind their count, and marks the one that stands", async () => {
   const user = userEvent.setup();
   const busy = check({
@@ -820,12 +826,7 @@ test("a check draws its newest result, folds the rest behind their count, and ma
   });
   const view = drawBody([statementNode("r1", "The page draws it.", [checkNode(busy)])], [busy]);
   try {
-    const drawn = () =>
-      [...view.container.querySelectorAll("[data-verification-result]")].map((one) => [
-        one.getAttribute("data-node-id"),
-        one.hasAttribute("data-result-stands"),
-      ]);
-    expect(drawn()).toEqual([["newest", true]]);
+    expect(resultsDrawn(view)).toEqual([["newest", true]]);
     expect(
       view.container
         .querySelector("[data-result-stands]")
@@ -838,7 +839,7 @@ test("a check draws its newest result, folds the rest behind their count, and ma
     expect(earlier?.getAttribute("aria-expanded")).toBe("false");
     await user.click(earlier as Element);
     expect(earlier?.getAttribute("aria-expanded")).toBe("true");
-    expect(drawn()).toEqual([
+    expect(resultsDrawn(view)).toEqual([
       ["newest", true],
       ["middle", false],
       ["oldest", false],
@@ -847,6 +848,41 @@ test("a check draws its newest result, folds the rest behind their count, and ma
     view.unmount();
   }
 });
+
+test.each([
+  { folds: "the rest", line: `2 ${VERIFICATION_WORDS.earlier_many}`, older: ["oldest"] },
+  { folds: "nothing where no other is left", line: undefined, older: [] },
+])(
+  "a check that an earlier fail decides draws that fail beside its newest result and folds $folds",
+  ({ line, older }) => {
+    const failed = check({
+      block_id: "c-one",
+      pass_stands: { answer: "no" },
+      results: [
+        ...older.map((id) => result({ created_at: "2026-11-12T09:00:00Z", id })),
+        result({ created_at: "2026-11-13T09:00:00Z", failed: 1, id: "fail", verdict: "fail" }),
+        result({ commit_sha: OTHER_COMMIT, created_at: "2026-11-14T09:00:00Z", id: "newest" }),
+      ],
+    });
+    const view = drawBody(
+      [statementNode("r1", "The page draws it.", [checkNode(failed)])],
+      [failed]
+    );
+    try {
+      expect(resultsDrawn(view)).toEqual([
+        ["newest", false],
+        ["fail", true],
+      ]);
+      expect(
+        view.container
+          .querySelector("[data-verification-earlier]")
+          ?.textContent?.replace(/\s+/gu, " ")
+      ).toBe(line);
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 test("a check under a statement keeps the reader's focus and its open earlier results when its newest result changes", async () => {
   const user = userEvent.setup();
@@ -945,6 +981,12 @@ test("a chip draws the statements in one state alone, and pressing it again draw
       `${VERIFICATION_WORDS.states.not_met} 1`,
       `${VERIFICATION_WORDS.states.unknown} 0`,
     ]);
+    for (const chip of view.container.querySelectorAll("[data-verification-chip]")) {
+      expect(chip).toHaveAttribute("data-design-focus");
+      expect(chip).toHaveAttribute("data-palette", "page");
+      expect(chip).toHaveAttribute("data-page-chrome");
+      expect(chip.querySelector("[data-author-text]")?.textContent).toMatch(/^\d$/);
+    }
     const metChip = view.container.querySelector('[data-verification-chip="met"]');
     await user.click(metChip as Element);
     expect(
@@ -2461,9 +2503,9 @@ const MANY_RESULTS = check({
   text: "The zebra page draws the okapi column.",
 });
 
-function manyResultsRow(query: string) {
-  const statement = statementNode("r1", "The page draws it.", [checkNode(MANY_RESULTS)]);
-  const drawn = drawBody([statement], [MANY_RESULTS], { query });
+function manyResultsRow(query: string, many = MANY_RESULTS) {
+  const statement = statementNode("r1", "The page draws it.", [checkNode(many)]);
+  const drawn = drawBody([statement], [many], { query });
   try {
     return {
       line: textsOf(drawn, "[data-verification-earlier]"),
@@ -2492,6 +2534,21 @@ test("a query on a check's words and one earlier result's draws the check's newe
   expect(manyResultsRow("okapi"), "a query on the check's and a result's words drew less").toEqual(
     kept
   );
+});
+
+test("a query that finds a check's only earlier result draws it with no line of earlier results", () => {
+  const one = { ...MANY_RESULTS, results: (MANY_RESULTS.results ?? []).slice(0, 2) };
+  expect(manyResultsRow("", one)).toEqual({
+    ...MANY_RESULTS_ROW,
+    line: [`1 ${VERIFICATION_WORDS.earlier_one}`],
+    results: ["40 passed"],
+  });
+  expect(manyResultsRow("twice", one)).toEqual({
+    ...MANY_RESULTS_ROW,
+    line: [],
+    open: undefined,
+    results: ["40 passed", OKAPI_RESULT],
+  });
 });
 
 test("a query on a check's words alone draws the check's newest result and the whole count of its earlier results", () => {

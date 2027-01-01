@@ -11,6 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// RunMeaningVectorIndexBuild runs a pass and then waits a minute, until ctx ends. Each minute's
+// pass takes its own session under the meaning-vector build's key (MVECIDXB): a pass that finds
+// that key held, or store.MeaningGraphBuildsKey, builds nothing and logs "dispatch: another session
+// holds the meaning vector index build's advisory lock …" at INFO, since another process's pass or
+// a search index build holds the first key, and a graph build whose process has stopped holds the
+// second.
 func RunMeaningVectorIndexBuild(ctx context.Context, database *store.Store, budget store.GraphBuildBudget) {
 	runMeaningVectorIndexBuildOn(ctx, clock.Real(), database, budget)
 }
@@ -34,6 +40,8 @@ func runMeaningVectorIndexPass(ctx context.Context, database *store.Store, budge
 	case err == nil, ctx.Err() != nil:
 	case errors.Is(err, store.ErrMeaningVectorIndexBuildHeld):
 		slog.Info(meaningVectorIndexBuildHeldLine)
+	case errors.Is(err, store.ErrIndexBuildGaveWay):
+		slog.Info("dispatch: the meaning vector index build gave way to a migration; trying again at the next pass", "built", built)
 	case errors.Is(err, store.ErrIndexBuildDeferred):
 		slog.Info(meaningVectorIndexBuildDeferredLine, "why", err, "built", built)
 	default:
@@ -42,6 +50,6 @@ func runMeaningVectorIndexPass(ctx context.Context, database *store.Store, budge
 }
 
 const (
-	meaningVectorIndexBuildDeferredLine = "dispatch: the meaning vector index build waits for another session's index build; trying again at the next pass"
+	meaningVectorIndexBuildDeferredLine = "dispatch: the meaning vector index build waits; trying again at the next pass"
 	meaningVectorIndexBuildHeldLine     = "dispatch: another session holds the meaning vector index build's advisory lock (another process's meaning vector index build, or a search index build); trying again at the next pass"
 )

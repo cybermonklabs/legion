@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,8 +23,11 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
+// Commands that end and commands that start at one instant of the fake clock reach the meter in any order, so a load
+// counts towards the peaks only once the clock has moved past the instant that made it.
 type fitMeter struct {
 	mu                sync.Mutex
+	at                time.Time
 	commands          int
 	slots, peakSlots  int
 	heapGiB, peakHeap float64
@@ -34,8 +38,11 @@ type fitMeter struct {
 func (fm *fitMeter) add(slots int, gib float64) {
 	fm.mu.Lock()
 	defer fm.mu.Unlock()
+	if now := time.Now(); now.After(fm.at) {
+		fm.at = now
+		fm.peakSlots, fm.peakHeap = max(fm.peakSlots, fm.slots), max(fm.peakHeap, fm.heapGiB)
+	}
 	fm.slots, fm.heapGiB = fm.slots+slots, fm.heapGiB+gib
-	fm.peakSlots, fm.peakHeap = max(fm.peakSlots, fm.slots), max(fm.peakHeap, fm.heapGiB)
 }
 
 type meteredServer struct {
@@ -730,6 +737,76 @@ func TestFitMatchesRunnerOnAFakeClock(t *testing.T) {
 	}
 	if !foundRoleEpoch {
 		t.Error("the manifest has no deep role-epoch model")
+	}
+}
+
+func TestPublishOrderRootedFitMatchesRunnerOnAFakeClock(t *testing.T) {
+	const jobs = 4
+	models := fitModels(t)
+	i := slices.IndexFunc(models, func(m manifest.Model) bool { return m.ID == "publish-order" })
+	if i < 0 {
+		t.Fatal("the manifest has no publish-order model")
+	}
+	source := filepath.Join("..", "..", "..", "..")
+	root := t.TempDir()
+	// Bazel gives a test read-only sources, and copyPaths keeps their mode. The catalog's files are written over below.
+	copyIn := func(paths ...string) {
+		t.Helper()
+		if err := copyPaths(t.Context(), source, root, paths, copyMode{}); err != nil {
+			t.Fatal(err)
+		}
+		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			return os.Chmod(path, info.Mode().Perm()|0o200)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	copyIn(manifest.Path, models[i].Dir)
+	for _, test := range models[i].GoTests {
+		file(t, root, filepath.Join(test.Module, "go.mod"), "module example.com/catalogfit\n\ngo 1.27.5\n")
+	}
+	catalog, err := manifest.Load(t.Context(), root, "publish-order")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded := catalog.Models()
+	if len(loaded) != 1 || loaded[0].ID != "publish-order" {
+		t.Fatalf("named catalog contains %d models, want publish-order alone", len(loaded))
+	}
+	model := loaded[0]
+	families := fitTree(t, root, model)
+	var tests []string
+	for _, name := range model.Quint.Tests {
+		tests = append(tests, filepath.Join(model.Dir, name))
+	}
+	copyIn(tests...)
+	at := manifest.FitAt(model, "deep", "", manifest.HostedRunner, jobs)
+	if !at.Fits {
+		t.Fatalf("rooted publish-order FitAt = %+v, want a fit", at)
+	}
+	selected := fitSelect(t, root, model, "", jobs)
+	end, meter := fitRun(t, root, selected, families, jobs, fitRunOptions{syntheticGit: true})
+	t.Logf("rooted_catalog_fit model=%s jobs=%d at_minutes=%g at_fits=%t end_ns=%d commands=%d peak_slots=%d peak_heap_gib=%g at_heap_gib=%g",
+		model.ID, jobs, at.WorstMinutes, at.Fits, end.Nanoseconds(), meter.commands, meter.peakSlots, meter.peakHeap, at.HeapGiB)
+	if meter.commands == 0 || end <= 0 {
+		t.Fatal("the fake clock ran no bounded commands")
+	}
+	if end.Minutes() > at.WorstMinutes {
+		t.Errorf("runner ended at %s after rooted bound of %g minutes", end, at.WorstMinutes)
+	}
+	if want := manifest.PeakSlots(model, "deep", "", jobs); meter.peakSlots > want {
+		t.Errorf("runner used %d slots, above bound of %d", meter.peakSlots, want)
+	}
+	if meter.peakHeap > at.HeapGiB {
+		t.Errorf("runner used %g GiB of heaps, above bound of %g GiB", meter.peakHeap, at.HeapGiB)
 	}
 }
 

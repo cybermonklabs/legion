@@ -1,14 +1,24 @@
 import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
-import { existsSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import {
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
 import { join } from "node:path"
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { MOVED_BTW_REFUSAL, MOVED_COMMAND_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
 import { processRunning } from "@legion/test-fixtures/process-end"
 import { span } from "@legion/test-fixtures/wait"
 import { codexInboxDirectory, inboxContext, inboxDeliveries } from "../src/codex/codex-inbox"
 import { QUEUE_RUN_MAX_MS } from "../src/codex/codex-run-claims"
+import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { CODEX_COMMAND_REFUSAL } from "../src/codex/codex-user-turns"
 import { codexPhaseNewsDirectory } from "../src/legion/codex-phase-news"
 import {
@@ -295,7 +305,7 @@ test.each([
     let shown = queued
     if (again) {
       shown = await run.nextRun()
-      expect(shown.message).toBe(queued.message)
+      expect(shown.message).toBe(`${queued.message}\n${MAY_BE_A_REPEAT}`)
       shown.end()
     } else {
       await span(LOOKS_MS, NO_ANSWER_COMES)
@@ -393,7 +403,7 @@ test("the lines of an outage start no turn and leave no record, and a restart th
   queued.end()
   journal.append(...inputRows(queued.message, queued.clientId))
   await run.until("the message's answer", () => sent.answers().includes("done"))
-  expect(run.waiting()).toBe(2)
+  expect(run.waiting()).toBe(0)
 
   await run.kill()
   await run.start(journal)
@@ -439,6 +449,54 @@ test("a server that still looks for a row makes no removed state directory again
   expect(existsSync(run.state)).toBe(false)
 })
 
+test("a session with a damaged record file is told what to do, and makes a removed one again from the conversation", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  const shown = run.mail("evt-shown", "the build is green")
+  const sent = run.send(shown)
+  const queued = await run.nextRun()
+  queued.end()
+  journal.append(...inputRows(queued.message, queued.clientId))
+  await run.until("the message's answer", () => sent.answers().includes("done"))
+  await run.kill()
+  const file = codexHostRecordsFile(run.state, THREAD)
+  appendFileSync(file, "damaged\n")
+  const clock = run.clockThatJumps()
+
+  await run.start(journal, { preload: clock.preload })
+  expect(run.takesNoMail()).toBe(true)
+  clock.jump()
+  const told = await run.postToolUse()
+  expect(told).toContain(file)
+  expect(told).toContain("Repair it, or remove it")
+  expect(told).not.toContain("earlier Codex threads")
+
+  rmSync(file)
+  await run.until("the session to take mail again", run.subscribed)
+  expect(await run.relay(shown)).toBe("done")
+  expect(run.queuedRuns()).toBe(1)
+})
+
+test("the advice about a damaged record file waits for no prompt once the file is whole again", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  await run.kill()
+  const file = codexHostRecordsFile(run.state, THREAD)
+  const whole = readFileSync(file)
+  appendFileSync(file, "damaged\n")
+  const clock = run.clockThatJumps()
+  await run.start(journal, { preload: clock.preload })
+  clock.jump()
+  await run.until("the advice to wait for a hook", () => run.waiting() === 1)
+
+  writeFileSync(file, whole)
+  await run.until("the session to take mail again", run.subscribed)
+  expect(await run.relay(run.mail("evt-later", "the tag is cut"))).toBe("queued")
+  expect(run.waiting()).toBe(0)
+})
+
 test("a server ends with its terminal although a sync of its rollout never returns", async () => {
   const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
@@ -472,7 +530,7 @@ handles.sync = async function () {
   await run.end()
 })
 
-test("the lines of an outage during a turn go to the hook with the message behind them, and only the message is recorded", async () => {
+test("an outage during a turn leaves no notice in the hook, and only the message behind it is recorded", async () => {
   const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
   journal.append(turnStarted)
@@ -480,11 +538,10 @@ test("the lines of an outage during a turn go to the hook with the message behin
   await run.outage()
   const asked = run.person(FIRST_SEND, "Ship it.")
   const sent = run.send(asked)
-  await run.until("the message to wait behind the lines", () => run.waiting() === 3)
+  await run.until("the message to wait for the hook", () => run.waiting() === 1)
   const context = await run.postToolUse()
-  expect(context).toMatch(
-    /notice: Envoy inbound unavailable[\s\S]*notice: Envoy inbound restored[\s\S]*Ship it\.$/,
-  )
+  expect(context).toMatch(/Ship it\.$/)
+  expect(context).not.toMatch(/Envoy inbound unavailable/)
   journal.append(hookContextRow(context))
   await run.until("the message's answer", () => sent.answers().includes("done"))
 
@@ -646,6 +703,7 @@ test("a managed worker's message comes back uncounted while Dispatch refuses its
     expect(sent.answers()).toContain("refused:other")
   }
   expect(run.waiting()).toBe(0)
+  expect(run.timesLogged("went back to the listener")).toBe(1)
 
   run.dispatch.refusesTakes = undefined
   const sent = run.send({ ...asked, delivered: 5 })
@@ -1118,4 +1176,40 @@ test("a person's message whose accept is under way when an outage begins is queu
     sent.answers().includes("done"),
   )
   expect(run.queuedRuns()).toBe(1)
+})
+
+test("the count of held messages that Dispatch reads names an accepted message after it waited 10 s for the records, and is 0 once they answer", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  await run.until("the start's report", () => run.heldReports.length > 0)
+  const accepting = run.holdStep("accept")
+  const sent = run.send(run.person(FIRST_SEND, "Ship it."))
+  const accept = await accepting
+  const outage = run.recordOutage()
+  outage.begin()
+  await accept.answer()
+  const heldFrom = Date.now()
+  await run.until("the report of the held message", () =>
+    run.heldReports.some(({ count }) => count === 1),
+  )
+  const answeredAt = Date.now()
+  outage.end()
+  const queued = await run.nextRun()
+  queued.end()
+  journal.append(...inputRows(queued.message, queued.clientId))
+  await run.until("the message's answer once its record is written", () =>
+    sent.answers().includes("done"),
+  )
+  await run.until("the report that nothing is held", () => run.heldReports.at(-1)?.count === 0)
+  expect(run.heldReports.map(({ count, reason }) => ({ count, reason }))).toEqual([
+    { count: 0, reason: undefined },
+    { count: 1, reason: "record_unsaved" },
+    { count: 0, reason: undefined },
+  ])
+  const [, held, free] = run.heldReports
+  expect(held?.at).toBeGreaterThanOrEqual(heldFrom + 10_000)
+  expect(free?.at).toBeGreaterThanOrEqual(answeredAt)
+  expect(run.queuedRuns()).toBe(1)
+  expect(run.dispatch.accepts).toEqual([`${FIRST_SEND}#1`])
 })

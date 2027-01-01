@@ -4,6 +4,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
+import { KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -54,7 +55,6 @@ interface Sent {
 }
 
 interface Store {
-  client?: QueryClient;
   nodes: ConversationNode[];
   readonly sent: Sent[];
   held: Promise<void> | undefined;
@@ -68,6 +68,7 @@ interface Store {
   refuseDelete?: ApiError;
   refuseWrite?: ApiError;
   refuseReword?: Error;
+  refuseRead?: Error;
   rewordTries?: number;
   asks?: IssueAskRow[];
   comments?: Record<string, Comment>;
@@ -115,15 +116,18 @@ function write(store: Store, body: Sent["body"]): { readonly id: string } {
 async function withTree(
   store: Store,
   body: (tree: {
+    readonly client: QueryClient;
     readonly readAt: () => number | undefined;
     readonly row: (id: string) => HTMLElement;
     readonly user: ReturnType<typeof userEvent.setup>;
   }) => Promise<void>
 ): Promise<void> {
   const client = new DispatchQueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    defaultOptions: {
+      mutations: { retry: false },
+      queries: { retry: false, retryDelay: 0 },
+    },
   });
-  store.client = client;
   answerRequests(
     http.get("/api/v1/issues/:key/asks", () =>
       Response.json(store.asks ?? sampleAsks(store.nodes))
@@ -135,8 +139,8 @@ async function withTree(
         : Response.json({ comment, replaced_session: null, replies: [] });
     }),
     http.get("/api/v1/issues/:key/collaborators", () => Response.json([])),
-    http.get("/api/v1/users", () => Response.json([])),
-    http.get("/api/v1/projects/:project/architecture", () =>
+    http.get("/api/v2/users", () => Response.json({ items: [], limit: 200, offset: 0, total: 0 })),
+    http.get("/api/v2/projects/:project/architecture", () =>
       Response.json({ components: [], edges: [] })
     ),
     http.get("/api/v1/asks/:id", ({ params }) => {
@@ -150,6 +154,7 @@ async function withTree(
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
     await store.heldRead;
+    if (store.refuseRead !== undefined) throw store.refuseRead;
     return conversationPage(store.nodes);
   }) as never);
   const send = spyOn(api, "send").mockImplementation((async (request: {
@@ -245,7 +250,7 @@ async function withTree(
   try {
     await waitFor(() => expect(view.container.querySelector("[role=tree]")).not.toBeNull());
     const readAt = () => client.getQueryState(conversationTreeKey(KEY))?.dataUpdatedAt;
-    await body({ readAt, row, user });
+    await body({ client, readAt, row, user });
   } finally {
     view.unmount();
     get.mockRestore();
@@ -537,8 +542,7 @@ test("of two edits of a post the second goes out only after the first is answere
   });
 });
 
-function pressAtAnswer({ client }: Store, row: () => HTMLElement): void {
-  if (client === undefined) throw new Error("no tree is drawn");
+function pressAtAnswer(client: QueryClient, row: () => HTMLElement): void {
   const stop = client.getQueryCache().subscribe((event) => {
     if (event.type !== "updated" || event.action.type !== "invalidate") return;
     stop();
@@ -550,7 +554,7 @@ test("a field opened the moment its save is answered, before the page draws that
   const id = `comment/${IDS.post}`;
   const answer = Promise.withResolvers<void>();
   const store: Store = { held: answer.promise, nodes: nodesWithMyQuestion(), sent: [] };
-  await withTree(store, async ({ row, user }) => {
+  await withTree(store, async ({ client, row, user }) => {
     const field = () =>
       within(row(id)).getByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel });
     act(() => row(id).focus());
@@ -560,7 +564,7 @@ test("a field opened the moment its save is answered, before the page draws that
     const first = field().value;
     await user.keyboard("{Escape}");
     await waitFor(() => expect(store.rewordTries).toBe(1));
-    pressAtAnswer(store, () => row(id));
+    pressAtAnswer(client, () => row(id));
     act(() => answer.resolve());
     await waitFor(() => expect(field().value).toBe(first));
     await user.type(field(), " Second.");
@@ -1006,7 +1010,13 @@ test("a change that an act makes in the page's own copy of the tree does not cou
       within(row(proposed)).queryAllByRole("button", { name: TREE_WORDS.acts.reject })[0];
     await user.click(reject() ?? row(proposed));
     await waitFor(() => expect(store.sent).toHaveLength(1));
-    await waitFor(() => expect(row(proposed).textContent).toContain("rejected"));
+    await waitFor(() =>
+      expect(
+        row(proposed)
+          .querySelector("[data-tree-label] [data-node-state]")
+          ?.getAttribute("data-node-state")
+      ).toBe("rejected")
+    );
     expect(readAt(), "the page's own change passed for a read").toBe(first);
     await act(async () => answer.resolve());
     await waitFor(() => expect(readAt()).toBeGreaterThan(first ?? 0));
@@ -1465,6 +1475,35 @@ test("the Enter that picks the kind of a new row stays in its words, and the Ent
   });
 });
 
+test("an Enter an input method sends while a person composes in Fails when leaves the row open, and a plain Enter leaves it", async () => {
+  const store: Store = { held: undefined, nodes: nodesWithBareCheck(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    const rule = row(`requirement/${IDS.r3}`);
+    act(() => rule.focus());
+    await waitFor(() => expect(rule.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("{Enter}");
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-tree-line]");
+      if (found === null) throw new Error("Enter opened no row");
+      return found;
+    });
+    await user.keyboard("#check ");
+    await waitFor(() => expect(line.getAttribute("data-tree-kind")).toBe("check"));
+    const fails = line.querySelector<HTMLTextAreaElement>("[data-tree-negative]");
+    if (fails === null) throw new Error("the check line offers no Fails when field");
+    await user.keyboard("{Enter}The map holds every row.{Enter}");
+    expect(document.activeElement).toBe(fails);
+    await user.keyboard("A row is left out");
+
+    pressInputMethodKey(fails, "Enter", KEY_CODE_229);
+    expect(document.activeElement, "the composing Enter kept the caret in Fails when").toBe(fails);
+    expect(fails.isConnected, "the composing Enter left the row open").toBe(true);
+
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(document.activeElement).not.toBe(fails));
+  });
+});
+
 test("a row opened under a requirement that holds a check opens after the check, and is sent to stand there", async () => {
   const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
   await withTree(store, async ({ row, user }) => {
@@ -1607,6 +1646,35 @@ test("the menu of a post offers Write beside it with Enter, and Write under it w
   });
 });
 
+test("a read of the tree that fails while the person types the first line of an empty issue keeps the field, its words and the focus", async () => {
+  const store: Store = { held: undefined, nodes: [], sent: [] };
+  await withTree(store, async ({ client, user }) => {
+    const tree = screen.getByRole("tree", { name: TREE_WORDS.treeLabel });
+    const field = await waitFor(() => {
+      const found = within(tree).getByRole<HTMLTextAreaElement>("textbox", {
+        name: TREE_WORDS.fieldLabel,
+      });
+      expect(document.activeElement).toBe(found);
+      return found;
+    });
+    await user.keyboard("The first words of the issue");
+    store.refuseRead = new Error("the tree read failed");
+    await act(async () => {
+      await client.refetchQueries({ queryKey: conversationTreeKey(KEY) });
+    });
+    expect(client.getQueryState(conversationTreeKey(KEY))?.status, "the read did not fail").toBe(
+      "error"
+    );
+    expect(
+      screen.queryByText(TREE_WORDS.failed),
+      "the tree gave its place to the error"
+    ).toBeNull();
+    expect(field.isConnected, "the field left the page").toBe(true);
+    expect(field.value).toBe("The first words of the issue");
+    expect(document.activeElement, "the field lost the focus").toBe(field);
+  });
+});
+
 test("in a zoom, Enter on the post that is open writes under it, its menu offers no Write beside it, and Shift+Tab keeps a new row and a row that stands right under it in sight", async () => {
   const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
   await withTree(store, async ({ row, user }) => {
@@ -1640,5 +1708,116 @@ test("in a zoom, Enter on the post that is open writes under it, its menu offers
     await waitFor(() => expect(row(reply).textContent).toContain(TREE_WORDS.reports.topLevel));
     expect(levelOf(row(reply))).toBe(2);
     expect(store.sent).toHaveLength(1);
+  });
+});
+
+test("Tab on a new row right below a question that waits for its answer leaves the row beside the question; it is stored there and stands there after a load", async () => {
+  const waiting = treeNode({ id: IDS.q2, kind: "ask", text: "How wide should the map be?" });
+  const inThread = treeNode(
+    { id: IDS.reply2, kind: "comment", text: "As wide as a list." },
+    waiting
+  );
+  const store: Store = { held: undefined, nodes: [waiting, inThread], sent: [] };
+  const question = `ask/${IDS.q2}`;
+  const written = "comment/c-new-0";
+  await withTree(store, async ({ row, user }) => {
+    const line = await lineFrom(row(`comment/${IDS.reply2}`), user);
+    await user.keyboard("{Shift>}{Tab}{/Shift}{Shift>}{Tab}{/Shift}");
+    await waitFor(() => expect(levelOf(line)).toBe(levelOf(row(question))));
+    await user.keyboard("{Tab}");
+    expect(levelOf(line), "Tab puts no row under a question that waits").toBe(
+      levelOf(row(question))
+    );
+    await user.keyboard("Beside the question.{Escape}");
+    await waitFor(() => expect(store.sent).toHaveLength(1));
+    expect(store.sent[0]?.body).toMatchObject({
+      after: `dispatch://${KEY}/ask/${IDS.q2}`,
+      under: `dispatch://${KEY}`,
+    });
+    await waitFor(() => expect(drawnRows()).toContain(written));
+    expect(row(written).getAttribute("data-tree-parent")).toBeNull();
+  });
+  await withTree(store, async ({ row }) => {
+    expect(drawnRows()).toEqual([question, `comment/${IDS.reply2}`, written]);
+    expect(levelOf(row(written))).toBe(levelOf(row(question)));
+    expect(row(written).getAttribute("data-tree-parent")).toBeNull();
+  });
+});
+
+const blankLine = () => document.querySelector<HTMLElement>("[data-tree-blank]");
+
+test("a press on the blank line under the tree, while a new post is being written, sends that post at once and puts the caret in a new post at the end of the tree", async () => {
+  const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    await openLineUnder(row(POST), user);
+    await user.keyboard("A post left for the blank line.");
+    const written = document.querySelector("[data-tree-line]");
+    const blank = blankLine();
+    if (blank === null) throw new Error("the tree draws no blank line under a post with words");
+    await user.click(blank);
+    await waitFor(() =>
+      expect(store.sent.map((sent) => sent.body.body)).toEqual(["A post left for the blank line."])
+    );
+    const lines = [...document.querySelectorAll<HTMLElement>("[data-tree-line]")];
+    const opened = lines.find((line) => line !== written);
+    if (opened === undefined) throw new Error("the blank line opened no row");
+    expect(drawnRows().at(-1)).toBe(opened.getAttribute("data-tree-row") ?? "");
+    expect(levelOf(opened)).toBe(1);
+    expect(document.activeElement).toBe(
+      within(opened).getByRole("textbox", { name: TREE_WORDS.fieldLabel })
+    );
+    expect(blankLine(), "the empty row stands where the blank line stood").toBeNull();
+  });
+});
+
+test("in a zoom the blank line stands at the level of the zoomed row's children and writes a post after the last of them", async () => {
+  const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    await pressMenu(row(Q1), "zoom", user);
+    await waitFor(() => expect(levelOf(row(Q1))).toBe(1));
+    const holder = levelOf(row(ANSWER));
+    const blank = await waitFor(() => {
+      const found = blankLine();
+      if (found === null) throw new Error("the zoom draws no blank line");
+      return found;
+    });
+    expect(blank.style.paddingLeft, "the blank line stands as deep as the answer's rows").toContain(
+      `min(${holder},`
+    );
+    await user.click(blank);
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-tree-line]");
+      if (found === null) throw new Error("the blank line opened no row");
+      return found;
+    });
+    expect(levelOf(line)).toBe(holder + 1);
+    expect(drawnRows().at(-1)).toBe(line.getAttribute("data-tree-row") ?? "");
+    await user.keyboard("A post at the end of the zoom.{Escape}");
+    await waitFor(() => expect(store.sent).toHaveLength(1));
+    expect(store.sent[0]?.body).toMatchObject({
+      body: "A post at the end of the zoom.",
+      under: Q1_ADDRESS,
+    });
+    await waitFor(() => expect(drawnRows().at(-1)).toBe("comment/c-new-0"));
+  });
+});
+
+test("an empty row opened under the last row of the tree keeps the blank line away, so no two empty lines stand one over the other", async () => {
+  const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    const last = drawnRows().at(-1) ?? "";
+    expect(blankLine(), "a tree with rows draws the blank line").not.toBeNull();
+    await pressMenu(row(last), "write", user);
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-tree-line]");
+      if (found === null) throw new Error("Write under it opened no row");
+      return found;
+    });
+    expect(line.getAttribute("data-tree-parent")).toBe(last);
+    expect(blankLine(), "an empty row and the blank line stand together").toBeNull();
+    await user.keyboard("W");
+    await waitFor(() =>
+      expect(blankLine(), "a row with words brings the blank line back").not.toBeNull()
+    );
   });
 });

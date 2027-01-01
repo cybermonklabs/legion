@@ -82,17 +82,14 @@ func startBackfill(t *testing.T, database *store.Store) (uint32, <-chan backfill
 
 func startRun(t *testing.T, database *store.Store, run backfillRun) (uint32, <-chan backfillAnswer) {
 	t.Helper()
-	backfiller := storetest.SingleConnection(t, database)
-	var pid uint32
-	if err := backfiller.Pool.QueryRow(context.Background(), `select pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatalf("read the backfill's backend: %v", err)
-	}
+	const application = "backfill-under-test"
+	backfiller := storetest.SingleConnectionNamed(t, database, application)
 	answered := make(chan backfillAnswer, 1)
 	go func() {
 		report, err := run(context.Background(), backfiller)
 		answered <- backfillAnswer{report, err}
 	}()
-	return pid, answered
+	return storetest.LockWaitingBackend(t, database, application, answered), answered
 }
 
 func awaitBackfill(t *testing.T, answered <-chan backfillAnswer) BackfillReport {
@@ -173,7 +170,7 @@ func TestTheBackfillWritesNoNodeForABlockAVersionDeletedWhileItWaited(t *testing
 		        where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = 'artifact' and to_id = $4 and asserted),
 		       d.node_kind, d.node_address
 		from document_blocks d where d.artifact_id = $5::uuid and d.block_id = 'kept'
-	`, refs.BlockNodeKind, kept, refs.TupleInDocument, document.refKey, document.artifactID).Scan(
+	`, refs.BlockNodeKind, kept, graphstore.TupleInDocument, document.refKey, document.artifactID).Scan(
 		&state, &memberships, &nodeKind, &nodeAddress); err != nil {
 		t.Fatalf("read what the store holds of %s: %v", kept, err)
 	}
@@ -269,7 +266,7 @@ func TestTheBackfillStatesNoMentionAVersionDeletedWhileItWaited(t *testing.T) {
 		}
 	}
 	if err := graphstore.Write(ctx, holder, nil, []graphstore.Tuple{{
-		FromKind: refs.BlockNodeKind, FromID: block, Kind: "mentions", ToKind: "issue", ToID: "CORE-1",
+		FromKind: refs.BlockNodeKind, FromID: block, Kind: graphstore.LinkMentions, ToKind: "issue", ToID: "CORE-1",
 		At: time.Now(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent, Asserted: false,
 	}}); err != nil {
 		t.Fatalf("the version write could not retract the mention it dropped: %v", err)

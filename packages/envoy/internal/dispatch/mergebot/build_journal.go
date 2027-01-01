@@ -2,11 +2,14 @@ package mergebot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
 
 // The kinds of the build-service tester's journal events. The journal is append-only: each event
@@ -20,16 +23,19 @@ const (
 	// BuildJobUnknown is a create whose outcome is unknown. A Job of that name and token is not
 	// Dispatch's, so its run has no result, and Dispatch never deletes it.
 	BuildJobUnknown = "job_create_unknown"
-	// BuildJobAdmitted records the manager Workload's admission time.
+	// BuildJobAdmitted records the manager Workload's admission time and worker.
 	BuildJobAdmitted = "job_admitted"
-	// BuildJobWorker is a historical worker Job observation.
+	// BuildJobWorker binds the name and UID of the worker's copy of the Job.
 	BuildJobWorker = "job_worker"
-	// BuildPodSeen is a historical worker Pod observation.
+	// BuildPodSeen is Dispatch's witness of a worker Job's pod, including its name, UID and owner.
 	BuildPodSeen = "pod_seen"
-	// BuildPodEnd is a historical worker Pod termination observation.
+	// BuildPodEnd records a worker pod's phase and container ends before cleanup.
 	BuildPodEnd = "pod_end"
 	// BuildJobLost says why a Job has no result.
 	BuildJobLost = "job_lost"
+	// BuildJobRefused says why Dispatch refused a Job that the manager placed on a cluster that is
+	// not one of its workers. The run has no result, as for a lost Job.
+	BuildJobRefused = "job_refused"
 	// BuildJobDeleted records a delete that Dispatch sent, with the UID of its precondition.
 	BuildJobDeleted = "job_deleted"
 	// BuildRefusal is a delete or cancel that Dispatch refused because the Job is not its own.
@@ -41,6 +47,12 @@ const (
 	BuildEvidence   = "evidence"
 	BuildMainIntent = "main_intent"
 )
+
+// BuildEventKinds is every kind the journal stores, which its column's check lists.
+var BuildEventKinds = []string{
+	BuildJobIntent, BuildJobCreated, BuildJobUnknown, BuildJobAdmitted, BuildJobWorker,
+	BuildPodSeen, BuildPodEnd, BuildJobLost, BuildJobRefused, BuildJobDeleted, BuildRefusal, BuildResult, BuildEvidence, BuildMainIntent,
+}
 
 // BuildObjectRef is one object of a Job's manifest.
 type BuildObjectRef struct {
@@ -85,10 +97,12 @@ type BuildEvent struct {
 	Part                int               `json:",omitempty"`
 	Arch                string            `json:",omitempty"`
 	UID                 string            `json:",omitempty"`
+	OneShot             *bool             `json:"one_shot,omitempty"`
 	Worker              string            `json:",omitempty"`
 	Pod                 *BuildPod         `json:",omitempty"`
 	Reason              string            `json:",omitempty"`
 	Result              string            `json:",omitempty"`
+	Bound               bool              `json:"bound,omitempty"`
 	Labels              map[string]string `json:",omitempty"`
 	Digest              string            `json:",omitempty"`
 	Objects             []BuildObjectRef  `json:",omitempty"`
@@ -107,6 +121,23 @@ type BuildEvent struct {
 	MainFailureWritten bool   `json:",omitempty"`
 }
 
+// ReplayableResult reports whether the event can supply a result for a new decision.
+func (e BuildEvent) ReplayableResult() bool {
+	return e.Kind == BuildResult && (e.Bound || e.Result != "passed" && e.Result != "failed")
+}
+
+// MarshalJSON writes the event as the journal keeps it. The journal is PostgreSQL jsonb, which
+// holds no U+0000, and a container's termination message or a test's log can carry one, so each NUL
+// in the event's text is written as U+FFFD (nuljson.WithoutNul).
+func (e BuildEvent) MarshalJSON() ([]byte, error) {
+	type fields BuildEvent
+	encoded, err := json.Marshal(fields(e))
+	if err != nil {
+		return nil, err
+	}
+	return nuljson.WithoutNul(encoded), nil
+}
+
 var ErrBuildJobIntentExists = errors.New("the plan or part already has a build job intent")
 
 // BuildJournal is the build-service tester's journal.
@@ -115,6 +146,7 @@ type BuildJournal interface {
 	BuildEvents(ctx context.Context, repo string, staging uuid.UUID, push int) ([]BuildEvent, error)
 	BuildJobEvents(ctx context.Context, repo, name string) ([]BuildEvent, error)
 	RecordBuildCause(ctx context.Context, e BuildEvent) (Cause, error)
+	UnfinishedBuildIntents(ctx context.Context) ([]BuildEvent, error)
 }
 
 type buildJobState struct {
@@ -122,12 +154,21 @@ type buildJobState struct {
 	part                             int
 	created                          bool
 	uid                              string
+	oneShot                          *bool
 	unknown                          bool
 	createdAt                        time.Time
 	admitted                         bool
 	admittedAt                       time.Time
+	worker                           string
+	workerJobs                       map[string]map[string]string
+	workerPods                       map[string][]buildObservedPod
 	lost                             string
 	deleted                          bool
+}
+
+type buildObservedPod struct {
+	BuildPod
+	ended bool
 }
 
 type buildRunState struct {
@@ -176,16 +217,44 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 			j.token, j.role, j.part, j.arch = e.Token, e.Role, e.Part, e.Arch
 		case BuildJobCreated:
 			j.created, j.jobName, j.uid, j.createdAt = true, e.Name, e.UID, e.At
+			j.oneShot = e.OneShot
 		case BuildJobUnknown:
 			j.unknown = true
 		case BuildJobAdmitted:
-			j.admitted, j.admittedAt = true, e.At
-		case BuildJobLost:
+			j.admitted, j.admittedAt, j.worker = true, e.At, e.Worker
+		case BuildJobWorker:
+			if j.workerJobs == nil {
+				j.workerJobs = make(map[string]map[string]string)
+			}
+			if j.workerJobs[e.Worker] == nil {
+				j.workerJobs[e.Worker] = make(map[string]string)
+			}
+			j.workerJobs[e.Worker][e.UID] = e.Name
+		case BuildPodSeen, BuildPodEnd:
+			if e.Pod == nil {
+				continue
+			}
+			if j.workerPods == nil {
+				j.workerPods = make(map[string][]buildObservedPod)
+			}
+			pod := buildObservedPod{BuildPod: *e.Pod, ended: e.Kind == BuildPodEnd}
+			pods := j.workerPods[e.Worker]
+			index := slices.IndexFunc(pods, func(p buildObservedPod) bool { return p.UID == pod.UID })
+			if index < 0 {
+				j.workerPods[e.Worker] = append(pods, pod)
+			} else if !pods[index].ended || pod.ended {
+				pods[index] = pod
+			}
+		case BuildJobLost, BuildJobRefused:
 			if j.lost == "" {
 				j.lost = e.Reason
 			}
 			if r.lost == "" {
-				r.lost = fmt.Sprintf("job %s is lost: %s", e.Job, e.Reason)
+				verdict := "lost"
+				if e.Kind == BuildJobRefused {
+					verdict = "refused"
+				}
+				r.lost = fmt.Sprintf("job %s is %s: %s", e.Job, verdict, e.Reason)
 				r.lostAt = e.At
 			}
 		case BuildJobDeleted:

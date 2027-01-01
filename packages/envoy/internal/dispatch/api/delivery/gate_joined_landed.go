@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -104,16 +105,18 @@ func (g *GateReader) settleLandedJoinedTask(ctx context.Context, prior *workflow
 	if err != nil {
 		return err
 	}
-	err = g.recordLandedTaskCarry(ctx, prior, pull, source, tree, nil)
-	var live *joinedLiveVerification
-	if !errors.As(err, &live) {
-		return err
-	}
-	live.checks, err = core.LiveCheckBlocks(ctx, g.S.Deps.Store.Pool, g.S.Deps.Docs, live.artifact, nil)
-	if err != nil {
-		return err
-	}
-	return g.recordLandedTaskCarry(ctx, prior, pull, source, tree, live)
+	return UnderBackgroundWriteSchema(ctx, func(ctx context.Context) error {
+		err := g.recordLandedTaskCarry(ctx, prior, pull, source, tree, nil)
+		var live *joinedLiveVerification
+		if !errors.As(err, &live) {
+			return err
+		}
+		live.checks, err = checkkit.LiveCheckBlocks(ctx, g.S.Deps.Store.Pool, g.S.Deps.Docs, live.artifact, nil)
+		if err != nil {
+			return err
+		}
+		return g.recordLandedTaskCarry(ctx, prior, pull, source, tree, live)
+	})
 }
 
 func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull, source *workflowstore.TaskAttempt, tree string, live *joinedLiveVerification) error {
@@ -151,7 +154,7 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 			) factual on factual.seq is not null
 			left join lateral (
 				select min(e.seq) - 1 as sequence
-				from events e
+				from event_delivery e
 				where a.verification_basis is null and e.issue_key = $1 and e.type = $10
 				  and e.actor = '{"kind":"system","id":"dispatch"}'::jsonb and e.payload->>'task' = $11
 				  and e.seq < factual.seq and e.created_at between a.approved_at and a.confirmed_at
@@ -226,7 +229,7 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 func (g *GateReader) withdrawJoinedCarry(ctx context.Context, tx pgx.Tx, held *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull, base string, source *workflowstore.TaskAttempt) error {
 	changed, err := tx.Exec(ctx, `
 		update workflow_task_carried_heads c
-		set joined_withdrawn = true, joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp())
+		set joined_withdrawn = true, carry_kept = false, joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp())
 		where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3
 		  and c.base_ref = $4 and c.head_sha = $5 and c.base_sha = $6
 		  and not c.joined_withdrawn and c.landed_sha is null
@@ -242,4 +245,17 @@ func (g *GateReader) withdrawJoinedCarry(ctx context.Context, tx pgx.Tx, held *w
 		return tx.Commit(ctx)
 	}
 	return g.publishTaskCarry(ctx, tx, held, source.Task)
+}
+
+func withdrawJoinedApprovalKeepingCarry(ctx context.Context, tx pgx.Tx, issue, repo string, number int, baseRef, base, head, receipt string) (bool, error) {
+	changed, err := tx.Exec(ctx, `
+		update workflow_task_carried_heads c
+		set joined_scopes = null, joined_withdrawn = c.base_sha <> $5,
+		    carry_kept = c.carry_kept or c.base_sha = $5,
+		    joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp())
+		where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3 and c.base_ref = $4
+		  and c.head_sha = $6 and c.receipt_id = $7::uuid and c.landed_sha is null
+		  and (c.joined_scopes is not null or c.base_sha = $5 and not c.joined_withdrawn and not c.carry_kept)`,
+		issue, repo, number, baseRef, base, head, receipt)
+	return err == nil && changed.RowsAffected() != 0, err
 }

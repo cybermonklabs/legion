@@ -791,6 +791,7 @@ func productionLayout() *layout {
 	projects := groupedProjects(productionSizes)
 	l, roles, largest := groupedLayout("production", projects, productionGroups, "priority-", productionSwapEvery)
 	l.corpus.Profile = Production.String()
+	l.derivedInBatches = true
 	for _, p := range projects {
 		switch {
 		case p.issues == 2243 && l.corpus.ProjectOf2243 == "":
@@ -826,6 +827,7 @@ func tenthLayout() *layout {
 	sizes := append([]int{tenthLargest}, apportion(tenthIssues-tenthLargest, productionSizes[1:])...)
 	l, roles, largest := groupedLayout("tenth", groupedProjects(sizes), scaleGroups(tenthIssues, tenthTrees), "priority-", productionSwapEvery)
 	l.corpus.Profile = Tenth.String()
+	l.derivedInBatches = true
 	l.nameTrees(roles, largest)
 	return l
 }
@@ -911,8 +913,10 @@ func (l *layout) nameTrees(roles map[string][]int, largest []int) {
 }
 
 const (
-	accessTreeIssues = 900
-	accessChainDepth = 32
+	accessTreeIssues      = 900
+	smallAccessTreeIssues = 400
+	tinyAccessTreeIssues  = 90
+	accessChainDepth      = 32
 )
 
 const (
@@ -932,11 +936,11 @@ const (
 	accessStatingChildPriority = int16(1)
 )
 
-func accessTreeLayout() *layout {
+func accessTreeLayout(profile Profile, issues int) *layout {
 	projects := []project{{key: "PA", defaultRepo: "example-org/pa"}, {key: "PB"}}
 	b := &builder{projects: projects}
 	numbers := make([]int, len(projects))
-	for position := 0; position <= accessTreeIssues; position++ {
+	for position := 0; position <= issues; position++ {
 		parent, depth := -1, 0
 		if position > 0 {
 			parent = (position - 1) / 3
@@ -978,7 +982,7 @@ func accessTreeLayout() *layout {
 		b.order = append(b.order, index)
 		b.issues[index].open = spread(index, open, len(b.issues))
 	}
-	const eventless = 899
+	eventless := issues - 2
 	b.issues[eventless].eventless = true
 	l, _ := b.finish([]priority{
 		{id: "access-01", title: "Priority 01 of the access-tree corpus", roots: []int{accessAboveHidden, accessPriorityTop, restatingChild}},
@@ -1000,7 +1004,7 @@ func accessTreeLayout() *layout {
 	}
 	l.access = &access{project: "PB", owner: Login(0), member: Login(1), outsider: Login(2)}
 	l.corpus = Corpus{
-		Profile:              AccessTree.String(),
+		Profile:              profile.String(),
 		LargestProject:       "PA",
 		Root:                 l.issues[0].key,
 		DeepTree:             l.issues[0].key,
@@ -1018,7 +1022,7 @@ func accessTreeLayout() *layout {
 		StatingChild:         l.issues[statingChild].key,
 		BelowStatingChild:    l.issues[belowStatingChild].key,
 		RestatingChild:       l.issues[restatingChild].key,
-		Leaf:                 l.issues[364].key,
+		Leaf:                 l.issues[min(364, issues-1)].key,
 		ChainTop:             l.issues[chainTop].key,
 		ChainEnd:             l.issues[chainTop+accessChainDepth].key,
 		Eventless:            l.issues[eventless].key,

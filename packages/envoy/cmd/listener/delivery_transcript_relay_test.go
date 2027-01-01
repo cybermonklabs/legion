@@ -13,7 +13,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -197,7 +196,7 @@ func newTranscriptRedelivery(t *testing.T, in *transcriptInput, session string, 
 	rig := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, delivery, nil, nil), url, relayPauseFirst, relayPauseMax, nil)
 	rig.relays.receiptWait = math.MaxInt64
 	rig.relays.delivery.consumers.SetAckWait(transcriptAckWait)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	standIn := startSessionStandIn(t, rig.url, session, answerDone)
 	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
 	(&outcomeRig{relayRig: rig}).awaitStarted(t, session)
@@ -323,17 +322,15 @@ func TestDeliveryTranscriptServerRedelivery(t *testing.T) {
 			rig.relays.privateWithheld = newPrivateWithheldCounter(metrics.New())
 			rig.subscribe(t, consumerRegistration(session, "epoch-1", "notifications.github.acme.widgets.ci.>"))
 			_, deleted := storeAs(t, rig.relayRig, session, "done-")
-			if _, err := rig.harness.client.JS().AddStream(&natsgo.StreamConfig{Name: cievidence.CopiesStream, Subjects: []string{"envoy.ci.copies.>"}}); err != nil {
-				t.Fatalf("make the stream that holds no CI copy: %v", err)
-			}
 			copyGone, _ := expiryCIMail(t)
+			copyGone.SourceEventID = "another-delivery"
 			storeData(t, rig.relayRig, copyGone.Topic, marshalListenerEnvelope(t, copyGone))
 			_, left := storeAs(t, rig.relayRig, session, "done-")
 			if err := rig.harness.client.JS().DeleteMsg(bus.Stream, deleted); err != nil {
 				t.Fatalf("delete the stored message at %d: %v", deleted, err)
 			}
 			requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, session, deleted-1)), true)
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			redelivered, ok := transcriptRedelivered(t, in, standIn, session, left, false)
 			if !ok {
 				return

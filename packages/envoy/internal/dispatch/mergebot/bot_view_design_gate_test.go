@@ -21,6 +21,10 @@ func (designGateReads) IsLegionPR(context.Context, string, string, int, string) 
 	return true, nil
 }
 
+func (designGateReads) TaskDesignReady(context.Context, string) (bool, bool, error) {
+	return false, false, nil
+}
+
 func (s designGateReads) DesignGate(context.Context, string) (*bool, bool, bool, error) {
 	if s.err != nil {
 		return nil, false, false, s.err
@@ -49,12 +53,12 @@ func TestMergeBotWouldTakeAnswersUnreadWhereTheDesignGateReadFails(t *testing.T)
 			t.Parallel()
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, Stagings: row.gate,
 				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
-					return mergebot.IssueResults{Read: true}, nil
+					return acceptedIssueResults(), nil
 				}}
 			pr := readyPull(1, 1)
 			s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA, RequiredChecks: botRequired,
 				PullRequests: []mergewindow.PullRequest{pr}}
-			got := mergebot.View{Bot: bot}.WouldTake(t.Context(), s, pr)
+			got := mergebot.View{Bot: bot}.WouldTake(t.Context(), s, pr, s.BaseSHA)
 			if got.Take != row.take || (got.Unread != "") != row.unread || row.unread && !strings.Contains(got.Unread, "#1") {
 				t.Fatalf("WouldTake answers %+v; want take %t, unread %t naming #1", got, row.take, row.unread)
 			}
@@ -87,7 +91,7 @@ func TestMergeBotWouldTakeDefersStagingTargetChecksUnderTheBuildTester(t *testin
 			t.Parallel()
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, NewStagingTester: row.tester, BuildTester: &mergebot.BuildTester{},
 				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
-					return mergebot.IssueResults{Read: true, Failing: slices.Clone(row.failing),
+					return mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, Failing: slices.Clone(row.failing),
 						GroupTargets: []mergebot.GroupTargetCheck{{ID: "staging-test", Target: "//pkg:test"}}}, nil
 				}}
 			if row.absent {
@@ -96,7 +100,7 @@ func TestMergeBotWouldTakeDefersStagingTargetChecksUnderTheBuildTester(t *testin
 			pr := readyPull(1, 1)
 			s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA, RequiredChecks: botRequired,
 				PullRequests: []mergewindow.PullRequest{pr}}
-			got := mergebot.View{Bot: bot}.WouldTake(t.Context(), s, pr)
+			got := mergebot.View{Bot: bot}.WouldTake(t.Context(), s, pr, s.BaseSHA)
 			if got.Take != row.take || (got.Unread != "") != row.unread || got.ResultsUnread != row.unread {
 				t.Fatalf("WouldTake answers %+v; want take %t, unread %t", got, row.take, row.unread)
 			}

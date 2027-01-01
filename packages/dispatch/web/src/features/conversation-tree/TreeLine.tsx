@@ -2,20 +2,13 @@ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button } from "@legion/design/ui";
 import { type KeyboardEvent, memo, type ReactNode, useLayoutEffect, useRef } from "react";
 
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { bgTransparent, lineBoxFlush } from "../../theme/classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import type { RefPickerDoor, RefPickerRow } from "../refs/ref-picker";
-import {
-  BULLET,
-  depthStyle,
-  HERE_MARK,
-  MARGIN_COLOUR,
-  marginWord,
-  ROW_ATTRIBUTE,
-  ROW_SPACE,
-  rowDomId,
-  SELECTED_FILL,
-} from "./TreeRow";
+import { ROW_ATTRIBUTE } from "./row-name";
+import { BULLET, depthStyle, ROW_GRID, ROW_SPACE, rowDomId, SELECTED_FILL } from "./TreeRow";
+import { TreeLineLabel } from "./TreeRowLabel";
 import {
   holdsNoWords,
   kindsTyped,
@@ -23,6 +16,7 @@ import {
   type LineKind,
   saysNeedsFailsWhen,
 } from "./tree-lines";
+import { type PointMark, pointLook } from "./tree-point";
 import { TREE_WORDS } from "./tree-words";
 
 const WRITING = dispatchWritingBox("conversation-composer", "comment");
@@ -51,6 +45,7 @@ const LINE_FILL: Record<LineKind, string> = {
 
 export interface LineHands {
   type(key: string, text: string): void;
+  holdDatePicker(key: string, open: boolean): void;
   typeNegative(key: string, text: string): void;
   keyDown(key: string, event: KeyboardEvent<HTMLTextAreaElement>): void;
   leave(key: string): void;
@@ -65,8 +60,9 @@ export interface TreeLineProps {
   readonly siblings: number;
   readonly selected: boolean;
   readonly tabStop: boolean;
-  readonly here: boolean;
+  readonly here: PointMark | undefined;
   readonly live: boolean;
+  readonly maySettle: boolean;
   readonly kinds: readonly LineKind[];
   readonly issueKey: string;
   readonly hands: LineHands;
@@ -82,12 +78,15 @@ function TreeLineView({
   selected,
   tabStop,
   here,
-  live,
+  live: chosen,
+  maySettle,
   kinds,
   issueKey,
   hands,
   pickRows,
 }: TreeLineProps): ReactNode {
+  const waits = line.failed === TREE_WORDS.notes.waitsForReopening;
+  const live = chosen && !waits;
   const field = useRef<MentionFieldHandle | null>(null);
   const negative = useRef<HTMLTextAreaElement | null>(null);
   const going = useRef<number | undefined>(undefined);
@@ -114,6 +113,7 @@ function TreeLineView({
     box.setSelectionRange(box.value.length, box.value.length);
     box.scrollIntoView({ block: "nearest" });
   }, [live]);
+  const point = pointLook(here);
   const typed = live && line.stored === undefined ? kindsTyped(line.text, kinds) : [];
   return (
     <div
@@ -121,7 +121,7 @@ function TreeLineView({
       aria-posinset={position}
       aria-selected={selected}
       aria-setsize={siblings}
-      className={`grid grid-cols-[14px_20px_minmax(0,1fr)] gap-x-1 rounded-md ${ROW_SPACE} pr-2 outline-none @min-[600px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_7rem] @min-[900px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_9rem] ${live || selected ? SELECTED_FILL : ""} ${selected && !live ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
+      className={`${ROW_GRID} rounded-md ${ROW_SPACE} pr-2 outline-none ${live || selected ? SELECTED_FILL : ""} ${selected && !live ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
       data-tree-kind={line.kind}
       data-tree-line=""
       data-tree-parent={parent ?? undefined}
@@ -130,7 +130,7 @@ function TreeLineView({
       style={depthStyle(depth)}
       tabIndex={tabStop ? 0 : -1}
       {...{ [ROW_ATTRIBUTE]: line.key }}
-      {...(here ? { "data-tree-here": "" } : {})}
+      {...point.row}
     >
       <span className="col-start-1 row-start-1" />
       <span
@@ -138,15 +138,15 @@ function TreeLineView({
         className="col-start-2 row-start-1 grid h-[22px] w-5 place-items-center max-md:h-6"
       >
         <span
-          className={`grid size-4 place-items-center rounded-full ${here ? HERE_MARK : ""}`}
-          {...(here ? { "data-tree-here-mark": "" } : {})}
+          className={`grid size-4 place-items-center rounded-full ${point.ring}`}
+          {...point.bullet}
         >
           <span className={`block size-[7px] ${BULLET[line.kind]} ${LINE_FILL[line.kind]}`} />
         </span>
       </span>
       <div
         // biome-ignore lint/plugin/literal-style: a field under 16 px makes a phone zoom the page when it takes the focus, so every field is 16 px below 80rem (styles.css), and the words of a row are drawn at that size there too
-        className={`col-start-3 row-start-1 flex min-w-0 flex-wrap text-sm leading-prose max-xl:text-base max-xl:leading-6 ${live || line.kind === "post" ? "border-l-2 border-page-person pl-2.5" : ""}`}
+        className={`col-start-3 row-start-1 flex min-w-0 flex-wrap text-sm leading-prose max-xl:text-base max-xl:leading-6`}
         data-tree-words=""
       >
         {live ? (
@@ -161,6 +161,7 @@ function TreeLineView({
             look={LINE_LOOK}
             onBlur={leaveSoon}
             onChange={(change) => hands.type(line.key, change.body)}
+            onDatePickerOpenChange={(open) => hands.holdDatePicker(line.key, open)}
             onFocus={stay}
             onKeyDown={(event) => {
               const down = event.key === "ArrowDown";
@@ -208,6 +209,7 @@ function TreeLineView({
             ref={negative}
             onChange={(event) => hands.typeNegative(line.key, event.target.value)}
             onKeyDown={(event) => {
+              if (inputMethodKey(event)) return;
               const box = event.currentTarget;
               const firstLine = !box.value.slice(0, box.selectionStart).includes("\n");
               if (event.key === "ArrowUp" && firstLine) {
@@ -237,7 +239,7 @@ function TreeLineView({
         )}
         {line.failed === undefined ? null : (
           <span
-            className="basis-full pt-1 text-xs text-page-failed"
+            className={`basis-full pt-1 text-xs ${waits ? "text-page-quiet" : "text-page-failed"}`}
             data-tree-unsaved=""
             role="status"
           >
@@ -245,20 +247,7 @@ function TreeLineView({
           </span>
         )}
       </div>
-      <span
-        aria-hidden
-        className={`col-start-4 row-start-1 hidden min-w-0 truncate pl-3 text-xs leading-prose font-semibold @min-[600px]/tree:block ${MARGIN_COLOUR[line.kind]}`}
-        data-tree-margin=""
-      >
-        {marginWord(line.kind)}
-      </span>
-      <span
-        aria-hidden
-        className={`col-start-3 row-start-2 mt-1 flex justify-end py-1 text-xs font-semibold @min-[600px]/tree:hidden ${MARGIN_COLOUR[line.kind]}`}
-        data-tree-narrow-kind=""
-      >
-        {marginWord(line.kind) ?? "\u00a0"}
-      </span>
+      <TreeLineLabel kind={line.kind} maySettle={maySettle} />
     </div>
   );
 }

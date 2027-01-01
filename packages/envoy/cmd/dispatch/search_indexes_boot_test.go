@@ -244,9 +244,9 @@ func TestAStepOnProcessBuildsTheSearchIndexesInTheBackgroundOnceReady(t *testing
 // envoy-dispatch migrate on a small search_items whose search indexes are missing leaves them to
 // the worker processes, rather than wait, while another session holds the search index build's
 // key: with H holding store.SearchIndexLockKey through the whole run, migrate exits 0 within 2
-// minutes of its start, having logged at INFO that the builds would wait behind another session's
-// index build, with why naming the key, and having built no search index. The control is a migrate
-// that polls the key until it is free, which has not exited 2 minutes after its start.
+// minutes of its start, having logged at INFO that the builds would wait, with why naming the key,
+// and having built no search index. The control is a migrate that polls the key until it is free,
+// which has not exited 2 minutes after its start.
 func TestMigrateLeavesTheSearchIndexesToTheWorkersWhileAnotherSessionHoldsTheirKey(t *testing.T) {
 	t.Parallel()
 	database := withoutSearchIndexesForBoot(t)
@@ -261,10 +261,12 @@ func TestMigrateLeavesTheSearchIndexesToTheWorkersWhileAnotherSessionHoldsTheirK
 	}
 	process := startReleaseCommand(t, stepEnvironment(t, database), "migrate")
 	const bound = 2 * time.Minute
+	due, cancel := context.WithTimeout(testwait.Context(t), bound)
+	defer cancel()
 	select {
 	case <-process.Exited:
-	case <-time.After(bound):
-		t.Fatalf("migrate had not exited %s after its start while H held the search index build's key; want it to leave the indexes to the workers and exit 0:\n%s", bound, process.Output.String())
+	case <-due.Done():
+		t.Fatalf("migrate had not exited within %s of its start, or by the test binary's deadline, while H held the search index build's key; want it to leave the indexes to the workers and exit 0:\n%s", bound, process.Output.String())
 	}
 	releaseProcessExit(t, process, 0)
 	output := process.Output.String()

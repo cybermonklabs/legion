@@ -1,0 +1,14 @@
+# nats-calls-open-list-on-the-way-is-not-looked-at: a way counts by its finished lists although one on it is being written over.
+# package: ./internal/catchup/calls/
+# must fail: TestAnOpenListThatLeadsElsewhereIsFinishedBeforeAWayCounts
+--- a/packages/envoy/internal/catchup/lists/chain.go
++++ b/packages/envoy/internal/catchup/lists/chain.go
+@@ -39,7 +39,7 @@
+ 
+ // Turning says that an entry of the session is being written that leads its mail another way than the last finished one.
+ func (s State) Turning() bool {
+-	return s.Copy.Writing != nil && mailrules.LeadsElsewhere(nodeOf(s.Session, s.NewestList), nodeOf(s.Session, s.WritingList))
++	return s.Copy.Writing != nil && s.Session == "" && mailrules.LeadsElsewhere(nodeOf(s.Session, s.NewestList), nodeOf(s.Session, s.WritingList))
+ }
+ 
+ func nodeOf(session string, list listentry.List) mailrules.HandoverNode {

@@ -20,12 +20,13 @@ type contentCaller struct {
 	name    string
 	context func(context.Context) context.Context
 	refusal error
+	above   error
 }
 
 var contentCallers = []contentCaller{
-	{name: "a page with the capability", context: capabilityPageContext, refusal: ErrDocumentDeletedSinceRead},
-	{name: "a caller that names no build", context: func(ctx context.Context) context.Context { return ctx }, refusal: ErrDocumentDeletedSinceRead},
-	{name: "an earlier page", context: earlierPageContext, refusal: ErrEarlierPageRefused},
+	{name: "a page with the capability", context: capabilityPageContext, refusal: ErrDocumentDeletedSinceRead, above: ErrDeleteCountNotRead},
+	{name: "a caller that names no build", context: func(ctx context.Context) context.Context { return ctx }, refusal: ErrDocumentDeletedSinceRead, above: ErrDeleteCountNotRead},
+	{name: "an earlier page", context: earlierPageContext, refusal: ErrEarlierPageRefused, above: ErrEarlierPageRefused},
 }
 
 type contentWrite struct {
@@ -43,7 +44,14 @@ func contentWrites() []contentWrite {
 				return pageDocument(t, database, service, number, "Notes.\n")
 			},
 			write: func(ctx context.Context, service *Service, artifactID string, precondition *model.EditPrecondition) error {
-				_, err := service.ReplaceText(ctx, artifactID, "Notes, replaced whole.\n", pageActor, precondition)
+				named, err := replacementPrecondition(context.Background(), service, artifactID)
+				if err != nil {
+					return err
+				}
+				if precondition != nil {
+					named.DeleteCount = precondition.DeleteCount
+				}
+				_, err = service.ReplaceText(ctx, artifactID, "Notes, replaced whole.\n", pageActor, named)
 				return err
 			},
 		},
@@ -89,9 +97,9 @@ func contentWrites() []contentWrite {
 // A caller can hold content it read before a document was deleted, and a delete and a restore
 // leave that document live at a count of deletes above 0. Each of the four methods that store
 // content a caller sent stores it only at the count the caller made it at: a write made at any
-// other count - below the document's or above it - is refused and stores nothing, from a page
-// that names the document-delete capability and from a caller that names no build
-// (ErrDocumentDeletedSinceRead) as from an earlier page (ErrEarlierPageRefused). A write that
+// other count is refused and stores nothing. From a page that names the document-delete capability
+// and from a caller that names no build, a count below the document's is ErrDocumentDeletedSinceRead
+// and one above it ErrDeleteCountNotRead; from an earlier page each is ErrEarlierPageRefused. A write that
 // names no count is made at 0: stored on a document never deleted, refused on one deleted and
 // restored. Each write that forks an open room runs every row twice: with no room resident, so
 // it forks from the store, and with the room open after the delete and restore, so it forks the
@@ -130,13 +138,15 @@ func TestEveryCallerWritesAtTheCurrentCount(t *testing.T) {
 					precondition *model.EditPrecondition
 					checkOff     bool
 					stored       bool
+					above        bool
 				}{
 					{name: "made at count 0 to a document at count 1", deleted: true, precondition: madeAt(0)},
-					{name: "made at count 2 to a document at count 1", deleted: true, precondition: madeAt(2)},
+					{name: "made at count 2 to a document at count 1", deleted: true, precondition: madeAt(2), above: true},
 					{name: "made at count 1 to a document at count 1", deleted: true, precondition: madeAt(1), stored: true},
 					{name: "with no count to a document at count 1", deleted: true},
 					{name: "with no count to a document at count 0", stored: true},
 					{name: "made at count 0 to a document at count 1 with the check off", deleted: true, precondition: madeAt(0), checkOff: true, stored: true},
+					{name: "made at count 2 to a document at count 1 with the check off", deleted: true, precondition: madeAt(2), checkOff: true, stored: true},
 				} {
 					number++
 					artifactID := write.seed(t, database, service, number)
@@ -163,8 +173,12 @@ func TestEveryCallerWritesAtTheCurrentCount(t *testing.T) {
 							t.Fatalf("UNKNOWN: the room of %s closed during the write, so the row cannot say it forked the room", artifactID)
 						}
 						if !state.stored {
-							if !errors.Is(err, caller.refusal) {
-								t.Fatalf("the write answered %v, want the stale write is refused with %v", err, caller.refusal)
+							want := caller.refusal
+							if state.above {
+								want = caller.above
+							}
+							if !errors.Is(err, want) {
+								t.Fatalf("the write answered %v, want the stale write is refused with %v", err, want)
 							}
 							if after != before {
 								t.Fatalf("the refused write left the document at %+v, want %+v as it stood", after, before)
