@@ -1018,7 +1018,7 @@ def main():
         each.add_argument('names', nargs='+', metavar='NAME[=CLUSTER]' if command == 'stops' else 'NAME[=CONTEXT]',
                           help='a project in small letters, and where its agents run in another cluster, that cluster or its context')
     commands.choices['projects'].add_argument('--context', required=True, help="kubectl's context for the cluster")
-    commands.choices['projects'].add_argument('--sends-reports', metavar='COMMIT', help='the first release whose launcher sends reports itself, '
+    commands.choices['projects'].add_argument('--sends-reports', metavar='COMMIT', help='the first release whose pods can run an agent the new way, '
                                               'as a tag or a commit of this checkout: count the pods that are older')
     saved = commands.add_parser('saved', allow_abbrev=False)
     saved.add_argument('--want', action='append', required=True, metavar='CLAIM@TIME', help='a stop because of a count of messages that the files hold')
