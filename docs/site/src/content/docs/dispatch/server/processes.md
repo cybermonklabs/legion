@@ -53,7 +53,7 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/conve
 
 When a `worker` process is killed, another one takes over each loop that it held, once the hold or lease lapses.
 Until that loop has caught up, Dispatch refuses a request that needs what the loop has not written yet, as whenever the loop is behind.
-A new request succeeds afterwards, and a write with an `Idempotency-Key` needs a new key, since the old key keeps its `409`:
+A new request succeeds afterwards, and a write with an `Idempotency-Key` needs a new key, since the old key keeps its `409`, except on the graph writes, whose key keeps no 4xx ([the keyed-write layer](/legion/dispatch/server/keyed-writes/)), so that the same key runs the request again:
 
 - A search at a past time that the keyword fill has not reached answers `409 AS_OF_SEARCH_NOT_FILLED`.
   A search at the present time, or at a time that the fill has reached, is not refused.
@@ -76,10 +76,15 @@ What several processes share, and what each keeps of its own:
   A stalled topic send therefore delays that owner's session copies too, and an owner with an unanswered send is left out of every other batch, but for a project's controller feed, which has a lane of its own.
   Up to four concurrent batches let unrelated owners proceed while a role forward waits for acknowledgement.
   Once every `worker` process's NATS client has reported itself disconnected for 3 seconds, a Retry answers `pending`, as a message's create does from the start of the loss; nothing is lost, and the intents go out once a `worker` process reconnects, each within its own bound (`model.DeliveryIntent.RetryDeadline`).
-  An intent that a process first tried within `model.IntentMaxRetryAge` of its commit ends then; one that nobody tried by then, unless it is a message meant only for a running session, can still go out until the stream's duplicate window ends, counted from the earlier of its commit and its attempt's creation (`model.IntentSendWindow`), because a send of a later build can wait that long beside this build or after a rollback to it.
-  Neither bound may pass the duplicate window, after which the stream stores a repeat as a new message.
+  A tried intent for a role ends 72 hours after its first try, and no try starts in the last 30 seconds of them (`model.RoleMaxTryAge`).
+  For other intents, a first try within `model.IntentMaxRetryAge` of the commit keeps the end of that first day or the window bound, whichever comes first.
+  One that nobody tried by then, including a post to a role, can still go out until the stream's duplicate window ends, counted from the earlier of its commit and its attempt's creation (`model.IntentSendWindow`).
+  A message meant only for a running session still ends after its first day.
+  A send of a later build can wait untried beside this build or after a rollback to it, so these bounds must agree.
+  No retry may pass the stream's duplicate window from its first try, after which the stream stores a repeat as a new message.
   The log line that ends a publisher's turn carries `stopped` and `stopped_by`, which bound the moment that it stopped; the one that begins a turn (`took the publisher hold`) carries `started`, read before it published.
   Keep batch statements off the connection reserved for hold renewal, because a long statement must not make a live publisher lose its hold.
+  The listener's shorter waits stay: one hour for a role that nobody holds (`roleHolderWait`), and 12 seconds for no live session (`listenerTakeoverWindow`).
 
 - One `worker` process at a time joins segments of a keyword index (`search index compaction`), under the lease `search-index-compaction`, which each step takes for its own transaction.
   The same job writes the keyword indexes out of their memory under that lease, and then clears `search_items_unwritten`, the notes of the rows that were only there ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
@@ -315,6 +320,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A subscribe frame's `resume` must refuse members it does not understand rather than ignore them, because dropping part of a resume token can restart a view at another point.
   Only its top-level members are checked: an older build drops a new member of `revs` and resumes from the rest.
   An older build answers a new frame type or view kind `INVALID_FRAME`, and the page then reconnects only if the frame names a subscription that it holds: make the page keep that subscription and send it again after the reconnect.
+  A build that no longer serves a view kind answers it `UNKNOWN_VIEW` by its name (`subscribeLive`, `internal/dispatch/api/access/live_subscriptions.go`), so that a page of an older build that still asks for it keeps its socket, and with it its events.
 
 - **Response members.**
   A new response member must be optional to older readers, and a newer reader must tolerate its absence from an older server, so either server can answer during a roll.
@@ -457,6 +463,11 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   So a server writes no mark unless `DISPATCH_RECIPIENTS_AT_COMMIT` is `on`, and while it is `off`, both builds choose an event's recipients by their lookups.
   Leave it off until the release that turns it on: before that, a server of an earlier release can still take the publisher hold, during a roll or after a rollback.
   [The recipients' catch-up pass](/legion/dispatch/server/backfills/#the-recipients-catch-up-pass) records what the build before published.
+  A role's row holds when the event's copy was first tried and why its last try failed.
+  `outbox_role_copy_expiries` keeps those facts after the first kept copy expires.
+  Dispatch stops retrying a role's copy 72 hours after its first try, except for the controller feed.
+  A build before these columns ignores them and retries the copy without this limit.
+  The comment about a copy that an older build may have tried says that the first try's time is not known.
   Each build refuses the other's answers cursor: this one with `409 ANSWERS_CURSOR_STALE`, the build before with `400 INVALID_QUERY`.
   A consumer then reads the whole list and replaces its items and its cursor, so requests that alternate between the builds can read the whole list again and again.
   An `after` read misses a delivery that the build before changed with no receipt or event, until the next read of the whole list.

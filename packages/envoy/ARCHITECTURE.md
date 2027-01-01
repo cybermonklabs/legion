@@ -858,12 +858,18 @@ The four share one module, which pins their dependency versions, and one image; 
   `envoy-dispatch graph-copies --delete` brings the older blocks to that state too.
   `census --store` compares both columns of each such block with the block's own newest row or, where it has none, its document's (`block_visibility_project`).
 
+- A link of the reference graph that has two names (`blockwire.RenamedEdges`) is one link, and `graph_edges` may hold it under either, because builds that state the view either way run on one database.
+  `internal/dispatch/refs` tells such a link by its name and the kinds of its two ends, and gives every caller the older name.
+  `/api/v1` answers that name, and `/api/v2` answers the newer one to a request that names it and not the older one.
+  This translation (`refs/edge_names.go`) goes once the routes of `/api/v1` are gone and `/api/v2` refuses the older names.
+  A `block[]` attribute may share a name with the graph's own links only where the pairs of ends differ (`blockwire.NamesBlockEdges`).
+
 - With `DISPATCH_RECIPIENTS_AT_COMMIT=on` a write commits each event's static recipients and its mark in the event's transaction, so that the outbox and a keyed replay choose no recipient from later routing state.
   It is off by default: an outbox of a build that does not know the mark can hold the publisher hold during a roll, and would send a marked event by its own lookups.
   A role recipient stays a role until delivery resolves its holder.
   The answers view reads recorded session recipients and pending mention or message intents from their commit; a role adds no session item until an attempt reaches its holder.
   An event with no mark keeps the lookup path, whose record names each session that a copy reached, and every process with the role `api` catches up the older publisher's recorded session destinations before serving and throughout its life.
-  The lookup path writes a recipient row only for a destination whose send NATS confirmed.
+  The lookup path writes a recipient row of a session only once NATS has confirmed its send.
   Where a fast batch's answer is that confirmation, it writes the row only while the batch's take still holds the publisher hold, since a later take may have sent the event again.
 
 - Keep an index through the release that stops reading it, since a process of the build before may still serve beside it and read it.
@@ -1507,12 +1513,14 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - `envoy.Direct` (`internal/dispatch/envoy`) is the `envoy.Directory` that reads sessions and ends follows through `envoybus.DispatchSessions`, where `envoy.Client` reads the listener's routes.
   No Dispatch process builds one yet.
-  `TestBothDirectoriesGiveTheSameAnswers` asks a real listener both ways, and its list `meant` holds each call whose answers differ.
+  `TestBothDirectoriesGiveTheSameAnswers` asks a real listener both ways, and its two tables hold each call whose answers differ.
   Besides, `Session` and `SessionsByID` leave out the roles, and `SessionIncludingStopped` leaves out the roles, the directory and where the session runs.
   No caller acts on one of these differences.
-  It asks the endpoint, which probes the session, about each single session that its presence does not call live: a listener writes the presence record, so with no listener there every session at work would read as unresponsive, and Dispatch takes the claims of a session that is unresponsive for long.
+  It asks the endpoint, which probes the session, about each single session that its presence does not call live: a listener writes the presence record of each session that registers with it, so with no listener there every session at work would read as unresponsive, and Dispatch takes the claims of a session that is unresponsive for long.
   Its two lists, `Sessions` and `SessionsByID`, take the presence records as they are and do not probe these sessions.
-  The endpoint that `Sessions` asks for the roles probes each session that has no registration.
+  The endpoint that `Sessions` asks for the roles names every registered session once, and probes each one that has no registration.
+  Its answer is one NATS message, so `Sessions` fails as a whole, and says so, past the sessions that fit into 1 MiB.
+  `Sessions` asks about a registered session that the records leave out, and fails where that question gets no answer, so that a presence write that failed hides no agent.
   An outage reads as an outage that passes (`ErrUnreachable`), so a delivery tries again, and a refusal of the request does not.
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
@@ -1601,6 +1609,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A write of the caller's own things or of the deployment needs no entry there.
   The start of a command run has one, because a run can be about a project: its repeat gets the kept answer only while its caller can read the run (`RequireStartedRun`).
   Where the answer also holds the run's plan, its route judges the kept answer itself (`AuthorizeStoredSuccess`).
+  On the fourteen graph write routes, a kept success goes back only while a fresh read gives its caller each live node that it names (`WithholdsStoredSuccess`, `graphkit.WithholdsStoredGraphNodes`); otherwise the repeat answers `ANSWER_NOT_KEPT` at the first answer's status and writes nothing again.
+  Those routes keep no 4xx under the key (`RouteRow.ReleasesRefusals`), because a refusal can name a node that another caller of the key may not read, so the repeat of a refused request runs again as a new request does.
   The removal of a document leaves no row for the gate in front to judge its repeat by, so whoever removed the document under that key passes before the gate (`ownRemovalFirst`, `internal/dispatch/api/sight.go`).
   The key is read before the row, so that neither the answer nor its time tells a removed document from a hidden one.
   An answer that names no project, and a kept refusal of a write whose path names no row, goes to the person at their own sign-in and to the agent that sent the first request, because nobody can tell from it which project its words are about.
@@ -3169,27 +3179,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The GitHub proxy (`/api/github/rest/`, `internal/dispatch/githubapi`) answers a path that names something hidden with the bytes that GitHub gives for something that does not exist, and a path in a repository that is hidden whole as it does where the App is not installed (`answeredUnseen`).
   It judges a pull request or an issue before it asks GitHub and again by GitHub's answer (`answeredSightOfNumber`): GitHub answers the old name of a renamed repository, and the old number of a transferred issue, with what stands under the new one.
 
-- A view of the deliveries (`timeline`, `measures`, `pipeline`) is shared by all people who see the same projects and have the same kind of access (`deliveryLiveSpec.forReader`, `internal/dispatch/api/core/delivery_live_hub.go`).
-  While a project is private, each agent session has a view of its own, because its answer names its own session.
-  Before a body is read, and again before it is sent, the hub asks what a subscriber sees if the socket's access epoch closed since it last asked.
+- While no project is private, all readers with no limit of their own share one live view of a Legion board or issue (`legion`, `legion_issue`; `deliveryLiveSpec.forReader`, `internal/dispatch/api/core/delivery_live_hub.go`).
+  While one is private, and always for a limited member or a credential for some projects, each person or credential has a view of its own, which all its pages share.
+  Before a body is read, and again before it is sent, the hub asks what each subscriber sees.
   After an access notice it asks for every open view at once.
-  The epoch closes with each change of access, when a session is tied to its person, when the notices connect again, and every five seconds while a project is private or a member is limited: the next question then costs one statement for each person or token that holds a view, also while nothing is private.
-  While a project is private, or for a limited member, a second statement asks whether the reader misses one.
-  A subscriber whose sight changed goes on in the view of what it sees now and gets it whole, because a delta from the old view would name what it no longer sees.
+  A subscriber who no longer sees the project of the view gets the refusal of the matching route, and its subscription ends.
+  A subscriber whose sight changed otherwise goes on in the view of what it sees now and gets it whole, because a delta from the old view would name what it no longer sees.
   Where access has changed again since the hub asked, that subscriber waits for the next read of the view, as one that joins does: what the hub learned can be out of date.
-  Whether a subscriber misses a project is asked with its sight and stays with the subscriber: a private project that it never saw marks no view.
-  A subscriber who misses one is answered only from rows that are read after it joined, so each such join costs a read, and it gets the view whole also when it resumes: a new link of a hidden issue, or a project that is private from its start, marks no view, so a kept body can still show a pull request that a read would leave out.
-  The pull requests that `PullRequestSights` hides go before anything is counted from them, so the lists, the facets and their counts agree.
-  The row that was read is judged too, because a pull request can move to a visible issue before `PullRequestSights` reads.
-  `unfetchable_count` counts the ones that the reader sees, in the body and in each `freshness` frame.
-  Two bare numbers still tell of them: `deploys_with_prs` and `with_prs_per_day` of `measures` count a deploy that shipped a hidden one merged before the window.
-  The log of the deliveries has the changes of every project, so a reader who misses one is told `0` for its position and no time for its last change, in these views and in the two of Legion.
-  The check runs of `pipeline` go with their pull requests, because the view names their jobs and links them.
-  A run whose own branch names a hidden issue goes too, and so does a run of a pull request that is not stored and that no visible issue links.
-  A run without a pull request number goes unless a stored head has its commit or its branch, also where a visible issue links the pull request.
-  The words of the last error can name any project's issue, so a reader who misses a project gets a fixed sentence in their place, in the body and in each `freshness` frame.
-  That reader is sent no `freshness` frame where only the words changed, or only the count of what they do not see, and none on a connection that was never answered from one of these views.
-  A subscriber whose sight is not known at the moment of a `freshness` frame is treated as such a reader, and gets the whole verdict with its next answer.
+  The log of the deliveries has the changes of every project, so a subscriber who misses one is told `0` for its position and no time for its last change.
+
+- The reconcile's last error and the time of the last GitHub event can tell of any project, so `GET /api/v2/settings/delivery` gives a reader who misses a project a fixed sentence in place of the error's words, and no time.
 
 - The live view of an agent and each page of its history ask `session_content_visible` before anything goes to the agent (`internal/dispatch/api/access/live_agent.go`, `agent_stream_history.go`).
   A refused reader gets what an agent that does not exist gives: `responding: false` in a view that stays open, and the history's `AGENT_HISTORY_NO_ANSWER` or unsupported probe.
@@ -3208,7 +3207,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It closes on a refusal and on no answer, so it sends nothing more ten seconds after its reader lost the project, and a database that does not answer for three seconds closes documents that nobody lost; their pages connect again.
 
 - Four of the merge bot's pages judge each pull request by `core.PullRequestSights` and by the rank that the merge bot recorded for it (`internal/dispatch/api/delivery/merge_bot_sight.go`); the fifth, `tree-checks`, holds numbers and heads alone.
-  A link to a comment, a review or the files of a pull request counts as a link to it, there as in the live views and the GitHub proxy.
+  A link to a comment, a review or the files of a pull request counts as a link to it, there as in the GitHub proxy.
   A hidden one keeps its number, head, reason and state, and loses its issue key, its checks and its tests.
   What the merge bot records once for a whole batch, such as the tests that ran again, tells of each of its pull requests, so it goes where the batch holds a hidden one, also beside a visible one.
   A departure keeps its words where they speak of the departed one alone: its own failure, its conflict, or the layer below it.
@@ -3735,6 +3734,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `internal/kvpublish` takes an acknowledgement only if it names the stream of the write and, for a write at a stated revision, a number above that revision.
   Any other answer that is no refusal leaves it unknown whether the write was stored, as no answer does.
   The listener writes one presence record before it answers a registration it accepts, and deletes a stopped process's; the role service reads them to decide whether a role's holder is alive and which delivery modes it takes, so a failed write is logged and counted but refuses no registration.
+  The read service writes the records of the sessions on Envoy's native path, which no listener knows.
   Dispatch's NATS user may read the records and write none.
   `presence.ReadSession` and `ReadSessions` read named sessions from the stream's leader, and only their answer without an error says that a session has no record; `ListSessions` reads every session that has not gone, from any copy of the stream, for a list that may be a moment behind.
   `presence.StopIf` reads the one process's record at the leader before conditionally deleting it.

@@ -90,9 +90,9 @@ func Statement(event Event, rules Rules, latestEventID string, bind func(value a
 		select distinct on (addressee) reason, octet_length(addressee) as bytes from arms where not fits order by addressee, arm, rank
 	),
 	recorded as (
-		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at` + recordedColumns + `)
+		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, first_try_unknown` + recordedColumns + `)
 		select e.id, kept.kind, kept.addressee, kept.reason, row_number() over (order by kept.arm, kept.rank),
-		       ` + personWords + `, true, e.created_at` + recordedValues + `
+		       ` + personWords + `, true, e.created_at, false` + recordedValues + `
 		from kept, e
 		order by e.id, kept.kind, kept.addressee
 	)
