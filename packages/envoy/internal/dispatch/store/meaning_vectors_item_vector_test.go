@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -151,16 +153,17 @@ func kindsFilled(t *testing.T, ctx context.Context, db *Store) string {
 
 // TestTheItemVectorMigrationSetsTheFillInItsNewOrder: a fill that stood at the comments or the documents had
 // copied no issue and no message, so it goes back to the issues and no kind counts as copied too early.
+// A fill that is not done waits for somebody to resume it.
 func TestTheItemVectorMigrationSetsTheFillInItsNewOrder(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, fill, want, filled string }{
-		{"never run", `kind = '', id = '', done = false`, "|, pauses before comment_block", "none"},
-		{"in the asks", `kind = 'ask_part', id = 'ask/a#p1', done = false`, "ask_part|ask/a#p1, pauses before comment_block", "none"},
-		{"in the comments", `kind = 'comment_block', id = 'comment/c#b1', done = false`, "issue|, pauses before comment_block", "ask_part"},
-		{"in the documents", `kind = 'document_block', id = 'd#b1', done = false`, "issue|, pauses before comment_block", "ask_part"},
-		{"in the issues", `kind = 'issue', id = 'LABL-1', done = false`, "issue|LABL-1, pauses before comment_block", "ask_part"},
-		{"in the messages", `kind = 'message_block', id = 'message/m#b1', done = false`, "message_block|message/m#b1, pauses before comment_block", "ask_part issue"},
-		{"done", `kind = 'message_block', id = 'message/m#b1', done = true`, "message_block|message/m#b1, pauses before no kind", "ask_part issue message_block comment_block document_block"},
+		{"never run", `kind = '', id = '', done = false`, "|, paused, pauses before comment_block", "none"},
+		{"in the asks", `kind = 'ask_part', id = 'ask/a#p1', done = false`, "ask_part|ask/a#p1, paused, pauses before comment_block", "none"},
+		{"in the comments", `kind = 'comment_block', id = 'comment/c#b1', done = false`, "issue|, paused, pauses before comment_block", "ask_part"},
+		{"in the documents", `kind = 'document_block', id = 'd#b1', done = false`, "issue|, paused, pauses before comment_block", "ask_part"},
+		{"in the issues", `kind = 'issue', id = 'LABL-1', done = false`, "issue|LABL-1, paused, pauses before comment_block", "ask_part"},
+		{"in the messages", `kind = 'message_block', id = 'message/m#b1', done = false`, "message_block|message/m#b1, paused, pauses before comment_block", "ask_part issue"},
+		{"done", `kind = 'message_block', id = 'message/m#b1', done = true`, "message_block|message/m#b1, not paused, pauses before no kind", "ask_part issue message_block comment_block document_block"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -171,7 +174,7 @@ func TestTheItemVectorMigrationSetsTheFillInItsNewOrder(t *testing.T) {
 				t.Fatalf("migrate: %v", err)
 			}
 			var got string
-			if err := db.Pool.QueryRow(ctx, `select kind || '|' || id || ', pauses before ' || coalesce(pause_before, 'no kind') from meaning_vectors_fill`).Scan(&got); err != nil {
+			if err := db.Pool.QueryRow(ctx, `select kind || '|' || id || case when paused then ', paused' else ', not paused' end || ', pauses before ' || coalesce(pause_before, 'no kind') from meaning_vectors_fill`).Scan(&got); err != nil {
 				t.Fatal(err)
 			}
 			if got != test.want {
@@ -181,6 +184,89 @@ func TestTheItemVectorMigrationSetsTheFillInItsNewOrder(t *testing.T) {
 				t.Errorf("kinds that count as copied: %s; want %s", got, test.filled)
 			}
 		})
+	}
+}
+
+// TestTheItemVectorMigrationChangesEachTableOfAProject: the migration finds one project's table attached and
+// another's apart from meaning_vectors, where the server left it between two steps of its move. The server
+// attaches that one afterwards, which PostgreSQL refuses where the columns differ.
+func TestTheItemVectorMigrationChangesEachTableOfAProject(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := openMigratedTestStore(t, meaningVectorsItemVectorVersion-1)
+	execFixture(t, ctx, db, "end the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
+	attached := seedPartitionedProject(t, db, "MVATTACHED", 3)
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, db, "leave the check of its vectors open", `create table public.`+attached.partition+meaningVectorUncheckedSuffix+` as select ''::text as kind, ''::text as id`)
+	apart := seedPartitionedProject(t, db, "MVAPART", 3)
+	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
+		next, err := attachMeaningVectorPartitionInTx(ctx, tx, apart.key, 1)
+		if err == nil && next != fillMeaningVectors {
+			t.Errorf("with more vectors than a batch the next step is %d, want %d, and the table apart", next, fillMeaningVectors)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.migrate(ctx, migrationsThrough(t, meaningVectorsItemVectorVersion)); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	for _, table := range []string{"meaning_vectors", "meaning_vectors_default", attached.partition, apart.partition} {
+		var storage string
+		if err := db.Pool.QueryRow(ctx, `select coalesce(string_agg(attname || ' ' || attstorage::text, ', ' order by attname), 'none') from pg_attribute
+			where attrelid = to_regclass('public.' || $1) and attname in ('id', 'owner_id', 'model', 'item_vector')`, table).Scan(&storage); err != nil {
+			t.Fatal(err)
+		}
+		if want := "id m, item_vector p, model m, owner_id m"; storage != want {
+			t.Errorf("after the migration the columns of %s are stored as %s; want %s", table, storage, want)
+		}
+	}
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	attached.requireVectors(t, "after the migration", attached.partition, "", "")
+	apart.requireVectors(t, "after the attach that comes next", apart.partition, "", "")
+}
+
+// TestABatchThatWaitsForTheItemVectorMigrationMovesNoFill: a batch that waits for the migration's lock goes on with
+// the function of the release before. At the end of the asks that function takes the comments next, and the
+// issues and messages would then count as copied.
+func TestABatchThatWaitsForTheItemVectorMigrationMovesNoFill(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := openMigratedTestStore(t, meaningVectorsItemVectorVersion-1)
+	execFixture(t, ctx, db, "set the fill to the end of the asks", `update meaning_vectors_fill set kind = 'ask_part', id = 'zzzz', done = false, paused = false, requires_backup = false`)
+	reader, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Rollback(ctx)
+	readerSQL(t, reader, `lock table meaning_vectors in access share mode`)
+	migrated, batched := make(chan error, 1), make(chan error, 1)
+	go func() { migrated <- db.migrate(ctx, migrationsThrough(t, meaningVectorsItemVectorVersion)) }()
+	awaitMigrationLockWait(t, db, BackendPID(reader))
+	go func() {
+		_, err := db.FillMeaningVectorsBatch(ctx)
+		batched <- err
+	}()
+	testwait.Until(t, "the batch to wait for the migration's lock", func() (bool, bool) {
+		var waits bool
+		if err := db.Pool.QueryRow(ctx, `select exists (select from pg_locks where relation = 'public.meaning_vectors_fill'::regclass and not granted)`).Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
+		return waits, waits || len(batched) != 0
+	})
+	if err := reader.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the migration", migrated); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	t.Logf("the batch ended with: %v", testwait.Receive(t, "the batch", batched))
+	if filled := kindsFilled(t, ctx, db); filled != "none" && filled != "ask_part" {
+		t.Errorf("after the batch %s count as copied, want the asks at most", filled)
 	}
 }
 

@@ -101,3 +101,23 @@ alter table public.meaning_vectors
   alter column id set storage extended,
   alter column owner_id set storage extended,
   alter column model set storage extended;
+
+do $$
+declare
+  v_table regclass;
+begin
+  for v_table in
+    select c.oid from pg_catalog.pg_class c
+     where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' and not c.relispartition
+       and c.relname ~ '^meaning_vectors_p_[a-z0-9]+$'
+  loop
+    execute format($change$
+      alter table %s
+        drop column item_vector,
+        alter column id set storage extended,
+        alter column owner_id set storage extended,
+        alter column model set storage extended
+    $change$, v_table);
+  end loop;
+end;
+$$;

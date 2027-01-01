@@ -1545,8 +1545,9 @@ The triggers that copy a change of `embeddings` take that key in shared mode bef
 The key is one for each owner and not for each window, because each key takes a place in PostgreSQL's shared lock table.
 Write vectors at READ COMMITTED, because a fixed snapshot can miss a copy that the fill committed while the writer waited for the key.
 The key of a comment's window is made from `comment/` and the comment's id, while `owner_id` holds the id alone, so a key made from `owner_id` locks nothing that a writer holds.
-Migration `20261223070000` rewrites the table under ACCESS EXCLUSIVE, which every vector write waits for.
-So where the fill has never run it empties the table first, and the fill then writes every vector; where the fill has begun, it keeps every row and rewrites it.
+Migrations `20261223070000` and `20270101053000` rewrite the table under ACCESS EXCLUSIVE, which every vector write waits for.
+So where the fill has never run they empty the table first, and the fill then writes every vector; where the fill has begun, they keep every row and rewrite it.
+A rewrite also builds each graph of the table again under that lock, so drop large graphs first, as below.
 
 Lock the rows of `embeddings` in the order of `kind` and `id` before a statement writes several of them, as `lockVectors` in [`embedqueue/store.go`](../embedqueue/store.go) does.
 A writer of windows takes the owner's search upkeep slot before these rows, because the embedder does.
@@ -1635,7 +1636,9 @@ Give such a name to no session that writes vectors.
 
 To run the first fill:
 
-1. Read `select done, paused, requires_backup, backup_ref, kind, id from meaning_vectors_fill;`.
+1. Read `select done, paused, pause_before, requires_backup, backup_ref, kind, id from meaning_vectors_fill;`.
+   Migration `20270101053000` pauses each fill that is not done.
+   A pause with `kind` at `comment_block` and `id` and `pause_before` empty is the planned stop of step 5; any other is somebody's.
 
 2. Take a backup after the deployment, and note its identifier and time.
 
