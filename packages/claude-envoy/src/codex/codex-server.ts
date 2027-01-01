@@ -25,7 +25,11 @@ import {
   SESSION_VARIABLES,
 } from "@legion/envoy-client/dispatch-session-directory"
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
-import { nativeInbound, SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
+import {
+  type PathServers,
+  pathServers,
+  SHUTDOWN_SETTLE_MS,
+} from "@legion/envoy-client/envoy-settings"
 import { messageFor } from "@legion/envoy-client/errors"
 import { followRefusal } from "@legion/envoy-client/host/follow-answers"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
@@ -59,7 +63,6 @@ import {
 import {
   admittingMoves,
   type ChannelInbound,
-  type ChannelNatsSettings,
   channelReopener,
   closeUnstartedConnection,
   dialChannelInbound,
@@ -2197,11 +2200,10 @@ function startCodexThreadRuntime(
     leftRecords = left
     const nativeOptions = (
       path: CodexNativeBuild,
-      nats: ChannelNatsSettings,
+      servers: PathServers,
       name: string,
     ): NativeSessionOptions => {
       const dial = nativeDial({
-        nats,
         name,
         listenerUrl: envoy.url,
         signal: stopping.signal,
@@ -2212,6 +2214,7 @@ function startCodexThreadRuntime(
       return {
         ...path,
         ...dial,
+        servers,
         openSessionMail(opening) {
           nativeSessions.add(opening.session)
           if (generation !== undefined) {
@@ -2269,10 +2272,10 @@ function startCodexThreadRuntime(
         build.installedBundle,
         CODEX_PACKAGE_NAME,
       )
-      const nats = nativeInbound(inbound)
+      const servers = pathServers(inbound)
       const native =
-        nativeBuild !== undefined && marker === undefined && nats !== undefined
-          ? nativeOptions(nativeBuild, nats, natsName)
+        nativeBuild !== undefined && marker === undefined && servers !== undefined
+          ? nativeOptions(nativeBuild, servers, natsName)
           : undefined
       const dialled: ChannelInbound =
         native === undefined
