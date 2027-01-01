@@ -93,7 +93,7 @@ func replayRecordedStaging(t *testing.T, stagingHead, baseHead, member string) {
 	stagedFile := incidentFailedTargets()
 	baseZip, stagedZip := incidentArtifact(t, baseFile), incidentArtifact(t, stagedFile)
 	const repoPath = "/repos/cybermonklabs/legion"
-	const actions = `{"workflow":"verify-change.yml","verdictJob":"Summary verdict","failedTargetsStep":"Evaluate the shard"}`
+	const actions = `{"workflow":"ci.yaml","verdictJob":"ci-ok","failedTargetsStep":"Judge this leg"}`
 	stagingRunPath := fmt.Sprintf("%s/actions/runs/%d", repoPath, incidentRun)
 	baseRunPath := fmt.Sprintf("%s/actions/runs/%d", repoPath, incidentBaseRun)
 	// A second operator's staging prefix: the command reads the bot's own tail, the staging and
@@ -104,15 +104,15 @@ func replayRecordedStaging(t *testing.T, stagingHead, baseHead, member string) {
 		w.Header().Set("Content-Type", "application/json")
 		switch p := req.URL.Path; p {
 		case stagingRunPath + "/attempts/1":
-			fmt.Fprintf(w, `{"id":%d,"head_sha":%q,"head_branch":%q,"event":"push","path":".github/workflows/verify-change.yml","repository":{"full_name":"cybermonklabs/legion"},"status":"completed","conclusion":"failure","run_attempt":1,"created_at":"2026-12-23T06:58:30Z"}`, incidentRun, stagingHead, branch)
+			fmt.Fprintf(w, `{"id":%d,"head_sha":%q,"head_branch":%q,"event":"push","path":".github/workflows/ci.yaml","repository":{"full_name":"cybermonklabs/legion"},"status":"completed","conclusion":"failure","run_attempt":1,"created_at":"2026-12-23T06:58:30Z"}`, incidentRun, stagingHead, branch)
 		case baseRunPath + "/attempts/1":
-			fmt.Fprintf(w, `{"id":%d,"head_sha":%q,"head_branch":"main","event":"workflow_dispatch","path":".github/workflows/verify-change.yml","repository":{"full_name":"cybermonklabs/legion"},"status":"completed","conclusion":"failure","run_attempt":1}`, incidentBaseRun, baseHead)
+			fmt.Fprintf(w, `{"id":%d,"head_sha":%q,"head_branch":"main","event":"workflow_dispatch","path":".github/workflows/ci.yaml","repository":{"full_name":"cybermonklabs/legion"},"status":"completed","conclusion":"failure","run_attempt":1}`, incidentBaseRun, baseHead)
 		case stagingRunPath + "/attempts/1/jobs", baseRunPath + "/attempts/1/jobs":
 			check, head := int64(158392847779), stagingHead
 			if p == baseRunPath+"/attempts/1/jobs" {
 				check, head = 158392847780, baseHead
 			}
-			fmt.Fprintf(w, `{"total_count":1,"jobs":[{"id":%d,"name":%q,"head_sha":%q,"check_run_url":%q,"status":"completed","conclusion":"failure","steps":[{"name":"Evaluate the shard","status":"completed","conclusion":"failure","number":1}]}]}`, check, incidentLeg, head, fmt.Sprintf("%s%s/check-runs/%d", origin, repoPath, check))
+			fmt.Fprintf(w, `{"total_count":1,"jobs":[{"id":%d,"name":%q,"head_sha":%q,"check_run_url":%q,"status":"completed","conclusion":"failure","steps":[{"name":"Judge this leg","status":"completed","conclusion":"failure","number":1}]}]}`, check, incidentLeg, head, fmt.Sprintf("%s%s/check-runs/%d", origin, repoPath, check))
 		case stagingRunPath + "/artifacts", baseRunPath + "/artifacts":
 			id, run, check, archive := 901, int64(incidentRun), int64(158392847779), stagedZip
 			if p == baseRunPath+"/artifacts" {
@@ -216,7 +216,7 @@ func replayRecordedStaging(t *testing.T, stagingHead, baseHead, member string) {
 		t.Setenv("DISPATCH_URL", auditURL)
 		var stdout, stderr bytes.Buffer
 		code := run(t.Context(), []string{"cause", "--repo", "cybermonklabs/legion", "--github-api", auditURL,
-			"--actions-config", writeAuditActions(t, `{"workflow":"verify-change.yml","verdictJob":"Summary verdict","singleJob":"ci","failedTargetsStep":"Evaluate the shard","buildStep":"Build and test"}`),
+			"--actions-config", writeAuditActions(t, `{"workflow":"ci.yaml","verdictJob":"ci-ok","singleJob":"ci","failedTargetsStep":"Judge this leg","buildStep":"Build and test"}`),
 			"--run", fmt.Sprint(incidentRun), "--members", "12269@" + member}, &stdout, &stderr)
 		if code == 0 || !strings.Contains(stdout.String(), "//tools/tagged-tests:ci_acceptance_failure") ||
 			!strings.Contains(stdout.String()+stderr.String(), "different comparison bases") {

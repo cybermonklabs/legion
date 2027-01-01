@@ -247,11 +247,15 @@ func TestStagingNamedFixtures(t *testing.T) {
 
 func TestStagingRejectsExtraJobsWhenOnlyTheSingleJobIsConfigured(t *testing.T) {
 	r := readFixture[stagingRecord](t, "staging", "synthetic-pass")
-	r.Actions.SingleJob = r.Actions.VerdictJob
+	for i := range r.Jobs {
+		if r.Jobs[i].Name == r.Actions.VerdictJob {
+			r.Jobs[i].Name = r.Actions.SingleJob
+		}
+	}
 	r.Actions.VerdictJob, r.Actions.SkippedJobs = "", nil
 
 	out := checkStaging(&r, options{})
-	want := "run 101 must contain only the configured job ci-ok"
+	want := "run 101 must contain only the configured job ci"
 	if !slices.Equal(out.failures, []string{want}) || len(out.unknown) != 0 {
 		t.Fatalf("failures %q, unknown %q; want %q and no unknowns", out.failures, out.unknown, want)
 	}

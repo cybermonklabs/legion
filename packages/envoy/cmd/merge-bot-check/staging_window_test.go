@@ -540,9 +540,9 @@ func (s *windowStandIn) handler(t *testing.T, fixture stagingWindowRecord) http.
 
 func TestStagingWindowConfiguredRepository(t *testing.T) {
 	const prefix = "verification/stages/"
-	const workflow = ".github/workflows/verify.yml"
-	const jobName = "verify repository"
-	const stepName = "Compile and test"
+	const workflow = ".github/workflows/ci.yaml"
+	const jobName = "ci"
+	const stepName = "Build and test"
 	const artifactName = "bazel-bep"
 	bot := runActor{Login: "example-ci[bot]", ID: 901234}
 	for _, tc := range []struct {
@@ -638,19 +638,7 @@ func sscan(path, format string, id *int64) bool {
 
 func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 	fixture := readFixture[stagingWindowRecord](t, "staging", "window-pass")
-	config := writeAuditActions(t, `{"workflow":"verify-group.yml","singleJob":"Verify group","skippedJobs":["prepare-packages","package-part"],"buildStep":"Run group tests"}`)
-	for i := range fixture.Pushes {
-		for j := range fixture.Pushes[i].Runs {
-			run := &fixture.Pushes[i].Runs[j]
-			run.Run.Path = ".github/workflows/verify-group.yml"
-			run.Jobs[0].Name = "Verify group"
-			for k := range run.Jobs[0].Steps {
-				if run.Jobs[0].Steps[k].Name == "Build and test" {
-					run.Jobs[0].Steps[k].Name = "Run group tests"
-				}
-			}
-		}
-	}
+	config := "testdata/staging/actions.json"
 	addWindowPackageJobs(windowRunOf(t, &fixture, 9001))
 	for _, tc := range []struct {
 		name, fail, fault string

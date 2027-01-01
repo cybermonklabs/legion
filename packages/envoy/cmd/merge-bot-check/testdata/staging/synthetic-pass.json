@@ -9,7 +9,6 @@
     "verdictJob": "ci-ok",
     "singleJob": "ci",
     "skippedJobs": ["prepare-packages", "package-part"],
-    "exemptJob": "private-names",
     "failedTargetsStep": "Judge this leg",
     "buildStep": "Build and test",
     "setupSteps": ["Set up job", "Initialize containers", "Run actions/checkout"],

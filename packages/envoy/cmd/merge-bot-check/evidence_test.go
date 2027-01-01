@@ -236,11 +236,11 @@ func TestGoalPassesOverTheVerdictJob(t *testing.T) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/attempts/1/jobs"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "jobs": []any{
-				map[string]any{"id": 10, "name": "decide group", "status": "completed", "conclusion": "failure", "check_run_url": "https://api.github.com/check-runs/10"},
-				map[string]any{"id": 20, "name": "ci-ok", "status": "completed", "conclusion": "failure", "check_run_url": "https://api.github.com/check-runs/20"},
+				map[string]any{"id": 10, "name": "ci-ok", "status": "completed", "conclusion": "failure", "check_run_url": "https://api.github.com/check-runs/10"},
+				map[string]any{"id": 20, "name": "test-arm64 (1)", "status": "completed", "conclusion": "failure", "check_run_url": "https://api.github.com/check-runs/20"},
 			}})
 		case strings.HasSuffix(r.URL.Path, "/actions/runs/1"), strings.HasSuffix(r.URL.Path, "/attempts/1"):
-			_, _ = fmt.Fprint(w, `{"id":1,"run_attempt":1,"path":".github/workflows/group-tests.yml","status":"completed","conclusion":"failure"}`)
+			_, _ = fmt.Fprint(w, `{"id":1,"run_attempt":1,"path":".github/workflows/ci.yaml","status":"completed","conclusion":"failure"}`)
 		case strings.HasSuffix(r.URL.Path, "/artifacts"):
 			_, _ = fmt.Fprint(w, `{"total_count":2,"artifacts":[{"id":10,"name":"bazel-failed-10"},{"id":20,"name":"bazel-failed-20"}]}`)
 		case strings.HasSuffix(r.URL.Path, "/zip"):
@@ -256,7 +256,7 @@ func TestGoalPassesOverTheVerdictJob(t *testing.T) {
 	}))
 	defer server.Close()
 	c := apiClient{http: server.Client(), github: server.URL}
-	actions := stagingConfig{Workflow: "group-tests.yml", VerdictJob: "decide group", SingleJob: "single runner"}
+	actions := stagingConfig{Workflow: "ci.yaml", VerdictJob: "ci-ok", SingleJob: "ci"}
 	evidence, err := c.evidence(t.Context(), "acme/widgets", 1, actions, "main", "", "", stagingRead{})
 	if err != nil || len(evidence.FailedTargets) != 1 || evidence.FailedTargets["20"] == nil ||
 		len(downloaded) != 1 || !strings.Contains(downloaded[0], "/20/zip") {

@@ -142,13 +142,7 @@ func writeStagingCacheEntries(t *testing.T, z *zip.Writer, evidence stagingCache
 
 func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
-	fixture.Run.Path = ".github/workflows/verify-group.yml"
-	for i := range fixture.Jobs {
-		if fixture.Jobs[i].Name == "ci-ok" {
-			fixture.Jobs[i].Name = "Allow the group"
-		}
-	}
-	config := writeAuditActions(t, `{"workflow":"verify-group.yml","verdictJob":"Allow the group","singleJob":"Run the checks"}`)
+	config := "testdata/staging/actions.json"
 	server := httptest.NewServer(stagingLiveHandler(t, fixture))
 	defer server.Close()
 	record := filepath.Join(t.TempDir(), "live.json")

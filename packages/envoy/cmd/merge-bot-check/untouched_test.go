@@ -173,7 +173,7 @@ func TestUntouchedStagingKeepsTheStagingVerdictsRule(t *testing.T) {
 
 func TestUntouchedBindsTheAttemptBeforeReadingJobs(t *testing.T) {
 	const runPath = "/repos/acme/widgets/actions/runs/100/attempts/1"
-	config := writeAuditActions(t, `{"workflow":"group-checks.yml","verdictJob":"Finish evaluating","failedTargetsStep":"Judge this leg"}`)
+	config := writeAuditActions(t, `{"workflow":"ci.yaml","verdictJob":"ci-ok","failedTargetsStep":"Judge this leg"}`)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != runPath {
 			t.Errorf("unexpected request %s", r.URL)
@@ -185,12 +185,11 @@ func TestUntouchedBindsTheAttemptBeforeReadingJobs(t *testing.T) {
 	defer server.Close()
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), []string{"untouched", "--actions-config", config, "--repo", "acme/widgets", "--run", "100", "--self", "1", "--base", "fixture", "--github-api", server.URL}, &stdout, &stderr)
-	checkResult(t, fixtureCase{"wrong-workflow", 3, "run 100 needs attempt 1 of .github/workflows/group-checks.yml"}, code, stdout.String()+stderr.String())
+	checkResult(t, fixtureCase{"wrong-workflow", 3, "run 100 needs attempt 1 of .github/workflows/ci.yaml"}, code, stdout.String()+stderr.String())
 }
 
 func TestUntouchedCanRecordTheHistoricalSelector(t *testing.T) {
 	r := untouchedFixture()
-	r.Jobs[3].Name = "Finish evaluating"
 	input, output := filepath.Join(t.TempDir(), "old.json"), filepath.Join(t.TempDir(), "new.json")
 	b, err := json.Marshal(r)
 	if err != nil {
@@ -199,7 +198,7 @@ func TestUntouchedCanRecordTheHistoricalSelector(t *testing.T) {
 	if err := os.WriteFile(input, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	config := writeAuditActions(t, `{"workflow":"group-checks.yml","verdictJob":"Finish evaluating","failedTargetsStep":"Judge this leg"}`)
+	config := writeAuditActions(t, `{"workflow":"ci.yaml","verdictJob":"ci-ok","failedTargetsStep":"Judge this leg"}`)
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), []string{"untouched", "--from-file", input, "--actions-config", config, "--record", output}, &stdout, &stderr)
 	const witness = "//a:a_test (FAILED): the group's change does not reach it"
