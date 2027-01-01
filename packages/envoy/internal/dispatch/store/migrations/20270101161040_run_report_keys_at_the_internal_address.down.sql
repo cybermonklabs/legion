@@ -2,3 +2,4 @@
 set local lock_timeout = '3s';
 drop trigger workflow_run_report_acceptance_key_internal on public.request_keys;
 drop trigger workflow_run_report_refusal_key_internal on public.request_keys;
+delete from public.schema_migrations where version = 20270101161040;

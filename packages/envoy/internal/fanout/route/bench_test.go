@@ -13,7 +13,7 @@ import (
 
 type wholeVisibility struct{}
 
-func (wholeVisibility) Judge(Judgement) (Answer, []byte, error) { return Whole, nil, nil }
+func (wholeVisibility) Judge(Judgement) (Answer, Shown, error) { return Whole, Shown{}, nil }
 
 func sliceOf(id string) int {
 	h := fnv.New64a()
