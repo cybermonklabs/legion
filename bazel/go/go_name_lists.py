@@ -1012,6 +1012,14 @@ def go_tests(saved=None, *, graph=None) -> dict:
         held = [item for item in data if item in inners]
         if not held:
             continue
+        # A service can carry a second Go binary to run inside a guest container.
+        # Only the host binary appears in the wrapper command.
+        if len(held) > 1:
+            selected = [absolute(match.group(1), package) for word in args
+                        if (match := LABEL_VARIABLE.fullmatch(word))
+                        and absolute(match.group(1), package) in held]
+            if len(selected) == 1:
+                held = selected
         if len(held) != 1:
             problems.append(f"{label}: its data holds {len(held)} inner Go tests, expected one")
             continue
