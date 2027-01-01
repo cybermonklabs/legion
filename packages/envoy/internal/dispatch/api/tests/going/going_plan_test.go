@@ -5,6 +5,7 @@ package going_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"testing"
@@ -14,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -73,6 +76,34 @@ func answersHandedOn(t *testing.T, w testserver.CommandWitness, published *apite
 	return answerers
 }
 
+func askNodeFacts(t *testing.T, w testserver.CommandWitness, ask string) map[string]string {
+	t.Helper()
+	if marked := apitest.CountRows(t, w.Db, `select count(*) from asks where id = $1::uuid and node_kind is not null`, ask); marked != 1 {
+		t.Fatalf("the row of ask %s names no node", ask)
+	}
+	facts := map[string]string{}
+	for _, kind := range []string{graphstore.TupleAnswerState, graphstore.TupleAnswer, graphstore.TupleSelected, graphstore.TupleAnsweredAt, graphstore.TupleAnswerAct} {
+		value, held, err := graphstoretest.CurrentValue(t.Context(), w.Db.Pool, graphstore.KindAsk, ask, kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if held {
+			facts[kind] = value
+		}
+	}
+	relations, err := graphstore.CurrentOut(t.Context(), w.Db.Pool, graphstore.KindAsk, ask, []string{graphstore.TupleAnsweredBy, graphstore.TupleDecidedBy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, relation := range relations {
+		if facts[relation.Kind] != "" {
+			facts[relation.Kind] += ","
+		}
+		facts[relation.Kind] += relation.ToKind + "/" + relation.ToID
+	}
+	return facts
+}
+
 func TestGoingCatalogueUsesNodeAndDomainOperations(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
@@ -86,6 +117,10 @@ func TestGoingCatalogueUsesNodeAndDomainOperations(t *testing.T) {
 	bobs := apitest.DispatchRequest(t, w.Bob, http.MethodPost, "/api/v1/asks/"+taken.ID+"/answer", map[string]any{"selected": []string{"Ship"}}, "")
 	apitest.RequireCommandStatus(t, "bob answers the rota ask first", bobs, http.StatusOK)
 	bobAnswer := apitest.DecodeBody[model.Ask](t, bobs).Answer
+	bobsNode := askNodeFacts(t, w, taken.ID)
+	if bobsNode[graphstore.TupleAnswerState] != "answered" || bobsNode[graphstore.TupleAnsweredBy] != graphstore.KindPerson+"/"+apitest.CommandWitnessBob {
+		t.Fatalf("the node of the ask bob answered holds %v, want answer_state answered and answered_by bob", bobsNode)
+	}
 	notes := apitest.UploadDocument(t, w.Alice, "/api/v1/issues/"+issue, "notes.md", "# Notes\n\nThe ferry leaves at nine.\n").Artifact.ID
 	moving := apitest.UploadDocument(t, w.Alice, "/api/v1/issues/"+issue, "moving.md", "# Moving\n\nThe dock opens at eight.\n").Artifact.ID
 
@@ -152,6 +187,13 @@ func TestGoingCatalogueUsesNodeAndDomainOperations(t *testing.T) {
 	if got := w.ReadAsk(t, taken.ID); got.Answer == nil || model.CanonicalLogin(got.Answer.User) != apitest.CommandWitnessBob ||
 		!slices.Equal(got.Answer.Selected, []string{"Ship"}) {
 		t.Errorf("the ask bob answered reads %+v, want bob's Ship answer kept", got.Answer)
+	}
+	if got := askNodeFacts(t, w, open.ID); got[graphstore.TupleAnswerState] != "answered" ||
+		got[graphstore.TupleAnsweredBy] != graphstore.KindPerson+"/"+apitest.CommandWitnessAlice {
+		t.Errorf("the node of the ask alice may answer holds %v, want answer_state answered and answered_by alice", got)
+	}
+	if got := askNodeFacts(t, w, taken.ID); !maps.Equal(got, bobsNode) {
+		t.Errorf("the node of the ask bob answered holds %v after the refused row, want bob's answer unchanged: %v", got, bobsNode)
 	}
 	if actors := w.RunEvents(t, plan.Run, "ask.answered"); !slices.Equal(actors, []string{apitest.CommandWitnessAlice}) {
 		t.Errorf("the run stored ask.answered events by %v, want one by alice", actors)
