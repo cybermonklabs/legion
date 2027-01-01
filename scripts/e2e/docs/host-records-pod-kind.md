@@ -103,7 +103,7 @@ Unknown and inapplicable schedules are refused with exit 2 before cluster creati
 The launcher is the production `legion launcher`, controlled through its real launcher protocol.
 Resume reads the transcript or journal and HostRecords from the isolated PostgreSQL database alone.
 The root PostgreSQL connection is loopback on the VM, because the [stack helper](lib/host-records-stack.md) refuses a `LEGION_TEST_PG_DSN` whose host is not loopback before it creates and drops databases.
-So the PostgreSQL container alone publishes port 5432 on `127.0.0.1`, at a host port Docker chooses, and the run reads that port with `docker port`, an exception to [the rule for test containers](../../../docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md#a-container-a-test-starts-publishes-no-host-port-that-docker-chooses).
+So the PostgreSQL container alone publishes port 5432 on `127.0.0.1`, at a host port Docker chooses, and the run reads that port with `docker port`, an exception to the rule that a test never lets Docker choose a host port for a container it starts.
 The container gets `--cpus 2 --memory 2g --shm-size 1g` and keeps its data directory on `tmpfs`.
 Its password is generated for the run and reaches PostgreSQL through an `--env-file` written under `umask 077`, which the run removes once the container has started.
 The exit removes the container with `docker rm -f -v` ([Exit, deadlines and cleanup](#exit-deadlines-and-cleanup)).

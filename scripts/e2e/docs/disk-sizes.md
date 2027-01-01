@@ -3,7 +3,8 @@
 The script shows on staging that the size report of a pod's work disk has each path that a sweep can free, when another path is too large to measure in time.
 It judges the `volume` of the `volume-near-full` notice that the daemon writes, and never what an agent answers.
 
-Call it as `scripts/e2e/disk-sizes.sh --spec-file FILE --run-dir DIR`, with the settings of [`staging-run.ts`](staging-run.md), which makes and cleans up the issue.
+Call it as `scripts/e2e/disk-sizes.sh --spec-file FILE --run-dir DIR`, with the settings of `staging-run.ts`, which makes and cleans up the issue.
+Set `STAGING_RUN_DISPATCH_URL`, `STAGING_RUN_PROJECT`, `STAGING_RUN_REPOSITORY`, and `STAGING_RUN_BROKER_URL` to the approved staging target and run with the staging pod's identity.
 `FILE` only has to give the issue a pod whose architect stays idle.
 
 The run puts a file in each of the four paths that hold what a sweep can free, eight more paths, and one path with `DISK_SIZES_DIRS` directories (1000000 by default) of 20 links each, whose name comes first.

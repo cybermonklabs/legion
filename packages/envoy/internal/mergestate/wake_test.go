@@ -730,7 +730,9 @@ func (c *movedClient) Connection() *nats.Conn {
 // that answer's line, as watchWrites; a delete the server makes writes none. The watch ends at a
 // change of connection and not at the end of its context, since nats.go deletes the consumer
 // itself at that end, and the stop could find it gone or its subscription closed. The lost
-// consumer is held lost (docs/testing/a-test-that-deletes-a-kv-watchers-consumer.md).
+// consumer is held lost with testnats.HoldConsumerLost: it sends the client, until the test ends,
+// the idle heartbeat the server would, carrying the consumer's own sequences, so nats.go reads the
+// subscription as alive and replaces nothing, however long the code under test takes.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestTheWriteWatchsStopWritesALineOnlyForADeleteTheServerRefused(t *testing.T) {
