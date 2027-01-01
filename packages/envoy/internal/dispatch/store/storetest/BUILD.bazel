@@ -13,6 +13,7 @@ go_library(
         "check_rows.go",
         "clock.go",
         "clones.go",
+        "commit_times.go",
         "connection_waits.go",
         "connection_waits_testhooks.go",
         "document_storage.go",

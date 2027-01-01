@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func init() { apirefusal.Forwards(refuseWait, refuseFailure) }
@@ -17,7 +18,7 @@ func init() { apirefusal.Forwards(refuseWait, refuseFailure) }
 type waitRefuser func(w http.ResponseWriter, req *http.Request, err error) bool
 
 func refuseWait(w http.ResponseWriter, req *http.Request, err error) bool {
-	return apirefusal.WriteWaitRefusal(w, req, routeRefusalForm(req), err)
+	return apirefusal.WriteWaitRefusal(w, req, routing.FormOfPath(req), err)
 }
 
 func refuseFailure(w http.ResponseWriter, req *http.Request, refuse waitRefuser, err error, code apicode.Code, message, line string, fields ...any) {
@@ -27,7 +28,7 @@ func refuseFailure(w http.ResponseWriter, req *http.Request, refuse waitRefuser,
 	if !accesslog.ClosedByClient(w, err) {
 		slog.Error(line, append(fields, apirefusal.LogFields(err)...)...)
 	}
-	apirefusal.Write(w, req, routeRefusalForm(req), code, message)
+	apirefusal.Write(w, req, routing.FormOfPath(req), code, message)
 }
 
 func signInBusyPage(next string) waitRefuser {

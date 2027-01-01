@@ -1159,6 +1159,7 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 		return IssueRead{}, pgx.ErrNoRows
 	}
 	read.Issue.ExternalLinks = links
+	core.WithholdPriorities(ctx, &read.Issue.Advances, &read.Issue.AdvancesRevision)
 	read.ReferencedByCount = issueCounts[read.Issue.Key]
 	projection := core.IssueKeyProjection{
 		Lists:    []*[]string{&read.Issue.BlockedBy, &read.Issue.Needs, &read.Issue.UnmetBlockers, &read.Blocks},
@@ -1599,6 +1600,18 @@ func ParseAdvancesFilter(values []string) (ids []string, none, some bool, err er
 	}
 	slices.Sort(ids)
 	return slices.Compact(ids), none, some, nil
+}
+
+// AdvancesFilterWithoutPriorities is an advances filter for a reader to whom no issue names a priority: one for issues
+// without a priority lets every issue through, and any other matches none. ParseAdvancesFilter refuses a blank value, so
+// the blank id stands for no priority.
+func AdvancesFilterWithoutPriorities(ids []string, none, some, own bool) ([]string, bool, bool) {
+	switch {
+	case len(ids) == 0 && !none && !some, none && !own:
+		return []string{}, false, false
+	default:
+		return []string{""}, false, false
+	}
 }
 
 func LabelFoldMap(labels []string) (from, to string) {

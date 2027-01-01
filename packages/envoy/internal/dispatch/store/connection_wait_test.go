@@ -25,7 +25,7 @@ func openShortWaits(t *testing.T, conns int32) *Store {
 	t.Helper()
 	database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = conns, 0, 0
-		config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer, &shortWaits))
+		config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer, requestTimer{bounds: &shortWaits}))
 	})
 	if _, err := database.Pool.Exec(context.Background(), `create table waited (id int primary key deferrable initially deferred)`); err != nil {
 		t.Fatalf("make the table that requests write: %v", err)

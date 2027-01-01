@@ -180,6 +180,8 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 		if read.Advances, err = normalizeIssueAdvances(*input.Advances); err != nil {
 			return core.IssueWriteRead{}, err
 		}
+		_, limited := core.RestrictedPersonViewer(ctx)
+		read.AdvancesProvided = !limited
 	}
 	if input.Title != nil {
 		*input.Title = strings.TrimSpace(lineending.ToLF(*input.Title))
@@ -835,7 +837,7 @@ func (s *Server) PrepareIssueWrite(
 		}
 	}
 	var heldAdvances []string
-	if input.Advances != nil {
+	if read.AdvancesProvided {
 		heldAdvances = OwnAdvances(before.Advances)
 		if err := RefuseAdvancesRevision(heldAdvances, before.AdvancesRevision, input.AdvancesRevision, advances); err != nil {
 			return IssueWriteResult{}, err
@@ -918,7 +920,7 @@ func (s *Server) PrepareIssueWrite(
 		set("due_date", dueDate)
 	}
 	linksMoved := needsChange != nil && needsChange.Moved()
-	changed := len(sets) > 0 || componentsProvided || waitsProvided || linksMoved || input.Advances != nil
+	changed := len(sets) > 0 || componentsProvided || waitsProvided || linksMoved || read.AdvancesProvided
 	var closingAsks *asking.Withdrawal
 	var restored asking.Restoration
 	switch {
@@ -1045,7 +1047,7 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, err
 			}
 		}
-		if input.Advances != nil {
+		if read.AdvancesProvided {
 			if err := writeIssueAdvances(ctx, tx, key, heldAdvances, advances, actor, s.Clock().Now().UTC()); err != nil {
 				return IssueWriteResult{}, err
 			}
@@ -1501,7 +1503,7 @@ func (s *Server) PrepareIssueWrite(
 		for index, moved := range movedAbove {
 			movedAbove[index].issue.LastSeq = appendedIssueLastSeq(moved.issue.Key, appended)
 		}
-		s.Publish(ctx, core.AppendedEvents(appended...)...)
+		s.PublishAt(ctx, ledger.CommittedAt(), core.AppendedEvents(appended...)...)
 		if input.ExternalLinks != nil {
 			s.leaveRelinkedHeadsUnread(call.Outliving, changedLinks)
 		}

@@ -12,14 +12,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/connwait"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type requestTimer struct {
+	waits  *metrics.HistogramSeries
 	bounds *connwait.Bounds
 }
 
-func withRequestTime(tracer pgx.QueryTracer, bounds *connwait.Bounds) pgx.QueryTracer {
-	timer := requestTimer{bounds: bounds}
+func withRequestTime(tracer pgx.QueryTracer, timer requestTimer) pgx.QueryTracer {
 	if tracer == nil {
 		return timer
 	}
@@ -137,16 +138,18 @@ func (t requestTimer) boundsOf(ctx context.Context) *connwait.Bounds {
 }
 
 func (t requestTimer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
-	bounds, shared := t.boundsOf(ctx), connwait.SharedOf(ctx)
+	bounds, shared, timing := t.boundsOf(ctx), connwait.SharedOf(ctx), accesslog.TimingOf(ctx)
 	if shared != nil && bounds != nil {
 		shared.Begin(*bounds)
 	}
-	return startSpan(ctx, 0, func(span *timedSpan) {
-		span.committed = span.timing.Committed()
-		if shared == nil && bounds != nil {
-			span.Context = connwait.Begin(ctx, span.timing, *bounds)
-		}
-	})
+	if timing == nil && t.waits == nil {
+		return ctx
+	}
+	span := &timedSpan{Context: ctx, timing: timing, started: time.Now(), committed: timing.Committed()}
+	if timing != nil && shared == nil && bounds != nil {
+		span.Context = connwait.Begin(ctx, timing, *bounds)
+	}
+	return span
 }
 
 func (t requestTimer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
@@ -164,6 +167,9 @@ func (t requestTimer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, data
 		return
 	}
 	waited := time.Since(span.started)
+	if t.waits != nil {
+		t.waits.Observe(waited.Seconds())
+	}
 	span.timing.AddPoolWait(waited)
 	if span.committed {
 		span.timing.AddWaitAfterCommit(waited)
