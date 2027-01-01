@@ -1,7 +1,7 @@
 /** @stack real the lists the keys narrow are the server's rows and the listener's live sessions */
 import { openAgents, shownAgentRows } from "./agents";
 import { createAsk, createIssue, createProject } from "./api";
-import { displayChoice, listOf } from "./filters";
+import { displayChoice, displayField, listOf } from "./filters";
 import { nextFrames } from "./frames";
 import { drawer } from "./inbox-drawer";
 import { inboxPane, paneScroller, selectRow } from "./inbox-pane";
@@ -76,7 +76,7 @@ async function shiftVOpens(page: Page, section: string, place: string): Promise<
   const menu = page.getByRole("dialog", { exact: true, name: "View" });
   await expect(menu, `k-filter-keys: ${place}, Shift+V opens the View menu`).toBeVisible();
   await expect(
-    menu.getByRole("radiogroup", { name: section }).getByRole("radio").first(),
+    displayField(menu, section),
     `k-filter-keys: ${place}, the focus is on the menu's first control`
   ).toBeFocused();
   return menu;
@@ -93,17 +93,24 @@ async function tickField(
   await page.keyboard.press("Enter");
   const list = listOf(field);
   await expect(list, `k-filter-keys: ${place}, Enter opens the field's list`).toBeVisible();
+  const address = page.url();
+  const choices = list.getByRole("listbox");
   await page.keyboard.type(typed);
-  const options = list.getByRole("option");
   await expect(
-    options,
-    `k-filter-keys: ${place}, typing narrows the list to one value`
-  ).toHaveCount(1);
-  await expect(options).toHaveAccessibleName(option);
-  await page.keyboard.press("ArrowDown");
+    choices,
+    `k-filter-keys: ${place}, letters and digits typed in the list stay in it`
+  ).toBeFocused();
+  expect(page.url(), `k-filter-keys: ${place}, a typed key moved the page`).toBe(address);
+  const wanted = list.getByRole("option", { name: option });
+  const wantedId = await wanted.getAttribute("id");
+  for (let step = 0; step < 8; step += 1) {
+    if ((await choices.getAttribute("aria-activedescendant")) === wantedId) break;
+    await page.keyboard.press("ArrowDown");
+  }
+  await expect(choices).toHaveAttribute("aria-activedescendant", wantedId ?? "");
   await page.keyboard.press("Enter");
   await expect(
-    options,
+    wanted,
     `k-filter-keys: ${place}, ArrowDown and Enter turn the value on`
   ).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("Escape");
@@ -134,14 +141,17 @@ async function arrowToNext(
   [from, to]: readonly [string, string],
   place: string
 ): Promise<void> {
-  await expect(displayChoice(menu, section, from)).toBeFocused();
+  const field = displayField(menu, section);
+  await expect(field).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(displayChoice(menu, section, from)).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("ArrowDown");
-  const next = displayChoice(menu, section, to);
+  await page.keyboard.press("Enter");
   await expect(
-    next,
-    `k-filter-keys: ${place}, ArrowDown selects the next ${section} choice`
-  ).toBeChecked();
-  await expect(next).toBeFocused();
+    field,
+    `k-filter-keys: ${place}, ArrowDown and Enter pick the next ${section} choice and close its list`
+  ).toBeFocused();
+  await expect(displayChoice(menu, section, to)).toHaveCount(0);
 }
 
 // SLOW(>=2s): the Inbox opened twice, with its filter panel worked by key in each.
@@ -154,7 +164,7 @@ test("k-filter-keys: on the Inbox page and in its drawer Shift+F opens the Filte
   const rows = await openInboxPage(page, 4);
   await focusPage(page, "k-filter-keys: on the Inbox, the focus starts on the page");
   const panel = await shiftFOpens(page, field, "on the Inbox");
-  await tickField(page, field, "P1", /^P1,/, "on the Inbox");
+  await tickField(page, field, "j1", /^P1,/, "on the Inbox");
   await expect(rows, "k-filter-keys: on the Inbox, the field narrows the list").toHaveCount(2);
   await escapeCloses(page, panel, null, "on the Inbox");
   await expect(rows, "k-filter-keys: on the Inbox, the narrowing stays").toHaveCount(2);
@@ -163,7 +173,7 @@ test("k-filter-keys: on the Inbox page and in its drawer Shift+F opens the Filte
   const inDrawer = await openDrawer(page, 4);
   const drawerRow = await focusRowWithJ(page);
   const drawerPanel = await shiftFOpens(page, field, "in the drawer");
-  await tickField(page, field, "P1", /^P1,/, "in the drawer");
+  await tickField(page, field, "j1", /^P1,/, "in the drawer");
   await expect(inDrawer, "k-filter-keys: in the drawer, the field narrows the list").toHaveCount(2);
   await escapeCloses(page, drawerPanel, drawerRow, "in the drawer");
   await expect(inDrawer, "k-filter-keys: in the drawer, the narrowing stays").toHaveCount(2);
@@ -190,7 +200,7 @@ test("k-filter-keys: on the Inbox page and in its drawer Shift+V opens the View 
   await expect(page, "k-filter-keys: on the Inbox, the list is sorted by priority").toHaveURL(
     /[?&]sort=priority(&|$)/
   );
-  await page.keyboard.press("Tab");
+  await page.keyboard.press("ArrowDown");
   await arrowToNext(page, menu, "Group by", ["priority", "urgency"], "on the Inbox");
   await expect(page, "k-filter-keys: on the Inbox, the list is grouped by urgency").toHaveURL(
     /[?&]group=urgency(&|$)/
@@ -209,7 +219,7 @@ test("k-filter-keys: on the Inbox page and in its drawer Shift+V opens the View 
   await openDrawer(page, 4);
   const drawerRow = await focusRowWithJ(page);
   const drawerMenu = await shiftVOpens(page, "Sort by", "in the drawer");
-  await page.keyboard.press("Tab");
+  await page.keyboard.press("ArrowDown");
   await arrowToNext(page, drawerMenu, "Group by", ["priority", "urgency"], "in the drawer");
   await expect(
     drawer(page).getByRole("button", { name: /^Medium \(4\)$/ }),

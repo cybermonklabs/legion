@@ -65,8 +65,21 @@ export function rowControls(within: Locator | Page): Locator {
   return controlRow(within).or(page.getByRole("dialog", { exact: true, name: "Inbox options" }));
 }
 
+export function optionsSheet(page: Page): Locator {
+  return page.getByRole("dialog", { exact: true, name: "Inbox options" });
+}
+
+export function sheetGroup(page: Page, name: "Filter" | "List"): Locator {
+  return optionsSheet(page).getByRole("group", { exact: true, name });
+}
+
 export async function openFilterPanel(page: Page, within: Locator | Page = page): Promise<Locator> {
   const trigger = control(rowControls(within), CONTROL.panelTrigger);
+  const shown = await settledState("the row's filter", [
+    ["trigger", trigger],
+    ["sheet", sheetGroup(page, "Filter")],
+  ]);
+  if (shown === "sheet") return sheetGroup(page, "Filter");
   await setExpanded("the row's filter trigger", trigger, "open");
   const panel = page.getByRole("dialog", { name: /^Filter$/ });
   await expect(panel).toHaveCount(1);
@@ -123,6 +136,14 @@ export async function openDisplayMenu(
   within: Locator | Page = page
 ): Promise<Locator> {
   const menu = page.getByRole("dialog", { name: label });
+  if (label === "View") {
+    const bar = controlRow(within);
+    const shown = await settledState("the View menu's place", [
+      ["sheet", sheetGroup(page, "List")],
+      ["bar", control(bar, CONTROL.displayMenu).or(control(bar, CONTROL.moreMenu))],
+    ]);
+    if (shown === "sheet") return optionsSheet(page);
+  }
   const trigger = await displayTrigger(page, label, within);
   await setExpanded(`the ${label} menu`, trigger, "open");
   await expect(menu).toHaveCount(1);
@@ -143,12 +164,31 @@ export async function shutDisplayMenu(page: Page, within: Locator | Page = page)
   await shutMore(within);
 }
 
-export function displayChoice(menu: Locator, section: string, value: string): Locator {
+export function displayField(menu: Locator, section: string): Locator {
   return menu
+    .getByRole("button", { exact: true, name: section })
+    .and(menu.locator("[data-field-row]"));
+}
+
+export function displayChoice(menu: Locator, section: string, value: string): Locator {
+  const radio = menu
     .getByRole("radiogroup", { name: section })
     .locator("label")
     .filter({ has: menu.page().locator(`input[type="radio"][value="${value}"]`) })
     .getByRole("radio");
+  const option = displayField(menu, section).locator(
+    `xpath=id(concat(@aria-controls, "-${encodeURIComponent(value)}"))`
+  );
+  return radio.or(option);
+}
+
+export async function openDisplayChoices(menu: Locator, section: string): Promise<void> {
+  const field = displayField(menu, section);
+  const shown = await settledState(`the ${section} choices`, [
+    ["fields", field],
+    ["radios", menu.getByRole("radiogroup", { name: section })],
+  ]);
+  if (shown === "fields") await setExpanded(`the ${section} row`, field, "open");
 }
 
 export async function chooseDisplay(
@@ -157,7 +197,9 @@ export async function chooseDisplay(
   value: string,
   label = "View"
 ): Promise<void> {
-  await displayChoice(await openDisplayMenu(page, label), section, value).click();
+  const menu = await openDisplayMenu(page, label);
+  await openDisplayChoices(menu, section);
+  await displayChoice(menu, section, value).click();
 }
 
 export function filterPicker(page: Page, picker: "Claimed by" | "Labels" | "Status"): Locator {

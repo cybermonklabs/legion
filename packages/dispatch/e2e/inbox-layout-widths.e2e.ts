@@ -172,9 +172,7 @@ test("crossing the split width keeps the open item", async ({ browser }) => {
       await page.setViewportSize({ height: HEIGHT, width: wide });
       await page.goto("/?priority=P0,P1,P2,P3,none&type=question,decision,approval,reply");
       const box = page.getByRole("searchbox", { name: "Search asks" });
-      const chips = page.locator("[data-inbox-head] [data-chip-strip] > *");
-      const more = page.getByRole("button", { name: /\d+ more filters/ });
-      await expect(chips.first().or(more).first()).toBeVisible();
+      await expect(page.getByRole("button", { exact: true, name: "Filter · 9" })).toBeVisible();
       const query = "The mirror replays the ledger";
       await box.fill(query);
       await expect(box).toBeFocused();

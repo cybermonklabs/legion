@@ -311,14 +311,15 @@ test("the thread order switch reorders the open thread with no reload", async ({
     await test.step("read Thread order inside Inbox options on the phone list", async () => {
       await showPhoneOptions(page);
       const options = page.getByRole("dialog", { name: "Inbox options" });
-      const view = options.getByRole("button", { exact: true, name: "View" });
-      await expect(view).toHaveText("View");
-      await view.click();
-      const order = page
-        .getByRole("dialog", { exact: true, name: "View" })
-        .getByRole("radiogroup", { exact: true, name: "Thread order" });
-      await expect(order.getByRole("radio", { name: "Oldest first" })).toBeChecked();
-      await expect(order.getByRole("radio", { name: "Newest first" })).toBeVisible();
+      const order = options.getByRole("button", { exact: true, name: "Thread order" });
+      await expect(order).toHaveText("Thread orderOldest first");
+      await order.click();
+      const choices = options.getByRole("listbox", { exact: true, name: "Thread order options" });
+      await expect(choices.getByRole("option", { name: "Oldest first" })).toHaveAttribute(
+        "aria-selected",
+        "true"
+      );
+      await expect(choices.getByRole("option", { name: "Newest first" })).toBeVisible();
       await expect(options).toBeVisible();
     });
   } finally {

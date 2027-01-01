@@ -879,7 +879,9 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.goto(
     `/?assignee=bob&type=question&priority=P0&urgency=blocking&project=CORE&agent=${encodeURIComponent(THREAD_SESSION.session_id)}&q=rule&sort=priority&group=type&show=done`
   );
-  await expect(controlRow(main).getByRole("button", { name: /^Remove Asks from / })).toBeVisible();
+  await expect(
+    controlRow(main).getByRole("button", { exact: true, name: "Filter · 6" })
+  ).toBeVisible();
   await controlRow(main).getByRole("button", { exact: true, name: "Clear filters" }).click();
   await expect(page).not.toHaveURL(/[?&]agent=/);
   const address = new URL(page.url());

@@ -811,7 +811,7 @@ test("Shift+F and Shift+V in the drawer open its Filter panel and its View menu,
     await user.keyboard("{Shift>}V{/Shift}");
     const menu = await screen.findByRole("dialog", { name: "View" });
     await waitFor(() =>
-      expect(within(menu).getAllByRole("radio", { name: "Newest first" })[0]).toHaveFocus()
+      expect(within(menu).getByRole("button", { name: "Sort by" })).toHaveFocus()
     );
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "View" })).toBeNull();

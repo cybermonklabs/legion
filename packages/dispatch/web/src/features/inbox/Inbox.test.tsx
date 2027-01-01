@@ -979,11 +979,11 @@ test("Inbox narrows to one agent's asks from ?agent and clears back to the whole
         .getAllByRole("heading", { level: 2 })
         .map((heading) => heading.textContent)
     ).toEqual(["Waiting on you (1)", "Waiting on agents (1)"]);
-    const chip = await screen.findByRole("button", { name: "Remove Asks from Planner filter" });
-    expect(chip.textContent).toBe("Asks from Planner×");
-    const box = chip.parentElement?.parentElement;
-    if (box === null || box === undefined) throw new Error("the agent chip is drawn in no box");
-    const live = within(box).getByRole("link", { name: "Open live conversation with Planner" });
+    const chip = await agentRow(user, "Planner");
+    expect(chip.textContent).toBe("AgentPlanner×");
+    const live = within(screen.getByRole("dialog", { name: "Filter" })).getByRole("link", {
+      name: "Open live conversation with Planner",
+    });
     expect(live).toHaveAttribute("href", "/agents/session-1/live");
     expect(chip.contains(live)).toBe(false);
     expect(screen.queryByRole("group", { name: "Inbox section" })).not.toBeInTheDocument();
@@ -1026,9 +1026,7 @@ test("an address with an agent and section=needs-you lists every ask of the agen
     expect(
       list.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)
     ).toEqual(["Waiting on you (1)", "Waiting on agents (1)"]);
-    expect(
-      screen.getByRole("button", { name: "Remove Asks from session:session-… filter" }).textContent
-    ).toBe("Asks from session:session-…×");
+    expect((await agentRow(user, "session:session-…")).textContent).toBe("Agentsession:session-…×");
     expect(screen.queryByRole("group", { name: "Inbox section" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "History back" }));
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/agents"));
@@ -1071,9 +1069,7 @@ test("Inbox filtered to an agent with no open asks says so and still offers to c
     const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
     expect(within(emptyState).getByText("No open asks from session:idle-ses…")).toBeTruthy();
     expect(screen.queryByText("Which approach?")).not.toBeInTheDocument();
-    await user.click(
-      screen.getByRole("button", { name: "Remove Asks from session:idle-ses… filter" })
-    );
+    await user.click(await agentRow(user, "session:idle-ses…"));
     await waitFor(() => expect(filterAddress()).toBe("/"));
   } finally {
     view.unmount();
@@ -1103,19 +1099,13 @@ function plannerAgents(title = "Planner") {
   );
 }
 
-const CHIP_WIDTH_CSS =
-  ".flex{display:flex}.inline-flex{display:inline-flex}.shrink-0{flex-shrink:0}.min-w-0{min-width:0}.max-w-full{max-width:100%}" +
-  String.raw`.\[\&\>\*\]\:shrink-0>*{flex-shrink:0}`;
-
-test("an agent title longer than the chips line draws the agent chip no wider than the line, beside its live link", async () => {
+test("an agent title longer than its Filter row is cut there, whole in its tooltip, beside its live link", async () => {
+  const user = userEvent.setup();
   const title = `Planner of ${"the release train ".repeat(12).trim()}`;
   const fromPlanner = issueAsk({ id: "ask-planner", question: "Planner question" });
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([fromPlanner]);
   const getAsk = mockAskReads([fromPlanner]);
   const listAgentStates = plannerAgents(title);
-  const css = document.createElement("style");
-  css.textContent = CHIP_WIDTH_CSS;
-  document.head.appendChild(css);
   const view = render(
     <MemoryRouter initialEntries={["/?agent=session-1"]}>
       <QueryClientProvider
@@ -1127,53 +1117,27 @@ test("an agent title longer than the chips line draws the agent chip no wider th
   );
 
   try {
-    const chip = await screen.findByRole("button", { name: `Remove Asks from ${title} filter` });
-    await waitFor(() => expect(chip.textContent).toBe(`Asks from ${title}×`));
-    const strip = chip.closest<HTMLElement>("[data-chip-strip]");
-    if (strip === null) throw new Error("the agent chip is drawn outside the chips line");
-    const boxes: HTMLElement[] = [];
-    for (
-      let box: HTMLElement | null = chip;
-      box !== null && box !== strip;
-      box = box.parentElement
-    ) {
-      boxes.unshift(box);
-    }
-    const named = (box: HTMLElement) =>
-      `${box.tagName.toLowerCase()}${box.hasAttribute("data-agent-name") ? "[data-agent-name]" : ""}${box === chip ? '[data-control="chip"]' : ""}`;
-    const gives = (box: HTMLElement) => {
-      const style = getComputedStyle(box);
-      const parent = box.parentElement;
-      const inFlex = parent !== null && getComputedStyle(parent).display.endsWith("flex");
-      return inFlex && style.flexShrink !== "0" && style.minWidth === "0";
-    };
-    const [agentBox, chipBox] = boxes;
-    const link = within(strip).getByRole("link", {
+    await within(await screen.findByTestId("inbox-list")).findByText("Planner question");
+    const row = await agentRow(user, title);
+    await waitFor(() => expect(row.textContent).toBe(`Agent${title}×`));
+    const value = Array.from(row.querySelectorAll<HTMLElement>("[title]")).find(
+      (part) => part.textContent === title
+    );
+    expect(value?.getAttribute("title")).toBe(title);
+    expect(value?.className).toContain("truncate");
+    const live = within(screen.getByRole("dialog", { name: "Filter" })).getByRole("link", {
       name: `Open live conversation with ${title}`,
     });
-    expect({
-      boxes: boxes.map(
-        (box) =>
-          `${named(box)}: ${getComputedStyle(box).maxWidth === "100%" || gives(box) ? "no wider than its box" : "as wide as its words"}`
-      ),
-      link:
-        agentBox?.contains(link) && chipBox !== undefined && gives(chipBox)
-          ? "the chip gives way to the live link in its box"
-          : "the chip keeps its words' width beside the live link",
-    }).toEqual({
-      boxes: boxes.map((box) => `${named(box)}: no wider than its box`),
-      link: "the chip gives way to the live link in its box",
-    });
+    expect(row.contains(live)).toBe(false);
   } finally {
     view.unmount();
-    css.remove();
     listAgentStates.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
 });
 
-test("the agent narrowing is the row's shared chip, and its press leaves for the Inbox it narrowed as a link does", async () => {
+test("the agent narrowing is a row of the Filter panel, and its press leaves for the Inbox it narrowed as a link does", async () => {
   const user = userEvent.setup();
   const rows = [issueAsk({ id: "ask-planner", question: "Planner question" })];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
@@ -1182,14 +1146,9 @@ test("the agent narrowing is the row's shared chip, and its press leaves for the
   const narrowed = "/?agent=session-1&q=Planner&assignee=everyone&group=waiting-on&type=question";
   const { unmount } = renderInbox(["/agents", narrowed]);
   try {
-    const chip = await screen.findByLabelText("Remove Asks from Planner filter");
-    const type = screen.getByRole("button", { name: "Remove Type: Question filter" });
-    expect([chip.tagName, chip.getAttribute("data-control"), chip.className]).toEqual([
-      "BUTTON",
-      "chip",
-      type.className,
-    ]);
-    expect(chip.textContent).toBe("Asks from Planner×");
+    await within(await screen.findByTestId("inbox-list")).findByText("Planner question");
+    const chip = await agentRow(user, "Planner");
+    expect(chip.textContent).toBe("AgentPlanner×");
 
     await user.click(chip);
     await waitFor(() => expect(filterAddress()).toBe("/?q=Planner&assignee=everyone"));
@@ -1204,7 +1163,7 @@ test("the agent narrowing is the row's shared chip, and its press leaves for the
   }
 });
 
-test("under a host that owns the filter, the agent chip's press tells the host and leaves the address", async () => {
+test("under a host that owns the filter, the agent row's press tells the host and leaves the address", async () => {
   const user = userEvent.setup();
   const rows = [issueAsk({ id: "ask-planner", question: "Planner question" })];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
@@ -1227,7 +1186,8 @@ test("under a host that owns the filter, the agent chip's press tells the host a
     </MemoryRouter>
   );
   try {
-    await user.click(await screen.findByLabelText("Remove Asks from Planner filter"));
+    await within(await screen.findByTestId("inbox-list")).findByText("Planner question");
+    await user.click(await agentRow(user, "Planner"));
     expect(changes).toEqual([{ assignees: [], item: undefined, q: "Planner" }]);
     expect(screen.getByTestId("location").textContent).toBe("/agents");
   } finally {
@@ -2691,6 +2651,13 @@ async function openFilterFields(user: UserEvent): Promise<void> {
   if (filter.getAttribute("aria-expanded") !== "true") await user.click(filter);
 }
 
+async function agentRow(user: UserEvent, title: string): Promise<HTMLElement> {
+  await openFilterFields(user);
+  return within(screen.getByRole("dialog", { name: "Filter" })).findByRole("button", {
+    name: `Remove Asks from ${title} filter`,
+  });
+}
+
 async function filterTrigger(user: UserEvent): Promise<HTMLElement> {
   await openFilterFields(user);
   return screen.getByRole("button", { name: "Filter by assignee" });
@@ -2770,7 +2737,7 @@ test("an address without ?assignee= lists the reader's own questions alone, unde
     await within(await screen.findByTestId("inbox-list")).findByText("Which approach?");
     expect(rowIds()).toEqual(["ask-mine"]);
     expect(headings()).toEqual(["Waiting on you (1)"]);
-    expect((await filterTrigger(user)).textContent).toBe("Assignee · you");
+    expect((await filterTrigger(user)).textContent).toBe("AssigneeYou");
     expect(screen.queryByRole("button", { name: "Mine" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Everyone" })).not.toBeInTheDocument();
   } finally {
@@ -2815,7 +2782,8 @@ test("?assignee=everyone lists every open question, the document ones included",
   try {
     await screen.findByText("Bob's question?");
     expect([...rowIds()].sort()).toEqual(["ask-1", "ask-bob", "ask-mine", "ask-orphan"]);
-    expect((await filterTrigger(user)).textContent).toBe("Assignee · everyone");
+    expect((await filterTrigger(user)).textContent).toBe("AssigneeEveryone");
+    expect(screen.getByRole("button", { name: "Filter · 1" })).toBeInTheDocument();
   } finally {
     unmount();
     getAsk.mockRestore();
@@ -2832,7 +2800,7 @@ test("?assignee=unassigned lists nothing, and the two rows without explicit reci
   try {
     expect(await screen.findByText("Nothing matches these filters")).toBeTruthy();
     expect(rowIds()).toEqual([]);
-    expect((await filterTrigger(user)).textContent).toBe("Assignee · Unassigned");
+    expect((await filterTrigger(user)).textContent).toBe("AssigneeUnassigned");
   } finally {
     unheld.unmount();
   }
@@ -2859,7 +2827,7 @@ test("an address naming somebody who has never signed in lists nothing and refus
     expect(await screen.findByText("Nothing matches these filters")).toBeTruthy();
     expect(rowIds()).toEqual([]);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect((await filterTrigger(user)).textContent).toBe("Assignee · zoe@example.com");
+    expect((await filterTrigger(user)).textContent).toBe("Assigneezoe@example.com");
   } finally {
     unmount();
     getAsk.mockRestore();
@@ -2885,7 +2853,7 @@ test("the assignee control's trigger counts a selection of several rather than n
   const { unmount } = renderInbox("/?assignee=alice&assignee=bob");
   try {
     await within(await screen.findByTestId("inbox-list")).findByText("Bob's question?");
-    expect((await filterTrigger(user)).textContent).toBe("Assignee · 2");
+    expect((await filterTrigger(user)).textContent).toBe("AssigneeYou +1");
   } finally {
     unmount();
     getAsk.mockRestore();
@@ -3440,7 +3408,7 @@ test("Done's Project list, while a page of dismissed threads is out, says more r
 });
 
 test.each(["held", "refused"] as const)(
-  "with the replies' first read %s, the Project list says so where no project matches, and Type, Priority and Urgency still say none matches",
+  "with the replies' first read %s, the Project list says so where no project matches, and Type, Priority and Urgency still list every value",
   async (how) => {
     const user = userEvent.setup();
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
@@ -3464,13 +3432,20 @@ test.each(["held", "refused"] as const)(
         more: false,
       });
       await user.keyboard("{Escape}");
-      for (const label of ["type", "priority", "urgency"]) {
-        await user.click(screen.getByRole("button", { name: `Filter by ${label}` }));
-        await user.type(screen.getByRole("combobox", { name: `Search ${label}` }), "zzz");
+      for (const [label, values] of [
+        ["Type", 4],
+        ["Priority", 5],
+        ["Urgency", 5],
+      ] as const) {
+        await user.click(screen.getByRole("button", { name: `Filter by ${label.toLowerCase()}` }));
+        const listbox = screen.getByRole("listbox", { name: `${label} options` });
         expect(
-          screen.queryByText(`No matching ${label}.`) !== null,
+          {
+            notes: within(listbox).queryAllByText(/Loading|Could not load|may be missing/).length,
+            values: within(listbox).getAllByRole("option").length,
+          },
           `${label}, replies ${how}`
-        ).toBe(true);
+        ).toEqual({ notes: 0, values });
         await user.keyboard("{Escape}");
       }
     } finally {
@@ -8444,7 +8419,7 @@ test("a short row's checkbox marks the row without selecting it or writing the a
   }
 });
 
-test("an Escape inside the View menu closes it and clears nothing, and the next Escape clears the selection", async () => {
+test("Escapes inside the View menu close its open field, then the menu, and clear nothing; the next Escape clears the selection", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const rows = [
@@ -8465,8 +8440,13 @@ test("an Escape inside the View menu closes it and clears nothing, and the next 
     const trigger = screen.getByRole("button", { name: "View" });
     await user.click(trigger);
     const menu = screen.getByRole("dialog", { name: "View" });
-    const [choice] = within(menu).getAllByRole("radio");
-    act(() => choice?.focus());
+    const sortRow = within(menu).getByRole("button", { name: "Sort by" });
+    await user.click(sortRow);
+    expect(within(menu).getByRole("listbox", { name: "Sort options" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(within(menu).queryByRole("listbox")).not.toBeInTheDocument();
+    expect(sortRow).toHaveFocus();
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "View" })).not.toBeInTheDocument();
     await waitFor(() => expect(trigger).toHaveFocus());
@@ -13166,8 +13146,19 @@ test("on a phone, Inbox options opens its panel over the list, and nothing above
       name: /^Blocked on you: 2 items/,
     });
     expect(blocked).toHaveTextContent("Blocked on you 2");
-    expect(within(panel).getByRole("button", { name: "Filter" })).toBeTruthy();
-    expect(within(panel).getByRole("button", { name: "View" })).toBeTruthy();
+    expect(within(panel).queryByRole("button", { name: /^Filter(?: · \d+)?$/ })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "View" })).toBeNull();
+    expect(
+      within(panel)
+        .getAllByRole("group")
+        .map(
+          (group) =>
+            group.getAttribute("aria-label") ??
+            document.getElementById(group.getAttribute("aria-labelledby") ?? "")?.textContent
+        )
+    ).toEqual(["Inbox section", "Filter", "List", "Threads"]);
+    expect(within(panel).getByRole("button", { name: "Filter by type" })).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "Sort by" })).toBeTruthy();
   } finally {
     done();
   }
@@ -13196,40 +13187,26 @@ test("on a phone, Escape and a press outside close Inbox options' panel, and Esc
   }
 });
 
-test("on a phone, Filter opened from Inbox options nests in its panel: a press in it keeps both, and each Escape closes the innermost", async () => {
+test("on a phone, a Filter field opens in place in Inbox options: a pick keeps the sheet, and each Escape closes the innermost", async () => {
   const user = userEvent.setup();
   const done = await renderPhoneInbox();
   try {
     const options = screen.getByRole("button", { name: "Inbox options" });
     await user.click(options);
-    const filter = within(screen.getByRole("dialog", { name: "Inbox options" })).getByRole(
-      "button",
-      { name: "Filter" }
-    );
-    await user.click(filter);
-    const fields = screen.getByRole("dialog", { name: "Filter" });
-    const type = within(fields).getByRole("button", { name: pickNamed("Filter by type") });
+    const sheet = screen.getByRole("dialog", { name: "Inbox options" });
+    const type = within(sheet).getByRole("button", { name: "Filter by type" });
     await user.click(type);
-    const list = await screen.findByRole("listbox", { name: "Type options" });
+    const list = within(sheet).getByRole("listbox", { name: "Type options" });
     await user.click(within(list).getAllByRole("option")[0] as HTMLElement);
     expect(options).toHaveTextContent("1");
     expect(options).toHaveAttribute("aria-description", "1 active filter");
-    expect(screen.queryByRole("button", { name: "Clear filters" })).not.toBeInTheDocument();
-    expect(screen.getByRole("dialog", { name: "Inbox options" })).toBeTruthy();
-    expect(screen.getByRole("dialog", { name: "Filter" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Inbox options" })).toBe(sheet);
+    expect(within(sheet).getByRole("button", { name: "Clear filters" })).toBeTruthy();
 
     await user.keyboard("{Escape}");
-    expect(screen.queryByRole("listbox", { name: "Type options" })).toBeNull();
-    expect(screen.getByRole("dialog", { name: "Filter" })).toBeTruthy();
-    act(() =>
-      within(screen.getByRole("dialog", { name: "Filter" }))
-        .getByRole("button", { name: pickNamed("Filter by type") })
-        .focus()
-    );
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
-    expect(screen.getByRole("dialog", { name: "Inbox options" })).toBeTruthy();
-    expect(filter).toHaveFocus();
+    expect(within(sheet).queryByRole("listbox", { name: "Type options" })).toBeNull();
+    expect(type).toHaveFocus();
+    expect(screen.getByRole("dialog", { name: "Inbox options" })).toBe(sheet);
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "Inbox options" })).toBeNull();
     expect(options).toHaveFocus();

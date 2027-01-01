@@ -43,6 +43,7 @@ import { coveredPresses, pressFaults } from "./design-audits";
 import { holdFirstRequest } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { blankPlaces, withFontlessPage } from "./fontless";
+import { agentFilterRow } from "./inbox-filter";
 import { inboxList } from "./inbox-pane";
 import { compactInboxLink } from "./inbox-threads";
 import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
@@ -296,8 +297,8 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
       new RegExp(`\\?agent=${planner.session_id}&${selected}assignee=everyone$`, "u")
     );
     const inbox = page.locator("main");
-    const chip = inbox.getByRole("button", { name: "Remove Asks from Planner filter" });
-    await expect(chip).toHaveText("Asks from Planner×");
+    const chip = await agentFilterRow(page, "Planner");
+    await expect(chip).toHaveText("AgentPlanner×");
     await expect(inbox.locator('[data-inbox-section="agent"]')).toHaveCount(2);
     await expect(list.getByText("Second", { exact: true })).toBeVisible();
     await expect(list.getByText("Fourth", { exact: true })).toBeVisible();
@@ -308,9 +309,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     });
     await chip.click();
     await expect(page).toHaveURL(new RegExp(`/\\?${selected}assignee=everyone$`, "u"));
-    await expect(
-      inbox.getByRole("button", { name: "Remove Asks from Planner filter" })
-    ).toHaveCount(0);
+    await expect(chip).toHaveCount(0);
   } finally {
     await alice.close();
   }
