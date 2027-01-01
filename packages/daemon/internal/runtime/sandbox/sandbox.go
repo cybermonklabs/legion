@@ -152,6 +152,7 @@ type Runtime struct {
 
 	mu                       sync.Mutex
 	changed                  chan struct{}
+	launcherChanged          chan struct{}
 	watch                    map[claim.Token]runtime.Locator
 	observer                 *observer
 	sessions                 map[claim.Token]launchedSession
@@ -413,7 +414,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, githubRepositoryCredential: opts.GitHubRepositoryCredential, controllerCredential: opts.ControllerCredential, prepushRepositories: ghconfig.RenderPrepushRepositories(opts.PrepushRepositories),
 		gitHubDirs: opts.GitHubDirs,
 		store:      opts.Store, conns: opts.Conns, projectReleaseHolds: opts.ProjectReleaseHolds, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
-		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
+		changed: make(chan struct{}), launcherChanged: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
 		dispatchTokenUnread: map[claim.Token]string{},
@@ -662,11 +663,19 @@ func (r *Runtime) notify(obj any, gone bool) {
 }
 
 func (r *Runtime) await(ctx context.Context, budget time.Duration, what string, done func(context.Context) (bool, error)) error {
+	return r.awaitChange(ctx, budget, what, false, done)
+}
+
+func (r *Runtime) awaitChange(ctx context.Context, budget time.Duration, what string, launcherReports bool, done func(context.Context) (bool, error)) error {
 	bounded, cancel := r.clock.WithTimeout(ctx, budget)
 	defer cancel()
 	for {
 		r.mu.Lock()
 		changed := r.changed
+		var launcherChanged <-chan struct{}
+		if launcherReports {
+			launcherChanged = r.launcherChanged
+		}
 		r.mu.Unlock()
 		began := r.clock.Now()
 		ok, err := done(bounded)
@@ -679,6 +688,7 @@ func (r *Runtime) await(ctx context.Context, budget time.Duration, what string, 
 		case <-bounded.Done():
 			ended = true
 		case <-changed:
+		case <-launcherChanged:
 		case <-recheck.Done():
 		}
 		stop()
