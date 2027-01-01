@@ -222,8 +222,7 @@ func TestAStaleMoveStopDrivesNoRecoveryOfALaterRun(t *testing.T) {
 	r := newIssueRig(t)
 	r.sup.store, r.sup.deps.Store = st, st
 	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
-	life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
-	if err != nil {
+	if _, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
 	worker, err := claim.AgentToken(r.project, custodyTestIssue, agent)
@@ -242,7 +241,7 @@ func TestAStaleMoveStopDrivesNoRecoveryOfALaterRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	const boot = "stale-move-stop-boot"
-	c := supervise.Claim{Token: worker, Project: r.project, Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: life.Epoch,
+	c := supervise.Claim{Token: worker, Project: r.project, Issue: custodyTestIssue, Tree: custodyTestIssue,
 		Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: 1, BootTokenHash: supervise.HashBootToken(boot)}
 	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
