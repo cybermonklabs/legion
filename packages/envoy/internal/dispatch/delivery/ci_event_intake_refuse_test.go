@@ -2,10 +2,14 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
@@ -38,6 +42,98 @@ func TestAnOlderDeliveryCopiedOntoTheLaneIsRefusedAsADuplicate(t *testing.T) {
 	}
 	if parked := r.parkedCount(""); parked != 0 {
 		t.Errorf("parked rows = %d, want none", parked)
+	}
+}
+
+// During a rolling deploy one GitHub delivery can reach a listener of the build before, which stores
+// its copy under the old id (the copy's private store key, a colon and the subject), and a listener
+// of this build, which stores it under the 22-character id. The copy stream keeps both, and Dispatch
+// applies the delivery once in either order: it refuses the second copy as a duplicate, parks
+// nothing and reads nothing from GitHub. Mutant: this listener storing the old id (the stream keeps
+// one copy; fails in both orders).
+func TestADeliveryCopiedUnderTheOldAndTheCompactIDIsAppliedOnce(t *testing.T) {
+	t.Parallel()
+	// The ids are literals, made outside this code with Python's hmac module under the heard rig's
+	// secret, fixture-only (openssl dgst -sha256 -hmac gives the same digests):
+	// python3 -c 'import base64,hashlib,hmac,sys; k="ci-webhook."+hmac.new(b"fixture-only", ("envoy-ci-publish-id\0github-ci."+sys.argv[1]).encode(), hashlib.sha256).hexdigest(); print(k+":"+sys.argv[2]); print(base64.urlsafe_b64encode(hmac.new(k.encode(), ("envoy-ci-copy-id\0"+sys.argv[2]).encode(), hashlib.sha256).digest()[:16]).rstrip(b"=").decode())' <delivery> <subject>
+	const delivery = "44444444-4444-4444-8444-444444444444"
+	const subject = "envoy.ci.copies.octo-org.octo-repo.check_run.completed"
+	const oldID = "ci-webhook.d3e119585724fff2e0ac5e930c7fdf16e8d62fbaea0e777e955967c7d7dbafc1:" + subject
+	const compactID = "eD_4K7Gst6ENbaDpzKvhPA"
+	if got := ciCopySubjectOf(contracts.GithubCheckRun, "completed"); got != subject {
+		t.Fatalf("the heard check run is copied onto %s; the literal ids name %s", got, subject)
+	}
+	for n, oldFirst := range []bool{true, false} {
+		name := "compact copy first"
+		if oldFirst {
+			name = "old copy first"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newHeardRig(t)
+			sha, at := repairSHA(134+n), time.Now().UTC().Truncate(time.Second)
+			run, suite := int64(71040+n), int64(70040+n)
+			r.openHead(134+n, sha)
+			ctx, cancel := context.WithCancel(t.Context())
+			ended, err := StartDedicatedCIIntake(ctx, func(name string) (*envoybustest.Client, error) {
+				return envoybustest.Connect([]string{r.url}, envoybustest.WithName(name))
+			}, r.pool, storetest.RawLeases(t, r.pool), r.metrics, CIWindow{})
+			if err != nil {
+				cancel()
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { cancel(); ended() })
+			body := withSuiteCreated(
+				runSeed{id: run, suite: suite, app: actionsAppID, sha: sha, status: "completed", conclusion: "success", at: at}.delivery("completed"), suite, at)
+			oldListener := func() {
+				t.Helper()
+				item := ciEnvelope(contracts.GithubCheckRun, delivery, body)
+				input := contracts.GithubEnvelopeInput{Event: contracts.GithubCheckRun, Delivery: delivery, EventID: item.EventID, TraceID: item.TraceID}
+				if err := json.Unmarshal([]byte(body), &input.Body); err != nil {
+					t.Fatal(err)
+				}
+				receipt, err := contracts.GitHubCIReceiptForCopy(input, r.publishWithID(item, oldID), r.copyEpoch())
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.publishReceipt(contracts.GitHubCIReceiptForDispatch(item, receipt))
+			}
+			if oldFirst {
+				oldListener()
+			}
+			r.hear(contracts.GithubCheckRun, delivery, body, http.StatusOK)
+			if !oldFirst {
+				oldListener()
+			}
+			r.awaitCopiesAndReceipts()
+			var ids []string
+			for seq := uint64(1); seq <= r.lastSequence(cievidence.CopiesStream); seq++ {
+				msg, err := r.js.GetMsg(cievidence.CopiesStream, seq)
+				if err != nil {
+					t.Fatalf("read copy %d: %v", seq, err)
+				}
+				if !strings.HasPrefix(msg.Subject, cievidence.CopiesFenceSubjectPrefix) {
+					ids = append(ids, msg.Header.Get(natsgo.MsgIdHdr))
+				}
+			}
+			want := []string{compactID, oldID}
+			if oldFirst {
+				want = []string{oldID, compactID}
+			}
+			if !slices.Equal(ids, want) {
+				t.Fatalf("the copy stream holds the delivery under the ids %q; want %q", ids, want)
+			}
+			if got := r.metricValue("envoy_dispatch_ci_intake_refused_total", `reason="duplicate"`); got != "1" {
+				t.Errorf("duplicate count = %q, want 1: the second copy refused", got)
+			}
+			requireWholeWithRun(t, r.head(sha), run)
+			if parked := r.parkedCount(""); parked != 0 {
+				t.Errorf("parked rows = %d, want none", parked)
+			}
+			if got := r.paths(); len(got) != 0 {
+				t.Errorf("the head was read from GitHub with %q, want no read: both copies were stored", got)
+			}
+		})
 	}
 }
 
