@@ -119,15 +119,17 @@ want_value() {
   pass "$1" "$2"
 }
 
+readonly tuple_writer='coalesce(t.who, public.dispatch_event_actor(t.source_event))'
+
 tuples_carry() {
   query "$1" "$2" "select count(*) || '|' || coalesce(string_agg(tuple || ': ' || concat_ws('; ',
-             case when who is distinct from want_who then format('actor %s, want %s', who, want_who) end,
+             case when $tuple_writer is distinct from want_who then format('actor %s, want %s', $tuple_writer, want_who) end,
              case when not coalesce(caused, false) then format('event %s, want %s', source_event, cause) end,
              case when not coalesce(timely, false) then format('time %s, want %s', at, when_want) end),
            ' | ' order by tuple)
-           filter (where who is distinct from want_who or not coalesce(caused, false)
+           filter (where $tuple_writer is distinct from want_who or not coalesce(caused, false)
                          or not coalesce(timely, false)), '')
-     from ($3) tuples"
+     from ($3) t"
   [[ -z "${answer#*|}" ]] || fail "$1" "$2" "${answer#*|}"
   [[ "${answer%%|*}" != 0 ]] || fail "$1" "$2" "this run wrote no tuple of the kind it holds"
   pass "$1" "$2 (${answer%%|*} tuple(s))"
@@ -265,7 +267,7 @@ expect G1 "the row opens the comment in its thread" "\"/issues/$key/comments/$pe
   --arg id "$person_comment" '.items[] | select(.id == $id) | .href'
 
 want_value G1 "the authored_by tuple carries the record's time, actor and causing write" "true|true|true" \
-  "select (t.at = c.created_at)::text || '|' || (t.who = c.author)::text || '|'
+  "select (t.at = c.created_at)::text || '|' || ($tuple_writer = c.author)::text || '|'
           || (t.source_event = e.id)::text
    from graph_tuples t
    join comments c on c.id::text = t.from_id
@@ -460,13 +462,13 @@ for row in "$person_token|$person|$claimed_comment" "$twin_token|$twin|$twin_com
   want_status 200 G7 "read who the server takes $expected's token for"
   expect G7 "$expected's token resolves to $expected" "\"$expected\"" '.owner'
   want_value G7 "the write $expected's token made records $expected as its owner" "$expected|$expected" \
-    "select (t.who->>'owner') || '|' || (c.author->>'owner') from graph_tuples t
+    "select ($tuple_writer->>'owner') || '|' || (c.author->>'owner') from graph_tuples t
      join comments c on c.id::text = t.from_id
      where t.from_kind = 'comment' and t.from_id = '$written' and t.kind = 'authored_by'"
 done
 want_value G7 "the two tokens answer two people, and each is a person node" "2|2" \
-  "select count(distinct t.who->>'owner') || '|' || count(distinct n.id) from graph_tuples t
-   left join graph_nodes n on n.kind = 'person' and n.id = t.who->>'owner'
+  "select count(distinct $tuple_writer->>'owner') || '|' || count(distinct n.id) from graph_tuples t
+   left join graph_nodes n on n.kind = 'person' and n.id = $tuple_writer->>'owner'
    where t.kind = 'authored_by' and t.from_kind = 'comment'
      and t.from_id in ('$claimed_comment', '$twin_comment')"
 
@@ -698,7 +700,7 @@ want_value G12 "the reply is authored by the answering session, under the commen
    where from_kind = 'comment' and from_id = '$reply' and kind = 'authored_by'"
 want_value G12 "the answer states the comment delivered to the answering session, by that session under its comment.answered event" \
   "session|$answering_session|$reply_event" \
-  "select string_agg((who->>'kind') || '|' || (who->>'id') || '|' || source_event, ' ') from graph_tuples
+  "select string_agg(($tuple_writer->>'kind') || '|' || ($tuple_writer->>'id') || '|' || source_event, ' ') from graph_tuples t
    where from_kind = 'comment' and from_id = '$unanswered_comment' and kind = 'delivered_to'
      and to_kind = 'session' and to_id = '$answering_session' and asserted"
 

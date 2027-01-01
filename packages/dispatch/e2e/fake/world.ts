@@ -66,6 +66,21 @@ export interface World {
   readonly at: string;
 }
 
+const writtenReplies = new WeakMap<World, Map<string, ThreadReply[]>>();
+
+export function replyStore(world: World): Map<string, ThreadReply[]> {
+  let replies = writtenReplies.get(world);
+  if (replies === undefined) {
+    replies = new Map();
+    writtenReplies.set(world, replies);
+  }
+  return replies;
+}
+
+export function shareReplyState(world: World, view: World): void {
+  writtenReplies.set(view, replyStore(world));
+}
+
 export type WorldInput = Partial<World>;
 
 export function person(login = "alice"): Person {
