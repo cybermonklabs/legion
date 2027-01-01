@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -295,7 +296,7 @@ func TestSubscribersShowALimitedMembersTokenTheirOwnPodOnlyWhileNothingIsPrivate
 			t.Fatalf("GET %s as %s: %d %s", target, who, response.Code, response.Body.String())
 		}
 		var got []string
-		for _, row := range apitest.DecodeBody[[]core.SubscriberForTest](t, response) {
+		for _, row := range apitest.DecodeBody[[]conversationkit.SubscriberForTest](t, response) {
 			got = append(got, row.Title)
 		}
 		if !slices.Equal(got, want) {

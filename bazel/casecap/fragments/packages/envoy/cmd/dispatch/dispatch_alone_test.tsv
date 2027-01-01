@@ -1,6 +1,7 @@
 ["TestAProcessReportsASilentNATSCutWithinSeconds"]	120
 ["TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce"]	120
 ["TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers"]	120
+["TestFreezeWarmWaitsForBlockIndexAndWindowDebt"]	120
 ["TestHNSWFreezeDiscoversATableCreatedAfterItsFirstPass"]	120
 ["TestHNSWFreezeReportsTheOldSnapshotCutoffAndUnchangedXID"]	120
 ["TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses"]	120
