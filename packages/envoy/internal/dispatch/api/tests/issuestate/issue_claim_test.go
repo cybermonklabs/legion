@@ -148,7 +148,7 @@ func TestClaimRefusalNamesTheHolderAndOnlyWhatTheRouteOffers(t *testing.T) {
 	if !strings.Contains(claiming, "alice") {
 		t.Fatalf("a human holder is named: %q", claiming)
 	}
-	for _, session := range []string{"is still running", "ask that session"} {
+	for _, session := range []string{"is still running", "ask that agent"} {
 		if strings.Contains(claiming, session) {
 			t.Fatalf("a human holder has no session running and none to message: %q", claiming)
 		}

@@ -114,8 +114,8 @@ func TestARefusedClaimsSentenceTellsOfTheHolderOnlyToWhoMaySeeIt(t *testing.T) {
 			want := full
 			if !told {
 				claimed, _, _ := strings.Cut(strings.Replace(full, " ("+reasonTitle+")", "", 1), " and is ")
-				_, asks, _ := strings.Cut(full, "; ask that session ")
-				want = claimed + " and still holds it; ask that session " + asks
+				_, asks, _ := strings.Cut(full, "; ask that agent ")
+				want = claimed + " and still holds it; ask that agent " + asks
 			}
 			if !strings.HasPrefix(full, titled) || sentence != want {
 				t.Errorf("%s, whose holder is %s: %q, want %q", what, state, sentence, want)
