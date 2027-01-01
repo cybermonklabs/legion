@@ -133,7 +133,7 @@ func (g groups) Read(ctx context.Context) (roleservice.Groups, error) {
 }
 
 func groupOf(record roles.Group) roleservice.Group {
-	return roleservice.Group{Side: sides[record.Side], From: sides[record.From], LeasesLostAt: record.LeasesLostAt, RestoredAt: record.RestoredAt}
+	return roleservice.Group{Side: sides[record.Side], From: sides[record.From], LeasesLostAt: record.LeasesLostAt, RestoredAt: record.RestoredAt, Number: record.Number}
 }
 
 func (g groups) both(ctx context.Context, keys []string) (read [len(groupBuckets)]groupsRead, joined map[string]roles.JoinedGroup) {

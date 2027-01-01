@@ -1,0 +1,124 @@
+//go:build testhooks
+
+package main
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+func (r *sidesRig) release(t *testing.T, token, session, process string, roles ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	topics := make([]string, len(roles))
+	for i, role := range roles {
+		topics[i] = contracts.RoleTopicPrefix + role
+	}
+	return r.claimRole(t, token, "/v1/interests/unsubscribe", map[string]any{"session_id": session, "topics": topics, "client_instance_id": process})
+}
+
+func (r *sidesRig) registersFor(t *testing.T, token, session string, topics ...string) {
+	t.Helper()
+	requireStatus(t, r.claimRole(t, token, "/v1/interests/subscribe", map[string]any{
+		"session_id": session, "client_instance_id": "epoch-1", "self_subscribed": true, "topics": topics,
+		"delivery": map[string]any{"consumer": true, "epoch": "epoch-1"},
+	}), http.StatusOK, "the registration of "+session)
+}
+
+func (r *sidesRig) follows(t *testing.T, session, topic string) bool {
+	t.Helper()
+	name, _ := bus.SessionConsumerName(session)
+	info, err := r.harness.client.JS().ConsumerInfo(bus.Stream, name)
+	if err != nil {
+		t.Fatalf("read the consumer of %s: %v", session, err)
+	}
+	return slices.Contains(append(info.Config.FilterSubjects, info.Config.FilterSubject), topic)
+}
+
+func (r *sidesRig) requireHeld(t *testing.T, when string, atListener, atService bool) {
+	t.Helper()
+	if held := r.claimAtListener(t, sidesSmall).HolderSessionID == sidesHolder; held != atListener {
+		t.Errorf("%s the listener's role is held: %t, want %t", when, held, atListener)
+	}
+	if lease := r.lease(t, sidesRole); (lease.Holder != nil && lease.Holder.Session == sidesHolder) != atService {
+		t.Errorf("%s the lease of the service's role is %+v (holder %+v), want it held: %t", when, lease, lease.Holder, atService)
+	}
+}
+
+func TestAReleaseOfRolesOfBothSidesChangesNothingWhereOneOfThemHearsTryAgain(t *testing.T) {
+	t.Parallel()
+	for _, all := range []bool{true, false} {
+		t.Run(map[bool]string{true: "a removal of all", false: "a release by name"}[all], func(t *testing.T) {
+			t.Parallel()
+			rig := onlyService(t)
+			token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+			rig.takes(t, token, sidesHolder, sidesSmall)
+			rig.takes(t, token, sidesHolder, sidesRole)
+			release := func() *httptest.ResponseRecorder {
+				if all {
+					return rig.release(t, token, sidesHolder, "epoch-1")
+				}
+				return rig.release(t, token, sidesHolder, "epoch-1", sidesSmall, sidesRole)
+			}
+			rig.stopService(t)
+			requireTryAgain(t, release(), "a release of a role of each side while the service is away", listenerwire.CodeBusUnanswered, "", "no role service took the call")
+			rig.startService(t)
+			rig.requireHeld(t, "after the refused release", true, true)
+			requireStatus(t, release(), http.StatusOK, "the release once the service is there")
+			rig.requireHeld(t, "after the release", false, false)
+		})
+	}
+}
+
+func TestARemovalOfAllLeavesARoleOfAnotherProcessWhereverItIsServed(t *testing.T) {
+	t.Parallel()
+	for name, process := range map[string]string{"no process": "", "another process": "epoch-9"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := onlyService(t)
+			token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+			rig.takes(t, token, sidesHolder, sidesSmall)
+			rig.takes(t, token, sidesHolder, sidesRole)
+			requireStatus(t, rig.release(t, token, sidesHolder, process), http.StatusOK, "a removal of all")
+			rig.requireHeld(t, "after a removal of all by "+name, true, true)
+		})
+	}
+}
+
+func TestAReleaseOfARoleThatItsCallerMayNotSeeTellsNothingOfItsHolder(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	owner, other := rig.register(t, sidesHolder, "epoch-1", "PRIV"), rig.register(t, sidesOther, "epoch-1", "INFRA")
+	rig.makePrivate(t, "PRIV")
+	free := rig.release(t, other, sidesOther, "epoch-1", "PRIV.reviewer")
+	epoch := rig.takes(t, owner, sidesHolder, "PRIV.reviewer")
+	held := rig.release(t, other, sidesOther, "epoch-1", "PRIV.reviewer")
+	if free.Code != http.StatusOK || held.Code != free.Code || held.Body.String() != free.Body.String() {
+		t.Errorf("the release of a private role answers %d %s where nobody holds it and %d %s where another session does, want the same 200", free.Code, free.Body, held.Code, held.Body)
+	}
+	if lease := rig.lease(t, "PRIV.reviewer"); lease.Holder == nil || lease.Holder.Session != sidesHolder || lease.HolderEpoch != epoch {
+		t.Errorf("the lease is %+v (holder %+v), want %s with epoch %d", lease, lease.Holder, sidesHolder, epoch)
+	}
+}
+
+func TestADispatchReleasesNoRoleThatTheListenerDoesNotServe(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+	rig.takes(t, token, sidesHolder, sidesRole)
+	calls := rig.watchCalls(t)
+	answer := rig.callDispatch(t, http.MethodPost, "/v1/interests/unsubscribe", `{"session_id":"`+sidesHolder+`","topics":["`+contracts.RoleTopicPrefix+sidesRole+`"],"client_instance_id":"epoch-1"}`)
+	requireTryAgain(t, answer, "a release by Dispatch", listenerwire.CodeBusUnanswered, "", "Dispatch asks the listener for it")
+	if len(calls) != 0 {
+		t.Errorf("the release by Dispatch asked the service with %s", (<-calls).Subject)
+	}
+	if !strings.Contains(registryBody(t, rig.met), `cause="dispatch_through_listener"`) {
+		t.Error("the release by Dispatch is not counted under its cause")
+	}
+}

@@ -1007,7 +1007,8 @@ func declaredMutation(step, account, operation, stream, holder string) bool {
 	}
 	switch account {
 	case natslayout.ClientsAccount:
-		reached := stream != kvStream(native.FanoutBucket) && stream != topology.ControlStream && stream != kvStream(native.TransfersBucket)
+		reached := stream != kvStream(native.FanoutBucket) && stream != topology.ControlStream && stream != kvStream(native.TransfersBucket) &&
+			!slices.Contains(natsgrant.RoleServiceStores(), stream)
 		switch operation {
 		case "CONSUMER.DELETE":
 			return reached
@@ -1221,6 +1222,9 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 				if a.JetStream != nil {
 					all = append(all, a.JetStream.Streams...)
 				}
+			}
+			for n := range topology.RoleMailStreams {
+				all = append(all, n.Name())
 			}
 			sides, added := storeSides(t, l, all...)
 			requester := &rigStatic{name: "fixture-clients-requester", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"$JS.API.>"}, Subscribe: []string{"_INBOX.>"}}}

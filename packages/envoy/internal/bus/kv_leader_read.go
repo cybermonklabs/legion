@@ -257,6 +257,9 @@ func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyVa
 	if err := refusedKey(key, kv.leaderReadCheck(key)); err != nil {
 		return nil, err
 	}
+	if err := kv.guarded(key); err != nil {
+		return nil, err
+	}
 	if reads, ok := kv.legacy.(LeaderReads); ok {
 		return reads.NewestFromLeader(ctx, key)
 	}
