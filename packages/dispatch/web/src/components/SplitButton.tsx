@@ -219,6 +219,7 @@ export function SplitButton({
           <IconButton {...chevron} icon="chevron-down" label={LABEL} variant="secondary" />
         </PagePalette>
       ) : (
+        // biome-ignore lint/plugin/native-control: main's menu half of the split control, kept as is; the design Button takes no className, so it cannot draw this half unchanged
         <button
           {...chevron}
           aria-label={LABEL}
