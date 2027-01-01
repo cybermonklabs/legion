@@ -118,6 +118,12 @@ func openStream(t *testing.T, client *http.Client, streams *lineStreams, what, t
 	if err != nil {
 		t.Fatalf("open %s: %v", what, err)
 	}
+	return streamOf(t, streams, what, answer)
+}
+
+// streamOf is the call whose streamed answer has begun as answer, once its first line has come.
+func streamOf(t *testing.T, streams *lineStreams, what string, answer *http.Response) openCall {
+	t.Helper()
 	t.Cleanup(func() { answer.Body.Close() })
 	reader := bufio.NewReader(answer.Body)
 	line := func(t *testing.T, when string) {
@@ -127,7 +133,7 @@ func openStream(t *testing.T, client *http.Client, streams *lineStreams, what, t
 		}
 	}
 	line(t, "as it opened")
-	more := streams.of(request.URL.Path)
+	more := streams.of(answer.Request.URL.Path)
 	return openCall{what: what, say: func(t *testing.T, when string) {
 		t.Helper()
 		select {
@@ -224,6 +230,67 @@ func (m *countedMachine) AirlockCheck(ctx context.Context, grantID string) (stri
 	return m.Machine.AirlockCheck(ctx, grantID)
 }
 
+// readGate holds each read that comes to it until open closes; arrived receives one for each.
+type readGate struct{ arrived, open chan struct{} }
+
+func newReadGate() *readGate {
+	return &readGate{arrived: make(chan struct{}, 4), open: make(chan struct{})}
+}
+
+func (g *readGate) wait(ctx context.Context) error {
+	if g == nil {
+		return nil
+	}
+	g.arrived <- struct{}{}
+	select {
+	case <-g.open:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// await waits until n reads have come to g; what names them.
+func (g *readGate) await(t *testing.T, what string, n int) {
+	t.Helper()
+	for range n {
+		testwait.Receive(t, what, g.arrived)
+	}
+}
+
+// gatedMachine is the real machine with a gate, where one is set, behind each read of a grant's values,
+// whose answer then comes late, and before each connection read.
+type gatedMachine struct {
+	*requests.Machine
+	values, connections atomic.Pointer[readGate]
+}
+
+func (m *gatedMachine) AirlockValues(ctx context.Context, grantID string) (map[string]requests.AirlockSecret, string, error) {
+	secrets, version, err := m.Machine.AirlockValues(ctx, grantID)
+	if late := m.values.Load().wait(ctx); late != nil {
+		return nil, "", late
+	}
+	return secrets, version, err
+}
+
+func (m *gatedMachine) AirlockConnection(ctx context.Context, presented string) (requests.AirlockConnection, error) {
+	if err := m.connections.Load().wait(ctx); err != nil {
+		return requests.AirlockConnection{}, err
+	}
+	return m.Machine.AirlockConnection(ctx, presented)
+}
+
+// standingCall puts a call of connection's grant, whose check began at checked, under the watch until t
+// ends. end hears why the watch ends it, and the call stays in its entry all the same, as one does
+// whose handler has not returned yet.
+func standingCall(t *testing.T, r *rig, holder string, connection requests.AirlockConnection, checked time.Time, end func(*cutCall)) {
+	t.Helper()
+	info := connInfo{host: echoHost, password: holder, grant: connection, unbound: true}
+	admitted := admission{presented: checked, handled: checked, hold: checked}
+	call := r.proxy.watchCarried(connection, admitted, info, httptest.NewRequest(http.MethodConnect, "https://"+echoHost, nil), pair{}, "standing", tunnelCutMessage, end)
+	t.Cleanup(func() { r.proxy.leaveCarried(call) })
+}
+
 // TestOpenCallsAfterALossEndWithinTenSeconds: a person's session keeps a streamed answer, a WebSocket,
 // a tunnel and a plain forward open with the placeholder of a secret that belongs to PRIV. Dispatch
 // tells the broker, just after a reading of the watch, that the person lost PRIV, or became a limited
@@ -233,8 +300,16 @@ func (m *countedMachine) AirlockCheck(ctx context.Context, grantID string) (stri
 // The same holds where the loss comes after the values that the calls carry were spent, the watch
 // checked each grant with no value read, and a new request of each session renewed them.
 //
+// It holds too for a request that is checked just before the loss and then waits for its value almost
+// as long as a check stands, so that it leaves with no look: the next reading starts one interval
+// after that check, not after the request left and not after the grant's last reading, and the call
+// ends with that reading even where it answers late. A reading that started during the wait says
+// nothing of the call, whether it is under way as the call joins or has refused the grant before.
+//
 // The controls: service-end-watch-thirteen-seconds, the old interval, whose next reading comes too
-// late; and service-end-tunnel-unwatched, a tunnel that hears nothing of the watch, which stays open.
+// late; service-end-tunnel-unwatched, a tunnel that hears nothing of the watch, which stays open; and
+// service-end-next-reading-by-the-join, with which each request that waited has its next reading too
+// late.
 func TestOpenCallsAfterALossEndWithinTenSeconds(t *testing.T) {
 	const who = slackPerson
 	for _, row := range []struct {
@@ -300,6 +375,11 @@ func TestOpenCallsAfterALossEndWithinTenSeconds(t *testing.T) {
 				lines := r.logs.lines(message)
 				if len(lines) != 1 || lines[0].fields["status"] != int64(http.StatusProxyAuthRequired) {
 					t.Errorf("the proxy logged %v under %q; want one end, 407", lines, message)
+					continue
+				}
+				bound := message == cutMessage || message == joinMessage
+				if path, named := lines[0].fields["path"]; named != bound {
+					t.Errorf("the line %q names the path %v: %t; want a path only for a host that the grant binds", message, path, named)
 				}
 			}
 			awaitWatchesArmed(t, r, next.Add(watchInterval))
@@ -309,6 +389,132 @@ func TestOpenCallsAfterALossEndWithinTenSeconds(t *testing.T) {
 			carries(t, "one reading later", kept)
 		})
 	}
+
+	for _, row := range []struct {
+		name string
+		// beside is whether another call of each grant is open, so that a reading starts between the
+		// request's check and its join, and refused whether that reading has ended by then.
+		beside, refused bool
+	}{
+		{"a request that waited, alone on its grant", false, false},
+		{"a request that waited, and joins while a reading is under way", true, false},
+		{"a request that waited, and joins after a reading has refused its grant", true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const (
+				justLess = 100 * time.Millisecond
+				// older is how long before the request's check the other call joined: the reading of its
+				// grid that falls in the wait starts that much less than one interval after the check.
+				older = 500 * time.Millisecond
+			)
+			m := newSlackMachine(t, slackName, nil, map[string]projectaccesstest.Row{privKey: privateRow(nil, who, slackInsider)})
+			grants := &gatedMachine{Machine: m.Machine}
+			r, streams, registry := newLossRig(t, grants, m)
+			holders := []string{m.session(t, who, privToken, privKey), m.session(t, slackInsider, privToken, privKey)}
+			ended, standing := make(chan *cutCall, 1), 0
+			if row.beside {
+				for _, holder := range holders {
+					connection, err := m.AirlockConnection(t.Context(), holder)
+					if err != nil {
+						t.Fatal(err)
+					}
+					standingCall(t, r, holder, connection, m.clock.Now(), func(why *cutCall) { ended <- why })
+					standing++
+				}
+				m.clock.Advance(older)
+			}
+
+			checked, minted := m.clock.Now(), newReadGate()
+			next := checked.Add(watchInterval)
+			grants.values.Store(minted)
+			type begun struct {
+				answer *http.Response
+				err    error
+			}
+			var waiting []chan begun
+			for i, holder := range holders {
+				request, err := newRequest(testwait.Context(t), http.MethodGet, fmt.Sprintf("https://%s%swaited-%d", boundHost, streamPrefix, i), "", "Authorization", "Bearer "+holder)
+				if err != nil {
+					t.Fatal(err)
+				}
+				answers, client := make(chan begun, 1), r.client(holder)
+				waiting = append(waiting, answers)
+				go func() {
+					answer, err := client.Do(request)
+					answers <- begun{answer, err}
+				}()
+			}
+			minted.await(t, "each request to wait for its value", len(holders))
+			m.clock.Advance(revokedAfterRead)
+			told := m.clock.Now()
+			m.dispatch.SetRow(privKey, privateRow(nil, slackInsider))
+			m.lose(t, wire.AccessLoss{Person: who, Project: privKey})
+
+			refusal := func() {
+				t.Helper()
+				if why := testwait.Receive(t, "the reading to refuse the grant", ended); why.status != http.StatusProxyAuthRequired {
+					t.Fatalf("the reading during the wait ended the other call with %+v; want 407", why)
+				}
+			}
+			underWay := newReadGate()
+			if row.beside {
+				grants.connections.Store(underWay)
+				m.clock.Set(next.Add(-older))
+				underWay.await(t, "the reading of each grant during the wait", len(holders))
+				if row.refused {
+					close(underWay.open)
+					refusal()
+				}
+			}
+			m.clock.Set(checked.Add(lastLookAfter - justLess))
+			close(minted.open)
+			var calls []openCall
+			for i, answers := range waiting {
+				what := fmt.Sprintf("the stream of %s", []string{"the loser", "the insider"}[i])
+				got := testwait.Receive(t, what+" to begin", answers)
+				if got.err != nil {
+					t.Fatalf("%s: %v", what, got.err)
+				}
+				calls = append(calls, streamOf(t, streams, what, got.answer))
+			}
+			for grant, due := range nextReadings(r.proxy) {
+				if due.After(next) {
+					t.Errorf("the next reading of %s is due %s after the check of the request that left; want %s at most", grant, due.Sub(checked), watchInterval)
+				}
+			}
+			if t.Failed() {
+				return
+			}
+			late := newReadGate()
+			grants.connections.Store(late)
+			if row.beside && !row.refused {
+				close(underWay.open)
+				refusal()
+			}
+			m.clock.Set(next)
+			late.await(t, "the next reading of each grant", len(holders))
+			m.clock.Advance(watchReadBound - justLess)
+			close(late.open)
+			allEnd(t, "with the reading that follows its check", calls[:1])
+			if took := m.clock.Now().Sub(told) + closeBound; took > carriedCloseBound-reachesTheBroker {
+				t.Fatalf("the call ends %s after the broker heard of the loss; want %s at most", took, carriedCloseBound-reachesTheBroker)
+			}
+			awaitCalls(t, registry, 1+standing)
+			awaitWatchesArmed(t, r, next.Add(watchInterval))
+			carries(t, "after the other person's loss", calls[1:])
+		})
+	}
+}
+
+// nextReadings is when the next reading of each watched grant is due.
+func nextReadings(s *Server) map[string]time.Time {
+	s.carried.mu.Lock()
+	defer s.carried.mu.Unlock()
+	due := map[string]time.Time{}
+	for grant, g := range s.carried.watches {
+		due[grant] = g.due
+	}
+	return due
 }
 
 // heldMachine is the real machine with the proxy's reads of values held, once hold is set, until
@@ -466,7 +672,7 @@ func TestSlackPostsFollowALossWithinTenSeconds(t *testing.T) {
 			testwait.Receive(t, "each post to wait for its values", grants.arrived)
 		}
 		turnsPrivate(t, m)
-		m.clock.Advance(requests.CheckLife + time.Second)
+		m.clock.Advance(lastLookAfter + time.Second)
 		close(grants.release)
 		answered(t, "the post whose project turned private", turned, http.StatusServiceUnavailable, codeGrantUnreadable, credentialChanged)
 		answered(t, "the post whose project is still public", kept, http.StatusOK, "", "")
@@ -604,18 +810,22 @@ func TestAnOpenCallWithoutContactEndsAfterTenMinutes(t *testing.T) {
 	}
 }
 
+// reachesTheBroker is what the ten seconds leave a loss of access to come from Dispatch to the broker.
+const reachesTheBroker = 2 * time.Second
+
 // TestTheTimesOfAnOpenCallAddUp: each group of times that one end runs through has room in the ten
-// seconds, or the ten minutes, that its caller has, with two seconds of the ten left for the loss to
-// reach the broker.
+// seconds, or the ten minutes, that its caller has, with reachesTheBroker of the ten left for the loss
+// to reach the broker. What a request waits after its check adds nothing to an open call's time while a
+// check that stands for its leaving is no older than one interval.
 func TestTheTimesOfAnOpenCallAddUp(t *testing.T) {
-	const reachesTheBroker = 2 * time.Second
 	for _, group := range []struct {
 		what         string
 		took, within time.Duration
 	}{
 		{"an open call, by the watch", reachesTheBroker + watchInterval + watchReadBound + closeBound, 10 * time.Second},
 		{"a reading, before the next one starts", watchReadBound, watchInterval},
-		{"a request that leaves on a check before the loss, and is then an open call", reachesTheBroker + requests.CheckLife, 10 * time.Second},
+		{"a request that leaves with no last look, before the first reading that counts for it", lastLookAfter, watchInterval},
+		{"a release on a check before the loss", reachesTheBroker + requests.CheckLife, 10 * time.Second},
 		{"a call whose grant nobody can read", lostContact + closeBound, 10 * time.Minute},
 	} {
 		if group.took > group.within {
@@ -833,13 +1043,15 @@ func TestATunnelAndAForwardThatAreNotAnsweredYetAreRefusedOnceTheirGrantEnds(t *
 	}
 }
 
-// TestARequestIsCheckedAgainBeforeItLeaves: a request that has waited more than requests.CheckLife for
-// its body is held to its grant and to its person's hold once more directly before it leaves, a Slack
-// post and a token request that the proxy answers itself alike: refused as a new request where the
-// grant has ended, the person is held, or the grant cannot be read, and sent where nothing changed. A
-// request that waited less asks nothing again. The watch reads nothing in these rows.
+// TestARequestIsCheckedAgainBeforeItLeaves: a request that has waited for its body is held to its grant
+// once more directly before it leaves where it waited more than lastLookAfter, and to its person's hold
+// where it waited more than requests.CheckLife, a Slack post and a token request that the proxy answers
+// itself alike: refused as a new request where the grant has ended, the person is held, or the grant
+// cannot be read, and sent where nothing changed. A request that waited less asks nothing again. The
+// watch reads nothing in these rows.
 //
 // The controls: service-end-no-last-look, with which each refused row's request leaves;
+// service-end-last-look-after-five-seconds, with which those leave whose grant has changed; and
 // service-end-last-look-asks-the-kept-hold, with which the held person's does.
 func TestARequestIsCheckedAgainBeforeItLeaves(t *testing.T) {
 	type waiting struct {
@@ -896,11 +1108,11 @@ func TestARequestIsCheckedAgainBeforeItLeaves(t *testing.T) {
 			code    string
 			further int
 		}{
-			{"its grant ended", requests.CheckLife + time.Second, func(w waiting) { w.r.grants.endGrant(w.password, w.grantID) }, http.StatusProxyAuthRequired, codeGrantNotLive, 1},
+			{"its grant ended", lastLookAfter + time.Second, func(w waiting) { w.r.grants.endGrant(w.password, w.grantID) }, http.StatusProxyAuthRequired, codeGrantNotLive, 1},
 			{"its person is held", requests.CheckLife + time.Second, func(w waiting) { w.dispatch.SetHeld(holdPerson, true) }, http.StatusForbidden, hold.CodeHeld, 1},
-			{"its grant cannot be read", requests.CheckLife + time.Second, func(w waiting) { w.r.grants.refuseConnection(w.password, databaseDown) }, http.StatusServiceUnavailable, codeGrantUnreadable, 1},
+			{"its grant cannot be read", lastLookAfter + time.Second, func(w waiting) { w.r.grants.refuseConnection(w.password, databaseDown) }, http.StatusServiceUnavailable, codeGrantUnreadable, 1},
 			{"nothing changed", requests.CheckLife + time.Second, func(waiting) {}, http.StatusOK, "", 1},
-			{"it waited no longer than a check stands", requests.CheckLife, func(waiting) {}, http.StatusOK, "", 0},
+			{"it waited no longer than a check stands", lastLookAfter, func(waiting) {}, http.StatusOK, "", 0},
 		} {
 			t.Run(kind.name+" that waited, "+row.name, func(t *testing.T) {
 				w := open(t, kind.azure)

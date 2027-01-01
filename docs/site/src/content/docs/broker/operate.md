@@ -4506,9 +4506,7 @@ request the bound ended.
 On `POST /v1/grants/{id}/values` the reads of whether a session that does not hold the grant may
 see its projects end 3 seconds before the route's 25, so that session gets its refusal,
 `403 NOT_YOURS` where the kept answers show it the projects, rather than a failure at the bound.
-The airlock's read of the channels a private project's credential may post to ends 2 seconds
-before its grant read's 25, which leaves the release the time to record its use; a read cut short
-limits the Slack token to no channel, as during an outage of Dispatch.
+While Dispatch does not answer which channels a private project's credential may post to, the airlock's proxy answers a new request `503 GRANT_UNREADABLE`, and an open call goes on until its grant could not be read for ten minutes ([The watch of carried calls](#the-watch-of-carried-calls)).
 
 The airlock's proxy port has no request bound of its own, since a call it carries to a service, a
 streamed answer or a tunnel, runs for as long as the service answers. Its grant reads and its hold
@@ -5122,9 +5120,11 @@ The proxy answers an Azure token request itself, after it makes the exchange.
 The watch holds that call too, from before the proxy reads its form.
 
 Each pod keeps one watch for each grant that at least one of its carried calls depends on.
-The first call of a grant on a pod starts the grant's watch, and the watch reads the grant 4 seconds later.
+The first call of a grant on a pod starts the grant's watch, and the watch reads the grant 4 seconds after the check that let this call in began.
 Later calls of that grant on that pod join the same watch.
-At each 4-second moment, the watch reads the grant once, whatever the number of its calls, and asks whether Dispatch holds the grant's person.
+A call can wait between its check and the watch, for its secret's value for example.
+Where the watch has started a read in that time, its next read comes earlier: 4 seconds after the call's check began, and the watch goes on every 4 seconds from there.
+Each time, the watch reads the grant once, whatever the number of its calls, and asks whether Dispatch holds the grant's person.
 The two run beside each other, have 3 seconds, and each ends calls by itself as soon as it has its answer.
 The watch reads the grant's values beside them, and only while one of those calls carries one: a call to GitHub that carries no placeholder of the grant carries none, and neither does a tunnel or a plain HTTP request.
 Where the values the pod holds for the grant are spent by their time alone, a minted value within five minutes of its expiry or past it or a stored value ten minutes after its read, the watch runs the grant's release checks with no value read, and mints nothing.
@@ -5141,6 +5141,8 @@ When the last call of a grant on a pod ends, the watch of that grant stops.
 
 So a call ends within 8 seconds of the commit that revokes its grant, while the database answers: at most 4 seconds until the next read begins, 3 seconds for that read and 1 second for the close.
 A person who loses a project or becomes a limited member, and a project that turns private, end the calls within ten seconds of the change in Dispatch, which tells the broker of it.
+A hold ends them within about 40 seconds: Dispatch sends the broker no note of a hold yet, and the broker goes by an answer about a person for up to 30 seconds.
+With such a note, a hold will end them within ten seconds too.
 The close does not wait for a command that reads nothing: the proxy closes the connection 1 second after it has ended the call.
 
 A read that fails ends no call, so a database failover cuts no call that the proxy carries, and the next read decides.
@@ -5163,9 +5165,10 @@ The proxy closes a joined connection, a tunnel or a streamed answer that the wat
 An HTTP/2 connection to the proxy stays open for its other calls when one of them ends, unless the grant of the connection's own password has ended.
 
 The proxy writes one line at INFO for each call that the watch ends, with the status and the reason: `airlock proxy: a carried call its grant no longer carries`, `airlock proxy: a joined connection its grant no longer carries`, `airlock proxy: a tunnel its grant no longer carries` or `airlock proxy: a plain forward its grant no longer carries`.
+The line of a tunnel or a plain forward names the host and no path.
 
 A request can wait before it leaves for its service, for its body or for its secret's value.
-Directly before it leaves, the proxy reads its grant and asks whether Dispatch holds its person once more, where the last answer is more than 5 seconds old.
+Directly before it leaves, the proxy reads its grant once more where the last read of it began more than 4 seconds ago, and asks Dispatch once more whether it holds the grant's person where the request asked that more than 5 seconds ago.
 It refuses the request as it refuses a new one.
 
 A watch read is no answer for a request.

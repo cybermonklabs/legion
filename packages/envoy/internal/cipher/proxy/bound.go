@@ -1529,11 +1529,14 @@ type call struct {
 	caller proxyCaller
 	// route is the route of a call to the GitHub API host (githubRoute), "" for any other host.
 	route string
+	// unbound is whether no grant binds the host (connInfo.unbound), so that the call's line names
+	// no path.
+	unbound bool
 }
 
 // callFor is what a request on this connection knows of its call, once chosen is.
 func (info connInfo) callFor(chosen pair) call {
-	return call{grant: info.grant, host: info.host, chosen: chosen, caller: info.caller, route: info.route}
+	return call{grant: info.grant, host: info.host, chosen: chosen, caller: info.caller, route: info.route, unbound: info.unbound}
 }
 
 // refuse answers a call the airlock will not carry, and it is the one writer of this port's
@@ -1669,11 +1672,14 @@ func (s *Server) callFields(id string, c call, r *http.Request, status int, reas
 		"issue", c.grant.Issue,
 		"host", c.host,
 		"method", r.Method,
-		// The path alone: a query can carry anything a command put in it.
-		"path", r.URL.Path,
-		"status", status,
-		"allowed", reason == "",
 	}
+	// What a command asks of a host no grant binds is its own affair, and such a path can hold a
+	// secret that the broker knows nothing of.
+	if !c.unbound {
+		// The path alone: a query can carry anything a command put in it.
+		fields = append(fields, "path", r.URL.Path)
+	}
+	fields = append(fields, "status", status, "allowed", reason == "")
 	if c.grant.CheckRunID != "" {
 		// A CI run's result grant: the check run of the job whose write this is, which ties
 		// the line to the run Dispatch stores the result for.
