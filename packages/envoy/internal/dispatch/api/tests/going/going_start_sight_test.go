@@ -108,6 +108,17 @@ func TestAStartAboutAHiddenNameAnswersAsAboutOneThatNobodyMade(t *testing.T) {
 	requireStarts("once a project is private", slices.Concat(sees, others), public)
 	w.takeTheMemberOff(t)
 	requireAlike("once the member left the project", sees, hidden)
+	requireStarts("once the member left the project", append(slices.Clone(others), w.member), public)
+	// The token that lists the project they left starts there too, and loses only its run's answer (MissesListedProjectClause).
+	for at, start := range starts {
+		want := taken
+		if start.path == apitest.CommandBarRuns {
+			want = "201, then 404"
+		}
+		if got := ask(w.hidden, at, start.public); got != want {
+			t.Errorf("once the member left the project, %s starts %s, %s: %s, want %s", w.hidden.name, start.name, start.public, got, want)
+		}
+	}
 }
 
 // Every statement of the request counts, since what a start asks about its name isn't all about runs.

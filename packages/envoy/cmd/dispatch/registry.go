@@ -101,7 +101,9 @@ func refreshRegistrySchema(ctx context.Context, registration *processes.Registra
 
 func deregisterAfterDrain(c clock.Clock, registration *processes.Registration) func(by time.Time) {
 	return func(by time.Time) {
-		if own := c.Now().Add(deregisterTimeout); own.Before(by) {
+		now := c.Now()
+		own, pastExit := now.Add(deregisterTimeout), !now.Before(by)
+		if pastExit || own.Before(by) {
 			by = own
 		}
 		ctx, cancel := c.WithDeadline(context.Background(), by)
