@@ -42,12 +42,31 @@ func (r *ciRig) awaitGaps(n int) []ciGap {
 		gaps := r.gapRows()
 		return gaps, len(gaps) == n
 	})
-	want := r.watches.Load() + 1
-	testwait.Until(r.t, fmt.Sprintf("%d completed watches after gap rows", want), func() (int64, bool) {
+	r.awaitWatches(1)
+	return gaps
+}
+
+// awaitWatches waits for n more checks of the position to end. The first can have read the hub
+// before the call, so a caller that needs a check of what it has just seen waits for two.
+func (r *ciRig) awaitWatches(n int64) {
+	r.t.Helper()
+	want := r.watches.Load() + n
+	testwait.Until(r.t, fmt.Sprintf("%d completed watches", want), func() (int64, bool) {
 		got := r.watches.Load()
 		return got, got >= want
 	})
-	return gaps
+}
+
+// awaitForgotten waits until the intake holds no open hand-back of seq, a message it recorded as
+// lost. It forgets one only at a check that still finds the gap, with nothing pending.
+func (r *ciRig) awaitForgotten(seq uint64) {
+	r.t.Helper()
+	r.awaitStreamFirst(seq + 1)
+	testwait.Until(r.t, "the durable to hold nothing", func() (string, bool) {
+		info := r.consumer()
+		return fmt.Sprintf("ack pending %d, pending %d", info.NumAckPending, info.NumPending), info.NumAckPending == 0 && info.NumPending == 0
+	})
+	r.awaitWatches(2)
 }
 
 func (r *ciRig) awaitStreamFirst(first uint64) {
@@ -187,14 +206,16 @@ func TestSequencesFromARecreatedStreamCompareByEpoch(t *testing.T) {
 func TestAGapIsRecordedWhileTheIntakeRuns(t *testing.T) {
 	t.Parallel()
 	t.Run("messages expire", func(t *testing.T) {
-		r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: 2 * time.Second})
+		r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: time.Hour})
 		r.start()
 		r.awaitBound()
 		release, reached := r.blockCommits(nil)
 		t.Cleanup(release)
 		r.publishDelivery(ciTestKind, "blocked", `{}`)
 		testwait.Until(t, "blocked commit", func() (int64, bool) { return reached(), reached() > 0 })
-		r.awaitExpired(r.publishDelivery(ciTestKind, "waiting", `{}`))
+		waiting := r.publishDelivery(ciTestKind, "waiting", `{}`)
+		r.setMaxAge(2 * time.Second)
+		r.awaitExpired(waiting)
 		release()
 		r.awaitGaps(1)
 		if r.gapCounter() != 1 || len(r.logged(ciGapsLost)) != 1 {

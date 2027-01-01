@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -326,7 +327,7 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 		}
 		scan := missedStopScan{parentNotice: hint}
 		if snapshot.Open {
-			if err := q.recoverMissedTaskStop(ctx, snapshot, before, 0, &scan); err != nil {
+			if err := q.recoverMissedTaskStop(ctx, snapshot, before, 0, &scan, fromScanEnd); err != nil {
 				return err
 			}
 		}
@@ -370,7 +371,7 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 			resumed, err = q.applyLifecycle(ctx, snapshot, hint, readEvent)
 		case !hint.Lifecycle && taskSnapshotStops(snapshot):
 			// A read that shows a stop no delivered event applied takes it from the current facts (R53).
-			err = q.recoverTaskStopFromRead(ctx, snapshot)
+			err = q.recoverTaskStopFromRead(ctx, snapshot, &scan)
 		case hint.Reload && snapshot.Open && snapshot.Status == "todo" && snapshot.Parent == nil && snapshot.Labeled:
 			var history *intake.TaskRootHistoryRead
 			history, resumed, err = q.recoverTaskRootReopen(ctx, snapshot)
@@ -394,7 +395,7 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 			if hint.Kind == intake.StopReachedEventType {
 				applied = hint.Event
 			}
-			if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, applied, &scan); err != nil {
+			if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, applied, &scan, fromScanEnd); err != nil {
 				return err
 			}
 		}
@@ -1414,12 +1415,26 @@ func (q *taskIssueQueue) recoverTaskChildTodo(ctx context.Context, snapshot disp
 type missedStopScan struct {
 	through       int64
 	took          bool
+	seen          *record.Issue
 	stopped       bool
 	parentNotice  intake.IssueHint
 	parentChanged bool
 }
 
-func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through, applied int64, scan *missedStopScan) error {
+// missedStopFrom says where recoverMissedTaskStop's read of the issue's log starts.
+type missedStopFrom int
+
+const (
+	// fromScanEnd starts where the scan's last read ended, or at the record's cursor if that is later.
+	fromScanEnd missedStopFrom = iota
+	// fromScanEndIfUnchanged starts there only while the record equals the one the last read saw;
+	// otherwise it starts at the record's cursor.
+	fromScanEndIfUnchanged
+	// fromCursor starts at the record's cursor, as a new scan does.
+	fromCursor
+)
+
+func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through, applied int64, scan *missedStopScan, start missedStopFrom) error {
 	if q.work.records == nil {
 		return nil
 	}
@@ -1427,12 +1442,16 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	if err != nil || local == nil || !local.Behind(through) {
 		return err
 	}
-	missed, parentChanged, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, snapshot.Issue, max(local.LastDispatchSeq, scan.through), through, scan.parentNotice)
+	from := local.LastDispatchSeq
+	if start == fromScanEnd || start == fromScanEndIfUnchanged && reflect.DeepEqual(scan.seen, local) {
+		from = max(from, scan.through)
+	}
+	missed, parentChanged, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, snapshot.Issue, from, through, scan.parentNotice)
 	if err != nil {
 		return err
 	}
 	scan.parentChanged = scan.parentChanged || parentChanged
-	scan.through = through
+	scan.through, scan.seen = through, local
 	held, took := local.StoppedBy != "", scan.took
 	defer func() { scan.took = took }()
 	settle := func() error {
@@ -1923,7 +1942,7 @@ func taskSnapshotStops(snapshot dispatch.WorkflowSnapshot) bool {
 // recoverTaskStopFromRead takes the stop the current workflow shows for an issue whose notification
 // was lost (R53): it reads the issue as Dispatch shows it now, at the workflow's revision, and stops
 // the issue and its open descendants as the delivered event would have (recoverTaskStop).
-func (q *taskIssueQueue) recoverTaskStopFromRead(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+func (q *taskIssueQueue) recoverTaskStopFromRead(ctx context.Context, snapshot dispatch.WorkflowSnapshot, scan *missedStopScan) error {
 	local, err := q.recordedForStop(ctx, snapshot.Issue)
 	if err != nil || local == nil || !local.Behind(snapshot.Revision) ||
 		!dispatch.Parked(snapshot.Status) && snapshot.Status != "triage" && (!local.HandedOver || snapshot.Labeled) {
@@ -1937,7 +1956,7 @@ func (q *taskIssueQueue) recoverTaskStopFromRead(ctx context.Context, snapshot d
 		return fmt.Errorf("Dispatch shows %s at revision %d with status %s, not as its workflow at revision %d with status %s; read it again",
 			issue.Key, issue.LastSeq, issue.Status, snapshot.Revision, snapshot.Status)
 	}
-	_, err = q.recoverTaskStop(ctx, snapshot, intake.ObservedIssue(issue))
+	_, err = q.recoverTaskStop(ctx, snapshot, intake.ObservedIssue(issue), scan)
 	return err
 }
 
@@ -1960,12 +1979,20 @@ func (q *taskIssueQueue) recordedForStop(ctx context.Context, key string) (*reco
 // once, without a stop (applyReadAfterMissedStops). Otherwise it applies the issue fact read with
 // the stop, as applyLifecycle applies the event's, and the stop keeps the actor the workflow names
 // for the current status (stopActorOfRead).
-func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, fact intake.DispatchIssue) (bool, error) {
+func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, fact intake.DispatchIssue, scan *missedStopScan) (bool, error) {
 	if snapshot.Project != q.work.dispatchProject || fact.Key != snapshot.Issue || fact.Seq != snapshot.Revision || fact.Status != snapshot.Status {
 		return false, nil
 	}
-	var scan missedStopScan
-	if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &scan); err != nil {
+	// This read goes on where the reconcile's earlier read of the log ended only while the record is
+	// as that read found it and that read took no stop. A stop can apply and leave the record as it
+	// was (a label removal at a closed status, a stop older than the issue's readmission); a read from
+	// the record's cursor takes that stop again and so sets scan.stopped, as a new scan does.
+	start := fromScanEndIfUnchanged
+	if scan.stopped {
+		start = fromCursor
+	}
+	scan.took, scan.stopped = false, false
+	if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, scan, start); err != nil {
 		return false, err
 	}
 	if scan.stopped {

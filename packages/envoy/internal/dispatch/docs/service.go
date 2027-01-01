@@ -27,6 +27,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -94,6 +95,7 @@ type Deps struct {
 	DeferBlockIndexBlocks  int
 	TestHooks              TestHooks
 	Rooms                  roombus.Transport
+	RoomSeal               envoybus.RoomSeal
 	SafeDeleteHooks        *safedeletehooks.Switches
 	EditNoticeQuiet        time.Duration
 	ShutdownDrainDeadline  clock.Deadline
@@ -138,10 +140,10 @@ type VersionedStore interface {
 
 // Service reads and writes the documents, and holds the rooms of those that are open.
 //
-// The readers of an open document's rendering share one build, by a flight of its own and not by
-// singleflight: a reader finds that no build runs and takes its snapshot in one view of the document,
-// and builds from it after that view. singleflight's Do would hold the view for the whole build, and
-// its DoChan would take the snapshot in a later view.
+// The readers of an open document's rendering share one build, by a flight of its own (residentRead)
+// and not by singleflight: a reader finds that no build runs and takes its snapshot in one view of
+// the document, and builds from it after that view. singleflight's Do would hold the view for the
+// whole build, and its DoChan would take the snapshot in a later view.
 type Service struct {
 	settleSeams
 	issueSeams
@@ -231,6 +233,8 @@ type Service struct {
 	awarenessRelay      *awarenessRelay
 	roomAnswerWait      func() time.Duration
 	roomBus             *roombus.Bus
+	roomSeal            envoybus.RoomSeal
+	unsealed            sync.Once
 	roomFaults          *roombus.Faults
 	roomReread          *roomReread
 	roomOwners          *roomowner.Owners
@@ -620,6 +624,7 @@ func New(deps Deps) *Service {
 	if transport == nil {
 		transport = roombus.Unreachable()
 	}
+	service.roomSeal = deps.RoomSeal
 	service.roomFaults = deps.roomFaults(deps.TestHooks)
 	service.roomBus = roombus.New(transport, processID, roombus.Options{
 		Faults: service.roomFaults, Metrics: deps.Metrics, Logger: deps.Logger, Clock: serviceClock,
@@ -1404,7 +1409,8 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 		resolveInFlightRuns(inFlight, false)
 		s.serviceSeams.runAfterSettleCommitFailed(room, err)
 	}()
-	if flush := ledger.flushFor(room); flush != nil {
+	flush := ledger.flushFor(room)
+	if flush != nil {
 		appended = flush.appended(nil)
 		advanced = len(appended) > 0
 		exposedRepair = len(flush.repairs) > 0
@@ -1416,13 +1422,19 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	ledger.flushes = nil
 	s.serviceSeams.runBeforeSettleCommit(room)
 	s.safeDeleteHooks.AwaitSettlementCommit(ctx, room)
-	if err = s.commitConsuming(ctx, tx.Commit, captures, ended); err != nil {
+	if err = s.commitConsuming(ctx, tx.Commit, captures, func(err error) []roomFailure {
+		if ended != nil {
+			ended(err)
+		}
+		if err == nil || !advanced {
+			return nil
+		}
 		if !exposedRepair && store.CommitStoredNothing(err) {
-			return false, err
+			advanced = false
+			return nil
 		}
-		if advanced {
-			s.failRoom(room, fmt.Errorf("commit document updates and repairs: %w", err))
-		}
+		return []roomFailure{{room: room, state: flush.state, cause: fmt.Errorf("commit document updates and repairs: %w", err)}}
+	}); err != nil {
 		return advanced, err
 	}
 	resolveInFlightRuns(inFlight, true)

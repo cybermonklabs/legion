@@ -349,9 +349,7 @@ func await(t *testing.T, writer *Writer, project string) <-chan wait {
 func awaitGoingOn(t *testing.T, what string, listed <-chan wait) {
 	t.Helper()
 	testwait.UntilBeforeAnswer(t, what, "the wait", listed, func() ([]string, bool) {
-		parked := slices.DeleteFunc(goroutinetest.Traces(), func(trace string) bool {
-			return !goroutinetest.ParkedAt(trace, "select", "privateprojects.(*Writer).AwaitListed(")
-		})
+		parked := goroutinetest.AllParkedAt("select", "privateprojects.(*Writer).AwaitListed(")
 		return parked, len(parked) > 0
 	})
 }

@@ -1,0 +1,15 @@
+# nats-loss-token-door-without-a-hold: a token is stored without the locks of its counts where its caller has not taken them.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestEveryDoorHoldsItsCounts
+--- a/packages/envoy/internal/cipher/oauthstore/store.go
++++ b/packages/envoy/internal/cipher/oauthstore/store.go
+@@ -542,9 +542,6 @@
+ 
+ func (s *Store) CreateAccessTokenSession(ctx context.Context, signature string, request oauth2.Requester) error {
+ 	return s.issuerWrite(ctx, func(ctx context.Context, signer string) error {
+-		if err := s.holdTokenAccess(ctx, request); err != nil {
+-			return err
+-		}
+ 		if !request.GetGrantedScopes().Has(oauthwire.ScopeRead) {
+ 			return s.insertAccessToken(ctx, signature, request, signer)
+ 		}

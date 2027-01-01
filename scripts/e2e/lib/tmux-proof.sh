@@ -27,7 +27,6 @@ listener_pid=
 daemon_keeper_pid=
 watcher_pid=
 relay_pid=
-guard_pid=
 port_daemon=
 port_listener=
 port_dispatch=
@@ -105,11 +104,11 @@ cleanup() {
 
   trap 'printf "cleanup warning: line %s exited %s\n" "$LINENO" "$?" >&2' ERR
 
-  rm -f "$work/agent-model-key" "$work/agent-key-header"
-  rm -rf "$work/model-gateway-key" "$work/app-key" || true
+  rm -f "$secrets/agent-model-key" "$secrets/agent-key-header"
+  rm -rf "$work/model-gateway-key" "$secrets/app-key" || true
   stop_tree "$watcher_pid"
   stop_tree "$relay_pid"
-  stop_tree "$guard_pid"
+  retire_airlock_guard
   stop_pid "$daemon_pid"
   stop_pid "$dispatch_pid"
   stop_pid "$listener_pid"
@@ -127,7 +126,7 @@ cleanup() {
   release_nats_host
   collect_transcripts
   remove_run_branches
-  rm -rf "$work/model-gateway-cache" || true
+  rm -rf "$secrets" || true
   if [ -n "${ok:-}" ]; then
     rm -rf "$work" || true
   else
@@ -136,7 +135,7 @@ cleanup() {
   printf "the run's evidence is %s\n" "$evidence" >&2
   [ -n "${ok:-}" ] || [[ $status =~ ^(129|130|143)$ ]] || [ ! -d "$evidence/model-gateway" ] ||
     bash "$root/scripts/e2e/lib/model-gateway-unserved.sh" --notes "$evidence/model-gateway" "$check_started" "$check" >&2 || true
-  app_key_left "$work/app-key" || exit 1
+  app_key_left "$secrets/app-key" || exit 1
   if [ "$swept" != 0 ]; then
     [ -z "${ok:-}" ] || echo "$proof_name e2e: FAIL (process-sweep)" >&2
     exit "$((status == 0 ? 1 : status))"
@@ -334,47 +333,6 @@ github_relay() {
     sleep 30
   done
 }
-
-
-
-
-
-
-
-
-
-
-
-
-airlock_guard() {
-  local end=$1 why refusal
-  set +e
-  trap - ERR
-  while :; do
-    if (($(date +%s) >= end - 300)); then
-      why="the daemon's airlock grant ends at $(date -u -d "@$end" +%FT%TZ), so the run ended its daemon and panes five minutes before it"
-      break
-    fi
-    refusal=$(grep -m 1 -F 'placeholder after the swap' "$evidence/logs/daemon.log")
-    if [ -n "$refusal" ]; then
-      why="the airlock refused a GitHub call of the daemon's, so the run ended its daemon and panes: ${refusal:0:600}"
-      break
-    fi
-    sleep 10
-  done
-  printf '%s\n' "$why" >"$evidence/pane-endpoint-violation.txt"
-  stop_pid "$daemon_pid"
-  TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1
-}
-
-
-
-
-
-
-
-
-
 
 
 
@@ -663,10 +621,10 @@ proof_prerequisites() {
   command -v agent-secrets >/dev/null || fail "agent-secrets, the secrets broker's client every role's token_command runs, is required"
   [ "$model_route" != gateway ] || command -v hawk-token >/dev/null || fail "hawk-token is required under LEGION_E2E_MODEL_ROUTE=gateway"
   if [ "$model_route" = key-file ]; then
-    (umask 077 && tr -d '[:space:]' <"$agent_key_file" >"$work/agent-model-key")
-    [ -s "$work/agent-model-key" ] || fail "LEGION_E2E_ANTHROPIC_KEY_FILE ($agent_key_file) holds no key"
-    model_key_preflight "$model_base_url" "$work/agent-model-key" "$work/agent-key-header" "LEGION_E2E_ANTHROPIC_KEY_FILE ($agent_key_file)"
-    rm -f "$work/agent-model-key"
+    (umask 077 && tr -d '[:space:]' <"$agent_key_file" >"$secrets/agent-model-key")
+    [ -s "$secrets/agent-model-key" ] || fail "LEGION_E2E_ANTHROPIC_KEY_FILE ($agent_key_file) holds no key"
+    model_key_preflight "$model_base_url" "$secrets/agent-model-key" "$secrets/agent-key-header" "LEGION_E2E_ANTHROPIC_KEY_FILE ($agent_key_file)"
+    rm -f "$secrets/agent-model-key"
     note "the Oh My Pi agents' key from $agent_key_file: ${model_base_url:-Anthropic} accepts it"
   fi
   github_apps_client_preamble=$dispatch_broker_client_preamble
@@ -683,12 +641,13 @@ proof_prerequisites() {
   tmux_socket="$work/tmux/tmux-$(id -u)/legion-$ptoken"
   [ "${#tmux_socket}" -le 107 ] ||
     fail "the daemon's tmux socket $tmux_socket is ${#tmux_socket} bytes, past the 107 a socket path holds: run with a shorter TMPDIR"
-  mkdir -p "$state" "$work/xdg" "$work/tmux"
-  chmod 0700 "$state" "$work/xdg" "$work/tmux"
+  make_state_dir
+  mkdir -p "$work/xdg" "$work/tmux"
+  chmod 0700 "$work/xdg" "$work/tmux"
   make_omp_home "$omp_home"
   case "$model_route" in
   gateway)
-    key_command=$(bash "$root/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --cache-dir "$work/model-gateway-cache") ||
+    key_command=$(bash "$root/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --cache-dir "$secrets/model-gateway-cache") ||
       fail "the Oh My Pi agents' model route through the Hawk model gateway could not be installed (the reason is above)"
     ;;
   key-file)
@@ -779,14 +738,7 @@ proof_rig() {
   github_relay </dev/null &
   relay_pid=$!
   set +m
-  if [ "$github_route" = proxy ]; then
-    grant_end=$(airlock_grant_end) || fail "$grant_end"
-    note "the daemon's airlock grant $(<"$work/airlock-grant") ends at $(date -u -d "@$grant_end" +%FT%TZ); the run ends its daemon and panes five minutes before it, or at the airlock's first refusal"
-    set -m
-    airlock_guard "$grant_end" </dev/null &
-    guard_pid=$!
-    set +m
-  fi
+  [ "$github_route" != proxy ] || guard_airlock_grant
   pass
 }
 
