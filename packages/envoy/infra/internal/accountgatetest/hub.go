@@ -48,6 +48,7 @@ const (
 
 	natsConfAnnotation = "example.org/nats-conf"
 	natsConf           = "include ./auth.conf\n"
+	clientPort         = "4222"
 	monitorPort        = "8222"
 	commandLimit       = "1m"
 	routePort          = "6222"
@@ -90,6 +91,7 @@ type Hub struct {
 	Readings  int
 
 	t       testing.TB
+	run     func(m *member, text string)
 	seed    string
 	user    string
 	hosts   []string
@@ -98,6 +100,7 @@ type Hub struct {
 }
 
 type member struct {
+	name   string
 	server *natsserver.Server
 	stop   func()
 	head   string
@@ -122,6 +125,7 @@ func Start(t testing.TB) *Hub {
 func New(t testing.TB) *Hub {
 	t.Helper()
 	h := &Hub{Kube: NewKube(t), t: t}
+	h.run = func(m *member, text string) { m.server, m.stop = testnats.StartOptions(t, h.options(m, text)) }
 	h.seed, h.user = testnats.User(t)
 	h.kubelet = func(ctx context.Context, job *batchv1.Job, output io.Writer) int {
 		h.jobs++
@@ -178,19 +182,20 @@ func (h *Hub) FileWithRight(accounts, subject string) string {
 
 func (h *Hub) file(accounts, right string) string {
 	h.t.Helper()
-	return h.named(fmt.Sprintf("accounts {\n  EXAMPLE_USERS {\n    jetstream: enabled\n    users: [{\"nkey\": %q%s}]\n  }\n%s}\n", h.user, right, accounts))
+	return Named(h.t, fmt.Sprintf("accounts {\n  EXAMPLE_USERS {\n    jetstream: enabled\n    users: [{\"nkey\": %q%s}]\n  }\n%s}\n", h.user, right, accounts))
 }
 
 // WithoutAccounts is an auth.conf that declares no accounts and gives each server one entry of metadata.
 func (h *Hub) WithoutAccounts(key, value string) string {
 	h.t.Helper()
-	return h.named(fmt.Sprintf("server_metadata: {%q: %q}\nauthorization {\n  users: [{\"nkey\": %q}]\n}\n", key, value, h.user))
+	return Named(h.t, fmt.Sprintf("server_metadata: {%q: %q}\nauthorization {\n  users: [{\"nkey\": %q}]\n}\n", key, value, h.user))
 }
 
-func (h *Hub) named(text string) string {
-	h.t.Helper()
+// Named is text as the auth.conf of this hub, which names itself.
+func Named(t testing.TB, text string) string {
+	t.Helper()
 	file, err := natslayout.WithFileEntry(StatefulSet+"-config", []byte(text))
-	require.NoError(h.t, err)
+	require.NoError(t, err)
 	return string(file)
 }
 
@@ -241,9 +246,9 @@ func (h *Hub) start(i int, name, text string, peers []string) *member {
 		routes[j] = fmt.Sprintf("%q", "nats-route://"+net.JoinHostPort(host, routePort))
 	}
 	slices.Sort(routes)
-	m := &member{config: filepath.Join(dir, "nats.conf"), head: fmt.Sprintf("server_name: %q\nlisten: %q\nhttp: %q\njetstream { store_dir: %q }\ncluster { name: \"example\", listen: %q, routes: [%s] }\n",
-		name, net.JoinHostPort(h.hosts[i], "-1"), net.JoinHostPort(h.hosts[i], monitorPort), filepath.Join(dir, "store"), net.JoinHostPort(h.hosts[i], routePort), strings.Join(routes, ", "))}
-	m.server, m.stop = testnats.StartOptions(h.t, h.options(m, text))
+	m := &member{name: name, config: filepath.Join(dir, "nats.conf"), head: fmt.Sprintf("server_name: %q\nlisten: %q\nhttp: %q\njetstream { store_dir: %q }\ncluster { name: \"example\", listen: %q, routes: [%s] }\n",
+		name, net.JoinHostPort(h.hosts[i], clientPort), net.JoinHostPort(h.hosts[i], monitorPort), filepath.Join(dir, "store"), net.JoinHostPort(h.hosts[i], routePort), strings.Join(routes, ", "))}
+	h.run(m, text)
 	h.members = append(h.members, m)
 	return m
 }
@@ -277,8 +282,7 @@ func (h *Hub) Stop(server int) { h.members[server].stop() }
 // Restart starts a server that Stop ended, at its addresses of before, on text.
 func (h *Hub) Restart(server int, text string) {
 	h.t.Helper()
-	m := h.members[server]
-	m.server, m.stop = testnats.StartOptions(h.t, h.options(m, text))
+	h.run(h.members[server], text)
 }
 
 // LoseJetStream turns JetStream off in a server that runs, as the server itself does where its disk fails.
@@ -326,7 +330,7 @@ func (h *Hub) RestartLoading(server int, text string, accounts ...string) (finis
 		<-started
 	})
 	h.t.Cleanup(finish)
-	at := "http://" + net.JoinHostPort(h.hosts[server], monitorPort) + "/varz"
+	at := h.MonitorURL(server) + "/varz"
 	testwait.Eventually(h.t, "the server that starts to answer on its monitoring port", func() bool {
 		answer, err := http.Get(at)
 		if err != nil {
