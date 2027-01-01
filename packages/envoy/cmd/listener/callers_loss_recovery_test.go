@@ -165,9 +165,9 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 		}
 	})
 
-	t.Run("createListenerDurable's AddConsumer under durableReceiver.prepare", func(t *testing.T) {
+	t.Run("createListenerDurable's CreateConsumer under durableReceiver.prepare", func(t *testing.T) {
 		t.Parallel()
-		const consumer = "listener-loss-add-consumer"
+		const consumer = "listener-loss-create-consumer"
 		client, hold := heldListenerClient(t)
 		loseThenReceive(t, hold, client, consumer, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+consumer, &logtest.Buffer{})
 	})
