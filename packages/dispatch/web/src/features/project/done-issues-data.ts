@@ -20,24 +20,12 @@ import {
 import { projectsQuery } from "../../api/queries";
 import { readAfresh } from "../../api/query-client";
 import { type ClosedWindow, holdsNoMoment, readWindow } from "../../lib/closed-window";
-import type { DoneRead, ListingRead } from "./issues-table-data";
+import type { ListingRead } from "./issues-table-data";
 import { narrowsNothing, type View } from "./issues-table-model";
 import { DONE_SORT } from "./issues-table-view";
 
 const NO_FACTS: FactsByKey = {};
 const FILTERS_THAT_COUNT_NOTHING: readonly string[] = ["closed", "key", "title"];
-
-function namesEpics(view: View, openFilter: string | undefined): boolean {
-  return (
-    view.search.trim() !== "" ||
-    [
-      openFilter,
-      ...view.grouping,
-      ...view.sorting.map(({ id }) => id),
-      ...view.filters.map(({ id }) => id),
-    ].includes("epic")
-  );
-}
 
 function inServerOrder(view: View, flagged: boolean): boolean {
   return (
@@ -106,7 +94,7 @@ function useNotReadable(error: Error | null, onNotReadable: (() => void) | undef
 export interface DoneIssues {
   readonly facts: FactsByKey;
   readonly factsServed: boolean;
-  readonly read: DoneRead | undefined;
+  readonly read: ListingRead | undefined;
   readonly serverPage: { readonly rowCount: number } | undefined;
 }
 
@@ -114,14 +102,12 @@ export function useDoneIssues(
   project: string,
   {
     enabled,
-    epicShown,
     flagged,
     onNotReadable,
     openFilter,
     view,
   }: {
     enabled: boolean;
-    epicShown: boolean;
     flagged: boolean;
     onNotReadable: (() => void) | undefined;
     openFilter: string | undefined;
@@ -189,7 +175,7 @@ export function useDoneIssues(
       [paging, shown]
     ),
     factsServed: served === true,
-    read: enabled ? { issues, readsEpics: epicShown || namesEpics(view, openFilter) } : undefined,
+    read: enabled ? issues : undefined,
     serverPage: useMemo(() => (rowCount === undefined ? undefined : { rowCount }), [rowCount]),
   };
 }
