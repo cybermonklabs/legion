@@ -189,24 +189,20 @@ func (s *verdictSeed) requireEqual(t *testing.T, numbers []int) {
 }
 
 func (s *verdictSeed) requireReconciled(t *testing.T, numbers []int) {
-	const table = "public.pull_request_reviews"
-	after := s.snapshot(t, []string{table})
-	if !s.requireTable(t, table, s.before[table], after[table], numbers) {
-		t.Fatal("verdict seed: reconciliation recorded no approvals")
-	}
 	rows, err := s.h.Store.Pool.Query(t.Context(), `select number from pull_request_window_facts
-		where repo = $1 and number = any($2::int[]) and mergeable_head = head_sha
-			and mergeable_base_ref = 'main' and mergeable_read_at is not null and conflicting_head is null
+		where repo = $1 and number = any($2::int[]) and github_readiness->>'head' = head_sha
+			and github_readiness->>'base_ref' = 'main' and github_readiness->>'review' = 'APPROVED'
+			and github_readiness->>'conflict' = 'MERGEABLE'
 		order by number`, mergewindowtest.Repo, numbers)
 	if err != nil {
 		t.Fatal(err)
 	}
-	mergeable, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	read, err := pgx.CollectRows(rows, pgx.RowTo[int])
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(mergeable, numbers) {
-		t.Fatalf("verdict seed: reconciliation recorded current-head mergeability for %d of %d pull requests", len(mergeable), len(numbers))
+	if !slices.Equal(read, numbers) {
+		t.Fatalf("verdict seed: reconciliation recorded GitHub's approval and mergeability at the current head for %d of %d pull requests", len(read), len(numbers))
 	}
 }
 
