@@ -180,9 +180,8 @@ func (row RouteRow) BodyLimitForAPI() routing.BodyLimit {
 	}
 }
 
-// ApiRoute is one route of the server at one version of the API. Replaces is the reference of the
-// row of package api whose route a module's operation serves, and Hooks the lookups that the
-// operation's binding gives its layers; a row has neither.
+// ApiRoute is one route of the server at one version of the API. Hooks are the lookups that the binding
+// of a module's operation gives its layers; a row has none.
 type ApiRoute struct {
 	RouteRow  `dispatch:"private"`
 	Version   ApiVersion

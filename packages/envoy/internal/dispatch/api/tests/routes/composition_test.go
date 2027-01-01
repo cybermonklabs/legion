@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/humaserve"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -140,6 +142,12 @@ func TestTheServerRefusesAnOperationItCannotServe(t *testing.T) {
 		{"no sight class", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
 			operation.Policy.Sight = routing.SightUnset
 		}), testserver.Paints, routing.Hooks{})), path + ": no sight class"},
+		{"an internal address alone", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.Versions = routing.OnlyInternal
+		}), testserver.Paints, routing.Hooks{})), "scratch: POST /projects/{key}/paints is served under /api/internal alone (OnlyInternal), where no operation has an address"},
+		{"a path that names a project whose sight it does not read", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.ProjectOf, operation.Policy.Scope, operation.Policy.Sight = routing.ProjectPathNone, routing.ScopeDeployment, routing.SightOpenOnly
+		}), testserver.Paints, routing.Hooks{})), path + ": its path names a row, which sightOpenOnly serves without reading whether its caller sees that row (sightPath)"},
 	} {
 		t.Run(refused.why, func(t *testing.T) {
 			if refusal := apptest.StartRefusal(t, append(app.Modules(), refused.module), core.Deps{}); !strings.Contains(refusal, refused.want) {
@@ -197,11 +205,17 @@ func TestTheDocumentReadsTheServersPolicyOfAnOperation(t *testing.T) {
 func TestTheServerRefusesAnOperationWhoseGrantItsGateCannotEnforce(t *testing.T) {
 	t.Parallel()
 	const paintsAtV2 = "POST /api/v2/projects/{key}/paints"
-	stating := func(state func(*routing.Policy)) []app.Module {
-		return append(app.Modules(), apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
-			state(&operation.Policy)
-		}), testserver.Paints, routing.Hooks{})))
+	of := func(change func(*routing.Operation[testserver.PaintInput, testserver.PaintOutput])) []app.Module {
+		return append(app.Modules(), apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(change), testserver.Paints, routing.Hooks{})))
 	}
+	stating := func(state func(*routing.Policy)) []app.Module {
+		return of(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			state(&operation.Policy)
+		})
+	}
+	states := routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{
+		"dry": reflect.TypeFor[testserver.Paint](), "wet": reflect.TypeFor[testserver.Paint](),
+	}}
 	for _, refused := range []struct {
 		why     string
 		modules []app.Module
@@ -212,6 +226,12 @@ func TestTheServerRefusesAnOperationWhoseGrantItsGateCannotEnforce(t *testing.T)
 		{"an approve-only state that its body does not take", stating(func(policy *routing.Policy) {
 			policy.ApproveOnly, policy.ApproveStates = true, []string{"kept"}
 		}), paintsAtV2 + " names the states kept for an approve-only token, and takes no state"},
+		{"the approve-only admission to each of several operations by state", of(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.ApproveOnly, operation.Body = true, states
+		}), paintsAtV2 + " names no state for an approve-only token, and takes several operations by state, which the grant would all admit"},
+		{"an approve-only state that its body does not declare", of(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.ApproveOnly, operation.Policy.ApproveStates, operation.Body = true, []string{"varnished"}, states
+		}), paintsAtV2 + " names the state varnished for an approve-only token, which it does not declare"},
 		{"a delegated state that its body does not take", stating(func(policy *routing.Policy) {
 			policy.Delegation, policy.DelegationState = routing.DelegationResolve, "resolved"
 		}), paintsAtV2 + " names the state resolved for a delegated write, which it does not declare"},
@@ -223,6 +243,63 @@ func TestTheServerRefusesAnOperationWhoseGrantItsGateCannotEnforce(t *testing.T)
 				t.Errorf("the server's start refused %q, want it to hold %q", refusal, refused.want)
 			}
 		})
+	}
+}
+
+// TestAnOperationIsHeldToTheProjectOfItsPathAsARowIs: an operation that states no ProjectOf gets the one
+// that the route table gives a row of the same path.
+func TestAnOperationIsHeldToTheProjectOfItsPathAsARowIs(t *testing.T) {
+	t.Parallel()
+	named := map[routing.ProjectPath]bool{}
+	for _, path := range []string{
+		"/issues/{key}/paints", "/projects/{key}/paints", "/artifacts/{id}", "/asks/{id}/paints", "/comments/{id}", "/messages/{id}", "/results/{id}", "/paints/{id}",
+	} {
+		operation := testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Huma.Path, operation.Policy.ProjectOf = path, routing.ProjectPathNone
+		})
+		for _, row := range requestkit.MountRowForTest(core.RouteRow{Method: http.MethodPost, Pattern: path, Versions: routing.OnlyV2}) {
+			route, served := humaserve.RouteAt(operation.Facts(), row.Version)
+			if !served || route.Pattern != row.Pattern || route.ProjectOf != row.ProjectOf {
+				t.Errorf("the operation at %s is held to the project of %v, and the row at %s to that of %v", route.Pattern, route.ProjectOf, row.Pattern, row.ProjectOf)
+			}
+			named[route.ProjectOf] = true
+		}
+	}
+	if len(named) != 8 {
+		t.Errorf("the 8 paths name %d kinds of project, want 7 and none", len(named))
+	}
+}
+
+// TestAReadOfSeveralRecordsTakesAnOperation: GET /api/v2/reference-reads answers a single read that a
+// module's typed operation serves, and with its own answer.
+func TestAReadOfSeveralRecordsTakesAnOperation(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	read := routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+		operation.Huma.Method, operation.Huma.Path = http.MethodGet, "/reference-targets"
+		operation.Policy = routing.Policy{
+			Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightOpenOnly, Scope: routing.ScopeNoWrite, Versions: routing.OnlyV2,
+			Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
+		}
+		operation.Body = routing.RequestBody{}
+	}), func(context.Context, *testserver.PaintInput) (*testserver.PaintOutput, error) {
+		return &testserver.PaintOutput{Status: http.StatusOK, Body: testserver.Paint{Colour: "red"}}, nil
+	}, routing.Hooks{})
+	mux := http.NewServeMux()
+	testcleanup.Add(t, app.Build(apptest.Replacing([]routing.Binding{read}, "GET /api/v2/reference-targets"), rig.Deps()).Mount(mux, t.Context()).Wait)
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, rig.Request(t, http.MethodGet, "/api/v2/reference-reads?read=/api/v2/reference-targets", nil))
+	var page struct {
+		Items []struct {
+			Status int              `json:"status"`
+			Body   testserver.Paint `json:"body"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil || response.Code != http.StatusOK {
+		t.Fatalf("the read of one record answered %d %s (%v), want 200", response.Code, response.Body, err)
+	}
+	if len(page.Items) != 1 || page.Items[0].Status != http.StatusOK || page.Items[0].Body.Colour != "red" {
+		t.Errorf("the read of one record answered %s, want the operation's own answer", response.Body)
 	}
 }
 

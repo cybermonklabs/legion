@@ -208,6 +208,32 @@ func TestAHandlersOwnFaultIsLoggedAtItsCall(t *testing.T) {
 	}
 }
 
+// TestAnErrorThatHumaMakesIsAFault: Huma's own error states a status and a message and no code, which
+// each refusal of the API has, so a handler that returns one answers 500 and the fault is logged.
+func TestAnErrorThatHumaMakesIsAFault(t *testing.T) {
+	t.Parallel()
+	for name, made := range map[string]error{
+		"alone":        huma.Error400BadRequest("the colour is missing"),
+		"with headers": huma.ErrorWithHeaders(huma.Error400BadRequest("the colour is missing"), http.Header{"Retry-After": {"3"}}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			logs := &logtest.Buffer{}
+			logger := slog.New(slog.NewJSONHandler(logs, nil))
+			response := httptest.NewRecorder()
+			mount(t, &core.Server{Deps: core.Deps{Logger: logger}}, logged(logger), typedThings(func() error { return made })).
+				ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v2/things", nil))
+			if response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"INTERNAL"`) ||
+				strings.Contains(response.Body.String(), "the colour is missing") {
+				t.Errorf("Huma's own error answered %d %s, want the server's 500 INTERNAL", response.Code, response.Body)
+			}
+			if faults := faultsIn(t, logs); len(faults) != 1 || faults[0]["route"] != "GET /api/v2/things" {
+				t.Errorf("Huma's own error logged the faults %v, want one of its route", faults)
+			}
+		})
+	}
+}
+
 // TestAnErrorAfterTheClientClosedIsNoFault ends each request's context, as net/http does when the
 // client goes, before its handler gives the error that this caused. Neither form logs a fault, and
 // the request's line reads that the client closed it.

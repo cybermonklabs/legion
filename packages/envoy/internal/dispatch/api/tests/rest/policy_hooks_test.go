@@ -53,7 +53,6 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Columns":                "which kind of declaration mounted the route",
 		"TestHook":               "stamped by testHookRoutes",
 		"Ref":                    "the declaration's reference",
-		"Replaces":               "the reference of the row whose route a module's operation serves, which no row has",
 		"Hooks":                  "the lookups of a module operation's binding, which no row has",
 		"GoingExempt":            "why the going catalogue leaves the route's write out, which the going test reads and no layer reads",
 		"WritesContent":          "that the route writes a document's content, which the document emitter reads for the request body's delete count and no layer reads",
