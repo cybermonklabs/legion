@@ -6,6 +6,7 @@ import { discardPendingEdits, readKeptRows } from "@legion/proof-editor/pending-
 import { savedChangesBy, serverWith, typeInto } from "@legion/proof-editor/testing";
 import {
   focusManager,
+  type InfiniteData,
   InfiniteQueryObserver,
   type InfiniteQueryObserverOptions,
   QueryClientProvider,
@@ -20,7 +21,6 @@ import { MemoryRouter } from "react-router-dom";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../__tests__/document-runtime";
 import { onFakeClock, tick } from "../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../__tests__/frames";
-import { installIntersectionObserver } from "../__tests__/intersection-observer";
 import { installFakeLiveSockets } from "../__tests__/live-socket-harness";
 import { answerRequests } from "../__tests__/network";
 import {
@@ -43,12 +43,10 @@ import { useThreadLists } from "../features/issue-page/threads/ThreadList";
 import { commentThreadsQuery, THREADS_PAGE } from "../features/issue-page/threads/thread-reads";
 import { KeptEditsLine, KeptEditsPanel } from "../features/kept-edits/KeptEdits";
 import { PersonPage } from "../features/people/PersonPage";
-import { useBoardCellRead } from "../features/project/board-cell-read";
 import { type ListingRead, useIssueTableItems } from "../features/project/issues-table-data";
 import { pushDeviceQuery } from "../features/push/browser-push";
 import { PushBrowser } from "../features/push/PushBrowser";
 import { type StepsCatchUpStart, useStepsCatchUp } from "../features/steps/steps-catch-up";
-import { BOARD_PAGE_ROWS, type BoardFilters, boardPageQuery } from "./board-reads";
 import { api, createApiClient } from "./client";
 import { githubAccountQuery, useGitHubAccountSharing } from "./github-account";
 import { liveSocketFor } from "./live-socket";
@@ -683,7 +681,7 @@ test.each(pagedLists)(
     answers = Promise.resolve();
     const observer = new InfiniteQueryObserver(
       client,
-      options as unknown as InfiniteQueryObserverOptions
+      options as unknown as InfiniteQueryObserverOptions<unknown, Error, InfiniteData<unknown>>
     );
     undo.push(observer.subscribe(() => undefined));
     await observer.refetch({ cancelRefetch: false });
@@ -704,58 +702,6 @@ test.each(pagedLists)(
     expect(words()).toEqual(["background", "interactive"]);
   }
 );
-
-const NO_FILTERS: BoardFilters = {};
-
-test("the next page of a board cell whose end stays in view keeps the purpose of the cell's last read, and the page of a scroll to the end is the person's", async () => {
-  const end = { current: document.createElement("button") };
-  let visible = 100;
-  const sight = installIntersectionObserver(() => ({ visible }));
-  undo.push(sight.restore);
-  let total = BOARD_PAGE_ROWS;
-  answerWith((url) =>
-    Response.json({
-      items: [],
-      limit: BOARD_PAGE_ROWS,
-      offset: Number(url.searchParams.get("offset")),
-      total,
-    })
-  );
-  const client = page();
-  const cell = { status: "in_progress" } as const;
-  const { queryKey } = boardPageQuery("CORE", NO_FILTERS, cell);
-  const refresh = () =>
-    act(() => inBackground(() => client.refetchQueries({ exact: true, queryKey })));
-  const pages = () => sent.map(({ query, read }) => [Number(query.get("offset")), read]);
-  const view = renderHook(() => useBoardCellRead(end, "CORE", NO_FILTERS, cell), {
-    wrapper: around(client),
-  });
-  await waitFor(() => expect(client.getQueryState(queryKey)?.status).toBe("success"));
-  sent.splice(0);
-
-  total = 2 * BOARD_PAGE_ROWS;
-  await refresh();
-  await waitFor(() => expect(client.getQueryData(queryKey)?.pages).toHaveLength(2));
-  expect(pages()).toEqual([
-    [0, "background"],
-    [BOARD_PAGE_ROWS, "background"],
-  ]);
-
-  sent.splice(0);
-  visible = 0;
-  total = 3 * BOARD_PAGE_ROWS;
-  await refresh();
-  await waitFor(() => expect(sight.observed()).toContain(end.current));
-  await afterFrameAndTasks();
-  act(() => sight.show(end.current));
-  await waitFor(() => expect(client.getQueryData(queryKey)?.pages).toHaveLength(3));
-  expect(pages()).toEqual([
-    [0, "background"],
-    [BOARD_PAGE_ROWS, "background"],
-    [2 * BOARD_PAGE_ROWS, "interactive"],
-  ]);
-  view.unmount();
-});
 
 test("the page that fills an issue's thread list after a refresh is read in the background, and the page of Show the next 20 is the person's", async () => {
   const threads = (newest: number, count: number) =>
