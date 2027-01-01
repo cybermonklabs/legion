@@ -289,7 +289,7 @@ func TestAFirstUseHeldOpenIsEndedByItsTransactionLimit(t *testing.T) {
 			if limits != row.want {
 				t.Errorf("the transaction of the use runs under the limits %q, want %q", limits, row.want)
 			}
-			if _, err := held.Exec(ctx, `select pg_sleep(10)`); !ReadSQLState(err).Is("25P04") || ctx.Err() != nil || !conn.IsClosed() {
+			if _, err := held.Exec(ctx, `select pg_sleep(10)`); !ReadSQLState(err).Is(TransactionTimeout) || ctx.Err() != nil || !conn.IsClosed() {
 				t.Fatalf("the held transaction ended with %v (caller's context: %v, connection closed: %t), want its transaction_timeout (25P04) under a live context to close it", err, ctx.Err(), conn.IsClosed())
 			}
 			_ = held.Rollback(ctx)

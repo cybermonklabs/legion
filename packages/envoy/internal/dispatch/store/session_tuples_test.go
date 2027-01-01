@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -342,7 +343,7 @@ func TestSessionTuplesMarksAreServerOnly(t *testing.T) {
 	}
 	ctx := WithViewer(t.Context(), Viewer{Person: "carol", Open: true})
 	for _, query := range []string{`select * from session_tuple_marks`, `update session_tuple_marks set done=1`, `delete from session_tuple_marks`, `insert into session_tuple_marks(session_id) values('request')`} {
-		if _, err := request.Exec(ctx, query); !ReadSQLState(err).Is("42501") {
+		if _, err := request.Exec(ctx, query); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 			t.Fatalf("request %s: %v, want 42501", query, err)
 		}
 	}

@@ -151,7 +151,7 @@ const (
 			1000 * extract(epoch from current_setting('lock_timeout')::interval) as lock_limit) held`
 )
 
-var keyFillRanOut = []string{pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable, "25P04"}
+var keyFillRanOut = []string{pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable, TransactionTimeout}
 
 var errKeyFillOutOfTime error = &pgconn.PgError{Severity: "ERROR", Code: pgerrcode.QueryCanceled,
 	Message: "the fill's transaction has no time left for its next statement"}
@@ -171,7 +171,7 @@ func boundStatement(ctx context.Context, tx pgx.Tx) error {
 }
 
 func ranOutOfTime(ctx context.Context, err error) bool {
-	return ctx.Err() == nil && ReadSQLState(err).Is(pgerrcode.QueryCanceled, "25P04")
+	return ctx.Err() == nil && ReadSQLState(err).Is(pgerrcode.QueryCanceled, TransactionTimeout)
 }
 
 func prepareBounded(ctx context.Context, tx pgx.Tx, statement string) error {

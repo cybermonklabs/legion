@@ -275,6 +275,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261229230807_workflow_step_aggregate_views":      {},
 		"20261230225200_embedding_window_membership_repair": {},
+		"20261230232000_search_upkeep_switch_functions":     {},
 		"20261230225300_embedding_queue_by_owner":           {},
 		"20261230170000_comments_direct_posts": {
 			"comments": {"AccessExclusiveLock"},

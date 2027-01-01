@@ -166,8 +166,7 @@ func TestDocumentRemovalProofRequiresAnActualDelete(t *testing.T) {
 	contentExec(t, database, `insert into comments (artifact_id, author, body)
 		values ($1, '{"kind":"user","id":"carol"}', 'Blocking document comment')`, document)
 	_, err = database.Pool.Exec(ctx, `delete from artifacts where id = $1`, document)
-	var postgres *pgconn.PgError
-	if !errors.As(err, &postgres) || postgres.Code != pgerrcode.ForeignKeyViolation {
+	if !ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
 		t.Fatalf("referenced-document removal returned %v, want foreign-key refusal", err)
 	}
 	contentWant(t, database, `select count(*)::text from question_document_removals where artifact_id = '`+document+`'`, "0")
@@ -436,8 +435,7 @@ func TestDocumentRemovalProofIsNotRequestReadableOrWritable(t *testing.T) {
 		}
 		_, err = tx.Exec(ctx, statement)
 		_ = tx.Rollback(ctx)
-		var postgres *pgconn.PgError
-		if !errors.As(err, &postgres) || postgres.Code != pgerrcode.InsufficientPrivilege {
+		if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 			t.Fatalf("request proof mutation %s returned %v, want insufficient privilege", statement, err)
 		}
 	}

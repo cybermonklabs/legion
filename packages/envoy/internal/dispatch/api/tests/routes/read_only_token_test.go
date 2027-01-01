@@ -362,7 +362,7 @@ func TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate(t *testing.T) {
 		public       bool
 	}{
 		{http.MethodGet, "/api/v1", "", true},
-		{http.MethodGet, "/api/v1/schema/blocks", "", true},
+		{http.MethodGet, "/api/v2/block-schema", "", true},
 		{http.MethodGet, "/api/v2/openapi", "", true},
 		{http.MethodGet, "/api/v1/limits", "", false},
 		{http.MethodGet, "/api/v1/issues/" + issue, "", false},

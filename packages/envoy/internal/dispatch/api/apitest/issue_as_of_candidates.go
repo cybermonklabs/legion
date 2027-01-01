@@ -91,7 +91,7 @@ func CutBulkInsert(insert CutBulkStatement, keys string) []CutBulkStatement {
 			disable trigger meaning_vectors_issue_insert, disable trigger task_progress_owe_issues,
 			disable trigger issues_embeddings_enqueue, disable trigger search_coverage_issues_rows`, nil},
 		insert,
-		{EnqueueIssueEmbeddings(keys), nil},
+		{IssueEmbeddingsInsert(keys), nil},
 		{cutBulkOwnerRepairs(keys), nil},
 		{`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert,
 			enable trigger meaning_vectors_issue_insert, enable trigger task_progress_owe_issues,
@@ -100,10 +100,10 @@ func CutBulkInsert(insert CutBulkStatement, keys string) []CutBulkStatement {
 	}
 }
 
-// EnqueueIssueEmbeddings returns the statement that writes the embeddings rows
+// IssueEmbeddingsInsert returns the statement that writes the embeddings rows
 // issues_embeddings_enqueue writes, for a bulk insert that turns that trigger off. keys is the SQL
 // expression of the issues' keys, a text[].
-func EnqueueIssueEmbeddings(keys string) string {
+func IssueEmbeddingsInsert(keys string) string {
 	return `with enqueued as (
 			insert into embeddings (kind, id, text_snapshot, content_hash, project_key)
 			select 'issue', i.key, text.snapshot, encode(sha256(convert_to(text.snapshot, 'UTF8')), 'hex'), i.project_key

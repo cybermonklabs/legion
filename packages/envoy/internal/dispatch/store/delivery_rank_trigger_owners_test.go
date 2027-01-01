@@ -2,13 +2,10 @@ package store
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const deliveryRankTriggerOwners = 20261229063508
@@ -148,14 +145,6 @@ func asOutsiderOfThePrivateProject(t *testing.T, tx pgx.Tx) {
 	deliveryRankExec(t, tx, `select set_config('dispatch.viewer_sees', 'PUB', true), set_config('dispatch.viewer_open', 'true', true)`, "set local role dispatch_app")
 }
 
-func wantDeliveryRankRefusal(t *testing.T, what string, err error) {
-	t.Helper()
-	var refused *pgconn.PgError
-	if !errors.As(err, &refused) || refused.Code != pgerrcode.InsufficientPrivilege {
-		t.Errorf("%s: %v, want SQLSTATE %s", what, err, pgerrcode.InsufficientPrivilege)
-	}
-}
-
 func TestARequestsWriteMovesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -201,7 +190,7 @@ func TestARequestsWriteMovesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
 			}
 			if !test.movesOrders() {
 				_, err := withCallersRights(true)
-				wantDeliveryRankRefusal(t, "the write while "+test.function+" has the rights of its caller", err)
+				wantInsufficientPrivilege(t, "the write while "+test.function+" has the rights of its caller", err)
 				return
 			}
 			for _, closed := range []bool{true, false} {
@@ -256,7 +245,7 @@ func TestAnOrderIsCountedAtTheCommitWhoeverStagedIt(t *testing.T) {
 	})
 	inDeliveryRankTx(t, database, "", func(tx pgx.Tx) {
 		giveCallersRights(t, tx, "delivery_rank_commit_inputs()")
-		wantDeliveryRankRefusal(t, "the commit while its function has the rights of the writer", stage(tx))
+		wantInsufficientPrivilege(t, "the commit while its function has the rights of the writer", stage(tx))
 	})
 }
 
@@ -311,7 +300,7 @@ func TestNoRequestCallsTheDeliveryRankFunctionsItself(t *testing.T) {
 		inDeliveryRankTx(t, database, "", func(tx pgx.Tx) {
 			asOutsiderOfThePrivateProject(t, tx)
 			_, err := tx.Exec(t.Context(), call)
-			wantDeliveryRankRefusal(t, call, err)
+			wantInsufficientPrivilege(t, call, err)
 		})
 	}
 }

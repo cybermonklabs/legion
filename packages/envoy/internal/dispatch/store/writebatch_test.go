@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
@@ -546,8 +547,7 @@ func TestAnOwnerLockBatchPreservesItsLockAndReadFailures(t *testing.T) {
 		var title string
 		err = LockOwnerAndRead(ctx, failAfterGuardedRead{Tx: tx}, owners.issueA,
 			`select title from issues where key = $1`, []any{"absent"}, &title)
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "22012" {
+		if !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
 			t.Fatalf("the failed batch answered %v, want its SQLSTATE 22012 rather than the read's absence", err)
 		}
 	})
