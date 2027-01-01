@@ -66,7 +66,7 @@ func TestAClaimKeepsWhetherTheRegistrationHadABrokerToken(t *testing.T) {
 			r := openBindingRegistry(t, setupNATS(t))
 			ctx := testwait.Context(t)
 			entry := SessionEntry{MachineID: "edge-a", AdmissionToken: NewAdmissionToken(row.principal, ""), BrokerToken: row.brokerToken}
-			if _, _, err := r.PutWithin(ctx, row.sessionID, entry, nil); err != nil {
+			if _, err := r.PutWithin(ctx, row.sessionID, entry, nil); err != nil {
 				t.Fatalf("register %s: %v", row.sessionID, err)
 			}
 			for claim := range 2 {

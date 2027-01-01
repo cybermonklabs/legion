@@ -1936,6 +1936,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A shared read filter must not erase a role or session the caller already knows: the caller carries that identity to the single persistent-miss ERROR and count boundary.
   Identity belongs in the ERROR, never in metric labels; listener writer values remain bounded to `listener_session` and `listener_role`, and caller identity cannot change another service's configured writer.
 
+- A relay remembers settled messages only so that a late answer still counts, and forgetting one never decides delivery, acknowledgement, retry or authorization.
+  It keeps at most 1,024 messages of a session that it acknowledged without a counted completion, and past that forgets the one with the lowest stream sequence and counts it in `envoy_session_delivery_history_evicted_total`.
+  A late completion of a forgotten message counts nothing and sends no role receipt: the price of a window that no session can grow, where an admission limit would stall the session's mail.
+  A forgotten message's done sequence stays under the ack floor's rule, so a later copy counts no second receipt; the limit bounds neither those sequences nor the record's bytes.
+  `docs/architecture.md`, "What the record holds", has the rules.
+
+- A role receipt a relay owes outlives its message's place in that memory: until the receipt is stored, refused or given up, any acknowledgement of the message reaches it, after the relay's end too, and the listener's shutdown waits for each acknowledgement and the receipt it starts.
+  A read of the event stream that began before a relay started on a stream decides nothing about that stream's messages.
+
 - For a moment after a durable's create is sent, and again as its leader is elected, no NATS server answers a request about that durable.
   So a listener sends an unanswered read of the ClickHouse or retention durable again, within the limit of the step that asks.
   It also sends an unanswered create of either durable again, because with `action=create` the server changes no durable that exists.

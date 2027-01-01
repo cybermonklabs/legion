@@ -491,7 +491,7 @@ func TestAPreUpgradeExpiryRecordWaitsForASyncedPrivateList(t *testing.T) {
 func probeForgedFrame(t *testing.T, rig *sessionConsumerRig, reader, subject, data string) relayOutcome {
 	t.Helper()
 	rig.subscribe(t, consumerRegistration(reader, "epoch-1", "notifications.team.a"))
-	m := &sessionRelays{cfg: rig.harness.config, delivery: rig.deps.consumers, registry: rig.harness.registry,
+	m := &sessionRelays{ctx: t.Context(), cfg: rig.harness.config, delivery: rig.deps.consumers, registry: rig.harness.registry,
 		sessions: rig.harness.sessions, machineID: "test-machine", logger: rig.harness.config.logger,
 		privateWithheld: newPrivateWithheldCounter(metrics.New())}
 	m.owned.Store(true)

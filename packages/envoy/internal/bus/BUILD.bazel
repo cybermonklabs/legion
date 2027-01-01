@@ -110,6 +110,7 @@ go_library(
         "session_fresh.go",
         "session_pull.go",
         "session_resume.go",
+        "session_steps.go",
         "session_stream_end.go",
         "session_use_floor_names.go",
         "settings.go",

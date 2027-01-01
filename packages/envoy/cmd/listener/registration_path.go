@@ -152,7 +152,6 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, budgetEnds time.Ti
 		gap := true
 		answer.Gap = &gap
 		registered.delivery.answer = &answer
-		notice.found()
 	}
 	entry = sessionEntryFromSubscribe(body, machineID, registered.delivery, projects, brokerToken, retained)
 	entry.AdmissionToken = session.NewAdmissionToken(principal, keyThumbprint)
@@ -163,7 +162,6 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, budgetEnds time.Ti
 		if err != nil {
 			return registered, nil, &sessionEntryWriteError{cause: err}
 		}
-		notice.withdrawn()
 		return registeredSession{}, nil, nil
 	}
 	notice.recordedOver(registered.delivery.toldResume, retained.ToldResumeGap, written)

@@ -419,7 +419,7 @@ type Client struct {
 	sessionReaderHandle         *SessionConsumers
 	sessionReaderOnce           sync.Once
 	sessionConsumers            atomic.Pointer[SessionConsumers]
-	deleteFinished              atomic.Pointer[func(sessionID string)]
+	deleteFinished              atomic.Pointer[func(sessionID string, owed uint64)]
 	closeSettleBound            time.Duration
 	keptSearch                  chan struct{}
 	mu                          sync.Mutex
@@ -2955,7 +2955,7 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 	defer stopHearing()
 	for {
 		response, err := f.replies.NextMsgWithContext(replyCtx)
-		if err != nil {
+		if err != nil && !errors.Is(err, nats.ErrNoResponders) {
 			if refused := refusalThatEnded(replyCtx); refused != nil {
 				return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, refused)
 			}

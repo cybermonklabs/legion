@@ -241,7 +241,7 @@ func unboundRegistrationAuthority(ctx context.Context, r *http.Request, sessions
 	if _, bound := brokerCaller(r); !bound {
 		entry, found, err := sessions.StoredByWriter(ctx, sessionID)
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %w", errSessionEntryUnread, err)
 		}
 		if found && entry.BrokerToken {
 			return errRegistrationContinuity

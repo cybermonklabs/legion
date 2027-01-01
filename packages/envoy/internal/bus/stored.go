@@ -1081,7 +1081,7 @@ func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool, again t
 	for {
 		watch, err := c.watchForSend(ctx)
 		if err != nil {
-			return nil, err
+			return nil, notSent{err}
 		}
 		if reply, unsent, err := c.requestOnce(ctx, watch, msg, gated, again); !unsent {
 			return reply, err
@@ -1202,8 +1202,14 @@ func watchUnowned(conn *nats.Conn) connWatch {
 	return watch
 }
 
-func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool, again time.Duration) (*nats.Msg, error) {
+func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool, again time.Duration) (reply *nats.Msg, err error) {
 	conn, life := watch.conn, watch.life
+	published := false
+	defer func() {
+		if err != nil && !published {
+			err = notSent{err}
+		}
+	}()
 	if !lifeCurrent(life) {
 		return nil, c.unsentAtLoss(ctx, conn, msg.Subject)
 	}
@@ -1229,7 +1235,9 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	defer func() { endReplies(replies, replied && lifeCurrent(life)) }()
 	request := &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}
 	for wait := again; ; wait *= 2 {
-		err = c.publishConfirmedOn(ctx, requestCtx, watch, request)
+		var wentOut bool
+		wentOut, err = c.publishConfirmedNoting(ctx, requestCtx, watch, request)
+		published = published || wentOut
 		if wait != again || errors.Is(err, ErrRequestLostWithConnection) {
 			if reply, refused := readyReply(replies); reply != nil || refused != nil {
 				return reply, refused
@@ -1251,13 +1259,13 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 			}
 		}
 		if waitErr != nil {
+			if errors.Is(waitErr, nats.ErrNoResponders) {
+				return nil, waitErr
+			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, maybeSent{cmp.Or(err, ctxErr)}
 			}
 			lost, named := watch.lossOf(ctx, requestCtx, waitErr)
-			if !named && errors.Is(waitErr, nats.ErrNoResponders) {
-				return nil, waitErr
-			}
 			if !named {
 				return nil, maybeSent{waitErr}
 			}
