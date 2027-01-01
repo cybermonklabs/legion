@@ -102,7 +102,7 @@ export function useAskRewrite({
     inline: true,
     kind: askRewriteWrite,
     label: (press: RewritePress) => `Rewrite of “${press.questionWords}”`,
-    method: "POST",
+    method: "PUT",
     write: (press: RewritePress, bounds) => rewrite(press.ask.id, bounds, press.instructions),
     onSuccess: (answer, press) => {
       if (answer?.started) {
@@ -162,7 +162,7 @@ export function useAskRewrite({
     shownRewrite?.state === "rewriting" &&
     typeof startedRun === "string" &&
     compareTimestamps(shownRewrite.at, startedRun) === 0
-      ? `/api/v2/asks/${ask.id}/rewrites/stream?at=${encodeURIComponent(startedRun)}`
+      ? `/api/v2/asks/${ask.id}/rewrite?at=${encodeURIComponent(startedRun)}`
       : null;
   const refreshWording = () => readAgain(ask);
   const streamed = useModelDraft<{ readonly body: string } | null>(

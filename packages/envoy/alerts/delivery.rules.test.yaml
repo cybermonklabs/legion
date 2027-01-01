@@ -2954,6 +2954,54 @@ tests:
       - {eval_time: 12m30s, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
       - {eval_time: 20m, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
 
+  # The second replica starts at 1m, and its first sample has the age already.
+  - name: 'envoy_catchup_mail_waits: a copy of 901 seconds in the first sample of a replica'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_oldest_owed_seconds{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x8'
+      - series: 'envoy_catchup_oldest_owed_seconds{pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
+        values: '_ _ 901 901 0x4'
+    promql_expr_test:
+      - expr: max(envoy_catchup_oldest_owed_seconds)
+        eval_time: 1m
+        exp_samples:
+          - labels: '{}'
+            value: 901
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_mail_waits, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_mail_waits, exp_alerts: []}
+      - eval_time: 1m
+        alertname: envoy_catchup_mail_waits
+        exp_alerts:
+          - exp_annotations:
+              owner: catchup
+              summary: A message has waited for more than 15 minutes for a session whose host could take it.
+      - {eval_time: 2m, alertname: envoy_catchup_mail_waits, exp_alerts: []}
+
+  - name: 'envoy_catchup_mail_waits: copies of 899 and of 900 seconds'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_oldest_owed_seconds{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0 899x10 900x10'
+      - series: 'envoy_catchup_oldest_owed_seconds{pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
+        values: '0x22'
+    promql_expr_test:
+      - expr: max(envoy_catchup_oldest_owed_seconds)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 899
+      - expr: max(envoy_catchup_oldest_owed_seconds)
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 900
+    alert_rule_test:
+      - {eval_time: 30s, alertname: envoy_catchup_mail_waits, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_mail_waits, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_mail_waits, exp_alerts: []}
+
   # Of 1,000 heartbeats in 5 minutes, 50 did not get through, 10 in each of the five ways. The one
   # whose answer the server refused counts as a heartbeat by its outcome, stands.
   - name: 'envoy_catchup_heartbeats_refused: 5 percent'

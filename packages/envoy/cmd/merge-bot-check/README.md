@@ -55,9 +55,19 @@ For matrix jobs named `<job> (<part>)` that publish `bazel-bep-<part>`, pass the
 One replay rule holds for each setting a command takes from the operator: the record's value
 wins, a flag naming another value gives UNKNOWN (exit 3) and names the flag, a record written
 before a setting was recorded takes it from the flag, and with neither the result is UNKNOWN. No
-command falls back to a deployment's value. The four build-service readers, `build-run`,
-`group-targets`, `build-time` and `own-jobs`, judge a record by what it holds and compare no
-selector on replay. Replay also reports UNKNOWN when necessary evidence is unreadable.
+command falls back to a deployment's value. This holds for every selector, including the run,
+day, interval and head a reader names beside `--from-file`, and for the `gs://` bucket and prefix
+`build-run` and `group-targets` read their objects from. A flag an old record cannot confirm,
+such as `--objects` where the record names no source, is UNKNOWN rather than taken on trust, and
+so is a `staging` selector that belongs to the other mode than the record's. A flag a replay
+cannot honour at all is refused with exit 2 and says so: `--source-manifest`, whose contents and
+SHA-256 the record already holds, the flags that name a live run's own evidence files, `own-jobs
+--live`, and a live fault. A supplied value that can never be valid for any record, an empty
+name, day, ref, SHA, path or source, or a zero identifier, is refused with exit 2 naming the
+flag: it is a reader naming something badly, not a reader naming nothing. Replay also reports
+UNKNOWN when necessary evidence is unreadable, and when it cannot enumerate what it must count:
+a split staging run identifies its Bazel legs by the jobs that ran the configured work step, so
+a record that holds no job steps reports that it cannot enumerate them.
 
 Use `merge-bot-check --help` to list the checks. Use
 `merge-bot-check <subcommand> --help` for its purpose, evidence, exits and flags.

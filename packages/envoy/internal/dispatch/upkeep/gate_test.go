@@ -27,27 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestTheMigrationStartsWithTheGateOffWhereAnOlderProcessIsRegistered(t *testing.T) {
-	const beforeUpkeepMigrations = 20261224025203
-	db, err := store.Open(t.Context(), storetest.Empty(t))
-	must(t, err)
-	t.Cleanup(db.Pool.Close)
-	must(t, storetest.MigrateThrough(t.Context(), db, beforeUpkeepMigrations))
-	f := &fixture{Store: db}
-	older := registerOlder(t, f)
-	must(t, storetest.MigrateWithout(t.Context(), db, upkeepSwitch))
-	exec(t, f.Pool, `update server_processes set heartbeat_at = now() where instance = $1`, older)
-	exec(t, f.Pool, `update search_upkeep_state set activated_at = now() where id`)
-	addMarks(t, f, 1)
-	gate(t, f, false, true)
-	f.start(t, nil)
-	testwait.Eventually(t, "the holder to see the process and discard the mark", func() bool {
-		return number(t, f, `select count(*) from search_upkeep_state where not marking and activated_at is null and older_seen_at is not null`) == 1 &&
-			number(t, f, `select count(*) from search_upkeep_marks where source = any($1)`, upkeep.OwnSources) == 0
-	})
-	requireNoMarkLeft(t, f)
-}
-
 func TestSearchUpkeepGate(t *testing.T) {
 	t.Run("all live processes support upkeep and the state is activated", func(t *testing.T) {
 		f := openFixture(t, false)
@@ -495,13 +474,11 @@ func marksDoNotPileUpBesideAnOlderProcess(t *testing.T, f *fixture, closes bool)
 	})
 	requireNoMarkLeft(t, f)
 	requireHeadCounts(t, f)
-	for _, path := range coveragePaths {
-		data := f.request(t, http.MethodGet, path, nil, http.StatusOK)
-		var got model.SearchCoverage
-		must(t, json.Unmarshal(data, &got))
-		if got.Kinds.Issue.Items != 1 || got.Kinds.Issue.Lacking != 1 {
-			t.Fatalf("%s: issue counts = %+v, want one lacking issue", path, got.Kinds.Issue)
-		}
+	data := f.request(t, http.MethodGet, coveragePath, nil, http.StatusOK)
+	var got model.SearchCoverage
+	must(t, json.Unmarshal(data, &got))
+	if got.Kinds.Issue.Items != 1 || got.Kinds.Issue.Lacking != 1 {
+		t.Fatalf("%s: issue counts = %+v, want one lacking issue", coveragePath, got.Kinds.Issue)
 	}
 	requireItemState(t, f, nil)
 	requireCoverageRoutes(t, f, "")

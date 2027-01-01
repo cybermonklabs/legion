@@ -6,7 +6,9 @@ import {
   mkdirSync,
   openSync,
   readdirSync,
+  renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs"
@@ -165,6 +167,25 @@ describe("the Codex inbox", () => {
     for (const content of cards) await putInbox(directory, { content })
     const hook = await takeInbox(directory, "hook", HOOK_CONTEXT_MAX_BYTES)
     expect(hook.map(({ item }) => item.content)).toEqual(cards)
+  })
+
+  test("the next prompt receives a GitHub warning that was unreadable at startup", async () => {
+    const directory = inbox()
+    const name = await putInbox(directory, {
+      content: "Check GitHub",
+      status: true,
+      githubWithheld: true,
+    })
+    const path = join(directory, "waiting", name)
+    const backing = join(directory, "backing")
+    renameSync(path, `${backing}.saved`)
+    mkdirSync(backing)
+    symlinkSync(backing, path)
+    expect(await discardWaiting(directory)).toBe(0)
+    renameSync(backing, `${backing}.unavailable`)
+    renameSync(`${backing}.saved`, backing)
+    const shown = await takeInbox(directory, "prompt hook")
+    expect(shown.map(({ item }) => item.content)).toEqual(["Check GitHub"])
   })
 
   test("a server that binds drops the lines an earlier one left, except those it waits on", async () => {
@@ -784,6 +805,24 @@ describe("createCodexDelivery", () => {
     await tell("the listener answers", "listener", true)
     expect(await contents()).toEqual(["the listener answers"])
     delivery.stop()
+  })
+
+  test("an unread GitHub warning survives leaving and restarting its thread without waking it", async () => {
+    const directory = inbox()
+    const { delivery, queued } = harness(directory)
+    const cards = codexCardNotifier((item, key, session) => delivery.deliver(item, key, session))
+    const content = "Check GitHub for events this session may have missed"
+    await cards.notification({ content, session: "session/1", status: true, githubWithheld: true })
+    await delivery.deliver({ content: "transient status", status: true })
+    await discardStatusLines(directory)
+    expect((await waitingItems(directory)).map(({ item }) => item.content)).toEqual([content])
+    await discardWaiting(directory)
+    expect(queued).toEqual([])
+    expect(await takeInbox(directory, "server")).toEqual([])
+    const shown = await takeInbox(directory, "prompt hook")
+    expect(shown.map(({ item }) => item.content)).toEqual([content])
+    expect(await takeInbox(directory, "prompt hook")).toEqual([])
+    await delivery.stop()
   })
 
   function outagesOf(directory: string) {

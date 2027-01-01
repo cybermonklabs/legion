@@ -393,7 +393,7 @@ func (s *Server) unsubscribeRequestOpen(ctx context.Context, own core.Owner, req
 
 func (s *Server) OwnerSubscribersForAPI(w http.ResponseWriter, r *http.Request, own core.Owner, subjects ...EventSubject) ([]Subscriber, bool) {
 	return s.OwnerSubscribers(w, r, own, func(ctx context.Context, ids []string) (map[string]bool, error) {
-		visibility, err := s.AgentRosterVisibility(ctx, w, ids, false)
+		visibility, err := s.AgentRosterVisibility(ctx, w, ids, nil)
 		return visibility.Seen, err
 	}, subjects...)
 }
