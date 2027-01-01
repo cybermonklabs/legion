@@ -18,12 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type Broker struct {
 	stream    *Stream[model.Event]
-	committed atomic.Pointer[metrics.Counter]
+	committed atomic.Pointer[committedCount]
 	delivery  atomic.Pointer[LiveDelivery]
 	// A nil logger means slog.Default at the time of each warning.
 	logger *slog.Logger
@@ -790,31 +789,6 @@ func resolvedPriorityField(field string) bool {
 
 func (b *Broker) Subscribe() (<-chan model.Event, func()) { return b.stream.Subscribe(brokerBuffer) }
 
-// CommittedMetric is the counter of the events this process committed, by type.
-const CommittedMetric = "envoy_dispatch_events_committed_total"
-
-const otherEventType = "other"
-
-var committedTypes = func() []string {
-	types := append(slices.Clone(contracts.DispatchEventTypes), "access_group.changed")
-	slices.Sort(types)
-	return types
-}()
-
-func committedType(eventType string) string {
-	if _, known := slices.BinarySearch(committedTypes, eventType); known {
-		return eventType
-	}
-	return otherEventType
-}
-
-// Count registers CommittedMetric on registry and counts on it every event the broker is handed as
-// committed from then on (Committed). cmd/dispatch calls it before the boot's first commit.
-func (b *Broker) Count(registry *metrics.Registry) {
-	b.committed.Store(registry.NewCounter(CommittedMetric,
-		"Events this process committed to the event log, by type; other for a type Dispatch does not write"))
-}
-
 // TimeDeliveries has delivery stamp every event the broker is handed as committed from then on.
 func (b *Broker) TimeDeliveries(delivery *LiveDelivery) { b.delivery.Store(delivery) }
 
@@ -834,22 +808,6 @@ func (b *Broker) CommitReturned() time.Time {
 		return time.Time{}
 	}
 	return delivery.clock.Now()
-}
-
-// Committed stamps and counts the events of one committed write without publishing them locally.
-// Each writer calls Committed, Publish or PublishAt once, with every event of the write, as soon as its
-// transaction commits.
-func (b *Broker) Committed(committed ...model.Event) {
-	b.committedAt(b.CommitReturned(), committed)
-}
-
-func (b *Broker) committedAt(at time.Time, committed []model.Event) {
-	b.delivery.Load().committed(at, committed)
-	if counter := b.committed.Load(); counter != nil {
-		for _, event := range committed {
-			counter.Inc([2]string{"type", committedType(event.Type)})
-		}
-	}
 }
 
 // Publish stamps and counts the events of one committed write, once for them all, and then fans each

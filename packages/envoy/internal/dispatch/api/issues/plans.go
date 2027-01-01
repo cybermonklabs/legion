@@ -399,14 +399,13 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		cancelledWorkers, obsoletePulls, err = readPlanCancellationNotices(ctx, tx, key, previous, reasons)
 	}
 	var selected *workflowstore.Plan
+	var appended []model.Event
 	if err == nil && len(set) != 0 {
-		selected, eligibility, err = s.syncSelectedPlan(r, tx, planSelection{
+		selected, appended, err = s.syncSelectedPlan(r, tx, planSelection{
 			issue: key, project: project, actor: input.Actor, written: &written, previous: previous,
 			taskForm: taskForm, trees: dependencies.Trees, reasons: reasons, archives: archives, pullReads: pullReads,
 			checkAttestations: checkAttestations, priorWorkflow: priorWorkflow,
 		}, eligibility)
-	} else {
-		eligibility = nil
 	}
 	switch {
 	case errors.Is(err, workflowstore.ErrPlanInput):
@@ -427,17 +426,17 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			core.WriteError(w, r, apicode.PlanInput, "task dispositions require a newly selected plan version")
 			return
 		}
-		s.commitPlanDisposition(w, r, tx, dispositionWrite, actor, set, record, selected, dependencies.Waiting, cancelledWorkers, obsoletePulls, eligibility)
+		s.commitPlanDisposition(w, r, tx, dispositionWrite, actor, set, record, selected, dependencies.Waiting, cancelledWorkers, obsoletePulls, appended)
 		return
 	}
 	if len(dependencies.Waiting) != 0 && selected != nil && selected.ID == written.ID {
-		s.commitPlanWithNotices(w, r, tx, actor, written, set, selected, dependencies.Waiting, eligibility)
+		s.commitPlanWithNotices(w, r, tx, actor, written, set, selected, dependencies.Waiting, appended)
 		return
 	}
 	// A plan's plan.recorded is a record about its issue that no issue owns, so it moves no issue's sequence.
 	s.commitRecordWrite(w, r, tx, set, func(changed []string) model.Event {
 		return model.PlanRecorded.New(model.Event{}, actor, model.PlanRecordedEventPayload{PlanRecord: record, Changed: changed})
-	}, record, eligibility...)
+	}, record, appended...)
 }
 
 type planDispositionWrite struct {
@@ -479,7 +478,7 @@ func (s *Server) answerPlanDispositionReplay(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, tx pgx.Tx, sent *planDispositionWrite,
 	actor model.Actor, set []string, record model.PlanRecord, selected *workflowstore.Plan, waiting issuekit.RemovedTaskWaits, cancelledWorkers, obsoletePulls []legionkit.TaskNoticeMessage,
-	eligibility []model.Event,
+	appended []model.Event,
 ) {
 	ctx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
@@ -509,7 +508,7 @@ func (s *Server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 		committed = append([]model.Event{event}, workerEvents...)
 		committed = append(committed, architectEvents...)
 		committed = append(committed, core.AppendedEvents(notices...)...)
-		committed = append(committed, eligibility...)
+		committed = append(committed, appended...)
 		ids := make([]int64, 0, len(committed))
 		for _, written := range committed {
 			ids = append(ids, written.ID)
@@ -589,16 +588,19 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 	if err := guardRemovedTasks(ctx, tx, write.issue, write.previous, selected, write.reasons, write.archives); err != nil {
 		return nil, nil, err
 	}
-	if err := bindTaskPullRequests(ctx, tx, s.Deps.Events, selected, write.pullReads); err != nil {
+	appended, err := bindTaskPullRequests(ctx, tx, s.Deps.Events, selected, write.pullReads)
+	if err != nil {
 		return nil, nil, err
 	}
 	if err := workflowstore.SyncTaskPlan(ctx, tx, write.issue, write.previous, selected, write.reasons); err != nil {
 		return nil, nil, err
 	}
-	for i := range eligibility {
-		if eligibility[i], err = s.AppendEvent(ctx, tx, eligibility[i]); err != nil {
+	for _, notice := range eligibility {
+		written, err := s.AppendEvent(ctx, tx, notice)
+		if err != nil {
 			return nil, nil, err
 		}
+		appended = append(appended, written)
 	}
 	if write.previous.TaskForm() {
 		if err := endChangedPlanApprovals(ctx, tx, write.issue, write.previous, selected); err != nil {
@@ -611,11 +613,11 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 			return nil, nil, err
 		}
 	}
-	return selected, eligibility, nil
+	return selected, appended, nil
 }
 
 func (s *Server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor,
-	written workflowstore.Plan, set []string, selected *workflowstore.Plan, waiting issuekit.RemovedTaskWaits, eligibility []model.Event,
+	written workflowstore.Plan, set []string, selected *workflowstore.Plan, waiting issuekit.RemovedTaskWaits, appended []model.Event,
 ) {
 	ctx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
@@ -635,7 +637,7 @@ func (s *Server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, t
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.PublishAt(ctx, ledger.CommittedAt(), append(core.AppendedEvents(append([]*model.Event{planEvent}, notices...)...), eligibility...)...)
+	s.PublishAt(ctx, ledger.CommittedAt(), append(core.AppendedEvents(append([]*model.Event{planEvent}, notices...)...), appended...)...)
 	core.WriteJSON(w, http.StatusOK, record)
 }
 

@@ -612,12 +612,14 @@ func TestAClosedIssuesReleaseLeavesItsTaskClosed(t *testing.T) {
 func TestAnUnlabeledChildsClosedTaskOpensOnlyAfterAStopSinceItsStart(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		opens bool
-		stop  bool
+		name        string
+		opens       bool
+		stop        bool
+		removeLabel bool
 	}{
 		{name: "closed for itself"},
 		{name: "parked and resumed before the close", opens: true, stop: true},
+		{name: "label removed before the close", opens: true, removeLabel: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -632,6 +634,18 @@ func TestAnUnlabeledChildsClosedTaskOpensOnlyAfterAStopSinceItsStart(t *testing.
 			if row.stop {
 				r.move("backlog")
 				r.move("todo")
+			}
+			if row.removeLabel {
+				dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v1/issues/"+r.issue,
+					map[string]any{"labels": []string{dispatch.LegionLabel}}, nil, asPerson)
+				if labeled, _ := r.read(); !labeled.Labeled {
+					t.Fatal("premise: the child did not get the legion label")
+				}
+				dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v1/issues/"+r.issue,
+					map[string]any{"labels": []string{}}, nil, asPerson)
+				if unlabeled, _ := r.read(); unlabeled.Labeled || unlabeled.Parent == nil {
+					t.Fatal("premise: the child must lose the label and keep its parent")
+				}
 			}
 			_, slot := r.read()
 			closed, err := r.client.CloseTaskRelease(r.ctx, r.issue, slot.Key, dispatch.TaskReleaseClose{TeamRun: slot.TeamRun, Attempt: slot.Attempt})

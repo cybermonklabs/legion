@@ -26,7 +26,7 @@ import (
 func TestAPublishedWriteIsCountedOnceAndFannedOutInOrder(t *testing.T) {
 	t.Parallel()
 	registry, broker := metrics.New(), NewBroker()
-	broker.Count(registry)
+	t.Cleanup(broker.Count(registry, nil))
 	stream, cancel := broker.Subscribe()
 	defer cancel()
 
