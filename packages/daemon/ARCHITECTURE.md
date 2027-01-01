@@ -920,6 +920,8 @@ A daemon built with the Go build tag `legion_stagefault` is a staging candidate,
 `OWNER_FAULTS_FILE` names a file of lines (`internal/intake`): while a line `hold-wake <reader>` names one of the daemon's own wake readers by its durable name, the daemon keeps one wake of that reader unacknowledged.
 The reader's oldest unacknowledged message then ages.
 A hold takes only a wake newer than every wake of that reader that the daemon already chose to acknowledge.
+The daemon marks a wake as chosen before it sends the acknowledgement, so a wake at or below the newest chosen one may already have an acknowledgement sent or on its way.
+JetStream applies an acknowledgement to the message's stream sequence, whichever delivery sends it, so if that acknowledgement arrives it settles the wake, and JetStream then ignores the hold's reports in progress.
 While a hold lasts, the daemon does not acknowledge a delivery again of the held wake.
 
 `cmd/legion-store-check` rehearses a project's move to this build on a dump of its store.

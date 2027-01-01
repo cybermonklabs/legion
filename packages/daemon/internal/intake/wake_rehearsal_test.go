@@ -356,7 +356,7 @@ func TestAHeldMessageWhoseAcknowledgementFailsIsAcknowledgedAtTheNextHeartbeat(t
 }
 
 // A delivery that found no line acknowledges its message. A delivery again of that message that
-// finds the line just added must not hold it: the first acknowledgement settles it.
+// finds the line just added must not hold it: if the first acknowledgement arrives, it settles it.
 func TestAHoldTakesOnlyAMessageNewerThanEveryMessageTheDaemonChoseToAcknowledge(t *testing.T) {
 	t.Parallel()
 	r := newHoldRig(t, faultsFile(t, ""))
@@ -379,7 +379,7 @@ func TestAHoldTakesOnlyAMessageNewerThanEveryMessageTheDaemonChoseToAcknowledge(
 }
 
 // After the hold acknowledged its message, a delivery again of that message is not held again
-// when the line comes back: JetStream would ignore InProgress for it.
+// when the line comes back: once JetStream has the acknowledgement, it ignores InProgress for it.
 func TestADeliveryAgainOfAMessageTheHoldAcknowledgedIsNotHeldAgain(t *testing.T) {
 	t.Parallel()
 	line := "hold-wake " + heldConsumer + "\n"
