@@ -2011,6 +2011,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		if rec.answer.FixedBody != 0 {
 			rec.written = rec.answer.FixedBody
 		}
+		refusal = cmp.Or(rec.answer.Refusal, refusal)
 		if rec.answer.Whole && !rec.answer.CommittedAt.IsZero() {
 			ended := cmp.Or(rec.answer.ReturnedAt, returned)
 			writeMS = max(ended.Sub(rec.answer.CommittedAt).Milliseconds(), 0)
