@@ -77,14 +77,15 @@ func (id identity) String() string {
 var serviceKinds = []string{"topology", "jsread", "listener", "webhook-listener", "dispatch", "daemon"}
 
 const (
-	jsAPI         = "$JS.API."
-	dispatchHost  = "realhub-dispatch"
-	webhookHost   = "realhub-webhook-listener"
-	createSubject = jsAPI + "CONSUMER.CREATE." + topology.CIEventsStream + "." + topology.ClickHouseCIDurable + "." + topology.CIEventsSubjects
-	pullSubject   = jsAPI + "CONSUMER.MSG.NEXT." + topology.CIEventsStream + "." + topology.ClickHouseCIDurable
-	directSubject = jsAPI + "DIRECT.GET." + topology.CIEventsStream
-	getSubject    = jsAPI + "STREAM.MSG.GET." + topology.CIEventsStream
-	deleteSubject = jsAPI + "CONSUMER.DELETE." + topology.CIEventsStream + "." + topology.ClickHouseCIDurable
+	jsAPI          = "$JS.API."
+	dispatchHost   = "realhub-dispatch"
+	webhookHost    = "realhub-webhook-listener"
+	createSubject  = jsAPI + "CONSUMER.CREATE." + topology.CIEventsStream + "." + topology.ClickHouseCIDurable + "." + topology.CIEventsSubjects
+	pullSubject    = jsAPI + "CONSUMER.MSG.NEXT." + topology.CIEventsStream + "." + topology.ClickHouseCIDurable
+	directSubject  = jsAPI + "DIRECT.GET." + topology.CIEventsStream
+	getSubject     = jsAPI + "STREAM.MSG.GET." + topology.CIEventsStream
+	deleteSubject  = jsAPI + "CONSUMER.DELETE." + topology.CIEventsStream + "." + topology.ClickHouseCIDurable
+	routeStatsUser = "route-stats"
 )
 
 type hub struct {
@@ -156,6 +157,19 @@ func newHubWithoutLog(t *testing.T, bin binaries, topologyGrant natsgrant.Permis
 		h.auth.Users = append(h.auth.Users, hubUser(row.name, public, row.grant))
 	}
 	authConf := h.authConf(t)
+	if stats != nil {
+		seed, public := testnats.User(t)
+		path := filepath.Join(h.dir, routeStatsUser+".seed")
+		require.NoError(t, os.WriteFile(path, []byte(seed), 0o600))
+		h.seeds[routeStatsUser] = path
+		authConf += fmt.Sprintf(`system_account: "$SYS"
+accounts {
+  "$SYS" {
+    users: [{ nkey: %q, permissions: { publish: "$SYS.REQ.SERVER.*.VARZ", subscribe: "_INBOX.>" } }]
+  }
+}
+`, public)
+	}
 	require.NoError(t, os.Mkdir(filepath.Join(h.dir, "tokens"), 0o700))
 	for _, kind := range append(slices.Clone(serviceKinds), "unlisted") {
 		path := filepath.Join(h.dir, "tokens", account(kind))
@@ -373,7 +387,7 @@ func (h *hub) serverIDs(t *testing.T) []string {
 	return ids
 }
 
-func (h *hub) stop(t *testing.T, i int, afterContinue func(error)) (continueAfter func(time.Duration)) {
+func (h *hub) stop(t *testing.T, i int, afterContinue func(time.Time, error)) (continueAfter func(time.Duration)) {
 	t.Helper()
 	process := h.members[i].Cmd.Process
 	require.NoError(t, process.Signal(syscall.SIGSTOP))
@@ -381,13 +395,14 @@ func (h *hub) stop(t *testing.T, i int, afterContinue func(error)) (continueAfte
 	var continued sync.Once
 	resume := func() {
 		continued.Do(func() {
+			resumedAt := time.Now()
 			err := process.Signal(syscall.SIGCONT)
 			if err != nil {
 				t.Errorf("continue member n%d: %v", i+1, err)
 			} else {
 				t.Logf("$ kill -CONT <member n%d>", i+1)
 			}
-			afterContinue(err)
+			afterContinue(resumedAt, err)
 		})
 	}
 	var mu sync.Mutex
@@ -424,6 +439,53 @@ func (h *hub) routes(i int, query string) ([]route, error) {
 	}
 	err := h.monitor(i, "/routez"+query, &info)
 	return info.Routes, err
+}
+
+func (h *hub) holdRouteStats(t *testing.T, member int, ids []string, stats *testnats.RouteStatsHold) {
+	t.Helper()
+	pinned := func() []uint64 {
+		var rids []uint64
+		for peer := range ids {
+			if peer == member {
+				continue
+			}
+			routes, err := h.routes(peer, "")
+			require.NoError(t, err)
+			var match []uint64
+			for _, r := range routes {
+				if r.Account == "$SYS" && r.RemoteName == fmt.Sprintf("n%d", member+1) {
+					match = append(match, r.Rid)
+				}
+			}
+			require.Len(t, match, 1, "peer n%d's pinned system route to n%d", peer+1, member+1)
+			rids = append(rids, match[0])
+		}
+		return rids
+	}
+	before := pinned()
+	stats.Hold(ids[member])
+	sys := h.connect(t, user(routeStatsUser), h.urls[member])
+	defer sys.conn.Close()
+	for peer, id := range ids {
+		if peer == member {
+			continue
+		}
+		// VARZ and incoming STATSZ use the same server queue. This reply
+		// confirms that earlier statistics on the pinned route were applied.
+		msg, err := sys.conn.RequestWithContext(h.ctx, "$SYS.REQ.SERVER."+id+".VARZ", nil)
+		require.NoError(t, err, "member n%d's system request to n%d", member+1, peer+1)
+		var reply struct {
+			Server struct {
+				ID string `json:"id"`
+			} `json:"server"`
+			Error *json.RawMessage `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(msg.Data, &reply))
+		require.Nil(t, reply.Error)
+		require.Equal(t, id, reply.Server.ID)
+	}
+	require.Equal(t, before, pinned(), "the system routes changed during the VARZ requests")
+	t.Logf("both peers processed member n%d's system requests before its pool reload", member+1)
 }
 
 func (h *hub) routed(i int) (map[string]bool, error) {

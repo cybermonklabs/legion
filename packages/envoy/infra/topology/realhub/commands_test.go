@@ -215,43 +215,51 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 			ids := h.serverIDs(t)
 			peers := slices.Delete(slices.Clone(ids), i, i+1)
 			slices.Sort(peers)
-			stats.Hold(ids[i])
+			h.holdRouteStats(t, i, ids, stats)
 			h.reloadPoolSize(t, i, poolSize, stats.AllowRoutes)
 			testwait.Until(t, "the reloaded follower's STATSZ held on both routes", func() ([]string, bool) {
 				held := stats.Held()
 				return held, slices.Equal(held, peers)
 			})
 			t.Logf("held member n%d's STATSZ to both peers after its route pool re-registered", i+1)
-			resumed := make(chan error, 1)
-			continueAfter := h.stop(t, i, func(err error) {
+			type resumeResult struct {
+				at  time.Time
+				err error
+			}
+			resumed := make(chan resumeResult, 1)
+			continueAfter := h.stop(t, i, func(at time.Time, err error) {
 				if err == nil {
 					stats.Release()
 				}
-				resumed <- err
+				resumed <- resumeResult{at, err}
 			})
 			active := (i + 1) % len(h.monitors)
 			require.NotEqual(t, fmt.Sprintf("n%d", i+1), h.metaLeader(t, active), "member n%d leads after its reload", i+1)
 			h.expectPeerOffline(t, active)
-			var answered time.Time
-			refusalsDuringHold := 0
+			var refusals []time.Time
 			applied := h.topologyThrough(t, slices.Delete(slices.Clone(h.urls), i, i+1), func(line string) {
 				if strings.Contains(line, offline+"; applying again until") {
-					now := time.Now()
-					if answered.IsZero() {
-						answered = now
+					refusals = append(refusals, time.Now())
+					if len(refusals) == 1 {
 						continueAfter(hold)
-					}
-					if now.Sub(answered) < hold {
-						refusalsDuringHold++
 					}
 				}
 			}, "apply", user("topology"), "--webhook-intake")
-			waited := time.Since(answered)
+			finished := time.Now()
 			applied.want(t, 0, want...)
-			require.False(t, answered.IsZero(), "apply logged no wait on its peer-offline answer")
-			require.GreaterOrEqual(t, waited, hold, "apply was taken %s after its first peer-offline answer, before member n%d continued", waited, i+1)
-			require.GreaterOrEqual(t, refusalsDuringHold, 2, "apply must retry while the peer is still stopped")
-			require.NoError(t, testwait.Receive(t, "the follower resumed", resumed))
+			require.NotEmpty(t, refusals, "apply logged no wait on its peer-offline answer")
+			answered := refusals[0]
+			result := testwait.Receive(t, "the follower resumed", resumed)
+			require.NoError(t, result.err)
+			paused := result.at.Sub(answered)
+			t.Logf("member n%d resumed %s after apply's first peer-offline refusal", i+1, paused)
+			require.GreaterOrEqual(t, paused, hold, "follower resumed before the full peer-offline hold elapsed")
+			require.False(t, finished.Before(result.at), "apply finished before the follower resumed")
+			require.GreaterOrEqual(t, len(refusals), 2, "apply must retry while the peer is still stopped")
+			require.Less(t, refusals[1].Sub(answered), hold/2, "apply logged no retry in the first half of the hold")
+			require.True(t, slices.ContainsFunc(refusals[1:], func(at time.Time) bool {
+				return at.Sub(answered) >= hold/2 && at.Before(result.at)
+			}), "apply logged no retry in the second half of the hold")
 			testwait.Until(t, "the resumed follower's real STATSZ forwarded to both peers", func() ([]string, bool) {
 				forwarded := stats.Forwarded()
 				return forwarded, slices.Equal(forwarded, peers)
