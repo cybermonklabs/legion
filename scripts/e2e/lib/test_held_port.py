@@ -261,10 +261,11 @@ class KeptPort(Processes):
         except ConnectionResetError:
             self.fail("the keeper reset a connection while the server it handed the socket lived")
 
-    def test_a_connection_made_before_the_first_server_waits_for_it(self):
-        with socket.create_connection(("127.0.0.1", self.port), timeout=WAIT) as early:
-            server = self.start(*PYTHON, "-c", SERVE, wait=False)
-            self.assertEqual(early.recv(100).decode(), f"served by {server.pid}\n")
+
+# BUILD.bazel names each test class below in one of the two held_port targets: a class that no
+# target names runs in no test.
+class Resets(KeptPort):
+    """Rows where the port resets a connection, or exec --from refuses, as no server can take it."""
 
     def test_the_port_of_a_stopped_server_resets_each_connection_until_the_next_server_serves(self):
         first = self.start(*PYTHON, "-c", SERVE)
@@ -299,6 +300,15 @@ class KeptPort(Processes):
                 self.assertEqual((read(port_file), os.path.exists(ran)), ("", False))
         server = self.start(*PYTHON, "-c", SERVE)
         self.serving(server.pid)
+
+
+class Keeps(KeptPort):
+    """Rows where the keeper keeps the port for a server that has not started yet or still serves."""
+
+    def test_a_connection_made_before_the_first_server_waits_for_it(self):
+        with socket.create_connection(("127.0.0.1", self.port), timeout=WAIT) as early:
+            server = self.start(*PYTHON, "-c", SERVE, wait=False)
+            self.assertEqual(early.recv(100).decode(), f"served by {server.pid}\n")
 
     def test_a_server_that_forks_and_leaves_its_child_serving_keeps_the_port(self):
         child_file = os.path.join(self.dir, "child")
