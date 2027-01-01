@@ -347,7 +347,7 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 					t.Errorf("the row is %s with the reason %q (the call answered %v), want %s", got.State, got.Reason, refusal, want)
 				}
 				if loss == "inside the write" {
-					requireNoHandlerFailure(t, "after alice lost VAULT inside the write", logged.String())
+					requireNoHandlerFailure(t, "after alice lost VAULT inside the write", logged)
 					if !slices.Equal(written(), []string{planChanged}) {
 						t.Errorf("after alice lost VAULT inside the write, the write answered %v, want %s", written(), planChanged)
 					}

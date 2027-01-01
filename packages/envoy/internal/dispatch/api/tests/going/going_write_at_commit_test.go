@@ -221,7 +221,7 @@ func TestAnApprovedCallWhoseSignInEndsWhileItWaitsForALockWritesNothing(t *testi
 					}
 					return
 				}
-				requireNoHandlerFailure(t, "after the "+grant.name+" ended behind the lock", logged.String())
+				requireNoHandlerFailure(t, "after the "+grant.name+" ended behind the lock", logged)
 				if title != heldTitle || !slices.Equal(written(), []string{planChanged}) {
 					t.Fatalf("after the %s ended behind the lock %s is titled %q and the write answered %v; want %q and %s",
 						grant.name, key, title, written(), heldTitle, planChanged)
@@ -232,12 +232,10 @@ func TestAnApprovedCallWhoseSignInEndsWhileItWaitsForALockWritesNothing(t *testi
 	}
 }
 
-func requireNoHandlerFailure(t *testing.T, when, logged string) {
+func requireNoHandlerFailure(t *testing.T, when string, logged *apitest.LogBuffer) {
 	t.Helper()
-	for line := range strings.Lines(logged) {
-		if strings.Contains(line, `msg="dispatch: API handler failed"`) {
-			t.Errorf("%s the server logged a failure of a handler, which a write it refused is not: %s", when, line)
-		}
+	if _, failed := apitest.HandlerErrorLines(logged); len(failed) != 0 {
+		t.Errorf("%s the server logged a failure of a handler, which a write it refused is not: %s", when, strings.Join(failed, "\n"))
 	}
 }
 
@@ -431,7 +429,7 @@ func TestAFilingRunWhoseGrantEndsWhileItsWriteWaitsForALockWritesNothing(t *test
 						}
 						return
 					}
-					requireNoHandlerFailure(t, "after the "+grant.name+" ended behind the lock of the "+write.name, logged.String())
+					requireNoHandlerFailure(t, "after the "+grant.name+" ended behind the lock of the "+write.name, logged)
 					if wantFiled := map[string]int{"create": 0, "route": 1}[write.name]; filed != wantFiled || route != "" || !slices.Contains(written(), planChanged) {
 						t.Fatalf("after the %s ended behind the lock of the %s the run filed %d issues, routed %q, and the writes answered %v; want %d, no route and %s",
 							grant.name, write.name, filed, route, written(), wantFiled, planChanged)
