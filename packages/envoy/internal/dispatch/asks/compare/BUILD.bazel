@@ -43,6 +43,7 @@ go_test(
     data = ["//docs/site:src/content/docs/dispatch/server/ask-comparison.md"],  # keep
     embed = [":compare"],
     services = ["postgres_dispatch"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/dispatch/asks",
