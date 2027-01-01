@@ -522,7 +522,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 				return err
 			}
 		}
-		if finished == nil || finished.stopped != "" {
+		if finished != nil && finished.stopped != "" {
 			if err := forgetUnsaidWait(ctx, tx, r.project, row); err != nil {
 				return err
 			}
