@@ -246,10 +246,15 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 // each retry that does not land, until one lands; a claim the listener refuses or does not answer
 // is made again the same way, at the session's retry, until one lands. Once ctx ends no retry
 // registers or claims. A hub it cannot dial or an address it cannot serve on ends it with the
-// error. A session on the native path runs beside all this from the subscription on, and says its
+// error, and so does a server of NativeNATSURLsSetting that bus.Dial would refuse, before anything
+// else. A session on the native path runs beside all this from the subscription on, and says its
 // goodbye once ctx ends, for requestTimeout at most; what becomes of it ends nothing here.
 func (p *Probe) Run(ctx context.Context) error {
 	p.ctx = ctx
+	nativeServers, err := p.nativeServers()
+	if err != nil {
+		return err
+	}
 	listener, err := net.Listen("tcp", p.settings.MetricsAddr)
 	if err != nil {
 		return fmt.Errorf("serve /metrics at %s=%s: %w", MetricsAddrSetting, p.settings.MetricsAddr, err)
@@ -285,7 +290,7 @@ func (p *Probe) Run(ctx context.Context) error {
 	}
 
 	if p.native != nil {
-		go p.native.run(ctx, nativeDials(p.settings.NATSURLs, p.native.id, p.lookup))
+		go p.native.run(ctx, nativeDials(nativeServers, p.native.id, p.lookup))
 	}
 	p.registerAll(ctx)
 	go p.keepRegistered(ctx)
