@@ -1281,8 +1281,7 @@ export class DispatchApiClient {
       uploadFor(init, this.upload) === undefined
         ? null
         : new Headers(init.headers).get(IDEMPOTENCY_KEY_HEADER);
-    const silence =
-      key === null ? undefined : uploadSilence(limit, this.#lastPartWaits.get(key));
+    const silence = key === null ? undefined : uploadSilence(limit, this.#lastPartWaits.get(key));
     const deadline = new AbortController();
     let timer = setTimeout(() => deadline.abort(), limit);
     const caller = init.signal ?? undefined;
@@ -1305,9 +1304,16 @@ export class DispatchApiClient {
     const asking =
       key === null
         ? undefined
-        : this.askReceived(key, limit, signal, () => movedAt, moved, () => {
-            if (silence?.heard() === true) watch();
-          });
+        : this.askReceived(
+            key,
+            limit,
+            signal,
+            () => movedAt,
+            moved,
+            () => {
+              if (silence?.heard() === true) watch();
+            }
+          );
     try {
       const result = await readAnswer(
         await this.answered(

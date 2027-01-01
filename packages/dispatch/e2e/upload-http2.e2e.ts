@@ -88,9 +88,7 @@ test("an upload cut off in its last part over HTTP/2 is given up after the state
     const cut = performance.now();
     await expect(pendingWrites(page)).toContainText("Uploading…");
 
-    await expect
-      .poll(async () => (await attempts())[0]?.ended, { timeout: 30_000 })
-      .toBe("abort");
+    await expect.poll(async () => (await attempts())[0]?.ended, { timeout: 30_000 }).toBe("abort");
     const gaveUpMs = performance.now() - cut;
     await expect(pendingWrites(page)).toContainText("still trying", { timeout: 15_000 });
     expect(gaveUpMs).toBeGreaterThan(20_000);
