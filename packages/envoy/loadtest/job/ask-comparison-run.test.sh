@@ -104,6 +104,7 @@ case $1 in
             printf '{}\n' >"$(value -out "$@" -out /dev/null)"
             printf 'the report\n'
             [[ -z ${TEST_QUICK_CONTROL:-} || $* == *head=* ]] || exit 1
+            [[ $* != *'-margin 4'* ]] || exit "${TEST_FIRST_VERDICT:-${TEST_VERDICT:-0}}"
             [[ $* != *-judge* ]] || exit "${TEST_VERDICT:-0}"
             ;;
         esac
@@ -206,7 +207,7 @@ name='' status=0 saved=''
 new_case() {
   name=$1
   export TEST_BUCKET=$scratch/$name/bucket
-  unset TEST_SHORT_SEED TEST_BUSY_FROM TEST_FAIL_BLOCK TEST_QUICK_CONTROL TEST_VERDICT LOADTEST_GENERATOR_CPUS LOADTEST_GOMAXPROCS
+  unset TEST_SHORT_SEED TEST_BUSY_FROM TEST_FAIL_BLOCK TEST_QUICK_CONTROL TEST_VERDICT TEST_FIRST_VERDICT LOADTEST_GENERATOR_CPUS LOADTEST_GOMAXPROCS
   mkdir -p -- "$TEST_BUCKET/example-build/inputs"
   printf '900\n1100\n' >"$TEST_BUCKET/example-build/inputs/embed-delays"
   printf '12000000 yes\n4000000 no\n3000000 no\n11000000 no\n5000000 yes\n2000000 no\n' >"$TEST_BUCKET/example-build/inputs/verdicts"
@@ -264,7 +265,7 @@ case_first() {
   called '^report .*-side head=20 .*-side base=20 .*-side control=20 .*-need comparisons-made,refusal,slow-control-median'
   called '^report .*16 CPUs.*4 CPUs'
   not_called '^report .*-judge'
-  for file in run.json first/report.md first/report.json first/head-1.json first/head-1.txt first/head-1.log.gz first/head-1.waits.gz; do
+  for file in run.json first/report-20.md first/report-20.json first/head-1.json first/head-1.txt first/head-1.log.gz first/head-1.waits.gz; do
     [ -s "$saved/$file" ] || fail "run 1 saved no $file"
   done
 
@@ -312,27 +313,46 @@ case_third() {
 
   TEST_FAIL_BLOCK='head-2 at 180' run_script 1 3
   blocks_are 'head-1 base-1 base-2 head-2'
-  called '^block head-1 creates 1000 of 5000 rate 180 on 1 after base$'
+  called '^block head-1 creates 500 of 1000 rate 180 on 1 after base$'
   [ -f "$saved/tenfold/base-2.json" ] && [ ! -f "$saved/tenfold/head-2.json" ] || fail 'the failed block was saved as a result, or the one before it was not'
   compgen -G "$saved/tenfold/failed/head-2-*.txt" >/dev/null || fail 'the failed block left no record'
 
-  local side pair
-  mkdir -p -- "$saved/today"
-  for side in head base; do
-    for pair in $(seq 1 11); do printf '{"side":"%s"}\n' "$side" >"$saved/today/$side-$pair.json"; done
-  done
-  TEST_FAIL_BLOCK='head-2 at 18' run_script 1 3
-  blocks_are 'base-2 head-2 head-3 base-3 base-4 head-4 head-5 base-5 head-1 head-2'
-  called '^block head-1 creates 334 of 1000 rate 18 on 0.1 after base$'
-  called '^report .*-side head=5000 .*-side base=5000 .*-side control=200 .*-judge .*-need slow-control-p95,made-but-for-time'
-  called '^report .*-side head=5000 -side base=5000 -judge -need made-but-for-time'
+  run_script 0 3
+  blocks_are 'base-2 head-2 head-1'
+  called '^block head-1 creates 455 of 455 rate 18 on 0.1 after base$'
+  called '^report .*-side head=1000 .*-side base=1000 .*-side control=200 .*-judge -margin 4 .*-need slow-control-p95,made-but-for-time'
+  called '^report .*-side head=455 -judge '
   called '^report .*1 block of this run failed before'
+  not_called '^report .*-side head=2000'
+  not_called '^start base within 10800$'
 
   TEST_VERDICT=3 run_script 3 3
-  blocks_are 'head-2 head-3'
-  called '^block head-3 creates 333 of 1000 rate 18 on 0.1 after base$'
-  called '^report .*-side head=1000 .*-judge'
-  not_called '^start base within 10800$'
+  blocks_are ''
+  not_called '^report .*-side head=2000'
+  said 'outside its bounds'
+}
+
+case_halves() {
+  new_case halves
+  ASK_LOAD_COMMIT=$unpatched run_script 0 3 today
+  blocks_are 'head-1'
+  not_called '^(block|report) .*(-side head=1000|rate 180)'
+  ASK_RUN=example-2 ASK_LOAD_COMMIT=$unpatched run_script 4 3 tenfold
+  said 'holds no loadtest/job/ask-comparison-negative-control.patch'
+  run_script 4 3 tenfold
+  said 'belongs to other commits, another step'
+
+  export ASK_RUN=example-2
+  TEST_FIRST_VERDICT=5 run_script 0 3 tenfold
+  blocks_are 'control-1 head-1 base-1 base-2 head-2 head-3 base-3 base-4 head-4'
+  called '^block head-4 creates 500 of 2000 rate 180 on 1 after base$'
+  called '^report .*-side head=2000 .*-side base=2000 .*-side control=200 -judge -need slow-control-p95,made-but-for-time .*head-1.json .*head-4.json'
+  not_called '^report .*head=455'
+  for file in report-1000.md report-1000.json report-2000.md report-2000.json; do
+    [ -s "$saved/tenfold/$file" ] || fail "the run saved no $file"
+  done
+  TEST_FIRST_VERDICT=5 TEST_VERDICT=3 run_script 3 3 tenfold
+  blocks_are ''
 }
 
 case_input() {
@@ -340,7 +360,9 @@ case_input() {
   ASK_HEAD_COMMIT=main run_script 4 1
   said "ASK_HEAD_COMMIT='main' is not a 40-hex commit"
   run_script 4 4
-  said 'usage: ask-comparison-run.sh 1 | 2 | 3 | database today | database tenfold'
+  said 'usage: ask-comparison-run.sh 1 | 2 | 3 | 3 tenfold | 3 today | database today | database tenfold'
+  run_script 4 2 today
+  said 'usage: ask-comparison-run.sh'
   printf '1800000 100000\n' >"$scratch/cgroup/cpu.max"
   run_script 4 1
   said 'has 16 CPUs for the server and 2 for the driver, not 16 and 4'
@@ -358,7 +380,7 @@ case_input() {
   [ ! -e "$saved" ] || fail 'a run that measured nothing took its name'
 }
 
-parts=(first second third input)
+parts=(first second third halves input)
 if [ "${1:-}" = --parts ]; then
   printf '%s\n' "${parts[@]}"
   exit 0

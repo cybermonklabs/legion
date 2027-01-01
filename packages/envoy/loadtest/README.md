@@ -269,11 +269,12 @@ Give each commit a `LOADTEST_ROOT` of its own.
 ### The comparison of a new question
 
 `dispatch ask` can compare a new question with the answered ones before it creates it, and `loadgen ask-comparison` measures what that costs the person who asks, between any two builds of Dispatch.
-A block asks questions of one Dispatch at a steady rate: at the head it starts a comparison, reads it every 500 ms for at most 15 seconds and then creates the question, and at the merge base and the negative control it sends the same creates alone.
+A block asks questions of one Dispatch at a steady rate: at the head it first tries each question with `?dry_run=true`, for at most 15.5 seconds, and then creates it, and at the merge base and the negative control it sends the same creates alone.
 It refuses a database where an answered question has no vector of the embedder in use, or where a server would find vectors to make.
-The times are those of Dispatch's own request lines, so each block needs a Dispatch, and a log, of its own; the time of a create without its search for similar items is the line's time less that search's `total_ms` in `related_checks`.
-A read that Dispatch does not answer within those 15 seconds counts with the time of its line, whose status is 499.
+The times are those of Dispatch's own request lines, so each block needs a Dispatch, and a log, of its own; the time of a create without its search for similar items is the line's time less that search's `total_ms` in `related_checks`, and the server's own work in a try is the line's time less its `embed_ms`, `search_ms` and `model_ms`.
+A try that Dispatch does not answer within those 15.5 seconds counts as a comparison not made, with the time of its line, whose status is 499.
 `report -judge` fails a run whose merge base was not steady: the p95 of its blocks may lie at most 20 ms apart, as far as the head may lie over it.
+With `-margin` it decides nothing, and exits 5, where the head lies within that many ms of that bound: more blocks must then decide.
 `loadgen stub-model` stands in for the model, and `loadgen stub-embed -query-delays <file> -delay-documents` for the embedder.
 
 ### Reading the server's time
