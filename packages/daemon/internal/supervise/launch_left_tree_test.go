@@ -1,0 +1,101 @@
+package supervise
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+)
+
+// A claim's launch that the runtime refuses because the launch names a tree its issue has left
+// (runtime.ErrLaunchOfLeftTree) waits as a launch does whose Sandbox another tree holds: it is tried again at the
+// probe interval and charges nothing. A child's architect refused in the tree its issue left, whose restart already
+// holds launch failures one short of the limit, so does not fill the hour's window and wait it out: it is tried again
+// at the probe and runs once the runtime takes it. Any other launch error still charges one launch failure.
+func TestAClaimLaunchRefusedBecauseItsIssueLeftTheTreeWaitsAtTheProbeChargingNothing(t *testing.T) {
+	t.Parallel()
+	leftTree := func(c Claim) error {
+		return fmt.Errorf("spawn %s: %w: sandbox legion-legion-%s stays with tree LEGION-300, which its issue is in; a launch of tree %s does not take it back",
+			c.Token, runtime.ErrLaunchOfLeftTree, strings.ToLower(c.Issue), c.Tree)
+	}
+	childArchitect := rootClaim()
+	childArchitect.Token, childArchitect.Issue = "legion-legion-legion-209-architect", "LEGION-209"
+	for name, row := range map[string]struct {
+		claim    Claim
+		failures int
+		refusal  func(Claim) error
+		charges  bool
+	}{
+		"a claim with no launch failures": {claim: queuedClaim(), refusal: leftTree},
+		"a child's architect whose restart holds launch failures one short of the limit": {claim: childArchitect,
+			failures: testLimits().LaunchFailures - 1, refusal: leftTree},
+		"MUSTPASS: another launch error still charges one launch failure": {claim: queuedClaim(), charges: true,
+			refusal: func(c Claim) error { return fmt.Errorf("spawn %s: the runtime failed", c.Token) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newBareHarness(t)
+			obligation := StartObligation{Project: "LEGION", Issue: row.claim.Issue, Generation: 2, Kind: "step",
+				Subject: row.claim.Issue + "/a/1/" + string(row.claim.Role) + "/1", Episode: 17}
+			recorded := 0
+			h.deps.RecordStartFailure = func(_ context.Context, _ claim.Token, got StartObligation, _ uint64, _ string) (bool, error) {
+				if got == obligation {
+					recorded++
+				}
+				return true, nil
+			}
+			c := row.claim
+			c.Budgets.LaunchFailures = row.failures
+			for i := range row.failures {
+				c.LaunchFailureTimes = append(c.LaunchFailureTimes, h.clock.Now().Add(time.Duration(i-row.failures)*10*time.Minute))
+			}
+			h.token = c.Token
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
+			h.rt.ScriptSpawn(fake.SpawnResult{Err: row.refusal(c)})
+
+			err := h.handle(RequestSpawn{Claim: c.Token, Start: StartWork{Phase: phase.Implementing, Generation: 1, Obligation: obligation}})
+			got := h.claim()
+			if row.charges {
+				if err != nil || len(h.calls("Spawn")) != 2 || got.Budgets != (Budgets{LaunchFailures: 1}) ||
+					len(got.LaunchFailureTimes) != 1 || recorded != 1 || got.Locator == nil {
+					t.Fatalf("the launch failed for another reason answered %v after %d spawns, with budgets %+v, failed launches %v, %d start failures recorded and locator %v; "+
+						"want no error, the failure charged and recorded once and the next try at once launched",
+						err, len(h.calls("Spawn")), got.Budgets, got.LaunchFailureTimes, recorded, got.Locator)
+				}
+				return
+			}
+			uncharged := func(when string, spawns int) {
+				t.Helper()
+				got := h.claim()
+				held := h.m.View().WakeWaiting
+				if len(h.calls("Spawn")) != spawns || got.Budgets != (Budgets{LaunchFailures: row.failures}) ||
+					len(got.LaunchFailureTimes) != row.failures || recorded != 0 || held != nil && held.Kind == WakeLaunchHeld {
+					t.Fatalf("%s: %d spawns, budgets %+v, failed launches %v, %d start failures recorded and wake %+v; "+
+						"want %d spawns and the claim's %d launch failures alone, nothing recorded and no wait for the launch failures",
+						when, len(h.calls("Spawn")), got.Budgets, got.LaunchFailureTimes, recorded, held, spawns, row.failures)
+				}
+			}
+			uncharged("after the refusal", 1)
+			if err != nil || got.State != StateLaunching || got.Locator != nil {
+				t.Fatalf("the refused launch answered %v and left the claim %s over %v, want no error and the claim launching with no process",
+					err, got.State, got.Locator)
+			}
+			h.advance(testProbe - time.Millisecond)
+			uncharged("just before the probe interval", 1)
+			h.advance(time.Millisecond)
+			uncharged("at the probe interval", 2)
+			if got := h.claim(); got.State != StateLaunching || got.Locator == nil {
+				t.Fatalf("the claim is %s over %v once the runtime took the launch, want it launched", got.State, got.Locator)
+			}
+		})
+	}
+}
