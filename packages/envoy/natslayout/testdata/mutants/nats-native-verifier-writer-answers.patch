@@ -4,9 +4,9 @@
 # must fail: TestTheVerifierRefusesEachHoleAtNative/one-login-writes-and-answers-everybody
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -68,7 +68,6 @@
+@@ -62,7 +62,6 @@
+ 	crossingWithoutRight,
  	exactCrossing,
- 	serverCallAlias,
  	callerShared,
 -	writesAndAnswers,
  	sessionServerCall,

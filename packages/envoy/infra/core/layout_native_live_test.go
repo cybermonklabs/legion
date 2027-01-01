@@ -501,9 +501,11 @@ func TestAReportNamesWhoMadeTheChange(t *testing.T) {
 		_, err := conns[call.by].RequestWithContext(rigContext(t), call.subject, call.body)
 		require.NoError(t, err, "%s was not answered", call.subject)
 	}
+	require.NoError(t, hearing.Publish(natsgrant.AccountInfo, nil))
+	require.NoError(t, hearing.Flush())
 	testwait.Span(t, noAnswer, "a report comes as fast as the answer")
 	type report struct{ name, call, login string }
-	var want, got []report
+	want, got := []report{{"envoy.audit.store", natsgrant.AccountInfo, reader.key}}, []report(nil)
 	for _, call := range calls {
 		want = append(want, report{"envoy.audit." + call.word, call.subject, call.by.key})
 	}

@@ -77,7 +77,6 @@ func TestNativeLayoutIsTheReviewedOne(t *testing.T) {
 		for _, a := range l.Accounts {
 			for _, i := range a.ServiceImports {
 				require.Equal(t, strings.HasPrefix(i.Subject, "$JS.API."), i.Share, "%s tells %s who sends %s", a.Name, i.From, i.Subject)
-				require.Empty(t, i.Alias, "%s calls %s under another name", a.Name, i.Subject)
 			}
 		}
 	})
@@ -99,7 +98,7 @@ func nativeCrossings(t *testing.T, l Layout) []reviewed.NativeCrossing {
 			exports := mustAccount(t, l, i.From).ServiceExports
 			export := slices.IndexFunc(exports, func(e ServiceExport) bool { return e.Subject == i.Subject })
 			require.Contains(t, answers, exports[export].Response, "%s from %s", i.Subject, i.From)
-			crossings = append(crossings, reviewed.NativeCrossing{From: i.From, To: a.Name, Subject: i.Subject, Local: i.LocalSubject(), Answers: answers[exports[export].Response]})
+			crossings = append(crossings, reviewed.NativeCrossing{From: i.From, To: a.Name, Subject: i.Subject, Local: i.Subject, Answers: answers[exports[export].Response]})
 		}
 		for _, i := range a.StreamImports {
 			crossings = append(crossings, reviewed.NativeCrossing{From: i.From, To: a.Name, Subject: i.Subject, Local: i.LocalSubject()})

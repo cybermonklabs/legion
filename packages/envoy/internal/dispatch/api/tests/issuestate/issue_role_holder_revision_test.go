@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var roleHolderSetRoutes = []struct {
@@ -447,6 +448,7 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 			t.Run("of two PUTs at once that name one revision and each change the pairs, one stores and the other answers 409 ROLE_HOLDERS_CHANGED", func(t *testing.T) {
 				issue := rig.Issue(t, nil, "", "")
 				revision := stores(t, shared, issue, first)
+				apitest.AwaitNoSettlementOwed(t, rig.Database)
 				ctx := context.Background()
 				holding, err := rig.Database.Pool.Begin(ctx)
 				if err != nil {
@@ -466,7 +468,15 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 						answers[index] = put(t, shared, issue, set, revision)
 					}()
 				}
-				storetest.WaitForLockWaiters(t, holding, len(sets))
+				type places struct{ AtLock, InMemory int }
+				testwait.Until(t, "one PUT to wait for the issue's owner lock in Postgres, and the other behind it in memory", func() (places, bool) {
+					atLock, err := storetest.LockWaiters(testwait.ReadingContext(t), holding)
+					if err != nil {
+						t.Fatalf("read who waits for the issue's owner lock: %v", err)
+					}
+					waiting := places{atLock, rig.Database.Pool.WritersInMemoryForTest()}
+					return waiting, waiting == places{1, 1}
+				})
 				if err := holding.Rollback(ctx); err != nil {
 					t.Fatalf("let the issue's owner lock go: %v", err)
 				}

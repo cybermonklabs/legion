@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -174,7 +175,7 @@ func (s *Server) checkQuestionMapNotModified(ctx context.Context, aad []byte, if
 		if err != nil {
 			return "", false, err
 		}
-		if !projects.Reads(c.state.ProjectKey) {
+		if !projects.Reads(c.state.ProjectKey) || (len(c.state.CopyDocs) > 0 && !access.SeesEveryRow(projects)) {
 			continue
 		}
 		return c.quoted, true, nil

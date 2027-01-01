@@ -516,8 +516,8 @@
       "depth": 1,
       "start": "a lower list with its fan-out row",
       "status": "found",
-      "statement": "1: a message that the session may see never comes to its end",
-      "order": "a copy is stored, and its live copy is late → all is healed"
+      "statement": "calls: no read of another mailbox goes at once",
+      "order": "the mailboxes are restored → all is healed"
     },
     {
       "id": "65",
@@ -577,11 +577,11 @@
     },
     {
       "id": "72",
-      "depth": 2,
+      "depth": 1,
       "start": "idle",
       "status": "found",
-      "statement": "removals: the host never hears that the service took a topic off",
-      "order": "the service takes a topic off → heartbeat is answered → all is healed"
+      "statement": "removals: a list calls a topic saved whose removal the host has not saved",
+      "order": "the service takes a topic off → all is healed"
     },
     {
       "id": "73",
@@ -612,8 +612,8 @@
       "depth": 2,
       "start": "idle",
       "status": "found",
-      "statement": "removals: the service never hears that the host has saved a removal",
-      "order": "the service takes a topic off → heartbeat is answered → all is healed"
+      "statement": "removals: a list does not say that the host has saved a removal",
+      "order": "the service takes a topic off → the rights grow → all is healed"
     },
     {
       "id": "77",
@@ -1349,7 +1349,7 @@
       "start": "a refused read whose mail has all come",
       "status": "found",
       "statement": "receipts: a place that was never sent does not go at once",
-      "order": "a gap is stored → a message gets a second number → all is healed"
+      "order": "a copy of another project is stored → a handled message gets a second number → all is healed"
     },
     {
       "id": "177",
@@ -1429,7 +1429,7 @@
       "start": "a put-off message behind a mailbox that came and went",
       "status": "found",
       "statement": "1: mail that the library heard of is not read before a heartbeat helps",
-      "order": "a late live copy comes → a copy comes live → all is healed"
+      "order": "a late live copy comes → a message gets a second number → all is healed"
     },
     {
       "id": "191",
