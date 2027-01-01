@@ -88,7 +88,8 @@ const nearCopyCheckInsert = `
 	values ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 	on conflict (id) do update
 	   set outcome = excluded.outcome, reason = excluded.reason, spec = excluded.spec,
-	       issue_key = excluded.issue_key, candidates = excluded.candidates
+	       issue_key = excluded.issue_key, candidates = excluded.candidates,
+	       read_ms = excluded.read_ms, read_stage = excluded.read_stage
 	 where near_copy_checks.outcome = 'refused' and excluded.outcome <> 'refused'
 	returning id::text
 `

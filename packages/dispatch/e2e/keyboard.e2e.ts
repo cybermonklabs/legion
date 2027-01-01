@@ -131,6 +131,7 @@ test("Shift+L/H move a focused card to the top of the adjacent status through th
       }
     });
     const golfCard = page.getByRole("article", { name: `${golf.key} Golf` });
+    await page.getByRole("region", { name: "Triage" }).scrollIntoViewIfNeeded();
     await golfCard.focus();
     await page.keyboard.press("Shift+H");
     await expect(golfCard).toBeFocused();

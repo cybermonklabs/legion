@@ -50,8 +50,6 @@
     "thread_logins": [],
     "suppress_route": false,
     "references_changed_truncated": true,
-    "references_changed_truncated_kinds": [
-      "issue"
-    ]
+    "references_changed_truncated_kinds": ["issue"]
   }
 }
