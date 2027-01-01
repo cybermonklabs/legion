@@ -127,6 +127,34 @@ test.each(behindAField)(
   }
 );
 
+test.each(behindAField)(
+  "Close issue pressed while the %s is being saved, by a reader who then leaves the issue, and the save is %s",
+  async (field, end) => {
+    const { end: cleanUp, front, hook, sent } = renderWrites(field);
+    try {
+      act(() => press(hook.result.current, field));
+      await waitFor(() => expect(sent()).toEqual([field]));
+      act(() => hook.result.current.requestStatus("done"));
+      await act(settle);
+      hook.unmount();
+
+      const refusal = ends[end];
+      await act(async () => {
+        if (refusal === null) front.resolve(narrowIssue({ ...issue, [field]: typed[field] }));
+        else front.reject(refusal);
+        await front.promise.catch(() => undefined);
+      });
+      if (end !== "out of reach") await waitFor(() => expect(sent()).toEqual([field, "status"]));
+      for (let turn = 0; turn < 3; turn += 1) await act(settle);
+      expect(sent(), "what left after the reader had gone").toEqual(
+        end === "out of reach" ? [field] : [field, "status"]
+      );
+    } finally {
+      cleanUp();
+    }
+  }
+);
+
 const closedElsewhere: IssueDetails = {
   ...issue,
   closed_at: "2026-09-12T10:00:00Z",

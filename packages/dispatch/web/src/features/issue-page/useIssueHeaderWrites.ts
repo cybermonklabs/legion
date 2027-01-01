@@ -196,20 +196,35 @@ export function useIssueHeaderWrites(
     },
   });
   const statusOwns = statusWrite.owns;
-  useEffect(
-    () =>
-      writesOf(queryClient).onOutcome((outcome) => {
-        if (outcome.kind !== "refused" || outcome.write.target !== `issue:${issue.key}`) return;
-        if (!apiErrorCodeIn(outcome.refusal, ISSUE_OUT_OF_REACH)) return;
-        const writes = writesOf(queryClient);
-        for (const write of writes.rows()) {
-          if (write.status === "queued" && !write.sent && statusOwns(write.pressedKey)) {
-            writes.discard(write.id);
-          }
-        }
-      }),
-    [issue.key, queryClient, statusOwns]
-  );
+  useEffect(() => {
+    const writes = writesOf(queryClient);
+    const target = `issue:${issue.key}`;
+    const waiting = () =>
+      writes
+        .rows()
+        .filter(
+          (write) =>
+            write.status === "queued" &&
+            !write.sent &&
+            write.target === target &&
+            statusOwns(write.pressedKey)
+        );
+    let left = false;
+    const stop = writes.onOutcome((outcome) => {
+      if (
+        outcome.kind === "refused" &&
+        outcome.write.target === target &&
+        apiErrorCodeIn(outcome.refusal, ISSUE_OUT_OF_REACH)
+      ) {
+        for (const write of waiting()) writes.discard(write.id);
+      }
+      if (left && waiting().length === 0) stop();
+    });
+    return () => {
+      left = true;
+      if (waiting().length === 0) stop();
+    };
+  }, [issue.key, queryClient, statusOwns]);
   const labels = useKeyedWrite({
     label: ({ issueKey }: IssueLabelsSave) => `Labels of ${issueKey}`,
     target: ({ issueKey }) => `issue:${issueKey}`,
