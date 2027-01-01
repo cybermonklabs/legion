@@ -410,8 +410,9 @@ func (j *sightJudge) words(part int, mine map[string]bool) {
 	for _, name := range slices.Sorted(maps.Keys(planted)) {
 		home, named := sightShownAt[name]
 		if reason, never := sightNeverShown[name]; never {
+			// What no route shows of a private project, its member neither, a public HIDDEN shows.
 			for _, route := range slices.Sorted(maps.Keys(j.shown)) {
-				if j.shown[route][planted[name]] {
+				if j.world == sightWhilePrivate && j.shown[route][planted[name]] {
 					j.t.Errorf("%q stands in sightNeverShown (%s), yet %s shows it to the member", name, reason, route)
 					break
 				}

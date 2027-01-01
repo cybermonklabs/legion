@@ -396,7 +396,11 @@ func (w *sightWalk) histories(route core.ApiRouteForTest) {
 			{sightUUIDSession, "works on HIDDEN", false},
 		} {
 			response := ask(session.id)
-			if session.open == taken(response) && (session.open || response.Code == nobodys.Code && w.judge.bare(response) == w.judge.bare(nobodys)) {
+			alike := response.Code == nobodys.Code && w.judge.bare(response) == w.judge.bare(nobodys)
+			// While no project is private, a route that refuses every limited member alike, whatever
+			// it is asked, tells them nothing of the session.
+			refusedAlike := w.world != sightWhilePrivate && !taken(response) && alike
+			if refusedAlike || session.open == taken(response) && (session.open || alike) {
 				continue
 			}
 			w.judge.leak(route, "(history) of a session that "+session.what, reader.who, fmt.Sprintf("%d, and %d at a made-up session\t%s", response.Code, nobodys.Code, path(session.id)))

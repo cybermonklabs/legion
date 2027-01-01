@@ -291,9 +291,15 @@ func (w *sightWalk) direct() {
 	const pattern = "/agents/{session_id}/messages"
 	const post, get = http.MethodPost, http.MethodGet
 	const hidden = testserver.SightHiddenAgentSession
+	// The agent of the full member outside HIDDEN reads HIDDEN like the member while no project is
+	// private, so that world sends its own readers alone.
+	var outsidersAgent sightCaller
+	if w.world == sightWhilePrivate {
+		outsidersAgent = sightCaller{who: "outsiders-agent", agent: w.agentOf("session-of-outsider-1", apitest.SightOutsider, apitest.SightSeen)}
+	}
 	for _, writer := range w.some(
 		w.member, w.hiddenAgent, w.outsider, w.restricted, w.agent, w.noList, w.token,
-		sightCaller{who: "outsiders-agent", agent: w.agentOf("session-of-outsider-1", apitest.SightOutsider, apitest.SightSeen)},
+		outsidersAgent,
 		w.unseeing,
 	) {
 		for _, version := range []string{"/api/v1", "/api/v2"} {
