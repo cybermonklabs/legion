@@ -51,6 +51,15 @@ Take the program from the row's `primary` tarball and check its sha256 against t
 The API tests live in `internal/dispatch/api/tests/<subject>`, with one test program per subject.
 Use the package and timeout described in `AGENTS.md` when running an API test directly.
 
+Four of those packages hold the tests of issues and projects, and a new test goes to the one of its topic:
+
+|Package|What it tests|
+|---|---|
+|`issues`|an issue's fields, tree, links and steps|
+|`issuelists`|the lists of issues and their query plans|
+|`issuestate`|status changes, closes, claims and role holders|
+|`projects`|projects, priorities and ranks|
+
 Run the module's tests with `-tags testhooks`:
 a run without the tag leaves out the tests in files constrained by `testhooks`, and still prints `ok`.
 The untagged `go vet ./...` checks the build that production runs.
