@@ -170,8 +170,9 @@ type longValue struct {
 	Code apicode.Code `json:"-" dispatch:"private"`
 }
 
-// The check and the call both read longValueOf: PostgreSQL names the index only for a row of less
-// than 8,192 bytes. human says the caller is a person, whose write stores no actor of the body.
+// longValueOf names the value of the request that an index may refuse, since PostgreSQL names the
+// index only for a row of less than 8,192 bytes. human says the caller is a person, whose write
+// stores no actor of the body.
 func longValueOf(pattern string, path PathValues, body any, human bool) *longValue {
 	if actor := bodyField[*model.Actor](body, "Actor"); !human && actor != nil && len(actor.ID) > indexedBytes {
 		return &longValue{"actor.id", apicode.ActorKind}
