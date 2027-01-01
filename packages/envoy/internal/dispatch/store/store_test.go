@@ -222,6 +222,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"server_process_rank_lock_order",
 		"server_process_session_recording",
 		"events",
+		"event_delivery_state",
+		"event_delivery_queue",
+		"event_delivery_publications",
+		"event_delivery_rollout",
 		"event_horizon",
 		"event_recipients",
 		"event_recipients_written",
@@ -295,10 +299,17 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"asks_open",
 		"comments_ask_id",
 		"refs_to",
+		"graph_tuples_placed_in",
 		"refs_excerpt_drift",
 		"events_outbox_fresh",
 		"events_outbox_retry",
 		"events_outbox_owner",
+		"event_delivery_queue_fresh",
+		"event_delivery_queue_retry",
+		"event_delivery_queue_owner",
+		"event_delivery_queue_oldest",
+		"event_delivery_publications_time",
+		"event_delivery_publications_created",
 		"issues_search",
 		"comments_search",
 		"asks_search",
@@ -382,6 +393,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_workflow_report_receipt",
 		"user_threads_login_thread_project",
 		"artifact_versions_without_words",
+		"comments_artifact_created",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname
@@ -408,7 +420,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		select viewname
 		from pg_views
 		where schemaname = current_schema()
-	`, []string{"graph_edges"})
+	`, []string{"graph_edges", "event_delivery", "event_delivery_outstanding", "event_delivery_published"})
 
 	// Every search column is filled by its table's BEFORE trigger (0057-0061), never by application code.
 	assertDatabaseObjects(t, ctx, store.Pool, `
@@ -515,6 +527,11 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"event_recipients_written_pkey",
 		"event_recipients_catch_up_pkey",
 		"event_recipients_catch_up_one_check",
+		"event_delivery_state_pkey",
+		"event_delivery_queue_pkey",
+		"event_delivery_publications_pkey",
+		"event_delivery_rollout_pkey",
+		"event_delivery_rollout_one_check",
 		"refs_pkey",
 		"events_pkey",
 		"events_issue_key_fkey",

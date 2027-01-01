@@ -258,6 +258,8 @@ var DeliveryRankCutoverActor = Actor{Kind: "system", ID: "delivery-rank-cutover"
 // private or its person is a restricted member, as before projects could be private - and nil
 // otherwise: which projects it would see were its person to see them, which tells a read whether
 // the credential read a project before a change took it away. A later slice's whoami answers it.
+// Issued is every project that a broker token was issued for, where it may not reach each of them any
+// more, and nil otherwise: Lists leaves out what the token lost.
 // AtOwnSignIn is a person at their own sign-in (access.AtOwnSignIn): what is shown to the person who
 // made it is shown to this viewer alone, and not to an agent or a personal token of that person. It
 // is false for the viewer of a stored row's author (access.RecordedViewer), whom no request proves.
@@ -270,6 +272,7 @@ type Viewer struct {
 	Sees            []string
 	AnyPrivate      bool
 	Lists           []string
+	Issued          []string
 }
 
 // Reads says that the viewer reads the project with the key.
@@ -1436,21 +1439,15 @@ func DeliveryTaken(state string) bool {
 // and an ask's resolution (ask.resolved). Each query that asks it reads this one definition: the
 // rule for the window that the agents' answers read is measured over and its sessions
 // (answerswindow.DeliveredPersonEvent and answerswindow.SessionsQuery), whose predicates test the
-// type alone and so hold for every ask.resolved, and the predicate of the indexes below with its
-// actor test (PersonWordsSQL). PersonWordsEvent is its Go reading. The
-// predicates of the partial indexes on events that hold these events hold the same list in the
-// same order, written out in their migrations, which Go cannot reach
-// (events_person_words_with_declines, 20261111002444, events_person_words_destinations,
-// 20261125131000, and events_person_words_published, 20261223090103): a change of this list is a
-// new index too.
+// type alone and so hold for every ask.resolved, and the stored publication keys with their actor
+// test (PersonWordsSQL). PersonWordsEvent is its Go reading. event_delivery_schedule and the
+// legacy indexes spell the same list in SQL; a change of this list must update those predicates.
 const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')"
 
-// PersonWordsSQL is the actor-and-type condition that the partial indexes PersonWordsEventTypesSQL's
-// doc names share, over the events row named alias: a person's event of one of its types
-// (events_person_words_published also requires published_at is not null). It answers false,
-// never null, for an actor with no kind, since event_recipients.person_words is not null. A writer
-// of that column takes the condition from here, so the rows of every writer agree, except store's
-// catch-up pass (store.Store.CatchUpRecipients), which spells it in its own read and says why there.
+// PersonWordsSQL is the actor-and-type condition of PersonWordsEventTypesSQL, over the events row
+// named alias. It answers false, never null, for an actor with no kind, since
+// event_recipients.person_words is not null. Store's recipient catch-up pass spells it in SQL
+// because store cannot import model.
 func PersonWordsSQL(alias string) string {
 	return "(" + alias + ".actor->>'kind' = 'user' and " + alias + ".type in " + PersonWordsEventTypesSQL + ") is true"
 }

@@ -27,6 +27,7 @@ workspace_sources(
 # gazelle:build_tags memory
 # gazelle:build_tags multiprocess
 # gazelle:build_tags odatrace
+# gazelle:build_tags recipientorder
 # gazelle:build_tags repackcheck
 # gazelle:build_tags testhooks
 # gazelle:build_tags twobuild
@@ -960,6 +961,18 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        cases = ["TestAProcessWithTheArmsOffPrewarmsTheMeaningGraphs"],
+        rule = dict(
+            name = "dispatch_meaning_prewarm_start_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestSettingsReachTheirReaders"],
         rule = dict(
             name = "dispatch_settings_readers_test",
@@ -1537,13 +1550,36 @@ with_tools_test(
 
 # keep
 _MEMORY_PARTS = {
-    "dispatch_full_margin_memory_test": ["TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"],
     "dispatch_memory_history_test": ["TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves"],
     "dispatch_memory_write_limits_test": ["TestHeadingsBreaksListItemsAndTableRowsCannotGrowADocumentPastWhatOneUploadMayHold"],
 }
 
 # keep
 _MEMORY_SMALL_PARTS = {
+    "dispatch_full_margin_memory_parentheses_tables_test": (
+        "postgres_large",
+        ["TestClosingParenthesesAndTwoColumnTablesWithAFullMarginStayWithinTheMemoryBound"],
+    ),
+    "dispatch_full_margin_memory_headings_test": (
+        "postgres_large",
+        ["TestHeadingsWithAFullMarginStayWithinTheMemoryBound"],
+    ),
+    "dispatch_full_margin_memory_breaks_spans_test": (
+        "postgres_large",
+        ["TestHardBreaksOfTwoSpacesAndHTMLSpansWithAFullMarginStayWithinTheMemoryBound"],
+    ),
+    "dispatch_full_margin_memory_images_test": (
+        "postgres_large",
+        ["TestImagesWithAFullMarginStayWithinTheMemoryBound"],
+    ),
+    "dispatch_full_margin_memory_empty_list_items_test": (
+        "postgres_large",
+        ["TestEmptyListItemsWithAFullMarginStayWithinTheMemoryBound"],
+    ),
+    "dispatch_full_margin_memory_empty_footnotes_test": (
+        "postgres_large",
+        ["TestEmptyFootnoteDefinitionsWithAFullMarginStayWithinTheMemoryBound"],
+    ),
     "dispatch_full_margin_memory_other_test": (
         "postgres_large",
         ["TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"],
@@ -1615,10 +1651,8 @@ go_tagged_test(
         args = [
             "-test.run",
             anchored(cases),
-        ] + (["-test.parallel=8"] if name == "dispatch_full_margin_memory_test" else []),
-        case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_full_margin_memory_test.tsv" if name == "dispatch_full_margin_memory_test" else None,
+        ],
         deadline = 120,
-        services = ["postgres_dispatch_disk"] if name == "dispatch_full_margin_memory_test" else None,
         shared = True,
     )
     for name, cases in _MEMORY_PARTS.items()
@@ -1824,6 +1858,28 @@ dispatch_build_inner(
 
 # keep
 dispatch_build_inner(
+    name = "dispatch_recipient_order_inner",
+    of = "dispatch_test",
+    data = [
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
+    ],
+    gotags = _TWOBUILD_GOTAGS + [
+        "multiprocess",
+        "recipientorder",
+    ],
+    local_test_tags = [
+        "multiprocess",
+        "recipientorder",
+        "twobuild",
+    ],
+)
+
+# keep
+dispatch_build_inner(
     name = "dispatch_basebuild_inner",
     of = "dispatch_test",
     data = [
@@ -1957,6 +2013,111 @@ _CURRENT_DECLARE = {
     "DISPATCH_NEXT_RELEASE_BUILDS": ":dispatch_next_release_builds",
     "DISPATCH_PLANTED_MIGRATION_BUILDS": ":dispatch_planted_migration_builds",
 }
+
+# keep
+dispatch_build_test(
+    name = "dispatch_previous_publisher_unset_recipients_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_recipient_order_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitUnset",
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_previous_publisher_committed_route_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_recipient_order_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestThePreviousPublisherKeepsAHeadCommittedRouteAfterItMoves",
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_previous_publisher_committed_follower_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_recipient_order_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestThePreviousPublisherKeepsAHeadCommittedFollowerAfterItLeaves",
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_head_publisher_previous_order_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_recipient_order_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestTheHeadPublisherOrdersPreviousEventsWithRecipientsAtCommitUnset",
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_head_successor_previous_order_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_recipient_order_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord",
+)
 
 # keep
 dispatch_next_release_edits(

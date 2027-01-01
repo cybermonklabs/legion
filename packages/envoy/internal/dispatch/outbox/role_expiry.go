@@ -199,7 +199,7 @@ type expiredCopy struct {
 	triedInVain    bool
 }
 
-const failedTrySQL = `(exists (select 1 from events tried where tried.id = c.event_id and tried.attempt_count > 0)
+const failedTrySQL = `(exists (select 1 from event_delivery tried where tried.id = c.event_id and tried.attempt_count > 0)
 			or exists (select 1 from outbox_role_copy_expiries tried
 				where tried.event_id = c.event_id and tried.role = c.role and tried.attempt_count > 0))`
 
@@ -282,7 +282,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		}
 		resolution, resolveErr := resolveRole(ctx, deps, held.role)
 		holder := ""
-		if deps.RoleSender != nil {
+		if deps.atService() {
 			holder = resolution.Holder
 		}
 		event, taken, err := eventKeptAgain(ctx, deps, held, holder)

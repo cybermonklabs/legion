@@ -183,6 +183,7 @@ const tables = [
   "delivery_run_warnings",
   "github_rate_limits",
   "github_read_attempts",
+  "github_send_allowances",
   "github_connections",
   "github_pending_links",
   "github_repository_generations",
@@ -237,6 +238,9 @@ const tables = [
   "event_recipients",
   "event_recipients_written",
   "event_recipients_catch_up",
+  "event_delivery_state",
+  "event_delivery_queue",
+  "event_delivery_publications",
   "delivery_intents",
   "outbox_role_undelivered_notes",
   "event_horizon",
@@ -394,6 +398,11 @@ const kept: Readonly<Record<string, Kept>> = {
   dashboard_builds: { class: "server", reason: keptBuildAssets },
   dashboard_assets: { class: "server", reason: keptBuildAssets },
   dashboard_build_assets: { class: "server", reason: keptBuildAssets },
+  event_delivery_rollout: {
+    class: "restored",
+    reason:
+      "the live fleet's delivery-state seed cursor and rollout phase: deletion of a scenario's events restarts an unfinished seed's cursor by a trigger (migration 20261229085819) and keeps the phase",
+  },
   server_processes: {
     class: "server",
     reason:

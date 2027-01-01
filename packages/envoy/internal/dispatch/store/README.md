@@ -1477,6 +1477,7 @@ A server of the release before this one records no session's use, and one of a l
 
 A request records its session's use before it writes anything, because a row that names the session takes its project from that record.
 A session that the caller's token proves is recorded before the route's own checks.
+Where a Legion daemon borrowed that token for a write, the record waits until the daemon's fence has let the write through.
 A session that the body names is recorded only where the request goes on as that session, so a check that still refuses it records none.
 A name longer than 1,024 bytes is no session that Dispatch records.
 While nobody is a limited member, a request whose session's use is not recorded within 200 ms of waiting for a lock, or within a second in all, goes on without the record, and the session's next use makes it.
@@ -1487,6 +1488,7 @@ Where the token is held to that one project, the record also has to place the se
 It is refused too where an agent of which Dispatch has no record reads its own answers with a personal token while a project is private: the record decides whether the agent finds its direct messages, and the cursor of a list that left one out would pass over it.
 The error says that a retry helps, and a later read with the same cursor gives the messages.
 Every other request goes on beside a private project, so a record that cannot be written holds up no agent of another project.
+Where the project's Legion fence holds up the record, the request does not go on without it: it waits within its transaction bound, because its own write needs the same gate.
 
 A change that adds a step to the fill is released before the fill starts, or its migration sets `paused = true` in `key_fill_control`.
 After the fill has ended the row is not paused, because the walk of later session tuple marks needs that, so the servers of such a release would begin the new step at once, with nobody watching it.
@@ -1804,6 +1806,7 @@ Keep `meaningVectorArmKinds` joined in its own initializer, not filled by other 
 
 A search filtered by status, author or date first counts the passing windows of its large comment and document slices, because a walk with a filter in it can end long before its limit where few windows pass, and no filter field is copied to `meaning_vectors`.
 The count lists each project's items by an index that starts with the project, and stops after `FilteredPassRows` of them; keep its test that an item is live inside that limit, because the items of deleted documents and comments would otherwise use it up.
+The count runs with `enable_bitmapscan` off, because a bitmap scan reads every index entry that matches before it returns a row, so the row limit could not stop it: on 31 December 2026, in a test project of 413,492 comments, it read all 83,210 entries of one author for a limit of 32,408.
 Only a complete count shows that a short walk missed nothing, and only by the windows' ids, because equal counts prove no equal rows.
 
 In a filtered search of issues, asks or messages, a vector read by its item costs as much as 2.0 to 3.8 vectors that a walk tests, measured on 30 December 2026 in projects of 10,396 and 103,960 issues, 21,454 and 214,537 asks, and 53,000 and 525,642 messages.
@@ -1829,3 +1832,132 @@ A statement whose wait for a lock ends on another connection runs on that helper
 Send a statement's savepoint and `statement_timeout` in round trips before its batch, because pgx parses every new statement of a batch before it runs the first, and PostgreSQL takes a statement's locks as it parses it.
 End the savepoint of a failed statement with `store.RollbackAndRelease`, because in one batch PostgreSQL refuses the release before the rollback runs.
 
+## Event delivery state
+
+`event_delivery_state` owns `published_at`, `attempt_count`, `next_attempt_at`, `published_destinations`, `publish_error`, `refused_destinations`, `owed_keys` and `owed_seq`.
+Its primary key is the event id, and no other index depends on those changing values.
+`event_delivery_queue` owns the indexed outstanding schedule, while `event_delivery_publications` owns the publication order of people's words.
+
+What each table holds, and why the nearest other table cannot hold it:
+
+- `event_delivery_state`: how far the outbox is with one event.
+  It replaces the eight columns of `events` with these names, which are dropped once no running build reads them.
+
+- `event_delivery_queue`: the events still to be sent, in the order of sending.
+  `event_delivery_state` has neither the event's owner nor its time, and an index there on the time of the next try would end the update of its rows in place.
+
+- `event_delivery_publications`: when an event with a person's words went out, for a session to resume its answers by.
+  `event_delivery_state` has neither the event's type nor its author, so an index there would hold every event, and a resume would read through all of them.
+
+- `event_delivery_rollout`: one row that says how far the seed is and whether the old columns are still written.
+  It is dropped with the old columns.
+
+The three `event_delivery*` views expose legacy rows without state during seeding.
+They select by state-row presence, since a null `owed_keys` means that no snapshot is known.
+
+The outbox's two owed reads, of the oldest owed event and of the count by destination, list their events from `event_delivery_outstanding`, then look each one up by its id in `event_delivery` (`outbox/owed.go`).
+
+Migration `20261229085819` creates the tables and keyed bridge, without rewriting event history.
+The leased boot repair `seed-event-delivery-state` calls `events.SeedDeliveryState` in pages of 500, each transaction below a proven event horizon; `event_delivery_rollout.cursor_id` resumes it.
+The migration's trigger lock waits out earlier event writers and records their highest id as `event_delivery_rollout.through_id`; every later insert gets state through the bridge.
+Seeding completes only after the safe horizon reaches that watermark and every page through it has committed, so its completion check reads no continuously growing tail.
+A page reads the ids of its own events and of one more, which says whether anything is left, and looks up the state of each of its own ids alone.
+A complete reset of the log, by a truncate or by a delete that leaves no event, sets `cursor_id` and `through_id` to 0 while the seed is unfinished, so that restarted ids cannot leave the seed waiting for the old end.
+No event from before the bridge is left then, and `legacy_writes` keeps its value.
+Where somebody deletes only the newest events during the seed, which no path of the product does, the safe horizon stays below `through_id`, so the seed stays unfinished until the next events pass that id.
+A page locks the table `events` before the rollout row, in the order of such a reset.
+Each pass runs for at most 30 seconds and pauses 10 milliseconds between pages.
+A page waits for no event that another transaction holds, since an older publisher locks the events of one batch in an order of its own and a wait could end in a deadlock.
+It copies the free events, keeps the cursor in front of the held one and tries again after 250 milliseconds.
+At the 40th try for one event the pass logs `dispatch: seed event delivery state` with that event's id at ERROR and ends, and a later pass tries again.
+An unfinished pass in which a page returned without an error, or whose cursor passed an event that was held before, is followed by the boot repairs' first wait again: one minute, and up to a tenth more at random.
+So a large history is copied in many passes of up to 30 seconds with about a minute between them.
+After a pass that met only errors, or waited for one held event the whole time, the wait doubles, up to 64 minutes.
+An append writes its event's state row in its own statement, and an older build's append gets it from the bridge.
+The bridge queues either event from the inserted row, and runs `event_delivery_schedule`, which reads the event and its state back, only for a pending or a published event, or where a state or queue row of that id stood before and says something else.
+The bridge copies an older build's delivery changes atomically only when at least one of the eight values changes.
+Metadata updates insert missing state, lock the authoritative state row and refresh the pending-payload and owner schedule without replacing newer delivery values.
+The four trigger functions of the delivery state run as their owner, so a write by a role from which a row policy hides the event still schedules it.
+The publisher's `event_delivery_record` function keeps settlement, recipients and graph rows atomic, locks event ids in order and writes no unchanged delivery state.
+The outbox adds a late copy's session to an event that is published already, so it takes the same locks through `event_delivery_lock`, which also makes a missing state row, and writes the destinations itself.
+
+The rollout has three release gates:
+
+1. This release keeps `event_delivery_rollout.legacy_writes = true`, seeds and reads state while mirroring changes into the legacy event columns.
+   Old publishers and image rollback remain valid.
+
+2. A release after the last legacy reader may set `legacy_writes = false` once `seeded` is true and every old writer and old rollback target is gone.
+   Settlement, late copies and controller wakes then change state alone.
+   An attempted legacy delivery change fails with SQLSTATE `55000`.
+
+3. At least one release later, remove the old columns, compatibility bridge and fallback view arms, and retire their indexes through `retired_indexes.go`.
+   This change does not perform that removal or activate state-only mode.
+
+Before an image rollback from state-only mode to an old build, stop publishers and controller wakes, set `legacy_writes = true`, then copy the eight state fields into `events` in bounded event-id pages, updating only rows whose values differ.
+The bridge rejects changed legacy fields with `55000` until that flag is restored.
+Compare every state's eight values with the legacy row before starting the old build.
+Keep the state-aware build available until that reconciliation finishes.
+
+Rolling the image back needs no schema step: these migrations only add tables, views, functions and triggers, an older build finds the columns that it reads and writes in place, and the bridge keeps both forms equal while `legacy_writes` is on.
+
+Removing the schema is an offline step for every build, older ones included.
+Stop every process that serves, publishes or writes to the database before the first down file, and start none until the last one has committed.
+The last file compares the eight values of every event of the history under an `access exclusive` lock on `events`, so for as long as that comparison runs no build can read or write an event.
+A release that carries these migrations may start again only once `migrate` has applied them again.
+Run `20261230085001_delivery_trigger_owners.down.sql`, then `20261230085000_delivery_trigger_functions_closed.down.sql`, then `20261230035500_dispatch_reader_event_row_version.down.sql`, then `20261229085820_event_delivery_record.down.sql`, then `20261229085819_event_delivery_state.down.sql`.
+Without the first two, their versions stay recorded, and a later upgrade makes the trigger functions again with the rights of the writer and open to `PUBLIC`.
+The third takes the read of an event's `xmin` and `ctid` from `dispatch_reader`.
+The last file locks events, state and rollout in writer order before comparing the eight values.
+It refuses removal while state-only mode is active or any state differs from its legacy event.
+Run each down file in one transaction as [Migration guardrails](#migration-guardrails) requires.
+Each down file deletes its `schema_migrations` row so a later upgrade applies it again.
+The last file also clears `20261229191607`, so an upgrade reinstalls the insert-schedule function bodies.
+
+The physical-write harness in `outbox/delivery_write_cost_test.go` runs the actual product entry points with 1,000 and 10,000 completed history events, twenty owners and forty foreground events.
+It runs in compatibility and state-only modes.
+Compare the logged workload digest across storage modes before comparing their costs.
+The history sizes describe this fixture's populations, not a production population or a shared ten-times load run.
+The history type distribution is skewed: all completed person messages belong to T-10 and T-20, while T-1's holder query sees no completed person-message history.
+All modes use that same distribution; this fixture does not claim balanced person-message history across owners.
+
+`outbox_delivery_cost_current_test` and `outbox_delivery_cost_ten_times_test` each run one history size serially with their own PostgreSQL service.
+Run the two with `bazel test` on their labels in `//packages/envoy/internal/dispatch/outbox`.
+Each root keeps the default 60-second case cap, and each part has a 60-second deadline.
+
+Each physical interval records every public table's inserts, updates, deletes, HOT and new-page updates, live/dead estimates, heap/index/total bytes and maintenance counters, with aggregate totals.
+It separates history import, bounded seed/activation, broker append/insert bridge, deterministic timestamp setup, catch-up writes and each settlement phase.
+It preserves table reloptions and reports the settings that affect WAL, insert-LSN distance, `pg_stat_wal`, checkpoint counts, autovacuum workers and other active or uninspectable clients.
+Before the initial physical check, a bounded wait lets other clients, including a previous fixture's asynchronous database drop, become idle.
+Each Before snapshot is read inside that bounded wait until the accepted snapshot sees no active or uninspectable client.
+The After snapshot still fails on an active or uninspectable client; the wait does not widen the 60-second case cap.
+WAL is a bounded server aggregate that includes background work; endpoint observations cannot exclude a client or maintenance operation that begins and ends between them.
+Use an isolated server for each selected part, retain that isolation evidence, and read checkpoint and maintenance changes with the result.
+The test server sets `full_page_writes=off`, so these WAL figures exclude full-page images.
+Table counters and dead/live rows are cumulative statistics and estimates, while relation sizes change in page-sized steps.
+One 40-event settlement interval is a fixed workload observation, with no warm/cold or sustained-throughput claim.
+
+The tracer labels calls at their production entry points and captures query and batch statements.
+Custom and generic plans run in separate fresh databases with matching history and replay the captured statements in order, committing their effects there.
+They never replay writes on the physical-measurement database.
+The replay uses named prepared statements, PostgreSQL-inferred parameter OIDs and `EXPLAIN (ANALYZE, BUFFERS, WAL, FORMAT JSON) EXECUTE`.
+It retains one plan per distinct SQL statement per entry-point label and executes repetitions in order.
+Plans include ordinary fresh, future and due retry/owner-window claims, next retry, oldest unsent, both owed reads, the combined mention-copy rule, answers position, published/unpublished recipient catch-up, append and settlement.
+Nested function and trigger statements are charged to physical intervals but do not receive independent plans from this tracer.
+An entry point outside these families needs a measurement of its own.
+
+`TestTheOwedReadsLookUpTheirOwnEventsAsHistoryGrows` holds both owed reads to one keyed lookup in `events` and in `event_delivery_state` for each owed event, over 1,000 and 10,000 published events, in both modes and under custom and generic plans.
+`TestTheOwedCursorsAvoidPublishedHistoryScans` checks the plans of the two cursors that the reads declare.
+Both run in `//packages/envoy/internal/dispatch/outbox:outbox_owed_test`.
+
+State-only settlement checks committed events' `xmin`, `ctid` and full row values, and all-table counters reject any update to `events` in a settlement phase.
+Compatibility mode directly compares all eight raw `events` mirror fields with state using `IS NOT DISTINCT FROM` after partial, release and completion settlement.
+Unchanged release and owed snapshots must leave all tables write-free and authoritative row versions unchanged in both modes.
+Repeating a completed outcome writes no row in every mode.
+The state-only idle fixture asserts no claim scan and no delivery-table write during twelve seconds at rest, counts the five-second oldest-unsent reader separately, and proves its counters with a later commit/settlement.
+It registers no metrics, so the count by destination does not run there.
+Expiry passes keep their thirty-second cadence; intent adoption is not wired by that fixture and remains a separate production periodic path.
+The idle fixture never advances its fake hold clock, so lease renewal activity and cost are unmeasured.
+`outbox/fault_resend_test.go` loses a send, its answer or the record of a batch on a real NATS server, in both modes.
+It proves that a retry stores a lost copy once and in order, that a resend after the stream's duplicate window keeps its event id and sequence, and that an event past the dead-letter threshold is still published.
+In compatibility mode it compares the eight fields of `events` with state after each fault; in state-only mode it requires each committed event row unchanged.
+`outbox/delivery_state_faults_test.go` covers failed records, takeovers and a death between acknowledgement and record in state-only mode.

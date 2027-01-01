@@ -151,6 +151,7 @@ type Outbox struct {
 	// the goroutine that runs the pass reads and writes it.
 	keptStream keptStreamRead
 	unsent     *oldestUnsent
+	backlog    *backlog
 	// keptDeliveriesPrunedAt is when the expiry pass last pruned kept_delivery_expiries
 	// (pruneKeptDeliveryExpiries), zero before its first prune. Only the goroutine that runs the
 	// pass reads and writes it.
@@ -184,6 +185,7 @@ func New(deps Deps) *Outbox {
 		standbyWake: make(chan struct{}, 1),
 		clock:       clock.Real(),
 		unsent:      newOldestUnsent(clock.Real()),
+		backlog:     newBacklog(clock.Real()),
 	}
 	if deps.Clock != nil {
 		o.clock = deps.Clock
@@ -200,6 +202,7 @@ func New(deps Deps) *Outbox {
 				}
 				return o.unsent.value()
 			})
+		o.backlog.register(deps.Metrics, o.Publishing)
 	}
 	return o
 }
@@ -692,9 +695,13 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 	defer expiries.Stop()
 	var reader sync.WaitGroup
 	defer reader.Wait()
-	reads, endReads := context.WithCancel(poolguard.ForConcurrentWorker(ctx))
+	reads, endReads := context.WithCancel(ctx)
 	defer endReads()
-	reader.Go(func() { o.unsent.readEvery(reads, cmp.Or(o.deps.UnsentReads, o.deps.Store.Pool)) })
+	unsentReads := cmp.Or(o.deps.UnsentReads, o.deps.Store.Pool)
+	reader.Go(func() { o.unsent.readEvery(poolguard.ForConcurrentWorker(reads), unsentReads) })
+	if o.deps.Metrics != nil {
+		reader.Go(func() { o.backlog.readEvery(poolguard.ForConcurrentWorker(reads), o.deps) })
+	}
 	due, expiriesDue := true, false
 	for {
 		if !o.deps.Publisher.Connected() {
@@ -931,11 +938,10 @@ func (o *Outbox) nextRetry(ctx context.Context, again bool) (time.Duration, bool
 	}
 	var micros *int64
 	if err := o.deps.Store.Pool.QueryRow(ctx, `
-		select (extract(epoch from min(next_attempt_at) - now()) * 1000000)::bigint
-		from events
-		where published_at is null
-		  and next_attempt_at is not null
-		  and (payload ->> 'pending') is distinct from 'true'
+		select (extract(epoch from (
+			select next_attempt_at from event_delivery_outstanding
+			where next_attempt_at is not null order by next_attempt_at, id limit 1
+		) - now()) * 1000000)::bigint
 	`).Scan(&micros); err != nil {
 		if ctx.Err() == nil {
 			slog.Error("dispatch outbox: read the next retry", "instance", o.instance, "error", err)

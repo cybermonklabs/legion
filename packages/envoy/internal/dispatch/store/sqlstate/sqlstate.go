@@ -34,6 +34,10 @@ func (s State) PgError() *pgconn.PgError { return s.err }
 
 func (s State) Is(codes ...string) bool { return s.code != "" && slices.Contains(codes, s.code) }
 
+func (s State) CardinalityViolation() bool {
+	return pgerrcode.IsCardinalityViolation(s.code) || strings.HasPrefix(s.code, pgerrcode.CardinalityViolation[:2])
+}
+
 func (s State) DataException() bool {
 	return pgerrcode.IsDataException(s.code) || strings.HasPrefix(s.code, pgerrcode.DataException[:2])
 }
@@ -44,6 +48,10 @@ func (s State) IntegrityConstraintViolation() bool {
 
 func (s State) TransactionRollback() bool {
 	return pgerrcode.IsTransactionRollback(s.code) || strings.HasPrefix(s.code, pgerrcode.TransactionRollback[:2])
+}
+
+func (s State) ProgramLimitExceeded() bool {
+	return pgerrcode.IsProgramLimitExceeded(s.code) || strings.HasPrefix(s.code, pgerrcode.ProgramLimitExceeded[:2])
 }
 
 func (s State) ObjectNotInPrerequisiteState() bool {
@@ -68,10 +76,6 @@ func (s State) SystemError() bool {
 
 func (s State) SyntaxErrorOrAccessRuleViolation() bool {
 	return pgerrcode.IsSyntaxErrororAccessRuleViolation(s.code) || strings.HasPrefix(s.code, pgerrcode.SyntaxErrorOrAccessRuleViolation[:2])
-}
-
-func (s State) ProgramLimitExceeded() bool {
-	return pgerrcode.IsProgramLimitExceeded(s.code) || strings.HasPrefix(s.code, pgerrcode.ProgramLimitExceeded[:2])
 }
 
 func (s State) PLpgSQLError() bool {
