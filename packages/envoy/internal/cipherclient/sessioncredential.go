@@ -113,8 +113,6 @@ func sessionEnvironment(getenv func(string) string) func(string) string {
 	}
 }
 
-// attemptBudget is the trade attempt budget, read through cfg.Getenv at the first request: the
-// constructor reads no setting.
 func (c *SessionCredential) attemptBudget() time.Duration {
 	c.attemptRead.Do(func() { c.attempt = deviceLoginTradeAttempt(c.cfg.Getenv(tradeAttemptVar)) })
 	return c.attempt
