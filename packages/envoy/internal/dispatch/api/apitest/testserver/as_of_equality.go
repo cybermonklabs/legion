@@ -451,6 +451,20 @@ var AsOfEqualityRows = []AsOfRow{
 			{Target: "/api/v2/artifacts/" + w.Removed, Removed: true},
 		}
 	}},
+	{Route: "GET /api/v2/issues/{key}/listed-artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/issues/" + w.Parent + "/listed-artifacts"
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "?include=blocks"}}
+	}, Window: apitest.WholeListWindow},
+	{Route: "GET /api/v2/projects/{key}/listed-artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		const list = "/api/v2/projects/" + apitest.AsOfProject + "/listed-artifacts"
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "?issue_specs=false&include_deleted=true"}, {Target: list + "?issue=none&slug=" + w.handbookSlug}}
+	}, Window: apitest.WholeListWindow},
+	{Route: "GET /api/v2/agents/{session_id}/listed-artifacts", Reads: asOfOne(func(w *AsOfWorld) string {
+		return "/api/v2/agents/" + apitest.AsOfAgentSession + "/listed-artifacts?slug=" + w.uploadSlug
+	})},
+	{Route: "GET /api/v2/listed-artifacts", Reads: asOfOne(func(w *AsOfWorld) string {
+		return "/api/v2/listed-artifacts?ids=" + w.notes + "," + w.handbook + "," + w.Removed
+	}), Window: apitest.WholeListWindow},
 	{Route: "GET /api/v2/issues/{key}/artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
 		list := "/api/v2/issues/" + w.Parent + "/artifacts"
 		return []apitest.AsOfRead{{Target: list}, {Target: list + "?include=blocks"}, {Target: list + "?include_deleted=true&slug=" + w.notesSlug}, {Target: list + "?limit=2&offset=1"}}
