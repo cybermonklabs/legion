@@ -25,21 +25,44 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-// RecordResult records a result, first publishing its role's session as the holder through the
-// proven daemon when the role is one of Legion's.
+// RecordResult records a result as the session of the role its body names (implementer where it
+// names none), after the proven daemon publishes that session as the role's holder. The body sent
+// names no role.
 func RecordResult(t *testing.T, daemon apitest.ProvenDaemon, issue string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
-	role, _ := body["role"].(string)
+	return RecordResultAsRole(t, daemon, issue, resultRole(body), body)
+}
+
+// RecordResultFromHolder records a result as its role's session (implementer where the body names
+// none), which must already hold the role. The body sent names no role.
+func RecordResultFromHolder(t *testing.T, handler http.Handler, issue string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	return recordResultAs(t, handler, issue, resultRole(body), body)
+}
+
+// RecordResultAsRole records body on issue as the session ses-<role>, after the proven daemon gives
+// that session role. A role outside legionclaim.Roles records as the person alice. The body names no
+// role.
+func RecordResultAsRole(t *testing.T, daemon apitest.ProvenDaemon, issue, role string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
 	if slices.Contains(legionclaim.Roles, role) {
 		HoldRole(t, daemon, issue, role, "ses-"+role)
 	}
-	return RecordResultFromHolder(t, daemon, issue, body)
+	return recordResultAs(t, daemon, issue, role, body)
 }
 
-// RecordResultFromHolder records a result as its role's session, which must already hold the role.
-func RecordResultFromHolder(t *testing.T, handler http.Handler, issue string, body map[string]any) *httptest.ResponseRecorder {
+// resultRole takes the role body names out of it, implementer where it names none.
+func resultRole(body map[string]any) string {
+	role, named := body["role"].(string)
+	if !named {
+		role = "implementer"
+	}
+	delete(body, "role")
+	return role
+}
+
+func recordResultAs(t *testing.T, handler http.Handler, issue, role string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
-	role, _ := body["role"].(string)
 	if !slices.Contains(legionclaim.Roles, role) {
 		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", body, "alice")
 	}

@@ -181,6 +181,7 @@ go_library(
         "list_answers.go",
         "live_agent.go",
         "live_agent_replay.go",
+        "live_delivery.go",
         "live_events.go",
         "live_socket.go",
         "live_socket_build.go",

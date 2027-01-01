@@ -61,7 +61,7 @@ The broker's fixture identity file and log stay in the private work directory.
 
 The driver records every result with `dispatch result` and writes every handoff with `dispatch handoff-write`, using a scratch home for each command.
 It runs those commands and the `psql` sessions through `check-states-publish-processes.ts`.
-It subscribes to `notifications.dispatch.issue.ACME-1.>`, which holds the subject the daemon's durable consumes (`notifications.dispatch.issue.>`), keeps every event it reads there, and parses the payload of every `check.state_changed` event with `CheckStateChangedEventPayloadSchema` of `packages/contracts`.
+It subscribes to `notifications.dispatch.issue.ACME.ACME-1.>`, which holds the subject the daemon's durable consumes (`notifications.dispatch.issue.>`), keeps every event it reads there, and parses the payload of every `check.state_changed` event with `CheckStateChangedEventPayloadSchema` of `packages/contracts`.
 After its cases it checks every `check.state_changed` envelope it read over the whole run, the setup's heads included: the schema reads each payload, and their `serial`s, in the order of their event ids, run 1, 2, 3 and on with no gap.
 A run that read no such envelope fails that check, having nothing to count.
 Its setup seeds the fake GitHub with `acme/app`, whose commits are the heads H1 and H2 (the record route refuses a result at a commit the repository does not hold), makes the project `ACME` with `acme/app` as its default repository, waits for the delivery intake to bind its durable, and makes the issue `ACME-1` with a Verification document holding the `before_merge` checks `k1` and `k2`, with the run's session as its tester.

@@ -14,7 +14,7 @@ Each row waits for its states on the `check.state_changed` events Dispatch appen
 
 The group's issues are filed in `acme/widgets`, and the daemon runs over the fake runtime; no agent runs.
 A run that ends is delivered whole: its `check_run`, then its workflow run's and its suite's `completed`, since Dispatch's record reads a GitHub Actions run as unread until it holds the run's suite.
-It reads each state as Dispatch's outbox publishes it on `notifications.dispatch.issue.<key>.…`, each settlement as the listener publishes it on `notifications.github.acme.widgets.pr.<n>.checks`, Dispatch's `check_states`, the CI record's bucket, and the cutoff of each CI repair pass in Dispatch's log.
+It reads each state as Dispatch's outbox publishes it on `notifications.dispatch.issue.<project>.<key>.…`, each settlement as the listener publishes it on `notifications.github.acme.widgets.pr.<n>.checks`, Dispatch's `check_states`, the CI record's bucket, and the cutoff of each CI repair pass in Dispatch's log.
 
 The stand-in logs each request's path and identifies receipt recovery and backfill by their User-Agent values `envoy-dispatch-ci-repair` and `envoy-dispatch-ci-backfill`.
 It identifies App installation lookups and token mints by the App credential, and daemon requests by the daemon's workflow token.

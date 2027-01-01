@@ -96,7 +96,7 @@ interface Seen {
 const seen: Seen[] = [];
 const seenIDs = new Set<number>();
 let copies = 0;
-const subscription = nats.subscribe(`notifications.dispatch.issue.${issue}.>`);
+const subscription = nats.subscribe(`notifications.dispatch.issue.${project}.${issue}.>`);
 void (async () => {
   for await (const message of subscription) {
     try {
@@ -192,8 +192,6 @@ async function recordResult(
     issue,
     "--check",
     check,
-    "--role",
-    "tester",
     "--verdict",
     verdict,
     "--commit",
