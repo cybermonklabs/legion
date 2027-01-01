@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // stagingProgressMatches says whether staging id still holds expected, in the transaction of its
@@ -38,9 +39,11 @@ func stagingProgressMatches(ctx context.Context, tx pgx.Tx, repo string, id uuid
 const rowLockKeyShare = "key share"
 
 // lockInFlightStaging takes the row of staging id of repo, while the staging is in flight, in tx with
-// the row lock mode, and answers whether it took it.
+// the row lock mode, and answers whether it took it. The take waits for a holder past the role's
+// default statement_timeout (store.ExecLockWaitTag): a stalled end holds the row for its whole
+// transaction.
 func lockInFlightStaging(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, mode string) (bool, error) {
-	tag, err := tx.Exec(ctx, `select from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null for `+mode, repo, id)
+	tag, err := store.ExecLockWaitTag(ctx, tx, `select from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null for `+mode, repo, id)
 	return tag.RowsAffected() > 0, err
 }
 
