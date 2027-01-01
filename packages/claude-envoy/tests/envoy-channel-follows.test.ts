@@ -262,6 +262,8 @@ function unsubscribing(
   return { directory, registry, reports, lists, options, open, isSavedAs, reported }
 }
 
+const SAVES_END_FIRST = { savesAtStopMs: 30_000 }
+
 function heldFollowSaves(configDir: string) {
   const held: PromiseWithResolvers<void>[] = []
   let isHolding = false
@@ -317,7 +319,11 @@ async function listBehindTheClaim() {
   registry.releasable(false)
   const saves = heldFollowSaves(directory)
   const nats = new FakeNats()
-  const session = await startChannelSession({ ...options(nats), hostRecords: saves.hostRecords })
+  const session = await startChannelSession({
+    ...options(nats),
+    ...SAVES_END_FIRST,
+    hostRecords: saves.hostRecords,
+  })
   const end = async () => {
     saves.open()
     await session.shutdown()
@@ -359,7 +365,10 @@ async function listMadeBeforeTheClaim() {
 
 const CHANGES = ["follow", "unfollow"] as const
 
-async function changeBehindASave(change: (typeof CHANGES)[number]) {
+async function changeBehindASave(
+  change: (typeof CHANGES)[number],
+  atStop: Partial<typeof SAVES_END_FIRST> = {},
+) {
   const directory = scratchState()
   const handoff = sessionHandoffFile(directory, 7704)
   await writeSessionHandoff(handoff, SESSION)
@@ -383,6 +392,7 @@ async function changeBehindASave(change: (typeof CHANGES)[number]) {
     handoffPid: 7704,
     heartbeatMs: 25,
     startSignal: stopping.signal,
+    ...atStop,
   })
   const stop = async (): Promise<void> => {
     stopping.abort()
@@ -424,7 +434,10 @@ test.each(
 )(
   "$change that waits behind a running save as a $end comes holds at the next start",
   async ({ change, end }) => {
-    const { saves, clear, stop, topicsAtTheNextStart } = await changeBehindASave(change)
+    const { saves, clear, stop, topicsAtTheNextStart } = await changeBehindASave(
+      change,
+      SAVES_END_FIRST,
+    )
     try {
       if (end === "/clear") await clear()
     } finally {

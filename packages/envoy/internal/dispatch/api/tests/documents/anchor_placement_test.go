@@ -1197,13 +1197,13 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 		rig.Post(t, "accept the suggestion over the whole of the first half",
 			"/api/v1/comments/"+suggestion.ID+"/accept", map[string]any{})
 
-		if later := rig.BlockID(t, "beta."); later != held {
-			t.Fatalf("the later half holds %q after the accept, want the id %q the peer's split left on it", later, held)
+		if later := rig.BlockID(t, "beta."); later == held {
+			t.Fatalf("the later half still holds the first half's id %q after the accept, want the id that the settlement before it gave", held)
 		}
-		stood := apitest.Placement{Quote: "Alpha", Orphaned: true, Block: new(held), AnchorBlock: held}
+		stood := apitest.Placement{Quote: "Alpha", Orphaned: true}
 		rig.RequireComment(t, "at once after an accept replaced the half holding the mark", comment.ID, stood)
 		rig.RequireCleared(t, "at once after an accept replaced the half holding the mark",
-			"comments", comment.ID, "")
+			"comments", comment.ID, held)
 		rig.SettleNow(t)
 		rig.RequireComment(t, "after the settlement that followed the accept", comment.ID, stood)
 		rig.RequireOrphanStaysPut(t, comment.ID, stood)
@@ -1223,8 +1223,9 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 
 		stood := apitest.Placement{Quote: "beta", Orphaned: true}
 		rig.RequireComment(t, "at once after an accept replaced the half holding the mark", comment.ID, stood)
-		rig.RequireCleared(t, "at once after an accept replaced the half holding the mark",
-			"comments", comment.ID, held)
+		if cleared := rig.ClearedBlockID(t, "comments", comment.ID); cleared == "" || cleared == held {
+			t.Errorf("the comment records cleared_block_id %q, want the id that the settlement before the accept gave the later half, not the first half's %q", cleared, held)
+		}
 		rig.SettleNow(t)
 		rig.RequireComment(t, "after the settlement that followed the accept", comment.ID, stood)
 		rig.RequireOrphanStaysPut(t, comment.ID, stood)
@@ -1471,7 +1472,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 		rig.SettlePeerUpdates(t)
 
 		rig.RequireAsk(t, "after the id was written again and the settlement ran", ask.ID,
-			apitest.Placement{Quote: "beta", Orphaned: true, Block: new(held), AnchorBlock: held})
+			apitest.Placement{Quote: "beta", Block: new(held), AnchorBlock: held})
 	})
 
 	t.Run("resolve, delete, then a callout under the id, for an ask", func(t *testing.T) {

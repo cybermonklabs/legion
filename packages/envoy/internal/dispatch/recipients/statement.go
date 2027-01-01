@@ -33,8 +33,8 @@ import (
 // The statement answers a row for each recipient it leaves out, for the caller to name: the event's
 // id, its issue ("" for an event of none), the reason, the addressee's length in bytes, and the
 // route. A session past the bound is one, with the reason of the first arm that names it and the
-// route "". An issue's route that does not parse, which the route's check at its write lets
-// through, is the other, with the reason route, the length 0 and the route itself. Every event's
+// route "". An issue's route that does not parse is the other, with the reason route, the length 0
+// and the route itself: the API refuses to store one, and only a write in SQL can. Every event's
 // statement has this one shape, since its insert is a data-modifying CTE, which runs whether or
 // not the outer select reads it. It refuses rules that leave a rule out, as Arms does.
 func Statement(event Event, rules Rules, latestEventID string, bind func(value any) string) (sql string, ok bool, err error) {

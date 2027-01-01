@@ -76,21 +76,17 @@ func (s *Server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), trees)
 	core.AttachEventTrees(events, reader)
 	reader.Resolve()
+	list := core.ScopedEvents(events)
 	if limited {
 		w.Header().Set("Cache-Control", "private, no-store")
-		core.WriteJSON(w, http.StatusOK, core.ScopedEvents(events))
-		return
-	}
-	encoded, err := core.EncodeListAnswer(core.ScopedEvents(events))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		core.WriteTreesJSON(w, r, list)
 		return
 	}
 	if atCut {
-		s.WritePastListAnswer(w, r, cut, encoded, trees)
+		s.WritePastListAnswer(w, r, cut, list, trees)
 		return
 	}
-	s.WriteListAnswer(w, kept, encoded, issueHeld)
+	s.WriteListAnswer(w, r, kept, list, issueHeld)
 }
 
 func (s *Server) eventFeedETag(who model.Actor, basis EventFeedBasis, options core.EventListOptions, sight string, trees bool) string {

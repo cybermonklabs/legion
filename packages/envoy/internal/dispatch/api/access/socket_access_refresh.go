@@ -35,6 +35,9 @@ func (s *Server) refreshSocketAccess(checks clock.Clock, before bool) (restricte
 	if s.UpgradedLiveSockets.Load() == 0 {
 		return before
 	}
+	if before {
+		s.SocketAccess.Invalidate()
+	}
 	bounded, cancel := checks.WithTimeout(s.Lifetime, socketAccessRefreshInterval)
 	defer cancel()
 	restricted, err := access.Restricts(bounded, s.Deps.Store.Pool)
@@ -44,7 +47,7 @@ func (s *Server) refreshSocketAccess(checks clock.Clock, before bool) (restricte
 		}
 		restricted = before
 	}
-	if restricted || before {
+	if restricted != before {
 		s.SocketAccess.Invalidate()
 	}
 	return restricted

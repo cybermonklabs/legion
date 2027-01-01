@@ -52,9 +52,6 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 		c.Locator == nil && c.State == supervise.StateQueued) {
 		w.agentRuns.Forgot(c.Token, !supervise.ClaimOver(&c) && c.Locator != nil && !supervise.IsGone(state))
 	}
-	if w.agentRuns != nil {
-		w.agentRuns.registered(c)
-	}
 	if stopsChildArchitect(c) {
 		w.terminal(c, architectStopped)
 	}
