@@ -34,7 +34,6 @@ type Spec struct {
 	Now      time.Time
 	Seed     uint64
 	Scale    float64
-	TenTimes bool
 	StateURL string
 }
 

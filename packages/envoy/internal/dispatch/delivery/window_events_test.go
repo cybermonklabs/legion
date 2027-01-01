@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,23 +36,32 @@ func TestAQueueMoveWhoseTimeCannotBeReadIsJournalledWithItsRecordedTime(t *testi
 	seedWindowRepository(t, ctx, pool)
 	logs := captureIntakeLogs(t)
 	fake := newFakeGitHub(t)
+	var asked atomic.Int64
 	fake.handle("POST /graphql", func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
 		http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
 	})
 	in := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	in.windowRepos = []string{deliveryRepo}
 	const row = "acme/widgets #24 added_to_merge_queue head=head-24 github: at=recorded"
-	for i, step := range []struct{ name, delivery, want string }{
-		{"an entry", "entry-1", row},
-		{"the same delivery again", "entry-1", row},
-		{"a later entry at the same head", "entry-2", row + "\n" + row},
+	for i, step := range []struct {
+		name, delivery, want string
+		again                bool
+	}{
+		{"an entry", "entry-1", row, false},
+		{"the same delivery again", "entry-1", row, true},
+		{"a later entry at the same head", "entry-2", row + "\n" + row, false},
 	} {
 		envelope := mergeGroupEnvelope(t, step.delivery, map[string]string{"kind": "pr", "action": "enqueued", "repo": deliveryRepo, "number": "24",
 			"head_sha": "head-24", "head_ref": "feature-24", "base_ref": "main", "state": "open", "draft": "false", "stack_read": "true",
 			"updated_at": "2026-01-01T00:55:00Z"})
 		envelope.Topic = contracts.GithubResourceSubject("acme", "widgets", "pr", "24")
+		before := asked.Load()
 		if failures := in.route(ctx, envelope); failures != nil {
 			t.Fatalf("%s: route returned the failures %v", step.name, failures)
+		}
+		if got := asked.Load() - before; (got == 0) != step.again {
+			t.Errorf("%s: the move asked GitHub %d times, want none only for a delivery that came before", step.name, got)
 		}
 		if got := journalRowsSince(t, ctx, pool, 0); got != step.want {
 			t.Errorf("%s: the journal holds\n%s\nwant\n%s", step.name, got, step.want)

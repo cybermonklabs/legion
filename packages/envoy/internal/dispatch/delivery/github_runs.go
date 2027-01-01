@@ -55,7 +55,6 @@ type FetchedRun struct {
 	RunID        int64
 	RunAttempt   *int
 	HeadSHA      string
-	HeadCommitAt time.Time
 	StartedAt    time.Time
 	RunStartedAt *time.Time
 	CreatedAt    time.Time
@@ -127,9 +126,6 @@ type workflowRunItem struct {
 	PullRequests []struct {
 		Number int `json:"number"`
 	} `json:"pull_requests"`
-	HeadCommit *struct {
-		Timestamp time.Time `json:"timestamp"`
-	} `json:"head_commit"`
 	Actor *struct {
 		Login string `json:"login"`
 	} `json:"actor"`
@@ -164,11 +160,6 @@ func fetchedRunFromItem(item workflowRunItem) FetchedRun {
 	}
 	if item.Actor != nil {
 		run.Actor = item.Actor.Login
-	}
-	if item.HeadCommit != nil {
-		run.HeadCommitAt = item.HeadCommit.Timestamp
-	} else {
-		run.HeadCommitAt = item.CreatedAt
 	}
 	if item.RunStartedAt != nil {
 		run.StartedAt = *item.RunStartedAt

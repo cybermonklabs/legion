@@ -239,11 +239,3 @@ func deployPointerDisagreements(ctx context.Context, q store.Queryer) ([]DeployP
 	}
 	return disagree, pairs, rows.Err()
 }
-
-func scanCurrent(row pgx.Row) (model.Deploy, error) {
-	deploy, err := scanDeploy(row)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return model.Deploy{}, nil
-	}
-	return deploy, err
-}

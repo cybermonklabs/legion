@@ -51,8 +51,6 @@ func patchHubIssue(t *testing.T, handler http.Handler, key string, patch map[str
 	apitest.ChangeIssue(t, handler, key, patch, "alice")
 }
 
-// passAnnouncedQuiet announces new Legion state of project, as the Legion intake does, and moves the
-// clock a quiet past the mark that the announcement leaves on the project's board.
 func passAnnouncedQuiet(t *testing.T, rig *testserver.HubRig, project string) {
 	t.Helper()
 	due := rig.Clock.Now().Add(core.ViewQuietForTest)
@@ -739,9 +737,7 @@ func TestAnOpenLegionBoardFollowsAParentWithNoCard(t *testing.T) {
 			if tree := treeOfChild(held); tree != second {
 				t.Errorf("after the move the open board holds the card of %s in the tree of %s, want %s", child, tree, second)
 			}
-			if n := rig.Count(start, func(note core.DeliveryHubNoteForTest) bool {
-				return testserver.NoteIs("notified")(note) && core.DeliveryHubNoteChannelForTest(&note) == legion.StateChannel
-			}); n != 0 {
+			if n := rig.Count(start, heardLegionState); n != 0 {
 				t.Errorf("the hub heard %d notices of the Legion intake, want the event alone to move the board", n)
 			}
 			var events, facts int
@@ -778,9 +774,7 @@ func TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnceUntilOneIsNamed(t *testi
 	// and the recompute would then wait for a move that never comes.
 	start = rig.Mark()
 	apitest.NameLegionDaemon(t, rig.Handler, "HUB", "http://legion-hub.invalid:13370")
-	rig.WaitFor(t, start, "the hub to hear that a daemon was named", func(note core.DeliveryHubNoteForTest) bool {
-		return testserver.NoteIs("notified")(note) && core.DeliveryHubNoteChannelForTest(&note) == legion.StateChannel
-	})
+	rig.WaitFor(t, start, "the hub to hear that a daemon was named", heardLegionState)
 	rig.PassQuiet(t)
 	snapshot := conn.Snapshot(t, "b")
 	apitest.RequireSameBody(t, "the first snapshot once configured", snapshot.Body, testserver.FreshViewBody(t, rig.Handler, core.LegionBoardViewForTest, snapshot.Body))

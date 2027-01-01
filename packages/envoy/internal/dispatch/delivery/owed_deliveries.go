@@ -128,11 +128,16 @@ func (r *Reconcile) replayOwedPullHeads(ctx context.Context, now time.Time) erro
 }
 
 func (r *Reconcile) replayOwedDeliveries(ctx context.Context, now time.Time) error {
+	others := slices.DeleteFunc(slices.Collect(maps.Keys(keptKinds)), func(kind string) bool { return kind == "pr" })
+	return errors.Join(r.replayOwedKinds(ctx, now, others), r.replayOwedKinds(ctx, now, []string{"pr"}))
+}
+
+func (r *Reconcile) replayOwedKinds(ctx context.Context, now time.Time, kinds []string) error {
 	rows, err := r.pool.Query(ctx, `
 		select delivery_guid, kind, payload, attempts, received_at from delivery_owed_envelopes
 		where owed_since >= $1 and next_attempt_at <= $2 and kind = any($4)
 		order by next_attempt_at, owed_since, delivery_guid limit $3`,
-		now.Add(-owedEnvelopeLifetime), now, owedDeliveryBatch, slices.Collect(maps.Keys(keptKinds)))
+		now.Add(-owedEnvelopeLifetime), now, owedDeliveryBatch, kinds)
 	if err != nil {
 		return err
 	}

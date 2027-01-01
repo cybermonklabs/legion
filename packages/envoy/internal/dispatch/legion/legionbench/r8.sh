@@ -58,7 +58,7 @@ case "$profile" in
 esac
 status=0
 mark "r8.sh: source $source_dir at $(git -C "$source_dir" rev-parse HEAD), main $R8_MAIN, head $R8_HEAD, scale ${R8_SCALE:-1}, now $now, profile $profile, node ${NODE_NAME:-unknown}"
-echo "RESULT r8 main=$R8_MAIN head=$R8_HEAD node=${NODE_NAME:-unknown} scale=${R8_SCALE:-1} rate=${R8_RATE:-0.26} duration=${R8_DURATION:-10m} cards=1000 ten_times=1 profile=$profile"
+echo "RESULT r8 main=$R8_MAIN head=$R8_HEAD node=${NODE_NAME:-unknown} scale=${R8_SCALE:-1} rate=${R8_RATE:-0.26} duration=${R8_DURATION:-10m} cards=1000 profile=$profile"
 
 pids=()
 cleanup() {
@@ -207,7 +207,7 @@ arm_steps() {
   stop_pid "$server_pid"
   server_pid=""
   mark "migrated $db by $name's server"
-  "$work/bin/legionbench" load -database "$url&statement_timeout=0" -state-url "http://127.0.0.1:$standin_port" -ten-times \
+  "$work/bin/legionbench" load -database "$url&statement_timeout=0" -state-url "http://127.0.0.1:$standin_port" \
     -scale "${R8_SCALE:-1}" -seed "${R8_SEED:-5577}" -now "$now" || return 1
   psql "$url" -Atc "select 'RESULT r8 arm=$name size database=' || pg_size_pretty(pg_database_size(current_database()))"
   "$work/bin/legionbench" standin -database "$url" -listen "127.0.0.1:$standin_port" >"$work/standin-$name.log" 2>&1 &

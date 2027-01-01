@@ -118,9 +118,6 @@ func TestListWorkflowEventRunsMapsRunShapes(t *testing.T) {
 	if one.RunID != 1 || one.HeadSHA != "sha1" || one.URL != "https://github.com/acme/widgets/actions/runs/1" {
 		t.Fatalf("run 1 = %+v", one)
 	}
-	if !one.HeadCommitAt.Equal(*ptrTime("2023-12-31T23:55:00Z")) {
-		t.Fatalf("run 1 HeadCommitAt = %v", one.HeadCommitAt)
-	}
 	if !one.StartedAt.Equal(*ptrTime("2024-01-01T00:00:00Z")) {
 		t.Fatalf("run 1 StartedAt = %v", one.StartedAt)
 	}

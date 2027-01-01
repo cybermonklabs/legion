@@ -206,6 +206,50 @@ func TestAPassWhoseReplayFailsNamesTheStep(t *testing.T) {
 	}
 }
 
+func TestAFullBatchOfOneKindLeavesTheLaterKindsTheirPlaces(t *testing.T) {
+	t.Parallel()
+	for _, batch := range []struct {
+		name, kind, subject string
+		later               func(t *testing.T, pool *store.Pool)
+	}{
+		{"older heads, then a push and a settlement", "pr", "notifications.github.acme.widgets.pr.42", func(t *testing.T, pool *store.Pool) {
+			oweEventCase(t, pool, "push that deletes a branch", firstEventNumber)
+			oweEventCase(t, pool, "settlement of an open pull request", firstEventNumber+1)
+		}},
+		{"older pushes, then a merge", "push", "notifications.github.acme.widgets.push.main", func(t *testing.T, pool *store.Pool) {
+			merge := withTestIDs(deployMergePayload(42), deliveryRepo, 42)
+			merge["head_repo"] = deliveryRepo
+			payload, err := json.Marshal(merge)
+			if err != nil {
+				t.Fatal(err)
+			}
+			oweEnvelope(t, t.Context(), pool, "a merge", "notifications.github.acme.widgets.pr.42", string(payload), "the database was away")
+		}},
+	} {
+		t.Run(batch.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			if _, err := pool.Exec(ctx, `
+				insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action, owed_since, next_attempt_at)
+					select 'older-' || n, $2, jsonb_build_object('kind', $3::text), $3, 'older', now() - interval '1 hour', now() - interval '1 hour'
+					from generate_series(1, $1::integer + 1) n`, owedDeliveryBatch, batch.subject, batch.kind); err != nil {
+				t.Fatal(err)
+			}
+			batch.later(t, pool)
+			fake := newFakeGitHub(t)
+			fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, []any{}) })
+			NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
+
+			if older := count(t, ctx, pool, `select count(*) from delivery_owed_envelopes where delivery_guid like 'older-%'`); older != 1 {
+				t.Fatalf("the pass left %d older events, want 1: the test does not fill a batch", older)
+			}
+			if later := count(t, ctx, pool, `select count(*) from delivery_owed_envelopes where delivery_guid not like 'older-%'`); later != 0 {
+				t.Errorf("the pass left %d later events of the other kinds behind a full batch, want none", later)
+			}
+		})
+	}
+}
+
 func TestMoreKeptHeadsThanABatchEachGetTheirTurn(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
