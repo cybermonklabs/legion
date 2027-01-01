@@ -1485,6 +1485,52 @@ test("a person's unsubscribe that Envoy has not answered as the session moves to
   expect(atListener.join("\n")).toContain(ISSUE_MESSAGE_TOPIC)
 })
 
+test.each(
+  CARD_PATHS,
+)("a person's unsubscribe from before a follow leaves the topic where Envoy has refused its other spelling since, on $path", async ({
+  path,
+  give,
+  shown,
+}) => {
+  const run = await startNative()
+  await tool(run, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+  const topics = issueTopicsOf(run)
+  const answered = run.envoy.library.changes.splice(0).map(({ id }) => id)
+  await run.envoy.library.save({ answered, list: { topics, leavesOut: [], at: LISTED_AT } })
+  await tool(run, "envoy_subscribe", { topics: [FULL_ISSUE_TOPIC] })
+  expect(issueTopicsOf(run)).toHaveLength(2 * topics.length)
+  await refusesWhatItWasAsked(run)
+  await tool(run, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+  expect(issueTopicsOf(run)).toEqual(topics)
+
+  if (path === "the relay") {
+    await run.envoy.moveToRelay()
+    await relayOpens(run.envoy)
+  }
+  expect(await give(run, removalNotice([ISSUE_TOPIC], Date.now() - 60_000))()).toBe(shown)
+  expect(issueTopicsOf(run)).toEqual(topics)
+})
+
+test("a person's unsubscribe from before a follow on the relay leaves the topic where Envoy has refused its other spelling to another process since", async () => {
+  const first = await startNative()
+  const second = await startSession({ envoy: new StandInEnvoy("legacy"), machine: first.machine })
+  await relayOpens(second.envoy)
+  await tool(second, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+  const topics = issueTopicsOf(second)
+  await tool(first, "envoy_subscribe", { topics: [FULL_ISSUE_TOPIC] })
+  await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+  expect(issueTopicsOf(second)).toHaveLength(2 * topics.length)
+  await refusesWhatItWasAsked(first)
+  await tool(second, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
+  expect(issueTopicsOf(second)).toEqual(topics)
+
+  const reply = "_INBOX.removal"
+  const raw = removalNotice([ISSUE_TOPIC], Date.now() - 60_000)
+  second.envoy.relay.emitRelay(SESSION, { subject: legacyAgentSubject(SESSION), seq: 1, raw, reply })
+  expect(await second.envoy.relay.settled(reply)).toBe("done")
+  expect(issueTopicsOf(second)).toEqual(topics)
+})
+
 test("a session that a resume leaves stays at Envoy, and the next one takes its role and replaces none", async () => {
   const run = await startNative()
   const { envoy, process } = run

@@ -332,8 +332,8 @@ func judgeStored(reader Reader, private PrivateList, copied Copy, origin sight) 
 	}
 	var event *eventFacts
 	if text.Event != nil {
+		text.SourceProjects = copied.SourceProjects
 		event = &eventFacts{owner: text.Owner, undelivered: text.UndeliveredProjects(frameprojects.Reader{Session: reader.Session, Replaced: reader.Replaced}), cut: func(by frameprojects.Reader) ([]byte, bool, error) {
-			by.SourceProjects = copied.SourceProjects
 			shown, err := copyrules.Cut(text, by)
 			if shown == nil {
 				return text.Data, false, err

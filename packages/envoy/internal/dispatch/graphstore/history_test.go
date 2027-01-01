@@ -200,7 +200,6 @@ func TestATupleWithoutAWriterAnswersTheActorOfItsEvent(t *testing.T) {
 	database := storetest.Open(t)
 	pool := database.Pool
 	for _, statement := range []string{
-		`alter table graph_tuples alter column who drop not null`,
 		`insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice'), ('OTHER', 'Other', 'alice')`,
 		`alter table events enable row level security`,
 		`create policy seen_projects on events for select to dispatch_app
@@ -319,7 +318,7 @@ func writeStep(t *testing.T, ctx context.Context, pool *store.Pool, nodeKind, no
 func readTupleLog(t *testing.T, ctx context.Context, pool *store.Pool) []loggedTuple {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
-		select seq, from_kind, from_id, kind, to_kind, to_id, at, who::text, source_event, legacy_source_seq, asserted
+		select seq, from_kind, from_id, kind, to_kind, to_id, at, coalesce(who::text, ''), source_event, legacy_source_seq, asserted
 		from graph_tuples order by seq`)
 	if err != nil {
 		t.Fatalf("read the tuple log: %v", err)
