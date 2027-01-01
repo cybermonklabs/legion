@@ -1777,33 +1777,40 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
   });
 
   const ISSUE = "notifications.dispatch.issue.INFRA.INFRA-81";
+  const AGENTS_UNFOLLOW = "the agent's unfollow of the wide form";
 
   test.each(
     [
-      ["", ISSUE],
-      [" of the wide form", `${ISSUE}.>`],
-    ].flatMap(([form, held]) =>
-      (["is stopped", "goes with its session", "runs"] as const).map(
-        (end) => [form, end, held] as [string, typeof end, string]
-      )
+      ["a person's request", ISSUE],
+      ["a person's request of the wide form", `${ISSUE}.>`],
+      [AGENTS_UNFOLLOW, `${ISSUE}.>`],
+    ].flatMap(([what, held]) =>
+      (
+        [
+          "is stopped",
+          "goes with its session",
+          "goes with its session as it registers",
+          "goes at the stop",
+          "dies with the process",
+          "runs",
+        ] as const
+      ).map((end) => [what, end, held] as [string, typeof end, string])
     )
   )(
-    "a person's request%s ends a topic, though a newer follow of it waits, which then %s",
-    async (form, end, held) => {
-      const sessionID = `ses_rows_relied_${form.length}_${end.length}`;
+    "%s ends a topic, though a newer follow of it waits, which then %s",
+    async (what, end, held) => {
+      const sessionID = `ses_rows_relied_${what.length}_${end.length}`;
       const listener = createListenerModel();
       const processes = useSimProcesses(listener, entry, { seed: 171 });
       const { scheduler } = processes;
       const entries: unknown[] = [];
-      const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
-        sessionID,
-        entries,
-      });
+      const saved = { sessionID, entries };
+      let host = await opened(processes, processes.start("p1", { offset: 1_000 }), saved);
       try {
         await acted(scheduler, host, "follow", () =>
           host.tool("envoy_subscribe", { topics: [held] })
         );
-        const opening = listener.holdNext(
+        let opening = listener.holdNext(
           ({ op, topics }) => op === "subscribe" && topics.includes(FIRST),
           "before-apply"
         );
@@ -1815,40 +1822,114 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
         const { pending: newer } = await act(scheduler, host, "newer-follow", () =>
           host.tool("envoy_subscribe", { topics: [FIRST, ISSUE] }, stop.signal)
         );
-        await scheduler.inject("p1:request", () =>
-          dispatchRemoval(host, "rows-relied", 9, askedAt, [held])
-        );
-        await takeFrame(scheduler, host);
+        let unfollowing: Promise<unknown> | undefined;
+        if (what === AGENTS_UNFOLLOW) {
+          ({ pending: unfollowing } = await act(scheduler, host, "unfollow", () =>
+            host.tool("envoy_unsubscribe", { topics: [held] })
+          ));
+        } else {
+          await scheduler.inject("p1:request", () =>
+            dispatchRemoval(host, "rows-relied", 9, askedAt, [held])
+          );
+          await takeFrame(scheduler, host);
+        }
         const followed = await scheduler.settled("the followed topics", host.followed());
         if (end === "is stopped") stop.abort(new Error("stopped by the person"));
-        let leaving: Promise<unknown> = Promise.resolve();
-        if (end === "goes with its session") {
-          ({ pending: leaving } = await act(scheduler, host, "leave", () =>
-            host.visit(`${sessionID}_other`, "new")
-          ));
+        if (end === "goes with its session as it registers") {
+          const registering = listener.holdNext(
+            ({ op, topics }) => op === "subscribe" && topics.includes(FIRST),
+            "before-apply"
+          );
+          opening.release();
+          await scheduler.settled("the newer follow's registration", registering.reached);
+          opening = registering;
         }
-        opening.release();
-        await scheduler.settled("p1's calls", Promise.allSettled([first, leaving]));
-        const { details } = await scheduler.settled("the newer follow", newer);
-        if (end === "goes with its session") {
+        const move = () => host.visit(`${sessionID}_other`, "new");
+        const leave = {
+          "goes with its session": move,
+          "goes with its session as it registers": move,
+          "goes at the stop": host.shutdown,
+          "dies with the process": undefined,
+          "is stopped": undefined,
+          runs: undefined,
+        }[end];
+        const leaving = leave && (await act(scheduler, host, "leave", leave)).pending;
+        let added: unknown;
+        if (end === "dies with the process") processes.kill(host.process);
+        else {
+          opening.release();
+          await scheduler.settled("p1's calls", Promise.allSettled([first, unfollowing, leaving]));
+          ({ added } = (await scheduler.settled("the newer follow", newer)).details);
+        }
+        if (leave === move) {
           await acted(scheduler, host, "return", () => host.visit(sessionID, "resume"));
+        }
+        if (end === "goes at the stop" || end === "dies with the process") {
+          host = await opened(processes, processes.start("p2", { offset: 2_000 }), saved);
         }
         const after = await seenOf(processes, listener, host, entries, [ISSUE, `${ISSUE}.>`]);
 
         expect({
           whileItWaits: followed.includes(ISSUE),
-          added: details.added,
+          added,
           after,
         }).toEqual({
-          whileItWaits: false,
-          added: { "is stopped": undefined, "goes with its session": [], runs: [ISSUE] }[end],
+          whileItWaits: what === AGENTS_UNFOLLOW,
+          added: {
+            "is stopped": undefined,
+            "goes with its session": [],
+            "goes with its session as it registers": [],
+            "goes at the stop": undefined,
+            "dies with the process": undefined,
+            runs: what === AGENTS_UNFOLLOW ? [] : [ISSUE],
+          }[end],
           after: { [ISSUE]: end === "runs" ? STAYS : GONE, [`${ISSUE}.>`]: GONE },
         });
       } finally {
-        await scheduler.settled("p1's shutdown", host.shutdown());
+        await scheduler.settled("the last shutdown", host.shutdown());
       }
     }
   );
+
+  test("a fork does not take along a topic that an unfollow left to a follow which still waited", async () => {
+    const sessionID = "ses_rows_left_to_a_fork";
+    const fork = `${sessionID}_fork`;
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 172 });
+    const { scheduler } = processes;
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries: [],
+    });
+    await acted(scheduler, host, "follow", () =>
+      host.tool("envoy_subscribe", { topics: [WIDE, FIRST] })
+    );
+    const opening = listener.holdNext(({ op }) => op === "subscribe", "before-apply");
+    const { pending: first } = await subscribe(scheduler, host, "first", [FIRST]);
+    await opening.reached;
+    const { pending: named } = await subscribe(scheduler, host, "named", [FIRST, TOPIC]);
+    const { pending: unfollowing } = await act(scheduler, host, "unfollow", () =>
+      host.tool("envoy_unsubscribe", { topics: [WIDE] })
+    );
+    const { pending: forking } = await act(scheduler, host, "fork", () => host.visit(fork, "fork"));
+    opening.release();
+    await scheduler.settled("p1's calls", Promise.allSettled([first, named, unfollowing, forking]));
+    try {
+      const followed = await scheduler.settled("the fork's topics", host.followed());
+      expect(
+        [FIRST, TOPIC, WIDE].map((topic) => [
+          followed.includes(topic),
+          registered(listener, fork, topic),
+        ])
+      ).toEqual([
+        [true, true],
+        [false, false],
+        [false, false],
+      ]);
+    } finally {
+      await onItsClock(scheduler, host, "stop", host.shutdown());
+    }
+  });
 
   test("a removal that the listener confirmed leaves no debt, though a newer follow waited then and was unfollowed before its turn", async () => {
     const sessionID = "ses_rows_paid_debt";

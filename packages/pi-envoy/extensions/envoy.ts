@@ -5391,13 +5391,15 @@ function installDelivery(
   };
   const undoPendingFollows = (): void => {
     const notices = new Set(later.registrationState.pluginRoleSubjects());
-    for (const pending of pendingFollows) {
-      for (const subject of [...pending.subjects, ...pending.claimed]) {
-        followed.unask(subject);
-        if (notices.has(subject)) later.registrationState.releaseNotice(subject);
-        else if (later.roleTopicFollows.has(subject)) later.roleTopicFollows.releaseOwn(subject);
-        else dropFollow(subject);
-      }
+    const undone = [...pendingFollows].flatMap(({ subjects, claimed }) => [
+      ...subjects,
+      ...claimed,
+    ]);
+    for (const subject of [...undone, ...topicTurns.leftToWaiting()]) {
+      followed.unask(subject);
+      if (notices.has(subject)) later.registrationState.releaseNotice(subject);
+      else if (later.roleTopicFollows.has(subject)) later.roleTopicFollows.releaseOwn(subject);
+      else dropFollow(subject);
     }
     pendingFollows.clear();
   };
@@ -5490,8 +5492,11 @@ function installDelivery(
 
   const followedSubjects = (): string[] => {
     if (vars.sessionID === "") return [];
-    return replayFollowedSubjects(legacyAgentSubject(vars.sessionID), followed, (subject) =>
-      later.registrationState.isRoleBound(subject)
+    const leftToWaiting = new Set(topicTurns.leftToWaiting());
+    return replayFollowedSubjects(
+      legacyAgentSubject(vars.sessionID),
+      followed,
+      (subject) => leftToWaiting.has(subject) || later.registrationState.isRoleBound(subject)
     );
   };
 
@@ -11225,9 +11230,11 @@ function installEnvoyToolExecute(
             const pending: PendingFollow = { visit, subjects: new Set(), claimed: new Set() };
             const overtaken = requested.filter(waiting.isOvertaken);
             const following = requested.filter((topic) => !overtaken.includes(topic));
+            const leftToWaiting = new Set(topicTurns.leftToWaiting());
             for (const topic of following) {
-              if (followAnew(topic, askedAt)) pending.subjects.add(topic);
-              else followedBefore.add(topic);
+              const isNew = followAnew(topic, askedAt);
+              if (!isNew) followedBefore.add(topic);
+              if (isNew || leftToWaiting.has(topic)) pending.subjects.add(topic);
               for (const subject of roleTopicFollows.claimOwn(topic)) pending.claimed.add(subject);
               for (const subject of registrationState.claimNotices(topic)) {
                 pending.claimed.add(subject);
@@ -11275,7 +11282,11 @@ function installEnvoyToolExecute(
             () => refusedFollows.during(subscribe),
             undefined,
             saves
-          ).finally(waiting.end);
+          ).finally(() => {
+            const topics = waiting.end();
+            if (topics.length === 0 || registrations.visit() !== visit) return;
+            void execute(EnvoyToolOperation.unsubscribe, { topics }, context, undefined);
+          });
         }
         case EnvoyToolOperation.unsubscribe: {
           refuseFollow("envoy_unsubscribe");
@@ -11297,16 +11308,14 @@ function installEnvoyToolExecute(
             named === undefined
               ? [...new Set([...followed, ...savedWhileOpening(), ...topicTurns.awaited()])]
               : removalTopics(named);
-          const ended =
-            named === undefined
-              ? candidates
-              : followed
-                  .endedBy(named)
-                  .filter((topic) =>
-                    endedTopics(named, topicTurns.isAwaitedByName).includes(topic)
-                  );
+          const mayEnd = new Set(
+            named === undefined ? candidates : endedTopics(named, topicTurns.isAwaitedByName)
+          );
+          const unasked = named === undefined ? candidates : followed.endedBy(named);
+          const ended = unasked.filter((topic) => mayEnd.has(topic));
           const ending = ended.filter((subject) => subject !== inbox);
           const turn = topicTurns.remove(ending);
+          topicTurns.leaveToWaiting(unasked.filter((topic) => !mayEnd.has(topic)));
           return await inTopicTurns(
             candidates,
             async () => {

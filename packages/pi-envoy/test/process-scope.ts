@@ -207,7 +207,7 @@ export interface PiHost {
   ) => Promise<ToolResult>;
   readonly followed: () => Promise<readonly string[]>;
   readonly session: () => string;
-  readonly visit: (sessionID: string, reason: "new" | "resume") => Promise<unknown>;
+  readonly visit: (sessionID: string, reason: "new" | "resume" | "fork") => Promise<unknown>;
   readonly shutdown: () => Promise<unknown>;
 }
 

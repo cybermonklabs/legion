@@ -1270,8 +1270,11 @@ describe("a role's hand-back", () => {
     clientInstanceID: "process-1",
     holderEpochs: { "CORE.reviewer": 7 },
   };
-  const answered = (status: number) =>
-    new EnvoyApiError({ method: "POST", url: "http://listener/v1", status, responseBody: "" });
+  const answered = (status: number, afterUnanswered = false) =>
+    new EnvoyApiError(
+      { method: "POST", url: "http://listener/v1", status, responseBody: "" },
+      { afterUnanswered }
+    );
   const timedOut = () => new EnvoyUnansweredError("the listener did not answer");
 
   function listener(...answers: (Error | undefined)[]) {
@@ -1309,6 +1312,11 @@ describe("a role's hand-back", () => {
   test.each([
     ["no answer", timedOut()],
     ["a 503", answered(503)],
+    ["a 408", answered(408)],
+    ["a 401", answered(401)],
+    ["a 429", answered(429)],
+    ["a 429 after a try without an answer", answered(429, true)],
+    ["a refusal after a try without an answer", answered(400, true)],
     ["a call that was not sent", new EnvoyNoAnswerError("it waited past its deadline")],
   ])(
     "whose repeat meets %s stays owed, and the claim that waits for it did not land",
@@ -1429,6 +1437,36 @@ describe("a follow that waits for its answer", () => {
     expect([ISSUE, OTHER_ISSUE, TOPIC].map(turns.isAwaitedByName)).toEqual([true, true, false]);
     turns.remove([ISSUE]);
     expect(turns.isAwaitedByName(OTHER_ISSUE)).toBe(false);
+  });
+
+  test("gives a topic back that an unfollow left to it, unless it was carried out or the topic was unfollowed since", () => {
+    const turns = createTopicTurns();
+    const endAfter = (change: () => void) => {
+      const waiting = turns.wait([ISSUE], 1);
+      turns.leaveToWaiting([ISSUE]);
+      expect(turns.leftToWaiting()).toEqual([ISSUE]);
+      change();
+      const left = turns.leftToWaiting();
+      expect(waiting.end()).toEqual(left);
+      return left;
+    };
+    expect(endAfter(() => undefined)).toEqual([ISSUE]);
+    expect(endAfter(() => turns.follow([OTHER_ISSUE]))).toEqual([]);
+    expect(endAfter(() => turns.remove([ISSUE]))).toEqual([]);
+  });
+
+  test("hands a topic that was left to it on to another one of its session that names the topic, also a later one", () => {
+    const turns = createTopicTurns();
+    turns.moveTo("ses_a", true);
+    const first = turns.wait([ISSUE], 1);
+    const wide = turns.wait([TOPIC], 1);
+    turns.leaveToWaiting([ISSUE]);
+    const later = turns.wait([OTHER_ISSUE], 2);
+    expect([wide.end(), first.end()]).toEqual([[], []]);
+    turns.moveTo("ses_b", false);
+    const elsewhere = turns.wait([ISSUE], 3);
+    expect(turns.leftToWaiting()).toEqual([]);
+    expect([later.end(), elsewhere.end()]).toEqual([[ISSUE], []]);
   });
 
   test("stands over a removal of the wide form only where it names the topic itself, in either spelling", () => {

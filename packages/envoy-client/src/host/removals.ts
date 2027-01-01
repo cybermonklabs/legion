@@ -72,7 +72,7 @@ export interface RemovalHost {
 
 export interface WaitingFollow {
   isOvertaken(topic: string): boolean;
-  end(): void;
+  end(): readonly string[];
 }
 
 export interface WaitingRemoval {
@@ -100,6 +100,8 @@ export interface TopicTurns {
   awaited(): readonly string[];
   isAwaited(topic: string): boolean;
   isAwaitedByName(topic: string): boolean;
+  leaveToWaiting(topics: readonly string[]): void;
+  leftToWaiting(): readonly string[];
   returned(row: readonly string[]): Pick<OwnRemoval, "topics" | "turn">;
 }
 
@@ -174,6 +176,7 @@ interface AskedFollow {
   readonly turn: number;
   readonly turns: Map<string, number>;
   readonly at: number;
+  readonly keeps: Map<string, number>;
 }
 
 type Spares = (follow: AskedFollow, interest: string) => boolean;
@@ -217,8 +220,17 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
     [...waiting].filter(({ turns }) => turns.has(interestOf(topic)));
   const turnFor = ({ turn, turns }: AskedFollow, topic: string): number =>
     turns.get(interestOf(topic)) ?? turn;
-  const standing = (topic: string): readonly AskedFollow[] =>
-    waitingFor(topic).filter((follow) => turnFor(follow, topic) >= wishFor(topic).removed);
+  const standing = (topic: string, session = open): readonly AskedFollow[] =>
+    waitingFor(topic, session).filter(
+      (follow) => turnFor(follow, topic) >= wishFor(topic, session).removed
+    );
+  const standingByName = (topic: string, session = open): readonly AskedFollow[] =>
+    standing(topic, session).filter(({ names }) => names.includes(interestOf(topic)));
+  const keptBy = ({ keeps }: AskedFollow, session = open): readonly string[] =>
+    [...keeps].flatMap(([topic, asked]) => {
+      const { followed, removed } = wishFor(topic, session);
+      return Math.max(followed, removed) > asked ? [] : [topic];
+    });
   const sparedBy = ({ named, askedAt = Number.POSITIVE_INFINITY }: AskedUnfollow): Spares => {
     const names = new Set(named.map(interestOf));
     return (follow, interest) =>
@@ -279,6 +291,7 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
         turn,
         turns: new Map(topics.map((topic) => [interestOf(topic), turn])),
         at,
+        keeps: new Map(),
       };
       const session = open;
       session.waiting.add(asked);
@@ -291,7 +304,14 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
               removal.interests.has(interestOf(topic)) &&
               !removal.spares(asked, interestOf(topic))
           ),
-        end: () => session.waiting.delete(asked),
+        end() {
+          session.waiting.delete(asked);
+          return keptBy(asked, session).filter((topic) => {
+            const heirs = standingByName(topic, session);
+            for (const { keeps } of heirs) keeps.set(topic, turn);
+            return heirs.length === 0;
+          });
+        },
       };
     },
     waitToRemove(topics, unfollow = { named: topics }) {
@@ -329,8 +349,13 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
     },
     awaited: () => [...open.waiting].flatMap(({ topics }) => topics).filter(isAwaited),
     isAwaited,
-    isAwaitedByName: (topic) =>
-      standing(topic).some(({ names }) => names.includes(interestOf(topic))),
+    isAwaitedByName: (topic) => standingByName(topic).length > 0,
+    leaveToWaiting(topics) {
+      for (const topic of topics) {
+        for (const { keeps } of standingByName(topic)) keeps.set(topic, turn);
+      }
+    },
+    leftToWaiting: () => [...open.waiting].flatMap((follow) => keptBy(follow)),
     returned(row) {
       const { lateCallsUntil } = open;
       const left = new Set<string>();
@@ -423,7 +448,7 @@ export function createRoleHandBacks(
       await send(handBack);
     } catch (error) {
       if (error instanceof EnvoyStoppingError) throw error;
-      if (!(error instanceof EnvoyApiError) || error.details.status >= 500) {
+      if (unfollowRefusal(error) === "unanswered" || roleClaimMayLand(error)) {
         throw new EnvoyUnreachedError(
           `role ${handBack.role} was not asked for: session ${handBack.sessionID} gave it back before, and the listener has not answered that: ${messageFor(error)}`
         );
