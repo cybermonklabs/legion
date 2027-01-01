@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -30,10 +33,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/natslayout"
 )
-
-var storeWords = natslayout.StoreAccountWords()
 
 func grantedHub(t *testing.T) (server *testnats.Server, adminURL, dispatchURL, besideURL, listenerURL string) {
 	t.Helper()
@@ -321,14 +321,14 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 					}
 				}},
 				{name: "a registration", ask: func(name string) {
-					_, refusal, unlock := l.deps.consumers.consumerFor(ctx, l.deps, listenerwire.SubscribeRequest{
+					_, refused, unlock := l.deps.consumers.consumerFor(ctx, l.deps, listenerwire.SubscribeRequest{
 						SessionID: prefix + "registered", SelfSubscribed: true,
 						Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "e"},
 					}, nil, false, nil)
 					unlock()
-					if refusal == nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedNoGrant {
-						t.Errorf("%s was answered %+v; want 503 %s, as under a refusal", name, refusal, refusedNoGrant)
-					} else if refusal.filtered {
+					if refused == nil || refused.status != http.StatusServiceUnavailable || refused.Reason != refusal.NoGrant {
+						t.Errorf("%s was answered %+v; want 503 %s, as under a refusal", name, refused, refusal.NoGrant)
+					} else if refused.filtered {
 						t.Errorf("%s left a filter for the registration's settle to judge; want none, as under a refusal", name)
 					}
 				}},
@@ -570,16 +570,23 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 
 	for i, walker := range []struct {
 		name  string
+		kind  string
 		walks bool
 		cfg   config.Service
 	}{
-		{"beside envoy-dispatch, as a " + natsgrant.KindDispatch, false, config.Service{MachineID: besideDispatchMachine, NATSURLs: []string{dispatchURL}, NoSessionConsumerGrant: true}},
-		{"beside envoy-dispatch, as a " + natsgrant.KindDispatchListener, false, config.Service{MachineID: besideDispatchMachine, NATSURLs: []string{ownKindURL}, NoSessionConsumerGrant: true}},
-		{"under a shared listener's grant", true, config.Service{MachineID: grantedListenerMachine, NATSURLs: []string{grantedListenerURL}}},
+		{"beside envoy-dispatch, as a " + natsgrant.KindDispatch, natsgrant.KindDispatch, false, config.Service{MachineID: besideDispatchMachine, NoSessionConsumerGrant: true}},
+		{"beside envoy-dispatch, as a " + natsgrant.KindDispatchListener, natsgrant.KindDispatchListener, false, config.Service{MachineID: besideDispatchMachine, NoSessionConsumerGrant: true}},
+		{"under a shared listener's grant", natsgrant.KindListener, true, config.Service{MachineID: grantedListenerMachine}},
 	} {
 		t.Run("a pass of the expiry walk "+walker.name, func(t *testing.T) {
 			const old = 49 * time.Hour
 			ctx := testwait.Context(t)
+			granted, adminURL, dispatchURL, ownKindURL, listenerURL := grantedHub(t)
+			url := map[string]string{
+				natsgrant.KindDispatch:         dispatchURL,
+				natsgrant.KindDispatchListener: ownKindURL,
+				natsgrant.KindListener:         listenerURL,
+			}[walker.kind]
 			own := relayRigOver(t, newSessionConsumerRigOn(t, relayRigClient(t, adminURL), adminURL), adminURL, relayPauseFirst, relayPauseMax, nil)
 			known := openKnownSessionsOn(t, own.harness.client.Conn, time.Now)
 			own.deps.known, own.deps.delivery.known, own.relays.cfg.known = known, known, known
@@ -601,7 +608,7 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 				t.Fatalf("take the settled position off the record of %s: %v", stopped, err)
 			}
 
-			server := testnats.StartUnansweredRelayOn(t, walker.cfg.NATSURLs[0], "expiry.unused")
+			server := testnats.StartUnansweredRelayOn(t, url, "expiry.unused")
 			cfg := walker.cfg
 			cfg.NATSURLs = []string{server.URL()}
 			l := startGrantedListenerWithRoutes(t, adminURL, cfg, time.Now)

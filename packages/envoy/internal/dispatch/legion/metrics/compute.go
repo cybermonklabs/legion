@@ -654,13 +654,12 @@ func phaseAt(timeline []PhaseSpan, at time.Time) string {
 // (mergerPhases) are named merging, and every other phase is named as the timeline names it:
 // retro is on the implementer's bar and keeps its own word.
 //
-// The whole of what it answers, which a stored filing's filer_phase holds: those eight words; the
-// five words a timeline holds that are on no role's bar — `queued` and `done`, which are on no
-// bar at all, being the waiting line and an hour out of the workflow before the close
-// (queuedSpans, outOfWorkflowSpans), with observations or before them, and `awaiting_person`,
-// `awaiting_children` and `held`, which are the "no role" bar's; and "" for a moment no span of
-// the timeline covers, which is what a filing by the controller carries, since the controller
-// works no issue.
+// The whole of what it answers: those eight words; the five words a timeline holds that are on no
+// role's bar — `queued` and `done`, which are on no bar at all, being the waiting line and an hour
+// out of the workflow before the close (queuedSpans, outOfWorkflowSpans), with observations or
+// before them, and `awaiting_person`, `awaiting_children` and `held`, which are the "no role" bar's;
+// and "" for a moment no span of the timeline covers, which is what a filing by the controller
+// carries, since the controller works no issue.
 func tablePhase(phase string) string {
 	if slices.Contains(mergerPhases, phase) {
 		return legion.PhaseMerging

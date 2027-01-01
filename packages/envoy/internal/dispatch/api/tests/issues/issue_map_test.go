@@ -660,7 +660,7 @@ func TestIssueMapCrossProjectTreeAndAncestorBlockers(t *testing.T) {
 	ancestor := f.Create(t, "P", "", "")
 	root := f.Create(t, "R", "P", "")
 	a := f.Create(t, "A", "R", "")
-	response := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/projects",
+	response := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": "OTHER", "name": "Other work"}, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create other project: %d %s", response.Code, response.Body.String())

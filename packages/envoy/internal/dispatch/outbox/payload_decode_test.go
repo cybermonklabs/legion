@@ -40,7 +40,6 @@ func TestUndecodedPayloadPublishesOnlyToOwner(t *testing.T) {
 	}
 }
 
-// readBack is the payload that the outbox reads for a stored event of the type kind.
 func readBack(t *testing.T, kind, raw string) any {
 	t.Helper()
 	payload, err := model.DecodeEventPayload(kind, []byte(raw))
@@ -77,7 +76,7 @@ func TestUndecodedPayloadWithholdsTheSameMembersAsDecoded(t *testing.T) {
 		if _, leaked := sent["thread_logins"]; leaked {
 			t.Fatalf("undecoded=%v: leaked routing logins", undecoded)
 		}
-		projected, err := contracts.ProjectableDispatchEvent("issue.updated").Apply(published.Payload, sent, func(project string) bool { return project == "TEST" }, func() bool { return false }, func() bool { return false }, func() bool { return false })
+		projected, err := contracts.ProjectableDispatchEvent("issue.updated").Apply(published.Payload, sent, func(project string) bool { return project == "TEST" }, func() bool { return false }, func() bool { return false }, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -434,7 +433,7 @@ func TestPostReadersReadWrittenAndStoredPayloadsAlike(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, id, delivered := deliveredItem(event)
-		comment, session, reached := mentionReached(event)
+		mention, reached := mentionReached(event)
 		followed := newWanted()
 		if err := addFollowerRoutes(event, followed, &destinations{seen: map[string]struct{}{}}); err != nil {
 			t.Fatal(err)
@@ -443,7 +442,7 @@ func TestPostReadersReadWrittenAndStoredPayloadsAlike(t *testing.T) {
 			"parties": namedTargets(event), "urgency": item.Urgency, "asks": slices.Sorted(maps.Keys(followed.asks)),
 			"roles": addressedRoles(event), "thread": eventThread(event), "document": commentedDocument(event),
 			"mentions": carriesMentionIntents(event), "summary": item.PayloadSummary, "reply": item.InReplyTo,
-			"follower": followerSession(event), "delivered": []any{id, delivered}, "reached": []any{comment, session, reached},
+			"follower": followerSession(event), "delivered": []any{id, delivered}, "reached": []any{mention.comment, mention.session, reached},
 		}
 	}
 	asked := model.Ask{ID: "a-1", Question: "Ship it?", Urgency: "high"}

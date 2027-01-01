@@ -21,6 +21,8 @@ go_library(
         "keptdownload.go",
         "origin.go",
         "origin_tips.go",
+        "processage_linux.go",
+        "processage_other.go",
         "provision.go",
         "review_ancestry.go",
         "review_diff.go",

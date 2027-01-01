@@ -181,6 +181,20 @@ func probeImage(args ...string) (int, string, string) {
 	return code, stdout.String(), stderr.String()
 }
 
+func TestProbeImageEscapesTheExecutablePathInItsResult(t *testing.T) {
+	dir := t.TempDir()
+	omp := filepath.Join(dir, "omp (wrapper)\r\nmore")
+	if err := os.Rename(imageOmp(t), omp); err != nil {
+		t.Fatal(err)
+	}
+	img := inImage(t, thisBinarysContract, omp)
+	code, stdout, stderr := probeImage(img.flags()...)
+	want := "\nprobe-image: OK (\"" + dir + `/omp (wrapper)\r\nmore") session-storage=probed extensions=discovered agent-models=resolved` + capabilityMarks + thisBinarysContract + "\n"
+	if code != 0 || !strings.HasSuffix(stdout, want) {
+		t.Fatalf("probe-image exit %d, stdout %q, stderr %q, want one record ending in %q", code, stdout, stderr, want)
+	}
+}
+
 func TestProbeImageRefusesWhenTheRoleNamespaceCheckFails(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "not-a-directory")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
@@ -364,8 +378,9 @@ func TestProbeImageWithSkipBrowserPassesAnImageWithNoBrowser(t *testing.T) {
 	if row := "probe-image: capability browser: " + capabilities.StatusUnchecked + " (not checked (--skip-browser): "; !strings.Contains(stdout, row) {
 		t.Errorf("stdout = %q, want the browser row %q…", stdout, row)
 	}
-	if got := bootprobe.Capabilities(stdout); got != bootprobe.CapabilitiesBrowserSkipped {
-		t.Errorf("Capabilities(%q) = %q, want %q, which the daemon's probe refuses", stdout, got, bootprobe.CapabilitiesBrowserSkipped)
+	result, err := bootprobe.ParseResult(stdout)
+	if err != nil || result.Capabilities != bootprobe.CapabilitiesBrowserSkipped {
+		t.Errorf("ParseResult(%q) = %+v, %v, want capabilities %q, which the daemon's probe refuses", stdout, result, err, bootprobe.CapabilitiesBrowserSkipped)
 	}
 }
 

@@ -49,7 +49,7 @@ func TestTheLastWordRefusesAReplacementWhenTheProjectPauses(t *testing.T) {
 		rig := newPodUpdateRigWith(t, podUpdateRigOptions{paused: flag.Paused}, readyWorker(claim.RoleImplementer))
 		rig.drifts(podUpdateDrift)
 		rig.tick()
-		rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+		rig.awaitInRound(claim.RoleImplementer, podUpdateRound)
 		rig.signal(claim.RoleImplementer, "a1b2c3d")
 		rig.settleAll()
 		entered := false

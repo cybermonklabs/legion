@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/privacyentry"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -55,12 +54,16 @@ func (s *Store) ReadFanoutInfo(ctx context.Context) (bus.StreamInfo, error) {
 	return info, err
 }
 
-// PrivateProjects is one complete leader reading, including the writer's synced key.
+// PrivateProjects is one complete leader reading, including the writer's synced key. Each other key that holds a value is a
+// private project, whatever its value says.
 type PrivateProjects struct {
 	Info     bus.StreamInfo
 	Projects []string
 	Synced   bus.StreamValue
 }
+
+// ErrPrivateProjectsUnsynced means that the private projects have no synced key, so their list may be short.
+var ErrPrivateProjectsUnsynced = errors.New("stores: private projects have no synced key")
 
 // ErrPrivateProjectsProvenance refuses completion or deletion without its stored conditional-write headers.
 var ErrPrivateProjectsProvenance = errors.New("stores: private project completion or deletion has no valid conditional-write proof")
@@ -112,13 +115,10 @@ func (s *Store) ReadPrivateProjects(ctx context.Context) (PrivateProjects, error
 				facts.value.Synced = value
 				continue
 			}
-			if _, ok := privacyentry.Decode(value.Data); !ok {
-				return readFacts[PrivateProjects]{}, fmt.Errorf("stores: private project %s has an unknown value", key)
-			}
 			facts.value.Projects = append(facts.value.Projects, key)
 		}
 		if facts.value.Synced.Seq == 0 {
-			return readFacts[PrivateProjects]{}, errors.New("stores: private projects have no synced key")
+			return readFacts[PrivateProjects]{}, ErrPrivateProjectsUnsynced
 		}
 		facts.value.Info = indexed
 		return facts, nil

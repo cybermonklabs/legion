@@ -122,7 +122,7 @@ test("R1-12: the regular heartbeat after bad_request permits recovery", () => {
   const call = b.send(read);
   b.refuse(call, "bad_request");
   b.now += 90_000;
-  b.judge.beaten(undefined);
+  b.judge.regular(b.now);
   b.send(read);
   expect(has(b, "after_bad_request")).toBe(false);
 });

@@ -21,9 +21,8 @@
 //     client_gen.go, which answers invalid params and never calls the client), and Codex's wake
 //     after a background command rests on such kinds. An update of any kind therefore reaches the
 //     handler, with the agent's own bytes in Update.Raw.
-//   - Nothing it sends is a Legion rule: New is the only call that opens a session, Resume and
-//     Load each send one request and nothing else, and a failure of either is an error. A failed
-//     resume never becomes a new session.
+//   - Nothing it sends is a Legion rule: New is the only call that opens a new session. Load sends
+//     one request and nothing else, and a failed load is an error and never becomes a new session.
 //   - An error that the agent answered reads with errors.As as *acp.RequestError, with its Data as
 //     the agent sent it, also through the errors this package names. A lost connection (ErrLost)
 //     and a call that the caller stopped never read as one.
@@ -123,7 +122,7 @@ type Update struct {
 // Handler gets what the agent sends. Update, and Extension for a notification, are called one at a
 // time, in the order in which the agent sent them.
 //
-// A handler never calls Prompt, Resume, Load or Session.Close. Each of them waits until the
+// A handler never calls Prompt, Steer, Load or Session.Close. Each of them waits until the
 // handler has had what came before its answer, so it would wait for itself.
 type Handler interface {
 	// Update gets each session/update.
@@ -227,6 +226,9 @@ func Connect(ctx context.Context, rw io.ReadWriteCloser, o Options) (*Conn, erro
 
 // Agent is the agent's name, version and capabilities, as the agent stated them.
 func (c *Conn) Agent() acp.InitializeResponse { return c.agent }
+
+// Steers reports whether the agent offers steering, without which Steer fails with ErrNoSteering.
+func (c *Conn) Steers() bool { return c.steering }
 
 // Done closes when the connection ends. What the agent wrote before still comes, until its output ends
 // or the caller calls Close.
