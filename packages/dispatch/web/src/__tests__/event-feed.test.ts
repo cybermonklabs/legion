@@ -2905,7 +2905,7 @@ test.each(["subscription.remove_requested", "subscription.removed"] as const)(
     const refreshed = (owner: Partial<DispatchEvent>) => {
       const client = new QueryClient();
       const lists = ["CORE-1", "CORE-2", "artifact-1", "artifact-2"];
-      for (const list of lists) client.setQueryData(["subscribers", list], []);
+      for (const list of lists) client.setQueryData(["subscribers", list], { rows: [] });
       refreshQueries(
         client,
         eventRefreshTargets(event(type, { session_id: "s1" }, owner), "alice")

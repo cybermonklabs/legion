@@ -10,6 +10,7 @@ import {
   apiErrorMessage,
   claimReleaseRequest,
   issuePatchRequest,
+  subscribersIn,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
 import { usePageRead } from "../../api/page-error";
@@ -164,7 +165,7 @@ export function IssueHeader({
     queryFn: () => api.getIssueSubscribers(issue.key),
   });
   const subscribersRead = usePageRead(["subscribers", issue.key], subscribers);
-  const subscriberList = subscribersRead.replaced ? [] : (subscribers.data ?? []);
+  const subscriberList = subscribersRead.replaced ? [] : subscribersIn(subscribers.data);
   const subscribersCounted = !subscribersRead.replaced && subscribers.data !== undefined;
   const unsubscribe = useUnsubscribe(subscribedIssue(issue.key), subscriberList);
   const releaseClaim = useKeyedWrite({

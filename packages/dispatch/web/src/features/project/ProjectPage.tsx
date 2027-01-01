@@ -24,6 +24,7 @@ import {
   pressWriteOut,
   useFocusLossOwner,
 } from "../../components/focus-place";
+import { LoadingLine } from "../../components/LoadingLine";
 import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
@@ -86,7 +87,7 @@ const TABLE_TABS = "project-issue-view";
 
 function LoadingIssues({ view }: { view: IssuesView }): ReactNode {
   useLayoutEffect(() => (view === "done" ? pressWriteOut(pressOfWrite()) : undefined), [view]);
-  return <p className={textMutedOnCanvas}>Loading issues…</p>;
+  return <LoadingLine>Loading issues…</LoadingLine>;
 }
 
 function ProjectIssues({
@@ -309,7 +310,7 @@ function ProjectPageContent(): ReactNode {
     projects.data === undefined ||
     (issuesView === "done" && project === undefined && projects.isFetching)
   ) {
-    return <p className={textMutedOnCanvas}>Loading project…</p>;
+    return <LoadingLine>Loading project…</LoadingLine>;
   }
   if (project === undefined) {
     return <NotFoundPage />;

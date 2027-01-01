@@ -3206,10 +3206,9 @@ function subscriber(session: string, title: string): Subscriber {
 test("Agents following in Issue actions reads the issue's agents only once pressed, lists them under the first line, and then counts them", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([
-    subscriber("planner", "Planner"),
-    subscriber("reviewer", "Reviewer"),
-  ]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({
+    rows: [subscriber("planner", "Planner"), subscriber("reviewer", "Reviewer")],
+  });
   const queryClient = headerClient();
   const view = renderHeader("/issues/CORE-1", queryClient);
 

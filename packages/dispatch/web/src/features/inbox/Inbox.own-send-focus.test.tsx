@@ -1089,16 +1089,18 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
   },
   "an Unsubscribe out in the ask card": (ys) => {
     const x = askX();
-    mocks.getIssueSubscribers.mockResolvedValue([
-      {
-        last_seen: Date.now(),
-        live: true,
-        removable: true,
-        session_id: "b0b0b0b0b0b0b0b0",
-        title: "Platform PO",
-        topics: ["notifications.dispatch.issue.CORE-1.>"],
-      },
-    ]);
+    mocks.getIssueSubscribers.mockResolvedValue({
+      rows: [
+        {
+          last_seen: Date.now(),
+          live: true,
+          removable: true,
+          session_id: "b0b0b0b0b0b0b0b0",
+          title: "Platform PO",
+          topics: ["notifications.dispatch.issue.CORE-1.>"],
+        },
+      ],
+    });
     const removed = Promise.withResolvers<void>();
     const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockReturnValue(removed.promise);
     const getAsk = mockAskReads([x, ...ys]);

@@ -102,7 +102,7 @@ export function openWholePage(
     ),
     mockAskReads(asks as InboxRow[]),
     ...Object.values(rereads).flat(),
-    spyOn(api, "getArtifactSubscribers").mockResolvedValue([]),
+    spyOn(api, "getArtifactSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "getCommentBody").mockImplementation(async (id) => ({
       answer: { blocks: [], body: comments[0]?.body ?? "", id, indexed: false },
       etag: '"0"',
@@ -115,7 +115,7 @@ export function openWholePage(
       people: [],
     }),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "listAgentStates").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),

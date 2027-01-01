@@ -3260,7 +3260,9 @@ test("a document ask links its project and document page", async () => {
     kind: "user",
     login: "alice",
   });
-  const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
+  const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue({
+    rows: [],
+  });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={["/?assignee=unassigned"]}>

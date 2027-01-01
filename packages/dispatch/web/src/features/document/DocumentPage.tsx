@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { ApiError, api, isArtifactDeleted } from "../../api/client";
+import { ApiError, api, isArtifactDeleted, subscribersIn } from "../../api/client";
 import { useFilePageReads } from "../../api/file-bytes";
 import { usePageRead } from "../../api/page-error";
 import type { Artifact } from "../../api/types";
@@ -34,7 +34,7 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
   const subscribersRead = usePageRead(["subscribers", artifact.id], subscribers);
   const unsubscribe = useUnsubscribe(
     subscribedDocument(artifact.id, artifact.name),
-    subscribers.data
+    subscribersIn(subscribers.data)
   );
 
   return (
@@ -42,7 +42,7 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
       <SubscribedAgents
         onUnsubscribe={unsubscribe.mutate}
         ownerLabel={`${artifact.project}/${artifact.slug}`}
-        subscribers={subscribersRead.replaced ? [] : (subscribers.data ?? [])}
+        subscribers={subscribersRead.replaced ? [] : subscribersIn(subscribers.data)}
         unsubscribing={unsubscribe.isPending ? unsubscribe.variables : undefined}
       />
       {subscribersRead.replaced ? (

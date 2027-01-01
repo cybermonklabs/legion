@@ -2,7 +2,14 @@ import type { Ask, AskFollower, AskRead, IssueDetails, Subscriber } from "@legio
 import { Button, Icon } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
-import { api, askFollowerRequest, isListenerUnreachable, type WriteBounds } from "../../api/client";
+import {
+  api,
+  askFollowerRequest,
+  isListenerUnreachable,
+  type SubscriberList,
+  subscribersIn,
+  type WriteBounds,
+} from "../../api/client";
 import { usePageRead } from "../../api/page-error";
 import { useReadBound } from "../../api/read-bound";
 import { dsGhostControl } from "../../components/design-controls";
@@ -46,8 +53,6 @@ const removeAskFollower = (askId: string, sessionId: string, bounds: WriteBounds
 
 const followersOf = (askId: string) => `followers:${askId}`;
 
-const EMPTY_SUBSCRIBERS: readonly Subscriber[] = [];
-
 const RECIPIENTS_NOT_LOADED = "Could not load the recipients.";
 
 function useStayedOn(id: string | undefined): boolean {
@@ -65,7 +70,7 @@ function useStayedOn(id: string | undefined): boolean {
 type AskOwner = Pick<Ask, "artifact_id" | "issue_key">;
 
 interface OwnerSubscription extends Subscribed {
-  readonly list: () => Promise<Subscriber[]>;
+  readonly list: () => Promise<SubscriberList>;
   readonly noun: "issue" | "document";
 }
 
@@ -237,7 +242,7 @@ export function AskRecipients({
     subscribed,
   });
   const subscribersRead = usePageRead(["subscribers", subscription?.id], subscribersQuery);
-  const subscriberRows = subscribersQuery.data ?? EMPTY_SUBSCRIBERS;
+  const subscriberRows = subscribersIn(subscribersQuery.data);
   const tooltips = useTooltips();
   const { count, issueRows, routeSession, subscribers, unknownRoute } = reachRows({
     claimant,

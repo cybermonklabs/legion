@@ -212,7 +212,7 @@ function drawPane(
       return attempt.promise;
     }),
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }, { login: "bob" }]),
   ];
   const view = render(

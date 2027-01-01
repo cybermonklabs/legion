@@ -2286,7 +2286,7 @@ function openThreadClient(kind: OpenKind): QueryClient {
     ...ask,
     ask: { ...ask.ask, id: "open", issue_key: ISSUE.key },
   });
-  client.setQueryData(["subscribers", ISSUE.key], []);
+  client.setQueryData(["subscribers", ISSUE.key], { rows: [] });
   return client;
 }
 
@@ -4239,7 +4239,7 @@ async function drawKeyedThreads(
     key: ISSUE.key,
     title: ISSUE.title,
   } as unknown as IssueDetails);
-  client.setQueryData(["subscribers", ISSUE.key], []);
+  client.setQueryData(["subscribers", ISSUE.key], { rows: [] });
   const readThread = (id: string) => {
     const read = commentBody as unknown as CommentRead;
     client.setQueryData(commentQuery(id).queryKey, {
@@ -5398,7 +5398,7 @@ test.each([
         key: ISSUE.key,
         title: ISSUE.title,
       } as unknown as IssueDetails),
-      spyOn(api, "getIssueSubscribers").mockResolvedValue([])
+      spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] })
     );
     const readList = () => list.resolve({ ...NO_THREADS, threads: [answeredRow] });
     if (when === "at once") readList();

@@ -8,6 +8,7 @@ import { waitingForPausedReads } from "../../api/query-client";
 import { readWithinBound } from "../../api/read-bound";
 import { holdHandOff, pressOfWrite } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
+import { LoadingLine } from "../../components/LoadingLine";
 import { Timestamp } from "../../components/list/age";
 import { PageError } from "../../components/PageError";
 import { RefreshFailed } from "../../components/RefreshFailed";
@@ -21,7 +22,6 @@ import {
   TableShell,
 } from "../../components/TableShell";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
   textMutedOnSurface,
@@ -147,7 +147,7 @@ export function RevocableList<Row>({
       <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>{children}</p>
 
       {read.kind === "loading" ? (
-        <p className={`mt-6 ${textMutedOnCanvas}`}>Loading {noun}…</p>
+        <LoadingLine className="mt-6">{`Loading ${noun}…`}</LoadingLine>
       ) : null}
       {read.replaced ? (
         <div className="mt-6">

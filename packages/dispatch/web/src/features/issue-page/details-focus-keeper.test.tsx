@@ -888,7 +888,7 @@ function drawRecipients(first: Reached, afterWrite: Reached = first) {
         )
       )
     ),
-    spyOn(api, "getIssueSubscribers").mockImplementation(async () => [...subscribers]),
+    spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({ rows: [...subscribers] })),
     spyOn(api, "unsubscribeIssueSession").mockImplementation(async () => {
       subscribers = afterWrite.subscribers ?? [];
     }),

@@ -52,7 +52,7 @@ import {
 import type { Shape } from "./tab-storage";
 import {
   type Attempt,
-  type Entry,
+  type Entry as WriteEntry,
   endingLeftOpen,
   type From,
   type InlineRefusal,
@@ -90,6 +90,10 @@ import { DEFAULT_MADE } from "./write-words";
 export type OnceAct = "for its body" | "for its refusal";
 
 const FOR_ITS_REFUSAL: OnceAct = "for its refusal";
+
+interface Entry extends WriteEntry {
+  madeUnder: WritePress;
+}
 
 export interface IndicatorRow {
   readonly draft: string;

@@ -291,7 +291,7 @@ function stubIssuePage(
   api.listHandoffs = async () => [];
   api.listAgents = async () => agents;
   api.listAgentStates = statesOf(agents);
-  api.getIssueSubscribers = async () => subscribers;
+  api.getIssueSubscribers = async () => ({ rows: subscribers });
   api.listProjects = async () => [];
   return () => {
     api.getIssue = originalGetIssue;
@@ -1373,7 +1373,7 @@ test("IssuePage requests an agent's unsubscribe after confirming the dialog, and
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   let currentSubscribers: Subscriber[] = [subscriber("0123456789abcdef", "Planner (live)")];
-  api.getIssueSubscribers = async () => currentSubscribers;
+  api.getIssueSubscribers = async () => ({ rows: currentSubscribers });
   const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockImplementation(async () => {
     currentSubscribers = currentSubscribers.map((row) => ({ ...row, unsubscribe_requested: true }));
   });
@@ -3493,7 +3493,7 @@ test("IssuePage remounts when switching issues, discarding unsaved local state",
       "CORE-2": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
     });
     api.getIssueEvents = async () => [];
-    api.getIssueSubscribers = async () => [];
+    api.getIssueSubscribers = async () => ({ rows: [] });
     api.listIssueAsks = async () => [];
 
     const view = render(

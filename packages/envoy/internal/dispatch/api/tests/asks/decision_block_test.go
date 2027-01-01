@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -146,12 +147,14 @@ func (f *decisionFixture) Stored(t *testing.T) storedByTheWritePaths {
 		}
 		return len(apitest.DecodeBody[[]json.RawMessage](t, response))
 	}
+	broadcasts := apitest.WantStatus(t, "list the broadcasts",
+		apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v2/broadcasts", nil, "alice"), http.StatusOK)
 	stored := storedByTheWritePaths{
 		IssueComments:    count("/api/v1/issues/" + f.issue + "/comments"),
 		DocumentComments: count("/api/v1/artifacts/" + f.document + "/comments"),
 		IssueMessages:    count("/api/v1/issues/" + f.issue + "/messages"),
 		SessionMessages:  count("/api/v1/agents/" + decisionSession + "/messages"),
-		Broadcasts:       count("/api/v1/broadcasts"),
+		Broadcasts:       apitest.DecodeBody[core.PageForTest[json.RawMessage]](t, broadcasts).Total,
 		SpecReviews:      count("/api/v1/artifacts/" + f.spec + "/reviews"),
 	}
 	if err := f.database.Pool.QueryRow(context.Background(), `
@@ -226,13 +229,13 @@ func decisionWrites() []decisionWrite {
 			return apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/messages/"+f.direct+"/reply",
 				map[string]any{"actor": decisionSessionActor(), "attempt": 1, "body": body})
 		}},
-		{"POST /api/v1/broadcasts", "a person", func(t *testing.T, f *decisionFixture, body string) *httptest.ResponseRecorder {
+		{"POST /api/v2/broadcasts", "a person", func(t *testing.T, f *decisionFixture, body string) *httptest.ResponseRecorder {
 			return apitest.PostBroadcast(t, f.handler, map[string]any{
 				"body": body, "delivery": "btw", "session_ids": []string{decisionSession},
 			}, "alice")
 		}},
-		{"POST /api/v1/broadcasts", "an agent", func(t *testing.T, f *decisionFixture, body string) *httptest.ResponseRecorder {
-			return apitest.AgentRequest(t, f.handler, http.MethodPost, "/api/v1/broadcasts?session="+apitest.ActingSession, map[string]any{
+		{"POST /api/v2/broadcasts", "an agent", func(t *testing.T, f *decisionFixture, body string) *httptest.ResponseRecorder {
+			return apitest.AgentRequest(t, f.handler, http.MethodPost, "/api/v2/broadcasts?session="+apitest.ActingSession, map[string]any{
 				"body": body, "delivery": "btw", "session_ids": []string{decisionSession},
 			}, f.token)
 		}},

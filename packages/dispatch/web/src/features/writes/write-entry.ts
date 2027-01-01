@@ -1,7 +1,6 @@
 import type { QueryKey } from "@tanstack/react-query";
 
 import type { WriteBounds, WriteRequest } from "../../api/client";
-import type { WritePress } from "../../components/focus-place";
 import { endedWithoutVerdict } from "./keyed-write";
 import type { Write } from "./write-rows";
 import { type KeptState, keptRefusal } from "./write-storage";
@@ -57,7 +56,6 @@ export interface Entry {
   stop: AbortController;
   readonly file: File | undefined;
   press: Settlement | undefined;
-  madeUnder: WritePress;
   follows: ((end: WriteEnd) => void) | undefined;
   readonly refused?: () => void;
   readonly refreshesUnanswered?: boolean;

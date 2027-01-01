@@ -278,7 +278,9 @@ test.each(
     const getAgentArtifact = spyOn(api, "getAgentArtifact").mockResolvedValue(file);
     const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(file);
     const getArtifactWithVersions = spyOn(api, "getArtifactWithVersions").mockResolvedValue(file);
-    const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
+    const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue({
+      rows: [],
+    });
     const metadataRead =
       surface === "project page"
         ? getProjectArtifact
