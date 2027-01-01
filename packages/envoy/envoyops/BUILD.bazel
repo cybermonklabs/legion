@@ -29,6 +29,7 @@ go_test(
         "grant_retry_test.go",
         "one_outcome_test.go",
         "outcomes_test.go",
+        "trade_order_test.go",
     ],
     deps = [
         ":envoyops",

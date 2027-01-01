@@ -302,10 +302,9 @@ func (o *Ops) prepareWrite(ctx context.Context, r resolved, route, destination, 
 			return nil, "", err
 		}
 	}
-	client, err := o.listener(ctx, r.detection.Session)
-	if err != nil {
-		return nil, "", err
-	}
+	// The socket's session is read again before the listener client is made, since making it
+	// trades the session's login with the broker: a read that fails or names another session ends
+	// the write with no trade (c-socket part (3)).
 	if r.socket != nil {
 		prepared, err := o.socket.PrepareWrite(ctx, agentsocket.Write{Route: route, Destination: destination, Key: key})
 		if errors.Is(err, agentsession.ErrInvalidSocketSession) {
@@ -315,6 +314,10 @@ func (o *Ops) prepareWrite(ctx context.Context, r resolved, route, destination, 
 			return nil, "", err
 		}
 		key = prepared.Key
+	}
+	client, err := o.listener(ctx, r.detection.Session)
+	if err != nil {
+		return nil, "", err
 	}
 	return client, key, nil
 }
