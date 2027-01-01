@@ -429,13 +429,13 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 	}
 	checks := make(map[string]premortemCheck, len(named))
 	owed := map[string]error{}
-	indexed, read, err := core.SplitOwedBlocks(ctx, q, who, targets)
+	indexed, unread, err := core.SplitOwedBlocks(ctx, q, who, targets)
 	if err != nil {
 		return nil, nil, err
 	}
 	for address, target := range named {
-		if block, isOwed := read[target]; isOwed && block.Refused != nil {
-			owed[address] = block.Refused
+		if refusal := unread[target]; refusal != nil {
+			owed[address] = refusal
 		}
 	}
 	if len(indexed) == 0 {

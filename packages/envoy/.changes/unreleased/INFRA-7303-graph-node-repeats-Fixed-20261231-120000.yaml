@@ -5,10 +5,12 @@ body: |-
   job share that login. One session could read, through the repeat, a lens, a finding, a risk or a
   constraint that the other had kept for its own author. Any caller could also read a node that was
   taken to gone after the write. Each node that a kept success names is now read for the caller of
-  the repeat, as a fresh read reads it. Where the caller may not read one, or it is gone or stale,
-  the repeat answers `ANSWER_NOT_KEPT` at the first answer's status, and the write is not made
-  again. The repeat of a write that took a node to gone still gets its answer, if the caller may see
-  that node. These routes no longer keep a 4xx refusal, which could name a node that another caller
+  the repeat, as a fresh read reads it. Where that read does not find one, the repeat answers
+  `ANSWER_NOT_KEPT` at the first answer's status, and the write is not made again: where the caller
+  may not read the node, where a lens, a finding, a risk or a constraint is gone or stale, where a
+  lens kind is gone, and where a block is one that its document no longer holds. The repeat of a
+  write that took a node to gone still gets its answer, if the caller may see that node. These
+  routes no longer keep a 4xx refusal, which could name a node that another caller
   of the key may not read: a repeat of a refused request runs again as its caller's own request,
   answers what a fresh request answers, and still names its key. So a repeat after a refusal may
   succeed, and a different body under the same key runs. A 4xx that an earlier build kept under such

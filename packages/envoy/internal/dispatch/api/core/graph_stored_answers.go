@@ -19,14 +19,15 @@ var storedGoneNodeVisibleQuery = sync.OnceValue(func() string {
 // the graph. nodes reads their addresses off a kept success: live, the nodes the answer names as
 // they stood, and gone, the nodes the write itself took to gone. A repeat gives its caller no more
 // than a fresh read would, so the kept success is withheld where a live node does not read for the
-// caller. A block without a pin, of a document that owes its block index, reads as
-// SplitOwedBlocks reads it: refused (BLOCK_INDEX_OWED) where the owed version does not state it,
-// which withholds, and missing where the caller may not see the document or an earlier build marked
-// it deleted. Every other live node, a pinned block and a lens kind among them, is read in one
-// refs.Nodes call, recorded results among them, and is missing where it is hidden from the caller,
-// gone, stale or no node at all. The kept success is withheld too where a gone node is no node or
-// its visibility does not admit the caller's author. An address that does not decode is the
-// server's own fault, and an error.
+// caller. A block without a pin, of a document that owes its block index, reads as OwedBlock reads
+// it, and does not read where the owed version does not state it or the caller may not see the
+// document (SplitOwedBlocks). Every other live node, a pinned block, a lens kind and a recorded
+// result among them, is read in one refs.Nodes call, and does not read where that call answers it
+// missing: where it is no node or is hidden from the caller, where a lens, finding, risk or
+// constraint is gone or stale or a lens kind is gone, and where a block is one that its document's
+// block index does not hold or of a document marked deleted. The kept success is withheld too where
+// a gone node is no node or its visibility does not admit the caller's author. An address that does
+// not decode is the server's own fault, and an error.
 func WithholdsStoredGraphNodes[T any](nodes func(*T) (live, gone []string)) func(*Server, *http.Request, []byte) (bool, error) {
 	return func(s *Server, r *http.Request, stored []byte) (bool, error) {
 		var answer T
@@ -62,14 +63,12 @@ func (s *Server) storedGraphNodesUnread(r *http.Request, live, gone []string) (b
 			targets = append(targets, target)
 		}
 	}
-	indexed, owed, err := SplitOwedBlocks(ctx, s.Deps.Store.Pool, reader, targets)
+	indexed, unread, err := SplitOwedBlocks(ctx, s.Deps.Store.Pool, reader, targets)
 	if err != nil {
 		return false, fmt.Errorf("read the owed blocks a kept graph answer names for the caller of its repeat: %w", err)
 	}
-	for _, read := range owed {
-		if !read.Found {
-			return true, nil
-		}
+	if len(unread) > 0 {
+		return true, nil
 	}
 	if indexed = append(indexed, pinned...); len(indexed) > 0 {
 		read, err := refs.Nodes(ctx, s.Deps.Store.Pool, reader, indexed)

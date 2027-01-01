@@ -4,12 +4,9 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -51,20 +48,12 @@ func decodeNodeRef(id string) (target refs.Target, pinned, ok bool) {
 	return refs.Target{Kind: kind, ID: address}, false, true
 }
 
-// OwedBlockRead is one block of a document that owes its block index, as SplitOwedBlocks reads it:
-// Found, with its node, where the owed version states it; Refused, BLOCK_INDEX_OWED, where it does
-// not; and neither where the caller may not see the document, or where an earlier build marked the
-// document deleted, as refs.Nodes answers such a block missing.
-type OwedBlockRead struct {
-	Node    model.GraphNode
-	Found   bool
-	Refused error
-}
-
-// SplitOwedBlocks reads each block among targets whose document owes its block index through
-// OwedBlock, after one probe of which of their documents owe it, and returns the other targets,
-// for one refs.Nodes read.
-func SplitOwedBlocks(ctx context.Context, q store.Queryer, who model.Actor, targets []refs.Target) (indexed []refs.Target, owed map[refs.Target]OwedBlockRead, err error) {
+// SplitOwedBlocks reads each block among targets whose document owes its block index as OwedBlock
+// reads it, after one probe of which of their documents owe it, and returns the other targets, for
+// one refs.Nodes read. unread holds each such block that OwedBlock does not find: with its
+// BLOCK_INDEX_OWED refusal where the owed version does not state the block, and nil where the
+// caller may not see the document.
+func SplitOwedBlocks(ctx context.Context, q store.Queryer, who model.Actor, targets []refs.Target) (indexed []refs.Target, unread map[refs.Target]error, err error) {
 	var documents []string
 	for _, target := range targets {
 		if document, addressed := blockDocument(target); addressed && !slices.Contains(documents, document) {
@@ -78,49 +67,26 @@ func SplitOwedBlocks(ctx context.Context, q store.Queryer, who model.Actor, targ
 		}
 	}
 	indexed = make([]refs.Target, 0, len(targets))
-	owed = map[refs.Target]OwedBlockRead{}
-	var found []string
+	unread = map[refs.Target]error{}
 	for _, target := range targets {
-		document, addressed := blockDocument(target)
-		if !addressed || !slices.Contains(owing, document) {
+		if document, addressed := blockDocument(target); !addressed || !slices.Contains(owing, document) {
 			indexed = append(indexed, target)
 			continue
 		}
-		node, held, isOwed, err := OwedBlock(ctx, q, who, "", target.ID)
+		_, found, isOwed, err := OwedBlock(ctx, q, who, "", target.ID)
 		var refusal *apicode.Refused
 		switch {
 		case errors.As(err, &refusal) && refusal.Code == apicode.BlockIndexOwed:
-			owed[target] = OwedBlockRead{Refused: refusal}
+			unread[target] = refusal
 		case err != nil:
 			return nil, nil, err
 		case !isOwed:
 			indexed = append(indexed, target)
-		default:
-			owed[target] = OwedBlockRead{Node: node, Found: held}
-			if held && !slices.Contains(found, document) {
-				found = append(found, document)
-			}
+		case !found:
+			unread[target] = nil
 		}
 	}
-	if len(found) == 0 {
-		return indexed, owed, nil
-	}
-	rows, err := q.Query(ctx, `
-		select a.ref_key from artifacts a join artifact_deletions deletion on deletion.artifact_id = a.id
-		where a.ref_key = any($1) and deletion.deleted_at is not null`, found)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read which of %d documents owing their block index are deleted: %w", len(found), err)
-	}
-	deleted, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, nil, fmt.Errorf("read which of %d documents owing their block index are deleted: %w", len(found), err)
-	}
-	for target, read := range owed {
-		if document, _ := blockDocument(target); read.Found && slices.Contains(deleted, document) {
-			owed[target] = OwedBlockRead{}
-		}
-	}
-	return indexed, owed, nil
+	return indexed, unread, nil
 }
 
 func blockDocument(target refs.Target) (document string, addressed bool) {
