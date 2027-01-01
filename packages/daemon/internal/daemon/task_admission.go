@@ -47,7 +47,7 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 	if err != nil {
 		return err
 	}
-	readAncestorReopen := w.taskAncestorReopenReader(listed)
+	readAncestorRow, readAncestorReopen := w.taskAncestorReopenReader(listed)
 	slots, err := store.ReadOnly(ctx, w.pool, "read slot holders before checking current task admission", w.records.Slots)
 	if err != nil {
 		return err
@@ -271,10 +271,13 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 				continue
 			}
 		}
-		if w.taskIssues != nil {
-			fact.ReopenedAncestors, err = w.readReopenedAncestors(ctx, fact, records, readAncestorReopen)
-			if err != nil {
-				w.log.Warn("could not read the ancestors of the listed todo; the issue reconcile reads it again", "issue", fact.Key, "error", err)
+		if w.taskIssues != nil && admit.NeedsReopenedAncestors(fact, records[fact.Key]) {
+			chain, readErr := dispatchChain(ctx, ancestry, fact.Key, fact.Parent, readAncestorRow)
+			if readErr == nil {
+				fact.ReopenedAncestors, readErr = w.readReopenedAncestors(ctx, chain, records, readAncestorReopen)
+			}
+			if readErr != nil {
+				w.log.Warn("could not read the ancestors of the listed todo; the issue reconcile reads it again", "issue", fact.Key, "error", readErr)
 				w.taskIssues.deferAdmissionRead(fact.Key)
 				continue
 			}
@@ -379,28 +382,42 @@ func takesAncestorReopen(recorded record.Issue, fact intake.DispatchIssue, proje
 
 type taskAncestorReopenRead func(context.Context, record.Issue) (intake.DispatchIssue, error)
 
-func (w *workflowRuntime) taskAncestorReopenReader(listed []dispatch.IssueSummary) taskAncestorReopenRead {
+func (w *workflowRuntime) taskAncestorReopenReader(listed []dispatch.IssueSummary) (
+	func(context.Context, string) (dispatch.Issue, error), taskAncestorReopenRead,
+) {
 	rows := make(map[string]dispatch.IssueSummary, len(listed))
 	for _, row := range listed {
 		rows[row.Key] = row
+	}
+	// A keyed listing's chain and reopen proof use the same Dispatch observation of each ancestor.
+	readRow := func(ctx context.Context, key string) (dispatch.Issue, error) {
+		row, err := w.dispatch.IssueRow(ctx, key)
+		if err != nil {
+			return dispatch.Issue{}, err
+		}
+		if row.Key != key {
+			return dispatch.Issue{}, fmt.Errorf("Dispatch returned issue %q for ancestor %s", row.Key, key)
+		}
+		rows[key] = summaryOf(row)
+		return row, nil
 	}
 	type answer struct {
 		fact intake.DispatchIssue
 		err  error
 	}
 	reads := make(map[string]answer)
-	return func(ctx context.Context, recorded record.Issue) (intake.DispatchIssue, error) {
+	readReopen := func(ctx context.Context, recorded record.Issue) (intake.DispatchIssue, error) {
 		if read, ok := reads[recorded.Key]; ok {
 			return read.fact, read.err
 		}
 		read := func() (intake.DispatchIssue, error) {
 			row, ok := rows[recorded.Key]
 			if !ok {
-				current, err := w.dispatch.IssueRow(ctx, recorded.Key)
+				_, err := readRow(ctx, recorded.Key)
 				if err != nil {
 					return intake.DispatchIssue{}, fmt.Errorf("read reopened ancestor %s: %w", recorded.Key, err)
 				}
-				row = summaryOf(current)
+				row = rows[recorded.Key]
 			}
 			fact := intake.ListedIssue(row)
 			if takesAncestorReopen(recorded, fact, w.dispatchProject) {
@@ -416,35 +433,19 @@ func (w *workflowRuntime) taskAncestorReopenReader(listed []dispatch.IssueSummar
 		reads[recorded.Key] = answer{fact, err}
 		return fact, err
 	}
+	return readRow, readReopen
 }
 
-func (w *workflowRuntime) readReopenedAncestors(ctx context.Context, fact intake.DispatchIssue, records map[string]*record.Issue,
-	read taskAncestorReopenRead) ([]intake.DispatchIssue, error) {
-	child := records[fact.Key]
-	if fact.Status != "todo" || child == nil || child.Project != w.dispatchProject || !child.Behind(fact.Seq) ||
-		claim.IsTreeRoot(child.Key, child.Tree) || fact.Parent != intake.ParentKey(child.Parent) {
-		return nil, nil
-	}
-	var ancestors []*record.Issue
-	seen := make(map[string]bool)
-	for parent := fact.Parent; parent != "" && parent != child.Tree && !seen[parent]; {
-		seen[parent] = true
-		ancestor := records[parent]
-		if ancestor == nil || ancestor.Tree != child.Tree || ancestor.Project != w.dispatchProject {
-			break
-		}
-		if ancestor.Phase == phase.Done && ancestor.StoppedBy == "" {
-			ancestors = append(ancestors, ancestor)
-		}
-		parent = intake.ParentKey(ancestor.Parent)
-	}
-	if root := records[child.Tree]; root != nil && root.Project == w.dispatchProject &&
-		root.Readmittable() && root.Parent == nil && root.StoppedBy == "" {
-		ancestors = append(ancestors, root)
-	}
-
+func (w *workflowRuntime) readReopenedAncestors(ctx context.Context, chain []string, records map[string]*record.Issue,
+	read taskAncestorReopenRead,
+) ([]intake.DispatchIssue, error) {
 	var reopened []intake.DispatchIssue
-	for _, ancestor := range slices.Backward(ancestors) {
+	for _, key := range slices.Backward(chain) {
+		ancestor := records[key]
+		if ancestor == nil || ancestor.Project != w.dispatchProject || ancestor.StoppedBy != "" ||
+			ancestor.Phase != phase.Done && !ancestor.Readmittable() {
+			continue
+		}
 		observed, err := read(ctx, *ancestor)
 		if err != nil {
 			return nil, err

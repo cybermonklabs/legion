@@ -2002,30 +2002,41 @@ func (q *taskIssueQueue) readTaskIssue(ctx context.Context, what, key string) (*
 
 func (q *taskIssueQueue) readTaskReopenedAncestors(ctx context.Context, fact intake.DispatchIssue) ([]intake.DispatchIssue, error) {
 	w := q.work
-	if w.admission == nil || fact.Status != "todo" || !fact.UnderParentOfItsProject() {
+	if w.admission == nil || !admit.NeedsReopenedAncestors(fact, nil) {
 		return nil, nil
 	}
-	records, err := store.ReadOnly(ctx, w.pool, "read the recorded ancestors of a child's todo",
-		func(ctx context.Context, tx pgx.Tx) (map[string]*record.Issue, error) {
-			rows, err := w.records.AncestorsOf(ctx, tx, w.dispatchProject, []string{fact.Key})
-			if err != nil {
-				return nil, err
+	readRow, readReopen := w.taskAncestorReopenReader(nil)
+	chain := fact.Ancestors
+	if !fact.AncestorsKnown || len(chain) == 0 || chain[0] != fact.Parent {
+		var err error
+		chain, err = dispatchChain(ctx, ancestry{}, fact.Key, fact.Parent, readRow)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		for i, key := range chain {
+			if !claim.KeyOfProject(w.dispatchProject, key) || key == fact.Key || slices.Contains(chain[:i], key) {
+				chain = chain[:i]
+				break
 			}
-			records := recordsByKey(rows)
-			child := records[fact.Key]
-			if child != nil && records[child.Tree] == nil {
-				root, err := w.records.Issue(ctx, tx, child.Tree)
-				if err != nil {
-					return nil, err
-				}
-				records[child.Tree] = root
-			}
-			return records, nil
+		}
+	}
+	if len(chain) == 0 {
+		return nil, nil
+	}
+	keys := append(slices.Clone(chain), fact.Key)
+	rows, err := store.ReadOnly(ctx, w.pool, "read the records of the Dispatch ancestors of a child's todo",
+		func(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
+			return w.records.IssuesOf(ctx, tx, w.dispatchProject, keys)
 		})
 	if err != nil {
 		return nil, err
 	}
-	return w.readReopenedAncestors(ctx, fact, records, w.taskAncestorReopenReader(nil))
+	records := recordsByKey(rows)
+	if !admit.NeedsReopenedAncestors(fact, records[fact.Key]) {
+		return nil, nil
+	}
+	return w.readReopenedAncestors(ctx, chain, records, readReopen)
 }
 
 func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) (bool, error) {
