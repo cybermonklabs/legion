@@ -32,6 +32,7 @@ type editDocumentsRecord struct {
 	Busiest    float64            `json:"busiest_share,omitempty"`
 	RunMost    float64            `json:"run_most_versions,omitempty"`
 	NoLengths  bool               `json:"length_not_held,omitempty"`
+	Characters float64            `json:"planned_characters_a_second,omitempty"`
 	Most       *editMostVersions  `json:"most_versions_an_hour,omitempty"`
 	Worst      []editMatch        `json:"worst_stand_ins,omitempty"`
 	Held       []editHeld         `json:"documents_of_the_copy,omitempty"`
@@ -167,6 +168,7 @@ func (plan *mixEditPlan) describe(out *editDocumentsRecord) {
 	out.Name, out.SHA256, out.Hour, out.SpecsOf = plan.input.Name, plan.input.SHA256, plan.input.File.Hour, plan.input.File.specsOf()
 	out.StandIns, out.Production, out.Planned = len(plan.standIns), &production, &plan.planned
 	out.NoLengths, out.Most, out.Worst, out.Held = !plan.input.File.lengths(), &plan.most, plan.worst(), plan.held
+	out.Characters = plan.planned.All.Versions * plan.planned.All.MeanLength * plan.multiple / time.Hour.Seconds()
 }
 
 func (r *editDocumentsRecord) measure(ctx context.Context, pgURL string, from, to time.Time) {
