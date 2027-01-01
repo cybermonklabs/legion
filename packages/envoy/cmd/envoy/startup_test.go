@@ -63,7 +63,7 @@ func TestStartToFirstRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "TMPDIR=" + dir, "ENVOY_CONFIG_FILE=" + config,
-		"MACHINE_ID=host-a", "ENVOY_MACHINE_ID=host-a"}
+		"MACHINE_ID=host-a", "ENVOY_MACHINE_ID=host-a", "OMP_SESSION_ID=" + sessionA}
 	bin := buildWithoutCgo(t, cmdtest.Command{Name: "envoy"})
 	host, _ := os.Hostname()
 	t.Logf("host %s, %s/%s, %d CPUs, listener %s, %d leaves", host, runtime.GOOS, runtime.GOARCH, runtime.NumCPU(), fake.URL, len(cases))
@@ -94,10 +94,13 @@ type startupCase struct {
 	leaf, newForm, oldForm string
 }
 
-// startupCases gives, for each leaf that a row's first new form names, the first such row of the
-// table whose old form is a call of envoy.
+// startupCases gives, for each leaf that a row's first new form names, one row of the table whose
+// old form is a call of envoy: the first row whose new form does not carry an inline --message
+// TEXT, since envoy refuses an inline body inside an agent session and the measurement runs in
+// one, else the leaf's first row.
 func startupCases(table []startupRow) []startupCase {
 	var cases []startupCase
+	inline := map[string]bool{}
 	for _, row := range table {
 		old, ok := strings.CutPrefix(row.Old, "envoy ")
 		if !ok || len(row.New) == 0 {
@@ -105,10 +108,16 @@ func startupCases(table []startupRow) []startupCase {
 		}
 		newForm := strings.TrimPrefix(row.New[0], "envoy ")
 		leaf := formLeaf(newForm)
-		if slices.ContainsFunc(cases, func(c startupCase) bool { return c.leaf == leaf }) {
-			continue
+		at := slices.IndexFunc(cases, func(c startupCase) bool { return c.leaf == leaf })
+		isInline := strings.Contains(newForm, "--message TEXT")
+		switch {
+		case at < 0:
+			cases = append(cases, startupCase{leaf: leaf, newForm: newForm, oldForm: old})
+			inline[leaf] = isInline
+		case inline[leaf] && !isInline:
+			cases[at] = startupCase{leaf: leaf, newForm: newForm, oldForm: old}
+			inline[leaf] = false
 		}
-		cases = append(cases, startupCase{leaf: leaf, newForm: newForm, oldForm: old})
 	}
 	return cases
 }
@@ -212,8 +221,8 @@ func median(durations []time.Duration) time.Duration {
 }
 
 // TestStartupCasesNameEachLeafWithAnOldForm checks startupCases against a table written here: it
-// takes each leaf once, from its first row, and skips rows with no new form or an old form that
-// does not call envoy.
+// takes each leaf once, from its first row without an inline body (or its first row when every
+// row has one), and skips rows with no new form or an old form that does not call envoy.
 func TestStartupCasesNameEachLeafWithAnOldForm(t *testing.T) {
 	table := []startupRow{
 		{Old: "bun envoy-send.ts SESSION WORD...", New: []string{"envoy session send SESSION --message-file -"}},
@@ -221,12 +230,16 @@ func TestStartupCasesNameEachLeafWithAnOldForm(t *testing.T) {
 		{Old: "envoy ps", New: []string{"envoy session list"}},
 		{Old: "envoy ps --json", New: []string{"envoy session list --json"}},
 		{Old: "envoy send TOPIC WORD...", New: []string{"envoy topic publish TOPIC --message TEXT", "envoy session send SESSION --message TEXT"}},
+		{Old: "envoy send --message-file PATH TOPIC", New: []string{"envoy topic publish TOPIC --message-file PATH"}},
+		{Old: "envoy send --message-file - TOPIC", New: []string{"envoy topic publish TOPIC --message-file -"}},
+		{Old: "envoy role ROLE", New: []string{"envoy role view ROLE --message TEXT"}},
 		{Old: "envoy config-check FILE", New: []string{"envoy config check --config FILE"}},
 	}
 	got := fmt.Sprint(startupCases(table))
 	want := fmt.Sprint([]startupCase{
 		{"session list", "session list", "ps"},
-		{"topic publish", "topic publish TOPIC --message TEXT", "send TOPIC WORD..."},
+		{"topic publish", "topic publish TOPIC --message-file PATH", "send --message-file PATH TOPIC"},
+		{"role view", "role view ROLE --message TEXT", "role ROLE"},
 		{"config check", "config check --config FILE", "config-check FILE"},
 	})
 	if got != want {
