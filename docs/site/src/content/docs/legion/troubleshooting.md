@@ -53,7 +53,7 @@ legion config check --config legion.yaml
 | `advertise_host must be an IP address or a DNS name, …` or `advertise_host is not used when runtime is tmux: …` | `advertise_host` is the host alone (no scheme, port, path or brackets), and only `runtime: kubernetes` reads it. |
 | `<key> must be an IP address or an ASCII DNS name; it holds a character that is not ASCII` (for `advertise_host`, `bind` or an NFS volume's `server`; and for `daemon_url host`, `envoy_url host`, `dispatch_url host`, `nats_urls host` or `runtime.kubernetes.agent_secrets.url host`) | The value has a character outside ASCII; it is not printed, since a value written here whole can be a credential pasted in its place, a URL's host can be a password's tail (a password holding an unencoded `@` leaves its tail where the host goes), and a token written beside such a character would print with it. Write the name in ASCII letters, digits, hyphens and dots (an internationalized name in its `xn--` form), and percent-encode a password's `@` (`%40`). |
 | `<key> is required when runtime is kubernetes: …` | Add the key; the message says why a pod needs it. |
-| `worker_stop_timeout_seconds must be at least 9 when runtime is kubernetes: …` | Raise it to 9 or more. A role's stop gives its agent 5 s to exit, drains its output for 1 s and waits at least 3 s for the CodeGraph warm-up to release its lease on the issue volume; a smaller grace would let the pod kill the shim with the lease held, and the role's relaunch would skip its own build for a minute. |
+| `worker_stop_timeout_seconds must be at least 9 when runtime is kubernetes: …` (or `when runtime is actors: …`) | Raise it to 9 or more. A role's stop gives its agent 5 s to exit, drains its output for 1 s and waits at least 3 s for the CodeGraph warm-up to release its lease on the issue volume; a smaller grace would let the pod, or the actor's launcher, kill the shim with the lease held, and the role's relaunch would skip its own build for a minute. |
 | `projects must configure <PROJECT>, the daemon's own project` (or `projects must configure the project the key project names, the daemon's own`) | `project` must also be a key of `projects`. If the project key contains a run of 8 or more hex digits, or a run of 10 or more letters or digits that contains a digit or spans at least 16 bytes, ignoring case, this message names it `project` instead. Other messages use `projects[<n>]`, its position in `projects` counted from 0, where this table writes `projects.<KEY>`. |
 | `postgres_dsn is required (or set LEGION_POSTGRES_DSN)` | Give the daemon its database. |
 | `<LEGION_LEAK_CHECK_REPOSITORY or leak_check.repository> is set and the manifest sha256 is not: …` or `<LEGION_LEAK_CHECK_MANIFEST_SHA256 or leak_check.manifest_sha256> is set and the repository is not: …` | The deployment's shared leak check is two values, set together or not at all: the repository it is published from and the check's manifest digest, one sha256 over every file it runs from ([Worker image](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/worker-image.md#worker-image)). Set the half the message names, in the daemon's environment or in `legion.yaml`; or unset the half that is set, and the daemon runs no shared leak check. |
@@ -1086,6 +1086,7 @@ Once the cause is fixed, `legion claims retry --claim <token>` starts a failed o
 daemon launches a claim that has not failed yet again on its own, after the backoff below.
 
 The controller's `stop`, `retry`, `compact` and `fresh_session` each take `claim`, the agent token from `read_state`.
+In a shell of its session, `legion controller compact`, `new-conversation` and `cancel-turn` take the same token as `--claim`.
 
 For an operator command's `--claim` option, find the token in `legion state --json` under `issues.<KEY>.claims` or in `legion claims list`.
 
@@ -2847,22 +2848,45 @@ A person can end the repeated line with an edit or move that writes the issue's 
   - The listener writes `checks held a head` for a head's record that it has
     not settled after 10 minutes with no event. The line names what holds the record: `running`
     names each check run that has not finished and holds the record, which a job of an earlier
-    attempt whose end was lost does not, `suites` names each check suite that holds it,
+    attempt or of a re-run that has ended does not, `suites` names each check suite that holds it,
     with its App: a suite not completed that is GitHub Actions' or whose App the record does not
     know, or a GitHub Actions suite of a workflow run waiting for a person to approve it (a fork's
     pull request from a first-time contributor), which GitHub reports completed with
     `conclusion=action_required` and no pull request listed, and which the record holds as
     `status=waiting conclusion=action_required` until the approved runs are read; the same suite
     listing its pull request, as a bot's review wait on a head in the pull request's own
-    repository, holds nothing. `overflowed`, `event_refused` (the head's event was past its size
-    limit, or NATS refused it), `no_run_id`, `legacy` and `claimed` name the other holds. It is a warning when the record holds a check run and
+    repository, holds nothing. `held` names each check suite whose record is incomplete, by its id
+    and a reason, once for each reason, and can be the only hold named: `running` and `suites` are then both empty.
+    `overflowed`, `event_refused` (the head's event was past its size limit, or NATS refused it),
+    `no_run_id`, `legacy` and `claimed` name the other holds. It is a warning when the record holds a check run and
     `running` is empty. The listener reads the record from the bucket's stream leader for this
     line; when that read fails, the line is a warning with `record_unread`, the read's error, and
-    names the head and its holds without `running`, `suites` or `no_run_id`. A read that finds no record writes no line: the bucket has moved on
+    names the head and its holds without `running`, `suites`, `held` or `no_run_id`. A read that finds no record writes no line: the bucket has moved on
     from that record, and a later record that is still held gets its own line.
-  - Such a head waits for a webhook of the run that holds it: the listener's record takes the
-    run's end only from a webhook of that run, so the head stays held until GitHub delivers one,
-    as it does when the run is re-run.
+  - The reasons in `held`:
+    - `run's suite missing`: the record holds a run or a started workflow, and no check suite for it.
+    - `suite short of its runs`: GitHub counts more runs in the suite than the record holds for its
+      newest attempt.
+    - `suite's newest attempt running`: a re-run started, and the suite's recorded end is an earlier
+      attempt's.
+    - `suite's run count unknown`: the suite completed, and the record has no count of its runs.
+    - `completion of suite's newest attempt unknown`: the record cannot tell which attempt the
+      suite's recorded end belongs to.
+  - Such a head settles once the missing fact arrives: from a webhook of the run, the suite or the
+    workflow run that holds it, or from a read of GitHub. The listener asks Dispatch for that read
+    after the same 10 minutes, or sooner for a re-run of some jobs, and asks again on waits that
+    double up to 6 hours. It logs `checks asked Dispatch to read a held head from GitHub` with
+    `next_ask_in`. It asks for no read of a head that is `overflowed`, or of one that no webhook
+    recorded and that only waits for a run or a suite to finish: before `ci-lane serve`, the
+    passes of Dispatch's CI reconcile read that one.
+  - Dispatch's CI verify loop answers those requests, also after `ci-lane serve`
+    ([CI lane controls](/legion/dispatch/server/ci-lane/)). It runs in a server that has NATS, the
+    GitHub App's configuration and the `worker` role. That server's rate reading counts its calls
+    under `ci_verify`. `github.ci_reconcile.state` in `GET /healthz` says nothing about it: that is
+    the CI reconcile, which is `off` while the lane serves.
+    Without that loop, a held head still settles if a later webhook or a repair answer brings the
+    missing fact. A webhook cannot bring every fact: a re-run of only the failed jobs keeps the
+    others, and GitHub sends no webhook for a job that it keeps.
   - Dispatch's own CI record is separate from the listener's record. [CI repair](/legion/dispatch/server/ci-repair/) reads an object only when a retained receipt names its lost copy. If the broker still has the copy, repair leaves it to the normal intake.
   - The listener writes `checks settlement published` for each settlement it publishes.
 

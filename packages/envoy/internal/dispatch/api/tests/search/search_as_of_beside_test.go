@@ -173,16 +173,29 @@ func (p *textsPlannedAhead) plannedOn() []uint32 {
 
 func (p *textsPlannedAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	ctx = p.StatementCounter.TraceQueryStart(ctx, conn, data)
+	p.starts(conn, data.SQL)
+	return ctx
+}
+
+func (p *textsPlannedAhead) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	ctx = p.StatementCounter.TraceBatchStart(ctx, conn, data)
+	for _, queued := range data.Batch.QueuedQueries {
+		p.starts(conn, queued.SQL)
+	}
+	return ctx
+}
+
+func (p *textsPlannedAhead) starts(conn *pgx.Conn, sql string) {
 	p.mu.Lock()
 	switch {
-	case strings.HasPrefix(data.SQL, store.PlansAhead):
+	case strings.HasPrefix(sql, store.PlansAhead):
 		p.planners = append(p.planners, conn.PgConn().PID())
 		conn.PgConn().Frontend().Trace(p, pgproto3.TracerOptions{SuppressTimestamps: true})
-	case strings.Contains(data.SQL, firstSnapshot):
+	case strings.Contains(sql, firstSnapshot):
 		p.second, p.firsts = nil, append(p.firsts, conn.PgConn().PID())
-	case strings.Contains(data.SQL, secondConnection):
+	case strings.Contains(sql, secondConnection):
 		p.second, p.seconds = conn, append(p.seconds, conn.PgConn().PID())
-	case conn == p.second && strings.HasPrefix(data.SQL, "begin"):
+	case conn == p.second && strings.HasPrefix(sql, "begin"):
 		p.second = nil
 	}
 	var hook func(*pgx.Conn, string)
@@ -195,9 +208,8 @@ func (p *textsPlannedAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn,
 	}
 	p.mu.Unlock()
 	if hook != nil {
-		hook(conn, data.SQL)
+		hook(conn, sql)
 	}
-	return ctx
 }
 
 func (p *textsPlannedAhead) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
@@ -205,9 +217,18 @@ func (p *textsPlannedAhead) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, d
 		conn.PgConn().Frontend().Untrace()
 	}
 	p.StatementCounter.TraceQueryEnd(ctx, conn, data)
+	p.ends(conn, data.Err)
+}
+
+func (p *textsPlannedAhead) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
+	p.StatementCounter.TraceBatchEnd(ctx, conn, data)
+	p.ends(conn, data.Err)
+}
+
+func (p *textsPlannedAhead) ends(conn *pgx.Conn, err error) {
 	p.mu.Lock()
 	failed := p.hooks.secondFailed
-	if data.Err == nil || p.second != conn {
+	if err == nil || p.second != conn {
 		failed = nil
 	}
 	p.mu.Unlock()

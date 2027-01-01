@@ -10,7 +10,6 @@ import {
 import { ASK_CHANGE_ANSWER_SELECTOR } from "../../features/ask-body/AskCompletionCard";
 import { askMovedTo, changedAskOf } from "../../features/inbox/answer-changes";
 import { ROW_SELECTOR } from "../../features/inbox/inbox-row";
-import type { InboxListRow } from "../../features/inbox/list-row";
 import { landAmongRows } from "../../features/inbox/send-form-landing";
 import type { InboxDismissRow } from "../../features/inbox/useInboxDismiss";
 import { closestMatching } from "../../features/shell/roving";
@@ -37,6 +36,7 @@ import {
 import { changeEndAfterKeep, pressAfterKeep } from "./keep-start";
 import type { PaneSelection } from "./pane-selection";
 import { PANE_CONTENT_SELECTOR } from "./ReadingView";
+import type { ListRow } from "./selection-place";
 
 const dismissSelector = "[data-inbox-dismiss]";
 
@@ -56,7 +56,7 @@ type HandOff = {
   target: "dismiss" | "scroller";
 };
 
-export function useInboxHandOff({
+export function useInboxHandOff<Row extends ListRow>({
   answerRecorded,
   byId,
   dismissRows,
@@ -72,7 +72,7 @@ export function useInboxHandOff({
   readerTook,
 }: {
   answerRecorded: (id: string) => boolean;
-  byId: ReadonlyMap<string, InboxListRow>;
+  byId: ReadonlyMap<string, Row>;
   dismissRows: (rows: readonly InboxDismissRow[]) => void;
   inboxRef: RefObject<HTMLElement | null>;
   listScroller: RefObject<HTMLElement | null>;
@@ -81,7 +81,7 @@ export function useInboxHandOff({
   paneRef: RefObject<HTMLElement | null>;
   paneScroller: () => HTMLElement | null;
   paneSelection: Pick<
-    PaneSelection,
+    PaneSelection<Row>,
     "id" | "keepBegun" | "nextAfterSelected" | "paneId" | "retainedRow"
   >;
   rowFocusPending: () => boolean;

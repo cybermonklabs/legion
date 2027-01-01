@@ -11,9 +11,7 @@ import (
 
 const (
 	// SearchItemLengthsKept is how long a count of CountSearchItemLengths gives the mean length.
-	SearchItemLengthsKept = time.Hour
-	// searchItemLengthsSample is the least number of texts of a kind that a count reads, of those without
-	// a stored length, where the kind has as many. It reads fewer than twice as many.
+	SearchItemLengthsKept   = time.Hour
 	searchItemLengthsSample = 4000
 	searchItemLengthsLease  = "search-item-lengths"
 )
@@ -26,12 +24,6 @@ func SearchItemMeanLength(kind string) string {
   where %s in ('', counted.kind) and counted.counted_at > now() - interval '%d seconds')`, kind, int(SearchItemLengthsKept.Seconds()))
 }
 
-// The long texts have their length in search_items_bm25_terms, rounded down to one of pg_textsearch's
-// steps, which are an eighth of a power of two apart. 0.0453 is the share of a length over 24 that
-// the rounding takes away on average. Of the texts without a stored length, which are the short ones and
-// a long one whose words are not stored yet, a sample stands for all: a hash of the id chooses it, one in
-// a power of two, so two counts in a row read the same rows. The stored vector of a document holds no
-// word of its name and its slug, which its text begins with.
 var searchItemLengthsCount = `
 with held as materialized (select kind, count(*) as items from search_items group by kind),
      long as materialized (

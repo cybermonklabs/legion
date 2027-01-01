@@ -90,39 +90,13 @@ export type {
   DecisionLink,
   DecisionResponse,
   DeliveryCapability,
-  DeliveryDailyPoint,
-  DeliveryDeployFlagCounts,
-  DeliveryDeployJobTiming,
-  DeliveryFailingJob,
-  DeliveryFlagCounts,
-  DeliveryJobTiming,
-  DeliveryKpiStatus,
-  DeliveryLeadTimeCell,
-  DeliveryLeadTimeDay,
-  DeliveryLeadTimeTiming,
   DeliveryLiveBody,
-  DeliveryLiveCounts,
   DeliveryLiveDelta,
-  DeliveryLiveFreshness,
-  DeliveryLiveList,
-  DeliveryLiveMap,
   DeliveryLiveResume,
   DeliveryLiveRevChanges,
   DeliveryLiveRevs,
   DeliveryLiveSnapshot,
   DeliveryLiveView,
-  DeliveryPR,
-  DeliveryRun,
-  DeliveryRunJob,
-  DeliveryRunProduction,
-  DeliverySessionGroup,
-  DeliverySpread,
-  DeliveryTargets,
-  DeliveryTimelineWithMeasures,
-  DeliveryTiming,
-  DeliveryTimingCell,
-  DeliveryTimingDay,
-  DeliveryUnownedIssue,
   DispatchEvent,
   DispatchScope,
   DispatchTokenScope,
@@ -287,8 +261,6 @@ export type {
   AskRewriteAnswer,
   CreatedAgentToken,
   CreatePriorityInput,
-  DeliverySettings,
-  DeliverySettingsInput,
   Member,
   PageOfArtifactV2,
   PageOfPersonNode,
@@ -309,10 +281,11 @@ export type {
   WriteSuggestion,
 } from "@legion/contracts/dispatch-api-v2";
 
-import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
-import type { SignedInUserV2 } from "@legion/contracts/dispatch-api-v2";
+import type { Artifact, IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
+import type { ArtifactV2, SignedInUserV2 } from "@legion/contracts/dispatch-api-v2";
 
 export type DispatchUser = Pick<SignedInUserV2, "login">;
+export type ShownArtifact = Artifact | ArtifactV2;
 
 export interface ProjectDefaultAssignee {
   readonly assignee: string;

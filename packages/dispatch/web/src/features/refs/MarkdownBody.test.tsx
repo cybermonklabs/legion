@@ -30,8 +30,8 @@ import {
   installFakeParseWorker,
   restoreParseWorker,
 } from "./parse-worker-fixture";
+import { blockQuery } from "./reference-queries";
 import { ReferenceReadsHeld } from "./reference-reads-held";
-import { blockQuery } from "./reference-target";
 import { parseIssueListReference } from "./routes";
 import {
   type ClassifyStandaloneParagraph,

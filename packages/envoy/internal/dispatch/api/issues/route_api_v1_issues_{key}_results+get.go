@@ -198,10 +198,11 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"for that build recorded at or after its deploy time count. A named " +
 		"program selects that program alone. An unnamed check selects the only deployed program if there is " +
 		"one. Several deployed programs without a selection give unknown with reason program_not_named. No " +
-		"current deploy gives unknown with reason no_deploy. A deploy that does not hold the required merge " +
-		"gives unknown with reason deploy_not_merged. No qualifying observation gives unknown with reason " +
-		"no_result_from_deploy. pass_stands.deploy lists the program, commit and deploy time. not_counted " +
-		"explains why the wrong build or a result before that deploy does not count. A named commit read does " +
+		"current deploy gives unknown with reason no_deploy. Unknown with reason deploy_not_merged means that " +
+		"Dispatch found no qualifying basis of the check for the deploy's commit. No qualifying " +
+		"observation gives unknown with reason no_result_from_deploy. pass_stands.deploy lists the program, " +
+		"commit and deploy time. not_counted explains why the wrong build or a result before that deploy " +
+		"does not count. A named commit read does " +
 		"not consult today's deploy.\n\n" +
 		"currency is a compatibility field for dispatch clients older than pi-envoy " + resultsCurrencyClientVersion + ". A result at a " +
 		"matching basis with unchanged check words, no retraction and no not_counted reason has currency " +
@@ -359,8 +360,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"yes. state is pass, fail, no_result or unread.\n\n" +
 		"The run conclusion supplies case. success passes. failure, timed_out, action_required, " +
 		"startup_failure, stale and unlisted completed conclusions fail. neutral, skipped, cancelled, " +
-		"not_completed, absent, ambiguous, no_head and not_derived_at give no_result. The read classes a conclusion as the " +
-		"measures do (delivery.ProofOfCheckRun, measures.OutcomeOf), by cievidence.Conclusion.Class, which gives each " +
+		"not_completed, absent, ambiguous, no_head and not_derived_at give no_result. The read classes a conclusion by " +
+		"cievidence.Conclusion.Class (delivery.ProofOfCheckRun), which gives each " +
 		"conclusion GitHub documents for a check run, a check suite, a job and a workflow run one class: pass, fail, " +
 		"no result, cancelled or not completed. In legacy mode github_unreadable gives unread for " +
 		"a missing App key, token mint failure, HTTP error, rate limit or deadline.\n\n" +

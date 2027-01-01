@@ -39,6 +39,17 @@ test("a button that is to show only its glyph and has none shows its words", () 
   expect(screen.getByRole("button", { name: "Done" }).textContent).toBe("Done");
 });
 
+test("a trailing glyph stands after the words and out of the name, and not on a glyph alone", () => {
+  const { rerender } = render(<ToolbarButton label="View" trailingGlyph="chevron-down" />);
+  const button = screen.getByRole("button", { name: "View" });
+  expect(button.textContent).toBe("View");
+  expect(button.lastElementChild?.getAttribute("data-icon")).toBe("chevron-down");
+  expect(button.lastElementChild?.getAttribute("aria-hidden")).toBe("true");
+  rerender(<ToolbarButton glyph="sliders" glyphOnly label="View" trailingGlyph="chevron-down" />);
+  expect(button.querySelector('[data-icon="chevron-down"]')).toBeNull();
+  expect(button.querySelector("svg")?.getAttribute("data-icon")).toBe("sliders");
+});
+
 test("a caller's own name stands before the label", () => {
   render(<ToolbarButton aria-label="Columns shown" label="Columns" />);
   const button = screen.getByRole("button", { name: "Columns shown" });

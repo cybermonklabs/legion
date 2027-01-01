@@ -46,8 +46,7 @@ type SearchDepsInput struct {
 	// SearchOneListRestricted is DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED=one. See
 	// Deps.SearchOneListRestricted.
 	SearchOneListRestricted bool
-	// SearchLiveMean is DISPATCH_SEARCH_KEYWORD_MEAN=live. See Deps.SearchLiveMean.
-	SearchLiveMean bool
+	SearchLiveMean          bool
 	// SearchItemsWorkerRuns says a worker process of the same database runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
 }

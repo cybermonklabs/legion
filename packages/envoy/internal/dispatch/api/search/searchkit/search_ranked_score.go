@@ -13,14 +13,9 @@ const (
 	searchRankedWordsName   = "ranked_words"
 	searchRankedAnyWordName = "ranked_any_word"
 	searchRankedStepsName   = "ranked_steps"
-	// searchRankedRepeats is how often a word may stand in a short text for searchRankedScore to
-	// count it. ts_rank tells the counts below it apart.
-	searchRankedRepeats = 100
+	searchRankedRepeats     = 100
 )
 
-// searchRankedWords is the with items that searchRankedScore reads. weighed selects the words of the
-// search: lexeme, qf, idf, avgdl and stamp, as a probe gives them, and any further mean. Where the
-// probe did not solve every word, there are none.
 func searchRankedWords(weighed string) string {
 	steps, sum := make([]string, searchRankedRepeats), 0.0
 	for at := range steps {
@@ -40,15 +35,6 @@ func searchRankedWords(weighed string) string {
 		searchRankedWordsName, searchRankedAnyWordName, searchRankedStepsName, weighed, strings.Join(steps, ","))
 }
 
-// searchRankedScore is SQL for the exact score of the row c (kind, id and item) by the words of
-// searchRankedWords, with the mean length in the column mean. It parses no text. The counts
-// of a long text are in search_items_bm25_terms. Those of a short one come from ts_rank over its
-// stored vector: with even weights the rank of a word is the sum of 1/i² over its places, divided by
-// a constant, and normalization 2 divides a rank by the length of the text.
-//
-// It is null where it cannot tell the score, and the caller then scores the text: no word solved or
-// found, a word that stands searchRankedRepeats times or more in a short text, a long text with no
-// counts of the present stamp, or a c with no row of search_items.
 func searchRankedScore(mean string) string {
 	const anyWord = "(select " + searchRankedAnyWordName + ".query from " + searchRankedAnyWordName + ")"
 	length := "round(ts_rank('{1,1,1,1}', text_words.words, " + anyWord + ")::float8 / nullif(ts_rank('{1,1,1,1}', text_words.words, " + anyWord + ", 2), 0))::int"
@@ -76,5 +62,5 @@ func searchRankedScore(mean string) string {
            from search_items s where s.ctid = c.item offset 0) held)`,
 		searchRankedWordsName,
 		searchBM25TermWeight("stored.counts[found.at]", "stored.length", "asked."+mean), searchBM25TermWeight("counted.n", "counted.length", "counted.avgdl"),
-		core.SearchKeywordListLengthOf(length), searchRankedStepsName, searchRankedRepeats, mean, store.SearchDocumentHeadIn("s.text", "s.node_id"))
+		searchKeywordListLengthOf(length), searchRankedStepsName, searchRankedRepeats, mean, store.SearchDocumentHeadIn("s.text", "s.node_id"))
 }

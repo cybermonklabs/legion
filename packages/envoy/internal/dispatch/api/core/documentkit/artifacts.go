@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -106,22 +107,23 @@ func (s *Server) jsonArtifactUpload(r *http.Request) (input ArtifactUploadInput,
 }
 
 func ReadJSONArtifactUpload(source io.Reader) (body JsonArtifactUpload, raw []byte, err error) {
-	var read bytes.Buffer
-	decoder := json.NewDecoder(io.TeeReader(source, &read))
+	read, decoder, err := core.ReadWholeJSON(source)
+	if _, tooLong := errors.AsType[*http.MaxBytesError](err); tooLong {
+		return body, nil, core.ErrUploadTooLarge
+	}
+	if err != nil {
+		return body, nil, core.Errorf(apicode.InvalidJSON, "invalid JSON body")
+	}
 	if err := decoder.Decode(&body); err != nil {
-		var maxBytesError *http.MaxBytesError
-		if errors.As(err, &maxBytesError) {
-			return body, nil, core.ErrUploadTooLarge
-		}
 		return body, nil, core.Errorf(apicode.InvalidJSON, "invalid JSON body")
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
 		return body, nil, core.Errorf(apicode.InvalidJSON, "request body must contain one JSON value")
 	}
-	if refusal := core.UnstorableJSON("", read.Bytes()); refusal != nil {
+	if refusal := core.UnstorableJSON("", read); refusal != nil {
 		return body, nil, refusal
 	}
-	return body, read.Bytes(), nil
+	return body, read, nil
 }
 
 func JsonUploadInput(body JsonArtifactUpload) (ArtifactUploadInput, error) {
@@ -171,6 +173,9 @@ func (s *Server) MultipartArtifactUpload(r *http.Request) (input ArtifactUploadI
 		queryErr = r.ParseForm()
 	}
 	if err := r.ParseMultipartForm(1 << 20); err != nil {
+		return ArtifactUploadInput{}, nil, false, MultipartArtifactUploadError(err)
+	}
+	if err := core.ReadPastForm(r.Body); err != nil {
 		return ArtifactUploadInput{}, nil, false, MultipartArtifactUploadError(err)
 	}
 	input, header, actorRead, err := multipartArtifactUploadInput(r, queryErr)
@@ -288,7 +293,8 @@ func (s *Server) LockUploadDestination(ctx context.Context, tx pgx.Tx, target co
 		err = lockAgentArtifacts(ctx, tx, target.Session)
 	case target.IssueKey != nil:
 		if issueStatus, err = s.RequireOpenOwnerStatus(ctx, tx, core.IssueOwner(*target.IssueKey)); err == nil {
-			err = tx.QueryRow(ctx, `select project_key from issues where key = $1`, *target.IssueKey).Scan(&project)
+			project = new(string)
+			*project, err = issues.ProjectOf(ctx, tx, *target.IssueKey)
 		}
 	default:
 		var loaded model.Project

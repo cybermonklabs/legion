@@ -18,14 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// measuredText is a text as the tests of the live mean score it, apart from the server's SQL.
 type measuredText struct {
 	kind   string
 	words  int
@@ -55,8 +53,6 @@ func measuredTexts(t *testing.T, database *store.Store, of string, lexemes ...st
 	return texts
 }
 
-// score is the BM25 score of the text with the weights of the lexemes and a mean length. An index keeps
-// the four highest bits of a length over 24.
 func (text measuredText) score(weights map[string]float64, mean float64) float64 {
 	length := text.words
 	if over := length - 24; over >= 16 {
@@ -210,7 +206,7 @@ func TestTheLiveMeanOrdersTheOneListByTheTextsThatExist(t *testing.T) {
 // in every page, and the same total. So the mean, which hidden texts move, tells no reader of a row.
 func TestTheLiveMeanChangesTheOrderAndNeverTheRows(t *testing.T) {
 	t.Parallel()
-	const long, mean, limit = core.SearchKeywordListRows + 30, 60, 50
+	const long, mean, limit = searchkit.SearchKeywordListRows + 30, 60, 50
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, serverOnLists(oneList))
 	apitest.CreateInteractionIssue(t, handler, "HOME", "Host thread", "")
 	draw := rand.New(rand.NewPCG(7302, 6))
@@ -227,7 +223,7 @@ func TestTheLiveMeanChangesTheOrderAndNeverTheRows(t *testing.T) {
 	}
 	for _, way := range []struct {
 		wideRows, places int
-	}{{1, core.SearchKeywordListRows}, {1 << 20, contracts.SearchKindDepth}} {
+	}{{1, searchkit.SearchKeywordListRows}, {1 << 20, contracts.SearchKindDepth}} {
 		served.KeywordListWideRows = way.wideRows
 		lists := map[bool][]string{}
 		for _, live := range []bool{false, true} {

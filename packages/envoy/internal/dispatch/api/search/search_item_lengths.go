@@ -13,8 +13,7 @@ import (
 const (
 	// SearchItemLengthsInterval is the least pause between two counts of RunSearchItemLengths.
 	SearchItemLengthsInterval = time.Minute
-	// searchItemLengthsRest is how many times as long as a count took the pause after it lasts.
-	searchItemLengthsRest = 20
+	searchItemLengthsRest     = 20
 )
 
 // RunSearchItemLengths counts the lengths of the search items (store.CountSearchItemLengths) for as

@@ -21,4 +21,5 @@ var RoutePostV1IssuesKeyRisks = core.DeclareRoute(core.RouteDecl{
 		Status: http.StatusCreated, Response: riskWritten{}, Request: riskInput{},
 		Refusals: []core.RouteAnswer{{Status: http.StatusGone, Body: core.ArtifactDeletedBody{}}},
 	},
+	WithholdsStoredSuccess: withholdsStoredRisk,
 })
