@@ -1003,7 +1003,7 @@ Any other word appears as a number, with the query that finds it.
 These losses it cannot see: a row that a migration adds wrongly outside the protected classes, a new column with a wrong value, an entry whose condition, decision or cited fact is wrong, and work that stands only in Dispatch, in GitHub or in a runtime.
 The [store check image workflow](../../.github/workflows/store-check-image.yaml) builds its image, and publishes it from `main` alone.
 
-An issue's agents run as tmux panes on one host (`docs/deployment.md`) or in one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
+An issue's agents run as tmux panes on one host or in one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
 
 ## Where to start
 
