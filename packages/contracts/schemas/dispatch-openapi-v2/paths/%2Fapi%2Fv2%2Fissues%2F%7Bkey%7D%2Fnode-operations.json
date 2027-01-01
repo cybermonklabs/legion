@@ -175,6 +175,7 @@
       "DELEGATION_ONLY_TOKEN": 403,
       "DELETE_NOT_PERMITTED": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
+      "EDIT_QUEUE_FULL": 429,
       "EPOCH_INPUT": 400,
       "EPOCH_NOT_RAISED": 409,
       "GOING_REQUEST_NOT_FOUND": 404,
@@ -225,7 +226,8 @@
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401,
-      "UNDER_INPUT": 400
+      "UNDER_INPUT": 400,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

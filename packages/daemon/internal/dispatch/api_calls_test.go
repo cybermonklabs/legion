@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -149,9 +150,10 @@ var documentedCalls = map[string]documentedCall{
 	},
 	"UploadArtifact": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
-			return errorOf(c.UploadArtifact(ctx, callIssue, "notes.md", "# Notes"))
+			return errorOf(c.UploadArtifact(ctx, callIssue, "notes.md", "# Notes", "key"))
 		},
-		routes: []string{"POST /api/v2/issues/{key}/artifacts"},
+		refusals: keyedRefusals,
+		routes:   []string{"POST /api/v2/issues/{key}/artifacts"},
 	},
 	"Approval": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -790,7 +792,7 @@ var fieldExceptions = map[exception]map[string][]string{
 			"TaskRelease closed_at retired_without_end scope_end_census",
 			"TaskSlot attempt closed_at completed_without_commit delivery_ready dependency_inputs release_id release_required take_repository team_run",
 			"WorkflowAskRead waiting_on",
-			"WorkflowAttemptRead check_serial checks_not_passed custody_previous decision fix_check legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at team_issue team_project team_run tested_commit",
+			"WorkflowAttemptRead check_serial checks_not_passed custody_previous decision fix_check held_work legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at team_issue team_project team_run tested_commit",
 			"WorkflowIssueAskRead waiting_on",
 			"WorkflowIssueWaitRead deadline",
 			"WorkflowNotice attempt original_session sequence session source_event_id thread_version",
@@ -1099,10 +1101,6 @@ func TestEachCallMatchesDispatchsDocument(t *testing.T) {
 	named.check(t)
 }
 
-type roundTripper func(*http.Request) *http.Response
-
-func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r), nil }
-
 type documentedServer struct {
 	t        *testing.T
 	document *apiDocument
@@ -1135,7 +1133,7 @@ func (s *documentedServer) settle() {
 
 func (s *documentedServer) send(served, refused int) (requests int, err error) {
 	s.filled = false
-	client := dispatch.New("http://dispatch", 1, roundTripper(func(r *http.Request) *http.Response {
+	client := dispatch.New("http://dispatch", 1, roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		requests++
 		s.settle()
 		w := httptest.NewRecorder()
@@ -1145,7 +1143,7 @@ func (s *documentedServer) send(served, refused int) (requests int, err error) {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.WriteString(`{"code": "NO_ROUTE", "error": "no route for ` + r.Method + " " + r.URL.Path + `"}`)
 		}
-		return w.Result()
+		return w.Result(), nil
 	}))
 	dispatch.ObserveWire(client, func(sent any) ([]byte, error) {
 		s.body = reflect.TypeOf(sent)

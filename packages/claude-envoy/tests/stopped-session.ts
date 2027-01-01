@@ -21,6 +21,7 @@ import {
   type ModCallArguments,
   type ModRowAttribution,
   type ModRowAttributionAnswer,
+  type ModTurnReason,
 } from "../hooks/mod-protocol"
 import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
 import { createClaudeHostRecords } from "../src/claude-host-records"
@@ -43,6 +44,7 @@ import {
 } from "../src/envoy-channel-server"
 import { withHostFileLock } from "../src/host-file-records"
 import { createInboxNotifier } from "../src/legion-inbox"
+import { createModSeat } from "../src/mod-holder"
 import { type ModSession, modSession } from "../src/mod-session"
 import type { NativeSessionOptions } from "../src/native-channel"
 import { NO_CONNECTION } from "../src/native-stream"
@@ -66,7 +68,7 @@ export const ELSEWHERE = "55555555-5555-4555-8555-555555555555"
 export const WORDS = "ship the release and tell me when it is out"
 export const sideAnswer = (question: string): string => `the side answer to: ${question}`
 const HANDOFF_PID = 797
-const PEOPLE = { sessionId: SESSION, journalId: SESSION }
+export const PEOPLE = { sessionId: SESSION, journalId: SESSION }
 const REFUSED_TAKE_MS = 1_000
 const STOP_NOTE = "The person withdrew "
 
@@ -306,8 +308,9 @@ interface Claude {
   readonly link?: BridgeLink
   readonly mod?: ModSession
   readonly startTurn: () => string
-  readonly endTurn: () => Promise<void>
+  readonly endTurn: (reason?: ModTurnReason) => Promise<void>
   readonly escapeAsAStepBegins?: () => Promise<void>
+  readonly changeMod?: () => void
   readonly writeLostRow: () => Promise<void>
   readonly nextPlugin?: (around: Around) => Claude
   readonly refreshStopState?: () => void
@@ -605,20 +608,24 @@ function terminal(around: Around): Claude {
     }
     return answer
   }
-  const writer = createMessageWriter({
-    claudeVersion: () => MOD_MIN_CLAUDE_VERSION,
-    engine: () => engine,
-    send: (event) => session.observe(event),
-    sleep: () => Promise.withResolvers<void>().promise,
-    sessionId: () => identity.id,
-    isSessionOver: async () => false,
-    attribute,
-  })
-  const session = modSession({
+  const newWriter = () =>
+    createMessageWriter({
+      claudeVersion: () => MOD_MIN_CLAUDE_VERSION,
+      engine: () => engine,
+      send: (event) => session.observe(event),
+      sleep: () => Promise.withResolvers<void>().promise,
+      sessionId: () => identity.id,
+      isSessionOver: async () => false,
+      attribute,
+    })
+  let writer = newWriter()
+  const seat = createModSeat(() => session.modGivenUp())
+  const session: ModSession = modSession({
     sessionId: () => identity.id,
     link: {
       connected: () => true,
-      async request(call, args) {
+      async request(call, args, options) {
+        options?.takenBy?.(seat.holder)
         const answer = async (): Promise<unknown> => {
           switch (call) {
             case "session.recorded":
@@ -740,12 +747,12 @@ function terminal(around: Around): Claude {
       session.observe({ kind: "turn-start", turnId: turn })
       return turn
     },
-    async endTurn() {
+    async endTurn(reason: ModTurnReason = "answer") {
       if (turn === undefined) throw new Error("the terminal runs no turn")
       const turnId = turn
       turn = undefined
-      await writer.turnEnded(turnId, "answer")
-      session.observe({ kind: "turn-complete", turnId, stopReason: "answer" })
+      await writer.turnEnded(turnId, reason)
+      session.observe({ kind: "turn-complete", turnId, stopReason: reason })
       writer.pointAtTurnEnd(turnId)
     },
     async escapeAsAStepBegins() {
@@ -755,6 +762,10 @@ function terminal(around: Around): Claude {
       writer.stepBegins()
       await writer.turnEnded(turnId, "aborted")
       session.observe({ kind: "turn-complete", turnId, stopReason: "aborted" })
+    },
+    changeMod() {
+      writer = newWriter()
+      seat.givesUp()
     },
     async writeLostRow() {
       if (lost === undefined) throw new Error("the terminal lost no row")
@@ -932,6 +943,10 @@ export async function claudeProcess(
     async escapeAsAStepBegins(): Promise<void> {
       if (claude.escapeAsAStepBegins === undefined) throw new Error("only a terminal has an Escape")
       await claude.escapeAsAStepBegins()
+    },
+    changeMod(): void {
+      if (claude.changeMod === undefined) throw new Error("only a terminal has a mod")
+      claude.changeMod()
     },
     writeLostRow: claude.writeLostRow,
     get link(): BridgeLink {

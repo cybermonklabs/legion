@@ -9,7 +9,7 @@
  }
 --- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_create.go
 +++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_create.go
-@@ -105,3 +105,16 @@
+@@ -106,3 +106,16 @@
 +func (s *Server) CreateIssueFromV1(w http.ResponseWriter, r *http.Request, input CreateIssueInput) {
 +	caller, err := s.RequestWriter(r, input.Actor)
 +	if err != nil {
@@ -26,7 +26,7 @@
  // createIssueFrom is the create both versions of POST issues make of the body each has read, with
  // outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
  func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input CreateIssueInput, outage *OutageCreate) {
-@@ -118,7 +131,7 @@
+@@ -119,7 +132,7 @@
  		return
  	}
  	input.Project = strings.TrimSpace(input.Project)
@@ -37,11 +37,11 @@
  		return
 --- a/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues+post.go
 +++ b/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues+post.go
-@@ -15,6 +15,6 @@
+@@ -16,6 +16,6 @@
  var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
  	return core.RouteRow{
--		Method: http.MethodPost, Pattern: "/issues", Caller: core.CallerRule{Kind: core.CallerIssueCreatorForAPI}, Versions: core.OnlyV2ForAPI,
-+		Method: http.MethodPost, Pattern: "/issues", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
- 		Sight: core.SightOpenOnlyForAPI,
+-		Method: http.MethodPost, Pattern: "/issues", Caller: routing.Caller{Kind: routing.CallerIssueCreator}, Versions: routing.OnlyV2,
++		Method: http.MethodPost, Pattern: "/issues", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+ 		Sight: routing.SightOpenOnly,
  		Description: fmt.Sprintf("Create an issue, a bearer naming its session in actor: a "+
  			"native issue in project, or one imported from a GitHub owner/repo#n named in external into project. Every "+

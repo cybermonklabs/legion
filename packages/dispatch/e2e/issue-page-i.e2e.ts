@@ -173,7 +173,7 @@ import {
 } from "./issue-page-i";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
-import { actionsControl, actionsMenu } from "./issue-page-p";
+import { issueHeader } from "./issue-page-p";
 import { onBody } from "./keyboard-issue";
 import { expectIssueReference } from "./reference-surfaces";
 import { rewriteScripts } from "./rewrite-scripts";
@@ -1762,10 +1762,10 @@ test("the keys of priority and pin stay with a focused checkbox of a question ab
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: 1 });
     await page.keyboard.press("Shift+P");
     await expect.poll(() => writes).toEqual(["priority", "pin"]);
-    await actionsControl(page).click();
-    await expect(actionsMenu(page).locator('[data-issue-action="pin"]')).toHaveText(
-      CONTROL_LABELS.unpin_issue
-    );
+    await expect(
+      issueHeader(page).locator('[data-issue-action="pin"]'),
+      "Shift+P did not pin the issue"
+    ).toHaveAccessibleName(CONTROL_LABELS.unpin_issue);
   } finally {
     await alice.close();
   }
@@ -3162,8 +3162,14 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
     const links = issuePage(page).locator(
       "a[href]:visible, [data-dispatch-ref]:visible, [data-dispatch-href]:visible"
     );
+    const firstLine = issueHeader(page).locator("[data-scrolled-title]");
     const linkCount = await links.count();
     for (let index = 0; index < linkCount; index += 1) {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await expect(
+        firstLine,
+        "the head's first line still shows the title at the top"
+      ).toHaveAttribute("data-scrolled-title", "hidden");
       await links.nth(index).hover();
       await rest();
       expect(

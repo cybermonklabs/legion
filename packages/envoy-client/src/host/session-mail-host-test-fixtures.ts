@@ -256,6 +256,10 @@ export class ReplyRoute {
 
   async #answer(request: Request): Promise<Response> {
     const { pathname, search } = new URL(request.url);
+    if (request.method === "GET") {
+      const deliveries = [{ attempt: 1, session_id: this.#target }];
+      return Response.json({ message: { id: POST, deliveries }, replies: [] });
+    }
     const reply = (await request.json()) as DeliveryReplyArgs & {
       readonly actor: { readonly id: string };
     };
@@ -288,17 +292,20 @@ export class World {
   readonly logged: string[] = [];
   isBusy = false;
   hasQueue = false;
-  accept: (delivery: DispatchDelivery, signal: AbortSignal) => Promise<Acceptance> = async (
-    delivery
-  ) => ({ kind: "taken", delivery });
+  accept: (
+    delivery: DispatchDelivery,
+    signal: AbortSignal,
+    isNew: () => Promise<boolean>
+  ) => Promise<Acceptance> = async (delivery) => ({ kind: "taken", delivery });
   refusePost: () => Error | undefined = () => undefined;
   replyRoute: ReplyRoute | undefined;
   onPlace: () => void = () => undefined;
   isNeverShown = false;
   readonly rejectsOnce = new Set<string>();
   readonly drops = new Map<string, Promise<void>>();
-  wasRead = true;
   mayHaveSeen: boolean | Promise<boolean> = false;
+  knowsHandOver = false;
+  savesHandOver = false;
   stillHandling: SessionMailHarness["stillHandling"] = () => undefined;
   takesBack: "as it is" | "not-known" | "seen" = "as it is";
   readonly askedBackForStop: boolean[] = [];
@@ -627,7 +634,8 @@ export class Process {
   #place(
     identity: HandledIdentity,
     text: string,
-    givenUp?: Promise<StopEnd>
+    givenUp?: Promise<StopEnd>,
+    begin?: () => Promise<void>
   ): Placed<DurableEffect> {
     const world = this.#world;
     const admitted = Promise.withResolvers<void>();
@@ -642,7 +650,7 @@ export class Process {
       effect.reject(new Error("the harness dropped it"));
     });
     queueMicrotask(world.onPlace);
-    world.whenFree(() => {
+    const show = (): void => {
       if (!this.#isAlive || state !== "queued") return;
       if (world.isNeverShown) {
         admitted.resolve();
@@ -663,7 +671,9 @@ export class Process {
         await world.slow.get(text);
         effect.resolve(found(await world.store.open().confirmRow(world.binding, row)));
       })();
-    });
+    };
+    if (begin === undefined) world.whenFree(show);
+    else void begin().then(() => world.whenFree(show), effect.reject);
     if (world.hasQueue) admitted.resolve();
     return {
       admitted: admitted.promise,
@@ -687,18 +697,19 @@ export class Process {
       [...lines, words].join("\n");
     return {
       stopWords: STOP_WORDS,
-      show: (message) => {
+      show: (message, begin) => {
         const { identity, rendered, lines, startsTurn } = message;
         world.shown.push(message);
         const words =
           rendered.delivery?.body ?? rendered.envelope?.payload_summary ?? rendered.content;
-        return this.#place(identity, wordsOf(lines, startsTurn ? words : `(card) ${words}`));
+        const text = wordsOf(lines, startsTurn ? words : `(card) ${words}`);
+        return this.#place(identity, text, undefined, world.savesHandOver ? begin : undefined);
       },
       note: ({ identity, text }) => this.#place(identity, text),
       isCommand: (text) => text.startsWith("!"),
-      accept: async (delivery, signal) => {
+      accept: async (delivery, signal, _rendered, isNew) => {
         if (delivery.mode === "btw") return { kind: "card" };
-        const word = await world.accept(delivery, signal);
+        const word = await world.accept(delivery, signal, isNew);
         if (word.kind === "taken") world.taken.add(attemptOf(delivery));
         return word;
       },
@@ -770,9 +781,9 @@ export class Process {
           throw new DispatchServiceError("REPLY_FORBIDDEN", 403, "the attempt was not accepted");
         world.posts.push({ id: delivery.id, result });
       },
+      knowsHandOver: () => world.knowsHandOver,
       mayHaveSeen: async () => world.mayHaveSeen,
       stillHandling: (identity) => world.stillHandling(identity),
-      wasRead: async () => world.wasRead,
     };
   }
 }

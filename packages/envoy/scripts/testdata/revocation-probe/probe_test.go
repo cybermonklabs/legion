@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestRevocationPhaseRejectsLateSend(t *testing.T) {
@@ -744,10 +745,6 @@ func TestEdgeRowsFailEachControl(t *testing.T) {
 	}
 }
 
-type probeRoundTripper func(*http.Request) (*http.Response, error)
-
-func (f probeRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 type observedRequestBody struct {
 	io.ReadCloser
 	reads int
@@ -774,7 +771,7 @@ func TestBatchObservationsMatchTheRequestWithoutReadingItAgain(t *testing.T) {
 	held := transport.hold(func(got []string) bool { return slices.Equal(got, tokens) })
 	close(held.release)
 	var body *observedRequestBody
-	transport.base = probeRoundTripper(func(r *http.Request) (*http.Response, error) {
+	transport.base = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		if body.reads != 0 {
 			t.Errorf("the harness read its own batch request %d times before the underlying transport", body.reads)
 		}
@@ -791,7 +788,7 @@ func TestBatchObservationsMatchTheRequestWithoutReadingItAgain(t *testing.T) {
 			Body: io.NopCloser(strings.NewReader(`{"results":[{"answer":{"active":true,"valid_for":6}},{"answer":{"active":true,"valid_for":6}},{"answer":{"active":true,"valid_for":6}}]}`))}, nil
 	})
 	renewer := newRenewer("http://broker.example", "account", transport, tokens, newLedger())
-	renewer.client.Transport = probeRoundTripper(func(r *http.Request) (*http.Response, error) {
+	renewer.client.Transport = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		body = &observedRequestBody{ReadCloser: r.Body}
 		r.Body = body
 		return transport.RoundTrip(r)
@@ -827,7 +824,7 @@ func TestBatchRenewalReportsTimeOutsideTheTransport(t *testing.T) {
 			return noFault
 		}
 		transport.setDelay(40 * time.Millisecond)
-		transport.base = probeRoundTripper(func(r *http.Request) (*http.Response, error) {
+		transport.base = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			time.Sleep(50 * time.Millisecond)
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{},
 				Body: io.NopCloser(strings.NewReader(`{"results":[{"answer":{"active":true,"valid_for":6}}]}`))}, nil
@@ -853,7 +850,7 @@ func TestBatchRenewalReportsTimeOutsideTheTransport(t *testing.T) {
 func TestBatchTransportRefusesMissingObservationTokens(t *testing.T) {
 	t.Parallel()
 	transport := newHolderTransport()
-	transport.base = probeRoundTripper(func(*http.Request) (*http.Response, error) {
+	transport.base = roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		t.Fatal("a batch without observation metadata reached the broker")
 		return nil, nil
 	})

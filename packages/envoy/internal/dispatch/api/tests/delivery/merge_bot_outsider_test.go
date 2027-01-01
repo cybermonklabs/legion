@@ -16,7 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -238,12 +238,6 @@ func mergeBotOutsiderHandler(t *testing.T, broker *ciphertokentest.StubBroker) (
 			'[{"number":907102,"head":"head-907102","commit":""},{"number":907108,"head":"head-907108","commit":""}]'),
 		($1, $2, 'failure_posted', 'main-1', $3::timestamptz + interval '4 hours', '', 'Required status check "the tarsier check" is expected', null, '',
 			'[{"number":907111,"head":"head-907111","commit":""}]')`, shadowRepo, mixed, shadowAt(5, 0))
-	apitest.SeedExec(t, database, "the tested trees' checks", `insert into merge_bot_tree_checks (repo, id, kind, number, head_sha, head_ref, base_sha, members, verdict, state, intended_at) values
-		($1, $2, 'merge_group', 0, 'g1', 'refs/heads/gh-readonly-queue/main/pr-907102-base1', 'base1',
-			'[{"number":907101,"head":"head-907101","position":1},{"number":907102,"head":"head-907102","position":2}]', 'runs_ci', 'ci_running', $4),
-		($1, $3, 'merge_group', 0, 'g2', 'refs/heads/gh-readonly-queue/main/pr-907103-base2', 'base2',
-			'[{"number":907103,"head":"head-907103","position":1}]', 'runs_ci', 'ci_running', $4::timestamptz + interval '1 hour')`,
-		shadowRepo, uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), shadowAt(6, 0))
 
 	return handler, func(visibility string) {
 		t.Helper()
@@ -257,8 +251,8 @@ func mergeBotOutsiderHandler(t *testing.T, broker *ciphertokentest.StubBroker) (
 // a review of it, or a key in the title or the branch of the stored head. It also leaves out three of
 // HUB's, one of which ranks by an issue of VAULT's and stays visible all the same, as does one whose
 // number begins the number that VAULT's issue links, and one that names no issue. The staging and the
-// shadow report hold them all, the journal five, the tested trees three. Once VAULT is private, bob,
-// whom its list does not name, finds on none of the five pages VAULT's key, a title, or a check or
+// shadow report hold them all, the journal five. Once VAULT is private, bob,
+// whom its list does not name, finds on none of the four pages VAULT's key, a title, or a check or
 // test of a hidden pull request, nor the words of a refusal of a merge that holds one, be it the last
 // of its layers and hidden by its rank alone: a fixed sentence says that there was one, also where the
 // refusal has no kind. What belongs to a whole batch goes when one of its pull requests is hidden, by
@@ -268,13 +262,13 @@ func mergeBotOutsiderHandler(t *testing.T, broker *ciphertokentest.StubBroker) (
 // together; the merge window's line on one that was not ready goes from every batch. The shadow report
 // names bob no test at all, a visible pull request's included. An agent of alice's whose token names
 // HUB alone is answered bob's bytes, though the list names alice. Alice is answered the bytes of
-// before, and so is bob while VAULT is public. The tested trees hold no name: that page is a guard.
+// before, and so is bob while VAULT is public.
 func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
 	handler, makeVault := mergeBotOutsiderHandler(t, broker)
 	alice, bob, agent := outsiderPerson(t, "alice"), outsiderPerson(t, "bob"), outsiderAgent(t, broker, "alice", "HUB")
-	routes := []string{"groups", "staging", "journal", "tree-checks", "shadow"}
+	routes := []string{"groups", "staging", "journal", "shadow"}
 	leftWords := func(ofVault bool) (words []string) {
 		for _, pull := range outsiderLeftPulls {
 			if pull.namesVault == ofVault {
@@ -302,9 +296,8 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T)
 			`"target":"//shared:zorilla_test"`, `"retried":["//shared:zorilla_test"]`, "the zorilla job",
 			`"target":"//shared:dugong_test"`, `"retried":["//shared:dugong_test"]`, "the dugong job",
 			"the coati job", "caracal", "kudu", "olingo", "jerboa", "below the plum layer", "docs/plum_conflict.md", "the plum_cancelled job", "//shared:plum_alone_test"}, slices.Concat(leftWords(true), leftWords(false))...),
-		"shadow":      append([]string{"VAULT-1", `"test":"//vault:narwhal_test"`, `"tests":["//vault:narwhal_test"]`, `"test":"//hub:plum_test"`, `"tests":["//hub:plum_test"]`, "automation/merge-bot/VAULT-1-fix", "bot_ran_ci"}, slices.Concat(leftWords(true), leftWords(false))...),
-		"journal":     {outsiderPullHead(vaultRankedPull), "the wombat check", "must pass first", "the plum check", "the meerkat check", "the tarsier check"},
-		"tree-checks": {outsiderPullHead(vaultRankedPull)},
+		"shadow":  append([]string{"VAULT-1", `"test":"//vault:narwhal_test"`, `"tests":["//vault:narwhal_test"]`, `"test":"//hub:plum_test"`, `"tests":["//hub:plum_test"]`, "automation/merge-bot/VAULT-1-fix", "bot_ran_ci"}, slices.Concat(leftWords(true), leftWords(false))...),
+		"journal": {outsiderPullHead(vaultRankedPull), "the wombat check", "must pass first", "the plum check", "the meerkat check", "the tarsier check"},
 	} {
 		for _, word := range words {
 			if !strings.Contains(before[route], word) {

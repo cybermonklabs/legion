@@ -57,10 +57,14 @@ func (r *recordReader) uintTexts(key string, max int, least uint64) []uint64 {
 		r.fail("%s lists more than %d numbers", key, max)
 		return nil
 	}
-	values := make([]uint64, len(items))
+	return readMany(r, key, func(item *recordReader) uint64 { return item.uintText(key, least) })
+}
+
+func readMany[T any](r *recordReader, key string, read func(item *recordReader) T) []T {
+	items := r.array(key)
+	values := make([]T, len(items))
 	for i, raw := range items {
-		item := &recordReader{what: r.what, err: r.err, fields: map[string]json.RawMessage{key: raw}}
-		values[i] = item.uintText(key, least)
+		values[i] = read(&recordReader{what: r.what, err: r.err, fields: map[string]json.RawMessage{key: raw}})
 	}
 	return values
 }

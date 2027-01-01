@@ -3,6 +3,7 @@ import { refusedForGood } from "@legion/envoy-client/dispatch-http";
 import {
   type HandledIdentity,
   heldAs,
+  isSameMessage,
   joins,
   repeats,
   STILL_HELD,
@@ -68,6 +69,7 @@ export interface HandedTurn extends StoppedFrame {
 }
 
 interface UnwrittenTurn extends HandedTurn {
+  claim: TurnClaim;
   handedAt: number | undefined;
   typeAgain: (() => Promise<unknown>) | undefined;
   stop: StopState;
@@ -87,6 +89,8 @@ export interface UnwrittenFramesHost {
   sessionID(): string;
   hostIsOn(id: string): boolean;
   settled(): boolean;
+  /** Whether a card may start a turn now; while not, a hand-back keeps such cards for later. */
+  admitsTurns?(): boolean;
   recordsAnswer(): boolean;
   handCard(
     content: string | readonly ContentBlock[],
@@ -236,6 +240,49 @@ export class UnwrittenFrames {
       stop: undefined,
     });
     this.#syncHandBack();
+  }
+
+  adopt(identity: HandledIdentity, claim: TurnClaim, tag: string): string | undefined {
+    const isWaiting = (frame: UnwrittenCard | UnwrittenTurn): boolean =>
+      frame.stop === undefined && isSameMessage(frame.identity, identity);
+    for (const [messageID, turn] of this.#turns) {
+      if (!isWaiting(turn)) continue;
+      turn.claim = claim;
+      return messageID;
+    }
+    const card = this.#cards.find((waiting) => isWaiting(waiting) && !waiting.isStopped);
+    if (card === undefined) return undefined;
+    const adopted = {
+      ...card,
+      claim,
+      tag: card.tag ?? card.hostTag ?? tag,
+      turn: undefined,
+      isPersons: false,
+    };
+    this.#cards = this.#cards.map((waiting) => (waiting === card ? adopted : waiting));
+    return adopted.tag;
+  }
+
+  takeCommands(
+    sessionID: string
+  ): readonly {
+    readonly identity: HandledIdentity;
+    readonly end: Promise<HandledOutcome>;
+  }[] {
+    return [...this.#turns.values()].flatMap((turn) => {
+      if (turn.sessionID !== sessionID || turn.isCommand !== true || turn.stop !== undefined)
+        return [];
+      const end = Promise.withResolvers<HandledOutcome>();
+      turn.claim = {
+        async settle(outcome) {
+          end.resolve(outcome);
+          return true;
+        },
+        release: () => end.reject(new Error("Oh My Pi gave the command back unwritten")),
+        reopen: () => undefined,
+      };
+      return [{ identity: turn.identity, end: end.promise }];
+    });
   }
 
   taggedTurns(sessionID: string): ReadonlyMap<string, HandedTurn> {
@@ -434,6 +481,7 @@ export class UnwrittenFrames {
     const sessionID = this.#host.sessionID();
     const canHand = this.#host.recordsAnswer();
     const answers = new Map<string, HostAnswer>();
+    const admits = this.#host.admitsTurns?.() !== false;
     for (const card of [...this.#cards]) {
       if (card.sessionID !== sessionID) continue;
       if (card.handedAt !== undefined && card.handedAt >= since) continue;
@@ -442,6 +490,8 @@ export class UnwrittenFrames {
       }
       const isAskedBack = card.stop === "asked-back";
       if (!isAskedBack && (card.stop !== undefined || !canHand)) continue;
+      if (!isAskedBack && !admits && card.deliverAs !== "inert" && card.deliverAs !== "notice")
+        continue;
       try {
         const place = this.#takeBackCard(card, answers);
         if (place === "in-session") this.#settleShown(card);
@@ -482,6 +532,11 @@ export class UnwrittenFrames {
     for (const card of this.#unreadStopped) {
       if (card.sessionID === sessionID) void this.#tellUnreadStopped(card);
     }
+  }
+
+  /** Cards waiting for the host to write them and turns waiting for their outcome. */
+  waiting(): number {
+    return this.#cards.length + this.#turns.size;
   }
 
   releaseOtherSessions(sessionID: string): void {

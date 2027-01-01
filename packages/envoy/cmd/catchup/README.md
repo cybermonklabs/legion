@@ -20,24 +20,27 @@ With [two sets of NATS servers](#two-sets-of-nats-servers), each store stands on
 | Store | What the service does there |
 | --- | --- |
 | The log, `ENVOY_NOTIFICATIONS` | Reads and writes the lists of the sessions. Writes the record of each refusal and the notice to the sender, and reads the refused message for these |
-| The mailboxes, `ENVOY_MAILBOXES` | Reads where they begin and end, and the copies of the sessions' mail |
+| The mailboxes, `ENVOY_MAILBOXES` | Reads where they begin and end, and the copies of the sessions' mail, [old ones](#old-mail) through the consumer `catchup-old-mail` |
 | `envoy_session_records` | Reads and writes the record of each session, the copy of its list, and who does the [duties](#what-one-replica-does-for-all-sessions) |
 | `envoy_fanout` | Reads how far fan-out is, and each session's newest copy |
 | `envoy_private_projects` | Reads which projects are private |
 | `envoy_transfers` | Reads at each call the record of the session's move, which `envoy-admin` keeps |
 
 The listener gives the log its identity.
-`envoy-infra topology apply` gives `envoy_session_records` and `envoy_private_projects` theirs, so run it from this release or a later one before the mail is switched on.
+`envoy-infra topology apply` gives `envoy_session_records`, `envoy_fanout` and `envoy_private_projects` theirs, so run it from this release or a later one before the mail is switched on.
+On a deployment with one set of NATS servers, run it with `--set one`: without that flag it leaves `envoy_session_records` and `envoy_fanout` out.
+With two sets, `--set native` on the native servers makes these two, and a run without the flag on the others makes `envoy_private_projects`.
 Run no older one on that hub afterwards: it removes the identity, and with it what a recovery wrote beside it, and the mail stays shut until a newer one has run again.
-Nothing in this release makes `ENVOY_MAILBOXES`, `envoy_fanout` or `envoy_transfers`, or gives one of them an identity.
-A session that never moved is served while `envoy_transfers` is missing; one that a move has led here hears `unavailable` at each sign-in until its record can be read.
+Nothing in this release makes `ENVOY_MAILBOXES` or `envoy_transfers`, or gives one of them an identity.
+A session that never moved is served while `envoy_transfers` is missing.
+One that a move has led here hears `unavailable` until the record of its move can be read: at its first list after the move, and at each later sign-in without the `path_change_saved` of that move.
 
 While a store that a call needs is missing or cannot be read, the call is `unavailable`, and a heartbeat with mail hears `unknown`. The presences are written all the same, and the replica is ready.
 
 ## The first start on a stack
 
-The topology Jobs of a release can make `envoy_session_records` before the accounts have their login level.
-Until then the keys of the store are not closed to other logins, and the service trusts what it finds there.
+`envoy-infra topology apply` makes `envoy_session_records` with `--set native` or `--set one`, and it does not look whether the accounts have their login level.
+Until they have it, the keys of the store are not closed to other logins, and the service trusts what it finds there.
 It also goes by the sessions' lists of topics, which stand in the log below `notifications.envoy.list.`.
 So keep this order on each stack:
 
@@ -46,7 +49,7 @@ So keep this order on each stack:
    The log's servers then need no level as long as only test sessions call the service.
 
 2. Look that the store is empty: `state.last_seq` in the stream info of `KV_envoy_session_records` is 0.
-   If it is not, delete the stream and make it again with `envoy-infra topology apply`.
+   If it is not, delete the stream and make it again with `envoy-infra topology apply`, with the same `--set` as the Job.
 
 3. Start the service for the first time.
    It writes keys of its own as soon as it runs, so a later look does not show whether the store was empty.
@@ -71,10 +74,12 @@ A wrong value ends the start and names the setting.
 | `ENVOY_CATCHUP_NATS_TOKEN_FILE` | Required | Readable file that holds the service token. It is read again at each sign-in. A token of any life will do that is replaced at least four minutes before it ends. |
 | `ENVOY_CATCHUP_HEALTH_PORT` | `8080` | Decimal port, from 1 to 65535, of `/healthz`, `/readyz` and `/metrics`. |
 | `ENVOY_CATCHUP_RECORD_NEEDS_HEARTBEATS` | `off` | `on` or `off`. With `on`, a replica that has stored no presence in the last 55 seconds does not write [the service's own record](#the-services-own-record). It may be `on` only where `envoy-probe` runs and at least one agent does. |
+| `ENVOY_CATCHUP_OLD_MAIL_GIB` | None | Whole number of GiB, 2 or more: what the replica that reads [old mail](#old-mail) may keep of it in its memory. Without it the replica reads none. The pod needs [far more memory than this](#memory-for-old-mail). |
 
 ## Memory of the pod
 
 Give the pod a memory limit of 1 GiB and set `GOMEMLIMIT=768MiB`, from the first image that keeps waiting [calls of `list`](#what-a-session-follows) in its memory.
+A replica that reads old mail needs [more](#memory-for-old-mail).
 
 A replica holds up to 32,768 sign-ins that wait for a place or for their group.
 With 32,000 of them, each a request of 626 bytes, about 455 MiB were measured.
@@ -89,7 +94,7 @@ All present the same token, and the user name says which grant each asks for (`n
 
 | User | What it does | What it may do |
 | --- | --- | --- |
-| `catchup-answer` | Takes the heartbeats and the calls, and answers, also with the texts of the mail. Asks the server when its own connection ends | Nothing on any store |
+| `catchup-answer` | Takes the heartbeats and the calls, and answers, also with the texts of the mail. Asks the server when its own connection ends, and another replica for [old mail](#old-mail) | Nothing on any store |
 | `catchup-store` | Writes and removes presences, keeps the service's own record, and reads and writes the stores of the mail | Answer nobody |
 
 So an answer can never become a write: the server refuses it.
@@ -263,6 +268,12 @@ If one of them has any other build, the call is `unavailable`, the mail is `unkn
 
 Where the auth service does not grant one of the calls yet, the replica writes the error `the NATS server refuses catch-up the calls of` with its name for each connection, and goes on with the heartbeats and the other calls.
 
+Which projects are private stands in `envoy_private_projects`. Each replica asks its leader once a second whether that list has changed, and reads it again if it has.
+While the leader answers at once, a session that may not see a project gets none of its messages that were stored three seconds or more after the project's key.
+A question waits up to ten seconds for its answer, and where the leader answers late, the project is hidden that much later.
+Without an answer, the last list counts for 60 seconds from the sending of the last question that was answered. After that, topics and mail that name a project wait until the list has been read, and the rest goes on.
+After a lost connection to the log's servers they wait too, until the replica has read the whole list on the new one.
+
 ## The mail of a session
 
 Three calls stand beside `list`, on `envoy.catchup.v1.<call>.session.<session>.<context>`, and the three points above hold for them too.
@@ -281,21 +292,96 @@ Its texts are judged on the connections that read the stores and on the one that
 If any of them is lost or made anew before the page is sent, the page does not go out: the call gets no answer, is counted as `not_sent`, and the session asks again.
 Nothing is lost by that, since only a receipt moves a place.
 
+A session that has moved here can have had mail that ended unread on the old path. The record of its move names that mail in `lost`.
+The first page after the move tells the session of it as one gap, with the earliest time of what the session may know of. If it may know of none, or the record names a later move by then, it hears nothing.
+If the record is gone by then, nobody can tell what was lost, and the gap begins 72 hours before the page, or earlier.
+Where the record or the list of private projects cannot be read then, or the record holds a fact that this release does not know, a later page tells it. Until one has, one heartbeat of the session about every 10 minutes is answered with `given_again`, so that it asks for its mail also where it gets no other.
+So each replica needs this release before any program writes `lost` into such a record: a replica of an earlier release signs a moved session in without a note of it, and the session never hears of that mail.
+
 Where the hub has no `envoy_session_records` yet, the replica starts all the same and serves the presences alone: the mail is `unknown`, each `list`, `mail`, `receipt` and `refuse` is `unavailable`, nothing goes into the log, and `/readyz` stays at 200.
 It writes `catch-up cannot tell who holds a duty` once, and goes on with the mail as soon as the store is made, without a restart.
 
 ## What one replica does for all sessions
 
-Two duties have one holder at a time among the replicas. Its word stands in the key `duty.<name>` of `envoy_session_records`, and another replica takes over 10 seconds after the last writing.
+Four duties have one holder at a time among the replicas. Its word stands in the key `duty.<name>` of `envoy_session_records`, and another replica takes over 10 seconds after the last writing.
 
 - **`renewal`** writes the list of each session again every 6 hours, since the stores keep it for 72, and once more after the session has left. A session counts as present as long as the [service's own record](#the-services-own-record) does not say that its absence is known. This duty goes on where the build of a NATS server is refused, since the lists would end without it.
   Once the log has refused or not answered 64 tries since the last entry that it took, the pass ends, the next one begins on time, and none of it counts as a run.
+- **`looks`** goes once a minute through the open requests for the mail of replaced sessions, 16 at a time.
+  A session that starts for another one gets that one's mail at once only where the other is known to be gone; else its request stands in the key `look.<session>` of `envoy_session_records`.
+  The duty gives the mail to the first session that has asked and is there, once the replaced one has sent no heartbeat for 5 minutes or has stopped.
+  A session whose presence cannot be read counts as there.
+  The duty does nothing while the build of a NATS server is refused, since a request decides who gets the mail.
 - **`lists`** compares all lists with the log, 16 at a time, after the log or `envoy_session_records` was made anew, and at most once an hour when a replica finds that the log has lost a list.
   The sessions whose list has no copy in `envoy_session_records` come first.
   Until they are through, a session without a copy can be one that a backup lacks: each of its calls is `unavailable`, and so are `mail`, `receipt` and `refuse` of a session that replaced it, whose own mail is `unknown`.
   From then on a session without a copy counts as a new one.
   One with a copy waits for no other, since its own heartbeat, `list` or `mail` compares it.
   A `receipt` or a `refuse` that comes before one of these is `unavailable`, but the losses that such a receipt names are ended all the same.
+- **`backlog`** reads the [old mail](#old-mail) of all sessions.
+
+## Old mail
+
+A replica reads a copy by its number at the leader of `ENVOY_MAILBOXES`, but not one with more than 100,000 newer ones behind it, nor one that this leader lacks or cannot read.
+Nor does it give out by itself the mail of a session that lacks more than 256 copies, however recent they are, since fan-out's row names only the newest copy and at most 255 before it.
+All of these come through the consumer `catchup-old-mail` of that stream, which any of its three servers can lead.
+The topology step makes it (`topology.CatchupOldMail`), and the service never does.
+
+The consumer has one place in the stream, so one replica reads for all: the one that holds the duty `backlog`.
+Only a replica with `ENVOY_CATCHUP_OLD_MAIL_GIB` takes that duty. Without it, one line of the log says at the start that this replica reads no old mail.
+While no replica reads it, a session that lacks more than 256 copies gets none of them, not even the newest.
+The one that reads goes through the mailboxes once for all sessions that wait then, and keeps what they lack in its memory, within that setting.
+A `mail` that needs old mail waits for up to 3 seconds for it. Where the copies come later, the page says when to ask again.
+
+A replica that does not read hands such a `mail` on to the one that does, on `envoy.catchup.v1.old_mail.service.<session>.<context>`, where only `catchup-answer` may publish and subscribe.
+That one judges the call by the rights in its subject, as if the session had asked it, and sends the page to the session itself.
+One word comes back: `answered`, or the milliseconds after which to ask again. No text goes from one replica to another.
+Without a word within 5 seconds the page says when to ask again, and so it does at once where no replica reads, and the case is `reader_silent`.
+The one that reads ends its reading 1 second before that, so that a `mail` whose mailboxes all wait for old mail still gets its page.
+A `mail` that has a copy to give is not handed on. A loss or a copy given again stands on each page until the session confirms it, so neither keeps old mail back.
+Nor is one whose session's record is full, since nothing can be added to it until the session confirms its losses.
+A `refuse` of an old copy is not handed on either. A replica that does not read old mail answers it with `unavailable`, and the session asks again until its call reaches the one that reads.
+
+A copy counts as lost at once where each of the three servers has led the consumer and shown that it lacks the copy.
+Where one of them cannot be asked the mail waits, for at most 10 minutes, and the case is `server_not_asked`.
+The session then hears of the loss, and the service goes on asking for the copy when that session asks for mail, at most once a minute, until its 72 hours are over.
+Meanwhile one heartbeat of the session about every 10 minutes is answered with `given_again`. The session then asks for its mail, also where it gets no other. Not all sessions hear this in the same minute.
+If a server brings it back, the session gets it after all, marked as given again.
+Mail that an operator gives again waits for such a copy too, and longer than 10 minutes: the service passes it only once all three servers have shown that none has it to read, or once its 72 hours are over.
+
+While the consumer is missing or gives no answer, all other mail goes on, old mail waits, and the case is `reader_silent`.
+
+### Memory for old mail
+
+For `ENVOY_CATCHUP_OLD_MAIL_GIB=2` give the pod a limit of 4 GiB and set `GOMEMLIMIT=3GiB`, in place of the [values without old mail](#memory-of-the-pod). For each GiB more in the setting, add one to both; only a setting of 2 was measured.
+Set `GOMEMLIMIT` always. Without it Go lets the process grow to twice what is held, which is more than that limit.
+
+| `GOMEMLIMIT` | Most copies held | Most that Go had in use | Highest resident size | Share of the processors for Go's collector |
+| --- | --- | --- | --- | --- |
+| Not set | 283,795 | 2,128 MiB | 4,420 MiB | 0.2% |
+| `3GiB` | 283,775 | 2,114 MiB | 2,957 MiB | 0.5% |
+| `2560MiB` | 283,795 | 2,129 MiB | 2,499 MiB | 1.8% |
+
+One process with 8 processors held only the reader and its connection, with a setting of 2 GiB.
+Three servers on the same machine had 900,000 copies of 900 sessions, with a text of 6,779 bytes each. All sessions asked at once, and each got its 1,000 copies.
+
+- **The calls and duties of the service come on top.** They were not measured together with old mail. The [calls of `list` that wait](#memory-of-the-pod) can take about 595 MiB, by the sum. The GiB between the setting and `GOMEMLIMIT` is for them and for what Go has not yet given back.
+- **The setting counts the bytes of the copies.** Each counts with its stored body and 512 bytes for what the reader keeps beside it, which is 7,567 bytes for the measured text. The reader asks for up to 1,000 copies at a time, as many as fit at that size. So it can go over the setting by what larger copies of that one request take more. Go rounds a text up to one of its own sizes, which the count leaves out: by an eighth at most, and by up to a quarter just above 32 KiB.
+- **A `GOMEMLIMIT` near the setting costs processor time**, since Go then collects more often. It does not hold back the copies themselves.
+
+### Order of the rollout
+
+All four steps come before the first real agent moves to this service, and in this order:
+
+1. The auth service, at a release that gives `catchup-store` the consumer `catchup-old-mail` and `catchup-answer` the subject of the questions that are handed on. Then the hub's [`loginLevel`](../../infra/docs/nats-hub.md#the-login-level) at 8, since below it an auth service of an earlier release can still answer the topology step and refuse it the consumer.
+2. The topology step, with the row of `ENVOY_MAILBOXES` that declares `catchup-old-mail`.
+3. The memory limit of the pod, and `GOMEMLIMIT`, as the [measurement](#memory-for-old-mail) says.
+4. `ENVOY_CATCHUP_OLD_MAIL_GIB`, in each replica.
+
+With [two sets of NATS servers](#two-sets-of-nats-servers), the level and the consumer of steps 1 and 2 are those of the mail's servers.
+
+Until the last step no replica asks for the consumer, so its absence raises no alert.
+Only a session that needs old mail counts as `reader_silent` then, and it hears when to ask again.
 
 ## The service's own record
 
@@ -377,10 +463,10 @@ It finds no break itself. It writes when the last record was stored, and the rea
 | `envoy_catchup_calls_dropped_total` | Calls other than heartbeats that the NATS client dropped, since the replica did not take them fast enough |
 | `envoy_catchup_copies_total` | Copies of mail, by `what`: `confirmed` (a receipt has moved a place past the copy), `refused` (its session's host can never take it), `repeated` (a page has given it again), `expired` (it had ended before the session read it), `read_later` (`mail` has read its text more than a minute after the log stored the message, each time, also where the text did not go out). `confirmed` and `refused` count in the replica whose write the store confirmed, so a copy counts once where two replicas take the same call, and not at all where that confirmation is lost |
 | `envoy_catchup_cases_total` | What an operator has to know, by `case`. The log has at most one line a minute for each case, with the session of the finding that wrote it. `build_refused` names no session, and has one line until the build is served again or the reason changes |
-| `envoy_catchup_duty_held` | 1 in the replica that holds the `duty` `renewal` or `lists` |
-| `envoy_catchup_duty_last_run_timestamp_seconds` | When this replica last ended a run of the `duty`; 0 where it never did. A pass of `renewal` that ended early, since the log took nothing, is no run |
+| `envoy_catchup_duty_held` | 1 in the replica that holds the `duty` `renewal`, `lists`, `looks` or `backlog` |
+| `envoy_catchup_duty_last_run_timestamp_seconds` | When this replica last ended a run of the `duty`; 0 where it never did, and always for `backlog`, which has no end. A pass of `renewal` that ended early, since the log took nothing, is no run |
 | `envoy_catchup_lists_uncompared` | Sessions whose list the replica could not compare with the log yet, although it has tried all lists; 0 while it does not hold the duty `lists` |
-| `envoy_catchup_lists_total` | Lists that the replica wrote or compared by itself, by `what`: `renewed`, `repaired`, `taken_over`, `compared`. `repaired` and `taken_over` count only where the store confirmed the replica's own write |
+| `envoy_catchup_lists_total` | Lists and handovers that the replica wrote or compared by itself, by `what`: `renewed`, `handed_over`, `repaired`, `taken_over`, `compared`. `repaired` and `taken_over` count only where the store confirmed the replica's own write |
 
 The cases are:
 
@@ -394,6 +480,8 @@ The cases are:
 | `store_settings` | `envoy_session_records` has other settings than `topology.SessionRecords` |
 | `move_unknown` | The record of a session's move says "unknown", or is missing although the list or the sign-in names a move |
 | `replaced_unread` | A session that another one replaced cannot be read, so a heartbeat of the newer one calls the mail unknown |
+| `left_out_stays` | A session has replaced more than 1,000 others, and the handover of one beyond the newest 1,000 could not be ended. The mail of that one still comes to it |
+| `handover_old` | The handover of a session was last written more than 48 hours ago, although the session that it leads to is there, or has a last entry that still stands. It ends after 72 |
 | `value_too_large` | A record, or the names of the sessions that one replaced, would no longer fit into one value. It is not written |
 | `list_old` | A pass could not renew a list that has to be renewed, and the log last took that list more than 48 hours ago |
 | `copy_beside_chain` | A copy of a session's mail stands beside the chain in which each copy names the one before it. The session is told of a loss |
@@ -402,6 +490,7 @@ The cases are:
 | `server_not_asked` | The leader has no readable copy, and a server that can have one gives no answer. The mail waits for at most 10 minutes |
 | `newest_not_there` | Fan-out names a newest copy that the mailboxes do not have |
 | `place_wrong` | The place in a record lies above each copy of its mailbox |
+| `reader_silent` | A question for [old mail](#old-mail) has had no answer, from the consumer `catchup-old-mail` or from the replica that reads, or that consumer is not there |
 
 ### Outcomes of the calls
 
@@ -413,8 +502,9 @@ The cases are:
 | `no_list` | `list`, `mail` | No list counts, and the session has to sign in first |
 | `page` | `mail` | A page that is whole, or that says `more` |
 | `page_waits_for_row` | `mail` | A page with a wait of 1 to 2 seconds, since only fan-out's note is behind |
-| `page_waits_for_old` | `mail` | A page with a wait of 5 to 30 seconds, for the reader of old copies, which does not exist yet, or for anything else that cannot be read or judged now |
-| `gaps_full` | `mail` | The record holds 32 losses or more that no receipt has named, and the page gives the first 32 of them alone |
+| `page_waits_for_old` | `mail` | A page with a wait of 5 to 30 seconds, for [old mail](#old-mail), or for anything else that cannot be read or judged now |
+| `handed_on` | `mail` | The replica that reads [old mail](#old-mail) has answered the session instead of this one. It counts nothing here for that |
+| `gaps_full` | `mail` | The record holds 32 gaps or more that no receipt has named, and the page gives the first 32 of them alone |
 | `no_place` | `list` | `unavailable` for a sign-in that got no place in time or none of the reads that sign-ins have at the stores, or came while as many were held as may be |
 | `no_group` | `list` | `unavailable` for a sign-in that waited too long for the group of its list |
 | `end_unavailable` | `list` | `unavailable` for the end of a list, for whatever reason. It is apart since one program sends its end several times |
@@ -443,8 +533,9 @@ All logs are JSON on standard error.
 The program writes `catch-up started` and `catch-up stopped`.
 It writes `catch-up refuses a heartbeat` for a wrong request, `catch-up does not write its own record` with the reason, once for each reason, `catch-up cannot renew its logins` with the reason, once until a renewal succeeds, one line where the server refuses its answers, and one for each connection that tries a subscription of its own and is refused it.
 It writes `catch-up refuses a call` for a wrong request, `catch-up cannot go by the rights that a call states`, `catch-up has made an answer of no valid form`, `catch-up does not know when its answering connection ends`, `catch-up has found what an operator has to know` with the `case`, and one line each time that it takes or loses a duty.
-It writes `catch-up takes the list of private projects as unfinished` where somebody other than Dispatch wrote or deleted a key of `envoy_private_projects`, once for each fault, and again if the list was whole in between.
-The `error` says what the key's header lacks; until Dispatch has written the list, topics and mail that name a project wait.
+It writes `catch-up takes the list of private projects as unfinished` where the key `synced` of `envoy_private_projects`, or the deletion of a project's key, does not carry the header that Dispatch's writes have, or where `synced` holds no time.
+The `error` names each of these keys with what is wrong, and never the value; until Dispatch has written them again, topics and mail that name a project wait.
+There is one line for as long as these faults stay the same, and the next one comes with another fault, or after the list was whole in between.
 Dispatch not having written the list at all brings no line.
 No line names a topic, or a text or a header of a message.
 One lasting state can bring a line with every call and every heartbeat.

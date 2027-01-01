@@ -31,7 +31,11 @@ import {
   SESSION_VARIABLES,
 } from "@legion/envoy-client/dispatch-session-directory"
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
-import { nativeInbound, SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
+import {
+  type PathServers,
+  pathServers,
+  SHUTDOWN_SETTLE_MS,
+} from "@legion/envoy-client/envoy-settings"
 import { messageFor } from "@legion/envoy-client/errors"
 import { followRefusal } from "@legion/envoy-client/host/follow-answers"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
@@ -65,7 +69,6 @@ import {
 import {
   admittingMoves,
   type ChannelInbound,
-  type ChannelNatsSettings,
   channelReopener,
   closeUnstartedConnection,
   dialChannelInbound,
@@ -1698,7 +1701,6 @@ function startCodexThreadRuntime(
     const leftSessions = new Set<string>()
     const nativeSessions = new Set<string>()
     const hadRecords = new Map<string, boolean>()
-    const rolloutOf = new Map<string, string>()
     let storeSteps: Parameters<OpenHostRecords>[0]["steps"] | undefined
     const recordsOpen = Promise.withResolvers<void>()
     let recordRuntime: ClaudeRecordRuntime | undefined
@@ -1713,7 +1715,6 @@ function startCodexThreadRuntime(
       const { sessionId } = binding
       const isKnown = hadRecords.get(sessionId) ?? hasCodexHostRecords(stateDirectory, sessionId)
       hadRecords.set(sessionId, isKnown)
-      rolloutOf.set(sessionId, target.transcript_path)
       const store =
         recordStores.get(binding.sessionId) ??
         createCodexHostRecords({
@@ -2204,11 +2205,10 @@ function startCodexThreadRuntime(
     leftRecords = left
     const nativeOptions = (
       path: CodexNativeBuild,
-      nats: ChannelNatsSettings,
+      servers: PathServers,
       name: string,
     ): NativeSessionOptions => {
       const dial = nativeDial({
-        nats,
         name,
         listenerUrl: envoy.url,
         signal: stopping.signal,
@@ -2219,6 +2219,7 @@ function startCodexThreadRuntime(
       return {
         ...path,
         ...dial,
+        servers,
         openSessionMail(opening) {
           nativeSessions.add(opening.session)
           if (generation !== undefined) {
@@ -2239,6 +2240,8 @@ function startCodexThreadRuntime(
         deliveryModes: () => ({ kind: "known", takes: CODEX_CAPABILITIES }),
         harness: codexMailHarness({
           delivery: codexDelivery,
+          takeFromQueue: (identity, cameLate) =>
+            takes.takeBack(runningSession(), identity, cameLate),
           mayHaveSeen: (identity) => takes.mayHaveSeen(runningSession(), identity),
           isLost: (identity, signal) => takes.isLost(runningSession(), identity, signal),
         }),
@@ -2255,8 +2258,10 @@ function startCodexThreadRuntime(
           const isOver =
             turn !== undefined && turn.state !== "running" && turn.at > 0 && turn.at <= began
           if (!isOver) return false
-          const rollout = rolloutOf.get(previous)
-          return rollout !== undefined && !(await lastTurnNames(rollout, next).catch(() => true))
+          const isNamed = findTranscript(served.codex_home, previous).then(
+            (newest) => newest === null || lastTurnNames(newest, next),
+          )
+          return !(await isNamed.catch(() => true))
         },
       }
     }
@@ -2276,10 +2281,10 @@ function startCodexThreadRuntime(
         build.installedBundle,
         CODEX_PACKAGE_NAME,
       )
-      const nats = nativeInbound(inbound)
+      const servers = pathServers(inbound)
       const native =
-        nativeBuild !== undefined && marker === undefined && nats !== undefined
-          ? nativeOptions(nativeBuild, nats, natsName)
+        nativeBuild !== undefined && marker === undefined && servers !== undefined
+          ? nativeOptions(nativeBuild, servers, natsName)
           : undefined
       const dialled: ChannelInbound =
         native === undefined
@@ -2363,7 +2368,9 @@ function startCodexThreadRuntime(
         configFile,
         connection,
         dispatch: sessionDispatch,
-        ...(legacy === undefined || podSession !== undefined ? {} : { handoffPid: codexPid }),
+        ...(legacy === undefined || podSession !== undefined
+          ? {}
+          : { handoffPid: codexPid, waitsForLeftRole: true }),
         heartbeatMs: envoy.heartbeatMs,
         identity: id,
         ...(followSession === undefined ? {} : { followSession }),

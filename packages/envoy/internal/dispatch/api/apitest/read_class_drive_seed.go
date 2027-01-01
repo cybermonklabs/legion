@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
@@ -72,8 +72,6 @@ func NewDriveKeys(t *testing.T) DriveKeys {
 		Caller: encoded,
 	}
 }
-
-const DriveSourceMap = "index-drive.js.map"
 
 type DriveMachineTokens struct {
 	ReadOnly, Writer             string

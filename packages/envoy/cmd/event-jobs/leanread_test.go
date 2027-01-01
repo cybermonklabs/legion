@@ -30,6 +30,7 @@ type task3CLIConfig struct {
 	leanBin       string
 	lakeBin       string
 	readerTimeout time.Duration
+	readers       int
 	registry      string
 	layers        map[string][]byte
 	layerLog      string
@@ -342,16 +343,35 @@ func TestRocqSideNotRead(t *testing.T) {
 }
 
 func TestLeanReadRefusedShapes(t *testing.T) {
-	for _, name := range []string{"HashNumeralDef", "DotNumeralSuffix", "RefusedNumeral"} {
+	const control = "Quartz/AcceptedControl.lean"
+	shapes := []string{"HashNumeralDef", "DotNumeralSuffix", "RefusedNumeral"}
+	files := map[string]string{control: "def t := 1\n"}
+	for _, name := range shapes {
+		files["Quartz/"+name+".lean"] = task3Task2File(t, name, "Witness.lean")
+	}
+	row := task3Land(t, task3History(t, nil), files, task3CLIConfig{readers: 2})
+	if len(row.files) != len(files) {
+		t.Fatalf("want one file for each shape and the control, got %s", row.Files)
+	}
+	added := func(t *testing.T, path string) task3File {
+		t.Helper()
+		got := task3FindFile(t, row, path)
+		if got.OldPath != "" || got.Status != "added" || got.Before != nil {
+			t.Fatalf("want %s added with a null before count, got %s", path, row.Files)
+		}
+		return got
+	}
+	for _, name := range shapes {
 		t.Run(name, func(t *testing.T) {
-			text := task3Task2File(t, name, "Witness.lean")
-			task3RefusedAddition(t, text, "lean_does_not_compile", task3CLIConfig{})
+			task3RequireUncertain(t, row, added(t, "Quartz/"+name+".lean"), "after", "lean_does_not_compile")
 		})
 	}
 	t.Run("AcceptedControl", func(t *testing.T) {
-		h := task3History(t, nil)
-		row := task3Land(t, h, map[string]string{task3Witness: "def t := 1\n"}, task3CLIConfig{})
-		task3RequireAddedDecl(t, row, task3Witness, "def", "t", 0)
+		got := added(t, control)
+		if got.Complete != 1 || got.Reason != "" || got.After == nil || *got.After != 0 || len(got.Declarations) != 1 ||
+			task3DeclCount(t, got, "after", "def", "t") != 0 {
+			t.Fatalf("want the control complete with one def t and a certain zero count, got %s", row.Files)
+		}
 	})
 }
 

@@ -1,3 +1,4 @@
+import type { PathServers } from "@legion/envoy-client/envoy-settings"
 import type {
   NativePath,
   RelayStart,
@@ -6,12 +7,14 @@ import type {
 import type { DeliveryModes } from "@legion/envoy-client/host/transport-path"
 import { systemClock } from "@legion/envoy-client/native/clock"
 import type { NatsToken } from "@legion/envoy-client/nats-credential"
-import { pathToken } from "@legion/envoy-client/test/path-token"
+import { PATH_SERVERS, pathToken } from "@legion/envoy-client/test/path-token"
+import type { RoleAnswer } from "@legion/envoy-client/test/stand-in-library"
 import type { ChannelConnection } from "../src/channel-topics"
 import type { NativeSessionOptions } from "../src/native-channel"
+import type { nativeDial } from "../src/native-dial"
 import { NO_CONNECTION } from "../src/native-stream"
 import { FakeNats } from "./channel-session-harness"
-import { openConnection, type RoleAnswer, type RoleDesk, StandInLibrary } from "./stand-in-library"
+import { openConnection, type RoleDesk, StandInLibrary } from "./stand-in-library"
 
 export class StandInEnvoy {
   readonly libraries: StandInLibrary[] = []
@@ -20,6 +23,8 @@ export class StandInEnvoy {
   roleAnswer: RoleAnswer | undefined = { kind: "held" }
   modes: DeliveryModes = { kind: "known", takes: ["aside", "btw", "steer"] }
   stream: ChannelConnection = NO_CONNECTION
+  servers: PathServers = PATH_SERVERS
+  dial: ReturnType<typeof nativeDial> | undefined
   #path: "native" | "legacy"
   #held: NatsToken | undefined
   #relay: RelayStart | undefined
@@ -38,12 +43,12 @@ export class StandInEnvoy {
       this.libraries.push(library)
       return library
     },
-    broker: (request) => {
+    broker: (request, session) => {
       this.requests.push(request)
       return {
         trade: async () => {
           this.#tokens += 1
-          this.#held ??= pathToken(`token-${this.#tokens}`, this.#path)
+          this.#held ??= { ...pathToken(`token-${this.#tokens}`, this.#path), session }
           return this.#held
         },
         held: () => this.#held,
@@ -57,6 +62,7 @@ export class StandInEnvoy {
 
   readonly options = (harness: NativeSessionOptions["harness"]): NativeSessionOptions => ({
     ...this.nativePath,
+    servers: this.servers,
     harness,
     clock: this.desk?.clock ?? systemClock,
     removalRequestsAndReports: true,
@@ -83,6 +89,7 @@ export class StandInEnvoy {
         reopen: async () => ({ connection: dial() }),
       }
     },
+    ...this.dial,
   })
 
   get library(): StandInLibrary {

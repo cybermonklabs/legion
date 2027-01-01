@@ -87,7 +87,6 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		{"the-reads-of-the-private-projects", append(calls("KV_envoy_private_projects", "INFO", "MSG.GET"),
 			"$JS.API.CONSUMER.CREATE.KV_envoy_private_projects.w1.$KV.envoy_private_projects.>", "$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.w1", "$JS.FC.KV_envoy_private_projects.w1.1",
 		), true, true},
-		{"the-reads-of-the-privacy-answer", calls("KV_envoy_privacy_answer", "INFO", "MSG.GET"), true, true},
 
 		{"dispatchs-lane", dispatchsLane, true, false},
 		{"dispatchs-lane-in-no-form-of-a-known-family", []string{
@@ -100,11 +99,8 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 			"envoy.roles.v1.send.dispatch.example-dispatch", "envoy.roles.v1.read.dispatch.example-dispatch", "envoy.roles.v1.holders.dispatch.example-dispatch",
 		}, true, false},
 		{"the-write-of-the-private-projects", []string{"$KV.envoy_private_projects.INFRA"}, true, false},
-		{"the-write-of-the-privacy-answer", []string{"$KV.envoy_privacy_answer.answer"}, true, false},
 		{"the-document-rooms", []string{"dispatch.rooms.doc-1.relay"}, true, false},
 		{"the-live-view-of-agents", []string{"agentstream.ses_a.control"}, true, false},
-		{"the-answers-about-a-sessions-rights", []string{"_INBOX_envoy._session_access.x", "_INBOX_envoy._session_access_edge.example-edge.x"}, true, false},
-		{"the-question-about-a-sessions-rights", []string{"dispatch.session-access.v1"}, true, false},
 		{"dispatchs-readers", slices.Concat(
 			reader("ENVOY_NOTIFICATIONS", "delivery-events", "INFO", "CREATE", "DELETE"),
 			reader("ENVOY_NOTIFICATIONS", "delivery-jobs", "INFO", "DELETE"),
@@ -154,13 +150,10 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		{"answers", "_INBOX.>", "", "_INBOX.reply", true, true},
 		{"the-role-lane-of-its-machine", "notifications.role.>", "envoy-listener-example-dispatch", "notifications.role.INFRA.controller", true, true},
 		{"the-role-lane-of-all-listeners", "notifications.role.>", "envoy-roles", "notifications.role.INFRA.controller", true, true},
-		{"the-privacy-answer", "_INBOX_envoy._privacy_answer.>", "", "_INBOX_envoy._privacy_answer.reply", true, true},
 
 		{"dispatchs-replies", "_INBOX_envoy.dispatch.example-dispatch.>", "", "_INBOX_envoy.dispatch.example-dispatch.outbox.reply", true, false},
 		{"the-document-rooms", "dispatch.rooms.>", "", "dispatch.rooms.doc-1.relay", true, false},
 		{"the-live-view-of-agents", "agentstream.*.frames", "", "agentstream.ses_a.frames", true, false},
-		{"the-questions-about-a-sessions-rights", "dispatch.session-access.>", "dispatch-session-access", "dispatch.session-access.v1", true, false},
-		{"the-answers-about-a-sessions-rights", "_INBOX_envoy._session_access.>", "", "_INBOX_envoy._session_access.x", true, false},
 
 		{"a-listeners-replies-from-the-role-service", replies + ".>", "", replies + ".reply", false, true},
 

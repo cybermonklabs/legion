@@ -15,9 +15,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -109,7 +109,7 @@ func (w goingWorld) agentThatCanLoseProjects(t *testing.T, name string, projects
 	caller, token := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
 	says := apitest.LiveNamedToken(caller.Jkt)
 	says.Person, says.Session = apitest.ListedPerson, "ses-"+uuid.NewString()
-	says.ProjectScope, says.Projects = ciphertoken.ProjectScopePerson, projects
+	says.ProjectScope, says.Projects = cipheroauth.ProjectScopePerson, projects
 	w.rig.Broker.Says(token, says)
 	agent = goingCaller{name, func(t *testing.T, method, path string, body any) *http.Request {
 		t.Helper()
@@ -134,6 +134,18 @@ func (w goingWorld) mintToken(t *testing.T, person goingCaller, name string, pro
 		request := apitest.NewDispatchRequest(t, method, path, body, "")
 		request.Header.Set("Authorization", "Bearer "+plaintext)
 		return request
+	}}
+}
+
+func (w goingWorld) daemonOf(t *testing.T, name, person, project string) goingCaller {
+	t.Helper()
+	caller, token := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
+	says := testserver.LiveDaemonTokenOf(caller.Jkt, project)
+	says.Person = person
+	w.rig.Broker.Says(token, says)
+	return goingCaller{name, func(t *testing.T, method, path string, body any) *http.Request {
+		t.Helper()
+		return caller.Presenting(t, method, path, token, body)
 	}}
 }
 

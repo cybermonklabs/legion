@@ -44,7 +44,7 @@ func (f *SightFixture) hiddenIDs() (issues, ids []string) {
 
 func SightReadHeaders(route core.ApiRouteForTest) []map[string]string {
 	trees := map[string]string{texttrees.Header: "1"}
-	if !strings.HasSuffix(route.Pattern, "/text") {
+	if !route.VariesOnAsks {
 		return []map[string]string{trees}
 	}
 	return []map[string]string{trees, {texttrees.Header: "1", "Dispatch-Asks": "1"}}
@@ -220,12 +220,15 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 			handoff = f.HiddenHandoff
 		}
 		return []string{"ids=" + handoff}
-	case strings.HasSuffix(pattern, "/agents/known"), strings.HasSuffix(pattern, "/known-sessions"):
-		session := "session-of-nobody"
+	case strings.HasSuffix(pattern, "/agents/known"), strings.HasSuffix(pattern, "/known-sessions"), pattern == "/api/v2/agents":
+		session, key := "session-of-nobody", "id="
 		if of.Key == apitest.SightHidden {
 			session = f.HiddenSession
 		}
-		return []string{"id=" + session}
+		if pattern == "/api/v2/agents" {
+			key = "ids="
+		}
+		return []string{key + session}
 	case strings.HasSuffix(pattern, "/projects/{key}/results"), strings.HasSuffix(pattern, "/spec-check-run-reads"),
 		strings.HasSuffix(pattern, "/spec-check-results") && route.Method == http.MethodGet:
 		return []string{"commit=" + apitest.HeadCommit}

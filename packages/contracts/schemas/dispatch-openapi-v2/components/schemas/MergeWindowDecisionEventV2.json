@@ -38,6 +38,7 @@
         "removed_from_merge_queue",
         "base_ref_changed",
         "main_push",
+        "ruleset_changed",
         "check_run",
         "labeled",
         "unlabeled",

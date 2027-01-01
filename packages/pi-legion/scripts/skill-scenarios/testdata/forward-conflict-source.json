@@ -1,0 +1,11 @@
+{
+  "repository": "cybermonklabs/legion",
+  "pull": 6110,
+  "acceptedCommit": "5e3d85052cac9baeee9534e24577af39475ca272",
+  "base": "main",
+  "baseCommit": "6b508202a09d55743b6aedc3fef4daad7d1e94a2",
+  "mergeCommit": "26b2502fe9871f4af013dfdd8a6b5c7dae04b0cf",
+  "conflictPath": "packages/pi-legion/scripts/skill-scenarios/run-names.test.ts",
+  "mergeRecord": "https://github.com/cybermonklabs/legion/pull/6110#issuecomment-7556885825",
+  "earlierReview": "https://github.com/cybermonklabs/legion/pull/6110#pullrequestreview-6253814793"
+}

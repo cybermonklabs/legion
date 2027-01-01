@@ -14,6 +14,7 @@ import (
 )
 
 func TestLoginLevelEachDeclaredServerMustAnswerAtTheNeededLevel(t *testing.T) {
+	t.Parallel()
 	for name, read := range both {
 		for _, phase := range []string{"outside", "prepare", "held"} {
 			for _, row := range []struct {
@@ -45,6 +46,7 @@ func TestLoginLevelEachDeclaredServerMustAnswerAtTheNeededLevel(t *testing.T) {
 				{"the StatefulSet made anew after the census", func(r *census.Reading) { r.Hub.UID = "former" }, RuleHubChanged},
 			} {
 				t.Run(name+"/"+phase+"/"+row.name, func(t *testing.T) {
+					t.Parallel()
 					s := releaseStack(t)
 					if phase != "outside" {
 						s.census.Hold = &census.HoldReading{ID: "example-hold", Phase: phase}
@@ -75,6 +77,7 @@ func TestLoginLevelEachDeclaredServerMustAnswerAtTheNeededLevel(t *testing.T) {
 }
 
 func TestLoginLevelTheReadNeedsItsOwnDeniesAndEachNamedRule(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name          string
 		denies, rules []string
@@ -129,6 +132,7 @@ func TestLoginLevelTheReadNeedsItsOwnDeniesAndEachNamedRule(t *testing.T) {
 }
 
 func TestLoginLevelTheHubsFileMustSetTheNeededLevel(t *testing.T) {
+	t.Parallel()
 	at := func(level *int) string {
 		a := hubAuthorization(t)
 		a.LoginLevel = level
@@ -163,6 +167,7 @@ func TestLoginLevelTheHubsFileMustSetTheNeededLevel(t *testing.T) {
 }
 
 func TestLoginLevelTheRoleLeaseKeysRaiseTheNeededLevel(t *testing.T) {
+	t.Parallel()
 	for _, keys := range []bool{false, true} {
 		t.Run(fmt.Sprintf("role-lease-keys=%t", keys), func(t *testing.T) {
 			s := releaseStack(t)
@@ -193,6 +198,7 @@ func patchedRule() natsversion.HubRule {
 }
 
 func TestLoginLevelOldClientsJudgesTotalsAndNoConnection(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, kind   string
 		level        *int
@@ -263,6 +269,7 @@ func TestLoginLevelOldClientsJudgesTotalsAndNoConnection(t *testing.T) {
 }
 
 func TestLoginLevelOnlyHeldLiftsTheRuleOnOldClients(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{"outside", "prepare", "held"} {
 		t.Run(phase, func(t *testing.T) {
 			s := releaseStack(t)
@@ -281,6 +288,7 @@ func TestLoginLevelOnlyHeldLiftsTheRuleOnOldClients(t *testing.T) {
 }
 
 func TestLoginLevelTheReadUsesTheStatefulSetsFirstOrdinal(t *testing.T) {
+	t.Parallel()
 	s := releaseStack(t)
 	set(s.object("statefulset", hubStatefulSet), map[string]any{"start": 1.0}, "spec", "ordinals")
 	set(s.object("statefulset", hubStatefulSet), 2.0, "spec", "replicas")
