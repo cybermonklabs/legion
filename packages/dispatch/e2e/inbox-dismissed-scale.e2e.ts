@@ -12,9 +12,11 @@ import {
   seedDismissedThreads,
 } from "./dismissed-seed";
 import { expectWindowBounds, openDismissed, readWindow, row, WIDE } from "./dismissed-view";
+import { insertItemsAt } from "./hand-written-rows";
 import { pressDone } from "./inbox-filter";
 import { inboxList } from "./inbox-pane";
 import { THREAD_SESSION } from "./inbox-threads";
+import { databaseUrl, sqlAt } from "./psql";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -35,7 +37,21 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
   const pile = await createIssue({ project: "CORE", title: "Mirror retries" });
-  await seedDismissedThreads({ count: 5_000, issueKey: pile.key, prefix: "Mirror" });
+  const database = databaseUrl();
+  await test.step("seed and dismiss 5,000 reply threads", () =>
+    seedDismissedThreads({ count: 5_000, issueKey: pile.key, prefix: "Mirror" }, (...statements) =>
+      insertItemsAt(
+        database,
+        "begin",
+        ...statements,
+        "set local plan_cache_mode = force_generic_plan",
+        "commit"
+      )
+    ));
+  await test.step("analyze the Dismissed cursor tables", () =>
+    sqlAt(database, [
+      "vacuum (analyze) public.comments, public.comment_list_marks, public.user_threads",
+    ]));
   expect.soft(await countDismissedThreads("alice"), "alice's dismissed threads").toBe(5_000);
   await expectEmptyInbox("alice");
 
