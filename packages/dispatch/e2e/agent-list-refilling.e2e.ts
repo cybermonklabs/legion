@@ -138,6 +138,7 @@ async function expectNoAbsenceClaim(page: Page): Promise<void> {
   await expect(page.getByText(/^Reaches \d/)).toHaveCount(0);
   await expect(page.getByRole("img", { exact: true, name: "Not running" })).toHaveCount(0);
   await expect(page.getByTestId("issue-route-unreachable")).toHaveCount(0);
+  await expect(page.getByTestId("issue-details-route-unreachable")).toHaveCount(0);
 }
 
 async function expectNoUnreachableWording(page: Page): Promise<void> {
@@ -248,7 +249,7 @@ test("a list that starts refilling after a complete read claims no agent absent,
     await openIssueConversation(issuePage, fixture.issueKey);
     await expect(issuePage.getByRole("button", { name: "Subscribers: 1" })).toBeVisible();
     await expect(issuePage.getByTestId("issue-route-unknown")).toHaveCount(0);
-    await expect(issuePage.getByTestId("issue-route-unreachable")).toHaveCount(0);
+    await expect(issuePage.getByTestId("issue-details-route-unreachable")).toHaveCount(0);
     const before = await openReferencePicker(issuePage);
     await expect(before.getByRole("option", { name: plannerRow })).toBeVisible();
     await expectNoRefillingWording(issuePage);
@@ -346,7 +347,7 @@ test("an empty list that starts refilling never says nobody is connected", async
     const issuePage = await alice.newPage();
     await openIssueConversation(issuePage, fixture.issueKey);
     await expect(issuePage.getByRole("button", { name: "Subscribers: 1" })).toBeVisible();
-    await expect(issuePage.getByTestId("issue-route-unreachable")).toContainText(
+    await expect(issuePage.getByTestId("issue-details-route-unreachable")).toContainText(
       "Nobody holds it right now"
     );
     const before = await openReferencePicker(issuePage);

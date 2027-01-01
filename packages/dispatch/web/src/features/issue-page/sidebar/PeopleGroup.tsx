@@ -5,7 +5,6 @@ import { apiErrorMessage } from "../../../api/client";
 import type { IssueDetails } from "../../../api/types";
 import { pageMutedText, pressClearance, pressClearanceAround } from "../../../theme/shell-classes";
 import { AssigneeControl } from "../../issue/AssigneeControl";
-import { UnreachableRouteMarker } from "../../issue/RouteReach";
 import { doubtedNote } from "../../writes/keyed-write";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "../details-error";
 import { detailsEditor } from "../details-rows";
@@ -88,9 +87,6 @@ export function PeopleGroup({
             onEdit={onEditRoute}
             writes={writes}
           />
-          {writes.drafts.route === (issue.route ?? "") ? (
-            <UnreachableRouteMarker issue={issue} showRoute />
-          ) : null}
           {issue.claim === null ? (
             (issue.route ?? "") === "" ? (
               <p
