@@ -358,6 +358,9 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		h.runs[run.ID] = run
 	}
 	h.database = storetest.Open(t)
+	requireProductionPools(t, serverPoolBudget(t, h.database.Pool.Config().ConnString()),
+		"this test's GitHub holds each merge queue read until the delivery intake binds, and at a scaled budget the merge "+
+			"window's passes that wait for that read and the two intake take-overs fill the lease pool")
 	if _, err := h.database.Pool.Exec(t.Context(), `create table runtime_merge_journal(action text not null)`); err != nil {
 		t.Fatal(err)
 	}
