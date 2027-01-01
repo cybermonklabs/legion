@@ -3938,6 +3938,17 @@ case $sql in
       echo filling
     fi
     ;;
+  # The functions of the fill (prepare's PREPARE_FILL_RULES_SQL): FAKE_FILL_RULES at the first read,
+  # FAKE_FILL_RULES_AFTER at each later one.
+  "with recursive f as "*)
+    [ "${FAKE_FILL_RULES:-}" != fail ] || { echo 'ERROR: permission denied for table meaning_vectors_fill' >&2; exit 1; }
+    if [ -e "$FAKE_DIR/fill-rules-read" ]; then
+      echo "${FAKE_FILL_RULES_AFTER:-${FAKE_FILL_RULES:-open}}"
+    else
+      : >"$FAKE_DIR/fill-rules-read"
+      echo "${FAKE_FILL_RULES:-open}"
+    fi
+    ;;
   "update public.meaning_vectors_fill set backup_ref = "*)
     if [ -e "$FAKE_DIR/fill-paused-after-multiply" ] && [ -n "${FAKE_FILL_RESUME_FAIL_AFTER_MULTIPLY:-}" ]; then
       echo 'ERROR: permission denied for table meaning_vectors_fill' >&2
@@ -4224,7 +4235,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
   FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_TIER_FAIL FAKE_SCRATCH_TIER_KEPT FAKE_WRITTEN_FAIL FAKE_MULTIPLY_NO_STEPS FAKE_SCRATCH_CLONES_LOST FAKE_SCRATCH_LOG_LOST FAKE_EXEC_DROPPED FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
-  FAKE_NEIGHBOUR_DBS FAKE_DROP_HELD FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_GRAPH_UNMEASURED FAKE_FILL_STATE FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX FAKE_SEARCH_LEFT \
+  FAKE_NEIGHBOUR_DBS FAKE_DROP_HELD FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_GRAPH_UNMEASURED FAKE_FILL_STATE FAKE_FILL_RULES FAKE_FILL_RULES_AFTER FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX FAKE_SEARCH_LEFT \
   FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
@@ -11538,7 +11549,8 @@ local verbs clone_at m1_delete_at run_dir m1 m10 steps prep_json settle at i ct
 prepare_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare
-LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_COPY_PROJECTS=ACME,BETA FAKE_COPY_FILE_SEARCH=all FAKE_BUILD_SETTINGS=DISPATCH_FILE_SEARCH FAKE_MIGRATE=carries FAKE_SEARCH_BUILD=runs run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_COPY_PROJECTS=ACME,BETA FAKE_COPY_FILE_SEARCH=all FAKE_BUILD_SETTINGS=DISPATCH_FILE_SEARCH FAKE_MIGRATE=carries FAKE_SEARCH_BUILD=runs \
+  FAKE_FILL_RULES="done;meaning_vectors_fill_batch(integer)=$(printf %032d 1);meaning_vectors_owner(text,text)=$(printf %032d 2)" run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
 ((RC == 0)) || fail "prepare exited $RC: $(cat "$tmp/out")"
 [ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "dispatch-migrate.yaml 4500
 migrate-probe.yaml 3600
@@ -11560,7 +11572,8 @@ ct=$(awk -v m="$(kline '-f /work/mark.sql')" 'NR < m && /-check-target/ { n = NR
 m1_delete_at=$(awk -v i="$m1inst" '$2 == "delete" && $3 == i { print $1; exit }' "$fake/scratch-sql-calls")
 in_order "create=$(head -n1 "$fake/scratch-sql-calls" | cut -d' ' -f1)" "up=$(kline 'apply --server-side')" \
   "restore=$(kline 'exec restore-q8x4m -c restore')" "check-target=$ct" "guard-before=$(kline '-f /work/guard.sql')" "mark=$(kline '-f /work/mark.sql')" \
-  "guard-after=$(kline '-f /work/guard.sql' last)" "migrate=$(awk '$1 == "create" && $2 == "migrate-dispatch" { print $3; exit }' "$fake/job-events.log")" \
+  "guard-after=$(kline '-f /work/guard.sql' last)" "fill-rules=$(kline 'with recursive f as ')" \
+  "migrate=$(awk '$1 == "create" && $2 == "migrate-dispatch" { print $3; exit }' "$fake/job-events.log")" "fill-rules-after=$(kline 'with recursive f as ' last)" \
   "before-multiply-1=$(kline '/work/before-multiply-1.sql')" "before-multiply-2=$(kline '/work/before-multiply-2.sql')" \
   "before-multiply-3=$(kline '/work/before-multiply-3.sql')" "settings=$(kline 'from pg_settings')" \
   "fill-read=$(kline 'from public.meaning_vectors_fill where singleton')" \
@@ -11577,6 +11590,7 @@ in_order "create=$(head -n1 "$fake/scratch-sql-calls" | cut -d' ' -f1)" "up=$(kl
   "vacuum=$(kline 'VACUUM (FREEZE, ANALYZE)')" "checkpoint=$(kline 'CHECKPOINT')" "frozen-at=$(kline "select to_char(now() at time zone 'UTC'")" \
   "mark-ready=$(kline '/work/loadgen copy -mark-ready ')" "job-files=$(kline 'sh -c cd /work/copy ')" \
   "down=$(kline 'delete jobs -l dispatch-loadtest/run=' last)"
+grep -qF "the migrate step left the 2 functions of the dump's ended fill as they were" "$tmp/out" || fail "prepare does not say that the fill's functions are as they were"
 ! grep -qi 'maintenance_work_mem' "$fake/kubectl.log" "$fake/pod-calls" || fail "prepare set maintenance_work_mem: $(grep -i maintenance_work_mem "$fake/pod-calls")"
 grep -A12 -- '^copy-multiply ' "$fake/runner-starts" | grep -qE -- ' -max-multiple 490( |$)' ||
   fail "the multiply does not take the largest multiple the instance's disk holds as -max-multiple: $(grep -A12 -- '^copy-multiply ' "$fake/runner-starts")"
@@ -11894,6 +11908,31 @@ grep -qE 'CHECKPOINT took [0-9]+ s; what the server wrote could not be read$' "$
 pass "prepare --ready-tier brings the finished copy to that tier once it is frozen and its records are in the log, keeps the tier of its build in prepare.json, and keeps the copy, saying so, where the tier could not be set or the tool answers another; a tier that is none is refused before anything is made"
 }
 
+part_prepare_fill_rules() {
+
+local batch owner='meaning_vectors_owner(text,text)' migrated
+batch="done;meaning_vectors_fill_batch(integer)=$(printf %032d 1)"
+prepare_stop_setup "$tmp/root-prepare-fill-rules"
+FAKE_MIGRATE=carries FAKE_FILL_RULES="$batch;$owner=$(printf %032d 2)" FAKE_FILL_RULES_AFTER="$batch;$owner=$(printf %032d 3)" \
+  run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC == 1)) && grep -qF "the migrate step changed $owner, which the dump's ended fill of meaning_vectors ran" "$tmp/out" ||
+  fail "a changed function of the ended fill did not stop prepare by its name alone (exit $RC): $(tail -n 5 "$tmp/out")"
+! grep -qF '/work/before-multiply-1.sql' "$fake/kubectl.log" || fail "prepare went on after the migrate step changed a function of the ended fill"
+grep -qF -- "delete $inst" "$tmp/out" || fail "the stop does not name the instance's delete command: $(cat "$tmp/out")"
+
+prepare_stop_setup "$tmp/root-prepare-fill-rules-open"
+FAKE_MIGRATE=carries FAKE_FILL_RULES="$batch" FAKE_FILL_RULES_AFTER=open FAKE_TRACK_IO_TIMING=off run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC == 1)) && grep -qF 'the migrate step opened the fill of meaning_vectors again' "$tmp/out" && grep -qF 'runs with track_io_timing off' "$tmp/out" ||
+  fail "a migrate step that opened the fill again stopped prepare, or nothing says so (exit $RC): $(tail -n 5 "$tmp/out")"
+
+prepare_stop_setup "$tmp/root-prepare-fill-rules-unread"
+FAKE_MIGRATE=carries FAKE_FILL_RULES=fail run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+migrated=$(awk '$1 == "create" && $2 == "migrate-dispatch"' "$fake/job-events.log" 2>/dev/null)
+((RC == 1)) && grep -qF "reading the functions of the meaning_vectors fill on dispatch ended with" "$tmp/out" && [ -z "$migrated" ] ||
+  fail "functions of the fill that cannot be read did not stop prepare before the migrate step (exit $RC): $(tail -n 5 "$tmp/out")"
+pass "a migrate step that changes a function which the dump's ended fill ran stops prepare by that function's name, one that opens the fill again does not, and functions that cannot be read stop it before the step"
+}
+
 part_prepare_copy_stops() {
 
 prepare_stop_setup "$tmp/root-prepare-copy-failed"
@@ -11991,7 +12030,7 @@ prepare_stop_setup "$tmp/root-prepare-track"
 FAKE_TRACK_IO_TIMING=off run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
 ((RC == 1)) || fail "prepare on track_io_timing off exited $RC, not 1: $(cat "$tmp/out")"
 grep -qF 'database dispatch runs with track_io_timing off, not on' "$tmp/out" || fail "prepare's stop does not name track_io_timing off: $(cat "$tmp/out")"
-! grep -qF 'meaning_vectors_fill' "$fake/kubectl.log" || fail "prepare went on to the fill with track_io_timing off"
+! grep -qF 'from public.meaning_vectors_fill where singleton' "$fake/kubectl.log" || fail "prepare went on to the fill with track_io_timing off"
 grep -qF -- "delete $inst" "$tmp/out" || fail "prepare on track_io_timing off does not name the instance's delete command: $(cat "$tmp/out")"
 pass "track_io_timing off stops prepare naming it before the fill, and leaves the instance with its delete command"
 }
