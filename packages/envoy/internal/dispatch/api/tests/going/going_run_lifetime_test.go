@@ -131,11 +131,11 @@ func TestStopCancelsAStreamInFlight(t *testing.T) {
 	if refusal := decide(runB, 7); refusal == nil || refusal.Code != apicode.AgentCallBudget.FrameName() {
 		t.Fatalf("B's seventh model call is answered %v, want %s", refusal, apicode.AgentCallBudget.FrameName())
 	}
-	if _, refusal := core.AgentListenerEndForTest(planner, ctx, agentwire.EndRequest{Run: b, LeaseToken: runB.LeaseToken, State: agentwire.StateStopped,
+	if _, refusal := apiMoveGoing.AgentListenerEndForTest(planner, ctx, agentwire.EndRequest{Run: b, LeaseToken: runB.LeaseToken, State: agentwire.StateStopped,
 		Reason: apicode.AgentCallBudget.FrameName(), Used: agentwire.Budget{Calls: 6}}); refusal != nil {
 		t.Fatalf("B's end at its bound, after A was stopped: %v", refusal)
 	}
-	bound, _ := core.GoingEndReason(apicode.AgentCallBudget.FrameName(), "fast")
+	bound, _ := apiMoveGoing.GoingEndReason(apicode.AgentCallBudget.FrameName(), "fast")
 	for _, want := range []struct{ id, name, reason string }{{a, "A", ""}, {b, "B", bound}} {
 		read := apitest.DispatchRequest(t, mux, http.MethodGet, apitest.CommandBarRuns+"/"+want.id, nil, "alice")
 		apitest.RequireCommandStatus(t, "read "+want.name, read, http.StatusOK)

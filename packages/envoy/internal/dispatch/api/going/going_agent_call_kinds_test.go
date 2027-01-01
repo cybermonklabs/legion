@@ -1,4 +1,4 @@
-package core
+package going
 
 import (
 	_ "embed"
@@ -13,8 +13,8 @@ import (
 //go:embed going_agent_call.go
 var goingAgentCallSource string
 
-// Each kind the server's switch of agent calls takes is a decision that its call reads no file and
-// starts no process: a new case with no decision fails here, and so does a decision with no case.
+// Each kind that callWith takes is a decision that its call reads no file and starts no process: a
+// new kind with no decision fails here, and so does a decision with no kind.
 var goingCallKindReaches = map[string]string{
 	"KindDecision":  "the decision model the server is configured with",
 	"KindGrant":     "the store, and one prose call of the model the server is configured with",
@@ -41,6 +41,12 @@ func TestEachCallKindTheAgentsSocketTakesIsDecidedToReadNoFileAndStartNoProcess(
 			continue
 		}
 		ast.Inspect(fn.Body, func(node ast.Node) bool {
+			if taken, ok := node.(*ast.IfStmt); ok {
+				if kind, ok := kindTakenBefore(taken); ok {
+					kinds = append(kinds, kind)
+				}
+				return true
+			}
 			switched, ok := node.(*ast.SwitchStmt)
 			if !ok || !isSelector(switched.Tag, "request", "Kind") {
 				return true
@@ -63,7 +69,7 @@ func TestEachCallKindTheAgentsSocketTakesIsDecidedToReadNoFileAndStartNoProcess(
 		})
 	}
 	if len(kinds) == 0 {
-		t.Fatal("UNKNOWN: no case of callWith's switch on request.Kind was found in going_agent_call.go, so no kind was checked")
+		t.Fatal("UNKNOWN: no kind that callWith takes on request.Kind was found in going_agent_call.go, so no kind was checked")
 	}
 	if !refuses {
 		t.Error("the switch of agent calls has no default that refuses a kind it does not name")
@@ -78,6 +84,21 @@ func TestEachCallKindTheAgentsSocketTakesIsDecidedToReadNoFileAndStartNoProcess(
 			t.Errorf("the decision for agentwire.%s names a kind that the switch of agent calls does not take", kind)
 		}
 	}
+}
+
+func kindTakenBefore(taken *ast.IfStmt) (string, bool) {
+	condition, ok := taken.Cond.(*ast.BinaryExpr)
+	if !ok || condition.Op != token.EQL || !isSelector(condition.X, "request", "Kind") || len(taken.Body.List) == 0 {
+		return "", false
+	}
+	if _, returns := taken.Body.List[len(taken.Body.List)-1].(*ast.ReturnStmt); !returns {
+		return "", false
+	}
+	selector, ok := condition.Y.(*ast.SelectorExpr)
+	if !ok || !isSelector(selector, "agentwire", selector.Sel.Name) {
+		return "", false
+	}
+	return selector.Sel.Name, true
 }
 
 func isSelector(expr ast.Expr, from, name string) bool {
