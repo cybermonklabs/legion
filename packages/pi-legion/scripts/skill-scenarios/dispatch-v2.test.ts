@@ -1196,10 +1196,6 @@ test("a case takes /api/v2 paths for the reads it stages and holds", () => {
     ["/api/v2/messages/msg-1", ["/api/v1/messages/msg-1"]],
     ["/api/v2/issues/DEMO-1/steps", []],
     ["/api/v2/issues/DEMO-1/tree", ["/api/v1/issues/DEMO-1/tree"]],
-    [
-      "/api/v2/projects?include=default_assignee",
-      ["/api/v1/projects", "/api/v1/settings/project-default-assignees"],
-    ],
   ] as const) {
     const served = v1.every((route) => routeOf("GET", route.split("?")[0] ?? "") !== undefined);
     if (served && v1.length > 0) expect(reads.parse([v2])).toEqual([...v1]);
@@ -1313,6 +1309,9 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
       version: 1,
     }),
     capturedAnswer("/api/v2/projects/DEMO/plans?limit=20", page([plan], 20)),
+    capturedAnswer("/api/v1/settings/project-default-assignees", [
+      { project: "DEMO", assignee: "alice" },
+    ]),
   ];
   const issueAt = "/api/v2/issues/DEMO-1";
   const reads = [
@@ -1345,7 +1344,7 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     "/api/v2/issues?ref=DEMO-1",
     "/api/v2/messages/msg-1?include=blocks",
     "/api/v2/priorities",
-    "/api/v2/projects",
+    "/api/v2/projects?include=default_assignee",
     "/api/v2/projects/DEMO/artifacts?slug=spec-md",
     "/api/v2/projects/DEMO/artifacts?slug=spec-md&issue=none&include=text",
     "/api/v2/projects/DEMO/plans?limit=20",

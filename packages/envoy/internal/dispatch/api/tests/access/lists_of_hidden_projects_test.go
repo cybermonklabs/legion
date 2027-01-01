@@ -199,7 +199,7 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		target       string
 		seen, hidden []string
 	}{
-		{"/api/v2/projects?include=default_assignee", []string{apitest.SightSeen}, []string{apitest.SightHidden}},
+		{"/api/v1/settings/project-default-assignees", []string{apitest.SightSeen}, []string{apitest.SightHidden}},
 		{"/api/v1/settings/architecture-sources", []string{"acme/seen", "/projects/SEEN/"}, []string{"acme/hidden", "/projects/HIDDEN/", "At work in HIDDEN"}},
 		{"/api/v1/settings/new-issue", []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
 		{"/api/v2/settings/new-issue", []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
@@ -527,6 +527,7 @@ func TestTheseListsReadAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 		target, condition string
 		judged, hiding    int
 	}{
+		{"/api/v1/settings/project-default-assignees", ofAProject, 1, 0},
 		{"/api/v1/settings/architecture-sources", ofAProject, 1, 0},
 		{"/api/v2/words?reader=" + url.QueryEscape(apitest.SightOutsider), ofAProject, 1, 0},
 		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, ofANode, 2, 2},
