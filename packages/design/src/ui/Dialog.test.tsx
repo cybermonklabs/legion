@@ -29,7 +29,7 @@ test("a dialog under the app's top bar leaves the bar in view under 1280 px and 
   expect(under).toEqual(
     expect.arrayContaining(["inset-x-0", "top-12", "w-full", "xl:top-20", "xl:max-w-2xl"])
   );
-  expect(under).toContain("max-h-[calc(100dvh_-_var(--spacing)*12)]");
+  expect(under).toContain("max-h-[calc(100dvh_-_var(--spacing)*12_-_var(--dialog-foot,0px))]");
   expect(under).not.toContain("max-w-2xl");
 });
 

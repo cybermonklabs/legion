@@ -40,6 +40,7 @@ import {
 } from "../../theme/classes";
 import {
   borderDefault,
+  surfaceBg,
   surfaceMutedBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
@@ -437,7 +438,7 @@ export function SearchPalette({
   return (
     <AppDialog
       backdrop={50}
-      className="flex flex-col"
+      className="flex flex-col [--search-field-height:--spacing(16)] in-data-dialog-foot:scroll-pt-(--search-field-height)"
       initialFocusRef={inputRef}
       label="Search"
       onClose={onClose}
@@ -723,7 +724,9 @@ function PaletteContents({
   return (
     <>
       {scope.header}
-      <div className={`shrink-0 border-b p-3 ${borderDefault}`}>
+      <div
+        className={`shrink-0 border-b p-3 in-data-dialog-foot:sticky in-data-dialog-foot:top-0 in-data-dialog-foot:z-(--layer-page-bar) ${surfaceBg} ${borderDefault}`}
+      >
         <ControlRow
           chips={narrowings.map(({ label, name }) => ({
             key: name,

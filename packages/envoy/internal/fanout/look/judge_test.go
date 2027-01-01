@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/fanout/route"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -409,8 +410,8 @@ func (fixedRights) Projects() []string { return nil }
 
 type wholeText struct{}
 
-func (wholeText) Judge(route.Judgement) (route.Answer, route.Shown, error) {
-	return route.Whole, route.Shown{}, nil
+func (wholeText) Judge(route.Judgement) visible.Verdict {
+	return visible.Verdict{Answer: visible.Whole}
 }
 
 func TestHearsStoodStill(t *testing.T) {

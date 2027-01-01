@@ -79,6 +79,8 @@ This package has no `AGENTS.md`.
   A popup opened inside a modal goes above the modal, and any other popup goes below it.
   A part of the page that can leave while its popup is open gives `PopupContainer` an element of its own, and its popups outside a modal are drawn there and leave with it.
   A notice takes `NOTICE_LAYER`: it goes below a list that is open on the page, but above an open `Dialog` of this package and every part in it, a list in it included.
+  An app whose notice stands over the foot of an open dialog writes the height that the dialog must leave free there as `--dialog-foot` on the root element, as Dispatch does in `packages/dispatch/web/src/hooks/useFootInset.ts`.
+  The frames of the placements `center`, `top`, `under-bar` and `top-card` end above that height, and those of `left`, `right`, `bottom` and `full` do not read it.
 
 - A popover draws nothing until the button that its `anchor` names is drawn, so it takes no focus from a page that lacks the button.
   It looks again for two frames and then says that it closes, with `anchorGone` in the details of that change.
