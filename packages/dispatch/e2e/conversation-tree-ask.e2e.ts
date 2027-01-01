@@ -8,7 +8,6 @@ import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from 
 import { askNow, defineRule, keptRewrite, rewriteRule, selectWords } from "./ask-card";
 import { setModelRules } from "./fake-model-helpers";
 import { sessionIds } from "./session-ids";
-import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 
 const PROJECT = "ASKS";
@@ -293,25 +292,73 @@ interface Placed {
   readonly shown: Edges;
 }
 
-function placedAt(scope: Locator, defined: string): Promise<Placed | null> {
-  return scope.evaluate((root, wanted) => {
-    const shown = document.querySelector("[data-define-popover]");
-    if (shown === null || shown.getClientRects().length === 0) return null;
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      const at = node.textContent?.indexOf(wanted) ?? -1;
-      if (at < 0) continue;
-      const range = document.createRange();
-      range.setStart(node, at);
-      range.setEnd(node, at + wanted.length);
-      const edges = ({ bottom, left, right, top }: DOMRect) => ({ bottom, left, right, top });
-      return {
-        defined: edges(range.getBoundingClientRect()),
-        shown: edges(shown.getBoundingClientRect()),
-      };
+interface Still {
+  readonly ms: number;
+  readonly placed: Placed | null;
+}
+
+function stillPlaces(scope: Locator, defined: string): Promise<Still[]> {
+  return scope.evaluate(async (root, wanted) => {
+    const read = () => {
+      const shown = document.querySelector("[data-define-popover]");
+      if (shown === null || shown.getClientRects().length === 0) return null;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const at = node.textContent?.indexOf(wanted) ?? -1;
+        if (at < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + wanted.length);
+        const edges = ({ bottom, left, right, top }: DOMRect) => ({ bottom, left, right, top });
+        return {
+          defined: edges(range.getBoundingClientRect()),
+          shown: edges(shown.getBoundingClientRect()),
+        };
+      }
+      return null;
+    };
+    const start = performance.now();
+    const stills: Still[] = [];
+    let held = { at: start, placed: read() };
+    for (;;) {
+      const drawn = Promise.withResolvers<void>();
+      requestAnimationFrame(() => drawn.resolve());
+      setTimeout(drawn.resolve, 100);
+      await drawn.promise;
+      const now = performance.now();
+      const placed = read();
+      if (JSON.stringify(placed) !== JSON.stringify(held.placed)) {
+        stills.push({ ms: now - held.at, placed: held.placed });
+        held = { at: now, placed };
+      }
+      const watched = now - start;
+      if ((watched >= 1_000 && now - held.at >= 250) || watched >= 5_000) {
+        stills.push({ ms: now - held.at, placed: held.placed });
+        return stills;
+      }
     }
-    return null;
   }, defined);
+}
+
+function expectAtWords(placed: Placed | null, width: number): void {
+  if (placed === null)
+    throw new Error(
+      "no definition drawn, or no drawn text in the question holds the defined words"
+    );
+  const { defined, shown } = placed;
+  expect(shown.bottom - shown.top, "the definition is drawn with some height").toBeGreaterThan(0);
+  const below = shown.top - defined.bottom;
+  const above = defined.top - shown.bottom;
+  expect(
+    (below >= 0 && below <= 16) || (above >= 0 && above <= 16),
+    `the definition opens just under or just over the selected words, as on the card (${Math.round(below)} px under, ${Math.round(above)} px over)`
+  ).toBe(true);
+  expect(
+    Math.min(shown.right, defined.right) - Math.max(shown.left, defined.left),
+    `the definition stands across from the selected words, not to one side of them (the definition ${Math.round(shown.left)} to ${Math.round(shown.right)} px, the words ${Math.round(defined.left)} to ${Math.round(defined.right)} px)`
+  ).toBeGreaterThan(0);
+  expect(shown.left, "the definition stands in the page").toBeGreaterThanOrEqual(0);
+  expect(shown.right, "the definition stands in the page").toBeLessThanOrEqual(width);
 }
 
 async function dragOver(page: Page, scope: Locator, words: string): Promise<void> {
@@ -392,31 +439,12 @@ for (const [width, height, touch] of [
       expect(posted, "what the card sends: the selected words and the ask").toEqual([
         { ask_id: id, words: [DEFINED] },
       ]);
-      const placed = await settledValue(
-        "the definition and the defined words",
-        () => placedAt(words, DEFINED),
-        { intervals: [250, 500, 1_000] }
-      );
-      if (placed === null)
-        throw new Error(
-          "no definition drawn, or no drawn text in the question holds the defined words"
-        );
-      const { defined, shown } = placed;
-      expect(shown.bottom - shown.top, "the definition is drawn with some height").toBeGreaterThan(
-        0
-      );
-      const below = shown.top - defined.bottom;
-      const above = defined.top - shown.bottom;
+      const stills = await stillPlaces(words, DEFINED);
       expect(
-        (below >= 0 && below <= 16) || (above >= 0 && above <= 16),
-        `the definition opens just under or just over the selected words, as on the card (${Math.round(below)} px under, ${Math.round(above)} px over)`
-      ).toBe(true);
-      expect(
-        Math.min(shown.right, defined.right) - Math.max(shown.left, defined.left),
-        `the definition stands across from the selected words, not to one side of them (the definition ${Math.round(shown.left)} to ${Math.round(shown.right)} px, the words ${Math.round(defined.left)} to ${Math.round(defined.right)} px)`
-      ).toBeGreaterThan(0);
-      expect(shown.left, "the definition stands in the page").toBeGreaterThanOrEqual(0);
-      expect(shown.right, "the definition stands in the page").toBeLessThanOrEqual(width);
+        stills.at(-1)?.ms ?? 0,
+        "the definition and the defined words stand still for 250 ms within 5 s of the definition showing"
+      ).toBeGreaterThanOrEqual(250);
+      for (const { ms, placed } of stills) if (ms >= 250) expectAtWords(placed, width);
     });
   });
 }
