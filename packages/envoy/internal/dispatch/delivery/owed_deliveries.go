@@ -57,6 +57,9 @@ type expiredDelivery struct {
 }
 
 func (r *Reconcile) expireOwedDeliveries(ctx context.Context, cutoff time.Time) error {
+	if err := r.gapExpiringPushes(ctx, cutoff); err != nil {
+		return err
+	}
 	expired, err := duty.CollectFenced(ctx, r.pool, pgx.RowToStructByPos[expiredDelivery], `
 		delete from delivery_owed_envelopes where delivery_guid in (
 			select delivery_guid from delivery_owed_envelopes where owed_since < $1
@@ -114,7 +117,7 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 		switch {
 		case settingsFollow && (merge || err != nil && !final):
 			waiting = append(waiting, owedAttempt{delivery: delivery, err: err})
-		case err == nil || final:
+		case (err == nil || final) && r.gapGivenUp(ctx, delivery, err):
 			if _, err := duty.ExecFenced(ctx, r.pool, `delete from delivery_owed_envelopes where delivery_guid = $1`, delivery.GUID); err != nil {
 				return waiting, fmt.Errorf("clear owed delivery %s: %w", delivery.GUID, err)
 			}

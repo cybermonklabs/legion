@@ -72,6 +72,7 @@ type IntakeDeps struct {
 	SettingsWake  <-chan struct{}
 	Pushes        PushImports
 	CodegraphPush func(context.Context, CodegraphPush) error
+	CodegraphGap  func(context.Context, CodegraphGap) (int64, error)
 	Attributor    *Attributor
 	WindowRepos   []string
 	WindowCI      CIRecords
@@ -127,6 +128,7 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (s
 	intake := newIntake(tuning, intakeClient, deps.Pool, deps.Leases.events, deps.GitHub, deps.Broker, settings, deps.Attributor)
 	intake.pushes = deps.Pushes
 	intake.codegraphPush = deps.CodegraphPush
+	intake.codegraphGap = deps.CodegraphGap
 	intake.windowRepos = deps.WindowRepos
 	intake.windowCI = deps.WindowCI
 	intake.cancels = deps.Cancels

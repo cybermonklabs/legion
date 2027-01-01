@@ -184,6 +184,9 @@ func (in *Intake) settle(handling context.Context, msg *natsgo.Msg, envelope *co
 	if handling.Err() != nil {
 		return deliverHandBack, false
 	}
+	if err := in.gapGivenUp(handling, msg.Subject, envelope, givenUp); err != nil {
+		return goesBack(partFailure{partPush, err}), false
+	}
 	for _, f := range givenUp {
 		log.Error(eventGivenUpLine, "part", f.part, "delivery", delivered, "error", githubapp.ShownErr(f.err))
 		in.outcomes.count(f.part, outcomeGaveUp)

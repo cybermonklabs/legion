@@ -54,6 +54,8 @@ type Intake struct {
 	cancels           []cancel.Entry
 	pushes            PushImports
 	codegraphPush     func(context.Context, CodegraphPush) error
+	codegraphGap      func(context.Context, CodegraphGap) (int64, error)
+	gaps              owedGaps
 	settings          *SettingsCache
 	attributor        *Attributor
 	ciResults         *CIResults
@@ -90,10 +92,14 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	in.openHeads = openHeadMarks{pool: pool, log: tuning.log.With("name", bus.DispatchDeliveryDurable), intake: "dispatch delivery"}
 	in.heldDurable.createdPast = in.recordCreatedPast
 	in.heldDurable.missed = in.recordMissedGap
+	in.heldDurable.landGaps = in.landGaps
 	return in
 }
 
 func (in *Intake) recordCreatedPast(ctx context.Context, recorded uint64) error {
+	if err := handGap(ctx, in.tuning.log, in.codegraphGap, CodegraphGap{Reason: createdPastReason(recorded)}); err != nil {
+		return err
+	}
 	if recorded == 0 {
 		return in.recordTipCreateGap(ctx)
 	}
@@ -117,10 +123,13 @@ func (in *Intake) recordTipCreateGap(ctx context.Context) error {
 const windowMissedGapWait = 10 * time.Second
 
 func (in *Intake) recordMissedGap(missed, after, at uint64) {
+	reason := fmt.Sprintf("the delivery durable lost %d messages its filters held between stream sequences %d and %d: a purge, an expiry or a loss", missed, after, at)
+	if in.codegraphGap != nil {
+		in.gaps.owe(CodegraphGap{Reason: reason})
+	}
 	if len(in.windowRepos) == 0 {
 		return
 	}
-	reason := fmt.Sprintf("the delivery durable lost %d messages its filters held between stream sequences %d and %d: a purge, an expiry or a loss", missed, after, at)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), windowMissedGapWait)
 		defer cancel()

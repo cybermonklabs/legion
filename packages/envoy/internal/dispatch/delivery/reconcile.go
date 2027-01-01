@@ -60,6 +60,7 @@ type Reconcile struct {
 	mergedHeadRecords CIRecords
 	pushes            PushImports
 	codegraphPush     func(context.Context, CodegraphPush) error
+	codegraphGap      func(context.Context, CodegraphGap) (int64, error)
 	outcomes          *EventOutcomes
 	clock             reconcileClock
 	parentReadEvery   time.Duration

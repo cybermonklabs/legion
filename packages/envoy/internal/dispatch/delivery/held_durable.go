@@ -115,6 +115,7 @@ type heldDurable struct {
 	fallback    func(config natsgo.ConsumerConfig) natsgo.ConsumerConfig
 	createdPast func(ctx context.Context, recorded uint64) error
 	missed      func(missed, after, at uint64)
+	landGaps    func(context.Context) error
 
 	hold        *duty.Hold
 	settled     *atomic.Bool

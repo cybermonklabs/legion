@@ -372,3 +372,13 @@ func codegraphPush(database *store.Pool) func(context.Context, delivery.Codegrap
 		return err
 	}
 }
+
+// codegraphGap is the delivery layer's gap hook (ruling 213 item 4): codegraphsched.Admin.Gap marks
+// each chain of the source of a lost, expired or given-up GitHub message due, every enabled
+// source's where the repository is unknown, and wakes the role.
+func codegraphGap(database *store.Pool) func(context.Context, delivery.CodegraphGap) (int64, error) {
+	admin := codegraphsched.NewAdmin(database, time.Now)
+	return func(ctx context.Context, gap delivery.CodegraphGap) (int64, error) {
+		return admin.Gap(ctx, gap.RepositoryID)
+	}
+}

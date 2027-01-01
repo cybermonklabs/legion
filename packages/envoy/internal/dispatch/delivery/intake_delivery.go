@@ -48,6 +48,7 @@ type intakeDelivery struct {
 	deliveryHooks
 	tuning      *intakeTuning
 	missed      func(missed, after, at uint64)
+	landGaps    func(context.Context) error
 	lastStream  uint64
 	lastPending uint64
 	durable     string
@@ -64,7 +65,7 @@ func (d *heldDurable) subscribeWith(handling context.Context, abandon context.Ca
 	delivery := &intakeDelivery{
 		nats: d.nats, key: d.key, hold: d.hold, holdClock: d.holdClock, settled: d.settled, subject: deliverSubject,
 		handling: handling, abandon: abandon, clock: d.clock, sealedSignal: make(chan struct{}), tuning: d.tuning, missed: d.missed,
-		durable: d.name,
+		landGaps: d.landGaps, durable: d.name,
 	}
 	delivery.keys = newKeyedRunner(func(message intakeMessage) {
 		if message.work != nil {
@@ -387,7 +388,7 @@ func (d *intakeDelivery) acknowledge(msg *natsgo.Msg, outcome eventline.AckOutco
 
 func (d *intakeDelivery) receive(msg *natsgo.Msg) {
 	d.checkMissed(msg)
-	if d.stopping.Load() || !d.holdCovers() {
+	if !d.gapsLanded() || d.stopping.Load() || !d.holdCovers() {
 		d.giveBack(msg)
 		return
 	}
