@@ -1438,7 +1438,20 @@ prepare_m1_clone() {
   scratch_insights "$PREPARE_M1" off
   PREPARE_M1_ADDRESS=$(jq -er '.address | strings' "$line") && PREPARE_M1_SECRET=$(jq -er '.secret | strings' "$line") ||
     die "prepare: reading the 1x clone $PREPARE_M1's address and login Secret from $line failed"
+  prepare_m1_settings "$line"
   scratch_step clone-m1 "$started"
+}
+
+# prepare_m1_settings FILE: the clone's server runs with the flags that the tool answers for it in FILE, before the
+# clone's first index build.
+prepare_m1_settings() {
+  local log=$RUN_DIR/logs/prepare-m1-settings.log raw rc=0
+  local SQL_POD_VALUES=("DSN_INSTANCE=$PREPARE_M1" "DSN_HOST=$PREPARE_M1_ADDRESS" "DSN_LOGIN_SECRET=$PREPARE_M1_SECRET")
+  sql_pod_up "prepare: the 1x clone's settings"
+  raw=$(sql_pod_psql 600 dispatch -c "$SCRATCH_RAW_SETTINGS_SQL" 2>>"$log") || rc=$?
+  restore_delete
+  ((rc == 0)) && [ -n "$raw" ] || die "prepare: reading the settings of the 1x clone $PREPARE_M1 ended with $rc; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
+  scratch_flags "$raw" "$1"
 }
 
 # prepare_m1_job NAME SECONDS WHAT WHILE SCRIPT: a runner job on the 1x clone, for at most SECONDS and until five
@@ -1860,15 +1873,18 @@ scratch_track_io() {
 # A value may be in the parameter's own unit, as pg_settings.setting and the Admin API give it, or as SHOW writes it: 16384 or 16GB.
 SCRATCH_FLAG_FORM_JQ='def form: {"true": "on", "yes": "on", "on": "on", "false": "off", "no": "off", "off": "off"}[ascii_downcase] // (. as $v | try tonumber catch $v);'
 
+# scratch_flags RAW [FILE]: RAW, the settings of a database, holds the instance's flags as the tool answers them in FILE.
+# An extension's flag that the database does not know is no setting of it; Cloud SQL's own are in no pg_settings.
 scratch_flags() {
-  local raw=$1 file=$RUN_DIR/instance.json name apart
+  local raw=$1 file=${2:-$RUN_DIR/instance.json} name apart
   name=$(jq -er .name "$file") || die "$CMD: the tool's answer $file names no instance"
   # shellcheck disable=SC2016
   SCRATCH_FLAGS=$(jq -c --slurpfile i "$file" '. as $held
     | ($i[0].databaseFlags // {}) | to_entries | map({name: .key, flag: (.value | tostring), setting: $held[.key][0]})' <<<"$raw") ||
     die "$CMD: reading $name's flags from the tool's answer $file beside the database's settings failed"
   apart=$(jq -r "$SCRATCH_FLAG_FORM_JQ"'
-    [.[] | select(.setting != null and (.setting | form) != (.flag | form)) | "\(.name) (the flag \(.flag), the database \(.setting))"] | join(", ")' <<<"$SCRATCH_FLAGS") ||
+    [.[] | select(if .setting == null then (.name | contains(".") and (startswith("cloudsql.") | not)) else (.setting | form) != (.flag | form) end)
+      | "\(.name) (the flag \(.flag), the database \(.setting // "none"))"] | join(", ")' <<<"$SCRATCH_FLAGS") ||
     die "$CMD: comparing $name's flags with the database's settings failed"
   [ -z "$apart" ] || die "$CMD: the database of $name does not run with the flags that the tool answers for it: $apart"
   scratch_production_flags "$raw" "$file" "$name"

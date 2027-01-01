@@ -12485,6 +12485,7 @@ FAKE_WORKERS_STUCK=8 run_cluster prepare "${up_args[@]}" --dispatch-commit "$com
 [ "$(scratch_verbs | grep max_worker_processes)" = "set $inst --flag deadlock_timeout=10000 --flag max_worker_processes=32
 set $inst --no-flag max_worker_processes" ] ||
   fail "prepare did not set max_worker_processes before its multiply and take it back after its freeze, on the copy alone: $(scratch_verbs)"
+grep -A60 'role: restore' "$fake/created.yaml" | grep -qF "name: $m1inst-login" || fail "prepare did not read the 1x clone's own settings with its login"
 in_order "fills=$(kline '# copy-fills')" "seed-finish=$(kline 'copy-seed-finish')" "frozen-at=$(kline "select to_char(now() at time zone 'UTC'")" \
   "workers-back=$(awk '/ --no-flag max_worker_processes/ { print $1; exit }' "$fake/scratch-sql-calls")"
 [ "$(grep -cF -- ' -index-builds 3 -instance-tier db-custom-32-212992' "$fake/runner-starts")" = 1 ] &&
@@ -12588,6 +12589,12 @@ FAKE_MAX_WAL_SIZE=1504 run_cluster prepare "${up_args[@]}" --dispatch-commit "$c
   fail "prepare went on with a database that does not run with the instance's flag: exit $RC: $(cat "$tmp/out")"
 pass "a disk too small stops prepare naming it, leaving the instance with its delete command; a track_io_timing flag the tool's set leaves off stops it after the set, before up; a flag that the database does not run with stops it before the fill"
 }
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-flag-unknown
+run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --flag pg_textsearch.memtable_pages_threshold=192
+((RC == 1)) && grep -qF "the database of $inst does not run with the flags that the tool answers for it: pg_textsearch.memtable_pages_threshold (the flag 192, the database none)" "$tmp/out" ||
+  fail "prepare went on with an extension's flag that its database does not know, or did not name it: exit $RC: $(tail -n 5 "$tmp/out")"
 
 part_prepare_track_stops() {
 
