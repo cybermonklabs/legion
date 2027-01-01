@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const UploadFilePart = "file"
@@ -70,7 +71,7 @@ func (e *QueryKeyUnknownError) Error() string {
 
 // RefuseUnknownParameter refuses the first parameter of given, by name, that neither query nor also
 // declares. Each route takes session, but for one that says noSession.
-func RefuseUnknownParameter(query core.QuerySchema, noSession bool, given url.Values, also ...string) error {
+func RefuseUnknownParameter(query routing.QuerySchema, noSession bool, given url.Values, also ...string) error {
 	for _, key := range slices.Sorted(maps.Keys(given)) {
 		if _, declared := query.Field(key); declared || key == "session" && !noSession || slices.Contains(also, key) {
 			continue
