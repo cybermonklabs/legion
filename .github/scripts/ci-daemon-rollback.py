@@ -300,7 +300,7 @@ def named_paths(source):
     for match in GO_LITERAL.finditer(source):
         literal, join = match.groups()
         if literal:
-            names.add(go_string(literal))
+            names.add(literal[1:-1])
         elif join:
             parts, position = [], match.end()
             while argument := JOIN_ARGUMENT.match(source, position):
