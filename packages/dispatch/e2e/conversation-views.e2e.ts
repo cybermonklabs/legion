@@ -11,11 +11,20 @@ import {
   createIssueArtifact,
   createProject,
   e2eAgentToken,
+  getArtifactText,
   patchIssue,
   userHeaders,
 } from "./api";
-import { whileStagedElementsAreCreated } from "./block-schema";
-import { expectView, type IssueView, openView, viewButton, viewPanel } from "./issue-views";
+import { documentEditor, paste, placeCaretAtEnd, selectEditorQuote } from "./editor";
+import {
+  expectView,
+  type IssueView,
+  openView,
+  planRows,
+  viewButton,
+  viewPanel,
+  writtenPlanStep,
+} from "./issue-views";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -63,14 +72,21 @@ async function requirementIn(key: string, text: string): Promise<string> {
   return node.address;
 }
 
-async function planOfOneStep(key: string, words: string, serves: readonly string[]): Promise<void> {
+async function writtenPlan(key: string, tail: string): Promise<string> {
   const lines = Array.from({ length: 60 }, (_, at) => `Line ${at + 1} of the written plan.`);
-  await whileStagedElementsAreCreated(() =>
-    createIssueArtifact(key, {
-      content: `${lines.join("\n\n")}\n\n:::plan_task{#t0 serves="${serves.join(" ")}"}\n${words}\n:::\n`,
-      name: "plan.md",
-    })
-  );
+  const { artifact } = await createIssueArtifact(key, {
+    content: `${lines.join("\n\n")}\n${tail}`,
+    name: "plan.md",
+  });
+  return artifact.id;
+}
+
+function planStep(id: string, words: string, serves: readonly string[]): string {
+  return `\n:::plan_task{#${id} serves="${serves.join(" ")}"}\n${words}\n:::\n`;
+}
+
+async function planOfOneStep(key: string, words: string, serves: readonly string[]): Promise<void> {
+  await writtenPlan(key, planStep("t0", words, serves));
 }
 
 async function expectNoOldTab(page: Page): Promise<void> {
@@ -450,3 +466,74 @@ test("views-plan-late: while the tree or the view's code is read the loaded plan
   await expect(step).toBeInViewport();
   await expect.poll(placeOf).toBe(read);
 });
+
+const STEP_WORDS = [
+  "Write each photo to the log at its place.",
+  "Write each photo to the log in the order it came.",
+  "Write each photo and the time it came to the log.",
+] as const;
+
+function literally(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+for (const width of [1280, 390]) {
+  // SLOW(>=2s): a step pasted into a written plan and two edits of it, each read after its save, after Back and after a reload.
+  test(`views-plan-edit: at ${width} px a step a person pastes into the written plan to serve two requirements is stored and stands under both; opened through each requirement in turn and changed in the written plan, it stands with its new words under both, also after Back and a reload`, async ({
+    page,
+  }) => {
+    const { key } = await createIssue({ project: PROJECT, title: "Keep the log" });
+    const photos = await requirementIn(key, "The log keeps every photo.");
+    const order = await requirementIn(key, "The log keeps the order of its writes.");
+    const plan = await writtenPlan(key, "");
+    const storedPlan = async () => (await getArtifactText(plan)).markdown;
+    const [pasted, ...changes] = STEP_WORDS;
+    await page.setViewportSize({ height: 800, width });
+    await page.goto(`/issues/${key}/plan`);
+    await expectView(page, "Plan");
+    const editor = documentEditor(page);
+    await expect(editor).toBeEditable();
+    await expect(editor.getByText("Line 60 of the written plan.", { exact: true })).toBeVisible();
+    await placeCaretAtEnd(editor);
+    await paste(page, { html: "", text: planStep("t0", pasted, [photos, order]) });
+    const stored = new RegExp(
+      `:::plan_task\\{#([^ }]+)[^}]*serves="${literally(`${photos} ${order}`)}"[^}]*\\}\\n${literally(pasted)}\\n:::`
+    );
+    await expect.poll(storedPlan, { timeout: 15_000 }).toMatch(stored);
+    const step = stored.exec(await storedPlan())?.[1];
+    if (step === undefined) throw new Error("the stored plan holds no step");
+
+    const rows = planRows(page);
+    let words: string = pasted;
+    const expectUnderBoth = async (moment: string) => {
+      await expectView(page, "Plan");
+      await expect(rows).toHaveCount(2);
+      for (const row of [0, 1]) {
+        await expect(
+          rows.nth(row).locator("[data-view-step]"),
+          `at ${width} px after ${moment}, the step under requirement ${row + 1}`
+        ).toHaveText(words);
+      }
+    };
+    await expectUnderBoth("the paste");
+    await page.reload();
+    await expect(writtenPlanStep(page, words)).toHaveCount(1);
+    await expectUnderBoth("a reload");
+
+    for (const [through, next] of changes.entries()) {
+      await rows.nth(through).locator("[data-view-open-step]").click();
+      await expect(page).toHaveURL(new RegExp(`/issues/${key}/plan#b-${literally(step)}$`));
+      await expect(writtenPlanStep(page, words)).toBeInViewport();
+      await selectEditorQuote(page, words);
+      await page.keyboard.type(next);
+      await expect.poll(storedPlan, { timeout: 15_000 }).toContain(`\n${next}\n:::`);
+      words = next;
+      await expectUnderBoth(`the save through requirement ${through + 1}`);
+      await page.goBack();
+      await expect(page).toHaveURL(new RegExp(`/issues/${key}/plan$`));
+      await expectUnderBoth(`Back through requirement ${through + 1}`);
+      await page.reload();
+      await expectUnderBoth(`a reload through requirement ${through + 1}`);
+    }
+  });
+}
