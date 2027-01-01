@@ -1029,7 +1029,7 @@ test("register_plan takes the document reference the Dispatch tools take and ans
   };
   const board = fakeDispatchFetch({
     routes: {
-      "/api/v1/issues/LEGION-209": {
+      "/api/v2/issues/LEGION-209": {
         key: "LEGION-209",
         artifacts: [
           {
@@ -1072,7 +1072,7 @@ test("register_plan takes the document reference the Dispatch tools take and ans
   ).resolves.toMatchObject({ details: taken });
   const lookups = board.paths.length;
   expect(lookups).toBeGreaterThan(0);
-  expect(board.paths.every((path) => path.startsWith("/api/v1/issues/LEGION-209"))).toBe(true);
+  expect(board.paths.every((path) => path.startsWith("/api/v2/issues/LEGION-209"))).toBe(true);
   const registration = { grantId: "grant-208", issue: "LEGION-209", artifactId: plan, version: 3 };
   expect(calls.filter(([route]) => route === "planRegister")).toEqual([
     ["planRegister", registration],

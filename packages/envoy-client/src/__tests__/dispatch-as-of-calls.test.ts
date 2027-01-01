@@ -10,6 +10,7 @@ import {
 } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { partsAskedIn } from "../../test/issue-answers";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { forgetShownPictures } from "../dispatch-picture-tools";
@@ -23,7 +24,7 @@ import {
   commentBody,
   coverageBody,
   ISSUE,
-  issueBody,
+  issueReadBody,
   issueResultsBody,
   messageBody,
   versionBody,
@@ -152,18 +153,20 @@ const EVENTS = [
   ...event,
 }));
 
-function issueRead() {
+function issueRead(query: URLSearchParams) {
+  const { artifacts, reach, open_asks, ...issue } = issueReadBody(ISSUE, partsAskedIn(query));
   return {
-    ...issueBody(ISSUE),
+    ...issue,
     claim: { actor: { kind: "session", id: HOLDER }, at: AT },
     route: "role:implementer",
-    route_status: "live",
-    route_holder: HOLDER,
+    ...(reach === undefined
+      ? {}
+      : { reach: { ...reach, route_status: "live", route_holder: HOLDER } }),
     primary_artifact_id: SPEC,
     plan_artifact_id: null,
     last_seq: EVENTS.length,
-    artifacts: ISSUE_ARTIFACTS,
-    open_asks: [ISSUE_ASK],
+    ...(artifacts === undefined ? {} : { artifacts: ISSUE_ARTIFACTS }),
+    ...(open_asks === undefined ? {} : { open_asks: [ISSUE_ASK] }),
   };
 }
 
@@ -285,7 +288,7 @@ interface TableRow {
 
 const TABLE: readonly TableRow[] = [
   {
-    routes: ["GET /api/v1/issues/{key}"],
+    routes: ["GET /api/v2/issues/{key}"],
     kind: "answers",
     calledBy: [
       "read: an issue a session claims and routes",
@@ -304,7 +307,7 @@ const TABLE: readonly TableRow[] = [
   },
   { routes: ["GET /api/v1/issues"], kind: "answers" },
   {
-    routes: ["GET /api/v1/issues/resolve"],
+    routes: ["GET /api/v2/issues"],
     kind: "answers",
     calledBy: [
       "read: an issue named owner/repo#n",
@@ -754,10 +757,14 @@ function answerFor(
   switch (route) {
     case "GET /api/v1/whoami":
       return Response.json(WHOAMI_NO_CUT);
-    case "GET /api/v1/issues/resolve":
-      return answer(query.get("ref") === EXTERNAL ? { key: ISSUE } : undefined);
-    case "GET /api/v1/issues/{key}":
-      return answer(params["key"] === ISSUE ? issueRead() : undefined);
+    case "GET /api/v2/issues":
+      return answer(
+        query.get("ref") === EXTERNAL
+          ? { items: [{ key: ISSUE }], total: 1, limit: 50, offset: 0 }
+          : undefined
+      );
+    case "GET /api/v2/issues/{key}":
+      return answer(params["key"] === ISSUE ? issueRead(query) : undefined);
     case "GET /api/v1/issues/{key}/events": {
       const after = Number(query.get("after") ?? 0);
       const limit = Number(query.get("limit") ?? 200);
