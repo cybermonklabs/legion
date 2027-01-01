@@ -177,21 +177,23 @@ func TestAStacksDifferenceIsToldOnceWhileAnotherLayerIsUnread(t *testing.T) {
 
 // GitHub can merge the lower layer of a stack and refuse the rest. That layer is a merge of the bot, so
 // it is compared and told once, also where the rest merges later and a second row holds both layers. A
-// layer that merged on another parent than the bot's is none of its merges.
+// layer that merged on a main that moved is a merge of the bot too, compared with its own change on
+// that main.
 func TestAStacksPartThatMergedAloneIsComparedOnce(t *testing.T) {
 	for _, row := range []struct {
-		name      string
-		differs   int
-		onPost    func(*landingGitHub)
-		afterCall func(*landingGitHub)
+		name, tested string
+		differs      int
+		onPost       func(*landingGitHub)
+		afterCall    func(*landingGitHub)
+		changeOn     func(base string) string
 	}{
-		{"and the rest stays open", 1, nil, nil},
-		{"and the rest merges later", 1, nil, func(g *landingGitHub) {
+		{"and the rest stays open", "tested-2", 1, nil, nil, nil},
+		{"and the rest merges later", "tested-2", 1, nil, func(g *landingGitHub) {
 			g.mu.Lock()
 			defer g.mu.Unlock()
 			g.apply(3)
-		}},
-		{"on another parent", 0, func(g *landingGitHub) {
+		}, nil},
+		{"on a main that moved before it", "partial-2", 0, func(g *landingGitHub) {
 			g.onPost = func(post githubapp.CheckRunPost) {
 				if post.HeadSHA == "head-2" && post.Conclusion == "success" {
 					g.commitN++
@@ -200,7 +202,12 @@ func TestAStacksPartThatMergedAloneIsComparedOnce(t *testing.T) {
 					g.main = sha
 				}
 			}
-		}, nil},
+		}, nil, func(base string) string {
+			if strings.HasPrefix(base, "outside-") {
+				return "partial-2"
+			}
+			return ""
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newStagingRig(t)
@@ -212,6 +219,7 @@ func TestAStacksPartThatMergedAloneIsComparedOnce(t *testing.T) {
 			w := waitingLandingOn(t, r, g)
 			w.b.Writes = refusedStackAnswer{g}
 			holdNewStagings(w.stagingRig)
+			w.builder.changeOn = row.changeOn
 			if row.onPost != nil {
 				row.onPost(g)
 			}
@@ -229,6 +237,18 @@ func TestAStacksPartThatMergedAloneIsComparedOnce(t *testing.T) {
 			got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine)
 			if len(got) != row.differs || len(w.told) != row.differs || row.differs == 1 && (w.told[0].Number != 2 || w.told[0].Tree != "partial-2" || w.told[0].TestedTree != "tested-2") {
 				t.Fatalf("told=%+v and %d errors, want %d of each, of #2:\n%s", w.told, len(got), row.differs, w.logs.String())
+			}
+			rows, err := w.s.Merges(t.Context(), stagingRepo, w.staging)
+			tested := ""
+			for _, a := range rows {
+				for _, layer := range a.Layers {
+					if layer.Number == 2 && layer.TestedTree != "" {
+						tested = layer.TestedTree
+					}
+				}
+			}
+			if err != nil || tested != row.tested {
+				t.Fatalf("#2 was compared with %q (%v), want %q: rows=%+v\n%s", tested, err, row.tested, rows, w.logs.String())
 			}
 		})
 	}

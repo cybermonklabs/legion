@@ -94,7 +94,7 @@ func TestMergeBotCountsAnAutoMergeAfterADefiniteDirectRefusal(t *testing.T) {
 }
 
 func TestMergeBotLandsDirectJournalsNoMergeOutsideTheLandingAsItsOwn(t *testing.T) {
-	t.Run("merged onto another parent", func(t *testing.T) {
+	t.Run("a squash on another parent without the unit's trailers", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.lose[1] = true
 		r.step(t)
@@ -308,7 +308,7 @@ func TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead(t *testing
 	}
 }
 
-func TestMergeBotLandsDirectStoppingWhenItsOwnMergeLandsOnAnotherCommit(t *testing.T) {
+func TestMergeBotLandsDirectCountingItsOwnMergeOnAnotherCommit(t *testing.T) {
 	r, g := newLandingRig(t)
 	moved := false
 	g.onPost = func(post githubapp.CheckRunPost) {
@@ -321,14 +321,18 @@ func TestMergeBotLandsDirectStoppingWhenItsOwnMergeLandsOnAnotherCommit(t *testi
 		}
 	}
 	r.step(t)
-	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
-		t.Fatalf("after its merge of #1 landed on a commit it did not read, the bot merged %v", got)
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || landingFailure(t, r) != "" {
+		t.Fatalf("before the window judged the main under #1's merge, the bot merged %v with failure %q; want #1 alone and a wait", got, landingFailure(t, r))
 	}
-	if failure := landingFailure(t, r); !strings.Contains(failure, "#1") {
-		t.Fatalf("the landing's failure = %q, want one naming #1's merge", failure)
+	if lines := logLines(r.logs.String(), "main moved under a squash", "number=1"); len(lines) != 1 {
+		t.Fatalf("log lines on the move under #1's merge = %q, want one\n%s", lines, r.logs.String())
 	}
-	if got, want := journal(t, r), []string{"success_posted confirmed=true #1@head-1=squash-2-of-1"}; !slices.Equal(got, want) {
-		t.Fatalf("journal =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	r.landSteps(t, g, 3)
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}) || !landed(t, r) || landingFailure(t, r) != "" {
+		t.Fatalf("after its merge of #1 landed on a commit it did not read, the bot merged %v; staging=%+v failure=%q", got, r.first(t), landingFailure(t, r))
+	}
+	if got := journal(t, r); len(got) != 4 || got[0] != "success_posted confirmed=true #1@head-1=squash-2-of-1" {
+		t.Fatalf("journal =\n%s\nwant #1's merge on the moved main confirmed first", strings.Join(got, "\n"))
 	}
 }
 

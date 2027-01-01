@@ -943,7 +943,10 @@ func TestALandingLeavesOutAMemberThatClosed(t *testing.T) {
 func TestAFailedLandingEndsWhereItsFailureCannotBePosted(t *testing.T) {
 	w := newWaitingLanding(t, 2)
 	w.g.failPostFor["failure"] = true
-	w.g.pushMain()
+	w.g.mu.Lock()
+	w.g.pulls[1].head = "pushed-after-the-test"
+	w.g.mu.Unlock()
+	w.g.mergeOutside(1)
 	w.step(t)
 	failure := landingFailureOf(t, w.stagingRig, w.staging)
 	if failure == "" || !w.open(t) {

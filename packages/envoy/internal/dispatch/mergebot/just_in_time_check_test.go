@@ -24,9 +24,11 @@ func TestMergeBotJustInTimeCheckPostsOnlyOnTheHeadAboutToMerge(t *testing.T) {
 	r, g := newLandingRig(t)
 	r.landSteps(t, g, 4)
 	var want []string
-	for _, m := range r.group.Members {
+	for i, m := range r.group.Members {
 		want = append(want, "read main", fmt.Sprintf("post #%d %s success", m.Number, m.Head), fmt.Sprintf("merge #%d %s", m.Number, m.Head))
-		want = append(want, "read main")
+		if i < len(r.group.Members)-1 {
+			want = append(want, "read main")
+		}
 	}
 	if !slices.Equal(g.calls, want) {
 		t.Fatalf("calls =\n%s\nwant\n%s", strings.Join(g.calls, "\n"), strings.Join(want, "\n"))
@@ -220,8 +222,11 @@ func TestMergeBotJustInTimeCheckLeavesEachMergedHeadItsSuccess(t *testing.T) {
 	t.Run("a stop of its group", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		r.landSteps(t, g, 2)
-		g.pushMain()
 		holdNewStagings(r)
+		g.mu.Lock()
+		g.pulls[3].head = "pushed-after-the-test"
+		g.mu.Unlock()
+		g.mergeOutside(3)
 		r.step(t)
 		r.step(t)
 		if got := failedOn(g, "head-1", "head-2"); len(got) != 0 || g.check("head-3") != "failure" || g.check("head-4") != "failure" {
@@ -310,14 +315,8 @@ func TestMergeBotJustInTimeCheckCountsTheLowerLayerWhenAStackCallIsRefused(t *te
 			if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_left where repo=$1 and staging=$2 and number=2`, stagingRepo, r.first(t).ID).Scan(&lowerDepartures); err != nil {
 				t.Fatal(err)
 			}
-			if moved {
-				if lowerDepartures != 1 || !rows[1].ConfirmedAt.IsZero() || rows[1].RefusedKind != mergebot.RefusedByGitHub || !strings.Contains(landingFailure(t, r), "is not one commit on") {
-					t.Fatalf("a lower layer merged on another parent counted as the bot's: lower departures=%d row=%+v failure=%q", lowerDepartures, rows[1], landingFailure(t, r))
-				}
-				return
-			}
 			if lowerDepartures != 0 || rows[1].RefusedKind != mergebot.RefusedByGitHub ||
-				rows[1].Action != mergebot.MergeFailurePosted || rows[1].Layers[0].Commit != "squash-2-of-2" ||
+				rows[1].Action != mergebot.MergeFailurePosted || rows[1].Layers[0].Commit != g.pulls[2].mergeCommit ||
 				g.check("head-2") != "success" || g.check("head-3") != "failure" || landingFailure(t, r) == "" {
 				t.Fatalf("refused partial stack: lower departures=%d row=%+v lower=%q upper=%q failure=%q",
 					lowerDepartures, rows[1], g.check("head-2"), g.check("head-3"), landingFailure(t, r))
