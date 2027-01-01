@@ -85,7 +85,7 @@ export function queryRetryDelay(
 export const APP_QUERY_DEFAULTS = {
   retry: queryRetry,
   retryDelay: queryRetryDelay,
-  refetchOnWindowFocus: true,
+  refetchOnWindowFocus: false,
   staleTime: 30_000,
 } as const;
 
