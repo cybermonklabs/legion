@@ -234,7 +234,9 @@ These hold the pod:
   Such a role sends no activity report, so it gets no hold for background work.
   The daemon keeps that owed end in memory alone, and the launcher's state says whether the launcher holds the end of a turn that the daemon has not confirmed (`endsUnsent`).
   After a daemon restart, such a role holds the pod as a turn does until its launcher says its state, which says whether a turn runs (`turnUnread`).
-  A state that says the launcher holds such an end holds the pod until a later state says it no more (`reportOwed`), so a turn that ended before the restart still holds the pod while its report waits; a report that the launcher sends again and that gets no final answer holds it the same way.
+  A state that says the launcher holds such an end holds the pod until a later state says it no more (`reportOwed`), so a turn that ended before the restart still holds the pod while its report waits.
+  The launcher also sends the end when Dispatch gave a report an answer that can still change.
+  That report then holds the pod by the count of the reports on its disk (above).
   A run whose process ended while it owed such an end keeps the pod while its claim goes on, until the claim's next run is ordered, whose launcher's state then says what it owes, or the claim ends or fails (`endAtExit`); so a launch into the round's pod keeps the pod too;
 
 - the project's pause: while the project is paused no round opens over a pod and none replaces one, and a round already open waits for Resume (`roundClock.held`, [Pausing a project](pausing-a-project.md#pausing-a-project)).

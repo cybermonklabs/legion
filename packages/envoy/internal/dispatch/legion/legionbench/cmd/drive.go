@@ -25,14 +25,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legionbench"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -45,7 +42,6 @@ const minimumRecomputes = 50
 type driveOptions struct {
 	arm, url, tokenFile, database, project string
 	probeDir, bun, serverLog, out          string
-	facts                                  bool
 	rate                                   float64
 	duration, grace, waitTimeout           time.Duration
 	seed                                   uint64
@@ -59,8 +55,6 @@ type summary struct {
 	P90Ms           float64          `json:"p90_ms"`
 	Events          int              `json:"events"`
 	LongestEventGap float64          `json:"longest_event_gap_ms"`
-	FactsChanges    int              `json:"facts_changes"`
-	LongestFactsGap float64          `json:"longest_facts_gap_ms"`
 	BodyBytes       int              `json:"body_bytes"`
 	BodyGzipBytes   int              `json:"body_gzip_bytes"`
 	Cards           int              `json:"cards"`
@@ -90,7 +84,6 @@ func drive(args []string) error {
 	flags.StringVar(&o.bun, "bun", "bun", "the bun that runs the probe")
 	flags.StringVar(&o.serverLog, "server-log", "", "the server's stderr, which holds its recompute lines (required)")
 	flags.StringVar(&o.out, "out", "", "the directory the arm's records go to (required)")
-	flags.BoolVar(&o.facts, "facts", false, "the server runs the Legion facts consumer: wait for its whole read, and judge the facts changes and the body")
 	flags.Float64Var(&o.rate, "rate", 0.26, "issue events a second")
 	flags.DurationVar(&o.duration, "duration", 10*time.Minute, "how long the events are appended for")
 	flags.DurationVar(&o.grace, "grace", 5*time.Second, "how long after the last event the probe keeps listening")
@@ -132,9 +125,9 @@ func drive(args []string) error {
 	if err != nil {
 		return err
 	}
-	r.result("build=%s project=%s rate=%g duration=%s facts=%t", build, o.project, o.rate, o.duration, o.facts)
+	r.result("build=%s project=%s rate=%g duration=%s", build, o.project, o.rate, o.duration)
 
-	if err := waitConsumers(ctx, r, pool, o.project, build, o.facts, o.waitTimeout); err != nil {
+	if err := waitForRead(ctx, r, pool, o.project, o.waitTimeout); err != nil {
 		r.fail("catchup: %v", err)
 		return fmt.Errorf("the server did not catch up, so no event is appended")
 	}
@@ -164,31 +157,13 @@ func drive(args []string) error {
 	rng := rand.New(rand.NewPCG(o.seed, 5577))
 	rng.Shuffle(len(order), func(i, j int) { order[i], order[j] = order[j], order[i] })
 	total := int(o.rate * o.duration.Seconds())
-	edited := map[string]bool{}
-	for index := range total {
-		edited[order[index%len(order)].Key] = true
-	}
-	watched, err := readWatched(ctx, pool, o.project, slices.Sorted(maps.Keys(edited)))
-	if err != nil {
-		return err
-	}
 	logStart, err := fileSize(o.serverLog)
 	if err != nil {
 		return err
 	}
 	windowStart := time.Now()
-	var changes []factsChange
-	var watcher sync.WaitGroup
-	watchCtx, stopWatch := context.WithCancel(ctx)
-	if o.facts {
-		watcher.Go(func() {
-			changes = watchFacts(watchCtx, pool, o.project, watched, windowStart)
-		})
-	}
 	events := appendEvents(ctx, r, o, token, order, total, windowStart)
 	_ = clock.Real().Sleep(ctx, o.grace)
-	stopWatch()
-	watcher.Wait()
 	windowEnd := time.Now()
 	logEnd, err := fileSize(o.serverLog)
 	if err != nil {
@@ -203,10 +178,6 @@ func drive(args []string) error {
 	}
 	sum := summary{Arm: o.arm, Build: build, Events: len(events), Cards: len(cards)}
 	sum.LongestEventGap = judgeEvents(r, events, frames)
-	if o.facts {
-		sum.FactsChanges = len(changes)
-		sum.LongestFactsGap = judgeFactsChanges(r, changes, frames)
-	}
 	lines, err := readRecomputes(o.serverLog, logStart, logEnd)
 	if err != nil {
 		return err
@@ -228,10 +199,7 @@ func drive(args []string) error {
 	sum.BodyBytes, sum.BodyGzipBytes = len(body), gzipped(body)
 	r.result("board_body raw_bytes=%d gzip_bytes=%d (%.1f KB) bound_bytes=%d", sum.BodyBytes, sum.BodyGzipBytes,
 		float64(sum.BodyGzipBytes)/1024, firstPayloadBound)
-	if o.facts && sum.BodyGzipBytes > firstPayloadBound {
-		r.fail("the board's body is %d bytes compressed, above the %d byte first-payload bound", sum.BodyGzipBytes, firstPayloadBound)
-	}
-
+	judgeBody(r, o.arm, sum.BodyGzipBytes)
 	encoded, err := json.MarshalIndent(sum, "", "  ")
 	if err != nil {
 		return err
@@ -331,13 +299,11 @@ func waitForSnapshot(ctx context.Context, probe *probeProcess, path string, time
 }
 
 type frame struct {
-	At      time.Time       `json:"-"`
-	RawAt   string          `json:"at"`
-	Type    string          `json:"type"`
-	Maps    json.RawMessage `json:"maps"`
-	Code    string          `json:"code"`
-	Message string          `json:"message"`
-	issues  []string
+	At      time.Time `json:"-"`
+	RawAt   string    `json:"at"`
+	Type    string    `json:"type"`
+	Code    string    `json:"code"`
+	Message string    `json:"message"`
 }
 
 func (f frame) pushed() bool { return f.Type == "snapshot" || f.Type == "delta" }
@@ -361,12 +327,6 @@ func readFrames(path string) ([]frame, error) {
 			continue
 		}
 		one.At = at
-		if len(one.Maps) > 0 && one.Type == "delta" {
-			var maps map[string]json.RawMessage
-			if json.Unmarshal(one.Maps, &maps) == nil {
-				_ = json.Unmarshal(maps["issues"], &one.issues)
-			}
-		}
 		frames = append(frames, one)
 	}
 	return frames, nil
@@ -417,26 +377,6 @@ func readCards(ctx context.Context, o driveOptions, token string) ([]card, error
 		cards = append(cards, column.Cards...)
 	}
 	return cards, nil
-}
-
-func readWatched(ctx context.Context, pool *store.Pool, project string, edited []string) ([]string, error) {
-	rows, err := pool.Query(ctx, `
-		with recursive chain as (
-			select edited.key, 0 as depth from unnest($2::text[]) as edited(key)
-			union
-			select i.parent_key, chain.depth + 1
-			from chain join issues i on i.key = chain.key
-			where i.project_key = $1 and i.parent_key is not null and chain.depth < $3
-		)
-		select distinct key from chain order by key`, project, edited, refs.IssueDepthCap)
-	if err != nil {
-		return nil, fmt.Errorf("read the chains above the %d edited issues: %w", len(edited), err)
-	}
-	watched, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the chains above the %d edited issues: %w", len(edited), err)
-	}
-	return watched, nil
 }
 
 var phaseRoles = map[string]string{
@@ -529,76 +469,10 @@ func judgeEvents(r *report, events []appended, frames []frame) float64 {
 	return longest
 }
 
-type factsChange struct {
-	Key     string    `json:"key"`
-	Updated time.Time `json:"updated_at"`
-}
-
-func watchFacts(ctx context.Context, pool *store.Pool, project string, keys []string, since time.Time) []factsChange {
-	last := map[string]time.Time{}
-	var changes []factsChange
-	read := func(record bool) {
-		rows, err := pool.Query(ctx, `select issue_key, updated_at from issue_facts where project_key = $1 and issue_key = any($2)`, project, keys)
-		if err != nil {
-			return
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var key string
-			var updated time.Time
-			if rows.Scan(&key, &updated) != nil {
-				return
-			}
-			if previous, seen := last[key]; record && (!seen || !previous.Equal(updated)) && updated.After(since) {
-				changes = append(changes, factsChange{Key: key, Updated: updated})
-			}
-			last[key] = updated
-		}
+func judgeBody(r *report, arm string, gzipBytes int) {
+	if arm == "head" && gzipBytes > firstPayloadBound {
+		r.fail("the board's body is %d bytes compressed, above the %d byte first-payload bound", gzipBytes, firstPayloadBound)
 	}
-	read(false)
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			final, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			ctx = final
-			read(true)
-			return changes
-		case <-ticker.C:
-			read(true)
-		}
-	}
-}
-
-func judgeFactsChanges(r *report, changes []factsChange, frames []frame) float64 {
-	var gaps []float64
-	over := 0
-	for _, change := range changes {
-		index := slices.IndexFunc(frames, func(f frame) bool {
-			return f.Type == "delta" && !f.At.Before(change.Updated) && slices.Contains(f.issues, change.Key)
-		})
-		if index < 0 {
-			r.fail("the stored row of %s written at %s reached the view in no push", change.Key, change.Updated.UTC().Format(time.RFC3339Nano))
-			over++
-			continue
-		}
-		gap := frames[index].At.Sub(change.Updated)
-		gaps = append(gaps, float64(gap.Microseconds())/1000)
-		if gap > pushBound {
-			r.fail("the stored row of %s written at %s reached the view %s later, above %s", change.Key,
-				change.Updated.UTC().Format(time.RFC3339Nano), gap.Round(time.Millisecond), pushBound)
-			over++
-		}
-	}
-	longest := slices.Max(append(gaps, 0))
-	r.result("facts_changes count=%d push_median_ms=%.1f push_p90_ms=%.1f longest_gap_ms=%.1f over_bound=%d",
-		len(changes), median(gaps), percentile(gaps, 0.9), longest, over)
-	if len(changes) == 0 {
-		r.fail("the events caused no issue_facts change the drive saw, so no push of an entry was judged")
-	}
-	return longest
 }
 
 var recomputeLine = regexp.MustCompile(`^dispatch: delivery live recompute view=legion cause=(\S+) elapsed_ms=(\d+)`)

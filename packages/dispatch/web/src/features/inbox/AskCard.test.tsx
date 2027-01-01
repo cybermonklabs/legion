@@ -77,6 +77,7 @@ import { selectWordsOf } from "./inbox-fixture";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
 import { reloadReplyDrafts, replyDraft, replyDraftsSignedIn, setReplyDraft } from "./reply-drafts";
 import { ThreadBody } from "./ThreadBody";
+import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
 pressEachControlAtItsOwnPlace();
 
@@ -2474,6 +2475,7 @@ test("a broken statement's refusal of the foot's kept approval, sent again with 
   const open = { ...approvalAsk(), id: "ask-refused-kept-form" };
   const answer = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
   const { key, kept } = await keptBeforeReload({
+    about: formRefusalVersionsOf(open),
     label: "Approval of spec.md",
     request: answerAskRequest(open.id, {
       expected_edited_at: open.edited_at,
@@ -2495,8 +2497,8 @@ test("a broken statement's refusal of the foot's kept approval, sent again with 
     const send = await scope.findByRole("button", { name: "Send request for changes" });
     await waitFor(() => expect(send).toHaveFocus());
   } finally {
-    writes.clear();
     drawn.view.unmount();
+    writes.clear();
     realClock();
   }
 });

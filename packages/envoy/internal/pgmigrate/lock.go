@@ -265,6 +265,24 @@ func setConfig(local bool, settings []setting) (string, []any) {
 	return query.String(), args
 }
 
+func setConfigText(local bool, settings []setting) string {
+	var query strings.Builder
+	query.WriteString("select ")
+	for i, s := range settings {
+		if i > 0 {
+			query.WriteString(", ")
+		}
+		fmt.Fprintf(&query, "set_config(%s, %s, %t)", settingLiteral(s.name), settingLiteral(s.value), local)
+	}
+	return query.String()
+}
+
+var settingEscapes = strings.NewReplacer(`\`, `\\`, `'`, `''`)
+
+func settingLiteral(text string) string {
+	return "E'" + settingEscapes.Replace(text) + "'"
+}
+
 func currentSettings(ctx context.Context, conn *pgx.Conn, names []string) ([]setting, error) {
 	reads := make([]string, len(names))
 	args := make([]any, len(names))
@@ -514,12 +532,8 @@ func (l Locking) pin(ctx context.Context, db execer, local bool) error {
 	} else {
 		settings = l.pinSettings()
 	}
-	if _, err := db.Exec(ctx, reset); err != nil {
-		return fmt.Errorf("set session_authorization, role and search_path to their reset values: %w", err)
-	}
-	set, args := setConfig(local, settings)
-	if _, err := db.Exec(ctx, set, args...); err != nil {
-		return fmt.Errorf("set migration settings: %w", err)
+	if _, err := db.Exec(ctx, reset+setConfigText(local, settings)); err != nil {
+		return fmt.Errorf("set session_authorization, role and search_path to their reset values and set migration settings: %w", err)
 	}
 	return nil
 }
@@ -664,8 +678,7 @@ func setDeclaredStatementTimeout(ctx context.Context, tx pgx.Tx, migration Migra
 	if migration.StatementTimeout == 0 {
 		return nil
 	}
-	declared, args := setConfig(true, []setting{{"statement_timeout", millisecondsSetting(migration.StatementTimeout)}})
-	if _, err := tx.Exec(ctx, declared, args...); err != nil {
+	if _, err := tx.Exec(ctx, setConfigText(true, []setting{{"statement_timeout", millisecondsSetting(migration.StatementTimeout)}})); err != nil {
 		return fmt.Errorf("migration %s: set its declared statement_timeout: %w", migration.Name, err)
 	}
 	return nil
@@ -714,8 +727,7 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 	firstTimeout := l.firstLockTimeout()
 	changedTimeout := firstTimeout != l.timeout()
 	if changedTimeout {
-		set, args := setConfig(true, []setting{{"lock_timeout", l.firstLockTimeoutSetting()}})
-		if _, err := tx.Exec(ctx, set, args...); err != nil {
+		if _, err := tx.Exec(ctx, setConfigText(true, []setting{{"lock_timeout", l.firstLockTimeoutSetting()}})); err != nil {
 			return fmt.Errorf("migration %s: set first-lock lock_timeout: %w", migration.Name, err)
 		}
 	}
@@ -736,8 +748,7 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 		return err
 	}
 	if changedTimeout {
-		restore, args := setConfig(true, []setting{{"lock_timeout", l.timeoutSetting()}})
-		if _, err := tx.Exec(ctx, restore, args...); err != nil {
+		if _, err := tx.Exec(ctx, setConfigText(true, []setting{{"lock_timeout", l.timeoutSetting()}})); err != nil {
 			return fmt.Errorf("migration %s: restore lock_timeout after first lock: %w", migration.Name, err)
 		}
 	}
