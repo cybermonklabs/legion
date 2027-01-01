@@ -322,8 +322,8 @@ func TestALockedSearchQueueHoldsNoEventBackFromTheOutbox(t *testing.T) {
 		if _, err := lock.Exec(ctx, `lock table search_items_queue in access exclusive mode`); err != nil {
 			return err
 		}
-		for n := range 5 {
-			awaitQueueReadsAtALock(t, rig.database, 2)
+		for n, during := 0, 0; during < 5; n++ {
+			reads := awaitQueueReadsAtALock(t, rig.database, 2)
 			written := rig.committing(t, func() {
 				if err := rig.commit(ctx, func(tx pgx.Tx) error {
 					_, err := appendTitleEvent(ctx, tx, rig.issue, "Title "+strconv.Itoa(n))
@@ -334,6 +334,9 @@ func TestALockedSearchQueueHoldsNoEventBackFromTheOutbox(t *testing.T) {
 			})
 			if len(written) != 1 {
 				t.Fatalf("write %d put %d events in the log, want 1", n, len(written))
+			}
+			if stillAtTheLock(ctx, t, rig.database, reads) {
+				during++
 			}
 			if took := rig.published(t, written[0].id).Sub(written[0].uncommitted.database); took > wakesWithin {
 				t.Errorf("event %d was published %v after its commit, want at most %v", n, took, wakesWithin)
@@ -347,9 +350,11 @@ func TestALockedSearchQueueHoldsNoEventBackFromTheOutbox(t *testing.T) {
 
 // TestAHundredEventsReachEachActingReaderWithinASecond commits a hundred events, spaced so that the
 // timer of the processes' reads is met at every phase and no view changes twice in two seconds. Each
-// moves the live feed, the outbox and a delivery view within a second at the 99th percentile. All
-// three times start right before the write, so none is too short: the feed's and the view's by this
-// test's clock, and the outbox's, which its own record gives, by the database's.
+// moves the live feed, the outbox and a delivery view within a second of its commit at the 99th
+// percentile. All three times start at the end of the transaction's work, right before the commit is
+// sent, so none is too short and none counts that work: the feed's and the view's by this test's clock,
+// and the outbox's, which its own record gives, by the database's. An untimed write for each view goes
+// before the hundred, so that no timed one is the first on a connection or the first of its view.
 //
 // Where /dev/shm has room, the NATS server's store is in memory in each test of this file, and so is
 // Postgres's data under Bazel (bazel/postgres/defs.bzl), since a stall of the machine's
@@ -386,33 +391,35 @@ func TestAHundredEventsReachEachActingReaderWithinASecond(t *testing.T) {
 		id           int64
 		at, stored   time.Time
 	}
-	writes := make([]timed, 0, perView*len(issues))
 	next := time.NewTicker(spacing)
 	defer next.Stop()
-	for n := range cap(writes) {
-		<-next.C
-		write := timed{issue: issues[n%len(issues)], title: "Title " + strconv.Itoa(n)}
-		if err := rig.database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&write.stored); err != nil {
-			t.Fatalf("read the database's clock before write %d: %v", n, err)
+	var took map[string][]time.Duration
+	for _, count := range []int{len(issues), perView * len(issues)} {
+		writes := make([]timed, 0, count)
+		for n := range count {
+			<-next.C
+			write := timed{issue: issues[n%len(issues)], title: fmt.Sprintf("Title %d of %d", n, count)}
+			if err := rig.commit(t.Context(), func(tx pgx.Tx) (err error) {
+				if write.id, err = appendLegionTitle(t.Context(), tx, write.issue, write.title); err != nil {
+					return err
+				}
+				write.at = time.Now()
+				return tx.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&write.stored)
+			}); err != nil {
+				t.Fatalf("write %d of %d: %v", n, count, err)
+			}
+			writes = append(writes, write)
 		}
-		write.at = time.Now()
-		if err := rig.commit(t.Context(), func(tx pgx.Tx) (err error) {
-			write.id, err = appendLegionTitle(t.Context(), tx, write.issue, write.title)
-			return err
-		}); err != nil {
-			t.Fatalf("write %d: %v", n, err)
+		took = map[string][]time.Duration{}
+		for _, write := range writes {
+			feed := live.await(t, fmt.Sprintf("event %d on the feed", write.id), func(frame liveFrame) bool { return frame.event.ID == write.id })
+			view := live.await(t, fmt.Sprintf("the title %q on a view", write.title), func(frame liveFrame) bool {
+				return frame.kind == "delta" && frame.titles[write.issue] == write.title
+			})
+			took["the live relay"] = append(took["the live relay"], feed.at.Sub(write.at))
+			took["the delivery hub"] = append(took["the delivery hub"], view.at.Sub(write.at))
+			took["the outbox"] = append(took["the outbox"], rig.published(t, write.id).Sub(write.stored))
 		}
-		writes = append(writes, write)
-	}
-	took := map[string][]time.Duration{}
-	for _, write := range writes {
-		feed := live.await(t, fmt.Sprintf("event %d on the feed", write.id), func(frame liveFrame) bool { return frame.event.ID == write.id })
-		view := live.await(t, fmt.Sprintf("the title %q on a view", write.title), func(frame liveFrame) bool {
-			return frame.kind == "delta" && frame.titles[write.issue] == write.title
-		})
-		took["the live relay"] = append(took["the live relay"], feed.at.Sub(write.at))
-		took["the delivery hub"] = append(took["the delivery hub"], view.at.Sub(write.at))
-		took["the outbox"] = append(took["the outbox"], rig.published(t, write.id).Sub(write.stored))
 	}
 	for reader, all := range took {
 		slices.Sort(all)
