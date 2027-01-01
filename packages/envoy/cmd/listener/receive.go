@@ -646,7 +646,7 @@ func (r *durableReceiver) begin(termCtx context.Context, subject string, hold ti
 	}
 	r.term, r.state = t, receiveActive
 	r.mu.Unlock()
-	r.relays.setOwned(true)
+	r.relays.setOwned(&relayTerm{ctx: termCtx})
 	if r.lease != nil && acquisition != nil {
 		r.lease.relayedAfter(acquisition.between)
 	}

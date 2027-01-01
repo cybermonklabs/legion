@@ -26,6 +26,12 @@ export const BROKEN_CLIENTS: Record<string, Breaks> = {
     call: (verb, rights, body, answer) =>
       out.call(verb, rights, verb === "claim" ? without(body, "if_epoch") : body, answer),
   }),
+  "claims softly instead of by force without an epoch": (out) => ({
+    call: (verb, rights, body, answer) => {
+      const isBlind = verb === "claim" && JSON.parse(body).if_epoch === undefined;
+      out.call(verb, rights, isBlind ? changed(body, { mode: "soft" }) : body, answer);
+    },
+  }),
   "names another epoch at the next try of a claim by force": (out) => {
     let tries = 0;
     return {

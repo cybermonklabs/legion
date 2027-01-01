@@ -188,8 +188,9 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
     }, NARROWED_ONCE_DRAWN);
     await page.context().addInitScript(recordLabelLines);
     await page.setViewportSize(viewportAt(990));
+    const traffic = watchApiRequests(page);
     await gotoIssue(page, `/issues/${seeded.key}`);
-    await expectHeaderDrawn(page);
+    await expectQueriesSettled(page, traffic, () => expectHeaderDrawn(page));
     const countReadings = () =>
       page.evaluate(
         (name) =>

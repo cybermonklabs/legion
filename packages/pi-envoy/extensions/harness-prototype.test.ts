@@ -21,7 +21,9 @@ import {
   booted,
   dispatchRemoval,
   opened,
+  type PiHost,
   takeDueTimers,
+  takeEveryFrame,
   takeFrame,
   useSimProcesses,
 } from "../test/process-scope";
@@ -209,6 +211,35 @@ describe("the process seam", () => {
   });
 });
 
+describe("the transcript of a simulated process", () => {
+  test("a live process reads what was saved before it started and what it wrote itself, and a later process reads what each of them wrote", async () => {
+    const processes = useSimProcesses(createListenerModel(), entry, { seed: 4 });
+    const sessionID = "ses_transcript";
+    const entries: unknown[] = [];
+    const booting = (name: string) => processes.boot(processes.start(name), { sessionID, entries });
+    const written = ({ context }: PiHost) =>
+      context.sessionManager.getEntries().map((line) => (line as { readonly data: unknown }).data);
+    const first = await booting("first");
+    first.pi.appendEntry("written", "before the second started");
+    const second = await booting("second");
+    first.pi.appendEntry("written", "by the first");
+    second.pi.appendEntry("written", "by the second");
+    const third = await booting("third");
+
+    expect({
+      first: written(first),
+      second: written(second),
+      third: written(third),
+      ids: new Set(entries.map((line) => (line as { readonly id: string }).id)).size,
+    }).toEqual({
+      first: ["before the second started", "by the first"],
+      second: ["before the second started", "by the second"],
+      third: ["before the second started", "by the first", "by the second"],
+      ids: 3,
+    });
+  });
+});
+
 describe("a Pi instance in a simulated process", () => {
   useListenerRetryDelay(1_000);
 
@@ -348,6 +379,45 @@ describe("a Pi instance in a simulated process", () => {
         ],
         visitedB: true,
         returnedA: sessionID,
+      });
+    } finally {
+      await scheduler.settled("the shutdown", host.shutdown());
+    }
+  });
+
+  test("a removal that a session had not taken when it was left comes again on the return, and ends the follow", async () => {
+    const sessionID = "ses_relayed_again";
+    const topic = "notifications.dispatch.issue.INFRA-14.>";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 12 });
+    const { scheduler } = processes;
+    const process = processes.start("p", { offset: 1_000 });
+    const host = await opened(processes, process, { sessionID, entries: [] });
+    const answers = () =>
+      process.nats.published.filter(({ subject }) => subject === "_INBOX.again");
+    try {
+      await acted(scheduler, host, "follow", () =>
+        host.tool("envoy_subscribe", { topics: [topic] })
+      );
+      await scheduler.inject("p:dispatch-removal", () =>
+        dispatchRemoval(host, "again", 1, process.now(), [topic])
+      );
+      await acted(scheduler, host, "visit-b", () => host.visit(`${sessionID}_b`, "new"));
+      await acted(scheduler, host, "visit-a", () => host.visit(sessionID, "resume"));
+      const beforeTheReturn = answers().length;
+      await takeEveryFrame(scheduler, host);
+      const followed = await scheduler.settled("the followed topics", host.followed());
+
+      expect({
+        beforeTheReturn,
+        afterTheReturn: answers().map(({ data }) => data),
+        followed: followed.includes(topic),
+        registered: listener.row(sessionID)?.topics.includes(topic),
+      }).toEqual({
+        beforeTheReturn: 0,
+        afterTheReturn: ["received"],
+        followed: false,
+        registered: false,
       });
     } finally {
       await scheduler.settled("the shutdown", host.shutdown());

@@ -7,7 +7,6 @@ import (
 
 	"github.com/google/uuid"
 
-	apiMoveContext "context"
 	"errors"
 	"fmt"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -17,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -71,7 +71,7 @@ func (s *Server) judgeAskCreate(ctx context.Context, q core.Queryer, caller core
 		}
 	}
 	if input.Anchor != nil {
-		return conversationkit.Of(s.Server).AnchorAtCall(ctx, q, own, input.Anchor, false)
+		return conversationkit.Of(s.Server).AnchorAtCall(ctx, q, own, input.Anchor, docs.MarkAsk)
 	}
 	_, err = core.VisiblePersonMentions(ctx, q, threads.Write{IssueKey: own.IssueKey, ArtifactID: own.ArtifactID},
 		threads.PeopleIn(ask.Question, s.Deps.Origins), nil)
@@ -79,17 +79,17 @@ func (s *Server) judgeAskCreate(ctx context.Context, q core.Queryer, caller core
 }
 
 var (
-	_ = core.DeclareCapabilityJudge("PATCH /api/v2/asks/{id}", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&Server{Server: apiMoveServer}).judgeAskEdit(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("PATCH /api/v2/asks/{id}", func(s *core.Server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&Server{Server: s}).judgeAskEdit(arg0, arg1, arg2, arg3)
 	})
-	_ = core.DeclareCapabilityJudge("PUT /api/v2/asks/{id}/state", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&Server{Server: apiMoveServer}).judgeAskState(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("PUT /api/v2/asks/{id}/state", func(s *core.Server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&Server{Server: s}).judgeAskState(arg0, arg1, arg2, arg3)
 	})
-	_ = core.DeclareCapabilityJudge("PUT /api/v2/asks/{id}/followers/{session_id}", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&Server{Server: apiMoveServer}).judgeAskFollower(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("PUT /api/v2/asks/{id}/followers/{session_id}", func(s *core.Server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&Server{Server: s}).judgeAskFollower(arg0, arg1, arg2, arg3)
 	})
-	_ = core.DeclareCapabilityJudge("DELETE /api/v2/asks/{id}/followers/{session_id}", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&Server{Server: apiMoveServer}).judgeAskFollower(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("DELETE /api/v2/asks/{id}/followers/{session_id}", func(s *core.Server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&Server{Server: s}).judgeAskFollower(arg0, arg1, arg2, arg3)
 	})
 )
 

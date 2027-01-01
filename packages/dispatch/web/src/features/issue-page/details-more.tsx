@@ -23,7 +23,7 @@ import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-ro
 import { useKeymap } from "../shell/keymap";
 import { isPageMainFocus } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
-import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../shell/ViewportAnchor";
+import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../shell/viewport-watch";
 import { outlineItemRoute, useAddressFallback, useAddressTarget } from "./address-target";
 import { DETAILS_ROW_ATTRIBUTE, type DetailsRow, useOpenDetailsAt } from "./details-rows";
 import { FocusedNodeFacts } from "./FocusedNodeFacts";

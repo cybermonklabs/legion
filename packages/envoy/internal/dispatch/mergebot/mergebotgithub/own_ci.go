@@ -105,7 +105,7 @@ func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
 //     attempt started, holds ownCIEventFile, which names this pull request and baseRef, and
 //     GitHub still answers the run's attempt 1 once the artifact is read;
 //   - its Bazel streams, read each to its last whole line: build.json where the test invocation
-//     started and bep.json for the last invocation (ci.yaml's Collect test reports renames
+//     started and bep.json for the last invocation (ci-build-and-test.sh's record renames
 //     build.json to bep.json where the test invocation never started). A test stream with no build
 //     stream before it is unread. A stream before the last ends with a finished event of success,
 //     the last has no finished event, and no stream shows a failed or aborted target or a failed
