@@ -968,11 +968,13 @@ test.each([
     const timers = new TimersOfTheirOwn()
     const link = await start(await directory(), "s31", { timers })
     await onHeldPoll(link, async (poll) => {
+      const held = timers.running.size
       await answers(link)
       const answer = unwrap(
         await settledInRealTime("the held poll's answer", poll, connection(link)),
       )
-      expect({ answer, running: timers.running.size }).toEqual({
+      expect({ held, answer, running: timers.running.size }).toEqual({
+        held: 1,
         answer: { status: 200, body: { requests: [] } },
         running: 0,
       })

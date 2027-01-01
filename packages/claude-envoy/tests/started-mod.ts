@@ -177,16 +177,6 @@ export function heldClock({ holdsLooks = false }: { readonly holdsLooks?: boolea
     },
   }
   let running = 0
-  const counted =
-    (call: (...args: unknown[]) => unknown) =>
-    (...args: unknown[]): unknown => {
-      const result = call(...args)
-      if (!(result instanceof Promise)) return result
-      running += 1
-      return result.finally(() => {
-        running -= 1
-      })
-    }
   const passes = (ms: number): void => {
     now += ms
     const over = waits.filter(({ due }) => due <= now)
@@ -207,12 +197,20 @@ export function heldClock({ holdsLooks = false }: { readonly holdsLooks?: boolea
     looksSoon: (): boolean => [...looks.values()].some(({ every }) => every === undefined),
     passes,
     real: <T extends object>(target: T): T =>
-      Object.fromEntries(
-        Object.entries(target).map(([name, value]) => [
-          name,
-          typeof value === "function" ? counted(value) : value,
-        ]),
-      ) as T,
+      new Proxy(target, {
+        get(from, name) {
+          const value: unknown = Reflect.get(from, name, from)
+          if (typeof value !== "function") return value
+          return (...args: unknown[]): unknown => {
+            const result: unknown = value.apply(from, args)
+            if (!(result instanceof Promise)) return result
+            running += 1
+            return result.finally(() => {
+              running -= 1
+            })
+          }
+        },
+      }),
     breaks(ms: number): void {
       now += ms
       const broken = waits
