@@ -301,6 +301,7 @@ go_test(
         "head_lock_redelivery_test.go",
         "head_lock_rows_test.go",
         "head_write_rollback_test.go",
+        "head_write_wait_test.go",
         "held_durable_holder_test.go",
         "hooks_test.go",
         "intake_checks_test.go",

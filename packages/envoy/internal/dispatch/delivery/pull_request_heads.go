@@ -508,6 +508,8 @@ type headPreparation struct {
 	clears   bool
 	credited *string
 	owners   []store.Owner
+	left     *string
+	stored   bool
 }
 
 func prepareHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead) (headPreparation, error) {
@@ -564,7 +566,8 @@ func lockPreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, hea
 	if err := store.LockOwners(ctx, tx, prepared.owners...); err != nil {
 		return headPreparation{}, fmt.Errorf("record the attribution of %s#%d: %w", prepared.head.Repo, head.Number, err)
 	}
-	return prepared, nil
+	prepared.left, prepared.stored, err = headIssueBefore(ctx, tx, prepared.head.Repo, head.Number)
+	return prepared, err
 }
 
 func upsertPreparedHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, held []store.Owner) (headWritten, error) {
@@ -582,6 +585,9 @@ func upsertPreparedHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Broke
 		return headWritten{}, err
 	}
 	prepared.owners = held
+	if prepared.left, prepared.stored, err = headIssueBefore(ctx, tx, prepared.head.Repo, head.Number); err != nil {
+		return headWritten{}, err
+	}
 	return writePreparedHead(ctx, tx, broker, prepared)
 }
 
@@ -601,11 +607,9 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 			head.AttributionComplete, head.CheckedAt = false, nil
 		}
 	}
-	left, stored, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
-	if err != nil {
-		return headWritten{}, err
-	}
+	left, stored := prepared.left, prepared.stored
 	var before creditBefore
+	var err error
 	if !stored {
 		if before, err = attributionBefore(ctx, tx, head.Repo, head.Number); err != nil {
 			return headWritten{}, err

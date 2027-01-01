@@ -95,10 +95,13 @@ func TestRecordDeployedEventAcquiresPullRequestLockBeforeOwnerLock(t *testing.T)
 		t.Parallel()
 		pool := storetest.Open(t).Pool
 		ctx := testwait.Context(t)
+		settings := seedDeliverySettings(t, ctx, pool)
 		seedDeployedIssues(t, ctx, pool)
 		merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
 		completedAt := merged.Add(70 * time.Minute)
 		seedMergedPullRequest(t, ctx, pool, "acme/widgets", 611, merged, deployedIssue)
+		seedDeployRun(t, ctx, pool, 911, merged.Add(30*time.Minute), completedAt, DeliveryJobConclusionSuccess)
+		attributeLinearHistory(t, ctx, pool, "acme/widgets", settings.Production())
 		shipped := shippedPullRequest{
 			Repo: "acme/widgets", Number: 611, IssueKey: deployedIssue,
 			RunID: 911, CompletedAt: completedAt,
@@ -160,6 +163,7 @@ func TestRecordDeployedEventAcquiresPullRequestLockBeforeOwnerLock(t *testing.T)
 		t.Parallel()
 		pool := storetest.Open(t).Pool
 		ctx := testwait.Context(t)
+		settings := seedDeliverySettings(t, ctx, pool)
 		seedDeployedIssues(t, ctx, pool)
 		merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
 		completedAt := merged.Add(70 * time.Minute)
@@ -176,6 +180,8 @@ func TestRecordDeployedEventAcquiresPullRequestLockBeforeOwnerLock(t *testing.T)
 			t.Fatalf("seed head row: %v", err)
 		}
 		seedMergedPullRequest(t, ctx, pool, "acme/widgets", 612, merged, deployedIssue)
+		seedDeployRun(t, ctx, pool, 912, merged.Add(30*time.Minute), completedAt, DeliveryJobConclusionSuccess)
+		attributeLinearHistory(t, ctx, pool, "acme/widgets", settings.Production())
 
 		broker := events.NewBroker()
 		headTx, err := pool.Begin(ctx)

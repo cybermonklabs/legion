@@ -32,7 +32,7 @@ const (
 	drainStatement    = "select delivery_changes_drain("
 	runJobsWrite      = "insert into delivery_run_jobs ("
 	deployedMark      = "update delivery_pull_requests set deployed_event_at"
-	pullRequestWrite  = "insert into delivery_pull_requests ("
+	pullRequestLock   = "select pg_advisory_xact_lock(" + store.PullRequestHeadAdvisoryKey + ")"
 	runInsert         = "insert into delivery_runs ("
 	sessionsRead      = "select distinct unnest(sessions) from delivery_pull_requests"
 	sessionGroupsLock = "hashtext('delivery-session-groups')"
@@ -583,7 +583,7 @@ func TestTheDeployedWriteTakesTheChangeLogLockLastAndNeverDeadlocksWithAPullRequ
 		Author: "octocat", CreatedAt: &created, MergedAt: &merged, IssueKey: &issue,
 	}
 
-	deployedWrite, retitleWrite := storetest.NewRunningStatements(deployedMark), storetest.NewRunningStatements(pullRequestWrite)
+	deployedWrite, retitleWrite := storetest.NewRunningStatements(deployedMark), storetest.NewRunningStatements(pullRequestLock)
 	deployedPool, retitlePool := storetest.Traced(t, pool, deployedWrite, nil), storetest.Traced(t, pool, retitleWrite, nil)
 	gate := takeChangeLock(t, ctx, pool)
 	var wrote bool

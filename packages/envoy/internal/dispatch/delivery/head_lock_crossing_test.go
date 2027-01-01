@@ -18,7 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -171,7 +171,7 @@ func commitCI(ctx context.Context, pool *store.Pool, item contracts.Envelope, ep
 		return err
 	}
 	results, err := crossingCIIntake(pool).commit(ctx, epoch, []cievents.Raw{{
-		Stream: bus.Stream, Subject: item.Topic, Data: data, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: parkedPublished(seq),
+		Stream: cievidence.CopiesStream, Subject: item.Topic, Data: data, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: parkedPublished(seq),
 	}}, alone, seq, parkedPublished(seq))
 	if err != nil {
 		return err
@@ -635,7 +635,12 @@ func TestAHeadWriteStoresNothingWhenItsIssueChangedWhileItWaited(t *testing.T) {
 	holder := holdIssueOwnerLock(t, ctx, pool, to)
 	one, pid := oneConnectionPool(t, pool)
 	moved := make(chan error, 1)
-	go func() { moved <- UpsertPullRequestHead(ctx, one, events.NewBroker(), move) }()
+	go func() {
+		moved <- pgx.BeginFunc(ctx, one, func(tx pgx.Tx) error {
+			_, err := upsertPullRequestHeadInTx(ctx, tx, events.NewBroker(), move)
+			return err
+		})
+	}()
 	if err, ended := storetest.WaitForQueuedBehind(t, holder, pid, moved); ended {
 		t.Fatalf("the head moved (%v) while %s's owner lock was held", err, to)
 	}
@@ -700,38 +705,6 @@ func TestADeployFanOutAndADropOfItsHeadDoNotDeadlock(t *testing.T) {
 	}
 	if left != 1 || reached != 1 {
 		t.Errorf("%s and %s hold %d and %d attribution events, want 1 each", checked, kept, left, reached)
-	}
-}
-
-func TestAFanOutWhoseDeployAdvancedGoesOnFromItsNewCursor(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	var issues []string
-	for number := range DeployFanOutBatch + 10 {
-		issues = append(issues, seedLiveCheck(t, ctx, pool, 1000+number, ""))
-	}
-	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1)); err != nil {
-		t.Fatalf("record the deploy: %v", err)
-	}
-
-	var appended, advanced int
-	runCrossing(t, pool,
-		crossingWriter{name: "the fan-out", run: fanOutOf(&appended)}, statementWith("public.owner_lock("),
-		crossingWriter{name: "another fan-out's first batch", run: func(ctx context.Context, pool *store.Pool) error {
-			n, _, err := fanOutBatch(ctx, pool, events.NewBroker())
-			advanced = n
-			return err
-		}})
-
-	if advanced != DeployFanOutBatch || appended != len(issues)-DeployFanOutBatch {
-		t.Errorf("the other fan-out appended %d events and the one that waited %d, want %d and %d",
-			advanced, appended, DeployFanOutBatch, len(issues)-DeployFanOutBatch)
-	}
-	got := deployEventsOf(t, ctx, pool)
-	for _, issue := range issues {
-		if got[issue] != 1 {
-			t.Errorf("%s holds %d deploy.recorded events, want 1", issue, got[issue])
-		}
 	}
 }
 

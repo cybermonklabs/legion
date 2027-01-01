@@ -58,15 +58,20 @@ func (a *Attributor) attributeTogether(ctx context.Context, pool *store.Pool, br
 					judged = pullRequestsUpToMoves(judged, most)
 				}
 				more = len(judged) < len(found)
-				if err := lockStoredPullRequests(ctx, tx, judged); err != nil || broker == nil {
+				if err := lockStoredPullRequests(ctx, tx, judged); err != nil {
 					return err
 				}
-				predicted, err := predictedStoredFinalizationOwners(ctx, tx, judged)
-				if err != nil {
-					return err
+				if broker != nil {
+					predicted, err := predictedStoredFinalizationOwners(ctx, tx, judged)
+					if err != nil {
+						return err
+					}
+					owners = slices.Concat(ahead, predicted, finalizedEventOwners(moveEventsOf(judged)))
+					if err := store.LockOwners(ctx, tx, owners...); err != nil {
+						return err
+					}
 				}
-				owners = slices.Concat(ahead, predicted, finalizedEventOwners(moveEventsOf(judged)))
-				return store.LockOwners(ctx, tx, owners...)
+				return readLockedPullRequests(ctx, tx, judged)
 			},
 			Work: func(ctx context.Context, tx pgx.Tx) (err error) {
 				changed, recorded, err = writeStoredPullRequests(ctx, tx, broker, judged, owners)
@@ -84,9 +89,6 @@ func (a *Attributor) attributeTogether(ctx context.Context, pool *store.Pool, br
 }
 
 func writeStoredPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker, judged []storedJudgement, owners []store.Owner) (changed int64, recorded []model.Event, err error) {
-	if err := readLockedPullRequests(ctx, tx, judged); err != nil {
-		return 0, nil, err
-	}
 	decideStoredWrites(judged)
 	if broker != nil {
 		if err := requireFinalizationOwners(owners, moveEventsOf(judged)); err != nil {

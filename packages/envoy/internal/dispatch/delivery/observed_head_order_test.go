@@ -39,8 +39,7 @@ func TestAnObservedHeadAndADefaultBranchCorrectionKeepTheirLockOrder(t *testing.
 	hold := &statementHold{}
 	writer, writerPID := crossingPool(t, m.pool, hold, endsTheCycle)
 	reached, release := hold.arm(func(sql string, _ []any) bool {
-		return strings.Contains(sql, "dispatch.repository-default-branch:") &&
-			strings.Contains(sql, "pull-request-link-read:") && strings.Contains(sql, "pg_advisory_xact_lock_shared")
+		return strings.Contains(sql, "pg_advisory_xact_lock(keys.key)") && strings.Contains(sql, "pull-request-link-read:")
 	})
 	defer release()
 	observed := make(chan error, 1)
@@ -49,7 +48,7 @@ func TestAnObservedHeadAndADefaultBranchCorrectionKeepTheirLockOrder(t *testing.
 		r.readsEveryWord = true
 		observed <- r.readObservedItemClaims(m.ctx, PullRequestKey{Repo: repo, Number: number}, time.Now(), newCallBudget(attributionBackfillCalls))
 	}()
-	testwait.UntilBeforeAnswer(t, "the observed head's shared repository acquisition", "the observed read", observed, func() (bool, bool) {
+	testwait.UntilBeforeAnswer(t, "the observed head to have its repository's shared lock and reach its own", "the observed read", observed, func() (bool, bool) {
 		select {
 		case <-reached:
 			return true, true
