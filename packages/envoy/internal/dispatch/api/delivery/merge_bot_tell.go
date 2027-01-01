@@ -75,8 +75,8 @@ func NewMergeBotTeller(deps core.Deps) *MergeBotTeller {
 
 // OnPullRequests makes the teller write on the pull request itself what a pull request with no
 // Dispatch issue is told where the group that it left lands (land or drain mode). Without it such a
-// pull request is told nothing. In stage mode GitHub's merge queue lands pull requests, and the
-// merge bot writes no comment on them in any case: such a notice is told with no GitHub call.
+// pull request is told nothing. In stage mode the merge bot merges nothing and writes no comment on
+// a pull request: such a notice is told with no GitHub call.
 func (t *MergeBotTeller) OnPullRequests(pulls PullRequestComments) *MergeBotTeller {
 	return &MergeBotTeller{s: t.s, pulls: pulls, app: &appIdentity{}}
 }
@@ -231,8 +231,8 @@ func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.Stag
 			return false, pullRequestNotice{}, err
 		}
 		if mode != mergebot.ModeLand && mode != mergebot.ModeDrain {
-			// In stage mode GitHub's merge queue lands the pull request, and the merge bot only tests
-			// it: the notice is told with no comment on GitHub, as before the bot could land.
+			// In stage mode the merge bot merges nothing and only tests the pull request: the notice
+			// is told with no comment on GitHub, as before the bot could land.
 			return true, pullRequestNotice{}, nil
 		}
 		cause, err := layerCause(ctx, tx, left)
@@ -487,9 +487,9 @@ func mergeBotTellCausedBody(left mergebot.StagingLeft, mode string, cause *merge
 	}
 	suffix := ""
 	if mode == mergebot.ModeStage {
-		suffix = "\nThe merge bot is in stage mode: GitHub's merge queue still lands pull requests, and this staging tested the bot."
+		suffix = "\nThe merge bot is in stage mode: it merges nothing, and this staging tested the bot."
 		if left.Reason == mergebot.LeftStalled || left.Reason == mergebot.LeftStaleStack {
-			suffix = "\nThe merge bot is in stage mode: GitHub's merge queue still lands pull requests."
+			suffix = "\nThe merge bot is in stage mode: it merges nothing."
 		}
 	}
 	if left.Reason == mergebot.LeftStaleStack {
