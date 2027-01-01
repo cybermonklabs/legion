@@ -1,4 +1,4 @@
-import { Button, CLEARANCE_FOR_32, Chip as DesignChip } from "@legion/design/ui";
+import { Button, CLEARANCE_FOR_32, CONTROL_WRAP, Chip as DesignChip } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -408,10 +408,7 @@ function ArchitectureTreeView({
             source={source}
           />
         ))}
-        <p
-          className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${CLEARANCE_FOR_32}`}
-          data-testid="architecture-scope"
-        >
+        <p className={CONTROL_WRAP} data-testid="architecture-scope">
           <span>
             {tree.totals.issues_done}/{tree.totals.issues_total} issues done
           </span>
@@ -424,16 +421,19 @@ function ArchitectureTreeView({
             }`}
             onClick={() => setView(view === "no-work" ? null : "no-work")}
             selected={view === "no-work"}
+            size="page"
           />
           <DesignChip
             label={`${tree.totals.unassigned} unassigned`}
             onClick={() => setView(view === "unassigned" ? null : "unassigned")}
             selected={view === "unassigned"}
+            size="page"
           />
           <DesignChip
             label={`${tree.totals.not_architectural} not architectural`}
             onClick={() => setView(view === "none" ? null : "none")}
             selected={view === "none"}
+            size="page"
           />
           {tree.totals.retired_links === 0 ? null : (
             <Chip

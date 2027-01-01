@@ -576,6 +576,7 @@ test("Chart or Tasks is the package's SegmentedControl, named Plan, in the page'
         { label: "Chart", value: "chart" },
         { label: "Tasks", value: "steps" },
       ]}
+      size="page"
       value="chart"
     />
   );

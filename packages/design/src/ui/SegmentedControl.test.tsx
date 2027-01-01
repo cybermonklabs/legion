@@ -1,5 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { BAR_FACE, CONTROL_FACE } from "./control-size";
 import { PaletteScope } from "./PaletteScope";
 import { type Segment, SegmentedControl } from "./SegmentedControl";
 
@@ -101,6 +102,15 @@ test("a segmented control drawn in a palette marks its group and each part with 
   expect(
     [group, ...screen.getAllByRole("button")].map((part) => part.getAttribute("data-palette"))
   ).toEqual(["page", "page", "page"]);
+});
+
+test("a page-size segmented control draws each part at a page control's face, with 14 px words", () => {
+  render(<SegmentedControl label="Plan" onChange={press} parts={PARTS} size="page" value="all" />);
+  for (const part of screen.getAllByRole("button")) {
+    const classes = part.className.split(" ");
+    expect(classes).toEqual(expect.arrayContaining([...CONTROL_FACE.split(" "), "text-sm"]));
+    expect(classes).not.toContain(BAR_FACE.comfortable.split(" ")[0]);
+  }
 });
 
 test("a segmented control takes no refusal, because its parts would still act", () => {

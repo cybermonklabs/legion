@@ -1,5 +1,12 @@
 import type { ComponentPropsWithRef } from "react";
-import { BAR_FACE, type BarSize, CHOSEN_EDGE, JOINED_TARGET } from "./control-size";
+import {
+  APP_FLOOR_OFF,
+  BAR_FACE,
+  type BarSize,
+  CHOSEN_EDGE,
+  CONTROL_FACE,
+  JOINED_TARGET,
+} from "./control-size";
 import { usePaletteMark } from "./PaletteScope";
 import { pressOnce } from "./press-once";
 
@@ -13,6 +20,7 @@ export interface Segment<Value extends string = string> {
 
 const CHOSEN = `${CHOSEN_EDGE} font-semibold shadow-sm bg-surface text-text`;
 const UNCHOSEN = "font-medium bg-transparent text-text-muted hover:text-text";
+const PAGE_FACE = `${CONTROL_FACE} ${APP_FLOOR_OFF} px-3`;
 
 export type SegmentedControlProps<Value extends string = string> = Omit<
   ComponentPropsWithRef<"fieldset">,
@@ -31,7 +39,7 @@ export type SegmentedControlProps<Value extends string = string> = Omit<
   readonly narrow?: boolean;
   readonly onChange: (value: NoInfer<Value>) => void;
   readonly parts: readonly [Segment<Value>, Segment<Value>, ...Segment<Value>[]];
-  readonly size?: BarSize;
+  readonly size?: BarSize | "page";
   readonly value: NoInfer<Value>;
 };
 
@@ -66,7 +74,7 @@ export function SegmentedControl<Value extends string>({
             {...palette}
             aria-label={name}
             aria-pressed={chosen}
-            className={`${JOINED_TARGET} inline-flex shrink-0 cursor-pointer focus-visible:z-1 items-center gap-2 rounded-lg text-sm whitespace-nowrap ${BAR_FACE[size]} ${chosen ? CHOSEN : UNCHOSEN}`}
+            className={`${JOINED_TARGET} inline-flex shrink-0 cursor-pointer focus-visible:z-1 items-center gap-2 rounded-lg text-sm whitespace-nowrap ${size === "page" ? PAGE_FACE : BAR_FACE[size]} ${chosen ? CHOSEN : UNCHOSEN}`}
             data-design-focus=""
             key={part.value}
             onClick={() => onChange(part.value)}

@@ -304,6 +304,7 @@ export function PlanFilterBody({
                 { label: PLAN_WORDS.chart, value: "chart" },
                 { label: PLAN_WORDS.tasks, value: "steps" },
               ]}
+              size="page"
               value={steps ? "steps" : "chart"}
             />
           </PaletteScope>

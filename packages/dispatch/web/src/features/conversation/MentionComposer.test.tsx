@@ -4137,6 +4137,7 @@ test("the kind switch is the package's SegmentedControl", () => {
         { label: "Suggest", value: "suggestion" },
         { label: "Ask", value: "ask" },
       ]}
+      size="page"
       value="comment"
     />
   );

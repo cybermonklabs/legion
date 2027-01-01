@@ -1928,6 +1928,7 @@ function ComposerKindSwitch({
           );
         }}
         parts={KIND_PARTS}
+        size="page"
         value={kind}
       />
       {}
