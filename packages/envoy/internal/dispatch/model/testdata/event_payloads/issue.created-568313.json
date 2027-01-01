@@ -25,9 +25,7 @@
     "route": null,
     "title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum d",
     "forced": {
-      "past": [
-        "ACME-2"
-      ]
+      "past": ["ACME-2"]
     },
     "labels": [],
     "number": 3758,
@@ -49,13 +47,9 @@
     "assignee": "alice@example.com",
     "last_seq": 1,
     "priority": 1,
-    "ancestors": [
-      "ACME-3"
-    ],
+    "ancestors": ["ACME-3"],
     "closed_at": null,
-    "blocked_by": [
-      "ACME-2"
-    ],
+    "blocked_by": ["ACME-2"],
     "components": {
       "ids": [],
       "mode": "none",
