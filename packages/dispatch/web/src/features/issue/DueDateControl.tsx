@@ -1,10 +1,10 @@
-import { CONTROL_GAP, Field, IconButton, Input, PaletteScope } from "@legion/design/ui";
+import { CONTROL_GAP, Field, IconButton, Input } from "@legion/design/ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { refusedFor } from "../../components/held-press";
 import { CONTROL_NAME_ATTRIBUTE } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
-import { type PageWords, usePageWords } from "../../components/tooltips";
+import { PagePalette, type PageWords, usePageWords } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { pageInkText, pageQuietText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { focusOnDocument } from "../shell/roving";
@@ -163,7 +163,7 @@ export function DueDateControl({
             {text}
           </ValueTextControl>
         ) : (
-          <PaletteScope name={page === null ? null : "page"}>
+          <PagePalette>
             <div className={layout.box}>
               <Field label={dueDateControlName(issueKey)} labelHidden>
                 <Input
@@ -228,7 +228,7 @@ export function DueDateControl({
                 )}
               />
             )}
-          </PaletteScope>
+          </PagePalette>
         )}
       </span>
       {sayFailure === undefined && write.failed ? (
