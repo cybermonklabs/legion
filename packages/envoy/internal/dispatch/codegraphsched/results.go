@@ -55,6 +55,8 @@ func (s *Scheduler) settle(ctx context.Context, attempt attemptRow, result *Resu
 		if !s.cancelBundleStage(attempt.request.Name) {
 			return nil
 		}
+	}
+	if attempt.request.Bundle != nil && !attempt.request.awaitsSourceFetch() {
 		generation, inspectionErr = s.inspectSourceBundle(ctx, attempt.request)
 		if errors.Is(inspectionErr, ErrSourceBundleInvalid) {
 			if result == nil {
@@ -380,9 +382,9 @@ func finishBuild(ctx context.Context, tx pgx.Tx, chain chainState, attempt attem
 		}
 		return true, finishFailedBuild(ctx, tx, attempt, "broken", outcome, now)
 	}
-	if outcome == "ok" || outcome == "held" {
+	if outcome == "ok" || outcome == "held" || outcome == "skipped" {
 		if _, err := tx.Exec(ctx, `update codegraph_chains set last_success_at = case when $4 then $3 else last_success_at end,
-			last_error = '', state = 'ready' where test = $1 and chain_id = $2`, request.Test, request.ChainID, now, outcome == "ok"); err != nil {
+			last_error = '', state = 'ready' where test = $1 and chain_id = $2`, request.Test, request.ChainID, now, outcome != "held"); err != nil {
 			return false, err
 		}
 		return false, endRun(ctx, tx, attempt.runID, "done", outcome, now)
@@ -392,11 +394,17 @@ func finishBuild(ctx context.Context, tx pgx.Tx, chain chainState, attempt attem
 		if err != nil {
 			return false, err
 		}
+		// The fallback builds the update run's target, which the run row holds once recorded: an
+		// attempt's own request holds it only when the attempt started after the fetch.
+		var target string
+		if err := tx.QueryRow(ctx, `select coalesce(request->>'Target', '') from codegraph_runs where run_id = $1`, attempt.runID).Scan(&target); err != nil {
+			return false, err
+		}
 		if err := endRun(ctx, tx, attempt.runID, "fallback", outcome, now); err != nil {
 			return false, err
 		}
 		fallback := chain.request(KindFull)
-		fallback.Target, fallback.Predecessor = request.Target, request.Predecessor
+		fallback.Target, fallback.Predecessor = target, request.Predecessor
 		fallback.RunSequence = sequence
 		if _, err := insertRun(ctx, tx, fallback, buildKey(request.ChainID), now); err != nil {
 			return false, err

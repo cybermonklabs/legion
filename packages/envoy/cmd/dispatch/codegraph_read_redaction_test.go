@@ -103,7 +103,7 @@ func TestCodegraphAirlockReadErrorsCarryNoGrantCredential(t *testing.T) {
 					Source: source, Target: rig.pinned, Engine: codegraphsched.Engine{Hash: strings.Repeat("1", 64)},
 				}
 				request.Bundle = &codegraphsched.SourceBundle{Bucket: backend.config.sourceBundleBucket, Object: codegraphsched.SourceBundleObjectName(request)}
-				_, err = backend.PrepareBundle(t.Context(), request)
+				_, err = backend.PrepareBundle(t.Context(), request, nil)
 			}
 			requireRedactedEcho(t, err, refusals.Load(), rig.password, rig.placeholder)
 		})

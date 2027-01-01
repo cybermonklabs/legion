@@ -69,6 +69,14 @@ func (b *codegraphBackend) validateSourceBundle(request codegraphsched.JobReques
 }
 
 func (b *codegraphBackend) validateSourceBundleAddress(request codegraphsched.JobRequest) error {
+	if request.Target == "" && request.Bundle != nil && request.Bundle.Object == "" {
+		// The run's first fetch takes the default branch; the commit it gets names the object.
+		if b.config.validateSourceBundleBucket() != nil || request.Bundle.Bucket != b.config.sourceBundleBucket ||
+			!readprofiles.ValidSource(request.Source.Repo) || !codegraphsched.ValidBranch(request.Source.DefaultBranch) {
+			return fmt.Errorf("%w: source bundle fetch must match the dedicated bucket, the repository and its default branch", codegraphsched.ErrJobRefused)
+		}
+		return nil
+	}
 	object := codegraphsched.SourceBundleObjectName(request)
 	if request.Bundle == nil || b.config.validateSourceBundleBucket() != nil ||
 		request.Bundle.Bucket != b.config.sourceBundleBucket ||
@@ -79,7 +87,7 @@ func (b *codegraphBackend) validateSourceBundleAddress(request codegraphsched.Jo
 	return nil
 }
 
-func (b *codegraphBackend) PrepareBundle(ctx context.Context, request codegraphsched.JobRequest) (func(context.Context) error, error) {
+func (b *codegraphBackend) PrepareBundle(ctx context.Context, request codegraphsched.JobRequest, record codegraphsched.TargetRecorder) (func(context.Context) error, error) {
 	if err := b.validateSourceBundle(request); err != nil {
 		return nil, err
 	}
@@ -117,7 +125,7 @@ func (b *codegraphBackend) PrepareBundle(ctx context.Context, request codegraphs
 			if err != nil {
 				return err
 			}
-			return b.stageBundle(ctx, request, "", grant)
+			return b.stageBundle(ctx, request, record, "", grant)
 		}, nil
 	}
 	if b.github == nil {
@@ -142,11 +150,11 @@ func (b *codegraphBackend) PrepareBundle(ctx context.Context, request codegraphs
 		return nil, fmt.Errorf("%w: GitHub App access names repository ID %d, expected %d", codegraphsched.ErrJobRefused, repositoryID, request.Source.RepositoryID)
 	}
 	return func(ctx context.Context) error {
-		return b.stageBundle(ctx, request, token, nil)
+		return b.stageBundle(ctx, request, record, token, nil)
 	}, nil
 }
 
-func (b *codegraphBackend) stageBundle(ctx context.Context, request codegraphsched.JobRequest, token string, airlock *brokertokens.Grant) error {
+func (b *codegraphBackend) stageBundle(ctx context.Context, request codegraphsched.JobRequest, record codegraphsched.TargetRecorder, token string, airlock *brokertokens.Grant) error {
 	stage, cancel := context.WithTimeout(ctx, codegraphBundleTimeout)
 	defer cancel()
 	var work string
@@ -155,6 +163,31 @@ func (b *codegraphBackend) stageBundle(ctx context.Context, request codegraphsch
 			_ = os.RemoveAll(work)
 		}
 	}()
+	if request.Target == "" {
+		// The run's first fetch: the default branch at depth one. Its commit is the run's target,
+		// recorded before the bundle is written; later attempts fetch that commit (ruling 213).
+		var err error
+		if work, err = os.MkdirTemp("", "codegraph-source-"); err != nil {
+			return fmt.Errorf("create source workspace: %w", err)
+		}
+		repository, commit, err := fetchCodegraphSource(stage, work, request.Source.Repo, "refs/heads/"+request.Source.DefaultBranch, token, airlock)
+		if err != nil {
+			return err
+		}
+		if record == nil {
+			return fmt.Errorf("%w: no recorder for the run's target", codegraphsched.ErrJobRefused)
+		}
+		sealed, err := record(stage, commit)
+		if err != nil {
+			return err
+		}
+		if err := b.validateSourceBundleAddress(sealed); err != nil || sealed.Target != commit {
+			return errors.Join(fmt.Errorf("%w: the recorded attempt does not name the fetched commit", codegraphsched.ErrJobRefused), err)
+		}
+		return b.ensureSourceBundle(stage, sealed, func(ctx context.Context) (string, error) {
+			return bundleCodegraphSource(ctx, work, repository)
+		})
+	}
 	return b.ensureSourceBundle(stage, request, func(ctx context.Context) (string, error) {
 		var err error
 		work, err = os.MkdirTemp("", "codegraph-source-")
@@ -174,13 +207,70 @@ func writeCodegraphSourceBundle(ctx context.Context, work, repo, commit, token s
 // proxy's authority goes into a file in work, and the fetch names the repository with its .git
 // suffix, the path the proxy's allow list holds.
 func writeCodegraphBundle(ctx context.Context, work, repo, commit, token string, airlock *brokertokens.Grant) (string, error) {
+	if !codegraphSourceCommit.MatchString(commit) {
+		return "", errors.New("source bundle requires an absolute workspace, normalized GitHub repository, full commit and scoped token")
+	}
+	repository, _, err := fetchCodegraphSource(ctx, work, repo, commit, token, airlock)
+	if err != nil {
+		return "", err
+	}
+	return bundleCodegraphSource(ctx, work, repository)
+}
+
+// fetchCodegraphSource fetches ref of repo at depth one into a bare repository in work and returns
+// the repository with the one commit it got. ref is a full commit, or refs/heads/<branch> for a
+// run's first fetch, whose commit becomes the run's target.
+func fetchCodegraphSource(ctx context.Context, work, repo, ref, token string, airlock *brokertokens.Grant) (string, string, error) {
 	if airlock != nil {
 		token = airlock.Placeholder
 	}
-	if !filepath.IsAbs(work) || !readprofiles.ValidSource(repo) || !codegraphSourceCommit.MatchString(commit) || token == "" {
-		return "", errors.New("source bundle requires an absolute workspace, normalized GitHub repository, full commit and scoped token")
+	branch, isBranch := strings.CutPrefix(ref, "refs/heads/")
+	if !filepath.IsAbs(work) || !readprofiles.ValidSource(repo) || token == "" ||
+		!(codegraphSourceCommit.MatchString(ref) || isBranch && codegraphsched.ValidBranch(branch)) {
+		return "", "", errors.New("source bundle requires an absolute workspace, normalized GitHub repository, full commit or branch and scoped token")
 	}
-	command := func(dir string, env []string, args ...string) (string, error) {
+	command, env := codegraphGit(ctx), codegraphGitEnv(work)
+	repository := filepath.Join(work, "repository")
+	if _, err := command(work, env, "init", "--quiet", "--bare", "--template=", "--object-format=sha1", repository); err != nil {
+		return "", "", err
+	}
+	auth := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
+	fetchEnv := append(slices.Clone(env), "GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_1=http.https://github.com/.extraHeader", "GIT_CONFIG_VALUE_1=Authorization: Basic "+auth)
+	remote := "https://" + repo
+	if airlock != nil {
+		authority := filepath.Join(work, "airlock-ca.pem")
+		if err := os.WriteFile(authority, airlock.CAPEM(), 0o600); err != nil {
+			return "", "", errors.New("source bundle could not write the airlock proxy's authority into its workspace")
+		}
+		fetchEnv = append(fetchEnv, "HTTPS_PROXY="+airlock.ProxyURL(), "GIT_SSL_CAINFO="+authority, "GIT_HTTP_PROXY_AUTHMETHOD=basic")
+		remote += ".git"
+	}
+	if _, err := command(repository, fetchEnv, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance", "--depth=1", "--", remote, ref+":"+codegraphBundleRef); err != nil {
+		return "", "", err
+	}
+	commits, err := command(repository, env, "rev-list", "--max-count=2", codegraphBundleRef)
+	if err != nil {
+		return "", "", err
+	}
+	if isBranch && !codegraphSourceCommit.MatchString(commits) {
+		return "", "", errors.New("source bundle fetch of the default branch did not yield exactly one commit at depth one")
+	}
+	if !isBranch && commits != ref {
+		return "", "", errors.New("source bundle fetch did not yield exactly the pinned commit at depth one")
+	}
+	return repository, commits, nil
+}
+
+func bundleCodegraphSource(ctx context.Context, work, repository string) (string, error) {
+	path := filepath.Join(work, "source.bundle")
+	if _, err := codegraphGit(ctx)(repository, codegraphGitEnv(work), "bundle", "create", path, codegraphBundleRef); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+func codegraphGit(ctx context.Context) func(dir string, env []string, args ...string) (string, error) {
+	return func(dir string, env []string, args ...string) (string, error) {
 		cmd := exec.CommandContext(ctx, "git", args...)
 		procgroup.Prepare(cmd)
 		cmd.WaitDelay = time.Second
@@ -199,41 +289,14 @@ func writeCodegraphBundle(ctx context.Context, work, repo, commit, token string,
 		}
 		return strings.TrimSpace(string(out)), nil
 	}
-	env := []string{
+}
+
+func codegraphGitEnv(work string) []string {
+	return []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + work, "XDG_CONFIG_HOME=" + work, "LC_ALL=C",
 		"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=https",
 		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.followRedirects", "GIT_CONFIG_VALUE_0=false",
 	}
-	repository := filepath.Join(work, "repository")
-	if _, err := command(work, env, "init", "--quiet", "--bare", "--template=", "--object-format=sha1", repository); err != nil {
-		return "", err
-	}
-	auth := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
-	fetchEnv := append(slices.Clone(env), "GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_1=http.https://github.com/.extraHeader", "GIT_CONFIG_VALUE_1=Authorization: Basic "+auth)
-	remote := "https://" + repo
-	if airlock != nil {
-		authority := filepath.Join(work, "airlock-ca.pem")
-		if err := os.WriteFile(authority, airlock.CAPEM(), 0o600); err != nil {
-			return "", errors.New("source bundle could not write the airlock proxy's authority into its workspace")
-		}
-		fetchEnv = append(fetchEnv, "HTTPS_PROXY="+airlock.ProxyURL(), "GIT_SSL_CAINFO="+authority, "GIT_HTTP_PROXY_AUTHMETHOD=basic")
-		remote += ".git"
-	}
-	if _, err := command(repository, fetchEnv, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance", "--depth=1", "--", remote, commit+":"+codegraphBundleRef); err != nil {
-		return "", err
-	}
-	commits, err := command(repository, env, "rev-list", "--max-count=2", codegraphBundleRef)
-	if err != nil {
-		return "", err
-	}
-	if commits != commit {
-		return "", errors.New("source bundle fetch did not yield exactly the pinned commit at depth one")
-	}
-	path := filepath.Join(work, "source.bundle")
-	if _, err := command(repository, env, "bundle", "create", path, codegraphBundleRef); err != nil {
-		return "", err
-	}
-	return path, nil
 }
 
 const codegraphGitStderrLimit = 64 << 10

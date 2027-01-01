@@ -185,7 +185,10 @@ func TestSourceRenameBackKeepsInitializerProofWithEngineHash(t *testing.T) {
 			first := initializers[0]
 			f.ports.indexMissing[1] = false
 			f.ports.finish(t, first, regionalSuccess())
-			f.ports.onHead = func() { f.ports.indexMissing[1] = true }
+			// The initializer settles in a timed pass, which starts no run; the Central index is
+			// lost before the wake pass reads the indexes for the first allocation.
+			requireOK(t, f.scheduler().ReconcileOwned(f.ctx, nil))
+			f.ports.indexMissing[1] = true
 			err := f.scheduler().Tick(f.ctx)
 			if err == nil || !strings.Contains(err.Error(), "initialized regional index missing in [us-central1]") {
 				t.Fatalf("want Central index loss after initializer settlement, got %v", err)
@@ -273,25 +276,6 @@ func TestSourceRenameBackKeepsInitializerProofWithEngineHash(t *testing.T) {
 				t.Fatalf("fresh initializer state=%s, proof=%v, sequence=%d", state, initialized.indexesInitializedAt, initialized.lastSequence)
 			}
 		})
-	}
-}
-
-func TestSourceRenameDuringHeadReadRequiresFreshInputs(t *testing.T) {
-	f := setup(t)
-	f.add(true, engineA)
-	const renamed = "github.com/example/renamed"
-	f.ports.onHead = func() {
-		requireOK(t, f.admin.AddSource(f.ctx, Source{Repo: renamed, RepositoryID: testRepositoryID, DefaultBranch: "main", Test: true}))
-		f.ports.head = commitB
-	}
-	f.tick()
-	if builds := f.ports.builds(); len(builds) != 0 {
-		t.Fatalf("proposed a build from a head read under the retired name: %+v", builds)
-	}
-	f.tick()
-	job := f.latest()
-	if job.Source.Repo != renamed || job.Source.RepositoryID != testRepositoryID || job.Target != commitB {
-		t.Fatalf("fresh build did not use the renamed source and its new head: %+v", job)
 	}
 }
 

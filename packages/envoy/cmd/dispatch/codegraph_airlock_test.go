@@ -637,7 +637,7 @@ func TestCodegraphSchedulerMakesNoGitHubCallWithAnEmptyPlaceholder(t *testing.T)
 		Source: source, Target: rig.pinned, Engine: codegraphsched.Engine{Hash: strings.Repeat("1", 64)},
 	}
 	request.Bundle = &codegraphsched.SourceBundle{Bucket: backend.config.sourceBundleBucket, Object: codegraphsched.SourceBundleObjectName(request)}
-	if stage, err := backend.PrepareBundle(t.Context(), request); err == nil || stage != nil {
+	if stage, err := backend.PrepareBundle(t.Context(), request, nil); err == nil || stage != nil {
 		t.Fatalf("PrepareBundle with an empty placeholder: %v; want an error and nothing to stage", err)
 	}
 	connects, carried, refusals, gitHub, _, profiles, _ := rig.snapshot()
@@ -667,7 +667,7 @@ func TestCodegraphSchedulerReadsEachOwnerThroughItsOwnProfile(t *testing.T) {
 		Source: partner, Target: rig.pinned, Engine: codegraphsched.Engine{Hash: strings.Repeat("1", 64)},
 	}
 	request.Bundle = &codegraphsched.SourceBundle{Bucket: backend.config.sourceBundleBucket, Object: codegraphsched.SourceBundleObjectName(request)}
-	if _, err := backend.PrepareBundle(t.Context(), request); err != nil {
+	if _, err := backend.PrepareBundle(t.Context(), request, nil); err != nil {
 		t.Fatalf("PrepareBundle of the partner source: %v", err)
 	}
 	grant, err := backend.airlockGrant(t.Context(), airlockTestPartner)
@@ -729,7 +729,7 @@ func TestCodegraphSchedulerRefusesAnOwnerNoProfileCovers(t *testing.T) {
 		Source: stranger, Target: rig.pinned, Engine: codegraphsched.Engine{Hash: strings.Repeat("1", 64)},
 	}
 	request.Bundle = &codegraphsched.SourceBundle{Bucket: backend.config.sourceBundleBucket, Object: codegraphsched.SourceBundleObjectName(request)}
-	if _, err := backend.PrepareBundle(t.Context(), request); !errors.Is(err, codegraphsched.ErrSourceUnreadable) {
+	if _, err := backend.PrepareBundle(t.Context(), request, nil); !errors.Is(err, codegraphsched.ErrSourceUnreadable) {
 		t.Fatalf("PrepareBundle of an uncovered owner's repository: %v; want source-unreadable", err)
 	}
 	connects, _, _, gitHub, _, profiles, services := rig.snapshot()
@@ -826,7 +826,7 @@ func TestCodegraphSchedulerStagesNoBundleWithoutAnInstallation(t *testing.T) {
 				Source: airlockSource(airlockTestListed, airlockTestRepoID), Target: rig.pinned, Engine: codegraphsched.Engine{Hash: strings.Repeat("1", 64)},
 			}
 			request.Bundle = &codegraphsched.SourceBundle{Bucket: backend.config.sourceBundleBucket, Object: codegraphsched.SourceBundleObjectName(request)}
-			if stage, err := backend.PrepareBundle(t.Context(), request); !errors.Is(err, codegraphsched.ErrSourceUnreadable) || stage != nil {
+			if stage, err := backend.PrepareBundle(t.Context(), request, nil); !errors.Is(err, codegraphsched.ErrSourceUnreadable) || stage != nil {
 				t.Fatalf("PrepareBundle in App mode: %v; want source-unreadable and nothing to stage", err)
 			}
 			mu.Lock()
@@ -900,7 +900,7 @@ func TestCodegraphSchedulerReadsNoRepositoryWithAnEmptyInstallationToken(t *test
 		Source: source, Target: rig.pinned, Engine: codegraphsched.Engine{Hash: strings.Repeat("1", 64)},
 	}
 	request.Bundle = &codegraphsched.SourceBundle{Bucket: backend.config.sourceBundleBucket, Object: codegraphsched.SourceBundleObjectName(request)}
-	if stage, err := backend.PrepareBundle(t.Context(), request); !errors.Is(err, codegraphsched.ErrSourceUnreadable) || stage != nil {
+	if stage, err := backend.PrepareBundle(t.Context(), request, nil); !errors.Is(err, codegraphsched.ErrSourceUnreadable) || stage != nil {
 		t.Fatalf("PrepareBundle with an empty installation token: %v; want source-unreadable and nothing to stage", err)
 	}
 	mu.Lock()
@@ -1030,13 +1030,13 @@ func TestCodegraphSchedulerFetchesTheSourceBundleThroughTheAirlock(t *testing.T)
 		Engine: codegraphsched.Engine{Hash: strings.Repeat("1", 64)},
 	}
 	request.Bundle = &codegraphsched.SourceBundle{Bucket: backend.config.sourceBundleBucket, Object: codegraphsched.SourceBundleObjectName(request)}
-	if _, err := backend.PrepareBundle(t.Context(), request); err != nil {
+	if _, err := backend.PrepareBundle(t.Context(), request, nil); err != nil {
 		t.Fatalf("PrepareBundle of the listed source: %v", err)
 	}
 	wrong := request
 	wrong.Source.RepositoryID++
 	wrong.Bundle = &codegraphsched.SourceBundle{Bucket: backend.config.sourceBundleBucket, Object: codegraphsched.SourceBundleObjectName(wrong)}
-	if _, err := backend.PrepareBundle(t.Context(), wrong); err == nil || !strings.Contains(err.Error(), "GitHub names repository ID") {
+	if _, err := backend.PrepareBundle(t.Context(), wrong, nil); err == nil || !strings.Contains(err.Error(), "GitHub names repository ID") {
 		t.Fatalf("PrepareBundle for another repository ID: %v, want the ID mismatch", err)
 	}
 	grant, err := backend.airlockGrant(t.Context(), airlockTestListed)

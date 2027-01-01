@@ -442,7 +442,7 @@ func (s *Scheduler) prepareChainIndexes(ctx context.Context, snapshot chainState
 		if err := lockTenant(ctx, tx, snapshot.Source.Test); err != nil {
 			return err
 		}
-		chain, err := readChain(tx.QueryRow(ctx, selectChains+` where c.test = $1 and c.chain_id = $2 and `+noCurrentBuild+` and `+noCurrentIndexInitializer,
+		chain, err := readChain(tx.QueryRow(ctx, selectChains+` where c.test = $1 and c.chain_id = $2 and `+noOpenBuild+` and `+noCurrentIndexInitializer,
 			snapshot.Source.Test, snapshot.ID))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -486,20 +486,18 @@ func (s *Scheduler) prepareChainIndexes(ctx context.Context, snapshot chainState
 	return ready && err == nil, errors.Join(unjoined, err)
 }
 
+// startDue starts a run for each due chain with no open build run. A due mark neither supersedes
+// nor restarts an open run (ruling 213 item 1): the chain stays due, the open run builds its own
+// target to its end, and its close wakes the role (endRun), so the next run fetches the tip again.
 func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 	chains, err := readChains(ctx, s.db, `where s.enabled and not s.authorization_only and e.state in ('preparing', 'active') and (not $1 or c.test)
-		and c.due_version > c.covered_version and `+noCurrentBuild+` and `+noCurrentIndexInitializer, s.testOnly)
+		and c.due_version > c.covered_version and `+noOpenBuild+` and `+noCurrentIndexInitializer, s.testOnly)
 	if err != nil {
 		return err
 	}
 	var errs []error
 	for _, snapshot := range chains {
 		if snapshot.lastError == sequenceHistoryLost {
-			continue
-		}
-		head, err := s.ports.Head(ctx, snapshot.Source)
-		if err != nil || !commitPattern.MatchString(head) {
-			errs = append(errs, invalidHead(snapshot.Source, head, err))
 			continue
 		}
 		state, readErr := s.ports.ReadState(ctx, snapshot.Chain)
@@ -524,26 +522,19 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 		if entry := bestPredecessor(state); entry != nil {
 			kind, predecessor = KindUpdate, entry.Generation
 		}
-		err = duty.WatchedLeaseTransaction(ctx, s.db, func(tx pgx.Tx) error {
+		// A run's target is the tip its first attempt's fetch finds (ruling 213), so the run starts
+		// with no target.
+		err := duty.WatchedLeaseTransaction(ctx, s.db, func(tx pgx.Tx) error {
 			if err := lockTenant(ctx, tx, snapshot.Source.Test); err != nil {
 				return err
 			}
-			chain, err := readChain(tx.QueryRow(ctx, selectChains+` where c.test = $1 and c.chain_id = $2 and `+noCurrentBuild+` and `+noCurrentIndexInitializer,
+			chain, err := readChain(tx.QueryRow(ctx, selectChains+` where c.test = $1 and c.chain_id = $2 and `+noOpenBuild+` and `+noCurrentIndexInitializer,
 				snapshot.Source.Test, snapshot.ID))
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil
 			}
 			if err != nil || !chain.accepts(snapshot.request(kind)) || chain.coveredVersion >= snapshot.dueVersion ||
 				chain.lastError == sequenceHistoryLost || chain.needsIndexBootstrap {
-				return err
-			}
-			eligible, err := tx.Exec(ctx, `update codegraph_chains c set covered_version = $3
-				from codegraph_sources s, codegraph_engines e
-				where c.test = $1 and c.chain_id = $2
-				and (c.test, c.repository_id) = (s.test, s.repository_id) and (c.test, c.engine_hash) = (e.test, e.hash)
-				and exists (select 1 from codegraph_runs r where `+eligibleOpenBuild+` and r.request->>'Target' = $4)`,
-				chain.Source.Test, chain.ID, snapshot.dueVersion, head)
-			if err != nil || eligible.RowsAffected() != 0 {
 				return err
 			}
 			if held, err := jobHeld(ctx, tx, chain.Source.Test, chain.ID, kind, s.now()); err != nil || held {
@@ -553,14 +544,8 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 			if err != nil {
 				return err
 			}
-			_, err = tx.Exec(ctx, `
-				update codegraph_runs set state = 'superseded', outcome = 'new push', finished_at = $3
-				where test = $1 and work_key = $2 and state = 'open'`, chain.Source.Test, buildKey(chain.ID), now)
-			if err != nil {
-				return err
-			}
 			request := chain.request(kind)
-			request.Target, request.Predecessor = head, predecessor
+			request.Predecessor = predecessor
 			request.RunSequence = sequence
 			if request.Test {
 				fault, err := sourceFault(ctx, tx, request.Source.RepositoryID)
@@ -690,6 +675,11 @@ func (s *Scheduler) settleTerminalJob(ctx context.Context, attempt attemptRow, n
 
 func (s *Scheduler) settleReceipt(ctx context.Context, attempt attemptRow, now time.Time, ownsLease func() error) error {
 	result, err := s.ports.RunResult(ctx, attempt.request)
+	if err == nil && result != nil && buildKind(attempt.request.Kind) && attempt.request.Target == "" && result.Target != "" {
+		if err := s.recordJobTarget(ctx, &attempt, result.Target, ownsLease); err != nil {
+			return err
+		}
+	}
 	if result != nil && attempt.request.ChainID != "" {
 		var observations regionalIndexHistory
 		for i, region := range indexRegions {
@@ -716,6 +706,10 @@ func (s *Scheduler) settleReceipt(ctx context.Context, attempt attemptRow, now t
 	}
 	if err != nil {
 		return err
+	}
+	if result != nil && buildKind(attempt.request.Kind) && attempt.request.Target != "" && result.Target != "" && result.Target != attempt.request.Target {
+		failure := fmt.Errorf("%w: Job %s reports %s, the run's target is %s", errTargetMismatch, attempt.request.Name, result.Target, attempt.request.Target)
+		return errors.Join(failure, s.settle(ctx, attempt, &Result{Reason: failure.Error()}, "refused", now, ownsLease))
 	}
 	outcome := attemptOutcome(attempt.request, result)
 	if attempt.request.Kind == KindInitializeIndex && result != nil && initializerNeedsReadback(result) {
@@ -776,6 +770,12 @@ func (s *Scheduler) submit(ctx context.Context, attempt attemptRow, now time.Tim
 		}
 		request = attempt.request
 	}
+	if buildKind(request.Kind) && request.Bundle == nil && request.Target == "" && request.Attempt > 1 && len(request.JobManifest) == 0 {
+		if err := s.adoptRecordedTarget(ctx, &attempt, ownsLease); err != nil {
+			return s.submissionError(ctx, attempt, err, now, ownsLease)
+		}
+		request = attempt.request
+	}
 	if request.Bundle != nil {
 		ready, err := s.stageBundleIfNeeded(ctx, &attempt, now, ownsLease)
 		if err != nil || !ready {
@@ -812,6 +812,9 @@ func (s *Scheduler) submit(ctx context.Context, attempt attemptRow, now time.Tim
 		historyErr := s.checkIndexState(ctx, chain, &state, &readErr)
 		if err := errors.Join(historyErr, establishedIndexError(chain.ID, state, readErr)); err != nil {
 			return err
+		}
+		if request.Target != "" && namesTarget(state, request.Target) {
+			return s.settle(ctx, attempt, nil, "skipped", now, ownsLease)
 		}
 	}
 	var retirementReadbacks []string

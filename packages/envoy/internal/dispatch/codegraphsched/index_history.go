@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -83,6 +84,8 @@ type indexVerification struct {
 	mismatch   bool
 	needsSeeds bool
 	unverified error
+	// untargeted lists issued runs whose entries name a commit while the run records no target.
+	untargeted []string
 }
 
 // Only a successful publication links the generation to the publishing run.
@@ -166,6 +169,8 @@ func verifyRegionalIndex(ctx context.Context, tx pgx.Tx, chain chainState, regio
 		_, ok := legacy.generations[generation]
 		return ok
 	}
+	var unverifiedEntries error
+	var untargeted []string
 	for _, entry := range index.Entries {
 		if entry.RunSequence <= watermark {
 			continue
@@ -174,18 +179,32 @@ func verifyRegionalIndex(ctx context.Context, tx pgx.Tx, chain chainState, regio
 		if ok && run.id == entry.Run && run.target != "" && run.target == entry.Commit {
 			continue
 		}
+		if ok && run.id == entry.Run && run.target == "" {
+			// A direct-route run learns its target from its Job's source record; until the
+			// scheduler has read it, the run's entries are unverified, not a mismatch.
+			untargeted = append(untargeted, run.id)
+			unverifiedEntries = errors.Join(unverifiedEntries, fmt.Errorf("%s: UNKNOWN: run %s has recorded no target for its entry at sequence %d",
+				region, run.id, entry.RunSequence))
+			continue
+		}
 		if !ok && entry.Run == "fixture-"+entry.Generation && allowsLegacySeed(entry.Generation, entry.RunSequence) {
 			continue
 		}
 		return indexVerification{sequence: entry.RunSequence, mismatch: true}, nil
 	}
-	var unverified error
+	unverified := unverifiedEntries
 	for _, entry := range index.Retired {
 		if entry.RunSequence <= watermark {
 			continue
 		}
 		run, ok := issued[entry.RunSequence]
 		if ok && run.id == entry.Run && run.target != "" && run.target == entry.Commit {
+			continue
+		}
+		if ok && run.id == entry.Run && run.target == "" && entry.Commit != "" {
+			untargeted = append(untargeted, run.id)
+			unverified = errors.Join(unverified, fmt.Errorf("%s: UNKNOWN: run %s has recorded no target for its retired entry at sequence %d",
+				region, run.id, entry.RunSequence))
 			continue
 		}
 		legacyRetirement := entry.Run == "" && entry.Commit == ""
@@ -207,7 +226,7 @@ func verifyRegionalIndex(ctx context.Context, tx pgx.Tx, chain chainState, regio
 		return indexVerification{sequence: entry.RunSequence, mismatch: true}, nil
 	}
 	if needsSeeds || unverified != nil || index.ConflictingSequences {
-		return indexVerification{needsSeeds: needsSeeds, unverified: unverified}, nil
+		return indexVerification{needsSeeds: needsSeeds, unverified: unverified, untargeted: untargeted}, nil
 	}
 	return indexVerification{sequence: highest}, nil
 }
@@ -258,10 +277,13 @@ func (s *Scheduler) checkSequenceHistory(ctx context.Context, address Chain, obs
 		return unavailable, nil
 	}
 	seedEvidence := make(map[*IndexObservation]*legacySeedEvidence)
+	// sourceTargets holds each run whose source record was read, with the read's problem.
+	sourceTargets := make(map[string]error)
 	for {
 		var chain chainState
 		var incident error
 		var needSeeds []*IndexObservation
+		var needTargets []string
 		unavailable = [2]error{}
 		err := duty.WatchedLeaseTransaction(ctx, s.db, func(tx pgx.Tx) error {
 			if err := lockTenant(ctx, tx, address.Source.Test); err != nil {
@@ -298,6 +320,13 @@ func (s *Scheduler) checkSequenceHistory(ctx context.Context, address Chain, obs
 						return nil
 					}
 					unavailable[i] = errors.Join(unavailable[i], result.unverified)
+					for _, run := range result.untargeted {
+						if problem, read := sourceTargets[run]; read {
+							unavailable[i] = errors.Join(unavailable[i], problem)
+						} else if !slices.Contains(needTargets, run) {
+							needTargets = append(needTargets, run)
+						}
+					}
 					if result.needsSeeds {
 						if legacy == nil {
 							needSeeds = append(needSeeds, index)
@@ -309,7 +338,7 @@ func (s *Scheduler) checkSequenceHistory(ctx context.Context, address Chain, obs
 					}
 				}
 			}
-			if len(needSeeds) != 0 {
+			if len(needSeeds) != 0 || len(needTargets) != 0 {
 				return nil
 			}
 			for _, record := range verified {
@@ -326,8 +355,11 @@ func (s *Scheduler) checkSequenceHistory(ctx context.Context, address Chain, obs
 			s.ports.ObserveFailure(chain.Chain, sequenceHistoryLost)
 			return unavailable, incident
 		}
-		if len(needSeeds) == 0 {
+		if len(needSeeds) == 0 && len(needTargets) == 0 {
 			return unavailable, nil
+		}
+		for _, run := range needTargets {
+			sourceTargets[run] = s.adoptSourceTarget(ctx, run)
 		}
 		for _, index := range needSeeds {
 			if seedEvidence[index] == nil {

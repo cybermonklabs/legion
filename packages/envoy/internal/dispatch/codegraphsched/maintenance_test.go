@@ -158,10 +158,13 @@ func TestUpdateFallbackPreservesTargetAndPredecessor(t *testing.T) {
 					f.push(target)
 					f.tick()
 				}
-				if target == commitC {
-					f.ports.failWrites = [2]bool{true, true}
+				if target == commitA || target == commitB {
+					f.ports.publish(t, f.latest())
+				} else {
+					// Runs 3 to 5 end without an entry, so the issued sequence runs ahead of the
+					// listings; each ends before the next push's run starts (ruling 213 item 1).
+					f.ports.finish(t, f.latest(), skippedBoth())
 				}
-				f.ports.publish(t, f.latest())
 				f.tick()
 			}
 			if tc.outcome == "invariant" {
@@ -220,6 +223,18 @@ func TestUpdateFallbackPreservesTargetAndPredecessor(t *testing.T) {
 			}
 			f.ports.blind[1] = false
 			f.tick()
+			if tc.outage {
+				// The fallback run keeps its target to its end (ruling 213 item 1): its retry
+				// publishes Central, and the next run fetches the tip.
+				f.now = f.now.Add(time.Minute)
+				f.tick()
+				retry := f.latest()
+				if retry.RunID != full.RunID || retry.Attempt != 2 || retry.Target != commitF {
+					t.Fatalf("the fallback run did not retry its own target: %+v", retry)
+				}
+				f.ports.publish(t, retry)
+				f.tick()
+			}
 			if got := f.latest(); got.Kind != KindUpdate || got.Target != commitA || got.RunSequence != 8 || got.Predecessor == update.Predecessor {
 				t.Fatalf("newer push did not continue from the full fallback: %+v", got)
 			}
@@ -245,9 +260,18 @@ func TestUpdateFallbackRetainsVerifiedTargetAndUsesRegionalSequenceFloor(t *test
 				checkSequenceQuarantine(t, f, update.ChainID, 2)
 				return
 			}
-			_, err := f.db.Exec(f.ctx, `update codegraph_attempts set outcome = $2, result = $3 where job_name = $1`,
+			// The durable state of a pass that saved the pending fallback and stopped before its
+			// closure: settleReceipt records the run's target from the Job's result (ruling 213
+			// item 2), then the pending result; the attempt's own request keeps no target.
+			_, err := f.db.Exec(f.ctx, `update codegraph_runs set request = jsonb_set(request, '{Target}', to_jsonb($2::text)) where run_id = $1`,
+				update.RunID, commitB)
+			requireOK(t, err)
+			_, err = f.db.Exec(f.ctx, `update codegraph_attempts set outcome = $2, result = $3 where job_name = $1`,
 				update.Name, "parent-missing", f.ports.results[update.Name])
 			requireOK(t, err)
+			if stored := f.storedRequest(update.Name); stored.Target != "" {
+				t.Fatalf("fixture needs a direct-route first attempt with no target, got %q", stored.Target)
+			}
 			delete(f.ports.jobs, update.Name)
 			delete(f.ports.results, update.Name)
 			f.now = f.now.Add(25 * time.Hour)

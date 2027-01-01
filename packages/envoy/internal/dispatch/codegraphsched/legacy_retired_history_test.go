@@ -96,6 +96,7 @@ func TestLegacyRetiredRegionalHistory(t *testing.T) {
 			}
 
 			ports := &legacyRetiredHistoryPorts{fakePorts: f.ports, retired: retired}
+			wantBuilds := 3
 			if !historicalReceipt {
 				observed, err := ports.ReadState(f.ctx, chain)
 				requireOK(t, err)
@@ -107,6 +108,20 @@ func TestLegacyRetiredRegionalHistory(t *testing.T) {
 					west:    {Result: "ok", Entry: generation, ObservedIndex: observed[0].Index},
 					central: centralResult,
 				}})
+				if !wantHalt {
+					// Run 2 stays open after Central's unresolved publication, and a due mark
+					// leaves it to its end (ruling 213 item 1): its retry finds its commit at West
+					// and a newer entry at Central, which closes the run without a Central receipt.
+					_ = New(f.db, ports, f.clock).Tick(f.ctx)
+					f.now = f.now.Add(time.Minute)
+					_ = New(f.db, ports, f.clock).Tick(f.ctx)
+					retry := f.latest()
+					if retry.RunID != second.RunID || retry.Attempt != 2 || retry.Target != commitB {
+						t.Fatalf("run 2 did not retry its own target: %+v", retry)
+					}
+					f.ports.finish(t, retry, &Result{Buckets: map[string]BucketResult{west: {Result: "skipped"}, central: {Result: "superseded"}}})
+					wantBuilds = 4
+				}
 			}
 			f.push(commitC)
 			scheduler := New(f.db, ports, f.clock)
@@ -131,11 +146,11 @@ func TestLegacyRetiredRegionalHistory(t *testing.T) {
 				return
 			}
 			if !onlyReadReason(tickErr, wantReason) || state == "failing" || reason == "sequence-history-lost" || len(f.ports.failures) != 0 ||
-				watermark(west) != 2 || watermark(central) != wantCentral || issued != 3 || len(builds) != 3 {
+				watermark(west) != 2 || watermark(central) != wantCentral || issued != 3 || len(builds) != wantBuilds {
 				t.Fatalf("legacy Central retirement must leave Central at %d and let West proceed: state=%q reason=%q West=%d Central=%d issued=%d builds=%d alerts=%v error=%v",
 					wantCentral, state, reason, watermark(west), watermark(central), issued, len(builds), f.ports.failures, tickErr)
 			}
-			third := builds[2]
+			third := builds[len(builds)-1]
 			if third.RunSequence != 3 || third.ChainID != chain.ID || third.Target != commitC || third.Kind != KindUpdate || third.Predecessor != generation {
 				t.Fatalf("next Job must update commit C from the verified West publication of run 2: %+v", third)
 			}

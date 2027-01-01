@@ -19,7 +19,9 @@ func TestRegionalIndexVerification(t *testing.T) {
 			f.add(false, engineA)
 			f.tick()
 			first := f.latest()
-			f.ports.finish(t, first, &Result{Outcome: "source"})
+			// The first run ends with no entry before the push, so the push's run starts (a due
+			// mark leaves an open run to its end, ruling 213 item 1).
+			f.ports.finish(t, first, skippedBoth())
 			f.push(commitB)
 			f.tick()
 			second := f.latest()
@@ -455,7 +457,7 @@ func TestRegionalIndexVerificationRecoversExistingSeedFloor(t *testing.T) {
 			case "unauthenticated-seed":
 				f.ports.seedReceipts[1] = map[string]string{}
 			}
-			f.ports.finish(t, first, &Result{Outcome: "source"})
+			f.ports.finish(t, first, skippedBoth())
 			f.push(commitC)
 			err = f.scheduler().Tick(f.ctx)
 			address := Chain{ID: id, Source: first.Source, Engine: first.Engine}

@@ -84,10 +84,9 @@ func (chain chainState) request(kind JobKind) JobRequest {
 func buildKind(kind JobKind) bool  { return kind == KindFull || kind == KindUpdate }
 func buildKey(chain string) string { return "build:" + chain }
 
-const noCurrentBuild = `not exists (
-	select 1 from codegraph_runs r where r.test = c.test and r.work_key = 'build:' || c.chain_id::text and r.state = 'open'
-	and (not exists (select 1 from codegraph_attempts a where a.run_id = r.run_id)
-	     or exists (select 1 from codegraph_attempts a where a.run_id = r.run_id and a.finished_at is null)))`
+// noOpenBuild holds for a chain with no open build run. A run in backoff between attempts is open.
+const noOpenBuild = `not exists (
+	select 1 from codegraph_runs r where r.test = c.test and r.work_key = 'build:' || c.chain_id::text and r.state = 'open')`
 
 const eligibleOpenBuild = `r.test = c.test and r.work_key = 'build:' || c.chain_id::text and r.state = 'open'
 	and r.request->'Source'->>'repo' = s.repo
@@ -241,9 +240,6 @@ func (s *Scheduler) queuedAttempts(ctx context.Context, now time.Time) ([]attemp
 				if !chain.accepts(run.request) {
 					return endRun(ctx, tx, run.id, "superseded", "source or engine changed", now)
 				}
-				if previous > 0 && chain.dueVersion > chain.coveredVersion {
-					return nil
-				}
 			}
 			if run.request.Kind == KindRetire {
 				chain, err := readChain(tx.QueryRow(ctx, selectChains+` where c.test = $1 and c.chain_id = $2`, run.request.Test, run.request.ChainID))
@@ -277,7 +273,14 @@ func (s *Scheduler) queuedAttempts(ctx context.Context, now time.Time) ([]attemp
 	return out, errors.Join(errs...)
 }
 
+// endRun closes an open run. A due mark leaves an open run to finish (ruling 213 item 1), so the
+// close wakes the role (DueChannel) while the run's chain is due, and the next run starts.
 func endRun(ctx context.Context, tx pgx.Tx, runID, state, outcome string, now time.Time) error {
-	_, err := tx.Exec(ctx, `update codegraph_runs set finished_at = $2, state = $3, outcome = $4 where run_id = $1 and state = 'open'`, runID, now, state, outcome)
+	ended, err := tx.Exec(ctx, `update codegraph_runs set finished_at = $2, state = $3, outcome = $4 where run_id = $1 and state = 'open'`, runID, now, state, outcome)
+	if err != nil || ended.RowsAffected() == 0 {
+		return err
+	}
+	_, err = tx.Exec(ctx, `select pg_notify($2, '') from codegraph_runs r join codegraph_chains c on (c.test, c.chain_id) = (r.test, r.chain_id)
+		where r.run_id = $1 and c.due_version > c.covered_version`, runID, DueChannel)
 	return err
 }

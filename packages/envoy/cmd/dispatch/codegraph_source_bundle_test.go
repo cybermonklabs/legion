@@ -315,6 +315,66 @@ esac
 	}
 }
 
+// A run's first bundle fetch takes the default branch at depth one; the commit it gets is the run's
+// target (ruling 213 items 2 and 9), and the bundle holds that commit alone.
+func TestCodegraphSourceFetchOfTheDefaultBranchTakesItsTipAtDepthOne(t *testing.T) {
+	origin := t.TempDir()
+	bundleTestGit(t, origin, "init", "-q", "-b", "main")
+	for _, content := range []string{"parent", "tip"} {
+		if err := os.WriteFile(filepath.Join(origin, "tracked"), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		bundleTestGit(t, origin, "add", "tracked")
+		bundleTestGit(t, origin, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", content)
+	}
+	parent := bundleTestGit(t, origin, "rev-parse", "HEAD~1")
+	tip := bundleTestGit(t, origin, "rev-parse", "HEAD")
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	fixtureURL := (&url.URL{Scheme: "file", Path: origin}).String()
+	script := fmt.Sprintf(`#!/bin/sh
+set -eu
+case " $* " in
+  *' fetch '*)
+    case " $* " in *' --depth=1 '*' https://github.com/example/private refs/heads/main:refs/heads/codegraph-source '*) ;; *) exit 11 ;; esac
+    exec env GIT_ALLOW_PROTOCOL=file %q -c %q "$@";;
+  *)
+    exec %q "$@";;
+esac
+`, git, "url."+fixtureURL+".insteadOf=https://github.com/example/private", git)
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	work := t.TempDir()
+	repository, commit, err := fetchCodegraphSource(t.Context(), work, bundleFixtureRepo, "refs/heads/main", bundleFixtureToken, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if commit != tip {
+		t.Fatalf("the fetch of the default branch found %s, want its tip %s", commit, tip)
+	}
+	if got := bundleTestGit(t, repository, "rev-list", "refs/heads/codegraph-source"); got != tip {
+		t.Fatalf("the fetch holds %q, want the tip %s alone at depth one", got, tip)
+	}
+	if err := exec.CommandContext(t.Context(), git, "-C", repository, "cat-file", "-e", parent).Run(); err == nil {
+		t.Fatalf("the fetch included the parent %s", parent)
+	}
+	bundle, err := bundleCodegraphSource(t.Context(), work, repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := bundleTestGit(t, origin, "bundle", "list-heads", bundle); got != tip+" refs/heads/codegraph-source" {
+		t.Fatalf("bundle advertises %q, want the tip alone", got)
+	}
+	if _, _, err := fetchCodegraphSource(t.Context(), t.TempDir(), bundleFixtureRepo, "refs/heads/main~1", bundleFixtureToken, nil); err == nil {
+		t.Fatal("a fetch of a ref that is not a literal branch ran")
+	}
+}
+
 func bundleTestGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
@@ -457,7 +517,7 @@ func TestCodegraphLegacyBundleKeyIsRefusedWithoutAccessingStorage(t *testing.T) 
 	request := bundleFixtureRequest()
 	request.Bundle = &codegraphsched.SourceBundle{Bucket: bundleFixtureBucket, Object: legacyObject}
 	backend := codegraphBackend{config: cfg}
-	if _, err := backend.PrepareBundle(t.Context(), request); !errors.Is(err, codegraphsched.ErrJobRefused) {
+	if _, err := backend.PrepareBundle(t.Context(), request, nil); !errors.Is(err, codegraphsched.ErrJobRefused) {
 		t.Fatalf("PrepareBundle accepted a legacy object key: %v", err)
 	}
 	if _, err := backend.CreateJob(t.Context(), request, func() error { return nil }); !errors.Is(err, codegraphsched.ErrJobRefused) {
@@ -634,7 +694,7 @@ func TestCodegraphSourceBundleVerifiesTestMarkersBeforeStaging(t *testing.T) {
 	backend := codegraphBackend{config: cfg, store: codegraphbases.Store{Client: bundleFixtureStorage(t, server.URL)}}
 	request := bundleFixtureRequest()
 	request.Bundle = &codegraphsched.SourceBundle{Bucket: bundleFixtureBucket, Object: bundleFixtureObject}
-	if _, err := backend.PrepareBundle(t.Context(), request); err == nil || !strings.Contains(err.Error(), `has role "production"`) {
+	if _, err := backend.PrepareBundle(t.Context(), request, nil); err == nil || !strings.Contains(err.Error(), `has role "production"`) {
 		t.Fatalf("expected test-marker refusal before staging, got %v", err)
 	}
 }

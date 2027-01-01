@@ -58,6 +58,9 @@ type codegraphBackend struct {
 	queueCandidates      map[string]string
 	jobsRead, queueKnown bool
 	queueLate            map[string]bool
+	// readSourceTarget reads a direct-route run's source record; nil fails closed until the
+	// builder's reader (sourcetarget.Read) is linked.
+	readSourceTarget codegraphSourceTargetReader
 }
 
 func (c codegraphConfig) managerConfig(ctx context.Context) (*rest.Config, error) {

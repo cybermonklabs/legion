@@ -253,6 +253,18 @@ type Result struct {
 	KubernetesServiceAccount string                  `json:"kubernetesServiceAccount,omitempty"`
 	GoogleAccount            string                  `json:"googleAccount,omitempty"`
 	Reason                   string                  `json:"reason,omitempty"`
+	// Target is the commit the build Job built: on the direct route, the commit its own fetch of
+	// the default branch found and recorded before it built.
+	Target string `json:"target,omitempty"`
+}
+
+// SourceTarget is the source record a direct-route build Job writes before it builds: the commit
+// its fetch of the default branch found, for the run it names.
+type SourceTarget struct {
+	Commit        string
+	DefaultBranch string
+	RepositoryID  int64
+	Run           string
 }
 
 // Ports keeps repository, object store and Kubernetes access outside the scheduler's transactions.
@@ -277,4 +289,7 @@ type Ports interface {
 	ObserveLag(context.Context, Chain, string, [2]BucketState) error
 	ObserveFailure(Chain, string)
 	ObserveFailures([]ChainFailure)
+	// ReadSourceTarget reads the source record of the request's run. found is false only when no
+	// record exists; a read error or conflicting records is an error.
+	ReadSourceTarget(context.Context, JobRequest) (SourceTarget, bool, error)
 }

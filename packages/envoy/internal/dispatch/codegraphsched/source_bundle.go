@@ -44,11 +44,17 @@ type BundleObject struct {
 	Created    time.Time
 }
 
+// TargetRecorder records the commit a first attempt's bundle fetch of the default branch found as
+// the run's target, and returns the attempt's request sealed with that target and its object.
+type TargetRecorder func(context.Context, string) (JobRequest, error)
+
 // SourceBundles provides the source staging and cleanup operations of the real scheduler.
-// InspectBundle returns zero evidence for proven absence.
+// InspectBundle returns zero evidence for proven absence. PrepareBundle's stage fetches the
+// request's Target; a request with no Target awaits its run's first fetch: the stage fetches the
+// default branch at depth 1 and calls record with the commit it got before it writes the bundle.
 type SourceBundles interface {
 	BundleBucket(JobRequest) string
-	PrepareBundle(context.Context, JobRequest) (func(context.Context) error, error)
+	PrepareBundle(context.Context, JobRequest, TargetRecorder) (func(context.Context) error, error)
 	InspectBundle(context.Context, JobRequest) (BundleEvidence, error)
 	ListBundles(context.Context) ([]BundleObject, error)
 	DeleteBundle(context.Context, SourceBundle, int64) error
@@ -126,11 +132,17 @@ func ValidSourceBundleObject(name string) bool {
 
 // HasUnboundSourceBundle reports whether the object name differs from the sealed inputs.
 func (request JobRequest) HasUnboundSourceBundle() bool {
-	return request.Bundle != nil && (request.Bundle.Object == "" || request.Bundle.Object != SourceBundleObjectName(request))
+	return request.Bundle != nil && !request.awaitsSourceFetch() &&
+		(request.Bundle.Object == "" || request.Bundle.Object != SourceBundleObjectName(request))
 }
 
 func (request *JobRequest) setSourceBundle(bucket string) error {
 	if bucket == "" {
+		return nil
+	}
+	if buildKind(request.Kind) && request.Target == "" {
+		// The run's first fetch names the commit, and with it the object.
+		request.Bundle = &SourceBundle{Bucket: bucket}
 		return nil
 	}
 	object := SourceBundleObjectName(*request)
@@ -255,7 +267,11 @@ func (s *Scheduler) stageBundleIfNeeded(ctx context.Context, attempt *attemptRow
 	if task := s.bundleStage; task != nil && task.name == request.Name {
 		return false, nil
 	}
-	evidence, err := s.sourceBundleEvidence(ctx, request)
+	var evidence BundleEvidence
+	var err error
+	if !request.awaitsSourceFetch() {
+		evidence, err = s.sourceBundleEvidence(ctx, request)
+	}
 	if errors.Is(err, ErrSourceBundleInvalid) {
 		return false, s.settleBundleFailure(ctx, *attempt, err, now, ownsLease)
 	}
@@ -287,7 +303,7 @@ func (s *Scheduler) stageBundleIfNeeded(ctx context.Context, attempt *attemptRow
 	if err := ownsLease(); err != nil {
 		return false, err
 	}
-	stage, err := s.bundles.PrepareBundle(ctx, request)
+	stage, err := s.bundles.PrepareBundle(ctx, request, s.targetRecorder(request))
 	if err != nil {
 		return false, s.settleBundleFailure(ctx, *attempt, err, now, ownsLease)
 	}

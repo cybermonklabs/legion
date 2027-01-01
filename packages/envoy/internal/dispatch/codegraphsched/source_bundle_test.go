@@ -124,6 +124,8 @@ type fakeSourceBundles struct {
 	beforeDelete  func(SourceBundle, int64)
 	writeOnError  bool
 	lists         int
+	// fetched holds each tip a first attempt's fetch of the default branch found.
+	fetched []string
 }
 
 func (b *fakeSourceBundles) BundleBucket(request JobRequest) string {
@@ -133,7 +135,7 @@ func (b *fakeSourceBundles) BundleBucket(request JobRequest) string {
 	return ""
 }
 
-func (b *fakeSourceBundles) PrepareBundle(ctx context.Context, request JobRequest) (func(context.Context) error, error) {
+func (b *fakeSourceBundles) PrepareBundle(ctx context.Context, request JobRequest, record TargetRecorder) (func(context.Context) error, error) {
 	t := b.fixture.t
 	t.Helper()
 	var stored JobRequest
@@ -142,20 +144,41 @@ func (b *fakeSourceBundles) PrepareBundle(ctx context.Context, request JobReques
 		t.Errorf("read committed staging request: %v", err)
 		return nil, err
 	}
+	fetching := request.Target == ""
 	want := SourceBundle{Bucket: fixtureSourceBucket, Object: SourceBundleObjectName(stored)}
-	if want.Object == "" || request.Bundle == nil || stored.Bundle == nil || *request.Bundle != want || *stored.Bundle != want || created != nil || finished != nil || stored.Target != request.Target || stored.ExpectedCluster != request.ExpectedCluster {
+	if fetching != (want.Object == "") || request.Bundle == nil || stored.Bundle == nil || *request.Bundle != want || *stored.Bundle != want || created != nil || finished != nil || stored.Target != request.Target || stored.ExpectedCluster != request.ExpectedCluster {
 		err := fmt.Errorf("staging lacks an open, committed and pinned request: given=%+v stored=%+v bundle=%v created=%v finished=%v", request, stored, stored.Bundle, created, finished)
 		t.Error(err)
 		return nil, err
 	}
+	tip := b.fixture.ports.head
 	return func(ctx context.Context) error {
 		b.mu.Lock()
+		index := len(b.staged)
 		b.staged = append(b.staged, request)
 		b.mu.Unlock()
 		if b.beforeStage != nil {
 			if err := b.beforeStage(ctx); err != nil {
 				return err
 			}
+		}
+		if fetching {
+			b.mu.Lock()
+			b.fetched = append(b.fetched, tip)
+			b.mu.Unlock()
+			sealed, err := record(ctx, tip)
+			if err != nil {
+				return err
+			}
+			var target string
+			if err := b.fixture.db.QueryRow(ctx, `select coalesce(request->>'Target', '') from codegraph_runs where run_id = $1`, request.RunID).Scan(&target); err != nil || target != tip || sealed.Target != tip || sealed.Bundle == nil {
+				t.Errorf("the bundle would be written before the run records the fetched tip %s: run target %q, sealed %+v, error %v", tip, target, sealed, err)
+				return errors.New("target not recorded")
+			}
+			want = *sealed.Bundle
+			b.mu.Lock()
+			b.staged[index] = sealed
+			b.mu.Unlock()
 		}
 		if b.stageErr == nil || b.writeOnError {
 			b.mu.Lock()
@@ -316,7 +339,9 @@ func TestSourceBundleAttemptStagesAfterCommitAndRecoversTheSamePinnedProbe(t *te
 	}
 }
 
-func TestSourceBundleFailureDefersBuildAndLetsNewPushSupersedeIt(t *testing.T) {
+// A staging failure defers the build; a push while it waits marks the chain due again and nothing
+// else (ruling 213 item 1): the retry builds the run's recorded target, and the next run fetches the tip.
+func TestSourceBundleFailureDefersBuildAndANewPushWaitsForItsRetry(t *testing.T) {
 	f := setup(t)
 	f.add(true, engineA)
 	refused := errors.New("source storage refused the bundle upload")
@@ -325,7 +350,8 @@ func TestSourceBundleFailureDefersBuildAndLetsNewPushSupersedeIt(t *testing.T) {
 	t.Cleanup(f.scheduler().StopBundleStage)
 	f.tick()
 	awaitSourceBundleSignal(t, f.scheduler().BundleStageDone())
-	jobName := onlyStagedSourceBundle(t, bundles).Name
+	first := onlyStagedSourceBundle(t, bundles)
+	jobName := first.Name
 	assertSourceBundleUnsubmitted(t, f, jobName)
 	if err := f.scheduler().Tick(f.ctx); !errors.Is(err, refused) {
 		t.Fatalf("staging error was lost: %v", err)
@@ -347,10 +373,23 @@ func TestSourceBundleFailureDefersBuildAndLetsNewPushSupersedeIt(t *testing.T) {
 	bundles.stageErr = nil
 	f.push(commitB)
 	f.tick()
+	if f.runState(jobName) != "open" || len(bundles.stagedRequests()) != 1 || len(f.ports.builds()) != 0 {
+		t.Fatalf("a new push replaced the waiting run: state=%s stages=%d builds=%d", f.runState(jobName), len(bundles.stagedRequests()), len(f.ports.builds()))
+	}
+	f.now = f.now.Add(30 * time.Second)
+	f.tick()
 	awaitSourceBundleSignal(t, f.scheduler().BundleStageDone())
 	f.tick()
-	if next := f.latest(); f.runState(jobName) != "superseded" || next.Target != commitB || next.Name == jobName {
-		t.Fatalf("new push did not replace the waiting attempt: old=%s next=%+v", f.runState(jobName), next)
+	retry := f.latest()
+	if retry.RunID != first.RunID || retry.Attempt != 2 || retry.Target != commitA || len(bundles.fetched) != 1 {
+		t.Fatalf("the waiting run's retry did not build its recorded target: %+v, branch fetches %v", retry, bundles.fetched)
+	}
+	f.ports.publish(t, retry)
+	f.tick()
+	awaitSourceBundleSignal(t, f.scheduler().BundleStageDone())
+	f.tick()
+	if next := f.latest(); next.RunID == first.RunID || next.Target != commitB || len(bundles.fetched) != 2 || bundles.fetched[1] != commitB {
+		t.Fatalf("the next run did not fetch the tip after the waiting run ended: %+v, branch fetches %v", next, bundles.fetched)
 	}
 }
 

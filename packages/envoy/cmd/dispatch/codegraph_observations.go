@@ -382,6 +382,13 @@ func (b *codegraphBackend) receiptObservationBuckets(ctx context.Context, reques
 }
 
 func (b *codegraphBackend) RunResult(ctx context.Context, request codegraphsched.JobRequest) (*codegraphsched.Result, error) {
+	// A direct-route first attempt sends no commit: its Job's source record names the commit its
+	// fetch found, and its receipts are verified against that commit (ruling 213 item 2).
+	sealed := request.Target
+	request, err := b.recordedCodegraphTarget(ctx, request)
+	if err != nil {
+		return nil, err
+	}
 	buckets, err := b.receiptObservationBuckets(ctx, request)
 	if err != nil {
 		return nil, err
@@ -425,6 +432,9 @@ func (b *codegraphBackend) RunResult(ctx context.Context, request codegraphsched
 	result := &codegraphsched.Result{
 		Buckets:  make(map[string]codegraphsched.BucketResult, len(codegraphRegions)),
 		Receipts: make(map[string]int64),
+	}
+	if sealed == "" {
+		result.Target = request.Target
 	}
 	for pod := range pods {
 		if !conflicts[pod] {

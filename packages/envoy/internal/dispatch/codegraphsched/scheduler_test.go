@@ -68,6 +68,29 @@ type fakePorts struct {
 	omitListedJob     string
 	afterList         func()
 	beforeCreate      func(JobRequest)
+	// sent holds each build request as the scheduler sent it; created holds the Job's view, whose
+	// Target is the commit the Job's own fetch found on the direct route.
+	sent          []JobRequest
+	sourceTargets map[string]SourceTarget
+}
+
+// fetchSourceTarget plays the direct-route builder Job: it fetches the default branch and
+// records the tip it found once per run, before it builds; a later Job of the run keeps it.
+func (f *fakePorts) fetchSourceTarget(request JobRequest) string {
+	if f.sourceTargets == nil {
+		f.sourceTargets = make(map[string]SourceTarget)
+	}
+	record, found := f.sourceTargets[request.RunID]
+	if !found {
+		record = SourceTarget{Commit: f.head, DefaultBranch: request.Source.DefaultBranch, RepositoryID: request.Source.RepositoryID, Run: request.RunID}
+		f.sourceTargets[request.RunID] = record
+	}
+	return record.Commit
+}
+
+func (f *fakePorts) ReadSourceTarget(_ context.Context, request JobRequest) (SourceTarget, bool, error) {
+	record, found := f.sourceTargets[request.RunID]
+	return record, found, nil
 }
 
 func (f *fakePorts) Head(_ context.Context, _ Source) (string, error) {
@@ -217,6 +240,12 @@ func (f *fakePorts) CreateJob(ctx context.Context, request JobRequest, ownsLease
 	}
 	if _, exists := f.jobs[request.Name]; exists {
 		return f.AdoptJob(ctx, request, ownsLease)
+	}
+	if buildKind(request.Kind) {
+		f.sent = append(f.sent, request)
+		if request.Bundle == nil && request.Target == "" {
+			request.Target = f.fetchSourceTarget(request)
+		}
 	}
 	f.created = append(f.created, request)
 	job := Job{UID: request.Name + "-uid"}
@@ -517,6 +546,13 @@ func (f *fakePorts) RunResult(ctx context.Context, job JobRequest) (*Result, err
 		return nil, errors.New("bucket result read did not finish")
 	}
 	if result == nil || job.Kind != KindInitializeIndex {
+		if result != nil && buildKind(job.Kind) && job.Target == "" {
+			if record, found := f.sourceTargets[job.RunID]; found {
+				copied := *result
+				copied.Target = record.Commit
+				return &copied, nil
+			}
+		}
 		return result, nil
 	}
 	state, _ := f.ReadState(ctx, Chain{ID: job.ChainID, Source: job.Source, Engine: job.Engine})
@@ -641,13 +677,14 @@ type fixture struct {
 func setup(t *testing.T) *fixture {
 	t.Helper()
 	f := &fixture{t: t, ctx: t.Context(), db: storetest.Open(t).Pool, now: time.Unix(1000000, 0).UTC(), ports: &fakePorts{
-		head:         commitA,
-		jobs:         make(map[string]Job),
-		results:      make(map[string]*Result),
-		indexes:      make(map[string]*[2][]Entry),
-		withdrawn:    make(map[string]*[2][]string),
-		missing:      make(map[string]bool),
-		builderImage: "builder:v1",
+		head:          commitA,
+		jobs:          make(map[string]Job),
+		results:       make(map[string]*Result),
+		indexes:       make(map[string]*[2][]Entry),
+		withdrawn:     make(map[string]*[2][]string),
+		missing:       make(map[string]bool),
+		sourceTargets: make(map[string]SourceTarget),
+		builderImage:  "builder:v1",
 	}}
 	f.admin = NewAdmin(f.db, f.clock)
 	f.restart()
@@ -862,11 +899,11 @@ func TestC_R4ChainsPushRepairAndRegionalFailure(t *testing.T) {
 	f.now = f.now.Add(30 * time.Second)
 	f.tick()
 	current := f.latestPair(commitB, 2)
-	f.ports.failWrites[1] = true
 	f.push(commitC)
 	for _, job := range current {
 		f.ports.publish(t, job)
 	}
+	f.ports.failWrites[1] = true
 	f.tick()
 	current = f.latestPair(commitC, 3)
 	for _, job := range current {
@@ -878,11 +915,22 @@ func TestC_R4ChainsPushRepairAndRegionalFailure(t *testing.T) {
 	f.ports.failWrites[1] = false
 	f.push(commitD)
 	f.tick()
+	// The push marks the chains due again, and nothing else (ruling 213 item 1): the open runs
+	// keep their target, commit C, to their end, and the next runs fetch the tip, commit D.
 	for _, job := range current {
-		if got := f.runState(job.Name); got != "superseded" {
-			t.Fatalf("run state = %s, want superseded", got)
+		if got := f.runState(job.Name); got != "open" {
+			t.Fatalf("run state = %s, want the open run kept", got)
 		}
 	}
+	f.now = f.now.Add(time.Minute)
+	f.tick()
+	for _, job := range f.latestPair(commitC, 3) {
+		if job.Attempt != 2 {
+			t.Fatalf("the open run of commit C did not retry its own target: %+v", job)
+		}
+		f.ports.publish(t, job)
+	}
+	f.tick()
 	for _, job := range f.latestPair(commitD, 4) {
 		f.ports.publish(t, job)
 	}
@@ -906,8 +954,21 @@ func TestC_R4ChainsPushRepairAndRegionalFailure(t *testing.T) {
 	}
 	f.ports.blind[1] = true
 	f.ports.indexReadErrors[1] = errors.New("Central index read denied")
-	f.ports.failWrites[0] = false
 	f.push(commitF)
+	// The open runs of commit E build E to the end of their retry budget while West refuses
+	// writes and Central is unreadable; their end starts the runs that fetch the tip, commit F.
+	for attempt := 2; attempt <= len(retryWait)+1; attempt++ {
+		_ = f.scheduler().Tick(f.ctx) // settles the last attempt into its backoff
+		f.now = f.now.Add(retryWait[attempt-2])
+		_ = f.scheduler().Tick(f.ctx)
+		for _, job := range f.latestPair(commitE, 5) {
+			if job.Attempt != attempt {
+				t.Fatalf("the open run of commit E did not retry its own target: %+v", job)
+			}
+			f.ports.publish(t, job)
+		}
+	}
+	f.ports.failWrites[0] = false
 	before := len(f.ports.builds())
 	for range 2 {
 		tickErr := f.scheduler().Tick(f.ctx)
@@ -991,7 +1052,7 @@ func TestC_R4ChainsPushRepairAndRegionalFailure(t *testing.T) {
 	}
 }
 
-func TestPushDuringHeadReadSurvivesAndMatchesExactBranch(t *testing.T) {
+func TestPushMarksOnlyTheExactDefaultBranch(t *testing.T) {
 	f := setup(t)
 	f.add(false, engineA)
 	// The repository ID names the source, so only the branch must match exactly; a push under
@@ -1004,17 +1065,7 @@ func TestPushDuringHeadReadSurvivesAndMatchesExactBranch(t *testing.T) {
 			t.Fatalf("push for %+v marked %d chains", other, count)
 		}
 	}
-	f.ports.onHead = func() { f.push(commitB) }
-	f.tick()
-	job := f.latest()
-	if job.Target != commitA {
-		t.Fatalf("first target = %s", job.Target)
-	}
-	f.ports.publish(t, job)
-	f.tick()
-	if got := f.latest(); got.Target != commitB || got.RunSequence != 2 {
-		t.Fatalf("push read race dropped next run: %+v", got)
-	}
+	f.push(commitB) // the control: the exact branch marks the chain
 }
 
 func TestCodeGraphTenantsAndStableSourceKeys(t *testing.T) {
@@ -1290,7 +1341,10 @@ func TestInitializerSettlementPreventsReinitializationBeforeFirstAllocation(t *t
 	}
 	f.ports.indexMissing[1] = false
 	f.ports.finish(t, initializers[0], regionalSuccess())
-	f.ports.onHead = func() { f.ports.indexMissing[1] = true }
+	// The initializer settles in a timed pass, which starts no run; the Central index is lost
+	// before the wake pass reads the indexes for the first allocation.
+	requireOK(t, f.scheduler().ReconcileOwned(f.ctx, nil))
+	f.ports.indexMissing[1] = true
 	err := f.scheduler().Tick(f.ctx)
 	if got := f.runState(initializers[0].Name); got != "done" {
 		t.Fatalf("verified initializer did not settle: state=%s", got)
@@ -1333,7 +1387,8 @@ func TestInitializerProofStaysWithItsRepositoryPath(t *testing.T) {
 			f.ports.indexMissing[1] = false
 			f.ports.finish(t, initializers[0], regionalSuccess())
 			if name != "rename-before-settlement" {
-				f.ports.onHead = func() { f.ports.indexMissing[1] = true }
+				requireOK(t, f.scheduler().ReconcileOwned(f.ctx, nil))
+				f.ports.indexMissing[1] = true
 				err := f.scheduler().Tick(f.ctx)
 				if err == nil || !strings.Contains(err.Error(), "UNKNOWN") || f.runState(initializers[0].Name) != "done" {
 					t.Fatalf("settlement before rename did not leave a proven initializer with pending first allocation: %v", err)
@@ -1598,7 +1653,7 @@ func TestInitializedChainRefusesAMissingIndex(t *testing.T) {
 	f.ports.publish(t, first)
 	f.tick()
 	f.push(commitB)
-	f.ports.onHead = func() { f.ports.indexMissing[1] = true }
+	f.ports.indexMissing[1] = true
 	err := f.scheduler().Tick(f.ctx)
 	if buildCount := len(f.ports.builds()); buildCount != 1 {
 		t.Fatalf("initialized chain allocated another build with an absent index: %d builds", buildCount)

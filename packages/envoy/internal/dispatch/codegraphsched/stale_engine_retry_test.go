@@ -5,17 +5,16 @@ import (
 	"time"
 )
 
-func TestSameTargetBuildCoverageRequiresCurrentEngineVersion(t *testing.T) {
+// A due mark while a run is in backoff marks the chain due again and nothing else (ruling 213 item
+// 1). An open run of the current engine version retries its recorded target to its end; a run of a
+// retried engine version ends at its retry. Each end wakes the role, and the next run fetches the tip.
+func TestADueMarkLeavesTheOpenRunAndAStaleEngineRunEndsAtItsRetry(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		engineVersion int64
-		sequence      int64
-		attempt       int
-		oldState      string
-		runs          int64
 	}{
-		{name: "same-engine-version", engineVersion: 1, sequence: 2, attempt: 2, oldState: "open", runs: 2},
-		{name: "retried-engine-version", engineVersion: 2, sequence: 3, attempt: 1, oldState: "superseded", runs: 3},
+		{name: "same-engine-version", engineVersion: 1},
+		{name: "retried-engine-version", engineVersion: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t)
@@ -37,17 +36,11 @@ func TestSameTargetBuildCoverageRequiresCurrentEngineVersion(t *testing.T) {
 			f.tick()
 
 			var retryAt time.Time
-			var oldState, outcome string
-			var finished bool
-			var attempts int64
-			requireOK(t, f.db.QueryRow(f.ctx, `select r.state, r.next_attempt_at, a.outcome, a.finished_at is not null,
-				(select count(*) from codegraph_attempts other where other.run_id = r.run_id)
-				from codegraph_runs r join codegraph_attempts a using (run_id)
-				where r.test and r.run_id = $1 and a.job_name = $2`, old.RunID, old.Name).
-				Scan(&oldState, &retryAt, &outcome, &finished, &attempts))
-			if oldState != "open" || outcome != "source" || !finished || attempts != 1 || !retryAt.After(f.now) {
-				t.Fatalf("fixture needs an open run in backoff after a closed attempt: state=%s outcome=%s finished=%t attempts=%d retry_at=%v now=%v",
-					oldState, outcome, finished, attempts, retryAt, f.now)
+			var oldState string
+			requireOK(t, f.db.QueryRow(f.ctx, `select state, next_attempt_at from codegraph_runs where test and run_id = $1`, old.RunID).Scan(&oldState, &retryAt))
+			if oldState != "open" || !retryAt.After(f.now) || f.runTarget(old.Name) != commitB {
+				t.Fatalf("fixture needs an open run in backoff with its recorded target: state=%s retry_at=%v now=%v target=%q",
+					oldState, retryAt, f.now, f.runTarget(old.Name))
 			}
 
 			if tc.engineVersion == 2 {
@@ -84,63 +77,54 @@ func TestSameTargetBuildCoverageRequiresCurrentEngineVersion(t *testing.T) {
 					Scan(&row.due, &row.covered, &row.sequence, &row.engineVersion, &row.runs))
 				return row
 			}
-			if got := readCoverage(); got != (coverage{due: 3, covered: 2, sequence: 2, engineVersion: tc.engineVersion, runs: 2}) {
-				t.Fatalf("fixture needs one uncovered build request at the fixed target: %+v", got)
+			due := coverage{due: 3, covered: 2, sequence: 2, engineVersion: tc.engineVersion, runs: 2}
+			if got := readCoverage(); got != due {
+				t.Fatalf("fixture needs one due mark over the open run: %+v", got)
 			}
 
 			var creates []JobRequest
 			checkManifest := f.ports.beforeCreate
 			f.ports.beforeCreate = func(request JobRequest) {
 				checkManifest(request)
-				if buildKind(request.Kind) && (request.ChainID == old.ChainID || request.Source.RepositoryID == testRepositoryID) {
+				if buildKind(request.Kind) && request.ChainID == old.ChainID {
 					creates = append(creates, request)
 				}
 			}
-			if tc.engineVersion == 1 {
-				f.tick()
-				row := readCoverage()
-				if row != (coverage{due: 3, covered: 3, sequence: 2, engineVersion: 1, runs: 2}) || len(creates) != 0 || f.runState(old.Name) != "open" {
-					t.Fatalf("eligible same-target run must cover the request and stay in backoff: coverage=%+v creates=%d old_run=%s",
-						row, len(creates), f.runState(old.Name))
-				}
+			f.tick()
+			if got := readCoverage(); got != due || len(creates) != 0 || f.runState(old.Name) != "open" {
+				t.Fatalf("a due mark replaced the open run: coverage=%+v creates=%d old_run=%s", got, len(creates), f.runState(old.Name))
 			}
 
 			f.now = retryAt.Add(time.Second)
 			f.tick()
-			row, oldState := readCoverage(), f.runState(old.Name)
-			if len(creates) != 1 {
-				t.Fatalf("expected one build create for engine version %d: got %d (due=%d covered=%d last_sequence=%d old_run=%s)",
-					tc.engineVersion, len(creates), row.due, row.covered, row.sequence, oldState)
+			if tc.engineVersion == 1 {
+				if len(creates) != 1 || creates[0].RunID != old.RunID || creates[0].Attempt != 2 || creates[0].Target != commitB ||
+					creates[0].Kind != old.Kind || creates[0].Predecessor != old.Predecessor {
+					t.Fatalf("the open run did not retry its recorded target: %+v", creates)
+				}
+				if got := readCoverage(); got != due || f.runState(old.Name) != "open" {
+					t.Fatalf("the retry changed the chain's coverage: %+v old_run=%s", got, f.runState(old.Name))
+				}
+				f.ports.publish(t, f.latest())
+			} else if len(creates) != 0 || f.runState(old.Name) != "superseded" {
+				t.Fatalf("a run of the retried engine's old version retried: creates=%+v old_run=%s", creates, f.runState(old.Name))
 			}
-			next := creates[0]
-			if next.ChainID != old.ChainID || next.Source != source || !next.Test || next.Engine.Hash != engineA || next.Engine.Version != tc.engineVersion ||
-				next.Target != commitB || next.RunSequence != tc.sequence || next.Attempt != tc.attempt || next.Name == "" || next.Name == old.Name || next.RunID == "" ||
-				(next.RunID == old.RunID) != (tc.engineVersion == 1) {
-				t.Fatalf("unexpected build identity after backoff: %+v", next)
-			}
-			if tc.engineVersion == 1 && (next.Kind != old.Kind || next.Predecessor != old.Predecessor) {
-				t.Fatalf("same-version retry changed the build kind or predecessor: %+v", next)
-			}
-			want := coverage{due: 3, covered: 3, sequence: tc.sequence, engineVersion: tc.engineVersion, runs: tc.runs}
-			if row != want || oldState != tc.oldState {
-				t.Fatalf("unexpected persisted coverage after backoff: got %+v and old_run=%s, want %+v and old_run=%s", row, oldState, want, tc.oldState)
-			}
-
-			var stored JobRequest
-			var sequence int64
-			var created bool
-			requireOK(t, f.db.QueryRow(f.ctx, `select r.request, r.run_sequence, a.job_created_at is not null
-				from codegraph_runs r join codegraph_attempts a using (run_id)
-				where r.test and r.chain_id = $1 and r.run_id = $2 and r.state = 'open'
-				and a.job_name = $3 and a.attempt_number = $4 and a.finished_at is null`, old.ChainID, next.RunID, next.Name, tc.attempt).
-				Scan(&stored, &sequence, &created))
-			if stored.Source != source || stored.ChainID != old.ChainID || stored.Target != commitB || stored.Engine.Hash != engineA ||
-				stored.Engine.Version != tc.engineVersion || stored.RunSequence != tc.sequence || sequence != tc.sequence || !created {
-				t.Fatalf("unexpected stored run or missing create mark: request=%+v sequence=%d created=%t", stored, sequence, created)
-			}
-
 			f.tick()
-			if got := readCoverage(); len(creates) != 1 || got != want {
+			if tc.engineVersion == 1 && f.runState(old.Name) != "done" {
+				t.Fatalf("the open run did not close after its retry: %s", f.runState(old.Name))
+			}
+			next := creates[len(creates)-1]
+			if next.ChainID != old.ChainID || next.RunID == old.RunID || next.Attempt != 1 || next.Target != "" || next.RunSequence != 3 ||
+				next.Engine.Version != tc.engineVersion || next.Source != source {
+				t.Fatalf("the next run did not start after the open run ended and fetch the tip again: %+v", next)
+			}
+			want := coverage{due: 3, covered: 3, sequence: 3, engineVersion: tc.engineVersion, runs: 3}
+			if got := readCoverage(); got != want {
+				t.Fatalf("coverage after the next run started: got %+v, want %+v", got, want)
+			}
+			count := len(creates)
+			f.tick()
+			if got := readCoverage(); len(creates) != count || got != want {
 				t.Fatalf("repeated tick changed coverage or repeated a build create: coverage=%+v creates=%d", got, len(creates))
 			}
 		})

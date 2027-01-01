@@ -38,12 +38,14 @@ func TestReceiptReconcilePersistsRegionalEvidenceAcrossRestarts(t *testing.T) {
 	f.tick()
 	job := f.latest()
 	const object = "gs://proof-test-west/runs/v1/github.com/example/source/repositories/2617/engine/job/pod.json"
+	// A direct-route Job's result names the commit its own fetch found (job.Target, the Job's view).
 	result := &Result{
 		Receipts: map[string]int64{object: 17},
 		Buckets: map[string]BucketResult{
 			"us-west1":    {Result: "ok", Entry: "39f5d31e-c451-4505-9db8-94d3638ecd2e", Receipt: object},
 			"us-central1": {Result: "unresolved"},
 		},
+		Target: job.Target,
 	}
 	f.ports.finish(t, job, result)
 	stopped := errors.New("lease changed before receipt closure")
