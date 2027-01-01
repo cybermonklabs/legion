@@ -58,6 +58,7 @@ go_test(
         "gh_kept_test.go",
         "gh_test.go",
         "install_fork_test.go",
+        "install_fresh_linux_test.go",
         "install_scratch_test.go",
         "install_test.go",
         "leakguard_test.go",
