@@ -1570,6 +1570,9 @@ func TestAReturningSessionIsToldWhatItWasOwedBeforeItsRelayStartedAndNotThatRela
 			if named := rig.reported(t, rig.sessionID, *answer.key); !slices.Contains(named, lost.Key()) {
 				t.Fatalf("the notice %+v that the answer tells names %+v, want the message at %d that %s was owed before its relay started", *answer.key, named, lost.Sequence, rig.sessionID)
 			}
+			if !row.framed {
+				rig.requireNoLoss(t, "at the confirmation of the one notice", expiryReturn{confirmed: answer.key})
+			}
 		})
 	}
 }
