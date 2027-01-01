@@ -65,9 +65,9 @@ func TestAPinnedReadOfABlockHiddenFromTheReaderAnswersWhatNobodyHolds(t *testing
 	defer tx.Rollback(ctx)
 	madeAt := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
 	if err := graphseedtest.SeedAuthorOnly(ctx, tx,
-		graphstore.Node{Kind: "block", ID: refKey + "#gone", Supertag: "block", State: graphstore.StateGone,
+		graphstore.Node{Type: graphstore.TypeBlock, ID: refKey + "#gone", State: graphstore.StateGone,
 			MadeAt: madeAt, MadeBy: author, SourceEvent: graphstore.NoEvent},
-		graphstore.Node{Kind: "block", ID: refKey + "#private", Supertag: "block", State: graphstore.StateLive,
+		graphstore.Node{Type: graphstore.TypeBlock, ID: refKey + "#private", State: graphstore.StateLive,
 			MadeAt: madeAt, MadeBy: author, SourceEvent: graphstore.NoEvent},
 	); err != nil {
 		t.Fatalf("write the private nodes: %v", err)

@@ -272,7 +272,7 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 				}
 			}
 			noticeCtx := legionkit.TaskDependencyContext(ctx, writer.CallerProject)
-			notices, err := legionkit.AppendTaskDependentNotices(noticeCtx, tx, s.Deps.Events, key, returned.noticeBasis)
+			notices, err := legionkit.AppendTaskDependentNotices(noticeCtx, tx, s.Deps.Events, key, legionkit.TaskWorkflowActor.After(writer.Actor), returned.noticeBasis)
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
 				return

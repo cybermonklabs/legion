@@ -142,6 +142,9 @@ type RowSecurityParent struct {
 // NobodyWhen adds NobodyTarget in the same way. It is for a row that holds words of an item that is not found: they can
 // be from a message between other people. Once the item is there, the marker is a wrong key.
 //
+// ClosedUnplaced says that a row which nobody can place takes the NobodyTarget, where a row of another table stays without
+// second projects: one that copies a closed row, and one of a run that noted no sources.
+//
 // EveryProjectStops says why a table that takes targets from this one need not hold a '*' of it above a source that is
 // not filled. Such a table then keeps the stamp that it has without the marker.
 //
@@ -289,6 +292,7 @@ type RowSecurityTable struct {
 	EachTarget                      bool
 	EveryProjectWhen                string
 	NobodyWhen                      string
+	ClosedUnplaced                  bool
 	EveryProjectStops               string
 	SourceRule                      bool
 	SourceRuleWhen, WordsUnreadWhen string
@@ -1066,7 +1070,7 @@ var RowSecurityClasses = RowSecurityList{
 	"request_invocations":                  {Class: RowSecurityServer, Holds: "the id that a person's client gave a command, and a digest of its input", Requests: true},
 	"request_key_steps":                    {Class: RowSecurityServer, Holds: "the rows that a keyed request wrote", Requests: true, KeyOrder: []string{"login", "idempotency_key", "id"}, LockOrder: 1700},
 	"request_keys":                         {Class: RowSecurityServer, Holds: "a request's path, and its answer's bytes", Requests: true},
-	"route_roster_session_projects":        {Class: RowSecurityServer, Holds: "the projects of each session, until the table is dropped", Requests: true},
+	"route_roster_session_projects":        {Class: RowSecurityServer, Holds: "the projects that the listener named for each session: nothing reads them, and the next release drops the table"},
 	"row_security_switch":                  {Class: RowSecurityServer, Holds: "whether requests run under the row policies", Requests: true, Surface: "content", Activated: true},
 	"search_coverage_counts":               {Class: RowSecurityServer, Holds: "totals over every project", Requests: true},
 	"search_coverage_deltas":               {Class: RowSecurityServer, Holds: "changes to the totals over every project", Requests: true},
@@ -1095,8 +1099,8 @@ var RowSecurityClasses = RowSecurityList{
 	"server_process_session_recording":     {Class: RowSecurityServer, Holds: "a server process, and whether it records who uses a session"},
 	"session_history_complete":             {Class: RowSecurityServer, Holds: "from when the record of every session's use is complete", Surface: "content", Activated: true},
 	"session_moves":                        {Class: RowSecurityServer, Holds: "a session, its person and its Sandbox"},
-	"session_projects":                     {Class: RowSecurityServer, Holds: "a session and a project it wrote in, until the table is dropped", Requests: true},
-	"session_reached_projects":             {Class: RowSecurityServer, Holds: "a session and a project it read, until the table is dropped", Requests: true},
+	"session_projects":                     {Class: RowSecurityServer, Holds: "a session and a project it wrote in"},
+	"session_reached_projects":             {Class: RowSecurityServer, Holds: "a session and a project it read"},
 	"session_tuple_marks":                  {Class: RowSecurityServer, Holds: "the session whose tuple keys need a walk, and the committed index cursor", Requests: false, Owes: true, KeyOrder: []string{"session_id"}, LockOrder: 150},
 	"task_progress_owed":                   {Class: RowSecurityServer, Holds: "an issue whose progress a worker owes a count", Requests: true},
 	"task_run_starts_fill_unreadable":      {Class: RowSecurityServer, Holds: "a document version whose text or tasks an earlier release's fill of task run starts could not read, with the class of the error", Surface: "content"},

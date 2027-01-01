@@ -173,6 +173,36 @@ func TestAnOperatorHearsWithinTenSeconds(t *testing.T) {
 	requireAskAgain(t, testwait.Receive(t, "the answer", heard))
 }
 
+func TestACallThatFindsNoPlaceHearsWithinTenSeconds(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ verb, subject, replies, request string }{
+		{"set_place", native.CatchupOperatorSetPlaceSubject, natsgrant.CatchupOperatorInbox + ".", `{"request_id":"%s","session":"ses_c"}`},
+		{"move_end", native.CatchupMoveEndPrefix + benchSession, natsgrant.CatchupSessionMoveInbox + ".", `{"request_id":"%s","move":7}`},
+	} {
+		t.Run(row.verb, func(t *testing.T) {
+			t.Parallel()
+			b := startBench(t, benchWith{calls: answersTheOperator()})
+			defer b.service.FillCalls(row.verb)()
+			answers := make(chan *natsgo.Msg, 2)
+			_, err := b.conn.ChanSubscribe(row.replies+">", answers)
+			require.NoError(t, err)
+			until := b.clock.Now().Add(callLimit)
+			for range 2 {
+				id := benchID()
+				require.NoError(t, b.conn.PublishMsg(&natsgo.Msg{Subject: row.subject, Reply: row.replies + id, Data: fmt.Appendf(nil, row.request, id)}))
+			}
+			b.clock.AwaitArmedCountAt(t, "the limit of each call", until, 2)
+			b.clock.Advance(callLimit)
+			for range 2 {
+				var answer struct{ Refusal struct{ Code string } }
+				require.NoError(t, json.Unmarshal(testwait.Receive(t, "the answer", answers).Data, &answer))
+				require.Equal(t, native.SessionCallRefusalUnavailable, answer.Refusal.Code)
+			}
+			require.Zero(t, b.calls.asked.Load())
+		})
+	}
+}
+
 func TestAReportHearsOfEachProgram(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
