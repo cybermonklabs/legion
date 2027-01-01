@@ -106,7 +106,7 @@ func TestEachFinalRouteSaysWhatJudgesTheOwnerInItsQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	faults, err := finalOwnerFaults(statedV2Routes(), final, judgedOwnerFilters)
+	faults, err := finalOwnerFaults(statedV2Routes(), final, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
