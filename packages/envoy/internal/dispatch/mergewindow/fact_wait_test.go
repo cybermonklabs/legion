@@ -275,7 +275,9 @@ func TestRepositoryReadGapPublishesActionRequiredUntilRecovery(t *testing.T) {
 			r.h.Clock.Set(time.Now().UTC().Truncate(time.Microsecond))
 			if tc.neverRead {
 				// The first read turns the check public, so it owes every open pull request a
-				// read, due at the read's end, which the refresh the read wakes answers.
+				// read, due at the read's end, which the refresh the read wakes answers: it reads
+				// #1 from GitHub, where its issue's external link credits it again.
+				r.h.GitHub.ServePullReads()
 				r.h.Refresh()
 			}
 			r.h.Pass()
