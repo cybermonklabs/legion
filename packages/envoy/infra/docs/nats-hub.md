@@ -2794,7 +2794,7 @@ A hub that begins with a layout step has no `auth.conf` in `<name>-config` from 
 So a roll can go on after its deploy has failed: wait for the end of `kubectl -n <namespace> rollout status statefulset/<name>`, then deploy the same configuration again for the rest of the stack.
 
 **A held roll.** The component sets no `partition` on the StatefulSet, and keeps one that a stack sets with a Pulumi transform.
-A server below the partition keeps its file, also when it restarts, because its pod template names that file.
+On a hub with a layout step, a server below the partition keeps its file, also when it restarts, because its pod template names that file.
 On a hub without a layout step, the partition holds back the pod template alone.
 There every server reads the one `auth.conf` in `<name>-config`: each running server reloads the new file or refuses it, and a server below the partition that restarts by itself starts with it.
 The transform that sets `partition` also sets the annotation `pulumi.com/skipAwait: "true"` on the StatefulSet.
@@ -2889,30 +2889,51 @@ queue of each level that it offers, and keeps the one that the hub accepts.
   A stack without the census or that line cannot pass the deployed-grant check.
 
 - You can stay at the new level.
-  **On a hub that has the stream ENVOY_NOTIFICATIONS, no way leads back from level 4 or 5 to a level below 4, or from any level to 0.**
-  Only a hub's first raise can be taken back, and only for a short time ("To take a first raise back", below).
+  **On a hub that has the stream ENVOY_NOTIFICATIONS, most steps down are closed for good.**
   That stream already captures subject families whose deny the lower level does not promise.
-  From level 5 to 4, from 3 to 2, and from 3 or 2 to 1, the check below decides.
+  "To lower the level", below, names the steps that stay open.
+  A hub's first raise alone can be taken out of the file again, and only for a short time ("To take a first raise back", below).
 
 **To raise the level:**
 
-1. Roll out an auth service that offers the new level, on each deployment that answers this hub's
-   sign-ins. Check the name of each of its connections at the servers' `/connz`.
-2. Set `loginLevel` to the new level and apply. The servers restart one after another. A sign-in that
-   is under way on a server when it stops can fail, and succeeds when the client tries again.
-3. Check that each server reports the new level at `/varz`, as `metadata."envoy-login-level"`. An
-   auth service that does not offer the level answers nobody once the last server has restarted.
+1. Roll out an auth service that offers the new level, on each deployment that answers this hub's sign-ins.
+   Check the name of each of its connections at the servers' `/connz`.
+2. Set `loginLevel` to the new level and apply.
+   On a first raise, hold the roll before its last server in this same apply ("A held roll" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)), and follow the steps below.
+   Once the last server has restarted, a first raise cannot be taken back.
+   The servers restart one after another.
+   A sign-in that is under way on a server when it stops can fail, and succeeds when the client tries again.
+3. Check that each server reports the new level at `/varz`, as `metadata."envoy-login-level"`.
+   An auth service that does not offer the level answers nobody once the last server has restarted.
 
-**When you hold the roll after its first server,** a sign-in at that server does not show that the auth service works at the new level.
-While another server has no level, an auth service that is connected to that other server signs the first server's clients in too.
-So look at a copy of the auth service that is connected to the first server.
-Its connection stands in that server's `/connz`, under a name that begins with `envoy-broker-callout`.
-If there is none, restart one copy after another until one connects there.
-That copy has to show all of these:
+**When you hold the roll before its last server,** look at the auth service before you let that server restart.
+The servers restart from the highest number down, so on a hub of three, the partition 1 holds before the last server, and 2 after the first.
+A sign-in at a raised server does not show that the auth service works at the new level.
+While another server has no level, an auth service that is connected to that other server signs the raised server's clients in too.
+You can look after the first server or after the second.
+After the second, a fault costs the restart of two servers.
 
-- `broker_nats_callout_login_level` is the new level.
-- `broker_nats_callout_login_refused` is 0.
-- `broker_nats_callout_decisions_total` with `outcome="admitted"` rises.
+The hold does not hold the file.
+On a hub without a layout step, a held server that restarts by itself comes up with the level.
+So keep the time between the servers short.
+
+1. Before you apply, check that at least one copy of the auth service is connected to the server that restarts last.
+   It stays connected there until that server restarts.
+   Its connection stands in that server's `/connz`, under a name that begins with `envoy-broker-callout`.
+   If there is none, and the copies reach the hub at one Service address, restart one copy after another until one connects there.
+   A copy with a list of addresses connects to the first that answers, so put that server first in the list of one copy.
+   Otherwise all copies can end up on servers with the level, and a fault at that level then locks out every new sign-in.
+2. Find a copy that is connected to a raised server, in the same way.
+   That copy has to show all of these:
+
+   - `broker_nats_callout_login_level` is the new level.
+   - `broker_nats_callout_login_refused` is 0.
+   - `broker_nats_callout_decisions_total` with `outcome="admitted"` rises.
+   - Its log does not show `natscallout: answers that could not be sent`, since that metric counts before the answer is sent.
+
+3. Sign in at the raised server with each kind of login that the auth service gives.
+4. Only then let the last server restart.
+   From then on, a first raise cannot be taken back.
 
 **To lower the level,** first check that nothing needs it. All of these must hold for each subject family
 whose deny the lower level does not promise:
@@ -2927,6 +2948,8 @@ From level 5 to 4 it passes: level 4 lacks only the denies of Dispatch's consume
 From level 3 to 2 it passes, since both deny the same subjects.
 From level 3 or 2 to 1 it fails once the hub holds `envoy_role_leases`, `envoy_role_succession`, `envoy_role_outcomes` or `envoy_role_groups`, the four stores whose keys level 2 denies and level 1 does not.
 Where the check passes, set `loginLevel` to the lower level, `0` at the lowest, and apply.
+End a held roll before that: with a partition, only the servers from the partition on restart, and the others keep the higher level.
+Each server must report the lower level before you move an auth service to a release that does not offer the higher one.
 Never unset it, except to take a first raise back.
 A file with no level lets in every auth service, those from before the levels included, and the component cannot see that the hub had a level.
 
@@ -2936,15 +2959,22 @@ This way is open once the raise's deploy has ended, and only while at least one 
 By then, no check that asks for the level can have passed.
 It needs the operator's word, and it is open on a hub that has ENVOY_NOTIFICATIONS too.
 
+Until no server reports the level, move no auth service to a release that does not offer it.
+
 1. Read `metadata."envoy-login-level"` at `/varz` on each server.
    The partition of a held roll is no evidence, since a server below it that restarted by itself can have the level ("A held roll" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
    Where every server reports the level, this way is closed.
 2. Take `loginLevel` out, leave the partition as it is, and apply.
-   Do not set `loginLevel` to 0: a server without a level refuses that file, and each later one, until it restarts.
-3. Read each server again.
+   Do not set `loginLevel` to 0: a server without a level refuses that file until it restarts.
+   If you did, take the line out now: such a server accepts the file without it at once.
+3. Wait until that apply has restarted its servers.
+   It changes the pod template, so the StatefulSet restarts each server from the partition on by itself, one after another.
+   With `pulumi.com/skipAwait`, the deploy ends before that, and all servers can be ready although the first restart has not begun.
+   So wait for the end of `kubectl -n <namespace> rollout status statefulset/<name>`.
+   A server that you restart before that can stop beside one that the StatefulSet restarts, and then two of three servers are down.
+4. Read each server again.
    Restart each server that still reports the level, one at a time, and each once the others are ready.
    A reload does not take the level away.
-4. Until no server reports the level, move no auth service to a release that does not offer it.
 
 There are two ways to restart such a server:
 
@@ -2967,17 +2997,16 @@ A server takes a new level only when it starts. While a change of the level roll
 has not restarted refuses the new file with `config reload not supported for AuthCallout`. It keeps the old
 level, and every other old value of the file, until it restarts.
 
-**If the auth service cannot answer after a raise,** new sign-ins fail, and a client that is signed in
-stays so for 15 minutes at most. `broker_nats_callout_login_refused` is 1 on each broker pod that the hub
-refuses. While a server still reports no level after the hub's first raise, you can take that raise back, as
-above. Otherwise take the first of these ways that applies:
+**If the auth service cannot answer after a raise,** new sign-ins fail, and a client that is signed in stays so for 15 minutes at most.
+`broker_nats_callout_login_refused` is 1 on each broker pod that the hub refuses.
+While a server still reports no level after the hub's first raise, you can take that raise back, as above.
+Otherwise take the first of these ways that applies:
 
-1. Take the auth service back to a release that still offers the level. This is one apply, and the
-   hub does not change.
-2. Where no such release exists, and nothing needs the level by the check above, lower it, and take the
-   auth service back to a release that offers the lower level. Apply the hub first and then the auth
-   service. Sign-ins fail until the second apply. On a hub that has ENVOY_NOTIFICATIONS, this
-   way can apply from level 5 to 4, from 3 to 2, and from 3 or 2 to 1: for every other step only ways 1 and 3 remain.
+1. Take the auth service back to a release that still offers the level.
+   This is one apply, and the hub does not change.
+2. Where no such release exists, and "To lower the level" above leaves the step open, lower the level, and take the auth service back to a release that offers the lower level.
+   Apply the hub first and then the auth service.
+   Sign-ins fail until the second apply.
 3. Otherwise repair the fault in a new release of the auth service, and deploy that release.
 
 **Which release may be restored.** On a hub that has a level above 0, restore no auth service whose
