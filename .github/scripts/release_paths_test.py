@@ -227,6 +227,26 @@ OPERATORS = ("<<<", "&&", "||", ";;", ">>", ">&", "<&", "&>", ">|", "<<", ";", "
 REDIRECTIONS = {"<<<", ">>", ">&", "<&", "&>", ">|", "<<", "<", ">"}
 KEYWORDS = {"if", "then", "elif", "else", "fi", "do", "done", "while", "until", "!", "{", "}"}
 OUTSIDE, TEXT = "outside the checkout", "text"
+# The commands the test reads. Every word after a command's name is placed as a path the command may open; jq
+# and `go -C` have their own rules in command_reads. Any other command fails the test, because the test cannot
+# tell which of its words it opens: an interpreter's program text, a revision path such as HEAD:package.json,
+# or a subcommand's own rules. A command named by a path outside the checkout ($HOME/.bun/bin/bun) is matched on
+# its last part, and a tracked script only when NOT_RELEASE_INPUTS holds it.
+KNOWN_COMMANDS = {
+    # Shell builtins and keywords that open no file but their operands.
+    ".", "source", "[", "case", "command", "continue", "echo", "exit", "for", "hash", "printf", "read", "set", "true",
+    # File tools whose operands are every file they open.
+    "chmod", "dirname", "grep", "ln", "mkdir", "rm", "tee", "tr", "uname",
+    "go", "jq",
+    # The release tool: test_cli_release_build_opens_no_file_outside_its_lists checks the files it opens.
+    "legion-cli-release",
+    # setup-bun's functions from .github/scripts/ci-tools.sh, which NOT_RELEASE_INPUTS holds.
+    "ci_tools_fetch_fallback", "ci_tools_source_name", "ci_tools_verify",
+}
+# Known commands the test reads only with these arguments.
+KNOWN_ARGUMENTS = {"bun": (("--revision",),)}
+# Programs that run a program given as an argument; the test refuses that argument whatever the command.
+INTERPRETERS = {"bash", "sh", "dash", "zsh", "ksh", "python", "python3", "node", "bun", "deno", "perl", "ruby", "php"}
 # Variables the runner sets to places outside the checkout.
 OUTSIDE_VARIABLES = {"RUNNER_TEMP", "HOME", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STEP_SUMMARY"}
 
@@ -594,6 +614,14 @@ def command_reads(command, shell):
         for part in word:
             for value in part.values if isinstance(part, Var) else ():
                 read(value)
+        text = joined(word) or ""
+        for index in (index for index, character in enumerate(text) if character == ":"):
+            try:
+                after = shell.place((Lit(text[index + 1:], False),), False, base) if text[index + 1:] else TEXT
+            except Unread:
+                continue
+            if after not in (OUTSIDE, TEXT):
+                raise Unread(f"the word {text}, which names the tracked path {after} after a colon")
         where = shell.place(word, target, base)
         if where not in (OUTSIDE, TEXT):
             reads.append(where)
@@ -603,6 +631,27 @@ def command_reads(command, shell):
         read(assignment[1])
         words.pop(0)
     name = joined(words[0]) if words else None
+    if words:
+        place = None
+        if name is None or "/" in name:
+            place = shell.place(words[0], base=base)
+            if place == OUTSIDE:
+                name = shown(words[0]).rsplit("/", 1)[-1]
+            elif place not in NOT_RELEASE_INPUTS:
+                raise Unread(f"the command {shown(words[0])}: no program outside the checkout, and no script "
+                             f"that NOT_RELEASE_INPUTS holds")
+        arguments = tuple(joined(word) for word in words[1:])
+        if name in INTERPRETERS:
+            for option in arguments:
+                if option and re.fullmatch(r"-[A-Za-z]*[ce][A-Za-z]*|--(eval|command|print)", option):
+                    raise Unread(f"{name} {option}: a program given as an argument")
+        if place in NOT_RELEASE_INPUTS:
+            pass
+        elif name in KNOWN_ARGUMENTS:
+            if arguments not in KNOWN_ARGUMENTS[name]:
+                raise Unread(f"{name} with {[shown(word) for word in words[1:]]}")
+        elif name not in KNOWN_COMMANDS:
+            raise Unread(f"the command {name}, which the test does not read")
     if name in (".", "source"):
         if len(words) < 2 or read(words[1]) == TEXT:
             raise Unread(f"{name} of {shown(words[1]) if len(words) > 1 else 'nothing'}")
