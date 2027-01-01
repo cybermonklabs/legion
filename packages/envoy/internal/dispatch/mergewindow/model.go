@@ -164,6 +164,7 @@ type PullRequest struct {
 	ReadOwedSince                     *time.Time `json:",omitempty"`
 	RequiredCheckStart                time.Time  `json:",omitzero"`
 	RunningHolderEnded                bool       `json:",omitempty"`
+	StackUnreadEnded                  bool       `json:",omitempty"`
 }
 
 // CommitStatus is one commit status: its context, its state, and when GitHub last set it (zero

@@ -147,7 +147,7 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 			}
 		}()
 		apitest.DrainSearchItems(t, ctx, database)
-		found, err := api.ServerRunKeywordSearchForTest(s, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "zebraquill", Limit: 10, Viewer: apitest.EveryProjectViewer}), searchkit.SearchStatementBoundForTest)
+		found, err := api.ServerRunKeywordSearchForTest(s, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "zebraquill", Limit: 10, Viewer: apitest.EveryProjectViewer}), searchkit.SearchStatementBoundForAPI)
 		if err != nil {
 			t.Errorf("search over a comment on the conversation's file: %v", err)
 			return
