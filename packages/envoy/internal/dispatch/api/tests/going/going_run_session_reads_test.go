@@ -36,6 +36,7 @@ func TestAnAnswerFromEveryReadOfSessionsIsWithheldOnceItsReaderLosesTheSessionsP
 				values (true, jsonb_build_array(jsonb_build_object('session_id', $1::text, 'projects', jsonb_build_array('VAULT'))), now(), now() + interval '1 minute')
 				on conflict (id) do update set answered = excluded.answered, sessions = excluded.sessions,
 					sent_at = excluded.sent_at, expires_at = excluded.expires_at`, session)
+			apitest.SeedExec(t, w.Db, "pair the session with VAULT", `insert into session_projects (session_id, project_key) values ($1, 'VAULT')`, session)
 			sources := withheld.record(t, tc.path, []byte(tc.body))
 			if withheld.of(t, sources) {
 				t.Fatalf("%s: an answer about a session of VAULT is withheld from bob while he sees VAULT", tc.path)
