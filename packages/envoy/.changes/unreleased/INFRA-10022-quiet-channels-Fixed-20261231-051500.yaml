@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The notifications that Dispatch's servers send each other through PostgreSQL about Legion's state, workflow runs and plans, held duties and the merge window no longer name a project, an issue, a repository or a person.
+  Every login that can connect to the database can listen to them, whatever it may read.
+  During the update, a Legion board or issue view that is open on an older server can show an old state until that server stops.
+time: 2026-12-31T05:15:00Z
+custom:
+  Issue: INFRA-10022

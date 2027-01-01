@@ -1301,11 +1301,21 @@ export class DispatchApiClient {
       }
       return response;
     };
-    return retryNoRoute(attempt, isNoRoute, {
-      exhausted: notOfferedYetError,
-      signal: init.signal,
-      sleep: this.wait,
-    });
+    const rewriteStream =
+      (init.method ?? "GET") === "GET" &&
+      /^\/api\/v2\/asks\/[^/?]+\/rewrites\/stream\?/.test(path) &&
+      new URLSearchParams(path.slice(path.indexOf("?") + 1)).has("at");
+    return retryNoRoute(
+      attempt,
+      (error) =>
+        isNoRoute(error) ||
+        (rewriteStream &&
+          error instanceof ApiError &&
+          error.status === 400 &&
+          error.code === "QUERY_KEY_UNKNOWN" &&
+          error.body.key === "at"),
+      { exhausted: notOfferedYetError, signal: init.signal, sleep: this.wait }
+    );
   }
 
   private response(

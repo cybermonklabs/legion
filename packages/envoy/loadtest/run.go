@@ -615,6 +615,7 @@ type routeSummary struct {
 	Refusals           map[string]int          `json:"refusals,omitempty"`
 	Cursor             *cursorSummary          `json:"cursor,omitempty"`
 	Whole              *wholeSummary           `json:"whole,omitempty"`
+	LaterPages         *int                    `json:"later_pages,omitempty"`
 	Values             map[string]routeSummary `json:"values,omitempty"`
 }
 
@@ -822,6 +823,9 @@ func execute(cfg runConfig, sf seedFile) error {
 			p.name, p.seedPath, p.events, p.mix.Name, p.requests, p.routes.Source, p.eventStream, p.requestStream)
 	}
 	a := newAPI(cfg.ep.dispatch, cfg.ep.token, 2048)
+	if err := st.readLaterPages(ctx, a); err != nil {
+		return err
+	}
 	if cfg.replay != nil {
 		if err := st.prepareReplay(ctx, a); err != nil {
 			return err
@@ -1025,7 +1029,7 @@ func checkPreflightMix(m routeMix) error {
 			return fmt.Errorf("route mix %s: %s reads with a person's own token, which the preflight does not load", m.Source, rt.Name)
 		}
 		for _, hole := range rt.holes {
-			if !slices.Contains(seedPlaceholders, hole) && !isRouteSeedID(hole) {
+			if hole != laterPageHole && !slices.Contains(seedPlaceholders, hole) && !isRouteSeedID(hole) {
 				return fmt.Errorf("route mix %s: %s uses {%s}, which the preflight does not fill", m.Source, rt.Name, hole)
 			}
 		}
@@ -1065,6 +1069,9 @@ func preflightRouteMix(ep endpoints, routes routeMix, seedPath, readersPath, mod
 }
 
 func preflightRoutes(ctx context.Context, a *api, routes routeMix, sf seedFile, readers []string, mode string, seed uint64, out io.Writer) error {
+	if err := routes.readLaterPages(ctx, a, sf.Issues); err != nil {
+		return err
+	}
 	rng := rand.New(rand.NewPCG(seed, requestStream))
 	for _, rt := range routes.Routes {
 		path := rt.render(sf.Issues[rng.IntN(len(sf.Issues))], sf.Projects[rng.IntN(len(sf.Projects))], rng, "")
@@ -1091,13 +1098,8 @@ func reportedSubscriberRefusal(template, mode string, res callResult) bool {
 		}
 		return "{id}"
 	})
-	if !reportOnly("GET "+route, mode) || res.status != http.StatusServiceUnavailable {
-		return false
-	}
-	if strings.HasPrefix(route, "/api/v1/") {
-		return res.code == apicode.EnvoyUnavailable.V1Name() || res.code == apicode.EnvoyRefilling.V1Name()
-	}
-	return res.code == apicode.EnvoyUnavailable.Name() || res.code == apicode.EnvoyRefilling.Name()
+	return reportOnly("GET "+route, mode) && res.status == http.StatusServiceUnavailable &&
+		(res.code == apicode.EnvoyUnavailable.Name() || res.code == apicode.EnvoyRefilling.Name())
 }
 
 type step struct {
@@ -1785,7 +1787,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 			ServerCPUs: cfg.serverCPUs, GeneratorCPUs: cfg.generatorCPUs,
 		},
 		Events:   events,
-		Requests: summarizeRequests(reqs, dropped, st.routeSchedules(), st.requestTarget(), durS),
+		Requests: st.summarizeSent(reqs, dropped, durS),
 		Sessions: sessionsSummary{
 			Registered: int(reg.ok.Load()), RegisterErrors: int(reg.errs.Load()), HeartbeatErrors: reg.heartbeatErrs.Load(),
 			NATSSubscriptions: ns.subs, NATSConnections: len(ns.conns), StreamConsumers: st.consumers,
@@ -1931,11 +1933,13 @@ func (st *step) populationSummaries(commits []commitRow, receipts []receipt, wat
 			join.windows = windows
 		}
 		events, _ := join.join()
+		requests := summarizeRequests(p.rs, int(p.reqs.dropped.Load()), p.reqs.routes, st.populationRequestTarget(p), durS)
+		requests.countLaterPages(p)
 		out = append(out, populationSummary{
 			Name: p.name, Seed: p.seedPath, EventMix: p.mix, RouteMix: p.routes.Source,
 			EventsPerS: p.events, RequestsPerS: p.requests,
 			Events:   events,
-			Requests: summarizeRequests(p.rs, int(p.reqs.dropped.Load()), p.reqs.routes, st.populationRequestTarget(p), durS),
+			Requests: requests,
 		})
 	}
 	return out
@@ -1984,6 +1988,12 @@ func errStreamConsumers(s sessionsSummary) error {
 	}
 	return fmt.Errorf("%s gained %d consumers over the step, %d at its start and %d at its end (summary.json sessions.stream_consumers), above the %d that the %d sessions this step registered allow: the stream's consumers follow the step's churn rather than its sessions",
 		testnatsstream.NotificationsStream, gained, *start, *end, bound, s.Registered)
+}
+
+func (st *step) summarizeSent(reqs []reqRec, dropped int, durationS float64) requestsSummary {
+	out := summarizeRequests(reqs, dropped, st.routeSchedules(), st.requestTarget(), durationS)
+	out.countLaterPages(st.pops...)
+	return out
 }
 
 func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedule, target, durationS float64) requestsSummary {
