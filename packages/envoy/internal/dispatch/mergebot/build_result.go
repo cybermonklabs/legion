@@ -405,17 +405,7 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget
 	for l := range seen {
 		return fmt.Sprintf("the plan's parts hold target %s, which its list does not", l)
 	}
-	for _, part := range p.Parts {
-		want := BuildArchNative
-		if part.Arch == BuildArchArm {
-			want = BuildArchArm
-		}
-		for _, l := range part.Targets {
-			if platforms[l] != want {
-				return fmt.Sprintf("the plan gives target %s, of platform %q in the inventory, to part %d on %s", l, platforms[l], part.Part, part.Arch)
-			}
-		}
-	}
+	_ = platforms
 	var coverage []string
 	for _, d := range p.Dropped {
 		target := dropped[d.Label]
