@@ -225,20 +225,31 @@ func TestTheInternalCallsStandInTheirOwnDocumentAlone(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
 	served := api.RegisterForTest(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
-	want := map[string]string{}
-	for _, route := range api.ServerRoutesForTest(served) {
-		if route.AtInternal() {
-			want[route.Method+" "+route.Pattern] = fmt.Sprint(route.Internal.Programs)
-		}
-	}
-	got := map[string]string{}
-	for path, operations := range readDocument(t, mux, core.InternalPrefix+"/openapi") {
+	const document = core.InternalPrefix + "/openapi"
+	programs := map[string][]string{}
+	for path, operations := range readDocument(t, mux, document) {
 		for method, operation := range operations {
-			got[strings.ToUpper(method)+" "+path] = fmt.Sprint(operation["x-programs"])
+			call := strings.ToUpper(method) + " " + path
+			programs[call] = nil
+			named, _ := operation["x-programs"].([]any)
+			for _, program := range named {
+				programs[call] = append(programs[call], fmt.Sprint(program))
+			}
 		}
 	}
-	if !maps.Equal(got, want) {
-		t.Errorf("GET %s/openapi describes %v, want each internal route with its programs: %v", core.InternalPrefix, got, want)
+	for _, call := range servedRoutes(t, core.InternalPrefix) {
+		if named, entry := programs[call]; !entry || len(named) == 0 {
+			t.Errorf("%s is served, and its entry in GET %s (there: %t) names the programs %q, want an entry with one at least: "+
+				"a row states them in Internal, a mount in api/internal_mounts.go", call, document, entry, named)
+		}
+	}
+	for _, route := range api.ServerRoutesForTest(served) {
+		if call := route.Method + " " + route.Pattern; route.AtInternal() && fmt.Sprint(programs[call]) != fmt.Sprint(route.Internal.Programs) {
+			t.Errorf("GET %s names the programs %q for %s, want those of its row: %q", document, programs[call], call, route.Internal.Programs)
+		}
+	}
+	if served := servedRoutes(t, core.InternalPrefix); len(programs) != len(served) {
+		t.Errorf("GET %s describes %v, want each address that is served and no other: %v", document, slices.Sorted(maps.Keys(programs)), served)
 	}
 
 	public := readDocument(t, mux, requestkit.OpenAPIV2Path)

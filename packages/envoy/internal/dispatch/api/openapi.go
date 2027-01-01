@@ -1678,14 +1678,20 @@ func (e *openAPIEmitter) responses(route core.ApiRoute, shape core.RouteShape, f
 	}
 	description := DefaultRefusalDescription
 	if facts.Problem {
-		description = "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does " +
-			"not give a richer body writes (writeError)."
+		description = problemRefusalDescription
 	}
-	responses.WithDefault(openapi31.ResponseOrReference{Response: (&openapi31.Response{
+	responses.WithDefault(refusalResponse(mediaType, refusal, description))
+	return responses, nil
+}
+
+const problemRefusalDescription = "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does " +
+	"not give a richer body writes (writeError)."
+
+func refusalResponse(mediaType string, refusal map[string]any, description string) openapi31.ResponseOrReference {
+	return openapi31.ResponseOrReference{Response: (&openapi31.Response{
 		Headers: openAPIAnswerHeaders(),
 		Content: map[string]openapi31.MediaType{mediaType: {Schema: refusal}},
-	}).WithDescription(description)})
-	return responses, nil
+	}).WithDescription(description)}
 }
 
 func (e *openAPIEmitter) response(entry ResponseEntry, refusal, problem map[string]any, form apirefusal.Form, stepped bool) (*openapi31.Response, error) {
