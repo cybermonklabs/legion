@@ -57,6 +57,8 @@ export function writtenEntry(event: DispatchEvent): string | undefined {
     case "block.invalid":
     case "block.repaired":
     case "check.state_changed":
+    case "check_in.changed":
+    case "check_in.reminded":
     case "child.added":
     case "child.removed":
     case "child.status":
