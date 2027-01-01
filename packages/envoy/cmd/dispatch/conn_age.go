@@ -5,6 +5,10 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -34,6 +38,23 @@ func maxConnAgeHandler(next http.Handler, maxAge time.Duration, now func() time.
 
 func newHTTPServer(handler http.Handler, observer *accesslog.Observer, answers httpanswer.Options) *http.Server {
 	answers.Clock = cmp.Or[clock.Clock](answers.Clock, clock.Real())
+	if os.Getenv("LEGION_FULL_MARGIN_HEAP_CONTROL") == "1" {
+		next := handler
+		var retain sync.Once
+		var live []byte
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/artifacts/") && strings.HasSuffix(r.URL.Path, "/edits") {
+				retain.Do(func() {
+					live = make([]byte, 200<<20)
+					for i := 0; i < len(live); i += 4096 {
+						live[i] = 1
+					}
+				})
+				w.Header().Set("X-Full-Margin-Heap-Control", strconv.Itoa(len(live)))
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 	server := &http.Server{
 		Handler:           httpanswer.Wrap(maxConnAgeHandler(handler, maxConnAge, answers.Clock.Now), answers),
 		ConnContext:       connAcceptTime(answers.Clock.Now),
