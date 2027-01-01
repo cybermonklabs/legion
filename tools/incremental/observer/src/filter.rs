@@ -15,11 +15,11 @@ const X32_BIT: u32 = 0x4000_0000;
 
 /// Those that read from a descriptor, by the place of that among their arguments. They stop where that is standard output or standard
 /// error, which can be a pipe, a socket or a terminal. Those that read only from a file are not here, since what is in that is a
-/// question from the start ([`crate::world::World::inherited`]).
+/// question from the start ([`crate::world::World::inherited`]). `io_submit` has its descriptors in memory, so each one stops.
 #[rustfmt::skip]
 pub const FROM_A_DESCRIPTOR: &[(c_long, u32)] = &[
     (SYS_read, 0), (SYS_readv, 0), (SYS_preadv2, 0), (SYS_recvfrom, 0), (SYS_recvmsg, 0), (SYS_recvmmsg, 0), (SYS_splice, 0),
-    (SYS_tee, 0), (SYS_sendfile, 1),
+    (SYS_tee, 0), (SYS_vmsplice, 0), (SYS_sendfile, 1),
 ];
 
 #[rustfmt::skip]
@@ -31,7 +31,7 @@ const HARMLESS: &[c_long] = &[
     SYS_fallocate, SYS_fadvise64, SYS_readahead, SYS_sendfile, SYS_splice, SYS_tee,
     SYS_vmsplice, SYS_copy_file_range, SYS_sync_file_range, SYS_syncfs, SYS_sync, SYS_close_range,
     SYS_epoll_create, SYS_epoll_create1, SYS_epoll_ctl, SYS_epoll_wait, SYS_epoll_pwait, SYS_epoll_pwait2,
-    SYS_io_setup, SYS_io_destroy, SYS_io_submit, SYS_io_cancel, SYS_io_getevents,
+    SYS_io_setup, SYS_io_destroy, SYS_io_cancel, SYS_io_getevents,
     SYS_inotify_init, SYS_inotify_init1, SYS_inotify_rm_watch,
     // new descriptors that name nothing outside
     SYS_pipe, SYS_pipe2, SYS_socketpair, SYS_eventfd, SYS_eventfd2, SYS_signalfd, SYS_signalfd4,

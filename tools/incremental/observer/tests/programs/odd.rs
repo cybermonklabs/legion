@@ -13,6 +13,16 @@ fn c(s: &str) -> CString {
     CString::new(s).unwrap()
 }
 
+/// This name at a place in memory that the kernel may not read.
+unsafe fn hides(name: &str) -> *const c_char {
+    unsafe {
+        let page = mmap(std::ptr::null_mut(), 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        std::ptr::copy_nonoverlapping(name.as_ptr(), page.cast(), name.len());
+        must(mprotect(page, 4096, PROT_NONE) as _, "mprotect");
+        page.cast_const().cast()
+    }
+}
+
 /// Says that it is ready, and waits until somebody has made a file.
 fn waits_for_somebody() {
     std::fs::write("ready", "").unwrap();
@@ -1821,11 +1831,23 @@ pub fn main() {
             let (fd, mut said) = (s(1).parse().unwrap(), [0u8]);
             let (mut pipes, none) = ([0; 2], std::ptr::null_mut::<i64>());
             must(pipe(pipes.as_mut_ptr()) as _, "pipe");
-            let is_direct = s(2) == "read";
+            let is_direct = ["read", "vmsplice", "io_submit"].contains(&s(2));
             let done = match s(2) {
                 "read" => read(fd, said.as_mut_ptr().cast(), 1),
                 "tee" => tee(fd, pipes[1], 1, 0),
                 "splice" => splice(fd, none, pipes[1], none, 1, 0),
+                "vmsplice" => vmsplice(fd, &iovec { iov_base: said.as_mut_ptr().cast(), iov_len: 1 }, 1, 0),
+                "io_submit" => {
+                    let (mut of, mut done) = (0_u64, [0_u64; 4]);
+                    must(syscall(SYS_io_setup, 1, &raw mut of), "io_setup");
+                    // `struct iocb` as eight words: in the third what to do (0 reads) and with which descriptor, then where to, how much
+                    // and from where.
+                    let asks = [0, 0, (fd as u64) << 32, said.as_mut_ptr() as u64, 1, 0, 0, 0_u64];
+                    let all = [&raw const asks];
+                    must(syscall(SYS_io_submit, of, 1_i64, all.as_ptr()), "io_submit");
+                    must(syscall(SYS_io_getevents, of, 1_i64, 1_i64, done.as_mut_ptr(), none), "io_getevents");
+                    done[2] as isize
+                }
                 "sendfile" => sendfile(pipes[1], fd, none, 1),
                 other => panic!("no such call: {other}"),
             };
@@ -1837,11 +1859,7 @@ pub fn main() {
         },
         // The kernel refuses to make what it asks for. Then somebody else makes that, or not, and it reads what is there.
         "is-refused" => unsafe {
-            let name = c(s(2));
-            let page = mmap(std::ptr::null_mut(), 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-            std::ptr::copy_nonoverlapping(name.as_ptr(), page.cast(), name.as_bytes_with_nul().len());
-            must(mprotect(page, 4096, PROT_NONE) as _, "mprotect");
-            let hidden = page.cast_const().cast();
+            let (name, hidden) = (c(s(2)), hides(s(2)));
             let (done, error) = match s(1) {
                 "open" => (open(hidden, O_RDWR | O_CREAT, 0o600), EFAULT),
                 "open-new" => (open(hidden, O_RDWR | O_CREAT | O_EXCL, 0o600), EFAULT),
@@ -1868,6 +1886,29 @@ pub fn main() {
             waits_for_somebody();
             println!("{}", std::fs::read_to_string(s(3)).unwrap_or_else(|_| "nothing".to_owned()));
         },
+        // The same for forty files, and four threads ask for each of them at once.
+        "are-refused" => unsafe {
+            let names: Vec<_> = (0..40).map(|at| format!("n{at}")).collect();
+            for name in &names {
+                let (hidden, all_are_there) = (hides(name) as usize, std::sync::Barrier::new(4));
+                let asks = || {
+                    all_are_there.wait();
+                    let done = open(hidden as *const c_char, O_RDWR | O_CREAT, 0o600);
+                    assert_eq!((done, *__errno_location()), (-1, EFAULT));
+                };
+                std::thread::scope(|scope| (0..4).for_each(|_| _ = scope.spawn(asks)));
+            }
+            waits_for_somebody();
+            let said = names.iter().map(|name| std::fs::read_to_string(name).unwrap_or_else(|_| "-".to_owned()));
+            println!("{}", said.collect::<String>());
+        },
+        // Moves a directory of its own to where the kernel does not put it, and reads what is there.
+        "does-not-move" => {
+            std::fs::create_dir("own").unwrap();
+            std::fs::write(format!("own/{}", s(2)), "own").unwrap();
+            println!("{:?}", std::fs::rename("own", s(1)).map_err(|error| error.raw_os_error()));
+            println!("{}", std::fs::read_to_string(format!("{}/{}", s(1), s(2))).unwrap());
+        }
         // Opens what it is told to open, as somebody's terminal, and reads a line there.
         "reads-a-line" => unsafe {
             let fd = must(open(c(s(1)).as_ptr(), O_RDONLY | O_NOCTTY) as _, "open");

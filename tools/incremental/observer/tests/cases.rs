@@ -1212,6 +1212,9 @@ fn what_comes_in_by_standard_error_is_a_gap() {
             ("a socket", "sendfile"),
             ("a pipe", "tee"),
             ("a pipe", "splice"),
+            ("a pipe", "vmsplice"),
+            ("a socket", "io_submit"),
+            ("a file", "io_submit"),
             ("a file", "read"),
             ("a file", "sendfile"),
             ("a socket", ""),
@@ -1281,6 +1284,69 @@ fn what_the_kernel_did_not_make_is_not_the_units_own() {
                 if comes && is_whole && !has_it || !comes && !is_whole {
                     wrong.push(format!("{way}, {how}, somebody comes: {comes}: {gaps:?}, {asked:?}"));
                 }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The same where several threads ask for it at once. The kernel refuses each of them, and the recorder hears of one only after it took the
+/// call of another one. Where nobody comes, such a record can have a gap, since nobody can say then what the other one found.
+#[test]
+fn what_the_kernel_made_for_none_of_several_threads_is_not_the_units_own() {
+    let mut wrong = Vec::new();
+    for (way, comes) in ways().into_iter().flat_map(|way| [(way, false), (way, true)]) {
+        let scratch = common::Scratch::new("are-refused");
+        let names: Vec<_> = (0..40).map(|at| format!("n{at}")).collect();
+        let record = record_of(way, &scratch.at, &["are-refused"], Stdio::null(), || {
+            waits_until(way, &scratch.at.join("ready"));
+            if comes {
+                names.iter().for_each(|name| _ = scratch.write(name, "B"));
+            }
+            fs::write(scratch.at.join("go-on"), "").unwrap();
+        });
+        let said = fs::read_to_string(scratch.at.join("out")).unwrap();
+        assert_eq!(said, format!("{}\n", if comes { "B" } else { "-" }.repeat(40)), "{way}");
+        let (_, gaps) = gaps_of(&record);
+        let has_gap = |name: &str| gaps.iter().any(|gap| gap.starts_with(&format!("moved: {name}: ")));
+        let asked = record["asked"].as_array().unwrap();
+        let is_asked =
+            |name: &str| asked.iter().any(|one| one["ask"]["file"] == name && !one["got"]["found"].is_null());
+        let with_gap = names.iter().filter(|name| has_gap(name)).count();
+        println!("{way}, somebody comes: {comes}: {with_gap} of 40 with a gap");
+        if comes {
+            let held = names.iter().filter(|name| !has_gap(name) && !is_asked(name));
+            wrong.extend(held.map(|name| format!("{way}: {name} is no question and no gap")));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The kernel does not move a directory to where a full one is, nor to another disk. What is there is as it was, and the unit's own is
+/// where it was.
+#[test]
+fn what_is_where_a_directory_did_not_go_is_a_question() {
+    let mut wrong = Vec::new();
+    for way in ways() {
+        for (to, error) in [("full", libc::ENOTEMPTY), ("/dev/shm", libc::EXDEV)] {
+            let scratch = common::Scratch::new("does-not-move");
+            let elsewhere = format!("{to}/{}", scratch.at.file_name().unwrap().display());
+            let to = if to == "full" { to } else { &elsewhere };
+            let there = scratch.at.join(to);
+            fs::create_dir(&there).unwrap();
+            fs::write(there.join("x"), "B").unwrap();
+            let record = record_of(way, &scratch.at, &["does-not-move", to, "x"], Stdio::null(), || {});
+            let said = fs::read_to_string(scratch.at.join("out")).unwrap();
+            fs::remove_dir_all(&there).unwrap();
+            assert_eq!(said, format!("Err(Some({error}))\nB\n"), "{way}, {to}");
+            let (_, gaps) = gaps_of(&record);
+            let asked = record["asked"].as_array().unwrap();
+            let is_asked = asked.iter().any(|one| one["ask"]["file"] == format!("{to}/x"));
+            // The name is no name of the unit's own in the list either.
+            let is_listed =
+                asked.iter().any(|one| one["ask"]["dir"][0] == *to && one["ask"]["dir"][1] == serde_json::json!([]));
+            if !gaps.is_empty() || !is_asked || !is_listed {
+                wrong.push(format!("{way}, {to}: {gaps:?}, {asked:?}"));
             }
         }
     }

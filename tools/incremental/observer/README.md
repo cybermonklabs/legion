@@ -114,6 +114,10 @@ recorder looks (`src/order.rs`). So the record has what the unit saw in either o
 one is made. To open a pipe with a name is such a call, and there nobody waits. Any other wait ends after five seconds: the record names
 it, and no call of that unit waits again.
 
+The recorder also notes what a call makes or moves before the kernel does that, and the kernel can refuse it. Once the recorder knows
+that, it takes back what it noted. If another call of the unit used the place in between, nobody can say what that one found, and the unit
+has the gap `moved`.
+
 So these units are not kept, or not each time:
 
 - **A unit that waits in a loop for a file that another one makes**, such as a socket or a "ready" file of a server. It saw
@@ -451,10 +455,11 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
   the kernel refused the unit's own write, or its `open` with `O_CREAT` and `O_TRUNC`, and somebody else writes there then: the
   recorder does not ask what those calls gave.
 - **Who comes to the unit.** If a program outside the work sends something to a server or a socket that the unit opened, or writes into its
-  named pipe, the unit reads that and the record does not say so. It is the same where such a program puts its own server in the
-  place of the unit's in the instant after the unit made it.
+  named pipe or into a terminal that the unit made (`/dev/ptmx`), the unit reads that and the record does not say so. It is the same
+  where such a program puts its own server in the place of the unit's in the instant after the unit made it.
   Nobody comes there where the recorder is started in a network of its own (`unshare --map-root-user --net`, with `lo` up) and the
-  unit has its sockets and pipes in a directory that no other user may enter.
+  unit has its sockets and pipes in a directory that no other user may enter. A terminal of its own can only be opened by the same user
+  and by root.
 - **A stranger who writes to a file in the instant before the unit moves it or writes to it.** The recorder looks before the kernel makes
   a call. Where the unit takes away or moves what it did not make, the recorder asks afterwards what the kernel gave. So it notices that
   somebody took the file away in between, or put one where none was. The kernel does not say what was in the file by then. If a stranger
