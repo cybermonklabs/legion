@@ -89,6 +89,7 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":    "a repository's forward-merge state, read from GitHub, no project's row",
 	"GET /api/v1/request-keys/{key}/received":                  "how many bytes of the caller's own upload have arrived, no project's row",
 	"GET /api/v2/request-keys/{key}/received":                  "how many bytes of the caller's own upload have arrived, no project's row",
+	"GET /api/v2/schema":                                       "the kinds of block and of lens, and the server's own limits: no project's row",
 	"GET /api/v2/search-coverage":                              "the number of searchable items of every project: whoever may not read every project is refused 404 before anything is read",
 	"GET /api/v1/search/coverage":                              "the number of searchable items of every project: whoever may not read every project is refused 404 before anything is read",
 	"GET /api/v2/server-processes":                             "the processes that serve Dispatch, no project's row",
@@ -100,7 +101,6 @@ var sightBlindExempt = map[string]string{
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds the error and " +
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughItsAgent the writer",
 	"GET /api/v2/settings/text-model": "the server's own setup, the same for every caller: no project's row",
-	"GET /api/v2/source-maps/{file}":  "a source map of the page that the server hands out, no project's row",
 }
 
 func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.ProjectFixture {
