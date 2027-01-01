@@ -28,10 +28,13 @@ func TestSingleNodeTwoMergesLive(t *testing.T) {
 	r, _ := singleNodeRig(t, positive, deliveryRigOptions{Instructions: instructions, AdmissionCap: inputs.AdmissionCap})
 	if positive {
 		t.Log("== dispatch-app-installation")
+		// The absent repository has the fixture's own owner, as in the script, so a lookup keyed
+		// by owner alone would report it installed and fail here.
+		owner, _, _ := strings.Cut(r.repository, "/")
 		for _, probe := range []struct {
 			repo      string
 			installed bool
-		}{{"outside/" + strings.ToLower(r.project) + "-fixture", false}, {r.repository, true}} {
+		}{{owner + "/" + strings.ToLower(r.project) + "-outside-fixture", false}, {r.repository, true}} {
 			var result struct{ Installed *bool }
 			_, err := r.dispatchRead(t.Context(), "/api/v2/repositories/"+probe.repo+"/app-installation", &result)
 			if err != nil || result.Installed == nil || *result.Installed != probe.installed {
@@ -54,7 +57,7 @@ func TestSingleNodeTwoMergesLive(t *testing.T) {
 	run.must("watch", "--until-role", "architect", "--timeout", "600")
 	var answer string
 	var failedArchitect bool
-	if err := singleNodeAwait(t.Context(), 20*time.Minute, func(ctx context.Context) error {
+	if err := singleNodeAwait(r.ctx(), 20*time.Minute, func(ctx context.Context) error {
 		claims, _, err := r.claimsList(ctx)
 		if err != nil {
 			return err
@@ -98,14 +101,14 @@ func TestSingleNodeTwoMergesLive(t *testing.T) {
 		if remaining <= time.Second {
 			watchErr = errors.New("the 90-minute watch for done expired during restart")
 		} else {
-			out, err := run.runner(t.Context(), "watch", "--until", "done", "--timeout", strconv.Itoa(int(remaining.Seconds())))
+			out, err := run.runner(r.ctx(), "watch", "--until", "done", "--timeout", strconv.Itoa(int(remaining.Seconds())))
 			if err == nil {
 				run.evidence("done.json", out)
 			}
 			watchErr = err
 		}
 		if watchErr == nil {
-			if err := singleNodeAwait(t.Context(), 5*time.Minute, run.bothTaskRetros); err != nil {
+			if err := singleNodeAwait(r.ctx(), 5*time.Minute, run.bothTaskRetros); err != nil {
 				t.Logf("capturing incomplete retro records: %v", err)
 			}
 		}
@@ -174,7 +177,7 @@ func TestSingleNodeTwoMergesLive(t *testing.T) {
 	if raw, err := os.ReadFile(filepath.Join(capture, "prs.json")); err != nil || json.Unmarshal(raw, &pulls) != nil || len(pulls) != 2 {
 		unknown("the capture does not identify both merged pull requests")
 	}
-	if err := singleNodeAwait(t.Context(), time.Minute, func(context.Context) error {
+	if err := singleNodeAwait(r.ctx(), time.Minute, func(context.Context) error {
 		return singleNodeMergeDeliveries(r, pulls)
 	}); err != nil {
 		t.Fatal(err)
@@ -210,7 +213,7 @@ func singleNodeRestartBetweenMerges(run singleNodeRun) {
 	r, t := run.r, run.r.t
 	t.Helper()
 	var left singleNodePull
-	if err := singleNodeAwait(t.Context(), 20*time.Minute, func(ctx context.Context) error {
+	if err := singleNodeAwait(r.ctx(), 20*time.Minute, func(ctx context.Context) error {
 		tasks, _, err := r.dispatchSteps(ctx, run.issue)
 		if err != nil {
 			return err
@@ -253,8 +256,8 @@ func singleNodeRestartBetweenMerges(run singleNodeRun) {
 	if old.ProcessState == nil || !old.ProcessState.Success() {
 		t.Fatalf("daemon PID %d did not exit cleanly after SIGTERM: %v", old.Process.Pid, old.ProcessState)
 	}
-	if again, err := r.daemonSocket.Stat(); err != nil || !os.SameFile(keeper, again) {
-		t.Fatalf("parent did not keep the daemon's listening socket after stop: %v", err)
+	if err := singleNodeHeldOnlyBy(keeper, os.Getpid()); err != nil {
+		t.Fatalf("the test, which keeps the daemon's listening socket, did not hold it alone after daemon PID %d exited: %v", old.Process.Pid, err)
 	}
 	started := time.Now().UTC()
 	r.startDaemon()
@@ -263,27 +266,14 @@ func singleNodeRestartBetweenMerges(run singleNodeRun) {
 	if replacement == old.Process.Pid {
 		t.Fatalf("daemon restart reused PID %d", replacement)
 	}
-	singleNodeRequireDaemonSocket(t, replacement, keeper)
+	if err := singleNodeHeldOnlyBy(keeper, os.Getpid(), replacement); err != nil {
+		t.Fatalf("the kept listening socket was not held by the restarted daemon PID %d and the test alone: %v", replacement, err)
+	}
 	r.evidenceJSON(filepath.Join("runs", filepath.Base(run.dir), "daemon-restart.json"), map[string]any{
 		"leftPull": left.Number, "leftMergedAt": left.MergedAt, "beforePid": old.Process.Pid,
 		"afterPid": replacement, "port": r.daemonPort, "stoppedAt": stopped, "startedAt": started, "healthyAt": healthy,
 	})
 	writeProofFile(t, filepath.Join(r.work, "several-merges-restart-ready"), "")
-}
-
-func singleNodeRequireDaemonSocket(t *testing.T, pid int, keeper os.FileInfo) {
-	t.Helper()
-	dir := fmt.Sprintf("/proc/%d/fd", pid)
-	fds, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("read daemon PID %d descriptors: %v", pid, err)
-	}
-	for _, fd := range fds {
-		if info, err := os.Stat(filepath.Join(dir, fd.Name())); err == nil && os.SameFile(keeper, info) {
-			return
-		}
-	}
-	t.Fatalf("daemon PID %d has no descriptor for the kept listening socket", pid)
 }
 
 func singleNodeWaitAfterMerge(ctx context.Context, merged time.Time) error {

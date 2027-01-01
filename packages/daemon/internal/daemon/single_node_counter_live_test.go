@@ -73,7 +73,7 @@ func TestSingleNodeCounterControlLive(t *testing.T) {
 	if !hasReviews {
 		t.Log("== control-legacy")
 		branch := "legion/" + idle.issue
-		if err := singleNodeAwait(t.Context(), 5*time.Minute, func(ctx context.Context) error {
+		if err := singleNodeAwait(r.ctx(), 5*time.Minute, func(ctx context.Context) error {
 			var activity []struct {
 				ID   int64
 				Kind string `json:"activity_type"`
@@ -108,7 +108,7 @@ func TestSingleNodeCounterControlLive(t *testing.T) {
 	if err := singleNodeIssuePatch(t.Context(), r, idle.issue, map[string]any{"status": "backlog"}, nil); err != nil {
 		t.Fatalf("park idle issue: %v", err)
 	}
-	if err := singleNodeAwait(t.Context(), 5*time.Minute, func(ctx context.Context) error {
+	if err := singleNodeAwait(r.ctx(), 5*time.Minute, func(ctx context.Context) error {
 		var parked bool
 		if err := conn.QueryRow(ctx, `select exists (select from single_node_outbox_audit
 		  where op = 'INSERT' and row->>'issue' = $1 and row->>'kind' = 'supervise'
@@ -149,7 +149,7 @@ func TestSingleNodeCounterControlLive(t *testing.T) {
 	pull := completed.Pull
 	review.must("track-pr", "--number", fmt.Sprint(pull))
 	var reviewer string
-	if err := singleNodeAwait(t.Context(), 5*time.Minute, func(ctx context.Context) error {
+	if err := singleNodeAwait(r.ctx(), 5*time.Minute, func(ctx context.Context) error {
 		claims, _, err := r.claimsList(ctx)
 		if err != nil {
 			return err
@@ -177,7 +177,7 @@ Give no approval, request no changes, and do not call handoff_complete. Stop aft
 		t.Fatalf("steer the reviewer session: %v", err)
 	}
 	const login = deliveryReviewApp + "[bot]"
-	if err := singleNodeAwait(t.Context(), 5*time.Minute, func(ctx context.Context) error {
+	if err := singleNodeAwait(r.ctx(), 5*time.Minute, func(ctx context.Context) error {
 		var rows []singleNodeReview
 		if err := singleNodeGitHub(ctx, r, http.MethodGet, fmt.Sprintf("/pulls/%d/reviews?per_page=100", pull), nil, &rows); err != nil {
 			return err
@@ -190,7 +190,7 @@ Give no approval, request no changes, and do not call handoff_complete. Stop aft
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := singleNodeAwait(t.Context(), 5*time.Minute, func(ctx context.Context) error {
+	if err := singleNodeAwait(r.ctx(), 5*time.Minute, func(ctx context.Context) error {
 		var recorded bool
 		if err := conn.QueryRow(ctx, `select exists (select from submitted_reviews where issue = $1 and number = $2 and review_id is not null)`, review.issue, pull).Scan(&recorded); err != nil {
 			return err
@@ -207,11 +207,15 @@ Give no approval, request no changes, and do not call handoff_complete. Stop aft
 	if verdict.Summary != "daemon writes: COUNT 1" || len(verdict.DaemonWrites) != 1 {
 		t.Fatalf("control-review did not count exactly one daemon write: %+v", verdict)
 	}
-	var raw map[string]struct{ Reviews []singleNodeReview }
-	if err := singleNodeReadJSON(filepath.Join(r.evidence, "counter", "review", "github-raw.json"), &raw); err != nil {
+	rawReviews, err := os.ReadFile(filepath.Join(r.evidence, "counter", "review", "github-raw.json"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	directIDs, postedIDs := singleNodeReviewIDs(raw[fmt.Sprintf("pull-%d", pull)].Reviews, login, direct, posted)
+	reviews, err := singleNodePullReviews(rawReviews, pull)
+	if err != nil {
+		t.Fatalf("read the counter's GitHub record of pull #%d: %v", pull, err)
+	}
+	directIDs, postedIDs := singleNodeReviewIDs(reviews, login, direct, posted)
 	if len(directIDs) != 1 || len(postedIDs) != 1 || directIDs[0] == postedIDs[0] {
 		t.Fatalf("the captured reviews lack distinct IDs: direct %v, daemon %v", directIDs, postedIDs)
 	}
@@ -304,27 +308,6 @@ func singleNodeMustCount(r *deliveryRig, dsn, label, repo, issue string, start, 
 		r.t.Fatal(err)
 	}
 	return v
-}
-
-type singleNodeReview struct {
-	ID          int64
-	State, Body string
-	User        struct{ Login string }
-}
-
-func singleNodeReviewIDs(rows []singleNodeReview, login, direct, posted string) (directIDs, postedIDs []int64) {
-	for _, row := range rows {
-		if row.User.Login != login || row.State != "COMMENTED" || row.ID <= 0 {
-			continue
-		}
-		if row.Body == direct {
-			directIDs = append(directIDs, row.ID)
-		}
-		if strings.HasPrefix(row.Body, posted+"\n\n<!-- legion: ") {
-			postedIDs = append(postedIDs, row.ID)
-		}
-	}
-	return
 }
 
 func singleNodeReadJSON(path string, result any) error {

@@ -161,13 +161,14 @@ func TestHubAnswersCarryRateHeaders(t *testing.T) {
 		return res.Header, out
 	}
 	now := time.Now()
+	// The limits of captured GitHub answers, not the Hub's constants, so the test can fail.
 	for i, row := range []struct {
 		method, target, body, resource string
 		status, used, limit            int
 	}{
-		{"GET", hubTestAPI + "/actions/workflows?per_page=1", "", "core", 200, 1, hubCoreLimit},
-		{"GET", hubTestAPI + "/not-an-endpoint", "", "core", 404, 2, hubCoreLimit},
-		{"POST", "https://api.github.com/graphql", `{"query":"{viewer{login}}"}`, "graphql", 200, 1, hubGraphQLLimit},
+		{"GET", hubTestAPI + "/actions/workflows?per_page=1", "", "core", 200, 1, 15000},
+		{"GET", hubTestAPI + "/not-an-endpoint", "", "core", 404, 2, 15000},
+		{"POST", "https://api.github.com/graphql", `{"query":"{viewer{login}}"}`, "graphql", 200, 1, 10000},
 	} {
 		header, body := send(row.method, row.target, row.body, row.status)
 		reset, err := strconv.ParseInt(header.Get("X-RateLimit-Reset"), 10, 64)
@@ -250,11 +251,12 @@ func TestHubGitPullGateAndWebhooks(t *testing.T) {
 	git("push", "origin", "patch")
 	final := strings.TrimSpace(git("rev-parse", "HEAD"))
 	hubCall(t, client, "POST", hubTestAPI+"/pulls/1/reviews", `{"event":"APPROVE","body":"Approved"}`, 200)
+	mainBefore := repo.Head(t, "main")
 	hubCall(t, client, "PUT", hubTestAPI+"/pulls/1/merge", `{"merge_method":"merge"}`, 200)
 	git("push", "origin", "--delete", "patch")
 	body := hubCall(t, client, "GET", hubTestAPI+"/pulls/1", "", 200)
-	if got := repo.Head(t, "main"); got == before || got == final || !bytes.Contains(body, []byte(`"merged":true`)) || !bytes.Contains(body, []byte(final)) {
-		t.Fatalf("merged pull = %s, main = %s, final head = %s", body, got, final)
+	if got := repo.Head(t, "main"); got == mainBefore || got == before || got == final || !bytes.Contains(body, []byte(`"merged":true`)) || !bytes.Contains(body, []byte(final)) {
+		t.Fatalf("merged pull = %s, main = %s (before the merge %s), final head = %s", body, got, mainBefore, final)
 	}
 	for _, event := range []string{"pull_request:opened", "check_suite:completed", "check_run:completed", "workflow_run:completed", "pull_request:synchronize", "check_suite:completed", "check_run:completed", "workflow_run:completed", "pull_request:synchronize", "check_suite:completed", "check_run:completed", "workflow_run:completed", "pull_request_review:submitted", "pull_request:closed"} {
 		select {

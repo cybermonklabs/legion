@@ -290,7 +290,7 @@ func (run singleNodeRun) runner(ctx context.Context, command string, args ...str
 
 func (run singleNodeRun) must(command string, args ...string) []byte {
 	run.r.t.Helper()
-	out, err := run.runner(run.r.t.Context(), command, args...)
+	out, err := run.runner(run.r.ctx(), command, args...)
 	if err != nil {
 		run.r.t.Fatal(err)
 	}

@@ -61,7 +61,7 @@ func TestSingleNodeTreeStopLive(t *testing.T) {
 			t.Fatalf("Dispatch parent read-back for %s: got %q, want %q: %v", c.issue, row.Parent, parent, err)
 		}
 		var events []singleNodeTreeEvent
-		if err := singleNodeAwait(t.Context(), 120*time.Second, func(ctx context.Context) error {
+		if err := singleNodeAwait(r.ctx(), 120*time.Second, func(ctx context.Context) error {
 			var err error
 			events, err = singleNodeReadMove(ctx, services.js, r.project, c.issue, parent, info.State.LastSeq)
 			if err != nil {
@@ -108,7 +108,7 @@ func TestSingleNodeTreeStopLive(t *testing.T) {
 	t.Log("== tree-stop-move")
 	newParent := move(q.issue)
 	r.evidenceJSON("tree-stop/move-event.json", newParent)
-	if err := singleNodeAwait(t.Context(), 5*time.Minute, func(ctx context.Context) error {
+	if err := singleNodeAwait(r.ctx(), 5*time.Minute, func(ctx context.Context) error {
 		return singleNodeTaken(ctx, services.js, r.project, newParent[len(newParent)-1].Seq)
 	}); err != nil {
 		t.Fatalf("daemon did not acknowledge C's move under Q: %v", err)
@@ -140,11 +140,11 @@ func TestSingleNodeTreeStopLive(t *testing.T) {
 	case late.Duplicate || !late.SameSubject || !late.SameData:
 		unknowns = append(unknowns, fmt.Sprintf("notification stream did not store the held event under its original subject and bytes: %+v", late))
 	default:
-		if err := singleNodeAwait(t.Context(), 5*time.Minute, func(ctx context.Context) error {
+		if err := singleNodeAwait(r.ctx(), 5*time.Minute, func(ctx context.Context) error {
 			return singleNodeTaken(ctx, services.js, r.project, late.Seq)
 		}); err != nil {
 			unknowns = append(unknowns, fmt.Sprintf("daemon did not acknowledge late stream sequence %d: %v", late.Seq, err))
-		} else if err := singleNodeAwait(t.Context(), time.Minute, func(ctx context.Context) error {
+		} else if err := singleNodeAwait(r.ctx(), time.Minute, func(ctx context.Context) error {
 			count, _, err := singleNodeTreeApplied(ctx, conn, eventID)
 			if err == nil && count == 0 {
 				err = errors.New("the store lacks the held Dispatch event")
@@ -162,7 +162,7 @@ func TestSingleNodeTreeStopLive(t *testing.T) {
 	}
 
 	t.Log("== tree-stop-stop")
-	if err := singleNodeAwait(t.Context(), 10*time.Minute, func(ctx context.Context) error {
+	if err := singleNodeAwait(r.ctx(), 10*time.Minute, func(ctx context.Context) error {
 		return singleNodeHasLive(ctx, r, p.issue)
 	}); err != nil {
 		t.Logf("P had no observed live session after 600s: %v", err)
@@ -480,7 +480,7 @@ func singleNodeHasLive(ctx context.Context, r *deliveryRig, issue string) error 
 
 func singleNodeWaitLive(t *testing.T, r *deliveryRig, issue string, limit time.Duration) {
 	t.Helper()
-	if err := singleNodeAwait(t.Context(), limit, func(ctx context.Context) error {
+	if err := singleNodeAwait(r.ctx(), limit, func(ctx context.Context) error {
 		return singleNodeHasLive(ctx, r, issue)
 	}); err != nil {
 		t.Fatalf("wait for a live session of %s: %v", issue, err)
