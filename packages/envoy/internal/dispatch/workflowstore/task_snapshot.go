@@ -2379,7 +2379,15 @@ func TaskForAttempt(attempt *TaskAttempt) PlanTask {
 		launch = reportingTaskLaunch(attempt)
 	}
 	if launch != nil {
-		return TaskForLaunch(attempt, launch.RoleType)
+		task := TaskForLaunch(attempt, launch.RoleType)
+		if len(task.Attests) != 0 && report.IsProducerTask(task.Role, task.Type, nil) &&
+			attempt.Report != nil && launch.Placement != nil &&
+			commitid.Valid(launch.Placement.Revision) && commitid.Valid(attempt.Report.Commit) &&
+			!commitid.Zero(launch.Placement.Revision) && !commitid.Zero(attempt.Report.Commit) &&
+			!strings.EqualFold(launch.Placement.Revision, attempt.Report.Commit) {
+			task.Attests = nil
+		}
+		return task
 	}
 	return PlanTask(attempt.Definition).withRoleTypeFrom(attempt)
 }

@@ -54,23 +54,32 @@ func joinedDeliveryWorkflow(reportedRepo, currentRepo string, topCommit, head st
 	return w, &w.PullRequests[0]
 }
 
-func TestAnUntypedJoinLaunchKeepsItsDeliveryAndAuthorshipAcrossUpgrade(t *testing.T) {
+func TestReportedLaunchKeepsItsDeliveryAndAuthorshipAcrossUpgrade(t *testing.T) {
 	const repo = "example-org/source"
 	const head = "2222222222222222222222222222222222222222"
 	for _, tc := range []struct {
-		name, roleType string
-		merges         *bool
-		produced       bool
+		name, role, declaredType, roleType, assigned string
+		merges                                       *bool
+		produced                                     bool
 	}{
 		{name: "older daemon", merges: new(true), produced: true},
 		{name: "older daemon with default merge", produced: true},
 		{name: "typed launch", roleType: "joining", merges: new(true)},
+		{name: "older repository producer", role: "repo-builder", declaredType: "implementation", roleType: "implementation",
+			assigned: "5555555555555555555555555555555555555555", merges: new(true), produced: true},
+		{name: "repository attester on its assigned revision", role: "repo-builder", declaredType: "implementation", roleType: "implementation",
+			assigned: head, merges: new(true)},
+		{name: "older repository role type only", role: "repo-builder", roleType: "implementation", assigned: head, merges: new(true)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, pull := joinedDeliveryWorkflow(repo, repo, head, head)
 			base, join := w.Attempt("base-run"), w.Attempt("top-run")
 			w.Plan.Tasks[0].Merges = new(false)
 			w.Plan.Tasks[1].Role = "joiner"
+			if tc.role != "" {
+				w.Plan.Tasks[1].Role = tc.role
+			}
+			w.Plan.Tasks[1].Type = tc.declaredType
 			w.Plan.Tasks[1].Attests = []string{"base"}
 			w.Plan.Tasks[1].Merges = tc.merges
 			base.Definition = report.AttemptPlanTask(w.Plan.Tasks[0])
@@ -81,6 +90,9 @@ func TestAnUntypedJoinLaunchKeepsItsDeliveryAndAuthorshipAcrossUpgrade(t *testin
 			join.Launches = []AttemptLaunch{
 				{Number: 1, Session: "top-session", Agent: "joiner", RoleType: tc.roleType},
 				{Number: 2, Session: "later-session", Agent: "joiner", RoleType: "joining"},
+			}
+			if tc.assigned != "" {
+				join.Launches[0].Placement = &report.Placement{Repository: repo, Revision: tc.assigned}
 			}
 			w.setSlotResultAttempt(w.Slot(base.TaskKey), base.ID)
 			w.setSlotResultAttempt(w.Slot(join.TaskKey), join.ID)
@@ -111,6 +123,46 @@ func TestAnUntypedJoinLaunchKeepsItsDeliveryAndAuthorshipAcrossUpgrade(t *testin
 					settled.PassStands, settled.Independent, !tc.produced)
 			}
 		})
+	}
+}
+
+func TestPlannerWaitsForAnOlderJoinsProtectedDelivery(t *testing.T) {
+	const repo = "example-org/source"
+	const head = "2222222222222222222222222222222222222222"
+	w, pull := joinedDeliveryWorkflow(repo, repo, head, head)
+	base, join := w.Attempt("base-run"), w.Attempt("top-run")
+	w.Plan.Tasks[0].Merges = new(false)
+	base.Definition = report.AttemptPlanTask(w.Plan.Tasks[0])
+	w.Plan.Tasks[1].Role = "joiner"
+	w.Plan.Tasks[1].Attests = []string{"base"}
+	join.Definition = report.AttemptPlanTask(w.Plan.Tasks[1])
+	join.Inputs[0].Attests = true
+	join.Launches = []AttemptLaunch{{Number: 1, Session: "top-session", Agent: "joiner"}}
+	w.setSlotResultAttempt(w.Slot(base.TaskKey), base.ID)
+	w.setSlotResultAttempt(w.Slot(join.TaskKey), join.ID)
+	planner := PlanTask{ID: "plan-next", Role: "planner", Needs: &[]string{"top"}}
+	w.Plan.Tasks = append(w.Plan.Tasks, planner)
+
+	w.holdJoinedDeliveries()
+	if join.Delivered || !join.PassStands || !w.sourceSeparatelyMerges(w.Plan.Tasks[1]) {
+		t.Fatalf("the older join must have a standing report and owe delivery: %+v", join)
+	}
+	if inputs, ready := w.CurrentInputs(planner); ready {
+		t.Errorf("planner bound %v before the join's protected delivery", inputs)
+	}
+	reportedPull := join.Report.PullRequest
+	join.Report.PullRequest = nil
+	if inputs, ready := w.CurrentInputs(planner); !ready || !slices.Equal(inputs, []AttemptInput{{Attempt: join.ID}}) {
+		t.Errorf("planner inputs for an older report with no pull = %v, ready = %t, want the standing result", inputs, ready)
+	}
+	join.Report.PullRequest = reportedPull
+
+	w.pullState[taskPullID{repo, pull.Number}] = taskPullState{repositoryID: 501, pullRequestID: 9001,
+		carriedReceipts: []string{base.Report.ID}}
+	join.Delivered = true
+	w.holdJoinedDeliveries()
+	if inputs, ready := w.CurrentInputs(planner); !join.Delivered || !ready || !slices.Equal(inputs, []AttemptInput{{Attempt: join.ID}}) {
+		t.Fatalf("planner inputs after delivery = %v, ready = %t, delivered = %t", inputs, ready, join.Delivered)
 	}
 }
 

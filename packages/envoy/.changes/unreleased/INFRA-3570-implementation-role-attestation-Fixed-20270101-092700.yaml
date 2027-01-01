@@ -2,6 +2,7 @@ kind: Fixed
 body: |-
   Dispatch accepts an assigned `attests` check even when the role is implementation. An independent pass on the assigned revision can satisfy the merge.
   During rollout, Dispatch creates missing default merge duties when an older daemon reports a pass for an attesting task it launched as a producer.
+  Reports from older producer launches retain their delivery and author when the report records a revision different from the assigned one. A planner that needs an older join waits for its known pull request's protected delivery.
 time: 2027-01-01T09:27:00Z
 custom:
   Issue: INFRA-3570
