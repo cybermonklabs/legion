@@ -2348,7 +2348,8 @@ async function approvalFootOnTheClock({
   );
   const ask = approvalAsk(EARLIER_APPROVAL, APPROVAL_OPTIONS);
   const away = issueAsk({ id: "ask-z" });
-  const getAsk = mockAskReads([ask, away]);
+  const reads = [ask, away];
+  const getAsk = mockAskReads(reads);
   setAnswerDraft(ask.id, QUESTION_BACK);
   const pane = renderPane({
     ask: opened ? away : ask,
@@ -2372,6 +2373,9 @@ async function approvalFootOnTheClock({
       await tick(FRAME_WAIT_MS);
       pane.rerender(ask);
       await tick(FRAME_WAIT_MS);
+    },
+    movesTo5: () => {
+      reads[0] = movedTo5(ask);
     },
     lands: async () => {
       await act(async () => landing.resolve(phoneSpec("awaiting")));
@@ -2566,7 +2570,7 @@ for (const control of ["Approve", "Send request for changes"] as const) {
         const answerAsk = answerAskAnswers().mockReturnValue(new Promise<never>(() => {}));
         const refusal = Promise.withResolvers<Ask>();
         if (refused) answerAsk.mockReturnValueOnce(refusal.promise);
-        const { close, rerender } = await approvalFootOnTheClock({ read: "seeded" });
+        const { close, movesTo5, rerender } = await approvalFootOnTheClock({ read: "seeded" });
         const five = Promise.withResolvers<void>();
         defaultGetArtifactVersion.mockImplementation(async (_artifactId, number) => {
           if (number === 5 && !refused) await five.promise;
@@ -2629,6 +2633,7 @@ for (const control of ["Approve", "Send request for changes"] as const) {
           if (refused) {
             await earlier();
             expect(sends()).toEqual([null]);
+            movesTo5();
             await act(async () =>
               refusal.reject(
                 new ApiError(409, { code: "ASK_EDITED", error: "Approval request edited" })
@@ -2683,6 +2688,46 @@ for (const control of ["Approve", "Send request for changes"] as const) {
     );
   }
 }
+
+test("an Approve that is out while the request moves to version 5 and is refused sends nothing inside the second after version 5 is drawn, and once after it", async () => {
+  const answerAsk = answerAskAnswers().mockReturnValue(new Promise<never>(() => {}));
+  const approving = Promise.withResolvers<Ask>();
+  answerAsk.mockReturnValueOnce(approving.promise);
+  const { close, movesTo5, rerender } = await approvalFootOnTheClock({ read: "seeded" });
+  const five = Promise.withResolvers<void>();
+  defaultGetArtifactVersion.mockImplementation(async (_artifactId, number) => {
+    if (number === 5) await five.promise;
+    return versionText(number, "# Spec\n");
+  });
+  const sends = () => answerAsk.mock.calls.map(([, input]) => input.expected_edited_at);
+  try {
+    await pressAt(footButton("Approve"), 300);
+    expect(sends()).toEqual([null]);
+    rerender(movedTo5(approvalAsk(EARLIER_APPROVAL, APPROVAL_OPTIONS)));
+    await tick(FRAME_WAIT_MS);
+    movesTo5();
+    await act(async () =>
+      approving.reject(new ApiError(409, { code: "ASK_EDITED", error: "Approval request edited" }))
+    );
+    await tick(FRAME_WAIT_MS);
+    expect(footButton("Approve")).toHaveAttribute("aria-disabled", "true");
+    await tick(3_000);
+    await act(async () => five.resolve());
+    await tick(FRAME_WAIT_MS);
+    expect(screen.getByLabelText("Document version 5")).toBeInTheDocument();
+    expect(footButton("Approve")).not.toHaveAttribute("aria-disabled");
+
+    await tick(100);
+    await pressAt(footButton("Approve"), 300);
+    expect(sends(), "a press 100 ms after the draw").toEqual([null]);
+    await tick(1_000);
+    await pressAt(footButton("Approve"), 300);
+    expect(sends()).toEqual([null, MOVED_AT]);
+  } finally {
+    close();
+    answerAsk.mockRestore();
+  }
+});
 
 test("Approve pressed as only the request's text is edited says the request was edited, not that its document has a new version", async () => {
   const answerAsk = answerAskAnswers().mockReturnValue(new Promise<never>(() => {}));
