@@ -16,8 +16,7 @@ import (
 // lane, hears the stream's answer under the brokers' inbox alone, and the notification stream holds the
 // message; from the first hold on it does so from an account of its own with no JetStream, whose one
 // import is the lane. The server refuses it every other publish and subscription, and refuses each
-// other kind that the step admits (at no step, each but the session watch), a session and
-// ClickHouse's reader a publish on the lane.
+// other kind, a session and ClickHouse's reader a publish on the lane.
 func TestTheBrokerWakeGrantStoresOnlyItsLaneAtEveryLayoutStep(t *testing.T) {
 	t.Parallel()
 	const lane = "notifications.envoy.brokerwake.s1"
@@ -78,7 +77,7 @@ func TestTheBrokerWakeGrantStoresOnlyItsLaneAtEveryLayoutStep(t *testing.T) {
 				}
 			}
 			for _, entry := range rigServices {
-				if entry.kind != natsgrant.KindBrokerWake && (entry.kind != natsgrant.KindSessionWatch || row.step != natslayout.StepNone) {
+				if entry.kind != natsgrant.KindBrokerWake {
 					t.Run("forged by "+entry.kind, forged(func(t *testing.T) (*rigClient, error) { return service(t, s.url, entry.kind, "", "") }))
 				}
 			}
