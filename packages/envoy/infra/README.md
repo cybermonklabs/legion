@@ -34,6 +34,7 @@ Set `protectedConsumers {projects, listenerMachineIds}` for a generated static l
   An exit of zero is not a usable reading.
   A gate protects only a resource that depends on it (`dependsOn`): with `--continue-on-error`, an update whose gate is refused still applies each resource that does not.
 - [`envoy-infra census readers`](#census-readers): name each reader whose deliveries a store of the hub takes, before a NATS server build refuses such readers.
+- [`envoy-infra fanout sign`](#a-lost-message-stops-fan-out): find out which NATS servers still hold a message that fan-out found lost, and let fan-out go on once all of them show it.
 - <a name="envoy-infra-render"></a>`envoy-infra render`: print AWS startup scripts, listener environment or metric filters without Pulumi.
 
 ## Install
@@ -232,6 +233,100 @@ The Deployment becomes available only once a replica is ready, and `pulumi up` w
 `/readyz` of a replica names what keeps it from being ready.
 A build whose fan-out runs no slice is never ready, so an update to one ends with an error.
 The [runbook](../alerts/README.md#fan-outs-rules) describes the alerts.
+
+## A lost message stops fan-out
+
+Fan-out compares the messages that it knows with those that the NATS servers still give.
+Where a server lacks one, fan-out writes a note at `sign.<slice>` in the bucket `envoy_fanout`, and every slice stops.
+No session of the native path gets mail then, and nothing is lost by the wait while the log still holds the messages, which is for 72 hours.
+The log line `fanout: a store shows a sign of loss, so every slice stops until an operator has looked` has the slice and the number.
+
+Nothing but `envoy-infra fanout sign` removes a note.
+Do not delete one by hand: fan-out would go on over a loss.
+Restart no NATS server while a note stands.
+A server that starts again takes the messages of the one that leads, and can lose good ones that way.
+
+### Run the command
+
+```sh
+export NATS_URLS=<the servers of the log>
+export NATIVE_NATS_URLS=<the servers of the mailboxes, where those are others>
+envoy-infra fanout sign \
+  --token-file <an operator's token> \
+  --kubeconfig <file> --namespace <the hub's namespace> \
+  --statefulset <the StatefulSet of NATS_URLS> \
+  --native-statefulset <the StatefulSet of NATIVE_NATS_URLS>
+```
+
+Give the addresses that fan-out itself has.
+Leave `NATIVE_NATS_URLS` and `--native-statefulset` out where one set of servers holds everything.
+The command needs the hub in Kubernetes, with three servers in each set, because it reads and writes the ConfigMap `envoy-lacking-servers` there.
+So it does not run for a hub on AWS.
+The auth service has to be of this release or a later one, because it gives the operator the rights.
+Do not run the command while a writer hold stands.
+
+Run it between 08:00Z and 01:30Z.
+Outside these hours the cloud can restart a machine of the cluster, and no lead may move then.
+Where a freeze keeps the machines from restarting, give its end with `--freeze-ends <time>`.
+
+The command gives each server the lead of the note's stream in turn, and compares what it shows with the note.
+All turns together take 30 minutes at most.
+It prints numbers, digests, stored times and names of servers, and never the text of a message.
+
+### What an answer means
+
+| The line says of a server | Meaning |
+| --- | --- |
+| `shows the right message` | The server holds what the note names |
+| `shows ended by age` | The message was older than 71 hours, and the server has passed its number in good order |
+| `shows not the right message` | The server has another message at the number, or none |
+| `nothing is known of` | The server did not take the lead or did not answer, or `envoy-lacking-servers` names it |
+
+The last lines say what became of each note, and the exit code is 0 only when no note counts any more.
+
+| The command says of a note | What to do |
+| --- | --- |
+| `removed` | Nothing. The slices go on within seconds |
+| `counts for nothing` | Nothing. The note is about a store that was replaced since, and stops no slice |
+| `stays: the noted messages are not at <server>` | That server lacks messages, and no longer leads. [Name it](#name-a-server-that-lacks-messages) at once, and give it a new disk |
+| `stays: nothing is known of <server>` | Bring the server back, and run the command again |
+| `stays: envoy-lacking-servers has the entry <key>` | Settle that entry first. The note stays as long as one names a server of its store, or the store itself |
+| `stays: its messages ended by age at some servers alone` | Run the command again after some minutes |
+| `stays: no server has the noted messages` | [No server holds the messages](#no-server-holds-the-messages) |
+| `stays: run the command again: it was written anew` | Fan-out has found an older loss. Run the command again |
+| `stays: nothing shows whether its store is a present one` | The mailboxes hold no copy that tells. Leave the note, and ask the owner of fan-out |
+| `every note stays` | The command could not check any note, and the line says why. Put that right, and run the command again |
+
+### Name a server that lacks messages
+
+Each entry of `envoy-lacking-servers` is a reason why no server of the hub may restart.
+The command does not name the server itself, so write the entry by hand:
+
+```sh
+kubectl -n <namespace> patch configmap envoy-lacking-servers --type merge -p \
+  '{"data":{"person.<server>":"{\"by\":\"person\",\"since\":\"<now, as 2030-01-31T09:00:00Z>\",\"server\":\"<server>\"}"}}'
+```
+
+From then on the command gives this server no lead, and keeps the note.
+Take the entry out once the server has a new disk and the same messages as the others.
+Then run the command again: it removes the note when all three show the right message.
+
+### The command's own entry
+
+Before the first turn the command writes the entry `compare.fanout-sign`, and takes it out once a server that lacks nothing leads again.
+It stays after an interruption, and where no server lacks nothing.
+Run the command again: the next run goes on with it.
+Where no note counts any more, no run can tell which server is complete, so the command names the entry and exits 1.
+Compare the servers then, and take the entry out by hand.
+
+### No server holds the messages
+
+The messages are gone from all three servers.
+The command does not remove the note, because fan-out may not go on in the same stores: their numbers will come again with other messages.
+The way on is a recovery without a restore, which gives the log and the mailboxes new identities.
+Then the note counts for nothing, and fan-out goes on behind the loss.
+No command of this release does that recovery.
+Leave fan-out stopped, keep the disks of all three servers, and ask the owner of the NATS hub.
 
 ## Census readers
 

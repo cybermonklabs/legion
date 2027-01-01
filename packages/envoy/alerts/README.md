@@ -303,6 +303,7 @@ One pass alone can fire the rule where it counts such lists for more than 2 minu
 Each of these rules has the owner `fanout`.
 Fan-out copies each message of the log into the mailboxes of the sessions that it is for, so a fault here delays mail.
 It loses none while the log still holds the message, which is for 72 hours.
+No rule here fires when fan-out finds that a NATS server lost a message and stops all slices: see [A lost message stops fan-out](../infra/README.md#a-lost-message-stops-fan-out) for what to run then.
 The two rules on replicas read the series that kube-state-metrics serves of a Deployment whose name ends in `-fanout`, as the component [`gcp:Fanout`](../infra/README.md#gcpfanout) names it.
 
 ### envoy_fanout_away

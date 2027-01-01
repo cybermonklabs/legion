@@ -38,6 +38,14 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   The Job finds the servers by the Endpoints of a Service and not by the pods, because its identity holds no right on pods.
   It reads no EndpointSlices, though Kubernetes deprecates Endpoints for them: their names are generated, so a Role could not name the ones of one Service.
 
+- `fanoutcmd` is the operator's repair of a stop of fan-out.
+  It takes the judgement of one server's answer from fan-out's `signkey`, the decision on the entries of `envoy-lacking-servers` from Envoy's `topology`, and the servers of each store from `topology.ServersOf`.
+  Its own rule is the decision over three servers.
+  It imports nothing else of fan-out, because every package that `cmd/envoy-infra` reaches is an input of its release.
+  The operator may ask for no information of the mailboxes or of `envoy_fanout`, so the command reads from the refusal of a step-down which server leads, and takes the names of the servers from their StatefulSet.
+  No answer to a read names its server, so a reading counts only between two such refusals that lie closer together than an election.
+  Its entry goes out before a note does: an interruption between the two leaves a note, and the next run asks the servers again.
+
 - From a clustered hub's first file with accounts on, a server takes a new file only by a restart.
   A server that takes an account in at a reload does not learn what clients on the other servers follow in it, and a message that no store keeps then gets lost.
   So nobody changes a file that a server may still start with: each text of `auth.conf` has an immutable ConfigMap of its own, and `nats.conf` stands in the pod template beside its name.

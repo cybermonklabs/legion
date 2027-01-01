@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/infra/barrierread"
 	"github.com/sjawhar/envoy/infra/buckets"
 	"github.com/sjawhar/envoy/infra/census"
+	"github.com/sjawhar/envoy/infra/fanoutcmd"
 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
 	"github.com/sjawhar/envoy/infra/render"
 	"github.com/sjawhar/envoy/infra/routes"
@@ -62,6 +63,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	if len(args) > 0 && args[0] == "accounts-compare" {
 		return accountgate.Command(ctx, args[1:], stdout, stderr, openCluster)
 	}
+	if len(args) > 0 && args[0] == "fanout" {
+		return fanoutcmd.Command(ctx, args[1:], stdout, stderr)
+	}
 	if len(args) > 0 && args[0] == "aws-role-token" {
 		return runAWSRoleToken(ctx, args[1:], stderr)
 	}
@@ -74,7 +78,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	}
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
-		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, intake, routes, topology, census, barrier-read, step-read, accounts-compare, aws-role-token, or --version alone\n")
+		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, intake, routes, topology, census, barrier-read, step-read, accounts-compare, fanout, aws-role-token, or --version alone\n")
 	}
 	stderrf(stderr, "usage: envoy-infra --version\n")
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, stores)
@@ -86,6 +90,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	census.Usage(stderr)
 	barrierread.Command(ctx, "barrier-read", []string{"--help"}, stdout, stderr, openStack)
 	accountgate.Command(ctx, []string{"--help"}, stdout, stderr, openCluster)
+	fanoutcmd.Command(ctx, []string{"--help"}, stdout, stderr)
 	awsRoleTokenUsage(stderr)
 	if help {
 		return 0
