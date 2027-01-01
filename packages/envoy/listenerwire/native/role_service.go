@@ -83,10 +83,13 @@ type RoleServiceCaller struct {
 // role service holds this rule, since a decoder does not know the caller. Whoever passes on a send of a
 // caller of kind RoleCallerUnnamed puts a digest of its text into the id, because all such callers whom
 // nobody verified are one sender to the role service, which takes a second text under one id for a
-// repeat. Projects is every project that the message names, sorted by their bytes, each once, at most
-// RoleSendProjectsMax. It is no right: the caller's rights are in Authority alone. The Envelope bytes are
-// carried unchanged; the stored message keeps the envelope's event_id for a caller of kind dispatch
-// alone, and for every other caller the listener makes one, which the answer names.
+// repeat. Projects are projects that the message names, sorted by their bytes, each once, at most
+// RoleSendProjectsMax: of an item of Dispatch, its own project and the second one that an event of two
+// projects names. The Envelope can name more, such as the private projects that protect the item, and the
+// role service judges by each that the Envelope names, however many they are. Projects is no right: the
+// caller's rights are in Authority alone. The Envelope bytes are carried unchanged; the stored message
+// keeps the envelope's event_id for a caller of kind dispatch alone, and for every other caller the
+// listener makes one, which the answer names.
 type RoleSendRequest struct {
 	PublicationID string
 	Role          string
@@ -231,12 +234,8 @@ func ValidRoleServiceReply(reply string, caller RoleServiceCaller) bool {
 	if err != nil || len(reply) > SubjectMaxBytes || !strings.HasPrefix(reply, prefix+".") {
 		return false
 	}
-	for token := range strings.SplitSeq(reply, ".") {
-		if !ValidSubjectToken(token) {
-			return false
-		}
-	}
-	return true
+	_, refused := RefusedSubjectPart(reply)
+	return !refused
 }
 
 func readRoleWord(r *recordReader, key string, words []string) string {
@@ -547,7 +546,7 @@ func DecodeRoleSendRequest(raw []byte) (RoleSendRequest, error) {
 	}
 	request.PublicationID = r.text("publication_id", RoleServiceTextMaxBytes, true)
 	request.Envelope = readRoleEnvelope(r)
-	request.Projects = readProjects(r, RoleSendProjectsMax)
+	request.Projects = readProjects(r, "projects", RoleSendProjectsMax)
 	request.DeliveryMode = r.word("delivery_mode", roleDeliveryModes)
 	if err := r.failed(); err != nil {
 		return RoleSendRequest{}, err

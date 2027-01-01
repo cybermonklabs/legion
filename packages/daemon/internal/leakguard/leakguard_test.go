@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-const noSHA = "0000000000000000000000000000000000000000"
-
 const (
 	passes       = leakguardtest.Passes
 	refuses      = leakguardtest.Refuses
@@ -80,7 +78,6 @@ esac
 
 func TestEachEntryPointCallsTheSharedCheckInAFormItTakes(t *testing.T) {
 	t.Parallel()
-	const url = "https://github.com/invented-org/invented-repo.git"
 	gh := func(args ...string) func(context.Context, *Guard) error {
 		return func(ctx context.Context, guard *Guard) error {
 			_, err := guard.GhCall(ctx, GhRequest{Args: args})
@@ -102,18 +99,6 @@ func TestEachEntryPointCallsTheSharedCheckInAFormItTakes(t *testing.T) {
 				return guard.Text(ctx, TextRequest{Text: "a clean title\n\na clean body\n"})
 			},
 			want: "checked check-public-text -- -\n",
-		},
-		{
-			name: "a push",
-			call: func(ctx context.Context, guard *Guard) error {
-				return guard.Push(ctx, PushRequest{
-					Dir:     t.TempDir(),
-					Remote:  "origin",
-					URL:     url,
-					Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: noSHA, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}},
-				})
-			},
-			want: "checked origin " + url + "\n",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -198,31 +183,6 @@ func TestTheSharedChecksFailuresAreSetupFailures(t *testing.T) {
 	})
 }
 
-func TestASetupFailureShowsWhatTheCallerWroteOnOneBoundedLine(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		write func(t *testing.T) error
-		says  string
-	}{
-		{
-			name: "a push's remote",
-			write: func(t *testing.T) error {
-				guard := New(Options{Visibility: answers(Public, nil), Env: append(fixtureenv.Isolated(t.TempDir()), "PATH="+t.TempDir(), CheckerVar+"="+theChecker)})
-				return guard.Push(bound(t), PushRequest{Dir: t.TempDir(), Remote: "a\nremote", URL: "https://github.com/invented-org/invented-repo.git"})
-			},
-			says: `LEAK CHECK SETUP ERROR: the push to a\nremote: ` + WhyNoCheck,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			failed := setupFailure(t, tc.write(t))
-			if message := failed.Error(); strings.Contains(message, "\n") || !strings.Contains(message, tc.says) {
-				t.Errorf("the setup failure is %q, want one line holding %q", message, tc.says)
-			}
-		})
-	}
-}
-
 var theChecker = strings.Repeat("5e", 32)
 
 func TestAGuardUnderACheckerRunsOnlyTheCheckItNames(t *testing.T) {
@@ -257,7 +217,7 @@ func TestAGuardUnderACheckerRunsOnlyTheCheckItNames(t *testing.T) {
 		if checker != "" {
 			env = append(env, CheckerVar+"="+checker)
 		}
-		return New(Options{Check: check, Visibility: answers(Public, nil), Env: env}), record
+		return New(Options{Check: check, Visibility: answers(Public, nil), Env: env, PrivateCopyBase: t.TempDir()}), record
 	}
 	ran := func(t *testing.T, record string) bool {
 		t.Helper()

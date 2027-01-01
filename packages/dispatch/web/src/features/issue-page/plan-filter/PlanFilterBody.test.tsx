@@ -1,14 +1,15 @@
 import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
+import type { Artifact, ArtifactBlock, IssueDetails, IssueSteps } from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, type RefObject, Suspense } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
 import { displayTree } from "../../../__tests__/display-trees";
 import { jump, onFakeClock, tick } from "../../../__tests__/fake-clock";
 import { nextFrame } from "../../../__tests__/frames";
-import { api } from "../../../api/client";
+import { ApiError, api } from "../../../api/client";
+import { accessSensitiveReads } from "../../../api/event-refresh";
 import {
   artifactBlocksQuery,
   issueAsksQuery,
@@ -18,7 +19,6 @@ import {
   whoAmIQuery,
 } from "../../../api/queries";
 import { refreshQueries } from "../../../api/query-refresh";
-import type { Artifact, ArtifactBlock, IssueDetails, IssueSteps } from "../../../api/types";
 import { abortOnReaderAct } from "../../../components/reader-acts";
 import { pageFocusedRow } from "../../../theme/classes";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
@@ -37,6 +37,7 @@ import { FocusedNodeProvider, useFocusedNode } from "../focused-node";
 import type { IssueTreeReads, NodeChip, ParentLine, TreeNode } from "../issue-tree";
 import { FirstLine } from "../node-line";
 import {
+  ANSWER_LINES,
   BLOCK_ATTRIBUTE_LABELS,
   CONTROL_LABELS,
   EMPTY_STATE_LINES,
@@ -2638,6 +2639,98 @@ test("a refused steps read draws its own line over the chart with no actual bar,
       PLAN_WORDS.legion_run
     );
     expect(view.container.contains(document.activeElement), "the focus left the view").toBe(true);
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    blocks.mockRestore();
+    names.mockRestore();
+  }
+});
+
+function planBody(view: RenderResult): Element | null {
+  return view.container.querySelector("[data-plan-body]");
+}
+
+function runsDrawn(view: RenderResult): number {
+  return view.container.querySelectorAll("[data-plan-actual], [data-plan-task]").length;
+}
+
+test.each(["chart", "tasks"] as const)(
+  "after the connection is lost, the Plan view's %s keeps its rows, its switch and the focused row while Legion's runs are read again, says that they load, and draws nothing of the runs read before",
+  async (shown) => {
+    setViewport(1440);
+    const again = Promise.withResolvers<IssueSteps>();
+    const listSteps = spyOn(api, "listSteps").mockReturnValue(again.promise);
+    const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
+    const names = spyNames();
+    const client = slotClient({ steps: runningSteps() });
+    const view = renderSlot(client, issueRead());
+    try {
+      await settled();
+      if (shown === "tasks") await showSteps(view);
+      const rows = rowIds(view.container);
+      expect(runsDrawn(view)).toBeGreaterThan(0);
+      act(() => rowOf(view, "t2").focus());
+      expect(focusedRow()).toBe(D("t2"));
+
+      act(() => refreshQueries(client, accessSensitiveReads));
+      await waitFor(() => expect(listSteps).toHaveBeenCalledTimes(1));
+      await settled();
+      expect(rowIds(view.container)).toEqual([D("t1"), D("t2")]);
+      expect(focusedRow(), "the focused row lost the focus").toBe(D("t2"));
+      expect(view.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed")).toBe(
+        String(shown === "tasks")
+      );
+      expect(runsDrawn(view), "a run read before the connection was lost is still drawn").toBe(0);
+      expect(planBody(view)?.getAttribute("aria-busy")).toBe("true");
+      expect(view.getByText(ANSWER_LINES.steps_loading)).toHaveAttribute("role", "status");
+
+      await act(async () => again.resolve(runningSteps()));
+      await waitFor(() =>
+        expect(view.container.textContent).not.toContain(ANSWER_LINES.steps_loading)
+      );
+      await settled();
+      expect(rowIds(view.container)).toEqual(rows);
+      expect(runsDrawn(view)).toBeGreaterThan(0);
+      expect(planBody(view)?.getAttribute("aria-busy")).not.toBe("true");
+      expect(focusedRow()).toBe(D("t2"));
+    } finally {
+      view.unmount();
+      listSteps.mockRestore();
+      blocks.mockRestore();
+      names.mockRestore();
+    }
+  }
+);
+
+test("after the connection is lost, a steps read that is refused says so with its Retry, keeps the rows and the focus, and draws nothing of the runs read before", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: "forbidden" })
+  );
+  const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
+  const names = spyNames();
+  const client = slotClient({ steps: runningSteps() });
+  const view = renderSlot(client, issueRead());
+  try {
+    await settled();
+    expect(runsDrawn(view)).toBeGreaterThan(0);
+    act(() => rowOf(view, "t2").focus());
+
+    act(() => refreshQueries(client, accessSensitiveReads));
+    const line = await waitFor(() => {
+      const found = view.container.querySelector('[data-plan-unreadable="steps"]');
+      if (found === null) throw new Error("the view says nothing of the refused steps read");
+      return found;
+    });
+    expect([line.querySelector("p")?.textContent, retryOf(view, "steps").textContent]).toEqual([
+      STATE_LINES.steps_unreadable,
+      CONTROL_LABELS.retry,
+    ]);
+    expect(rowIds(view.container)).toEqual([D("t1"), D("t2")]);
+    expect(runsDrawn(view), "a run read before the connection was lost is still drawn").toBe(0);
+    expect(focusedRow(), "the focused row lost the focus").toBe(D("t2"));
+    expect(view.container.textContent).not.toContain(ANSWER_LINES.steps_loading);
   } finally {
     view.unmount();
     listSteps.mockRestore();

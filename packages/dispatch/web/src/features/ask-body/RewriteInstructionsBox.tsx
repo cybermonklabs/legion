@@ -1,4 +1,4 @@
-import { CLEARANCE_FOR_32, GrowingTextarea, PaletteScope } from "@legion/design/ui";
+import { Chip, GrowingTextarea, MD_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import {
   createContext,
   type KeyboardEvent,
@@ -9,8 +9,8 @@ import {
   useState,
 } from "react";
 
-import { Chip } from "../../components/Chip";
-import { useTooltips } from "../../components/tooltips";
+import { CONTROL } from "../../components/control-names";
+import { PagePalette, useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { pageFailedText, pageHairBorder } from "../../theme/classes";
 import {
@@ -21,6 +21,7 @@ import {
   textMutedOnSurface,
 } from "../../theme/shell-classes";
 import { held } from "../shell/typing-hold";
+import { ReadWaitLine, useCardReadHold, useReadWaitShown } from "../writes/read-hold";
 import { ASK_MENU_WORDS, REWRITE_INSTRUCTIONS_WORDS } from "./ask-body-words";
 
 export const INSTRUCTIONS_MAX = 2_000;
@@ -56,6 +57,8 @@ export function RewriteInstructionsBox({
   const box = useRef<HTMLDivElement>(null);
   const id = useId();
   const [refusal, setRefusal] = useState<string | null>(null);
+  const readHeld = useCardReadHold();
+  const waitShown = useReadWaitShown();
   const openedSelected = useRef(selectAll);
   useEffect(() => {
     const node = field.current;
@@ -70,7 +73,7 @@ export function RewriteInstructionsBox({
     const words = instructions.trim();
     if (words === "") setRefusal(REWRITE_INSTRUCTIONS_WORDS.empty);
     else if ([...words].length > INSTRUCTIONS_MAX) setRefusal(REWRITE_INSTRUCTIONS_WORDS.too_long);
-    else {
+    else if (!readHeld()) {
       returnFocus();
       onSend(words);
     }
@@ -107,9 +110,13 @@ export function RewriteInstructionsBox({
         {REWRITE_INSTRUCTIONS_WORDS.label}
       </label>
       {}
-      <PaletteScope name={tooltips ? null : "page"}>
+      <PagePalette>
         <GrowingTextarea
-          aria-describedby={notice === null ? undefined : `${id}-refusal`}
+          aria-describedby={
+            [notice === null ? "" : `${id}-refusal`, waitShown ? `${id}-wait` : ""]
+              .join(" ")
+              .trim() || undefined
+          }
           aria-invalid={(!running && refusal !== null) || undefined}
           data-rewrite-instructions-field=""
           id={`${id}-field`}
@@ -122,24 +129,25 @@ export function RewriteInstructionsBox({
           ref={field}
           value={text}
         />
-      </PaletteScope>
-      <div className={`flex flex-wrap items-center gap-2 ${CLEARANCE_FOR_32}`}>
-        {REWRITE_INSTRUCTIONS_WORDS.choices.map((choice) => (
-          <Chip
-            hooks={{ "data-rewrite-instructions-choice": choice.id }}
-            key={choice.id}
-            onClick={() => send(choice.instructions)}
-            size="compact"
-          >
-            {choice.label}
-          </Chip>
-        ))}
-        {length > COUNT_SHOWN_FROM ? (
-          <span className={`ml-auto text-xs ${muted}`} data-rewrite-instructions-count="">
-            {`${length.toLocaleString("en-US")} / ${INSTRUCTIONS_MAX.toLocaleString("en-US")}`}
-          </span>
-        ) : null}
-      </div>
+        <div className={`flex flex-wrap items-center gap-2 ${MD_CLEARANCE_FOR_28}`}>
+          {REWRITE_INSTRUCTIONS_WORDS.choices.map((choice) => (
+            <Chip
+              data-control={CONTROL.chip}
+              data-rewrite-instructions-choice={choice.id}
+              key={choice.id}
+              label={choice.label}
+              onClick={() => send(choice.instructions)}
+              size="page"
+            />
+          ))}
+          {length > COUNT_SHOWN_FROM ? (
+            <span className={`ml-auto text-xs ${muted}`} data-rewrite-instructions-count="">
+              {`${length.toLocaleString("en-US")} / ${INSTRUCTIONS_MAX.toLocaleString("en-US")}`}
+            </span>
+          ) : null}
+        </div>
+      </PagePalette>
+      <ReadWaitLine id={`${id}-wait`} />
       {notice === null ? null : (
         <p
           className={`text-xs ${running ? muted : tooltips ? dangerText : ON_PAGE.failed}`}

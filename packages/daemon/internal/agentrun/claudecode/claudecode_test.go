@@ -148,8 +148,18 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 			options := opened.Meta.Claude.Options
 			if opened.Cwd != settings.Directory || len(opened.Servers) != 0 || opened.Meta.SystemPrompt.Append != "You are the implementer." ||
 				!options.Strict || options.Permissions != "none" || options.Model != settings.Model ||
-				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" || len(opened.Meta.Claude.Raw) != 4 {
+				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" || len(opened.Meta.Claude.Raw) != 6 {
 				t.Fatalf("the program got %s", requests[1].Params)
+			}
+			for subtype, what := range map[string]string{
+				"background_tasks_changed": "list of its background tasks",
+				"task_notification":        "word of the end of a task",
+			} {
+				if !slices.ContainsFunc(opened.Meta.Claude.Raw, func(kind map[string]string) bool {
+					return len(kind) == 2 && kind["type"] == "system" && kind["subtype"] == subtype
+				}) {
+					t.Errorf("the adapter does not pass on Claude Code's %s: %s", what, requests[1].Params)
+				}
 			}
 			if kept := opened.Meta.SystemPrompt.Snapshot; kept == nil || *kept {
 				t.Errorf("the program keeps the first system prompt of the conversation: %s", requests[1].Params)
@@ -159,6 +169,122 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				t.Fatalf("the program got the option %s (%v)", requests[2].Params, err)
 			}
 		})
+	}
+}
+
+// TestBusyFollowsTheListOfBackgroundTasks gives Claude Code's lists of its background tasks, each of which names all
+// that run: a task that is not ambient makes the program busy, and a start of the program forgets the last list,
+// because Claude Code sends none when it starts. A broken list never frees the actor: one with no array of tasks
+// changes nothing, and a task that does not say plainly that it is ambient counts.
+func TestBusyFollowsTheListOfBackgroundTasks(t *testing.T) {
+	t.Parallel()
+	const (
+		command  = `{"task_id":"b1","task_type":"local_bash","description":"sleep 45"}`
+		subagent = `{"task_id":"a1","task_type":"local_agent","subagent_type":"general-purpose","description":"Look"}`
+		watcher  = `{"task_id":"m1","task_type":"monitor_mcp","description":"watch","ambient":true}`
+		unclear  = `{"task_id":"m2","task_type":"monitor_mcp","description":"watch","ambient":"true"}`
+	)
+	list := func(tasks ...string) string {
+		return `{"type":"system","subtype":"background_tasks_changed","tasks":[` + strings.Join(tasks, ",") + `],"uuid":"u","session_id":"` + conversation + `"}`
+	}
+	claude, settings := prepare(t)
+	if claude.Busy() {
+		t.Fatal("the program is busy before Claude Code named a task")
+	}
+	for _, step := range []struct {
+		message string
+		busy    bool
+	}{
+		{list(command), true},
+		{list(command, subagent), true},
+		{list(subagent), true},
+		{list(watcher), false},
+		{list(watcher, subagent), true},
+		{`{"type":"system","subtype":"background_tasks_changed","uuid":"u","session_id":"` + conversation + `"}`, true},
+		{`{"type":"system","subtype":"background_tasks_changed","tasks":null,"uuid":"u","session_id":"` + conversation + `"}`, true},
+		{`{"type":"system","subtype":"background_tasks_changed","tasks":"a1","uuid":"u","session_id":"` + conversation + `"}`, true},
+		{`{"type":"user","subtype":"background_tasks_changed","tasks":[],"uuid":"u","session_id":"` + conversation + `"}`, true},
+		{list(), false},
+		{list("null"), true},
+		{list(), false},
+		{list(unclear), true},
+		{list(), false},
+		{list(command), true},
+	} {
+		if signal := raw(claude, step.message); !reflect.ValueOf(signal).IsZero() {
+			t.Errorf("the message %s says %+v of the turn, want nothing", step.message, signal)
+		}
+		if got := claude.Busy(); got != step.busy {
+			t.Fatalf("after the message %s the program is busy: %t, want %t", step.message, got, step.busy)
+		}
+	}
+	if _, err := claude.Open(t.Context(), agentruntest.Connect(t, &agentruntest.Agent{ConfigDir: settings.ConfigDir}), ""); err != nil {
+		t.Fatal(err)
+	}
+	if claude.Busy() {
+		t.Error("a new start of Claude Code has the list of the one before")
+	}
+}
+
+// TestBusyHoldsTheEndOfATaskUntilClaudeCodeTakesItUp plays the messages of Claude Code 2.1.355 at the end of a
+// background task, in the order in which it sent them: the word of the end, then a list without the task, then its
+// turn for the end. A command ends while Claude Code is idle, so a turn starts (running). A subagent ends while
+// Claude Code still runs, since it does not go idle while a background subagent runs, so the end goes into that
+// run. Either is over at the next idle, and the program stays busy until then: also right after running, which the
+// runner reads only after this program, so that a read of the gate in between finds the end still owed.
+func TestBusyHoldsTheEndOfATaskUntilClaudeCodeTakesItUp(t *testing.T) {
+	t.Parallel()
+	message := func(body string) string {
+		return `{"type":"system",` + body + `,"uuid":"u","session_id":"` + conversation + `"}`
+	}
+	state := func(s string) string { return message(`"subtype":"session_state_changed","state":"` + s + `"`) }
+	list := func(tasks string) string {
+		return message(`"subtype":"background_tasks_changed","tasks":[` + tasks + `]`)
+	}
+	ended := func(task, more string) string {
+		return message(`"subtype":"task_notification","task_id":"` + task + `","status":"completed","output_file":"/tmp/o","summary":"done"` + more)
+	}
+	const (
+		command  = `{"task_id":"b1","task_type":"local_bash","description":"sleep 45"}`
+		subagent = `{"task_id":"a1","task_type":"local_agent","subagent_type":"general-purpose","description":"Look"}`
+	)
+	claude, settings := prepare(t)
+	for _, step := range []struct {
+		message string
+		busy    bool
+	}{
+		{state("idle"), false},
+		{list(command), true},
+		{ended("b1", ""), true},
+		{list(""), true},
+		{state("running"), true},
+		{state("idle"), false},
+
+		{state("running"), false},
+		{list(subagent), true},
+		{ended("a1", ""), true},
+		{list(""), true},
+		{state("requires_action"), true},
+		{state("idle"), false},
+
+		{ended("b2", `,"reason":"unfinished_at_resume","status":"stopped"`), false},
+		{ended("m1", `,"ambient":true`), false},
+		{ended("b3", `,"reason":""`), true},
+		{state("running"), true},
+		{ended("b4", `,"reason":7`), true},
+		{state("idle"), false},
+		{ended("b5", ""), true},
+	} {
+		raw(claude, step.message)
+		if got := claude.Busy(); got != step.busy {
+			t.Fatalf("after the message %s the program is busy: %t, want %t", step.message, got, step.busy)
+		}
+	}
+	if _, err := claude.Open(t.Context(), agentruntest.Connect(t, &agentruntest.Agent{ConfigDir: settings.ConfigDir}), ""); err != nil {
+		t.Fatal(err)
+	}
+	if claude.Busy() {
+		t.Error("a new start of Claude Code owes the turn that the one before owed")
 	}
 }
 
@@ -431,90 +557,67 @@ func keep(t *testing.T, settings claudecode.Settings, rows ...string) {
 	}
 }
 
-func TestConversationShowsAPrompt(t *testing.T) {
+// The rows are those of Claude Code 2.1.355, without what the launcher does not read.
+func TestConversationShowsAPromptUnderItsID(t *testing.T) {
 	t.Parallel()
 	const (
-		prompt = `{"parentUuid":null,"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"text","text":"Remember this code word: WALRUS7."}]},"uuid":"aa658bf9-a72d-45b8-b6ed-3f449443e1d1","timestamp":"2026-12-27T07:12:28.469Z","origin":{"kind":"human"}}`
-		queued = `{"isSidechain":false,"attachment":{"type":"queued_command","prompt":[{"type":"text","text":"Reply with BANANA"}],"source_uuid":"b87bdde4-0c8a-4d45-bf5c-fef89b10a88b","origin":{"kind":"human"}},"type":"attachment","uuid":"010deece-1c7f-4985-9de6-ff796671b4ac","timestamp":"2026-12-27T07:14:51.266Z"}`
+		prompt = `{"parentUuid":null,"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"text","text":"Code word WF41CB485. Say HERON only."},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]},"uuid":"0eb10362-6839-4491-a4af-ee04804b3801","timestamp":"2026-12-31T09:15:32.422Z","origin":{"kind":"human"},"promptSource":"sdk"}`
+		queued = `{"isSidechain":false,"attachment":{"type":"queued_command","prompt":[{"type":"text","text":"Look here."},{"type":"text","text":"[Image could not be processed: Unable to resize image — the file is incomplete, damaged or 0 pixels wide or high. If it is still being written, read it again later. If not, get a new copy.]"}],"source_uuid":"6e10167d-7900-4903-ba45-b28cc9fd8fc7","delivery_id":"306a7250-c860-468f-8c31-48b5a39913c8","commandMode":"prompt","origin":{"kind":"human"}},"type":"attachment","uuid":"33fec0ef-e494-4f94-b2db-66ce0b2a6754","timestamp":"2026-12-31T09:15:36.866Z"}`
 		result = `{"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"Read: MANGO","tool_use_id":"toolu_01"}]},"uuid":"c639248a-631d-4f02-86d1-184c2225f883","timestamp":"2026-12-27T07:16:33.302Z"}`
-		joined = `{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Do this.\n"},{"type":"text","text":"And this."}]},"uuid":"dc467e4d-a142-4431-82f9-4b971daeec8e","timestamp":"2026-12-27T07:22:23.914Z","origin":{"kind":"human"}}`
-		notice = `{"isSidechain":false,"type":"user","message":{"role":"user","content":"<task-notification>done</task-notification>"},"uuid":"709fe037-1abb-4672-b9ce-8f555b02f38e","timestamp":"2026-12-27T07:18:56.817Z","origin":{"kind":"task-notification"}}`
+		joined = `{"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"text","text":"Say also TEAL.\n"},{"type":"text","text":"Say also TEAL."}]},"uuid":"7553f632-499a-4075-8899-3270941d8efa","mergedSendUuids":["ec0b7e2e-54f8-4f0b-a4f1-6f9f3fd1f0a7"],"timestamp":"2026-12-31T09:17:08.159Z","origin":{"kind":"human"},"promptSource":"sdk"}`
+		during = `{"isSidechain":false,"attachment":{"type":"queued_command","prompt":"Reply with DELTA.","source_uuid":"ec8041b5-bac5-46f3-8fb9-6570a9c5eeb7","commandMode":"prompt","origin":{"kind":"plugin","name":"claude-envoy","asUser":true}},"type":"attachment","uuid":"47211d9e-2d47-47d4-9885-b751bba73f22","timestamp":"2026-12-27T07:21:04.279Z"}`
+		filed  = `{"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"text","text":"Read [@c.pdf](file:///work/c.pdf)"},{"type":"text","text":"[@c.pdf](file:///work/c.pdf)"},{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"JVBERg=="}},{"type":"text","text":"Yes."}]},"uuid":"7553f632-499a-4075-8899-3270941d8efb","mergedSendUuids":["ec0b7e2e-54f8-4f0b-a4f1-6f9f3fd1f0a8"],"timestamp":"2026-12-31T09:15:41.000Z","origin":{"kind":"human"}}`
+		tagged = `{"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"text","text":"Look."},{"type":"text","text":" <system-reminder>x</system-reminder>\n"},{"type":"text","text":"Yes."}]},"uuid":"7553f632-499a-4075-8899-3270941d8efc","mergedSendUuids":["ec0b7e2e-54f8-4f0b-a4f1-6f9f3fd1f0a9"],"timestamp":"2026-12-31T09:15:42.000Z","origin":{"kind":"human"}}`
+		blank  = `{"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"text","text":"Look."},{"type":"text","text":"\u00a0\n"},{"type":"text","text":"Yes."}]},"uuid":"7553f632-499a-4075-8899-3270941d8efd","mergedSendUuids":["ec0b7e2e-54f8-4f0b-a4f1-6f9f3fd1f0aa"],"timestamp":"2026-12-31T09:15:43.000Z","origin":{"kind":"human"}}`
+		alone  = `{"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"text","text":"Look."},{"type":"text","text":"<system-reminder>x</system-reminder>"}]},"uuid":"7553f632-499a-4075-8899-3270941d8efe","timestamp":"2026-12-31T09:15:44.000Z","origin":{"kind":"human"}}`
+		own    = `{"isSidechain":false,"type":"user","message":{"role":"user","content":"<command-name>/compact</command-name>"},"uuid":"ee17b2aa-4b80-4378-9d04-6c14f6a82a06","timestamp":"2026-12-31T09:17:22.534Z","rowSource":"local"}`
 	)
 	const (
-		given  = `{"parentUuid":"fea850c8-b6e8-4657-acf6-6c8b3adf85e7","isSidechain":false,"type":"user","message":{"role":"user","content":"Reply with the word PING."},"uuid":"702a2fa0-e8c6-4453-bf14-e245245f56e7","timestamp":"2026-12-27T07:20:11.375Z","origin":{"kind":"plugin","name":"claude-envoy","asUser":true},"promptSource":"system"}`
-		during = `{"isSidechain":false,"attachment":{"type":"queued_command","prompt":"Reply with DELTA.","source_uuid":"ec8041b5-bac5-46f3-8fb9-6570a9c5eeb7","delivery_id":"c0bdb4e0-40cf-46ec-9d2d-52ca6b43e47f","commandMode":"prompt","origin":{"kind":"plugin","name":"claude-envoy","asUser":true},"timestamp":"2026-12-27T07:21:04.279Z","sentAs":"system"},"type":"attachment","uuid":"47211d9e-2d47-47d4-9885-b751bba73f22","timestamp":"2026-12-27T07:21:04.279Z"}`
+		answer    = `{"isSidechain":false,"type":"assistant","message":{"role":"assistant","model":"claude-opus-4-8","content":[{"type":"text","text":"HERON"}]},"uuid":"5e1c2a90-3a63-4b63-8a5b-6e0c2f2c1d11","timestamp":"2026-12-31T09:15:40.000Z"}`
+		failed    = `{"isSidechain":false,"type":"assistant","isApiErrorMessage":true,"message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"API Error: 529"}]},"uuid":"5e1c2a90-3a63-4b63-8a5b-6e0c2f2c1d12","timestamp":"2026-12-31T09:15:41.000Z"}`
+		loaded    = `{"isSidechain":false,"type":"assistant","message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"No response requested."}]},"uuid":"5e1c2a90-3a63-4b63-8a5b-6e0c2f2c1d13","timestamp":"2026-12-31T10:13:01.605Z"}`
+		subagent  = `{"isSidechain":true,"type":"assistant","message":{"role":"assistant","model":"claude-opus-4-8","content":[{"type":"text","text":"TEAL"}]},"uuid":"5e1c2a90-3a63-4b63-8a5b-6e0c2f2c1d14","timestamp":"2026-12-31T10:13:02.000Z"}`
+		cancelled = `{"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]},"rowSource":"harness","uuid":"e91709b5-cf31-4e60-8fc3-695ba2785a01","timestamp":"2026-12-31T10:12:01.952Z","interruptedByCancel":true}`
 	)
-	at := func(minute int) time.Time { return time.Date(2026, 12, 27, 7, minute, 0, 0, time.UTC) }
-	blocks := func(text string) []acp.ContentBlock { return []acp.ContentBlock{acp.TextBlock(text)} }
+	none := agentrun.Shown{}
 	claude, settings := prepare(t)
-	if places, err := claude.Shows(conversation, agentrun.Sought{ID: "aa658bf9-a72d-45b8-b6ed-3f449443e1d1"}); len(places) > 0 || err != nil {
-		t.Fatalf("a conversation without a file: %+v, %v", places, err)
+	want := func(when string, want agentrun.Shown, sent ...string) {
+		t.Helper()
+		if got, err := claude.Shows(conversation, sent); !reflect.DeepEqual(got, want) || err != nil {
+			t.Errorf("%s: %+v, %v, want %+v", when, got, err, want)
+		}
 	}
-	keep(t, settings, prompt, "", queued, result, notice, given, during, joined)
-	for name, tc := range map[string]struct {
-		sought agentrun.Sought
-		want   bool
-	}{
-		"the ID of a prompt":                   {agentrun.Sought{ID: "aa658bf9-a72d-45b8-b6ed-3f449443e1d1"}, true},
-		"the ID of a prompt during a turn":     {agentrun.Sought{ID: "b87bdde4-0c8a-4d45-bf5c-fef89b10a88b"}, true},
-		"the last message of a shared row":     {agentrun.Sought{Blocks: blocks("And this."), Since: at(21)}, true},
-		"the first message of a shared row":    {agentrun.Sought{Blocks: blocks("Do this."), Since: at(21)}, true},
-		"a text with a line break too many":    {agentrun.Sought{Blocks: blocks("And this.\n"), Since: at(21)}, false},
-		"another ID":                           {agentrun.Sought{ID: "c639248a-631d-4f02-86d1-184c2225f883"}, false},
-		"the text of a prompt":                 {agentrun.Sought{Blocks: blocks("Remember this code word: WALRUS7."), Since: at(12)}, true},
-		"the text of an older prompt":          {agentrun.Sought{Blocks: blocks("Remember this code word: WALRUS7."), Since: at(13)}, false},
-		"the text of a prompt during a turn":   {agentrun.Sought{Blocks: blocks("Reply with BANANA"), Since: at(13)}, true},
-		"a text that only a tool wrote":        {agentrun.Sought{Blocks: blocks("MANGO")}, false},
-		"a text that the plugin wrote":         {agentrun.Sought{Blocks: blocks("Reply with the word PING.")}, false},
-		"one that it wrote during a turn":      {agentrun.Sought{Blocks: blocks("Reply with DELTA.")}, false},
-		"the ID of a prompt of the plugin":     {agentrun.Sought{ID: "ec8041b5-bac5-46f3-8fb9-6570a9c5eeb7"}, false},
-		"a prompt after the limit":             {agentrun.Sought{Blocks: blocks("Remember this code word: WALRUS7."), Until: at(12)}, false},
-		"a part of the text":                   {agentrun.Sought{Blocks: blocks("WALRUS7.")}, false},
-		"the text and a second one":            {agentrun.Sought{Blocks: append(blocks("Remember this code word: WALRUS7."), acp.TextBlock("Now."))}, false},
-		"neither an ID nor a content":          {agentrun.Sought{Since: at(12)}, false},
-		"a message without a text to look for": {agentrun.Sought{Blocks: []acp.ContentBlock{acp.ImageBlock("", "image/png")}}, false},
+	want("a conversation without a file", none, "0eb10362-6839-4491-a4af-ee04804b3801")
+	keep(t, settings, prompt, "", queued, result, during, own, answer)
+	const first, last = "ec0b7e2e-54f8-4f0b-a4f1-6f9f3fd1f0a7", "7553f632-499a-4075-8899-3270941d8efa"
+	want("a prompt that did not come yet", none, first)
+	want("a prompt", agentrun.Shown{ID: "0eb10362-6839-4491-a4af-ee04804b3801", Message: "0eb10362-6839-4491-a4af-ee04804b3801", Blocks: 2, After: []string{}, Read: true},
+		"0eb10362-6839-4491-a4af-ee04804b3801", "e2b4a9a1-1d1c-4a52-9a53-1ff0c6a0d1c7")
+	want("a prompt that went into a turn, with a picture that it cannot use", agentrun.Shown{ID: "6e10167d-7900-4903-ba45-b28cc9fd8fc7", Message: "6e10167d-7900-4903-ba45-b28cc9fd8fc7", Blocks: 2, After: []string{}, Read: true},
+		"6e10167d-7900-4903-ba45-b28cc9fd8fc7")
+	want("the row of that prompt", none, "33fec0ef-e494-4f94-b2db-66ce0b2a6754")
+	want("the result of a tool", none, "c639248a-631d-4f02-86d1-184c2225f883")
+	want("a prompt of the plugin", none, "ec8041b5-bac5-46f3-8fb9-6570a9c5eeb7")
+	want("a command of the program", none, "ee17b2aa-4b80-4378-9d04-6c14f6a82a06")
+	want("no ID", none)
+	keep(t, settings, joined, failed, loaded, subagent)
+	want("the first of two with one text in one row", agentrun.Shown{ID: first, Message: last, Blocks: 2, After: []string{last}}, first)
+	want("the last of them, with no answer of the model after it", agentrun.Shown{ID: last, Message: last, Blocks: 2, After: []string{}}, last)
+	keep(t, settings, filed)
+	want("one with a document, which a load of the conversation leaves out",
+		agentrun.Shown{ID: "ec0b7e2e-54f8-4f0b-a4f1-6f9f3fd1f0a8", Message: "7553f632-499a-4075-8899-3270941d8efb", Blocks: 3, After: []string{"7553f632-499a-4075-8899-3270941d8efb"}},
+		"ec0b7e2e-54f8-4f0b-a4f1-6f9f3fd1f0a8")
+	keep(t, settings, tagged, blank, alone)
+	for what, ids := range map[string][2]string{
+		"one beside a text that is only a tag": {"ec0b7e2e-54f8-4f0b-a4f1-6f9f3fd1f0a9", "7553f632-499a-4075-8899-3270941d8efc"},
+		"one beside a blank text":              {"ec0b7e2e-54f8-4f0b-a4f1-6f9f3fd1f0aa", "7553f632-499a-4075-8899-3270941d8efd"},
 	} {
-		if places, err := claude.Shows(conversation, tc.sought); len(places) > 0 != tc.want || err != nil {
-			t.Errorf("%s: %+v, %v, want %t", name, places, err, tc.want)
-		}
+		want(what+", so nobody can tell whose block is whose", agentrun.Shown{ID: ids[0], Message: ids[1], After: ids[1:]}, ids[0])
 	}
-	keep(t, settings, strings.ReplaceAll(prompt, "aa658bf9", "bb658bf9"))
-	if places, err := claude.Shows(conversation, agentrun.Sought{ID: "bb658bf9-a72d-45b8-b6ed-3f449443e1d1"}); len(places) != 1 || err != nil {
-		t.Errorf("a prompt that came later: %+v, %v", places, err)
-	}
-}
-
-func TestEachPlaceOfAPrompt(t *testing.T) {
-	t.Parallel()
-	claude, settings := prepare(t)
-	const (
-		alone  = `{"type":"user","message":{"role":"user","content":"Yes."},"uuid":"r1","timestamp":"2026-12-27T07:12:00.000Z","origin":{"kind":"human"}}`
-		joined = `{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Yes.\n"},{"type":"text","text":"Is it so?\n"},{"type":"text","text":"Yes."}]},"uuid":"r2","timestamp":"2026-12-27T07:13:00.000Z","origin":{"kind":"human"}}`
-		queued = `{"type":"attachment","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"Yes."}],"source_uuid":"s3","origin":{"kind":"human"}},"uuid":"r3","timestamp":"2026-12-27T07:14:00.000Z"}`
-	)
-	keep(t, settings, alone, joined, queued)
-	blocks := func(texts ...string) (blocks []acp.ContentBlock) {
-		for _, text := range texts {
-			blocks = append(blocks, acp.TextBlock(text))
-		}
-		return blocks
-	}
-	for name, tc := range map[string]struct {
-		sought agentrun.Sought
-		want   []agentrun.Place
-	}{
-		"by its words": {agentrun.Sought{Blocks: blocks("Yes.")}, []agentrun.Place{
-			{Row: "r1", Message: "r1"}, {Row: "r2", Message: "r2", Blocks: 1}, {Row: "r2", Message: "r2", Block: 2, Blocks: 1}, {Row: "r3", Message: "s3"},
-		}},
-		"two blocks of a shared row":            {agentrun.Sought{Blocks: blocks("Is it so?\n", "Yes.")}, []agentrun.Place{{Row: "r2", Message: "r2", Block: 1, Blocks: 2}}},
-		"by its ID, alone in its row":           {agentrun.Sought{ID: "s3", Blocks: blocks("Yes.")}, []agentrun.Place{{Row: "r3", Message: "s3"}}},
-		"by its ID, as a part of a row":         {agentrun.Sought{ID: "r2", Blocks: blocks("Is it so?")}, []agentrun.Place{{Row: "r2", Message: "r2", Block: 1, Blocks: 1}}},
-		"by its ID, when its words are changed": {agentrun.Sought{ID: "r1", Blocks: blocks("No.")}, []agentrun.Place{{Row: "r1", Message: "r1"}}},
-	} {
-		if places, err := claude.Shows(conversation, tc.sought); !slices.Equal(places, tc.want) || err != nil {
-			t.Errorf("%s: %+v, %v, want %+v", name, places, err, tc.want)
-		}
-	}
+	want("one with such a text, alone in its row", agentrun.Shown{ID: "7553f632-499a-4075-8899-3270941d8efe", Message: "7553f632-499a-4075-8899-3270941d8efe", Blocks: 2, After: []string{}},
+		"7553f632-499a-4075-8899-3270941d8efe")
+	keep(t, settings, cancelled)
+	want("one after which a person stopped the request", agentrun.Shown{ID: last, Message: last, Blocks: 2, After: []string{}}, last)
 }
 
 func TestOnlyAnAnswerToARequestAfterItReadsAMessage(t *testing.T) {
@@ -541,13 +644,10 @@ func TestOnlyAnAnswerToARequestAfterItReadsAMessage(t *testing.T) {
 			t.Parallel()
 			claude, settings := prepare(t)
 			keep(t, settings, tc.rows...)
-			sought := agentrun.Sought{ID: "b87bdde4-0c8a-4d45-bf5c-fef89b10a88b", Seen: true}
-			if places, err := claude.Shows(conversation, sought); len(places) > 0 != tc.want || err != nil {
-				t.Errorf("read at %+v (%v), want %t", places, err, tc.want)
-			}
-			sought.Seen = false
-			if places, err := claude.Shows(conversation, sought); len(places) != 1 || err != nil {
-				t.Errorf("in the conversation at %+v (%v), want one place", places, err)
+			const id = "b87bdde4-0c8a-4d45-bf5c-fef89b10a88b"
+			shown, err := claude.Shows(conversation, []string{id})
+			if shown.ID != id || shown.Read != tc.want || err != nil {
+				t.Errorf("shown as %+v (%v), want it read: %t", shown, err, tc.want)
 			}
 		})
 	}
@@ -559,14 +659,12 @@ func TestPlaceOfAMessage(t *testing.T) {
 		return `{"type":"user","message":{"role":"user","content":` + content + `},"uuid":"` + id + `","timestamp":"2026-12-27T07:12:28.469Z","origin":{"kind":"human"}}`
 	}
 	const (
-		queued   = `{"type":"attachment","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"Stop it."}],"source_uuid":"s1","origin":{"kind":"human"}},"uuid":"r3","timestamp":"2026-12-27T07:14:51.266Z"}`
-		compact  = `{"type":"system","subtype":"compact_boundary","uuid":"c1","timestamp":"2026-12-27T07:15:00.000Z"}`
-		given    = `{"type":"user","message":{"role":"user","content":"Go on."},"uuid":"p1","timestamp":"2026-12-27T07:16:00.000Z","origin":{"kind":"plugin","name":"claude-envoy","asUser":true}}`
-		during   = `{"type":"attachment","attachment":{"type":"queued_command","prompt":"And this.","source_uuid":"s2","commandMode":"prompt","sentAs":"system","origin":{"kind":"plugin","name":"claude-envoy","asUser":true}},"uuid":"p2","timestamp":"2026-12-27T07:17:00.000Z"}`
-		unusable = `{"type":"attachment","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"Look here."},{"type":"text","text":"[Image could not be processed: Unable to resize image — the file is incomplete, damaged or 0 pixels wide or high. If it is still being written, read it again later. If not, get a new copy.]"}],"source_uuid":"s4","commandMode":"prompt","origin":{"kind":"human"}},"uuid":"r6","timestamp":"2026-12-27T07:19:00.000Z"}`
-		notice   = `{"type":"attachment","attachment":{"type":"queued_command","prompt":"<task-notification>done</task-notification>","source_uuid":"s3","commandMode":"task-notification","origin":{"kind":"task-notification"}},"uuid":"p3","timestamp":"2026-12-27T07:18:00.000Z"}`
+		queued  = `{"type":"attachment","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"Stop it."}],"source_uuid":"s1","origin":{"kind":"human"}},"uuid":"r3","timestamp":"2026-12-27T07:14:51.266Z"}`
+		compact = `{"type":"system","subtype":"compact_boundary","uuid":"c1","timestamp":"2026-12-27T07:15:00.000Z"}`
+		given   = `{"type":"user","message":{"role":"user","content":"Go on."},"uuid":"p1","timestamp":"2026-12-27T07:16:00.000Z","origin":{"kind":"plugin","name":"claude-envoy","asUser":true}}`
+		during  = `{"type":"attachment","attachment":{"type":"queued_command","prompt":"And this.","source_uuid":"s2","commandMode":"prompt","sentAs":"system","origin":{"kind":"plugin","name":"claude-envoy","asUser":true}},"uuid":"p2","timestamp":"2026-12-27T07:17:00.000Z"}`
+		notice  = `{"type":"attachment","attachment":{"type":"queued_command","prompt":"<task-notification>done</task-notification>","source_uuid":"s3","commandMode":"task-notification","origin":{"kind":"task-notification"}},"uuid":"p3","timestamp":"2026-12-27T07:18:00.000Z"}`
 	)
-	joined := row("j1", `[{"type":"text","text":"One."},{"type":"text","text":"More of it.\n"},{"type":"text","text":"Two."}]`)
 	at := time.Date(2026, 12, 27, 7, 12, 28, 469_000_000, time.UTC)
 	file := acp.ResourceBlock(acp.EmbeddedResourceResource{TextResourceContents: &acp.TextResourceContents{Uri: "file:///work/plan.md", Text: "The plan."}})
 	rows := []string{
@@ -576,35 +674,38 @@ func TestPlaceOfAMessage(t *testing.T) {
 		row("r4", `[{"type":"text","text":"Look."},{"type":"image","source":{"type":"base64","data":"QUJD","media_type":"image/png"}}]`),
 		row("r5", `[{"type":"text","text":"Read [@plan.md](file:///work/plan.md)"},{"type":"text","text":"[@plan.md](file:///work/plan.md)"},{"type":"text","text":"\n<context ref=\"file:///work/plan.md\">\nThe plan.\n</context>"}]`),
 	}
+	const unusable = `{"type":"attachment","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"Look here."},{"type":"text","text":"[Image could not be processed: Unable to resize image — the file is incomplete, damaged or 0 pixels wide or high. If it is still being written, read it again later. If not, get a new copy.]"}],"source_uuid":"s4","commandMode":"prompt","origin":{"kind":"human"}},"uuid":"r6","timestamp":"2026-12-27T07:19:00.000Z"}`
+	joined := row("j1", `[{"type":"text","text":"One."},{"type":"text","text":"More of it.\n"},{"type":"text","text":"Two."}]`)
 	for name, tc := range map[string]struct {
 		later  []string
 		sought agentrun.Sought
 		want   agentrun.Place
 	}{
-		"the newest of two with one text": {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}}, want: agentrun.Place{Message: "r2", Row: "r2", Later: 3}},
-		"a message that went into a turn": {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Stop it.")}}, want: agentrun.Place{Message: "s1", Row: "r3", Later: 2}},
-		"the ID of a row":                 {sought: agentrun.Sought{ID: "r1"}, want: agentrun.Place{Message: "r1", Row: "r1", Later: 4}},
-		"a picture":                       {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Look."), acp.ImageBlock("QUJD", "image/png")}}, want: agentrun.Place{Message: "r4", Row: "r4", Later: 1}},
-		"a picture that it made smaller":  {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Look."), acp.ImageBlock("QUJE", "image/png")}}, want: agentrun.Place{Message: "r4", Row: "r4", Later: 1}},
-		"a picture that it cannot use":    {later: []string{unusable}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Look here."), acp.ImageBlock("QUJD", "image/png")}}, want: agentrun.Place{Message: "s4", Row: "r6"}},
-		"a text in the place of its text": {later: []string{unusable}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Look here."), acp.TextBlock("And here.")}}},
-		"a file":                          {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Read [@plan.md](file:///work/plan.md)"), file}}, want: agentrun.Place{Message: "r5", Row: "r5"}},
+		"the newest of two with one text": {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}}, want: agentrun.Place{Row: "r2", Later: 3}},
+		"a message that went into a turn": {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Stop it.")}}, want: agentrun.Place{Row: "r3", Later: 2}},
+		"the ID of a row":                 {sought: agentrun.Sought{ID: "r1"}, want: agentrun.Place{Row: "r1", Later: 4}},
+		"a picture":                       {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Look."), acp.ImageBlock("QUJD", "image/png")}}, want: agentrun.Place{Row: "r4", Later: 1}},
+		"a picture that it made smaller":  {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Look."), acp.ImageBlock("QUJE", "image/png")}}, want: agentrun.Place{Row: "r4", Later: 1}},
+		"a file":                          {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Read [@plan.md](file:///work/plan.md)"), file}}, want: agentrun.Place{Row: "r5"}},
 		"a message in the millisecond of the limit": {
 			sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}, Since: at.Add(400 * time.Microsecond)},
 		},
 		"a message a millisecond after the limit": {
-			sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}, Since: at.Add(-600 * time.Microsecond)}, want: agentrun.Place{Message: "r2", Row: "r2", Later: 3},
+			sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}, Since: at.Add(-600 * time.Microsecond)}, want: agentrun.Place{Row: "r2", Later: 3},
 		},
-		"a message that the plugin gave":      {later: []string{given, during, notice}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Go on.")}}, want: agentrun.Place{Message: "p1", Row: "p1", Later: 1}},
-		"one that it gave during a turn":      {later: []string{given, during, notice}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("And this.")}}, want: agentrun.Place{Message: "s2", Row: "p2"}},
-		"a message before two of the plugin":  {later: []string{given, during, notice}, sought: agentrun.Sought{ID: "r5"}, want: agentrun.Place{Message: "r5", Row: "r5", Later: 2}},
+		"a message that the plugin gave":      {later: []string{given, during, notice}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Go on.")}}, want: agentrun.Place{Row: "p1", Later: 1}},
+		"one that it gave during a turn":      {later: []string{given, during, notice}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("And this.")}}, want: agentrun.Place{Row: "p2"}},
+		"a message before two of the plugin":  {later: []string{given, during, notice}, sought: agentrun.Sought{ID: "r5"}, want: agentrun.Place{Row: "r5", Later: 2}},
 		"a message before a compaction":       {later: []string{compact}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}}},
 		"its row before a compaction":         {later: []string{compact}, sought: agentrun.Sought{ID: "r1"}},
-		"the first message of a row":          {later: []string{joined}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("One."), acp.TextBlock("More of it.")}}, want: agentrun.Place{Message: "j1", Row: "j1", Blocks: 2}},
-		"the last message of a row":           {later: []string{joined}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Two.")}}, want: agentrun.Place{Message: "j1", Row: "j1", Block: 2, Blocks: 1}},
-		"a message with one line break less":  {later: []string{row("r6", `[{"type":"text","text":"Stop it.\n"}]`)}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Stop it.")}}, want: agentrun.Place{Message: "s1", Row: "r3", Later: 3}},
+		"a picture that it cannot use":        {later: []string{unusable}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Look here."), acp.ImageBlock("QUJD", "image/png")}}, want: agentrun.Place{Row: "r6"}},
+		"a text in the place of its text":     {later: []string{unusable}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Look here."), acp.TextBlock("And here.")}}},
+		"a text like that of a lost picture":  {later: []string{row("r6", `[{"type":"text","text":"[Image could not be processed: why?"}]`)}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("[Image could not be processed: why?")}}, want: agentrun.Place{Row: "r6"}},
+		"the first message of a row":          {later: []string{joined}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("One."), acp.TextBlock("More of it.")}}, want: agentrun.Place{Row: "j1"}},
+		"the last message of a row":           {later: []string{joined}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Two.")}}, want: agentrun.Place{Row: "j1"}},
+		"a message with one line break less":  {later: []string{row("r6", `[{"type":"text","text":"Stop it.\n"}]`)}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Stop it.")}}, want: agentrun.Place{Row: "r3", Later: 3}},
 		"parts of two messages of a row":      {later: []string{joined}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("One."), acp.TextBlock("Two.")}}},
-		"the same message after a compaction": {later: []string{compact, row("r6", `[{"type":"text","text":"Do it."}]`)}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}}, want: agentrun.Place{Message: "r6", Row: "r6"}},
+		"the same message after a compaction": {later: []string{compact, row("r6", `[{"type":"text","text":"Do it."}]`)}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}}, want: agentrun.Place{Row: "r6"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -620,24 +721,30 @@ func TestPlaceOfAMessage(t *testing.T) {
 
 func TestBlocksThatTheAdapterPassesOn(t *testing.T) {
 	t.Parallel()
-	pdf, zip := "application/pdf", "application/zip"
+	pdf, page, zip := "application/pdf", "text/html", "application/zip"
 	claude, _ := prepare(t)
 	for name, tc := range map[string]struct {
 		block acp.ContentBlock
 		want  bool
+		size  int
 	}{
-		"a text":          {acp.TextBlock("a"), true},
-		"a link":          {acp.ResourceLinkBlock("a", "file:///a"), true},
-		"a picture":       {acp.ImageBlock("AA==", "image/png"), true},
-		"a drawing":       {acp.ImageBlock("AA==", "image/svg+xml"), false},
-		"a sound":         {acp.AudioBlock("AA==", "audio/wav"), false},
-		"a file of text":  {acp.ResourceBlock(acp.EmbeddedResourceResource{TextResourceContents: &acp.TextResourceContents{Uri: "file:///a", Text: "a"}}), true},
-		"a document":      {acp.ResourceBlock(acp.EmbeddedResourceResource{BlobResourceContents: &acp.BlobResourceContents{Uri: "file:///a", Blob: "AA==", MimeType: &pdf}}), true},
-		"an archive":      {acp.ResourceBlock(acp.EmbeddedResourceResource{BlobResourceContents: &acp.BlobResourceContents{Uri: "file:///a", Blob: "AA==", MimeType: &zip}}), false},
-		"an unknown file": {acp.ResourceBlock(acp.EmbeddedResourceResource{BlobResourceContents: &acp.BlobResourceContents{Uri: "file:///a", Blob: "AA=="}}), false},
+		"a text":          {acp.TextBlock("a"), true, 1},
+		"a link":          {acp.ResourceLinkBlock("a", "file:///a"), true, 1},
+		"a picture":       {acp.ImageBlock("AA==", "image/png"), true, 1},
+		"an empty one":    {acp.ImageBlock("", "image/png"), true, 0},
+		"a drawing":       {acp.ImageBlock("AA==", "image/svg+xml"), false, 0},
+		"a sound":         {acp.AudioBlock("AA==", "audio/wav"), false, 0},
+		"a file of text":  {acp.ResourceBlock(acp.EmbeddedResourceResource{TextResourceContents: &acp.TextResourceContents{Uri: "file:///a", Text: "a"}}), true, 2},
+		"a document":      {acp.ResourceBlock(acp.EmbeddedResourceResource{BlobResourceContents: &acp.BlobResourceContents{Uri: "file:///a", Blob: "AA==", MimeType: &pdf}}), true, 1},
+		"a page":          {acp.ResourceBlock(acp.EmbeddedResourceResource{BlobResourceContents: &acp.BlobResourceContents{Uri: "file:///a", Blob: "AA==", MimeType: &page}}), true, 2},
+		"an archive":      {acp.ResourceBlock(acp.EmbeddedResourceResource{BlobResourceContents: &acp.BlobResourceContents{Uri: "file:///a", Blob: "AA==", MimeType: &zip}}), false, 0},
+		"an unknown file": {acp.ResourceBlock(acp.EmbeddedResourceResource{BlobResourceContents: &acp.BlobResourceContents{Uri: "file:///a", Blob: "AA=="}}), false, 0},
 	} {
 		if got := claude.Takes(tc.block); got != tc.want {
 			t.Errorf("%s: %t, want %t", name, got, tc.want)
+		}
+		if got := claude.Size([]acp.ContentBlock{acp.TextBlock("before"), tc.block}); tc.want && got != 1+tc.size {
+			t.Errorf("%s after a text: %d blocks, want %d", name, got, 1+tc.size)
 		}
 	}
 }
@@ -737,14 +844,14 @@ func TestTheConversationIsReadThroughNoSymlinkAndNoFifo(t *testing.T) {
 				t.Fatal(err)
 			}
 			type answer struct {
-				shown        []agentrun.Place
+				shown        agentrun.Shown
 				place        agentrun.Place
 				shows, found error
 			}
 			done := make(chan answer, 1)
 			go func() {
 				var got answer
-				got.shown, got.shows = claude.Shows(conversation, agentrun.Sought{ID: "r1"})
+				got.shown, got.shows = claude.Shows(conversation, []string{"r1"})
 				got.place, got.found = claude.Place(conversation, agentrun.Sought{ID: "r1"})
 				done <- got
 			}()
@@ -755,12 +862,12 @@ func TestTheConversationIsReadThroughNoSymlinkAndNoFifo(t *testing.T) {
 				t.Fatalf("with %s the conversation is still being read after 10s", at)
 			}
 			if want == "" {
-				if len(got.shown) != 1 || got.shows != nil || got.place.Row != "r1" || got.found != nil {
+				if got.shown.ID != "r1" || got.shows != nil || got.place.Row != "r1" || got.found != nil {
 					t.Errorf("with %s: shown %+v (%v), place %+v (%v), want the prompt r1", at, got.shown, got.shows, got.place, got.found)
 				}
 				return
 			}
-			if len(got.shown) > 0 || got.place != (agentrun.Place{}) {
+			if got.shown.ID != "" || got.place != (agentrun.Place{}) {
 				t.Errorf("with %s: shown %+v, place %+v, want nothing of the file there", at, got.shown, got.place)
 			}
 			for _, failed := range []error{got.shows, got.found} {
@@ -782,14 +889,38 @@ func TestAnIDThatIsNoSessionIDNamesNoConversation(t *testing.T) {
 	}
 	for _, id := range []string{"", "notes", "../../notes"} {
 		want := fmt.Sprintf("%q is no ID of a Claude Code conversation", id)
-		if places, err := claude.Shows(id, agentrun.Sought{ID: "r1"}); len(places) > 0 || err == nil || err.Error() != want {
-			t.Errorf("Shows of the ID %q = %+v, %v, want no prompt and the error %q", id, places, err, want)
+		if shown, err := claude.Shows(id, []string{"r1"}); shown.ID != "" || err == nil || err.Error() != want {
+			t.Errorf("Shows of the ID %q = %+v, %v, want no prompt and the error %q", id, shown, err, want)
 		}
 		if place, err := claude.Place(id, agentrun.Sought{ID: "r1"}); place != (agentrun.Place{}) || err == nil || err.Error() != want {
 			t.Errorf("Place of the ID %q = %+v, %v, want no place and the error %q", id, place, err, want)
 		}
 	}
-	if places, err := claude.Shows(conversation, agentrun.Sought{ID: "r1"}); len(places) != 1 || err != nil {
-		t.Errorf("Shows of the conversation's own ID = %+v, %v, want the prompt", places, err)
+	if shown, err := claude.Shows(conversation, []string{"r1"}); shown.ID != "r1" || err != nil {
+		t.Errorf("Shows of the conversation's own ID = %+v, %v, want the prompt", shown, err)
+	}
+}
+
+func TestCallSaysWhatTheAdapterTellsOfATool(t *testing.T) {
+	t.Parallel()
+	const tool = `"_meta":{"claudeCode":{"toolName":"%s"}}`
+	for name, tc := range map[string]struct {
+		update string
+		want   agentrun.ToolCall
+	}{
+		"the start of a command": {`{"sessionUpdate":"tool_call","toolCallId":"toolu_1","rawInput":{},"status":"pending","title":"Terminal","kind":"execute",` + fmt.Sprintf(tool, "Bash") + `}`, agentrun.ToolCall{Name: "Bash"}},
+		"its input":              {`{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","rawInput":{"command":"make","timeout":600000},` + fmt.Sprintf(tool, "Bash") + `}`, agentrun.ToolCall{Name: "Bash", Deadline: 10 * time.Minute}},
+		"a limit without end":    {`{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","rawInput":{"command":"make","timeout":1e300},` + fmt.Sprintf(tool, "Bash") + `}`, agentrun.ToolCall{Name: "Bash", Deadline: 24 * time.Hour}},
+		"a negative limit":       {`{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","rawInput":{"command":"make","timeout":-5},` + fmt.Sprintf(tool, "Bash") + `}`, agentrun.ToolCall{Name: "Bash"}},
+		"a subagent":             {`{"sessionUpdate":"tool_call","toolCallId":"toolu_1","rawInput":{},` + fmt.Sprintf(tool, "Agent") + `}`, agentrun.ToolCall{Name: "Agent", Waits: true}},
+		"a wait for a job":       {`{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","rawInput":{"task_id":"b1","block":true,"timeout":30000},` + fmt.Sprintf(tool, "TaskOutput") + `}`, agentrun.ToolCall{Name: "TaskOutput", Waits: true, Deadline: 30 * time.Second}},
+		"a tool of a server":     {`{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","rawInput":{"timeout":5},` + fmt.Sprintf(tool, "mcp__db__query") + `}`, agentrun.ToolCall{Name: "mcp__db__query"}},
+		"another form of input":  {`{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","rawInput":{"timeout":"soon"},` + fmt.Sprintf(tool, "Bash") + `}`, agentrun.ToolCall{Name: "Bash"}},
+		"an answer":              {`{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","status":"completed"}`, agentrun.ToolCall{}},
+	} {
+		claude, _ := prepare(t)
+		if got := claude.Call(acpclient.Update{Raw: json.RawMessage(`{"sessionId":"c-1","update":` + tc.update + `}`)}); got != tc.want {
+			t.Errorf("%s says %+v, want %+v", name, got, tc.want)
+		}
 	}
 }

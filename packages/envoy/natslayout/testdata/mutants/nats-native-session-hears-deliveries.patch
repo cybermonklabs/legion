@@ -1,0 +1,14 @@
+# nats-native-session-hears-deliveries: the old path's deliveries cross to the sessions, which no right of a session at native takes.
+# package: ./natslayout/
+# must fail: TestEachRightOfASessionHasAWayAtNative
+--- a/packages/envoy/natslayout/native.go
++++ b/packages/envoy/natslayout/native.go
+@@ -152,7 +152,7 @@
+ 	for _, shown := range []string{bus.SessionReplies("*"), contracts.AgentStreamFramesSubject("*"), acprelay.Subject("*", "up.*")} {
+ 		n.stream(SessionAccount, ClientsAccount, shown)
+ 	}
+-	for _, asked := range []string{contracts.AgentStreamControlSubject("*"), acprelay.Subject("*", "open"), acprelay.Subject("*", "down.*")} {
++	for _, asked := range []string{contracts.AgentStreamControlSubject("*"), acprelay.Subject("*", "open"), acprelay.Subject("*", "down.*"), bus.DeliverSubject("*")} {
+ 		n.stream(ClientsAccount, SessionAccount, asked)
+ 	}
+ 	n.stream(RoleLeasesAccount, RoleAccount, natsgrant.RoleStorageInbox+".>")

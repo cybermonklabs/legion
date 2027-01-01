@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestAnEdgeRelaysTheGitHubEventsOfItsProjectsRepositories(t *testing.T) {
@@ -230,7 +231,7 @@ func TestARepositoryGapOutlivesAMoveToAnotherListener(t *testing.T) {
 // and a term that begins after it starts with none: the session's entry keeps the mark for the pod
 // that relays the session next, which may send and clear it before this pod relays again. Here the
 // edge withholds a GitHub event while no repository answer stands, so the relay notes the event's
-// mark; the term ends (durableReceiver.end, sessionRelays.setOwned), the mark is sent and cleared
+// mark; the term ends (durableReceiver.end, sessionRelays.clearOwned), the mark is sent and cleared
 // from the entry while this listener relays nothing, as the pod that relayed the session meanwhile
 // would, and a term begins again, whose first frame carries no gap mark. Control: with stopAll
 // keeping the noted marks, the mark outlives the term's end and the row fails.
@@ -1076,10 +1077,22 @@ func TestAnEdgeRepositoriesRefusalRecordsTheUnrenewedClaims(t *testing.T) {
 	}
 }
 
-type edgeBrokerTransport func(*http.Request) (*http.Response, error)
-
-func (f edgeBrokerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	return f(request)
+func TestAnEdgeRepositoryReadFollowsNoRedirect(t *testing.T) {
+	t.Parallel()
+	var elsewhere atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		elsewhere.Add(1)
+		_, _ = io.WriteString(w, `{"project":"PRIV","repositories":["acme/other"]}`)
+	}))
+	t.Cleanup(other.Close)
+	broker := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
+	t.Cleanup(broker.Close)
+	reader := newEdgeRepositories(broker.URL, listenerBrokerAccount(edgeAccountToken), []string{"PRIV"},
+		newEdgeWithheldCounter(metrics.New()), logging.NewWithWriter("test", &cmdtest.LockedBuffer{}))
+	repositories, err := reader.read(t.Context(), "PRIV")
+	if !errors.Is(err, errRepositoriesUnknown) || elsewhere.Load() != 0 {
+		t.Fatalf("a read that the broker redirects answered %v, %v, and the other server got %d requests; want unknown repositories and no request", repositories, err, elsewhere.Load())
+	}
 }
 
 func TestAnEdgeRefreshReadsEachProjectOnItsOwn(t *testing.T) {
@@ -1089,7 +1102,7 @@ func TestAnEdgeRefreshReadsEachProjectOnItsOwn(t *testing.T) {
 	release := make(chan struct{})
 	var readWhileSlowWaited atomic.Bool
 	privRead := make(chan struct{})
-	transport := edgeBrokerTransport(func(request *http.Request) (*http.Response, error) {
+	transport := roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 		project := request.URL.Query().Get("project")
 		if project == "SLOW" {
 			slowWaiting.Add(1)
@@ -1187,7 +1200,7 @@ func refusableReader(refusing *atomic.Bool) (reader *edgeRepositories, logs *cmd
 	clock = &listenerClock{now: time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)}
 	reader = newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), []string{"PRIV"},
 		newEdgeWithheldCounter(metrics.New()), logging.NewWithWriter("test", logs))
-	reader.client = &http.Client{Transport: edgeBrokerTransport(func(request *http.Request) (*http.Response, error) {
+	reader.client = &http.Client{Transport: roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 		if refusing.Load() {
 			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader(`{"error":"unavailable"}`)), Request: request}, nil
 		}
@@ -1580,7 +1593,7 @@ func TestAnEdgeRepositoryReadReservesTimeBeforeTheEarlierDeadline(t *testing.T) 
 func useHungEdgeRepositoryRead(rig *edgeRig) {
 	reader := newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), rig.projects,
 		newEdgeWithheldCounter(metrics.New()), logging.New("test"))
-	reader.client = &http.Client{Transport: edgeBrokerTransport(func(request *http.Request) (*http.Response, error) {
+	reader.client = &http.Client{Transport: roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 		<-request.Context().Done()
 		return nil, request.Context().Err()
 	})}

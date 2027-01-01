@@ -51,7 +51,7 @@ func TestAVersionsBlocksCarryATasksWorkspace(t *testing.T) {
 
 	notes := testserver.CreateIssueDocument(t, reader, issue, "notes.md", plain)
 	refused := apitest.IssueDocumentUpload(t, reader, issue, "notes.md", placed)
-	apitest.ExpectRefusal(t, "this build introducing workspace", refused, http.StatusBadRequest, "INVALID_MARKDOWN")
+	apitest.RequireRefused(t, refused, http.StatusBadRequest, "INVALID_MARKDOWN")
 	if version := apitest.DispatchRequest(t, reader, http.MethodGet, "/api/v1/artifacts/"+notes.ID+"/versions/2", nil, "alice"); version.Code != http.StatusNotFound {
 		t.Fatalf("the refused write left a version: %d %s", version.Code, version.Body.String())
 	}
@@ -63,6 +63,6 @@ func TestAVersionsBlocksCarryATasksWorkspace(t *testing.T) {
 	}
 	testcleanup.Add(t, restoreOlder)
 	older, _ := testserver.VersionBlocksProcess(t, database)
-	apitest.ExpectRefusal(t, "the release before", apitest.DispatchRequest(t, older, http.MethodGet, planVersions+"1?blocks=true", nil, "alice"),
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, older, http.MethodGet, planVersions+"1?blocks=true", nil, "alice"),
 		http.StatusConflict, "DOC_NEWER_CONTENT")
 }

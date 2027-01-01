@@ -43,11 +43,7 @@ historical_prerequisites() {
     '' | graph-dropped | graph-reindexed | graph-recreated | head-without-reader-change) ;;
     *) fail "HISTORICAL_TWO_BUILDS_CONTROL '$control' is none of graph-dropped, graph-reindexed, graph-recreated and head-without-reader-change" ;;
   esac
-  head_sha=$(git -C "$root" rev-parse --verify 'HEAD^{commit}') || fail "this checkout has no HEAD commit"
-  [ -z "$(git -C "$root" status --porcelain --untracked-files=no)" ] ||
-    fail "this checkout has uncommitted changes, so a build stamped $head_sha would not be that commit's"
-  [ -z "$(git -C "$root" ls-files --others --exclude-standard -- packages/envoy)" ] ||
-    fail "packages/envoy holds untracked files, which the head build would compile beside $head_sha"
+  two_builds_head_commit
   git -C "$root" merge-base --is-ancestor "$base_sha" "$head_sha" ||
     fail "--base-commit $base_sha is not an ancestor of this checkout's HEAD $head_sha"
   base_file=$(git -C "$root" show "$base_sha:packages/envoy/cmd/dispatch/build.go" 2>/dev/null) || base_file=''
@@ -120,7 +116,7 @@ owners_lacking=''
 owners_embedded() {
   local body
   body=$(printf 'Authorization: Bearer %s' "$agent_token" | curl -sS --max-time "$call_seconds" -H @- \
-    "$base_url/api/v1/search/coverage") || return 1
+    "$base_url/api/v2/search-coverage") || return 1
   # shellcheck disable=SC2016 # the JavaScript below is bun's, not this shell's
   coverage_reading=$(printf '%s' "$body" | bun -e 'let data = ""; process.stdin.on("data", (chunk) => { data += chunk; }); process.stdin.on("end", () => { const report = JSON.parse(data); console.log(`lacking=${report.total.lacking} failed=${report.total.failed} items=${report.total.items}`); });') || return 1
   owners_lacking=$(scalar -v lexical_key="$lexical_key" -v meaning_key="$meaning_key" \

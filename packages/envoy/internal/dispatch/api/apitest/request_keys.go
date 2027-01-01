@@ -71,6 +71,20 @@ func HeldUntilReleased(t *testing.T) (<-chan struct{}, func()) {
 	return release, once
 }
 
+// HoldRoom answers a hook that holds the first call for room until release, and reached, which closes
+// once that call has come. The test's end releases it too.
+func HoldRoom(t *testing.T, room string) (hook func(string), reached <-chan struct{}, release func()) {
+	t.Helper()
+	held, release := HeldUntilReleased(t)
+	at := make(chan struct{})
+	var once sync.Once
+	return func(name string) {
+		if name == room {
+			once.Do(func() { close(at); <-held })
+		}
+	}, at, release
+}
+
 var heldReleases = struct {
 	sync.Mutex
 	byTest map[testing.TB][]func()

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/visible"
@@ -14,43 +15,49 @@ import (
 // EveryTopic is what a program may follow.
 const EveryTopic = "notifications.>"
 
-// Rights is what the rights let a session get, in the form of the list rules. No rights say whom the session works
-// for, so each session counts as one of a limited member.
+// Rights is what the rights let a session get, in the form of the list rules. Only a full member's session gets the
+// mail of public projects that the rights do not name.
 func Rights(session string, scope native.CanonicalScope) mailrules.ListRights {
-	reader := visible.ReaderOf(session, scope, visible.LimitedMember)
+	reader := visible.ReaderOf(session, scope)
 	if !reader.ScopeOpensMail {
 		return mailrules.ListRights{}
 	}
-	return mailrules.ListRights{Projects: reader.Projects, Others: 1}
+	rights := mailrules.ListRights{Projects: reader.Projects, Others: 1}
+	if reader.Member == visible.FullMember {
+		rights.Others = 2
+	}
+	return rights
 }
 
 // Judge returns one verdict for each topic of named, in their order. allowed holds the patterns of what the caller
-// may follow. The verdict is Later only for a topic that names a project outside the rights while private is not
-// whole. A text that is no topic is refused for good, whatever could be read, and one that is longer than a subject
-// can be is not read at all.
-func Judge(session string, scope native.CanonicalScope, allowed []string, private visible.PrivateList, named []string) []mailrules.TopicVerdict {
+// may follow, and stored those of what the log stores. The verdict is Later only for a topic that names a project
+// outside the rights while private is not whole. A text that is no topic is refused for good, whatever could be read,
+// and one that is longer than a subject can be is not read at all.
+func Judge(session string, scope native.CanonicalScope, allowed, stored []string, private visible.PrivateList, named []string) []mailrules.TopicVerdict {
 	verdicts := make([]mailrules.TopicVerdict, len(named))
 	for i, topic := range named {
 		var facts mailrules.TopicFacts
 		if len(topic) <= native.SubjectMaxBytes {
-			facts = factsOf(topic, session, scope, allowed, private)
+			facts = factsOf(topic, session, scope, allowed, stored, private)
 		}
 		verdicts[i] = mailrules.JudgeTopic(topic, facts)
 	}
 	return verdicts
 }
 
-func factsOf(topic, session string, scope native.CanonicalScope, allowed []string, private visible.PrivateList) mailrules.TopicFacts {
+func factsOf(topic, session string, scope native.CanonicalScope, allowed, storedSubjects []string, private visible.PrivateList) mailrules.TopicFacts {
 	projects := contracts.SubjectProjects(topic)
 	namesNone := len(projects) == 0
 	others := slices.DeleteFunc(projects, func(project string) bool { return slices.Contains(scope.Projects, project) })
 	return mailrules.TopicFacts{
 		Session:                session,
 		Allowed:                allowed,
+		Member:                 scope.Member,
 		ProjectAccess:          accessTo(others, private),
 		NoProjectTopic:         namesNone && !leavesProjectOpen(topic),
 		ReachesNoProject:       namesNone || len(others) > 0,
 		ReachesPrivateProjects: namesNone,
+		NotStored:              !slices.ContainsFunc(storedSubjects, func(stored string) bool { return bus.SubjectsOverlap(topic, stored) }),
 	}
 }
 

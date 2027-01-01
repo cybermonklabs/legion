@@ -44,11 +44,13 @@ paths:
   - packages/envoy/internal/dispatch/startup
   - packages/envoy/internal/dispatch/files
   - packages/envoy/internal/dispatch/config
+  - packages/envoy/internal/dispatch/platform/refusalform
   - packages/envoy/internal/dispatch/platform/routing
   - packages/envoy/internal/dispatch/platform/absent
   - packages/envoy/internal/dispatch/platform/writequeue
   - packages/envoy/internal/dispatch/platform/apiform
   - packages/envoy/internal/dispatch/platform/threadpage
+  - packages/envoy/internal/dispatch/platform/ownerrule
   - packages/envoy/internal/dispatch/platform/ownhistory
   - packages/envoy/internal/dispatch/platform/serverlog
   - packages/envoy/internal/dispatch/horizontest
@@ -68,4 +70,11 @@ paths:
   - packages/envoy/internal/tests3
   - packages/envoy/internal/dispatch/api/core/server_events_state.go
   - packages/envoy/internal/dispatch/api/core/server_source_maps_state.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/module_platform.go
+  - packages/envoy/internal/dispatch/api/testdata/issue_key_census/platform.txt
+  - packages/envoy/internal/dispatch/api/tests/access/module_platform_test.go
+  - packages/envoy/internal/dispatch/api/tests/issues/module_platform_test.go
+  - packages/envoy/internal/dispatch/api/tests/rest/module_platform_test.go
+  - packages/envoy/internal/dispatch/api/tests/routes/module_platform_test.go
+  - packages/envoy/internal/dispatch/apptest/callerfixture/module_platform.go
 ---

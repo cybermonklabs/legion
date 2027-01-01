@@ -1,4 +1,4 @@
-import { CLEARANCE_FOR_32, PaletteScope, ToolbarButton } from "@legion/design/ui";
+import { PaletteScope, ToolbarButton, XL_CLEARANCE_FOR_32 } from "@legion/design/ui";
 import {
   type ComponentType,
   type KeyboardEvent,
@@ -18,7 +18,7 @@ import { useTooltips } from "./tooltips";
 
 export const PANEL_FRAME = "flex max-h-[min(20rem,var(--available-height))] w-64 flex-col";
 
-const FIELDS_FRAME = "flex w-[294px] flex-col";
+const FIELDS_FRAME = "flex w-min min-w-[294px] max-w-(--available-width) flex-col";
 
 export interface BarAppearance {
   readonly kind: "bar";
@@ -43,7 +43,7 @@ export interface PanelItemProps {
   readonly ref: RefObject<HTMLElement | null>;
 }
 
-interface ItemAppearance {
+export interface ItemAppearance {
   readonly Item: ComponentType<PanelItemProps>;
   readonly kind: "item";
 }
@@ -51,8 +51,8 @@ interface ItemAppearance {
 export type PanelTriggerAppearance = BarAppearance | ClassAppearance | ItemAppearance;
 
 export type PanelTriggerFace =
-  | { readonly appearance?: BarAppearance; readonly label: string }
-  | { readonly appearance: ClassAppearance | ItemAppearance };
+  | { readonly appearance?: BarAppearance; readonly count?: number; readonly label: string }
+  | { readonly appearance: ClassAppearance | ItemAppearance; readonly count?: undefined };
 
 export interface PanelTriggerOptions {
   readonly actionName?: string;
@@ -61,7 +61,6 @@ export interface PanelTriggerOptions {
   readonly children: (close: () => void) => ReactNode;
   readonly childrenAtOnce?: boolean;
   readonly control?: ControlName;
-  readonly count?: number;
   readonly describedBy?: string;
   readonly focusOnOpen?: boolean;
   readonly fields?: boolean;
@@ -184,6 +183,7 @@ export function PanelTrigger({
                   ? "pressed"
                   : "quiet"
           }
+          trailingGlyph={bar.trailing}
         />
       )}
       <PaletteScope name={panelClassName === undefined || tooltips ? null : "page"}>
@@ -195,7 +195,7 @@ export function PanelTrigger({
             panelClassName ??
             (fields
               ? FIELDS_FRAME
-              : `${PANEL_FRAME} ${stacked ? `items-start gap-2 p-2 ${CLEARANCE_FOR_32}` : ""}`)
+              : `${PANEL_FRAME} ${stacked ? `items-start gap-2 p-2 ${XL_CLEARANCE_FOR_32}` : ""}`)
           }
           focusOnOpen={focusOnOpen}
           label={title ?? panelLabel ?? (typeof label === "string" ? label : undefined)}

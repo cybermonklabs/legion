@@ -1,4 +1,4 @@
-import type { GoingBlockData } from "../../../api/types";
+import type { GoingBlockData } from "@legion/contracts";
 import { PROPERTY_LABELS } from "../../issue-page/property-labels";
 import { laneLabel, statusText } from "../../project/board-model";
 

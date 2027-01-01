@@ -141,9 +141,6 @@ func rehearsalCommand() subcommand {
 			}
 			return nil
 		}
-		if strings.EqualFold(o.repo, productionRepo) {
-			return fmt.Errorf("--repo names %s, the production repository: name the proof repository of the rehearsal", productionRepo)
-		}
 		if o.logProject == "" || o.logCluster == "" || o.logNamespace == "" || o.logContainer == "" {
 			return errors.New("--log-project, --log-cluster, --log-namespace and --log-container must name the bot's log")
 		}

@@ -20,15 +20,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
@@ -124,7 +123,6 @@ func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, sampl
 		EnvoyURL:              DriveListener(t, "["+strings.Join(sessions, ",")+"]", interests),
 		MergeWindowRepos:      windowRepos,
 		MergeWindowQueueCaps:  windowCaps,
-		DashboardAssets:       HoldingSourceMap(apitest.DriveSourceMap),
 		CiStamps:              StampedCIStamps{},
 	})
 	world.Rows = GetRowsOf(ServedRoutes(world.Rig.Served))
@@ -185,7 +183,7 @@ func (w *DriveWorld) machineTokens(t *testing.T, expiry time.Time) apitest.Drive
 		t.Fatalf("the golden machine-login answer names %q with the cut %q, want %s and no cut", answer.Person, answer.AsOf, apitest.DrivePerson)
 	}
 	writer := answer
-	writer.ProjectScope, writer.Scope = ciphertoken.ProjectScopePerson, ""
+	writer.ProjectScope, writer.Scope = cipheroauth.ProjectScopePerson, ""
 	return apitest.DriveMachineTokens{
 		ReadOnly: "the-drive-read-only-token", Writer: "the-drive-writer-token",
 		ReadOnlyAnswer: answer, WriterAnswer: writer,
@@ -320,7 +318,7 @@ func (w *DriveWorld) SeedOutsideGrantRead(t *testing.T) {
 	project := core.LegionProjectOfForTest(grant.TeamIssue)
 	const readToken = "the-drive-outside-grant-read-only-token"
 	narrowed := LiveDaemonTokenOf(daemon.Broker.Jkt, project)
-	narrowed.ProjectScope, narrowed.Scope = oauthwire.ProjectScopeReadNamed, ciphertoken.ScopeRead
+	narrowed.ProjectScope, narrowed.Scope = cipheroauth.ProjectScopeReadNamed, cipheroauth.ScopeRead
 	w.Rig.Broker.Says(readToken, narrowed)
 	w.outsideGrant = grant
 	w.Values["outsideExecutor"] = project
@@ -405,7 +403,7 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 		map[string]any{"body": `{"plan":"handed on"}`}, http.StatusCreated)
 	w.Values["handoff"] = IdOf(t, "handoff", handoff)
 	if published := apitest.PutRoleHoldersAs(t, w.Rig.Handler, issue.Key, map[string]any{
-		"holders": []apiMoveIssues.IssueRoleHolderForTest{{Role: "implementer", Session: session}}, "actor": daemonActor,
+		"holders": []apiissues.IssueRoleHolderForTest{{Role: "implementer", Session: session}}, "actor": daemonActor,
 	}); published.Code != http.StatusOK {
 		t.Fatalf("publish the drive issue's role holders: status=%d body=%s", published.Code, published.Body.String())
 	}
@@ -603,6 +601,17 @@ func (w *DriveWorld) SeedWrites(t *testing.T) {
 		returning id::text
 	`, author)
 	w.Values["going"] = going
+	w.SeedAgentTask(t, apitest.DriveSession)
+	w.Values["taskSession"] = apitest.DriveSession
+}
+
+// SeedAgentTask gives a session a launch of a new issue's task, whose text it has not read.
+func (w *DriveWorld) SeedAgentTask(t *testing.T, session string) {
+	t.Helper()
+	issue := apitest.DecodeBody[apitest.TourIssue](t, w.As(t, "alice", http.MethodPost, "/api/v2/issues", map[string]any{
+		"project": apitest.DriveProject, "title": "A worker's task for " + session, "force": true,
+	}, http.StatusCreated))
+	SeedAgentTask(t, taskReportReadRig(t, w.Rig, issue.Key).RouteTour, issue, session)
 }
 
 func (w *DriveWorld) staleRoster(t *testing.T) {

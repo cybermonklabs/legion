@@ -139,6 +139,19 @@ two_builds_prerequisites() {
   note "base commit $base_sha"
 }
 
+two_builds_head_commit() {
+  local changed untracked
+  head_sha=$(git -C "$root" rev-parse --verify 'HEAD^{commit}') || fail "this checkout has no HEAD commit"
+  changed=$(git -C "$root" status --porcelain --untracked-files=no) ||
+    fail "git could not say whether this checkout has uncommitted changes"
+  [ -z "$changed" ] ||
+    fail "this checkout has uncommitted changes, so a build stamped $head_sha would not be that commit's"
+  untracked=$(git -C "$root" ls-files --others --exclude-standard -- packages/envoy) ||
+    fail "git could not say whether packages/envoy holds untracked files"
+  [ -z "$untracked" ] ||
+    fail "packages/envoy holds untracked files, which the head build would compile beside $head_sha"
+}
+
 two_builds_build() {
   local head_source=$2 head_tree=$root
   work=$(mktemp -d "${TMPDIR:-/tmp}/$1.XXXXXXXX")
@@ -162,13 +175,7 @@ two_builds_reset_database() {
 }
 
 two_builds_nats() {
-  local address
-  start_process nats "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$work/nats-store"
-  await_start nats "$nats_pid" 60 "natsd to provision ENVOY_NOTIFICATIONS" \
-    grep -qF 'natsd: provisioned ENVOY_NOTIFICATIONS' "$work/logs/nats.log"
-  address=$(report_address "$work/logs/nats.log" 'Listening for client connections on ') ||
-    fail "natsd logged no client address; see $work/logs/nats.log"
-  nats_url=nats://$address
+  start_event_bus "$work/bin/natsd" "$work/nats-store"
   note "the bus of both builds on $nats_url"
 }
 

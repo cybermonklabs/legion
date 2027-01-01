@@ -27,6 +27,7 @@ import {
   holdNotifications,
   recordCommits,
 } from "../../__tests__/commits";
+import { documentRow } from "../../__tests__/document-rows";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { jump, onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -43,6 +44,7 @@ import { pickIn } from "../../__tests__/issue-picks";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { type FocusMove, layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
+import { lateEndings } from "../../__tests__/late-endings";
 import {
   rows as listRows,
   optionNames,
@@ -88,8 +90,10 @@ import {
   NetworkError,
   RequestTimeoutError,
 } from "../../api/client";
+import { credentialPendingQuery } from "../../api/credential-pending";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import {
+  artifactRowQuery,
   dismissedThreadsQuery,
   inboxThreadsQuery,
   myAnswersQuery,
@@ -113,7 +117,6 @@ import type {
   Project,
 } from "../../api/types";
 import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
-import { credentialPendingQuery } from "../credentials/pending";
 import type { DocumentRuntimeValue } from "../doc/runtime";
 import { IssueHeader } from "../issue/IssueHeader";
 import { stateForIssue } from "../issue/pins";
@@ -178,7 +181,6 @@ import {
 } from "./inbox-page-fixture";
 import { buildInboxPath, type InboxRoute } from "./inbox-route";
 import { dismissedId, dismissedThreads, layDismissedRows } from "./inbox-window-fixture";
-import { MARK_ALL_STOPPED_TEXT } from "./mark-all";
 import { SnoozeControl } from "./SnoozeControl";
 
 pressEachControlAtItsOwnPlace();
@@ -986,11 +988,11 @@ test("Inbox narrows to one agent's asks from ?agent and clears back to the whole
         .getAllByRole("heading", { level: 2 })
         .map((heading) => heading.textContent)
     ).toEqual(["Waiting on you (1)", "Waiting on agents (1)"]);
-    const chip = await screen.findByRole("button", { name: "Remove Asks from Planner filter" });
-    expect(chip.textContent).toBe("Asks from Planner×");
-    const box = chip.parentElement?.parentElement;
-    if (box === null || box === undefined) throw new Error("the agent chip is drawn in no box");
-    const live = within(box).getByRole("link", { name: "Open live conversation with Planner" });
+    const chip = await agentRow(user, "Planner");
+    expect(chip.textContent).toBe("AgentPlanner×");
+    const live = within(screen.getByRole("dialog", { name: "Filter" })).getByRole("link", {
+      name: "Open live conversation with Planner",
+    });
     expect(live).toHaveAttribute("href", "/agents/session-1/live");
     expect(chip.contains(live)).toBe(false);
     expect(screen.queryByRole("group", { name: "Inbox section" })).not.toBeInTheDocument();
@@ -1033,9 +1035,7 @@ test("an address with an agent and section=needs-you lists every ask of the agen
     expect(
       list.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)
     ).toEqual(["Waiting on you (1)", "Waiting on agents (1)"]);
-    expect(
-      screen.getByRole("button", { name: "Remove Asks from session:session-… filter" }).textContent
-    ).toBe("Asks from session:session-…×");
+    expect((await agentRow(user, "session:session-…")).textContent).toBe("Agentsession:session-…×");
     expect(screen.queryByRole("group", { name: "Inbox section" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "History back" }));
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/agents"));
@@ -1078,9 +1078,7 @@ test("Inbox filtered to an agent with no open asks says so and still offers to c
     const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
     expect(within(emptyState).getByText("No open asks from session:idle-ses…")).toBeTruthy();
     expect(screen.queryByText("Which approach?")).not.toBeInTheDocument();
-    await user.click(
-      screen.getByRole("button", { name: "Remove Asks from session:idle-ses… filter" })
-    );
+    await user.click(await agentRow(user, "session:idle-ses…"));
     await waitFor(() => expect(filterAddress()).toBe("/"));
   } finally {
     view.unmount();
@@ -1110,19 +1108,13 @@ function plannerAgents(title = "Planner") {
   );
 }
 
-const CHIP_WIDTH_CSS =
-  ".flex{display:flex}.inline-flex{display:inline-flex}.shrink-0{flex-shrink:0}.min-w-0{min-width:0}.max-w-full{max-width:100%}" +
-  String.raw`.\[\&\>\*\]\:shrink-0>*{flex-shrink:0}`;
-
-test("an agent title longer than the chips line draws the agent chip no wider than the line, beside its live link", async () => {
+test("an agent title longer than its Filter row is cut there, whole in its tooltip, beside its live link", async () => {
+  const user = userEvent.setup();
   const title = `Planner of ${"the release train ".repeat(12).trim()}`;
   const fromPlanner = issueAsk({ id: "ask-planner", question: "Planner question" });
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([fromPlanner]);
   const getAsk = mockAskReads([fromPlanner]);
   const listAgentStates = plannerAgents(title);
-  const css = document.createElement("style");
-  css.textContent = CHIP_WIDTH_CSS;
-  document.head.appendChild(css);
   const view = render(
     <MemoryRouter initialEntries={["/?agent=session-1"]}>
       <QueryClientProvider
@@ -1134,53 +1126,27 @@ test("an agent title longer than the chips line draws the agent chip no wider th
   );
 
   try {
-    const chip = await screen.findByRole("button", { name: `Remove Asks from ${title} filter` });
-    await waitFor(() => expect(chip.textContent).toBe(`Asks from ${title}×`));
-    const strip = chip.closest<HTMLElement>("[data-chip-strip]");
-    if (strip === null) throw new Error("the agent chip is drawn outside the chips line");
-    const boxes: HTMLElement[] = [];
-    for (
-      let box: HTMLElement | null = chip;
-      box !== null && box !== strip;
-      box = box.parentElement
-    ) {
-      boxes.unshift(box);
-    }
-    const named = (box: HTMLElement) =>
-      `${box.tagName.toLowerCase()}${box.hasAttribute("data-agent-name") ? "[data-agent-name]" : ""}${box === chip ? '[data-control="chip"]' : ""}`;
-    const gives = (box: HTMLElement) => {
-      const style = getComputedStyle(box);
-      const parent = box.parentElement;
-      const inFlex = parent !== null && getComputedStyle(parent).display.endsWith("flex");
-      return inFlex && style.flexShrink !== "0" && style.minWidth === "0";
-    };
-    const [agentBox, chipBox] = boxes;
-    const link = within(strip).getByRole("link", {
+    await within(await screen.findByTestId("inbox-list")).findByText("Planner question");
+    const row = await agentRow(user, title);
+    await waitFor(() => expect(row.textContent).toBe(`Agent${title}×`));
+    const value = Array.from(row.querySelectorAll<HTMLElement>("[title]")).find(
+      (part) => part.textContent === title
+    );
+    expect(value?.getAttribute("title")).toBe(title);
+    expect(value?.className).toContain("truncate");
+    const live = within(screen.getByRole("dialog", { name: "Filter" })).getByRole("link", {
       name: `Open live conversation with ${title}`,
     });
-    expect({
-      boxes: boxes.map(
-        (box) =>
-          `${named(box)}: ${getComputedStyle(box).maxWidth === "100%" || gives(box) ? "no wider than its box" : "as wide as its words"}`
-      ),
-      link:
-        agentBox?.contains(link) && chipBox !== undefined && gives(chipBox)
-          ? "the chip gives way to the live link in its box"
-          : "the chip keeps its words' width beside the live link",
-    }).toEqual({
-      boxes: boxes.map((box) => `${named(box)}: no wider than its box`),
-      link: "the chip gives way to the live link in its box",
-    });
+    expect(row.contains(live)).toBe(false);
   } finally {
     view.unmount();
-    css.remove();
     listAgentStates.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
 });
 
-test("the agent narrowing is the row's shared chip, and its press leaves for the Inbox it narrowed as a link does", async () => {
+test("the agent narrowing is a row of the Filter panel, and its press leaves for the Inbox it narrowed as a link does", async () => {
   const user = userEvent.setup();
   const rows = [issueAsk({ id: "ask-planner", question: "Planner question" })];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
@@ -1189,14 +1155,9 @@ test("the agent narrowing is the row's shared chip, and its press leaves for the
   const narrowed = "/?agent=session-1&q=Planner&assignee=everyone&group=waiting-on&type=question";
   const { unmount } = renderInbox(["/agents", narrowed]);
   try {
-    const chip = await screen.findByLabelText("Remove Asks from Planner filter");
-    const type = screen.getByRole("button", { name: "Remove Type: Question filter" });
-    expect([chip.tagName, chip.getAttribute("data-control"), chip.className]).toEqual([
-      "BUTTON",
-      "chip",
-      type.className,
-    ]);
-    expect(chip.textContent).toBe("Asks from Planner×");
+    await within(await screen.findByTestId("inbox-list")).findByText("Planner question");
+    const chip = await agentRow(user, "Planner");
+    expect(chip.textContent).toBe("AgentPlanner×");
 
     await user.click(chip);
     await waitFor(() => expect(filterAddress()).toBe("/?q=Planner&assignee=everyone"));
@@ -1211,7 +1172,7 @@ test("the agent narrowing is the row's shared chip, and its press leaves for the
   }
 });
 
-test("under a host that owns the filter, the agent chip's press tells the host and leaves the address", async () => {
+test("under a host that owns the filter, the agent row's press tells the host and leaves the address", async () => {
   const user = userEvent.setup();
   const rows = [issueAsk({ id: "ask-planner", question: "Planner question" })];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
@@ -1234,7 +1195,8 @@ test("under a host that owns the filter, the agent chip's press tells the host a
     </MemoryRouter>
   );
   try {
-    await user.click(await screen.findByLabelText("Remove Asks from Planner filter"));
+    await within(await screen.findByTestId("inbox-list")).findByText("Planner question");
+    await user.click(await agentRow(user, "Planner"));
     expect(changes).toEqual([{ assignees: [], item: undefined, q: "Planner" }]);
     expect(screen.getByTestId("location").textContent).toBe("/agents");
   } finally {
@@ -2700,6 +2662,13 @@ async function openFilterFields(user: UserEvent): Promise<void> {
   if (filter.getAttribute("aria-expanded") !== "true") await user.click(filter);
 }
 
+async function agentRow(user: UserEvent, title: string): Promise<HTMLElement> {
+  await openFilterFields(user);
+  return within(screen.getByRole("dialog", { name: "Filter" })).findByRole("button", {
+    name: `Remove Asks from ${title} filter`,
+  });
+}
+
 async function filterTrigger(user: UserEvent): Promise<HTMLElement> {
   await openFilterFields(user);
   return screen.getByRole("button", { name: "Filter by assignee" });
@@ -2779,7 +2748,7 @@ test("an address without ?assignee= lists the reader's own questions alone, unde
     await within(await screen.findByTestId("inbox-list")).findByText("Which approach?");
     expect(rowIds()).toEqual(["ask-mine"]);
     expect(headings()).toEqual(["Waiting on you (1)"]);
-    expect((await filterTrigger(user)).textContent).toBe("Assignee · you");
+    expect((await filterTrigger(user)).textContent).toBe("AssigneeYou");
     expect(screen.queryByRole("button", { name: "Mine" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Everyone" })).not.toBeInTheDocument();
   } finally {
@@ -2824,7 +2793,8 @@ test("?assignee=everyone lists every open question, the document ones included",
   try {
     await screen.findByText("Bob's question?");
     expect([...rowIds()].sort()).toEqual(["ask-1", "ask-bob", "ask-mine", "ask-orphan"]);
-    expect((await filterTrigger(user)).textContent).toBe("Assignee · everyone");
+    expect((await filterTrigger(user)).textContent).toBe("AssigneeEveryone");
+    expect(screen.getByRole("button", { name: "Filter · 1" })).toBeInTheDocument();
   } finally {
     unmount();
     getAsk.mockRestore();
@@ -2841,7 +2811,7 @@ test("?assignee=unassigned lists nothing, and the two rows without explicit reci
   try {
     expect(await screen.findByText("Nothing matches these filters")).toBeTruthy();
     expect(rowIds()).toEqual([]);
-    expect((await filterTrigger(user)).textContent).toBe("Assignee · Unassigned");
+    expect((await filterTrigger(user)).textContent).toBe("AssigneeUnassigned");
   } finally {
     unheld.unmount();
   }
@@ -2868,7 +2838,7 @@ test("an address naming somebody who has never signed in lists nothing and refus
     expect(await screen.findByText("Nothing matches these filters")).toBeTruthy();
     expect(rowIds()).toEqual([]);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect((await filterTrigger(user)).textContent).toBe("Assignee · zoe@example.com");
+    expect((await filterTrigger(user)).textContent).toBe("Assigneezoe@example.com");
   } finally {
     unmount();
     getAsk.mockRestore();
@@ -2894,11 +2864,44 @@ test("the assignee control's trigger counts a selection of several rather than n
   const { unmount } = renderInbox("/?assignee=alice&assignee=bob");
   try {
     await within(await screen.findByTestId("inbox-list")).findByText("Bob's question?");
-    expect((await filterTrigger(user)).textContent).toBe("Assignee · 2");
+    expect((await filterTrigger(user)).textContent).toBe("AssigneeYou +1");
   } finally {
     unmount();
     getAsk.mockRestore();
     getInbox.mockRestore();
+  }
+});
+
+test("the Assignee row lists the people both in the Filter panel and in Inbox options on a phone", async () => {
+  const user = userEvent.setup();
+  const listUsers = mockPeople();
+  try {
+    const rows = filterRows();
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+    const getAsk = mockAskReads(rows);
+    const { unmount } = renderInbox();
+    try {
+      await within(await screen.findByTestId("inbox-list")).findByText("Which approach?");
+      await openAssignee(user);
+      const panel = await screen.findByRole("listbox", { name: "Assignee options" });
+      expect(await within(panel).findByRole("option", { name: /^bob/ })).toBeInTheDocument();
+    } finally {
+      unmount();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+
+    const restore = await renderPhoneInbox();
+    try {
+      await user.click(screen.getByRole("button", { name: "Inbox options" }));
+      await user.click(await screen.findByRole("button", { name: "Filter by assignee" }));
+      const phone = await screen.findByRole("listbox", { name: "Assignee options" });
+      expect(await within(phone).findByRole("option", { name: /^bob/ })).toBeInTheDocument();
+    } finally {
+      restore();
+    }
+  } finally {
+    listUsers.mockRestore();
   }
 });
 
@@ -2946,7 +2949,55 @@ test("the assignee control reads people on opening and refreshes on reopening, n
   }
 });
 
-test("the assignee options list Unassigned first, then the logins, and detail the reader's own row", async () => {
+test("unchecking Everyone, the last chosen assignee, drops ?assignee= and keeps the project, so the row and a copied address follow their reader", async () => {
+  const user = userEvent.setup();
+  const rows = filterRows();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const listUsers = mockPeople();
+  const { unmount } = renderInbox("/?assignee=everyone&project=CORE");
+  try {
+    await screen.findByText("Bob's question?");
+    const trigger = await openAssignee(user);
+    const options = await screen.findByRole("listbox", { name: "Assignee options" });
+    await user.click(within(options).getByRole("option", { name: "Everyone" }));
+    const query = new URLSearchParams(address().split("?")[1] ?? "");
+    expect(query.getAll("assignee")).toEqual([]);
+    expect(query.getAll("project")).toEqual(["CORE"]);
+    expect(trigger.textContent).toBe("AssigneeYou");
+  } finally {
+    unmount();
+    listUsers.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("unchecking the one person chosen as assignee drops ?assignee= and keeps the project, so the row and a copied address follow their reader", async () => {
+  const user = userEvent.setup();
+  const rows = filterRows();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const listUsers = mockPeople();
+  const { unmount } = renderInbox("/?assignee=bob&project=CORE");
+  try {
+    await within(await screen.findByTestId("inbox-list")).findByText("Bob's question?");
+    const trigger = await openAssignee(user);
+    const options = await screen.findByRole("listbox", { name: "Assignee options" });
+    await user.click(within(options).getByRole("option", { name: /^bob\b/ }));
+    const query = new URLSearchParams(address().split("?")[1] ?? "");
+    expect(query.getAll("assignee")).toEqual([]);
+    expect(query.getAll("project")).toEqual(["CORE"]);
+    expect(trigger.textContent).toBe("AssigneeYou");
+  } finally {
+    unmount();
+    listUsers.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("the assignee options list Everyone, Unassigned, then the logins, and detail the reader's own row", async () => {
   const user = userEvent.setup();
   const rows = filterRows();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
@@ -2956,7 +3007,12 @@ test("the assignee options list Unassigned first, then the logins, and detail th
   try {
     await screen.findByText("Bob's question?");
     await openAssignee(user);
-    expect(await assigneeOptionTexts()).toEqual(["Unassigned0", "aliceyou · 1", "bob1"]);
+    expect(await assigneeOptionTexts()).toEqual([
+      "✓Everyone",
+      "Unassigned0",
+      "aliceyou · 1",
+      "bob1",
+    ]);
 
     await user.type(screen.getByRole("combobox", { name: "Search people" }), "unas");
     expect(await assigneeOptionTexts()).toEqual(["Unassigned0"]);
@@ -2980,7 +3036,12 @@ test("text typed that hides a row leaves that row counted in the Filter panel", 
     await user.type(screen.getByRole("searchbox", { name: "Search asks" }), "Bob");
     await waitFor(() => expect(rowIds()).toEqual(["ask-bob"]));
     await openAssignee(user);
-    expect(await assigneeOptionTexts()).toEqual(["Unassigned0", "aliceyou · 1", "bob1"]);
+    expect(await assigneeOptionTexts()).toEqual([
+      "✓Everyone",
+      "Unassigned0",
+      "aliceyou · 1",
+      "bob1",
+    ]);
   } finally {
     unmount();
     listUsers.mockRestore();
@@ -3262,12 +3323,12 @@ test.each(["answers", "dismissed"] as const)(
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
     const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (input) => {
       if (input?.state === "dismissed" && failed === "dismissed" && refuse) {
-        throw new ApiError(403, { code: "TEST_REFUSED" });
+        throw new ApiError(503, { code: "TEST_DOWN" });
       }
       return { as_of: "2026-10-12T00:00:00Z", limit: 50, offset: 0, rows: [], total: 0 };
     });
     const listMyAnswers = spyOn(api, "listMyAnswers").mockImplementation(async () => {
-      if (failed === "answers" && refuse) throw new ApiError(403, { code: "TEST_REFUSED" });
+      if (failed === "answers" && refuse) throw new ApiError(503, { code: "TEST_DOWN" });
       return answersPage([]);
     });
     const read = failed === "answers" ? listMyAnswers : listMyReplies;
@@ -3449,7 +3510,7 @@ test("Done's Project list, while a page of dismissed threads is out, says more r
 });
 
 test.each(["held", "refused"] as const)(
-  "with the replies' first read %s, the Project list says so where no project matches, and Type, Priority and Urgency still say none matches",
+  "with the replies' first read %s, the Project list says so where no project matches, and Type, Priority and Urgency still list every value",
   async (how) => {
     const user = userEvent.setup();
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
@@ -3473,13 +3534,20 @@ test.each(["held", "refused"] as const)(
         more: false,
       });
       await user.keyboard("{Escape}");
-      for (const label of ["type", "priority", "urgency"]) {
-        await user.click(screen.getByRole("button", { name: `Filter by ${label}` }));
-        await user.type(screen.getByRole("combobox", { name: `Search ${label}` }), "zzz");
+      for (const [label, values] of [
+        ["Type", 4],
+        ["Priority", 5],
+        ["Urgency", 5],
+      ] as const) {
+        await user.click(screen.getByRole("button", { name: `Filter by ${label.toLowerCase()}` }));
+        const listbox = screen.getByRole("listbox", { name: `${label} options` });
         expect(
-          screen.queryByText(`No matching ${label}.`) !== null,
+          {
+            notes: within(listbox).queryAllByText(/Loading|Could not load|may be missing/).length,
+            values: within(listbox).getAllByRole("option").length,
+          },
           `${label}, replies ${how}`
-        ).toBe(true);
+        ).toEqual({ notes: 0, values });
         await user.keyboard("{Escape}");
       }
     } finally {
@@ -3646,9 +3714,14 @@ test("Done's Project list says more rows are still to read beside the projects i
   }
 });
 
-test.each(["no row", "an answered row"] as const)(
-  "a refused Done read of the dismissed threads with %s says so once, on its own line with Retry",
-  async (shown) => {
+test.each([
+  ["refused", "no row", 403, false],
+  ["refused", "an answered row", 403, false],
+  ["failed", "no row", 503, true],
+  ["failed", "an answered row", 503, true],
+] as const)(
+  "a %s Done read of the dismissed threads with %s says so once, on its own line, and only a failed one offers Retry",
+  async (_, shown, status, offersRetry) => {
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
     const getIssue = mockIssueReads();
     const getAsk = mockAskReads([issueAsk({ id: "ask-1" })]);
@@ -3659,7 +3732,7 @@ test.each(["no row", "an answered row"] as const)(
       total: 0,
     });
     const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (input) => {
-      if (input?.state === "dismissed") throw new ApiError(403, { code: "TEST_REFUSED" });
+      if (input?.state === "dismissed") throw new ApiError(status, { code: "TEST_REFUSED" });
       return threadsAnswer([]);
     });
     const listMyAnswers = spyOn(api, "listMyAnswers").mockResolvedValue(
@@ -3677,7 +3750,7 @@ test.each(["no row", "an answered row"] as const)(
       expect({
         replies: alertsSaying("Could not load your replies.").length,
         retry: within(line).queryByRole("button", { name: "Retry" }) !== null,
-      }).toEqual({ replies: 0, retry: true });
+      }).toEqual({ replies: 0, retry: offersRetry });
     } finally {
       unmount();
       listMyAnswers.mockRestore();
@@ -3731,13 +3804,13 @@ test("a failed people read says so and leaves the assignee filter working from t
     await screen.findByText("Nothing matches these filters");
     await openAssignee(user);
     await screen.findByText("Could not load the people list.");
-    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "✓carol@example.com0"]);
+    expect(await assigneeOptionTexts()).toEqual(["Everyone", "Unassigned", "✓carol@example.com0"]);
 
     const listbox = await screen.findByRole("listbox", { name: "Assignee options" });
     await user.click(within(listbox).getByRole("option", { name: /carol/ }));
-    expect(filterAddress()).toBe("/?assignee=everyone");
+    expect(filterAddress()).toBe("/");
     await user.click(within(listbox).getByRole("option", { name: /Unassigned/ }));
-    expect(filterAddress()).toBe("/?assignee=unassigned");
+    expect(filterAddress()).toBe("/?assignee=alice&assignee=unassigned");
   } finally {
     unmount();
     listUsers.mockRestore();
@@ -3768,7 +3841,7 @@ test("while an Assignee pick's read is out the page and its panel stay, with no 
   try {
     await within(await screen.findByTestId("inbox-list")).findByText("Which approach?");
     await openAssignee(user);
-    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "✓aliceyou · 1", "bob"]);
+    expect(await assigneeOptionTexts()).toEqual(["Everyone", "Unassigned", "✓aliceyou · 1", "bob"]);
     const listbox = screen.getByRole("listbox", { name: "Assignee options" });
 
     answer = rows;
@@ -3776,7 +3849,7 @@ test("while an Assignee pick's read is out the page and its panel stay, with no 
     expect(filterAddress()).toBe("/?assignee=alice&assignee=bob");
     await waitFor(() => expect(held).toHaveLength(1));
     expect(listbox.isConnected).toBe(true);
-    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "✓aliceyou", "✓bob"]);
+    expect(await assigneeOptionTexts()).toEqual(["Everyone", "Unassigned", "✓aliceyou", "✓bob"]);
     expect(rowIds()).toEqual(["ask-mine"]);
 
     answer = [bobs];
@@ -3791,7 +3864,7 @@ test("while an Assignee pick's read is out the page and its panel stay, with no 
     for (const release of held) release();
     await within(screen.getByTestId("inbox-list")).findByText("Bob's question?");
     expect(rowIds()).toEqual(["ask-bob"]);
-    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "aliceyou", "✓bob1"]);
+    expect(await assigneeOptionTexts()).toEqual(["Everyone", "Unassigned", "aliceyou", "✓bob1"]);
   } finally {
     unmount();
     listUsers.mockRestore();
@@ -3813,14 +3886,18 @@ test("the Assignee panel counts a person only where the list's read holds their 
   try {
     await within(await screen.findByTestId("inbox-list")).findByText("Which approach?");
     await openAssignee(user);
-    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "✓aliceyou · 1", "bob"]);
+    expect(await assigneeOptionTexts()).toEqual(["Everyone", "Unassigned", "✓aliceyou · 1", "bob"]);
 
     answer = rows;
-    const listbox = screen.getByRole("listbox", { name: "Assignee options" });
-    await user.click(within(listbox).getByRole("option", { name: /alice/ }));
+    await user.click(screen.getByRole("button", { name: "Clear assignee" }));
     expect(filterAddress()).toBe("/?assignee=everyone");
     await within(screen.getByTestId("inbox-list")).findByText("Bob's question?");
-    expect(await assigneeOptionTexts()).toEqual(["Unassigned0", "aliceyou · 1", "bob1"]);
+    expect(await assigneeOptionTexts()).toEqual([
+      "✓Everyone",
+      "Unassigned0",
+      "aliceyou · 1",
+      "bob1",
+    ]);
   } finally {
     unmount();
     listUsers.mockRestore();
@@ -3840,6 +3917,7 @@ test("a selected person the people list does not hold is still a row of the assi
     await screen.findByText("Nothing matches these filters");
     await openAssignee(user);
     expect(await assigneeOptionTexts()).toEqual([
+      "Everyone",
       "Unassigned",
       "aliceyou",
       "bob",
@@ -6095,36 +6173,44 @@ test("beside the column, a live read that takes the last row away with nothing o
   }
 });
 
-test("Inbox shows an alert when Mark all read is stopped", async () => {
-  const reads = listThreads(1);
-  const opened = spyOn(api, "getComment").mockImplementation(() => new Promise<never>(() => {}));
-  answerInboxReads().mockRejectedValue(
-    new NetworkError("/api/v1/me/inbox/read", new TypeError("Failed to fetch"))
-  );
-  const { queryClient, unmount } = renderInbox("/?group=none");
-  try {
-    const user = userEvent.setup();
-    const bar = await waitFor(() => {
-      const found = document.querySelector<HTMLElement>('[data-control="control-row"]');
-      if (found === null) throw new Error("expected the list's control row");
-      return found;
-    });
-    await user.click(await within(bar).findByRole("button", { name: "More" }));
-    const markAll = await screen.findByRole("menuitem", { name: "Mark all read" });
-    expect(markAll).toHaveTextContent(/^Mark all read$/);
-    expect(markAll.querySelector('svg[data-icon="check"]')).not.toBeNull();
-    jest.useFakeTimers();
-    await userOnFakeClock().click(markAll);
-    await stopTheLateWrite(queryClient);
+test.each(lateEndings)(
+  "a Mark all read %s says that the marks may have been saved",
+  async (_ending, { end, stopped }) => {
+    const reads = listThreads(1);
+    const opened = spyOn(api, "getComment").mockImplementation(() => new Promise<never>(() => {}));
+    const marks = answerInboxReads().mockRejectedValue(
+      new NetworkError("/api/v1/me/inbox/read", new TypeError("Failed to fetch"))
+    );
+    const { queryClient, unmount } = renderInbox("/?group=none");
+    try {
+      const user = userEvent.setup();
+      const bar = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>('[data-control="control-row"]');
+        if (found === null) throw new Error("expected the list's control row");
+        return found;
+      });
+      await user.click(await within(bar).findByRole("button", { name: "More" }));
+      const markAll = await screen.findByRole("menuitem", { name: "Mark all read" });
+      expect(markAll).toHaveTextContent(/^Mark all read$/);
+      expect(markAll.querySelector('svg[data-icon="check"]')).not.toBeNull();
+      jest.useFakeTimers();
+      await userOnFakeClock().click(markAll);
+      await end(queryClient, marks);
 
-    expect(screen.getByRole("alert").textContent).toBe(MARK_ALL_STOPPED_TEXT);
-  } finally {
-    realClock();
-    unmount();
-    reads();
-    opened.mockRestore();
+      expect(screen.getByRole("alert").textContent).toBe(
+        stoppedWriteNote("the read mark", "saved", {
+          anew: "The Inbox is read again from Dispatch, and Mark all read sends a new mark for any thread still unread.",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      unmount();
+      reads();
+      opened.mockRestore();
+    }
   }
-});
+);
 
 test.each([...OWN_SEND_SIZES])(
   "a Reply from its card in the drawer with %s listed, its thread dismissed elsewhere, leaves the focus on the body as its row goes",
@@ -8367,7 +8453,7 @@ test.each([
     if (settled) act(press);
     if (key === "n") {
       expect(screen.getByRole("dialog", { name: "Decline to answer" })).toBeTruthy();
-      expect(screen.queryByRole("dialog", { name: "New message" })).toBeNull();
+      expect(screen.queryByRole("dialog", { hidden: true, name: "New message" })).toBeNull();
     } else {
       expect(second.getByRole("radio", { name: `b choice ${key}` })).toBeChecked();
     }
@@ -8501,7 +8587,7 @@ test("a short row's checkbox marks the row without selecting it or writing the a
   }
 });
 
-test("an Escape inside the View menu closes it and clears nothing, and the next Escape clears the selection", async () => {
+test("Escapes inside the View menu close its open field, then the menu, and clear nothing; the next Escape clears the selection", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const rows = [
@@ -8522,8 +8608,13 @@ test("an Escape inside the View menu closes it and clears nothing, and the next 
     const trigger = screen.getByRole("button", { name: "View" });
     await user.click(trigger);
     const menu = screen.getByRole("dialog", { name: "View" });
-    const [choice] = within(menu).getAllByRole("radio");
-    act(() => choice?.focus());
+    const sortRow = within(menu).getByRole("button", { name: "Sort by" });
+    await user.click(sortRow);
+    expect(within(menu).getByRole("listbox", { name: "Sort options" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(within(menu).queryByRole("listbox")).not.toBeInTheDocument();
+    expect(sortRow).toHaveFocus();
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "View" })).not.toBeInTheDocument();
     await waitFor(() => expect(trigger).toHaveFocus());
@@ -8905,6 +8996,55 @@ test("Decline to answer hands the focus on once its write lands", async () => {
   }
 });
 
+test("Decline to answer of the drawer's last question leaves the focus on the empty list", async () => {
+  const user = userEvent.setup();
+  const row = issueAsk();
+  const declined: Ask = {
+    ...row,
+    resolution: {
+      actor: { id: "alice", kind: "user" },
+      at: "2026-09-11T03:00:00Z",
+      kind: "declined",
+      reason: "",
+    },
+    state: "resolved",
+  };
+  const landing = Promise.withResolvers<void>();
+  let served = [row];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads([row]);
+  const decline = answerAskDeclines().mockImplementation(async () => {
+    await landing.promise;
+    served = [];
+    return declined;
+  });
+  const stopFixup = emulateChromiumFocusFixup();
+  const { unmount } = renderInbox("/", { pane: false });
+  try {
+    const card = within(await screen.findByTestId("ask-ask-a"));
+    const opener = await card.findByRole("button", { name: "More actions" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Decline to answer" }));
+    act(() => dialog.getByRole("button", { name: "Decline to answer" }).focus());
+    await user.keyboard("{Enter}");
+    await dialog.findByRole("button", { name: "Declining…" });
+
+    await act(async () => landing.resolve());
+    await waitFor(() => expect(opener).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(screen.getByTestId("inbox-list")).toHaveFocus();
+  } finally {
+    await act(async () => landing.resolve());
+    unmount();
+    stopFixup();
+    decline.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 test("Inbox drawer Cancel of Decline to answer restores focus to the opener", async () => {
   const user = userEvent.setup();
   const rows = [issueAsk(), issueAsk({ id: "ask-b", question: "Which mirror?" })];
@@ -8918,7 +9058,7 @@ test("Inbox drawer Cancel of Decline to answer restores focus to the opener", as
     act(() => opener.focus());
     await user.keyboard("{Enter}");
     await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
-    const dialog = card.getByRole("dialog", { name: "Decline to answer" });
+    const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
     act(() => within(dialog).getByRole("button", { name: "Cancel" }).focus());
     await user.keyboard("{Enter}");
     await afterFrameAndTasks();
@@ -10873,25 +11013,27 @@ test("a drawer card reads its request's documents once it nears the screen, and 
   });
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([request]);
   const getAsk = mockAskReads([request]);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(SPEC_DOCUMENT);
+  const getArtifactWithVersions = spyOn(api, "getArtifactWithVersions").mockResolvedValue(
+    SPEC_DOCUMENT
+  );
   const { unmount } = renderInbox("/", { pane: false });
   try {
     await screen.findByText("Approve the spec and its verification?");
     await afterFrameAndTasks();
-    expect(getArtifact).not.toHaveBeenCalled();
+    expect(getArtifactWithVersions).not.toHaveBeenCalled();
 
     act(() => {
       for (const target of watched.observed()) watched.show(target);
     });
     await waitFor(() =>
-      expect(new Set(getArtifact.mock.calls.map(([id]) => id))).toEqual(
+      expect(new Set(getArtifactWithVersions.mock.calls.map(([id]) => id))).toEqual(
         new Set(["artifact-1", "artifact-2"])
       )
     );
   } finally {
     unmount();
     watched.restore();
-    getArtifact.mockRestore();
+    getArtifactWithVersions.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
@@ -10916,7 +11058,7 @@ test("the answer keys act on the selected decision block, not the first one in t
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(SPEC_DOCUMENT);
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(documentRow(SPEC_DOCUMENT));
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "",
     token: "",
@@ -11008,7 +11150,7 @@ function decisionRow(id: string, blockId: string, question: string): InboxRow {
 }
 
 function mockDocumentColumnReads(rows: readonly InboxRow[]) {
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(SPEC_DOCUMENT);
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(documentRow(SPEC_DOCUMENT));
   const mocks = [
     spyOn(api, "getInbox").mockResolvedValue([...rows]),
     mockAskReads(rows),
@@ -11093,13 +11235,15 @@ test("a question's document whose later read fails stays drawn where the reader 
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ["artifact", "artifact-1"] });
     });
-    expect(queryClient.getQueryState(["artifact", "artifact-1"])?.status).toBe("error");
+    expect(queryClient.getQueryState(artifactRowQuery("artifact-1").queryKey)?.status).toBe(
+      "error"
+    );
     await afterFrameAndTasks();
     expect(fake.connections[0]?.destroyed).toBe(false);
     expect(scroller.contains(editor.root)).toBe(true);
     expect(scroller.scrollTop).toBe(240);
 
-    reads.getArtifact.mockResolvedValue(SPEC_DOCUMENT);
+    reads.getArtifact.mockResolvedValue(documentRow(SPEC_DOCUMENT));
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ["artifact", "artifact-1"] });
     });
@@ -11176,7 +11320,7 @@ test("a refused hand-on from the column's decision block keeps the row, with the
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const people = mockPeople();
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(SPEC_DOCUMENT);
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(documentRow(SPEC_DOCUMENT));
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "",
     token: "",
@@ -12048,7 +12192,7 @@ test("a decline from the column's card keeps its row while it is out after the s
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
     await waitFor(() => expect(declineAsk).toHaveBeenCalledTimes(1));
 
-    await user.click(screen.getByRole("button", { name: "History back" }));
+    await user.click(screen.getByText("History back", { selector: "button" }));
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);
@@ -12153,13 +12297,93 @@ function mockReviewColumnReads(rows: readonly InboxRow[] = REVIEWED_ROWS): () =>
   const mocks = [
     mockAskReads(rows),
     mockIssueReads(),
-    spyOn(api, "getArtifact").mockResolvedValue(REVIEWED_DOCUMENT),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(REVIEWED_DOCUMENT),
     spyOn(api, "getArtifactVersion").mockReturnValue(new Promise<never>(() => {})),
   ];
   return () => {
     for (const mock of mocks) mock.mockRestore();
   };
 }
+
+test("Reviews opened from a row stays open, and its row stays, when a read drops the approval", async () => {
+  const width = movableReadingPaneWidth(1440);
+  const user = userEvent.setup();
+  const first = approvalRow("ask-c", "CORE-3");
+  const second = inboxIssue("ask-a", "CORE-1", "Which approach?");
+  const getInbox = spyOn(api, "getInbox")
+    .mockResolvedValueOnce([first, second])
+    .mockResolvedValue([second]);
+  const reviews = spyOn(api, "listArtifactReviews").mockResolvedValue([]);
+  const restoreReads = mockReviewColumnReads([first, second]);
+  const { queryClient, unmount } = renderInbox("/?item=ask-c", { pane: false });
+
+  try {
+    const card = within(await screen.findByTestId("ask-ask-c"));
+    const before = rowIds();
+    expect(before).toContain("ask-c");
+    await user.click(await card.findByRole("button", { name: /^More for CORE-3/u }));
+    await user.click(await screen.findByRole("menuitem", { name: "Reviews" }));
+    const dialog = await screen.findByRole("dialog", { name: "Reviews" });
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    await user.hover(dialog);
+
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ["inbox"] });
+    });
+    expect(getInbox).toHaveBeenCalledTimes(2);
+    await afterFrameAndTasks();
+    expect(rowIds()).toEqual(before);
+    expect(screen.getByRole("dialog", { name: "Reviews" })).toBe(dialog);
+  } finally {
+    unmount();
+    width.restore();
+    restoreReads();
+    reviews.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("Reviews opened from the column leaves the record on the row the reader came from", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?"), approvalRow("ask-c", "CORE-3")];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const reviews = spyOn(api, "listArtifactReviews").mockResolvedValue([]);
+  const restoreReads = mockReviewColumnReads(rows);
+  const { unmount } = renderInbox();
+
+  try {
+    await screen.findByTestId("inbox-pane");
+    await user.keyboard("j");
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-c"]));
+    shortRow("ask-a").focus();
+    await user.keyboard("l");
+    expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
+
+    const more = await waitFor(() => {
+      const found = screen
+        .getByTestId("inbox-pane")
+        .querySelector<HTMLElement>("[data-ask-card-head] [data-ask-more]");
+      if (found === null) throw new Error("the card head has no More");
+      return found;
+    });
+    await user.click(more);
+    await user.click(await screen.findByRole("menuitem", { name: "Reviews" }));
+    const dialog = await screen.findByRole("dialog", { name: "Reviews" });
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(more).toHaveFocus());
+    await user.keyboard("{Escape}");
+    expect(shortRow("ask-a")).toHaveFocus();
+    expect(selectedIds()).toEqual(["ask-c"]);
+  } finally {
+    unmount();
+    narrow();
+    restoreReads();
+    reviews.mockRestore();
+    getInbox.mockRestore();
+  }
+});
 
 test("Inbox list summaries are batched while the selected approval's document is pending", async () => {
   const restoreWidth = widenToReadingPane();
@@ -13431,8 +13655,19 @@ test("on a phone, Inbox options opens its panel over the list, and nothing above
       name: /^Blocked on you: 2 items/,
     });
     expect(blocked).toHaveTextContent("Blocked on you 2");
-    expect(within(panel).getByRole("button", { name: "Filter" })).toBeTruthy();
-    expect(within(panel).getByRole("button", { name: "View" })).toBeTruthy();
+    expect(within(panel).queryByRole("button", { name: /^Filter(?: · \d+)?$/ })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "View" })).toBeNull();
+    expect(
+      within(panel)
+        .getAllByRole("group")
+        .map(
+          (group) =>
+            group.getAttribute("aria-label") ??
+            document.getElementById(group.getAttribute("aria-labelledby") ?? "")?.textContent
+        )
+    ).toEqual(["Inbox section", "Filter", "List", "Threads"]);
+    expect(within(panel).getByRole("button", { name: "Filter by type" })).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "Sort by" })).toBeTruthy();
   } finally {
     done();
   }
@@ -13461,40 +13696,26 @@ test("on a phone, Escape and a press outside close Inbox options' panel, and Esc
   }
 });
 
-test("on a phone, Filter opened from Inbox options nests in its panel: a press in it keeps both, and each Escape closes the innermost", async () => {
+test("on a phone, a Filter field opens in place in Inbox options: a pick keeps the sheet, and each Escape closes the innermost", async () => {
   const user = userEvent.setup();
   const done = await renderPhoneInbox();
   try {
     const options = screen.getByRole("button", { name: "Inbox options" });
     await user.click(options);
-    const filter = within(screen.getByRole("dialog", { name: "Inbox options" })).getByRole(
-      "button",
-      { name: "Filter" }
-    );
-    await user.click(filter);
-    const fields = screen.getByRole("dialog", { name: "Filter" });
-    const type = within(fields).getByRole("button", { name: pickNamed("Filter by type") });
+    const sheet = screen.getByRole("dialog", { name: "Inbox options" });
+    const type = within(sheet).getByRole("button", { name: "Filter by type" });
     await user.click(type);
-    const list = await screen.findByRole("listbox", { name: "Type options" });
+    const list = within(sheet).getByRole("listbox", { name: "Type options" });
     await user.click(within(list).getAllByRole("option")[0] as HTMLElement);
     expect(options).toHaveTextContent("1");
     expect(options).toHaveAttribute("aria-description", "1 active filter");
-    expect(screen.queryByRole("button", { name: "Clear filters" })).not.toBeInTheDocument();
-    expect(screen.getByRole("dialog", { name: "Inbox options" })).toBeTruthy();
-    expect(screen.getByRole("dialog", { name: "Filter" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Inbox options" })).toBe(sheet);
+    expect(within(sheet).getByRole("button", { name: "Clear filters" })).toBeTruthy();
 
     await user.keyboard("{Escape}");
-    expect(screen.queryByRole("listbox", { name: "Type options" })).toBeNull();
-    expect(screen.getByRole("dialog", { name: "Filter" })).toBeTruthy();
-    act(() =>
-      within(screen.getByRole("dialog", { name: "Filter" }))
-        .getByRole("button", { name: pickNamed("Filter by type") })
-        .focus()
-    );
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
-    expect(screen.getByRole("dialog", { name: "Inbox options" })).toBeTruthy();
-    expect(filter).toHaveFocus();
+    expect(within(sheet).queryByRole("listbox", { name: "Type options" })).toBeNull();
+    expect(type).toHaveFocus();
+    expect(screen.getByRole("dialog", { name: "Inbox options" })).toBe(sheet);
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "Inbox options" })).toBeNull();
     expect(options).toHaveFocus();

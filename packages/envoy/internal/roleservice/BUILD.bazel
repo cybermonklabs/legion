@@ -73,7 +73,9 @@ go_test(
         "-test.skip",
         "^TestTwoEnginesInEveryOrder$$/^(part_1|part_2|part_3|part_4)$$",
     ],  # keep
+    data = glob(["testdata/**"]),
     embed = [":roleservice"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/bus",

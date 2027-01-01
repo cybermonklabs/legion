@@ -45,12 +45,20 @@ import {
   rowCheck,
   stillOn,
 } from "./listener-stand-in";
+import { holdPlainTimers, letPlainTimersRun, plainIntervals } from "./plain-timers";
 import {
   createStandInHost,
   type EventHandler,
   type RegisteredTool,
   type SessionContext,
 } from "./stand-in-host";
+
+export {
+  holdPlainTimeouts,
+  letPlainTimersRun,
+  plainIntervals,
+  routePlainIntervals,
+} from "./plain-timers";
 
 const clipboardState = {
   copiedSessionIDs: [] as string[],
@@ -128,6 +136,7 @@ const configVariables = [
   "XDG_CONFIG_HOME",
   "ENVOY_TOKEN",
   "ENVOY_TOKEN_FILE",
+  "ENVOY_NATIVE_NATS_URL",
   "NATS_NKEY_SEED",
   "NATS_NKEY_SEED_FILE",
   "NATS_AUTH",
@@ -183,6 +192,7 @@ export function useListenerRetryDelay(delayMs: number): void {
 function setUpRow(): void {
   advanceRowGeneration();
   jest.useRealTimers();
+  holdPlainTimers();
   contextTimers.length = 0;
   listedEntries.clear();
   resetFileState();
@@ -199,6 +209,7 @@ function setUpRow(): void {
   delete process.env.ENVOY_MACHINE_ID;
   delete process.env.ENVOY_MACHINE_LABEL;
   delete process.env.LEGION_ROLE_PROFILE;
+  delete process.env.LEGION_ROLE;
   delete process.env.ENVOY_SESSION_ROLE;
   delete process.env.ENVOY_SESSION_ROLE_SESSION;
   resetSessionRoleLoggedForTests();
@@ -321,6 +332,7 @@ async function tearDownRow(): Promise<void> {
     try {
       await runRowStops();
     } finally {
+      letPlainTimersRun();
       resetFileState();
     }
   }
@@ -329,6 +341,7 @@ async function tearDownRow(): Promise<void> {
 export function useExtensionHarness(): void {
   restoreEnvironment([
     "LEGION_ROLE_PROFILE",
+    "LEGION_ROLE",
     ...rowSetVariables,
     "ENVOY_MACHINE_ID",
     "ENVOY_MACHINE_LABEL",
@@ -351,6 +364,27 @@ export function useExtensionHarness(): void {
   });
 }
 
+export async function withPacedReads(
+  next: (() => Promise<void>) | undefined,
+  run: () => Promise<void>
+): Promise<void> {
+  const spent = Object.getOwnPropertyDescriptor(RecordLoopSlice.prototype, "spent");
+  if (spent === undefined) throw new Error("the harness gave a record slice no spent time");
+  Object.defineProperty(RecordLoopSlice.prototype, "spent", {
+    configurable: true,
+    get: () => true,
+  });
+  if (next !== undefined) {
+    Object.defineProperty(RecordLoopSlice.prototype, "next", { configurable: true, value: next });
+  }
+  try {
+    await run();
+  } finally {
+    Object.defineProperty(RecordLoopSlice.prototype, "spent", spent);
+    Reflect.deleteProperty(RecordLoopSlice.prototype, "next");
+  }
+}
+
 export type PiFixture = ReturnType<typeof createPi>;
 
 export function createPi(
@@ -359,15 +393,33 @@ export function createPi(
   clipboardState.error = options.clipboardError;
   const host = createStandInHost({ zod: options.zod });
   let manager: SessionContext["sessionManager"] | undefined;
+  let open: { context: SessionContext; ended: boolean } | undefined;
   const lines: object[] = [];
   const write = (entry: object): void => {
     lines.push(listEntry(manager?.getSessionId() ?? "", entry));
+  };
+  const endWithRow = (event: string, context: SessionContext | undefined): void => {
+    if (open !== undefined) {
+      if (event === "session_shutdown") open.ended = true;
+      else if (event === "session_start" || event === "session_switch") open.ended = false;
+      if (context?.sessionManager !== undefined) open.context = context;
+      return;
+    }
+    if (event === "session_shutdown" || context?.sessionManager === undefined) return;
+    if (fromEndedRow()) return;
+    const session = { context, ended: false };
+    open = session;
+    rowShutdown(async () => {
+      const shutdown = host.handlers.get("session_shutdown");
+      if (!session.ended && shutdown !== undefined) await shutdown({}, session.context);
+    });
   };
   const pi: typeof host.pi = {
     ...host.pi,
     on: (event, handler) =>
       host.pi.on(event, async (data, context) => {
         manager = context?.sessionManager ?? manager;
+        endWithRow(event as string, context);
         if ((event as string) === "message_end") write(writtenLine(data));
         return await handler(data, context);
       }),
@@ -498,6 +550,13 @@ export async function settle(): Promise<void> {
   }
 }
 
+export async function settleUntil(
+  done: () => boolean,
+  step: () => Promise<void> = settle
+): Promise<void> {
+  for (let steps = 0; steps < 1_000 && !done(); steps += 1) await step();
+}
+
 export function rowProbe<T>(condition: () => T): () => T {
   const ownRow = rowCheck();
   return () => {
@@ -506,7 +565,12 @@ export function rowProbe<T>(condition: () => T): () => T {
   };
 }
 
-export function heartbeatTicks(intervals: readonly (() => void)[]) {
+/**
+ * Ticks the session's registry heartbeat: by default the plain one the row holds, or the first of
+ * the given host intervals.
+ */
+export function heartbeatTicks(intervals: readonly (() => void)[] | undefined = undefined) {
+  const beat = (): void => (intervals ?? plainIntervals())[0]?.();
   let registrations = 0;
   let told: (() => void) | undefined;
   return {
@@ -521,7 +585,7 @@ export function heartbeatTicks(intervals: readonly (() => void)[]) {
       const accepted = Promise.withResolvers<void>();
       told = accepted.resolve;
       try {
-        intervals[0]?.();
+        beat();
         await settled("the tick's registration", accepted.promise);
       } finally {
         told = undefined;
@@ -535,7 +599,7 @@ export function heartbeatTicks(intervals: readonly (() => void)[]) {
       return until("a tick's refresh of the registration", () => {
         stillOn(ownRow, "ticking for a refresh");
         if (registrations !== seen) return registrations;
-        intervals[0]?.();
+        beat();
         return undefined;
       });
     },

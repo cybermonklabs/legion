@@ -468,7 +468,9 @@ test("a link with a mod goes to the socket of its present session only for a que
     await looksAgain()
     await asksToLeave(link.socketPath, "another session")
     await looksAgain()
+    expect(paths).toEqual([older, older])
     await Promise.all([asksToLeave(link.socketPath, left), asksToLeave(link.socketPath, left)])
+    await until("the link at its next socket", () => link.socketPath === next)
     await looksAgain()
     expect(paths).toEqual([older, older, next])
     void outcome(call(next, "POST", MOD_ROUTE_REQUESTS, {}, "mod-one"))
@@ -488,16 +490,16 @@ test("a link without a mod goes to the free socket of its present session by its
   const env = { XDG_RUNTIME_DIR: dir }
   const link = await startModLink({ sessionId: "s37", env, handoffFile })
   links.push(link)
+  const older = link.socketPath
+  const path = sessionModSocket("s38", env)
   await writeSessionHandoff(handoffFile, "s38")
   passes(MOD_POLL_HOLD_MS)
-  for (let probe = 0; probe < 20; probe += 1) {
-    await outcome(call(link.socketPath, "GET", MOD_ROUTE_HEALTH))
-  }
-  const path = sessionModSocket("s38", env)
-  expect({ path: link.socketPath, sockets: await readdir(dirname(path)) }).toEqual({
-    path,
-    sockets: [basename(path)],
-  })
+  await until("the link at its next socket", () => link.socketPath === path)
+  await until(
+    "the older socket to be free",
+    async () => (await stat(older).catch(() => undefined)) === undefined,
+  )
+  expect(await readdir(dirname(path))).toEqual([basename(path)])
 })
 
 test("two links at each other's sockets stay there and ask nobody, also where a third one asks", async () => {
@@ -533,17 +535,30 @@ test("two links at each other's sockets stay there and ask nobody, also where a 
 async function linkBetweenSockets() {
   const { passes } = heldClock({ holdsLooks: true })
   const dir = await directory()
-  const handoffFile = join(dir, "session-id")
-  await writeSessionHandoff(handoffFile, "s27")
-  const link = await startModLink({ sessionId: "s27", env: { XDG_RUNTIME_DIR: dir }, handoffFile })
+  const file = join(dir, "session-id")
+  await writeSessionHandoff(file, "s27")
+  let reads = 0
+  const link = await startModLink({
+    sessionId: "s27",
+    env: { XDG_RUNTIME_DIR: dir },
+    get handoffFile() {
+      reads += 1
+      return file
+    },
+  })
   links.push(link)
   const older = link.socketPath
   const posts = (mod: string, body: unknown) =>
     outcome(call(older, "POST", MOD_ROUTE_EVENTS, body, mod))
   await posts("mod-one", naming("s27"))
-  await writeSessionHandoff(handoffFile, "s28")
-  await asksToLeave(older, "another session")
-  await roundTrips(older)
+  await writeSessionHandoff(file, "s28")
+  for (const look of ["a look at the file", "the next look, once that one has ended"]) {
+    const before = reads
+    await asksToLeave(older, "another session")
+    await until(look, () => reads > before)
+  }
+  const early = await call(older, "POST", MOD_ROUTE_REQUESTS, {}, "mod-two")
+  expect(early.status).toBe(MOD_STATUS_TAKEN)
   passes(MOD_POLL_HOLD_MS)
   await asksToLeave(older, "s27")
   await until("the link at its next socket", () => link.socketPath !== older)
@@ -609,7 +624,7 @@ test("a link that can read no session hands a request to its mod, whatever sessi
 })
 
 async function linkApartFromItsMod() {
-  const { passes } = heldClock({ holdsLooks: true })
+  const { looksSoon, passes } = heldClock({ holdsLooks: true })
   const dir = await directory()
   const file = join(dir, "session-id")
   await writeSessionHandoff(file, "s41")
@@ -625,25 +640,28 @@ async function linkApartFromItsMod() {
   links.push(link)
   const { socketPath } = link
   const posts = (route: string, body: unknown) => call(socketPath, "POST", route, body, "mod-one")
-  const readsInAHold = async (): Promise<number> => {
+  const readsInAHold = async ({ isShort = false } = {}): Promise<number> => {
     const before = reads
     for (let at = 0; at < MOD_POLL_HOLD_MS; at += MOD_APART_READ_MS) {
       passes(MOD_APART_READ_MS)
-      await call(socketPath, "GET", "/elsewhere")
+      if (isShort) await until("the link to wait for its next short look", looksSoon)
+      else await call(socketPath, "GET", "/elsewhere")
     }
+    await until("the hold's own look at the file", () => reads > before)
     await roundTrips(socketPath)
     return reads - before
   }
   const usual = await readsInAHold()
+  const before = reads
   await asksToLeave(socketPath, "another session")
   await posts(MOD_ROUTE_EVENTS, naming("s42"))
-  await roundTrips(socketPath)
+  await until("a look for each of the two posts", () => reads >= before + 2 * usual)
   return {
     readsInAHold,
     usual,
     async asks(): Promise<void> {
       void outcome(link.request("session.model", undefined))
-      await roundTrips(socketPath)
+      await until("the link to wait for its next short look", looksSoon)
     },
     async polls(): Promise<readonly string[]> {
       const requests = polled(await posts(MOD_ROUTE_REQUESTS, {}))
@@ -659,20 +677,14 @@ async function linkApartFromItsMod() {
 
 test("a request that waits until the file names the session of the mod goes out at the next short look at that file", async () => {
   const { asks, fileNamesThatSession, polls } = await linkApartFromItsMod()
-  let taken: readonly string[] = []
-  void polls().then(
-    (calls) => {
-      taken = calls
-    },
-    () => undefined,
-  )
+  const held = polls()
   await asks()
   await fileNamesThatSession()
-  expect(taken).toEqual(["session.model"])
+  expect(await held).toEqual(["session.model"])
 })
 
 test("a request that waits goes out at the next short look where another mod posts while the body of a poll is on its way", async () => {
-  const { passes } = heldClock({ holdsLooks: true })
+  const { looksSoon, passes } = heldClock({ holdsLooks: true })
   const dir = await directory()
   const handoffFile = join(dir, "session-id")
   await writeSessionHandoff(handoffFile, "s43")
@@ -694,10 +706,11 @@ test("a request that waits goes out at the next short look where another mod pos
   const second = await call(socketPath, "POST", MOD_ROUTE_EVENTS, naming("s43"), "mod-two")
   poll.write("{}")
   await roundTrips(socketPath)
+  await until("the link to wait for its next short look", looksSoon)
   await writeSessionHandoff(handoffFile, "s44")
   const early = sent
   passes(MOD_APART_READ_MS)
-  await roundTrips(socketPath)
+  await until("the request to go out", () => sent > 0)
   poll.destroy()
   expect({ second: second.status, early, sent }).toEqual({
     second: MOD_STATUS_TAKEN,
@@ -710,7 +723,7 @@ test("a link whose mod is in another session reads its file more often only whil
   const { asks, readsInAHold, usual } = await linkApartFromItsMod()
   const quiet = await readsInAHold()
   await asks()
-  const waiting = await readsInAHold()
+  const waiting = await readsInAHold({ isShort: true })
   expect({ quiet, isMore: waiting > usual }).toEqual({ quiet: usual, isMore: true })
 })
 
@@ -722,8 +735,9 @@ test.each([
   const held = isHeld ? polls() : undefined
   await asks()
   await fileNamesThatSession()
+  const sent = await held
   const reads = await readsInAHold()
-  const taken = await (held ?? polls())
+  const taken = sent ?? (await polls())
   expect({ reads, taken }).toEqual({ reads: usual, taken: ["session.model"] })
 })
 

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -370,7 +371,7 @@ func classifyIssueScan(sqlText, cte string, node explaintest.Node, indexName, in
 		return classifyLastEventScan(cte, node, indexName)
 	}
 
-	if strings.TrimSpace(sqlText) == "select key from issues where key = $1" && indexName == "issues_pkey" {
+	if strings.TrimSpace(sqlText) == core.IssueHeldQuery && indexName == "issues_pkey" {
 		return issueScanStart
 	}
 	if (node.Alias == "named_parent" || strings.HasPrefix(node.Alias, "named_parent_")) && indexName == "issues_pkey" {

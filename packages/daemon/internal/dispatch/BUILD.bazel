@@ -103,6 +103,7 @@ go_test(
     ],
     embed = [":dispatch"],
     services = ["postgres"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = [
         "x86_64",
@@ -123,6 +124,7 @@ go_test(
         "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/steprecord",
     ],
 )
@@ -157,6 +159,12 @@ go_test_part(
     deadline = 55,
     services = [],
     shared = True,
+)
+
+# keep
+exports_files(
+    ["api_calls_test.go"],
+    visibility = ["//packages/envoy/internal/dispatch/api/tests/legion:__pkg__"],
 )
 
 # keep

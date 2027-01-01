@@ -21,6 +21,7 @@ import { setDefaultFont } from "./default-font";
 import {
   actionBar,
   barAction,
+  composer,
   connectedDot,
   documentEditor,
   marginCard,
@@ -390,7 +391,7 @@ test("on a phone the selection bar stays above an open review panel that grows @
     const sheet = page.getByTestId("margin-sheet");
     await sheet.getByRole("button", { name: /Open review panel/ }).click();
     await expect(sheet).toHaveAttribute("data-expanded", "true");
-    await selectEditorText(page, "brown");
+    await selectEditorText(page, "brown", { behindDialog: true });
     await expect(actionBar(page)).toBeVisible();
     const before = await barAndSheetEdges(page);
     expect(before.barBottom).toBeLessThanOrEqual(before.sheetTop + 0.5);
@@ -398,6 +399,185 @@ test("on a phone the selection bar stays above an open review panel that grows @
     const after = await growTheSheetAndReadTheEdges(page, 240);
     expect(after.sheetTop).toBeLessThan(before.sheetTop - 100);
     expect(after.barBottom).toBeLessThanOrEqual(after.sheetTop + 0.5);
+  } finally {
+    await alice.close();
+  }
+});
+
+const phoneScreens = [
+  { height: 342, width: 750 },
+  { height: 839, width: 412 },
+  { height: 640, width: 360 },
+  { height: 568, width: 320 },
+  { height: 664, width: 390 },
+];
+const everyButton = ["Comment", "Suggest", "Ask", "Define", "Quote reply"];
+
+function readTheBar(page: Page) {
+  return page.getByTestId("margin-sheet").evaluate((sheet) => {
+    const bar = document.querySelector(".dispatch-action-bar");
+    if (bar === null) throw new Error("the page holds no selection bar");
+    const over = bar.getBoundingClientRect();
+    const names = (elements: Element[]) =>
+      elements.map((element) => element.ariaLabel ?? element.firstChild?.textContent ?? "");
+    const shown = (within: Element, selector: string) =>
+      [...within.querySelectorAll(selector)].filter((element) => element.checkVisibility());
+    const buttons = shown(bar, "button");
+    const controls = shown(sheet, "a, button, input, textarea, [contenteditable], [tabindex]");
+    return {
+      buttons: names(buttons),
+      coveredInThePanel: names(
+        controls.filter((control) => {
+          const box = control.getBoundingClientRect();
+          return (
+            box.top < over.bottom &&
+            box.bottom > over.top &&
+            box.left < over.right &&
+            box.right > over.left
+          );
+        })
+      ),
+      outOfReach: names(
+        buttons.filter((button) => {
+          const { bottom, left, right, top } = button.getBoundingClientRect();
+          const inside = top >= 0 && left >= 0 && right <= innerWidth && bottom <= innerHeight;
+          const drawn = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+          return !inside || !button.contains(drawn);
+        })
+      ),
+    };
+  });
+}
+
+async function openOnAPhone(page: Page, title: string): Promise<Locator> {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: initialMarkdown, title });
+  await page.goto(`/issues/${issue.key}`);
+  return page.getByTestId("margin-sheet");
+}
+
+// SLOW(>=2s): it seeds an issue with a spec, signs in and reads the bar on five screens.
+test("on a phone every button of the selection bar is in the window, the bar leaves the closed review panel free, and a tap on Comment opens the composer @phone @phone-only", async ({
+  browser,
+}) => {
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    const sheet = await openOnAPhone(page, "A bar with the review panel closed");
+    await selectEditorText(page, "brown");
+    await expect(sheet).toHaveAttribute("data-expanded", "false");
+    for (const screen of phoneScreens) {
+      await page.setViewportSize(screen);
+      await expect
+        .poll(() => readTheBar(page), { message: `${screen.width} x ${screen.height}` })
+        .toEqual({ buttons: everyButton, coveredInThePanel: [], outOfReach: [] });
+    }
+    const lines = await actionBar(page)
+      .getByRole("button")
+      .evaluateAll(
+        (buttons) =>
+          new Set(buttons.map((button) => Math.round(button.getBoundingClientRect().top))).size
+      );
+    expect(lines, "the lines of the bar at 390 px").toBe(2);
+    await actionBar(page).getByRole("button", { exact: true, name: "Comment" }).tap();
+    await expect(composer(page)).toBeInViewport();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds an issue with a spec, signs in and reads the bar over a full panel.
+test("on a phone a full review panel leaves every button of the selection bar in the window, and the bar leaves every control of the panel free @phone @phone-only", async ({
+  browser,
+}) => {
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    const sheet = await openOnAPhone(page, "A bar over a full review panel");
+    await sheet.getByRole("button", { name: /Open review panel/ }).click();
+    await expect(sheet).toHaveAttribute("data-expanded", "true");
+    await selectEditorText(page, "brown", { behindDialog: true });
+    await growTheSheetAndReadTheEdges(page, 1000);
+    for (const screen of phoneScreens) {
+      await page.setViewportSize(screen);
+      await expect
+        .poll(async () => ((await sheet.boundingBox())?.height ?? 0) / screen.height)
+        .toBeCloseTo(0.85, 2);
+      await expect
+        .poll(() => readTheBar(page), { message: `${screen.width} x ${screen.height}` })
+        .toEqual({ buttons: everyButton, coveredInThePanel: [], outOfReach: [] });
+    }
+    for (const small of [true, false]) {
+      await sheet.evaluate((element, hidden) => {
+        element.lastElementChild?.toggleAttribute("hidden", hidden);
+      }, small);
+      await expect
+        .poll(async () => ((await sheet.boundingBox())?.height ?? 0) < 500, {
+          message: `the panel is ${small ? "small" : "full again"}`,
+        })
+        .toBe(small);
+      await expect
+        .poll(() => readTheBar(page), { message: `over the ${small ? "small" : "full"} panel` })
+        .toEqual({ buttons: everyButton, coveredInThePanel: [], outOfReach: [] });
+    }
+    await actionBar(page)
+      .getByRole("button", { exact: true, includeHidden: true, name: "Comment" })
+      .tap();
+    await expect(composer(page)).toBeInViewport();
+
+    await page.setViewportSize({ height: 568, width: 320 });
+    await selectEditorText(page, "lazy", { behindDialog: true });
+    await expect.poll(() => readTheBar(page)).toMatchObject({ outOfReach: [] });
+    await sheet
+      .getByRole("button", { name: /Close review panel/ })
+      .tap({ position: { x: 130, y: 2 } });
+    await expect(sheet).toHaveAttribute("data-expanded", "false");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it opens the spec once for each of the four buttons.
+test("on a phone a tap on each button of the selection bar acts, also where the browser takes the focus from the editor first, as Safari on an iPhone does @phone @phone-only", async ({
+  browser,
+}) => {
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    await openOnAPhone(page, "A bar pressed by touch");
+    await page.addInitScript(() => {
+      window.addEventListener(
+        "pointerdown",
+        (event) => {
+          event.preventDefault = () => {};
+        },
+        { capture: true }
+      );
+      window.addEventListener("mousedown", (event) => {
+        if (event.defaultPrevented) return;
+        event.preventDefault();
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      });
+    });
+    const opens = {
+      Ask: composer(page),
+      Comment: composer(page),
+      Define: page.locator("[data-define-popover]"),
+      Suggest: composer(page),
+    };
+    for (const [name, opened] of Object.entries(opens)) {
+      await test.step(name, async () => {
+        await page.reload();
+        await selectEditorText(page, "brown");
+        await expect(opened).toHaveCount(0);
+        await actionBar(page).getByRole("button", { exact: true, name }).tap();
+        await expect(opened).toBeInViewport();
+        await expect(actionBar(page)).toBeHidden();
+      });
+    }
   } finally {
     await alice.close();
   }
@@ -771,7 +951,7 @@ async function expectStacked(control: Locator): Promise<void> {
   }
 }
 
-// SLOW(>=2s): Opens five pages at the reader's own font size.
+// SLOW(>=2s): Opens four pages at the reader's own font size.
 test("a page's title breaks inside its column at 280 px with a 32 px font", async ({ browser }) => {
   const login = "alexandria@example.com";
   const context = await asUser(browser, login, { viewport: { height: 800, width: 280 } });
@@ -781,7 +961,6 @@ test("a page's title breaks inside its column at 280 px with a 32 px font", asyn
     for (const { path, title } of [
       { path: "/agents", title: "Agents" },
       { path: "/agents/broadcasts", title: "Broadcasts" },
-      { path: "/machines", title: "Machines" },
       { path: "/priorities", title: "Priorities" },
       { path: `/people/${encodeURIComponent(login)}`, title: login },
     ]) {

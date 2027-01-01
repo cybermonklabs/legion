@@ -153,7 +153,27 @@ func frameJSON(t *testing.T, v any) string {
 	return string(data)
 }
 
+type publishedIssueEvent struct{ model.IssueEventPayload }
+
+func (event publishedIssueEvent) MarshalJSON() ([]byte, error) {
+	stored, err := json.Marshal(event.IssueEventPayload)
+	if err != nil {
+		return nil, err
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(stored, &members); err != nil {
+		return nil, err
+	}
+	for _, unpublished := range contracts.IssuePriorityFields() {
+		delete(members, unpublished)
+	}
+	return contracts.EncodeInStoredOrder(stored, members)
+}
+
 func frameIssueEvent(project, typ string, payload any) model.Event {
+	if issue, ok := payload.(model.IssueEventPayload); ok {
+		payload = publishedIssueEvent{IssueEventPayload: issue}
+	}
 	key := project + "-1"
 	return model.Event{ID: 41, IssueKey: &key, Project: project, Seq: 7, Type: typ, Actor: framePerson,
 		Notify: true, CreatedAt: frameCreated, Payload: payload}
@@ -403,6 +423,7 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 		"a person's message in the session's own conversation" + textLeftOut: withTextLeftOut(t, conversation(func(payload *model.MessageEventPayload) {
 			payload.Body = tooLongToKeep
 		})),
+		"the small copy of a person's short message, which keeps its text": withTextLeftOut(t, conversation(nil)),
 		"a BTW in the session's own conversation": sentFrame(t, frameAPIEvent("", "message.created", frameMessagePayload("", "fyi", target)),
 			map[string]any{"attempt": 2, "mode": "btw"}, "m-1:btw", ""),
 		"a reply in the session's own conversation": conversation(reply),
@@ -454,6 +475,7 @@ func privateActorFrames(t *testing.T) map[string]string {
 	taken := frameIssueEvent("ALPHA", "workflow.task.changed", map[string]string{"task": "default/work"})
 	taken.Actor = model.Actor{Kind: "session", ID: daemon, Project: new("PRIV"), Proven: true,
 		Act: &model.ActorAct{Session: daemon, SessionProven: true}}
+	taken.Notify = false
 	frames := map[string]string{
 		"workflow.task.changed on ALPHA-1, by PRIV's daemon": routedFrame(t, taken,
 			contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", taken.Type), "", ""),
@@ -499,9 +521,6 @@ func privateActorFrames(t *testing.T) map[string]string {
 	return frames
 }
 
-// directPostFrames are the frames of a post to one session, which a later release of Dispatch writes
-// as a comment on no issue and no document. No type here has its direct_session_id, so the payload is
-// written out, with this build's types for the event, the mention and the attempts.
 func directPostFrames(t *testing.T) map[string]string {
 	t.Helper()
 	target, session := "session:"+frameSession, frameSession
@@ -557,17 +576,19 @@ func directPostFrames(t *testing.T) map[string]string {
 			payload["deliveries"] = []model.CommentDelivery{attempt(1, "steer", "failed"), attempt(2, "steer", "pending")}
 			delivery["attempt"] = 2
 		},
+		"a long post to the session": longBody,
+		"a long post to another session": func(event *model.Event, payload, delivery map[string]any) {
+			longBody(event, payload, delivery)
+			other, theirs := "ses_w", attempt(1, "steer", "sent")
+			theirs.Target, theirs.SessionID = "session:"+other, &other
+			payload["direct_session_id"], delivery["target"] = other, theirs.Target
+			payload["mentions"] = []model.Mention{{Target: theirs.Target, Delivery: "steer", SessionID: &other}}
+			payload["deliveries"] = []model.CommentDelivery{theirs}
+		},
 	} {
 		frames["a direct post: "+name] = post(edit)
 		frames["a direct post: "+name+textLeftOut] = withTextLeftOut(t, post(edit, longBody))
 	}
-	frames["a direct post: the post that starts another session's conversation"+textLeftOut] = withTextLeftOut(t, post(func(_ *model.Event, payload, delivery map[string]any) {
-		other, theirs := "ses_w", attempt(1, "steer", "sent")
-		theirs.Target, theirs.SessionID = "session:"+other, &other
-		payload["direct_session_id"], delivery["target"] = other, theirs.Target
-		payload["mentions"] = []model.Mention{{Target: theirs.Target, Delivery: "steer", SessionID: &other}}
-		payload["deliveries"] = []model.CommentDelivery{theirs}
-	}, longBody))
 	return frames
 }
 
@@ -614,7 +635,7 @@ func listenerEvents(t *testing.T) map[string]string {
 		}),
 		"dead letter: an issue's event": frameJSON(t, model.Event{
 			ID: 49, IssueKey: new("CORE-12"), Type: "issue.created", Actor: alice, Notify: true, CreatedAt: stored,
-			Payload: model.IssueEventPayload{Issue: model.Issue{Key: "CORE-12", Project: "CORE", Number: 12, Title: phrase, Status: "todo"}},
+			Payload: publishedIssueEvent{IssueEventPayload: model.IssueEventPayload{Issue: model.Issue{Key: "CORE-12", Project: "CORE", Number: 12, Title: phrase, Status: "todo"}}},
 		}),
 		"dead letter: a message event a raw role publish carries": frameJSON(t, model.Event{
 			ID: 47, IssueKey: new("CORE-12"), Type: "message.created", Actor: alice, CreatedAt: stored,

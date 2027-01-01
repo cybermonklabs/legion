@@ -50,19 +50,9 @@ const (
 
 const noRoleState = "/nonexistent/legion-test-names-no-role-state"
 
-const (
-	noPrepushList  = "/nonexistent/legion-test-names-no-prepush-repositories.txt"
-	noPrepushCheck = "/nonexistent/legion-test-names-no-prepush-check"
-)
-
-const (
-	testPrepushListEnv  = "LEGION_TEST_PREPUSH_LIST"
-	testPrepushCheckEnv = "LEGION_TEST_PREPUSH_CHECK"
-)
-
-var builtPrepushRepositoriesFile, builtPrepushCheckPath = prepushRepositoriesFile, prepushCheckPath
-
 const testRoleStateEnv = "LEGION_TEST_ROLE_STATE"
+
+const testPrivateCopyEnv = "LEGION_TEST_PRIVATE_COPY"
 
 const cmdTestParallelism = 8
 
@@ -175,13 +165,7 @@ func TestMain(m *testing.M) {
 		} else {
 			ghRoleStateBase = noRoleState
 		}
-		prepushRepositoriesFile, prepushCheckPath = noPrepushList, noPrepushCheck
-		if list := os.Getenv(testPrepushListEnv); list != "" {
-			prepushRepositoriesFile = list
-		}
-		if step := os.Getenv(testPrepushCheckEnv); step != "" {
-			prepushCheckPath = step
-		}
+		leakguardPrivateCopyBase = os.Getenv(testPrivateCopyEnv)
 		for name, bound := range map[string]*int{testJJWordBoundEnv: &jjWordBound, testJJArgMaxEnv: &jjArgMax} {
 			if value := os.Getenv(name); value != "" {
 				n, err := strconv.Atoi(value)
@@ -212,6 +196,9 @@ func TestMain(m *testing.M) {
 		}
 		if script := os.Getenv(testGhEventsEnv); script != "" {
 			ghKeyedEventWait = ghRelayScriptedEvents(script)
+		}
+		if gate := os.Getenv(testLauncherGateEnv); gate != "" {
+			beforeLauncherRun = func() { holdLauncherRun(gate) }
 		}
 		ghIsShim = func(env map[string]string, pid int) bool { return env[testGhShimPIDEnv] == strconv.Itoa(pid) }
 		main()
@@ -286,7 +273,6 @@ func runWithoutTheOperatorsJJConfig(m *testing.M) int {
 	}
 	defer os.RemoveAll(roleStateDir)
 	ghRoleStateBase = roleStateDir
-	prepushRepositoriesFile, prepushCheckPath = noPrepushList, noPrepushCheck
 	return testwait.Run(m)
 }
 

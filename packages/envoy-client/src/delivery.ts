@@ -33,10 +33,12 @@ import {
   type MessageReplyInput,
   InboundNodeChangedEventPayloadSchema as NodeChangedPayloadSchema,
   PRIVATE_PREFIX,
+  parseRoleClaimKey,
   perSessionForm,
   publicForm,
   ROLE_TOPIC_PREFIX,
   readDispatchPayload,
+  roleSubject,
   type SessionAnswerRelation,
   SubscriptionRemovedEventPayloadSchema as SubscriptionRemovedPayloadSchema,
   ThreadFollowerEventPayloadSchema as ThreadFollowerPayloadSchema,
@@ -1224,6 +1226,7 @@ export function inboundTimestamp(milliseconds: number | undefined): string {
 export interface RenderInboundOptions {
   readonly skipNothing?: boolean;
   readonly late?: boolean;
+  readonly namesRoleProject?: boolean;
 }
 
 export type InboundEnvelopeReading =
@@ -1308,11 +1311,16 @@ export type DispatchNotice =
   | { readonly kind: "skip" }
   | { readonly kind: "notice"; readonly content: string };
 
+function checkInChanged(type: string): boolean {
+  return type === "check_in.changed";
+}
+
 export function dispatchNotice(
   event: DispatchEvent,
   sessionID: string,
   topic: string | undefined
 ): DispatchNotice | undefined {
+  if (checkInChanged(event.type)) return { kind: "skip" };
   if (event.type === "subscription.removed") {
     const removed = SubscriptionRemovedPayloadSchema.safeParse(event.payload);
     if (!removed.success || removed.data.session_id !== sessionID) return { kind: "skip" };
@@ -1538,13 +1546,14 @@ export type DispatchCardContext = {
   readonly toReader: boolean;
   readonly skipNothing: boolean;
   readonly late: boolean;
+  readonly namesRoleProject: boolean;
 };
 
 export function dispatchCardContext(
   envelope: Pick<InboundEnvelope, "topic" | "in_reply_to" | "issued_at">,
   sessionID: string,
   subject: string | undefined,
-  { skipNothing = false, late = false }: RenderInboundOptions = {}
+  { skipNothing = false, late = false, namesRoleProject = false }: RenderInboundOptions = {}
 ): DispatchCardContext {
   const topic = subject ?? envelope.topic;
   return {
@@ -1554,6 +1563,7 @@ export function dispatchCardContext(
     toReader: topicNamesReader(envelope.topic, sessionID),
     skipNothing,
     late,
+    namesRoleProject,
   };
 }
 
@@ -1641,6 +1651,7 @@ export function renderDispatchPayload(
   const frame = parseDispatchFrame(payload, wholeBody);
   if (!("event" in frame)) return { kind: "unrecognised", ...frame };
   const { sessionID, topic, skipNothing } = context;
+  if (checkInChanged(frame.event.type)) return { kind: "skip" };
   if (!skipNothing && dispatchFrameDropped(frame, sessionID, topic)) return { kind: "skip" };
   const notice = dispatchNotice(frame.event, sessionID, topic);
   if (notice?.kind === "notice" || (notice?.kind === "skip" && !skipNothing)) return notice;
@@ -1733,6 +1744,12 @@ export type InboundCardRecord = {
   readonly unrecognised?: string;
 };
 
+function roleAddress(claim: string, { namesRoleProject }: DispatchCardContext): string {
+  if (!namesRoleProject) return `${ROLE_TOPIC_PREFIX}${claim}`;
+  const { project, role } = parseRoleClaimKey(claim);
+  return roleSubject(project, role);
+}
+
 export function inboundCardRecord(
   envelope: InboundEnvelope,
   context: DispatchCardContext,
@@ -1784,7 +1801,7 @@ export function inboundCardRecord(
       : {
           reply_role: {
             tool: "envoy_publish",
-            args: { topic: `notifications.role.${role}`, message: "..." },
+            args: { topic: roleAddress(role, context), message: "..." },
           },
         }),
     ...(dispatch === undefined
@@ -1852,13 +1869,13 @@ export function renderInbound(
   sessionID: string,
   subject?: string,
   wholeBody?: WholeBody,
-  { skipNothing = false, late = false }: RenderInboundOptions = {}
+  options: RenderInboundOptions = {}
 ): RenderInboundResult {
-  const reading = readInboundEnvelope(raw, subject, { skipNothing });
+  const reading = readInboundEnvelope(raw, subject, options);
   if (reading.kind === "unrecognised") return { skip: false, content: reading.content };
   const { envelope, parseIssues } = reading;
   if (privateRecordRefused(envelope, subject)) return { skip: true, content: "", envelope };
-  const context = dispatchCardContext(envelope, sessionID, subject, { skipNothing, late });
+  const context = dispatchCardContext(envelope, sessionID, subject, options);
   const dispatch =
     envelope.source === "dispatch" && envelope.payload !== undefined
       ? renderDispatchPayload(envelope.payload, context, wholeBody)

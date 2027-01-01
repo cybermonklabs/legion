@@ -4,6 +4,7 @@ package delivery_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -115,6 +116,11 @@ func readFails(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte(`{"error":"the role store does not answer"}`))
 }
 
+func readUnavailable(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_, _ = w.Write([]byte(`{"error":"the role store is away"}`))
+}
+
 func readGetsNoAnswer(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
 
 type roleSendRig struct {
@@ -220,6 +226,36 @@ func TestEveryRoleTopicDispatchWritesSaysTheRolesProject(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestEachCopyOfAPostForARoleNamesTheHiddenProjectsOfThePost(t *testing.T) {
+	t.Parallel()
+	rig := newRoleSendRig(t)
+	rig.exec(t, `update projects set visibility = 'private', owner = 'alice' where key = 'TEST'`)
+	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+		t.Run(kind, func(t *testing.T) {
+			post := rig.seed(t, kind)
+			rig.sender.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge}, rolesend.Answer{Outcome: rolesend.Stored})
+			requireRelayed(t, rig.server, post.ID)
+			requests := rig.sender.requests()
+			if len(requests) != 2 {
+				t.Fatalf("the relay made %d sends, want the whole copy and the small one: %+v", len(requests), requests)
+			}
+			for index, request := range requests {
+				var frame struct {
+					Event struct {
+						Protected []string `json:"protected_projects"`
+					} `json:"event"`
+				}
+				if err := json.Unmarshal([]byte(request.Envelope.Payload), &frame); err != nil {
+					t.Fatalf("decode copy %d: %v", index+1, err)
+				}
+				if !slices.Equal(frame.Event.Protected, []string{"TEST"}) {
+					t.Errorf("copy %d names the hidden projects %q, want the post's project TEST: %s", index+1, frame.Event.Protected, request.Envelope.Payload)
+				}
+			}
+		})
 	}
 }
 
@@ -449,20 +485,33 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 				name, age string
 				sends     int
 			}{
-				{"it ends before a send", "25 hours", 2},
-				{"it ends after a send", "23 hours 56 minutes", 3},
+				{"it ends before a send", "73 hours", 3},
+				{"it ends after a send", "71 hours 56 minutes", 4},
 			} {
 				t.Run(kind+", "+row.name, func(t *testing.T) {
 					post := rig.seed(t, kind)
 					rig.reads.set(held)
-					rig.sender.tell(unavailable("maybe_stored"), unavailable(""), unavailable(""))
+					rig.sender.tell(unavailable("maybe_stored"), unavailable(""), unavailable(""), unavailable(""))
 					requireRelayed(t, rig.server, post.ID)
 					requireRelayed(t, rig.server, post.ID)
 					if _, err := rig.database.Pool.Exec(t.Context(), `
-						update delivery_intents set created_at = created_at - $2::text::interval,
-						       first_tried_at = first_tried_at - $2::text::interval, attempt_count = 20 where post_id = $1
+						update delivery_intents set created_at = now() - interval '73 hours',
+						       first_tried_at = now() - interval '71 hours', attempt_count = 20 where post_id = $1
+					`, post.ID); err != nil {
+						t.Fatalf("put the first try 71 hours back, two hours after its write: %v", err)
+					}
+					requireRelayed(t, rig.server, post.ID)
+					if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStatePending {
+						t.Fatalf("71 hours after its first try the attempt is %+v, want it pending", got)
+					}
+					if sends := len(rig.sender.requests()); sends != 3 {
+						t.Errorf("71 hours after its first try the relay made %d sends, want 3", sends)
+					}
+					if _, err := rig.database.Pool.Exec(t.Context(), `
+						update delivery_intents set created_at = now() - $2::text::interval - interval '2 hours',
+						       first_tried_at = now() - $2::text::interval, attempt_count = 20 where post_id = $1
 					`, post.ID, row.age); err != nil {
-						t.Fatalf("put the message's commit and its first try back by %s: %v", row.age, err)
+						t.Fatalf("put the first try back by %s, two hours after its write: %v", row.age, err)
 					}
 					requireRelayed(t, rig.server, post.ID)
 					want := recordedAttempt{state: "failed", session: holder, failure: unconfirmedSend}

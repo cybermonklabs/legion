@@ -20,6 +20,7 @@ import {
   getArtifact,
   getIssue,
 } from "./api";
+import { readsBlocks } from "./document-reads";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import {
   type PlanOrderSeed,
@@ -142,7 +143,7 @@ async function expectPlainView(page: Page, where: string): Promise<void> {
   ).toEqual([]);
 }
 
-const BLOCKS_READ = "**/api/v1/artifacts/*/blocks";
+const BLOCKS_READ = (url: URL) => readsBlocks(url);
 
 async function expectNothingBeforeTheBlocks(page: Page, path: string): Promise<void> {
   const held = Promise.withResolvers<void>();
@@ -1238,7 +1239,7 @@ test("a late Plan chart address after a reader act and a live focus loss keeps f
     const blocks = Promise.withResolvers<void>();
     let held = 0;
     await page.route(
-      (url) => url.pathname === `/api/v1/artifacts/${plan.artifact.id}/blocks`,
+      (url) => readsBlocks(url, plan.artifact.id),
       async (route) => {
         held += 1;
         await blocks.promise;

@@ -425,7 +425,9 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 type requestDecision struct {
 	// Who decided it: the approver's login, "session:<enrollment id>" (the session cancelled it),
 	// "launcher:<credential id>" (its launcher ended the session, or its operator ended its machine
-	// login from one of their machines) or "broker" (the session's lease lapsed).
+	// login from one of their machines), "operator:<account>" (the operator of the NATS auth service
+	// ended the sign-in or the machine login that the session came from) or "broker" (the session's
+	// lease lapsed).
 	By string `json:"by"`
 	// When it was decided.
 	At time.Time `json:"at"`
@@ -605,12 +607,12 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, principal r
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())
 		return
-	case errors.Is(err, requests.ErrProjectAccessUnavailable):
-		writeProjectAccessUnavailable(w, "read request", err)
-		return
 	case err != nil && wait > 0 && errors.Is(ctx.Err(), context.Canceled) && s.clock.Now().Before(deadline.Add(requestWaitStep)):
 		recorder.NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the read finished; send it again")
+		return
+	case errors.Is(err, requests.ErrProjectAccessUnavailable):
+		writeProjectAccessUnavailable(w, "read request", err)
 		return
 	case err != nil:
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read request", err)
@@ -764,17 +766,20 @@ func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmen
 	writeJSON(w, http.StatusOK, stateResponse{State: "cancelled"})
 }
 
-// grantValues releases a live grant's values to the session that holds it (requests.Machine.Values):
-// every other session is 403 NOT_YOURS, but before that owner check a session other than the
-// holder is answered 403 GRANT_NOT_LIVE exactly as for an id no grant has when the grant touches a
-// private project the session cannot see, and 503 PROJECT_ACCESS_UNAVAILABLE, releasing nothing,
-// when Dispatch could not say. A stored secret under a proxy block of kind dpop is answered 403
-// MINTED_ONLY, releasing nothing: the refusal is the policy's, never a fault of the broker's. A
-// release whose caller went away before it finished (context.Canceled), so that a mint or a read
-// of the store failed on that end, is 503 REQUEST_ENDED, writes no line and is counted
-// cancelled, as a reread and a held read are: it says nothing of the broker, the store or the
-// upstream. One that passed the request bound (context.DeadlineExceeded) waited on a store or an
-// upstream too slow to answer, which is a failure: it keeps its line and is counted failed.
+// grantValues releases a live grant's values to the session that holds it
+// (requests.Machine.Values): every other session is 403 NOT_YOURS, but before that owner check a
+// session other than the holder is answered 403 GRANT_NOT_LIVE exactly as for an id no grant has
+// when the grant touches a private project the session cannot see, and 503
+// PROJECT_ACCESS_UNAVAILABLE, releasing nothing, when Dispatch could not say. A stored secret under
+// a proxy block of kind dpop is answered 403 MINTED_ONLY, releasing nothing: the refusal is the
+// policy's, never a fault of the broker's. A release that took longer than requests.CheckLife is
+// checked again before it answers, its hold step included (recheckHold), and refused as that step
+// refuses, 403 MEMBERSHIP_HELD or 503 HOLD_UNCHECKABLE. A release whose caller went away before it
+// finished (context.Canceled), so that a mint or a read of the store failed on that end, is 503
+// REQUEST_ENDED, writes no line and is counted cancelled, as a reread and a held read are: it says
+// nothing of the broker, the store or the upstream. One that passed the request bound
+// (context.DeadlineExceeded) waited on a store or an upstream too slow to answer, which is a
+// failure: it keeps its line and is counted failed.
 func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal requests.SessionPrincipal) {
 	enrollmentID := principal.Enrollment
 	id, ok := pathUUID(w, r, "id", "GRANT_ID_INPUT", "grant")
@@ -785,9 +790,11 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 	if r.ContentLength != 0 && !readJSON(w, r, &body, "INVALID_RELEASE") {
 		return
 	}
-	call := requests.ReleaseCall{Command: body.Command, Reason: body.Reason}
+	call := requests.ReleaseCall{Command: body.Command, Reason: body.Reason,
+		CheckedAt: answer.FromContext(r.Context()).Arrived(s.clock), Recheck: s.recheckHold}
 	var release requests.Release
 	var err error
+	var held heldAgain
 	var narrowing *requests.GitHubAppNarrowing
 	if body.GitHubApp != nil {
 		asked, refused := s.deps.Machine.GitHubAppNarrowing(body.GitHubApp)
@@ -823,6 +830,9 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 	case err != nil && errors.Is(r.Context().Err(), context.Canceled):
 		answer.FromWriter(w).NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the release finished; send it again")
+		return
+	case errors.As(err, &held):
+		writeVerdictRefusal(w, held.Verdict)
 		return
 	case errors.Is(err, requests.ErrAccountTokenLive):
 		writeError(w, http.StatusConflict, "ACCOUNT_TOKEN_LIVE", err.Error())

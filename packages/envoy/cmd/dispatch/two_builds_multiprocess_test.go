@@ -177,6 +177,24 @@ func (r *roomsInStep) open(t *testing.T, side int, id, scope string) *roomProofB
 	return openRoomProofBrowser(t, r.sides[side].process, id, dispatchTestLogin, "?"+r.page.query.Encode(), r.page.token, scope)
 }
 
+func (r *roomsInStep) issueChangeHandled(t *testing.T, count func(docs.RoomCounters) int64) (await func(what string)) {
+	t.Helper()
+	processes := []*dispatchProcess{r.builds.previous(), r.builds.current()}
+	before := make([]int64, len(processes))
+	for index, process := range processes {
+		before[index] = count(processRoomCounters(t, process, r.artifactID))
+	}
+	return func(what string) {
+		t.Helper()
+		for index, process := range processes {
+			testwait.Until(t, "the "+r.builds.buildName(process)+" to have closed its room for the "+what, func() (string, bool) {
+				handled := count(processRoomCounters(t, process, r.artifactID))
+				return fmt.Sprintf("handled=%d before=%d", handled, before[index]), handled > before[index]
+			})
+		}
+	}
+}
+
 func (r *roomsInStep) requireEachStoredOnce(t *testing.T, when string) {
 	t.Helper()
 	stored := storedDocumentText(t, r.builds, r.artifactID)
@@ -189,10 +207,16 @@ func (r *roomsInStep) requireEachStoredOnce(t *testing.T, when string) {
 			duplicate++
 		}
 	}
-	t.Logf("two-build acknowledged edits %s: previous=%s current=%s browsers=%d http=%d missing=%d duplicate=%d", when,
-		r.builds.build.commit, r.builds.executable.stamp, len(r.browserMarkers), len(r.httpMarkers), missing, duplicate)
-	if missing != 0 || duplicate != 0 {
-		t.Fatalf("two-build acknowledged edits %s: missing=%d duplicate=%d, want zero", when, missing, duplicate)
+	var repeated int
+	if err := r.builds.database.Pool.QueryRow(testwait.Context(t), `select count(*) from (
+			select 1 from doc_updates where artifact_id = $1 group by update having count(*) > 1
+		) repeated`, r.artifactID).Scan(&repeated); err != nil {
+		t.Fatalf("read the stored updates %s: %v", when, err)
+	}
+	t.Logf("two-build acknowledged edits %s: previous=%s current=%s browsers=%d http=%d missing=%d duplicate=%d updates in more than one row=%d", when,
+		r.builds.build.commit, r.builds.executable.stamp, len(r.browserMarkers), len(r.httpMarkers), missing, duplicate, repeated)
+	if missing != 0 || duplicate != 0 || repeated != 0 {
+		t.Fatalf("two-build acknowledged edits %s: missing=%d duplicate=%d updates in more than one row=%d, want zero", when, missing, duplicate, repeated)
 	}
 }
 
@@ -344,14 +368,21 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 	}
 	bus := connectRoomBus(t, builds.nats, "repeat", auth.SingleSigningKey(multiprocessSigningKey))
 	repeat := roombus.New(roombus.Over(bus), "repeat", roombus.Options{})
-	for side, writer := range []*dispatchProcess{previous, current} {
-		writer.call(t, http.MethodPatch, "/api/v1/issues/"+issue, `{"status":"done"}`, http.StatusOK)
+	processes := []*dispatchProcess{previous, current}
+	setStatus := func(side int, status, what string) {
+		t.Helper()
+		writer := processes[side]
+		awaitHandled := rooms.issueChangeHandled(t, func(counters docs.RoomCounters) int64 { return counters.NotifiedIssueCloses })
+		writer.call(t, http.MethodPatch, "/api/v1/issues/"+issue, `{"status":"`+status+`"}`, http.StatusOK)
 		committed := time.Now()
-		requireRoomEndedBy(t, older.ended, committed, 2*time.Second, "close by "+builds.buildName(writer))
-		requireRoomEndedBy(t, newer.ended, committed, 2*time.Second, "close by "+builds.buildName(writer))
+		requireRoomEndedBy(t, older.ended, committed, 2*time.Second, what+" by "+builds.buildName(writer))
+		requireRoomEndedBy(t, newer.ended, committed, 2*time.Second, what+" by "+builds.buildName(writer))
+		awaitHandled(what + " by " + builds.buildName(writer))
+	}
+	for side := range processes {
+		setStatus(side, "done", "close")
 		older, newer = rooms.open(t, 0, artifactID, "readonly"), rooms.open(t, 1, artifactID, "readonly")
 		before := processRoomState(t, current, artifactID)
-		processes := []*dispatchProcess{previous, current}
 		beforeCounters := [2]int64{}
 		beforeCloses := [2]int64{}
 		for index, process := range processes {
@@ -375,10 +406,7 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 		if after := processRoomState(t, current, artifactID); !reflect.DeepEqual(before, after) {
 			t.Fatal("a repeated issue-close wake changed the room's document")
 		}
-		writer.call(t, http.MethodPatch, "/api/v1/issues/"+issue, `{"status":"todo"}`, http.StatusOK)
-		committed = time.Now()
-		requireRoomEndedBy(t, older.ended, committed, 2*time.Second, "reopen by "+builds.buildName(writer))
-		requireRoomEndedBy(t, newer.ended, committed, 2*time.Second, "reopen by "+builds.buildName(writer))
+		setStatus(side, "todo", "reopen")
 		older, newer = rooms.open(t, 0, artifactID, "read-write"), rooms.open(t, 1, artifactID, "read-write")
 		marker := fmt.Sprintf("bridge-reopened-%d", side)
 		older.append(t, marker)
@@ -453,24 +481,26 @@ func TestTwoBuildsRereadALostSignalAndAnIssueChangedBySQLAlone(t *testing.T) {
 		}
 		roomProofRequireOpen(t, signal.idle)
 	}
-	changeIssueBySQL := func(status string, closed bool) time.Time {
+	changeIssueBySQL := func(status string, closed bool) (reopenOnceBothEnd func(scope string)) {
 		t.Helper()
+		awaitHandled := rooms.issueChangeHandled(t, func(counters docs.RoomCounters) int64 { return counters.RecheckedIssueCloses })
 		if _, err := builds.database.Pool.Exec(testwait.Context(t), `update issues set status = $2, closed_at = case when $3 then now() else null end where key = $1`, issue, status, closed); err != nil {
 			t.Fatalf("change issue state by SQL alone: %v", err)
 		}
-		return time.Now()
-	}
-	requireBothEnd := func(committed time.Time, scope string) {
-		t.Helper()
-		requireRoomEndedBy(t, older.ended, committed, 15*time.Second, "SQL-only issue state at the previous build")
-		requireRoomEndedBy(t, newer.ended, committed, 15*time.Second, "SQL-only issue state at the current build")
-		older, newer = rooms.open(t, 0, artifactID, scope), rooms.open(t, 1, artifactID, scope)
+		committed := time.Now()
+		return func(scope string) {
+			t.Helper()
+			requireRoomEndedBy(t, older.ended, committed, 15*time.Second, "SQL-only issue state at the previous build")
+			requireRoomEndedBy(t, newer.ended, committed, 15*time.Second, "SQL-only issue state at the current build")
+			awaitHandled("SQL-only change to " + status)
+			older, newer = rooms.open(t, 0, artifactID, scope), rooms.open(t, 1, artifactID, scope)
+		}
 	}
 	faults.RereadOff = false
 	for _, process := range []*dispatchProcess{previous, current} {
 		setProcessRoomFaults(t, process, faults)
 	}
-	closed := changeIssueBySQL("done", true)
+	reopenOnceClosed := changeIssueBySQL("done", true)
 	for _, signal := range lost {
 		signal.idle.contains(t, signal.marker)
 		after := testwait.Until(t, builds.buildName(signal.receiver)+" to record its reread of the lost HTTP write", func() (docs.RoomCounters, bool) {
@@ -489,11 +519,11 @@ func TestTwoBuildsRereadALostSignalAndAnIssueChangedBySQLAlone(t *testing.T) {
 				builds.buildName(signal.receiver), signal.before, after)
 		}
 	}
-	requireBothEnd(closed, "readonly")
+	reopenOnceClosed("readonly")
 	for _, process := range []*dispatchProcess{previous, current} {
 		setProcessRoomFaults(t, process, processRoomFaults{})
 	}
-	requireBothEnd(changeIssueBySQL("todo", false), "read-write")
+	changeIssueBySQL("todo", false)("read-write")
 	for _, process := range []*dispatchProcess{previous, current} {
 		setProcessRoomFaults(t, process, processRoomFaults{RereadOff: true})
 	}
@@ -505,13 +535,15 @@ func TestThePreviousBuildsReadOnlyPagesKeepSeeingCursorsWhileItsBusIsDown(t *tes
 	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
 	proxy := testnats.StartProxy(t, builds.nats)
-	options := builds.options(nil)
+	const renewal = time.Second
+	marks := map[string]string{"DISPATCH_TEST_ROOM_OUTAGE_RENEWAL_PERIOD": renewal.String()}
+	options := builds.options(marks)
 	options.NATSURL = proxy.URL()
 	options.WebDist = builds.build.path("web")
 	previous := builds.build.executable().start(t, builds.databaseURL(t), options)
 	builds.a = previous
 	waitTwoBuildHealthy(t, previous)
-	current := builds.startCurrent(t, nil)
+	current := builds.startCurrent(t, marks)
 	project := uniqueProjectKey(t, "ROUT")
 	current.createProject(t, project, "Read-only pages during a bus outage")
 	_, artifactID := createDocument(t, current, project, "The previous build keeps seeing cursors", "Read-only outage.\n")
@@ -530,6 +562,9 @@ func TestThePreviousBuildsReadOnlyPagesKeepSeeingCursorsWhileItsBusIsDown(t *tes
 	}
 	move := func(at int) {
 		t.Helper()
+		if status, health := current.health(t); status != http.StatusOK || health.NATS == nil || !*health.NATS {
+			t.Fatalf("the current build is not connected to NATS: status=%d health=%+v", status, health)
+		}
 		state := map[string]any{
 			"user":   map[string]any{"name": fmt.Sprintf("current-%d", at)},
 			"cursor": map[string]any{"anchor": float64(at), "head": float64(at)},
@@ -567,15 +602,9 @@ func TestThePreviousBuildsReadOnlyPagesKeepSeeingCursorsWhileItsBusIsDown(t *tes
 		return
 	}
 	cut := time.Now()
-	for at := 1; at <= 7; at++ {
-		if remaining := time.Until(cut.Add(time.Duration(at-1) * 5 * time.Second)); remaining > 0 {
-			testwait.Span(t, remaining, "30 seconds outlasts the 25-second answer window, so the last changes arrive only if the current build honours a renewal")
-		}
-		if status, health := current.health(t); status != http.StatusOK || health.NATS == nil || !*health.NATS {
-			t.Fatalf("the current build lost NATS while only the previous build's proxy was cut: status=%d health=%+v", status, health)
-		}
-		move(at)
-	}
+	move(1)
+	testwait.Span(t, 2*renewal, "the current build answers a mark for less than two renewals, so the next change arrives only if the previous build marks its outage again and the current build honours that")
+	move(2)
 	for index, reader := range readers {
 		reader.mu.Lock()
 		sent := slices.ContainsFunc(reader.trace, func(frame traceFrame) bool {
@@ -586,7 +615,7 @@ func TestThePreviousBuildsReadOnlyPagesKeepSeeingCursorsWhileItsBusIsDown(t *tes
 			t.Fatalf("read-only page %d sent awareness during its process's isolated outage", index)
 		}
 	}
-	t.Logf("both read-only pages on previous=%s received all 7 cursor and presence changes from current=%s during %s with only the previous build's NATS connection cut",
+	t.Logf("both read-only pages on previous=%s received both cursor and presence changes from current=%s during %s with only the previous build's NATS connection cut",
 		builds.build.commit, builds.executable.stamp, time.Since(cut).Round(time.Millisecond))
 }
 

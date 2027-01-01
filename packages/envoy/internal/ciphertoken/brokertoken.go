@@ -72,15 +72,19 @@ var proofAlgorithmNames = func() []string {
 	return names
 }()
 
-// Caller is who presents a token, as the broker's answer names them. StoredPath, StoredPathPlace,
+// Caller is who presents a token, as the broker's answer names them. StoredPath, StoredPathPlace, OnlyPath,
 // PathProblem, PathInstall and ListDiffers are the answer's members of the same names
 // (oauthwire.Introspection), "" and nil from a verifier that does not ask for them and from a broker
 // built before them.
 type Caller struct {
-	Session       string
-	Person        string
-	PersonPod     bool
-	SandboxUID    string
+	Session    string
+	Person     string
+	PersonPod  bool
+	SandboxUID string
+	// Instance is the answer's member of the same name (oauthwire.Introspection): the instance an
+	// OIDC issuer's token named, for which the broker registered the session, "" for every other
+	// token.
+	Instance      string
 	BoxMachine    string
 	KeyThumbprint string `json:"-"`
 	Service       string
@@ -108,6 +112,7 @@ type Caller struct {
 	IssueCreate       bool
 	StoredPath        string
 	StoredPathPlace   *int64
+	OnlyPath          string
 	PathProblem       string
 	PathInstall       string
 	ListDiffers       string
@@ -294,7 +299,7 @@ func (v Verified) Expires() time.Time { return expiryOf(v.kept.answer) }
 
 // VerifyHeld is Verify for a holder that needs the answer it decided the caller on. One runs a
 // step of its own between deciding the caller and admitting it, such as Dispatch's record of the
-// session the caller names (api.recordSessionToken), which can wait on a lock, and checks that
+// session the caller names (core.recordSessionToken), which can wait on a lock, and checks that
 // answer's deadline once more after its step (Recheck). Another reads the token's expiry from that
 // answer (Expires), such as the listener's relay socket upgrade, and asks the broker nothing more.
 func (v *Verifier) VerifyHeld(ctx context.Context, r *http.Request) (Verified, error) {

@@ -1,23 +1,22 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import type {
+  AskRead,
+  DisplayTree,
+  IssueReferenceSummary,
+  IssueReferenceSummaryDocument,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the `error` events below are a picture failing to load, which user-event has no form for.
 import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { type PageTasks, stepPageTasks } from "../../__tests__/page-tasks";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
-import type {
-  AskRead,
-  DisplayTree,
-  IssueReferenceSummary,
-  IssueReferenceSummaryDocument,
-} from "../../api/types";
 import { TextAskBlockCard } from "../doc/TextAskBlockCard";
 import { selectionMarkdown } from "../threads/selection-markdown";
 import { MarkdownBody } from "./MarkdownBody";
@@ -30,8 +29,8 @@ import {
   installFakeParseWorker,
   restoreParseWorker,
 } from "./parse-worker-fixture";
+import { blockQuery } from "./reference-queries";
 import { ReferenceReadsHeld } from "./reference-reads-held";
-import { blockQuery } from "./reference-target";
 import { parseIssueListReference } from "./routes";
 import {
   type ClassifyStandaloneParagraph,
