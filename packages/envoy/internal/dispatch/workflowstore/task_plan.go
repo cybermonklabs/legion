@@ -3,6 +3,7 @@ package workflowstore
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -287,6 +288,136 @@ func validateTaskPlan(tasks []PlanTask) error {
 		}
 	}
 	return validateTaskMergeWaits(tasks, byID)
+}
+
+// ValidateArchitectPlanAttestations checks new selections made under a held plan attempt.
+// prior is read before the candidate is written so a new graph cannot make undelivered work look finished.
+func ValidateArchitectPlanAttestations(previous, selected *Plan, prior *TaskWorkflow, cancellations map[string]string) error {
+	if selected.Group == "owner-alone" || previous != nil &&
+		(previous.Group == "default" || previous.ID == selected.ID && reflect.DeepEqual(previous.Document, selected.Document)) {
+		return nil
+	}
+	w := TaskWorkflow{Plan: selected}
+	attested := planAttestations(selected)
+	var reasons []string
+	var omitted int
+	for _, task := range selected.Tasks {
+		if task.ChildIssue != "" || !w.NeedsIndependentPass(task) || attested[task.ID] {
+			continue
+		}
+		if prior != nil {
+			old := previous.TaskByKey(task.TaskKey())
+			if old != nil && old.TaskKey() == task.TaskKey() {
+				unchanged := reflect.DeepEqual(comparedExecutionDefinition(*old), comparedExecutionDefinition(task))
+				if unchanged && prior.cancelsRunningAttester(old.ID, cancellations) {
+					continue
+				}
+				// A new ID can keep this key only through a validated transfer of the same work.
+				if (unchanged || old.ID != task.ID) && prior.attestedWorkFinished(*old, selected) {
+					continue
+				}
+			}
+		}
+		if len(reasons) == 20 {
+			omitted++
+			continue
+		}
+		reasons = append(reasons, fmt.Sprintf(
+			"task %s has no independent attester. Add a testing or review task whose attests names %s.", task.ID, task.ID))
+	}
+	if len(reasons) == 0 {
+		return nil
+	}
+	if omitted != 0 {
+		reasons = append(reasons, fmt.Sprintf("This answer names the first 20 tasks without attesters. It omits %d.", omitted))
+	}
+	return refusal(ErrPlanInput, "%s", strings.Join(reasons, " "))
+}
+
+func planAttestations(plan *Plan) map[string]bool {
+	attested := make(map[string]bool)
+	for _, checker := range plan.Tasks {
+		if planAttester(checker) {
+			for _, id := range checker.Attests {
+				attested[id] = true
+			}
+		}
+	}
+	return attested
+}
+
+func planAttester(task PlanTask) bool {
+	if task.ChildIssue != "" || task.ProducesWork() {
+		return false
+	}
+	switch task.Role {
+	case RoleAcceptance, "architect", "planner", generatedMerger, generatedRetro:
+		return false
+	}
+	switch task.Type {
+	case "design", "planning", "production":
+		return false
+	}
+	// Dispatch may not know the kind of a repository role until launch.
+	return true
+}
+
+func (w *TaskWorkflow) cancelsRunningAttester(task string, cancellations map[string]string) bool {
+	for id := range cancellations {
+		checker := w.PlanTask(id)
+		if checker == nil || !planAttester(*checker) || !slices.Contains(checker.Attests, task) {
+			continue
+		}
+		slot := w.Slot(checker.TaskKey())
+		attempt := w.TaskResultAttempt(slot)
+		if attempt == nil || !attempt.Current {
+			continue
+		}
+		launch := attempt.LatestLaunch()
+		if launch != nil && launch.Session != "" && !launch.Retired && launch.EndedAt == nil &&
+			(attempt.Report == nil || attempt.Report.Launch < uint64(launch.Number)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *TaskWorkflow) attestedWorkFinished(task PlanTask, selected *Plan) bool {
+	slot := w.Slot(task.TaskKey())
+	if slot == nil || slot.Cancelled || slot.Ready || slot.LaunchReady {
+		return false
+	}
+	if slot.CompletedWithoutCommit {
+		return true
+	}
+	result := w.TaskResultAttempt(slot)
+	if result == nil || !result.PassStands && !result.Delivered ||
+		result.Definition.Role != task.Role || result.Definition.Type != task.Type || result.Definition.Agent != task.Agent {
+		return false
+	}
+	if slot.DeliveryReady != nil {
+		return *slot.DeliveryReady
+	}
+	if result.Delivered {
+		return true
+	}
+	for i := range w.Attempts {
+		carrier := &w.Attempts[i]
+		if carrier.Delivered && w.MergeContributors(carrier)[task.TaskKey()] == result {
+			return true
+		}
+	}
+	for _, p := range []*Plan{w.Plan, selected} {
+		for _, producer := range p.Tasks {
+			if p.SeparatelyMerges(producer) {
+				included, _ := mergePlanTasks(p, producer)
+				if slices.ContainsFunc(included, func(input PlanTask) bool { return input.TaskKey() == task.TaskKey() }) {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 type taskWait struct {

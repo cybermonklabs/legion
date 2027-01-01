@@ -1672,6 +1672,36 @@ func TestRegisterPlanAnswersTheWorkflowsRefusals(t *testing.T) {
 	}
 }
 
+func TestRegisterPlanRelaysDispatchAttestationRefusalOnce(t *testing.T) {
+	t.Parallel()
+	h, facts, d := authoredPlanHarness(t)
+	architect := newLiveClaim(t, h, typedPlanIssue, claim.RoleArchitect)
+	const attempt = "held-plan-attempt"
+	d.workflow = dispatch.WorkflowSnapshot{
+		Issue: typedPlanIssue, Project: "LEGION",
+		PlanTask: &dispatch.WorkflowTaskSlot{ID: "@plan", Attempt: attempt},
+		Attempts: []dispatch.WorkflowAttempt{{ID: attempt, Task: "@plan", Current: true}},
+	}
+	d.giveAuthoredPlan(planDoc, 1, authoredPlanBlock("work", "implementer"))
+	const reason = "plan input: task work has no independent attester. Add a testing or review task whose attests names work."
+	d.selectPlan = func(request planSelection, _ *dispatch.WorkflowPlan) (*dispatch.WorkflowPlan, error) {
+		if request.write.PlanAttempt != attempt || request.write.ArchitectSession != architect.session {
+			t.Fatalf("Dispatch did not receive the held plan attempt and architect's session: %+v", request.write)
+		}
+		return nil, &dispatch.Error{Status: http.StatusBadRequest, Code: "PLAN_INPUT", Message: reason}
+	}
+	assertPlanRefused(t, registerPlan(h, architect.grant(t), typedPlanIssue, planDoc, 1), PlanReason{Reason: reason})
+	if len(d.requests) != 1 || d.snapshots[typedPlanIssue] != nil {
+		t.Fatalf("the refusal must leave one selection request and no selected plan: %+v", d.requests)
+	}
+	var notices int
+	if err := h.store.Pool().QueryRow(t.Context(),
+		`select count(*) from outbox where issue = $1 and kind = 'notice'`, typedPlanIssue).Scan(&notices); err != nil || notices != 0 {
+		t.Fatalf("the synchronous refusal left %d additional notices (%v)", notices, err)
+	}
+	assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
+}
+
 func TestAPlanGivenBeforeTheWorkStartsIsTheFirstStep(t *testing.T) {
 	t.Parallel()
 	h, facts, statuses := authoredPlanHarness(t)

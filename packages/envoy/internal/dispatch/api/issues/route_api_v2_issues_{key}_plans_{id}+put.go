@@ -54,6 +54,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and archives for removed work. Until a take records the issue's plan task, only the proven daemon of the issue's project " +
 			"can select this form. After that, only the plan task's current holder can, through its team's proven daemon or its " +
 			"architect's own proven session. " +
+			"A new plan version selected under a held plan task must name each unfinished local implementation or joining task in a test or review task's attests, even without a separate merge. " +
+			"A task using a repository role can supply the attestation when Dispatch does not yet know its role type. " +
+			"Dispatch returns 400 PLAN_INPUT for missing attestations. The architect-only experiment is exempt. " +
+			"An explicit cancellation of a running checker can remove the attestation for unchanged work. The merge still requires an independent pass. " +
 			"A positional plan cannot replace the selected task workflow (400 PLAN_INPUT). " +
 			"If dependencies changed during selection, read them again (409 RUN_REPORT_CONFLICT). " +
 			DependencyConflictText +

@@ -258,11 +258,15 @@ B stays done, and J, T and R use the corrected work when A reports again.
 
 Each named test and review has to stand at merge. Each included implementation task needs a current pass from an agent who wrote none of that task's implementation.
 Only the architect-only experiment group waives independence. Architect acceptance does not supply a test or review attestation.
-Cancelling an attester leaves any missing evidence visible on the pull request.
+When the architect holds the plan task, Dispatch refuses to select a new version that leaves an unfinished local implementation or joining task without an attester, even if it has no merge of its own.
+Give each such task a testing or review task whose `attests` names it. `register_plan` returns Dispatch's refusal.
+A task using a role defined in the repository can attest work. The daemon resolves the role's type when it starts the task.
+The architect-only experiment and tasks delegated to child issues are exempt from this check.
 
 Publishing a version leaves the selected plan in place until the architect selects the new version.
 A changed role, model or agent applies on the next attempt. Task text takes effect in the next brief.
-Cancellation ends the named attempt. For unmerged implementation, publish an archival tag and record the repository, tag and retained revision so Dispatch can verify the remote tag before cancelling.
+Cancellation ends the named attempt. An explicit cancellation can remove a running test or review of unchanged work. Dispatch still holds the merge if the work lacks an independent pass.
+For unmerged implementation, publish an archival tag and record the repository, tag and retained revision so Dispatch can verify the remote tag before cancelling.
 Keep the tag. Dispatch identifies obsolete pull requests for the architect to close.
 Cancellation and manual close create neither delivery nor a check pass. An all-cancelled plan does not run the default.
 

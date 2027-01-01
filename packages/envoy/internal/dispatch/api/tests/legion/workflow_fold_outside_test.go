@@ -54,10 +54,12 @@ func TestFoldingSourceRevokesLocalWorkAndKeepsConfirmedOutsideWork(t *testing.T)
 		t.Fatalf("the source has no grant for its local planning team: %+v", localPlan)
 	}
 	const localTask, outsideTask, stopTask, endedTask, reservedTask, newTask = "local", "outside", "outside-stop", "outside-ended", "reserved", "unclaimed"
-	tasks := make([]map[string]any, 0, 6)
-	for _, task := range []string{localTask, outsideTask, stopTask, endedTask, reservedTask, newTask} {
+	work := []string{localTask, outsideTask, stopTask, endedTask, reservedTask, newTask}
+	tasks := make([]map[string]any, 0, len(work)+1)
+	for _, task := range work {
 		tasks = append(tasks, map[string]any{"id": task, "role": "implementer"})
 	}
+	tasks = append(tasks, apitest.GraphTester("check", work...))
 	apitest.WantStatus(t, "select one source plan for distinct local and outside work", source.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), source.Daemon,
 		map[string]any{"source": "default", "generation": 1, "plan_attempt": localPlan.Attempt, "architect_session": "session-architect", "tasks": tasks}), http.StatusOK)
 	apitest.WantStatus(t, "move the source child to verification", source.Call(t, http.MethodPatch, "", person, map[string]any{"status": "testing"}), http.StatusOK)

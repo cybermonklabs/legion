@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  register_plan help explains which implementation and joining tasks need an attestation and
+  how to cancel a running check of unchanged work.
+time: 2027-01-01T01:49:27Z
+custom:
+  Issue: INFRA-3570

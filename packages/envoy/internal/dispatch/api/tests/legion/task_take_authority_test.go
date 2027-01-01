@@ -851,7 +851,7 @@ func TestPlanSelectionRequiresTheHoldingTeamsCurrentArchitect(t *testing.T) {
 	propose := func(caller testserver.TourCaller, attempt, task string, status int) {
 		t.Helper()
 		body := map[string]any{"source": "default", "generation": 2, "tasks": []map[string]any{
-			{"id": "work", "role": "implementer"}, {"id": task, "role": "tester"},
+			{"id": "work", "role": "implementer"}, apitest.GraphTester(task, "work"),
 		}}
 		if attempt != "" {
 			body["plan_attempt"] = attempt

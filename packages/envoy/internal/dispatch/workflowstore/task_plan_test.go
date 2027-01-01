@@ -1,6 +1,8 @@
 package workflowstore
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -85,6 +87,141 @@ func TestANeedByAMovedFixsBlockBelongsToTheNextChange(t *testing.T) {
 			}
 			if held, _ := w.currentChangeUnfinished(); held != tc.held {
 				t.Fatalf("the next change is held %t, want %t: fix key %s, need key %s", held, tc.held, fix.TaskKey(), fix.BlockID)
+			}
+		})
+	}
+}
+
+func TestArchitectPlanAttestsEachUnfinishedLocalProducer(t *testing.T) {
+	t.Parallel()
+	work := PlanTask{ID: "work", Role: "implementer", Merges: new(false)}
+	join := PlanTask{ID: "work", Role: "joiner"}
+	child := PlanTask{ID: "work", Role: "implementer", ChildIssue: "LEG-2"}
+	for _, tc := range []struct {
+		name        string
+		group       string
+		producer    PlanTask
+		check       PlanTask
+		wantRefusal bool
+	}{
+		{name: "lone implementer", producer: work, wantRefusal: true},
+		{name: "lone joiner", producer: join, wantRefusal: true},
+		{name: "testing attests", producer: work, check: PlanTask{ID: "check", Role: "tester", Attests: []string{"work"}}},
+		{name: "review attests", producer: join, check: PlanTask{ID: "check", Role: "reviewer", Attests: []string{"work"}}},
+		{name: "custom review", producer: work, check: PlanTask{ID: "check", Role: "audit", Type: "review", Attests: []string{"work"}}},
+		{name: "repository checker", producer: work, check: PlanTask{ID: "check", Role: "audit", Attests: []string{"work"}}},
+		{name: "repository role without a declared kind", producer: PlanTask{ID: "work", Role: "builder"}},
+		{name: "declared implementation", producer: work, check: PlanTask{ID: "check", Role: "audit", Type: "implementation", Attests: []string{"work"}}, wantRefusal: true},
+		{name: "declared joining", producer: work, check: PlanTask{ID: "check", Role: "audit", Type: "joining", Attests: []string{"work"}}, wantRefusal: true},
+		{name: "implementer named as checker", producer: work, check: PlanTask{ID: "check", Role: "implementer", Attests: []string{"work"}}, wantRefusal: true},
+		{name: "joiner named as checker", producer: work, check: PlanTask{ID: "check", Role: "joiner", Attests: []string{"work"}}, wantRefusal: true},
+		{name: "only a need", producer: work, check: PlanTask{ID: "check", Role: "tester", Needs: new([]string{"work"})}, wantRefusal: true},
+		{name: "acceptance", producer: work, check: PlanTask{ID: "check", Role: RoleAcceptance, Attests: []string{"work"}}, wantRefusal: true},
+		{name: "planning", producer: work, check: PlanTask{ID: "check", Role: "planner", Attests: []string{"work"}}, wantRefusal: true},
+		{name: "architect", producer: work, check: PlanTask{ID: "check", Role: "architect", Attests: []string{"work"}}, wantRefusal: true},
+		{name: "merger", producer: work, check: PlanTask{ID: "check", Role: "merger", Attests: []string{"work"}}, wantRefusal: true},
+		{name: "retro", producer: work, check: PlanTask{ID: "check", Role: "retro", Attests: []string{"work"}}, wantRefusal: true},
+		{name: "child checker", producer: work, check: PlanTask{ID: "check", Role: "tester", ChildIssue: "LEG-2", Attests: []string{"work"}}, wantRefusal: true},
+		{name: "another task", producer: work, check: PlanTask{ID: "check", Role: "reviewer", Attests: []string{"other"}}, wantRefusal: true},
+		{name: "architect only", group: "owner-alone", producer: work},
+		{name: "delegated", producer: child},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			selected := &Plan{Group: tc.group, Tasks: []PlanTask{tc.producer}}
+			if tc.check.ID != "" {
+				selected.Tasks = append(selected.Tasks, tc.check)
+			}
+			err := ValidateArchitectPlanAttestations(nil, selected, nil, nil)
+			if tc.wantRefusal {
+				if !errors.Is(err, ErrPlanInput) || !strings.Contains(err.Error(), "task work has no independent attester") {
+					t.Fatalf("selection returned %v, want refusal naming work", err)
+				}
+				if tc.check.ProducesWork() && !strings.Contains(err.Error(), "task check has no independent attester") {
+					t.Fatalf("selection returned %v, want refusal also naming check", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestArchitectPlanCanOmitTheAttesterOfUnchangedFinishedWork(t *testing.T) {
+	t.Parallel()
+	work := PlanTask{ID: "work", BlockID: "LEG-1/plan-md#work@1", Role: "implementer", Merges: new(false)}
+	check := PlanTask{ID: "check", Role: "tester", Attests: []string{"work"}}
+	join := PlanTask{ID: "join", BlockID: "LEG-1/plan-md#join@1", Role: "joiner", Merges: new(true), Needs: new([]string{"work"})}
+	joinCheck := PlanTask{ID: "check-join", Role: "reviewer", Attests: []string{"join"}}
+	for _, tc := range []struct {
+		name        string
+		ready       *bool
+		reported    bool
+		delivered   bool
+		included    bool
+		joined      bool
+		completed   bool
+		changed     bool
+		adopted     bool
+		transferred bool
+		wantRefusal bool
+	}{
+		{name: "no standing report", wantRefusal: true},
+		{name: "completed without a commit", completed: true},
+		{name: "finished without a merge", reported: true},
+		{name: "delivered", reported: true, delivered: true},
+		{name: "delivery proof missing", reported: true, delivered: true, ready: new(false), wantRefusal: true},
+		{name: "delivery proof stands", reported: true, ready: new(true)},
+		{name: "changed work after a delivery", reported: true, delivered: true, changed: true, wantRefusal: true},
+		{name: "first authored block keeps finished generated work", reported: true, delivered: true, adopted: true},
+		{name: "transfer of finished work", reported: true, delivered: true, transferred: true},
+		{name: "transfer of unfinished work", transferred: true, wantRefusal: true},
+		{name: "included in an unfinished merge", reported: true, included: true, wantRefusal: true},
+		{name: "included in a finished merge", reported: true, included: true, joined: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			previous := &Plan{ID: "plan", Issue: "LEG-1", Document: &PlanDocument{ArtifactID: "document", Version: 1},
+				Tasks: []PlanTask{work, check}}
+			selected := &Plan{ID: previous.ID, Issue: previous.Issue, Document: &PlanDocument{ArtifactID: "document", Version: 2},
+				Tasks: []PlanTask{work}}
+			if tc.adopted {
+				previous.Tasks[0].BlockID = ""
+				previous.Source, selected.Source = PlanSourceDefault, PlanSourceOwner
+				previous.Generation, selected.Generation = 1, 1
+				previous.Document = nil
+				previous.CarryTaskSlotKeys(selected.ID, &selected.Source, &selected.Generation, selected.Tasks)
+			}
+			if tc.transferred {
+				selected.Tasks[0].ID, selected.Tasks[0].BlockID = "moved", "LEG-1/plan-md#moved@1"
+				if err := previous.TransferTaskSlotKeys(selected.Tasks, []report.PlanTaskTransfer{{Task: work.ID, Binding: "moved"}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.changed {
+				selected.Tasks[0].Agent = "replacement"
+			}
+			if tc.included {
+				previous.Tasks = append(previous.Tasks, join, joinCheck)
+				selected.Tasks = append(selected.Tasks, join, joinCheck)
+			}
+			slot := TaskSlot{ID: work.ID, Key: previous.Tasks[0].TaskKey(), CompletedWithoutCommit: tc.completed, DeliveryReady: tc.ready}
+			prior := &TaskWorkflow{Plan: previous, byTaskKey: map[string]taskSlotState{slot.Key: {index: 0}},
+				byAttempt: make(map[string]taskAttemptState)}
+			prior.Issue = previous.Issue
+			if tc.reported {
+				prior.Attempts = []TaskAttempt{{ID: "written", TaskKey: slot.Key, Definition: report.AttemptPlanTask(work),
+					PassStands: true, Delivered: tc.delivered}}
+				prior.byTaskKey[slot.Key] = taskSlotState{index: 0, resultAttempt: "written"}
+				prior.byAttempt["written"] = taskAttemptState{index: 0}
+			}
+			if tc.joined {
+				prior.Attempts = append(prior.Attempts, TaskAttempt{ID: "joined", TaskKey: join.TaskKey(),
+					Definition: report.AttemptPlanTask(join), PassStands: true, Delivered: true, Inputs: []AttemptInput{{Attempt: "written"}}})
+				prior.byAttempt["joined"] = taskAttemptState{index: 1}
+			}
+			prior.Tasks = []TaskSlot{slot}
+			err := ValidateArchitectPlanAttestations(previous, selected, prior, nil)
+			if tc.wantRefusal && !errors.Is(err, ErrPlanInput) || !tc.wantRefusal && err != nil {
+				t.Fatalf("selection returned %v, want refusal=%t", err, tc.wantRefusal)
 			}
 		})
 	}
