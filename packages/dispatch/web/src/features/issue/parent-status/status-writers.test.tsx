@@ -169,7 +169,7 @@ function Header({ shown }: { shown: IssueDetails }): ReactNode {
 
 function renderHeader(shown: IssueDetails) {
   const reads = [
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
   ];

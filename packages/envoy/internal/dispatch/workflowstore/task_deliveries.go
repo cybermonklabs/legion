@@ -90,10 +90,10 @@ func (w *TaskWorkflow) ExpectedTaskCloseMerge(slot *TaskSlot) string {
 	if attempt == nil {
 		return ""
 	}
-	if pull := w.DeliveryPull(attempt); pull != nil {
+	if pull := w.mergeDeliveryCandidate(attempt); pull != nil {
 		return w.DeliveryMerge(pull)
 	}
-	if pull := w.ReportedPull(attempt); pull != nil && pull.Protected && pull.State == "merged" {
+	if pull, _ := w.assignedReviewDelivery(attempt); pull != nil {
 		return pull.Merge
 	}
 	return ""
@@ -240,20 +240,27 @@ func reviewsExistingPull(task PlanTask) bool {
 	return task.Role == "reviewer" || task.Role == "acceptance"
 }
 
-func (w *TaskWorkflow) checkedPullDeliveryBasis(a *TaskAttempt) []*TaskAttempt {
-	if !reviewsExistingPull(PlanTask(a.Definition)) || !a.PassStands || a.Report.Commit == "" {
-		return nil
+func (w *TaskWorkflow) assignedReviewDelivery(a *TaskAttempt) (*TaskPull, *PlanTask) {
+	if a == nil || a.Report == nil || !reviewsExistingPull(PlanTask(a.Definition)) {
+		return nil, nil
 	}
 	task := w.Plan.TaskByKey(a.TaskKey)
 	if task == nil || task.ChildIssue != "" || !reviewsExistingPull(*task) ||
 		task.Merges == nil || !*task.Merges || task.PullRequest <= 0 {
-		return nil
+		return nil, nil
 	}
 	pull := w.ReportedPull(a)
 	if pull == nil || !pull.Protected || pull.State != "merged" || pull.Merge == "" ||
-		pull.Number != task.PullRequest || !w.taskBindsRepository(*task, pull.Repository) ||
-		pull.Head != a.Report.Commit || w.JoinedDeliveryOwed(pull, a.Report) ||
-		!w.checkStandsAtPull(a, *task, pull, true) {
+		pull.Number != task.PullRequest || !w.taskBindsRepository(*task, pull.Repository) {
+		return nil, nil
+	}
+	return pull, task
+}
+
+func (w *TaskWorkflow) checkedPullDeliveryBasis(a *TaskAttempt) []*TaskAttempt {
+	pull, task := w.assignedReviewDelivery(a)
+	if pull == nil || !a.PassStands || a.Report.Commit == "" || pull.Head != a.Report.Commit ||
+		w.JoinedDeliveryOwed(pull, a.Report) || !w.checkStandsAtPull(a, *task, pull, true) {
 		return nil
 	}
 	contributions, plannedChecks := mergePlanTasks(w.Plan, *task)
@@ -346,7 +353,7 @@ func (w *TaskWorkflow) localDeliveryBasisMatches(attempt *TaskAttempt, task Plan
 			if selected == nil {
 				return false
 			}
-			if PlanTask(input.Definition).ProducesWork() {
+			if w.TaskForAttempt(input).ProducesWork() {
 				if !w.SeparatelyMerges(*selected) {
 					return false
 				}

@@ -70,7 +70,7 @@ func TestFlattenedTextAnswersQuoteRanges(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := FindQuote(test.doc, test.quote, nil, nil)
+			got, err := FindQuote(test.doc, test.quote, nil)
 			switch {
 			case test.wantErr != nil:
 				if !errors.Is(err, test.wantErr) {

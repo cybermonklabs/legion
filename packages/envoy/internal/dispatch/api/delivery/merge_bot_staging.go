@@ -225,6 +225,14 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 	if err != nil {
 		return mergeBotStagingsV2{}, err
 	}
+	rows, err := mergeBotStagingRows(ctx, q, reads, stagings, left, viewer, repo)
+	if err != nil {
+		return mergeBotStagingsV2{}, err
+	}
+	return mergeBotStagingsV2{Stagings: rows}, nil
+}
+
+func mergeBotStagingRows(ctx context.Context, q store.Queryer, reads core.MergeBotStagingReads, stagings []mergebot.Staging, left []mergebot.StagingLeftTold, viewer model.Viewer, repo string) ([]mergeBotStagingV2, error) {
 	byStaging := make(map[uuid.UUID][]mergebot.StagingLeftTold)
 	numbers := make([]int, 0, len(left))
 	for _, l := range left {
@@ -237,9 +245,9 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 	}
 	sight, err := readMergeBotBatchSight(ctx, q, viewer, repo, members, numbers)
 	if err != nil {
-		return mergeBotStagingsV2{}, err
+		return nil, err
 	}
-	answer := mergeBotStagingsV2{Stagings: make([]mergeBotStagingV2, len(stagings))}
+	answer := make([]mergeBotStagingV2, len(stagings))
 	for i, staging := range stagings {
 		row := mergeBotStagingV2{
 			ID: staging.ID.String(), GroupID: staging.Group.String(), HalfOf: mergeBotID(staging.HalfOf),
@@ -278,7 +286,7 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 			if staging.Tester == mergebot.TesterBuild {
 				events, err := reads.BuildEvents(ctx, repo, staging.ID, push.N)
 				if err != nil {
-					return mergeBotStagingsV2{}, err
+					return nil, err
 				}
 				build := mergeBotBuildRunOf(events, nil)
 				p.Build = &build
@@ -288,14 +296,14 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 		if staging.Tester == mergebot.TesterBuild {
 			intents, err := reads.MainBuildIntents(ctx, repo, staging.ID)
 			if err != nil {
-				return mergeBotStagingsV2{}, err
+				return nil, err
 			}
 			row.MainRuns = make([]mergeBotMainRunV2, len(intents))
 			for j := range intents {
 				intent := &intents[j]
 				events, err := reads.BuildEvents(ctx, repo, staging.ID, intent.Push)
 				if err != nil {
-					return mergeBotStagingsV2{}, err
+					return nil, err
 				}
 				row.MainRuns[j] = mergeBotMainRunV2{
 					Commit: intent.MainCommit, IntendedAt: intent.At.UTC(), Build: mergeBotBuildRunOf(events, intent),
@@ -316,7 +324,7 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 			row.Left = append(row.Left, entry)
 		}
 		sight.blankStaging(&row)
-		answer.Stagings[i] = row
+		answer[i] = row
 	}
 	return answer, nil
 }
@@ -374,10 +382,7 @@ func mergeBotMainBuildMatches(e, intent *mergebot.BuildEvent) bool {
 func mergeBotBuildRunOf(events []mergebot.BuildEvent, main *mergebot.BuildEvent) mergeBotBuildRunV2 {
 	run := mergeBotBuildRunV2{Jobs: []mergeBotBuildJobV2{}}
 	jobs := map[string]int{}
-	resultAt := slices.IndexFunc(events, mergebot.BuildEvent.ReplayableResult)
-	if resultAt < 0 {
-		resultAt = slices.IndexFunc(events, func(e mergebot.BuildEvent) bool { return e.Kind == mergebot.BuildResult })
-	}
+	resultAt := slices.IndexFunc(events, func(e mergebot.BuildEvent) bool { return e.Kind == mergebot.BuildResult })
 	var cause *mergebot.Cause
 	var sawMainIntent bool
 	for i := range events {
