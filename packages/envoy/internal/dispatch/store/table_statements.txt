@@ -91,7 +91,7 @@ ci_lane_covers duty | the commits whose CI was read whole after the tables that 
 ci_lane_head_holds duty | the commits whose CI is not yet trusted after the tables that CI events fill were switched on, and why
 ci_loss_interior_scan duty | how far a search for lost events inside a stream was | until no running build names it, then INFRA-10507 deletes it
 ci_loss_recovery duty | each search for reports that were lost in a gap, and how far it is
-ci_merged_head_runs observation | the check runs of a commit whose pull request has merged | until the owner of the deployment agrees to the deletion, then INFRA-10506 deletes it
+ci_merged_head_runs observation | the check runs of a commit whose pull request has merged | until no running release reads or writes it, then INFRA-10506 deletes it | into ci_check_runs
 ci_receipt_debts duty | each report of CI that Envoy took and that was not applied at once, and how far GitHub has been asked for it again
 ci_reconcile_passes event | each pass that reads at GitHub the CI of pull requests that the record of Envoy's listener lacks, with its cost and its end
 ci_workflow_jobs observation | each job of a workflow run at GitHub, as GitHub last reported it
@@ -119,21 +119,21 @@ dashboard_build_assets link | which files belong to which build of the web app
 dashboard_builds node | the builds of the web app that are or were in use
 decision_keeps judgement | that a person keeps a decision, and the digest of the text that the decision had then | until one table holds who agrees with an answer or a decision, then INFRA-10505 deletes it
 definitions text | each explanation of words that a person asked the model for
-delivery_changes event | each recent change of a pull request, a CI run, an evaluation or another fact that an open delivery page shows
-delivery_changes_pending duty | the changes of facts about issues and evaluations that still wait for their place in delivery_changes
+delivery_changes event | each recent change of a pull request, a CI run, an evaluation or another fact that an open delivery page shows | until no release reads or writes the delivery record, then INFRA-10519 deletes it
+delivery_changes_pending duty | the changes of facts about issues and evaluations that still wait for their place in delivery_changes | until no release reads or writes the delivery record, then INFRA-10519 deletes it
 delivery_intents delivery | each sending of a comment, message or broadcast that is committed with the post, with its tries and how it ended at Envoy | until one table holds every delivery of a post, then INFRA-10505 deletes it
 delivery_owed_envelopes duty | the events of GitHub about pull requests, pushes, checks and workflow runs whose facts could not be stored yet, kept whole for another try
-delivery_pull_requests observation | each merged pull request that the delivery view counts: its title, author, times, size, issue, sessions and deploy | until one table holds the facts of a pull request, then INFRA-10506 deletes it
+delivery_pull_requests observation | each merged pull request that the delivery view counts: its title, author, times, size, issue, sessions and deploy | until no release reads or writes the delivery record, then INFRA-10519 deletes it | into pull_request_heads
 delivery_rank_issue_revisions duty | a number for each issue that rises when something changes that decides its place in the delivery order
 delivery_rank_order_wakes duty | the projects whose delivery order a write may have changed, until the worker has published the new order
 delivery_rank_project_revisions duty | a number for each project that rises when its delivery order may have changed
-delivery_reconcile_progress duty | up to which time each step of the delivery view's comparison with GitHub has read
-delivery_run_jobs observation | the jobs of the workflow runs that deploy or check, for the delivery view | until ci_workflow_jobs holds its rows, then INFRA-10510 deletes it | into ci_workflow_jobs
-delivery_run_warnings event | each deploy run for which the server has warned that no job or step fits the names that are set, with those names
-delivery_runs observation | the workflow runs that deploy or check, for the delivery view | until ci_workflow_runs holds its rows, then INFRA-10510 deletes it | into ci_workflow_runs
-delivery_session_group_members link | which sessions are in which session group of the delivery view
-delivery_session_groups node | the named groups into which somebody sorted sessions, for the delivery view
-delivery_settings setting | the one setting of the delivery view: which repository deploys, by which workflows and jobs, and whose pull requests count, with when GitHub was last heard and last compared
+delivery_reconcile_progress duty | up to which time each step of the delivery view's comparison with GitHub has read | until no release reads or writes the delivery record, then INFRA-10519 deletes it
+delivery_run_jobs observation | the jobs of the workflow runs that deploy or check, for the delivery view | until no release reads or writes the delivery record, then INFRA-10519 deletes it | into ci_workflow_jobs
+delivery_run_warnings event | each deploy run for which the server has warned that no job or step fits the names that are set, with those names | until no release reads or writes the delivery record, then INFRA-10519 deletes it
+delivery_runs observation | the workflow runs that deploy or check, for the delivery view | until no release reads or writes the delivery record, then INFRA-10519 deletes it | into ci_workflow_runs
+delivery_session_group_members link | which sessions are in which session group of the delivery view | until no release reads or writes the delivery record, then INFRA-10519 deletes it
+delivery_session_groups node | the named groups into which somebody sorted sessions, for the delivery view | until no release reads or writes the delivery record, then INFRA-10519 deletes it
+delivery_settings setting | the one setting of the delivery view: which repository deploys, by which workflows and jobs, and whose pull requests count, with when GitHub was last heard and last compared | until no release reads or writes the delivery record, then INFRA-10519 deletes it
 deploys event | each deploy of a program: the commit, the time and the run
 design_gate_changes event | each change of an issue's gates, in order, for the merge bot
 design_gate_publications observation | whether the daemon last said that an issue's gate is open
@@ -152,8 +152,8 @@ doc_settlements_pending duty | the documents that were edited and whose text sti
 doc_snapshots text | the state of a document at one of its changes, kept under a name
 doc_updates text | the stored changes to a document, in the form in which editors send them, the oldest of which can join all the earlier ones
 document_block_texts text | the full text of each block of a document at each version that changed it | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
-document_block_versions duty | which version of a document its blocks were last made from, and what is owed on them | until nodes hold the blocks of every text, then INFRA-10504 deletes it
-document_blocks text | the blocks into which a document's newest text divides, each with a name that a link can use | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
+document_block_versions duty | which version of a document its blocks were last made from, and what is owed on them | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
+document_blocks text | the blocks into which a document's newest text divides, each with a name that a link can use | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
 document_edit_notices delivery | the notice, still to be sent, that a person changed a document
 document_indexed_versions duty | every version of a document whose blocks the block index has recorded
 document_search view | the words of a document's newest version, in the form of the first word search | from artifact_versions
@@ -420,7 +420,7 @@ session_reached_projects link | the projects whose content a session can still h
 session_titles view | the newest title of a session | from events
 session_tuple_marks duty | the sessions named by more than 200 links whose links still wait for the session's projects, and how far each is
 spec_check_results observation | the results of tests that CI reported for the checks of a repository's specification | until check_results holds its rows, then INFRA-10506 deletes it | into check_results
-spec_check_run_reads event | each CI run that was read for results of the specification's checks, and how the reading ended
+spec_check_run_reads event | each CI run that was read for results of the specification's checks, and how the reading ended | until no running release reads it, then INFRA-10507 deletes it
 spec_sources setting | the repositories whose specification is read | until no running build reads it, then INFRA-10507 deletes it
 suggestion_outcome_cursor duty | how far in the event log it is judged whether authors took their hints
 task_progress_owed duty | the issues whose count of done tasks has to be made again
