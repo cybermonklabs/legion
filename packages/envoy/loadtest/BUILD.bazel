@@ -4513,6 +4513,8 @@ _CLUSTER_PARTS_OF_MINUTES = [
     "prepare-deadlock-stops",
     "prepare-index-builds",
     "prepare-m1-life",
+    "prepare-money",
+    "prepare-stopped",
     "prepare-multiplied-resume-failed",
     "prepare-ready-tier",
     "prepare-scrub-first",
