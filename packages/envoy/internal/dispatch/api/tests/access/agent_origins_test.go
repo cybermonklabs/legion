@@ -206,6 +206,7 @@ func (rig *originRig) reads() []originRead {
 		{path: fmt.Sprintf("/api/v1/events/log?limit=%d", rig.events), names: everyone, events: true, wholeLog: true},
 		{path: fmt.Sprintf("/api/v2/events?limit=%d", rig.events), names: everyone, events: true, wholeLog: true},
 		{path: "/api/v2/events/pages?issue=" + rig.issue, names: everyone, events: true, wholeLog: true},
+		{path: "/api/v2/block-links?" + url.Values{"from": {cranesAddress}, "to": {berthsAddress}}.Encode(), names: everyone},
 	}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		reads = append(reads,
@@ -217,7 +218,6 @@ func (rig *originRig) reads() []originRead {
 			originRead{path: version + "/issues/" + rig.issue + "/collaborators", names: everyone},
 			originRead{path: version + "/reference-targets?" + targets.Encode(), names: everyone},
 			originRead{path: version + "/references?" + url.Values{"to": {berthsAddress}}.Encode(), names: everyone},
-			originRead{path: version + "/block-links?" + url.Values{"from": {cranesAddress}, "to": {berthsAddress}}.Encode(), names: everyone},
 			originRead{path: version + "/issues?project=" + apitest.BrokerTestProject, names: claimant})
 	}
 	return append(reads,

@@ -89,8 +89,6 @@ import type {
   PointerInput,
   PointerWritten,
   PostHistoryRead,
-  PremortemConvertInput,
-  PremortemReport,
   RecordCheckResultInput,
   RelatedCheckInput,
   RequestKeyReceived,
@@ -3409,27 +3407,6 @@ export class DispatchClient {
 
   async issueProposed(issue: string): Promise<IssueProposed> {
     return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(issue), "proposed"]);
-  }
-
-  async convertPremortem(
-    issue: string,
-    slug: string,
-    input: PremortemConvertInput
-  ): Promise<WithWriteRecipients<PremortemReport>> {
-    return this.#write(
-      "POST",
-      [
-        "api",
-        "v1",
-        "issues",
-        await this.#resolveIssue(issue),
-        "artifacts",
-        slug,
-        "premortem-convert",
-      ],
-      WRITE_ROWS.convertPremortem,
-      input
-    );
   }
 
   async listSteps(

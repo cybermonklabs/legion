@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strconv"
@@ -619,6 +620,60 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 			requireAnchor(t, beforeTheResolves, read, secondAsk.ID, with(secondAskAnchor, nil), blockNone)
 		}
 	})
+}
+
+func TestAPastListOfCommentsIsSentAgainWhenItLeavesOutAnotherMember(t *testing.T) {
+	t.Parallel()
+	w := newClearedAnchorWorld(t, "TAGS", "A list of comments that leaves out a member")
+	document := testserver.UploadProjectDocument(t, w.handler, "TAGS", "Notes.md", clearedAnchorSpec)
+	noted := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v1/artifacts/"+document+"/comments",
+		map[string]any{"body": "On Alpha.", "anchor": map[string]any{"artifact": document, "quote": "Alpha"}}, "alice")
+	comments := []model.Comment{
+		w.comment(t, "Alpha"),
+		apitest.DecodeBody[model.Comment](t, apitest.WantStatus(t, "the comment on the project's document", noted, http.StatusCreated)),
+	}
+	for _, comment := range comments {
+		w.legacy(t, "comments", comment.ID)
+	}
+	cut := w.cut(t)
+	apitest.AwaitDatabasePast(t, w.database, cut.Time())
+	read := func(target, etag string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := apitest.NewDispatchRequest(t, http.MethodGet, testserver.WithAsOf(t, target, cut), nil, "alice")
+		if etag != "" {
+			request.Header.Set("If-None-Match", etag)
+		}
+		response := httptest.NewRecorder()
+		w.handler.ServeHTTP(response, request)
+		return response
+	}
+	lists := map[string]string{
+		"/api/v1/issues/" + w.key + "/comments":       "/*",
+		"/api/v1/artifacts/" + document + "/comments": "/*",
+		"/api/v2/artifacts/" + document + "/comments": "/items/*",
+	}
+	first := map[string]*httptest.ResponseRecorder{}
+	for target := range lists {
+		first[target] = apitest.WantStatus(t, "GET "+target+" at the cut", read(target, ""), http.StatusOK)
+		if same := read(target, first[target].Header().Get("ETag")); same.Code != http.StatusNotModified {
+			t.Errorf("GET %s at the cut with the ETag of its answer: status=%d body=%s, want 304", target, same.Code, same.Body.String())
+		}
+	}
+	for _, comment := range comments {
+		w.pinWithNoEvent(t, "comments", comment.ID, *comment.Anchor.BlockID)
+	}
+	for target, under := range lists {
+		again := read(target, first[target].Header().Get("ETag"))
+		absent := apitest.AbsentPointers(again.Header().Get(contracts.DispatchAsOfAbsentHeader))
+		if again.Code != http.StatusOK || again.Body.String() == first[target].Body.String() || !slices.Contains(absent, under+"/anchor/block_id") {
+			t.Errorf("GET %s at the cut with the ETag of an answer that gave %s/anchor/block_id: status=%d, absent %v, body=%s; want 200 without that member",
+				target, under, again.Code, absent, again.Body.String())
+			continue
+		}
+		if same := read(target, again.Header().Get("ETag")); same.Code != http.StatusNotModified {
+			t.Errorf("GET %s at the cut with the ETag of its second answer: status=%d body=%s, want 304", target, same.Code, same.Body.String())
+		}
+	}
 }
 
 const clearedAnchorSpec = "Intro.\n\nAlpha beta.\n\nOutro.\n"

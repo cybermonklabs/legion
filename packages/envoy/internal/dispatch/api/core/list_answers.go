@@ -167,10 +167,17 @@ func (s *Server) AnswerPastList(w http.ResponseWriter, r *http.Request, cut asof
 	s.WritePastListAnswer(w, r, cut, encoded, trees)
 }
 
+// WritePastListAnswer writes a list as it stood at cut. Its ETag names the bytes that the client gets,
+// without the members that the answer leaves out, so that an answer that leaves out others is sent again.
 func (s *Server) WritePastListAnswer(w http.ResponseWriter, r *http.Request, cut asof.Cut, encoded ListAnswerBytes, trees bool) {
+	sent, err := sentAtTheCut(r.Context(), encoded)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "as_of=%s\n", cut)
-	_, _ = hash.Write(encoded)
+	_, _ = hash.Write(sent)
 	if AnswerNotModified(w, r, s.ListETag(hash, trees)) {
 		return
 	}

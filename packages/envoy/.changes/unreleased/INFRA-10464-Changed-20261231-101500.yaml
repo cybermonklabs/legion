@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  An edit no longer removes an image, a footnote reference or inline HTML without a word. A quote of the words around such an element matches across it, and before, the element went with them. Now a `replace` or a `delete` whose `find` skips it is `400 FIND_CROSSES_SPAN`, on `/api/v1` and `/api/v2`. The refusal names the element and what to do. New text that holds the element is taken, as are a `delete` of a whole block and a `delete` that picks a list item by its marker. A `find` can name the image or the HTML itself only where it also holds other markup, such as `**bold**`, or a character reference.
+time: 2026-12-31T10:15:00Z
+custom:
+  Issue: INFRA-10464

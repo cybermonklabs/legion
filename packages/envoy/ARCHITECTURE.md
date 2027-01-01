@@ -1023,7 +1023,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A side record that commits before a wait must leave out the request's credential and commit callbacks, or it spends that check and can retain the key of a write that stores nothing.
   The recovery point that a step of a named invocation stores is a record of the step's key, as the claim is, so it does not complete the check.
   It takes the check at its begin all the same, because a change outside the database follows it.
-  A v1 agent upload establishes its body's actor before a key can release a kept or recovered success; unrelated form errors do not replace independently established admission.
+  An agent upload on `/api/v1` or `/api/v2` establishes its body's actor before a key can release a kept or recovered success; unrelated form errors do not replace independently established admission.
+  An `/api/v2` upload without a key leaves the check of its actor to its handler, since no answer is replayed or kept.
   An ordinary parser failure keeps the keyed layer's claim, failure storage and replay rules, but never grants actor admission or executes an upload.
   Ordinary and discarded inspection share complete request Content-Type, ordinary multipart byte and count eligibility, typed JSON and storable-text validity before establishing an actor, so a key's state cannot change that validity boundary.
   The keyed layer owns original-byte hashing, bounded reads and the decision never to execute a repeat already observed in flight.

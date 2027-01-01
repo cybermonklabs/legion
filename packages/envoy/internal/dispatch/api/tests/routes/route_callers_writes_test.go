@@ -150,36 +150,6 @@ func callerWrites() map[string]callerRequest {
 	add("POST /api/v1/artifacts/{id}/versions/{number}/reviews", func(t *testing.T, tour *testserver.RouteTour) callerSend {
 		return callerSend{target: "/api/v1/artifacts/" + tour.Issue(t).Document + "/versions/1/reviews", body: map[string]any{"state": "approved"}}
 	})
-	slugged := func(suffix string, body func() any) callerWrite {
-		return func(t *testing.T, tour *testserver.RouteTour) callerSend {
-			made := tour.Issue(t)
-			return callerSend{target: "/api/v1/issues/" + made.Key + "/artifacts/" + tour.SlugOf(t, made.Document) + suffix, body: body()}
-		}
-	}
-	insertLine := func() any {
-		return map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "A line the tour adds."}}}
-	}
-	named := func() any { return map[string]any{"summary": "The version the tour names."} }
-	add("POST /api/v1/issues/{key}/artifacts/{slug}/edits", slugged("/edits", insertLine))
-	add("POST /api/v1/issues/{key}/artifacts/{slug}/versions", slugged("/versions", named))
-	projectSlugged := func(suffix string, body func() any) callerWrite {
-		return func(t *testing.T, tour *testserver.RouteTour) callerSend {
-			project := tour.ProjectOf(t, tour.Issue(t))
-			document := testserver.CreateProjectDocument(t, tour.Handler, project, "notes-"+uuid.NewString()[:8]+".md", "# Notes\n\nA passage the tour reads.\n")
-			testserver.AwaitSettled(t, tour.Database, document.ID)
-			return callerSend{target: "/api/v1/projects/" + project + "/artifacts/" + document.Slug + suffix, body: body()}
-		}
-	}
-	add("POST /api/v1/projects/{key}/artifacts/{slug}/edits", projectSlugged("/edits", insertLine))
-	add("POST /api/v1/projects/{key}/artifacts/{slug}/versions", projectSlugged("/versions", named))
-	add("POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert", func(t *testing.T, tour *testserver.RouteTour) callerSend {
-		made := tour.Issue(t)
-		premortem := tour.IssueDocument(t, made.Key, "premortem.md", callerPremortem)
-		return callerSend{target: "/api/v1/issues/" + made.Key + "/artifacts/" + premortem.Slug + "/premortem-convert", body: map[string]any{
-			"prevented_by": []map[string]any{{"risk": 1, "checks": []string{}, "reason": "No check prevents it yet."}},
-		}}
-	})
-
 	add("POST /api/v1/issues/{key}/handoffs/{phase}", func(t *testing.T, tour *testserver.RouteTour) callerSend {
 		return callerSend{target: "/api/v1/issues/" + tour.Issue(t).Key + "/handoffs/plan", body: map[string]any{"body": `{"plan":"the tour"}`}}
 	})
@@ -500,25 +470,3 @@ func callerWrites() map[string]callerRequest {
 }
 
 const callerSessionMoveSandbox = "0b5c3a8e-1f2d-4c6b-9a7e-3d2f1e0c9b8a"
-
-const callerPremortem = `# Pre-mortem
-
-## Verdict (confidence: high)
-
-The writes queue behind the read.
-
-## The ten ways it goes wrong
-
-### 1. The writes queue
-
-- **Early warning:** The queue grows.
-- **Prevention:** Bound it.
-
-## What a world-class implementation looks like
-
-Every write is bounded.
-
-## The smallest first slice that proves the model
-
-One bounded queue.
-`

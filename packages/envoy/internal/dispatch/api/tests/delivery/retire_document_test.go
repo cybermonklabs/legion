@@ -179,8 +179,8 @@ func TestAWriteToARetiredDocumentIsRefused(t *testing.T) {
 	}
 	refused("a create under its name", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{"name": notes.Name}, "alice"))
 	ops := map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "More."}}, "summary": "edit"}
-	refused("an edit by its slug", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/"+notes.Slug+"/edits", ops, "alice"))
-	refused("an edit by its id", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/edits", ops, "alice"))
+	refused("an edit at /api/v2", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+notes.ID+"/edits", ops, "alice"))
+	refused("an edit at /api/v1", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/edits", ops, "alice"))
 
 	if versions := apitest.LatestVersion(t, database, notes.ID); versions.Number != 1 {
 		t.Fatalf("the retired document reads version %d after the refused writes, want 1", versions.Number)

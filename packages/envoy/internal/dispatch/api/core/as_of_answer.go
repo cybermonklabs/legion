@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -35,8 +36,21 @@ func (a *PastAnswer) Serve(r *http.Request, next http.HandlerFunc) {
 	a.req = r
 	ctx := asof.WithLeaver(asof.WithCut(r.Context(), a.Cut), a.leave)
 	NoteReadShape(ctx, ReadShape{})
-	next(a, r.WithContext(ctx))
+	next(a, r.WithContext(context.WithValue(ctx, pastAnswerKey{}, a)))
 	a.finish()
+}
+
+type pastAnswerKey struct{}
+
+func sentAtTheCut(ctx context.Context, body []byte) ([]byte, error) {
+	answer, held := ctx.Value(pastAnswerKey{}).(*PastAnswer)
+	if !held {
+		return body, nil
+	}
+	answer.mu.Lock()
+	members := answer.members
+	answer.mu.Unlock()
+	return asof.OmitAbsent(body, members)
 }
 
 func (a *PastAnswer) leave(members []string) {

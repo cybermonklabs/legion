@@ -593,23 +593,4 @@ export const WRITE_ROWS = {
       }),
     })
   ),
-  convertPremortem: /* @__PURE__ */ lazySchema("WRITE_ROWS.convertPremortem", () =>
-    z.looseObject({
-      summary: z.string(),
-      dry_run: z.boolean(),
-      already_converted: z.boolean(),
-      document: z.looseObject({ address: z.string() }),
-      lens: z.looseObject({ address: z.string().nullable() }),
-      risks: z
-        .array(
-          z.looseObject({
-            number: z.number().int(),
-            address: z.string().nullable(),
-            heading: z.string(),
-            prevented_by: z.array(z.string()).nullable(),
-          })
-        )
-        .nullable(),
-    })
-  ),
 } satisfies Record<string, z.ZodType>;

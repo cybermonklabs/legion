@@ -4,8 +4,6 @@ read-ambiguous-artifact	409	GET /api/v1/artifacts/{id}
 read-ambiguous-artifact-trees	409	GET /api/v1/artifacts/{id}
 read-ambiguous-ask	409	GET /api/v1/asks/{id}
 read-ambiguous-ask-trees	409	GET /api/v1/asks/{id}
-read-ambiguous-block	409	GET /api/v1/artifacts/{id}/blocks/{block_id}
-read-ambiguous-block-trees	409	GET /api/v1/artifacts/{id}/blocks/{block_id}
 read-ambiguous-comment	409	GET /api/v1/comments/{id}
 read-ambiguous-comment-trees	409	GET /api/v1/comments/{id}
 read-ambiguous-message	409	GET /api/v1/messages/{id}
@@ -20,8 +18,6 @@ read-artifact-events	200	GET /api/v1/artifacts/{id}/events
 read-artifact-events-trees	200	GET /api/v1/artifacts/{id}/events
 read-ask	200	GET /api/v1/asks/{id}
 read-ask-trees	200	GET /api/v1/asks/{id}
-read-block-links	200	GET /api/v1/block-links
-read-block-links-trees	200	GET /api/v1/block-links
 read-broadcast	200	GET /api/v1/broadcasts/{id}
 read-broadcast-trees	200	GET /api/v1/broadcasts/{id}
 read-comment	200	GET /api/v1/comments/{id}

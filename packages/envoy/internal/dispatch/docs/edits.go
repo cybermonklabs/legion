@@ -234,6 +234,8 @@ type ErrFindCrossesSpan struct {
 	Blocking        pmdoc.Crossing
 	Kept            []string
 	Writes          bool
+	Skipped         []pmdoc.InlineElement
+	Rewrite         string
 }
 
 type NamedFind struct {
@@ -291,7 +293,67 @@ func leavesOnSpace(noun string, kept []string) string {
 		"where markdown cannot write the %s's delimiters; move %s out of the %s", parts, noun, strings.Join(quoted, " and "), noun, spaces, noun)
 }
 
+const (
+	skippedNamed = 3
+	skippedRunes = 120
+)
+
+func elementNoun(elementType string) string {
+	switch elementType {
+	case "footnote_reference":
+		return "footnote reference"
+	case "html":
+		return "inline HTML"
+	}
+	return elementType
+}
+
+func nameElements(elements []pmdoc.InlineElement) (list, object string) {
+	named := make([]string, 0, skippedNamed+1)
+	for index, element := range elements {
+		if index == skippedNamed {
+			named = append(named, fmt.Sprintf("%d more", len(elements)-index))
+			break
+		}
+		markdown := []rune(element.Markdown)
+		if len(markdown) > skippedRunes {
+			markdown = append(markdown[:skippedRunes:skippedRunes], '…')
+		}
+		named = append(named, fmt.Sprintf("the %s %q", elementNoun(element.Type), string(markdown)))
+	}
+	last := len(named) - 1
+	if last == 0 {
+		return named[0], "it"
+	}
+	return strings.Join(named[:last], ", ") + " and " + named[last], "them"
+}
+
+func (e *ErrFindCrossesSpan) skips() string {
+	list, object := nameElements(e.Skipped)
+	edit, keep := "delete", ""
+	if e.Writes {
+		edit, keep = "replace", fmt.Sprintf("write %s in with, or ", object)
+	}
+	return fmt.Sprintf("%sfind %q skips %s between its words, and the %s would remove %s too; "+
+		"to keep %s, %squote the text on one side of %s in each operation; to remove %s, %s in the same edit, with the token of a read in precondition",
+		e.prefix(), e.Quote, list, edit, object, object, keep, object, object, e.Rewrite)
+}
+
+func rewriteWithout(at pmdoc.TextblockAt) string {
+	switch at.Ancestors[0].Type {
+	case "table_cell":
+		row, table := at.Ancestors[1], at.Ancestors[2]
+		return fmt.Sprintf("insert the new row after this row, and delete this row with delete_row on block %q at index %d", table.ID(), slices.Index(table.Children, row))
+	case "table_header":
+		return fmt.Sprintf("insert the new table beside block %q, and delete that block", at.Ancestors[2].ID())
+	}
+	return fmt.Sprintf("insert the new text beside block %q, and delete that block", at.Node.ID())
+}
+
 func (e *ErrFindCrossesSpan) Error() string {
+	if len(e.Skipped) > 0 {
+		return e.skips()
+	}
 	noun := spanNoun(e.Span.Mark.Type)
 	crossesEdge := fmt.Sprintf("%sfind %q crosses the edge of the %s %q: it covers text inside the %s and text outside it, and ",
 		e.prefix(), e.Quote, noun, e.Span.Text, noun)
@@ -564,103 +626,6 @@ type ErrInvalidPrecondition struct {
 
 func (e *ErrInvalidPrecondition) Error() string {
 	return "invalid document edit precondition: " + e.Reason
-}
-
-// ErrPreconditionMissing refuses an edit under model.RemovalNeedsToken that carries no token and has an
-// operation that removes text it does not quote. Item is the quote of a list item that a delete picks by
-// its marker, else Block is the block that loses the text. Tokenless is whether a read of the document
-// lists no token for what loses the text, so that only the document's token lets the operation through.
-type ErrPreconditionMissing struct {
-	opIndex
-	Op        string
-	Block     string
-	Item      string
-	Tokenless bool
-}
-
-func (e *ErrPreconditionMissing) Error() string {
-	removes := fmt.Sprintf(unquotedRemovals[e.Op].removes, e.Block)
-	if e.Item != "" {
-		removes = fmt.Sprintf("a delete that picks the list item %q by its marker removes the whole item, with all that it holds", e.Item)
-	}
-	return e.prefix() + removes + ", so it needs the token of a read. Nothing was written."
-}
-
-type unquotedRemoval struct {
-	removes string
-	from    func(tree *batchTree, op model.EditOp) (block string, removes bool)
-}
-
-var unquotedRemovals = map[string]unquotedRemoval{
-	"delete": {
-		removes: "a delete of block %q removes all that the block holds",
-		from: func(tree *batchTree, op model.EditOp) (string, bool) {
-			target, err := resolveDelete(tree, op)
-			return target.block, err == nil && target.block != ""
-		},
-	},
-	"delete_row":    {removes: "a delete_row of block %q removes a whole row of the table", from: fromNamedBlock},
-	"delete_column": {removes: "a delete_column of block %q removes a whole column of the table", from: fromNamedBlock},
-	"retype": {
-		removes: "a retype of block %q removes each attribute that it does not carry",
-		from: func(tree *batchTree, op model.EditOp) (string, bool) {
-			typed := false
-			pmdoc.Walk(tree.node, func(node *pmdoc.Node) bool {
-				typed = typed || node.ID() == op.Block && pmdoc.IsTypedBlock(node.Type)
-				return !typed
-			})
-			return op.Block, typed
-		},
-	},
-	"replace": {
-		removes: "a replace that rewrites block %q around its quote removes the attributes that the block has now",
-		from: func(tree *batchTree, op model.EditOp) (string, bool) {
-			r, at, _, byMarker, err := findEditQuote(tree, op)
-			if err != nil {
-				return "", false
-			}
-			typed, err := rewrittenTypedBlock(tree, at, r, op, byMarker)
-			if err != nil || typed == nil {
-				return "", false
-			}
-			return typed.ID(), true
-		},
-	},
-}
-
-func fromNamedBlock(_ *batchTree, op model.EditOp) (string, bool) { return op.Block, true }
-
-// RemovesByBlock reports whether an operation names the block that it removes text from, which
-// model.RemovalNeedsToken can refuse without a token.
-func RemovesByBlock(ops []model.EditOp) bool {
-	return slices.ContainsFunc(ops, func(op model.EditOp) bool {
-		_, removes := unquotedRemovals[op.Op]
-		return removes && op.Block != ""
-	})
-}
-
-func refuseUnquotedRemoval(document *pmdoc.Node) operationValidator {
-	return func(tree *batchTree, op model.EditOp) error {
-		removal, can := unquotedRemovals[op.Op]
-		if !can {
-			return nil
-		}
-		block, removes := removal.from(tree, op)
-		if !removes {
-			return nil
-		}
-		_, listed, err := documentBlocks(document)
-		if err != nil {
-			return err
-		}
-		missing := &ErrPreconditionMissing{Op: op.Op, Block: block, Tokenless: !slices.ContainsFunc(listed, func(listed model.ArtifactBlock) bool {
-			return listed.ID == block
-		})}
-		if op.Op == "delete" && op.Block == "" {
-			missing.Block, missing.Item = "", op.Find
-		}
-		return missing
-	}
 }
 
 var ErrPreconditionUnavailable = errors.New("an upload repairing a document outside the Proof schema must name no token, since such a document has none")
@@ -2292,14 +2257,16 @@ func checkTableSnapshots(snapshots []tableAnchorSnapshot) operationValidator {
 	}
 }
 
-func (s *Service) applyOperations(ctx context.Context, artifactID string, tree *batchTree, ops []model.EditOp, removal model.RemovalRule, working stillWorking) (editBatch, error) {
+func (s *Service) applyOperations(ctx context.Context, artifactID string, tree *batchTree, ops []model.EditOp, precondition *model.EditPrecondition, working stillWorking) (editBatch, error) {
 	validate := func(tree *batchTree, op model.EditOp) error {
 		return s.validateTableEditAnchors(ctx, artifactID, tree, op)
 	}
-	if removal == model.RemovalNeedsNoToken {
+	if !precondition.RefusesUnquotedRemoval() {
 		return applyBatch(tree, ops, validate, "", working)
 	}
-	return applyJudgedBatch(tree, ops, refuseUnquotedRemoval(tree.node), validate, "", working)
+	start := tree.node
+	batch, err := applyJudgedBatch(tree, ops, refuseUnquotedRemoval, validate, "", working)
+	return batch, namingFittingTokens(err, start, ops, working)
 }
 
 func (s *Service) validateTableEditAnchors(ctx context.Context, artifactID string, tree *batchTree, op model.EditOp) error {
@@ -2978,6 +2945,11 @@ func findEditQuote(tree *batchTree, op model.EditOp) (r pmdoc.Range, at pmdoc.Te
 
 func refuseCrossing(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, removed pmdoc.Range, spelled pmdoc.Spelling, byMarker bool) error {
 	writes := op.Op == "replace"
+	if wholeItem := byMarker && !writes; !wholeItem {
+		if err := refuseSkippedElements(tree, at, op, r, removed, spelled, byMarker); err != nil {
+			return err
+		}
+	}
 	span, crossing, written := crossedSpan(tree, at, op, r, removed, spelled, byMarker)
 	if crossing == pmdoc.CrossesNoSpan {
 		return nil
@@ -3030,6 +3002,38 @@ func refuseCrossing(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, r
 		refusal.Kept = at.KeptOnSpace(blocked.Mark, blocked.Range, named, blockedWritten)
 	}
 	return refusal
+}
+
+func refuseSkippedElements(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, removed pmdoc.Range, spelled pmdoc.Spelling, byMarker bool) error {
+	held := at.InlineElementsWithin(removed)
+	if len(held) == 0 {
+		return nil
+	}
+	writes := op.Op == "replace"
+	var written *pmdoc.Node
+	if writes {
+		var err error
+		if written, err = parsedReplacement(tree, at, op, r, spelled, byMarker); err != nil {
+			return err
+		}
+	}
+	lost := pmdoc.LostElements(held, spelled, written)
+	if len(lost) == 0 {
+		return nil
+	}
+	return &ErrFindCrossesSpan{Quote: op.Find, Writes: writes, Skipped: lost, Rewrite: rewriteWithout(at)}
+}
+
+func parsedReplacement(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r pmdoc.Range, spelled pmdoc.Spelling, byMarker bool) (*pmdoc.Node, error) {
+	read, err := readReplacementWith(tree, at, r, op, byMarker)
+	if err != nil {
+		return nil, err
+	}
+	if !read.blocks {
+		return read.textOf(tree, at, r, spelled, pmdoc.NewWriteBudget())
+	}
+	blocks, err := parseFragmentInputReferring(read.markdown, opensDocument(tree.valid, r.From), tree.footnoteLabels(read.markdown), pmdoc.NewWriteBudget(), tree.node)
+	return blocks, invalidMarkdownOp("with", err)
 }
 
 func crossedSpan(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, removed pmdoc.Range, spelled pmdoc.Spelling, byMarker bool) (span pmdoc.Span, crossing pmdoc.Crossing, written pmdoc.Written) {

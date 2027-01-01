@@ -270,7 +270,7 @@ func TestAnEditAnswersATokenOnlyToASenderOfTheDocumentsToken(t *testing.T) {
 	rewrite := []map[string]any{{"op": "replace", "find": "A paragraph.", "with": "Another paragraph."}}
 	same := []map[string]any{{"op": "replace", "find": "A paragraph.", "with": "A paragraph."}}
 	none := []map[string]any{}
-	const v2, v1, slug = "/api/v2/artifacts/{id}/edits", "/api/v1/artifacts/{id}/edits", "/api/v1/issues/{key}/artifacts/{slug}/edits"
+	const v2, v1 = "/api/v2/artifacts/{id}/edits", "/api/v1/artifacts/{id}/edits"
 	nothing := func(*testing.T, string) map[string]any { return map[string]any{} }
 	count := func(*testing.T, string) map[string]any { return map[string]any{"delete_count": 0} }
 	document := func(t *testing.T, id string) map[string]any {
@@ -298,13 +298,12 @@ func TestAnEditAnswersATokenOnlyToASenderOfTheDocumentsToken(t *testing.T) {
 		{"no token on the old route", v1, insert, nothing, true},
 		{"no token on an empty batch on the old route", v1, none, nothing, true},
 		{"block tokens alone on the old route", v1, rewrite, blocks, true},
-		{"no token on the old route by slug", slug, insert, nothing, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			artifact := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, strings.ReplaceAll(row.name, " ", "-")+".md", unquotedRemovalSpec).Artifact
 			body := row.sent(t, artifact.ID)
 			body["ops"] = row.ops
-			path := strings.NewReplacer("{id}", artifact.ID, "{key}", issue, "{slug}", artifact.Slug).Replace(row.path)
+			path := strings.ReplaceAll(row.path, "{id}", artifact.ID)
 			key := uuid.NewString()
 			first := apitest.KeyedRequest(t, handler, http.MethodPost, path, body, "alice", key)
 			replay := apitest.KeyedRequest(t, handler, http.MethodPost, path, body, "alice", key)
@@ -530,6 +529,80 @@ func TestARefusalForWantOfATokenNamesTheTokenThatWorks(t *testing.T) {
 	}
 	if want := map[string]bool{"list_item": true, "table_cell": true, "table_header": true, "table_row": true}; !maps.Equal(without, want) {
 		t.Errorf("the refusal names no block token for %v, want %v", without, want)
+	}
+}
+
+func TestARefusalForWantOfATokenOffersOnlyTokensThatLetTheBatchThrough(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := testserver.PreconditionTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "OFFERS", "Tokens that a refusal offers", "Lead.").Key
+	removal := map[string]any{"op": "delete", "block": "n1"}
+	atTheEnd := map[string]any{"op": "insert", "after": "end", "markdown": "A last line."}
+	for _, row := range []struct {
+		name   string
+		ops    []map[string]any
+		guards []string
+	}{
+		{"a replace that rewrites the typed block around its quote", []map[string]any{
+			{"op": "replace", "find": "Its only paragraph.", "with": ":::callout{#n1 kind=\"note\" title=\"Old title\"}\nA new paragraph.\n:::"},
+		}, []string{"n1", "Its only paragraph."}},
+		{"a delete and a replace in another block", []map[string]any{
+			removal, {"op": "replace", "find": "A paragraph.", "with": "Another paragraph."},
+		}, []string{"n1", "A paragraph."}},
+		{"a delete and an insert at the end", []map[string]any{removal, atTheEnd}, nil},
+		{"an insert at the end and a delete", []map[string]any{atTheEnd, removal}, nil},
+		{"a delete and an insert under a heading that the batch writes", []map[string]any{
+			{"op": "insert", "after": "A paragraph.", "markdown": "# A new heading"}, removal, {"op": "insert", "after": "heading:A new heading", "markdown": "Its text."},
+		}, nil},
+		{"a delete and a replace in a block that the batch writes", []map[string]any{
+			{"op": "insert", "after": "A paragraph.", "markdown": "A new line."}, removal, {"op": "replace", "find": "A new line.", "with": "A newer line."},
+		}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, strings.ReplaceAll(row.name, " ", "-")+".md", unquotedRemovalSpec).Artifact.ID
+			edit := func(name string, precondition map[string]any, status int, code string) string {
+				t.Helper()
+				body := map[string]any{"ops": row.ops}
+				if precondition != nil {
+					body["precondition"] = precondition
+				}
+				response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document+"/edits", body, "alice")
+				got, says := testserver.RefusalOf(t, response)
+				if response.Code != status || got != code {
+					t.Fatalf("the batch with %s: status=%d body=%s, want %d %s", name, response.Code, response.Body.String(), status, code)
+				}
+				return says
+			}
+			says := edit("no token", nil, http.StatusPreconditionRequired, apicode.EditPreconditionRequired.Name())
+			if !strings.Contains(says, "precondition.document") {
+				t.Errorf("the refusal says %q, want the way by the document's token", says)
+			}
+			var listed, guards []model.EditBlockPrecondition
+			for _, block := range listedBlocks(t, handler, document) {
+				listed = append(listed, model.EditBlockPrecondition{ID: block.ID, Token: block.Token})
+			}
+			for _, guard := range row.guards {
+				at := slices.IndexFunc(listed, func(block model.EditBlockPrecondition) bool { return block.ID == guard })
+				if at < 0 {
+					guards = append(guards, tokenOf(t, handler, document, guard))
+				} else {
+					guards = append(guards, listed[at])
+				}
+			}
+			if offered := strings.Contains(says, "precondition.blocks"); offered != (row.guards != nil) {
+				t.Errorf("the refusal says %q, which offers block tokens: %t, want %t", says, offered, row.guards != nil)
+			}
+			if row.guards == nil {
+				edit("each block token that a read lists", map[string]any{"blocks": listed}, http.StatusBadRequest, apicode.InvalidPrecondition.Name())
+				edit("the document's token", map[string]any{"document": apitest.ReadDocumentPrecondition(t, handler, document).Token}, http.StatusOK, "")
+				return
+			}
+			if !strings.Contains(says, "quotes text in") {
+				t.Errorf("the refusal says %q, which leaves out the token of the block that an operation quotes", says)
+			}
+			edit("no token of the block that it quotes", map[string]any{"blocks": guards[:1]}, http.StatusBadRequest, apicode.InvalidPrecondition.Name())
+			edit("the tokens that the refusal offers", map[string]any{"blocks": guards}, http.StatusOK, "")
+		})
 	}
 }
 

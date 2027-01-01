@@ -30,6 +30,7 @@ export interface DispatchStack {
   readonly url: string;
   readonly token: string;
   readDatabase<T>(read: (database: SQL) => Promise<T>): Promise<T>;
+  runServer(args: readonly string[]): Promise<string>;
   stop(): Promise<void>;
 }
 
@@ -213,6 +214,23 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
       url,
       token,
       readDatabase: withDatabase,
+      async runServer(args: readonly string[]): Promise<string> {
+        const run = Bun.spawn([server, ...args], {
+          cwd: module,
+          env: { PATH: SHELL_PATH, HOME: home, DATABASE_URL: database.url },
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const [stdout, stderr, code] = await Promise.all([
+          new Response(run.stdout).text(),
+          new Response(run.stderr).text(),
+          run.exited,
+        ]);
+        if (code !== 0) {
+          throw new Error(`envoy-dispatch ${args.join(" ")} exited ${code}: ${stderr}${stdout}`);
+        }
+        return stdout;
+      },
       stop,
     };
   } catch (error) {

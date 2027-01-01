@@ -392,16 +392,6 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 		committed := time.Now()
 		requireRoomEndedBy(t, a.ended, committed, 2*time.Second, "deletion at previous build")
 		requireRoomEndedBy(t, b.ended, committed, 2*time.Second, "deletion at current build")
-		id, _ := uploadVersionedDocument(t, writer, issue, fmt.Sprintf("Bridge pre-mortem %d.md", side), roomProofPremortem)
-		a, b = rooms.open(t, 0, id, "read-write"), rooms.open(t, 1, id, "read-write")
-		var slug string
-		if err := builds.database.Pool.QueryRow(testwait.Context(t), `select slug from artifacts where id = $1`, id).Scan(&slug); err != nil {
-			t.Fatalf("read the pre-mortem slug: %v", err)
-		}
-		writer.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts/"+slug+"/premortem-convert", `{"prevented_by":[{"risk":0,"checks":[],"reason":"No check is needed for the fixture's risk."}]}`, http.StatusOK)
-		committed = time.Now()
-		requireRoomEndedBy(t, a.ended, committed, 2*time.Second, "retirement at previous build")
-		requireRoomEndedBy(t, b.ended, committed, 2*time.Second, "retirement at current build")
 	}
 }
 
@@ -657,24 +647,6 @@ func roomProofRequireOpen(t *testing.T, browsers ...*roomProofBrowser) {
 		}
 	}
 }
-
-const roomProofPremortem = `## Verdict
-
-The room must close after retirement.
-
-## Risk 0, a room stays writable
-
-- **Early warning:** The room stays open.
-- **Prevention:** Publish retirement after commit.
-
-## What a world-class implementation looks like
-
-Each resident room closes.
-
-## The smallest first slice that proves the model
-
-Retire one document with a browser on each build.
-`
 
 const (
 	roomProofRefusedCommit = `raise exception 'the proof refuses this commit'`

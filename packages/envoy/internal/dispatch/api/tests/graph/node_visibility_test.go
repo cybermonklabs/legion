@@ -42,12 +42,12 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	document := "dispatch://" + held.RefKey
 	blockRef := refs.BlockRef(document, apitest.PrivateBlockID)
 
-	linksQuery := "/api/v1/block-links?" + url.Values{"from": {document}, "to": {document}}.Encode()
+	linksQuery := "/api/v2/block-links?" + url.Values{"from": {document}, "to": {document}}.Encode()
 	listed := asReader("the block links of the document", linksQuery)
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list the document's block links: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	links := apitest.DecodeBody[model.BlockLinks](t, listed).Links
+	links := apitest.DecodeBody[apitest.BlockLinks](t, listed).Links
 	for _, link := range links {
 		if link.From.ID == held.Private || link.To.ID == held.Private {
 			t.Errorf("the block list answers the private node: %+v", link)
@@ -58,7 +58,7 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	}
 	if authored := apitest.DispatchRequest(t, held.Handler, http.MethodGet, linksQuery, nil, "alice"); authored.Code != http.StatusOK {
 		t.Fatalf("list the document's block links as its author: status=%d body=%s", authored.Code, authored.Body.String())
-	} else if count := len(apitest.DecodeBody[model.BlockLinks](t, authored).Links); count != 2 {
+	} else if count := len(apitest.DecodeBody[apitest.BlockLinks](t, authored).Links); count != 2 {
 		t.Errorf("the author reads %d block link, want the two the chain holds", count)
 	}
 

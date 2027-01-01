@@ -125,11 +125,6 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/pointers", commands: ["pointer"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/state", commands: ["state"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/settle", commands: ["settle"] },
-  {
-    method: "POST",
-    pattern: "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
-    commands: ["premortem-convert"],
-  },
   { method: "POST", pattern: "/api/v1/issues/{key}/artifacts", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/artifacts", commands: ["artifact"] },
   { method: "DELETE", pattern: "/api/v1/artifacts/{id}", commands: ["artifact-delete"] },

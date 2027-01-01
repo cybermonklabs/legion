@@ -924,9 +924,6 @@ func issueKeyBodyRows() []issueKeyRow {
 		answered("POST /api/v1/issues/{key}/status-change", "parent", http.StatusOK, "", withVerification(fromStep("", pathIssueProject)), setting(map[string]any{
 			"status": "done", "dry_run": true, "parent": "$",
 		})),
-		refused("POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert", "prevented_by", http.StatusBadRequest, "ARTIFACT_INPUT", premortemBase, setting(map[string]any{
-			"dry_run": true, "prevented_by": []any{map[string]any{"risk": 1, "checks": []any{block}, "reason": "It holds."}},
-		})),
 		writing(answered("POST /api/v2/going-runs", "context.issue", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
 			"going_runs", "going_run_grants", "graph_nodes", "graph_tuples", "backlink_pending"),
 		writing(answered("POST /api/v2/going-requests", "context.issue", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
@@ -1153,14 +1150,6 @@ func lensBase(body func(lens string) map[string]any) func(*testing.T, *testserve
 	}
 }
 
-func premortemBase(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest) {
-	t.Helper()
-	project, request := issueBase(t, tour, route)
-	document := tour.IssueDocument(t, request.Path["key"], "premortem.md", apitest.ReadPremortemCapture(t).Document.Markdown)
-	request.Path["slug"] = document.Slug
-	return project, request
-}
-
 func issueKeyPathRows() []issueKeyRow {
 	person, agent := testserver.TourPerson("alice"), testserver.TourBearer("agent-token")
 	on := func(as testserver.TourCaller, path func(unborn string) map[string]string, body func(unborn string) any) func(*testing.T, *testserver.RouteTour, string) testserver.TourRequest {
@@ -1245,12 +1234,6 @@ func issueKeyPathRows() []issueKeyRow {
 		})),
 		row("POST /api/v1/issues/{key}/artifacts", http.StatusNotFound, "NOT_FOUND", on(person, key,
 			fixed(map[string]any{"name": "notes.md", "content": "A note on an issue not yet created."}))),
-		row("POST /api/v1/issues/{key}/artifacts/{slug}/edits", http.StatusNotFound, "ARTIFACT_NOT_FOUND", on(person, keyAnd("slug", "spec"),
-			fixed(map[string]any{"ops": []map[string]any{{"op": "replace", "find": "A", "with": "B"}}}))),
-		row("POST /api/v1/issues/{key}/artifacts/{slug}/versions", http.StatusNotFound, "ARTIFACT_NOT_FOUND", on(person, keyAnd("slug", "spec"),
-			fixed(map[string]any{"summary": "A version of a document of an issue not yet created."}))),
-		row("POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert", http.StatusNotFound, "ARTIFACT_NOT_FOUND", on(person, keyAnd("slug", "premortem"),
-			fixed(map[string]any{"prevented_by": []any{}, "dry_run": true}))),
 		row("POST /api/v1/issues/{key}/claim", http.StatusNotFound, "NOT_FOUND", on(agent, key, fixed(map[string]any{"actor": apitest.SessionActor()}))),
 		row("DELETE /api/v1/issues/{key}/claim", http.StatusNotFound, "NOT_FOUND", on(agent, key, fixed(map[string]any{"actor": apitest.SessionActor()}))),
 		row("POST /api/v1/issues/{key}/results", http.StatusBadRequest, "UNKNOWN_CHECK", on(agent, key,

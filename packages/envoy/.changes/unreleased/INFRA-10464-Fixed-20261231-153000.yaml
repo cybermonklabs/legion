@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Three repairs on `/api/v1` and `/api/v2`. The `ETag` of a list of comments or events at a past time (`as_of`) names the list that is sent. Before, it was made before the members that the records of that time do not give were taken out, so a kept one could answer `304` for a list that had changed. A plan or a Verification document that was a file or an image at the time that `as_of` names reads as that file or image, with no role. Before, it had its present kind and role. An answer to an approval request, a `409 SPEC_FORM` included, names no root issue, and no term of one, that the caller's person may not see, as `GET .../spec-form` does. Before, it named those of a private project to the holder of a token for that project.
+time: 2026-12-31T15:30:00Z
+custom:
+  Issue: INFRA-10464

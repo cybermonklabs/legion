@@ -169,12 +169,12 @@ readonly conversion_census="with lenses as (
       and not exists (select 1 from graph_tuples t where t.from_kind = n.kind and t.from_id = n.id and t.kind = 'part_of')))"
 
 refused_convert() {
-  local section="$1" what="$2" code
-  shift 2
+  local section="$1" what="$2" risk="$3" named="$4" code
+  shift 4
   run_convert "$@"
   [[ "$code" == 1 ]] ||
     fail "$section" "$what" "envoy-dispatch premortem-convert $* exited $code: $(<"$work/command.err") $(head -c 600 "$work/command.out")"
-  [[ "$(<"$work/command.err")" =~ (^|[^[:alnum:]])risk\ 5([^[:digit:]]|$) && "$(<"$work/command.err")" == *"$far_check"* ]] ||
+  [[ "$(<"$work/command.err")" =~ (^|[^[:alnum:]])risk\ $risk([^[:digit:]]|$) && "$(<"$work/command.err")" == *"$named"* ]] ||
     fail "$section" "$what" "it exited 1 printing: $(<"$work/command.err")"
   pass "$section" "$what: $(<"$work/command.err")"
 }
@@ -327,6 +327,9 @@ premortem_convert C1 "envoy-dispatch premortem-convert --issue $key1 --artifact 
 cp "$work/body" "$work/command-dry-run.json"
 would_write C1 "$key1" "$document1"
 unchanged C1 "after the dry run" "$key1" key1
+references C1 "read $document1 after the dry run" to "$document1"
+expect C1 "$document1 still answers the document after the dry run" \
+  "$(jq -cn --arg d "$document1" '{kind: "artifact", ref: $d}')" '.node | {kind, ref}'
 
 
 premortem_convert C2 "envoy-dispatch premortem-convert --issue $key1 --artifact $slug1 --prevented-by <map> exits 0" \
@@ -418,29 +421,24 @@ expect C3 "the lens read answers risk 3 prevented by nothing" '[[]]' --arg r "$r
 
 
 cat >"$work/spec2.md" <<'SPEC'
-The second issue of this run, whose pre-mortem the route converts.
+The second issue of this run, whose pre-mortem each refused conversion leaves as it stands.
 SPEC
-create_issue R1 "create the second issue" "Pre-mortem conversion check: the issue the route converts" "$work/spec2.md"
+create_issue F "create the second issue" "Pre-mortem conversion check: the issue each conversion is refused on" "$work/spec2.md"
 readonly key2="$key"
-upload R1 "write $key2's document $document_name holding the same markdown" "$key2" "$document_name" "$work/premortem.md"
-slug2="$(jq -er '.artifact.slug' "$work/body")" || fail R1 "write $document_name on $key2" "no slug: $(body)"
-ref_key2="$(jq -er '.artifact.ref_key' "$work/body")" || fail R1 "write $document_name on $key2" "no ref_key: $(body)"
+upload F "write $key2's document $document_name holding the same markdown" "$key2" "$document_name" "$work/premortem.md"
+slug2="$(jq -er '.artifact.slug' "$work/body")" || fail F "write $document_name on $key2" "no slug: $(body)"
+ref_key2="$(jq -er '.artifact.ref_key' "$work/body")" || fail F "write $document_name on $key2" "no ref_key: $(body)"
 readonly slug2 ref_key2 document2="dispatch://$key2/artifact/$slug2"
-readonly route="/api/v1/issues/$key2/artifacts/$slug2/premortem-convert"
-pass R1 "created $key2 with the pre-mortem document $document2"
+pass F "created $key2 with the pre-mortem document $document2"
 
-snapshot R1 "$key2" key2
-send POST "$route" "$(jq -cn --slurpfile m "$work/map.json" --argjson a "$(actor)" \
-  '{prevented_by: ($m[0] + [{risk: 11, checks: [], reason: "A risk the document does not hold."}]), actor: $a}')"
-cp "$work/body" "$work/refusal.json"
-refused_status="$status"
-unchanged R1 "after the call with an entry for risk 11" "$key2" key2
-cp "$work/refusal.json" "$work/body"
-status="$refused_status"
-want_status 400 R1 "the call with the eleven entries and one for risk 11 is refused"
-expect R1 "the refusal is ARTIFACT_INPUT" '"ARTIFACT_INPUT"' '.code'
-expect R1 "the refusal names the entry, the twelfth, and its risk, 11" true \
-  '.error | test("\\b12\\b") and test("\\b11\\b")'
+snapshot F "$key2" key2
+{
+  cat "$work/map.tsv"
+  printf '11\tnone\tA risk the document does not hold.\n'
+} >"$work/map-with-risk-11.tsv"
+refused_convert F "envoy-dispatch premortem-convert with the eleven lines and one for risk 11 is refused naming the risk" \
+  11 "the document holds no risk 11" --issue "$key2" --artifact "$slug2" --prevented-by "$work/map-with-risk-11.tsv"
+unchanged F "after the command's run with a line for risk 11" "$key2" key2
 
 
 send GET "/api/v1/issues/$key2"
@@ -478,107 +476,31 @@ pass F "the store holds no lens or risk under $key2 and no prevented_by tuple at
 
 for dry_run in --dry-run ""; do
   refused_convert F "envoy-dispatch premortem-convert --issue $key2 --artifact $slug2 --prevented-by <the map naming $far_check> ${dry_run:-with no --dry-run} is refused naming risk 5 and the check" \
-    --issue "$key2" --artifact "$slug2" --prevented-by "$work/far-map.tsv" ${dry_run:+"$dry_run"}
+    5 "$far_check" --issue "$key2" --artifact "$slug2" --prevented-by "$work/far-map.tsv" ${dry_run:+"$dry_run"}
   untouched F "the command's refused run ${dry_run:-with no --dry-run}"
 done
 
-for dry_run in true false; do
-  send POST "$route" "$(jq -cn --slurpfile m "$work/far-map.json" --argjson d "$dry_run" --argjson a "$(actor)" \
-    '{prevented_by: $m[0], dry_run: $d, actor: $a}')"
-  cp "$work/body" "$work/refusal.json"
-  refused_status="$status"
-  untouched F "the call with the map naming $far_check and dry_run $dry_run"
-  cp "$work/refusal.json" "$work/body"
-  status="$refused_status"
-  want_status 400 F "the call with the map naming $far_check and dry_run $dry_run is refused"
-  expect F "the refusal of the call with dry_run $dry_run is INVALID_POINTER, naming risk 5 and the check $far_check" \
-    '{"code":"INVALID_POINTER","names_risk_5":true,"names_the_check":true}' --arg c "$far_check" \
-    '{code, names_risk_5: (.error | test("\\brisk 5\\b")), names_the_check: (.error | contains($c))}'
-done
+[[ "$ref_key1" =~ ^[A-Za-z0-9-]+/[a-z0-9-]+$ ]] || fail M "read the moved_to tuples of $document1" "its ref_key is $ref_key1"
+query M "read the moved_to tuples from $document1" \
+  "select coalesce(string_agg(to_kind || '/' || to_id || ' asserted=' || asserted, ', ' order by seq), '')
+     from graph_tuples where from_kind = 'artifact' and from_id = '$ref_key1' and kind = 'moved_to'"
+[[ "$answer" == "lens/${lens1#dispatch://lens/} asserted=true" ]] ||
+  fail M "one moved_to tuple runs from $document1 to its lens $lens1" "the store holds: ${answer:-no moved_to tuple}"
+pass M "one moved_to tuple runs from $document1's address to its lens $lens1"
 
 
-send POST "$route" "$(jq -cn --slurpfile m "$work/map.json" --argjson a "$(actor)" '{prevented_by: $m[0], dry_run: true, actor: $a}')"
-cp "$work/body" "$work/route-dry-run.json"
-previewed_status="$status"
-lenses_on R2 "read the lenses on $key2 after the call with dry_run" "dispatch://$key2"
-written="$(jq -r '[.lenses[].address] | join(", ")' "$work/body")"
-[[ -z "$written" ]] ||
-  fail R2 "the call with dry_run writes no lens under $key2" \
-    "the lens $written stands under $key2 after it; the call answered HTTP $previewed_status: $(head -c 600 "$work/route-dry-run.json")"
-pass R2 "the call with dry_run wrote no lens under $key2"
-cp "$work/route-dry-run.json" "$work/body"
-status="$previewed_status"
-want_status 200 R2 "the call with the eleven entries and dry_run answers"
-would_write R2 "$key2" "$document2"
-unchanged R2 "after the call with dry_run" "$key2" key2
-references R2 "read $document2, its old address" to "$document2"
-expect R2 "$document2 still answers the document after the dry run" \
-  "$(jq -cn --arg d "$document2" '{kind: "artifact", ref: $d}')" '.node | {kind, ref}'
-
-
-send POST "$route" "$(jq -cn --slurpfile m "$work/map.json" --argjson a "$(actor)" '{prevented_by: $m[0], actor: $a}')"
-want_status 200 R3 "the call with the eleven entries and no dry_run converts $document2"
-cp "$work/body" "$work/route.json"
-lens2="$(jq -er '.lens.address' "$work/route.json")" || fail R3 "the route reports its lens" "no lens address: $(body)"
-readonly lens2
-expect R3 "the route reports the lens $lens2 it wrote under $key2, and the document's address moved to it" \
-  "$(jq -cnS --arg d "$document2" --arg l "$lens2" --arg on "dispatch://$key2" \
-    '{already_converted: false, document: $d, dry_run: false, kind: "pre-mortem", moved_to: $l, on: $on}')" \
-  '{dry_run, already_converted, document: .document.address, moved_to: .document.moved_to, kind: .lens.kind, on: .lens.on}'
-readonly report_content='{lens: {kind: .lens.kind, verdict: .lens.verdict},
-  risks: [.risks[] | {number, heading, early_warning, prevention, prevented_by, reason}]}'
-expect R3 "the route reports the lens and the eleven risks the command reported, each compared by content" \
-  "$(jq -cS "$report_content" "$work/command.json")" "$report_content"
-
-lenses_on R3 "read the lenses on $key2" "dispatch://$key2"
-expect R3 "one lens node hangs under $key2, the lens the route wrote" "[\"$lens2\"]" '[.lenses[].address]'
-jq -c --arg l "$lens2" '.lenses[] | select(.address == $l)' "$work/body" >"$work/lens2.json"
-readonly lens_content='{verdict, risks: [.risks[] | {heading, early_warning, prevention, prevented_by}] | sort_by(.heading)}'
-cp "$work/lens2.json" "$work/body"
-expect R3 "$lens2 carries the verdict of $lens1, and the same eleven risks with the same prevented_by far ends" \
-  "$(jq -cS "$lens_content" "$work/lens1.json")" "$lens_content"
-references R3 "read the has_kind tuples of $lens2" from "$lens2" has_kind
-expect R3 "$lens2 answers kind pre-mortem through its has_kind tuple to $lens_kind, as $lens1 does" \
-  "[[\"has_kind\",\"lens_kind\",\"$lens_kind\"]]" '[.edges[] | [.kind, .node.kind, .node.ref]]'
-cp "$work/lens2.json" "$work/body"
-expect R3 "the route's nodes are new: $lens2 is not $lens1, and no risk of either is the other's" true \
-  --slurpfile one "$work/lens1.json" \
-  '.address != $one[0].address and ([.risks[].address] - [$one[0].risks[].address] | length) == 11'
-
-
-for converted in 1 2; do
-  case "$converted" in
-    1) ref_key="$ref_key1" document="$document1" lens="$lens1" ;;
-    *) ref_key="$ref_key2" document="$document2" lens="$lens2" ;;
-  esac
-  [[ "$ref_key" =~ ^[A-Za-z0-9-]+/[a-z0-9-]+$ ]] || fail M "read the moved_to tuples of $document" "its ref_key is $ref_key"
-  query M "read the moved_to tuples from $document" \
-    "select coalesce(string_agg(to_kind || '/' || to_id || ' asserted=' || asserted, ', ' order by seq), '')
-       from graph_tuples where from_kind = 'artifact' and from_id = '$ref_key' and kind = 'moved_to'"
-  [[ "$answer" == "lens/${lens#dispatch://lens/} asserted=true" ]] ||
-    fail M "one moved_to tuple runs from $document to its own lens $lens" "the store holds: ${answer:-no moved_to tuple}"
-  pass M "one moved_to tuple runs from $document's address to its own lens $lens"
-done
-
-
-for converted in 1 2; do
-  case "$converted" in
-    1) key="$key1" document="$document1" ref_key="$ref_key1" lens="$lens1" ;;
-    *) key="$key2" document="$document2" ref_key="$ref_key2" lens="$lens2" ;;
-  esac
-  documents D "$key" "$work/documents-retired.json"
-  cp "$work/documents-retired.json" "$work/body"
-  expect D "the document list of $key holds its spec, and not $document, which is retired" \
-    "$(jq -cn --arg k "$key" '{retired: [], spec: ["\($k)/spec"]}')" --arg k "$key" --arg r "$ref_key" \
-    '{spec: [.[] | select(.ref_key == "\($k)/spec") | .ref_key], retired: [.[] | select(.ref_key == $r) | .ref_key]}'
-  references D "read $document, its old address" to "$document"
-  expect D "$document answers a redirect to the lens $lens, not the issue a retired document's address answers" \
-    "$(jq -cn --arg l "$lens" '{kind: "lens", ref: $l}')" '.node | {kind, ref}'
-  lenses_on D "follow the redirect of $document to the lens" "$(jq -r '.node.ref' "$work/body")"
-  expect D "the redirect of $document reaches $lens, whose eleven risks a reader walks down to" \
-    "$(jq -cn --arg l "$lens" '{address: $l, risks: 11}')" '{address: .lens.address, risks: (.lens.risks | length)}'
-  expect D "walking down from $lens reaches risk 8 by its heading" 1 \
-    --arg h "$(heading_of 8)" '[(.lens.risks // [])[] | select(.heading == $h)] | length'
-done
+documents D "$key1" "$work/documents-retired.json"
+cp "$work/documents-retired.json" "$work/body"
+expect D "the document list of $key1 holds its spec, and not $document1, which is retired" \
+  "$(jq -cn --arg k "$key1" '{retired: [], spec: ["\($k)/spec"]}')" --arg k "$key1" --arg r "$ref_key1" \
+  '{spec: [.[] | select(.ref_key == "\($k)/spec") | .ref_key], retired: [.[] | select(.ref_key == $r) | .ref_key]}'
+references D "read $document1, its old address" to "$document1"
+expect D "$document1 answers a redirect to the lens $lens1, not the issue a retired document's address answers" \
+  "$(jq -cn --arg l "$lens1" '{kind: "lens", ref: $l}')" '.node | {kind, ref}'
+lenses_on D "follow the redirect of $document1 to the lens" "$(jq -r '.node.ref' "$work/body")"
+expect D "the redirect of $document1 reaches $lens1, whose eleven risks a reader walks down to" \
+  "$(jq -cn --arg l "$lens1" '{address: $l, risks: 11}')" '{address: .lens.address, risks: (.lens.risks | length)}'
+expect D "walking down from $lens1 reaches risk 8 by its heading" 1 \
+  --arg h "$(heading_of 8)" '[(.lens.risks // [])[] | select(.heading == $h)] | length'
 
 pass "$driver" complete

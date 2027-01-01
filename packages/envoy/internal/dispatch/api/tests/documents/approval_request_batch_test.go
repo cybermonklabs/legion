@@ -132,7 +132,6 @@ func TestApprovalRequestsCostAtMostTwentyFourRoundTrips(t *testing.T) {
 }
 
 func approvalRequestsCostAtMostTwentyFourRoundTrips(t *testing.T, mount string) {
-	t.Helper()
 	database := storetest.Open(t)
 	counter := &testserver.RoundTrips{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}

@@ -626,7 +626,7 @@ func (thread ownerlessThread) requireReferenceReadsSkipIt(t *testing.T) {
 		for path, cites := range map[string]bool{
 			"/api/v1" + issueRefs: true, "/api/v2" + issueRefs + "?relation=linked_from": true,
 			"/api/v2" + issueRefs + "?relation=links": false, "/api/v2" + issueRefs + "?relation=members": false,
-			"/api/v1" + documentRefs: true, "/api/v2" + documentRefs + "?direction=in": true, "/api/v2" + documentRefs + "?direction=out": false,
+			"/api/v2" + documentRefs + "?direction=in": true, "/api/v2" + documentRefs + "?direction=out": false,
 		} {
 			references := readTreesAs(thread.handler, path, reader.request)
 			requireNoOwnerlessText(t, path+" as "+reader.name, references)
