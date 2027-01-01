@@ -1,8 +1,14 @@
+import type {
+  Artifact,
+  ExternalLink,
+  IssueDetails,
+  UserIssueState,
+  UserState,
+} from "@legion/contracts";
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { Button, CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useRef, useState } from "react";
-
 import {
   AGENT_LIST_REFILLING,
   api,
@@ -15,13 +21,6 @@ import { mergeIssue } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { readWithinBound } from "../../api/read-bound";
-import type {
-  Artifact,
-  ExternalLink,
-  IssueDetails,
-  UserIssueState,
-  UserState,
-} from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
 import { HeadingEditor, headingBox } from "../../components/HeadingEditor";
