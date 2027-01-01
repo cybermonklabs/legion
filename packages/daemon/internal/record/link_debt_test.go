@@ -3,6 +3,7 @@ package record_test
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -262,11 +264,13 @@ func TestOwnLinkReplacementSeesAFreeCommittedWhileItsInsertWaited(t *testing.T) 
 func TestOwnLinkReplacementRefusesRepeatableRead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	st := migratedStore(t)
-	tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	conn, err := pgx.Connect(ctx, testpg.Clone(t, "legion_record_test"))
+	must(t, err)
+	defer conn.Close(ctx)
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	must(t, err)
 	defer tx.Rollback(ctx)
-	if _, err := record.NewStore().ReplaceOwnPullRequestLinks(ctx, tx, "LEGION-301", nil, nil, 1); err == nil {
-		t.Fatal("the post-insert check accepted a transaction that cannot read a fresh snapshot")
+	if _, err := record.NewStore().ReplaceOwnPullRequestLinks(ctx, tx, "LEGION-301", nil, nil, 1); err == nil || !strings.Contains(err.Error(), "requires read committed") {
+		t.Fatalf("repeatable read returned %v, want the post-insert check to require read committed", err)
 	}
 }

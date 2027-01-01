@@ -82,8 +82,12 @@ func takeReconcileRowLinks(t *testing.T, rig *issueReconcileRig) {
 	t.Helper()
 	rig.w.engine.UseNativeLinks(workflow.NativeLinks{Owns: func(key string) bool { return key == reconcileRunning }})
 	defer rig.w.engine.UseNativeLinks(workflow.NativeLinks{})
-	ticket, err := store.ReadOnly(t.Context(), rig.w.pool, "reserve a ticket for the newer link read", rig.w.records.LinkReadTicket)
-	if err != nil {
+	var ticket int64
+	if err := store.Transact(t.Context(), rig.w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		ticket, err = rig.w.records.LinkReadTicket(ctx, tx)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	row, err := rig.client.IssueRow(t.Context(), reconcileRunning)
