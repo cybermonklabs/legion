@@ -189,6 +189,7 @@ func repeatHiddenPart(t *testing.T) {
 	}
 	slices.Sort(found.sentByAToken)
 	slices.Sort(found.stillTaken)
+	slices.Sort(found.kept)
 	if want := ofPart(stepsSentByAToken); !slices.Equal(found.sentByAToken, want) {
 		t.Errorf("a token sends the steps %q, which this test leaves out, want %q", found.sentByAToken, want)
 	}
