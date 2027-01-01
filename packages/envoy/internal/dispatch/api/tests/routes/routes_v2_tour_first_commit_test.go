@@ -272,7 +272,7 @@ func testFirstCommitRefused(t *testing.T, table []core.ApiRouteForTest) {
 	prepared, sends := preparedFirstCommitWrites(), callerWriteSends()
 	for _, route := range table {
 		name := route.Method + " " + route.Pattern
-		if route.Version != core.ApiV2ForTest || route.Method == http.MethodGet || steps[name] > 0 || strings.Contains(route.Pattern, "/_test") {
+		if route.Version != core.ApiV2ForTest || route.Method == http.MethodGet || route.AtSecondAddress() || steps[name] > 0 || strings.Contains(route.Pattern, "/_test") {
 			continue
 		}
 		named[name] = true

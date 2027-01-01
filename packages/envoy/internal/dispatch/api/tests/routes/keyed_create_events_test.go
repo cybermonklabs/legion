@@ -300,7 +300,7 @@ func createProofEventContract(fixture *createProofFixture) {
 	case "POST /deploys":
 		fixture.EventAbsence = "results_deploys.go: recordDeploy calls delivery.RecordDeploy; delivery/deploys.go: appendDeployWritten appends only on associated projects, and events.AppendOnProjects returns no events for the pre-request empty project set; deploy.recorded belongs to the separate RunDeployFanOut worker, which this tour does not run"
 		fixture.Before = createProofBeforeDeploy
-	case "PUT /projects/{key}/legion/fence":
+	case "PUT /projects/{key}/legion/fence", "PUT /api/internal/projects/{key}/fence":
 		fixture.EventAbsence = "legion/fence.go: RaiseFence writes legion_fences and commits without appending an event"
 	case "POST /issues/{key}/node-operations":
 		fixture.ExpectEvents = createProofNodeEvents

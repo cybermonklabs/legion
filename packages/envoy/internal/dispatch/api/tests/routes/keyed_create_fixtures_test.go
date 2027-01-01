@@ -115,11 +115,11 @@ var createProofNonCreatingSteps = map[string]string{
 }
 
 func createProofTourName(route core.ApiRouteForTest) string {
-	method, pattern := route.Method, strings.TrimPrefix(strings.TrimPrefix(route.Pattern, "/api/v1"), "/api/v2")
+	row := route.RowAddress()
 	if route.Version == core.ApiV1ForTest && route.Successor.Pattern != "" {
-		method, pattern = route.Successor.Method, route.Successor.Pattern
+		row.Method, row.Pattern = route.Successor.Method, route.Successor.Pattern
 	}
-	return method + " " + pattern
+	return row.Method + " " + row.Pattern
 }
 
 func createProofFixtures(routes []core.ApiRouteForTest) []createProofFixture {
