@@ -12,7 +12,6 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/fanout/copywrite"
 	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -158,7 +157,7 @@ func (s *Start) namedByNewest(ctx context.Context, session string) ([]readMessag
 	if named := namedBy(r, raw.Data, s.Stores.Log.ID()); len(named) > 0 {
 		return named, nil
 	}
-	floor, _, err := copywrite.Floor(raw, func(seq uint64) (*nats.RawStreamMsg, error) { return s.entries.at(ctx, seq) })
+	floor, _, err := s.entries.floor(ctx, raw)
 	if err != nil || floor == nil {
 		return nil, err
 	}

@@ -181,7 +181,7 @@ func (s *Start) lookAtPlace(ctx context.Context, cfg Config, d Takeover, judge L
 	case at.Verdict == look.Uncounted:
 		return nil, ErrStoreChanged
 	case at.Verdict == look.Sign:
-		return signAt(look.Known{LogID: logID, Seq: max(s.Place.LogSeq, 1), StoredAt: cmp.Or(s.Place.LogAt, at.Store.At.UnixNano())}, "", nil), nil
+		return signAt(look.Known{LogID: logID, Seq: max(s.Place.LogSeq, 1), StoredAt: cmp.Or(s.Place.LogAt, at.Store.At.UnixNano())}, ""), nil
 	}
 	s.Unread = at.Unread
 	return nil, nil
@@ -198,7 +198,7 @@ func (s *Start) lookAtLimit(ctx context.Context, judge Look) (*native.FanoutSign
 	case err != nil:
 		return nil, err
 	case verdict == look.Sign:
-		return signAt(look.Known{LogID: log.ID(), Seq: log.LossThrough, StoredAt: log.At.UnixNano()}, "", nil), nil
+		return signAt(look.Known{LogID: log.ID(), Seq: log.LossThrough, StoredAt: log.At.UnixNano()}, ""), nil
 	case verdict == look.NoLoss:
 		s.limit = &stands
 	}

@@ -18,7 +18,7 @@ const (
 )
 
 var (
-	now      = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	now      = time.Date(2026, 12, 30, 12, 0, 0, 123_456_789, time.UTC)
 	writeID  = strings.Repeat("a", 32)
 	copyID   = strings.Repeat("c", 64)
 	otherSum = strings.Repeat("d", 64)
@@ -95,11 +95,29 @@ func TestJudge(t *testing.T) {
 		return &Message{Header: map[string][]string{native.HeaderKind: {kind}, native.HeaderMessageID: {id}}, Data: body, StoredAt: now.Add(-hour)}
 	}
 	digestOf := func(digest string, age time.Duration) native.FanoutSign {
-		return native.FanoutSign{Store: logID, Seq: noted, PublicationDigest: digest, StoredAt: now.Add(-age).UnixNano()}
+		return native.FanoutSign{Store: logID, Seq: noted, PublicationDigest: digest, StoredAt: uint64(now.Add(-age).UnixMilli())}
 	}
 	published, listed := digestOf(publicationDigest(t, "m1"), hour), digestOf("", hour)
 	listed.WriteID = writeID
 	old := digestOf(publicationDigest(t, "m1"), 100*hour)
+	at := func(age time.Duration) *Message { return &Message{StoredAt: now.Add(-age)} }
+	timed := func(age time.Duration) native.FanoutSign { return digestOf("", age) }
+	sumOf := func(ages ...time.Duration) (sum Sum) {
+		for i, age := range ages {
+			sum = sum.With(uint64(noted-len(ages)+1+i), now.Add(-age).UnixNano())
+		}
+		return sum
+	}
+	stretch := sumOf(3*hour, hour)
+	placed := func(start, age time.Duration) native.FanoutSign {
+		note := timed(age)
+		note.LookSum, note.LookSeq, note.LookAt = stretch.String(), noted-2, uint64(now.Add(-start).UnixMilli())
+		return note
+	}
+	fromZero := placed(0, hour)
+	fromZero.LookSeq, fromZero.LookAt = 0, 0
+	same := placed(hour, hour)
+	same.LookSum, same.LookSeq = sumOf().String(), noted
 	for _, c := range []struct {
 		name  string
 		store Store
@@ -126,6 +144,22 @@ func TestJudge(t *testing.T) {
 		{"absent-old-just-below-the-first-number", Log, old, Shown{First: noted + 1}, EndedByAge},
 		{"absent-old-in-an-empty-store", Log, old, Shown{}, Unknown},
 		{"absent-young-in-an-empty-store", Log, published, Shown{}, Wrong},
+		{"copy-at-another-time", Mailboxes, digestOf(copyID, 2*hour), Shown{Standing: copied(native.SessionMailCopyKindMessage, copyID, copyBody)}, Right},
+		{"time-alone", Log, timed(hour), Shown{Standing: onLog("Other", "x", hour)}, Right},
+		{"time-alone-at-another-time", Log, timed(hour), Shown{Standing: at(hour - time.Millisecond)}, Wrong},
+		{"place", Log, placed(4*hour, hour), Shown{Start: at(4 * hour), Standing: at(hour), First: 1, Sum: stretch}, Right},
+		{"place-whose-start-has-another-time", Log, placed(4*hour, hour), Shown{Start: at(5 * hour), Standing: at(hour), First: 1, Sum: stretch}, Wrong},
+		{"place-with-another-time-at-its-number", Log, placed(4*hour, hour), Shown{Start: at(4 * hour), Standing: at(2 * hour), First: 1, Sum: stretch}, Wrong},
+		{"place-with-another-sum", Log, placed(4*hour, hour), Shown{Start: at(4 * hour), Standing: at(hour), First: 1, Sum: sumOf(2*hour, hour)}, Wrong},
+		{"place-that-is-its-own-start", Log, same, Shown{Start: at(hour), Standing: at(hour), First: 1}, Right},
+		{"place-that-is-its-own-start-at-another-time", Log, same, Shown{Start: at(2 * hour), Standing: at(2 * hour), First: 1}, Wrong},
+		{"place-from-0", Log, fromZero, Shown{Standing: at(hour), First: 1, Sum: stretch}, Right},
+		{"place-without-its-young-start", Log, placed(4*hour, hour), Shown{Standing: at(hour), First: noted - 1, Sum: stretch}, Wrong},
+		{"place-without-its-old-start", Log, placed(72*hour, hour), Shown{Standing: at(hour), First: noted - 1, Sum: stretch}, Right},
+		{"place-without-its-old-start-and-another-sum", Log, placed(72*hour, hour), Shown{Standing: at(hour), First: noted - 1, Sum: sumOf(2*hour, hour)}, Wrong},
+		{"place-whose-stretch-has-ended-in-part", Log, placed(73*hour, hour), Shown{Standing: at(hour), First: noted, Sum: sumOf(hour)}, EndedByAge},
+		{"place-that-has-ended", Log, placed(74*hour, 72*hour), Shown{First: noted + 1}, EndedByAge},
+		{"place-in-an-empty-store", Log, placed(74*hour, 72*hour), Shown{}, Unknown},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			c.shown.At = now
@@ -133,5 +167,32 @@ func TestJudge(t *testing.T) {
 				t.Fatalf("%s: the server shows %q, want %q", c.name, got, c.want)
 			}
 		})
+	}
+}
+
+func TestTheSumTellsEachMessageOfItsStretch(t *testing.T) {
+	const at = int64(1_767_225_600_123_000_000)
+	of := func(messages ...[2]int64) (sum Sum) {
+		for _, m := range messages {
+			sum = sum.With(uint64(m[0]), m[1])
+		}
+		return sum
+	}
+	stretch := of([2]int64{7, at}, [2]int64{8, at + 5e6})
+	if got := of().String(); got != "0000000000000000" {
+		t.Errorf("the sum of no message is %s", got)
+	}
+	if got := of([2]int64{7, at + 999_999}, [2]int64{8, at + 5e6}); got != stretch {
+		t.Errorf("a stored time with finer digits gives the sum %s, want %s", got, stretch)
+	}
+	for name, other := range map[string]Sum{
+		"a message less":          of([2]int64{7, at}),
+		"another time":            of([2]int64{7, at + 1e6}, [2]int64{8, at + 5e6}),
+		"another number":          of([2]int64{7, at}, [2]int64{9, at + 5e6}),
+		"its times the other way": of([2]int64{7, at + 5e6}, [2]int64{8, at}),
+	} {
+		if other == stretch {
+			t.Errorf("a stretch with %s has the same sum %s", name, other)
+		}
 	}
 }

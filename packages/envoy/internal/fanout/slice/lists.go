@@ -66,7 +66,7 @@ func (s *Start) lookAtRowLists(ctx context.Context, cfg Config, d Takeover, judg
 		case verdict == look.Sign:
 			slog.ErrorContext(ctx, "fanout: neither the records nor the log hold the list entry that a row names",
 				"slice", cfg.Slice, "session", session, "list", named.LogSeq, "write", named.WriteID, "stored_at", named.StoredAt)
-			return signAt(known, named.WriteID, nil), nil
+			return signOfList(known, named.WriteID), nil
 		case verdict == look.NoLoss:
 			m, err := look.NewStreamLeader(d.Log, bus.Stream).Get(ctx, named.LogSeq)
 			if err != nil {

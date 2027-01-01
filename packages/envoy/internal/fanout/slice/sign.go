@@ -3,8 +3,6 @@ package slice
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -479,30 +477,35 @@ func signOfPlace(at look.Place, log look.Bounds, m *route.Message) *native.Fanou
 	if known.Seq == 0 {
 		known.Seq, known.StoredAt = 1, cmp.Or(at.EmptyAt, log.At.UnixNano())
 	}
-	return signAt(known, "", m)
+	return signAt(known, digestOf(known, m))
 }
 
-func signAt(known look.Known, write string, m *route.Message) *native.FanoutSign {
-	sign := &native.FanoutSign{Store: known.LogID, Seq: known.Seq, WriteID: write, StoredAt: known.StoredAt}
-	if write == "" {
-		sign.PublicationDigest = digestAt(known, m)
-	}
+func signAt(known look.Known, digest string) *native.FanoutSign {
+	return &native.FanoutSign{Store: known.LogID, Seq: known.Seq, PublicationDigest: digest, StoredAt: millis(known.StoredAt)}
+}
+
+func signOfList(known look.Known, write string) *native.FanoutSign {
+	sign := signAt(known, "")
+	sign.WriteID = write
 	return sign
 }
 
-func digestAt(known look.Known, m *route.Message) string {
-	if m != nil && m.Seq == known.Seq {
-		var msgID string
-		if ids := m.Header[native.HeaderNatsMsgID]; len(ids) > 0 {
-			msgID = ids[0]
-		}
-		publication, _ := native.SourcePublicationID(msgID, known.LogID, known.Seq)
-		if digest, err := native.ComputePublicationDigest(native.StatedSender(m.Data), publication, m.Subject); err == nil {
-			return digest.String()
-		}
+func millis(at int64) uint64 { return uint64(at / 1e6) }
+
+func digestOf(known look.Known, m *route.Message) string {
+	if m == nil || m.Seq != known.Seq {
+		return ""
 	}
-	position := sha256.Sum256([]byte(native.PositionPublicationID(known.LogID, known.Seq).Text))
-	return hex.EncodeToString(position[:])
+	var msgID string
+	if ids := m.Header[native.HeaderNatsMsgID]; len(ids) > 0 {
+		msgID = ids[0]
+	}
+	publication, _ := native.SourcePublicationID(msgID, known.LogID, known.Seq)
+	digest, err := native.ComputePublicationDigest(native.StatedSender(m.Data), publication, m.Subject)
+	if err != nil {
+		return ""
+	}
+	return digest.String()
 }
 
 func bucketID(ctx context.Context, d Takeover) (string, error) {

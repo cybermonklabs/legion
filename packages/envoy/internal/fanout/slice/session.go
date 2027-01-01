@@ -146,7 +146,7 @@ func (s *session) take(r copywrite.Result) (raised bool) {
 		return raised
 	}
 	before := s.row.LogSeq
-	applyCopy(&s.row, r)
+	state.ApplyEntry(&s.row, entryOf(r))
 	if r.Gap.LastLostLogSeq > before || r.Header.LogSeq != 0 && r.Header.LogSeq == s.row.LogSeq {
 		s.source = r.Header.MessageID
 	}
@@ -315,7 +315,7 @@ type storedEntry struct {
 
 func (c *core) withSource(ctx context.Context, raw *nats.RawStreamMsg, r copywrite.Result) (storedEntry, error) {
 	entry := storedEntry{Result: c.sourceUnderPresent(r), named: namedBy(r, raw.Data, c.logID)}
-	floor, gaps, err := copywrite.Floor(raw, func(seq uint64) (*nats.RawStreamMsg, error) { return c.entries.at(ctx, seq) })
+	floor, gaps, err := c.entries.floor(ctx, raw)
 	entry.gaps = gaps
 	if err == nil && floor != nil && floor.Header.Kind == native.SessionLiveGap {
 		var below []copywrite.Result
