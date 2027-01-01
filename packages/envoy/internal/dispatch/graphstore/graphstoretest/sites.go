@@ -271,17 +271,14 @@ func StoreWriteCallSites() map[string]string {
 		"graphstore/lens_catalogue.go#AddLensKind": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 		// The one writer of an ask's answer state: asks.Settled.Queue states the answer on the ask's
 		// node, appended under the event it is given or held for the caller's, and then writes the
-		// row; the catch-up of a follow another build recorded states it on the node. What a transition
-		// held goes under its own event (Event.Append, above). The
+		// row. What a transition held goes under its own event (Event.Append, above). The
 		// settlement states the copies among a document's
 		// ask blocks as claims once its version is indexed, and beside them the readability of each
 		// ask whose block it read, as that ask node's `invalid` value, through the writer of that
 		// value (PlanInvalidReasons), and the retraction of each removed_by such a node holds
 		// (planRemovalRetractions).
-		// The decisions step's catch-up drives Settle, under the ask's owner lock and then its row.
-		"asks/followers.go#CatchUpFollower":         "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
 		"asks/invalid.go#PlanInvalidReasons":        "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
-		"asks/settle.go#Queue":                      "docs#TestTheCatchUpTakesTheAsksOwnerRowBeforeItsRow",
+		"asks/settle.go#Queue":                      "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
 		"docs/ask_blocks.go#claimCopies":            "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
 		"docs/ask_blocks.go#planRemovalRetractions": "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
 		"outbox/late_copies.go#nameSessions":        "graphstore#TestEveryStoreWriteTakesOneLockOrder",

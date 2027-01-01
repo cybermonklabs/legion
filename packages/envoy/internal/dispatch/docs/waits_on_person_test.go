@@ -304,7 +304,7 @@ func TestTheRestoreLeavesAnIssueUnappliedWhenItsBlockBuiltFromARowAloneHasNoType
 	step.UseDocuments(issue.service)
 	pass, err := step.RestoreAndConvert(t.Context(), "DOC", false, false)
 	if err != nil || len(pass.Done) != 0 || len(pass.Failed) != 1 || pass.Failed[0].Issue != "DOC-1" || !strings.Contains(pass.Failed[0].Err.Error(), "unresolved") {
-		t.Fatalf("the third phase answered %v, did %+v and failed %+v, want DOC-1 failed on the unresolved type of its block", err, pass.Done, pass.Failed)
+		t.Fatalf("the second phase answered %v, did %+v and failed %+v, want DOC-1 failed on the unresolved type of its block", err, pass.Done, pass.Failed)
 	}
 	if after := specVersions(t, issue.database, issue.spec); after != before {
 		t.Errorf("the spec has %d versions after the refused restore, want the %d it had", after, before)

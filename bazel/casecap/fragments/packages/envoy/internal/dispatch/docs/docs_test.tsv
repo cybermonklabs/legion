@@ -17,7 +17,7 @@
 ["TestABlockPathReadThatCannotWaitFailsFastOnAFailedRoom"]	300
 ["TestABlockReferenceBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocument"]	300
 ["TestABlockThatFailsTheStrictReadKeepsOnlyWhatItsAsksNodeHolds"]	300
-["TestABootWaitsForNoPassOfTheThirdPhase"]	300
+["TestABootWaitsForNoPassOfTheSecondPhase"]	300
 ["TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow"]	300
 ["TestABrowserAppendFromARoomBehindTheHeadIsStoredAndTheRoomNeverFails"]	300
 ["TestABrowserAppendLandsWhileACompactionIsInsideItsFold"]	300
@@ -54,9 +54,7 @@
 ["TestACatchUpForADocumentWithNoRoomHereDoesNothing"]	300
 ["TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing"]	300
 ["TestACatchUpInsideThisProcessesOwnCommitWindowClosesNothing"]	300
-["TestACatchUpPassNeverReadsAgainAnEventAPassBeforeItRead"]	300
 ["TestACatchUpSkipsTheRowsItsInstanceHolds"]	300
-["TestACatchUpWhoseApplyFailsOnTheFinalPassIsAppliedOnTheNextTick"]	300
 ["TestAChangeOfACheckMarkAloneDoesNotJudgeTheChecksCICheckAgain"]	300
 ["TestAClonedForkAndItsRoomAreIndependent"]	300
 ["TestACloseForADeleteClosesTheRoomOfADocumentStillDeleted"]	300
@@ -264,7 +262,7 @@
 ["TestAPageUpdateThatOnlyBreaksACountOrOrderRuleApplies"]	300
 ["TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites"]	300
 ["TestAPassLeavesAnIssueADocumentOfWhichOwesItsBlockIndexForALaterPass"]	300
-["TestAPassOfTheThirdPhaseStopsWhereAProcessOfAnotherBuildGoesLiveDuringIt"]	300
+["TestAPassOfTheSecondPhaseStopsWhereAProcessOfAnotherBuildGoesLiveDuringIt"]	300
 ["TestAPassReadsTheOwedRowsAPageAtATime"]	300
 ["TestAPeerUpdateThatChangesTheRoomAndParksKeepsBothAcrossARestart"]	300
 ["TestAPendingClearThatFindsTheRowGoneLeavesTheKeptEditor"]	300
@@ -500,7 +498,6 @@
 ["TestATargetsChangeReachesStoredPointersAtOnce"]	300
 ["TestATextReadOfAVersionAnEarlierRendererWroteUnderTheSameStampAnswersOneText"]	300
 ["TestATickLocksNoOwnerOfACommentThatNamesANode"]	300
-["TestATickRunsNoRestoreAfterACatchUpThatFailed"]	300
 ["TestATokenConnectionIsReadAsTheSessionItIs"]	300
 ["TestATokenIsAnsweredFromItsAdmissionAfterTheDocumentIsRemoved"]	300
 ["TestATokenIsAnsweredFromItsAdmissionInARoomThatDroppedARefusedUpdate"]	300
@@ -523,6 +520,7 @@
 ["TestAVersionHoldingARepeatedBlockIDCarriesNothing"]	300
 ["TestAVersionNamesNoEditorWhoseTextItDoesNotHold"]	300
 ["TestAVersionNumberedAfterTheRetirementButDatedBeforeItIsOwed"]	300
+["TestAVersionShowsTheAnswerOfItsAsksNodeAndTheRowsWhereTheRowNamesNone"]	300
 ["TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore"]	300
 ["TestAVersionThePreviousReleaseWritesBeforeTheNextBuildStartsReachesTheStore"]	300
 ["TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore"]	300
@@ -533,7 +531,6 @@
 ["TestAVersionWithCarriageReturnsReadsItsBlocksAsItsLineFeedCopy"]	300
 ["TestAVersionWithCarriageReturnsReadsItsTextAsItsLineFeedCopy"]	300
 ["TestAVersionWritesChangedAnchorsInRoundTripsThatDoNotGrowWithTheirCount"]	300
-["TestAVersionWrittenBeforeTheCatchUpKeepsTheAnswerTheReleaseBeforeWroteIntoTheRow"]	300
 ["TestAVersionWrittenOnAFleetOfOneBuildHoldsNoneOfTheEightOnABlockWithNoAskRowThatIsNoCopy"]	300
 ["TestAVersionedAuthorIsNotCreditedAgainAfterACrashRestart"]	300
 ["TestAVersionedAuthorIsNotCreditedAgainAfterAReopen"]	300
@@ -1306,9 +1303,6 @@
 ["TestTheBlockIndexTickReportsTheBacklogAndTheAgeOfItsOldestDocument"]	300
 ["TestTheBlockParentCensusReachesZeroAfterTheBackfill"]	300
 ["TestTheBootstrapQueueRestoresTextStoredBeforeTheReleaseAndClearsTheLiveRowToo"]	300
-["TestTheCatchUpOfARollForwardAfterARollbackStatesWhatTheReleaseBeforeWroteInBetween"]	300
-["TestTheCatchUpStatesAWriteCommittedBetweenItsReadAndItsLock"]	300
-["TestTheCatchUpTakesTheAsksOwnerRowBeforeItsRow"]	300
 ["TestTheCensusExcusesNoDifferenceOfARetiredDocumentThatHoldsDebtMarks"]	300
 ["TestTheCensusHoldsTheShapedTieOfAnAskWhoseBlockIsPastTheBound"]	300
 ["TestTheCensusReadsAReadingInACopyUnderTheCopyOnceTheRestoreRenamedItsSource"]	300
@@ -1394,7 +1388,6 @@
 ["TestTheRecheckAfterAListenClosesTheRoomOfARetiredDocument"]	300
 ["TestTheReconciliationIndexesTheSamePointersAsTheVersionWrite"]	300
 ["TestTheReconciliationWritesNothingForADocumentRetiredBetweenItsReadAndItsRecord"]	300
-["TestTheReleaseBeforesAnswerReachesTheNodeAfterARollBackAndAnotherRollForward"]	300
 ["TestTheRestoreAddsADecisionsPartToASpecThatHoldsNone"]	300
 ["TestTheRestoreAndTheConversionCarryAnApprovalForTheStepsOwnWriteAlone"]	300
 ["TestTheRestoreDeclinesAnAnsweredAskAPersonDeletedFromTheDecisionsDocumentSinceItWasRead"]	300

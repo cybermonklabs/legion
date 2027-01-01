@@ -1633,7 +1633,7 @@ func TestConversationKeepsWhenAnAnswerWasFirstGivenWhileItChanges(t *testing.T) 
 
 	reopen := asks.Reopened()
 	reopen.Who, reopen.At = model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC()
-	apitest.SettleAskAsTheCatchUp(t, c.database, ask.ID, reopen)
+	apitest.SettleAskAtOnce(t, c.database, ask.ID, reopen)
 	if reopened := nodes()[ask.ID]; reopened.Answer != nil {
 		t.Fatalf("the ask opened again carries an answer %+v", reopened.Answer)
 	}

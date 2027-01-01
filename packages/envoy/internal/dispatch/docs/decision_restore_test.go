@@ -237,10 +237,10 @@ func (issue *restoreIssue) run(convert bool) DecisionIssue {
 	pass, err := step.RestoreAndConvert(context.Background(), "DOC", convert, false)
 	done, failed := pass.Done, pass.Failed
 	if err != nil || len(failed) > 0 {
-		t.Fatalf("the third phase answered %v with failures %+v", err, failed)
+		t.Fatalf("the second phase answered %v with failures %+v", err, failed)
 	}
 	if len(done) != 1 || done[0].Issue != "DOC-1" {
-		t.Fatalf("the third phase touched %+v, want DOC-1 alone", done)
+		t.Fatalf("the second phase touched %+v, want DOC-1 alone", done)
 	}
 	return done[0]
 }
@@ -1208,7 +1208,7 @@ func (issue *restoreIssue) restoreWith(work []graphcensus.RestoreWork, convert b
 		service: step, schema: pmdoc.ServedSchema(), work: work, byIssue: map[string][]graphcensus.RestoreWork{"DOC-1": work},
 	}, convert, false)
 	if err != nil {
-		t.Fatalf("the third phase on DOC-1 answered %v", err)
+		t.Fatalf("the second phase on DOC-1 answered %v", err)
 	}
 	return result
 }

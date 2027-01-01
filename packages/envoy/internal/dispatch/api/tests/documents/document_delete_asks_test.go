@@ -69,7 +69,7 @@ func withdrawByHand(t *testing.T, database *store.Store, askID, issue string) {
 	}
 	change := asks.Recorded(asks.StateResolved, nil, &resolution)
 	change.Who, change.At, change.Event = resolution.Actor, resolution.At, graphstore.NoEvent
-	apitest.SettleAskAsTheCatchUp(t, database, askID, change)
+	apitest.SettleAskAtOnce(t, database, askID, change)
 }
 
 func TestAnAnswerToAnAskOfADeletedDocumentIsRefused(t *testing.T) {

@@ -202,7 +202,7 @@ func (w *AsOfWorld) SeedAnsweredThenResolved(t *testing.T, handler http.Handler,
 	apitest.AppendAskEventAsAnEarlierRelease(t, database, w.Parent, "ask.resolved", payload)
 	change := asks.Recorded(asks.StateResolved, nil, &resolution)
 	change.Who, change.At, change.Event = resolution.Actor, resolution.At, graphstore.NoEvent
-	apitest.SettleAskAsTheCatchUp(t, database, w.resolved, change)
+	apitest.SettleAskAtOnce(t, database, w.resolved, change)
 }
 
 func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, database *store.Store, handler http.Handler) {

@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,11 +31,80 @@ import (
 
 const catchUpCommit = "1150115011501150115011501150115011501150"
 
-const catchUpFixCommit = "5570557055705570557055705570557055705570"
-
 var catchUpAlice = model.Actor{Kind: "user", ID: "alice"}
 
-const catchUpSession = "session-catch-up-follower"
+func openIssueAsk(t *testing.T, database *store.Store, issue string, new asks.New) string {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the ask of %s: %v", issue, err)
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := queueWrites(ctx, tx)
+	lock, err := store.HoldOwner(ctx, tx, store.IssueOwner(issue))
+	if err != nil {
+		t.Fatalf("take issue %s's owner lock: %v", issue, err)
+	}
+	new.IssueKey = &issue
+	ask, opened, err := asks.Open(joined, ledger.Asks, lock, new)
+	if err != nil {
+		t.Fatalf("open the ask of %s: %v", issue, err)
+	}
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		return opened.Append(b, events.NewBroker(), func(model.Event) {})
+	}); err != nil {
+		t.Fatalf("queue the event of the ask of %s: %v", issue, err)
+	}
+	if err := ledger.Commit(joined); err != nil {
+		t.Fatalf("commit the ask of %s: %v", issue, err)
+	}
+	return ask.ID
+}
+
+func asThePreviousBuild(t *testing.T, database *store.Store, issue string, write func(ctx context.Context, tx pgx.Tx) (model.Event, error)) int64 {
+	t.Helper()
+	facts.LetRowsDiffer(t, database.Pool)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the previous build's write: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
+		t.Fatalf("take issue %s's owner lock: %v", issue, err)
+	}
+	event, err := write(ctx, tx)
+	if err != nil {
+		t.Fatalf("write as the previous build: %v", err)
+	}
+	event.IssueKey = &issue
+	appended, err := events.NewBroker().Append(ctx, tx, event)
+	if err != nil {
+		t.Fatalf("append the previous build's %s: %v", event.Type, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the previous build's write: %v", err)
+	}
+	return appended.ID
+}
+
+func answerAsThePreviousBuild(t *testing.T, database *store.Store, issue, ask, selected string) {
+	t.Helper()
+	asThePreviousBuild(t, database, issue, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
+		answer, err := json.Marshal(model.AskAnswer{User: catchUpAlice.ID, Selected: []string{selected}, At: time.Now().UTC()})
+		if err != nil {
+			return model.Event{}, err
+		}
+		if _, err := tx.Exec(ctx, `update asks set state = 'answered', answer = $2 where id = $1::uuid`, ask, answer); err != nil {
+			return model.Event{}, err
+		}
+		answered, err := asks.Scan(tx.QueryRow(ctx, `select `+asks.Columns+` from asks a where a.id = $1::uuid`, ask))
+		return model.Event{Type: "ask.answered", Actor: catchUpAlice, Payload: model.AskAnsweredEventPayload{
+			AskEventPayload: model.NewAskEventPayload(answered.Wire(), model.ReferenceChanges{}, ""),
+		}}, err
+	})
+}
 
 func seedUnmarkedAsk(t *testing.T, database *store.Store, project string) (string, string) {
 	t.Helper()
@@ -175,6 +246,7 @@ func TestATickGivesEachConnectionBackAsNew(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			database := storetest.Open(t)
+			seedUnmarkedAsk(t, database, "OWED")
 			if held {
 				holder, err := database.Pool.Begin(ctx)
 				if err != nil {
@@ -200,6 +272,7 @@ func TestATickGivesEachConnectionBackAsNew(t *testing.T) {
 //nolint:paralleltest // it installs the process's lock timers (advisorystore.Instrument), which every registry take of the test binary reaches.
 func TestATickEndsItsLocksHoldOnTheConnectionItGivesBack(t *testing.T) {
 	database := storetest.Open(t)
+	seedUnmarkedAsk(t, database, "OWED")
 	ticking := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 3, 0, 0
 	})
@@ -217,6 +290,37 @@ func TestATickEndsItsLocksHoldOnTheConnectionItGivesBack(t *testing.T) {
 	}
 }
 
+func TestATickWithNothingOwedTakesNoLockAlsoBesideAnotherBuild(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	sent := &storetest.StatementRecorder{}
+	step := NewDecisionStep(storetest.TracedStore(t, database, sent), catchUpCommit, nil)
+	lockTriesAfterATick := func(fleet string) int {
+		t.Helper()
+		if err := step.Tick(t.Context()); err != nil {
+			t.Fatalf("tick %s: %v", fleet, err)
+		}
+		tries := 0
+		for _, statement := range sent.Statements() {
+			if strings.Contains(statement, "pg_try_advisory_lock(") {
+				tries++
+			}
+		}
+		return tries
+	}
+	if tries := lockTriesAfterATick("for the first time, on a fleet of this build"); tries != 0 {
+		t.Errorf("the first tick tried the step's lock %d times with nothing owed, want it to end after its probes", tries)
+	}
+	registerTheReleaseBefore(t, database)
+	if tries := lockTriesAfterATick("beside a process of another build"); tries != 0 {
+		t.Errorf("a tick beside another build tried the step's lock %d times with nothing owed, want it to end after its probes", tries)
+	}
+	ask, _ := seedUnmarkedAsk(t, database, "OWED")
+	if tries := lockTriesAfterATick("once the other build wrote an ask with no node"); tries == 0 || !askNodeStands(t, database, ask) {
+		t.Fatalf("control: the tick over an owed ask tried the step's lock %d times and wrote its node %t, want both", tries, askNodeStands(t, database, ask))
+	}
+}
+
 func specVersions(t *testing.T, database *store.Store, document string) int {
 	t.Helper()
 	var count int
@@ -226,45 +330,7 @@ func specVersions(t *testing.T, database *store.Store, document string) int {
 	return count
 }
 
-func TestATickRunsNoRestoreAfterACatchUpThatFailed(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	issue := newRestoreIssue(t, "# Spec\n\n:::ask{#q-tick urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
-	issue.answer(issue.spec, "q-tick", "The base release.")
-	issue.replace(issue.spec, "# Spec\n\nThe corpus.\n")
-	caught, other := seedCatchUpAsk(t, issue.database, "CATCH")
-	answered := answerAsThePreviousBuild(t, issue.database, other, caught, "Ship")
-	if _, err := issue.database.Pool.Exec(ctx, failFirstAskWrite); err != nil {
-		t.Fatalf("install the trigger that fails the first write of an asks row: %v", err)
-	}
-	before := specVersions(t, issue.database, issue.spec)
-	step := NewDecisionStep(issue.database, catchUpCommit, nil)
-	step.UseDocuments(issue.service)
-
-	if err := step.Tick(ctx); err != nil {
-		t.Fatalf("run the tick whose catch-up fails: %v", err)
-	}
-	if _, event := newestAnswerState(t, issue.database, caught); event == answered {
-		t.Fatalf("the first tick's catch-up stated the previous build's ask.answered %d, want its write to have failed", answered)
-	}
-	if owed := step.Owed(); owed == nil || owed.AnswersLeftSpec != 1 {
-		t.Fatalf("the step's count reads %+v, want the spec's answer that left it owed", owed)
-	}
-	if got := specVersions(t, issue.database, issue.spec); got != before {
-		t.Fatalf("the tick whose catch-up failed wrote the spec %d versions, want none: no restore after a failed catch-up", got-before)
-	}
-	if err := step.Tick(ctx); err != nil {
-		t.Fatalf("run the tick after the failed catch-up: %v", err)
-	}
-	if state, event := newestAnswerState(t, issue.database, caught); state != asks.StateAnswered || event != answered {
-		t.Fatalf("the next tick's catch-up left answer_state %q under event %d, want answered under the previous build's ask.answered %d", state, event, answered)
-	}
-	if spec := issue.latest(issue.spec); !strings.Contains(spec, "#q-tick urgency=") {
-		t.Fatalf("the tick after a catch-up that went through restored no ask:\n%s", spec)
-	}
-}
-
-func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
+func TestABootWaitsForNoPassOfTheSecondPhase(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	issue := newRestoreIssue(t, "# Spec\n\n:::ask{#q-boot urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
@@ -274,7 +340,7 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 		t.Fatalf("state the issue and its spec on their nodes: %v", err)
 	}
 	if owed, err := graphcensus.ObjectsOwed(ctx, issue.database); err != nil || owed {
-		t.Fatalf("phase 1 owes a row %t (%v) after it ran, want none, so the pass the tick waits in on the issue is phase 3's", owed, err)
+		t.Fatalf("phase 1 owes a row %t (%v) after it ran, want none, so the pass the tick waits in on the issue is phase 2's", owed, err)
 	}
 	holder, err := issue.database.Pool.Begin(ctx)
 	if err != nil {
@@ -299,9 +365,9 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 	defer cancel()
 	started := time.Now()
 	if err := booting.Boot(bootCtx); err != nil {
-		t.Fatalf("a boot while a pass of phase 3 waits answered %v after %s, want it to wait for no part of that pass", err, time.Since(started))
+		t.Fatalf("a boot while a pass of phase 2 waits answered %v after %s, want it to wait for no part of that pass", err, time.Since(started))
 	}
-	t.Logf("the boot answered in %s while the pass of phase 3 waited on the issue", time.Since(started))
+	t.Logf("the boot answered in %s while the pass of phase 2 waited on the issue", time.Since(started))
 	if !askNodeStands(t, issue.database, owedAsk) {
 		t.Fatal("the boot answered with no node for the release before's ask, want its phase 1 to have written it")
 	}
@@ -402,13 +468,6 @@ func registerTheReleaseBefore(t *testing.T, database *store.Store) string {
 	return instance
 }
 
-func leaveTheFleet(t *testing.T, database *store.Store, instance string) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `delete from server_processes where instance = $1::uuid`, instance); err != nil {
-		t.Fatalf("take process %s out of the fleet: %v", instance, err)
-	}
-}
-
 type joiningBuild struct {
 	t        *testing.T
 	database *store.Store
@@ -491,7 +550,7 @@ func TestAFailedTakeOfTheDecisionStepsLockClosesItsSession(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAPassOfTheThirdPhaseStopsWhereAProcessOfAnotherBuildGoesLiveDuringIt(t *testing.T) {
+func TestAPassOfTheSecondPhaseStopsWhereAProcessOfAnotherBuildGoesLiveDuringIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const section = "# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database.\n"
@@ -538,64 +597,6 @@ func TestAPassOfTheThirdPhaseStopsWhereAProcessOfAnotherBuildGoesLiveDuringIt(t 
 	}
 	if !readRetired(t, database, secondDecisions) {
 		t.Errorf("DOC-2's decisions document stands after the later pass converted it, want it retired")
-	}
-}
-
-func announceBuild(t *testing.T, database *store.Store, commit string) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `insert into server_build_announcements (commit) values ($1)`, commit); err != nil {
-		t.Fatalf("announce %s: %v", commit, err)
-	}
-}
-
-func TestTheReleaseBeforesAnswerReachesTheNodeAfterARollBackAndAnotherRollForward(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	const head = "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n"
-	issue := newRestoreIssue(t, head+"\n:::ask{#q-roll urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
-	database := issue.database
-	ask := blockAskOn(t, issue.service, issue.spec, "q-roll").ID
-	if !askMarked(t, database, ask) {
-		t.Fatalf("ask %s names no node, want this build to have marked it as it opened it", ask)
-	}
-	announceBuild(t, database, "the-release-before")
-	announceBuild(t, database, catchUpCommit)
-	first := NewDecisionStep(database, catchUpCommit, nil)
-	first.UseDocuments(issue.service)
-	if err := first.Tick(ctx); err != nil {
-		t.Fatalf("tick on a fleet of this build: %v", err)
-	}
-	instance := registerTheReleaseBefore(t, database)
-	if err := first.Tick(ctx); err != nil {
-		t.Fatalf("tick once the release before is live: %v", err)
-	}
-	answered := answerAsThePreviousBuild(t, database, issue.key, ask, "The base release")
-	issue.replace(issue.spec, head)
-	announceBuild(t, database, "the-release-before")
-	leaveTheFleet(t, database, instance)
-	announceBuild(t, database, catchUpCommit)
-
-	second := NewDecisionStep(database, catchUpCommit, nil)
-	second.UseDocuments(issue.service)
-	for ticks := 1; ; ticks++ {
-		if err := second.Tick(ctx); err != nil {
-			t.Fatalf("tick %d of the process of the roll forward: %v", ticks, err)
-		}
-		if owed := second.Owed(); owed != nil && owed.Total == 0 && strings.Contains(issue.latest(issue.spec), "#q-roll urgency=") {
-			t.Logf("the process of the roll forward owed nothing after %d ticks", ticks)
-			break
-		}
-		if ticks == 5 {
-			state, event := newestAnswerState(t, database, ask)
-			t.Fatalf("after %d ticks the step owes %+v, the ask's node holds answer_state %q under event %d, and the spec reads:\n%s\nwant the release before's ask.answered %d stated, the ask restored and nothing owed",
-				ticks, second.Owed(), state, event, issue.latest(issue.spec), answered)
-		}
-	}
-	if state, event := newestAnswerState(t, database, ask); state != asks.StateAnswered || event != answered {
-		t.Errorf("the ask's node holds answer_state %q under event %d, want answered under the release before's ask.answered %d", state, event, answered)
-	}
-	if total := second.OwedTotal(); total == nil || *total != 0 {
-		t.Errorf("decisions_step_owed reads %v, want 0", total)
 	}
 }
 

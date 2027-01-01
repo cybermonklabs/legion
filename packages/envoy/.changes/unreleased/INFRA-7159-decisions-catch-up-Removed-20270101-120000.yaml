@@ -1,0 +1,12 @@
+kind: Removed
+body: |-
+  The decisions step of Dispatch no longer looks for the answers and follows that a server of an older release wrote to the tables of asks alone, and not to the asks' nodes.
+  It looked for them at each start of a server process, on each tick beside a server of another build, and in `envoy-dispatch restore-answered-asks` and `envoy-dispatch convert-decisions`.
+  Each time it read every event since the last start of such an older server, which takes longer as the event log grows.
+
+  A new version of a document now shows the answer that the ask's node holds, also where the ask's row holds another one.
+
+  Do not run such an older release on the same database again: no step writes to the nodes what it writes to the tables.
+time: 2027-01-01T12:00:00Z
+custom:
+  Issue: INFRA-7159

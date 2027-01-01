@@ -340,23 +340,13 @@ func (s *Service) textAsks(ctx context.Context, artifactID string, tree *pmdoc.N
 	return entries, nil
 }
 
-type askNodeAnswer struct {
-	asks.NodeAnswer
-	// kept for one release: catch-up
-	planned bool
-}
-
-func askNodeAnswers(ctx context.Context, tx pgx.Tx, ids []string) (map[string]askNodeAnswer, error) {
+func askNodeAnswers(ctx context.Context, tx pgx.Tx, ids []string) (map[string]asks.NodeAnswer, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	held, err := asks.NodeAnswersUnchecked(ctx, tx, ids)
+	answers, err := asks.NodeAnswersUnchecked(ctx, tx, ids)
 	if err != nil {
 		return nil, err
-	}
-	answers := make(map[string]askNodeAnswer, len(held))
-	for id, answer := range held {
-		answers[id] = askNodeAnswer{NodeAnswer: answer}
 	}
 	unsent := unsentAsks(ctx, tx)
 	for _, id := range ids {
@@ -367,10 +357,8 @@ func askNodeAnswers(ctx context.Context, tx pgx.Tx, ids []string) (map[string]as
 	return answers, nil
 }
 
-func plannedAskNodeAnswer(ask asks.Ask) askNodeAnswer {
-	held := askNodeAnswer{NodeAnswer: asks.NodeAnswer{Named: true, State: ask.State}}
-	// kept for one release: catch-up
-	held.planned = true
+func plannedAskNodeAnswer(ask asks.Ask) asks.NodeAnswer {
+	held := asks.NodeAnswer{Named: true, State: ask.State}
 	if answer := ask.Answer; answer != nil {
 		at := answer.At
 		held.AnsweredBy = asks.AnswererOf(*answer)

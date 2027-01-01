@@ -14,7 +14,7 @@ import (
 )
 
 // kept for one release: decisions-step
-var ErrAnotherBuildLive = errors.New("docs: a process of another build is live, so the decisions step's third phase waits")
+var ErrAnotherBuildLive = errors.New("docs: a process of another build is live, so the decisions step's second phase waits")
 
 // kept for one release: decisions-step
 type DecisionIssueFailure struct {
@@ -39,7 +39,7 @@ type DecisionPass struct {
 func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, convert, dryRun bool) (DecisionPass, error) {
 	var pass DecisionPass
 	if s.documents == nil {
-		return pass, errors.New("docs: the decisions step's third phase has no document service to write through")
+		return pass, errors.New("docs: the decisions step's second phase has no document service to write through")
 	}
 	other, err := s.anotherBuildLive(ctx, s.database.Pool)
 	if err != nil {
@@ -99,7 +99,7 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 		}
 		result, err := s.restoreIssueSnapshot(ctx, issue, &snapshot, convert, dryRun)
 		if errors.Is(err, ErrAnotherBuildLive) {
-			s.log().Info("dispatch: decisions step stopped its third phase: a process of another build went live during the pass",
+			s.log().Info("dispatch: decisions step stopped its second phase: a process of another build went live during the pass",
 				"issue", issue, "touched", len(pass.Done), "dry_run", dryRun)
 			return pass, err
 		}
@@ -266,14 +266,6 @@ func (s *DecisionStep) RunByHand(ctx context.Context, project string, convert, d
 	if owed {
 		if err := s.backfill(ctx); err != nil {
 			return DecisionPass{}, err
-		}
-	}
-	// kept for one release: catch-up
-	if !dryRun {
-		if failed, err := s.catchUp(ctx); err != nil {
-			return DecisionPass{}, err
-		} else if failed {
-			return DecisionPass{}, errors.New("docs: the decisions step's catch-up failed on an ask; run the command again")
 		}
 	}
 	if _, err := conn.takeRestoreLock(ctx, true); err != nil {

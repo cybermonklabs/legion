@@ -497,14 +497,14 @@ var (
 	}
 	DecisionStep = Row{
 		Name: "decision-step", Key: single(literal(DecisionStepKey)), Modes: Exclusive | Tried, Scopes: Session, Extent: Deployment,
-		Guards:     "Phases one and two of the decisions data migration.",
-		Why:        "Only one process runs those phases at a time, and phase one must finish before any booting process serves.",
+		Guards:     "Phase one of the decisions data migration.",
+		Why:        "Only one process runs that phase at a time, and it must finish before any booting process serves.",
 		Statements: []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, unlockSQL: decisionStepUnlock,
 	}
 	DecisionRestore = Row{
 		Name: "decision-restore", Key: single(literal(DecisionRestoreKey)), Modes: Exclusive | Tried, Scopes: Session, Extent: Deployment,
-		Guards:        "Phase three of the decisions data migration: the restore of answered asks to their specs and the conversion of decisions documents (docs.DecisionStep.RestoreAndConvert).",
-		Why:           "Only one process runs phase three at a time. It holds this key and never decision-step, which it releases first, so a booting process that waits for decision-step while phase one owes a row never waits behind phase three.",
+		Guards:        "Phase two of the decisions data migration: the restore of answered asks to their specs and the conversion of decisions documents (docs.DecisionStep.RestoreAndConvert).",
+		Why:           "Only one process runs phase two at a time. It holds this key and never decision-step, which it releases first, so a booting process that waits for decision-step while phase one owes a row never waits behind phase two.",
 		KeyCapturedAt: "e8ab7618",
 		Statements:    []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, unlockSQL: decisionStepUnlock,
 	}

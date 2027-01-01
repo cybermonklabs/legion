@@ -17,14 +17,9 @@ import (
 
 func TestTheDecisionsStepsWritersTakeTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	for _, path := range []func(t *testing.T) (*docsWriterRig, docsWriter){conversionPath, followCatchUpPath} {
-		rig, writer := path(t)
-		t.Run(writer.name, func(t *testing.T) {
-			requireTheDocsOrderAdmits(t, writer)
-			requireEachDocsStepIsWaitedAtInTurn(t, ctx, rig, writer)
-		})
-	}
+	rig, writer := conversionPath(t)
+	requireTheDocsOrderAdmits(t, writer)
+	requireEachDocsStepIsWaitedAtInTurn(t, context.Background(), rig, writer)
 }
 
 func issueOwnerStep(issue *string) docsStep {
@@ -260,10 +255,10 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 					pass, err := step.RestoreAndConvert(ctx, project, true, false)
 					done, failed := pass.Done, pass.Failed
 					if err != nil || len(failed) > 0 {
-						return fmt.Errorf("the third phase answered %v with failures %+v", err, failed)
+						return fmt.Errorf("the second phase answered %v with failures %+v", err, failed)
 					}
 					if len(done) != 1 || done[0].Issue != converted || done[0].Decisions != 1 || !done[0].Retired {
-						return fmt.Errorf("the third phase did %+v, want %s's section a decision and its decisions document retired", done, converted)
+						return fmt.Errorf("the second phase did %+v, want %s's section a decision and its decisions document retired", done, converted)
 					}
 					var gone bool
 					if err := r.database.Pool.QueryRow(ctx, `select exists (select 1 from artifact_retirements where artifact_id = $1)`, retired).Scan(&gone); err != nil || !gone {
@@ -314,74 +309,4 @@ func (r *docsWriterRig) issueDocument(t *testing.T, ctx context.Context, issue, 
 	}
 	settleCurrentGeneration(t, r.service, id)
 	return id
-}
-
-func followCatchUpPath(t *testing.T) (*docsWriterRig, docsWriter) {
-	r := decisionStepRig(t)
-	var issue, ask string
-	return r, docsWriter{
-		name: "CatchUpFollower",
-		steps: []docsStep{
-			issueOwnerStep(&issue),
-			{
-				name: "the ask's row", order: docsProjectionStep,
-				hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, _ docsRun) {
-					holdDocsRow(t, ctx, holder, `select 1 from asks where id = $1::uuid for update`, ask)
-				},
-				at:    "select node_kind is not null, coalesce(issue_key, ''), coalesce(artifact_id::text, '') from asks",
-				takes: []docsTableLock{{"asks", docsRowShareMode}},
-			},
-			{
-				name: "the follower row", order: docsProjectionStep,
-				hold: holdDocsTableWrites(r, "ask_followers"), at: "update ask_followers f set node_kind",
-				takes: []docsTableLock{{"ask_followers", docsRowExclusiveMode}},
-			},
-			{
-				name: "the session's node", order: docsNodeStep,
-				hold: holdDocsTableWrites(r, "graph_nodes"), at: docsNodeStatement,
-				takes: []docsTableLock{{"graph_nodes", docsRowExclusiveMode}},
-			},
-			{
-				name: "the followed_by", order: docsTupleStep,
-				hold: holdDocsTableWrites(r, "graph_tuples"), at: docsTupleStatement,
-				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
-			},
-		},
-		ready: func(t *testing.T, ctx context.Context) docsRun {
-			r.named++
-			ask, issue = seedCatchUpAsk(t, r.database, fmt.Sprintf("CATCH%d", r.named))
-			session := r.fresh("lock-steps-follower")
-			followed := asThePreviousBuild(t, r.database, issue, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
-				if _, err := tx.Exec(ctx, `insert into ask_followers (ask_id, session_id) values ($1::uuid, $2)`, ask, session); err != nil {
-					return model.Event{}, err
-				}
-				return model.Event{Type: "ask.follower_added", Actor: catchUpAlice, Payload: model.AskFollowerEventPayload{
-					AskID: ask, SessionID: session, By: catchUpAlice,
-				}}, nil
-			})
-			caughtUp := ask
-			return docsRun{write: func() error {
-				failed, err := NewDecisionStep(r.database, catchUpCommit, nil).catchUp(ctx)
-				if err != nil || failed {
-					return fmt.Errorf("the catch-up answered failed=%v: %v", failed, err)
-				}
-				var marked bool
-				var cause int64
-				if err := r.database.Pool.QueryRow(ctx, `
-					select f.node_kind is not null, coalesce((
-						select t.source_event from graph_tuples t
-						where t.from_kind = $3 and t.from_id = $1::uuid::text and t.kind = $4 and t.to_id = $2 and t.asserted
-						order by t.seq desc limit 1), 0)
-					from ask_followers f where f.ask_id = $1::uuid and f.session_id = $2
-				`, caughtUp, session, graphstore.KindAsk, graphstore.TupleFollowedBy).Scan(&marked, &cause); err != nil {
-					return fmt.Errorf("read the caught-up follow of %s: %w", session, err)
-				}
-				if !marked || cause != followed {
-					return fmt.Errorf("the follow of %s reads marked %v, its followed_by caused by %d, want it marked and caused by the follow's event %d",
-						session, marked, cause, followed)
-				}
-				return nil
-			}}
-		},
-	}
 }

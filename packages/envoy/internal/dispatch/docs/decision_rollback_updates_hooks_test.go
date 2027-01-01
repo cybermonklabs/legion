@@ -47,7 +47,7 @@ func TestARetiredDecisionsDocumentOwedAgainWithItsBlockIndexOwedIsRestored(t *te
 			step.UseDocuments(issue.service)
 			result, err := step.RestoreAndConvert(ctx, "DOC", true, false)
 			if err != nil || len(result.Failed) > 0 {
-				t.Fatalf("pass %d of the third phase answered %v with failures %+v", pass, err, result.Failed)
+				t.Fatalf("pass %d of the second phase answered %v with failures %+v", pass, err, result.Failed)
 			}
 			for _, done := range result.Done {
 				if done.Issue != issue.key {
@@ -166,7 +166,7 @@ func TestARetiredDecisionsDocumentOwedAgainWithItsBlockIndexOwedIsRestored(t *te
 		step.UseDocuments(issue.service)
 		result, err := step.RestoreAndConvert(ctx, "DOC", true, false)
 		if err != nil {
-			t.Fatalf("the third phase answered %v", err)
+			t.Fatalf("the second phase answered %v", err)
 		}
 		failed := slices.IndexFunc(result.Failed, func(failure DecisionIssueFailure) bool { return failure.Issue == issue.key })
 		if failed < 0 || !errors.Is(result.Failed[failed].Err, ErrDocNewerContent) {

@@ -156,7 +156,7 @@ func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
 		node   *pmdoc.Node
 		agrees bool
 	}{
-		"a decided block showing its row's answer":               {askNodeOf(t, ownKept+ownBody), true},
+		"a decided block showing its row's answer":               {askNodeOf(t, ownKept+ownBody), false},
 		"a decided block with none of the attributes":            {askNodeOf(t, ownBare+ownBody), true},
 		"a decided block showing open":                           {askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="open"}`+"\n"+ownBody), false},
 		"a decided block showing resolved":                       {askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="resolved"}`+"\n"+ownBody), false},
@@ -176,9 +176,9 @@ func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
 	}
 	reopened := rows["own"]
 	reopened.State, reopened.Answer = asks.StateOpen, nil
-	if !copyAgreesWithItsSource(askNodeOf(t, `:::ask{#own urgency="low" multiple="false" copied_from="own-ask" copied_from_document="`+source+`"}`+"\n"+ownBody),
+	if copyAgreesWithItsSource(askNodeOf(t, `:::ask{#own urgency="low" multiple="false" copied_from="own-ask" copied_from_document="`+source+`"}`+"\n"+ownBody),
 		copiedSource{ask: reopened, document: source}, rows["own"]) {
-		t.Error("a copy showing its provenance and no state, its source reopened on its row and answered on its node: disagrees with its source, want it to agree")
+		t.Error("a copy showing its provenance and no state, its source reopened on its row and answered on its node: agrees with its source, want it to disagree")
 	}
 	if copyAgreesWithItsSource(askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="resolved" copied_from="own-ask" copied_from_document="`+source+`"}`+"\n"+ownBody),
 		copiedSource{ask: reopened, document: source}, rows["own"]) {
@@ -388,12 +388,12 @@ func TestApproverAnswersAreTheApproversOwnGivenSinceTheApproval(t *testing.T) {
 		return versionAsks{
 			nodes:   map[string]*pmdoc.Node{"wave": wave},
 			rows:    map[string]asks.Ask{"wave": {ID: "wave-ask", State: asks.StateAnswered, Answer: &model.AskAnswer{User: by, Selected: []string{}, At: at, Act: act}}},
-			answers: map[string]askNodeAnswer{"wave-ask": {NodeAnswer: asks.NodeAnswer{Named: true, State: asks.StateAnswered, AnsweredBy: user, AnsweredAt: &at}}},
+			answers: map[string]asks.NodeAnswer{"wave-ask": {Named: true, State: asks.StateAnswered, AnsweredBy: user, AnsweredAt: &at}},
 		}
 	}
 	since, before := approvedAt.Add(time.Minute), approvedAt.Add(-time.Minute)
 	behind := answered("alice", since, nil)
-	behind.answers = map[string]askNodeAnswer{"wave-ask": {NodeAnswer: asks.NodeAnswer{Named: true}}}
+	behind.answers = map[string]asks.NodeAnswer{"wave-ask": {Named: true}}
 	copied := answered("alice", since, nil)
 	copied.sources = map[string]copiedSource{"wave": {ask: copied.rows["wave"]}}
 	copied.rows = nil

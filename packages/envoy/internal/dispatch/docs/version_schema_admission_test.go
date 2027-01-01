@@ -443,7 +443,7 @@ func declaredSpecRemoval(t *testing.T, v backgroundVariant) {
 	step.UseDocuments(issue.service)
 	pass, err := step.RestoreAndConvert(context.Background(), "DOC", false, false)
 	if err != nil {
-		t.Fatalf("the third phase over %s answered %v", v.name, err)
+		t.Fatalf("the second phase over %s answered %v", v.name, err)
 	}
 	newest := latestVersionNumber(t, issue.service, issue.spec)
 	if v.newer {
@@ -483,7 +483,7 @@ func declaredRollbackSettlement(t *testing.T, v backgroundVariant) {
 	step.UseDocuments(issue.service)
 	pass, err := step.RestoreAndConvert(ctx, "DOC", true, false)
 	if err != nil {
-		t.Fatalf("the third phase over %s answered %v", v.name, err)
+		t.Fatalf("the second phase over %s answered %v", v.name, err)
 	}
 	var requested int
 	if err := issue.database.Pool.QueryRow(ctx, `select (approval -> 'documents' -> 0 ->> 'version')::int from asks where id = $1`, request).Scan(&requested); err != nil {

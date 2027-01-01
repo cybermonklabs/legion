@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -282,43 +281,6 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 			`, graphstore.KindAsk, removedAsk, graphstore.TupleRemovedBy)
 		},
 		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindAsk, graphstore.TupleRemovedBy}: {"ask_removal"}},
-	}, {
-		Name: "asks/followers.go#CatchUpFollower, an unfollow", Database: r.database,
-		Sites: []string{"asks/followers.go#CatchUpFollower"},
-		Ready: func(t *testing.T) {
-			tx, err := r.database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin the unfollow of the build before: %v", err)
-			}
-			defer tx.Rollback(ctx)
-			if err := store.LockOwner(ctx, tx, store.IssueOwner(r.issue)); err != nil {
-				t.Fatalf("take %s's owner lock: %v", r.issue, err)
-			}
-			if _, err := tx.Exec(ctx, `delete from ask_followers where ask_id = $1::uuid and session_id = 'ses_follower'`, r.ask); err != nil {
-				t.Fatalf("delete the follower row as the build before: %v", err)
-			}
-			by := model.Actor{Kind: "session", ID: "ses_follower"}
-			if _, err := events.NewBroker().Append(ctx, tx, model.Event{
-				IssueKey: &r.issue, Type: "ask.follower_removed", Actor: by,
-				Payload: model.AskFollowerEventPayload{AskID: r.ask, SessionID: "ses_follower", By: by},
-			}); err != nil {
-				t.Fatalf("append the unfollow's ask.follower_removed: %v", err)
-			}
-			if err := tx.Commit(ctx); err != nil {
-				t.Fatalf("commit the unfollow of the build before: %v", err)
-			}
-		},
-		Drive: func(t *testing.T) {
-			if err := docs.NewDecisionStep(r.database, "", nil).Tick(ctx); err != nil {
-				t.Fatalf("tick the decisions step: %v", err)
-			}
-			r.awaitTrue(t, "the catch-up retracting ses_follower's followed_by", `
-				select not t.asserted from graph_tuples t
-				where t.from_kind = $1 and t.from_id = $2 and t.kind = $3 and t.to_id = 'ses_follower'
-				order by t.seq desc limit 1
-			`, graphstore.KindAsk, r.ask, graphstore.TupleFollowedBy)
-		},
-		Counts: followCounted,
 	}, {
 		Name: "docs/decision_restore.go#writeFacts, converting a decisions document", Database: r.database,
 		Sites: []string{"docs/decision_restore.go#writeFacts", "docs/decision_restore.go#writeVersion",
