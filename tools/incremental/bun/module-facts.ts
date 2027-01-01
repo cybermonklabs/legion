@@ -7,7 +7,7 @@ import { parseSync } from "oxc-parser";
 import { MARKS_GLOBAL, PLACES_GLOBAL } from "./told";
 
 /** Raise the number with each change of what this file says of the same text. Bun says which modules an import loads, so its version counts. */
-export const FACTS_VERSION = `7 ${Bun.version_with_sha}`;
+export const FACTS_VERSION = `8 ${Bun.version_with_sha}`;
 
 /** A function's own body, without the bodies of the functions in it. */
 export type FunctionFacts = { name: string; digest: string; mentions: string[] };
@@ -29,6 +29,8 @@ export type ModuleFacts = {
   exports: Record<string, { local: string } | Target>;
   /** `export * from` these. */
   stars: string[];
+  /** Names that code gives another value after their declaration, in whatever scope: who takes the value of one rests on when. */
+  changes: string[];
   /** Each module that loading this one loads, in this order: not an import whose names nothing uses, which Bun leaves out in TypeScript. */
   loads: string[];
   /** A digest of every byte. */
@@ -89,9 +91,10 @@ function digest(text: string[]): string {
   return new Bun.CryptoHasher("sha256").update(text.join("\u0001")).digest("base64url").slice(0, 22);
 }
 
-/** Every name that a pattern binds. */
-function bound(pattern: unknown): string[] {
-  if (!isTree(pattern)) return [];
+/** Every name that a pattern binds, or gives another value. */
+function bound(value: unknown): string[] {
+  const pattern = unwrap(value);
+  if (!pattern) return [];
   if (pattern.type === "Identifier") return [String(pattern.name)];
   if (pattern.type === "ObjectPattern") return trees(pattern.properties).flatMap((one) => bound(one.type === "RestElement" ? one.argument : one.value));
   if (pattern.type === "ArrayPattern") return trees(pattern.elements).flatMap(bound);
@@ -100,7 +103,7 @@ function bound(pattern: unknown): string[] {
 }
 
 export function readModule(path: string, source: string): ModuleFacts {
-  const facts: ModuleFacts = { functions: [], statements: [], imports: {}, exports: {}, stars: [], loads: [], text: digest([source]), readsStack: false, asText: [], isCommon: false, marks: [] };
+  const facts: ModuleFacts = { functions: [], statements: [], imports: {}, exports: {}, stars: [], changes: [], loads: [], text: digest([source]), readsStack: false, asText: [], isCommon: false, marks: [] };
   const parsed = parseSync(path, source, { astType: "ts", lang: path.endsWith("x") ? "tsx" : path.endsWith("js") || path.endsWith("mjs") ? "jsx" : "ts" });
   const loads = loadsOf(path, source);
   if (parsed.errors.length || loads === null) return { ...facts, broken: facts.text };
@@ -110,6 +113,7 @@ export function readModule(path: string, source: string): ModuleFacts {
   const ready = new Set<string>();
   const functions = facts.functions;
   const twice = new Map<string, number>();
+  const changes = new Set<string>();
   /** `inspect` in `inspect.custom`: the name of a method, and it shows nothing. */
   const symbols = new Set<Tree>();
 
@@ -226,6 +230,14 @@ export function readModule(path: string, source: string): ModuleFacts {
       }
       case "NewExpression":
         if (unwrap(tree.callee)?.name === "Function") into.mentions.add("import()");
+        break;
+      case "AssignmentExpression":
+      case "ForInStatement":
+      case "ForOfStatement":
+        for (const name of bound(tree.left)) changes.add(name);
+        break;
+      case "UpdateExpression":
+        for (const name of bound(tree.argument)) changes.add(name);
         break;
     }
     for (const [part, one] of Object.entries(tree)) {
@@ -402,6 +414,7 @@ export function readModule(path: string, source: string): ModuleFacts {
   const declared = facts.statements.flatMap(({ declares }) => declares);
   if (new Set(declared).size < declared.length || declared.some((name) => Object.hasOwn(facts.imports, name))) facts.broken = facts.text;
   facts.marks.sort((a, b) => a[0] - b[0]);
+  facts.changes = [...changes];
   return facts;
 }
 

@@ -330,6 +330,54 @@ const TEXTS: Record<string, [files: Files, edits: Edit[]]> = {
   ],
   "a method of a class whose text is taken": [spoken("Kind.toString()", ""), [["boom.ts", "this.size + by", "this.size - by"]]],
 };
+const MOMENTS: Record<string, [files: Files, edits: Edit[]]> = {
+  "a module that an import() loads, where other code can take anything": [
+    {
+      "main.ts": `import { createRequire } from "node:module";
+console.log(Object.keys(await import("./outer")));
+console.log(createRequire(import.meta.url)("./inner").size);
+export {};
+`,
+      "outer.ts": 'import "./inner";\nexport const one = 1;\n',
+      "inner.ts": "export const size = 1;\nconsole.log(\"inner\");\n",
+    },
+    [["inner.ts", "size = 1", "size = 2"]],
+  ],
+  "what a module loads that a made-up name leads to, before another import() loads it": [
+    {
+      "main.ts": 'const name = "first";\nawait import(`./${name}`);\nconsole.log("between");\nawait import("./second");\nexport {};\n',
+      "first.ts": "export const one = 1;\n",
+      "second.ts": 'console.log("second");\nexport {};\n',
+    },
+    [["first.ts", "export", 'import "./second";\nexport']],
+  ],
+  "what a module loads that an import() leads to, before another one loads it": [
+    {
+      "main.ts": 'await import("./first");\nconsole.log("between");\nawait import("./second");\nexport {};\n',
+      "first.ts": "export const one = 1;\n",
+      "second.ts": 'console.log("second");\nexport {};\n',
+    },
+    [["first.ts", "export", 'import "./second";\nexport']],
+  ],
+  "when a module below a circle is loaded": [
+    {
+      "main.ts": 'import { left } from "./left";\nconsole.log(left());\n',
+      "left.ts": 'import { right } from "./right";\nexport function left() {\n  return right;\n}\nexport function give() {\n  return below;\n}\nimport { below } from "./below";\n',
+      "right.ts": 'import { give } from "./left";\nlet found = "";\ntry {\n  found = give();\n} catch {\n  found = "too early";\n}\nexport const right = found;\n',
+      "below.ts": 'export const below = "below";\n',
+    },
+    [["right.ts", "", 'import "./below";\n']],
+  ],
+  "which of two modules is first, where one takes a name that the other changes": [
+    {
+      "main.ts": 'import "./taker";\nimport "./changer";\nimport { has } from "./taker";\nconsole.log(has.count);\n',
+      "state.ts": "export let count = 0;\nexport function more() {\n  count += 1;\n}\n",
+      "taker.ts": 'import { count } from "./state";\nexport const has = { count };\n',
+      "changer.ts": 'import { more } from "./state";\nmore();\n',
+    },
+    [["taker.ts", "export", 'import "./changer";\nexport']],
+  ],
+};
 // Where Bun shows an error it quotes lines of the program, with the marks in them.
 test.each(Object.entries(TEXTS).filter(([name]) => !name.endsWith("Bun shows")))("marks do not show in a program that says %s", (_, [files]) => {
   const columns = /:\d+\)?$/gm;
@@ -353,7 +401,7 @@ test("one name that comes over two ways from one module is no doubt", () => {
   const after = edited(files, [["second.ts", "", "export const spare = 1;\n"]]);
   expect(keyOf(after, ran)).toBe(keyOf(files, ran));
 });
-test.each(Object.entries({ ...NAMES, ...ELSEWHERE, ...UNUSED, ...TEXTS }))("the key changes after an edit of %s", (_, [before, edits]) => {
+test.each(Object.entries({ ...NAMES, ...ELSEWHERE, ...UNUSED, ...TEXTS, ...MOMENTS }))("the key changes after an edit of %s", (_, [before, edits]) => {
   const { said, ...ran } = run(before);
   const after = edited(before, edits);
   expect(run(after).said).not.toBe(said);

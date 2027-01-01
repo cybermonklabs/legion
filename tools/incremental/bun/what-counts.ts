@@ -12,6 +12,8 @@ import { type ModuleFacts, PLACES, type Target } from "./module-facts";
 export type LeadsTo = (from: string, specifier: string) => string | null;
 type Part = { module: number; name: string; digest: string; mentions: string[] };
 type Counted = { order: Set<string>; parts: Set<number> };
+/** What loading one module does where nothing is loaded yet: what runs, in this order, and every module that is loaded by it. */
+type Load = { order: string[]; acting: number[]; modules: number[] };
 
 /** Everything that any mention can lead to. */
 const EVERYTHING = "import()";
@@ -34,6 +36,9 @@ export class WhatCounts {
   readonly #circles: Int32Array;
   readonly #sizes = new Map<number, number>();
   readonly #acting: (number[] | undefined)[] = [];
+  readonly #loading: (Load | undefined)[] = [];
+  /** Names that change after their declaration, each with its module. */
+  readonly #changing: Set<string>;
 
   constructor(modules: Map<string, ModuleFacts>, leadsTo: LeadsTo) {
     // In the order of their paths, so that parts side by side belong to one module and the same facts give the same key.
@@ -54,6 +59,7 @@ export class WhatCounts {
       this.#statements.push(statements);
       this.#declared.push(declared);
     });
+    this.#changing = new Set(this.#facts.flatMap(({ changes }, module) => changes.map((name) => `${this.#paths[module]} ${name}`)));
     this.#circles = this.#findCircles();
     for (const circle of this.#circles) this.#sizes.set(circle, (this.#sizes.get(circle) ?? 0) + 1);
   }
@@ -68,33 +74,13 @@ export class WhatCounts {
       open.push(part);
     };
     const loaded = new Set<number>();
+    // The order of each load by itself is enough: what it finds loaded already follows from the loads before it.
     const order = new Set<string>();
-    const load = (first: number) => {
-      // Modules run in the order in which a walk over their imports leaves them.
-      const way: { module: number; next: number }[] = [];
-      const enter = (module: number) => {
-        if (loaded.has(module)) return;
-        loaded.add(module);
-        way.push({ module, next: 0 });
-      };
-      enter(first);
-      while (way.length) {
-        const at = way[way.length - 1]!;
-        const { own, all } = this.#loadsOf(at.module);
-        if (at.next < all.length) {
-          const next = own[at.next]!;
-          if (next < 0) order.add(all[at.next]!);
-          else enter(next);
-          at.next++;
-          continue;
-        }
-        way.pop();
-        const acting = this.#actingIn(at.module);
-        // In a circle the order says which names are set when one of its modules takes them. Elsewhere a module runs after all that it imports.
-        const isInCircle = this.#sizes.get(this.#circles[at.module]!)! > 1;
-        if (acting.length || isInCircle) order.add(isInCircle ? `${this.#paths[at.module]} in a circle` : this.#paths[at.module]!);
-        for (const part of acting) count(part);
-      }
+    const load = (module: number) => {
+      const { order: own, acting, modules } = this.#loadOf(module);
+      order.add(`${this.#paths[module]}: ${own.join(", ")}`);
+      for (const one of modules) loaded.add(one);
+      for (const part of acting) count(part);
     };
     const loadPath = (path: string) => {
       const module = this.#numbers.get(path);
@@ -117,6 +103,7 @@ export class WhatCounts {
     const countWhole = (module: number) => {
       for (const part of [...this.#statements[module]!, ...this.#functions[module]!.values(), ...this.#everyName(module)]) count(part);
     };
+    let isAnyTaken = false;
     const follow = () => {
       while (open.length) {
         const part = open.pop()!;
@@ -125,10 +112,8 @@ export class WhatCounts {
         if (module < 0) continue;
         for (const mention of mentions) {
           if (mention === PLACES) places = true;
-          else if (mention === EVERYTHING) {
-            for (const one of loaded) countWhole(one);
-            count(this.#other("everything"));
-          } else if (mention.startsWith("import(")) {
+          else if (mention === EVERYTHING) isAnyTaken = true;
+          else if (mention.startsWith("import(")) {
             const to = this.#leadsTo(this.#paths[module]!, mention.slice(7, -1));
             if (to !== null) loadPath(to);
           }
@@ -141,6 +126,14 @@ export class WhatCounts {
       if (module === undefined) count(this.#other(`gone ${path}`));
       else if (!loaded.has(module)) {
         load(module);
+        countWhole(module);
+        follow();
+      }
+    }
+    if (isAnyTaken) {
+      count(this.#other("everything"));
+      // What counts can load more, and a set gives what comes while one goes through it.
+      for (const module of loaded) {
         countWhole(module);
         follow();
       }
@@ -190,6 +183,40 @@ export class WhatCounts {
     return made;
   }
 
+  #loadOf(first: number): Load {
+    const known = this.#loading[first];
+    if (known) return known;
+    const found: Load = { order: [], acting: [], modules: [] };
+    const entered = new Set<number>();
+    // Modules run in the order in which a walk over their imports leaves them.
+    const way: { module: number; next: number; isInCircle: boolean }[] = [];
+    const enter = (module: number, isBelowCircle: boolean) => {
+      if (entered.has(module)) return;
+      entered.add(module);
+      found.modules.push(module);
+      way.push({ module, next: 0, isInCircle: isBelowCircle || this.#sizes.get(this.#circles[module]!)! > 1 });
+    };
+    enter(first, false);
+    while (way.length) {
+      const at = way[way.length - 1]!;
+      const { own, all } = this.#loadsOf(at.module);
+      if (at.next < all.length) {
+        const next = own[at.next]!;
+        if (next < 0) found.order.push(all[at.next]!);
+        else enter(next, at.isInCircle);
+        at.next++;
+        continue;
+      }
+      way.pop();
+      const acting = this.#actingIn(at.module);
+      // In a circle, and below one, the order says which names are set when a module of the circle takes them. Elsewhere a module runs after
+      // all that it imports.
+      if (acting.length || at.isInCircle) found.order.push(at.isInCircle ? `${this.#paths[at.module]} in a circle` : this.#paths[at.module]!);
+      found.acting.push(...acting);
+    }
+    return (this.#loading[first] = found);
+  }
+
   #loadsOf(module: number): { own: number[]; all: string[] } {
     const known = this.#loads[module];
     if (known) return known;
@@ -205,9 +232,9 @@ export class WhatCounts {
     const { statements, imports, exports, broken } = this.#facts[module]!;
     const found: number[] = [];
     statements.forEach(({ acts, takes }, i) => {
-      // In a circle of imports a name can have no value yet when it is taken.
-      const isEarly = () => takes.some((name) => this.#isInCircle(module, imports[name]!));
-      if (acts || isEarly()) found.push(this.#statements[module]![i]!);
+      // In a circle of imports a name can have no value yet when it is taken, and one that changes has another value later.
+      const isOfThatMoment = () => takes.some((name) => this.#isInCircle(module, imports[name]!) || this.#isChanging(module, imports[name]!));
+      if (acts || isOfThatMoment()) found.push(this.#statements[module]![i]!);
     });
     if (broken) found.push(this.#other(`broken ${this.#paths[module]} ${broken}`));
     // A name that the other module does not give, or gives twice, ends the load with an error, whether anything uses it or not.
@@ -228,6 +255,11 @@ export class WhatCounts {
   #isInCircle(module: number, { from }: Target): boolean {
     const to = this.#own(module, from);
     return to !== null && this.#circles[to] === this.#circles[module];
+  }
+
+  #isChanging(module: number, { from, name }: Target): boolean {
+    const to = this.#own(module, from);
+    return to !== null && [...this.#originsOf(to, name)].some((origin) => this.#changing.has(origin));
   }
 
   /** Where a name that the module exports comes from: nowhere, one place, or several, which the engine takes for an error. */

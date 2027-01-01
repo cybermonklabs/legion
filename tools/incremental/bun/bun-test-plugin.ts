@@ -284,8 +284,9 @@ class Times {
 }
 const times = new Times();
 
-/** The flags of this run. Bun loads the preloads of its settings first, so these go without them, and ours comes before all. */
-function startFlags(to: string): string[] {
+/** The flags of this run, and the variables. Bun loads the preloads of its settings first, so these go without them, and ours comes before
+ *  all. The workers of `bun test` don't obey its `--config`, but this variable: `begin.ts` takes it back. */
+function start(to: string): { flags: string[]; variables: Record<string, string> } {
   const { test, others } = settings();
   const { preload, ...kept } = test;
   const isTaken = preload !== undefined;
@@ -293,7 +294,9 @@ function startFlags(to: string): string[] {
   const own = new Set([...PRELOAD, "--parallel", "--reporter", "--reporter-outfile", ...(isTaken ? ["-c", "--config"] : [])]);
   const rest = flags.filter(([flag = ""]) => !own.has(flag.replace(/=.*$/s, "")));
   const loads = [join(HERE, "begin.ts"), ...preloadNames(), join(HERE, "end.ts")].flatMap((name) => ["--preload", name]);
-  return [...rest.flat(), ...(isTaken ? [`--config=${to}`] : []), ...loads];
+  const options = process.env.BUN_OPTIONS;
+  const variables: Record<string, string> = isTaken ? { BUN_OPTIONS: `${options ? `${options} ` : ""}"--config=${to}"`, INCREMENTAL_BUN_OPTIONS: options ?? "" } : {};
+  return { flags: [...rest.flat(), ...loads], variables };
 }
 
 const running = new Set<Bun.Subprocess>();
@@ -309,15 +312,16 @@ async function run(id: number, units: string[]) {
   const numbers = new Map(marked.map(({ path }, module) => [path, module]));
   const umask = process.umask();
   const workers = Number(valuesOf("--parallel").at(-1)) || Math.min(4, availableParallelism());
-  const command = ["bun", "test", ...startFlags(join(scratch, "bunfig.toml")), `--parallel=${workers}`];
+  const { flags: given, variables } = start(join(scratch, "bunfig.toml"));
+  const command = ["bun", "test", ...given, `--parallel=${workers}`];
   command.push(...times.flags(join(scratch, "times.json"), units, workers), "--reporter=junit", `--reporter-outfile=${report}`, ...units.map((unit) => `./${relative(IN, join(ROOT, unit))}`));
   const child = Bun.spawn(command, {
     cwd: IN,
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
-    // Bun keeps what it made of a module for the next process, and doesn't ask a plug-in then.
-    env: { ...process.env, INCREMENTAL_BUN_ROOT: ROOT, INCREMENTAL_BUN_SCRATCH: scratch, INCREMENTAL_BUN_UMASK: String(umask), BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" },
+    // A shell would name the directory in PWD. Bun keeps what it made of a module for the next process, and doesn't ask a plug-in then.
+    env: { ...process.env, ...variables, PWD: IN, INCREMENTAL_BUN_ROOT: ROOT, INCREMENTAL_BUN_SCRATCH: scratch, INCREMENTAL_BUN_UMASK: String(umask), BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" },
   });
   running.add(child);
   const [code, , erred] = await Promise.all([child.exited, say(child.stdout), say(child.stderr)]);

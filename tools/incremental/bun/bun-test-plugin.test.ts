@@ -160,6 +160,34 @@ describe("on a small project", () => {
   }, 30_000);
 });
 
+test("the files have the preloads and the variables that `bun test` gives them", () => {
+  const says = 'JSON.stringify([process.env.PWD === process.cwd(), process.env.BUN_OPTIONS ?? null])';
+  const started = `Bun.spawnSync([process.execPath, "-e", 'console.log(${says})']).stdout.toString().trim()`;
+  const project = new Project({
+    "package.json": "{}",
+    "app/package.json": "{}",
+    "app/bunfig.toml": '[test]\npreload = ["./test/setup.ts"]\n',
+    // What a preload makes and takes away is its test file's own, and not there at the next run.
+    "app/test/setup.ts": `import { afterAll } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+const made = mkdtempSync(\`\${tmpdir()}/setup-\`);
+Reflect.set(globalThis, "MADE", made);
+afterAll(() => rmSync(made, { recursive: true }));
+`,
+    "app/test/here.test.ts": `${imports}test("here", () => { expect(${says}).toBe("[true,null]"); expect(Reflect.get(globalThis, "MADE")).toContain("setup-"); });\n`,
+    "app/test/started.test.ts": `${imports}test("started", () => expect(${started}).toBe("[true,null]"));\n`,
+  });
+  try {
+    const first = project.run();
+    expect(first, first.said).toMatchObject({ ran: ["here", "started"], failed: [], exitCode: 0 });
+    const second = project.run();
+    expect(second, second.said).toMatchObject({ ran: [], kept: ["here", "started"], exitCode: 0 });
+  } finally {
+    project.remove();
+  }
+}, 60_000);
+
 test("an error outside of every test fails its file, and no other", () => {
   const project = new Project({
     "package.json": "{}",
