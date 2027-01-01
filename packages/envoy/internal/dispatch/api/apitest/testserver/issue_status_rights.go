@@ -10,6 +10,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
+func ChildStatusRig(t *testing.T) *LegionStatusRig {
+	t.Helper()
+	return ChildStatusRigOn(t, TestServerOptions{})
+}
+
+func ChildStatusRigOn(t *testing.T, serving TestServerOptions) *LegionStatusRig {
+	t.Helper()
+	serving.ParentStatusRuleProjects = []string{apitest.BrokerTestProject}
+	return ProvenSessionsRigOn(t, serving)
+}
+
 func ProvenSessionsRigOn(t *testing.T, serving TestServerOptions) *LegionStatusRig {
 	t.Helper()
 	serving.Settle = time.Hour
