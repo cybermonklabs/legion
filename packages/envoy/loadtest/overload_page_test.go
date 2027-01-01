@@ -30,7 +30,7 @@ func pgStartup(fields ...string) []byte {
 
 func TestAProxyHoldsTheConnectionsOfTheNamedPoolsAlone(t *testing.T) {
 	t.Parallel()
-	address, hold := startHeldProxy(t)
+	address, hold, dialed := startHeldProxy(t)
 	control := httptest.NewServer(hold.handler())
 	defer control.Close()
 	echoes := func(conn net.Conn, words []byte, within time.Duration) error {
@@ -84,6 +84,9 @@ func TestAProxyHoldsTheConnectionsOfTheNamedPoolsAlone(t *testing.T) {
 				t.Errorf("%s, a connection that is %s: %v, want it held: %t", row.name, what, err, row.held)
 			}
 		}
+	}
+	if n, want := dialed.Load(), int64(len(rows)+2); n != want {
+		t.Errorf("the proxy opened %d connections to the server, want %d: each new one of a held pool would take a place there", n, want)
 	}
 	if err := pools.end(t.Context()); err != nil {
 		t.Fatal(err)
@@ -174,7 +177,7 @@ func TestAPageGetsItsEventsWhileThePoolsOfRequestsAreHeld(t *testing.T) {
 		{"live pages with connections of their own", &fakeLive{}, nil},
 		{"live reads on the pools of requests", &fakeLive{shared: true}, []string{"the earlier event, resumed", "the new event"}},
 		{"a pool that answers requests during the hold", &fakeLive{leaks: true}, []string{"the pools that requests use"}},
-		{"a server that closes the socket", &fakeLive{closes: true}, []string{"the earlier event, resumed", "the new event", "the socket"}},
+		{"a server that closes the socket", &fakeLive{shared: true, closes: true}, []string{"the earlier event, resumed", "the new event", "the socket"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

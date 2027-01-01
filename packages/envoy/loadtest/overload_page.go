@@ -237,7 +237,8 @@ func (h pageHold) run(ctx context.Context) (pageReading, error) {
 		return r, err
 	}
 	r.From = time.Now()
-	asking, stop := context.WithDeadline(ctx, r.From.Add(h.span))
+	until := r.From.Add(h.span)
+	asking, stop := context.WithDeadline(ctx, until)
 	defer stop()
 	var mu sync.Mutex
 	var askers sync.WaitGroup
@@ -247,7 +248,7 @@ func (h pageHold) run(ctx context.Context) (pageReading, error) {
 		askers.Go(func() {
 			for n := i; asking.Err() == nil; n++ {
 				path := paths[n%len(paths)]
-				res := reader.call(asking, http.MethodGet, path, who{person: pageReader}, nil)
+				res := reader.call(ctx, http.MethodGet, path, who{person: pageReader}, nil)
 				name := fmt.Sprintf("HTTP %d", res.status)
 				if res.code != "" {
 					name += " " + res.code
@@ -255,10 +256,14 @@ func (h pageHold) run(ctx context.Context) (pageReading, error) {
 				if res.err != nil {
 					name = "no answer"
 				}
+				during := time.Now().Before(until)
+				if !during {
+					name += " after the hold"
+				}
 				mu.Lock()
 				r.Requests++
 				r.Answers[name]++
-				if res.err == nil && res.status/100 == 2 && path != "/auth/whoami" {
+				if during && res.err == nil && res.status/100 == 2 && path != "/auth/whoami" {
 					r.AnsweredFromPool = append(r.AnsweredFromPool, path)
 				}
 				mu.Unlock()
@@ -276,7 +281,7 @@ func (h pageHold) run(ctx context.Context) (pageReading, error) {
 	asked := p.subscribe(pageSubResumed, since)
 	r.Written = time.Now()
 	written := comment(third)
-	sleepUntil(ctx, r.From.Add(h.span))
+	sleepUntil(ctx, until)
 	r.Thaw = time.Now()
 	thawed := hold.end(context.WithoutCancel(ctx))
 	askers.Wait()

@@ -165,7 +165,7 @@ func TestStepsSetTheRateOfTheirMinutes(t *testing.T) {
 	}
 }
 
-func startHeldProxy(t *testing.T) (address string, hold *proxyHold) {
+func startHeldProxy(t *testing.T) (address string, hold *proxyHold, dialed *atomic.Int64) {
 	t.Helper()
 	echo, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -176,23 +176,25 @@ func startHeldProxy(t *testing.T) (address string, hold *proxyHold) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = echo.Close(); _ = ln.Close() })
+	dialed = &atomic.Int64{}
 	go func() {
 		for {
 			conn, err := echo.Accept()
 			if err != nil {
 				return
 			}
+			dialed.Add(1)
 			go func() { _, _ = io.Copy(conn, conn); _ = conn.Close() }()
 		}
 	}()
 	hold = &proxyHold{}
 	go func() { _ = serveProxy(ln, echo.Addr().String(), 0, nil, hold, newLogger("proxy", io.Discard)) }()
-	return ln.Addr().String(), hold
+	return ln.Addr().String(), hold, dialed
 }
 
 func TestAFrozenProxyPassesNothingAndClosesNothing(t *testing.T) {
 	t.Parallel()
-	address, hold := startHeldProxy(t)
+	address, hold, _ := startHeldProxy(t)
 	control := httptest.NewServer(hold.handler())
 	defer control.Close()
 	open, err := net.Dial("tcp", address)
