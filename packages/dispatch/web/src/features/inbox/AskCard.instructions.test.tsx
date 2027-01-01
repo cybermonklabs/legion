@@ -162,7 +162,7 @@ test("a failed run of instructions offers them back, selected, from its badge an
   };
   try {
     const badge = await card().findByRole("button", { name: "Rewrite failed" });
-    expect(badge).toHaveAttribute("title", `${reason} Change the instructions (Shift+R)`);
+    expect(within(badge).getByTitle(`${reason} Change the instructions (Shift+R)`)).toBeTruthy();
     await user.click(badge);
     const field = await card().findByRole("textbox", { name: "Rewrite with instructions" });
     expect(field).toHaveFocus();
