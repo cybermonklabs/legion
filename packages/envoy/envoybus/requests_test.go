@@ -591,6 +591,9 @@ func TestARefusedSendIsTakenForNoOtherRequest(t *testing.T) {
 		refusal, answer := "", ""
 		if len(seen.published) > read {
 			read = len(seen.published)
+			if late == "" {
+				refusal = refused
+			}
 			switch request := seen.published[read-1]; request.body {
 			case "refused beside another", "refused after its return":
 				withheld = true
@@ -603,9 +606,6 @@ func TestARefusedSendIsTakenForNoOtherRequest(t *testing.T) {
 				late = fmt.Sprintf("MSG %s %s 5\r\ntaken\r\n", request.reply, request.sid)
 				unanswered <- request.body
 				return refused + besideIt + "PONG\r\n", false
-			}
-			if withheld || answer == "" {
-				refusal = refused
 			}
 		}
 		pongs := strings.Repeat("PONG\r\n", pings)

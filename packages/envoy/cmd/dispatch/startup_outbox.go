@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
@@ -65,17 +64,17 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	}
 	deps.RunRankOrders = startup.background.RunRankOrders
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
-	deps.SendTimes = outboxSendTimes
+	deps.SendTimes, deps.RoundTrips = outboxSendTimes, startup.outboxRoundTrips
 	if replyPath != nil {
 		deps.UnsentReads = database.Pool
-		holders := roles.NewBuckets(replyPath, startup.boot.RoleHolderWindows)
+		holders := roleresolution.NewBuckets(replyPath, startup.boot.RoleHolderWindows)
 		deps.Publisher, deps.KeptLanes, deps.LaneWindow = replyPath, replyPath, startup.outboxLaneWindow
 		deps.RoleClaims, deps.Sessions = startup.roleClaims(holders), holders
 		deps.WatchControllerClaims = func(ctx context.Context, wake func(project string)) error {
-			return roles.WatchControllerClaims(ctx, startup.natsClient, wake)
+			return roleresolution.WatchControllerClaims(ctx, startup.natsClient, wake)
 		}
 		deps.Undelivered = startup.background.Undelivered
-		deps.TaskPlanDependents = workflowstore.DependentTaskPlanIssueKeys
+		deps.TaskPlanDependents = workflowstore.DependentTaskPlanIssueKeysOfSources
 		deps.PostIssueMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
@@ -114,9 +113,9 @@ func logCopiesOwedBeforeIntents(ctx context.Context, database *store.Store) {
 }
 
 func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
-	deps := outbox.Deps{Store: database}
+	deps := outbox.Deps{Store: database, RolesAtService: startup.boot.RoleDelivery == roleDeliveryService}
 	if startup.natsClient != nil {
-		holders := roles.NewBuckets(startup.natsClient, startup.boot.RoleHolderWindows)
+		holders := roleresolution.NewBuckets(startup.natsClient, startup.boot.RoleHolderWindows)
 		deps.RoleClaims, deps.Sessions = startup.roleClaims(holders), holders
 	}
 	return deps
@@ -124,7 +123,7 @@ func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
 
 // roleClaims is where this process reads who holds a role: the role service where a directory of it asks
 // there too, so that the two name one holder under one epoch, and else bucket.
-func (startup *startupState) roleClaims(bucket roles.ClaimStore) roles.ClaimStore {
+func (startup *startupState) roleClaims(bucket roleresolution.ClaimStore) roleresolution.ClaimStore {
 	if startup.roleHolders == nil {
 		return bucket
 	}

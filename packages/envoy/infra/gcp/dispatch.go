@@ -132,6 +132,7 @@ type DispatchArgs struct {
 	FrontDoorToolsImage                string            `pulumi:"frontDoorToolsImage,optional"`
 
 	NatsUrl        pulumi.StringInput `pulumi:"natsUrl,optional"`
+	NativeNatsUrls []string           `pulumi:"nativeNatsUrls,optional"`
 	NatsSeedSecret pulumi.StringInput `pulumi:"natsSeedSecret,optional"`
 	NatsAudience   string             `pulumi:"natsAudience,optional"`
 	OwnReplyInbox  bool               `pulumi:"ownReplyInbox,optional"`
@@ -816,7 +817,7 @@ type dispatchSettings struct {
 	agentSecretsURL, agentSecretsAudience       string
 	githubRead                                  dispatchGitHubRead
 	broker                                      dispatchBroker
-	natsAudience                                string
+	nativeNATSURLs, natsAudience                string
 	ownReplyInbox                               bool
 	roleService                                 bool
 	sessionsOverEnvoy, dispatchEndpoints        bool
@@ -1292,6 +1293,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeWindowCIGateRepos", len(args.MergeWindowCIGateRepos) > 0},
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount != ""},
 		{"natsUrl", args.NatsUrl != nil},
+		{"nativeNatsUrls", len(args.NativeNatsUrls) > 0},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
 		{"ownReplyInbox", args.OwnReplyInbox},
@@ -2166,6 +2168,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if args.NatsUrl == nil {
 		return dispatchSettings{}, core.InputErrorf("natsUrl", "natsUrl is required")
 	}
+	nativeNATSURLs, err := core.DispatchNativeNATSURLs(args.NativeNatsUrls)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
 	if err := refuseDispatchNATSCredential(args); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2335,6 +2341,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.agentSecretsAudience = args.AgentSecretsAudience
 	s.githubRead = githubRead
 	s.broker = broker
+	s.nativeNATSURLs = nativeNATSURLs
 	s.natsAudience = args.NatsAudience
 	s.ownReplyInbox = args.OwnReplyInbox
 	switch args.RoleDelivery {

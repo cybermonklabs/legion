@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/presence"
 )
 
-// unrecordedReadsAtOnce keeps a list with many sessions to ask about from filling a listener's room for
-// requests.
 const unrecordedReadsAtOnce = 8
 
 // SessionsClient is what a Direct needs of envoybus.DispatchSessions, whose comments say what each
@@ -73,7 +71,8 @@ func (d *Direct) failure(asked string, err error) error {
 	var unavailable *envoybus.ErrUnavailable
 	var refused *presence.Refused
 	outage := errors.As(err, &unavailable)
-	if !outage || errors.As(err, &refused) || unavailable.Reason == listenerwire.DispatchUnavailableTooLarge {
+	_, denied := envoybus.ServerRefusal(err)
+	if !outage || denied || errors.As(err, &refused) || unavailable.Reason == listenerwire.DispatchUnavailableTooLarge {
 		d.logger.Error("dispatch: Envoy gave a request of Dispatch's no answer that Dispatch can use, and its repeat would get none either", "asked", asked, "error", err)
 	}
 	failure := fmt.Errorf("%w: %s: %v", ErrUnavailable, asked, err)
@@ -132,8 +131,9 @@ func (d *Direct) Sessions(ctx context.Context) ([]Session, error) {
 		found.Roles = row.Roles
 		sessions[row.SessionID] = found
 	}
+	// The presence record of a registered session can be missing: its write failed, or it came after this read.
 	if err := d.addUnrecorded(ctx, sessions, held.Registered); err != nil {
-		return nil, err
+		return nil, d.listFailure("the list of sessions", err)
 	}
 	for _, row := range held.Registered {
 		if found, present := sessions[row.SessionID]; present {
@@ -144,8 +144,6 @@ func (d *Direct) Sessions(ctx context.Context) ([]Session, error) {
 	return slices.SortedFunc(maps.Values(sessions), func(a, b Session) int { return cmp.Compare(a.SessionID, b.SessionID) }), nil
 }
 
-// addUnrecorded asks about each registered session that sessions lacks: its presence record could not be
-// written, or it registered since the records were read.
 func (d *Direct) addUnrecorded(ctx context.Context, sessions map[string]Session, registered []listenerwire.SessionRoles) error {
 	ctx, cancel := d.clock.WithTimeout(ctx, CallWindow)
 	defer cancel()
@@ -157,7 +155,7 @@ func (d *Direct) addUnrecorded(ctx context.Context, sessions map[string]Session,
 			continue
 		}
 		reads.Go(func() (err error) {
-			if found[index], err = d.Session(readCtx, row.SessionID); errors.Is(err, ErrNotFound) {
+			if found[index], _, err = d.running(readCtx, row.SessionID); errors.Is(err, ErrNotFound) {
 				return nil
 			}
 			return err
@@ -192,12 +190,19 @@ func (d *Direct) SessionsByID(ctx context.Context, ids []string) ([]Session, err
 
 func (d *Direct) Session(ctx context.Context, sessionID string) (Session, error) {
 	found, _, err := d.running(ctx, sessionID)
-	return found, err
+	return found, d.sessionFailure(sessionID, err)
 }
 
 func (d *Direct) SessionPlugin(ctx context.Context, sessionID string) (plugin, version string, err error) {
 	_, record, err := d.running(ctx, sessionID)
-	return record.Plugin, record.PluginVersion, err
+	return record.Plugin, record.PluginVersion, d.sessionFailure(sessionID, err)
+}
+
+func (d *Direct) sessionFailure(sessionID string, err error) error {
+	if err == nil || errors.Is(err, ErrNotFound) {
+		return err
+	}
+	return d.failure("the session "+sessionID, err)
 }
 
 // running asks the endpoint, which probes the session, about each one whose presence does not say that
@@ -208,7 +213,7 @@ func (d *Direct) running(ctx context.Context, sessionID string) (Session, native
 	defer cancel()
 	held, err := d.sessions.Present(ctx, []string{sessionID})
 	if err != nil {
-		return Session{}, native.Presence{}, d.failure("the presence of session "+sessionID, err)
+		return Session{}, native.Presence{}, fmt.Errorf("the presence of session %s: %w", sessionID, err)
 	}
 	found, record, present := presentSession(held[sessionID], d.clock.Now())
 	if present && found.State == StateLive {
@@ -262,7 +267,7 @@ func (d *Direct) SessionIncludingStopped(ctx context.Context, sessionID string) 
 	read, err := d.readSend(ctx, sessionID)
 	switch {
 	case err != nil:
-		return Session{}, err
+		return Session{}, d.sessionFailure(sessionID, err)
 	case read.State == listenerwire.ResolvedGone, read.State == listenerwire.ResolvedUnknown:
 		return Session{}, lookupNotFoundError{handoff: read.Handoff}
 	}
@@ -270,13 +275,12 @@ func (d *Direct) SessionIncludingStopped(ctx context.Context, sessionID string) 
 }
 
 func (d *Direct) readSend(ctx context.Context, sessionID string) (listenerwire.ResolvedSession, error) {
-	asked := "the session " + sessionID
 	answer, err := d.sessions.Read(ctx, listenerwire.SendsResolveReadRequest{ReadOnly: listenerwire.ResolveReadSend, SessionID: sessionID})
 	switch {
 	case err != nil:
-		return listenerwire.ResolvedSession{}, d.failure(asked, err)
+		return listenerwire.ResolvedSession{}, err
 	case answer.Session == nil || answer.Session.SessionID != sessionID:
-		return listenerwire.ResolvedSession{}, d.failure(asked, fmt.Errorf("the endpoint answered %q, and not of this session", answer.Outcome))
+		return listenerwire.ResolvedSession{}, fmt.Errorf("the endpoint answered %q, and not of session %s", answer.Outcome, sessionID)
 	}
 	return *answer.Session, nil
 }

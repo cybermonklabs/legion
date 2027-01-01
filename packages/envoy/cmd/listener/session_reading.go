@@ -198,7 +198,7 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold,
 		}
 		record, shown, err := d.recordOf(id)
 		if shown {
-			shown, _, err = hold.showsRecord(d.known, id, entry, record, true)
+			record, shown, _, err = hold.shownRecord(d.known, id, entry, record, true)
 		}
 		if err != nil {
 			return nil, err
@@ -326,12 +326,10 @@ func writeListedWithoutEntryError(w http.ResponseWriter, err error) {
 }
 
 type soughtSession struct {
-	entry    session.SessionEntry
-	state    session.State
-	known    session.KnownSession
-	recorded bool
-	// recordErr is why nobody knows whether the session has a record. An answer that rests on the record
-	// must not say "not found" then.
+	entry     session.SessionEntry
+	state     session.State
+	known     session.KnownSession
+	recorded  bool
 	recordErr error
 	unseen    error
 }
@@ -389,12 +387,10 @@ func (d *listenerDeps) shownSessionEntry(ctx context.Context, r *http.Request, s
 	return read, readState, err
 }
 
-// recordOf is the record of sessionID that a route answers from. A store that never opened gives a route no
-// record, as the WARN of its open says. While the copy of an opened one fills again, nobody knows which
-// sessions have a record, so that is an error.
 func (d *listenerDeps) recordOf(sessionID string) (session.KnownSession, bool, error) {
 	record, recorded, err := d.known.Lookup(sessionID)
 	if !errors.Is(err, kvwatch.ErrRefilling) {
+		// A route takes a store that never opened for one that holds no record, as the WARN of its open says.
 		err = nil
 	}
 	return record, recorded, err
@@ -415,7 +411,7 @@ func (d *listenerDeps) sought(hold *privateHold, sessionID string, entry session
 		return soughtSession{}, err
 	}
 	known, recorded, recordErr := d.recordOf(sessionID)
-	shown, hidden, hideErr := hold.showsRecord(d.known, sessionID, entry, known, recorded)
+	known, shown, hidden, hideErr := hold.shownRecord(d.known, sessionID, entry, known, recorded)
 	switch {
 	case hidden:
 		return unseenSession(errHidden), err
@@ -423,8 +419,6 @@ func (d *listenerDeps) sought(hold *privateHold, sessionID string, entry session
 		return unseenSession(hideErr), err
 	case hideErr != nil:
 		return soughtSession{}, hideErr
-	case !shown:
-		known = session.KnownSession{}
 	}
 	return soughtSession{entry: entry, state: state, known: known, recorded: shown, recordErr: recordErr}, err
 }

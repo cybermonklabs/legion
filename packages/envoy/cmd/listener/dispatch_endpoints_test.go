@@ -492,14 +492,16 @@ func TestTheSessionsEndpointsAnswerAsTheRoutes(t *testing.T) {
 		require()
 	})
 
-	t.Run("where the store of the records never opened", func(t *testing.T) {
-		t.Parallel()
-		rig := newEndpointsRig(t)
-		rig.deps.known = new(session.KnownSessions)
-		rig.serve(t)
-		requireRefusal(t, "the roles where the store of the records never opened", rig.ask(t, roles, nil),
-			listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableRefilling)
-	})
+	for what, known := range map[string]*session.KnownSessions{"never opened": new(session.KnownSessions), "was not built": nil} {
+		t.Run("where the store of the records "+what, func(t *testing.T) {
+			t.Parallel()
+			rig := newEndpointsRig(t)
+			rig.deps.known = known
+			rig.serve(t)
+			requireRefusal(t, "the roles where the store of the records "+what, rig.ask(t, roles, nil),
+				listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableRefilling)
+		})
+	}
 
 	t.Run("while the copy of the records refills", func(t *testing.T) {
 		t.Parallel()

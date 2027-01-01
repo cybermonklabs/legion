@@ -93,11 +93,13 @@ type SendOutcome struct {
 	sendMade        bool
 	destination     string
 	answer          *rolesend.Answer
+	roundTrip       time.Duration
 }
 
 func (outcome SendOutcome) observeDelivered(fence model.Fence) {
 	if outcome.destination != "" {
 		fence.Delivered(outcome.destination)
+		fence.Acknowledged(outcome.roundTrip)
 	}
 }
 
@@ -172,12 +174,14 @@ func (s *Server) SendResolvedDelivery(ctx context.Context, d PreparedDelivery) S
 	}
 	input.DirectSend, input.Project, input.Private = d.directSend, d.project, d.private
 	input.LimitPassed = d.sendLimitPassed
+	sentAt := time.Now()
 	send, err := s.Deps.Envoy.Send(ctx, input)
+	roundTrip := time.Since(sentAt)
 	if errors.Is(err, dispatchenvoy.ErrSendLimit) {
 		return SendOutcome{notSent: true}
 	}
 	outcome := sendAnswer(d.resolvedDelivery, send, err)
-	outcome.sendMade = true
+	outcome.sendMade, outcome.roundTrip = true, roundTrip
 	return outcome
 }
 
@@ -270,6 +274,7 @@ func (s *Server) publishForRole(ctx context.Context, d PreparedDelivery) SendOut
 		return refusedWith(&kept.listenerAnswer)
 	}
 	carried, _ := model.EventBody(d.body)
+	sentAt := time.Now()
 	published, err := s.Deps.Envoy.PublishToRole(ctx, dispatchenvoy.RolePublishInput{
 		Role:           kept.keepForRole,
 		Post:           d.post,
@@ -286,12 +291,12 @@ func (s *Server) publishForRole(ctx context.Context, d PreparedDelivery) SendOut
 	if err != nil {
 		return SendOutcome{failure: listenerFailureText(err), sendMade: true}
 	}
-	destination := "role_forward"
+	roundTrip, destination := time.Since(sentAt), "role_forward"
 	if published.Kept {
 		destination = "role_kept"
 	}
 	return SendOutcome{envelopeID: &published.EnvelopeID, queued: published.Kept, reached: published.Session,
-		destination: destination, sendMade: true}
+		destination: destination, sendMade: true, roundTrip: roundTrip}
 }
 
 func keptRoleAttempt(target, sessionID, state string) bool {
@@ -317,9 +322,11 @@ func (s *Server) KeptRoleHolder(ctx context.Context, target string) (KeptRoleRep
 		return KeptRoleReplier{}, nil
 	}
 	if err != nil {
-		slog.Warn("dispatch: Envoy did not say who holds a role",
-			append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(ctx), "role", role}, apirefusal.LogFields(err)...)...)
-		return KeptRoleReplier{}, core.Errorf(apicode.EnvoyUnavailable, "Envoy did not say who holds %s", role)
+		refusal := core.Errorf(apicode.EnvoyUnavailable, "Envoy did not say who holds %s", role)
+		return KeptRoleReplier{}, core.DependencyRefusal(ctx, err, refusal, func() {
+			s.Log().WarnContext(ctx, "dispatch: Envoy did not say who holds a role",
+				append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(ctx), "role", role}, apirefusal.LogFields(err)...)...)
+		})
 	}
 	if holder.State != dispatchenvoy.StateLive {
 		return KeptRoleReplier{}, nil

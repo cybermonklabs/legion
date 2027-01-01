@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -20,6 +19,7 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -136,12 +136,12 @@ func collectDeliveries(env settingValues, boot *bootConfig, problems *settingPro
 // deliveryValue reads a setting that is listener or native, and says whether Dispatch then makes requests over
 // NATS.
 func deliveryValue(env settingValues, setting, native string, boot bootConfig, problems *settingProblems) (value string, calls bool) {
-	value = cmp.Or(env.get(setting), deliveryListener)
+	value, err := envconf.Delivery(env.lookup, setting, native)
 	switch {
-	case value == deliveryListener:
+	case err != nil:
+		problems.invalid(setting, err)
 		return value, false
-	case value != native:
-		problems.invalid(setting, fmt.Errorf("%s=%q (expected %s, %s or unset)", setting, value, deliveryListener, native))
+	case value == deliveryListener:
 		return value, false
 	case boot.NATSDisabled:
 		problems.invalid(setting, fmt.Errorf("%s=%s requires NATS; unset DISPATCH_NATS_DISABLED", setting, native))

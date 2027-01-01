@@ -306,7 +306,7 @@ func successorsForDispatch(ctx context.Context, d *listenerDeps, logger *logging
 // role whose holder neither is registered nor runs is left out. A store of records that never opened is an error
 // here, and not on the routes: Dispatch has no other word of a session that runs with no entry.
 func sessionRoles(ctx context.Context, d *listenerDeps, request listenerwire.SessionsRolesRequest) (string, any, error) {
-	if d.known.Unreadable() {
+	if d.known == nil || d.known.Unreadable() {
 		return "", nil, session.ErrKnownSessionsUnavailable
 	}
 	query := listenerwire.SessionsQuery{IncludeUnresponsive: true}
