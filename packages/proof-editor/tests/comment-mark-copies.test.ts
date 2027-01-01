@@ -670,6 +670,37 @@ describe("marked words put back", () => {
     );
   });
 
+  test("a part of the words cut while a long document still loads, the same words written with the mark into a part that is not drawn yet, and pasted back: the mark stands in one place", async () => {
+    let id = "";
+    await buildInBatches(
+      `${DOCUMENT}\n${paragraphs(BLOCKS)}`,
+      {
+        heldAfterTheFirstBatch: ({ fragment, view, ydoc }) => {
+          id = commentOn(view, BETA_GAMMA);
+          selectRange(view, GAMMA.from, GAMMA.to);
+          const clipboard = cutSelection(view);
+          const written = childElement(fragment, 0).get(0) as Y.XmlText;
+          const marked = (written.toDelta() as { insert: string; attributes?: object }[]).find(
+            ({ insert }) => insert === "beta "
+          );
+          if (marked?.attributes === undefined) throw new Error("the rest carries no mark");
+          peerUpdate(ydoc, (peer) => {
+            const last = childElement(peer, peer.length - 1).get(0) as Y.XmlText;
+            last.insert(last.length, "gamma", marked.attributes);
+          });
+          placeCaret(view, GAMMA.from);
+          pasteEvent(view, clipboard);
+          expect(view.state.doc.child(0).textContent).toBe("Alpha beta gamma.");
+          expect(spansOf(view.state.doc, id)).toEqual(["beta "]);
+        },
+        undo: "shared",
+      },
+      ({ view }) => {
+        expect(spansOf(view.state.doc, id)).toEqual(["beta ", "gamma"]);
+      }
+    );
+  });
+
   test.each([
     { behind: "Other text.", name: "the words", words: BETA_GAMMA },
     { behind: "beta ", name: "a part of the words", words: GAMMA },
