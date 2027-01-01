@@ -948,7 +948,7 @@ func TestAReadingKeepsNoOutputFromAfterItsCut(t *testing.T) {
 		l.say(programSession, printed(fmt.Sprint("c", i), strings.Repeat("y", 8000)), fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":"c%d","status":"completed"}`, i))
 	}
 	source := newSource(t, l, agentstream.NewMemory())
-	c, err := source.join(t.Context(), dispatchSession, func(line) {})
+	c, err := source.join(t.Context(), dispatchSession, "", func(line) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1055,7 +1055,7 @@ func TestAPlaceThatAPersonWroteIsReadLikeAnother(t *testing.T) {
 	}
 	source := newSource(t, l, agentstream.NewMemory())
 	source.rows = 2
-	c, err := source.join(t.Context(), dispatchSession, func(line) {})
+	c, err := source.join(t.Context(), dispatchSession, "", func(line) {})
 	if err != nil {
 		t.Fatal(err)
 	}

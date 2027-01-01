@@ -3,15 +3,18 @@
 package acpview
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -169,7 +172,7 @@ func TestARowGrowsWhileTheModelWrites(t *testing.T) {
 	l.say(programSession, turnStarted("t1"), said("m1", "Hel"))
 	page := newScreen(t).apply(v.replay().Frames)
 	page.want("assistant (streaming)\n  text: Hel")
-	if page.state["turn"]["running"] != true || page.state["turn"]["turnId"] != "t1" || page.state["turn"]["stoppable"] != false {
+	if page.state["turn"]["running"] != true || page.state["turn"]["turnId"] != "t1" || page.state["turn"]["stoppable"] != true {
 		t.Errorf("turn = %v", page.state["turn"])
 	}
 	l.say(programSession, said("m1", "lo."))
@@ -1154,6 +1157,107 @@ func TestOnlyTheAgentsOwnLinesAreShown(t *testing.T) {
 	ofAnother := place{log: "log-of-another-agent", line: 3, picture: noPicture}.cursor()
 	if answer, err := source.History(t.Context(), dispatchSession, ofAnother); !errors.Is(err, agentstream.ErrNoResponder) {
 		t.Errorf("a place that another agent's page gave answered %s, %v", answer, err)
+	}
+}
+
+func TestAStop(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		asked, ends string
+		want        string
+		cancels     int
+	}{
+		"of the turn that runs":                       {"t1", "cancelled", `{"outcome":"stopped","v":1,"withdrawn":[]}`, 1},
+		"of a turn that ends by itself in the moment": {"t1", "end_turn", `{"outcome":"nothing_to_stop","v":1}`, 1},
+		"of a turn that has ended":                    {"t0", "", `{"outcome":"nothing_to_stop","v":1}`, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := startLauncher(t)
+			l.say(programSession, turnStarted("t0"), turnEnded("t0", "end_turn"), turnStarted("t1"))
+			source := newSource(t, l, agentstream.NewMemory())
+			answers := make(chan string, 1)
+			go func() {
+				answer, err := source.Interrupt(t.Context(), t.Context(), dispatchSession, row.asked, ana)
+				answers <- fmt.Sprint(string(answer), err)
+			}()
+			stops := func() []string {
+				l.mu.Lock()
+				defer l.mu.Unlock()
+				return slices.Clone(l.cancels)
+			}
+			if row.cancels != 0 {
+				testwait.Eventually(t, "the stop reaches the launcher", func() bool { return len(stops()) != 0 })
+				select {
+				case answer := <-answers:
+					t.Fatalf("the stop is confirmed before the turn ended: %s", answer)
+				default:
+				}
+				l.say(programSession, turnEnded("t1", row.ends))
+			}
+			if got := testwait.Receive(t, "the answer", answers); got != row.want+"<nil>" {
+				t.Errorf("answer = %s, want %s", got, row.want)
+			}
+			if got := stops(); len(got) != row.cancels || row.cancels != 0 && got[0] != "write "+ana+" stops root t1" {
+				t.Errorf("the launcher got %q", got)
+			}
+		})
+	}
+}
+
+type readAtOnce struct {
+	io.ReadWriteCloser
+	from *atomic.Bool
+	rest io.Reader
+}
+
+func (r *readAtOnce) Read(b []byte) (int, error) {
+	if r.rest == nil && r.from.Load() {
+		rest, _ := io.ReadAll(r.ReadWriteCloser)
+		r.rest = bytes.NewReader(rest)
+	}
+	if r.rest != nil {
+		return r.rest.Read(b)
+	}
+	return r.ReadWriteCloser.Read(b)
+}
+
+func TestAStopThatIsTheLastThingAnAgentConfirms(t *testing.T) {
+	t.Parallel()
+	for range 20 {
+		l := startLauncher(t)
+		l.say(programSession, turnStarted("t1"))
+		source := newSource(t, l, agentstream.NewMemory())
+		var stopped atomic.Bool
+		dial := source.dial
+		source.dial = func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error) {
+			rw, err := dial(ctx, sessionID)
+			return &readAtOnce{ReadWriteCloser: rw, from: &stopped}, err
+		}
+		go func() {
+			testwait.Eventually(t, "the stop reaches the agent", func() bool {
+				l.mu.Lock()
+				defer l.mu.Unlock()
+				return len(l.cancels) == 1
+			})
+			stopped.Store(true)
+			l.say(programSession, append(slices.Repeat([]string{said("m1", "On the way. ")}, 200), turnEnded("t1", "cancelled"))...)
+			l.dropClients()
+		}()
+		if answer, err := source.Interrupt(t.Context(), t.Context(), dispatchSession, "t1", "person:ana@example.com"); err != nil || !strings.Contains(string(answer), string(agentstream.Stopped)) {
+			t.Fatalf("the stop answered %s, %v, want %s", answer, err, agentstream.Stopped)
+		}
+	}
+}
+
+func TestAStopThatNobodyConfirms(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	l.say(programSession, turnStarted("t1"))
+	source := newSource(t, l, agentstream.NewMemory())
+	reply, giveUp := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer giveUp()
+	if answer, err := source.Interrupt(t.Context(), reply, dispatchSession, "t1", "person:ana@example.com"); !errors.Is(err, agentstream.ErrNoAnswer) {
+		t.Errorf("the stop answered %s, %v, want %v", answer, err, agentstream.ErrNoAnswer)
 	}
 }
 

@@ -52,11 +52,11 @@ type unansweredStops struct {
 	err error
 }
 
-func (s *unansweredStops) Interrupt(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
+func (s *unansweredStops) Interrupt(send, reply context.Context, session, turn, writer string) (agentstream.Frame, error) {
 	if s.err != nil {
 		return nil, s.err
 	}
-	return s.Memory.Interrupt(send, reply, session, turn)
+	return s.Memory.Interrupt(send, reply, session, turn, writer)
 }
 
 func stepsNamed(t *testing.T, response *httptest.ResponseRecorder) map[string]string {

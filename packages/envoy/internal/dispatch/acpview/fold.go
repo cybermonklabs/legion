@@ -22,7 +22,6 @@ const (
 	eventPrefix   = "e:"
 	reasoningPart = "reasoning"
 	textPart      = "text"
-	cannotStopText = "Dispatch cannot stop this agent yet."
 	notShown      = "… (the start of this output is not shown)\n"
 	forgottenText = contracts.AgentStreamHistoryBytes
 
@@ -602,7 +601,7 @@ func (c *call) result() string {
 func (f *fold) turn(number int64, turn string) {
 	f.turnID = turn
 	number = max(number, f.state["turn"].shown)
-	f.state["turn"] = stateFrame{number, turnFrame{f.head("turn", number), turn != "", turn, false, cannotStopText, f.silent}}
+	f.state["turn"] = stateFrame{number, turnFrame{f.head("turn", number), turn != "", turn, true, f.silent}}
 }
 
 func (f *fold) endTurn(l line, stopped bool) {
