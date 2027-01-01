@@ -1,4 +1,15 @@
+import { appendFileSync } from "node:fs";
+
+function bootDiagnostic(phase, seconds, outcome = "completed") {
+  const trace = process.env.LEGION_TASK_IMPORT_PROBE_TRACE;
+  if (!trace) return;
+  try {
+    appendFileSync(trace, `${phase} ${Math.round(seconds * 1e9)} ${outcome}\n`);
+  } catch {}
+}
+
 export default async function probeLegionPluginLoaded(pi) {
+  bootDiagnostic("omp-before-extension-callback", process.uptime());
   const loaded = globalThis[Symbol.for("legion.pi-legion.loaded")];
   const envoy = globalThis[Symbol.for("legion.pi-shared.envoy-plugin-interface")];
   const legacy = globalThis[Symbol.for("legion.pi-envoy.legion-loaded")];
@@ -32,6 +43,9 @@ export default async function probeLegionPluginLoaded(pi) {
     const { discoverAgents } = await import("@oh-my-pi/pi-coding-agent/task/discovery");
     return (await discoverAgents(cwd, undefined, agentRoots)).agents;
   });
+  if (!agents || process.env.LEGION_SKIP_AGENT_MODELS) {
+    bootDiagnostic("agent-models", 0, "skipped");
+  }
   if (agents && !process.env.LEGION_SKIP_AGENT_MODELS) {
     pi.on("session_shutdown", (_event, ctx) => agentModels(agents, ctx));
   }
@@ -55,6 +69,9 @@ export default async function probeLegionPluginLoaded(pi) {
 
 async function resolve(variable, discover) {
   const wanted = (process.env[variable] ?? "").split(",").filter(Boolean);
+  const phase = variable === "LEGION_PROMPT_AGENTS" ? "agent-discovery" : "skill-discovery";
+  if (wanted.length === 0) bootDiagnostic(phase, 0, "skipped");
+  const discoveryStart = performance.now();
   if (wanted.length === 0) return undefined;
   try {
     const discovered = await discover();
@@ -63,14 +80,18 @@ async function resolve(variable, discover) {
     process.stderr.write(
       missing.length === 0 ? `${variable}=resolved\n` : `${variable}_MISSING=${missing.join(",")}\n`
     );
+    bootDiagnostic(phase, (performance.now() - discoveryStart) / 1000);
     return discovered.filter((entry) => wanted.includes(entry.name));
   } catch (error) {
+    bootDiagnostic(phase, (performance.now() - discoveryStart) / 1000, "unresolvable");
     process.stderr.write(`${variable}_UNRESOLVABLE=${firstLine(error)}\n`);
     return undefined;
   }
 }
 
 async function agentModels(agents, ctx) {
+  const modelStart = performance.now();
+  let outcome = "completed";
   try {
     const keys = await import("@oh-my-pi/pi-coding-agent/config/resolve-config-value");
     keys.setCommandConfigValuesEnabled?.(true);
@@ -132,8 +153,10 @@ async function agentModels(agents, ctx) {
             .join("")
     );
   } catch (error) {
+    outcome = "unresolvable";
     process.stderr.write(`LEGION_AGENT_MODELS_UNRESOLVABLE=${firstLine(error)}\n`);
   }
+  bootDiagnostic("agent-models", (performance.now() - modelStart) / 1000, outcome);
 }
 
 function firstLine(error) {

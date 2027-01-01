@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -186,7 +187,25 @@ func (h *twoTreeHarness) prepareLaunchers() {
 set -euo pipefail
 profile=$(realpath -e -- "$HOME/.omp/profiles/$OMP_PROFILE")
 export OMP_PROFILE=${profile##*/}
-exec ` + shellQuote(os.Getenv(liveOmpPathEnv)) + ` "$@"
+`
+	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" && os.Getenv("LEGION_E2E_TASK_UPGRADE") == "1" {
+		traceDir := filepath.Dir(daemonLog)
+		starts := filepath.Join(traceDir, "omp-probe-starts.log")
+		observeTaskImportProbeExits(h.t, starts, filepath.Join(traceDir, "omp-probe-phases.log"))
+		omp += "probe_trace=" + shellQuote(starts) + "\n"
+		omp += `probe=
+case "${1-}:${2-}:${3-}" in
+  config:get:retry.modelFallback) probe=overlay-config ;;
+  models:*) probe=models ;;
+  --help::) probe=help ;;
+  --version::) probe=version ;;
+esac
+if [[ -n "$probe" ]]; then
+  { printf '%s\t%s\t%s\n' "$EPOCHREALTIME" "$$" "$probe" >>"$probe_trace"; } 2>/dev/null || :
+fi
+`
+	}
+	omp += `exec ` + shellQuote(os.Getenv(liveOmpPathEnv)) + ` "$@"
 `
 	if err := execfile.Write(h.ompLauncher, []byte(omp), 0700); err != nil {
 		h.t.Fatal(err)
@@ -226,6 +245,61 @@ exec ` + shellQuote(h.claude.Binary) + ` "${args[@]}"
 	if err := execfile.Write(h.claudeLauncher, []byte(claude), 0700); err != nil {
 		h.t.Fatal(err)
 	}
+}
+
+func observeTaskImportProbeExits(t *testing.T, starts string, ends string) {
+	output := evidenceFile(t, ends)
+	stop, done := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() {
+		close(stop)
+		<-done
+	})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		type probe struct {
+			start, name string
+		}
+		pending := make(map[int]probe)
+		offset := 0
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+			}
+			if data, err := os.ReadFile(starts); err == nil && len(data) > offset {
+				for {
+					line, _, ok := strings.Cut(string(data[offset:]), "\\n")
+					if !ok {
+						break
+					}
+					offset += len(line) + 1
+					f := strings.Fields(line)
+					if len(f) == 3 {
+						if pid, err := strconv.Atoi(f[1]); err == nil && pid > 0 {
+							pending[pid] = probe{start: f[0], name: f[2]}
+						}
+					}
+				}
+			}
+			for pid, p := range pending {
+				stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+				if err != nil && !os.IsNotExist(err) {
+					continue
+				}
+				var state byte
+				if end := strings.LastIndex(string(stat), ") "); end >= 0 && end+2 < len(stat) {
+					state = stat[end+2]
+				}
+				if os.IsNotExist(err) || state == 'Z' || state == 'X' {
+					_, _ = fmt.Fprintf(output, "%s\\t%s\\t%d\\t%s\\n", p.start, time.Now().UTC().Format(time.RFC3339Nano), pid, p.name)
+					delete(pending, pid)
+				}
+			}
+		}
+	}()
 }
 
 func (h *twoTreeHarness) observePaneProfile(pane *twoTreePane) {

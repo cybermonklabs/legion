@@ -248,8 +248,10 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	}
 	var proof liveProof
 	if inputs != nil {
+		taskImportDiagnosticMark(t, "live-proof-start")
 		proof = newLiveProofWith(t, natsURL, true, false)
 		readRateLaneAt(t, natsURL)
+		taskImportDiagnosticMark(t, "live-proof-ready")
 	} else if backend == runtime.BackendClaude && natsURL == "" {
 		if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 			evidence := filepath.Join(filepath.Dir(daemonLog), "late-completion")
@@ -299,6 +301,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	} else if os.Getenv("LEGION_E2E_TWO_TREE_MODE") == "rollback" {
 		r.rollbackSubcase = subcase
 	}
+	taskImportDiagnosticMark(t, "version-check-start")
 	version, err := exec.Command(omp, "--version").Output()
 	if err != nil {
 		t.Fatalf("read the Oh My Pi version of %s: %v", omp, err)
@@ -315,17 +318,20 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 			strings.TrimSpace(string(version)), omp)
 	}
 
+	taskImportDiagnosticMark(t, "version-check-done")
 	root := proofCheckoutRoot(t)
 	r.dispatch = startHandoffDispatchOn(t, scratchDispatchOptions{
 		root:     root,
 		binary:   os.Getenv(lateCompletionDispatchBinary),
 		database: os.Getenv(lateCompletionDispatchClone),
 	})
+	taskImportDiagnosticMark(t, "released-dispatch-ready")
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
 	r.cfg.DispatchURL = r.dispatch.base
 	r.setUpDispatch()
+	taskImportDiagnosticMark(t, "dispatch-seed-ready")
 
 	work := t.TempDir()
 	if inputs != nil {
@@ -336,7 +342,9 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	r.profile = "legion-late-completion-" + strings.ToLower(r.cfg.Project)
 	if homeRoot == "" {
 		r.home = filepath.Join(work, "omp-home")
+		taskImportDiagnosticMark(t, "base-plugin-install-start")
 		installProofPlugins(t, root, work, r.home, r.profile, omp)
+		taskImportDiagnosticMark(t, "base-plugin-install-done")
 	} else {
 		r.home = filepath.Join(homeRoot, r.profile)
 		packProofPlugins(t, root, work, r.home, r.profile, omp)
@@ -353,6 +361,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	r.panes[r.token(claim.RoleArchitect)] = newCompletionStandin(t, lateArchitectProvider, runtime.BackendOmp)
 	r.writeOmpProfile()
 	r.writeOverlays(work)
+	taskImportDiagnosticMark(t, "standins-and-role-settings-ready")
 
 	var claudeEnvironments map[claim.Token][]string
 	if backend == runtime.BackendClaude {
@@ -372,7 +381,9 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		r.rt.daemonURL = r.countCompletionArrivals(r.cfg.DaemonURL)
 	}
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, ""
+	taskImportDiagnosticMark(t, "released-dispatch-origin-restart-start")
 	r.dispatch.acceptProofsAt(r.cfg.DispatchURL)
+	taskImportDiagnosticMark(t, "released-dispatch-origin-restart-done")
 	r.rt.environment = append(r.rt.environment, sharedScratchBroker().withDaemonIdentity([]string{"DISPATCH_TOKEN_BROKER=1"})...)
 	r.rt.overlays = func(token claim.Token) []string {
 		token = r.drivenToken(token)
@@ -394,9 +405,11 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		r.initWorkspace(work)
 	} else {
 		r.initTwoTreeWorkspace(work)
+		taskImportDiagnosticMark(t, "two-tree-workspace-ready")
 		claude = r.twoTreeClaude(claude, work)
 	}
 	r.serveGitHub()
+	taskImportDiagnosticMark(t, "github-fixture-ready")
 
 	implementerMarker := "Phase: implementing."
 	if inputs == nil {
@@ -418,6 +431,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 			"summary": "Testing is done; reporting it changed.", "verdict": "pass", "report": r.changedReport()}, true)
 	}
 	r.seedLateCompletionFixture()
+	taskImportDiagnosticMark(t, "scenario-seed-ready")
 	r.daemon = newRecordingLog(r.log())
 	if inputs == nil {
 		r.d = startDaemonLogging(t, r.cfg, r.overrides(), slog.New(r.daemon))

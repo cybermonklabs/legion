@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -85,12 +86,17 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 			verify = gate.verifyBeforeLaunch
 		}
 		p.gate = func(ctx context.Context) error {
+			phaseStart := time.Now()
 			if err := checkPaneRoleOverlays(ctx, cfg, image, log); err != nil {
 				return err
 			}
+			taskImportBootDiagnostic(log, "role-overlay-checks", phaseStart)
+			phaseStart = time.Now()
 			if err := verify(ctx); err != nil {
 				return err
 			}
+			taskImportBootDiagnostic(log, "plugin-verify", phaseStart)
+			defer taskImportBootDiagnostic(log, "resume-flag-check", time.Now())
 			return checkPaneResumeInCWD(ctx, cfg, image)
 		}
 		if reads.pane != nil {
@@ -187,7 +193,9 @@ func checkPaneRoleOverlays(ctx context.Context, cfg config.Config, image capabil
 					field = ownField + " with " + field
 				}
 			}
+			phaseStart := time.Now()
 			why, err := capabilities.CheckOverlays(ctx, image, slices.Concat(every, value.Files), unread)
+			taskImportBootDiagnostic(log, "role-overlay-"+string(role), phaseStart)
 			if err != nil {
 				log.Warn("boot gate: Oh My Pi did not answer on some of a role's overlays; its files were read", "role", role, "error", err)
 			}
