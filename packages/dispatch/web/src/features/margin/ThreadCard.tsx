@@ -243,6 +243,7 @@ function CommentByline({
   deleted,
   edited = true,
   elementTiming,
+  name,
   reference,
   staticActor = false,
 }: {
@@ -251,6 +252,7 @@ function CommentByline({
   deleted: PostDeletion | null;
   edited?: boolean;
   elementTiming?: string;
+  name?: string;
   reference?: PagedReferenceRoute;
   staticActor?: boolean;
 }): ReactNode {
@@ -260,8 +262,10 @@ function CommentByline({
     >
       {}
       <span key={elementTiming ?? ""} {...{ elementtiming: elementTiming }}>
-        <AgentName actor={comment.author} inline kind={staticActor ? "static" : undefined} /> ·{" "}
-        <Timestamp at={comment.created_at} />
+        {name ?? (
+          <AgentName actor={comment.author} inline kind={staticActor ? "static" : undefined} />
+        )}{" "}
+        · <Timestamp at={comment.created_at} />
         {edited ? <EditedMark at={comment.edited_at} deleted={deleted} /> : null}
       </span>
       {reference === undefined ? null : <CopyRefButton route={reference} />}
@@ -916,6 +920,7 @@ export function ThreadCard({
                   deleted={rootDeleted}
                   edited={!showProsePreview}
                   elementTiming={proseHasWords || showSuggestionDiff ? undefined : elementtiming}
+                  name={root.author.kind === "session" ? authorText.author(root.author) : undefined}
                   staticActor
                 />
                 {showSuggestionDiff ? (

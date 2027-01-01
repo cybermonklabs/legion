@@ -281,6 +281,31 @@ test("a folded card says who wrote it and when above its words, once", async () 
   }
 });
 
+test("a folded card names an agent's comment by the name the comment carries, with no read", async () => {
+  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agentRoot = comment("root-1", "Root comment", root.created_at, {
+    author: { id: "agent-1", kind: "session", origin: { session_title: "Reviewer" } },
+  });
+  const view = renderCard(thread({ root: { comment: agentRoot, kind: "comment" } }), {
+    expanded: false,
+  });
+  try {
+    const card = screen.getByTestId("margin-comment-root-1");
+    await within(card).findByText("Root comment");
+    const byline = card.querySelector(`time[datetime="${root.created_at}"]`)?.closest("p");
+    expect(byline?.textContent).toStartWith("Reviewer · ");
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(listAgentStates, "the folded card read its agent's live state").not.toHaveBeenCalled();
+    expect(listAgents, "the folded card read the list of agents").not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    listAgentStates.mockRestore();
+    listAgents.mockRestore();
+  }
+});
+
 test("a resolved comment thread names its resolver and exposes Reopen", async () => {
   const user = userEvent.setup();
   const onAction = spyOn({ call: () => {} }, "call");
