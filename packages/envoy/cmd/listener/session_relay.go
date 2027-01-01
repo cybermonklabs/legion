@@ -2826,6 +2826,7 @@ func (m *sessionRelays) sendProbe(ctx, callCtx context.Context, run *relayRun, f
 	if frame.gapKey != nil && !m.expiryFrameCarries(run.sessionID, *frame.gapKey) {
 		frame.gapKey = nil
 		frame.gap, frame.gapReason = gapWithoutNotice(frame.gapMark)
+		m.gaps.topicGapLeaves(run.sessionID, frame, false)
 	}
 	notice := owed != "" && owed != frame.gapMark
 	frame.gapNew = frame.gapMark == "" && (frame.gapKey != nil || !frame.gap)
@@ -3487,6 +3488,9 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	}
 	m.frameRecordedLocked(frame, msg)
 	m.framesMu.Unlock()
+	if gap && gapReason == bus.RelayGapRetention {
+		m.gaps.topicGapGoesWith(run.sessionID, frame)
+	}
 	whole, err := m.sendFrame(ctx, run, msg, frame, bound)
 	if err != nil {
 		m.framePublishFailed(frame)
@@ -3495,9 +3499,6 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	frame.gapTold = !frame.gapLeftOut
 	if frame.gapTold {
 		run.clamped = nil
-		if gap && gapReason == bus.RelayGapRetention {
-			m.gaps.topicGapTold(run.sessionID)
-		}
 	}
 	m.gaps.frameSent(run.sessionID, gap && (frame.gapTold || frame.gapMark != ""))
 	m.framePublished(frame, whole)
@@ -3539,6 +3540,7 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 		header.Del(bus.RelayHeaderGap)
 		header.Del(bus.RelayHeaderGapReason)
 		frame.gapLeftOut = true
+		m.gaps.topicGapLeaves(run.sessionID, frame, false)
 		if gap, reason := gapWithoutNotice(frame.gapMark); gap {
 			bus.MarkRelayGap(header, reason)
 		}
@@ -3585,9 +3587,13 @@ func (m *sessionRelays) takeGapOff(frame *relayFrame) (putBack func()) {
 	gap, mark, leftOut := frame.gap, frame.gapMark, frame.gapLeftOut
 	frame.gap, frame.gapMark = frame.gapKey != nil, ""
 	frame.gapLeftOut, frame.gapOwed = true, true
+	topic := m.gaps.topicGapLeaves(frame.run.sessionID, frame, false)
 	return func() {
 		m.framesMu.Lock()
 		defer m.framesMu.Unlock()
+		if topic {
+			m.gaps.topicGapGoesWith(frame.run.sessionID, frame)
+		}
 		frame.gap, frame.gapMark = gap, mark
 		frame.gapLeftOut, frame.gapOwed = leftOut, false
 	}
@@ -3964,6 +3970,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		m.settleProofLocked(sessionID, replyLastToken(frame.proofReply))
 	}
 	frame.answered = true
+	m.gaps.topicGapLeaves(sessionID, frame, !edge && reply != bus.RelayReplyNak)
 	var (
 		takenLine    bool
 		takenKey     relayRefusal

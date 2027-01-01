@@ -209,6 +209,13 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   - A listener stops, or the session's registration ends, before the session has heard of a gap that it is owed.
     The gap for a lost topic is known only to the process that found it, so the session is not told either where that process neither relays to it nor answers its next heartbeat.
 
+  - The registration answer that tells the gap of a lost topic is lost on its way to the session.
+    The listener takes a gap for told once it has written the answer.
+
+  - Two listeners write the filter of one session at the same moment.
+    One has found a topic on the consumer, the other takes it off with an older list, a pull passes a message on it, and the first puts it back with the list that it had already made.
+    The first never saw the topic missing, and the other finds it back, so neither tells the session.
+
   A restart that cannot write the record deletes nothing.
   The restart's write holds only over the record it read: where another writer's record came first, the restart reads the consumer again, and the record too unless the consumer is gone.
   Once the consumer exists again, the listener puts the record back as the restart found it, unless a later record was written; where that write fails, or the restarting listener stops first, the floor stays and a later create can repeat messages.
@@ -2285,7 +2292,7 @@ A gap is a notice to a session that messages may be missing, not a count of lost
    Where such a start and an older gap both wait for that frame, the frame has the key of the start.
    A gap that a start or a create of the relay read waits for that frame too, and each is judged by itself, at the position and first sequence where it was found (`startNotice`).
    It ends with the relay where the relay ends before that frame: `gap` counts the notices sent, and a session that sends a resume point is told by its registration.
-   The next frame tells the gap that a lost topic leaves, where no answer told it first.
+   The next frame tells the gap that a lost topic leaves, where no answer told it first, and the session's receipt of that frame settles it (below).
    A frame that has no room for its gap, and has room for its message without it, goes out without it: the gap waits for the next frame, and counts there alone (`takeGapOff`).
    The notice a message too large to frame goes out as carries the frame's headers, `Envoy-Gap` among them, and tells its gap as a frame does, counted once at its publish (`gapNotices.frameSent`).
    A pause probe sends the frame again, with the notice it told, and counts that notice no second time (`sendProbe`).
@@ -2303,12 +2310,18 @@ An answer's gap counts once the answer has left the listener (`writeToldAnswer`)
 
 A session's consumer has lost a topic where a registration, a filter write, a restart or a repair finds it without a topic that the session's stored row held and that the call puts back, and a message on that topic can have gone by (`bus.SessionConsumerStep.LostTopics`, `sessionDelivery.noteLostTopics`).
 A filter update that landed late, or one that another listener made from an older row, leaves the consumer so, and a pull can then have passed a message on that topic.
+A registration plans from its listener's copy of the row, which can be behind, so before it takes a topic that it puts back for a new one it reads the row at the bucket's leader (`sessionDelivery.followedBefore`).
+Where that read fails, the topic counts as one that the row held.
 A consumer that its server shows past its start can have passed one.
 On a stream with one copy the server shows a consumer that has delivered nothing at its start, however far it has looked, so the listener then asks the stream (`sessionDelivery.mayHavePassed`).
 A message can have gone by where the stream holds one on the topic from the consumer's start on, where it has removed messages from there, and where it gives no answer.
 A relay that finds the topic off while the session's path is not known puts nothing back and waits, and its listener owes the gap all the same: another listener can put the topic back before that relay goes on.
 The listener logs a WARN line that names the topics, keeps the owed gap in its memory, and sends the session's next heartbeat to the full path.
-The next answer or frame that tells a gap settles it.
+The next answer that tells a gap settles it, whether or not it arrives.
+A frame that tells it settles it once the session answers that frame `received`, `progress` or `done`.
+The gap is owed again where the frame ends with no answer, as where the session was away, where the session answers `nak`, and where a relay socket withholds the frame and answers for the session (`gapNotices.topicGapLeaves`).
+A `nak` shows nothing of the gap: a client that is closed sends it before it tells its host.
+So a session can hear of it twice, and `gap` counts both.
 The comparison cannot say whether a message was on the topic, so the session can be told where nothing was missed: also where a build adds a subject to what a repository wildcard takes, and where two registrations of one session at the same moment leave a topic off between them.
 A topic that the session follows anew, or that the call drops, is no lost one.
 
@@ -2403,7 +2416,7 @@ A registration can run several passes, the unchanged path's and then each of the
 The client reads an answer's gap and the next frame's gap as one notice when the answer arrives first: `answered` sets `gapTold` (`packages/envoy-client/src/consumer-delivery.ts`), and the next frame clears it.
 Where the frame arrives first, the client tells the frame's gap, clears `gapTold`, and tells the answer's gap again, unless both have one key and the client confirms: two notices on the client for what the listener counts as one.
 The listener counts the pair once.
-For each session it keeps two facts apart (`gapAccount`): the registration under way, from before its relay can start until its answer has gone out or failed, and the open pair of the last answer that told a gap.
+For each session it keeps three facts apart (`gapAccount`): the registration under way, from before its relay can start until its answer has gone out or failed, the open pair of the last answer that told a gap, and the gap of a lost topic, which is owed or goes with a frame that the session has not answered.
 A session's registrations run one at a time (`registrationLocks`), so there is one of each at most.
 
 | Event | Where | Count | After it |
@@ -2419,6 +2432,17 @@ A session's registrations run one at a time (`registrationLocks`), so there is o
 | the same | its frame has told | +1, the frame's notice | no pair is open |
 | a `session_not_ours` or `session_gone` pass rejects the answer's entry or a later one | a pair is open | 0 | the pair is closed |
 | such a pass rejects the entry that a registration under way wrote, or a later one | a registration is under way | 0 | its answer still counts, and opens no pair |
+
+The gap of a lost topic goes its own way beside these counts and changes none of them:
+
+| Event | Where | After it |
+| --- | --- | --- |
+| a topic is found lost | anywhere | the gap is owed |
+| the run sends its next frame with that gap | it is owed | it goes with the frame |
+| the session answers the frame `received`, `progress` or `done` | it goes with the frame | it is told |
+| the frame ends in another way, or is sent without the gap | it goes with the frame | it is owed again |
+| the 200 that tells a gap has left the listener | it is owed, or goes with a frame | it is told |
+| a `session_gone` pass | it is owed, or goes with a frame | nothing of it is kept |
 
 The listener pairs the answer and the next frame once, whatever their order, and a frame takes the oldest open pair.
 Each count writes one `envoy.delivery` line with the outcome `gap` ("Event lines", below), and a new notice of a recorded loss has the one log line that "Gap notices" names beside it.

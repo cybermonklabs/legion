@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -64,13 +63,8 @@ func (s *SessionConsumers) filtersOf(sessionID string, subjects []string) ([]str
 }
 
 func covers(config jetstream.ConsumerConfig, filters []string) bool {
-	var stands [][]string
-	for _, filter := range append(slices.Clone(config.FilterSubjects), config.FilterSubject) {
-		stands = append(stands, strings.Split(filter, "."))
-	}
-	return !slices.ContainsFunc(filters, func(filter string) bool {
-		return !subjectCoveredByFilters(strings.Split(filter, "."), stands)
-	})
+	follows := filterCoverage(filterSubjectsOf(config))
+	return !slices.ContainsFunc(filters, func(filter string) bool { return !follows(filter) })
 }
 
 // NoteStart writes the start that only this process holds for the session's next consumer, kept or the one
