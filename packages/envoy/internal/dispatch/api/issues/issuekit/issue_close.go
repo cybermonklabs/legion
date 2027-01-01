@@ -804,6 +804,9 @@ func verificationDeliveries(read *verifiedCloseCheckRead, workflow *workflowstor
 			}
 		}
 	}
+	if len(merges) == 0 {
+		return nil, nil
+	}
 	deliveries := []IssueCloseVerificationDelivery{}
 	for _, merge := range merges {
 		selected := selection == "all"

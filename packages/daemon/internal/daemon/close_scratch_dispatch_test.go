@@ -251,6 +251,19 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 	github.merge(43, laterMerge)
 	retainedBuild := github.commitOnMain(fmt.Sprintf("%040x", 1046))
 	recordScratchProtectedMerges(t, board.database, scratchProtectedMerge{issue: issue}, scratchProtectedMerge{issue: issue})
+	setMergeVisible := func(visible bool, pulls ...int) {
+		t.Helper()
+		conn, err := pgx.Connect(ctx, board.database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ctx)
+		tag, err := conn.Exec(ctx, `update pull_request_heads set attribution_complete = $1
+			where issue_key = $2 and number = any($3)`, visible, issue, pulls)
+		if err != nil || tag.RowsAffected() != int64(len(pulls)) {
+			t.Fatalf("set merge visibility of %v to %v: %v, %v", pulls, visible, tag, err)
+		}
+	}
 	token := mustClaimToken(t, issue, claim.RoleArchitect)
 	mail := newRealServiceRigFor(t, project, nil, string(token))
 	session, epoch := mail.claims(t, string(token))
@@ -276,10 +289,12 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 	engine := func() *workflow.Engine {
 		return workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	}
+	var outboxClockAdvance time.Duration
 	runner := func() *outbox {
 		return &outbox{pool: pool, records: records, project: "legion", dispatchProject: project, supervisor: sup,
 			notices: publisher, dispatch: client, closeState: client.ReadCloseState, log: quietLogger(),
-			now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+			now:           func() time.Time { return time.Now().Add(outboxClockAdvance) },
+			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	}
 	recordResult := func(check, verdict, commit string) intake.IssueHint {
 		t.Helper()
@@ -408,10 +423,19 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 	fixture.approve(document)
 	applyResult(recordResult(second, "pass", unmerged))
 	await("unmerged-build")
+	var waiting bool
+	if err := pool.QueryRow(ctx, `select exists(select from outbox where issue = $1 and kind = $2)`,
+		issue, record.OutboxKindOutstandingDeliveryCheckRead).Scan(&waiting); err != nil || waiting {
+		t.Fatalf("verification reads still waiting after a known unrelated build = %v, %v", waiting, err)
+	}
+	setMergeVisible(false, 42, 43)
 	passed := recordResult(first, "pass", merge)
 	applyResult(passed)
 	apply(intake.DaemonBooted{Boot: 2}, "boot-before-first-receipt")
 	applyResult(passed)
+	await("first-pass-before-protected-merge")
+	setMergeVisible(true, 42, 43)
+	outboxClockAdvance += 2 * time.Minute
 	await("first-pass", reason(42, merge, second))
 	applyResult(passed)
 	await("replay-after-restart")
@@ -434,7 +458,11 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 	applyResult(recordResult(second, "pass", laterMerge))
 	await("later-delivery-complete")
 	recordResult(second, "fail", retainedBuild)
+	setMergeVisible(false, 43)
 	retained("boot-with-retained-production", 43, laterMerge, 3)
+	await("retained-production-before-protected-merge")
+	setMergeVisible(true, 43)
+	outboxClockAdvance += 2 * time.Minute
 	await("retained-production-ended", reason(43, laterMerge, second))
 	apply(intake.DaemonBooted{Boot: 4}, "boot-after-retained-production")
 	await("retained-production-restart")

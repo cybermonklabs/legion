@@ -38,14 +38,19 @@ func (r *outbox) readOutstandingDeliveryChecks(ctx context.Context, issue string
 	if state.Verification == nil {
 		return wait.Errorf("Dispatch has not yet supplied the verification deliveries of %s", issue)
 	}
+	matched := false
 	for _, delivery := range state.Verification.Deliveries {
 		if trigger.Result == "" && (delivery.MergeCommit != trigger.MergeCommit ||
 			!strings.EqualFold(delivery.Repository, trigger.Repository) || delivery.PullRequest != trigger.PullRequest) {
 			continue
 		}
+		matched = true
 		if err := queueOutstandingDeliveryChecks(ctx, r.pool, r.records, state, delivery, r.now(), r.wake); err != nil {
 			return err
 		}
+	}
+	if trigger.Result == "" && !matched {
+		return wait.Errorf("Dispatch has not yet supplied delivery %s#%d at %s for %s", trigger.Repository, trigger.PullRequest, trigger.MergeCommit, issue)
 	}
 	return nil
 }

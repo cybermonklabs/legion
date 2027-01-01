@@ -32,7 +32,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"recorded merge commit into the default branch, or nothing when nothing merged and no check can deliver document-only " +
 			"work. A check blocker lists Verification check block IDs. Its checks list names each outstanding check with its delivered merge and pull request when known. " + closeVerificationDescription +
 			"Dispatch computes the standing check verdicts and checks their inputs in the snapshot used for the other close facts. " +
-			"With verification, the response also lists the selected deliveries and each delivery's outstanding after-merge and default-branch checks. " +
+			"When a delivery is visible, verification lists the selected deliveries and each delivery's outstanding after-merge and default-branch checks. " +
 			"Repeated changes give 503 ISSUE_CHECKS_CHANGED. Disposition is " +
 			"verified, cancelled or ordinary for a closed issue, as its newest issue.closed marks it (ordinary where it marks none), and null for an open one. " +
 			"close_request_id is the request ID that close names: a verified close's or a reasoned cancellation's close request, " +
@@ -103,6 +103,9 @@ func (s *Server) verifiedCloseState(ctx context.Context, key, verification strin
 				blocks, err := issuekit.Of(s.Server).VerifiedCloseBlockers(ctx, tx, issue, read, sees, nil, answer.Verification)
 				if err != nil {
 					return err
+				}
+				if answer.Verification != nil && answer.Verification.Deliveries == nil {
+					answer.Verification = nil
 				}
 				for _, block := range blocks {
 					answer.Blockers = append(answer.Blockers, block.Blocker())
