@@ -1961,7 +1961,7 @@ test("by touch at 1440 px no press area of Retry meets that of Save while an edi
   await withIssuePage(alice, READER);
   try {
     const page = await alice.newPage();
-    const error = "Not now, while the comments move to a new home.";
+    const error = "Not now, while comments move to a new site.";
     await page.route(`**/api/v2/comments/${comment.id}/body`, (route) =>
       route.fulfill({ json: { code: "FORBIDDEN", error }, status: 403 })
     );
