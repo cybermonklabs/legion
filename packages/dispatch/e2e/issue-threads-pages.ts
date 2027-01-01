@@ -3,9 +3,10 @@
  *  Threads view. A browser row that runs on both takes the page as its parameter. The locators
  *  below find the parts of that one component on either page. */
 
-import type { BrowserContext, Locator, Page } from "@playwright/test";
+import { type BrowserContext, expect, type Locator, type Page } from "@playwright/test";
 
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
+import { openFilterPanel } from "./filters";
 import { replyRowId } from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";
 
@@ -110,4 +111,25 @@ export async function showSidebar(context: BrowserContext, login: string): Promi
     (key) => localStorage.setItem(key, "shown"),
     `dispatch.shell.sidebar:${login}`
   );
+}
+
+export function threadPaneNote(page: Page): Locator {
+  return threadsBox(page).locator("[data-issue-threads-pane-note]");
+}
+
+export async function pickThreadsSection(page: Page, name: RegExp | string): Promise<void> {
+  const inHead = threadsSection(page, name);
+  if ((await inHead.count()) > 0) {
+    await inHead.click();
+    await expect(inHead).toHaveAttribute("aria-pressed", "true");
+    return;
+  }
+  const panel = await openFilterPanel(page, threadsHead(page));
+  const inPanel = panel
+    .getByRole("group", { name: "Threads section" })
+    .getByRole("button", typeof name === "string" ? { exact: true, name } : { name });
+  await inPanel.click();
+  await expect(inPanel).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
 }
