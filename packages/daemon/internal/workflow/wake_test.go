@@ -393,7 +393,7 @@ func TestARoleMessageWakesARootArchitectWhoseOwnExitEndedItsSession(t *testing.T
 		if len(starts) != 1 {
 			t.Fatalf("starts of the root architect %s after a role message = %d, want one retro's wake", state, len(starts))
 		}
-		if request := decodeSupervise(t, starts[0]); !request.RetroWake || request.Task != retroArchitectWakeTask(architectToken) {
+		if request := decodeSupervise(t, starts[0]); !request.RetroWake || request.Task != retroArchitectWakeTask(pods.WakeRoleMessage, architectToken) {
 			t.Fatalf("the start of the root architect %s = %+v, want a retro's wake with the retro's task", state, request)
 		}
 	}
@@ -411,6 +411,31 @@ func TestARoleMessageWakesARootArchitectWhoseOwnExitEndedItsSession(t *testing.T
 				}
 				oneRetroWake(t, starts, state)
 			})
+		}
+	})
+
+	t.Run("a direct finding wakes the original session after the tree closes", func(t *testing.T) {
+		t.Parallel()
+		r := closedTree(t, supervise.StateQueued)
+		mark := lastOutboxID(t, r.pool)
+		fact := intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "another-architect", At: r.clock.now, Report: "other-finding"}
+		r.apply("other-finding", fact)
+		if rows := rowsSince(t, r.pool, "LEGION-208", string(record.OutboxKindSupervise), mark); len(rows) != 0 {
+			t.Fatalf("the finding for another session started %+v", rows)
+		}
+
+		fact.Session, fact.Report = "session-architect", "signed-finding"
+		r.apply("finding", fact)
+		r.apply("finding-replay", fact)
+		rows := rowsSince(t, r.pool, "LEGION-208", string(record.OutboxKindSupervise), mark)
+		if len(rows) != 1 {
+			t.Fatalf("direct finding started %d requests, want one", len(rows))
+		}
+		request := decodeSupervise(t, rows[0])
+		if request.Op != "start" || request.Role != claim.RoleArchitect || !request.RetroWake ||
+			request.WakeKind != pods.WakeAgentMessage || request.WakeDetail != fact.Session ||
+			!strings.Contains(request.Task, "your session ("+fact.Session+")") {
+			t.Fatalf("direct finding queued %+v, want the retained retro wake of %s", request, fact.Session)
 		}
 	})
 

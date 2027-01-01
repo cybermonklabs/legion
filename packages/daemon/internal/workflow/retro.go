@@ -877,7 +877,7 @@ func (e *Engine) architectRun(ctx context.Context, tx pgx.Tx, root record.Issue)
 	return e.store.RoleRun(ctx, tx, token, root, claim.RoleArchitect)
 }
 
-func (e *Engine) retroWake(ctx context.Context, tx pgx.Tx, held supervise.Claim) error {
+func (e *Engine) retroWake(ctx context.Context, tx pgx.Tx, held supervise.Claim, fact intake.ListenerWake) error {
 	if held.Role != claim.RoleArchitect ||
 		held.State != supervise.StateQueued {
 		return nil
@@ -900,7 +900,8 @@ func (e *Engine) retroWake(ctx context.Context, tx pgx.Tx, held supervise.Claim)
 	if retroWakeQueued(run) {
 		return nil
 	}
-	wake := wakeRow(*root, claim.RoleArchitect, pods.WakeRoleMessage, string(token), retroArchitectWakeTask(string(token)))
+	kind, detail := wakeOfReport(fact)
+	wake := wakeRow(*root, claim.RoleArchitect, kind, detail, retroArchitectWakeTask(kind, detail))
 	wake.RetroWake = true
 	e.logOnCommit(ctx, "wake: a message to the root architect of a closed tree wakes it while the tree takes a retro's wake",
 		"tree", root.Key, "architect", token, "state", held.State)
@@ -941,10 +942,15 @@ func retroWakeHeld(run record.RoleRun) bool {
 	return run.Claim != nil && run.Claim.Pending != nil && run.Claim.Pending.RetroWake()
 }
 
-func retroArchitectWakeTask(token string) string {
+func retroArchitectWakeTask(kind, detail string) string {
+	address := "published a message to your role topic (" + detail + ")"
+	delivery := "Envoy keeps a role message for one hour: a message kept for your role reaches this session as an Envoy card that shows kept_at, possibly before this task."
+	if kind == pods.WakeAgentMessage {
+		address = "sent a message to your session (" + detail + ")"
+		delivery = "Envoy delivers the message to this same session."
+	}
 	return "Your tree left the workflow, and the daemon stopped your session with it. A retro Legion runs after the close of an issue ran in your tree within the last hour, " +
-		"and somebody published a message to your role topic (" + token + ") while your session was stopped: this wake is for that message. " +
-		"Envoy keeps a role message for one hour: a message kept for your role reaches this session as an Envoy card that shows kept_at, " +
-		"possibly before this task. A requirement a retro finds unmet is yours to put to the person as one decision; " +
+		"and somebody " + address + " while your session was stopped: this wake is for that message. " +
+		delivery + " A requirement a retro finds unmet is yours to put to the person as one decision; " +
 		"one that another open child of the same parent carries is pending and goes to no one."
 }
