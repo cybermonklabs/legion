@@ -14,6 +14,8 @@ func (holds) newestDue(string) {}
 
 func (holds) mailDue(uint64) {}
 
+func (holds) logDue(uint64) {}
+
 func (holds) mailCounted(string) {}
 
 func (holds) compareDue(string) {}
