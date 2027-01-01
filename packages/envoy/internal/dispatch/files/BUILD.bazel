@@ -67,3 +67,10 @@ go_test(
         "@org_golang_google_api//option",
     ],
 )
+
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["store.go"],
+    visibility = ["//packages/contracts:__pkg__"],
+)

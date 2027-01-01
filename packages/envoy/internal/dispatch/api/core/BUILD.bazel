@@ -527,3 +527,14 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
+
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = [
+        "artifacts.go",
+        "request_keys.go",
+        "routes_versions.go",
+    ],
+    visibility = ["//packages/contracts:__pkg__"],
+)
