@@ -815,7 +815,7 @@ export function decodeEnvoyTransfer(body: string | Uint8Array): EnvoyTransfer {
   if (state !== "open" && state !== "closed") {
     if (v !== ENVOY_TRANSFER_VERSION) reader.fail(`the state ${state} in version ${v}`);
     if (state === "unknown") reader.keys(["v", "state", "session"]);
-    return { v, state: "unknown", session: reader.session("session") };
+    return { v: ENVOY_TRANSFER_VERSION, state: "unknown", session: reader.session("session") };
   }
   const open = state === "open";
   reader.keys(
