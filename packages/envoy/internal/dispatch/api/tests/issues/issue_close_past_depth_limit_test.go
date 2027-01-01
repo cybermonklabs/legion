@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -26,26 +28,8 @@ func TestACloseOfAnIssueNestedPastTheDepthLimitIsRefusedForTheLimit(t *testing.T
 	t.Parallel()
 	logged, logger := apitest.ServerLog()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: logger})
-	apitest.CreateTestProject(t, handler, "DEEP")
-	testserver.SetDefaultRepository(t, handler, "DEEP", "acme/widgets")
 	limit := core.ParentDepthCapForTest
-	// DEEP-n sits n-1 links below DEEP-1, so DEEP-(limit+2) is one link past the limit. DEEP-1000 is a
-	// second child of DEEP-limit and sits at the limit itself.
-	past, atLimit := fmt.Sprintf("DEEP-%d", limit+2), "DEEP-1000"
-	seedIssuesWithBatchedProjections(t, database, "DEEP", `
-		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
-		select 'DEEP-' || n, 'DEEP', n, 'Deep ' || n,
-		       case when n = 1 then null when n = 1000 then 'DEEP-' || $2::int else 'DEEP-' || (n - 1) end,
-		       '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
-		from (select generate_series(1, $1::int) as n union all select 1000) seeded
-		order by n
-	`, limit+2, limit)
-	for key, want := range map[string]bool{past: true, atLimit: false} {
-		var tooDeep bool
-		if err := database.Pool.QueryRow(t.Context(), `select repo_too_deep from issue_resolved where issue_key = $1`, key).Scan(&tooDeep); err != nil || tooDeep != want {
-			t.Fatalf("setup: %s's repository is past the limit: %t (%v), want %t", key, tooDeep, err, want)
-		}
-	}
+	past, atLimit := seedChainPastLimit(t, handler, database)
 
 	for _, write := range []struct{ name, method, path string }{
 		{"PATCH", http.MethodPatch, "/api/v1/issues/" + past},
@@ -71,6 +55,71 @@ func TestACloseOfAnIssueNestedPastTheDepthLimitIsRefusedForTheLimit(t *testing.T
 
 	apitest.WantStatus(t, "the close of "+atLimit+", at the limit", apitest.DispatchRequest(t, handler, http.MethodPatch,
 		"/api/v1/issues/"+atLimit, map[string]string{"status": "done"}, "alice"), http.StatusOK)
+}
+
+// TestAV2WriteToAnIssueNestedPastTheDepthLimitIsRefusedForTheLimit holds each v2 write that loads the
+// issue before it writes it to the same refusal, which v2 answers as 409 PARENT_TOO_DEEP. The test
+// server fails a v2 write that answers a code its route does not declare, so each of these routes must
+// declare the code. Each refusal writes one server log line that names the issue and the cause, and the
+// issue stays open.
+func TestAV2WriteToAnIssueNestedPastTheDepthLimitIsRefusedForTheLimit(t *testing.T) {
+	t.Parallel()
+	logged, logger := apitest.ServerLog()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: logger})
+	past, _ := seedChainPastLimit(t, handler, database)
+	for _, write := range []struct {
+		name, method, path string
+		body               func() any
+	}{
+		{"PATCH", http.MethodPatch, "/api/v2/issues/" + past, func() any { return map[string]any{"status": "done"} }},
+		{"state", http.MethodPut, "/api/v2/issues/" + past + "/state", func() any { return map[string]any{"state": "done", "reason": "close"} }},
+		{"status write", http.MethodPost, "/api/v2/issues/" + past + "/status-writes", func() any {
+			return map[string]any{"status": "done", "expected_sequence": apitest.ReadMarkedIssueState(t, database, past).LastSeq, "write_id": uuid.NewString()}
+		}},
+		{"claim", http.MethodPut, "/api/v2/issues/" + past + "/claim", func() any { return map[string]any{} }},
+	} {
+		before := chainPastLimitLines(logged, past)
+		refused := apitest.DispatchRequest(t, handler, write.method, write.path, write.body(), "alice")
+		t.Logf("the v2 %s write to %s answered %d %s", write.name, past, refused.Code, refused.Body)
+		if refused.Code != http.StatusConflict {
+			t.Errorf("the v2 %s write to %s answered %d, want 409", write.name, past, refused.Code)
+		}
+		apitest.WantCode(t, refused, "PARENT_TOO_DEEP")
+		if !strings.Contains(refused.Body.String(), past) {
+			t.Errorf("the refusal of the v2 %s write does not name %s: %s", write.name, past, refused.Body)
+		}
+		requireIssueOpen(t, database, past)
+		if got := chainPastLimitLines(logged, past) - before; got != 1 {
+			t.Errorf("the refused v2 %s write to %s wrote %d server log lines naming it and the cause, want 1; log:\n%s", write.name, past, got, logged)
+		}
+	}
+}
+
+// seedChainPastLimit writes, with SQL, a chain of issues in a new project DEEP with one issue a link
+// past the depth limit, and a second child of the issue at the limit. It returns both keys.
+func seedChainPastLimit(t *testing.T, handler http.Handler, database *store.Store) (past, atLimit string) {
+	t.Helper()
+	apitest.CreateTestProject(t, handler, "DEEP")
+	testserver.SetDefaultRepository(t, handler, "DEEP", "acme/widgets")
+	limit := core.ParentDepthCapForTest
+	// DEEP-n sits n-1 links below DEEP-1, so DEEP-(limit+2) is one link past the limit. DEEP-1000 is a
+	// second child of DEEP-limit and sits at the limit itself.
+	past, atLimit = fmt.Sprintf("DEEP-%d", limit+2), "DEEP-1000"
+	seedIssuesWithBatchedProjections(t, database, "DEEP", `
+		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
+		select 'DEEP-' || n, 'DEEP', n, 'Deep ' || n,
+		       case when n = 1 then null when n = 1000 then 'DEEP-' || $2::int else 'DEEP-' || (n - 1) end,
+		       '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
+		from (select generate_series(1, $1::int) as n union all select 1000) seeded
+		order by n
+	`, limit+2, limit)
+	for key, want := range map[string]bool{past: true, atLimit: false} {
+		var tooDeep bool
+		if err := database.Pool.QueryRow(t.Context(), `select repo_too_deep from issue_resolved where issue_key = $1`, key).Scan(&tooDeep); err != nil || tooDeep != want {
+			t.Fatalf("setup: %s's repository is past the limit: %t (%v), want %t", key, tooDeep, err, want)
+		}
+	}
+	return past, atLimit
 }
 
 // chainPastLimitLines counts the server log lines that name issue and the cause of a refusal for a
