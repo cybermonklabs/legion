@@ -904,3 +904,68 @@ func openAPIRequiredOf(t *testing.T, name string, schema map[string]any) []strin
 	sort.Strings(required)
 	return required
 }
+
+type openAPIPointerMembers struct {
+	Carried int `json:"carried"`
+}
+
+type openAPIPointerHolder struct {
+	Own int `json:"own"`
+	*openAPIPointerMembers
+}
+
+func TestNoDocumentRequiresAMemberThatAnEmbeddedPointerCarries(t *testing.T) {
+	t.Parallel()
+	written, err := json.Marshal(openAPIPointerHolder{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(written) != `{"own":0}` {
+		t.Fatalf("a holder whose embedded pointer is nil marshals to %s, want its own member alone", written)
+	}
+	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
+		emitter, _ := api.NewOpenAPIEmitterForTest(version, nil)
+		root, err := api.OpenAPIEmitterSchemaForTest(emitter, openAPIPointerHolder{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := strings.TrimPrefix(fmt.Sprint(root["$ref"]), api.SchemaPrefix)
+		holder := api.OpenAPIEmitterReflectorForTest(emitter).SpecEns().ComponentsEns().Schemas[name]
+		properties, _ := holder["properties"].(map[string]any)
+		if properties["own"] == nil || properties["carried"] == nil {
+			t.Fatalf("the schema %q of the holder is %v, want the members own and carried", name, holder)
+		}
+		if required := openAPIRequiredOf(t, name, holder); !slices.Equal(required, []string{"own"}) {
+			t.Errorf("%s requires %v, want own alone", name, required)
+		}
+	})
+}
+
+func TestNoDocumentRequiresTheBlockCountsThatAWriteAdviceCanLeaveOut(t *testing.T) {
+	t.Parallel()
+	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
+		tree, _ := testserver.ReadOpenAPITreeOf(t, version)
+		schemas := apitest.OpenAPIAt(tree.(map[string]any), "components", "schemas")
+		for name, kept := range map[string][]string{
+			"WriteAdvice":         {"issue_status", "your_open_asks"},
+			"DocumentWriteAdvice": nil,
+		} {
+			schema := apitest.OpenAPIAt(schemas, name)
+			properties, _ := schema["properties"].(map[string]any)
+			required := openAPIRequiredOf(t, name, schema)
+			for _, member := range []string{"decision_blocks", "decision_blocks_added"} {
+				if properties[member] == nil {
+					t.Errorf("%s declares no %s, so this test reads nothing of it", name, member)
+				}
+				if slices.Contains(required, member) {
+					t.Errorf("%s requires %s (%v), which a write that changes no document leaves out", name, member, required)
+				}
+			}
+			for _, member := range kept {
+				if !slices.Contains(required, member) {
+					t.Errorf("%s requires %v, want %s among them", name, required, member)
+				}
+			}
+		}
+	})
+}

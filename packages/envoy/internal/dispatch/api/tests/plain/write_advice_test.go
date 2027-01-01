@@ -993,3 +993,26 @@ func TestDocumentEditAdviceKeepsCountWhenIssueAdviceFails(t *testing.T) {
 		t.Fatalf("count-only advice fields = %#v, want decision_blocks_added and the block's check alone", rawAdvice)
 	}
 }
+
+func TestACommentAnswerThatCountsNoBlocksHoldsToTheV1Document(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	apitest.CreateAdviceProject(t, handler, "HOLDS")
+	issue := testserver.CreateAdviceIssue(t, handler, "HOLDS", "A comment answer", nil)
+	response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "A comment that changes no document.", "actor": apitest.AdviceSessionActor("session-holds"),
+	})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("comment: status=%d body=%s", response.Code, response.Body.String())
+	}
+	advice := apitest.RawAdviceFields(t, "the comment answer", response.Body.String())
+	if advice["issue_status"] == nil {
+		t.Fatalf("the comment answer's advice is %s, want the issue's status in it", response.Body.String())
+	}
+	for _, member := range []string{"decision_blocks", "decision_blocks_added"} {
+		if _, sent := advice[member]; sent {
+			t.Fatalf("the comment answer's advice holds %s, and this test needs an answer that leaves it out: %s", member, response.Body.String())
+		}
+	}
+	testserver.NewTourContractOf(t, core.ApiV1ForTest).Hold(t, testserver.TableRoute(t, "POST /api/v1/issues/{key}/comments"), response)
+}
