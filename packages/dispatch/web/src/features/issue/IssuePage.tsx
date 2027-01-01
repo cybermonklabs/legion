@@ -837,6 +837,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         documentHasWords={routeDocumentHasWords}
         isClosed={isClosed}
         isPrimaryArtifactRoute={isPrimaryArtifactRoute}
+        listSearch={keptConversationSwitch(search)}
         mounted={activatedTabs.artifacts}
         onShowDiffChange={setArtifactShowDiff}
         route={route}
