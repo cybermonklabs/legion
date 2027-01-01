@@ -114,6 +114,77 @@ func TestAutoReviewWaitsForAStopOfWorkBeneathTheIssue(t *testing.T) {
 	}
 }
 
+// TestGoingRowEventsListAPriorityEventOnlyWhereTheWriteStoresOne: a priority set on an issue, or a
+// move of it, stores an issue.updated on each issue beneath it that takes its priority from it, where
+// the write moves what the issue passes down; none on an issue with its own priority or beneath such
+// an issue, and none where nothing moves. goingRowEvents lists, before the change, the same issues
+// beneath the issue as the write then stores such an event on, and the cases where the child takes
+// the issue's priority list and store one on the child.
+func TestGoingRowEventsListAPriorityEventOnlyWhereTheWriteStoresOne(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name                   string
+		parent                 bool
+		own, child, above      any
+		childEvent, grandEvent bool
+	}{
+		{name: "a priority, the child has its own", child: 2},
+		{name: "a move under another issue, the issue has its own priority", parent: true, own: 2, above: 1},
+		{name: "a priority, the child takes the issue's", childEvent: true, grandEvent: true},
+		{name: "a move under an issue with a priority, the issue has none of its own", parent: true, above: 1, childEvent: true, grandEvent: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Overhaul the ferry")
+			child, grandchild, above := w.FileIssue(t, "Order the pistons"), w.FileIssue(t, "Check the piston rings"), w.FileIssue(t, "Refit the fleet")
+			apitest.SeedExec(t, w.Db, "give the issue its child and grandchild, and the issues their priorities", `update issues set
+				parent_key = case key when $2 then $1 when $3 then $2 else parent_key end,
+				priority = case key when $1 then $5::int when $2 then $6::int when $4 then $7::int end
+				where key in ($1, $2, $3, $4)`, issue, child, grandchild, above, c.own, c.child, c.above)
+			body := map[string]any{"priority": 1}
+			if c.parent {
+				body = map[string]any{"parent": above}
+			}
+			r := w.ProposeReviewed(t, "change "+issue, apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, body))
+			events, err := core.GoingRowEventsForTest(t.Context(), w.Server.Server, w.Db.Pool, w.ReadPlan(t, r.Path).Rows[0], apitest.CommandWitnessAlice)
+			if err != nil {
+				t.Fatalf("list the events of the row: %v", err)
+			}
+			var listed []string
+			for _, event := range events {
+				if event.Type == "issue.updated" && event.IssueKey != nil && *event.IssueKey != issue {
+					listed = append(listed, *event.IssueKey)
+				}
+			}
+			var since int64
+			if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events`).Scan(&since); err != nil {
+				t.Fatal(err)
+			}
+			apitest.RequireCommandStatus(t, "change the issue", apitest.DispatchRequest(t, w.Alice, http.MethodPatch, "/api/v2/issues/"+issue, body, ""), http.StatusOK)
+			var stored []string
+			if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(array_agg(issue_key order by issue_key), '{}') from events
+				where id > $1 and type = 'issue.updated' and issue_key <> $2`, since, issue).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			var want []string
+			if c.childEvent {
+				want = append(want, child)
+			}
+			if c.grandEvent {
+				want = append(want, grandchild)
+			}
+			slices.Sort(listed)
+			if !slices.Equal(stored, want) {
+				t.Fatalf("the write stored issue.updated on %v beneath %s, want %v", stored, issue, want)
+			}
+			if !slices.Equal(listed, stored) {
+				t.Errorf("goingRowEvents listed issue.updated on %v beneath %s, and the write stored one on %v", listed, issue, stored)
+			}
+		})
+	}
+}
+
 // TestAutoReviewWaitsForACloseThatTakesMoreThanItsStatus: a close of an issue also withdraws each of
 // its open asks and releases its claim, and its Undo restores neither. So in Auto-review a close of
 // an issue with an open ask, or with a claim of the person or of another person, waits with
