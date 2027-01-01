@@ -331,7 +331,7 @@ func TestAReadMayTakeTwiceItsLongestLoggedTime(t *testing.T) {
 		{"/api/v1/issues/" + issue + "/artifacts/" + document.Slug + "/versions/1", versionStatement, "# Slow", 29345 * time.Millisecond},
 		{"/api/v1/artifacts/" + document.ID + "/text?as_of=" + past, "from artifact_versions v where v.artifact_id = $1 and", "# Slow", 26795 * time.Millisecond},
 		{"/api/v1/issues/" + issue, "from design_gates where issue = $1", document.ID, 33927 * time.Millisecond},
-		{"/api/v1/people/alice/nodes", "select 1 from ties tie", "alice", 27470 * time.Millisecond},
+		{"/api/v1/people/alice/nodes", "select 1 from placed counted", "alice", 27470 * time.Millisecond},
 		{"/api/v1/references?to=" + url.QueryEscape("dispatch://"+issue), "from graph_edges g where g.to_kind = ", "", 28787 * time.Millisecond},
 	} {
 		request := apitest.NewDispatchRequest(t, http.MethodGet, row.path, nil, "alice")
