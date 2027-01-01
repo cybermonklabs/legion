@@ -984,6 +984,86 @@ test("the Spec tab's reads refuse as Dispatch refuses a version and a view", asy
   expect(await report(running)).toEqual({ checked: 7, offContract: [], unanswered: [] });
 });
 
+test("the Spec tab's part_of read answers each spec's node beside the blocks of its blocks read, and refuses as Dispatch refuses", async () => {
+  const { running } = shell();
+  const read = (query: string) => call(running, "GET", `/api/v1/references?${query}`);
+  const invalid = (code: string, error: string) => ({ body: { code, error }, status: 400 });
+
+  for (const [key, spec] of SHELL_SPECS) {
+    const blocks = (await call(running, "GET", `/api/v2/artifacts/${spec}?include=blocks`))
+      .body as {
+      blocks: unknown[];
+      created_at: string;
+      created_by: unknown;
+      latest_version_at: string;
+      project: string;
+    };
+    expect(await read(`kind=part_of&to=${encodeURIComponent(`dispatch://${key}/spec`)}`)).toEqual({
+      body: {
+        edges: blocks.blocks,
+        node: {
+          changed_at: blocks.latest_version_at,
+          changed_by: [blocks.created_by],
+          id: spec,
+          issue_key: key,
+          kind: "artifact",
+          made_at: blocks.created_at,
+          made_by: [blocks.created_by],
+          parent: { id: key, kind: "issue", question_document: null, ref: `dispatch://${key}` },
+          parent_version: null,
+          project: blocks.project,
+          question_document: spec,
+          ref: `dispatch://${key}/spec`,
+          state: "live",
+          visibility: "project",
+        },
+      },
+      status: 200,
+    });
+  }
+  const to = `to=${encodeURIComponent("dispatch://CORE-12/spec")}`;
+  for (const query of [
+    "kind=part_of",
+    "to=%20&from=%C2%85",
+    `${to}&from=dispatch%3A%2F%2FCORE-12`,
+  ]) {
+    expect(await read(query)).toEqual(
+      invalid("INVALID_REFERENCE", "exactly one of to or from is required")
+    );
+  }
+  expect(await read(`${to}&kind=part_of&dependency_kind=build&dependency_kind=build`)).toEqual(
+    invalid("INVALID_QUERY", "dependency_kind is given 2 times; it takes one value")
+  );
+  expect(await read(`${to}&kind=part_of&dependency_kind=both&since=-1`)).toEqual(
+    invalid("INVALID_QUERY", 'dependency_kind takes build, runtime; "both" is none of them')
+  );
+  for (const since of ["-1", "one", "1.0", "9223372036854775808"]) {
+    expect(await read(`${to}&kind=part_of&since=${since}&view=all`)).toEqual(
+      invalid("INVALID_SINCE", "since must be an event id")
+    );
+  }
+  for (const view of ["view=all", "view=node&view=node"]) {
+    expect(await read(`${to}&kind=part_of&${view}`)).toEqual(
+      invalid("INVALID_QUERY", "view must be given once, as node")
+    );
+  }
+  for (const query of [
+    `${to}&kind=part_of&view=node`,
+    `${to}&kind=part_of&since=%C2%859223372036854775807`,
+    `${to}&kind=part_of&dependency_kind=runtime`,
+    to,
+    `${to}&kind=part_of,depends_on`,
+    `from=${encodeURIComponent("dispatch://CORE-12/spec")}&kind=part_of`,
+    `to=${encodeURIComponent("dispatch://CORE-404/spec")}&kind=part_of`,
+    `to=${encodeURIComponent("dispatch://CORE-12")}&kind=part_of`,
+  ]) {
+    expect({ query, status: (await read(query)).status }).toEqual({ query, status: 501 });
+  }
+  const seen = await report(running);
+  expect(seen.offContract).toEqual([]);
+  expect(seen.unanswered).toHaveLength(8);
+});
+
 test("a read-mark PUT is read back for its document and its person alone", async () => {
   const { running } = shell();
   const [[, spec], [, other]] = SHELL_SPECS;

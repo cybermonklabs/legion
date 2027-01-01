@@ -1,13 +1,12 @@
-import type { ErrorBody } from "@legion/contracts";
-
 import type { Result } from "../../../web/src/api/paths";
-import type { ArtifactWithTrees } from "../../../web/src/api/types";
+import type { Actor, ArtifactWithTrees } from "../../../web/src/api/types";
 import {
-  type Answer,
   answers,
   type Endpoint,
   getEndpoint,
+  MAX_INTEGER_COLUMN,
   named,
+  refusal,
   singleQuery,
   UnmodelledQuery,
   UnmodelledRequest,
@@ -17,6 +16,7 @@ import { type Issue, issuesOf, type World } from "../world";
 type DocumentRead = Result<"/api/v1/me/documents/{id}/read", "get">;
 
 interface SpecVersion {
+  readonly authors: readonly Actor[];
   readonly number: number;
   readonly size: number;
   readonly created_at: string;
@@ -30,16 +30,23 @@ export type SpecArtifact = Omit<ArtifactWithTrees, "version_count" | "versions">
 interface HeldSpec {
   readonly issue: Issue;
   readonly artifact: SpecArtifact;
+  readonly blocks: readonly [];
   readonly latest: SpecVersion;
   readonly text: string;
 }
 
-const MAX_INTEGER_COLUMN = 2_147_483_647;
-
 const documentReads = new WeakMap<World, Map<string, DocumentRead>>();
+const DEPENDENCY_KINDS = ["build", "runtime"];
+const SPEC_REFERENCE = /^dispatch:\/\/([A-Z][A-Z0-9]*-[0-9]+)\/spec$/u;
 
-function refusal(code: string, error: string, status: number): Answer {
-  return answers({ code, error } satisfies ErrorBody, status);
+function goTrimmed(value: string): string {
+  return value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+}
+
+function goEventId(value: string): boolean {
+  if (!/^[+-]?[0-9]+$/u.test(value)) return false;
+  const id = BigInt(value);
+  return id >= 0n && id <= 9_223_372_036_854_775_807n;
 }
 
 function issueOf(world: World, key: string | undefined): Issue {
@@ -57,7 +64,7 @@ export function issueTabReads(
     if (issue?.spec === undefined || artifact === undefined || latest === undefined) {
       return undefined;
     }
-    return { artifact, issue, latest, text: issue.spec.text };
+    return { artifact, blocks: [], issue, latest, text: issue.spec.text };
   }
 
   function specOfIssue(world: World, key: string | undefined): HeldSpec {
@@ -94,9 +101,10 @@ export function issueTabReads(
       if (ask.query.getAll("include").join(",") !== "blocks") {
         throw new UnmodelledQuery("expected include=blocks");
       }
-      const { artifact, latest } = document(world, named(blocks, ask).id);
+      const spec = document(world, named(blocks, ask).id);
+      const { artifact, latest } = spec;
       return {
-        blocks: [],
+        blocks: [...spec.blocks],
         created_at: artifact.created_at,
         created_by: artifact.created_by,
         id: artifact.id,
@@ -233,9 +241,83 @@ export function issueTabReads(
     }
   );
 
+  const references: Endpoint = {
+    answer: (world, ask) => {
+      const to = goTrimmed(ask.query.get("to") ?? "");
+      const from = goTrimmed(ask.query.get("from") ?? "");
+      if ((to === "") === (from === "")) {
+        return refusal("INVALID_REFERENCE", "exactly one of to or from is required", 400);
+      }
+      const key = SPEC_REFERENCE.exec(to)?.[1];
+      if (key === undefined)
+        throw new UnmodelledQuery("the fake reads only to=dispatch://KEY/spec");
+      const dependency = ask.query.getAll("dependency_kind");
+      if (dependency.length > 1) {
+        return refusal(
+          "INVALID_QUERY",
+          `dependency_kind is given ${dependency.length} times; it takes one value`,
+          400
+        );
+      }
+      const [given] = dependency;
+      if (given !== undefined && !DEPENDENCY_KINDS.includes(given)) {
+        if (!/^[\x20-\x7e]*$/u.test(given)) throw new UnmodelledQuery("dependency_kind");
+        return refusal(
+          "INVALID_QUERY",
+          `dependency_kind takes ${DEPENDENCY_KINDS.join(", ")}; ${JSON.stringify(given)} is none of them`,
+          400
+        );
+      }
+      const since = goTrimmed(ask.query.get("since") ?? "");
+      if (since !== "" && !goEventId(since)) {
+        return refusal("INVALID_SINCE", "since must be an event id", 400);
+      }
+      const view = ask.query.getAll("view");
+      if (view.length > 1 || (view.length === 1 && view[0] !== "node")) {
+        return refusal("INVALID_QUERY", "view must be given once, as node", 400);
+      }
+      if (view.length === 1 || given !== undefined || since !== "") {
+        throw new UnmodelledQuery("view=node, dependency_kind and since");
+      }
+      if (ask.query.getAll("kind").join("&") !== "part_of") {
+        throw new UnmodelledQuery("expected kind=part_of");
+      }
+      const spec = specOfIssue(world, key);
+      const { artifact, latest } = spec;
+      return answers({
+        edges: [...spec.blocks],
+        node: {
+          changed_at: latest.created_at,
+          changed_by: [...latest.authors],
+          id: artifact.id,
+          issue_key: spec.issue.key,
+          kind: "artifact",
+          made_at: artifact.created_at,
+          made_by: [artifact.created_by],
+          parent: {
+            id: spec.issue.key,
+            kind: "issue",
+            question_document: null,
+            ref: `dispatch://${spec.issue.key}`,
+          },
+          parent_version: null,
+          project: artifact.project,
+          question_document: artifact.id,
+          ref: `dispatch://${spec.issue.key}/spec`,
+          state: "live",
+          visibility: "project",
+        },
+      } satisfies Result<"/api/v1/references", "get">);
+    },
+    method: "GET",
+    path: "/api/v1/references",
+    queries: ["dependency_kind", "from", "kind", "since", "to", "view"],
+  };
+
   return [
     text,
     blocks,
+    references,
     readMark,
     markRead,
     coverage,
