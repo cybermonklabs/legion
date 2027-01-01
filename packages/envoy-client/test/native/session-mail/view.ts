@@ -1,4 +1,5 @@
 import type { SessionGapId, SessionListChange } from "@legion/contracts/envoy-native";
+import { passedFor } from "./fanout-log";
 import { hasRoom, type Loss } from "./gaps";
 import { type Confirmed, RETAIN_MS, type Recovery, recoveryOf, unknownLoss } from "./recovery-view";
 import type { ServiceState, SessionRecord, StoredList } from "./types";
@@ -172,7 +173,7 @@ export function serviceView(
   const isPassedOver =
     byRow === 0n &&
     current?.list.log_id === log.id &&
-    passed >= current.log_seq &&
+    passedFor(fanout, log, session) >= current.log_seq &&
     !isSameEntry(row, current);
   const isRefused = isRenewalDue || (!isLogClosed && now - (current?.writtenAt ?? now) >= RENEW_MS);
   const isMissing =
