@@ -75,8 +75,9 @@ export class MailHeartbeat {
         end,
         (answer) => {
           if (end && answer.result === "refused") this.#endRefused(answer.code);
+          const isNewest = beat === this.state.beats;
           const isRegular = this.on({ kind: "answer", beat, answer });
-          if (mail?.fence !== undefined) this.options.answered(mail.fence, answer);
+          if (mail?.fence !== undefined && isNewest) this.options.answered(mail.fence, answer);
           if (isRegular) this.options.regular();
         },
         mail?.mail

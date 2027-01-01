@@ -3,16 +3,22 @@ import type { SessionMailCopy } from "@legion/contracts/envoy-native";
 import {
   ack,
   answerTo,
+  beat,
   comes,
   copy,
   currentReceipt,
+  gap,
+  giveGap,
   idle,
+  known,
+  messages,
   page,
   type Rig,
   reconnect,
   saveAll,
   session,
 } from "../../test/native/session-bench";
+import { setBackFaults } from "../../test/native/set-back-orders";
 
 type Numbered = readonly [seq: number, id: string];
 
@@ -119,6 +125,69 @@ describe("rule 8: a refusal goes only under the number at which the present read
     expect(currentReceipt(rig).places.get(session)?.seq).toBe(3n);
   });
 
+  test("a message that a page shows again at the number of a copy out of line holds the place until its refusal is answered", () => {
+    const rig = idle();
+    saveAll(rig);
+    comes(rig, numbered([1, "W"])).word("W", "handled");
+    ack(rig);
+    comes(rig, numbered([2, "X"])).word("X", "never");
+    comes(rig, { ...numbered([2, "X"]), before: 0n });
+    const shows = shown(3, [
+      [2, "X"],
+      [3, "Y"],
+    ]);
+    reconnect(rig).answer("mail", shows).word("Y", "handled");
+    const places = () =>
+      rig
+        .calls("receipt")
+        .map(({ request }) =>
+          request.verb === "receipt" ? request.request.places.get(session)?.seq : undefined
+        );
+    expect(places().filter((seq) => seq !== undefined && seq > 1n)).toEqual([]);
+    rig.answer("refuse", { status: "refused" });
+    while (rig.state.attempts.some(({ kind }) => kind === "receipt")) ack(rig);
+    rig.advance(rig.now + 1_000);
+    expect(places().at(-1)).toBe(3n);
+  });
+
+  for (const isBefore of [true, false])
+    test(`a late number that a page has since given to another message holds no place, never ${isBefore ? "before" : "after"} the page`, () => {
+      const rig = idle();
+      saveAll(rig);
+      comes(rig, { ...numbered([2, "X"]), before: 0n });
+      comes(rig, numbered([1, "X"]));
+      if (isBefore) rig.word("X", "never");
+      const before = refused(rig).length;
+      const shows = shown(1, [[1, "Y"]]);
+      reconnect(rig).answer("mail", shows);
+      if (!isBefore) rig.word("X", "never");
+      rig.word("Y", "handled");
+      if (rig.state.attempts.some(({ kind }) => kind === "receipt")) ack(rig);
+      rig.advance(rig.now + 1_000);
+      expect(refused(rig)).toHaveLength(before);
+      expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);
+    });
+
+  for (const isBefore of [true, false])
+    test(`a number that a page gave to another message in a mailbox that came back holds no place, never ${isBefore ? "before" : "after"} the page`, () => {
+      const rig = opened();
+      goesTo(rig, "m3").answer("mail", shown(5, [[5, "X"]], "m3"));
+      if (isBefore) rig.word("X", "never");
+      const before = refused(rig).length;
+      const shows = shown(2, [[2, "Y"]]);
+      goesTo(rig, "m1").answer("mail", shows);
+      if (!isBefore) rig.word("X", "never");
+      rig.word("Y", "handled");
+      for (const until = rig.now + 3_600_000; rig.now < until; rig.advance(rig.now + 30_000)) {
+        const isOut = (what: string) => rig.state.attempts.some(({ kind }) => kind === what);
+        if (isOut("mail")) rig.answer("mail", shows);
+        if (isOut("receipt")) ack(rig);
+      }
+      expect(refused(rig)).toHaveLength(before);
+      expect(currentReceipt(rig).places.get(session)?.seq).toBe(2n);
+      expect(rig.acts.filter(({ kind }) => kind === "line" || kind === "tell")).toEqual([]);
+    });
+
   test("while the pages have not reached the message in another mailbox, nothing goes", () => {
     const rig = goesTo(opened(), "m3").answer("mail", shown(1, [[1, "Y"]], "m3", true));
     rig.word("X", "never").advance(rig.now + 20_000);
@@ -156,4 +225,208 @@ describe("rule 8: a refusal goes only under the number at which the present read
     ack(rig);
     expect(rig.acts.at(-1)).toMatchObject({ kind: "end-presence" });
   });
+});
+
+describe("rules 2, 4 and 8: a mailbox that has gone back under its old id, and a live copy in line under the number of another message", () => {
+  const places = (rig: Rig) =>
+    rig
+      .calls("receipt")
+      .flatMap(({ request }) =>
+        request.verb === "receipt" ? (request.request.places.get(session)?.seq ?? []) : []
+      )
+      .filter((seq) => seq > 0n);
+  const showsNothing = (rig: Rig) => reconnect(rig).answer("mail", shown(0, []));
+  function goneBack(word?: "handled" | "never" | "not-now", seq = 1): Rig {
+    const rig = idle();
+    saveAll(rig);
+    comes(rig, { ...numbered([seq, "X"]), before: 0n });
+    return showsNothing(word === undefined ? rig : rig.word("X", word));
+  }
+  const shownLower = () => {
+    const rig = reconnect(idle()).answer("mail", shown(3, [[3, "X"]]));
+    return showsNothing(reconnect(rig).answer("mail", shown(1, [[1, "X"]])));
+  };
+
+  const cases: readonly (readonly [string, () => Rig, number])[] = [
+    ["is open at the host", () => goneBack(), 1],
+    ["has been handled, and no receipt has been answered", () => goneBack("handled"), 1],
+    ["has been refused", () => goneBack("never"), 1],
+    ["has been put off", () => goneBack("not-now"), 1],
+    ["has been put off under a lower number", () => goneBack("not-now", 3), 5],
+    ["is open and was known under a higher number before", shownLower, 1],
+  ];
+  for (const [name, start, seq] of cases)
+    test(`the host gets it at once and its receipt waits for the page where the other one ${name}`, () => {
+      const rig = start();
+      const sent = places(rig).length;
+      const older = rig.last("mail");
+      comes(rig, { ...numbered([seq, "Y"]), before: 0n });
+      expect(messages(rig).at(-1)).toBe("Y");
+      const showsY = { result: shown(seq, [[seq, "Y"]]) };
+      answerTo(rig.word("Y", "handled"), older, showsY);
+      ack(rig).advance(rig.now + 5_000);
+      expect(places(rig)).toHaveLength(sent);
+      expect(rig.last("mail").call).toBeGreaterThan(older.call);
+      answerTo(rig, rig.last("mail"), showsY);
+      expect(places(rig).slice(sent)).toEqual([BigInt(seq)]);
+    });
+
+  for (const shows of ["X", "Y"])
+    test(`a page whose read went out before that live copy does not count, and the next one shows ${shows} there`, () => {
+      const rig = reconnect(idle());
+      comes(rig, numbered([1, "X"]));
+      rig.answer("mail", shown(0, []));
+      const older = rig.last("mail");
+      expect(older.request).toMatchObject({ request: { reach: 1n } });
+      comes(rig, { ...numbered([1, "Y"]), before: 0n });
+      answerTo(rig, older, { result: shown(1, [[1, "X"]]) });
+      expect(messages(rig)).toEqual(["Y"]);
+      rig.word("Y", "handled");
+      ack(rig).advance(rig.now + 5_000);
+      expect(places(rig)).toEqual([]);
+      expect(rig.last("mail").call).toBeGreaterThan(older.call);
+      expect(rig.last("mail").request).toMatchObject({ request: { after: new Map(), reach: 1n } });
+      rig.answer("mail", shown(1, [[1, shows]]));
+      expect(messages(rig)).toEqual(shows === "X" ? ["Y", "X"] : ["Y"]);
+      expect(places(rig)).toEqual(shows === "X" ? [] : [1n]);
+      if (shows === "X") ack(rig.word("X", "handled"));
+      expect(places(rig)).toEqual([1n]);
+    });
+
+  test("a page that names a later entry of the log under its number leaves the message its own", () => {
+    const rig = idle();
+    saveAll(rig);
+    comes(rig, numbered([1, "X"])).word("X", "handled");
+    beat(rig, { ...known(1n), gaps: true });
+    const through = new Map([[session, { seq: 1n, log_seq: 20n, log_id: "l1" }]]);
+    rig.answer("mail", { ...page(), through, gaps: [gap()] });
+    giveGap(rig, "handled").advance(rig.now + 10_000);
+    expect(currentReceipt(rig).gaps).toHaveLength(1);
+    expect(currentReceipt(rig).handled).toMatchObject({ message_id: "X", log_seq: 10n });
+  });
+
+  test("such a page takes no number from a message that the host has put off, and the receipt for its gap goes at once", () => {
+    const rig = idle();
+    saveAll(rig);
+    beat(rig, known(1n));
+    comes(rig, numbered([1, "X"])).word("X", "not-now");
+    const through = new Map([[session, { seq: 1n, log_seq: 20n, log_id: "l1" }]]);
+    rig.answer("mail", { ...page(), through, gaps: [gap()] });
+    giveGap(rig, "handled");
+    expect(currentReceipt(rig).gaps).toHaveLength(1);
+    expect(places(rig)).toEqual([]);
+  });
+
+  test("a message that has lost its number is named in a receipt once the host has handled it", () => {
+    const rig = goneBack();
+    comes(rig, { ...numbered([1, "Y"]), before: 0n });
+    rig.answer("mail", shown(1, [[1, "X"]])).answer("mail", shown(1, [[1, "X"]]));
+    rig.word("Y", "handled");
+    expect(currentReceipt(rig)).toMatchObject({ handled: { message_id: "Y" } });
+    expect(places(rig)).toEqual([]);
+  });
+
+  test("a live copy under the number of one that could not be read counts like one under that of another message", () => {
+    const rig = idle();
+    saveAll(rig);
+    rig.event({ kind: "live-unreadable", own: true, mailbox: { id: "m1", seq: 1n } }).run();
+    const older = rig.last("mail");
+    comes(rig, { ...numbered([1, "Y"]), before: 0n }).word("Y", "handled");
+    answerTo(ack(rig), older, { result: shown(1, [[1, "X"]]) });
+    expect([messages(rig), places(rig)]).toEqual([["Y"], []]);
+    rig.answer("mail", shown(1, [[1, "X"]]));
+    expect(messages(rig)).toEqual(["Y", "X"]);
+  });
+
+  test("one page is enough where the message that came live is still open and has lost its number", () => {
+    const rig = goneBack();
+    comes(rig, { ...numbered([1, "Y"]), before: 0n });
+    const reads = rig.calls("mail").length;
+    answerTo(rig, rig.last("mail"), { result: shown(1, [[1, "X"]]) });
+    rig.answer("mail", shown(1, [[1, "X"]])).advance(rig.now + 5_000);
+    expect(rig.calls("mail")).toHaveLength(reads + 1);
+  });
+
+  test("the refusal of the other one goes once the page has shown it there, and the receipt after it", () => {
+    const rig = goneBack("never");
+    comes(rig, numbered([1, "Y"])).word("Y", "handled");
+    ack(rig).advance(rig.now + 5_000);
+    expect([refused(rig), places(rig)]).toEqual([["m1#1"], []]);
+    rig.answer("mail", shown(1, [[1, "X"]]));
+    expect([refused(rig), places(rig)]).toEqual([["m1#1", "m1#1"], []]);
+    ack(rig).answer("refuse", { status: "refused" });
+    expect(places(rig)).toEqual([1n]);
+  });
+
+  for (const shows of ["X", "Y"])
+    test(`a message that the host refuses while another copy has come under its number is refused only after the page, which shows ${shows} there`, () => {
+      const rig = idle();
+      saveAll(rig);
+      comes(rig, numbered([1, "X"]));
+      comes(rig, { ...numbered([1, "Y"]), before: 0n }).word("X", "never");
+      expect(refused(rig)).toEqual([]);
+      rig.answer("mail", shown(1, [[1, shows]]));
+      expect(refused(rig)).toEqual(shows === "X" ? ["m1#1"] : []);
+      expect(messages(rig)).toEqual(shows === "X" ? ["X"] : ["X", "Y"]);
+    });
+
+  test("an end waits for the page that says whose number it is, and for the refusal that then goes", () => {
+    const rig = goneBack("never");
+    ack(comes(rig, { ...numbered([1, "Y"]), before: 0n }).word("Y", "handled"));
+    rig.event({ kind: "close", withinMs: 10_000 }).run();
+    const ends = () => rig.acts.filter(({ kind }) => kind === "end-presence").length;
+    rig.answer("mail", shown(1, [[1, "X"]]));
+    expect([refused(rig), ends()]).toEqual([["m1#1"], 0]);
+    rig.answer("mail", shown(1, [[1, "X"]]));
+    expect([refused(rig), ends()]).toEqual([["m1#1", "m1#1"], 0]);
+  });
+
+  test("a page whose read went out before a live copy in line does not say that the copy's number is another message's", () => {
+    const rig = idle();
+    saveAll(rig);
+    comes(rig, { ...numbered([2, "Y"]), before: 1n });
+    const reads = rig.calls("mail").length;
+    const sent = places(rig).length;
+    comes(rig, { ...numbered([1, "X"]), before: 0n });
+    rig.answer("mail", shown(1, [[1, "Y"]]));
+    rig.word("Y", "handled");
+    expect([messages(rig), places(rig).slice(sent)]).toEqual([["X", "Y"], []]);
+    expect(rig.calls("mail")).toHaveLength(reads + 1);
+    ack(rig).answer("mail", shown(1, [[1, "Y"]]));
+    expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);
+  });
+
+  for (const when of ["before", "after"] as const)
+    test(`a refusal waits for the page also where the host has handled the other copy ${when} it came under that number`, () => {
+      const rig = idle();
+      saveAll(rig);
+      comes(rig, numbered([1, "X"]));
+      comes(rig, numbered([2, "Y"]));
+      if (when === "before") rig.word("Y", "handled");
+      comes(rig, { ...numbered([1, "Y"]), before: 0n }).word("X", "never");
+      if (when === "after") rig.word("Y", "handled");
+      expect(refused(rig)).toEqual([]);
+      rig.answer("mail", shown(2, [[2, "X"]]));
+      expect(refused(rig)).toEqual(["m1#2"]);
+    });
+
+  test("the next read goes for the number that the page has not reached", () => {
+    const rig = goneBack();
+    rig.advance(rig.now + 5_000);
+    expect(rig.last("mail").request).toMatchObject({
+      request: { after: new Map([[session, 0n]]), reach: 1n },
+    });
+  });
+});
+
+describe("rules 2, 4 and 8: every short order of two messages in a mailbox that goes back once", () => {
+  for (const [first, most] of [
+    [["store X"], 5],
+    [["store X", "back", "break", "live X as 1"], 5],
+  ] as const)
+    test(`no receipt passes an open message, no refusal names another one's number, and no good live copy is lost: ${most} steps after ${first.join(", ")}`, () => {
+      const { scenes, faults } = setBackFaults(first, most);
+      expect(faults).toEqual([]);
+      expect(scenes).toBeGreaterThan(500);
+    });
 });
