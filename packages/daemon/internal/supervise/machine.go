@@ -3637,9 +3637,6 @@ func (m *Machine) endClaim(ctx context.Context, state ClaimState, cause FailureC
 	why = storetext.FarSideError(why)
 	// The project's controller never ends on a failure budget: its launch is held (holdPastBudget). An architect
 	// never comes here on one (exhausts): INFRA-3570's hour hold holds its launch at the limit.
-	if BudgetRanOut(why) && !m.claim.endsOnBudget() {
-		return m.holdPastBudget(ctx, cause, why)
-	}
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, endFailed(why))
 	if loc != nil {
