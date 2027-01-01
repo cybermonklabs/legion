@@ -1143,7 +1143,7 @@ func proveOneOwnerFunction(ctx context.Context, tx pgx.Tx, name string, required
 	if _, err := fnTx.Exec(ctx, "set local role "+store.RequestRole); err != nil {
 		return nil, fmt.Errorf("become %s for %s: %w", store.RequestRole, name, err)
 	}
-	if err := store.SetViewer(ctx, fnTx, store.Viewer{Open: true, Sees: projects}); err != nil {
+	if err := setViewer(ctx, fnTx, store.Viewer{Open: true, Sees: projects}); err != nil {
 		return nil, fmt.Errorf("set viewer for %s: %w", name, err)
 	}
 
