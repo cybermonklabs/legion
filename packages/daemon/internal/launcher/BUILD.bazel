@@ -294,6 +294,7 @@ go_test(
         "//packages/daemon/internal/agentrun/agentruntest",
         "//packages/daemon/internal/agentrun/journal",
         "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
