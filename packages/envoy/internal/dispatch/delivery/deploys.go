@@ -122,6 +122,10 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, 
 	if err := lockDeployProgram(ctx, tx, deploy.Repo, deploy.Program); err != nil {
 		return model.Deploy{}, false, err
 	}
+	projects, err := broker.LockRepositoryProjects(ctx, tx, deploy.Repo)
+	if err != nil {
+		return model.Deploy{}, false, err
+	}
 	if pointed, err := pointedDeploy(ctx, tx, deploy.Repo, deploy.Program); err != nil {
 		return model.Deploy{}, false, err
 	} else if pointed == 0 {
@@ -174,10 +178,6 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, 
 		return model.Deploy{}, false, err
 	}
 	promoted, err := keepRouteDeployPointer(ctx, tx, deploy)
-	if err != nil {
-		return model.Deploy{}, false, err
-	}
-	projects, err := events.RepositoryProjects(ctx, tx, deploy.Repo)
 	if err != nil {
 		return model.Deploy{}, false, err
 	}

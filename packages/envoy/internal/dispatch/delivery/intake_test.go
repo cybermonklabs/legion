@@ -116,6 +116,19 @@ func oneConnectionPool(t *testing.T, pool *store.Pool) (*store.Pool, uint32) {
 	return one, pid
 }
 
+func holdsTransactionID(t *testing.T, pool *store.Pool, pid uint32) bool {
+	t.Helper()
+	var holds bool
+	if err := pool.QueryRow(t.Context(), `
+		select exists (
+			select 1 from pg_locks
+			where pid = $1 and locktype = 'transactionid' and mode = 'ExclusiveLock' and granted
+		)`, pid).Scan(&holds); err != nil {
+		t.Fatalf("read whether backend %d holds a transaction id: %v", pid, err)
+	}
+	return holds
+}
+
 const (
 	deliveryProject = "DLVY"
 	deliveryRepo    = "acme/widgets"

@@ -14,7 +14,7 @@ const deployedEndedHead = "-- " + deployedEndedMigration + `.up.sql: the stamp o
 -- as they are.
 `
 
-const deployedEndedDownHead = `-- Puts back events_row_security_stamp as 20270101140020 made it, which judges issue.deployed.
+const deployedEndedDownHead = `-- Puts back events_row_security_stamp as 20270101161000 made it, which judges issue.deployed.
 `
 
 // judgedWithDeployed is judgedEventTypes as the migrations before deployedEndedMigration render it.
@@ -29,6 +29,10 @@ func beforeDeployedEnded(source RowSecurityList) RowSecurityList {
 	events.EveryProjectWhen = eventsOfEveryProject(judgedWithDeployed(), slices.Concat(ownerlessEventTypes, directPostEventTypes))
 	classes["events"] = events
 	return classes
+}
+
+func contentBeforeDeployedEnded() RowSecurityList {
+	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeDeployedEnded(RowSecurityClasses))))
 }
 
 // RowSecurityDeployedEndedSQL replaces the stamp of events by one that does not judge issue.deployed.

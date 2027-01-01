@@ -206,6 +206,8 @@ On a server whose `lc_messages` is not English the text is another one, so nothi
 
 Neither metric has a series for the `health`, `room-appends`, `listen`, `leases` and `registry` pools.
 Another pool's series start when it opens its first connection.
+The label `request-role` is the request pool, and `requests` is the system pool, the rest of the shared pool.
+A server that opened no request pool has no series with the label `request-role`, and its `requests` is still the system pool alone.
 
 ### Delivery timing and clocks
 
