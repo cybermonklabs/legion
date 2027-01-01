@@ -165,6 +165,10 @@ func queueFactName(number int) string {
 	return fmt.Sprintf("the queue of #%d", number)
 }
 
+func botTakeFact(number int) string {
+	return fmt.Sprintf("whether the merge bot takes #%d", number)
+}
+
 // completionIndex shares one index between subjectSets and evaluateCompletions.
 // replayIndex filters a copy of its questions.
 func (w *window) completionIndex() completionIndex {
@@ -354,7 +358,7 @@ type factCollector struct {
 
 func (c *factCollector) add(key replayKey, cause string, member int) {
 	c.found = true
-	if c.seen == nil {
+	if c.ids == nil {
 		return
 	}
 	if k, ok := c.ids[key]; ok {
@@ -418,7 +422,7 @@ func (c *factCollector) addFacts(i int, rank bool) {
 	if offer == "" && w.s.Bot != nil && (w.unreadLayer[i].Unread != "" && w.mayLendUnreadRank(i) && w.takeMayMatter(i) || w.mayTakeOnceStacked(i)) &&
 		!w.botLeavesOut(i) {
 		if take, read := w.s.Bot.Takes[p.Number]; !read || take.Unread != "" {
-			offer = fmt.Sprintf("whether the merge bot takes #%d", p.Number)
+			offer = botTakeFact(p.Number)
 		}
 	}
 	if offer != "" {
@@ -431,16 +435,18 @@ func (c *factCollector) addFacts(i int, rank bool) {
 		if k == i {
 			continue
 		}
-		if unread, _ := w.lowerTake(k); unread == "" {
-			continue
+		switch fact, wait := w.lowerTake(k); wait {
+		case lowerAnswer:
+			c.add(replayKey{kind: replayOffer, name: fact}, "", k)
+		case lowerQueue:
+			c.addQueue(k)
+		case lowerFacts:
+			c.addQueue(k)
+			if !w.refusedOnceUnqueued(k) {
+				c.addPR(k)
+				c.add(replayKey{kind: replayOffer, name: botTakeFact(w.prs[k].Number)}, "", k)
+			}
 		}
-		if take, answered := w.s.Bot.Takes[w.prs[k].Number]; answered {
-			c.add(replayKey{kind: replayOffer, name: take.Unread}, "", k)
-			continue
-		}
-		c.addPR(k)
-		c.addQueue(k)
-		c.add(replayKey{kind: replayOffer, name: fmt.Sprintf("whether the merge bot takes #%d", w.prs[k].Number)}, "", k)
 	}
 }
 
@@ -518,7 +524,7 @@ func (c *factCollector) addRun(i int) {
 }
 
 func (w *window) barrenHeads(x completionIndex, a Answers) map[string]bool {
-	probe := &factCollector{w: w, x: x, a: a}
+	probe := &factCollector{w: w, x: x, a: a, seen: make([]bool, len(w.prs))}
 	bears := map[string]bool{}
 	above := map[string][]string{}
 	for head, members := range w.atHead {
@@ -526,6 +532,7 @@ func (w *window) barrenHeads(x completionIndex, a Answers) map[string]bool {
 			continue
 		}
 		probe.found = false
+		clear(probe.seen)
 		for _, j := range members {
 			if w.settledDraft(j) {
 				continue

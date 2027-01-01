@@ -839,8 +839,8 @@ func (w *window) readBotTake(i int) botAnswer {
 		if layer == i {
 			continue
 		}
-		unread, refused := w.lowerTake(layer)
-		if refused {
+		unread, wait := w.lowerTake(layer)
+		if wait == lowerRefused {
 			return botAnswer{answered: true}
 		}
 		if n := w.prs[layer].Number; unread != "" && (lowerUnread == "" || n < lowerNumber) {
@@ -854,18 +854,35 @@ func (w *window) readBotTake(i int) botAnswer {
 	return botAnswer{BotTake: take, answered: answered}
 }
 
-func (w *window) lowerTake(k int) (unread string, refused bool) {
+type lowerWait int
+
+const (
+	lowerNoWait lowerWait = iota
+	lowerRefused
+	lowerAnswer
+	lowerQueue
+	lowerFacts
+)
+
+func (w *window) lowerTake(k int) (string, lowerWait) {
 	p := &w.prs[k]
-	if w.botExcludes(k) || BotRefuses(*p) != "" {
-		return "", true
+	if w.queued(k) || w.flying[k] {
+		return "", lowerNoWait
 	}
-	if take, answered := w.s.Bot.Takes[p.Number]; answered {
-		return take.Unread, !take.Take && !take.Running && take.Unread == ""
+	take, answered := w.s.Bot.Takes[p.Number]
+	if w.botExcludes(k) || BotRefuses(*p) != "" || answered && !take.Take && !take.Running && take.Unread == "" {
+		if w.queueUnread(k) {
+			return queueFactName(p.Number), lowerQueue
+		}
+		return "", lowerRefused
 	}
-	if w.queued(k) || w.flying[k] || w.running[k].ok {
-		return "", false
+	switch {
+	case answered && take.Unread != "":
+		return take.Unread, lowerAnswer
+	case answered || w.running[k].ok || w.unreadLayer[k].Unread == "":
+		return "", lowerNoWait
 	}
-	return w.unreadLayer[k].Unread, false
+	return w.unreadLayer[k].Unread, lowerFacts
 }
 
 func (w *window) botExcludes(i int) bool {
