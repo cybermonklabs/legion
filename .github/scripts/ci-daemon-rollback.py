@@ -131,7 +131,8 @@ REPLAY_PACKAGES_ELEMENT = re.compile(r"\[[^\]\[:\n]*\](?!\s*(?:\+\+|--|(?::|<<|>
 # `replayPackages[0], x = ...`.
 REPLAY_PACKAGES_ASSIGNED = re.compile(
     r"\s*(?:[\w.*\[\]]+\s*,\s*)*replayPackages\[[^\]\n]*\]\s*(?:,\s*[\w.*\[\]]+\s*)*(?::|<<|>>|&\^|[-+*/%&|^])?=(?!=)")
-# The build the replay's runner makes, whatever runs plan: ubuntu's amd64 runner with cgo.
+# The build the replay's runner makes, whatever runs plan: ubuntu's amd64 runner with cgo. An empty GOFLAGS
+# is unset to go, which then reads GOFLAGS from its env file (`go env -w`); no runner writes one.
 GO_ENV = {"GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "1", "GOFLAGS": ""}
 GO_LIST_FIELDS = "ImportPath,Dir,Standard,Module,Match,Deps,Incomplete,Error,DepsErrors,EmbedFiles,TestEmbedFiles,XTestEmbedFiles"
 # The longest the closure of both trees may take, in the plan job and again in ci's wait; then it is
