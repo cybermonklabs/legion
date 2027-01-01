@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -81,6 +82,7 @@ func NewGateReader(deps core.Deps, worker *conflicts.Client) *GateReader {
 // that write commits makes Dispatch decide again.
 // An error leaves the bot without results.
 func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string, number int) (mergebot.IssueResults, error) {
+	ctx = store.WithBackgroundPass(ctx)
 	return restartOnNewOwners(func() (mergebot.IssueResults, error) {
 		return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (mergebot.IssueResults, error) {
 			return g.resultsAtOnce(ctx, issueKey, head, repo, base, number)
