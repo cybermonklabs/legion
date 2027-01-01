@@ -4,8 +4,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
+
+var pullRequestHeadsLock, _ = advisorystore.LockPullRequestLinkReads("", nil).Fragment()
+var sessionOwnersLock, _ = advisorystore.LockSessionOwners(nil).Fragment()
 
 func TestMayDependOnRelationRecognizesOnlyKnownSafeLockSQL(t *testing.T) {
 	t.Parallel()
@@ -60,7 +64,7 @@ func TestMayDependOnRelationRecognizesOnlyKnownSafeLockSQL(t *testing.T) {
 		}
 	}
 	for _, sql := range []string{
-		PullRequestHeadsLock, SessionOwnersLock,
+		pullRequestHeadsLock, sessionOwnersLock,
 		`select locked_key from public.owner_lock('exclusive'::pg_catalog.text, $1::pg_catalog.int4, $2::pg_catalog.text[], 0::pg_catalog.float8, 0::pg_catalog.float8) as owner_lock`,
 		`select pg_catalog.pg_advisory_lock($1)`,
 		`select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1))`,

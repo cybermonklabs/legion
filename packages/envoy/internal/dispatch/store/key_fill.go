@@ -373,17 +373,6 @@ func RowSecurityOwedTables() []string {
 	return tables
 }
 
-// KeyFillStepsToBeginAgain names the steps of the key fill that begin again once a server has run that records no session's
-// use: they add an agent's project to its words in somebody else's item.
-func KeyFillStepsToBeginAgain() []string {
-	return []string{
-		"agent_sessions", "agent_sessions_projects", "agent_sessions_keys", "session_titles_writer",
-		"comment_deliveries_error_author", "comment_deliveries_error_receipts",
-		"message_deliveries_error_author", "message_deliveries_error_receipts",
-		"definitions_answer_author",
-	}
-}
-
 // KeyFillStepsEnded says whether every step of the key fill that this release knows has its done_at.
 func (s *Store) KeyFillStepsEnded(ctx context.Context) (ended bool, err error) {
 	if err := s.Pool.QueryRow(ctx, `select not exists (select `+fromKeyFillStepsLeft+`)`, keyFillSteps()).Scan(&ended); err != nil {
