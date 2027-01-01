@@ -3,12 +3,10 @@ import type { ReactNode } from "react";
 
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { ShellNavigationButton } from "../shell/shell-navigation";
-import { useMediaQuery } from "../shell/useDialog";
 import { DetailsControl } from "./DetailsControl";
 import { HeaderPath } from "./HeaderPath";
 import type { HeaderAncestor } from "./header-ancestors";
 import { type IssueAction, IssueActionsMenu } from "./IssueActionsMenu";
-import { DETAILS_IN_VIEW_ROW_QUERY } from "./identity-block";
 import { authorText, pageChrome } from "./page-structure";
 
 export const SCROLLED_TITLE_ATTRIBUTE = "data-scrolled-title";
@@ -32,7 +30,6 @@ export function IssueIdentityRow({
   readonly title: string;
   readonly titleGone: boolean;
 }): ReactNode {
-  const detailsInViewRow = useMediaQuery(DETAILS_IN_VIEW_ROW_QUERY);
   return (
     <div
       className={`flex min-w-0 items-center gap-x-2 gap-y-1 any-pointer-coarse:max-[761px]:pt-0.5 any-pointer-coarse:max-[761px]:pb-2.5 ${CONTROL_CLEARANCE}`}
@@ -64,7 +61,7 @@ export function IssueIdentityRow({
         </p>
       </div>
       {acts}
-      {detailsInViewRow ? null : <DetailsControl variant="quiet" />}
+      <DetailsControl variant="quiet" />
       <IssueActionsMenu actions={actions} />
       <span
         aria-live="polite"

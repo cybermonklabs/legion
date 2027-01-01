@@ -1,6 +1,12 @@
-/** @stack real each row reads a conversation tree that the server seeded, and the second signs in to
- *  one browser with two tabs, whose stored choice of page the tabs share */
-import { createIssue, createProject } from "./api";
+/** @stack real each row reads a conversation tree or a document's versions that the server seeded, and
+ *  one row opens two tabs of one browser, which share the stored choice of page */
+import {
+  createIssue,
+  createIssueArtifact,
+  createProject,
+  documentBase,
+  getArtifactBlocks,
+} from "./api";
 import { detailsControl, issuePage, viewportAt } from "./issue-page";
 import { expect, type Locator, type Page, test } from "./test";
 import { comment } from "./tree-arrivals";
@@ -98,6 +104,8 @@ for (const width of [1440, 800, 390]) {
       await expect(details).toBeHidden();
       await middle.evaluate((element) => element.scrollIntoView({ block: "center" }));
     }
+    // Below 761 px the head scrolls away with the page, so the reader goes up to it first.
+    await control.scrollIntoViewIfNeeded();
     const before = await topOf(middle);
     await control.click();
     await expect(details).toBeVisible();
@@ -142,3 +150,86 @@ test("a choice of page made in another tab of the browser leaves the line being 
   await expect(kept).toHaveText("Half a line");
   await settings.close();
 });
+
+const PARAGRAPHS = 60;
+const ADDRESSED = 40;
+
+async function seedDocument(): Promise<{ key: string; paragraph: string; path: string }> {
+  await createProject({ key: "ONE", name: "One issue page" });
+  const { key } = await createIssue({ project: "ONE", title: "An issue with a plan" });
+  const name = "plan.md";
+  const { artifact } = await createIssueArtifact(key, {
+    content: "# The plan\n\nThe words of the first version.\n",
+    name,
+  });
+  const paragraphs = Array.from({ length: PARAGRAPHS }, (_, at) => `Plain paragraph ${at + 1}.`);
+  await createIssueArtifact(key, {
+    content: `# The plan\n\n${paragraphs.join("\n\n")}\n`,
+    name,
+    precondition: await documentBase(artifact.id),
+  });
+  const blocks = await getArtifactBlocks(artifact.id);
+  const block = blocks.filter(({ type }) => type === "paragraph").at(ADDRESSED - 1);
+  expect(block, "the document holds no block of the paragraph").toBeDefined();
+  return {
+    key,
+    paragraph: `#b-${block?.id ?? ""}`,
+    path: `/issues/${key}/artifacts/${artifact.slug}`,
+  };
+}
+
+test("at the trial address a document draws its plain text, its older version and the paragraph the address names, and Back returns to the list", async ({
+  page,
+}) => {
+  const { key, paragraph, path } = await seedDocument();
+  const older = page.getByText("The words of the first version.");
+
+  await page.goto(`${path}?issue_page=new&v=1`);
+  await expect(issuePage(page).locator("[data-identity-block]")).toBeVisible();
+  await expect(older).toBeVisible();
+
+  await page.goto(`${path}?issue_page=new${paragraph}`);
+  await expect(page.getByText(`Plain paragraph ${ADDRESSED}.`)).toBeInViewport();
+  await expect(page.getByText("Plain paragraph 1.", { exact: true })).not.toBeInViewport();
+
+  await page.goto(`/issues/${key}/artifacts?issue_page=new`);
+  await page
+    .getByRole("tabpanel", { name: "Artifacts" })
+    .getByRole("link", { name: "plan.md" })
+    .click();
+  await expect(page).toHaveURL(new RegExp(`${path}\\?issue_page=new$`));
+  await expect(page.getByText("Plain paragraph 1.", { exact: true })).toBeVisible();
+  await expect(older).toHaveCount(0);
+  await page.goBack();
+  await expect(page).toHaveURL(new RegExp(`/issues/${key}/artifacts\\?issue_page=new$`));
+  await expect(
+    page.getByRole("tabpanel", { name: "Artifacts" }).getByRole("link", { name: "plan.md" })
+  ).toBeVisible();
+  await expect(issuePage(page).locator("[data-identity-block]")).toBeVisible();
+});
+
+for (const font of [20, 32]) {
+  test(`with a root font of ${font} px at 1280 px the tabs of the trial address stand on one line, the page scrolls no way but down, and the selected tab is in sight`, async ({
+    page,
+  }) => {
+    await createProject({ key: "ONE", name: "One issue page" });
+    const { key } = await createIssue({ project: "ONE", title: "Large letters" });
+    await page.setViewportSize({ height: 900, width: 1280 });
+    await page.addInitScript((size) => {
+      document.addEventListener("DOMContentLoaded", () => {
+        document.documentElement.style.fontSize = `${size}px`;
+      });
+    }, font);
+    await page.goto(`/issues/${key}/collaborators?issue_page=new`);
+    await expect(issuePage(page).locator("[data-identity-block]")).toBeVisible();
+    const selected = page.getByTestId("issue-tabs").getByRole("tab", { selected: true });
+    await expect(selected).toHaveText("Collaborators");
+    await expect(selected).toBeInViewport({ ratio: 1 });
+    expect((await tabNames(page)).lines).toBe(1);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+      )
+    ).toBe(0);
+  });
+}
