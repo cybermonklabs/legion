@@ -4,11 +4,11 @@ Each other file here is one ended route.
 Its name is the route's escaped method and pattern, such as `GET%20%2Fapi%2Fv2%2Fwords`.
 Its one line says what took the route's place, in one of these forms:
 
-- `GET /api/v2/asks?issue={key}`: the route to use, with the query that it needs.
+- `GET /api/v2/asks?source={id}`: the route to use, with the query that it needs.
 
-- `POST /api/v2/answers and PATCH /api/v2/asks/{id}`: several routes, joined by ` and `.
+- `POST /api/v2/comments/{id}/replies and PATCH /api/v2/comments/{id}`: several routes, joined by ` and `.
 
-- `for programs: GET /api/internal/going-actions`: a route that only Dispatch's own programs call.
+- `for programs: METHOD /api/internal/...`: a route that only Dispatch's own programs call.
 
 - `GET /assets/{chunk}.js.map`: the source map of a script, the only address outside `/api/` that a line can name.
 

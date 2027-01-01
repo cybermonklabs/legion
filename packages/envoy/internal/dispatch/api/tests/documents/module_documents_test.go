@@ -96,10 +96,6 @@ var _ = contentWriteProbesByModule.Add("contentWriteProbesByModule", map[string]
 				f.request(http.MethodPost, "/api/v2/artifacts/"+f.reviewed.ID+"/reviews", map[string]any{"state": "approved"})},
 			{"POST /api/v2/artifacts/{id}/plan-reviews", f.plan.ID, http.StatusCreated,
 				f.request(http.MethodPost, "/api/v2/artifacts/"+f.plan.ID+"/plan-reviews", map[string]any{"version": 1})},
-			{"POST /api/v1/artifacts/{id}/restores", f.notes.ID, http.StatusConflict,
-				f.request(http.MethodPost, "/api/v1/artifacts/"+f.notes.ID+"/restores", nil)},
-			{"POST /api/v2/artifacts/{id}/restores", f.notes.ID, http.StatusConflict,
-				f.request(http.MethodPost, "/api/v2/artifacts/"+f.notes.ID+"/restores", nil)},
 			{"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}", f.projectNotes.ID, http.StatusAccepted, func(t *testing.T) *httptest.ResponseRecorder {
 				return apitest.DispatchRequest(t, f.handler, http.MethodDelete, "/api/v2/artifacts/"+f.projectNotes.ID+"/subscribers/"+f.tour.SubscribeToDocument(t, f.projectNotes.ID), nil, "alice")
 			}},

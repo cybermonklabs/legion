@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -151,31 +150,20 @@ func TestARevokeAProcessDiedAfterSendingIsNamedWithNoStatus(t *testing.T) {
 		if refused.status != http.StatusNotFound {
 			t.Fatalf("%s: the later step: %v, want 404", when, refused)
 		}
-		read := pair.b.send(t, http.MethodGet, "/api/v2/me/invocations/"+invocation, "", asUser(dispatchTestLogin))
-		if read.status != http.StatusOK {
-			t.Fatalf("%s: the invocation's read: %v, want 200", when, read)
+		type namedStep struct {
+			Key    string `json:"key"`
+			State  string `json:"state"`
+			Status *int   `json:"status"`
 		}
-		for where, answer := range map[string]httpAnswer{"a later refusal": refused, "the invocation's read": read} {
-			type namedStep struct {
-				Key    string `json:"key"`
-				State  string `json:"state"`
-				Status *int   `json:"status"`
-			}
-			var body struct {
-				Steps   []namedStep `json:"steps"`
-				Refused []namedStep `json:"invocation_steps"`
-			}
-			if err := json.Unmarshal(answer.body, &body); err != nil {
-				t.Fatalf("%s: decode %s: %v: %s", when, where, err, answer.body)
-			}
-			steps := body.Steps
-			if apirefusal.IsProblem(answer.header) {
-				steps = body.Refused
-			}
-			steps = slices.DeleteFunc(steps, func(named namedStep) bool { return named.Key != step })
-			if want := []namedStep{{Key: step, State: state, Status: status}}; !reflect.DeepEqual(steps, want) {
-				t.Errorf("%s: %s does not name the revoke once as %s with the status it has: %s", when, where, state, answer.body)
-			}
+		var body struct {
+			Steps []namedStep `json:"invocation_steps"`
+		}
+		if err := json.Unmarshal(refused.body, &body); err != nil {
+			t.Fatalf("%s: decode the later step's refusal: %v: %s", when, err, refused.body)
+		}
+		steps := slices.DeleteFunc(body.Steps, func(named namedStep) bool { return named.Key != step })
+		if want := []namedStep{{Key: step, State: state, Status: status}}; !reflect.DeepEqual(steps, want) {
+			t.Errorf("%s: the later step's refusal does not name the revoke once as %s with the status it has: %s", when, state, refused.body)
 		}
 	}
 

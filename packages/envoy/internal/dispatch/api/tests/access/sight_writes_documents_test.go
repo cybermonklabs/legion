@@ -139,7 +139,6 @@ func (w *sightWalk) documents(writer sightCaller) {
 				if made := sightMadeAt(empty, "artifact", "id"); made != "" {
 					settled(made)
 					ask("the empty document deleted", remove, v+"/artifacts/{id}", v+"/artifacts/"+made, nil)
-					ask("the deleted document restored", post, v+"/artifacts/{id}/restores", v+"/artifacts/"+made+"/restores", map[string]any{})
 				}
 				w.unload(document)
 				rebuild := map[bool]string{true: "/rebuild", false: "/rebuilds"}[first]

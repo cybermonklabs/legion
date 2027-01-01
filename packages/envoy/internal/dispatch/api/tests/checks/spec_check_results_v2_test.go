@@ -28,21 +28,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
 
-const (
-	v2ResultsList  = "spec-check-results"
-	v2RunReadsList = "spec-check-run-reads"
-)
-
-func v2SpecPath(project, list string) string { return "/api/v2/projects/" + project + "/" + list }
+func v2SpecPath(project string) string { return "/api/v2/projects/" + project + "/spec-check-results" }
 
 func postV2Result(t *testing.T, rig *testserver.SpecResultsRig, project, token string, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	return rig.Serve(rig.Caller.Presenting(t, http.MethodPost, v2SpecPath(project, v2ResultsList), token, body))
+	return rig.Serve(rig.Caller.Presenting(t, http.MethodPost, v2SpecPath(project), token, body))
 }
 
 type v1SpecLists struct {
-	Results  []json.RawMessage `json:"results"`
-	RunReads []json.RawMessage `json:"run_reads"`
+	Results []json.RawMessage `json:"results"`
 }
 
 func readV1SpecLists(t *testing.T, rig *testserver.SpecResultsRig, project, query string) v1SpecLists {
@@ -55,11 +49,11 @@ func readV1SpecLists(t *testing.T, rig *testserver.SpecResultsRig, project, quer
 	return apitest.DecodeBody[v1SpecLists](t, response)
 }
 
-func requireV2Pages(t *testing.T, rig *testserver.SpecResultsRig, project, list, query string, want []json.RawMessage) {
+func requireV2Pages(t *testing.T, rig *testserver.SpecResultsRig, project, query string, want []json.RawMessage) {
 	t.Helper()
 	read := func(paging string) core.Page[json.RawMessage] {
 		t.Helper()
-		path := v2SpecPath(project, list) + "?" + query + paging
+		path := v2SpecPath(project) + "?" + query + paging
 		response := rig.AsPerson(t, http.MethodGet, path, nil)
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
@@ -79,16 +73,16 @@ func requireV2Pages(t *testing.T, rig *testserver.SpecResultsRig, project, list,
 	}
 	whole := read("")
 	if whole.Limit != 50 || whole.Offset != 0 || !slices.Equal(texts(whole.Items), texts(want)) {
-		t.Fatalf("%s?%s answers limit %d, offset %d and\n%s\nwant limit 50, offset 0 and what /api/v1 answers\n%s",
-			list, query, whole.Limit, whole.Offset, whole.Items, want)
+		t.Fatalf("the results at ?%s answer limit %d, offset %d and\n%s\nwant limit 50, offset 0 and what /api/v1 answers\n%s",
+			query, whole.Limit, whole.Offset, whole.Items, want)
 	}
 	const limit = 2
 	for offset := 0; offset <= len(want); offset += limit {
 		page := read(fmt.Sprintf("&limit=%d&offset=%d", limit, offset))
 		part := want[offset:min(offset+limit, len(want))]
 		if page.Limit != limit || page.Offset != offset || !slices.Equal(texts(page.Items), texts(part)) {
-			t.Fatalf("%s?%s at limit %d from %d answers limit %d, offset %d and\n%s\nwant\n%s",
-				list, query, limit, offset, page.Limit, page.Offset, page.Items, part)
+			t.Fatalf("the results at ?%s, limit %d from %d, answer limit %d, offset %d and\n%s\nwant\n%s",
+				query, limit, offset, page.Limit, page.Offset, page.Items, part)
 		}
 	}
 }
@@ -222,7 +216,7 @@ func TestAV2ResultWriteIsRefusedAsTheV1WriteIs(t *testing.T) {
 			}
 			for path, code := range map[string]string{
 				"/api/v1/projects/" + project + "/results": row.code.V1Name(),
-				v2SpecPath(project, v2ResultsList):         row.code.Name(),
+				v2SpecPath(project):                        row.code.Name(),
 			} {
 				if row.person {
 					rig.RefusedWith(t, rig.AsPerson(t, http.MethodPost, path, body), row.status, code)
@@ -255,7 +249,7 @@ func TestAV2ResultWriteAnswersOneCodeForAGitHubReadThatFailed(t *testing.T) {
 	}
 }
 
-func TestAResultsTokenCallsTheV2ResultWriteAndNeitherV2Read(t *testing.T) {
+func TestAResultsTokenCallsTheV2ResultWriteAndNotTheV2Read(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewSpecResultsRig(t)
 	named := apitest.LiveNamedToken(rig.Caller.Jkt)
@@ -264,12 +258,10 @@ func TestAResultsTokenCallsTheV2ResultWriteAndNeitherV2Read(t *testing.T) {
 	rig.Broker.Says(session, named)
 	rig.RefusedWith(t, postV2Result(t, rig, apitest.SpecResultsProject, session, apitest.PassOf(apitest.ProbeCheck)),
 		http.StatusForbidden, apicode.ResultsScopeRequired.Name())
-	for _, list := range []string{v2ResultsList, v2RunReadsList} {
-		path := v2SpecPath(apitest.SpecResultsProject, list) + "?commit=" + apitest.SpecResultsCommit
-		response := rig.Serve(rig.Caller.Presenting(t, http.MethodGet, path, rig.Token(nil), nil))
-		if why := apitest.NotTheGatesRefusal(response, apicode.ResultsOnlyToken.Name(), ""); why != "" {
-			t.Errorf("GET %s %s, want 403 %s", path, why, apicode.ResultsOnlyToken.Name())
-		}
+	path := v2SpecPath(apitest.SpecResultsProject) + "?commit=" + apitest.SpecResultsCommit
+	response := rig.Serve(rig.Caller.Presenting(t, http.MethodGet, path, rig.Token(nil), nil))
+	if why := apitest.NotTheGatesRefusal(response, apicode.ResultsOnlyToken.Name(), ""); why != "" {
+		t.Errorf("GET %s %s, want 403 %s", path, why, apicode.ResultsOnlyToken.Name())
 	}
 	apitest.Stored201(t, postV2Result(t, rig, apitest.SpecResultsProject, rig.Token(nil), apitest.PassOf(apitest.ProbeCheck)))
 }
@@ -307,61 +299,7 @@ func TestTheV2ResultsAreTheV1ResultsPageByPage(t *testing.T) {
 		if len(want) != read.results {
 			t.Fatalf("/api/v1 answers %d results of %s at ?%s, want %d", len(want), read.project, read.query, read.results)
 		}
-		requireV2Pages(t, rig, read.project, v2ResultsList, read.query, want)
-	}
-}
-
-func TestTheV2RunReadsAreTheV1RunReadsPageByPage(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewSpecResultsRig(t)
-	early, late := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC), time.Date(2026, 12, 3, 10, 5, 0, 0, time.UTC)
-	seedSpecRows(t, rig, func(ctx context.Context, tx pgx.Tx) error {
-		for _, seed := range []struct {
-			project, repository, commit string
-			run, attempt                int64
-			at                          time.Time
-			row                         *specresults.Row
-		}{
-			{project: apitest.SpecResultsProject, repository: apitest.SpecResultsRepository, commit: apitest.SpecResultsCommit, run: 9, attempt: 1, at: early,
-				row: new(specRowOf(t, apitest.SpecResultsProject, apitest.ProbeCheck, apitest.SpecResultsCommit))},
-			{project: apitest.SpecResultsProject, repository: apitest.SpecResultsRepository, commit: apitest.SpecResultsCommit, run: 3, attempt: 1, at: late},
-			{project: apitest.SpecResultsProject, repository: apitest.SpecResultsRepository, commit: apitest.SpecResultsCommit, run: 8, attempt: 1, at: late},
-			{project: apitest.SpecResultsProject, repository: apitest.SpecResultsRepository, commit: apitest.SpecResultsCommit, run: 8, attempt: 2, at: late},
-			{project: apitest.SpecResultsProject, repository: "example-org/another-repo", commit: apitest.SpecResultsCommit, run: 8, attempt: 2, at: late},
-			{project: apitest.SpecResultsProject, repository: apitest.SpecResultsRepository, commit: specResultsOtherCommit, run: 6, attempt: 1, at: late},
-			{project: "OTHER", repository: apitest.SpecResultsRepository, commit: apitest.SpecResultsCommit, run: 5, attempt: 1, at: late},
-		} {
-			read := specresults.RunRead{
-				RunKey:  specresults.RunKey{Repository: seed.repository, RunID: seed.run, Attempt: seed.attempt},
-				Project: seed.project, WorkflowPath: ".github/workflows/ci-results-push.yaml", Event: "push", HeadSHA: seed.commit,
-			}
-			if seed.row != nil {
-				seedHistoricalSpecResult(t, ctx, tx, read, *seed.row)
-			} else {
-				seedHistoricalRunRead(t, ctx, tx, read, "refused", "CALLER_NOT_THE_SHAPE", "the caller holds one job, ci-results", 0)
-			}
-			if _, err := tx.Exec(ctx, `update spec_check_run_reads set read_at = $1 where repository = $2 and run_id = $3 and attempt = $4`,
-				seed.at, seed.repository, seed.run, seed.attempt); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	for _, read := range []struct {
-		project, commit string
-		reads           int
-	}{
-		{apitest.SpecResultsProject, apitest.SpecResultsCommit, 5},
-		{apitest.SpecResultsProject, specResultsOtherCommit, 1},
-		{"OTHER", apitest.SpecResultsCommit, 1},
-		{apitest.SpecResultsProject, strings.Repeat("c", 64), 0},
-	} {
-		query := "commit=" + read.commit
-		want := readV1SpecLists(t, rig, read.project, query).RunReads
-		if len(want) != read.reads {
-			t.Fatalf("/api/v1 answers %d run_reads of %s at ?%s, want %d", len(want), read.project, query, read.reads)
-		}
-		requireV2Pages(t, rig, read.project, v2RunReadsList, query, want)
+		requireV2Pages(t, rig, read.project, read.query, want)
 	}
 }
 
@@ -369,32 +307,30 @@ func TestTheV2SpecReadsRefuseWhatTheV1ReadRefuses(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewSpecResultsRig(t)
 	commit := "commit=" + apitest.SpecResultsCommit
-	for _, list := range []string{v2ResultsList, v2RunReadsList} {
-		for _, row := range []struct {
-			name, project, query string
-			status               int
-			code                 apicode.Code
-			v2Alone              bool
-		}{
-			{name: "no commit", status: http.StatusBadRequest, code: apicode.InvalidQuery},
-			{name: "a commit of 39 characters", query: "commit=" + apitest.SpecResultsCommit[:39], status: http.StatusBadRequest, code: apicode.InvalidQuery},
-			{name: "a commit in capitals", query: "commit=" + strings.ToUpper(apitest.SpecResultsCommit), status: http.StatusBadRequest, code: apicode.InvalidQuery},
-			{name: "a project that does not exist", project: "NOPE", query: commit, status: http.StatusNotFound, code: apicode.ProjectNotFound, v2Alone: true},
-			{name: "a limit past the most", query: commit + "&limit=201", status: http.StatusBadRequest, code: apicode.InvalidLimit, v2Alone: true},
-		} {
-			project := row.project
-			if project == "" {
-				project = apitest.SpecResultsProject
-			}
-			answers := map[string]string{v2SpecPath(project, list): row.code.Name()}
-			if !row.v2Alone {
-				answers["/api/v1/projects/"+project+"/results"] = row.code.V1Name()
-			}
-			for path, code := range answers {
-				response := rig.AsPerson(t, http.MethodGet, path+"?"+row.query, nil)
-				if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != row.status || refusal.Code != code {
-					t.Errorf("%s: GET %s answered %d %s, want %d %s", row.name, path, response.Code, response.Body.String(), row.status, code)
-				}
+	for _, row := range []struct {
+		name, project, query string
+		status               int
+		code                 apicode.Code
+		v2Alone              bool
+	}{
+		{name: "no commit", status: http.StatusBadRequest, code: apicode.InvalidQuery},
+		{name: "a commit of 39 characters", query: "commit=" + apitest.SpecResultsCommit[:39], status: http.StatusBadRequest, code: apicode.InvalidQuery},
+		{name: "a commit in capitals", query: "commit=" + strings.ToUpper(apitest.SpecResultsCommit), status: http.StatusBadRequest, code: apicode.InvalidQuery},
+		{name: "a project that does not exist", project: "NOPE", query: commit, status: http.StatusNotFound, code: apicode.ProjectNotFound, v2Alone: true},
+		{name: "a limit past the most", query: commit + "&limit=201", status: http.StatusBadRequest, code: apicode.InvalidLimit, v2Alone: true},
+	} {
+		project := row.project
+		if project == "" {
+			project = apitest.SpecResultsProject
+		}
+		answers := map[string]string{v2SpecPath(project): row.code.Name()}
+		if !row.v2Alone {
+			answers["/api/v1/projects/"+project+"/results"] = row.code.V1Name()
+		}
+		for path, code := range answers {
+			response := rig.AsPerson(t, http.MethodGet, path+"?"+row.query, nil)
+			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != row.status || refusal.Code != code {
+				t.Errorf("%s: GET %s answered %d %s, want %d %s", row.name, path, response.Code, response.Body.String(), row.status, code)
 			}
 		}
 	}

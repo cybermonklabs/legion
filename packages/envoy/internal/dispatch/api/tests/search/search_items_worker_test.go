@@ -346,7 +346,7 @@ func TestAWorkerPassMovesARowItCannotWriteBehindTheOthers(t *testing.T) {
 			if !strings.HasPrefix(sql, "update search_items_queue set id = default") {
 				return
 			}
-			held, err := duty.LeaseHeld(ctx, database.Pool, "search-items-worker")
+			held, err := dutytest.LeaseHeld(ctx, database.Pool, "search-items-worker")
 			if err != nil {
 				t.Errorf("read the worker's lease as the batch moves its row: %v", err)
 			}

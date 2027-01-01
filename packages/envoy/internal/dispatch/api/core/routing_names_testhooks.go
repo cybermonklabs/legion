@@ -64,7 +64,6 @@ const (
 	CallerReportSessionForTest           = routing.CallerReportSession
 	CallerResultsTokenForTest            = routing.CallerResultsToken
 	CallerRoleHolderDaemonForTest        = routing.CallerRoleHolderDaemon
-	CallerServiceAloneForTest            = routing.CallerServiceAlone
 	CallerSessionMoveConsumerForTest     = routing.CallerSessionMoveConsumer
 	CallerSettingsForTest                = routing.CallerSettings
 	CallerSettingsOrControllerForTest    = routing.CallerSettingsOrController

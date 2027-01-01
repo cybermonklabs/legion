@@ -513,10 +513,6 @@ func writeTargetDrives(targets hiddenTargetFixtures) map[string]writeTargetDrive
 			pathArgs: map[string]any{"version": 1},
 			refused:  otherActor,
 		},
-		"POST /api/v2/artifacts/{id}/restores": {
-			tool:    "dispatch_artifact_restore",
-			refused: otherActor,
-		},
 		"DELETE /api/v2/artifacts/{id}": {
 			tool:            "dispatch_artifact_delete",
 			noRefusedReason: "the route refuses by the token's scope and by its acting person before it reads the document; dispatch_artifact_delete sends no body inputs",

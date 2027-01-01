@@ -10,8 +10,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 })
 
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
-	"GET /api/v2/search-records":      {From: "GET /api/v1/search-records"},
-	"GET /api/v2/search-coverage":     {From: "GET /api/v1/search/coverage", Target: "/api/v2/search-coverage"},
-	"GET /api/v2/related-check-stats": {From: "GET /api/v1/related-checks", Target: "/api/v2/related-check-stats"},
-	"GET /api/v2/search-results":      {From: "GET /api/v1/search/results", Target: "/api/v2/search-results?q=drive"},
+	"GET /api/v2/search-records":  {From: "GET /api/v1/search-records"},
+	"GET /api/v2/search-coverage": {From: "GET /api/v1/search/coverage", Target: "/api/v2/search-coverage"},
+	"GET /api/v2/search-results":  {From: "GET /api/v1/search/results", Target: "/api/v2/search-results?q=drive"},
 })

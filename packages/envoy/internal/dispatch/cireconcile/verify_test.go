@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -1394,7 +1395,7 @@ func TestAVerifyPassAnswersOnlyTheRequestsItListsUnderTheLease(t *testing.T) {
 		t.Fatalf("bind the other process's writer: %v", err)
 	}
 	writer := &listingsWriter{Writer: bound, leaseHeld: func() bool {
-		held, err := duty.LeaseHeld(h.ctx, h.pool, VerifyLease)
+		held, err := dutytest.LeaseHeld(h.ctx, h.pool, VerifyLease)
 		if err != nil {
 			t.Errorf("read whether the ci-verify lease is held: %v", err)
 		}

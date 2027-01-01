@@ -55,10 +55,6 @@ var (
 	// RequestKeyMalformed is the {key} of GET /api/v2/request-keys/{key}/received that is no
 	// Idempotency-Key: not 1 to IdempotencyKeyMax letters, digits, '.', '_', ':' or '-'.
 	RequestKeyMalformed = Condition{"request key malformed"}
-	// InvocationKeyMalformed is an invocation id or queried step_key outside the logical key grammar.
-	InvocationKeyMalformed = Condition{"invocation id or step key malformed"}
-	// InvocationQueryTooLarge is an invocation read naming more step_key values than its query bound.
-	InvocationQueryTooLarge = Condition{"invocation step query past its bound"}
 )
 
 // The conditions of the revision a write is made over.

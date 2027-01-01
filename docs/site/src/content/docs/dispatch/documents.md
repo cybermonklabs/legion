@@ -205,8 +205,7 @@ dialog: `409 ARTIFACT_NOT_UNTOUCHED` for a document that holds writing or a late
 not yet saved, or a comment, ask, review, approval request, check result, read mark or link, and
 for the issue's spec, a document that plays a role and a file or an image; `400
 ARTIFACT_PROJECT_DOCUMENT` for a project's document; `409 ISSUE_CLOSED` for a closed issue's
-document. This Dispatch does not restore documents: a restore is refused with
-`409 RESTORE_NOT_AVAILABLE`.
+document. This Dispatch does not restore documents.
 
 A delete that waits more than 5 seconds behind another write is stopped before it is saved and
 answered `503 TRANSACTION_TIMEOUT`: nothing was deleted, and you can send it again. A delete whose

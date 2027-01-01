@@ -11,9 +11,9 @@ import (
 )
 
 const (
-	checkID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
-	askID   = "5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01"
-	keyID   = "9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902"
+	commentID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+	askID     = "5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01"
+	keyID     = "9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902"
 )
 
 // A drive can read an id, or an event's number, from its store and name it in a request, though no
@@ -23,7 +23,7 @@ func TestARequestNamesTheRowOfEachIDItNamesFirst(t *testing.T) {
 	t.Parallel()
 	var namer generate.Namer
 	namer.Wrote([]sidebyside.Change{
-		{Table: "near_copy_checks", Op: "INSERT", New: json.RawMessage(`{"id":"` + checkID + `","issue_key":"TOUR1-1"}`)},
+		{Table: "comments", Op: "INSERT", New: json.RawMessage(`{"id":"` + commentID + `","issue_key":"TOUR1-1"}`)},
 		{Table: "asks", Op: "INSERT", New: json.RawMessage(`{"id":"` + askID + `","issue_key":"TOUR1-1"}`)},
 		{Table: "events", Op: "INSERT", New: json.RawMessage(`{"id":41,"issue_key":"TOUR1-1","seq":3}`)},
 		{Table: "document_blocks", Op: "INSERT", New: json.RawMessage(`{"id":41,"position":0}`)},
@@ -35,9 +35,9 @@ func TestARequestNamesTheRowOfEachIDItNamesFirst(t *testing.T) {
 		}
 		return values
 	}
-	read := sidebyside.Request{Method: http.MethodGet, Target: "/api/v2/near-copy-checks/" + checkID, Header: http.Header{"Idempotency-Key": {keyID}}}
-	if got, want := named(read), []string{"near_copy_checks " + checkID + ` {"id":"` + checkID + `","issue_key":"TOUR1-1"}`}; !slices.Equal(got, want) {
-		t.Errorf("the read of a check only the store showed names %q, want %q", got, want)
+	read := sidebyside.Request{Method: http.MethodGet, Target: "/api/v2/comments/" + commentID, Header: http.Header{"Idempotency-Key": {keyID}}}
+	if got, want := named(read), []string{"comments " + commentID + ` {"id":"` + commentID + `","issue_key":"TOUR1-1"}`}; !slices.Equal(got, want) {
+		t.Errorf("the read of a comment only the store showed names %q, want %q", got, want)
 	}
 	if got := named(read); len(got) != 0 {
 		t.Errorf("the same read again names %q, want nothing: the sides know the id by then", got)
@@ -55,13 +55,13 @@ func TestARequestNamesTheRowOfEachIDItNamesFirst(t *testing.T) {
 func TestAReplayNamesTheRowsItChangesAndNoneOfItsOwn(t *testing.T) {
 	t.Parallel()
 	var namer generate.Namer
-	namer.Wrote([]sidebyside.Change{{Table: "near_copy_checks", Op: "INSERT", New: json.RawMessage(`{"id":"` + checkID + `"}`)}})
+	namer.Wrote([]sidebyside.Change{{Table: "comments", Op: "INSERT", New: json.RawMessage(`{"id":"` + commentID + `"}`)}})
 	names := namer.Names(sidebyside.Request{Replay: []sidebyside.Change{
-		{Table: "near_copy_checks", Op: "UPDATE", Old: json.RawMessage(`{"id":"` + checkID + `","state":"done"}`), New: json.RawMessage(`{"id":"` + checkID + `","state":"failed"}`), Depth: 1},
+		{Table: "comments", Op: "UPDATE", Old: json.RawMessage(`{"id":"` + commentID + `","state":"done"}`), New: json.RawMessage(`{"id":"` + commentID + `","state":"failed"}`), Depth: 1},
 		{Table: "asks", Op: "INSERT", New: json.RawMessage(`{"id":"` + askID + `"}`), Depth: 1},
 	}})
-	if len(names) != 1 || names[0].Value != checkID {
-		t.Fatalf("the replay names %+v, want the check alone: the ask is the replay's own row", names)
+	if len(names) != 1 || names[0].Value != commentID {
+		t.Fatalf("the replay names %+v, want the comment alone: the ask is the replay's own row", names)
 	}
 }
 
@@ -95,8 +95,8 @@ func TestANameSaysWhichOfTheRowsAlikeButForIDsAndTimesItIs(t *testing.T) {
 	var namer generate.Namer
 	namer.Wrote([]sidebyside.Change{node(askID, "2026-12-30T06:28:46.1+00:00", "live"), node(other, "2026-12-30T06:28:46.2+00:00", "retired")})
 	namer.Names(sidebyside.Request{Replay: []sidebyside.Change{node(replayed, "2026-12-30T06:28:47+00:00", "live")}})
-	namer.Wrote([]sidebyside.Change{node(checkID, "2026-12-30T06:28:48.115212+00:00", "live")})
-	names := namer.Names(sidebyside.Request{Method: http.MethodPut, Target: "/api/v2/plans/" + checkID + "/" + other})
+	namer.Wrote([]sidebyside.Change{node(commentID, "2026-12-30T06:28:48.115212+00:00", "live")})
+	names := namer.Names(sidebyside.Request{Method: http.MethodPut, Target: "/api/v2/plans/" + commentID + "/" + other})
 	if len(names) != 2 {
 		t.Fatalf("the request names %+v, want the two plans", names)
 	}

@@ -51,7 +51,7 @@ func TestVerifyWokenLoopStartsQueuedWorkAsSoonAsTimedOutAnswersJoin(t *testing.T
 		return started, started == verifyAnswerConcurrency
 	})
 	bound.AwaitArmed(t, "the admission bound and every answer's own deadline", verifyAnswerConcurrency+1)
-	if held, err := duty.LeaseHeld(h.ctx, h.pool, VerifyLease); err != nil || !held {
+	if held, err := dutytest.LeaseHeld(h.ctx, h.pool, VerifyLease); err != nil || !held {
 		t.Fatalf("verify lease held while answers run = %t, %v; want true", held, err)
 	}
 	bound.Set(passEnd)
@@ -59,7 +59,7 @@ func TestVerifyWokenLoopStartsQueuedWorkAsSoonAsTimedOutAnswersJoin(t *testing.T
 	bound.AwaitArmedWhere(t, "only the stalled answer's own budget remaining", func(armed []time.Time) bool {
 		return len(armed) == 1 && armed[0].Equal(budgetEnd)
 	})
-	if held, err := duty.LeaseHeld(h.ctx, h.pool, VerifyLease); err != nil || !held {
+	if held, err := dutytest.LeaseHeld(h.ctx, h.pool, VerifyLease); err != nil || !held {
 		t.Fatalf("verify lease held before the last answer joins = %t, %v; want true", held, err)
 	}
 	if reads := h.github.countPath(runsOf(left)); reads != 0 {
@@ -67,7 +67,7 @@ func TestVerifyWokenLoopStartsQueuedWorkAsSoonAsTimedOutAnswersJoin(t *testing.T
 	}
 	bound.Set(budgetEnd)
 	wait := run.Next(t, "the schedule after the timed-out verify pass joins its answers")
-	if held, err := duty.LeaseHeld(h.ctx, h.pool, VerifyLease); err != nil || held {
+	if held, err := dutytest.LeaseHeld(h.ctx, h.pool, VerifyLease); err != nil || held {
 		t.Fatalf("verify lease held after all timed-out answers join = %t, %v; want false", held, err)
 	}
 	if late := taken.since(passEnd); len(late) != 0 {
@@ -84,7 +84,7 @@ func TestVerifyWokenLoopStartsQueuedWorkAsSoonAsTimedOutAnswersJoin(t *testing.T
 	if state := h.stateAt(gitHubRepository, left.number, left.sha); state == nil || state.VerifiedRev != revisions[len(revisions)-1] {
 		t.Fatalf("the immediately following pass did not answer queued head #%d at revision %d: %+v", left.number, revisions[len(revisions)-1], state)
 	}
-	if held, err := duty.LeaseHeld(h.ctx, h.pool, VerifyLease); err != nil || held {
+	if held, err := dutytest.LeaseHeld(h.ctx, h.pool, VerifyLease); err != nil || held {
 		t.Fatalf("verify lease held after the queued head's answer = %t, %v; want false", held, err)
 	}
 }

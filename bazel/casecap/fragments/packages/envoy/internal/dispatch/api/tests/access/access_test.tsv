@@ -87,7 +87,7 @@
 ["TestAReadWithNoAfterAnswersAsBefore"]	300
 ["TestAReferencesReadOfASeenRowNamesNoHiddenRow"]	300
 ["TestARefusedRequestIsLoggedWithNoCaller"]	300
-["TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne"]	300
+["TestARemovalOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne"]	300
 ["TestARequestByAShortDocumentIDReadsItsCallersProjectsOnce"]	300
 ["TestARequestCarriesTheProjectsOfOneCaller"]	300
 ["TestARequestForAPrivateProjectsAskAnswersAsAMissingOne"]	300

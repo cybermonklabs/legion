@@ -30,14 +30,9 @@ func mergeWindowTourSteps() []TourStep {
 			values ('cybermonklabs/legion', 7, 'h7', 'add', '2026-12-07T10:00:06Z', 'written')`)
 		return TourRequest{Query: url.Values{"repo": {"cybermonklabs/legion"}, "day": {"2026-12-07"}}, As: TourPerson("alice")}
 	}
-	tail := func(t *testing.T, tour *RouteTour) TourRequest {
-		serveTourWindow(t, tour)
-		return TourRequest{Query: url.Values{"repo": {"cybermonklabs/legion"}}, As: TourPerson("alice")}
-	}
 	return []TourStep{
 		{Method: http.MethodGet, Pattern: "/merge-window/decisions", Status: http.StatusOK, Setup: day},
 		{Method: http.MethodGet, Pattern: "/merge-window/labels", Status: http.StatusOK, Setup: labels},
-		{Method: http.MethodGet, Pattern: "/merge-window/tail", Status: http.StatusOK, Setup: tail},
 	}
 }
 
