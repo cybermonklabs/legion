@@ -8,6 +8,7 @@ import {
   nameOf,
   type Run,
   readRuns,
+  type Script,
   singleRuns,
   stuckRuns,
   wordsRuns,
@@ -17,7 +18,40 @@ import { startScripted, stepsOf } from "../../test/native/role-mail-runs/scripte
 import { type Outcome, play } from "../../test/native/role-mail-runs/world";
 import { END_MS } from "../native/role";
 
-const runs = readRuns();
+const shared = readRuns();
+const OWN_SCRIPTS: readonly Script[] = [
+  {
+    name: "the host claims by force, and the service does not name the holder",
+    steps: [
+      { at: 0, do: "take", role: "b" },
+      { at: 0, do: "hide_holder", role: "b" },
+      { at: 1, do: "start" },
+      { at: 20, do: "host_claim", role: "b", by_force: true },
+      { at: 100, do: "store", role: "b", messages: ["plain"] },
+    ],
+    hit: ["claim b 2", "claim b 3", "read b 2", "read b 3"],
+    seen: [
+      "claim b: refused",
+      "host_claim b",
+      "read b: no_lease",
+      "claim b: refused",
+      "claim b: held",
+    ],
+  },
+  {
+    name: "the host claims a free role by force, and another session takes it later",
+    steps: [
+      { at: 0, do: "take", role: "b" },
+      { at: 1, do: "start" },
+      { at: 10, do: "let_go", role: "b" },
+      { at: 20, do: "host_claim", role: "b", by_force: true },
+      { at: 30, do: "take", role: "b" },
+    ],
+    hit: ["claim b 2", "read b 2", "read b 3"],
+    seen: ["host_claim b", "read b: lease", "claim b: held", "take b"],
+  },
+];
+const runs = { ...shared, scripts: [...shared.scripts, ...OWN_SCRIPTS] };
 const isEvery = process.env.LEGION_TEST_EVERY_CALL === "1";
 const singles = isEvery ? everyRun : singleRuns;
 
@@ -97,7 +131,7 @@ for (const start of starts) {
 const MIXED_IN_A_TEST = 100;
 for (let from = 0; from < runs.mixed.runs; from += MIXED_IN_A_TEST) {
   test(`several faults in one run, from run ${from}`, async () => {
-    expect(await faultsOf(mixedRuns(runs).slice(from, from + MIXED_IN_A_TEST))).toEqual([]);
+    expect(await faultsOf(mixedRuns(shared).slice(from, from + MIXED_IN_A_TEST))).toEqual([]);
   });
 }
 
@@ -106,6 +140,16 @@ const FOUND: readonly (readonly [string, string, string])[] = [
     "claims by force from the start",
     "start with waiting mail/as it stands",
     "epoch: a claim of a goes out by force, and the host has not asked for that",
+  ],
+  [
+    "claims by force from the start",
+    "the host claims a free role by force, and another session takes it later/as it stands",
+    "epoch: a claim of b goes by force without an epoch, and no refusal without a name",
+  ],
+  [
+    "claims softly instead of by force without an epoch",
+    "the host claims by force, and the service does not name the holder/as it stands",
+    "epoch: a soft claim of b was refused without a name, and no claim by force has gone out",
   ],
   [
     "leaves the epoch out of a claim by force",

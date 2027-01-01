@@ -122,9 +122,9 @@ func (a *ActorAct) Holds(scope string) bool {
 
 // Credential is the request's credential as optionalActor resolved it: the scopes it holds, the
 // agent it names, what a broker-issued token's project scope lets it write, and whether it may
-// only read. LostProjects is a broker token that listed projects and may reach none of them any
-// more, which one that never listed any is not. A pointer, so Actor stays comparable with ==, which
-// this package's callers and its tests rely on.
+// only read. LostProjects are the projects that a broker token listed beside Projects and may not
+// reach any more. A pointer, so Actor stays comparable with ==, which this package's callers and
+// its tests rely on.
 type Credential struct {
 	Scopes               []string
 	Session              string
@@ -143,7 +143,7 @@ type Credential struct {
 	BoxMachine           string `json:"-"`
 	KeyThumbprint        string `json:"-"`
 	Projects             []string
-	LostProjects         bool
+	LostProjects         []string
 	ResultsOnly          bool
 	CI                   *cipheroauth.Run
 	DeploysOnly          bool
@@ -155,6 +155,12 @@ type Credential struct {
 // caller that resolved to no credential at all is refused by the same test.
 func (c *Credential) Holds(scope string) bool {
 	return c != nil && slices.Contains(c.Scopes, scope)
+}
+
+// LostEveryProject reports whether the credential listed projects and may reach none of them any
+// more. One that never listed any did not.
+func (c *Credential) LostEveryProject() bool {
+	return c != nil && len(c.Projects) == 0 && len(c.LostProjects) > 0
 }
 
 // IsPerson reports whether the credential is the person themselves: it holds the person scope
@@ -353,6 +359,9 @@ type ActorOrigin struct {
 //carry:part identity_model.go
 
 // Anchor identifies a document mark at a particular named version.
+// TornParts is the JSON of the blocks that held the marked words once they were torn apart, with the words of each, or ""
+// where Quote holds all of them. pmdoc writes and reads it (pmdoc.TornPart). It is stored as torn_parts, which DecodeAnchor
+// reads, and no answer and no event carries it.
 type Anchor struct {
 	ArtifactID string  `json:"artifact_id"`
 	BlockID    *string `json:"block_id"`
@@ -360,6 +369,8 @@ type Anchor struct {
 	Version    int     `json:"version"`
 	Quote      string  `json:"quote"`
 	Orphaned   bool    `json:"orphaned"`
+
+	TornParts string `json:"-"`
 }
 
 // NamesNoBlock says that the anchor is one of no block. A nil anchor is not.
@@ -393,24 +404,32 @@ func AnchorRefreshOf(before, after Anchor) (AnchorRefresh, bool) {
 // must answer the ask or comment it belongs to rather than 500 for the whole route, which
 // decoding a number into ArtifactID's string field would. Any other JSON value - a number, null,
 // an object, a bool - leaves ArtifactID empty, which names no document, the same answer the SQL
-// read gives for a value that casts to no uuid. Every other field decodes as its struct tag says,
-// errors included, and encoding is unchanged.
+// read gives for a value that casts to no uuid. TornParts takes the JSON of torn_parts as it is stored,
+// which no struct tag says, so that no encoding of an Anchor holds it. Every other field decodes as its
+// struct tag says, errors included, and encoding is unchanged.
 //
 // This is a function and not an UnmarshalJSON method on Anchor: a method makes encoding/json scan
 // every anchor an extra time before calling it, which costs every well-formed anchor a read
-// decodes. Here the plain decode runs first, so a well-formed anchor costs exactly a plain
-// json.Unmarshal. Only the type error artifact_id itself raises takes the second decode, which
-// reads that one field as raw JSON; any other error is the decode's answer.
+// decodes. Here the plain decode runs first, so a well-formed anchor costs one decode. Only the type
+// error artifact_id itself raises takes the second decode, which reads that one field as raw JSON;
+// any other error is the decode's answer.
 func DecodeAnchor(data []byte, anchor *Anchor) error {
-	err := json.Unmarshal(data, anchor)
+	type anchorFields Anchor
+	stored := struct {
+		*anchorFields
+		TornParts json.RawMessage `json:"torn_parts"`
+	}{anchorFields: (*anchorFields)(anchor)}
+	err := json.Unmarshal(data, &stored)
+	if anchor.TornParts = string(stored.TornParts); anchor.TornParts == "null" {
+		anchor.TornParts = ""
+	}
 	if err == nil {
 		return nil
 	}
 	var wrongType *json.UnmarshalTypeError
-	if !errors.As(err, &wrongType) || wrongType.Field != "artifact_id" {
+	if !errors.As(err, &wrongType) || !strings.HasSuffix(wrongType.Field, "artifact_id") {
 		return err
 	}
-	type anchorFields Anchor
 	decoded := struct {
 		*anchorFields
 		ArtifactID json.RawMessage `json:"artifact_id"`
