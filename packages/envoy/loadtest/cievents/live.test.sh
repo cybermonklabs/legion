@@ -106,7 +106,15 @@ else
 fi
 # shellcheck disable=SC2034 # read by load.sh's sample
 DISPATCH_URL=http://dispatch.invalid DATABASE=$url
-curl() { printf 'dispatch_metric 1\n'; }
+# load.sh's sample writes the metrics to the file its -o names.
+curl() {
+  local out=
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = -o ]; then out=$2; shift; fi
+    shift
+  done
+  if [ -n "$out" ]; then printf 'dispatch_metric 1\n' >"$out"; else printf 'dispatch_metric 1\n'; fi
+}
 nats() {
   case "$1 $2" in
     "consumer info") printf '{"num_pending":0}\n' ;;
