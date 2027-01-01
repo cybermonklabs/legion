@@ -6,9 +6,13 @@ import { MemoryRouter } from "react-router-dom";
 
 import { disarm } from "../../__tests__/armed-press";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { lateEndings } from "../../__tests__/late-endings";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
+import { ApiError } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { leftOpenBy, stoppedNote } from "../writes/keyed-write";
 import type { HeldSend } from "./held-sends";
+import { agentSend } from "./held-sends-fixture";
 import { PendingSendTurn } from "./PendingSendTurn";
 
 beforeAll(async () => {
@@ -43,6 +47,46 @@ test("a held message keeps its line breaks, drawn as the message it becomes", as
   }
 });
 
+test.each([
+  ...lateEndings.map(([ending, { stopped }]) => [ending, stopped, ["Retry", "Discard"]] as const),
+  [
+    "Dispatch refused for good after a try under another key",
+    leftOpenBy(
+      new ApiError(413, { code: "CAP_EXCEEDED", error: "The message is too long" }),
+      "elsewhere"
+    ),
+    ["Discard"],
+  ],
+] as const)(
+  "a held message %s says that it may have been delivered, with a Retry only where one can help",
+  (_ending, refusal, presses) => {
+    const held = {
+      draft: { draft: { body: "Status please" } },
+      id: 1,
+      refusal,
+      request: agentSend,
+      signingOutElsewhere: false,
+      status: "refused",
+    } as unknown as HeldSend;
+    const view = render(
+      <MemoryRouter>
+        <PendingSendTurn
+          held={held}
+          sends={{ discard: () => {}, retry: () => {}, stop: () => {} }}
+        />
+      </MemoryRouter>
+    );
+    try {
+      expect(view.getByTestId("agent-send-error").textContent).toBe(
+        stoppedNote({ error: refusal, method: "POST" }, "your message", "delivered") ?? ""
+      );
+      expect(view.getAllByRole("button").map((button) => button.textContent)).toEqual([...presses]);
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
 function LeavingTurn({
   held,
   onPress,
@@ -69,12 +113,17 @@ function LeavingTurn({
 }
 
 test.each([
-  ["Retry of a refused message", "Retry", "retry", { refusal: new Error(), status: "refused" }],
+  [
+    "Retry of a refused message",
+    "Retry",
+    "retry",
+    { refusal: new Error(), request: agentSend, status: "refused" },
+  ],
   [
     "Discard of a refused message",
     "Discard",
     "discard",
-    { refusal: new Error(), status: "refused" },
+    { refusal: new Error(), request: agentSend, status: "refused" },
   ],
   [
     "Discard of a message that waits for another tab",

@@ -218,6 +218,8 @@ const GITHUB_READINESS_KIND = "readiness" as const;
 
 const GITHUB_BODY_KIND = "body" as const;
 
+const GITHUB_PR_WORKFLOW_KIND = "pr_workflow" as const;
+
 /** The kinds of GitHub's lane a subscriber gets only by naming them, as the listener's
  *  contracts.githubKindsNamedOnly lists them. A ci or stream subject has tokens after its kind; a
  *  readiness or body subject may end at its kind (notifications.github.<owner>.<repo>.body). */
@@ -226,6 +228,7 @@ export const GITHUB_KINDS_NAMED_ONLY: readonly string[] = [
   GITHUB_STREAM_KIND,
   GITHUB_READINESS_KIND,
   GITHUB_BODY_KIND,
+  GITHUB_PR_WORKFLOW_KIND,
 ];
 
 const GITHUB_KINDS_ENDING_A_SUBJECT: readonly string[] = [GITHUB_READINESS_KIND, GITHUB_BODY_KIND];

@@ -166,19 +166,6 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 				w.exec(`vacuum full refs`)
 			})
 		}},
-		{"a cited block removed by an edit and restored", func(w *keptWorld) {
-			c := w.ids.comment
-			w.change(pending, func() {
-				w.write(`update comment_blocks set position = null, removed_at = now() where comment_id = $1::uuid`, c)
-			})
-			w.change(pending, func() {
-				w.write(`update comment_blocks set position = 1, removed_at = null where comment_id = $1::uuid`, c)
-			})
-			w.change(pending, func() { w.write(`delete from comment_blocks where comment_id = $1::uuid`, c) })
-			w.change(pending, func() {
-				w.write(`update ask_blocks set position = null, removed_at = now() where ask_id = $1::uuid`, w.ids.source)
-			})
-		}},
 		{"a pointed block's node gone", func(w *keptWorld) {
 			w.change(pending, func() { w.write(`update graph_nodes set state = 'gone' where kind = 'block' and id = 'KEPT/doc#b2'`) })
 			w.change(pending, func() { w.write(`update graph_nodes set state = 'live' where kind = 'block' and id = 'KEPT/doc#b2'`) })

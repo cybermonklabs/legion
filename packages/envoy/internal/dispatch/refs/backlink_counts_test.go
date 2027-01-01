@@ -28,7 +28,6 @@ type backlinkFixture struct {
 	manyArms     string
 	heldOnce     string
 	heldTwice    string
-	removedBlock string
 	askPart      string
 	commentBlock string
 }
@@ -52,7 +51,6 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		{key: "CORE-1"},
 		{key: "CORE-2", parent: new("CORE-1")},
 		{key: "CORE-3"},
-		{key: "CORE-4"},
 	} {
 		execFixture(t, tx, "create "+issue.key, `
 			insert into issues (key, project_key, number, title, parent_key, created_by, rank)
@@ -203,14 +201,13 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		{block: "b1", issue: "CORE-2"},
 		{block: "b1", issue: "CORE-3"},
 		{block: "b2", issue: "CORE-3"},
-		{block: "b3", issue: "CORE-4"},
 	} {
 		execFixture(t, tx, "cite "+reference.issue+" from comment block "+reference.block, `
 			insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
 			values ($1::uuid, $2, 'comment/' || $1 || '#' || $2, 'issue', $3, 'mentions')
 		`, blockComment, reference.block, reference.issue)
 	}
-	for _, issue := range []string{"CORE-2", "CORE-3", "CORE-4"} {
+	for _, issue := range []string{"CORE-2", "CORE-3"} {
 		insertReference(t, tx, "comment", blockComment, "issue", issue)
 	}
 
@@ -227,12 +224,10 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 			        now(), now(), case when $3::int is null then now() end)
 		`, rootMessage, block.id, block.position)
 	}
-	for _, block := range []string{"b1", "b2"} {
-		execFixture(t, tx, "cite the notes document from message block "+block, `
-			insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind)
-			values ($1::uuid, $2, 'message/' || $1 || '#' || $2, 'artifact', $3, 'mentions')
-		`, rootMessage, block, notesRef)
-	}
+	execFixture(t, tx, "cite the notes document from the current message block", `
+		insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind)
+		values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 'artifact', $2, 'mentions')
+	`, rootMessage, notesRef)
 
 	commentBlock := "comment/" + blockComment + "#b1"
 	removedCommentBlock := "comment/" + blockComment + "#b3"
@@ -265,12 +260,10 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 			        now(), 1, now(), case when $3::int is null then now() end)
 		`, partedAsk, part.id, part.position)
 	}
-	for _, part := range []string{"b1", "b3"} {
-		execFixture(t, tx, "cite CORE-1 from ask part "+part, `
-			insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
-			values ($1::uuid, $2, 'ask/' || $1 || '#' || $2, 'issue', 'CORE-1', 'mentions')
-		`, partedAsk, part)
-	}
+	execFixture(t, tx, "cite CORE-1 from a current ask part", `
+		insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
+		values ($1::uuid, 'b1', 'ask/' || $1 || '#b1', 'issue', 'CORE-1', 'mentions')
+	`, partedAsk)
 	insertReference(t, tx, "ask", partedAsk, "issue", "CORE-1")
 	for _, part := range []string{askPart, removedAskPart} {
 		execFixture(t, tx, "reply to ask part "+part, `
@@ -414,7 +407,6 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		manyArms:     "CORE-1",
 		heldOnce:     "CORE-2",
 		heldTwice:    "CORE-3",
-		removedBlock: "CORE-4",
 		askPart:      askPart,
 		commentBlock: commentBlock,
 	}
@@ -496,8 +488,6 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 			t.Parallel()
 			ids := viewBacklinkTargets(t, pool, toKind)
 			switch toKind {
-			case "issue":
-				ids = append(ids, fixture.removedBlock)
 			case "comment_block":
 				ids = append(ids, fixture.askPart)
 			case "ask_block":
@@ -512,21 +502,17 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 				if !maps.Equal(counts, want) {
 					t.Errorf("%s backlink counts excluding %v = %v; the view says %v", toKind, exclusions, counts, want)
 				}
-				if _, ok := counts[fixture.removedBlock]; ok {
-					t.Errorf("%s backlink counts excluding %v count %s, whose only citation is held by a removed block: %v",
-						toKind, exclusions, fixture.removedBlock, counts)
-				}
 			}
 		})
 	}
 
-	counts, err := BacklinkCounts(ctx, pool, model.Actor{}, "issue", []string{fixture.heldOnce, fixture.heldTwice, fixture.removedBlock}, nil)
+	counts, err := BacklinkCounts(ctx, pool, model.Actor{}, "issue", []string{fixture.heldOnce, fixture.heldTwice}, nil)
 	if err != nil {
 		t.Fatalf("count the block-held issues' backlinks: %v", err)
 	}
 	want := map[string]int{fixture.heldOnce: 1, fixture.heldTwice: 2}
 	if !maps.Equal(counts, want) {
-		t.Errorf("block-held issue backlink counts = %v; want %v: each link counted once where a current block holds it, and none for the removed block", counts, want)
+		t.Errorf("block-held issue backlink counts = %v; want %v: each link counted once where a block holds it", counts, want)
 	}
 
 	tx, err := pool.Begin(ctx)

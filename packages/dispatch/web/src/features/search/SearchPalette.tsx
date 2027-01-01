@@ -873,6 +873,7 @@ function PaletteDialog({
           ) : search.isError && search.data === undefined ? (
             <div className="shrink-0 p-3">
               <QueryError
+                error={search.error}
                 message="Search failed."
                 onRetry={() => search.refetch()}
                 retrying={search.isFetching}
@@ -891,6 +892,7 @@ function PaletteDialog({
           ) : projects.isError && needle !== "" ? (
             <div className="shrink-0 p-3">
               <QueryError
+                error={projects.error}
                 message="Could not load projects."
                 onRetry={() => projects.refetch()}
                 retrying={projects.isFetching}
