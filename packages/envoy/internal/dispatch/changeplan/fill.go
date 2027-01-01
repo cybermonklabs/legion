@@ -769,8 +769,9 @@ func (f *filler) recordQuestions(s slot, open []string, questions map[string]age
 // beyond its noun, with no fits question asked, or where the words that call it fit it. A call that
 // removes nothing also takes it where the record question chooses it and the fits question does
 // not clearly say no, as the plan shows the record before anybody approves it, and a needless
-// question costs more there. A delete or a withdrawal takes it only by the first two, as a wrong
-// record costs more there.
+// question costs more there. A read changes nothing, so it takes the record the record question
+// chooses whatever the fits question says. A delete or a withdrawal takes it only by the first
+// two, as a wrong record costs more there.
 func (f *filler) takesOnly(s slot, only string, found answers) bool {
 	fits := found[fitsOf+s.id].Noul
 	switch {
@@ -780,7 +781,8 @@ func (f *filler) takesOnly(s slot, only string, found answers) bool {
 		return false
 	}
 	answer := found[s.id]
-	return answer.Choice == only && chosenLikelihood(answer) > likely && fits >= perhaps
+	chosen := answer.Choice == only && chosenLikelihood(answer) > likely
+	return chosen && (fits >= perhaps || !f.operation.Writes())
 }
 
 // namesNothingOf is whether the person's words name nothing of the record beyond its noun: "delete
