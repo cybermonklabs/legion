@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -48,7 +47,7 @@ func (r *searchConditionRows) scanEach(asked SearchKinds) {
 	}
 }
 
-func searchReadsConditionRows(parts core.SearchQueryParts, path searchBM25Path, missing store.SearchIndexSet) bool {
+func searchReadsConditionRows(parts SearchQueryParts, path searchBM25Path, missing store.SearchIndexSet) bool {
 	return parts.Words && parts.Conditions && path != searchBM25Wide && !missing.Has(searchBM25CountIndex)
 }
 

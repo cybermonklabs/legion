@@ -763,8 +763,6 @@ var ScopelessCredentialForTest = ScopelessCredential
 
 var SearchCommentOwnedForTest = SearchCommentOwned
 
-const SearchWordsMemoryForTest = SearchWordsMemory
-
 var SeenAskStatementForTest = seenAskStatement
 
 type ServerFieldsForTest struct {

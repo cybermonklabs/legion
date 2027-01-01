@@ -99,11 +99,12 @@ var callerWholeMounts = []string{
 	"PATCH /api/v2/me/marks",
 	"POST /api/v2/going-runs",
 	// They admit the session that the request names, on its own token, and no other caller.
+	"GET /api/internal/agents/{session_id}/task",
 	"POST /api/v1/agents/{session_id}/artifacts",
 	"POST /api/v2/agents/{session_id}/artifacts",
 	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report",
 	"POST /api/v2/issues/{key}/check-in/reminders",
-	"POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text",
+	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}",
 	"PUT /api/v2/issues/{key}/runs/{run}/reports",
 	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement",
 	// It admits a token that reports results, and no other caller.
