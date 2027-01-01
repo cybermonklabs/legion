@@ -1090,6 +1090,22 @@ labelled `api` (`v1` or `v2`), `form` (`summary` or `full`, the read that the ha
 `code`. A read that fails counts under the form that it tried, and one refused before a form was
 chosen is not counted.
 
+`envoy_dispatch_db_pool_acquire_seconds` is a histogram of how long each statement or transaction waited for a Postgres connection, labelled `pool`.
+A wait that grows on `requests` while `dispatch_db_pool_in_use_conns` stands at `dispatch_db_pool_max_conns` means that requests queue for the shared pool.
+
+`envoy_dispatch_live_delivery_seconds` is a histogram of the time from an event's commit to its live delivery, labelled `path`: `socket`, a new event written to the live socket of a page that was subscribed when it was committed, or `bus`, an event that Envoy's bus took.
+It compares the clock of the server that committed the event with the clock of the server that delivered it, so keep the servers' clocks in step.
+A delivery counts above every bucket when the event's commit time did not arrive within 60 seconds, and `envoy_dispatch_live_delivery_unstamped_total` counts it too.
+Commit times are lost while a server's Postgres listener reconnects, so when that counter grows, the slow deliveries can have been fast.
+The commands `project-owner`, `migrate`, `backfill-block-ids`, `backfill-anchor-blocks`, `restore-answered-asks` and `convert-decisions` send no commit times, so deliveries of the events that they write can raise that counter too.
+`envoy_dispatch_live_delivery_untimed_total` counts the deliveries that the histogram lacks, labelled `path` and `reason`: `replay`, an event that committed before its page subscribed; `no_bus_answer`, an event whose last acknowledgement by the bus has no known time, because the bus refused its sends, an earlier attempt had made them, one of its deliveries settled with nothing sent, another was made or still to be made apart from it, as a person's Retry is, or a copy of it went through Envoy's role service, which does not say when the bus acknowledged it; or `before_commit`, a delivery that the clocks put before its commit.
+No live-delivery series counts an event that a page got no frame for because its subscription ended too far behind.
+During a rolling update from a version without this series, the old servers send no commit times, so read the series after the last old server has stopped.
+`envoy_dispatch_live_delivery_before_start_total` counts the deliveries of events older than the server's start whose commit time did not arrive, which are timed from the event's creation.
+`envoy_dispatch_live_delivery_commit_stamps_abandoned_total` counts the commit times that a server could not send, labelled `reason`: `backlog_full` or `shutdown`.
+A scrape can miss a `shutdown` count, because the server counts it just before it exits: the log line `dispatch: stopped with commit times unsent` always reports it.
+A server that exits because its database stopped answering reports nothing.
+
 `envoy_dispatch_overload_refusals_total` counts each `EDIT_QUEUE_FULL` and each `REQUEST_BODIES_BUSY` that the web server answers, labelled `method`, `route` and `code` as the histogram above, and `error`, the refusal's code.
 An answer counts once, however many of its parts were refused.
 `EDIT_QUEUE_FULL` is a write that found too many others waiting for its issue, document or project, and the server sets no limit on them.

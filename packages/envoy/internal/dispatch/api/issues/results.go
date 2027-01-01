@@ -131,7 +131,7 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		}
 		s.readThroughPullRequests(r.Context(), request.check.IssueKey, written.result.CommitSHA, readThrough)
 	}
-	s.Publish(r.Context(), written.event)
+	s.PublishAt(r.Context(), written.committedAt, written.event)
 	if written.result.Verdict == "fail" && written.check.Attributes.When == checkkit.CheckWhenAfterMerge {
 		issuekit.Of(s.Server).SettleCheckDefectsOf(r.Context(), request.check.IssueKey)
 	}
@@ -401,10 +401,11 @@ func RefuseHiddenResultCheck(ctx context.Context, q core.Queryer, caller core.Pr
 const checkContendedRetryAfter = 1
 
 type recordedCheckResult struct {
-	result displaymodel.CheckResult
-	event  model.Event
-	check  ResolvedCheck
-	role   legionkit.IssueActorRole
+	result      displaymodel.CheckResult
+	event       model.Event
+	committedAt time.Time
+	check       ResolvedCheck
+	role        legionkit.IssueActorRole
 }
 
 func (s *Server) recordResultWithFreshWords(ctx context.Context, request *resultRequest) (recordedCheckResult, error) {
@@ -620,11 +621,13 @@ func (s *Server) recordResultUnderOwnerLocks(
 	if err := tx.Commit(ctx); err != nil {
 		return recordedCheckResult{}, err
 	}
+	committedAt := s.Deps.Events.CommitReturned()
 	return recordedCheckResult{
-		result: result,
-		event:  event,
-		check:  ResolvedCheck{CheckBlockRef: check, checkResolution: resolved},
-		role:   role,
+		result:      result,
+		event:       event,
+		committedAt: committedAt,
+		check:       ResolvedCheck{CheckBlockRef: check, checkResolution: resolved},
+		role:        role,
 	}, nil
 }
 
