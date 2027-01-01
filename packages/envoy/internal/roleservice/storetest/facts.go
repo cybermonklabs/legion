@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/rolemailbox/rolemailboxtest"
 	"github.com/sjawhar/envoy/internal/roleservice"
@@ -16,7 +17,9 @@ import (
 )
 
 // World is every store of the role service in memory, with a clock that a test moves. The service
-// serves both groups.
+// serves both groups. An outcome goes as rolelease.CopyAge passes after its last write, and a notice
+// with the id of one stored in the last contracts.DeliveryDuplicateWindow is not stored again, as on
+// NATS.
 type World struct {
 	Leases, Links, Outcomes Bucket
 	Mail                    *rolemailboxtest.Store
@@ -31,6 +34,7 @@ type World struct {
 	marks    map[string]rolelease.Mark
 	public   map[string]rolelease.Answer
 	notices  []Notice
+	noticed  map[string]time.Time
 	pushes   []Notice
 	wait     time.Duration
 	taken    map[string]int
@@ -54,10 +58,11 @@ func NewWorld(now time.Time) *World { return NewWorldOn(func() time.Time { retur
 func NewWorldOn(clock func() time.Time) *World {
 	w := &World{
 		clock: clock, since: clock().Add(-time.Hour), presence: map[roleservice.Process]rolelease.Presence{},
-		marks: map[string]rolelease.Mark{}, public: map[string]rolelease.Answer{}, taken: map[string]int{},
+		marks: map[string]rolelease.Mark{}, public: map[string]rolelease.Answer{}, taken: map[string]int{}, noticed: map[string]time.Time{},
 	}
 	w.groups.Small.Side, w.groups.Rest.Side = roleservice.SideService, roleservice.SideService
 	w.Mail = rolemailboxtest.NewStore(w.Now, mailRoom)
+	w.Outcomes.Ages(w.Now, rolelease.CopyAge)
 	return w
 }
 
@@ -161,7 +166,7 @@ func (w *World) Taken(session string) int {
 	return w.taken[session]
 }
 
-// Notices are the stored messages in order, each id once.
+// Notices are the stored messages in order, each id once in each duplicate window.
 func (w *World) Notices() []Notice {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -256,9 +261,12 @@ type notices struct{ *World }
 func (w notices) Store(_ context.Context, subject, id string, body []byte) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !slices.ContainsFunc(w.notices, func(n Notice) bool { return n.ID == id }) {
-		w.notices = append(w.notices, Notice{Subject: subject, ID: id, Body: slices.Clone(body)})
+	now := w.time()
+	if at, stored := w.noticed[id]; stored && now.Before(at.Add(contracts.DeliveryDuplicateWindow)) {
+		return nil
 	}
+	w.noticed[id] = now
+	w.notices = append(w.notices, Notice{Subject: subject, ID: id, Body: slices.Clone(body)})
 	return nil
 }
 

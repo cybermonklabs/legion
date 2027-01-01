@@ -1,10 +1,12 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -23,6 +25,15 @@ const PullRequestHeadAdvisoryKey = `hashtextextended('pull-request-link-read:' |
 // PostgreSQL hashes it.
 func PullRequestHeadLockArg(repo string, number int) string {
 	return fmt.Sprintf("%s#%d", strings.ToLower(repo), number)
+}
+
+// LockPullRequestHeads takes the lock of PullRequestHeadLockOf for each of numbers in repo.
+func LockPullRequestHeads(ctx context.Context, tx pgx.Tx, repo string, numbers []int64) error {
+	args := make([]string, len(numbers))
+	for index, number := range numbers {
+		args[index] = PullRequestHeadLockArg(repo, int(number))
+	}
+	return LockAdvisories(ctx, tx, PullRequestHeadAdvisoryKey, args)
 }
 
 // SessionOwnerLock is the namespace for changes to a person's session ownership.

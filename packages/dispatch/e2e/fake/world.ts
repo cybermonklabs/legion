@@ -72,6 +72,12 @@ export function person(login = "alice"): Person {
   return { login };
 }
 
+export function canonicalLogin(value: string): string {
+  return value
+    .replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "")
+    .replace(/[A-Z]/gu, (letter) => letter.toLowerCase());
+}
+
 export function project(given: { readonly key: string; readonly name?: string }): Project {
   return { key: given.key, name: given.name ?? given.key };
 }

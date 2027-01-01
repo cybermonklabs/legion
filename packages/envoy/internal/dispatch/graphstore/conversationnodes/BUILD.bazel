@@ -8,6 +8,7 @@ go_library(
         "operation_fields.go",
         "operation_links.go",
         "operation_places.go",
+        "operation_refusals.go",
         "operations.go",
         "supersession.go",
     ],
