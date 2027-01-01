@@ -4168,6 +4168,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Its first list waits for them, since that list brings the mail to it, and for the two ends of the old session, which would else take the mail back.
   A sign-in of the old session that the service stores after the new one's first list takes the mail back too, and no library can call it back.
   So the old connection stays for up to 30 seconds while such a sign-in or an end has no answer, and ends the list that it makes.
+  It ends no list that an answer names only after the host's word, since that can be one of another program of the same session.
+  A message can lie in a replaced session's mailbox and in the own one, so a handled one stays known and passes on until the own mailbox is read to its end.
 
 - The answer to its token's request alone says on which path a session of `nativeclient` is, and in Go the host's own `Dial` makes that request.
   So `ErrOldPath` from it ends the session's connections, and each other error is a path that is not known, which the session asks for again.

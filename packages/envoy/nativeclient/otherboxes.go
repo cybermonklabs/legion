@@ -241,7 +241,7 @@ func (b *inbox) unconfirmed() (ids []string) {
 		return !b.anyBox(func(m *mailbox) bool { return m.store == c.store && c.Seq <= m.stands.Seq })
 	}
 	for id, k := range b.known {
-		if k.isHandedOver && len(k.copies) == 0 || (k.end == endHandled || k.isHandedOver) && slices.ContainsFunc(k.copies, isOpen) {
+		if !b.isOwnRead() && b.mayLieInTheOwn(k) || k.isHandedOver && len(k.copies) == 0 || (k.end == endHandled || k.isHandedOver) && slices.ContainsFunc(k.copies, isOpen) {
 			ids = append(ids, id)
 		}
 	}

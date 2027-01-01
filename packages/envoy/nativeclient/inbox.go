@@ -1083,6 +1083,10 @@ func (b *inbox) isReadToTheEnd() bool {
 		!slices.ContainsFunc(b.items, func(i *boxItem) bool { return i.gap != nil && i.gap.Session == b.session && !b.isSaved(i) })
 }
 
+func (b *inbox) isOwnRead() bool {
+	return b.reading == readingStands && !b.rests() && b.reach <= b.number.Seq
+}
+
 func (b *inbox) forget() {
 	if b.read.number == 0 && b.reading == readingStands {
 		settled := map[*messages]uint64{}
@@ -1091,7 +1095,7 @@ func (b *inbox) forget() {
 				settled[m.messages] = m.answered()
 			}
 		}
-		b.forgets(settled, b.isHeld)
+		b.forgets(settled, b.isOwnRead(), b.isHeld)
 	}
 }
 

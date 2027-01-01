@@ -43,7 +43,10 @@ func (s *Session) HandOver(ctx context.Context) (handled []string, err error) {
 
 func (s *Session) awaitsIDs(ctx context.Context, began time.Time) {
 	by := began.Add(handOverIDs)
-	if s.within(ctx, &by, s.mail.idsCame) {
+	s.within(ctx, &by, s.mail.idsCame)
+	select {
+	case <-s.mail.idsCame:
+	default:
 		s.log.Warn("the session before this one has not said what it has handled, so the next one can get a message again")
 	}
 }
@@ -65,13 +68,12 @@ func (s *Session) hurriesTheEnds() {
 
 func (s *Session) lingers(isGone bool) {
 	defer s.Close()
-	until := s.clock.Now().Add(handOverLate)
 	s.mu.Lock()
-	s.endsBy, s.lingering = until, true
+	s.endsBy, s.lingering = s.clock.Now().Add(handOverLate), true
 	s.mu.Unlock()
 	s.mail.lingers()
 	said := 0
-	for s.ctx.Err() == nil && s.clock.Now().Before(until) {
+	for s.ctx.Err() == nil && s.isBeforeTheEnd() {
 		made, isOver := s.mail.lateLists()
 		switch {
 		case !isGone || made > said:
@@ -82,6 +84,12 @@ func (s *Session) lingers(isGone bool) {
 			s.within(s.ctx, &s.endsBy, s.mail.lateMoves)
 		}
 	}
+}
+
+func (s *Session) isBeforeTheEnd() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.clock.Now().Before(s.endsBy)
 }
 
 func (m *ownMail) lingers() {

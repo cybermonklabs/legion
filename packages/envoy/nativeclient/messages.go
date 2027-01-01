@@ -32,6 +32,7 @@ type message struct {
 	end          messageEnd
 	isHad        bool
 	isHandedOver bool
+	awaitsOwn    bool
 	copies       []messageCopy
 }
 
@@ -309,7 +310,7 @@ func (m *messages) isHandled(id string) {
 	}
 }
 
-func (m *messages) forgets(settled map[*messages]uint64, isHeld func(string) bool) {
+func (m *messages) forgets(settled map[*messages]uint64, isOwnRead bool, isHeld func(string) bool) {
 	isSettled := func(c messageCopy) bool {
 		for box, answered := range settled {
 			if box.store == c.store {
@@ -325,7 +326,11 @@ func (m *messages) forgets(settled map[*messages]uint64, isHeld func(string) boo
 			k.copies = slices.DeleteFunc(k.copies, isSettled)
 			return len(k.copies) == 0
 		}
-		if k.end != endHandled && !m.isNew(id, isHeld) || slices.ContainsFunc(k.copies, isOpen) {
+		if slices.ContainsFunc(k.copies, isOpen) {
+			return false
+		}
+		k.awaitsOwn = !isOwnRead && m.mayLieInTheOwn(k)
+		if k.end != endHandled && !m.isNew(id, isHeld) {
 			return false
 		}
 		for box := range settled {
@@ -336,12 +341,19 @@ func (m *messages) forgets(settled map[*messages]uint64, isHeld func(string) boo
 			}
 			box.hostHad = max(box.hostHad, box.atHostAs(k))
 		}
-		return true
+		if k.awaitsOwn {
+			k.copies = nil
+		}
+		return !k.awaitsOwn
 	})
 	for box, answered := range settled {
 		below, _ := slices.BinarySearchFunc(box.places, answered+1, bySeq)
 		box.places = slices.Delete(box.places, 0, max(0, below-ownPlaces))
 	}
+}
+
+func (m *messages) mayLieInTheOwn(k *message) bool {
+	return k.end >= endRefused && (k.awaitsOwn || slices.ContainsFunc(k.copies, func(c messageCopy) bool { return c.store != m.store }))
 }
 
 func (m *messages) takesOver(ids []string) {

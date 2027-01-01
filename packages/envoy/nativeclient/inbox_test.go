@@ -2369,7 +2369,7 @@ func (w *mailWorld) key() string {
 	}
 	for _, id := range slices.Sorted(maps.Keys(b.known)) {
 		k := b.known[id]
-		fmt.Fprint(&s, ";", id, k.end, k.isHad)
+		fmt.Fprint(&s, ";", id, k.end, k.isHad, k.awaitsOwn)
 		for _, c := range k.copies {
 			fmt.Fprint(&s, c.store, c.Seq, c.isPassed, c.isShown, c.isDoubted, c.isOthers, c.heardWith < b.read.number, c.heardWith < b.began)
 		}
@@ -2445,7 +2445,7 @@ func TestInbox_TheSearchWasWrittenForEachFieldOfTheLibrary(t *testing.T) {
 		{boxRefusal{}, "boxCall store session left leftAs seq went reason"},
 		{mailbox{}, "messages session otherStore reading number shown stands reach more isBelow until pastGaps sentMost came nothingMissing"},
 		{messages{}, "store log known places began handled hostHad"},
-		{message{}, "end isHad isHandedOver copies"},
+		{message{}, "end isHad isHandedOver awaitsOwn copies"},
 		{messageCopy{}, "spot store heardWith isPassed isShown isDoubted isOthers"},
 	} {
 		var has []string

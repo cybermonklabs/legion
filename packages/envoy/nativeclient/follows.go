@@ -647,7 +647,7 @@ func (f *follows) answered(number uint64, a *native.SessionCallAnswer[native.Ses
 			c.countsTry(f.sent.changes, -1)
 		}
 	}
-	if a != nil && a.Result != nil && a.Result.List != nil {
+	if a != nil && a.Result != nil && a.Result.List != nil && !(f.ending && f.handsOver && a.Result.Status == native.SessionListStatusChanged) {
 		f.listID = a.Result.List.ListID
 	}
 	state := f.state()
