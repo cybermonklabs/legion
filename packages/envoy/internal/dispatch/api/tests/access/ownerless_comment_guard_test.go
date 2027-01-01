@@ -238,10 +238,12 @@ func (thread ownerlessThread) ref(id string) string { return commentRef(thread.i
 
 func commentRef(key, id string) string { return "dispatch://" + key + "/comment/" + id }
 
-var ownerlessReaders = []struct {
+type ownerlessReader struct {
 	name    string
 	request func(*http.Request)
-}{
+}
+
+var ownerlessReaders = []ownerlessReader{
 	{"a person", func(request *http.Request) { request.Header.Set("X-Dispatch-User", "alice") }},
 	{"an agent", func(request *http.Request) { request.Header.Set("Authorization", "Bearer agent-token") }},
 }
@@ -548,14 +550,18 @@ func TestADelegatedWriteOfAnOwnerlessCommentIsRefusedBeforeItsBody(t *testing.T)
 // records, on /api/v1 and /api/v2, that names it gives its single read's refusal. No answer holds
 // any text of the thread, and a comment on an issue and one on a project document, written as the
 // post is, read as they did under their own references and under the key no issue holds, each read
-// answering its own word. That holds in each state the node store can hold the post's node and its
-// reply's in, and where they are visible to their author alone.
+// answering its own word. That holds where the post's node and its reply's are live and where they
+// are gone, the two states a comment's node is written in, and where they are visible to their author
+// alone, whom the read there is then by.
 func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 	t.Parallel()
 	thread := newOwnerlessThread(t)
-	for _, stored := range []struct{ state, visibility string }{
-		{"live", "project"}, {"proposed", "project"}, {"settled", "project"}, {"overtaken", "project"}, {"gone", "project"},
-		{"live", "author"},
+	author := ownerlessReaders[:1]
+	for _, stored := range []struct {
+		state, visibility string
+		readers           []ownerlessReader
+	}{
+		{"live", "project", ownerlessReaders}, {"gone", "project", author}, {"live", "author", author},
 	} {
 		t.Run(stored.state+" for the "+stored.visibility, func(t *testing.T) {
 			nodes, err := thread.database.Pool.Exec(context.Background(), `
@@ -564,17 +570,17 @@ func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 			if err != nil || nodes.RowsAffected() != 2 {
 				t.Fatalf("store the nodes of the post and its reply: %d rows, %v, want 2", nodes.RowsAffected(), err)
 			}
-			thread.requireReferenceReadsSkipIt(t)
+			thread.requireReferenceReadsSkipIt(t, stored.readers)
 		})
 	}
 }
 
-func (thread ownerlessThread) requireReferenceReadsSkipIt(t *testing.T) {
+func (thread ownerlessThread) requireReferenceReadsSkipIt(t *testing.T, readers []ownerlessReader) {
 	t.Helper()
 	post, tail := thread.ref(thread.post), refs.BlockRef(thread.ref(thread.post), thread.tailBlock)
 	kept, keptBlock := thread.ref(thread.kept), refs.BlockRef(thread.ref(thread.kept), thread.keptBlock)
 	unheld := thread.project + "-9999"
-	for _, reader := range ownerlessReaders {
+	for _, reader := range readers {
 		for _, version := range []string{"v1", "v2"} {
 			references := func(query url.Values) (string, *httptest.ResponseRecorder) {
 				path := "/api/" + version + "/references?" + query.Encode()

@@ -68,6 +68,9 @@ const (
 	PodSessionNotRegistered      = "pod_session_not_registered"
 	SessionNameNotThisRegistrars = "session_name_not_this_registrars"
 	MembershipHeld               = "membership_held"
+	// ExtraProjectsRequired is true in the one answer whose token has already ended: that of a limited
+	// member who signs in themselves and names no project. No other answer has it.
+	ExtraProjectsRequired = "projects_required"
 )
 
 // The names of a session's mail path (internal/cipher/sessionpath) in a token request, its answer and

@@ -49,9 +49,17 @@ func webhookListener(grant Permissions, table []topology.Store) Permissions {
 		jsAPI+"CONSUMER.MSG.NEXT."+bus.Stream+"."+bus.ListenerCIRepairsDurable,
 		jsAck+bus.Stream+"."+bus.ListenerCIRepairsDurable+".>",
 	)
+	grant.Publish = append(grant.Publish, WebhookHandledCalls()...)
+	grant.Publish = append(grant.Publish, jsAPI+"STREAM.CREATE."+kvStream+topology.WebhookHandledBucket, jsAPI+"STREAM.UPDATE."+kvStream+topology.WebhookHandledBucket)
 	grant.Publish = append(grant.Publish, bus.DispatchRedeliverySubject)
 	grant.Subscribe = append(grant.Subscribe, bus.DispatchRedeliveryReplyPrefix+">")
 	return built(grant)
+}
+
+// WebhookHandledCalls lets a webhook handler claim and confirm an event ID.
+func WebhookHandledCalls() []string {
+	bucket := topology.WebhookHandledBucket
+	return append(KVRead(bucket), kvSubjects+bucket+".>")
 }
 
 func publishing(grant Permissions, lanes ...string) Permissions {

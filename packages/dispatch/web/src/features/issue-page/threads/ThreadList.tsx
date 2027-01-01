@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import {
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -29,9 +30,9 @@ import { agentRoleWord } from "../agent-role";
 import { controlOrRow, useFirstNewRow } from "../first-new-row";
 import { PageButton } from "../PageButton";
 import { pageChrome, pressLine } from "../page-structure";
-import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
+import { ANSWER_LINES, DASHBOARD_WORDS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
+import { ShowNext } from "../ShowNext";
 import { FailedReadLine } from "../slots/failed-read-line";
-import { ShowNext } from "./ShowNext";
 import { FIRST_CHOICE, type ThreadChoice, ThreadChoices } from "./ThreadChoices";
 import { ThreadRow } from "./ThreadRow";
 import { type MarkReads, recordMark } from "./thread-marks";
@@ -402,6 +403,7 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
     view: {
       ...on,
       failed: [...markFailures, ...on.failed],
+      left: marks === undefined ? 0 : on.left,
       rows: marks === undefined ? undefined : on.rows,
     },
   };
@@ -416,21 +418,28 @@ const EMPTY_LINES: Readonly<Record<ThreadChoice, string>> = {
 
 export function ThreadList({
   issue,
+  lastOpened,
+  lastOpenedLink,
   lists,
+  newThread,
   onNewThread,
 }: {
   readonly issue: IssueDetails;
+  readonly lastOpened: string | undefined;
+  readonly lastOpenedLink: RefObject<HTMLAnchorElement | null>;
   readonly lists: ThreadLists;
+  readonly newThread: RefObject<HTMLButtonElement | null>;
   readonly onNewThread: () => void;
 }): ReactNode {
   const { choice, choose, marks, showNext, view } = lists;
   const names = useRowNames(issue.project, view.rows);
-  const newThread = useRef<HTMLButtonElement>(null);
-  const { list, moreLeft } = useFirstNewRow<HTMLOListElement>(
-    view.rows?.map((record) => record.id) ?? [],
-    controlOrRow,
-    () => newThread.current
-  );
+  const { control, list } = useFirstNewRow<HTMLOListElement>({
+    busy: view.busy,
+    onShow: showNext,
+    rows: view.rows?.map((record) => record.id) ?? [],
+    stays: () => newThread.current,
+    stopOf: controlOrRow,
+  });
   return (
     <div className="flex min-w-0 flex-col gap-3" data-thread-list="">
       <ThreadChoices choice={choice} onChoose={choose} />
@@ -463,19 +472,20 @@ export function ThreadList({
               key={record.id}
               mark={recordMark(record, marks)}
               record={record}
+              ref={record.id === lastOpened ? lastOpenedLink : undefined}
               text={threadRow(record, names)}
             />
           ))}
         </ol>
       )}
-      <ShowNext busy={view.busy} left={view.left} onShow={showNext} ref={moreLeft} />
+      <ShowNext
+        {...control}
+        label={DASHBOARD_WORDS.next_twenty}
+        left={view.left}
+        variant="secondary"
+      />
       <div className={`flex ${pressLine}`}>
-        <PageButton
-          data-opens-new-thread=""
-          onClick={onNewThread}
-          ref={newThread}
-          variant="secondary"
-        >
+        <PageButton onClick={onNewThread} ref={newThread} variant="secondary" wrap>
           {THREADS_WORDS.new_thread}
         </PageButton>
       </div>

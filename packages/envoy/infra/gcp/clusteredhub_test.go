@@ -245,6 +245,7 @@ func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 		{"an explicit store at ⌈S⌉", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(47) }, 53, 47, "5Gi"},
 		{"an explicit store above S sizes the volume", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(50) }, 56, 50, "5Gi"},
 		{"an explicit volume just above the default store", infra546StreamMaxBytes, func(a *A) { a.DiskSizeGb = pulumi.IntRef(48) }, 48, 47, "5Gi"},
+		{"a preallocated volume stays at its configured size", infra546StreamMaxBytes, func(a *A) { a.DiskSizeGb = pulumi.IntRef(90) }, 90, 47, "5Gi"},
 		{"an explicit natsMemory above F", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("4.5Gi") }, 53, 47, "4.5Gi"},
 		{"an explicit natsMemory at F rounded up to a MiB", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("4410Mi") }, 53, 47, "4410Mi"},
 	} {

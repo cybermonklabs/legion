@@ -35,8 +35,10 @@ import (
 // Deps is what a decision asks. Without Paths a session gets natsgrant.Session and its role sends,
 // and without Label a connection gets no label. While Label answers no label but how the last read of the key ended, only
 // the operator is admitted: a connection without its labels could not be found and ended.
-// NativeGrant is the grant of a session on sessionpath.Native and Lists stores its list of projects
-// (sessionlist.Store.Hold); without either such a session is refused. Ended says whether the operator has
+// NativeGrant is the grant of a session on sessionpath.Native under the context id of its token's
+// authority, and Lists stores its list of projects (sessionlist.Store.Hold). Such a session is refused
+// without either, without an authority that can be read, and where the hub's layout step places sessions
+// in natslayout.ClientsAccount. Ended says whether the operator has
 // ended the pod of a service's token, or its account's tokens from issued and before (ends.Store.IsEnded);
 // without it no service is asked about. Member is asked for the kind of a
 // person whose token's rights say full, and without it such a session is refused. It gets no time that
@@ -50,7 +52,7 @@ type Deps struct {
 	ServiceToken   func(ctx context.Context, raw string) (identity.Caller, error)
 	DaemonProjects func(account, issuer string) ([]string, bool)
 	Paths          func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error)
-	NativeGrant    func(session string) (natsgrant.Permissions, error)
+	NativeGrant    func(session, contextID string) (natsgrant.Permissions, error)
 	Lists          func(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (id string, differs []string, err error)
 	Member         sessionpath.MemberOf
 	Label          func() (label func(kind, id string) string, unread ReadResult)
@@ -623,10 +625,8 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 	if err != nil {
 		return Decision{}, err
 	}
-	var member string
 	stated, err := statedRights(answer.Authority)
 	if stated != nil {
-		member = stated.Member
 		decision.Grant, err = withRoleSends(decision.Grant, caller.Session, stated)
 	}
 	decision.UnreadAuthority = err
@@ -634,7 +634,7 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 	if err != nil {
 		return Decision{}, sessionRefusal(err)
 	}
-	valid := answerDeadline{answer: answer, at: sent.Add(validFor), member: member}
+	valid := answerDeadline{answer: answer, at: sent.Add(validFor), stated: stated, unread: decision.UnreadAuthority}
 	expires := time.Unix(answer.ExpiresAt, 0)
 	if answer.NotHeldUntil > 0 {
 		if deadline := time.Unix(answer.NotHeldUntil, 0); deadline.Before(expires) {
@@ -687,7 +687,10 @@ func sessionRefusal(err error) *Refusal {
 type answerDeadline struct {
 	answer oauthwire.Introspection
 	at     time.Time
-	member string
+	// stated is what the answer says of the token's rights. It is nil where the answer says nothing of
+	// them, and where unread is why they cannot be read.
+	stated *native.TokenAnswer
+	unread error
 }
 
 // refusal is nil while now is before the deadline, and otherwise the refusal of an answer that

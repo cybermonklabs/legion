@@ -249,6 +249,10 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		}},
 		{"azureEmbedTokensPerMinute", func(a *gcp.DispatchArgs) { a.AzureEmbedTokensPerMinute = pulumi.IntRef(300000) }},
 		{"azureEmbedKeySecret", func(a *gcp.DispatchArgs) { a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret) }},
+		{"azureRerankEndpoint", func(a *gcp.DispatchArgs) { a.AzureRerankEndpoint = pulumi.String("https://rerank.example") }},
+		{"azureRerankDeployment", func(a *gcp.DispatchArgs) { a.AzureRerankDeployment = pulumi.String("example-pro") }},
+		{"rerankTimeout", func(a *gcp.DispatchArgs) { a.RerankTimeout = pulumi.StringRef("650ms") }},
+		{"rerankEverySearch", func(a *gcp.DispatchArgs) { a.RerankEverySearch = pulumi.BoolRef(false) }},
 		{"azureTenantId", func(a *gcp.DispatchArgs) { a.AzureTenantId = pulumi.String(azureTenantID) }},
 		{"azureClientId", func(a *gcp.DispatchArgs) { a.AzureClientId = pulumi.String(azureClientID) }},
 		{"azureFederationAudience", func(a *gcp.DispatchArgs) {

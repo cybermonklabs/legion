@@ -1,0 +1,5 @@
+kind: Added
+body: 'Dispatch now keeps a record of the failures of each issue''s agents. Each failed start (the runtime refused the spawn, the process never registered, or it ended before it was ready) and each lost process (a process that had been ready ended without a stop) goes to Dispatch as the issue''s issue.role_failed event, with its role, task, session, cause, launch number and time. The daemon sends it through the outbox record lane after the claim write that counted it. A repeat of the same launch and kind is one event, a Dispatch without the route keeps the record waiting, and the record holds back no relaunch. The claim''s budgets stay the one count of failures.'
+time: 2026-12-31T09:51:54Z
+custom:
+    Issue: INFRA-3570

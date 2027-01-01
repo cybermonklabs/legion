@@ -12,7 +12,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -111,7 +112,7 @@ func walkReadOnlyTokens(t *testing.T) {
 			name := route.Method + " " + route.Pattern
 			want := readOnlyAnswer(route, token)
 			class := fmt.Sprintf("%q by the caller rule %v", want, route.Caller.Kind)
-			namesTheCaller := name == access.AsOfCallerRowForTest || name == api.AsOfCallerV2RowForTest
+			namesTheCaller := name == access.AsOfCallerRowForTest || name == requestkit.AsOfCallerV2RowForTest
 			if met[class] && !everyRow[token.Name] && !namesTheCaller && name != apitest.IntrospectionDocument {
 				continue
 			}

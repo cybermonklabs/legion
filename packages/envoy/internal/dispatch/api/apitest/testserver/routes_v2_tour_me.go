@@ -130,6 +130,10 @@ func meTourSteps() []TourStep {
 			Setup: onToken(nil), Missing: tokenMissing,
 		},
 		{
+			Method: http.MethodDelete, Pattern: "/agent-tokens/{id}", Status: http.StatusNoContent,
+			Setup: onToken(nil), Missing: tokenMissing,
+		},
+		{
 			Method: http.MethodPatch, Pattern: "/me/agent-tokens/{id}", Status: http.StatusOK,
 			Setup: onToken(map[string]any{"scopes": []string{model.ScopePerson}}), Missing: tokenMissing,
 		},

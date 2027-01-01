@@ -6,7 +6,6 @@ WINDOW_UNREAD = ["TestWindowReconcileRecordsAndLogsEachUnreadCause"]
 # Tests of a wall-clock bound that other tests' load could break, so they run in no shard.
 # keep
 WALL_CLOCK = [
-    "TestConstantTrafficLongerThanMaxAgeWithHandBacksRecordsNoGap",
     "TestTheDeliveryWritersLocksWaitPastTheRolesDefault",
 ]
 
@@ -149,6 +148,7 @@ go_library(
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/github",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/mergewindow",
@@ -197,6 +197,7 @@ go_test(
         "attribution_rule_test.go",
         "attribution_test.go",
         "attribution_trailer_backfill_test.go",
+        "background_pass_test.go",
         "branch_facts_test.go",
         "call_budget_test.go",
         "callers_loss_recovery_test.go",
@@ -328,6 +329,8 @@ go_test(
         "population_test.go",
         "production_warnings_test.go",
         "projections_test.go",
+        "pull_intake_grant_test.go",
+        "pull_intake_writes_test.go",
         "pull_request_finalized_plan_test.go",
         "pull_request_finalized_test.go",
         "pull_request_heads_attribution_complete_test.go",
@@ -338,6 +341,7 @@ go_test(
         "push_closed_heads_test.go",
         "read_only_fold_test.go",
         "reconcile_backfill_test.go",
+        "reconcile_first_pass_test.go",
         "reconcile_jobs_final_attempt_test.go",
         "reconcile_lease_test.go",
         "reconcile_legacy_jobs_complete_test.go",
@@ -379,6 +383,7 @@ go_test(
         "waits_backoff_test.go",
         "window_acceptance_test.go",
         "window_approval_check_test.go",
+        "window_base_rewrite_test.go",
         "window_boot_test.go",
         "window_bot_facts_test.go",
         "window_branch_rules_test.go",
@@ -397,6 +402,7 @@ go_test(
         "window_file_recovery_publication_test.go",
         "window_github_readiness_coverage_test.go",
         "window_github_readiness_fence_test.go",
+        "window_github_readiness_repair_test.go",
         "window_github_readiness_scale_test.go",
         "window_github_readiness_test.go",
         "window_graphql_wire_test.go",
@@ -444,6 +450,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//bazel/tools:duckdb",  # keep
+        "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-closed-merged.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-opened.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-synchronize.json",  # keep
@@ -462,25 +469,23 @@ go_test(
         "resources:memory:1600",
     ],  # keep
     tools = ["git"],  # keep
-    # Some of these tests are on Envoy's public packages, others still on its internal ones.
     deps = [
         "//packages/envoy/attributiontext",
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
-        "//packages/envoy/cirecord",  # keep
-        "//packages/envoy/cirecord/cirecordtest",  # keep
+        "//packages/envoy/cirecord",
+        "//packages/envoy/cirecord/cirecordtest",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/consumernames",  # keep
+        "//packages/envoy/consumernames",
         "//packages/envoy/dispatchwire/events",
-        "//packages/envoy/envoybus/envoybustest",  # keep
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/githubrate",
-        "//packages/envoy/internal/bodybudget",  # keep
-        "//packages/envoy/internal/bus",  # keep
-        "//packages/envoy/internal/bus/bustest",  # keep
-        "//packages/envoy/internal/cistore",  # keep
+        "//packages/envoy/internal/bodybudget",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cievents",
@@ -492,6 +497,8 @@ go_test(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/duty/dutytest",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/github",
+        "//packages/envoy/internal/dispatch/github/githubtest",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
@@ -529,7 +536,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/internal/webhook",  # keep
+        "//packages/envoy/internal/webhook",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsconn",
         "//packages/envoy/natsgrant",
@@ -537,7 +544,7 @@ go_test(
         "//packages/envoy/poolguard",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/topology",
-        "//packages/envoy/webhooktest",  # keep
+        "//packages/envoy/webhooktest",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",

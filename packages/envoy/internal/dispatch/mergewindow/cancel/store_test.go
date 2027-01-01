@@ -150,3 +150,10 @@ func listen(t *testing.T, pool *store.Pool) func() string {
 		return notification.Payload
 	}
 }
+
+func mark(t *testing.T, pool *store.Pool, name string) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `select pg_notify($1, $2)`, cancel.Channel, name); err != nil {
+		t.Fatalf("send the marker %s: %v", name, err)
+	}
+}

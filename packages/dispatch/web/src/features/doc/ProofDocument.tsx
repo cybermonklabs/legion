@@ -74,6 +74,7 @@ import {
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
 import type { AskAnswered } from "../ask-body/ask-writes";
+import { editorPlacement, markAnchor } from "../conversation/composer-model";
 import { AskCard } from "../inbox/AskCard";
 import { DefinePopover } from "../inbox/DefinePopover";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
@@ -90,6 +91,7 @@ import { buildDispatchReference, type DocumentOwner, documentRoute } from "../re
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { documentSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { keyTokens, useKeymap, useKeymapScope } from "../shell/keymap";
+import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import {
   DOCUMENT_PLACE,
   heldKeysNow,
@@ -120,6 +122,7 @@ import { DispatchBusy } from "./DispatchBusy";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
+import { classifyIssueQueryParagraph, DocumentParagraphs } from "./document-paragraphs";
 import { DocumentReferences } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import { HeldKeysLine, type TextIs } from "./HeldKeysLine";
@@ -712,7 +715,11 @@ export function ProofDocument({
   const followBlockHash = useCallback(
     (handle: EditorHandle) => {
       const blockLink = window.location.hash;
-      if (!blockLink.startsWith("#b-") || blockLink === followedHashRef.current) {
+      if (
+        !blockLink.startsWith("#b-") ||
+        blockLink === followedHashRef.current ||
+        theReaderCameBack()
+      ) {
         return;
       }
       followedHashRef.current = blockLink;
@@ -978,7 +985,7 @@ export function ProofDocument({
         marginRef.current.registerDocument({
           artifactId: artifact.id,
           focusComment: (anchor) => {
-            if (bound) handle.focusComment(anchor);
+            if (bound) handle.focusComment({ ...anchor, placement: editorPlacement(anchor) });
           },
           focusBlock: (blockId) => {
             requestAnimationFrame(() => {
@@ -1224,12 +1231,7 @@ export function ProofDocument({
                     case "suggest":
                     case "ask":
                       return marginRef.current.composeForMark({
-                        anchor: {
-                          artifact: artifact.id,
-                          mark_id: action.markId,
-                          placement: action.placement ?? undefined,
-                          quote: action.quote,
-                        },
+                        anchor: markAnchor(artifact.id, action),
                         kind: composerKindFor(action.kind),
                       });
                     case "quote-comment": {
@@ -1623,6 +1625,12 @@ export function ProofDocument({
           }
         >
           <DocumentReferences editor={editorHandle} source={textSource} />
+          {version === undefined && !admissionHidesEditor ? (
+            <DocumentParagraphs
+              classifier={page ? undefined : classifyIssueQueryParagraph}
+              editor={editorHandle}
+            />
+          ) : null}
           <DocumentRefPicker
             editor={editorHandle}
             enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit"}

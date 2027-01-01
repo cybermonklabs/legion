@@ -16,9 +16,11 @@ import {
   cursorLabel,
   deleteEditorText,
   documentEditor,
+  dragAcrossCells,
   openSpec,
   placeCaret,
   placeCaretIn,
+  tableCell,
 } from "./editor";
 import { selectionInEditor } from "./list-items";
 import { engineTables, goReadBack } from "./read-back";
@@ -73,23 +75,6 @@ function clipboardOf(page: Page) {
     const cells = Array.from(html.querySelectorAll("th, td"), (cell) => cell.textContent);
     return { bytes, cells };
   });
-}
-
-async function dragAcrossCells(page: Page, editor: Locator, from: string, to: string) {
-  const middle = async (text: string) => {
-    const cell = editor.locator("th, td").filter({ hasText: new RegExp(`^${text}$`) });
-    await expect(cell, `the editor draws no one cell holding ${text}`).toHaveCount(1);
-    await expect(cell, `the cell holding ${text} is not drawn`).toBeVisible();
-    const box = await cell.boundingBox();
-    if (box === null) throw new Error(`the cell holding ${text} has no layout`);
-    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-  };
-  const start = await middle(from);
-  const end = await middle(to);
-  await page.mouse.move(start.x, start.y);
-  await page.mouse.down();
-  await page.mouse.move(end.x, end.y, { steps: 10 });
-  await page.mouse.up();
 }
 
 for (const { first, name, target } of [
@@ -147,7 +132,7 @@ for (const { first, name, target } of [
       await expect
         .poll(() => cellsPerRow(editor), "the editor does not draw the short row unrepaired")
         .toEqual([3, 3, 1, 3, 2, 2, 2, 2]);
-      await dragAcrossCells(page, editor, "1", "6");
+      await dragAcrossCells(page, tableCell(editor, "1"), tableCell(editor, "6"));
       await expect(editor.locator(".selectedCell"), "the drag selected other cells").toHaveCount(6);
       await page.keyboard.press("ControlOrMeta+C");
       const copied = await clipboardOf(page);

@@ -1244,13 +1244,13 @@ func (c *Consumers) WatchTaskDispatchConnection(ctx context.Context) {
 	}
 }
 
-func (r consumerRun) acknowledgeTaskSource(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, failed bool) bool {
+func (r consumerRun) acknowledgeTaskSource(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, position *streamPosition) bool {
 	if r.spec.HandoffIssue == nil {
-		return acknowledged(message, metadata, r, failed)
+		return acknowledged(message, metadata, r, position)
 	}
 	hint := r.sourceIssueHint(decoded.Fact)
 	if !projectIssueKey(hint.Issue, r.spec.Project) {
-		return acknowledged(message, metadata, r, failed)
+		return acknowledged(message, metadata, r, position)
 	}
 	if !r.spec.HandoffIssue(ctx, hint, func(err error) {
 		if ctx.Err() != nil {
@@ -1260,7 +1260,7 @@ func (r consumerRun) acknowledgeTaskSource(ctx context.Context, message jetstrea
 			r.returnTaskSource(message, metadata, hint.Issue, err)
 			return
 		}
-		acknowledged(message, metadata, r, failed)
+		acknowledged(message, metadata, r, position)
 	}) {
 		r.returnTaskSource(message, metadata, hint.Issue, nil)
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -373,13 +374,17 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 	return w, nil
 }
 
+func IssueHasTaskAttempts(ctx context.Context, q store.Queryer, issue string) (bool, error) {
+	var held bool
+	err := q.QueryRow(ctx, `select exists (select from workflow_task_attempts where issue_key = $1)`, issue).Scan(&held)
+	return held, err
+}
+
 // IssueNativeSteps reads the native attempt records used by the mounted Steps
 // routes. The positional reader remains the source of historical positional rows.
 func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans []MadePlan, visible func(string) bool) ([]model.StepRecord, error) {
-	var held bool
-	if err := q.QueryRow(ctx, `select exists (
-		select from workflow_task_attempts where issue_key = $1
-	)`, issue).Scan(&held); err != nil || !held {
+	held, err := IssueHasTaskAttempts(ctx, q, issue)
+	if err != nil || !held {
 		return nil, err
 	}
 	w, err := readTaskWorkflowFacts(ctx, q, issue)
@@ -629,6 +634,42 @@ func (w *TaskWorkflow) setSlotResultAttempt(slot *TaskSlot, attempt string) {
 	}
 	state.resultAttempt = attempt
 	w.byTaskKey[slot.Key] = state
+}
+
+// KeepStepsByWriter keeps of the historical runs those whose maker is visible, and numbers them anew. It is for an answer
+// alone: a decision needs every run.
+func (w *TaskWorkflow) KeepStepsByWriter(visible func(model.Actor) bool) {
+	if len(w.positionalSteps) == 0 {
+		return
+	}
+	var left []Step
+	for _, step := range w.positionalSteps {
+		if visible(step.MadeBy) {
+			left = append(left, step.Step)
+		}
+	}
+	records := make(map[string]model.StepRecord, len(left))
+	for _, step := range withAttempts(left) {
+		records[step.ID] = step.Record()
+	}
+	kept := make([]TaskAttempt, 0, len(w.Attempts))
+	for _, attempt := range w.Attempts {
+		if attempt.Step != nil && attempt.PlanID == "" {
+			record, shown := records[attempt.ID]
+			if !shown {
+				continue
+			}
+			attempt.Step = &record
+		}
+		state := w.byAttempt[attempt.ID]
+		state.index = len(kept)
+		w.byAttempt[attempt.ID] = state
+		kept = append(kept, attempt)
+	}
+	w.Attempts = kept
+	maps.DeleteFunc(w.byAttempt, func(id string, state taskAttemptState) bool {
+		return state.index >= len(kept) || kept[state.index].ID != id
+	})
 }
 
 func (w *TaskWorkflow) FilterTaskTeamIdentity(visible func(string) bool) {

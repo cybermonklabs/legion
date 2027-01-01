@@ -81,6 +81,7 @@ const FIRST_SCRIPT = sourceFile("main.tsx");
 const KEPT_IN_FIRST_SCRIPT = [
   "../../../contracts/src/dispatch-snippet.ts",
   "components/PeoplePicker.tsx",
+  "components/PinButton.tsx",
   "components/list/ControlRow.tsx",
   "components/list/holder.tsx",
   "components/useNestedPanels.ts",
@@ -226,6 +227,12 @@ export default defineConfig({
       "importTooltipPopup"
     ),
     nativeImport(
+      "./src/features/sidebar/account-actions-loader.ts",
+      "./src/features/sidebar/AccountActions.tsx",
+      "AccountActions",
+      "importAccountActions"
+    ),
+    nativeImport(
       "./src/components/panel-parts-loader.ts",
       "./src/components/panel-parts.ts",
       "panel-parts",
@@ -242,6 +249,12 @@ export default defineConfig({
       "./src/features/shell/dialog-parts.ts",
       "dialog-parts",
       "importDialogParts"
+    ),
+    nativeImport(
+      "./src/features/project/access-panel-loader.ts",
+      "./src/features/project/ProjectAccessPanel.tsx",
+      "ProjectAccessPanel",
+      "importAccessPanel"
     ),
   ],
   worker: {

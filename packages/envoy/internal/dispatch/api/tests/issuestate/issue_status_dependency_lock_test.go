@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -33,7 +34,7 @@ func holdDeploymentDependencyLock(t *testing.T, database *store.Store) pgx.Tx {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
-	if err := core.LockDeploymentIssueDependenciesForTest(t.Context(), gate); err != nil {
+	if err := issuekit.LockDeploymentIssueDependenciesForTest(t.Context(), gate); err != nil {
 		t.Fatal(err)
 	}
 	return gate
@@ -169,7 +170,7 @@ func checkedAdmissionRequest(t *testing.T, rig testserver.TaskWorkflowRig, key s
 }
 
 // TestACheckedAdmissionTakesTheDependencyLock: the daemon's checked admission reads the issue's
-// blockers (checkIssueAdmission) under the dependency locks, so it queues behind a transaction that
+// blockers (CheckIssueAdmission) under the dependency locks, so it queues behind a transaction that
 // holds the deployment's dependency lock and is admitted once that commits.
 func TestACheckedAdmissionTakesTheDependencyLock(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)

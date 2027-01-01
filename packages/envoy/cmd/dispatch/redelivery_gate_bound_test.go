@@ -163,7 +163,7 @@ func TestTheExitWaitsForTheHandBackOnlyWhileTheGateRuns(t *testing.T) {
 		{"a stopped gate", stopped, now.Add(stopGrace - shutdownExitReserve)},
 		{"a running gate", make(chan struct{}), now.Add(max(stopGrace-shutdownExitReserve, gateHandBackExitWait))},
 	} {
-		if got := exitDeadlineAt(now, c.handBack); !got.Equal(c.want) {
+		if got := exitDeadlineAt(now, stopGrace, c.handBack); !got.Equal(c.want) {
 			t.Errorf("%s: a SIGTERM at %s arms the exit at %s, want %s", c.name, stampOf(now), stampOf(got), stampOf(c.want))
 		}
 	}
@@ -184,11 +184,16 @@ func TestShutdownWaitsForTheRedeliveryHandBackUntilTheExitDeadline(t *testing.T)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(stopProgressOn(t, clock.Real()), server, documentService, database.Pool, nil, func() {
-			_, err := database.Pool.Exec(context.Background(), "select 1")
-			poolOpen <- err
-			deregistered <- time.Now()
-		}, nil, make(chan struct{}), httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
+		shutdown(shutdownPlan{
+			progress: stopProgressOn(t, clock.Real()),
+			server:   server, documents: documentService, pool: database.Pool, stopAdmission: func() {}, running: noneRunning,
+			deregister: func() {
+				_, err := database.Pool.Exec(context.Background(), "select 1")
+				poolOpen <- err
+				deregistered <- time.Now()
+			},
+			handBack: make(chan struct{}), httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
+		}, exitDeadline)
 	}()
 	at := testwait.Receive(t, "the shutdown to deregister", deregistered)
 	if at.Before(exitDeadline) {

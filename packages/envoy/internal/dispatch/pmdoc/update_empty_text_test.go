@@ -242,12 +242,12 @@ func linesUpTo(length int, parts ...string) [][]string {
 	return lines
 }
 
-func holdsWords(part string) bool { return part != "" && part != "\n" && part != "img" }
+func isWords(part string) bool { return part != "" && part != "\n" && part != "img" }
 
 // wordsFollow says whether words stand directly behind the empty text at index at of line.
 func wordsFollow(line []string, at int) bool {
 	next := slices.IndexFunc(line[at:], func(part string) bool { return part != "" })
-	return next >= 0 && holdsWords(line[at+next])
+	return next >= 0 && isWords(line[at+next])
 }
 
 func TestEachShortLineIsWrittenAsWantedAndKeepsTheTextsOfItsEmptyPlaces(t *testing.T) {
@@ -258,7 +258,7 @@ func TestEachShortLineIsWrittenAsWantedAndKeepsTheTextsOfItsEmptyPlaces(t *testi
 	}
 	wants := slices.DeleteFunc(linesUpTo(3, "a", "bc", "\n", "img"), func(line []string) bool {
 		for at := range line[:max(len(line)-1, 0)] {
-			if holdsWords(line[at]) && holdsWords(line[at+1]) {
+			if isWords(line[at]) && isWords(line[at+1]) {
 				return true
 			}
 		}
@@ -288,7 +288,7 @@ func TestEachShortLineIsWrittenAsWantedAndKeepsTheTextsOfItsEmptyPlaces(t *testi
 					next := slices.IndexFunc(before[at:], func(child crdt.XMLNode) bool {
 						return !isEmptyText(child) && slices.Contains(after, child)
 					})
-					if wordsFollow(start, at) || next < 0 || !holdsWords(partOf(before[at+next])) {
+					if wordsFollow(start, at) || next < 0 || !isWords(partOf(before[at+next])) {
 						t.Fatalf("%q written as %q lost the empty text at %d and holds %q", start, want, at, line)
 					}
 				case line[now] == "" && wordsFollow(line, now) && !wordsFollow(start, at):

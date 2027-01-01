@@ -29,6 +29,7 @@ import {
   LauncherWaitAnsweredSchema,
   type LauncherWaitSaved,
 } from "@legion/contracts/launcher";
+import { cutText } from "@legion/contracts/text-cut";
 
 export type {
   AcpContentBlock,
@@ -138,7 +139,7 @@ export class LauncherSocket {
     try {
       parsed = JSON.parse(text) as LauncherWireLine;
     } catch {
-      throw new Error(`launcher sent invalid JSON: ${text.slice(0, 200)}`);
+      throw new Error(`launcher sent invalid JSON: ${cutText(text, 200)}`);
     }
     const { id } = parsed;
     if (typeof id !== "string") throw new Error("launcher answer has no id");

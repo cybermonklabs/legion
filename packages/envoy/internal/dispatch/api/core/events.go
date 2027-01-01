@@ -178,7 +178,7 @@ func (s *Server) ReadEvents(ctx context.Context, who model.Actor, owner Owner, o
 		return nil, err
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
-	return AnswerEvents(s.readEventPage(ctx, who, scopedEventRows, eventScopedSelect.at(len(arguments))+page, arguments...))
+	return AnswerEvents(s.ReadEventPage(ctx, who, scopedEventRows, eventScopedSelect.at(len(arguments))+page, arguments...))
 }
 
 func AnswerEvents(events []model.Event, err error) ([]model.Event, error) {
@@ -248,7 +248,7 @@ func (s *Server) readEventsAhead(ctx, lifetime context.Context, after int64, ids
 		case <-lifetime.Done():
 		}
 	}()
-	found, _, err = readStoredEvents(ctx, conn, plainEventRows, &log, events.OnLog(`with picked as materialized (
+	found, _, err = readStoredEvents(ctx, conn, PlainEventRows, &log, events.OnLog(`with picked as materialized (
 		(select e.id from events e where e.id > $1 order by e.id limit $2)
 		union all
 		select e.id from events e where e.id = any($3::bigint[])
@@ -258,20 +258,16 @@ func (s *Server) readEventsAhead(ctx, lifetime context.Context, after int64, ids
 	return found, log, err
 }
 
-func (s *Server) ReadEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
-	return s.readEventPage(ctx, who, plainEventRows, query, arguments...)
-}
-
 // ReadEventLog is ReadEventRows for a statement that selects EventLogSelect. The access that chose
 // the page's recorded plans also decides what their reader sees of them.
 func (s *Server) ReadEventLog(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
-	return s.readEventPage(ctx, who, eventLogRows, query, arguments...)
+	return s.ReadEventPage(ctx, who, eventLogRows, query, arguments...)
 }
 
 type eventRows int
 
 const (
-	plainEventRows eventRows = iota
+	PlainEventRows eventRows = iota
 	scopedEventRows
 	eventLogRows
 )
@@ -352,7 +348,7 @@ func readStoredEvents(ctx context.Context, q store.Queryer, kind eventRows, log 
 	return events, planViewer, nil
 }
 
-func (s *Server) readEventPage(ctx context.Context, who model.Actor, kind eventRows, query string, arguments ...any) ([]model.Event, error) {
+func (s *Server) ReadEventPage(ctx context.Context, who model.Actor, kind eventRows, query string, arguments ...any) ([]model.Event, error) {
 	events, planViewer, err := readStoredEvents(ctx, s.Deps.Store.Pool, kind, nil, query, arguments...)
 	if err != nil {
 		return nil, err

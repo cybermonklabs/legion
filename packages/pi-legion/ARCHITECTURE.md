@@ -33,8 +33,17 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - The vendor base prompt trial is off unless `LEGION_VENDOR_BASE_TRIAL` names a trial file, and its prompt text lives only in the module that file names, which the operator mounts: this public repository holds none of it.
   Its arm is the issue key's, so every role of an issue and every subagent share one arm.
-  A failed Dispatch read keeps the last assignee read for the issue, also in a subagent's worker thread, so an outage does not change the prompt an issue's runs get.
+  A failed Dispatch read keeps the last assignee read for the issue, also in a subagent's worker thread, so an outage does not change the prompt that the runs of one process get.
+  After a restart the newest decision in a session's record, that the issue takes part or that it has another assignee, stands for that read, for the session and for each subagent of its process (`tookPartInVendorBase`).
+  The record does not name the person, so a trial for another person needs an `experiment` name of its own.
+  In the vendor arm, a role that runs in a process of its own and has no record cannot tell until Dispatch answers.
+  The read ends after 5 s, well before Oh My Pi ends the handler at 30 s, and a failed one is not repeated for 10 minutes where an assignee is known.
   It changes a run's blocks at `before_agent_start` and each request's system text at `before_provider_request`, so a turn Oh My Pi starts without preparing a run carries the same arm.
+  Once a turn of a session ran on it or on an instruction trial, each later run without a trial returns the host's own prompt with `replaceSystemPromptPrefix`, since Oh My Pi otherwise keeps the prompt that a GPT-6.2 session first sent, also over a restart (`hasPreparedTrialPolicy`, `ranOnVendorBase`).
+  The trial is over at its end time, or once its file is gone.
+  A run that cannot tell whether the vendor base trial still applies, since it cannot read the issue key, the trial file, the module or, in the vendor arm with no decision on record, the assignee, asks for no change of the prompt.
+  A session on a model whose requests Oh My Pi only appends to, such as GPT-6.2, then keeps the prompt that stands at its front, with a notice of the sections of the host's own prompt beside it.
+  A Claude session runs on the host's own prompt until a run can tell again.
 
 - A Task child's live instruction-trial lookup waits at most 1 s to choose its prompt.
   Only its root's authenticated roster can supply an arm.

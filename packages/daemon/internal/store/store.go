@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
@@ -23,9 +23,21 @@ type Store struct {
 	controllerPublish  atomic.Pointer[controllerPublication]
 	leftSessionsQueued atomic.Pointer[func(issue string)]
 	workerEvents       atomic.Pointer[func(context.Context, pgx.Tx, workerevent.Event) error]
+	architectFailures  atomic.Pointer[architectFailurePublication]
 	releasing          sync.Map
 	// plannedAgents holds, by issue, the slots of the open tasks of its selected plan (ExpectPlanAgents).
 	plannedAgents sync.Map
+}
+
+type architectFailurePublication struct {
+	limit int
+	queue func(ctx context.Context, tx pgx.Tx, c supervise.Claim, deaths bool) error
+}
+
+// PublishArchitectFailures queues a notice in the transaction that records a crossing of the launch failure limit
+// by an architect's failed launches, or by its deaths with work outstanding (deaths), once per crossing.
+func (s *Store) PublishArchitectFailures(limit int, queue func(ctx context.Context, tx pgx.Tx, c supervise.Claim, deaths bool) error) {
+	s.architectFailures.Store(&architectFailurePublication{limit: limit, queue: queue})
 }
 
 func Open(ctx context.Context, dsn string) (*Store, error) {
@@ -158,32 +170,6 @@ func insertBoot(ctx context.Context, tx pgx.Tx, project string, at time.Time) (i
 	}
 	_, err := tx.Exec(ctx, "update leader set boot = $1 where project = $2", id, project)
 	return id, err
-}
-
-func RecordBootRelease(ctx context.Context, tx pgx.Tx, id int64, release string) error {
-	tag, err := tx.Exec(ctx, "update daemon_boot set release = nullif($2, '') where id = $1", id, release)
-	if err != nil {
-		return fmt.Errorf("record the release of boot %d: %w", id, err)
-	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("record the release of boot %d: no such boot", id)
-	}
-	return nil
-}
-
-func PreviousBootRelease(ctx context.Context, tx pgx.Tx, project string, boot int64) (release string, known bool, err error) {
-	var stored *string
-	err = tx.QueryRow(ctx, "select release from daemon_boot where project = $1 and id < $2 order by id desc limit 1", project, boot).Scan(&stored)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("read the release of the boot of %s before boot %d: %w", project, boot, err)
-	}
-	if stored == nil {
-		return "", false, nil
-	}
-	return *stored, true, nil
 }
 
 func (s *Store) StopBoot(ctx context.Context, id int64, at time.Time) error {

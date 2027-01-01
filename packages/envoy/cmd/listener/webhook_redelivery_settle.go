@@ -100,8 +100,8 @@ func settleAccepted(hooks []webhookRoute, settle func(guid string)) []webhookRou
 			continue
 		}
 		build := hook.handler
-		hooks[i].handler = func(publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver, followers func(context.Context, string) (bool, error), copyOpts ...webhook.GitHubOption) http.Handler {
-			route := build(publisher, lane, ciStore, mergeState, followers, copyOpts...)
+		hooks[i].handler = func(publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver, followers func(context.Context, string) (bool, error), guard *webhook.RepeatGuard, copyOpts ...webhook.GitHubOption) http.Handler {
+			route := build(publisher, lane, ciStore, mergeState, followers, guard, copyOpts...)
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				answered := &answeredStatus{ResponseWriter: w}
 				route.ServeHTTP(answered, r)

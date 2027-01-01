@@ -41,7 +41,7 @@ func TestTheGitHubRouteHandsTheSettlerOnlyTheDeliveriesItAccepted(t *testing.T) 
 		}
 	}
 	route := func(path string) webhookRoute {
-		return webhookRoute{path, func(webhook.Publisher, webhook.CILane, *cistore.Store, webhook.MergeStateObserver, func(context.Context, string) (bool, error), ...webhook.GitHubOption) http.Handler {
+		return webhookRoute{path, func(webhook.Publisher, webhook.CILane, *cistore.Store, webhook.MergeStateObserver, func(context.Context, string) (bool, error), *webhook.RepeatGuard, ...webhook.GitHubOption) http.Handler {
 			return http.HandlerFunc(answer)
 		}}
 	}
@@ -49,7 +49,7 @@ func TestTheGitHubRouteHandsTheSettlerOnlyTheDeliveriesItAccepted(t *testing.T) 
 	hooks := settleAccepted([]webhookRoute{route(githubWebhookPath), route("/webhook/slack")}, func(guid string) { settled = append(settled, guid) })
 	handlers := map[string]http.Handler{}
 	for _, hook := range hooks {
-		handlers[hook.path] = hook.handler(nil, nil, nil, nil, nil)
+		handlers[hook.path] = hook.handler(nil, nil, nil, nil, nil, nil)
 	}
 	for _, row := range []struct {
 		name, method, path, status string

@@ -469,12 +469,12 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	}
 	files[bootTokenKey] = l.spec.BootToken
 	files[runtime.SystemPromptFile] = l.prompt
-	if l.spec.UsesOMPWorkerSettings() {
+	if l.runsOMP() {
 		name := runtime.OMPWorkerSettingsFile
 		files[name] = runtime.OMPWorkerSettingsYAML
 		overlays := dir + "/" + name
 		if configured := shimwire.EnvValue(values, settingsOverlays); configured != "" {
-			overlays = configured + ":" + overlays
+			overlays += ":" + configured
 		}
 		values = append(shimwire.WithoutEnv(values, settingsOverlays), settingsOverlays+"="+overlays)
 	}
@@ -507,6 +507,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	if l.spec.AgentProgram != "" {
 		command.Argv = agentArgv
 		command.Agent = agentOrder(l, r)
+		if l.spec.Role != claim.RoleController {
+			command.Env = append(command.Env, shimwire.WarmCodegraphEnv+"=1")
+		}
 		return command
 	}
 	if !l.runsCodex() {
