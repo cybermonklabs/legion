@@ -165,9 +165,15 @@ Keep no project private while a listener of the hub runs under a host's user: gi
 
 ### Fan-out's stores
 
-`envoy-infra topology apply` also creates `envoy_fanout`, which keeps fan-out's rows, places, owners and behind marks, and `envoy_fanout_liveness`, whose keys end 7 seconds after their last write.
-It makes fan-out's 24 readers: eight of `envoy_fanout`, and sixteen of `ENVOY_NOTIFICATIONS`, whose configuration it leaves as it is.
-`envoy-infra topology list --json` names the readers of a declared store in its entry of `stores`, under `consumers`.
+Fan-out keeps two stores and has 24 readers, and `--set` says which of them a run of `envoy-infra topology apply` makes:
+
+- `--set native` creates `envoy_fanout`, which keeps fan-out's rows, places, owners and behind marks, its eight readers, and `envoy_fanout_liveness`, whose keys end 7 seconds after their last write.
+- `--set today`, which is the default, makes the sixteen readers of `ENVOY_NOTIFICATIONS` and leaves that stream's configuration as it is.
+- `--set one` makes all of these, for a deployment with one set of servers.
+
+A run with `--stores` makes the sixteen readers only where `--set` is given too.
+`envoy-infra topology check` looks for the same readers as `apply` with the same flags.
+`envoy-infra topology list --json`, which takes `--set` too, names the readers of a declared store in its entry of `stores`, under `consumers`.
 It names the others under the top-level key `readers`, one entry `{"stream": …, "consumers": […]}` for each stream that the table does not declare and on which `apply` makes readers.
 A login that runs `apply` needs the create of each of these consumers, and no create or update of a stream that only `readers` names.
 No program of this release uses the two stores or the readers, so making them changes no delivery.
@@ -175,7 +181,8 @@ No program of this release uses the two stores or the readers, so making them ch
 `envoy_fanout` has a limit of 16,558 MiB on each of three servers.
 At the limit it refuses new writes and drops nothing.
 Update the hub configuration and the NATS auth service first, since the hub refuses the new stores and readers without their grants.
-Then make room on three servers: `fileStore` in the output of `envoy-infra topology list --json` is what the declared stores need on each.
+Then make room on three servers: `fileStore` in the output of `envoy-infra topology list --json --set one` is what the declared stores need on each.
+For the native servers of a deployment with two sets, pass `--set native` instead.
 On a clustered hub, set `maxFileStoreGb` to hold it and expect the pods to roll one at a time; if the disks are too small, follow the [disk-growth order](../infra/docs/nats-hub.md#a-reload-not-a-replacement).
 
 ### Listener settings
@@ -246,7 +253,7 @@ Resending publishes a new work item with a new queue timestamp. The separate sev
 To serve webhooks directly over HTTP, leave `ENVOY_INTAKE_READ_CI`, `ENVOY_INTAKE_READ_OTHER` and `ENVOY_INTAKE_FAILED` unset on the listener.
 Before enabling the reader, deploy the webhook-listener grant and provision `envoy_webhook_handled` with `envoy-infra topology apply --webhook-intake`.
 The listener requires 72-hour retention, room for 25 GiB per JetStream replica, and a bucket that refuses new writes at capacity while preserving the records it already holds.
-Use `fileStore` from `envoy-infra topology list --json --webhook-intake` to size each server before applying. The bucket adds 27.5 GiB per server including Raft headroom.
+Use `fileStore` from `envoy-infra topology list --json --webhook-intake` to size each server before applying, with `--set one` too where the deployment has one set of servers. The bucket adds 27.5 GiB per server including Raft headroom.
 On a Google clustered hub, set `maxFileStoreGb` explicitly for the intake capacity. Keep the existing claim template size and use the [disk-growth order](../infra/docs/nats-hub.md#a-reload-not-a-replacement) if the retained claims need more room. Check that the preview preserves the StatefulSet and volumes.
 Amazon's `aws:NatsService` uses elastic file storage. If your server configuration sets a separate `max_file_store` limit, give it the capacity from the topology list before applying.
 Use `envoy-infra topology check --webhook-intake` to check the bucket configuration after provisioning.

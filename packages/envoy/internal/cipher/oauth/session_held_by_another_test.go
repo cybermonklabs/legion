@@ -132,16 +132,23 @@ func TestOfTwoTradesOfOneNameAtOnceOnlyTheHoldersTokenIsItsHolders(t *testing.T)
 
 func TestANameHandedToAnAccountIsHeldByThePersonItsEntryNames(t *testing.T) {
 	t.Parallel()
-	f := newSignInFixtureWith(t, func(*oauth.Config) {}, listing([]kubernetes.AccountEntry{{Account: account, Project: project, Person: otherPerson}}, nil,
-		google.GoogleEntry{Account: signInMachine, Service: signInFleet}))
-	const session, pod = "handed-to-an-account", "pod-uid-of-the-account"
-	status, body := personTrade(t, f, person, signInMachine, session)
-	first := accessTokenOf(t, status, body)
-	f.handsOver(session, exchange.PersonPrincipal(person), kubernetes.Principal(account))
-	f.registers(t, account, pod, session)
-	accounts := f.exchanged(t, exchangeForm(f.podToken(t, pod, nil), oauthwire.SubjectTokenTypeKubernetes, session), newKey(t))
-	f.introspectsHeldByAnother(t, "the token of the person before the account", first, person, session, true)
-	f.introspectsHeldByAnother(t, "the account's token", accounts, otherPerson, session, false)
+	for _, entry := range []struct {
+		name, person string
+		another      bool
+	}{{"another person", otherPerson, true}, {"the same person in capitals", strings.ToUpper(person), false}} {
+		t.Run(entry.name, func(t *testing.T) {
+			f := newSignInFixtureWith(t, func(*oauth.Config) {}, listing([]kubernetes.AccountEntry{{Account: account, Project: project, Person: entry.person}}, nil,
+				google.GoogleEntry{Account: signInMachine, Service: signInFleet}))
+			const session, pod = "handed-to-an-account", "pod-uid-of-the-account"
+			status, body := personTrade(t, f, person, signInMachine, session)
+			first := accessTokenOf(t, status, body)
+			f.handsOver(session, exchange.PersonPrincipal(person), kubernetes.Principal(account))
+			f.registers(t, account, pod, session)
+			accounts := f.exchanged(t, exchangeForm(f.podToken(t, pod, nil), oauthwire.SubjectTokenTypeKubernetes, session), newKey(t))
+			f.introspectsHeldByAnother(t, "the token of the person before the account", first, person, session, entry.another)
+			f.introspectsHeldByAnother(t, "the account's token", accounts, entry.person, session, false)
+		})
+	}
 }
 
 func TestPeopleWhoTakeTurnsOnAMachinesNameEachKeepIt(t *testing.T) {

@@ -276,6 +276,8 @@ func TestPatchMovingStatusAndAssigneeNamesBothMovesLogins(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Handed over", "A spec")
 	ask := apitest.CreateAnswerListAsk(t, handler, issue.Key, "Still needed?")
 	apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Is this still needed?", "ask_id": ask.ID}, "alice")
+	storetest.LetThreadRowsLackAPart(t, database)
+	storetest.PlantSnoozeAlone(t, database, "dave", "ask", ask.ID)
 	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
 		"status": "in_progress", "assignee": "bob",
 	}, "bob"); response.Code != http.StatusOK {

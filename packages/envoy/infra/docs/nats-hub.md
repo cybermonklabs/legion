@@ -650,6 +650,7 @@ The buckets of the leases, the succession and the groups must keep 3 values of a
 keeps 1 unless you say otherwise.
 
 After the stores of the topology table, the Job makes fan-out's sixteen readers of `ENVOY_NOTIFICATIONS`, `fanout-log-<slice>` and `fanout-oldlog-<slice>`, each by its name.
+With `--set native` it makes none of them, and with `--stores` only where `--set` is given too.
 The grant holds no other create on that stream, and the Job never writes the stream's configuration.
 On a hub that has no such stream yet, run the Job again once the stream stands.
 
@@ -2836,8 +2837,8 @@ It takes the stores that are there, and their readers, from the servers.
 A server's answer counts only if `/healthz?js-meta-only=true` gives 200 before it and after it.
 Until a server has the newest list of the JetStream leader, its answer can lack a reader that it keeps in memory.
 A server that comes back with an empty disk can give 200 for a moment before it has made its readers, so the look can miss a reader that stands on that server alone.
-It takes the stores to come from the image of `storesJob`: the container `stores` runs `envoy-infra topology list --json --webhook-intake` there before the comparison starts.
-So the list names the store of the webhook intake also on a hub that does not make it.
+It takes the stores to come from the image of `storesJob`: the container `stores` runs `envoy-infra topology list --json --set one --webhook-intake` there before the comparison starts.
+So the list also names stores that this hub does not make: that of the webhook intake, and with two sets of servers those of the other set.
 So give `storesJob.image` the image that this deploy gives the Job, and not the one of before.
 That list names no account.
 So the look counts the subjects of a store in each account that has a store of that name, and in every account where none has one.
@@ -2919,7 +2920,7 @@ So first take that server out of JetStream's group: `nats server cluster peer-re
 
 Two errors are about the list of the stores to come:
 
-- "Gave no list of them": the image of `storesJob` has no `envoy-infra`, or one that is older than `--webhook-intake`, or its `topology list` failed.
+- "Gave no list of them": the image of `storesJob` has no `envoy-infra`, or one that is older than `--set`, or its `topology list` failed.
   Run it in that image to see why: the deploy removes the comparison's Job, and the log with it.
 
 - "Gave a list without the subjects of each store": the `envoy-infra` in that image is older than the field `subjects` of that list.
@@ -3084,7 +3085,7 @@ To raise the hub to level 5, deploy the `envoy-infra` release that holds its rec
 A hub below level 5 can run the intake with the current Dispatch grant.
 Its login policy can still admit an older auth service whose grants lack the durable's protections.
 
-An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-7`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
+An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-8`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
 The label also names the broker setting that a level needs.
 An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own.
@@ -3184,6 +3185,10 @@ Below that level the watch's durable loses its protection, which the checks of s
 
 On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4 or higher to a level below 4 and for a step from any level to 0.
 Never take one there.
+A step over several levels has the conditions and the costs of each step between them.
+From level 8 to 7 it passes, since both deny the same subjects.
+Below level 8 an auth service of an earlier release can answer a sign-in again.
+It refuses the topology step the consumer `catchup-old-mail`, and the read service each of its consumers.
 From level 7 to 6 it passes where no auth service lists a `session-watch` entry and no stored stream captures the subjects of the session watch's durable: level 6 lacks only the denies of that durable.
 From level 6 to 5 it passes: level 5 lacks only the denies of fan-out's 24 readers.
 From level 6 or 5 to 4 it passes too: level 4 also lacks the denies of Dispatch's consumer `delivery-pull-requests`.

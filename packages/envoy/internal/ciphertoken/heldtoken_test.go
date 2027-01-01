@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const heldTokenSetting = "TEST_ACCOUNT_TOKEN_FILE"
@@ -46,7 +47,7 @@ func TestBothAccountReadersHoldATokenByOneRule(t *testing.T) {
 		}},
 		{"GoogleAccount", gatewayAudience, func(*testing.T) (heldTokenReader, func(string)) {
 			var source string
-			account := mintingAccountOn(testRoundTrip(func(r *http.Request) (*http.Response, error) {
+			account := mintingAccountOn(roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				defer r.Body.Close()
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"token":"` + source + `"}`)), Request: r}, nil
 			}))
@@ -137,7 +138,7 @@ func TestACallerWhoseContextEndsLeavesTheMintToTheOthers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
 		mints := 0
-		account := mintingAccountOn(testRoundTrip(func(r *http.Request) (*http.Response, error) {
+		account := mintingAccountOn(roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			defer r.Body.Close()
 			mints++
 			<-release
