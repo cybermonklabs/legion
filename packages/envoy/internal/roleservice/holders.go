@@ -26,6 +26,10 @@ var wireSides = map[Side]string{
 	SideMoving: native.RoleGroupSideMoving, SideListener: native.RoleGroupSideListener, SideService: native.RoleGroupSideService,
 }
 
+func (g Group) state() native.RoleGroupState {
+	return native.RoleGroupState{Side: wireSides[g.Side], Number: g.Number}
+}
+
 func (g Group) hasLeases() bool {
 	return g.Side == SideService || g.Side == SideMoving && g.From == SideService
 }
@@ -66,7 +70,7 @@ func (e *Engine) holders(ctx context.Context, by rolelease.Caller, after string)
 	slices.SortFunc(leases, func(a, b rolelease.Lease) int { return byProject(a.Role, b.Role) })
 	page := native.RoleHoldersAnswer{
 		Result: native.RoleHoldersResultPage, ListenerServesAll: groups.Small.Side == SideListener && groups.Rest.Side == SideListener,
-		Small: native.RoleGroupState{Side: wireSides[groups.Small.Side]}, Rest: native.RoleGroupState{Side: wireSides[groups.Rest.Side]},
+		Small: groups.Small.state(), Rest: groups.Rest.state(),
 	}
 	return e.fillPage(page, leases)
 }
