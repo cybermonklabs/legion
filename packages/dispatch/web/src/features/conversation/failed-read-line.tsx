@@ -20,6 +20,7 @@ export function useFailedReadLine(
   if (failed === undefined || failed.nextPage) return null;
   return (
     <QueryError
+      error={failed.error}
       failure={client.getQueryState(queryKey)?.errorUpdateCount}
       key={what}
       message={

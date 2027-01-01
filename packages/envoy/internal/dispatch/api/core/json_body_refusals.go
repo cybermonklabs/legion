@@ -12,4 +12,5 @@ var HandlerJSONBodyRefusals = []apicode.Refusal{
 	JSONBodyInvalidRefusal,
 	{Condition: apicode.BodyTooLarge, Code: apicode.RequestTooLarge},
 	JSONBodyHoldsNULRefusal,
+	{Condition: apicode.JSONBodyUnreadable, Code: apicode.RequestBodyUnreadable},
 }
