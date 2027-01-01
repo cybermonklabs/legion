@@ -56,17 +56,18 @@ export function newNames(given: readonly ReplacedSession[] = []): ReplacedNames 
   };
 }
 
-/** @internal The names for a list with a sign-in, or for a whole one. Without a name it still says so, which answers the service's
- * question for them. */
-export const namesForStart = (
+/** @internal The names for a list with a sign-in, or for a whole one. An empty list of them tells the service that there are none, and it
+ * asks no more. So where each has an answer already, nothing is said of them. */
+export function namesForStart(
   { isAllWanted, sessions, waits }: ReplacedNames,
   isWhole: boolean
-): readonly string[] =>
-  sessions
-    .filter(
-      ({ session, answer }) => isAllWanted || isWhole || answer === undefined || waits.has(session)
-    )
-    .map(({ session }) => session);
+): readonly string[] | undefined {
+  const named = sessions.filter(
+    ({ session, answer }) => isAllWanted || isWhole || answer === undefined || waits.has(session)
+  );
+  if (named.length === 0 && sessions.length > 0) return undefined;
+  return named.map(({ session }) => session);
+}
 
 /** @internal The names that go again in a list of their own. */
 export const namesDue = ({ sessions, waits }: ReplacedNames, now: number): readonly string[] =>

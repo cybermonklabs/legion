@@ -360,8 +360,9 @@ function nextList(state: Follows, now: number): ListCall | undefined {
   const start = state.debts.start !== undefined;
   const isOfNames = changes.length === 0 && notices.size === 0;
   const due = isOfNames ? namesDue(state.names, now) : [];
+  const again = due.length === 0 ? undefined : due;
   const isWhole = lost !== undefined;
-  const replaces = start || isWhole ? namesForStart(state.names, isWhole) : due;
+  const replaces = start || isWhole ? namesForStart(state.names, isWhole) : again;
   const followed = changes.filter(({ kind }) => kind === "follow").map(({ topic }) => topic);
   return {
     call: state.calls + 1,
@@ -381,7 +382,7 @@ function nextList(state: Follows, now: number): ListCall | undefined {
     add: [...new Set([...kept, ...followed])],
     remove: changes.filter((word) => word.kind === "unfollow").map((word) => word.topic),
     saved: [...notices.keys()],
-    ...(start || replaces.length > 0 ? { replaces } : {}),
+    ...(replaces === undefined ? {} : { replaces }),
     notices,
     changes,
   };

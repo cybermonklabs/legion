@@ -24,6 +24,5 @@ export async function clear(
     .stop()
     .then(() => old.mail.end(5_000, "replaced"))
     .then(({ handled }) => handled);
-  const start = () => ({ ...store.start(), handledBefore });
-  return openMail(opening, { ...store, start }, show);
+  return openMail(opening, store, show, handledBefore);
 }

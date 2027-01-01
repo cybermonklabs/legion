@@ -25,10 +25,13 @@ import type { SessionUnder } from "./session-rights";
 export type { Ended, MailWire, NativeMailOptions, RoleHolder } from "./mail-options";
 
 const LATE_ENDS_MS = 30_000;
+/** The longest that the session before takes from the opening of this one: its host has five seconds to stop, and then it ends. */
+const ENDED_BEFORE_MS = 5_000 + END_MS;
 
 export class NativeMail {
   readonly #options: NativeMailOptions;
   readonly #clock: NativeClock;
+  readonly #openedAt: number;
   readonly #waiters: MailWaiters;
   readonly #roles: MailRoles;
   readonly #heartbeat: MailHeartbeat;
@@ -38,12 +41,14 @@ export class NativeMail {
   #end: EndTimes | undefined;
   #roleEnd: EndTimes | undefined;
   #closing: Promise<void> | undefined;
+  #isReplaced = false;
   #presenceWanted = false;
   #ended = false;
 
   constructor(options: NativeMailOptions) {
     this.#options = options;
     this.#clock = options.clock ?? systemClock;
+    this.#openedAt = this.#clock.now();
     const random = options.random ?? Math.random;
     this.#waiters = new MailWaiters(this.#clock);
     this.#roles = new MailRoles(
@@ -172,7 +177,7 @@ export class NativeMail {
     this.#roles.up = false;
     this.#roles.hasRights = false;
     this.#tellAll({ kind: "no-rights" }, { kind: "no-rights" }, true);
-    this.#tellSession({ kind: "no-rights" });
+    if (!this.#ended) this.#tellSession({ kind: "no-rights" });
   }
 
   #connected(kind: "up" | "rights", under: SessionUnder | undefined): void {
@@ -214,6 +219,7 @@ export class NativeMail {
     const now = this.#clock.now();
     const last = Math.min(this.#end?.last ?? Infinity, now + event.withinMs);
     const isReplaced = event.kind === "end" && event.isReplaced === true;
+    this.#isReplaced = isReplaced;
     let actors: readonly RoleActor[] = [];
     if (last !== this.#end?.last || isReplaced) {
       this.#end = endTimes(now, last - now, isReplaced);
@@ -254,7 +260,9 @@ export class NativeMail {
     if (this.#owesHandled) {
       this.#heartbeat.stop();
       this.#options.wire.close();
-      if (!(await this.#waiters.until(() => !this.#owesHandled, last)))
+      const by = () =>
+        this.#isReplaced ? Math.max(last(), this.#openedAt + ENDED_BEFORE_MS) : last();
+      if (!(await this.#waiters.until(() => !this.#owesHandled, by)))
         this.#log(
           "warn",
           "session mail: the session ended before handledBefore had its answer, so those ids are not passed on"
@@ -271,7 +279,11 @@ export class NativeMail {
   }
 
   get #isEndOpen(): boolean {
-    return this.#session !== undefined && isEndOpen(this.#session.session, this.#clock.now());
+    return (
+      this.#roles.hasRights &&
+      this.#session !== undefined &&
+      isEndOpen(this.#session.session, this.#clock.now())
+    );
   }
 
   /** The stop is over for the host, and only the connection stays for what is open about the ends. */

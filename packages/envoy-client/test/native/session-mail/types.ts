@@ -4,7 +4,6 @@ import type {
   HeartbeatMailRequest,
   NativeHeaders,
   SessionHandled,
-  SessionHandledElsewhere,
   SessionList,
   SessionMailCopy,
   SessionMailPageGap,
@@ -134,8 +133,6 @@ export interface CopyEntry extends SessionPlace {
   lost: boolean;
   /** @internal Whether no page shows the copy now. It is neither lost nor read. */
   hidden?: boolean;
-  /** @internal The word that a test sets in place of what the records say. */
-  elsewhere?: SessionHandledElsewhere;
 }
 export interface GapEntry extends SessionPlace {
   readonly type: "gap";

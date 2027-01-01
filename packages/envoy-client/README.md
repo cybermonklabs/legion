@@ -121,11 +121,12 @@ export interface Store {
 export function openMail(
   opening: Omit<SessionMailOpening, "host" | "start">,
   store: Store,
-  show: (text: string) => Promise<void>
+  show: (text: string) => Promise<void>,
+  handledBefore: readonly string[] | Promise<readonly string[]> = []
 ): SessionMail {
   const mail: SessionMail = openSessionMail({
     ...opening,
-    start: store.start(),
+    start: { ...store.start(), handledBefore },
     host: {
       give: async (item) => {
         const { id, text } = read(item);
@@ -203,8 +204,7 @@ export async function clear(
     .stop()
     .then(() => old.mail.end(5_000, "replaced"))
     .then(({ handled }) => handled);
-  const start = () => ({ ...store.start(), handledBefore });
-  return openMail(opening, { ...store, start }, show);
+  return openMail(opening, store, show, handledBefore);
 }
 ```
 
@@ -220,6 +220,7 @@ export async function clear(
 - **`save` brings `replaced`**: what became of each name.
   `start` returns each answer with its name, and the service is asked again for a name without one.
   It also brings `leftOut` where more than 1,000 sessions were replaced, since the mail of the oldest does not come any more.
+  The answer `unknown` also stands for a session whose mail still comes by the old path: none of it comes here, so tell the agent once that mail of that session can be missing.
 - A message from a replaced session has `from`, the session to which it was sent, and `handledElsewhere` where another session has or may have handled it.
 
 The interface stands in `src/native/mail-open.ts`, `src/native/mail-options.ts` and `src/native/host.ts`.

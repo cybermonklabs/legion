@@ -1,7 +1,6 @@
 import {
   type CanonicalScope,
   isNativeSessionId,
-  type SessionHandledElsewhere,
   type SessionMailPageGap,
   type SessionReplaced,
   tokenAnswerContextId,
@@ -203,11 +202,6 @@ export class SessionService {
   sayReplaced(session: string, word?: SessionReplaced): void {
     if (word === undefined) this.#state.replacedWords.delete(session);
     else this.#state.replacedWords.set(session, word);
-  }
-
-  /** @internal The word with which each page brings this copy. */
-  sayElsewhere(session: string, seq: bigint, word: SessionHandledElsewhere): void {
-    this.#copy(session, seq).elsewhere = word;
   }
 
   /** @internal So many older names are no longer counted, which the next list says. */
