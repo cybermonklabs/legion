@@ -98,7 +98,7 @@ func render(grant natsgrant.Permissions) ([]byte, error) {
 }
 
 func renderStaged(grant natsgrant.Permissions) ([]byte, error) {
-	return render(natsgrant.Permissions{Publish: grant.Publish, Subscribe: grant.Subscribe})
+	return render(grant)
 }
 
 func renderListeners() ([]byte, error) {
