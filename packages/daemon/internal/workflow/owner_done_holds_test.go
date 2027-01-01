@@ -41,6 +41,12 @@ func TestAnOpenLinkedPullRequestHoldsTheCloseOfTheOwningArchitectsDone(t *testin
 	if messages := messageBodies(t, r.pool); slices.ContainsFunc(messages, func(body string) bool { return strings.HasPrefix(body, closed) }) {
 		t.Fatalf("messages = %q, want none that starts %q: the open pull request holds the close", messages, closed)
 	}
+	// The daemon's set-back lands in Dispatch, and admission records the status Dispatch shows (admit's
+	// recordObservation), so the architect's next done is a move of the shown status again.
+	landed := issueRecord(t, r.pool, child)
+	r.seq++
+	landed.DispatchStatus, landed.LastDispatchSeq = landed.Status, r.seq
+	seedIssue(t, r.pool, *landed)
 
 	r.seq++
 	mustSpend(t, "the removal of the link of "+linkedPR, r.apply("unlinked-6990", linkEvent(t, r.pool, child, "LEGION-208", r.seq)))
