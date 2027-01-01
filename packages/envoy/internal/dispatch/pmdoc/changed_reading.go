@@ -118,8 +118,12 @@ func (d laidOut) readsAcrossBlocks() bool {
 	if len(d.layout.ends) == 0 || len(d.tree.Children) != len(d.layout.ends) || len(d.layout.labels) > 0 || len(d.layout.footnotes.keys) > 0 {
 		return true
 	}
-	unmarked, _ := text.WithoutLeadingMark(d.markdown)
-	return strings.HasPrefix(unmarked, "---") && d.tree.Children[0].Type != "frontmatter"
+	return opensAsFrontmatter(d.markdown, d.tree.Children[0])
+}
+
+func opensAsFrontmatter(markdown string, first *Node) bool {
+	unmarked, _ := text.WithoutLeadingMark(markdown)
+	return strings.HasPrefix(unmarked, "---") && first.Type != "frontmatter"
 }
 
 func (d laidOut) text(blocks blockSpan) string {
@@ -139,12 +143,16 @@ func (d laidOut) read(blocks blockSpan) (*Node, textCounts, error) {
 	if blocks.empty() {
 		return nil, textCounts{}, nil
 	}
+	return readPart(d.text(blocks), blocks.first == 0)
+}
+
+func readPart(markdown string, opensDocument bool) (*Node, textCounts, error) {
 	leading := keepLeadingMark
-	if blocks.first == 0 {
+	if opensDocument {
 		leading = dropLeadingMark
 	}
 	budget := countingBudget()
-	back, err := parseMarkdown(blockReader, d.text(blocks), fromStart, leading, blocks.first == 0, "", budget, nil)
+	back, err := parseMarkdown(blockReader, markdown, fromStart, leading, opensDocument, "", budget, nil)
 	if err != nil {
 		return nil, textCounts{}, err
 	}
