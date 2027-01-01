@@ -411,6 +411,7 @@ func TestAQuestionUnderAReusedIDIsItsWritersWhereNoPageWasOpen(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			pair := newProcessPair(t)
+			closeDocumentRoom(t, pair.taskA, pair.artifactID)
 			byAgent(t, pair.taskA, pair.artifactID, first, model.EditOp{Op: "insert", After: "end", Markdown: ask("Which region goes first?")})
 			service := test.second(pair)
 			byAgent(t, service, pair.artifactID, second, model.EditOp{Op: "delete", Block: "reused"})
@@ -497,8 +498,9 @@ func TestAnEditThatDoesNotWriteAQuestionAnewKeepsItsStoredAuthor(t *testing.T) {
 			asked: ask,
 			before: func(t *testing.T, service *Service, artifactID string) {
 				if err := service.srv.Apply(t.Context(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
+					fragment := doc.GetXmlFragment(fragmentName)
 					transact(func(txn *crdt.Transaction) {
-						doc.GetXmlFragment(fragmentName).InsertElement(txn, 0, crdt.NewYXmlElement("list_item"))
+						fragment.InsertElement(txn, 0, crdt.NewYXmlElement("list_item"))
 					})
 				}); err != nil {
 					t.Fatalf("write an element outside the schema: %v", err)
