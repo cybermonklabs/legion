@@ -67,7 +67,7 @@ var RoutePostV1IssuesKeyArtifacts = core.DeclareRoute(core.RouteDecl{
 		"gives 400 KEY_INVALID first.",
 		core.MaxNewArtifactNameBytes, documentkit.MaxNewArtifactKeyBytes, ArtifactUploadLimitsDescription,
 	) + "\n\n" + core.PlanDocumentWriteText("Writing new Markdown by upload to") +
-		" A replay of a successful upload under its Idempotency-Key answers the saved version without these checks.",
+		" A replay of a successful upload under its Idempotency-Key answers the saved version without these checks." + "\n\n" + core.PointerIndexOwedDescription,
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).uploadArtifact(arg0, arg1)
 	},
