@@ -548,7 +548,8 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 				return http.StatusNotFound, []byte("unmodeled runtime GitHub pull subpath: " + r.URL.RequestURI())
 			}
 			head := p.Head
-			if h.scenario.Failure == "stale" {
+			// The window asks this too, and a head it cannot match before the push leaves no group to stage.
+			if h.scenario.Failure == "stale" && h.pushRuns > 0 {
 				head = strings.Repeat("f", 40)
 			}
 			state, mergeCommit, mergedAt := "open", any(nil), any(nil)
