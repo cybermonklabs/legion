@@ -87,7 +87,7 @@ type Statement struct {
 }
 
 // Tries reports whether the row lists a try that takes its key for a transaction in mode, Exclusive
-// or Shared. A write's opening in store's turn queue (store.BeginInTurn) tries each key that it
+// or Shared. A write's opening in store's turn queue (Pool.BeginInTurn) tries each key that it
 // takes, in the mode in which it takes it.
 func (r *Row) Tries(mode Mode) bool {
 	return slices.ContainsFunc(r.Statements, func(s Statement) bool {

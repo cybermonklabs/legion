@@ -139,6 +139,9 @@ func (t *Take) members(yield func(int, lockID) bool) {
 }
 
 func (t *Take) holdMode() Mode {
+	if t.statement.triesShared() {
+		return Shared
+	}
 	if t.statement.Mode == Tried {
 		return Exclusive
 	}

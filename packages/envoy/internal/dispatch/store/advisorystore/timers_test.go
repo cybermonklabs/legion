@@ -170,6 +170,19 @@ func TestTheHoldTable(t *testing.T) {
 			must(r.t, tx.Commit(r.ctx))
 			r.counts(&BuildAnnounce, 1, 0)
 		}},
+		{"an exclusive take after a shared try of its key is a new grant", func(r timerTest) {
+			tx := r.tx()
+			granted, err := TryPullRequestLinkReadShared("example/shared", 7).Try(r.ctx, tx)
+			must(r.t, err)
+			if !granted {
+				r.t.Fatal("uncontended shared try did not grant")
+			}
+			r.counts(&PullRequestLinkRead, 1, 0)
+			r.take(tx, LockPullRequestLinkRead("example/shared", 7))
+			r.counts(&PullRequestLinkRead, 2, 0)
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&PullRequestLinkRead, 2, 2)
+		}},
 		{"commit ends the hold", func(r timerTest) {
 			tx := r.tx()
 			r.take(tx, LockIssueRank("ACME"))

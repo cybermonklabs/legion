@@ -2,7 +2,6 @@ package textcheck
 
 import (
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"path/filepath"
 	"regexp"
@@ -15,31 +14,40 @@ import (
 )
 
 // TestEveryKeyATurnOpeningTakesHasItsRowsTry holds the registry to what store's turn queue tries:
-// in a write's opening (store.BeginInTurn) the queue tries each key that the opening takes, in the
-// mode in which the opening takes it. It reads from store's turn.go each function through which an
-// opening takes advisory keys, with its mode, and from ownerlock.go each mode in which an opening
-// takes owners; then each call of such a function in Dispatch's code, with the key it names. It fails
-// for a key that no row's key form names, and for a row that lists no try in that mode
-// (advisorystore.Row.Tries), so a row without its try fails here and not in a request.
+// in a write's opening (Pool.BeginInTurn) the queue tries each key that the opening takes, in the
+// mode in which the opening takes it. It reads, in every file of package store, each exported
+// function that takes advisory keys through lockAdvisories, with its mode, and each mode in which
+// store takes owners (ownerLockLevel). Then it reads every call of such a function in Dispatch's
+// code, in an opening or not, with the key it names, and holds each owner row of the registry
+// (owner-lock/) to each owner mode. It fails for a mode it cannot read, for a key that no row's key
+// form names, and for a row that lists no try in that mode (advisorystore.Row.Tries), so a row
+// without its try fails here and not in a request.
 func TestEveryKeyATurnOpeningTakesHasItsRowsTry(t *testing.T) {
 	t.Parallel()
 	const storeDir = "../dispatch/store"
-	takers := turnTakers(t, filepath.Join(storeDir, "turn.go"))
-	ownerModes := ownerTurnModes(t, filepath.Join(storeDir, "ownerlock.go"))
+	code := readPackages(t, []string{"../dispatch", "../../cmd/dispatch"})
+	takers, ownerModes := code.turnTakes(t, storeDir)
 	if len(takers) == 0 || len(ownerModes) == 0 {
-		t.Fatalf("turn.go takes advisory keys through %v and ownerlock.go takes owners in %v: want both found", takers, ownerModes)
+		t.Fatalf("store takes advisory keys through %v and owners in %v: want both found", takers, ownerModes)
 	}
 	type take struct {
 		row  *advisorystore.Row
 		mode advisorystore.Mode
 	}
 	sites := map[take][]string{}
-	for _, mode := range ownerModes {
-		for _, row := range []*advisorystore.Row{&advisorystore.OwnerIssue, &advisorystore.OwnerArtifact, &advisorystore.OwnerProject} {
-			sites[take{row, mode}] = append(sites[take{row, mode}], "store/ownerlock.go")
+	owners := 0
+	for _, row := range advisorystore.Rows {
+		if !strings.HasPrefix(row.Name, "owner-lock/") {
+			continue
+		}
+		owners++
+		for _, mode := range ownerModes {
+			sites[take{row, mode}] = append(sites[take{row, mode}], "store's "+modeWord(mode)+" owner locks")
 		}
 	}
-	code := readPackages(t, []string{"../dispatch", "../../cmd/dispatch"})
+	if owners == 0 {
+		t.Fatal("the registry lists no owner-lock/ row")
+	}
 	calls := 0
 	for _, file := range code.files {
 		stores := importNames(file.ast, "github.com/sjawhar/envoy/internal/dispatch/store")
@@ -93,55 +101,55 @@ func modeWord(mode advisorystore.Mode) string {
 
 var turnModes = map[string]advisorystore.Mode{"turnExclusive": advisorystore.Exclusive, "turnShared": advisorystore.Shared}
 
-func turnTakers(t *testing.T, path string) map[string]advisorystore.Mode {
+func (code *packages) turnTakes(t *testing.T, storeDir string) (takers map[string]advisorystore.Mode, ownerModes []advisorystore.Mode) {
 	t.Helper()
-	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
-	if err != nil {
-		t.Fatal(err)
+	takers = map[string]advisorystore.Mode{}
+	modeOf := func(expr ast.Expr, what string) (advisorystore.Mode, bool) {
+		if name, ok := expr.(*ast.Ident); ok {
+			if mode, ok := turnModes[name.Name]; ok {
+				return mode, true
+			}
+		}
+		t.Errorf("%s: %s takes its keys in a mode that is neither turnExclusive nor turnShared", code.fileSet.Position(expr.Pos()), what)
+		return 0, false
 	}
-	takers := map[string]advisorystore.Mode{}
-	for _, declared := range file.Decls {
-		function, ok := declared.(*ast.FuncDecl)
-		if !ok || function.Recv != nil || !function.Name.IsExported() {
+	for _, file := range code.files {
+		if file.dir != storeDir {
 			continue
 		}
-		ast.Inspect(function.Body, func(node ast.Node) bool {
-			if call, ok := node.(*ast.CallExpr); ok && len(call.Args) > 3 {
-				if callee, ok := call.Fun.(*ast.Ident); ok && callee.Name == "lockAdvisories" {
-					if mode, ok := call.Args[3].(*ast.Ident); ok {
-						takers[function.Name.Name] = turnModes[mode.Name]
+		for _, declared := range file.ast.Decls {
+			function, ok := declared.(*ast.FuncDecl)
+			if !ok || function.Recv != nil || !function.Name.IsExported() || function.Body == nil {
+				continue
+			}
+			ast.Inspect(function.Body, func(node ast.Node) bool {
+				if call, ok := node.(*ast.CallExpr); ok && len(call.Args) > 3 {
+					if callee, ok := call.Fun.(*ast.Ident); ok && callee.Name == "lockAdvisories" {
+						if mode, ok := modeOf(call.Args[3], "store."+function.Name.Name); ok {
+							takers[function.Name.Name] = mode
+						}
 					}
+				}
+				return true
+			})
+		}
+		ast.Inspect(file.ast, func(node ast.Node) bool {
+			level, ok := node.(*ast.CompositeLit)
+			if !ok {
+				return true
+			}
+			if name, named := level.Type.(*ast.Ident); !named || name.Name != "ownerLockLevel" {
+				return true
+			}
+			if value := fieldValue(level, "mode"); value != nil {
+				if mode, ok := modeOf(value, "an owner lock level"); ok && !slices.Contains(ownerModes, mode) {
+					ownerModes = append(ownerModes, mode)
 				}
 			}
 			return true
 		})
 	}
-	return takers
-}
-
-func ownerTurnModes(t *testing.T, path string) []advisorystore.Mode {
-	t.Helper()
-	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var modes []advisorystore.Mode
-	ast.Inspect(file, func(node ast.Node) bool {
-		level, ok := node.(*ast.CompositeLit)
-		if !ok {
-			return true
-		}
-		if name, named := level.Type.(*ast.Ident); !named || name.Name != "ownerLockLevel" {
-			return true
-		}
-		if value, named := fieldValue(level, "mode").(*ast.Ident); named {
-			if mode, ok := turnModes[value.Name]; ok && !slices.Contains(modes, mode) {
-				modes = append(modes, mode)
-			}
-		}
-		return true
-	})
-	return modes
+	return takers, ownerModes
 }
 
 func calledFromStore(fun ast.Expr, stores map[string]bool, inStore bool) (string, bool) {
