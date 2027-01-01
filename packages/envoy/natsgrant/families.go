@@ -209,7 +209,7 @@ func ProtectedFamilies() []ProtectedFamily {
 
 // holdMarkedBuckets are the stores that a hold marks, but for those whose keys are a family of their own.
 func holdMarkedBuckets() []string {
-	return append(bus.ListenerBuckets(), consumernames.SessionBucket, bus.ConsumerRepairsBucket, topology.WebhookRedeliveryBucket, native.ContextRecordsBucket)
+	return append(bus.ListenerBuckets(), consumernames.SessionBucket, bus.ConsumerRepairsBucket, topology.WebhookRedeliveryBucket, contextRecordsBucket)
 }
 
 type FamilyGrant uint8

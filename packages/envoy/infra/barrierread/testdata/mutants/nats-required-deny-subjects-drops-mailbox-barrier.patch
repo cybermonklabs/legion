@@ -6,8 +6,8 @@
 --- a/packages/envoy/infra/core/protected.go
 +++ b/packages/envoy/infra/core/protected.go
 @@ -15,7 +15,7 @@
- // (natsgrant.RoleMailBarriers). Only the held operator publishes a barrier. Each call returns a list
- // of its own.
+ // each stream of role mail (natsgrant.RoleMailBarriers). Only the held operator publishes a barrier.
+ // Each call returns a list of its own.
  func RequiredDenySubjects() []string {
 -	return slices.Concat([]string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}, natsgrant.FlowControlDenyForms(), natsgrant.RoleMailBarriers())
 +	return slices.Concat([]string{bus.NotificationsHoldBarrier}, natsgrant.FlowControlDenyForms(), natsgrant.RoleMailBarriers())

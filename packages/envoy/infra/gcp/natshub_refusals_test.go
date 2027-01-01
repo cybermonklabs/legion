@@ -908,7 +908,7 @@ func TestTheHubRefusalNamesItsOwnUsersByTheirPaths(t *testing.T) {
 // passes the refusal the way its hub does.
 func TestTheHubNamesNoInputForAFaultOfTopologysRows(t *testing.T) {
 	t.Parallel()
-	fault := fmt.Errorf("%w: natslayout: the context-source service row example.subject names no local subject", core.ErrTopologyRows)
+	fault := fmt.Errorf("%w: natslayout: fan-out's reader of example.stream names the durable %q, which is no one subject token", core.ErrTopologyRows, "")
 	for _, row := range []struct {
 		name, listenerPath    string
 		hostnameNamesListener bool

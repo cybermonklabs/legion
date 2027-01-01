@@ -80,6 +80,7 @@ type ComparisonReader struct {
 	*core.GitHubFacts `dispatch:"private"`
 	Used              core.UsedAnswers `json:"-" dispatch:"private"`
 	server            *core.Server
+	storeReads        *delivery.StoreReads
 	words             CheckWordsMemo
 	ReadOnly          bool `json:"-" dispatch:"private"`
 	resultBases       bool

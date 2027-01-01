@@ -4,8 +4,8 @@
 # must fail: TestGlobalSourceStoresAreTheMovesOutOfG
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -102,7 +102,6 @@
- 	bucket(native.PresenceBucket, PresenceAccount, flowReplies)
+@@ -100,7 +100,6 @@
+ 	bucket(native.PresenceBucket, PresenceAccount, noCalls)
  	bucket(bus.WebhookRedeliveryBucket, RedeliveryAccount, todaysCalls)
  	bucket(bus.LastSeenBucket, StoreAccount, todaysCalls)
 -	bucket(bus.RefusalsBucket, StoreAccount, todaysCalls)

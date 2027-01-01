@@ -121,7 +121,6 @@ go_library(
         "socks5.go",
         "start_wait.go",
         "stored.go",
-        "stored_header_block.go",
         "stored_under_id.go",
         "stream.go",
         "stream_batched.go",

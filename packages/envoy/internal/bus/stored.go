@@ -738,7 +738,7 @@ func (c *Client) missedMessageAt(ctx context.Context, seq uint64, subjects []str
 // Only the answer's sequence and API error are decoded.
 //
 // A false answer never proves the message absent on its own: nats-server v2.15.4 gives the same
-// answer for a load error and from a leader that lost its quorum (stored_header_block.go). A
+// answer for a load error and from a leader that lost its quorum (ErrNoMessage). A
 // caller proves expiry or absence only by a bound read after the miss, such as the stream's first
 // sequence above seq.
 //

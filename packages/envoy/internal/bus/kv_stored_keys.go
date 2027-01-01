@@ -75,6 +75,8 @@ type Held struct {
 	Entries  []nats.KeyValueEntry
 	Deleted  map[string]uint64
 	FromCopy []string
+
+	deletionBlocks map[string][]byte
 }
 
 // HeldEntries is HeldEntriesFrom the state that the stream's leader gives now.
@@ -106,7 +108,7 @@ func (kv KeyValue) HeldEntriesFrom(ctx context.Context, keys string, state Strea
 	}
 	entries, unread, err := kv.readListed(ctx, listed)
 	held := func() Held {
-		answer := Held{State: state, Deleted: map[string]uint64{}}
+		answer := Held{State: state, Deleted: map[string]uint64{}, deletionBlocks: map[string][]byte{}}
 		for _, entry := range entries {
 			switch {
 			case entry == nil:
@@ -114,6 +116,9 @@ func (kv KeyValue) HeldEntriesFrom(ctx context.Context, keys string, state Strea
 				answer.Entries = append(answer.Entries, entry)
 			default:
 				answer.Deleted[entry.Key()] = entry.Revision()
+				if block, given := leaderBlock(entry); given {
+					answer.deletionBlocks[entry.Key()] = block
+				}
 			}
 		}
 		return answer

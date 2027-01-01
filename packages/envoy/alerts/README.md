@@ -65,10 +65,15 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_catchup_renewal_late` | `time() - max(max_over_time(envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > ${replicas})) > ${seconds}` | `10m` | `seconds`: 3600; `replicas`: 0 | A pass comes every 5 minutes, and it has to come within the hour for which a presence stands, since after that nobody can tell when a session left; the newest pass of all replicas counts, since one of them renews for all; the 10-minute range keeps the samples from before a failed scrape; without any sample in it, a Deployment that asks for a replica counts as one whose last pass is from the epoch; after a start of all replicas each one shows 0 until the first pass has ended, so the condition has to hold for 10 minutes |
 | `envoy_catchup_replaced_unread` | `sum(increase(envoy_catchup_cases_total{case="replaced_unread"}[5m])) > ${cases}` | `10m` | `cases`: 5 | A session whose mail is unknown asks again after at most 38 seconds, so a fault that lasts is counted at least 7 times in 5 minutes; single reads that fail stay below that, and a store that was away for 4 minutes shows for less than 10 |
 | `envoy_catchup_heartbeats_refused` | `(sum(increase(envoy_catchup_heartbeats_total{outcome=~"unavailable\|no_place\|not_sent\|bad_request\|no_request_id"}[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(increase(envoy_catchup_heartbeats_total[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) > ${heartbeats}) > ${ratio}` | `0s` | `ratio`: 0.05; `heartbeats`: 19 | A session that hears nothing or `unavailable` asks again within seconds, so single refusals cost nothing, and above 5 percent the store is slow or full, the limit of writes at one time is too small, or a library sends what the service does not understand, and each of its sessions then looks gone; a library reaches the sessions one by one, so a higher ratio would hide the first of them; a ratio of fewer than 20 heartbeats would fire for one that failed |
-| `envoy_catchup_lists_failed` | `(young_or_increase(envoy_catchup_calls_total{call="list",outcome=~"unavailable\|not_sent\|no_request_id"}[5m]) + young_or_increase(envoy_catchup_calls_dropped_total[5m]) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (young_or_increase(envoy_catchup_calls_total{call="list"}[5m]) + young_or_increase(envoy_catchup_calls_dropped_total[5m]) > ${calls}) > ${ratio}` | `0s` | `ratio`: 0.05; `calls`: 19 | A session that hears `unavailable` or nothing asks again within seconds, so single failures cost nothing; above 5 percent a store is slow or refuses, the service has no place for the calls, or the server refuses its answers; a ratio of fewer than 20 calls would fire for one that failed |
-| `envoy_catchup_list_foreign`, `envoy_catchup_list_passed_over`, `envoy_catchup_list_number_too_high`, `envoy_catchup_number_went_back`, `envoy_catchup_move_unknown`, `envoy_catchup_value_too_large` | `young_or_increase(envoy_catchup_cases_total{case="…"}[10m]) > ${cases}`, with the rule's name after `envoy_catchup_` as the `case` | `0s` | `cases`: 0 | Each of them is a fault that one case shows |
+| `envoy_catchup_lists_failed` | `(young_or_increase(envoy_catchup_calls_total{call="list",outcome=~"unavailable\|no_place\|no_group\|not_sent\|no_request_id"}[5m]) + young_or_increase(envoy_catchup_calls_dropped_total[5m]) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (young_or_increase(envoy_catchup_calls_total{call="list",outcome!~"ended\|end_unavailable"}[5m]) + young_or_increase(envoy_catchup_calls_dropped_total[5m]) > ${calls}) > ${ratio}` | `0s` | `ratio`: 0.05; `calls`: 19 | A session that hears `unavailable` or nothing asks again within seconds, so single failures cost nothing; above 5 percent a store is slow or refuses, the service has no place for the calls, or the server refuses its answers; a ratio of fewer than 20 calls would fire for one that failed |
+| `envoy_catchup_mail_failed` | The expression of `envoy_catchup_lists_failed` with `call="mail"` and `outcome=~"unavailable\|no_known_end\|not_sent\|no_request_id"` | `0s` | `ratio`: 0.05; `calls`: 19 | A session that hears `unavailable` or nothing asks again after at most 38 seconds, so single failures cost nothing; above 5 percent a store is slow or refuses, the service does not know when its answering login ends, it has no place for the calls, or the server refuses its answers; a page that says when to ask again is no failure; a ratio of fewer than 20 calls would fire for one that failed |
+| `envoy_catchup_receipts_failed`, `envoy_catchup_refusals_failed` | The same with `call="receipt"` and `call="refuse"`, and `outcome=~"unavailable\|too_high\|not_sent\|no_request_id"` | `0s` | `ratio`: 0.05; `calls`: 19 | As for `mail`; `too_high` is an `unavailable` for a copy that fan-out's row does not name yet, and above 5 percent the rows are behind the mailboxes |
+| `envoy_catchup_list_foreign`, `envoy_catchup_list_passed_over`, `envoy_catchup_list_number_too_high`, `envoy_catchup_number_went_back`, `envoy_catchup_move_unknown`, `envoy_catchup_value_too_large`, `envoy_catchup_copy_beside_chain`, `envoy_catchup_copy_damaged`, `envoy_catchup_copy_too_young` | `young_or_increase(envoy_catchup_cases_total{case="…"}[10m]) > ${cases}`, with the rule's name after `envoy_catchup_` as the `case` | `0s` | `cases`: 0 | Each of them is a fault that one case shows |
+| `envoy_catchup_place_wrong` | The same with `case="place_wrong"` | `1m` | `cases`: 0 | Nothing repairs such a record by itself, and the service counts it at each receipt; a session with little mail sends the next one hours later, so one count shows for 10 minutes |
 | `envoy_catchup_list_old` | `young_or_increase(envoy_catchup_cases_total{case="list_old"}[8m]) > ${cases}` | `10m` | `cases`: 0 | A list is renewed every 6 hours, so at 48 hours several renewals of it have failed, and a day is left to put that right; a pass comes every 5 minutes and counts such a list each time, so the 8 minutes join the cases of two passes, also where the second case comes a little later in its pass, and the cases of one pass alone show for less than 10 minutes |
 | `envoy_catchup_build_refused`, `envoy_catchup_store_settings` | `sum(increase(envoy_catchup_cases_total{case="…"}[90s])) > ${cases}`, with the rule's name after `envoy_catchup_` as the `case` | `1m` | `cases`: 0 | One refusal can come from a reconnect or from the topology step at work; a session that is refused asks again after at most 38 seconds, so a fault that lasts is counted anew in at least every second scrape, and a single count shows for 30 seconds only |
+| `envoy_catchup_newest_not_there` | `sum(increase(envoy_catchup_cases_total{case="newest_not_there"}[90s])) > ${cases}` | `1m` | `cases`: 0 | The service can have read a mailbox that was behind the row for a moment; a session whose page waits asks again after at most 38 seconds, so a fault that lasts is counted anew in at least every second scrape, and a single count shows for 30 seconds only |
+| `envoy_catchup_server_not_asked` | The same with `case="server_not_asked"` | `2m` | `cases`: 0 | A server that starts again is back within 2 minutes, and after 10 minutes the copy counts as lost |
 
 In the table, `young_or_increase(c[5m])` stands for `sum(last_over_time(c[5m]) unless c offset 5m or increase(c[5m]))`.
 A series that did not exist 5 minutes ago counts from 0 there, since `increase()` sees nothing of what its first sample holds: a replica can count a case, or refuse a whole wave of sign-ins, before its first scrape.
@@ -219,7 +224,7 @@ Look at `/readyz` of each replica, and in its log for `catch-up does not write i
 ### envoy_catchup_lists_uncompared
 
 After a new log, or a new store of the records, one replica compares the list of each session with the log.
-A session whose list it could not compare hears `unavailable` for each `list` that rests on this comparison, or on the value that cannot be read, and it asks again.
+A session whose list it could not compare hears `unavailable` for each call that rests on this comparison, or on the value that cannot be read, and it asks again.
 The series counts these sessions.
 Look in the log of the replica that has `envoy_catchup_duty_held{duty="lists"}` at 1 for `catch-up could not compare the lists of some sessions and tries again`, which names their number and the first error.
 Up to 100 of them stand by name in the field `open` of the key `duty.lists` in `envoy_session_records`: those without a copy of their list as soon as `uncopied_for` there names the present stores, and all of them once `done_for` does.
@@ -267,6 +272,8 @@ One of their keys `list.<session>` or `session.<session>` there, or their row in
 Put the value right, or roll the service forward where a newer build wrote it.
 If every value can be read, the store is slow, or the session replaced more others than the service can read in 4 seconds.
 A replaced session that has no key `list.<session>` and stands in the field `open` of `duty.lists` counts as unread too: see [`envoy_catchup_lists_uncompared`](#envoy_catchup_lists_uncompared).
+A list that is just being written, or that changes at each of three readings, counts too.
+That is over within seconds, unless the log refuses each entry, as a full one does.
 
 ### envoy_catchup_heartbeats_refused
 
@@ -283,10 +290,37 @@ A session says by the call `list` what it follows, at its start and with each ch
 While the alert fires, sessions cannot sign in or change what they follow; the lists that are stored go on to count.
 Look at `envoy_catchup_calls_total` by `outcome`.
 `unavailable` is a store that is slow or refuses, a move that is not finished, or one of the cases below, which then has an alert of its own.
+`no_place` is a sign-in that got no place among those that a replica carries out at one time, or that found none of the 120 reads that all of them have together; `no_group` is one that waited too long for the numbers of the log around its list.
+Both mean that more sessions sign in at one time than the replicas can take.
 `envoy_catchup_calls_dropped_total` rises where a replica does not take the calls as fast as they come.
 `not_sent` is an answer for which there was no connection, and `no_request_id` a call with no valid `request_id`, which gets no answer.
 With `envoy_catchup_answers_refused_total` above 0, [the heartbeats' alert](#envoy_catchup_heartbeats_refused) fires too, and says what to do.
 `bad_request` and `list_too_large` do not count here: the session is told, and asking again would not help it.
+`ended` and `end_unavailable` do not count either, not even as calls: a program that stops sends the end of its list up to eight times within 2 seconds, so a few of them would outnumber all others.
+
+### envoy_catchup_mail_failed
+
+A session asks by the call `mail` for the mail that it lacks.
+While the alert fires, sessions get their mail late; it stands in `ENVOY_MAILBOXES` for 72 hours.
+Look at `envoy_catchup_calls_total{call="mail"}` by `outcome`; `unavailable`, `not_sent` and `no_request_id` mean what they mean [for the lists](#envoy_catchup_lists_failed).
+`no_known_end` is a call that came while the service did not know when its answering login ends, and it sends no mail then: look at whether the hub lets `catchup-answer` ask `$SYS.REQ.USER.INFO`.
+`page_waits_for_row` and `page_waits_for_old` do not count here: such a page says when to ask again.
+`envoy_catchup_calls_dropped_total` and `envoy_catchup_answers_refused_total` do not say which call it was, so where they rise the alerts of all four calls can fire together.
+
+### envoy_catchup_receipts_failed
+
+A session says by the call `receipt` up to where it has handled its mail.
+While the alert fires, handled mail can come twice, and none is passed over.
+Look at `envoy_catchup_calls_total{call="receipt"}` by `outcome`; what [the mail's alert](#envoy_catchup_mail_failed) says of the other outcomes holds here too.
+`too_high` is a receipt for a copy that fan-out's row does not name yet, and the row comes up to a second after the copy.
+With many of these and little else, look at how far fan-out is behind.
+
+### envoy_catchup_refusals_failed
+
+A session turns down by the call `refuse` a copy that its host can never take.
+While the alert fires, such a copy comes again and holds up the session's place.
+The outcomes mean what they mean [for the receipts](#envoy_catchup_receipts_failed).
+`not_here` does not count: the copy has ended, or it is not this session's.
 
 ### envoy_catchup_list_foreign
 
@@ -354,6 +388,52 @@ A key `list.<session>` that this build cannot read does not count either, since 
 Without a pass nothing counts, and [`envoy_catchup_renewal_late`](#envoy_catchup_renewal_late) fires.
 One pass alone can fire the rule where it counts such lists for more than 2 minutes.
 
+### envoy_catchup_copy_beside_chain
+
+The log names one session a minute for each replica, and in `left_out` how many findings had no line since the last one.
+Each copy of a session's mail names the one before it, and here a later copy passes one by.
+The session is told that mail may be missing, and goes on.
+Look at fan-out, which writes the copies, at the time at which this one was stored.
+
+### envoy_catchup_copy_damaged
+
+The log names one session a minute for each replica, and in `left_out` how many findings had no line since the last one.
+No server of `ENVOY_MAILBOXES` has given a readable copy, or one of them could not be asked for 10 minutes.
+The session is told that mail may be missing, and goes on.
+Look at the servers that hold the stream, at their disks, and at whether each replica is current.
+
+### envoy_catchup_copy_too_young
+
+The log names one session a minute for each replica, and in `left_out` how many findings had no line since the last one.
+A copy ends 72 hours after it was stored, and this one lies below the first number of `ENVOY_MAILBOXES` although it is younger than 71 hours, or although nothing shows its age.
+The session's mail waits: until that age where the time is known, else for 10 minutes.
+Then the session is told that mail may be missing.
+Look at who removed messages from the stream, and at its settings.
+On a hub that stored no mail for more than an hour, a copy that ended by its age can show this too.
+
+### envoy_catchup_place_wrong
+
+The log names one session a minute for each replica, and in `left_out` how many findings had no line since the last one.
+The place in its record lies above every copy of its mail, so the service would take new mail for handled.
+Nothing sets a place back by itself.
+Look at whether `envoy_fanout` or `ENVOY_MAILBOXES` came back older than `envoy_session_records`.
+The service counts at each receipt, so the alert is silent while the session sends none.
+
+### envoy_catchup_newest_not_there
+
+The log names one session a minute for each replica, and in `left_out` how many findings had no line since the last one.
+Fan-out's row names a newest copy, and at that number the mailboxes hold none of this session.
+The session gets all that still stands, and then its mail waits until its next copy comes.
+After a recovery of the mailboxes this is right for a session of which 256 copies or more were lost.
+Else one of `envoy_fanout` and `ENVOY_MAILBOXES` came back older than the other.
+
+### envoy_catchup_server_not_asked
+
+The log names one session a minute for each replica, and in `left_out` how many findings had no line since the last one.
+The leader has no readable copy, and another server that can have one gives no answer.
+Look at the servers that hold `ENVOY_MAILBOXES`, and bring back the one that is away.
+10 minutes after the first question the copy counts as lost, the session is told, and [its own alert](#envoy_catchup_copy_damaged) fires.
+
 ## The rule tests
 
 `delivery.rules.test.yaml` names `delivery.rules.rendered.yaml` in its `rule_files` and runs under `promtool test rules`, from this directory.
@@ -366,10 +446,11 @@ That last group also serves `other` at 0 beside the two healthy paths, and requi
 For the probe's session on the native path it gives heartbeats that get no answer from one on, at the phase that fires last, 110 s after the first of them, and a sign-in that never comes; and, each with no alert, heartbeats that are all answered with a scrape between a send and its answer, an answer that comes again after 68 s, a probe that serves no sample of the gauge, and samples that end without a staleness marker while a heartbeat has no answer.
 For the renewal of the lists it gives, from a `start_timestamp` on, since a time of 0 is an hour old only an hour after the epoch: passes that stop, 60 minutes old with no alert and firing ten and a half minutes later, beside a fresh run of the other duty; both replicas that end, which only the Deployment's series fires for once the range is empty; and a first pass that does not end, as on a hub without `envoy_session_records`.
 With no alert it gives scrapes that fail for 15 minutes after another replica has taken the duty, a start of all replicas whose first pass ends just before the 10 minutes are over, and stacks without the Deployment or with one that asks for no replica.
-For the read service's list calls it also gives answers that are no failure, and a start at which each new replica has refused calls before its first scrape and none after it, which fires at the second scrape.
+For each kind of the read service's calls it also gives answers that are no failure, and a start at which each new replica has refused calls before its first scrape and none after it, which fires at the second scrape.
 For each case that fires at once it gives the first case of a running replica, which ends the alert after 10 minutes, and one that a new replica has counted before its first scrape, beside another case that is counted all the time.
-For each of the two that have to last a minute it gives a single refusal, which stays silent, one session that is refused once a minute, and a new replica that refuses from before its first scrape.
+For `place_wrong` it gives the same two, which fire a minute later, and receipts that come before their rows, which stay silent.
 For the lists that could not be renewed it gives cases of two passes 7 minutes apart, and of two passes of which the second runs in a new replica that counts before its first scrape, which both fire 10 minutes after the first case, and single cases 15 minutes apart, which stay silent.
+For each of the others that have to last it gives a single count, which stays silent, one session that is counted once a minute, and a new replica that counts from before its first scrape.
 
 ## promtool
 
