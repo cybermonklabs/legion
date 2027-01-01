@@ -51,6 +51,7 @@ go_test(
     ],
     embed = [":boot"],
     services = ["postgres"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/enroll",
