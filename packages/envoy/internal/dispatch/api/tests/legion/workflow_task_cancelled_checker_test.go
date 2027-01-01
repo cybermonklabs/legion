@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -75,7 +76,7 @@ func TestCancellingANamedCheckerKeepsTheIndependentPassAndApprovedChecksAtTheMer
 				if err != nil || !results.Read || !results.AcceptancePassed || !sameIDs(results.Failing, failing...) {
 					t.Fatalf("%s: the Dispatch check at %s = %+v, %v; want it read and failing exactly %q", stage, apitest.TaskWorkflowHead, results, err, failing)
 				}
-				readiness := cancelledCheckerReadiness(f.Issue.Key, results)
+				readiness := mergeBotReadiness(f.Issue.Key, apitest.TaskWorkflowHead, apitest.SettlementPull, results)
 				if want := len(failing) == 0; readiness.Ready != want || !want && readiness.Reason != mergebot.LeftOutIssueResultsNotPassed {
 					t.Fatalf("%s: the merge bot decided %+v on the Dispatch check failing %q; want ready=%t", stage, readiness, failing, want)
 				}
@@ -134,7 +135,7 @@ func TestArchitectCanCancelTheOnlyRunningTesterAndStillNeedsAnIndependentPass(t 
 		if err != nil || !results.Read || !sameIDs(results.Failing, failing...) {
 			t.Fatalf("merge gate = %+v, %v, want the failures %q", results, err, failing)
 		}
-		if readiness := cancelledCheckerReadiness(f.Issue.Key, results); readiness.Ready || readiness.Reason != mergebot.LeftOutIssueResultsNotPassed {
+		if readiness := mergeBotReadiness(f.Issue.Key, apitest.TaskWorkflowHead, apitest.SettlementPull, results); readiness.Ready || readiness.Reason != mergebot.LeftOutIssueResultsNotPassed {
 			t.Fatalf("the merge is not held for the missing check pass: %+v", readiness)
 		}
 	}
@@ -167,16 +168,13 @@ func TestArchitectCanCancelTheOnlyRunningTesterAndStillNeedsAnIndependentPass(t 
 	requireGate("independent_pass:work")
 }
 
-// cancelledCheckerReadiness is the merge bot's decision on the fixture's pull request at its head
-// with every fact but the issue's results passing.
-func cancelledCheckerReadiness(issue string, results mergebot.IssueResults) mergebot.Readiness {
-	head, number, priority := apitest.TaskWorkflowHead, apitest.SettlementPull, 1
+func mergeBotReadiness(issue, head string, number int, results mergebot.IssueResults) mergebot.Readiness {
+	priority := 1
 	project := core.LegionProjectOfForTest(issue)
 	own := deliveryrank.Base{Issue: issue, Project: project, Board: "a"}
-	pr := mergewindow.PullRequest{Number: number, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b70", BaseRef: "main",
-		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, PassedChecks: []string{mergebot.CIOKCheck},
-		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
+	pr := mergewindow.PullRequest{Number: number, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "legion/" + issue, BaseRef: "main",
 		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: issue, Project: project, Priority: &priority, BoardRank: "a",
 			Ranked: deliveryrank.Ranked{Own: own, Effective: own}}}
-	return mergebot.Ready(pr, mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.Free}, results, nil, nil, "main", mergewindow.ApprovalCheck{})
+	mergewindowtest.SetGitHubInputs(&pr, "base")
+	return mergebot.Ready(pr, mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.Free}, results, "main", "base", 0)
 }

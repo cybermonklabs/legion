@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type projectControllerState struct {
@@ -71,7 +72,7 @@ func (s *Server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	core.WriteJSON(w, http.StatusOK, state.ProjectControllerRecord)
+	routing.WriteJSON(w, http.StatusOK, state.ProjectControllerRecord)
 }
 
 func (s *Server) putProjectController(w http.ResponseWriter, r *http.Request) {
@@ -111,7 +112,7 @@ func (s *Server) putProjectController(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, stored)
+	routing.WriteJSON(w, http.StatusOK, stored)
 }
 
 func (s *Server) storeProjectController(ctx context.Context, key string, writer core.IssueWriter, session, statusSession *string, revision *int64) (legionwire.ProjectControllerRecord, error) {

@@ -6,13 +6,18 @@ go_library(
         "agentenv.go",
         "argv.go",
         "env.go",
+        "overlays.go",
+        "owned.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/runtime/rolestart",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/launcher",
+        "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shimwire",
@@ -23,15 +28,20 @@ go_library(
 go_test(
     name = "rolestart_test",
     size = "small",
-    srcs = ["argv_test.go"],
+    srcs = [
+        "argv_test.go",
+        "env_test.go",
+    ],
     data = [
         "//packages/daemon:files_docker_claude_code_all",  # keep
     ],
     embed = [":rolestart"],
     tools = ["node"],  # keep
     deps = [
+        "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/execfile",
+        "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/testcapture",
         "//packages/daemon/internal/testwait",

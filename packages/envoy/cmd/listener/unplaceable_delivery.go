@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/visible"
 )
@@ -178,7 +180,8 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 
 func decideStoppedAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
 	scope, verdict := message.scope(sessionID), framePasses()
-	if cfg.private != nil || visible.HasPrivateName(scope.subject, scope.origin) {
+	asksLogin := scope.copied.Login != "" || errors.Is(scope.text.EventErr, frameprojects.ErrProtectedProjectsUnread)
+	if cfg.private != nil || asksLogin || visible.HasPrivateName(scope.subject, scope.origin) {
 		verdict = cfg.private.handOffVerdict(scope)
 	}
 	if verdict.action == frameGiveBack && !cfg.lastTry(message) && sendBackHeld(cfg, message, item, sessionID, cfg.agentWait()) {
