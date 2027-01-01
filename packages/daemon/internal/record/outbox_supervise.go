@@ -41,6 +41,7 @@ type SuperviseRequest struct {
 	Relaunch             bool           `json:"relaunch,omitempty"`
 	Assignment           string         `json:"assignment,omitempty"`
 	FreshSession         bool           `json:"freshSession,omitempty"`
+	AfterFailure         bool           `json:"afterFailure,omitempty"`
 	Readmission          *Readmission   `json:"readmission,omitempty"`
 	Agent                plan.AgentID   `json:"agent,omitempty"`
 	Linger               uint64         `json:"linger,omitempty"`

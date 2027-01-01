@@ -323,6 +323,9 @@ type RequestRetry struct {
 	Readmission    Readmission
 	OneAttemptLeft bool
 	Start          StartWork
+	// AfterFailure is the workflow's start of an owner whose claim failed, which counts toward the claim's launch
+	// failure limit (RestartCounts).
+	AfterFailure bool
 	// Row is the outbox start row the retry runs, which StartedBy recorded first. A retry with a row is a
 	// queued start: a person's or the controller's stop refuses it while the stop mark holds (Claim.StopHolds).
 	// A retry with no row is asked now, after any stop, and lifts the stop (spec R36: only an older queued
@@ -2072,8 +2075,8 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 		a.ReadyNamed = true
 		m.log.Info(freshSessionReadyLine, "oldSession", a.Session, "newSession", m.claim.Session, "reason", a.Why)
 	}
-	if !m.claim.treeRoot() {
-		// A tree root architect keeps its launch failures through ready (forgiveLaunchFailures).
+	if !m.claim.keepsLaunchFailures() {
+		// An architect keeps its launch failures through ready (forgiveLaunchFailures).
 		m.claim.Budgets.LaunchFailures = 0
 	}
 	m.claim.PendingCause = ""
@@ -2169,7 +2172,7 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 			// The failure is the start's failure until the start reaches ready, so the run this start begins did not
 			// stay up (stayedUp) until then.
 			m.claim.LastStartFailure, m.claim.LastStartFailureAt = m.claim.Failure, m.deps.Clock.Now()
-			m.log.Info("supervise: the start of a root architect whose claim failed for a cause no failure budget counts counts toward its launch budget",
+			m.log.Info("supervise: the start of an architect whose claim failed for a cause no failure budget counts counts toward its launch budget",
 				"launchFailures", budgets.LaunchFailures, "limit", m.deps.Limits.LaunchFailures, "failure", m.claim.Failure)
 		}
 		m.claim.Budgets, m.claim.PendingCause = budgets, ""

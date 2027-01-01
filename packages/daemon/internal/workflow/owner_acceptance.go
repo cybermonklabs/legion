@@ -174,13 +174,17 @@ const (
 	ownerStartQueued
 	rootRestarted
 	rootStartQueued
+	ownerRanOut
 )
 
 // restartFailedOwner starts again the failed architect that owns issue's acceptance while issue waits in its
 // acceptance with no hold. With anywhere, the architect is issue's root architect and failed for a cause no failure
 // budget counts: nothing else starts it again, so it starts again wherever the root stands, unless its task was
-// stopped. With fresh, it starts in a fresh session, as a claim whose recorded session is not its own must.
-func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, anywhere, fresh bool) (ownerRestart, error) {
+// stopped. With fresh, it starts in a fresh session, as a claim whose recorded session is not its own must. Each such
+// start counts toward the claim's launch failure limit (supervise.RestartCounts), so with ranOut, where the failure
+// ran out one of the claim's failure budgets, the owner does not start again: a start would hand out a new budget,
+// and a failure that stays would spend it and start the owner again for as long as the issue is open.
+func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, anywhere, ranOut, fresh bool) (ownerRestart, error) {
 	if !record.InWorkflow(issue) {
 		return ownerLeft, nil
 	}
@@ -201,6 +205,9 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 		}
 		at, restarted, queued = s.standsAt(), rootRestarted, rootStartQueued
 	}
+	if ranOut {
+		return ownerRanOut, nil
+	}
 	owner, err := record.OwnerClaim(issue)
 	if err != nil {
 		return ownerElsewhere, nil
@@ -216,7 +223,7 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return ownerLeft, err
 	}
-	start.FreshSession = fresh
+	start.FreshSession, start.AfterFailure = fresh, true
 	if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
 		return ownerLeft, err
 	}
@@ -235,6 +242,9 @@ func childRestartReason(issue record.Issue, restart ownerRestart) string {
 	case ownerRestarted:
 	case ownerStartQueued:
 		start = "a start of it is queued already"
+	case ownerRanOut:
+		return fmt.Sprintf("%[1]s's own architect failed at its acceptance, which only it is told, and the failure ran out its failure budget, "+
+			"so the daemon does not start it again; its notices come to you. Ask a person whether to retry it or to park %[1]s", issue.Key)
 	default:
 		return fmt.Sprintf("%[1]s's own architect failed; its notices come to you until it runs again, and the daemon starts it again at %[1]s's next phase start", issue.Key)
 	}
@@ -317,7 +327,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		if run.Claim == nil || run.Claim.State != supervise.StateFailed {
 			continue
 		}
-		if restart, err := e.restartFailedOwner(ctx, tx, issue, false, false); err != nil || restart != ownerRestarted {
+		if restart, err := e.restartFailedOwner(ctx, tx, issue, false, supervise.BudgetRanOut(run.Claim.Failure), false); err != nil || restart != ownerRestarted {
 			if err != nil {
 				return err
 			}
