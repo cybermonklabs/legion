@@ -197,10 +197,12 @@ const (
 	VWSRoot           = "/vws"
 	vwsRunDir         = VWSRoot + "/run"
 	vwsDiskDevice     = "/dev/vws-disk"
-	vwsdBinary        = "/opt/lattice/bin/vwsd"
 	vwsGitCacheCADir  = "/etc/git-cache"
 	vwsGitCacheCAFile = vwsGitCacheCADir + "/" + gitCacheCAKey
 )
+
+// VWSDBinary is the path to the virtual workspace sidecar executable in the worker image.
+const VWSDBinary = "/opt/lattice/bin/vwsd"
 
 const (
 	gitCacheClientConfigMap = "git-cache-client"

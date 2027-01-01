@@ -10,6 +10,8 @@ keeps it healthy. The daemon runs on a host (or in a pod) that the agents' pods 
 issue it starts runs as one [Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) pod
 in your cluster, from one published worker image, and every agent of that issue runs in it.
 
+For an Amazon deployment, prepare the cluster and worker nodes with [Running Legion on Amazon EKS](/legion/legion/running-legion-on-amazon/).
+
 ## What you need
 
 | Piece | What Legion needs from it |
@@ -187,6 +189,8 @@ rate reading below. It reads no merge state, no merge queue, no conflict of a pu
 blocker's pull request.
 Each launch uses its repository role file, `.legion/roles/<role>.md`, at the default-branch commit the daemon knows.
 Where the webhook listener runs with `ENVOY_GITHUB_REPOSITORY_CACHE=on`, a push to that branch of that repository clears the head the daemon holds, so the next launch reads it again; without such a push, the daemon reads the head again once its last read is 30 minutes old.
+When GitHub's rate limit refuses that head read, the daemon reads the head again only once the limit ends or a push clears it, as above.
+The daemon takes the limit to end after the wait GitHub's `Retry-After` names (at most a day); with no requests left, at the `X-RateLimit-Reset` time (at most an hour away); otherwise after a minute.
 It rechecks a repository's default branch on demand after a rename, transfer or default branch edit notification, or after 24 hours without a check.
 The daemon logs a warning if its broker grant cannot subscribe to the cache notifications and continues to recheck on demand.
 A 404 for a role file whose message is GitHub's `Not Found` means the repository holds none for that role; a 404 saying GitHub knows no such commit, as it can answer just after a push, is read once more a few seconds later.
@@ -662,6 +666,11 @@ Dispatch read them, delete the files, then install every App from
 
   The daemon never creates or deletes a pod and has no volume permissions: Agent Sandbox does
   both.
+- **A grant for the caller record**, only where `legion.yaml` sets the top-level `caller_records`
+  block: `configmaps` get and update, with `resourceNames: [<project>-callers]`, in the namespace
+  `model-gateway-callers`, in the cluster where the model gateway reads it. It has no create, no
+  delete, no list and no watch. The record, and what the daemon does without the grant, are in
+  `docs/kubernetes/configuration.md` in the repository, "Caller records".
 
 ## The worker image
 
@@ -741,7 +750,11 @@ What each part is for:
   and exits 0. Remove the key.
 - **`projects.<KEY>.review_on_github`** (optional) controls the review the project's reviewer submits
   on GitHub. With `approve`, the default, the reviewer submits `APPROVE` or `REQUEST_CHANGES`, and the
-  merger asks for a fresh approval after merging the base where the repository requires it. With
+  merger asks for a fresh approval after merging the base where the repository requires it. Where
+  GitHub still counts the earlier approval and it covers the pull request's changes, nobody asks for
+  a new one, and a clean merge needs no separate review. The reviewer checks a conflict resolved by
+  hand: it posts `COMMENT` when the resolution is correct and `REQUEST_CHANGES` when it has a
+  defect. With
   `comment`, the reviewer submits a `COMMENT` review and the merger asks the reviewer for no approval.
   In both modes the reviewer's Dispatch task report supplies the `pass` or `fail` verdict for the
   reviewed revision. GitHub's review continues to serve the repository's merge rules.
@@ -1679,7 +1692,7 @@ leave a wrapper process running. If `legiond` is missing, the command names its 
 
 Validate the file first. `legion config check` checks the configuration, environment and files
 without starting anything, running a key command or writing a file. It does not check the
-boot-only alert or quota settings (`LEGION_ALERT_TOPIC` and `LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR`).
+boot-only alert or quota settings (`LEGION_ALERT_TOPIC`, `LEGION_ALERT_SNS_TOPIC_ARN`, and `LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR`).
 Daemon startup checks those settings and binds the quota port when enabled.
 
 ```sh
@@ -2441,9 +2454,10 @@ Each alert is one WARN line of the daemon's log, `legion alert`, with the fields
 `kind`, `issue` (the project key for an alert about no issue), `role` where the alert names one,
 `key`, and `text`, the whole alert.
 
-That line reaches no person by itself. Set `LEGION_ALERT_TOPIC` in the daemon's environment to a
-Pub/Sub topic's full name, `projects/<project>/topics/<topic>`, and the daemon also publishes each
-alert to that topic as a program notification.
+Set one alert destination in the daemon's environment.
+For Google Pub/Sub, set `LEGION_ALERT_TOPIC` to `projects/<project>/topics/<topic>`.
+For Amazon Simple Notification Service (SNS), set `LEGION_ALERT_SNS_TOPIC_ARN` to a standard topic's Amazon Resource Name.
+The daemon publishes each alert to its topic as a program notification.
 Configure the receiver to accept the `legion` origin before updating the daemon.
 The message is a JSON object of nine strings (`programNotification` in
 `packages/daemon/internal/alertline/alertline.go`):
@@ -2452,18 +2466,17 @@ summary; `url`, this section; `program`, `Legion daemon of <KEY>`; `key`,
 `legion/<KEY>/<alert key>`; `state`, `firing`; `summary`, `<kind> on <issue>`, then `, role <role>`
 where the alert names a role; and `instructions`, the whole text.
 
-The daemon publishes as its own Google identity, through Application Default Credentials: on GKE
-its pod's Workload Identity principal, which needs `roles/pubsub.publisher` on the topic. A value
-that is not a topic's full name stops the daemon at boot, naming the variable;
-`legion config check` does not read it. A publish that fails is tried again, so no alert is lost
-to it: a notice's outbox row stays for its backoff, and the alert of a claim's fact left
-unapplied is tried again, at waits from five seconds doubling up to five minutes, until it lands
-or the daemon stops.
-With the variable unset, alerts reach no one and never the controller.
-Each alert line is followed by an ERROR line, `legion alert has no recipient: no alert topic is set`,
-naming the alert and the variable.
+Grant `roles/pubsub.publisher` on the Google topic to the identity the daemon uses through Application Default Credentials.
+On Google Kubernetes Engine (GKE), grant it to the Workload Identity principal of the daemon pod's Kubernetes ServiceAccount.
+Use the cluster's Google Cloud project number and ID and the daemon pod's namespace and ServiceAccount name in `principal://iam.googleapis.com/projects/<project-number>/locations/global/workloadIdentityPools/<project-id>.svc.id.goog/subject/ns/<namespace>/sa/<service-account>`.
+On Amazon, the daemon uses the AWS SDK's default credential chain and needs `sns:Publish` on the named topic.
+The daemon checks alert topic settings only at startup and refuses an invalid topic or two configured topics.
+After a failed publish, the outbox keeps a notice's row for its next attempt.
+For an unapplied claim fact, the daemon retries its alert every five seconds at first, doubling the wait up to five minutes until the topic accepts it or the daemon stops.
+Leave both variables unset for log-only alerts.
+Each alert line is followed by `legion alert has no recipient: no alert topic is set` at ERROR level.
 Neither a notice's outbox row nor a fact's alert is tried again then.
-Set the variable before upgrading.
+Set the variable for your destination before upgrading.
 
 ### Read a wait on a delivery issue
 
@@ -2498,7 +2511,7 @@ Move the root's status in Dispatch.
 Read the issue first, decide on that reading, and pass its `last_seq` as `--expected-sequence`:
 
 ```sh
-dispatch api --path '/api/v1/issues/WIDGETS-12?referenced_by_count=none' | jq '{status, last_seq}'
+dispatch api --path '/api/v2/issues/WIDGETS-12?exclude=artifacts' | jq '{status, last_seq}'
 dispatch issue-update --issue WIDGETS-12 --status backlog --expected-sequence <last_seq>
 ```
 

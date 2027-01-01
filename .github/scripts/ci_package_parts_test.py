@@ -519,7 +519,7 @@ class RoutingTest(unittest.TestCase):
 
     def test_api_tests_and_document_tests_run_apart_without_the_dispatch_command(self):
         docs = '//packages/envoy/internal/dispatch/docs:docs_norace_rebuild_past_cap_test'
-        issues = '//packages/envoy/internal/dispatch/api/tests/issues:issue_list_test'
+        issues = '//packages/envoy/internal/dispatch/api/tests/issuelists:issue_list_test'
         routes = '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_1_test'
         vet = '//packages/envoy:go_vet_linux'
         subjects = '//packages/envoy/checks/subject-order:subject_order_test'
@@ -681,6 +681,38 @@ class PackagePartsCommandTest(unittest.TestCase):
             with self.subTest(name):
                 plan = self.command('plan', *self.merge_change(held, changed))
                 self.assertEqual(json.loads(plan or '[]'), want)
+
+    def test_memory_and_results_rules_tests_of_the_dispatch_command_run_apart(self):
+        dispatch, listener, envoy = 'packages/envoy/cmd/dispatch', 'packages/envoy/cmd/listener', 'packages/envoy'
+        api, delivery = f'{envoy}/internal/dispatch/api', f'{envoy}/internal/dispatch/delivery'
+        web, daemon = 'packages/dispatch', 'packages/daemon'
+        main = [f'{package}/BUILD.bazel' for package in (dispatch, listener, envoy, api, delivery, daemon)]
+        memory = [f'//{dispatch}:{name}' for name in ('dispatch_full_margin_memory_other_test_shard_2',
+                                                      'dispatch_memory_stored_headings_test',
+                                                      'results_rules_ambiguous_event_test')]
+        labels = sorted([*memory, f'//{dispatch}-seed:results_rules_test', f'//{dispatch}:dispatch_named_later_test',
+                         f'//{dispatch}:results_ci_test', f'//{listener}:listener_test', f'//{envoy}:go_vet_linux',
+                         f'//{envoy}/loadtest:cluster_test', f'//{envoy}/internal/dispatch/store:store_test', API, WEB])
+        for name, held, changed, want in (
+            ('the root', main, ['1.md', f'{dispatch}/1.go'], ['tools', 'programs', 'memory', 'other']),
+            ('delivery', main, [f'{package}/1.go' for package in (dispatch, envoy, delivery)],
+             ['programs', 'vets', 'memory', 'other']),
+            ('the root and the API', main, ['1.md', *(f'{package}/1.go' for package in (dispatch, envoy, api))],
+             ['tools', 'programs', 'vets', 'memory', 'other']),
+            ('the web and the API', main, [f'{package}/1.go' for package in (dispatch, envoy, api, web)],
+             ['layout', 'web', 'programs', 'vets', 'memory', 'other']),
+            ('the web, the daemon and the API', main, [f'{package}/1.go' for package in (dispatch, envoy, api, web, daemon)],
+             ['layout', 'web', 'tools', 'programs', 'vets', 'memory', 'other']),
+            ('controls too', [*main, f'{listener}/faults/one.patch'],
+             ['1.md', *(f'{package}/1.go' for package in (dispatch, envoy, api, listener))],
+             ['tools', 'programs', 'vets', 'memory', 'controls', 'other']),
+        ):
+            with self.subTest(name):
+                parts = json.loads(self.command('plan', *self.merge_change(held, changed)))
+                self.assertEqual(parts, want)
+                groups = ROUTER['divide'](labels, [part for part in parts if part != 'memory'])
+                groups['programs'] = [label for label in groups['programs'] if label not in memory]
+                self.assertEqual(ROUTER['divide'](labels, parts), groups | {'memory': memory})
 
     def test_dispatch_leaves_listener_controls_and_other_tests_apart(self):
         control = '//packages/envoy/cmd/listener:control_first_seen_tomorrow'

@@ -226,13 +226,14 @@ func (s *Postgres) WithdrawDefect(ctx context.Context, tx pgx.Tx, issue string, 
 	return tag.RowsAffected() == 1, nil
 }
 
-// RetractCheckResultDefect withdraws the check defect with the same result identity.
+// RetractCheckResultDefect withdraws the check defect with the same result identity. An empty head withdraws it at any commit: Dispatch
+// gives the withdrawal without its commit to a reader who may not see the issue that recorded the result.
 func (s *Postgres) RetractCheckResultDefect(ctx context.Context, tx pgx.Tx, issue, check, result, head string, at time.Time) error {
 	if issue == "" || check == "" || result == "" || at.IsZero() {
 		return fmt.Errorf("the check result retraction requires its issue, check, receipt and time")
 	}
 	tag, err := tx.Exec(ctx, `update defects set withdrawn_at = $5, withdraw_reason = 'Dispatch retracted result ' || $3
-		where issue = $1 and check_block = $2 and result_id = $3 and head = $4 and kind = 'check' and `+openDefect,
+		where issue = $1 and check_block = $2 and result_id = $3 and $4 in ('', head) and kind = 'check' and `+openDefect,
 		issue, check, result, head, at)
 	if err != nil {
 		return fmt.Errorf("withdraw check %s result %s of %s: %w", check, result, issue, err)

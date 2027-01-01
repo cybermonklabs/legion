@@ -138,19 +138,22 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		acting := caller
+		acting := addressed
 		switch {
 		case CredentialProvesSession(caller):
+			acting = caller.ID
 		case reads:
-			acting.ID = cmp.Or(RequestSession(r), addressed)
+			acting = cmp.Or(RequestSession(r), addressed)
 		default:
 			supplied, ok := s.bodyActor(w, r, limit, optional)
 			if !ok {
 				return
 			}
-			acting, _, err = s.ResolveBearerSession(r, caller, supplied)
+			if supplied != nil && supplied.Kind == "session" && strings.TrimSpace(supplied.ID) != "" {
+				acting = supplied.ID
+			}
 		}
-		if err == nil && acting.ID != addressed {
+		if acting != addressed {
 			s.RefuseCaller(w, r, rule)
 			return
 		}
@@ -333,8 +336,7 @@ func echoSupersessionRefusalKey(w http.ResponseWriter, r *http.Request) {
 type OutsideTeam int
 
 const (
-	OutsideTeamNone OutsideTeam = iota
-	OutsideTeamOfTake
+	OutsideTeamOfTake OutsideTeam = iota + 1
 	OutsideTeamOfRun
 	OutsideTeamWithAttempt
 )

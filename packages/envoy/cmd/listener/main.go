@@ -491,9 +491,9 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused, ciLane *metrics.Counter,
 
 func ciCopiesLine(github *webhook.GitHubWebhook) (string, []slog.Attr) {
 	if !github.CICopies {
-		return webhook.CICopiesEnvVar + " unset: no CI delivery is published whole on GitHub's lane", nil
+		return webhook.CICopiesEnvVar + " unset: no copy of a CI delivery is published on GitHub's lane", nil
 	}
-	line := webhook.CICopiesEnvVar + "=on: each CI delivery is also published whole on GitHub's lane, notifications.github.<owner>.<repo>.ci.<event>.<action>"
+	line := webhook.CICopiesEnvVar + "=on: a copy of each CI delivery, the fields Dispatch reads, is also published on GitHub's lane, notifications.github.<owner>.<repo>.ci.<event>.<action>"
 	if app := github.MergeWindowAppID; app != "" {
 		return line + "; a status only when the merge window's App, status_app_id, delivered it", []slog.Attr{slog.String("status_app_id", app)}
 	}
@@ -717,6 +717,7 @@ func inactiveThresholdFor(sessions *session.SessionRegistry, reapInterval, sweep
 var processStart = time.Now()
 
 func main() {
+	log.SetOutput(logging.MaskText(os.Stderr))
 	instance, err := listenerInstance()
 	if err != nil {
 		log.Fatal(err)
@@ -724,7 +725,7 @@ func main() {
 	lines := eventline.Start(eventline.Listener, instance, listenerEventLineOptions()...)
 	observeEventLogStart(os.LookupEnv)
 	if len(os.Args) > 1 && os.Args[1] == raiseHolderEpochsCommand {
-		exitListener(runRaiseHolderEpochs(os.Args[2:], os.Stdout, os.Stderr))
+		exitListener(runRaiseHolderEpochs(os.Args[2:], os.Stdout, log.Writer()))
 	}
 
 	dialOptions := slices.Clip(listenerDialOptions())
@@ -1060,7 +1061,7 @@ func main() {
 		line, attributes := ciCopiesLine(webhookCfg.GitHub)
 		logger.Info(line, attributes...)
 		if webhookCfg.GitHub.Bodies {
-			logger.Info(webhook.BodiesEnvVar + "=on: pull request, review and push envelopes carry a GitHub body projection (github_body), or a marker (github_body_omitted) if it does not fit")
+			logger.Info(webhook.BodiesEnvVar + "=on: pull request, review, push, issue, comment and sub-issue envelopes carry a GitHub body projection (github_body), or a marker (github_body_omitted) if it does not fit or lacks a field its readers need")
 		} else {
 			logger.Info(webhook.BodiesEnvVar + " unset: GitHub body projections are disabled")
 		}
@@ -1087,6 +1088,7 @@ func main() {
 			Bucket:      &mergestate.Bound{Client: client, Log: logger.Slog()},
 			Subscribers: mergeStateSubs,
 			Publisher:   publisher,
+			Client:      client,
 			Log:         logger.Slog(),
 		}
 		if github := webhookCfg.GitHub; github != nil && github.MergeStateForm {
@@ -1113,6 +1115,9 @@ func main() {
 			}
 			return time.Time{}
 		})}
+	if deliveryLease != nil {
+		registryOptions = append(registryOptions, store.WithSharedRenewalFailures(consumer))
+	}
 	registry := openStartStore(client, logger, grantName(edge), "interest registry", []string{bus.InterestBucket, bus.RoleClaimBucket}, cfg.NATSReplicas, func(conn *nats.Conn) (*store.Registry, error) {
 		return openExisting(awaitBuckets, func() (*store.Registry, error) {
 			return store.Open(starting, conn, registryOptions...)
@@ -1354,9 +1359,7 @@ func main() {
 		client.Connection().Close()
 		reports.leave(1)
 	}
-	durableCtx, durableCancel := context.WithTimeout(context.Background(), bus.RequestTimeout)
-	asked, unread := ensureClickHouseDurable(durableCtx, logger.Slog(), edge, cfg.HostListener, delivery.holdsConsumerGrant, client)
-	durableCancel()
+	asked, unread := ensureClickHouseDurable(context.Background(), logger.Slog(), edge, cfg.HostListener, delivery.holdsConsumerGrant, client)
 	if asked || unread {
 		client.HoldRetention()
 	}

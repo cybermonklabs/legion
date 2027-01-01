@@ -189,12 +189,12 @@ func TestOnlyADocumentReadFromItsElementsSaysWhichNodesAreInexact(t *testing.T) 
 	}
 }
 
-type twinDocuments struct {
+type TwinDocuments struct {
 	t               *testing.T
 	whole, skipping *crdt.Doc
 }
 
-func newTwinDocuments(t *testing.T, stored *crdt.Doc) twinDocuments {
+func NewTwinDocuments(t *testing.T, stored *crdt.Doc) TwinDocuments {
 	t.Helper()
 	update := crdt.EncodeStateAsUpdateV1(stored, nil)
 	twin := func() *crdt.Doc {
@@ -204,10 +204,10 @@ func newTwinDocuments(t *testing.T, stored *crdt.Doc) twinDocuments {
 		}
 		return doc
 	}
-	return twinDocuments{t: t, whole: twin(), skipping: twin()}
+	return TwinDocuments{t: t, whole: twin(), skipping: twin()}
 }
 
-func (d twinDocuments) write(name string, edit func(stored *Node) *Node) (want *Node, unchanged map[*Node]*crdt.YXmlElement) {
+func (d TwinDocuments) Write(name string, edit func(stored *Node) *Node) (want *Node, unchanged map[*Node]*crdt.YXmlElement) {
 	d.t.Helper()
 	wholeFragment, fragment := d.whole.GetXmlFragment("prosemirror"), d.skipping.GetXmlFragment("prosemirror")
 	before, err := ReadUnshared(fragment)
@@ -298,7 +298,7 @@ func TestAWriteSkipsWhatTheEditLeftAlone(t *testing.T) {
 				}
 				writeUpdate(t, doc, fragment, tree)
 			}
-			want, unchanged := newTwinDocuments(t, doc).write(test.name, func(stored *Node) *Node {
+			want, unchanged := NewTwinDocuments(t, doc).Write(test.name, func(stored *Node) *Node {
 				edited := cloneNode(stored)
 				EnsureBlockIDs(edited)
 				test.edit(edited)
@@ -354,11 +354,11 @@ func TestAWriteThatSkipsUnchangedBlocksStoresTheSameUpdate(t *testing.T) {
 				editor.breakIDs(before)
 			}
 			stored, _ := writeTree(t, before, crdt.WithClientID(1))
-			twins := newTwinDocuments(t, stored)
+			twins := NewTwinDocuments(t, stored)
 			for range 2 {
 				var kinds []string
 				edits++
-				want, unchanged := twins.write(fmt.Sprintf("%s, trial %d", source.name, trial), func(stored *Node) *Node {
+				want, unchanged := twins.Write(fmt.Sprintf("%s, trial %d", source.name, trial), func(stored *Node) *Node {
 					named := cloneNode(stored)
 					ensureBlockIDs(named, editor.mint)
 					var after *Node
@@ -410,10 +410,10 @@ func TestAWriteIntoAnInexactDocumentStoresTheSameUpdate(t *testing.T) {
 		}
 	}
 	for _, document := range documents {
-		twins := newTwinDocuments(t, document.doc)
+		twins := NewTwinDocuments(t, document.doc)
 		for _, position := range []string{"first", "last"} {
 			added := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Added " + position + "."}}}
-			want, _ := twins.write(document.name+", a block added "+position, func(stored *Node) *Node {
+			want, _ := twins.Write(document.name+", a block added "+position, func(stored *Node) *Node {
 				edited := cloneNode(stored)
 				if position == "first" {
 					edited.Children = slices.Insert(edited.Children, 0, added)

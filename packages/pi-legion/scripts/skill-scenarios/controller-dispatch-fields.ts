@@ -396,6 +396,7 @@ const SCOPED_BODY = [
       ["POST", "/api/v1/projects/{key}/results"],
       ["POST", "/api/v2/issues/{key}/results"],
       ["POST", "/api/v2/issues/{key}/results/dry-run"],
+      ["POST", "/api/v2/projects/{key}/spec-check-results"],
     ]),
     fields: exclusions(["verdict", "state or routing tags"]),
   },
@@ -675,7 +676,7 @@ const SCOPED_BODY = [
       ["POST", "/api/v2/session-moves/consume"],
     ]),
     fields: exclusions([
-      "generation person registration_proof sandbox_uid session_id",
+      "generation legacy_source_sandbox_uid person registration_proof sandbox_uid session_id",
       "session move identifiers, proof, timestamp and owner login",
     ]),
   },

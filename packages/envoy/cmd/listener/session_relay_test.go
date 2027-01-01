@@ -158,6 +158,10 @@ func startUnownedRelayRig(t *testing.T, rig *sessionConsumerRig, url string, edg
 	return &relayRig{sessionConsumerRig: rig, relays: relays, url: url}
 }
 
+func (r *relayRig) serve(known *session.KnownSessions) {
+	r.deps.known, r.deps.delivery.known, r.relays.cfg.known = known, known, known
+}
+
 func consumerRegistration(sessionID, epoch string, topics ...string) string {
 	body, err := json.Marshal(map[string]any{
 		"session_id":      sessionID,
@@ -264,6 +268,13 @@ func startSessionStandInOn(t *testing.T, conn *natsgo.Conn, sessionID string, an
 func (s *sessionStandIn) close() {
 	s.closed.Store(true)
 	s.conn.Close()
+}
+
+func (s *sessionStandIn) closeOnceSent(t *testing.T, seq uint64) {
+	t.Helper()
+	for s.receive(t, 1)[0].seq != seq {
+	}
+	s.close()
 }
 
 func (s *sessionStandIn) closedUnder(err error) bool {
@@ -412,11 +423,15 @@ func TestSessionConsumerAwaySessionReceivesEachMessageOnceOnReturn(t *testing.T)
 	awaitAcked(t, rig.consumers, sessionID, beforeSeq)
 
 	first.close()
+	unanswered := startSessionStandIn(t, rig.url, sessionID, nil)
 	var away []contracts.Envelope
+	var lastSeq uint64
 	for range 3 {
-		item, _ := rig.storeEvent(t, agent)
+		var item contracts.Envelope
+		item, lastSeq = rig.storeEvent(t, agent)
 		away = append(away, item)
 	}
+	unanswered.closeOnceSent(t, lastSeq)
 	awaitAckState(t, rig.consumers, sessionID, len(away), beforeSeq)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 
@@ -1331,10 +1346,10 @@ func testDelayedDirectSend(t *testing.T, withholdFirstCopy bool) {
 	client := relay.harness.client
 	ctx := testwait.Context(t)
 	lookup, cancel := context.WithTimeout(ctx, time.Second)
-	forgedAt, _, _ := client.DirectSendReceivedAt(lookup, sessionID, messageID, 1, "4a9e7c2e-677f-4244-ac4d-077c607e7ecf", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	forgedAt, _, lookupErr := client.DirectSendReceivedAt(lookup, sessionID, messageID, 1, "4a9e7c2e-677f-4244-ac4d-077c607e7ecf", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 	cancel()
-	if !forgedAt.IsZero() {
-		t.Fatal("forged receipt before the relay reached the session: the bus holds first handling for it")
+	if !forgedAt.IsZero() || !errors.Is(lookupErr, context.DeadlineExceeded) {
+		t.Fatalf("the bus answered a forged receipt, before the relay reached the session, with first handling at %v (%v), want none within the lookup's second", forgedAt, lookupErr)
 	}
 
 	fake.Set(resume)

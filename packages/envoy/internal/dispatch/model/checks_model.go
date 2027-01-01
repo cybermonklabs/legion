@@ -155,7 +155,8 @@ const (
 
 // ResultCommitStands is where one result's commit stands against what its check compared with:
 // CommitAtBasis with the basis it matched, CommitOtherCommit, or CommitUnknown with the reason
-// (ReasonRepositoryUnreadable, ReasonNoGitHubReader, ReasonReadFailed). It says nothing about the check's words,
+// (ReasonRepositoryUnreadable, ReasonNoGitHubReader, ReasonReadFailed). A commit that is the head of
+// an open and of a merged pull request matches the open one. It says nothing about the check's words,
 // which displaymodel.CheckResult.CheckWordsMoved answers on its own. Repo is the `owner/repo` of the linked
 // repository an other_commit or unknown answer is about: the one the result's commit is taken to
 // be of (displaymodel.CheckResult.CommitRepo), one the check's issue links a pull request in and does not

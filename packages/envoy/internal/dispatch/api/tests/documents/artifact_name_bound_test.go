@@ -42,20 +42,14 @@ func nameBoundTargets(issueKey, session string) []nameBoundTarget {
 	}
 }
 
-// A new artifact whose name is past maxNewArtifactKeyBytes - 3000 incompressible characters, which
-// main fails inside Postgres with a 500 because artifacts_ref_key_key cannot hold its key - or whose
-// name fits but gives a reference key `<owner>/<slug>` past it, by its own length or by the suffix
-// a taken slug adds, is 400 INVALID_ARTIFACT naming the bound in bytes, on every route that creates
-// one, and writes nothing. A name whose key is exactly the bound is stored, read back by its slug,
-// and takes a second version.
 func TestANewArtifactNamePastTheBoundIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "CORE", "Long artifact names", "Context paragraph.\n")
 	const session = "session-0123456789abcdef"
-	bound := fmt.Sprintf("past the %d bytes", core.MaxNewArtifactKeyBytesForTest)
-	refused := func(t *testing.T, what string, response *httptest.ResponseRecorder) {
+	refused := func(t *testing.T, what string, response *httptest.ResponseRecorder, limit int) {
 		t.Helper()
+		bound := fmt.Sprintf("past the %d bytes", limit)
 		if response.Code != http.StatusBadRequest || apitest.ResponseCode(t, response) != "INVALID_ARTIFACT" || !strings.Contains(response.Body.String(), bound) {
 			t.Fatalf("%s: status=%d body=%.400s, want 400 INVALID_ARTIFACT %q", what, response.Code, response.Body.String(), bound)
 		}
@@ -70,9 +64,10 @@ func TestANewArtifactNamePastTheBoundIsRefused(t *testing.T) {
 		t.Run(target.name, func(t *testing.T) {
 			atBound := apitest.RandomBlockID(t, core.MaxNewArtifactKeyBytesForTest-len(target.owner+"/"))
 			before := stored(t)
-			refused(t, "a name of 3000 characters", target.upload(t, handler, target.base, apitest.RandomBlockID(t, 3000)))
-			refused(t, "a name one byte past the bound", target.upload(t, handler, target.base, apitest.RandomBlockID(t, core.MaxNewArtifactKeyBytesForTest+1)))
-			refused(t, "a name whose key is one byte past the bound", target.upload(t, handler, target.base, atBound+"a"))
+			refused(t, "a name of 3000 characters", target.upload(t, handler, target.base, apitest.RandomBlockID(t, 3000)), core.MaxNewArtifactNameBytesForTest)
+			refused(t, "a name one byte past the bound", target.upload(t, handler, target.base, apitest.RandomBlockID(t, core.MaxNewArtifactNameBytesForTest+1)), core.MaxNewArtifactNameBytesForTest)
+			refused(t, "a name at its bound, whose key is past the key's", target.upload(t, handler, target.base, apitest.RandomBlockID(t, core.MaxNewArtifactNameBytesForTest)), core.MaxNewArtifactKeyBytesForTest)
+			refused(t, "a name whose key is one byte past the bound", target.upload(t, handler, target.base, atBound+"a"), core.MaxNewArtifactKeyBytesForTest)
 			apitest.AssertUnchanged(t, "a refused name", before, stored(t))
 
 			created := target.upload(t, handler, target.base, atBound)
@@ -100,16 +95,12 @@ func TestANewArtifactNamePastTheBoundIsRefused(t *testing.T) {
 			}
 
 			before = stored(t)
-			refused(t, "a name whose slug, suffixed, puts the key past the bound", target.upload(t, handler, target.base, atBound+"!"))
+			refused(t, "a name whose slug, suffixed, puts the key past the bound", target.upload(t, handler, target.base, atBound+"!"), core.MaxNewArtifactKeyBytesForTest)
 			apitest.AssertUnchanged(t, "a refused suffixed slug", before, stored(t))
 		})
 	}
 }
 
-// An artifact stored before the bound under a name and a reference key past it - 5000 characters,
-// which main stores, since Postgres compresses the repeated key into artifacts_ref_key_key - takes
-// writes as before: an upload under its name stores a new version, an edit stores another, and the
-// artifact reads.
 func TestAnArtifactStoredPastTheNameBoundTakesVersionsAndEdits(t *testing.T) {
 	t.Parallel()
 	_, handler, database := testserver.BrowserDocumentService(t)
@@ -126,8 +117,8 @@ func TestAnArtifactStoredPastTheNameBoundTakesVersionsAndEdits(t *testing.T) {
 	`, issue.Key, long+"-md", name).Scan(&id, &keyBytes); err != nil {
 		t.Fatalf("store an artifact past the bound: %v", err)
 	}
-	if keyBytes <= core.MaxNewArtifactKeyBytesForTest {
-		t.Fatalf("the stored reference key is %d bytes, want past the bound %d", keyBytes, core.MaxNewArtifactKeyBytesForTest)
+	if keyBytes <= core.MaxNewArtifactNameBytesForTest {
+		t.Fatalf("the stored reference key is %d bytes, want past the name's bound %d", keyBytes, core.MaxNewArtifactNameBytesForTest)
 	}
 	if _, err := database.Pool.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, authors)

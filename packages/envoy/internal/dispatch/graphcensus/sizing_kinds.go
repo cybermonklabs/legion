@@ -82,7 +82,7 @@ const movedParents = "block_parent_moved"
 //   - a delivery to a comment's mention, one delivered_to (outbox.deliveredGraph), and the same
 //     one tuple for each session or role the bus reached with a comment event
 //     (outbox.deliveredGraph) and for each fallback copy an older build's outbox published;
-//   - a version's blocks as refs.IndexBlocks states them: a block it inserts afresh, its node, its
+//   - a version's blocks as refs.PlanBlocks states them: a block it inserts afresh, its node, its
 //     state (its document states its visibility and its project), its in_document and its part_of;
 //     a block it restores, its state and its in_document, with at most the retraction and the
 //     assertion of a parent the restore moved; a block it drops, its state gone; a block whose
@@ -404,10 +404,10 @@ func storeKinds() []StoreKind {
 		Driver: "ask.edited events in the window: at most the ask's question and options values",
 		count:  `(select count(*) from sized_ask_events where type = 'ask.edited')`,
 	}, {
-		Name: "answer", MovedBy: movedWithAsks, Tuples: 6,
+		Name: "answer", MovedBy: movedWithAsks, Tuples: 7,
 		Driver: "ask.answered events in the window: the answer text, the options it selects, its author, as answered_by" +
-			" and as the decided_by that makes the answered ask a person's decision, and its time, and the ask's" +
-			" answer_state",
+			" and as the decided_by that makes the answered ask a person's decision, and its time, the ask's" +
+			" answer_state, and at most the answer_act that says who acted for the author or the retraction that ends one",
 		count: `(select count(*) from sized_ask_events where type = 'ask.answered')`,
 	}, {
 		Name: "ask_resolved", MovedBy: movedWithAsks, Tuples: 3,

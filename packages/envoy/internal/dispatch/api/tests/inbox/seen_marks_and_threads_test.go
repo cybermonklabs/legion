@@ -89,6 +89,30 @@ func (rig seenRig) agent(t *testing.T) seenRig {
 	return rig
 }
 
+func (rig seenRig) personalToken(t *testing.T) seenRig {
+	t.Helper()
+	token := testserver.PersonalTokenOwnedBy(t, rig.database, seenReader, model.ScopePerson)
+	apitest.SeedExec(t, rig.database, "list both projects on the reader's token", `update agent_tokens set projects = $1 where owner = $2`,
+		[]string{countsPublicProject, countsPrivateProject}, seenReader)
+	rig.asAgent = func(method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.BearerTokenRequest(t, rig.handler, method, path, token, body)
+	}
+	return rig
+}
+
+func (rig seenRig) sessionFile(t *testing.T, project string) string {
+	t.Helper()
+	var id string
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		insert into artifacts (session_id, slug, name, kind, created_by)
+		values ($1, $2::text || '-png', $2::text || '.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
+		returning id::text`, seenSessions[project], seenWords[project]).Scan(&id); err != nil {
+		t.Fatalf("store a file of %s: %v", seenSessions[project], err)
+	}
+	return id
+}
+
 func (rig seenRig) issue(t *testing.T, project string) string {
 	t.Helper()
 	return apitest.RequireCreatedIssue(t, apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues",
@@ -319,6 +343,122 @@ func TestADismissedPagePassesOverAnAgentConversationItsCallerCannotRead(t *testi
 	}
 }
 
+// TestADismissedPositionTellsNoHiddenDismissal asks for the dismissed threads after a time between a
+// readable dismissal and a later one. The later one makes the position good for a reader who sees it.
+// Once they do not, the answer is the refusal that a position above every dismissal gets.
+func TestADismissedPositionTellsNoHiddenDismissal(t *testing.T) {
+	t.Parallel()
+	rig := newSeenRig(t)
+	oldest, hidden := rig.direct(t, countsPublicProject), rig.direct(t, countsPrivateProject)
+	rig.dismiss(t, "a direct message to an agent", oldest)
+	between := testserver.DatabaseNow(t, rig.database.Pool).UTC().Format(time.RFC3339Nano)
+	rig.dismiss(t, "a direct message to an agent", hidden)
+	rig.makePrivate(t)
+	after := func(at string) *httptest.ResponseRecorder {
+		return rig.send(t, http.MethodGet, "/api/v2/me/threads?kind=agent&state=dismissed&after="+url.QueryEscape(at+","+hidden), nil)
+	}
+	if answer := after(between); answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), hidden) {
+		t.Errorf("a member of the project, after a time below the dismissal: %d %s, want 200 with %s", answer.Code, answer.Body.String(), hidden)
+	}
+	above := testserver.DatabaseNow(t, rig.database.Pool).UTC().Format(time.RFC3339Nano)
+	rig.revoke(t)
+	refused := after(above)
+	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "POSITION_INVALID") {
+		t.Fatalf("after a time above every dismissal: %d %s, want 400 POSITION_INVALID", refused.Code, refused.Body.String())
+	}
+	for _, difference := range apitest.AnswerDifferences(after(between), refused, strings.NewReplacer(above, between)) {
+		t.Errorf("off the list, after a time below the hidden dismissal: %s", difference)
+	}
+}
+
+// TestAnInboxWriteByFilterChangesNoConversationItsCallerCannotRead sends every write that names a
+// filter and no row, twice. The two projects hold the same conversations, so off the list the caller
+// changes as many as the second time, back on it, when the private project's are all that is left.
+func TestAnInboxWriteByFilterChangesNoConversationItsCallerCannotRead(t *testing.T) {
+	t.Parallel()
+	agents := map[string]any{"kind": []string{"agent"}}
+	v1 := func(path string) func(set map[string]any) (string, string, map[string]any) {
+		return func(set map[string]any) (string, string, map[string]any) {
+			maps.Copy(set, agents)
+			return http.MethodPost, "/api/v1/me/inbox/" + path, set
+		}
+	}
+	v2 := func(set map[string]any) (string, string, map[string]any) {
+		return http.MethodPatch, "/api/v2/me/marks", map[string]any{"filter": agents, "set": set}
+	}
+	for version, writes := range map[string][]struct {
+		name, through string
+		fields        map[string]any
+		request       func(set map[string]any) (method, path string, body map[string]any)
+	}{
+		"v1": {
+			{"read", "read_through", nil, v1("read")},
+			{"dismiss", "dismiss_through", nil, v1("dismiss")},
+			{"restore", "dismiss_through", map[string]any{"restore": true}, v1("dismiss")},
+		},
+		"v2": {
+			{"read", "read_through", nil, v2},
+			{"dismiss", "dismissed_through", nil, v2},
+			{"restore", "dismissed_through", map[string]any{"dismissed": false}, v2},
+		},
+	} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			rig := newSeenRig(t)
+			var hidden []string
+			for project := range seenSessions {
+				open, dismissed := rig.direct(t, project), rig.direct(t, project)
+				rig.dismiss(t, "a direct message to an agent", dismissed)
+				if project == countsPrivateProject {
+					hidden = []string{open, dismissed, rig.replyTo(t, open), rig.replyTo(t, dismissed)}
+				}
+			}
+			hiddenRows := func() string {
+				t.Helper()
+				var rows string
+				if err := rig.database.Pool.QueryRow(t.Context(), `
+					select coalesce(string_agg(mark, ' ' order by mark), '') from (
+						select d::text as mark from user_agent_thread_dismissed d where d.login = $1 and d.message_id = any($2::uuid[])
+						union all
+						select r::text from user_agent_reply_read r where r.login = $1 and r.reply_id = any($2::uuid[])
+					) marks`, seenReader, hidden).Scan(&rows); err != nil {
+					t.Fatalf("read the marks on the private project's conversations: %v", err)
+				}
+				return rows
+			}
+			rig.makePrivate(t)
+			for _, write := range writes {
+				send := func(who string) int {
+					t.Helper()
+					set := map[string]any{write.through: testserver.DatabaseNow(t, rig.database.Pool).UTC().Format(time.RFC3339Nano)}
+					maps.Copy(set, write.fields)
+					method, path, body := write.request(set)
+					answer := rig.send(t, method, path, body)
+					if answer.Code != http.StatusOK {
+						t.Fatalf("%s, %s: %d %s", who, write.name, answer.Code, answer.Body.String())
+					}
+					count := apitest.DecodeBody[struct{ Marked, Dismissed, Restored, Updated int }](t, answer)
+					return count.Marked + count.Dismissed + count.Restored + count.Updated
+				}
+				rig.revoke(t)
+				before := hiddenRows()
+				off := send("off the list")
+				if after := hiddenRows(); after != before {
+					t.Errorf("%s by a caller off the list changed the private project's marks from %q to %q", write.name, before, after)
+				}
+				testserver.SeedMember(t, rig.database, rig.deps, seenReader, "full", countsPrivateProject)
+				on := send("back on the list")
+				if off == 0 || on != off {
+					t.Errorf("%s changed %d conversations for the caller off the list and %d once back on it, want the same count above 0", write.name, off, on)
+				}
+				if after := hiddenRows(); after == before {
+					t.Errorf("%s by a member of the private project left its marks at %q", write.name, before)
+				}
+			}
+		})
+	}
+}
+
 func seenMark(kind, id string, fields map[string]any) map[string]any {
 	item := maps.Clone(fields)
 	item["kind"], item["id"] = kind, id
@@ -402,7 +542,8 @@ func TestTheMarksListLeavesOutEveryKindOfMarkOnWhatItsCallerCannotRead(t *testin
 
 // TestAnAgentMarkCountsNoReplyItsCallerCannotRead: the replies of a session whose conversation the
 // caller cannot read are in no count of theirs. The person's own pin of such a session stays, and
-// their agent for another project gets the session as one that nobody marked.
+// their agent for another project gets the session as one that nobody marked, and so does their
+// personal token once they are off the list.
 func TestAnAgentMarkCountsNoReplyItsCallerCannotRead(t *testing.T) {
 	t.Parallel()
 	rig := newSeenRig(t)
@@ -438,6 +579,8 @@ func TestAnAgentMarkCountsNoReplyItsCallerCannotRead(t *testing.T) {
 	}
 	require(rig, "while the reader reads both projects", map[string]int{public: 1, private: 1})
 	require(rig.agent(t), "their agent for "+countsPublicProject, map[string]int{public: 1})
+	token := rig.personalToken(t)
+	require(token, "their personal token while the reader reads both projects", map[string]int{public: 1, private: 1})
 	if pinned := rig.send(t, http.MethodPatch, "/api/v2/me/marks/agent/"+private, map[string]any{"pinned": true}); pinned.Code != http.StatusOK {
 		t.Fatalf("pin %s: %d %s", private, pinned.Code, pinned.Body.String())
 	}
@@ -448,6 +591,10 @@ func TestAnAgentMarkCountsNoReplyItsCallerCannotRead(t *testing.T) {
 	}
 	rig.revoke(t)
 	require(rig, "after the reader lost "+countsPrivateProject, map[string]int{public: 1, private: 0})
+	require(token, "their personal token after the reader lost "+countsPrivateProject, map[string]int{public: 1})
+	if one := apitest.DecodeBody[core.MarkV2ForTest](t, token.send(t, http.MethodGet, "/api/v2/me/marks/agent/"+private, nil)); one.Pinned == nil || *one.Pinned {
+		t.Errorf("their personal token reads the pin of %s after the reader lost %s: %+v", private, countsPrivateProject, one)
+	}
 	written := rig.send(t, http.MethodPut, "/api/v1/me/agents/"+private+"/state", map[string]any{"pinned": true})
 	if state := apitest.DecodeBody[core.UserAgentStateForTest](t, written); state.PinnedAt == nil || state.UnreadReplies != 0 {
 		t.Errorf("after the reader lost %s, v1's write of the state of %s answers %d %+v, want its pin and no unread reply",
@@ -492,7 +639,7 @@ func TestMarksAnswerAHiddenTargetAsAMissingOneAndWriteNothing(t *testing.T) {
 	rig := newSeenRig(t)
 	word := seenWords[countsPrivateProject]
 	public, private, document := rig.issue(t, countsPublicProject), rig.issue(t, countsPrivateProject), rig.document(t, countsPrivateProject)
-	direct := rig.direct(t, countsPrivateProject)
+	direct, file := rig.direct(t, countsPrivateProject), rig.sessionFile(t, countsPrivateProject)
 	reply := rig.replyTo(t, direct)
 	comment := rig.comments(t, "/api/v1/issues/"+private+"/comments", word, map[string]any{})
 	remark := rig.comments(t, "/api/v1/artifacts/"+document+"/comments", word, map[string]any{})
@@ -503,6 +650,7 @@ func TestMarksAnswerAHiddenTargetAsAMissingOneAndWriteNothing(t *testing.T) {
 		mark                  map[string]any
 	}{
 		"document":              {"document", document, uuid.NewString(), map[string]any{"read_version": 1}},
+		"file of an agent":      {"document", file, uuid.NewString(), map[string]any{"read_version": 1}},
 		"issue":                 {"issue", private, countsPublicProject + "-9999", map[string]any{"pinned": true}},
 		"direct message":        {"message", direct, uuid.NewString(), map[string]any{"dismissed": true, "newest_reply": reply, "unread_replies": []string{reply}}},
 		"comment on an issue":   {"thread", comment, uuid.NewString(), read},
@@ -605,4 +753,59 @@ func TestAnAgentMarkTakesNoReplyItsCallerCannotRead(t *testing.T) {
 			t.Errorf("%s of the hidden and the unknown session changed the reader's rows from %v to %v", name, before, after)
 		}
 	}
+}
+
+// TestNoOtherCredentialMarksASessionItCannotRead: a mark names what the person marked, so their token and
+// their agent write none on a session that they do not read, and learn nothing of it. The person's own
+// sign-in still does, for the session that their list keeps a pin of.
+func TestNoOtherCredentialMarksASessionItCannotRead(t *testing.T) {
+	t.Parallel()
+	rig := newSeenRig(t)
+	const unknown = "no-such-session"
+	public, private := seenSessions[countsPublicProject], seenSessions[countsPrivateProject]
+	rig.direct(t, countsPrivateProject)
+	pin := map[string]any{"pinned": true}
+	requests := map[string]func(rig seenRig, session string) *httptest.ResponseRecorder{
+		"PATCH one": func(rig seenRig, session string) *httptest.ResponseRecorder {
+			return rig.send(t, http.MethodPatch, "/api/v2/me/marks/agent/"+session, pin)
+		},
+		"PATCH many": func(rig seenRig, session string) *httptest.ResponseRecorder {
+			return rig.send(t, http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": []map[string]any{seenMark("agent", session, pin)}})
+		},
+		"PUT /api/v1/me/agents/{session_id}/state": func(rig seenRig, session string) *httptest.ResponseRecorder {
+			return rig.send(t, http.MethodPut, "/api/v1/me/agents/"+session+"/state", pin)
+		},
+	}
+	token := rig.personalToken(t)
+	requireWritten := func(rig seenRig, who string, sessions ...string) {
+		t.Helper()
+		for name, send := range requests {
+			for _, session := range sessions {
+				if answer := send(rig, session); answer.Code != http.StatusOK {
+					t.Errorf("%s, %s of %s: %d %s, want 200", who, name, session, answer.Code, answer.Body.String())
+				}
+			}
+		}
+	}
+	requireWritten(token, "while no project is private", public, private, unknown)
+	rig.makePrivate(t)
+	requireWritten(token, "the token of a member of the private project", public, private)
+	rig.revoke(t)
+	requireWritten(token, "the token of the person off the list", public)
+	before := rig.storedMarks(t)
+	for who, caller := range map[string]seenRig{"their token": token, "their agent": rig.agent(t)} {
+		for name, send := range requests {
+			refused, absent := send(caller, private), send(caller, unknown)
+			if absent.Code != http.StatusForbidden || !strings.Contains(absent.Body.String(), "SESSION_SCOPE") {
+				t.Errorf("%s, %s of a session nothing holds: %d %s, want 403 SESSION_SCOPE", who, name, absent.Code, absent.Body.String())
+			}
+			for _, difference := range apitest.AnswerDifferences(refused, absent, strings.NewReplacer(unknown, private)) {
+				t.Errorf("%s, %s of the hidden session: %s", who, name, difference)
+			}
+			if after := rig.storedMarks(t); !maps.Equal(after, before) {
+				t.Errorf("%s, %s of the hidden and the unknown session changed the person's rows from %v to %v", who, name, before, after)
+			}
+		}
+	}
+	requireWritten(rig, "the person off the list, at their own sign-in", private)
 }

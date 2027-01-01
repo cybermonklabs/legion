@@ -95,6 +95,11 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   It reads the rows again where it cannot follow a change: its drop or park, a clear it refused, an admission, and a write another store makes, which makes this tab's other stores of the document let go of their counts as it is asked for, and tells them, and other tabs on the `dispatch-pending-edits` broadcast channel, once every write then in flight for the document has settled (`src/pending-notices.ts`).
   A tab of an earlier build (v36.7.0, v37.0.0) tells no tab of its writes: while the last read held a row of its form, every tally reads the rows again, and a row such a tab adds to a document that held none is counted from the next admission.
 
+- The Yjs document that a page shows comes from `createProofDoc` (`src/proof-doc.ts`), which keeps Yjs from deleting a format mark that covers no text after a change from elsewhere.
+  The text of such a mark can be in the next update, and the page would send the deletion as its reader's edit.
+  The server leaves those marks alone too: a page that does so beside a server that does not puts a mark back onto one that the server has deleted, and stores nothing.
+  The copies in `src/parking.ts` and `src/pending-sync.ts` need no such care: Yjs tidies only a text that stood before the change, a copy that the page sends is loaded in one, and the others send nothing.
+
 - A page that waits for its document gives up a connection that brought no whole message for 30 seconds, and waits twice as long on each one after that, up to five minutes (`src/transport.ts`).
   What a page missed comes in one message, so the longest wait stays above the time that the server allows for one message (`peerWriteTimeout` in `packages/envoy/internal/dispatch/docs/write_queue.go`).
   The first wait stays short, because a connection that died without a close looks the same as a slow one.

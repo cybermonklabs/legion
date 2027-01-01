@@ -110,6 +110,12 @@ var (
 )
 
 var (
+	// ScopesWithoutApproval is a write of a credential request's state that names scopes and does
+	// not approve the request.
+	ScopesWithoutApproval = Condition{"scopes named by a state other than approved"}
+)
+
+var (
 	// CallerProvesNoService is a read only a service may make, from an authenticated caller whose
 	// credential its rule does not admit: GET /api/v2/covered-repositories, whose set holds the
 	// repositories of private projects. The route's caller rule (callerServiceAlone) decides it
@@ -136,7 +142,11 @@ var (
 	// SessionMoveRegistrationUnavailable is a first assignment whose Envoy owner cannot yet be confirmed.
 	SessionMoveRegistrationUnavailable = Condition{"Dispatch could not confirm the session's Envoy registration owner"}
 	// SessionMoveStale is a report or retry superseded by a more recent assignment.
-	SessionMoveStale = Condition{"the current assignment supersedes the report, reservation, or retry"}
+	SessionMoveStale                      = Condition{"the current assignment supersedes the report, reservation, or retry"}
+	SessionMoveLegacyWatchRequired        = Condition{"the caller is not the configured legacy move watch"}
+	SessionMoveLegacyRegistryUnavailable  = Condition{"Dispatch cannot confirm the stopped Envoy registration for a legacy move"}
+	SessionMoveLegacyRegistrationConflict = Condition{"the stopped registration is neither keyless and untagged nor keyed to the configured legacy account"}
+	SessionMoveLegacyBoxReserved          = Condition{"the session has a live box reservation"}
 )
 
 var (

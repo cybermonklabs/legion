@@ -1010,6 +1010,56 @@ class GoneTest(unittest.TestCase):
             items.gone(keys[5])
         self.assertEqual(len(client.reads), 7)
 
+    def test_prefetch_reads_one_item_at_a_time_when_the_client_has_a_pace(self):
+        class Client:
+            base = "https://example.invalid"
+
+            def __init__(self, pace):
+                self.pace, self.reads, self.active, self.most = pace, [], 0, 0
+                self.lock = threading.Lock()
+
+            def get(self, path):
+                with self.lock:
+                    self.reads.append(path)
+                    self.active += 1
+                    self.most = max(self.most, self.active)
+                threading.Event().wait(0.05)
+                with self.lock:
+                    self.active -= 1
+                return {"key": path.rsplit("/", 1)[1], "created_at": "2026-11-01T00:00:00Z"}
+
+        keys = [f"issue:ACME-{n}" for n in range(1, 7)]
+        for pace in (3.0, 0.0):
+            with self.subTest(pace=pace):
+                client = Client(pace)
+                ItemReads(client, Path(self.enterContext(tempfile.TemporaryDirectory()))).prefetch(keys)
+                if pace:
+                    self.assertEqual(client.most, 1)
+                    self.assertEqual(client.reads, [f"/api/v2/issues/{key.split(':')[1]}" for key in keys])
+                else:
+                    self.assertGreater(client.most, 1)
+
+
+class ReadPaceTest(unittest.TestCase):
+    def test_read_pace_reaches_the_client_of_gate_and_outcome(self):
+        made = []
+
+        def client(**options):
+            made.append(options.get("pace"))
+            raise RuntimeError("no Dispatch in this test")
+
+        paths = [str(Path(self.enterContext(tempfile.TemporaryDirectory())) / name) for name in "abcd"]
+        commands = (["outcome", "--later-full", paths[0], "--later-keywords", paths[1], "--model-under-test", "none"],
+                    ["gate", "--dry-run", "--issue", CHANGE, "--record-issue", DRY_ISSUE, "--commit", "a" * 40,
+                     "--aim", "short", "--main-full", paths[0], "--main-keywords", paths[1], "--change-full", paths[2],
+                     "--change-keywords", paths[3], "--no-mark", "a test", "--model-under-test", "none"])
+        with patch("score_set.ReadOnlyDispatch", client), redirect_stderr(io.StringIO()):
+            for command in commands:
+                with self.subTest(command=command[0]):
+                    made.clear()
+                    self.assertEqual(main([*command, "--read-pace", "3"]), 1)
+                    self.assertEqual(made[:1], [3.0])
+
 
 if __name__ == "__main__":
     unittest.main()

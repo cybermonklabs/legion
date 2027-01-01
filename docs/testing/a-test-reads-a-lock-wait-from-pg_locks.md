@@ -18,7 +18,8 @@ The other `storetest` helpers that read a lock wait name their backends too:
 
 - `storetest.WaitForQueuedBehindBackend` waits until one backend queues behind a lock that another backend holds, such as a request held in its read phase; `storetest.QueuedBehindBackend` reads that once.
 
-- `storetest.LockWaitersFrom` counts the backends queued behind the test's lock whose `application_name` is one it is given, such as a `storetest.Planned` pool's `storetest.PlannedApplication`.
+- `storetest.LockWaitersFrom` counts the backends queued behind the test's lock whose `application_name` is one it is given, such as a `storetest.Planned` pool's `storetest.PlannedApplication`, or starts with one of them and a `/`, as the separate pools of a store opened under that name do (`<name>/dispatch-leases`).
+  `storetest.SessionsBehind` and `storetest.WaitForSessionBehind` match a name the same way.
 
 - `storetest.HoldsTransactionID` reports whether one backend holds a transaction id.
 

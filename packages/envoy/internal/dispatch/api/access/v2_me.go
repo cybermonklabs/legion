@@ -33,6 +33,7 @@ type MeV2 struct {
 	MemberKind     *string  `json:"member_kind" enum:"full,restricted"`
 	SignInRequired bool     `json:"sign_in_required"`
 	Admin          bool     `json:"admin"`
+	Origins        []string `json:"origins,omitempty" description:"The origins this Dispatch answers at and reads dashboard links of, as GET /auth/whoami names them: the canonical origin (DISPATCH_SERVER_URL), then each served address (DISPATCH_SERVED_ORIGINS) and each former address (DISPATCH_FORMER_ORIGINS). Absent where the server is configured with neither list. A link at any of these origins names the item its path names."`
 }
 
 func (s *Server) GetMeV2(w http.ResponseWriter, r *http.Request) {
@@ -48,6 +49,7 @@ func (s *Server) GetMeV2(w http.ResponseWriter, r *http.Request) {
 	me := MeOf(r, actor, human)
 	me.MemberKind = core.MemberKindOf(viewer, resolved)
 	me.Admin = s.AdminReaches(r, viewer, "")
+	me.Origins = s.Deps.WhoamiOrigins
 	core.WriteJSON(w, http.StatusOK, me)
 }
 

@@ -59,6 +59,7 @@ type sessionDeliveryOutcome struct {
 	answer        *listenerwire.DeliveryAnswer
 	epoch         string
 	consumerStart uint64
+	consumerMade  time.Time
 	ackFloor      uint64
 	heard         uint64
 	streamFirst   uint64
@@ -73,6 +74,7 @@ type sessionDeliveryOutcome struct {
 	creating   bool
 	made       bool
 	wasStopped bool
+	pastEnd    bool
 	warnings   []string
 }
 
@@ -568,7 +570,8 @@ const (
 // first message the stream holds for the session (bus.SessionConsumers.Ensure). The start this
 // passes is a caller's start to that call, so a create lowers it to the floor the session's
 // resume record holds plus one when that is lower and that resume record names the stream's
-// identity, and clamps a start past the sequence after the stream's last to the stream's first
+// identity, or without such a record to the oldest stored message that the session is owed, and
+// clamps a start past the sequence after the stream's last to the stream's first
 // sequence, so a start an earlier build or a restored stream left on the session's entry past
 // the stream's end creates no consumer past it.
 //
@@ -726,25 +729,27 @@ func versionPart(version string, i int) (int, bool) {
 // this stream. Without that record, a session whose stored row was stopped starts at the stream's
 // first sequence (bus.SessionConsumers.EnsureAfterStop). Otherwise it starts at the first message
 // the stream holds on one of the session's own subjects, or at the stream's end if it holds none
-// (bus.SessionConsumers.Ensure).
+// (bus.SessionConsumers.Ensure). Without that record, each of these starts, a resume point's
+// included, is lowered to the oldest stored message that the session is owed
+// (bus.SessionConsumers.SetOwed).
 // A resume point of the stream's identity whose seq is above the stream's last sequence is
 // answered gap: true wherever its consumer starts - clamped to the stream's first sequence
 // (bus.SessionConsumerStart.Clamped), lowered to the resume record's floor, or where the consumer
-// the call found stands: the stream's sequences went back under that point, so messages stored
-// after it may be gone. That last sequence is the one the read that gave the stream's identity
-// holds, and a seq above it is held to a later read begun after that one - create's own reads
-// again, for a start it clamped (bus.SessionConsumers.create), and otherwise one read made once
-// the consumer call returns, or, for a create sent on its own goroutine, once its start is fixed
-// and before it is sent (resumeGap) - so the answer reads the gap only when the seq is above that
-// read's last sequence too or that read names another identity. A later read that fails refuses
-// the registration. A seq at or below the stream's last sequence costs no later read and reads no
-// gap of its own.
+// the call found stands - once the stream is known to have lost messages: its sequences went back
+// under that point, so messages stored after it may be gone. An end of a stream of several copies
+// can be an old one, so the seq is judged as a consumer's position is, from reads made after the
+// consumer call returns, or, for a create sent on its own goroutine, after its start is fixed and
+// before it is sent (resumeGap, bus.SessionConsumers.LostClientPosition). While nothing tells an old
+// end from a loss, the answer reads no gap, and the start that a loss brings about tells it: a later
+// registration's, or the relay's (sessionRelays.relayNATS). Such a read that fails refuses the
+// registration. A seq at or below the stream's last sequence costs no later read and reads no gap of
+// its own.
 // A resume point with a non-empty stream_id other than the stream's is answered gap: true wherever
 // its consumer starts: its seq counts another stream's messages. A consumer created below the
 // stream's first sequence is answered gap: true too (bus.SessionConsumerStart.Gap): what it would
 // have delivered from that start has aged out of the stream or been discarded. A consumer the call
 // found keeps its own position, and its answer reads a gap only for a resume point of another
-// stream or one past the stream's end.
+// stream or one that the stream lost.
 // The filter is the topics the registration is about to store, so a message published on a newly
 // followed topic once the registration is answered is the consumer's to deliver. It is a plan and
 // not a row the bucket holds, so something judges it against the bucket afterwards every time:
@@ -860,7 +865,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 			startSeq++
 		}
 		point := session.ToldResumePoint{StreamID: streamID, Seq: *resume.Seq}
-		if relays.frontGap(body.SessionID, streamID, *resume.Seq, firstSeq, confirmedGap(body)) && !relays.frontTold(body, point, told) {
+		if relays.frontGap(body.SessionID, streamID, *resume.Seq, firstSeq, confirmedGap(body)) && !relays.frontTold(body, point, firstSeq, told) {
 			toldResume = &point
 		}
 	}
@@ -926,6 +931,9 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		outcome := m.consumerAnswer(body.SessionID, streamID, epoch, start, gap, false, toldResume)
 		if !start.Created {
 			outcome.floor = relayConsumerFloor{streamID: streamID, created: start.CreatedAt, ackFloor: start.AckFloor, delivered: start.PriorDelivered}
+			if outcome.pastEnd = max(startSeq, start.AckFloor+1, start.PriorDelivered+1) > lastSeq+1; outcome.pastEnd {
+				m.consumers.DoubtEnd(ctx, body.SessionID, start)
+			}
 		}
 		if kept.start > 0 {
 			outcome.warnings = append(outcome.warnings, kept.warning(body.SessionID))
@@ -952,15 +960,12 @@ func (m *sessionDelivery) resumeGap(ctx context.Context, sessionID string, resum
 	if resume == nil || resume.Seq == nil || resume.StreamID != streamID || *resume.Seq <= lastSeq {
 		return false, nil
 	}
-	var newerID string
-	var newerLastSeq uint64
-	if err := m.retryLeaderless(ctx, sessionID, func() (err error) {
-		newerID, newerLastSeq, err = m.consumers.StreamIDAndLastSequence(ctx)
+	var lost bool
+	err := m.retryLeaderless(ctx, sessionID, func() (err error) {
+		lost, err = m.consumers.LostClientPosition(ctx, sessionID, streamID, *resume.Seq)
 		return err
-	}); err != nil {
-		return false, err
-	}
-	return newerID != streamID || *resume.Seq > newerLastSeq, nil
+	})
+	return lost, err
 }
 
 func (m *sessionDelivery) consumerAnswer(sessionID, streamID, epoch string, start bus.SessionConsumerStart, gap, creating bool, toldResume *session.ToldResumePoint) sessionDeliveryOutcome {
@@ -974,6 +979,7 @@ func (m *sessionDelivery) consumerAnswer(sessionID, streamID, epoch string, star
 		},
 		epoch:         epoch,
 		consumerStart: start.StartSeq,
+		consumerMade:  start.CreatedAt,
 		ackFloor:      start.AckFloor,
 		heard:         m.mark(),
 		creating:      creating,
@@ -1308,6 +1314,9 @@ func (m *sessionDelivery) refused(sessionID string, err error) *deliveryRefusal 
 		line = "session consumer naming has not read the cutover marker on this connection; the registration is refused"
 		refusal = "no read of the cutover marker " + consumernames.SentinelKey + " of the selection bucket " + consumernames.SessionBucket +
 			" on this listener's NATS connection since it last connected has said the cutover left the store unconverted, so " + sessionID + " gets no consumer until one does"
+	case errors.Is(err, bus.ErrOldStreamEnd):
+		refusal = "NATS names an end of the stream before the position of " + sessionID +
+			", so it gets no consumer until it is known whether the stream lost messages: register again"
 	case errors.Is(err, consumernames.ErrMalformedRecord):
 		level, line = slog.LevelError, selectionRefused
 		refusal = "the key " + sessionID + " of the selection bucket " + consumernames.SessionBucket +

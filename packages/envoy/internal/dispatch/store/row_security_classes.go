@@ -209,6 +209,11 @@ type RowSecurityParent struct {
 // repeatable read writer could miss the start, and none may insert into a table with this field. An update leaves such a
 // row to the fill as well (leftToFill).
 //
+// UpdatesLeaveUnfilled keeps an update from stamping a row without keys while the table's fill has not begun, for a table
+// of which one write of the server changes many rows. A change of a column that the stamp reads stamps the row even then.
+// The fill reaches the row as it does under LeavesUnfilled, so no repeatable read writer may update such a table. From the
+// fill's beginning on each update stamps the row, because it can bring the row to a page that the fill has passed.
+//
 // Upserted is the primary key, and the only unique key, of a table whose stored rows the server writes with an insert
 // that turns into an update. PostgreSQL stamps the new row before it finds the stored one, so the stamp takes the keys
 // of the stored row (storedKeysSQL).
@@ -290,6 +295,7 @@ type RowSecurityTable struct {
 	StoredAgain                     bool
 	ConversationFileLock            bool
 	LeavesUnfilled                  bool
+	UpdatesLeaveUnfilled            bool
 	Upserted                        []string
 	JudgedTriggers                  map[string]string
 	GenericPlanStamp                bool
@@ -862,9 +868,9 @@ var RowSecurityClasses = RowSecurityList{
 	"doc_room_state":                 {Class: RowSecurityOwned, OwnerKey: "owner_key", Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"doc_snapshots":                  {Class: RowSecurityOwned, Parents: from{copiedRowOf(documentOf("artifact_id"))}, Unkeyed: true},
 	"doc_updates":                    {Class: RowSecurityOwned, Parents: from{copiedRowOf(documentOf("artifact_id"))}, Unkeyed: true},
-	"document_block_texts":           {Class: RowSecurityOwned, Parents: from{copiedRowOf(requiredRowOf("artifact_versions", `p.artifact_id = t.artifact_id and p.number = t.version`, "true"))}, Unkeyed: true},
+	"document_block_texts":           {Class: RowSecurityOwned, Parents: from{copiedRowOf(requiredRowOf("artifact_versions", `p.artifact_id = t.artifact_id and p.number = t.version`, "true"))}, Unkeyed: true, UpdatesLeaveUnfilled: true},
 	"document_block_versions":        {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true, MeetsInOneRow: "a document has one row"},
-	"document_blocks":                {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true, KeyOrder: []string{"artifact_id", "block_id"}, OrdersRestamp: true},
+	"document_blocks":                {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true, UpdatesLeaveUnfilled: true, KeyOrder: []string{"artifact_id", "block_id"}, OrdersRestamp: true},
 	"document_edit_notices":          {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"document_indexed_versions":      {Class: RowSecurityOwned, Parents: from{copiedRowOf(requiredRowOf("artifact_versions", `p.artifact_id = t.artifact_id and p.number = t.version`, "true"))}, Unkeyed: true},
 	"document_search":                {Class: RowSecurityOwned, Parents: from{lateOf(documentOf("artifact_id"))}, Unkeyed: true},
@@ -998,7 +1004,7 @@ var RowSecurityClasses = RowSecurityList{
 	"event_recipients":                     {Class: RowSecurityServer, Holds: "the sessions and the roles that an event goes to. No request reads or writes it yet: the first one that does needs the keys of the event and of the addressee here, a trigger and a policy"},
 	"event_recipients_catch_up":            {Class: RowSecurityServer, Holds: "the last event that the pass over older events has read. No request reads or writes it yet"},
 	"event_recipients_written":             {Class: RowSecurityServer, Holds: "each event whose write stored its recipients. No request reads or writes it yet: the first one that does needs the keys of the event here, a trigger and a policy"},
-	"github_read_attempts":                 {Class: RowSecurityServer, Holds: "a read of a repository, with the error that quotes it", Requests: true},
+	"github_read_attempts":                 {Class: RowSecurityServer, Holds: "a read of a repository, with the kind of its failure", Requests: true},
 	"github_read_claims":                   {Class: RowSecurityServer, Holds: "a repository", Requests: true},
 	"github_reader_proofs":                 {Class: RowSecurityServer, Holds: "a repository and a person", Requests: true},
 	"github_repository_generations":        {Class: RowSecurityServer, Holds: "a repository", Requests: true},

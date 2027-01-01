@@ -32,6 +32,7 @@ const (
 	searchStepEmbed           = "embed"
 	SearchStepEmbedWait       = "embed_wait"
 	searchStepBM25Read        = "bm25_read"
+	searchStepWordsRead       = "words_read"
 	searchStepStatement       = "statement"
 	searchStepCount           = "statement_count"
 	searchStepRound1          = "statement_round_1"
@@ -295,14 +296,14 @@ func (t *SearchTrace) startStatement(name string) {
 	}
 }
 
-func (t *SearchTrace) startBM25() searchStepClock {
+func (t *SearchTrace) startRead(name string) searchStepClock {
 	if t == nil {
 		return searchStepClock{}
 	}
-	return t.start(searchStepBM25Read)
+	return t.start(name)
 }
 
-func (c searchStepClock) finishBM25(ctx context.Context, err error, path string) {
+func (c searchStepClock) finishRead(ctx context.Context, err error, path string) {
 	if c.trace == nil {
 		return
 	}
@@ -344,8 +345,18 @@ func (t *SearchTrace) embedCalls() *embed.CallLog {
 }
 
 func (t *SearchTrace) noteEmbedding(us int64, reason string) {
-	if t != nil {
-		t.embedUS, t.fallback = &us, reason
+	if t == nil {
+		return
+	}
+	t.embedUS = &us
+	if t.fallback != SearchFallbackMeaningTimeout {
+		t.fallback = reason
+	}
+}
+
+func (t *SearchTrace) noteUncollectedEmbedding(us int64, reason string) {
+	if t != nil && t.fallback == "" {
+		t.noteEmbedding(us, reason)
 	}
 }
 
@@ -469,7 +480,7 @@ func (t *SearchTrace) fail(ctx context.Context, err error) {
 
 func searchOutcome(ctx context.Context, err error) string {
 	switch {
-	case err == nil, errors.As(err, new(*searchProjectShown)):
+	case err == nil:
 		return SearchOutcomeOK
 	case errors.Is(err, ErrSearchDeadlinePassed), errors.Is(SearchFailed(ctx, err), ErrSearchTimedOut):
 		return SearchOutcomeTimedOut

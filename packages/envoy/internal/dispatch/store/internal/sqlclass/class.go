@@ -71,7 +71,10 @@ var bookkeepingTables = [...]string{
 func BookkeepingTables() [len(bookkeepingTables)]string { return bookkeepingTables }
 
 // IsBookkeepingTable reports whether name, a table of the schema public, is one of BookkeepingTables.
-func IsBookkeepingTable(name string) bool { return slices.Contains(bookkeepingTables[:], name) }
+func IsBookkeepingTable(name string) bool {
+	tables := BookkeepingTables()
+	return slices.Contains(tables[:], name)
+}
 
 // Result is what Inspect reads from a text. SelectInto is a SELECT ... INTO, which creates a table
 // in SQL and assigns a variable in PL/pgSQL: Class leaves it out, since the text does not say which

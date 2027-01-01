@@ -12,8 +12,8 @@ import type {
   CreateAgentTokenInput,
   CreatedAgentToken,
 } from "@legion/contracts/dispatch-api-v2";
+import { everyRow } from "@legion/contracts/whole-list";
 
-import { everyRow } from "../web/src/api/every-row";
 import * as scopeChoices from "../web/src/features/settings/dispatch-scope-choices";
 import { inlineWarningText } from "../web/src/theme/classes";
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue, userHeaders } from "./api";
@@ -475,12 +475,16 @@ async function revokeAsAlice(id: string): Promise<void> {
 
 async function aliceTokens(): Promise<AgentToken[]> {
   const headers = await userHeaders("alice");
-  return everyRow(async (offset) => {
-    const page = new URL(`/api/v2/me/agent-tokens?limit=200&offset=${offset}`, baseUrl);
-    const response = await fetch(page, { headers });
-    expect(response.status, "GET /api/v2/me/agent-tokens").toBe(200);
-    return (await response.json()) as { items: AgentToken[]; total: number };
-  });
+  return everyRow(
+    async ({ limit, offset }) => {
+      const page = new URL(`/api/v2/me/agent-tokens?limit=${limit}&offset=${offset}`, baseUrl);
+      const response = await fetch(page, { headers });
+      expect(response.status, "GET /api/v2/me/agent-tokens").toBe(200);
+      return (await response.json()) as { items: AgentToken[]; total: number };
+    },
+    (token) => token.id,
+    "This list kept changing while it was read. Try again."
+  );
 }
 
 function drawnLinesOf(element: Locator): Promise<number> {
@@ -1847,47 +1851,68 @@ test("at 390 px with a coarse pointer each expiry choice of the New token dialog
   }
 });
 
-test("at 1280 px with a coarse pointer no press area of the New token dialog's expiry choices and date covers another", async ({
-  browser,
-}) => {
-  const alice = await asUser(browser, "alice", {
-    hasTouch: true,
-    viewport: { height: 900, width: 1280 },
-  });
-  try {
-    const page = await alice.newPage();
-    await page.goto("/settings");
-    const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
-    expect(coarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
-    const dialog = await openNewToken(page);
-    await dialog.getByText("A date…", { exact: true }).tap();
-    const date = dialog.getByLabel("Expiry date", { exact: true });
-    await expect(date).toBeVisible();
-    const areas: { name: string; area: Edges }[] = [];
-    for (const name of EXPIRY_NAMES) {
-      areas.push({ area: await pressArea(dialog.getByRole("radio", { exact: true, name })), name });
-    }
-    areas.push({ area: await pressArea(date), name: "Expiry date" });
-    for (const { name, area } of areas) {
-      expect(
-        area.bottom - area.top,
-        `${name}: the height of its press area`
-      ).toBeGreaterThanOrEqual(44);
-    }
-    for (const [index, one] of areas.entries()) {
-      for (const other of areas.slice(index + 1)) {
-        const covered =
-          one.area.left < other.area.right &&
-          other.area.left < one.area.right &&
-          one.area.top < other.area.bottom &&
-          other.area.top < one.area.bottom;
-        expect(covered, `${one.name} and ${other.name} cover each other`).toBe(false);
+for (const { height, width } of [
+  { height: 844, width: 390 },
+  { height: 1024, width: 768 },
+  { height: 900, width: 1280 },
+  { height: 900, width: 1440 },
+]) {
+  test(`at ${width} px with a coarse pointer no press area of the New token dialog's expiry choices and date covers another, and a tap in the date's area reaches the date`, async ({
+    browser,
+  }) => {
+    const alice = await asUser(browser, "alice", { hasTouch: true, viewport: { height, width } });
+    try {
+      const page = await alice.newPage();
+      await page.goto("/settings");
+      const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
+      expect(coarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+      const dialog = await openNewToken(page);
+      await dialog.getByText("A date…", { exact: true }).tap();
+      const date = dialog.getByLabel("Expiry date", { exact: true });
+      await expect(date).toBeVisible();
+      const areas: { name: string; area: Edges }[] = [];
+      for (const name of EXPIRY_NAMES) {
+        areas.push({
+          area: await pressArea(dialog.getByRole("radio", { exact: true, name })),
+          name,
+        });
       }
+      areas.push({ area: await pressArea(date), name: "Expiry date" });
+      for (const { name, area } of areas) {
+        expect(
+          area.bottom - area.top,
+          `${name}: the height of its press area`
+        ).toBeGreaterThanOrEqual(44);
+      }
+      for (const [index, one] of areas.entries()) {
+        for (const other of areas.slice(index + 1)) {
+          const covered =
+            one.area.left < other.area.right &&
+            other.area.left < one.area.right &&
+            one.area.top < other.area.bottom &&
+            other.area.top < one.area.bottom;
+          expect(covered, `${one.name} and ${other.name} cover each other`).toBe(false);
+        }
+      }
+      for (const up of [21.5, 20, 18, 16, 0, -20]) {
+        for (const across of [-20, 0, 20]) {
+          await dialog.getByLabel("Label", { exact: true }).focus();
+          await date.evaluate((input) => input.scrollIntoView({ block: "center" }));
+          const box = await date.boundingBox();
+          if (box === null) throw new Error("UNKNOWN: the Expiry date field is not drawn");
+          await page.touchscreen.tap(box.x + box.width / 2 + across, box.y + box.height / 2 - up);
+          const tap = `a tap ${up} px above and ${across} px beside the middle of the date`;
+          await expect(dialog.getByRole("radio", { checked: true }), tap).toHaveAccessibleName(
+            "A date…"
+          );
+          await expect(date, tap).toBeFocused();
+        }
+      }
+    } finally {
+      await alice.close();
     }
-  } finally {
-    await alice.close();
-  }
-});
+  });
+}
 
 type ChoicesEnd = "come" | "cannot load";
 

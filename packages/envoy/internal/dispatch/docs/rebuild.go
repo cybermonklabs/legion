@@ -123,7 +123,6 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		}
 		var tree, stored *pmdoc.Node
 		var err error
-		stagedLinks := 0
 		switch made.from {
 		case FromStoredUpdates:
 			tree = text.held.tree
@@ -145,9 +144,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			if latestErr == nil {
 				stored = latestTree
 			}
-			var read pmdoc.WrittenReadBack
-			tree, _, read, err = parseUploadWith(pmdoc.ParseWrittenOver, stored, *markdown)
-			stagedLinks = read.DroppedImageLinks
+			tree, _, _, err = parseUploadWith(pmdoc.ParseWrittenOver, stored, *markdown)
 		}
 		if err != nil {
 			return rebuiltDocument{}, err
@@ -182,7 +179,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		if err != nil {
 			return rebuiltDocument{}, err
 		}
-		tree, made.rendered.stagedLinks = made.rendered.tree, stagedLinks
+		tree = made.rendered.tree
 		if markdown != nil {
 			checks := checkBlockNodes(tree)
 			introduced := introducedCIChecks(checks, stored)
@@ -229,7 +226,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, s.askCatchUpOn(artifactID, err, ErrDocumentLive)
 	}
-	s.logDroppedImageLinks(artifactID, rebuilt.rendered)
+	s.logDroppedImageLinks(artifactID, rebuilt.rendered.droppedLinks)
 	report.Source = rebuilt.from
 	report.SourceVersion = latest.Number
 	report.ValidationError = validationErr.Error()
@@ -252,7 +249,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	clients, refused, waiting := len(rebuilt.text.clients), rebuilt.text.refused, rebuilt.text.waiting
 	ledger.onceCommitted(func() { s.logRebuild(artifactID, report, clients, refused, waiting) })
 	if markdown == nil || latest.holds(canonical) {
-		if err := s.refreshAnchors(ctx, tx, artifactID, tree, actor, ""); err != nil {
+		if err := s.endWithoutVersion(ctx, tx, artifactID, tree, actor, false); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
 		return report, VersionResult{Version: latest.Version}, nil
