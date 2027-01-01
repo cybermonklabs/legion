@@ -88,7 +88,7 @@ mb_main_test_env() {
 	fi
 	go_env=$(mktemp "$RUNNER_TEMP/mb-go-env.XXXXXX")
 	go_path=$(mktemp "$RUNNER_TEMP/mb-go-path.XXXXXX")
-	GITHUB_WORKSPACE=$PWD GITHUB_ENV=$go_env GITHUB_PATH=$go_path bash "$helper"
+	GITHUB_ENV=$go_env GITHUB_PATH=$go_path bash "$helper"
 	goroot=$(sed -n 's/^GOROOT=//p' "$go_env")
 	output_base=$(bazel info output_base)
 	if [[ $goroot != "$output_base"/external/* ]]; then
