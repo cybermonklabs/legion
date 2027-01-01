@@ -35,6 +35,7 @@ const (
 	scratchRepo      = "cybermonklabs/merge-queue-spike"
 	apiHost          = "api.github.com"
 	otherHost        = "other.example"
+	gitHost          = "github.com"
 	closerHost       = "closer.example"
 	directToken      = "ghs_direct_read_token"
 	placeholderToken = "ghs_airlock_placeholder"
@@ -125,6 +126,7 @@ func newRigWith(t *testing.T, o rigOptions) *rig {
 	routes := map[string]string{
 		apiHost + ":443":    githubServer.Listener.Addr().String(),
 		otherHost + ":443":  echo,
+		gitHost + ":443":    echo,
 		apiHost + ":80":     echo,
 		closerHost + ":443": closer.addr,
 	}
@@ -1121,6 +1123,7 @@ func TestOtherHostsAndPortsAreTunnelsOfBytes(t *testing.T) {
 	}{
 		{"another host", otherHost + ":443", ""},
 		{"another host through the airlock", otherHost + ":443", wantProxyAuthorization},
+		{"the conflict worker's Git through the airlock", gitHost + ":443", wantProxyAuthorization},
 		{"the API host on another port", apiHost + ":80", ""},
 	} {
 		conn, reader, resp := connectRaw(t, r.proxyURL.Host, c.target, c.authorization)
@@ -1138,8 +1141,14 @@ func TestOtherHostsAndPortsAreTunnelsOfBytes(t *testing.T) {
 		_ = conn.Close()
 	}
 	connects := r.airlock.connectsSeen()
-	if len(connects) != 1 || connects[0].target != otherHost+":443" || !slices.Equal(connects[0].authorization, []string{wantProxyAuthorization}) {
-		t.Fatalf("the stand-in airlock received %+v, want the one CONNECT to %s with %q", connects, otherHost+":443", wantProxyAuthorization)
+	want := []string{otherHost + ":443", gitHost + ":443"}
+	if len(connects) != len(want) {
+		t.Fatalf("the stand-in airlock received %+v, want one CONNECT to each of %v with %q", connects, want, wantProxyAuthorization)
+	}
+	for i, c := range connects {
+		if c.target != want[i] || !slices.Equal(c.authorization, []string{wantProxyAuthorization}) {
+			t.Fatalf("the stand-in airlock received %+v, want one CONNECT to each of %v with %q", connects, want, wantProxyAuthorization)
+		}
 	}
 	entries := r.log(t)
 	if armedLines := eventLines(entries, eventArmed); len(armedLines) != 2 {
@@ -1228,7 +1237,7 @@ func TestAProxyRefusesADirectTunnelIntoItsOwnPod(t *testing.T) {
 		refused = append(refused, net.JoinHostPort(own, port))
 		reached = append(reached, net.JoinHostPort(own, port))
 	} else {
-		t.Log("this host has no address but loopback and link-local ones, so no tunnel to a network address of the pod is tried here; TestTheOwnPodCheckRefusesEachAddressOfThePodAlone checks those")
+		t.Log("this host has no address but loopback and link-local ones, so no tunnel to a network address of the pod is tried here; TestTheOwnPodCheckRefusesEachAddressOfThePodAndEachLinkLocalOne checks those")
 	}
 	refusing := start(nil)
 	for _, target := range refused {
@@ -1255,7 +1264,7 @@ func TestAProxyRefusesADirectTunnelIntoItsOwnPod(t *testing.T) {
 	}
 }
 
-func TestTheOwnPodCheckRefusesEachAddressOfThePodAlone(t *testing.T) {
+func TestTheOwnPodCheckRefusesEachAddressOfThePodAndEachLinkLocalOne(t *testing.T) {
 	t.Parallel()
 	check := refuseOwnPod(func() ([]net.Addr, error) {
 		return []net.Addr{
@@ -1268,6 +1277,11 @@ func TestTheOwnPodCheckRefusesEachAddressOfThePodAlone(t *testing.T) {
 	for _, address := range []string{"10.8.3.17:8889", "[::ffff:10.8.3.17]:8889", "[fd00:8::17]:8889", "100.64.9.2:8889", "127.0.0.1:8889", "127.9.9.9:443", "[::1]:8889", "0.0.0.0:8889", "[::]:8889"} {
 		if err := check("tcp", address, nil); err == nil {
 			t.Errorf("a direct dial to %s, an address of the proxy's own pod, passed the check", address)
+		}
+	}
+	for _, address := range []string{"169.254.169.254:80", "169.254.169.252:988", "[fe80::a9fe:a9fe]:80", "[::ffff:169.254.169.254]:80", "[ff02::1]:80"} {
+		if err := check("tcp", address, nil); err == nil || !strings.Contains(err.Error(), "link-local") {
+			t.Errorf("a direct dial to %s, a link-local address, answered %v, want a refusal that says link-local", address, err)
 		}
 	}
 	for _, address := range []string{"10.8.3.18:8889", "140.82.112.6:443", "[fd00:8::18]:443", "[2606:50c0:8000::154]:443"} {

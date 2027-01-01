@@ -1,16 +1,23 @@
 // Command merge-bot-fault-proxy is the fault proxy of the merge bot's rehearsal in a scratch
-// repository (INFRA-7964, plan task t-test-repo, item 5). During the rehearsal the GitHub calls
-// of Dispatch's worker go through it. It changes only the calls that an armed switch chooses, for
-// a repository that --repos names, and passes every other call unchanged.
+// repository. During the rehearsal the GitHub calls of Dispatch's worker go through it, and so do
+// the Git fetches and pushes of the merge window's conflict worker, a service of its own: each
+// staging request that Dispatch's worker sends the conflict worker carries the worker's
+// DISPATCH_BROKER_PROXY_URL and CA bundle, and the conflict worker runs Git with them as
+// HTTPS_PROXY and GIT_SSL_CAINFO. It changes only the calls that an armed switch chooses, for a
+// repository that --repos names, and passes every other call unchanged. It has no use once the
+// rehearsal has run: remove it when no rehearsal of the merge bot needs it.
 //
-// It is an HTTP CONNECT proxy on --listen (127.0.0.1:8888 by default; give an address the worker
-// reaches when the worker runs in another pod). A CONNECT to api.github.com on port 443 is opened
-// with a leaf of the proxy's own CA, and each request on it is forwarded to api.github.com with
-// the switches applied. A CONNECT to any other host or port is a tunnel of bytes that the proxy
-// never reads. A direct CONNECT to a loopback or unspecified address, or to an address of the
-// proxy's own network interfaces, is refused, so a caller cannot reach the control listener
-// through the proxy. A CONNECT that carries a Proxy-Authorization, as the worker's writes through
-// the secrets broker's airlock do, goes through --upstream-proxy with that Proxy-Authorization
+// It is an HTTP CONNECT proxy on --listen (127.0.0.1:8888 by default, which serves only a caller
+// in the proxy's own pod). Give an address that both Dispatch's worker and the conflict worker
+// reach, since the conflict worker runs in a pod of its own. A CONNECT to api.github.com on port
+// 443 is opened with a leaf of the proxy's own CA, and each request on it is forwarded to
+// api.github.com with the switches applied. A CONNECT to any other host or port, github.com of
+// the conflict worker's Git among them, is a tunnel of bytes that the proxy never reads. A direct
+// CONNECT to a loopback or unspecified address, or to an address of the proxy's own network
+// interfaces, is refused, so a caller cannot reach the control listener through the proxy, and so
+// is a direct CONNECT to a link-local address, such as a cloud's metadata server. A CONNECT that
+// carries a Proxy-Authorization, as the worker's writes and the conflict worker's Git through the
+// secrets broker's airlock do, goes through --upstream-proxy with that Proxy-Authorization
 // unchanged, and the proxy trusts --upstream-ca for what it answers; a CONNECT without one goes
 // straight to its host. Where the upstream proxy refuses a CONNECT, its answer reaches the caller:
 // as the answer to the caller's CONNECT, or, for a later connection of an open tunnel, as the
@@ -25,9 +32,11 @@
 // HTTP/2 to GitHub.
 //
 // A caller's CONNECT, with its Proxy-Authorization, reaches --listen in cleartext, as it reaches
-// an http:// airlock. Admit only the worker to --listen, over a route that protects the grant's
-// credential as well as the worker's route to the airlock does, and keep --control off every
-// network but the operator's: any caller that reaches --control can arm and disarm switches.
+// an http:// airlock. Admit to --listen Dispatch's worker and the conflict worker, and no other
+// caller, over a route that protects the grant's credential as well as their route to the airlock
+// does; a route that admits the worker alone cuts off the Git of each staging, for every
+// repository of the merge window. Keep --control off every network but the operator's: any
+// caller that reaches --control can arm and disarm switches.
 //
 // --ca-dir holds the proxy's CA: ca.pem and ca-key.pem, made there on the first start (the
 // directory too, with mode 0700) and kept across restarts, and, with --upstream-ca,
@@ -51,18 +60,19 @@
 // matches no switch.
 //
 // A withhold switch holds each read of its pull request (GET /repos/{owner}/{repo}/pulls/{number})
-// unanswered, from the first such read after its arming until its window ends (duration, 10m by
-// default) or it is disarmed, and then forwards the read and answers GitHub's answer; a read that
-// was held is never held again. The switch ends when its window ends. Dispatch's GitHub client
-// gives up on a call after 20 seconds and calls again, so each of its reads in the window is held
-// until it leaves, and the read that follows the window passes. An unknown switch drops the
-// If-None-Match and If-Modified-Since of each read of its pull request. Where GitHub answers such
-// a read 200 with one JSON object of at most 16 MiB, plain or gzip, that holds "mergeable" at most
-// once, the caller gets GitHub's body with "mergeable": null and without the answer's ETag and
-// Last-Modified; any other answer passes as GitHub wrote it. The switch answers the first merge
-// call of its pull request (PUT /repos/{owner}/{repo}/pulls/{number}/merge) with 405 without
-// sending it to GitHub, and the second merge call and each later one pass. It ends when it is
-// disarmed.
+// unanswered, from the first such read after its arming, by whichever caller sends it, until its
+// window ends (duration, 10m by default) or it is disarmed, and then forwards the read and answers
+// GitHub's answer; a read that was held is never held again. The switch ends when its window
+// ends. Dispatch's GitHub client gives up on a call after 20 seconds and calls again, so each of
+// its reads in the window is held until it leaves, and the read that follows the window passes.
+// An unknown switch drops the If-None-Match and If-Modified-Since of each read of its pull
+// request. Where GitHub answers such a read 200 with one JSON object of at most 16 MiB, plain or
+// gzip, that holds "mergeable" at most once, the caller gets GitHub's body with "mergeable": null
+// and without the answer's ETag and Last-Modified; any other answer passes as GitHub wrote it. The
+// switch answers the first merge call of its pull request (PUT
+// /repos/{owner}/{repo}/pulls/{number}/merge) with 405 without sending it to GitHub, and the
+// second merge call and each later one pass; no switch matches a merge through /merge-async, which
+// a stack takes. It ends when it is disarmed.
 //
 // # The log
 //
@@ -138,7 +148,7 @@ type options struct {
 func parseOptions(args []string, stderr io.Writer) (options, error) {
 	flags := flag.NewFlagSet("merge-bot-fault-proxy", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	listen := flags.String("listen", "127.0.0.1:8888", "the proxy's address: HTTPS_PROXY and DISPATCH_BROKER_PROXY_URL name it")
+	listen := flags.String("listen", "127.0.0.1:8888", "the proxy's address, which Dispatch's worker names in HTTPS_PROXY and DISPATCH_BROKER_PROXY_URL and passes in each staging request to the merge window's conflict worker, whose Git goes through it: give an address that both pods reach, since the default serves only this pod")
 	control := flags.String("control", "127.0.0.1:8889", "the control listener's address, where switches are armed and the log is read")
 	caDir := flags.String("ca-dir", "", "the directory of the proxy's CA: "+caCertFile+" and "+caKeyFile+" are read there, or made and written there when it holds neither; with --upstream-ca, "+caBundleFile+" is written there too (required)")
 	repos := flags.String("repos", "", "the repositories, comma-separated owner/name, that a switch may name (required)")

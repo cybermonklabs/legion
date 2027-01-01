@@ -74,8 +74,12 @@ func refuseOwnPod(addresses func() ([]net.Addr, error)) func(network, address st
 		if err != nil {
 			return err
 		}
+		ip = ip.Unmap().WithZone("")
+		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+			return fmt.Errorf("the proxy opens no tunnel to %s, a link-local address such as a cloud's metadata server", address)
+		}
 		refusal := fmt.Errorf("the proxy opens no tunnel to %s, an address of its own pod", address)
-		if ip = ip.Unmap().WithZone(""); ip.IsLoopback() || ip.IsUnspecified() {
+		if ip.IsLoopback() || ip.IsUnspecified() {
 			return refusal
 		}
 		own, err := addresses()

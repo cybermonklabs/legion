@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/fold"
 )
 
 const (
@@ -85,25 +86,6 @@ func classify(method, path string) call {
 	return c
 }
 
-func sameRepo(a, b string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range len(a) {
-		if asciiLower(a[i]) != asciiLower(b[i]) {
-			return false
-		}
-	}
-	return true
-}
-
-func asciiLower(c byte) byte {
-	if 'A' <= c && c <= 'Z' {
-		return c + 'a' - 'A'
-	}
-	return c
-}
-
 type armedSwitch struct {
 	id        int
 	kind      string
@@ -119,7 +101,7 @@ type armedSwitch struct {
 }
 
 func (s *armedSwitch) matches(c call) bool {
-	return sameRepo(s.repo, c.repo) && s.number == c.number
+	return fold.EqualASCII(s.repo, c.repo) && s.number == c.number
 }
 
 func (s *armedSwitch) release() string {
@@ -344,7 +326,7 @@ func (b *switchboard) arm(a arming) (switchView, *refusal) {
 	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
 		return switchView{}, &refusal{http.StatusBadRequest, fmt.Sprintf("repo %q is not owner/name", a.Repo)}
 	}
-	allowed := slices.IndexFunc(b.repos, func(repo string) bool { return sameRepo(repo, a.Repo) })
+	allowed := slices.IndexFunc(b.repos, func(repo string) bool { return fold.EqualASCII(repo, a.Repo) })
 	if allowed < 0 {
 		return switchView{}, &refusal{http.StatusForbidden, fmt.Sprintf("repo %q is not one of the repositories this proxy may change (--repos %s)", a.Repo, strings.Join(b.repos, ","))}
 	}
