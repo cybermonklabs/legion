@@ -7944,14 +7944,6 @@ source_fact_6_exists boolean := false;
 source_fact_7_exists boolean := false;
 
 begin
-if tg_op = 'INSERT' and current_setting('transaction_isolation') = 'read committed' then
-  perform 1 from public.pull_request_window_facts held where held.repo = new.repo and held.number = new.number for key share;
-  if found then
-    select held.target_project_keys, held.target_owner_required, held.target_parties, held.source_rule_required, held.words_unread, held.copied_project_keys, held.copied_owner_required, held.copied_parties into new.target_project_keys, new.target_owner_required, new.target_parties, new.source_rule_required, new.words_unread, new.copied_project_keys, new.copied_owner_required, new.copied_parties from public.pull_request_window_facts held where held.repo = new.repo and held.number = new.number and not ((held.target_project_keys is null) or held.source_rule_required is null or held.words_unread is null)
-      and array_position(held.target_project_keys, null) is null and array_position(held.copied_project_keys, null) is null;
-    if found then return new; end if;
-  end if;
-end if;
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
 if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'pull_request_window_facts' and not exists (select from public.key_fills fill where fill.table_name = 'pull_request_window_facts' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
