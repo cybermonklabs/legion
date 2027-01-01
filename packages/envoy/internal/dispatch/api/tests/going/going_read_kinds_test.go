@@ -105,7 +105,6 @@ const (
 
 var readsWithoutASource = map[string]string{
 	"/api/v2/ci-reconcile-passes":                          "the CI reconciler's passes, their counts and states, which hold no words of any record",
-	"/api/v2/credential-requests":                          "the deployment's pending credential requests, which belong to no project and which every full member reads (open); a project or issue their words name is recorded by its name",
 	"/api/v2/lenses":                                       "the lenses of one node: the on or chain query and every address of the answer is a dispatch:// address that names the node's issue or project, which the read records by its name",
 	"/api/v2/members":                                      readOfPeople,
 	"/api/v2/users":                                        readOfPeople,

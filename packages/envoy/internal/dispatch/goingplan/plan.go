@@ -29,8 +29,8 @@ type Holder struct {
 // Observation is the person-visible result of inspecting a proposed change.
 // Before may include inherited priority for display; it is not a value to write back. Tag is the
 // ETag of the read Before came from, where the call's route takes If-Match; it is never stored.
-// Stays says that the row's call has no Undo and makes a record of its own, such as a new document,
-// which stays where it is after an Undo of the run, as its route declares.
+// Leaves says, for a row whose call has no Undo, what an Undo of the run leaves behind of it, as its
+// route declares: that a record it makes stays, or that what it sends is sent.
 // Also says, in fixed words with counts, what the change does beside what Says names, such as the
 // questions a close withdraws; Undo names each of these it leaves. Was is what the call's target
 // held as its row was shown, such as the text of each block a block edit changes, read as the
@@ -44,7 +44,7 @@ type Observation struct {
 	After    json.RawMessage       `json:"after"`
 	Claim    *Holder               `json:"claim,omitempty"`
 	Undoable bool                  `json:"undoable"`
-	Stays    bool                  `json:"stays,omitempty"`
+	Leaves   goingapi.Leaves       `json:"leaves,omitempty" enum:"stays,sent"`
 	Editable []string              `json:"editable,omitempty"`
 	Says     string                `json:"says,omitempty"`
 	Also     string                `json:"also,omitempty"`
@@ -60,9 +60,9 @@ type Observation struct {
 // key of the issue a done row filed, Reason says in words why a row failed or was skipped,
 // Unchanged says a done row's write found its change already made and changed nothing, and Retry
 // says a failed row's refusal may pass when the person asks for the change again; only a read of
-// the plan fills them, from what the rows' landings recorded. Delivery is the state of the latest
-// delivery attempt of the message a done row sent (pending, sent, queued or failed), read from the
-// message's deliveries on each read of the plan. A row that Carry carried from the
+// the plan fills them, from what the rows' landings recorded. Delivered says what became of the
+// message a done row sent, or of each recipient's message of a broadcast it sent, read from their
+// delivery attempts on each read of the plan. A row that Carry carried from the
 // plan of the run its run continues says what became of it there: OutcomeUnknown that its call was
 // sent there with no outcome kept, so the change may have been made, and ChangedSinceApproval that
 // its item no longer holds what its person approved there.
@@ -77,7 +77,7 @@ type Row struct {
 	Reason               string                `json:"reason,omitempty"`
 	Unchanged            bool                  `json:"unchanged,omitempty"`
 	Retry                bool                  `json:"retry,omitempty"`
-	Delivery             string                `json:"delivery_state,omitempty" enum:"pending,sent,queued,failed"`
+	Delivered            []Delivered           `json:"delivered,omitempty"`
 	OutcomeUnknown       bool                  `json:"outcome_unknown,omitempty"`
 	ChangedSinceApproval bool                  `json:"changed_since_approval,omitempty"`
 	Review               *RowReview            `json:"review,omitempty"`
@@ -98,6 +98,26 @@ type RowReview struct {
 	Reason   string `json:"reason" enum:"asked,not_asked,unsure,needs,always_waits,agent_session,text,another_holder"`
 	NeedsRow *int   `json:"needs_row,omitempty"`
 }
+
+// Delivered is how many of the messages a done row sent stand at Outcome: one message, or one for
+// each recipient of a broadcast. A message stands sent where any attempt of it was sent, else
+// queued where any was queued, for the listener took it then and a later failure does not take it
+// back, else pending where any attempt is still pending, else failed. A message with no attempt is
+// posted where it names no target, so no delivery was tried, and unknown where it names one.
+type Delivered struct {
+	Outcome string `json:"outcome" enum:"sent,queued,pending,failed,unknown,posted"`
+	Count   int    `json:"count"`
+}
+
+// The outcomes of Delivered, in the order a plan read gives them.
+const (
+	DeliveredSent    = "sent"
+	DeliveredQueued  = "queued"
+	DeliveredPending = "pending"
+	DeliveredFailed  = "failed"
+	DeliveredUnknown = "unknown"
+	DeliveredPosted  = "posted"
+)
 
 // Plan is the persisted, person-visible review and execution state of one proposal. Titles maps
 // each issue key its rows name to the issue's title, and People each login its rows name to the

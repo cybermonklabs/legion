@@ -468,14 +468,14 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 	if err := b.NameRows(ctx, plan, keys...); err != nil {
 		return err
 	}
-	deliveries, err := goingDeliveries(ctx, b.Q, made)
+	delivered, err := goingDelivered(ctx, b.Q, made)
 	if err != nil {
 		return err
 	}
 	said := []GoingSaid{{Words: plan.Summary}}
 	for i := range plan.Rows {
 		if plan.Rows[i].State == "done" {
-			plan.Rows[i].Delivery = deliveries[plan.Rows[i].Number]
+			plan.Rows[i].Delivered = delivered[plan.Rows[i].Number]
 		}
 		if reason, refused := reasons[plan.Rows[i].Number]; refused && (plan.Rows[i].State != "done" || told[plan.Rows[i].Number]) {
 			plan.Rows[i].Reason = reason
@@ -521,33 +521,59 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 	return nil
 }
 
-func goingDeliveries(ctx context.Context, q Queryer, made map[int]string) (map[int]string, error) {
+const goingDeliveredStatement = `with made as (select unnest($1::uuid[]) as id),
+	sent as (
+		select made.id as made, m.id, m.target from made join messages m on m.id = made.id
+		union all
+		select made.id, m.id, m.target from made join messages m on m.broadcast_id = made.id
+	),
+	outcome as (
+		select s.made, case
+			when not exists (select from message_deliveries d where d.message_id = s.id)
+				then case when s.target is null then '` + goingplan.DeliveredPosted + `' else '` + goingplan.DeliveredUnknown + `' end
+			when exists (select from message_deliveries d where d.message_id = s.id and d.state = '` + model.DeliveryStateSent + `') then '` + goingplan.DeliveredSent + `'
+			when exists (select from message_deliveries d where d.message_id = s.id and d.state = '` + model.DeliveryStateQueued + `') then '` + goingplan.DeliveredQueued + `'
+			when exists (select from message_deliveries d where d.message_id = s.id and d.state = '` + model.DeliveryStatePending + `') then '` + goingplan.DeliveredPending + `'
+			else '` + goingplan.DeliveredFailed + `' end as outcome
+		from sent s
+	)
+	select made::text, outcome, count(*)::int from outcome group by made, outcome`
+
+var goingDeliveredOrder = []string{goingplan.DeliveredSent, goingplan.DeliveredQueued, goingplan.DeliveredPending,
+	goingplan.DeliveredFailed, goingplan.DeliveredUnknown, goingplan.DeliveredPosted}
+
+func goingDelivered(ctx context.Context, q Queryer, made map[int]string) (map[int][]goingplan.Delivered, error) {
 	rowsOf := make(map[string][]int)
 	for row, item := range made {
 		if id, err := uuid.Parse(item); err == nil {
 			rowsOf[id.String()] = append(rowsOf[id.String()], row)
 		}
 	}
-	states := make(map[int]string)
+	delivered := make(map[int][]goingplan.Delivered)
 	if len(rowsOf) == 0 {
-		return states, nil
+		return delivered, nil
 	}
-	rows, err := q.Query(ctx, `select distinct on (message_id) message_id::text, state from message_deliveries
-		where message_id = any($1::uuid[]) order by message_id, attempt desc`, slices.Collect(maps.Keys(rowsOf)))
+	rows, err := q.Query(ctx, goingDeliveredStatement, slices.Collect(maps.Keys(rowsOf)))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, state string
-		if err := rows.Scan(&id, &state); err != nil {
+		var id string
+		var one goingplan.Delivered
+		if err := rows.Scan(&id, &one.Outcome, &one.Count); err != nil {
 			return nil, err
 		}
 		for _, row := range rowsOf[id] {
-			states[row] = state
+			delivered[row] = append(delivered[row], one)
 		}
 	}
-	return states, rows.Err()
+	for _, outcomes := range delivered {
+		slices.SortFunc(outcomes, func(a, b goingplan.Delivered) int {
+			return slices.Index(goingDeliveredOrder, a.Outcome) - slices.Index(goingDeliveredOrder, b.Outcome)
+		})
+	}
+	return delivered, rows.Err()
 }
 
 func (b *PlanBackend) ReadableUndo(ctx context.Context, lines []goingplan.UndoLine) ([]goingplan.UndoLine, error) {

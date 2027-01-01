@@ -387,36 +387,39 @@ func goingWriteFaults(routes []core.ApiRouteForTest, catalogue goingapi.Catalogu
 	return faults, walked
 }
 
-func TestANewDocumentsRowSaysThatItStaysAfterUndoAndNoOtherRowSaysSo(t *testing.T) {
+func TestARowSaysWhatAnUndoLeavesOfItAsItsRouteDeclares(t *testing.T) {
 	t.Parallel()
 	catalogue, err := api.BuildGoingAPIForTest(servedV2Routes())
 	if err != nil {
 		t.Fatalf("%s: %v", goingCatalogueFor, err)
 	}
-	staying := 0
+	declared := map[goingapi.Leaves]int{}
 	for _, operation := range catalogue.Operations() {
-		if operation.Stays {
-			staying++
-		}
-		if operation.Stays && operation.Undo.Made() {
-			t.Errorf("%s says that what it makes stays after Undo, and offers an Undo", operation.Name)
+		declared[operation.Leaves]++
+		if operation.Leaves != goingapi.LeavesNothing && operation.Undo.Made() {
+			t.Errorf("%s says what an Undo leaves of it (%s), and offers an Undo", operation.Name, operation.Leaves)
 		}
 	}
-	if staying == 0 {
-		t.Fatal("UNKNOWN: no operation of the catalogue says that what it makes stays after Undo")
+	for _, leaves := range []goingapi.Leaves{goingapi.LeavesMade, goingapi.LeavesSent} {
+		if declared[leaves] == 0 {
+			t.Errorf("UNKNOWN: no operation of the catalogue says that an Undo leaves it %s", leaves)
+		}
 	}
 	lookups := goingplan.Lookups{Catalogue: &catalogue, Get: func(context.Context, string) (int, json.RawMessage, string, error) {
 		return http.StatusOK, json.RawMessage(`{}`), "", nil
 	}}
 	for _, tc := range []struct {
-		path  string
-		body  map[string]any
-		stays bool
+		path   string
+		body   map[string]any
+		leaves goingapi.Leaves
 	}{
-		{"/api/v2/projects/FERRY/artifacts", map[string]any{"name": "runbook.md", "content": "# Runbook\n"}, true},
-		{"/api/v2/issues/FERRY-1/artifacts", map[string]any{"name": "notes.md", "content": "# Notes\n"}, true},
-		{"/api/v2/issues/FERRY-1/messages", map[string]any{"body": "Rebase first.", "delivery": "aside"}, false},
-		{"/api/v2/issues/FERRY-1/comments", map[string]any{"body": "Late."}, false},
+		{"/api/v2/projects/FERRY/artifacts", map[string]any{"name": "runbook.md", "content": "# Runbook\n"}, goingapi.LeavesMade},
+		{"/api/v2/issues/FERRY-1/artifacts", map[string]any{"name": "notes.md", "content": "# Notes\n"}, goingapi.LeavesMade},
+		{"/api/v2/issues/FERRY-1/messages", map[string]any{"body": "Rebase first."}, goingapi.LeavesSent},
+		{"/api/v2/issues/FERRY-1/messages", map[string]any{"body": "Rebase first.", "target": "session:legion-ferry-1", "delivery": "aside"}, goingapi.LeavesSent},
+		{"/api/v2/agents/legion-ferry-1/messages", map[string]any{"body": "Rebase first.", "delivery": "aside"}, goingapi.LeavesSent},
+		{"/api/v2/broadcasts", map[string]any{"body": "Standup moves to ten.", "delivery": "aside", "session_ids": []string{"s-ana", "s-ben"}}, goingapi.LeavesSent},
+		{"/api/v2/issues/FERRY-1/comments", map[string]any{"body": "Late."}, goingapi.LeavesNothing},
 	} {
 		arguments, _ := json.Marshal(map[string]any{"method": http.MethodPost, "path": tc.path, "body": tc.body})
 		row := goingplan.Row{Tool: agentwire.ToolDispatch, Arguments: arguments}
@@ -424,21 +427,23 @@ func TestANewDocumentsRowSaysThatItStaysAfterUndoAndNoOtherRowSaysSo(t *testing.
 		if err != nil {
 			t.Fatalf("the row that calls %s: %v", tc.path, err)
 		}
-		if shown.Stays != tc.stays || tc.stays && shown.Undoable {
-			t.Errorf("the row that calls %s says stays %t and undoable %t, want stays %t", tc.path, shown.Stays, shown.Undoable, tc.stays)
+		if shown.Leaves != tc.leaves || tc.leaves != goingapi.LeavesNothing && shown.Undoable {
+			t.Errorf("the row that calls %s says an Undo leaves %q and undoable %t, want %q", tc.path, shown.Leaves, shown.Undoable, tc.leaves)
 		}
 		effect, err := goingplan.CallEffect(lookups, row, http.StatusCreated, json.RawMessage(`{"id":"0b6c8f3e-1111-4222-8333-944455556666"}`))
 		if err != nil {
 			t.Fatalf("the effect of the row that calls %s: %v", tc.path, err)
 		}
-		if effect.Stays != tc.stays {
-			t.Errorf("the effect of the row that calls %s says stays %t, want %t", tc.path, effect.Stays, tc.stays)
+		if effect.Leaves != tc.leaves {
+			t.Errorf("the effect of the row that calls %s says an Undo leaves %q, want %q", tc.path, effect.Leaves, tc.leaves)
 		}
 	}
-	if _, err := api.BuildGoingAPIForTest(goingWithAddedRoute(t, servedV2Routes(),
-		goingapi.Declared{Stays: true, Undo: goingapi.Undo{Method: http.MethodDelete, Pattern: "/comments/{id}"}}, core.CallerSignedInForTest)); err == nil ||
-		!strings.Contains(err.Error(), "stays after Undo, and gives it an Undo") {
-		t.Errorf("%s took an added route that says what it makes stays after Undo and gives it an Undo: %v", goingCatalogueFor, err)
+	for _, leaves := range []goingapi.Leaves{goingapi.LeavesMade, goingapi.LeavesSent} {
+		if _, err := api.BuildGoingAPIForTest(goingWithAddedRoute(t, servedV2Routes(),
+			goingapi.Declared{Leaves: leaves, Undo: goingapi.Undo{Method: http.MethodDelete, Pattern: "/comments/{id}"}}, core.CallerSignedInForTest)); err == nil ||
+			!strings.Contains(err.Error(), "says what an Undo leaves of it ("+string(leaves)+"), and gives it an Undo") {
+			t.Errorf("%s took an added route that says an Undo leaves it %s and gives it an Undo: %v", goingCatalogueFor, leaves, err)
+		}
 	}
 }
 

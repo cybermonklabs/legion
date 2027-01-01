@@ -494,6 +494,7 @@ export const message = callRow(
   ],
   {
     issue: "DEMO-15",
+    leaves: "sent",
     says: "Message on: issue DEMO-15; message Put the back-link first.",
     undoable: false,
   }
