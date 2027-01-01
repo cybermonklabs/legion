@@ -41,7 +41,7 @@ func (h *holderLoops) observeSessionConsumerEnds(ctx context.Context) func() {
 func (h *holderLoops) start(ctx context.Context) []<-chan struct{} {
 	d := h.deps
 	done := []<-chan struct{}{
-		d.registry.StartReaper(ctx, func(sessionID string) (bool, error) { return sessionMayBeLive(clock.Real(), d.sessions, sessionID) }, sessionLastHeartbeat(d.sessions), 5*time.Minute, store.InterestReapGrace),
+		d.registry.StartReaper(ctx, func(sessionID string) (bool, error) { return sessionMayBeLive(clock.Real(), d.sessions, sessionID) }, sessionLastHeartbeat(ctx, d.sessions), 5*time.Minute, store.InterestReapGrace),
 		d.registry.StartRoleClaimReaper(ctx, func(sessionID string) bool { return roleHolderMayBeLive(h.logger, clock.Real(), d.sessions, sessionID) }, h.roleClaimReapInterval, h.sessionLive, h.sessionLive),
 		d.sessions.StartSessionReaper(ctx, h.sessionReapInterval, session.SessionReaper{
 			Client:              d.client,

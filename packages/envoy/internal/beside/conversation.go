@@ -37,6 +37,7 @@ const (
 	firstWait      = 100 * time.Millisecond
 	longestWait    = 5 * time.Second
 	longestRefusal = 5 * time.Minute
+	closedWait     = time.Second
 )
 
 // ErrSessionEnded is the end of Run when the agent ended, and not only its launcher.
@@ -56,7 +57,8 @@ type Message struct {
 //
 // Only the launcher knows whether a message may start a turn now: a person's stop can hold it back. It says so in
 // its answer. A message that it took goes to it again only after a new join, and in the next turn after "dropped"
-// or after a stop: the launcher itself repeats what the model did not read.
+// or after a stop: the launcher itself repeats what the model did not read. While the launcher takes no message at
+// all, the first one asks again for all, so they keep their order.
 //
 // The launcher says each message once, when it has it and before it answers. Of one that it has from an earlier
 // connection it says nothing again. The lines of the agent's subagents come on the same connection, each with the
@@ -71,6 +73,7 @@ type Conversation struct {
 	current *handler
 	at      moment
 	runs    bool
+	closed  time.Time
 	session string
 	sources json.RawMessage
 	ended   bool
@@ -274,6 +277,9 @@ func (c *Conversation) joined(session string) bool {
 func (c *Conversation) next() (*entry, <-chan struct{}, time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if closed := time.Until(c.closed); closed > 0 {
+		return nil, c.changed, closed
+	}
 	var wait time.Duration
 	for _, e := range c.open {
 		if e.state != toSend {
@@ -336,6 +342,10 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, at mom
 		e.state = held
 	case errors.Is(err, acpclient.ErrIdle), errors.Is(err, acpclient.ErrHeld), errors.Is(err, acpclient.ErrBusy):
 		e.state = toSend
+		c.change()
+	case acpclient.Reason(err) == legionacp.ReasonAdmissionClosed:
+		e.state, c.closed = toSend, time.Now().Add(closedWait)
+		c.log.Info("the launcher takes no messages now; they are sent again", "message", e.ID)
 		c.change()
 	default:
 		e.state, e.after = toSend, time.Now().Add(e.wait())
