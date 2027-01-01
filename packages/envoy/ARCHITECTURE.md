@@ -4751,6 +4751,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The answer to its token's request alone says on which path a session of `nativeclient` is, and in Go the host's own `Dial` makes that request.
   So `ErrOldPath` from it ends the session's connections.
   `ErrPathUnknown` stands for an answer that names no path and says why: the session asks again after 5, 10, 20 and from then on 30 seconds, each up to a quarter longer.
+  `ListHeldError` stands for a session that is not let in beside an older connection of its own under another list of projects, as after its program started again with one project more: the session asks again after the same pauses, and tells the host once what kind of thing differs, and no project's name.
   After any other error it asks again with the shorter pauses of a lost connection.
   A connection that stands goes on in each of these cases, since the service serves it until it ends.
   A session that has left the path is not used again: what its agent changes on the old side would stand beside the changes that this session still holds, and the next start gives only what still waits.

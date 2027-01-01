@@ -38,7 +38,7 @@ func TestAServerWithNoHookSetTakesProductionsSteps(t *testing.T) {
 		t.Error("a list that names a tenth of the issues drops the rest")
 	}
 	server.PriorityShares.Shares.Store(&core.PriorityShares{Levels: map[int16]float64{0: 0.9}})
-	if !Of(server).prioritySideDrops(t.Context(), []int16{0}, false) {
+	if !Of(server).PrioritySideDrops(t.Context(), []int16{0}, false) {
 		t.Error("a list that names nine tenths of the issues does not drop the rest")
 	}
 	if server.Hooks.PriorityPageIsOff() {
