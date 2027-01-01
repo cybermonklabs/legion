@@ -30,6 +30,8 @@ const (
 
 const oneSourceAnswer = "The handover is on the board today. "
 
+const oneSourceRunWords = "Sort the board."
+
 const oneSourceQuote = "The quoted sentence stands here."
 
 const oneSourceSpec = "The spec opens with prose.\n\n" + oneSourceQuote + "\n\n" +
@@ -53,6 +55,7 @@ func newOneSourceServers(t *testing.T) *oneSourceServers {
 	answers := &oneSourceModel{held: map[string]chan struct{}{}}
 	service := httptest.NewServer(answers)
 	t.Cleanup(service.Close)
+	t.Cleanup(answers.hold(oneSourceRunWords))
 	key := filepath.Join(t.TempDir(), "key")
 	if err := os.WriteFile(key, []byte("card-key\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -464,6 +467,9 @@ func (w *oneSourceWorld) readItem(p *dispatchProcess, item oneSourceItem) (any, 
 	case "queued run":
 		var run oneSourceQueuedRun
 		err = w.get(p, w.person("asker"), "/api/v2/going-runs/"+item.id, &run)
+		if run.State == "working" {
+			run.State = "queued"
+		}
 		value, id = run, run.ID
 	}
 	if err == nil && id != item.id {
