@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -182,6 +183,35 @@ func TestTheBrokerAsksProjectAccessOnTheClientThatKeepsItsConnections(t *testing
 	}
 	if second := dispatch.round(t, ask(2)); second != 0 {
 		t.Errorf("the second round opened %d connections; want 0: main's project access must keep requests.MaySeeAtOnce idle connections (projectAccessHTTPClient), where Go's default client keeps two", second)
+	}
+}
+
+func TestProjectAccessAloneCannotReleaseAStoredHold(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const person = "member-kind-reader@example.com"
+	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{person: projectaccess.MemberFull})
+	dispatch.SetHeld(person, false)
+	file := writeTempFile(t, "project-access-test-token", []byte(dispatch.Token+"\n"))
+	access := projectAccessClient(dispatch.URL, file, 0)
+	st := storetest.Open(t)
+	access.Keep(st, nil, nil)
+	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+	held := true
+	if saved, err := st.KeepPersonAnswer(ctx, person, projectaccess.MemberRestricted, at, &held, at, nil, 0); err != nil || !saved {
+		t.Fatalf("save the initial hold: saved=%t, error=%v", saved, err)
+	}
+	if kind, err := access.MemberKind(ctx, person); err != nil || kind != projectaccess.MemberFull || dispatch.Calls() != 1 {
+		t.Fatalf("project access answered kind=%q, error=%v after %d Dispatch reads, want full from one read", kind, err, dispatch.Calls())
+	}
+	if err := access.AwaitKept(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	if kind, found, err := st.KeptMemberKind(ctx, person); err != nil || !found || kind.Kind != projectaccess.MemberFull {
+		t.Errorf("saved member kind = %+v (found %t, error %v), want full", kind, found, err)
+	}
+	if standing, found, err := st.PersonStanding(ctx, person); err != nil || !found || !standing.Held || !standing.AsOf.Equal(at) {
+		t.Errorf("project access changed the saved hold: %+v (found %t, error %v), want a hold at %v", standing, found, err, at)
 	}
 }
 
