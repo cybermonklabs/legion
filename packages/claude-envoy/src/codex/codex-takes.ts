@@ -67,6 +67,7 @@ export interface CodexTakes {
   entry(held: InboxEntry, current: string): Promise<EntryAnswer>
   whereIsEntry(held: InboxEntry): Promise<Whereabouts>
   isLost(thread: string, identity: HandledIdentity, signal: AbortSignal): Promise<boolean>
+  mayHaveSeen(thread: string, identity: HandledIdentity): Promise<boolean>
 }
 
 export interface CodexAdds {
@@ -89,7 +90,7 @@ export interface CodexTakeOptions {
   readonly handoffs: (identity: HandledIdentity) => Promise<readonly CodexHandoffSpot[]>
   readonly hold: (sessionId: string) => StoreHold | undefined
   readonly process: () => CodexHeldInput["process"]
-  readonly standing: () => SessionStanding
+  readonly standing: (left: string) => SessionStanding
   readonly outageOf: (thread: string) => Pick<RecordsOutage, "answered" | "refused" | "waits">
   readonly signal: AbortSignal
   readonly lookAgainMs?: number
@@ -550,7 +551,7 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
             : own
         }
         const { cameBy } = item
-        if (own.kind === "give" && cameBy !== undefined && !options.standing().isPod) {
+        if (own.kind === "give" && cameBy !== undefined && !options.standing(sessionId).isPod) {
           await settleBefore(identity, thread, cameBy, help)
         }
         return own
@@ -565,13 +566,13 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
       if (identity === undefined || identity.sessionId === options.sessionOf(thread)) {
         return undefined
       }
-      if (decideMove(options.standing()) !== "next") throw notOwn()
+      if (decideMove(options.standing(identity.sessionId)) !== "next") throw notOwn()
       return identity
     },
     async entry(held, current) {
       const where = await whereabouts.whereIsEntry(held)
       const thread = held.thread === current ? "current" : "older"
-      return decideEntry(where, { thread, ...options.standing() })
+      return decideEntry(where, { thread, ...options.standing(options.sessionOf(held.thread)) })
     },
     whereIsEntry: (held) => whereabouts.whereIsEntry(held),
     async isLost(thread, identity, signal) {
@@ -586,6 +587,10 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
           pause = Math.min(pause * 2, lookAgainMaxMs)
         }
       })
+    },
+    async mayHaveSeen(thread, identity) {
+      const where = await looking(() => whereabouts.whereIs(identity, thread))
+      return where.kind !== "nowhere" || where.wasGiven
     },
   }
 }

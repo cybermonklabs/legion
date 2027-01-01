@@ -1391,8 +1391,7 @@ const BLOCK_INDEX_OWED_RULE =
   "Dispatch first checks document access and whether the command permits references from that issue or project. " +
   "If the newest version still needs indexing, a block reference without @vN can return BLOCK_INDEX_OWED, naming the document and version. " +
   "A visible decision or reading resolves if its state is not gone. Every other block ID returns BLOCK_INDEX_OWED, including hidden and unknown IDs. " +
-  "Wait for Retry-After and start a new call. Unsaved edits can keep the index behind. " +
-  "A write retried under the same Idempotency-Key returns the same refusal";
+  "Wait for Retry-After and start a new call. Unsaved edits can keep the index behind";
 
 export const POINTER_KINDS = [
   "has_kind",
@@ -1563,9 +1562,7 @@ function configProblem(value: unknown): string | undefined {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
       return "Expected a JSON object.";
     const fields: readonly string[] = entry.fields;
-    const strays = Object.keys(parsed).filter(
-      (key) => !fields.includes(key) && !entry.readOnlyFields.includes(key)
-    );
+    const strays = Object.keys(parsed).filter((key) => !fields.includes(key));
     if (strays.length > 0)
       return `${strays.map((key) => JSON.stringify(key)).join(", ")} ${strays.length === 1 ? "is no field" : "are no fields"} of ${name}, which takes ${fields.join(", ")}.`;
     if (
