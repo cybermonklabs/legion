@@ -203,12 +203,9 @@ func SendsSafelyTwice(msg *nats.Msg) bool { return sendsSafelyTwice(msg) }
 
 // AskDefinitely sends msg on nc, a connection of DefiniteOn, with a PING behind it, and returns the
 // first reply; a refusal before the PING's answer is ErrPublishDenied. Its reply subject has the form of
-// the one nats.go gives a request on nc (the inbox prefix, an id and a token, or the bare inbox where nc
-// sends requests of the old style), so a grant of nc's request replies admits it.
+// the one nats.go gives a request (the inbox prefix, an id and a token), so a grant of a connection's
+// request replies admits it.
 func AskDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg) (*nats.Msg, error) {
-	if nc.Opts.UseOldRequestStyle {
-		return askDefinitely(ctx, nc, msg, nil)
-	}
 	return askDefinitely(ctx, nc, msg, func(nc *nats.Conn) string { return nc.NewInbox() + "." })
 }
 

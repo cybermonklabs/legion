@@ -31,11 +31,11 @@ var unansweredReads = []error{bus.ErrPublishUncertain, context.DeadlineExceeded,
 // while it waited, or where the hub's connection reported a refusal of its subject while it waited:
 // the server names the refused subject alone, so that refusal can be an earlier request's, and it can
 // end the first send before it goes out, which changes nothing for such a request. On the connection
-// of its own a refusal of its publish or of its reply subscription is the request's own and fails it
-// with sessionmove.ErrDenied, and an answer is the request's answer. Any other request has the outcome
-// of its one send, and a write of a move's record goes out once, on a connection of its own. The first
-// send, and a write of a record, wait at most half of the time that the caller has left, so the caller
-// keeps time for the second send or for a read of the record.
+// of its own a refusal is the request's own and fails it with sessionmove.ErrDenied, and an answer is
+// the request's answer. Any other request has the outcome of its one send, and a write of a move's
+// record goes out once, on a connection of its own. The first send, and a write of a record, wait at
+// most half of the time that the caller has left, so the caller keeps time for the second send or for
+// a read of the record.
 type Hub struct {
 	conn    *nats.Conn
 	streams jetstream.JetStream
@@ -119,7 +119,7 @@ func (h *Hub) asked(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 	switch {
 	case errors.Is(definiteErr, bus.ErrNoDefiniteAnswer):
 		return reply, err
-	case errors.Is(definiteErr, bus.ErrPublishDenied), errors.Is(definiteErr, nats.ErrPermissionViolation):
+	case errors.Is(definiteErr, bus.ErrPublishDenied):
 		return nil, fmt.Errorf("%w: %s", sessionmove.ErrDenied, msg.Subject)
 	}
 	return definite, definiteErr
