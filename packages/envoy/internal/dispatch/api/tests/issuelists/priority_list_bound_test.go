@@ -50,6 +50,9 @@ func TestAPriorityListAnswersWithinItsBoundOnEveryPlan(t *testing.T) {
 			listed := request.listed(t, target, answer)
 			t.Run("buffers", func(t *testing.T) {
 				warmed := forced.warm(t, target, time.Now(), time.Hour)
+				if request.v2 {
+					reads = append(reads, apitest.SpeedStatement{Sql: `select count(*) from issues where length(title) >= 0`})
+				}
 				readings := forced.explainReads(t, reads, warmed)
 				reading := readingOf(readings)
 				t.Logf("EXPLAIN (ANALYZE, BUFFERS, SERIALIZE) of the %d statements of %s (plan_cache_mode = %s, jit = %s; %.0f shared buffers sending their rows):\n%s",
