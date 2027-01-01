@@ -884,16 +884,20 @@ export default function ThreadsTab({
   const automatic = named !== undefined && mark.inboxDefaultPick === true;
   const rowsRead = !list.pending && (list.settled || list.partFailed || list.refreshFailed);
   const beside = useRef<{ readonly above?: string; readonly below?: string }>({});
-  const pickedOn = useRef<string | undefined>(undefined);
+  const pickedFrom = useRef<{ readonly named: string | undefined } | undefined>(undefined);
   useLayoutEffect(() => {
     const place = named === undefined ? -1 : shownRecords.indexOf(named);
     if (named === undefined) beside.current = {};
     else if (place !== -1) {
       beside.current = { above: shownRecords[place - 1], below: shownRecords[place + 1] };
     }
-    if (!tabShown || composing || width === undefined || pickedOn.current === location.key) return;
+    if (pickedFrom.current !== undefined) {
+      if (pickedFrom.current.named === named) return;
+      pickedFrom.current = undefined;
+    }
+    if (!tabShown || composing || width === undefined) return;
     const pick = (threadId: string | undefined) => {
-      pickedOn.current = location.key;
+      pickedFrom.current = { named };
       navigate(
         `${buildIssuePath({ key: issueKey, kind: "threads", record: threadId })}${location.search}`,
         { replace: true, state: threadId === undefined ? undefined : pickEntry(true, viewer) }
@@ -1333,7 +1337,8 @@ export default function ThreadsTab({
         if (threadId !== undefined) open(threadId, true);
       }}
     />
-  ) : record === undefined ? null : openedHandoff !== undefined ? (
+  ) : record === undefined ||
+    (automatic && rowsRead && shownRecords.length === 0) ? null : openedHandoff !== undefined ? (
     <HandoffPane handoff={openedHandoff} key={openedHandoff.id} />
   ) : openedRow === undefined ? (
     paneNote(opened, looped)

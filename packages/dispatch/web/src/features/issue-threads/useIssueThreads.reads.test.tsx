@@ -3253,7 +3253,8 @@ test("beside the list, the Inbox's keys walk the threads, enter the open one and
   const page = await drawKeyedThreads(1_440);
   try {
     const { user } = page;
-    await user.keyboard("j");
+    await waitFor(() => expect(page.opened()).toEqual(openThread("c-5")));
+    await user.keyboard("jk");
     expect(page.opened()).toEqual(openThread("c-5"));
     expect(page.focused()).toBe("reply:c-5");
     await user.keyboard("jj");
@@ -3386,7 +3387,8 @@ test("Escape from the search box goes to the first row left when the search hide
   const page = await drawKeyedThreads(1_440);
   try {
     const { user } = page;
-    await user.keyboard("j");
+    await waitFor(() => expect(page.opened()).toEqual(openThread("c-5")));
+    await user.keyboard("jk");
     expect(page.opened()).toEqual(openThread("c-5"));
     await user.keyboard("f");
     const search = screen.getByRole("searchbox", { name: "Search threads" });
@@ -3411,7 +3413,7 @@ test("a reply box drawn before its thread's read takes the letters typed at once
     const { user } = page;
     const row = await rowDrawn("reply:c-4");
     act(() => row.focus());
-    await user.keyboard("r");
+    await user.keyboard("or");
     expect(page.opened()).toEqual(openThread("c-4"));
     const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
     expect(document.activeElement).toBe(box);
@@ -3519,7 +3521,8 @@ test("Escape from a question's answer box goes to its row beside the list, and t
   const page = await drawKeyedThreads(1_440, { asks: [othersAsk("ask-1", 6)] });
   try {
     await rowDrawn("ask-1");
-    await page.user.keyboard("j{Enter}");
+    await waitFor(() => expect(page.opened()).toEqual(openThread("ask-1")));
+    await page.user.keyboard("jk{Enter}");
     const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" });
     expect(document.activeElement).toBe(box);
     await page.user.keyboard("jk{Escape}");
@@ -3561,7 +3564,7 @@ test("a thread's read that lands after the reader left its reply box for the sea
   try {
     const row = await rowDrawn("reply:c-4");
     act(() => row.focus());
-    await page.user.keyboard("r");
+    await page.user.keyboard("or");
     act(() => screen.getByRole("searchbox", { name: "Search threads" }).focus());
     act(() => row.focus());
     page.readThread("c-4");
@@ -3577,9 +3580,9 @@ test.each([
   { layout: "beside the list", width: 1_440 },
   { layout: "in the single-item layout", width: 700 },
 ])(
-  "y on a question's row opens it and copies that question's address, $layout",
+  "y on a question's row copies that question's address and shows it, $layout",
   async ({ width }) => {
-    const page = await drawKeyedThreads(width, { asks: [othersAsk("ask-1", 2)] });
+    const page = await drawKeyedThreads(width, { asks: [othersAsk("ask-1", 6)] });
     try {
       const row = await rowDrawn("ask-1");
       act(() => row.focus());
@@ -3602,8 +3605,11 @@ test.each([
     try {
       const row = await rowDrawn("ask-1");
       act(() => row.focus());
+      if (width >= 1_000) await waitFor(() => expect(page.opened()).toEqual(openThread("ask-1")));
       await page.user.keyboard("7");
-      expect(page.opened(), "a digit past the last option").toEqual(openThread());
+      expect(page.opened(), "a digit past the last option").toEqual(
+        width < 1_000 ? openThread() : openThread("ask-1")
+      );
       await page.user.keyboard("2");
       expect(page.opened()).toEqual(openThread("ask-1"));
       const second = () => screen.getByRole<HTMLInputElement>("radio", { name: /Keep them/ });
@@ -3705,7 +3711,8 @@ test("once the open thread has left the list, j and k go on from the place where
   const page = await drawKeyedThreads(1_440);
   try {
     const { user } = page;
-    await user.keyboard("jj");
+    await waitFor(() => expect(page.opened()).toEqual(openThread("c-5")));
+    await user.keyboard("j");
     expect(page.opened()).toEqual(openThread("c-4"));
     await user.keyboard("fFiller");
     await waitFor(() => expect(document.querySelector('[data-inbox-row="reply:c-4"]')).toBeNull());
@@ -3722,7 +3729,8 @@ test("with the focus in the list, the open question's own keys act on it", async
   const page = await drawKeyedThreads(1_440, { asks: [othersAsk("ask-1", 6)] });
   try {
     await rowDrawn("ask-1");
-    await page.user.keyboard("j");
+    await waitFor(() => expect(page.opened()).toEqual(openThread("ask-1")));
+    await page.user.keyboard("jk");
     expect(page.focused()).toBe("ask-1");
     expect(screen.queryByRole("dialog")).toBeNull();
     await page.user.keyboard("n");
@@ -3753,7 +3761,8 @@ test("o opens the focused thread, a question without its caret, and leaves the o
 test("beside the list, o opens another thread that holds the focus", async () => {
   const page = await drawKeyedThreads(1_440);
   try {
-    await page.user.keyboard("j");
+    await waitFor(() => expect(page.opened()).toEqual(openThread("c-5")));
+    await page.user.keyboard("jk");
     expect(page.opened()).toEqual(openThread("c-5"));
     const other = await rowDrawn("reply:c-3");
     act(() => other.focus());
@@ -3787,7 +3796,7 @@ for (const width of [1_440, 700]) {
         try {
           const thread = await rowDrawn("reply:c-4");
           act(() => thread.focus());
-          await page.user.keyboard("r{Control>}a{/Control}{Backspace}");
+          await page.user.keyboard(`${width < 1_000 ? "" : "o"}r{Control>}a{/Control}{Backspace}`);
           await page.user.keyboard(`${row.text}${row.keys}`);
           const focused = document.activeElement;
           return {

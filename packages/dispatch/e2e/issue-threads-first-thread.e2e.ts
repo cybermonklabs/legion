@@ -42,9 +42,15 @@ interface Seeded {
   readonly key: string;
 }
 
-async function seed(reply = SHORT_REPLY, threads: readonly Name[] = NAMES): Promise<Seeded> {
-  await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
-  await createProject({ key: "CORE", name: "Core" });
+async function seed(
+  reply = SHORT_REPLY,
+  threads: readonly Name[] = NAMES,
+  project = true
+): Promise<Seeded> {
+  if (project) {
+    await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+  }
   const issue = await createIssue({ project: "CORE", title: "Mirror catch-up after a restart" });
   await patchIssue(issue.key, { assignee: "alice" });
   const ids: Partial<Record<Name, string>> = {};
@@ -195,21 +201,25 @@ for (const under of PAGES) {
   });
 
   // SLOW(>=2s): it seeds three threads and loads the tab at two widths below the split.
-  test(`on ${under.name} at 390 and 900 px the Threads tab shows the list alone and its address names no thread @phone`, async ({
+  test(`on ${under.name} at 390 and 800 px the Threads tab shows the list alone in its single layout and its address names no thread @phone`, async ({
     page,
   }) => {
     const seeded = await seed();
-    for (const width of [390, 900]) {
+    for (const width of [390, 800]) {
       await page.setViewportSize({ height: 844, width });
       await page.goto(under.address(seeded.key));
       await drawn(page, under.list, seeded, ["first"]);
+      await expect(page.locator("[data-issue-threads]")).toHaveAttribute(
+        "data-issue-threads",
+        "single"
+      );
       await expect(page.locator(under.pane), `a thread shown at ${width} px`).toHaveCount(0);
       expect(pathOf(page), `the address at ${width} px`).toBe(under.address(seeded.key));
     }
   });
 
   // SLOW(>=2s): it seeds three threads, loads four addresses and narrows and reloads the window.
-  test(`on ${under.name} a thread the address names wins over the first, also one the list does not hold; a thread the reader picked stays shown when the window narrows and after a reload there; the first thread's address opened in a new window at 900 px shows it`, async ({
+  test(`on ${under.name} a thread the address names wins over the first, also one the list does not hold; a thread the reader picked stays shown when the window narrows and after a reload there; the first thread's address opened in a new window at 800 px shows it`, async ({
     page,
   }) => {
     const seeded = await seed();
@@ -233,7 +243,11 @@ for (const under of PAGES) {
       .first()
       .click();
     await expect.poll(() => pathOf(page)).toBe(under.address(seeded.key, seeded.ids.third));
-    await page.setViewportSize({ height: 900, width: 900 });
+    await page.setViewportSize({ height: 900, width: 800 });
+    await expect(page.locator("[data-issue-threads]")).toHaveAttribute(
+      "data-issue-threads",
+      "single"
+    );
     await nextFrames(page);
     await sleep(500);
     expect(await shows(page, under), "the reader's pick after narrowing").toBe("third");
@@ -246,7 +260,7 @@ for (const under of PAGES) {
     await page.goto(under.address(seeded.key));
     await expect.poll(() => pathOf(page)).toBe(under.address(seeded.key, seeded.ids.first));
     const copy = await page.context().newPage();
-    await copy.setViewportSize({ height: 900, width: 900 });
+    await copy.setViewportSize({ height: 900, width: 800 });
     await copy.goto(page.url());
     await expect(copy.locator(under.pane).getByText(WORDS.first).first()).toBeVisible();
     await sleep(800);
@@ -262,7 +276,11 @@ for (const under of PAGES) {
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto(under.address(seeded.key));
     await expect.poll(() => pathOf(page)).toBe(under.address(seeded.key, seeded.ids.first));
-    await page.setViewportSize({ height: 900, width: 900 });
+    await page.setViewportSize({ height: 900, width: 800 });
+    await expect(page.locator("[data-issue-threads]")).toHaveAttribute(
+      "data-issue-threads",
+      "single"
+    );
     await expect(page.locator(under.pane)).toHaveCount(0);
     await expect.poll(() => pathOf(page)).toBe(under.address(seeded.key));
     await expect(row(page, under.list, seeded, "first")).toBeVisible();
@@ -271,7 +289,7 @@ for (const under of PAGES) {
     const reply = page.locator(under.pane).getByRole("textbox", { name: "Reply" });
     await reply.click();
     await page.keyboard.type("Keep this");
-    await page.setViewportSize({ height: 900, width: 900 });
+    await page.setViewportSize({ height: 900, width: 800 });
     await nextFrames(page);
     await sleep(500);
     await expect(reply, "the typed reply after narrowing").toHaveValue("Keep this");
@@ -314,7 +332,7 @@ for (const under of PAGES) {
     await expect(page.locator(under.pane)).toHaveCount(0);
     expect(pathOf(page)).toBe(under.address(seeded.key));
 
-    const full = await seed();
+    const full = await seed(SHORT_REPLY, NAMES, false);
     await page.goto(under.address(full.key));
     await expect.poll(() => pathOf(page)).toBe(under.address(full.key, full.ids.first));
     await page.getByRole("button", { exact: true, name: "New thread" }).first().click();
@@ -354,8 +372,8 @@ for (const under of PAGES) {
         await note("a search that leaves no row");
         await search.fill("");
         await note("the search cleared");
-        await page.setViewportSize({ height: 900, width: 900 });
-        await note("narrowed to 900 px");
+        await page.setViewportSize({ height: 900, width: 800 });
+        await note("narrowed to 800 px");
         await page.setViewportSize({ height: 900, width: 1440 });
         await note("widened to 1440 px");
         return readings;
@@ -487,6 +505,7 @@ for (const under of PAGES) {
       }
     };
     const inbox = await measure(INBOX);
+    console.log(`the Inbox's page behind another reads its visibility as ${inbox.state}`);
     test.skip(
       inbox.state !== "hidden",
       `this browser keeps a page behind another visible (${inbox.state}), so no row here can hide one`
