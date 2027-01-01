@@ -464,13 +464,17 @@ func callOnEveryRoute(t *testing.T, name string, args map[string]any) unknownMem
 }
 
 func TestAValidCallWithAMemberItsSchemaDoesNotNameWorksAsTheCallWithout(t *testing.T) {
-	const member = "capture_unknown_member"
+	const member, oneInvocation = "capture_unknown_member", "0f8fad5b-d9cb-469f-a165-70867728950e"
 	recorded := 0
 	for _, name := range everyTool(t) {
 		valid, ok := standaloneArguments[name]
 		if !ok {
 			t.Errorf("the test has no valid call of %s: UNKNOWN", name)
 			continue
+		}
+		valid = maps.Clone(valid)
+		if name == "envoy_broadcast" {
+			valid["invocation_id"] = oneInvocation
 		}
 		extra := maps.Clone(valid)
 		extra[member] = "capture"
