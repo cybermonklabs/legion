@@ -6,7 +6,7 @@ import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats"
 import { NATIVE_CAPABLE, PATH_SERVERS, pathToken } from "../../test/native/path-token";
 import { StandInLibrary } from "../../test/native/stand-in-library";
 import { messageFor } from "../errors";
-import type { RoleName } from "../native/host";
+import type { HostWord, RoleName } from "../native/host";
 import type { RoleHolder } from "../native/mail-options";
 import type { NatsToken } from "../nats-credential";
 import { createNativeRegistry, type NativeRegistry } from "./native-registry";
@@ -34,6 +34,7 @@ import {
   World,
 } from "./session-mail-host-test-fixtures";
 import {
+  HANDLED_ELSEWHERE,
   claimedAgainWords,
   movingWords,
   roleWords,
@@ -1090,6 +1091,41 @@ describe("a side question that runs as the session goes back to the relay", () =
     answer();
     await world.settle();
     expect(world.posts).toEqual([]);
+    await desk.transport.close();
+  });
+});
+
+describe("a saved card that another session handled", () => {
+  test.each([
+    { how: "after a move to the relay", isStoppedAtMove: false, movesBack: false },
+    { how: "after a stop and a start on the relay", isStoppedAtMove: true, movesBack: false },
+    { how: "after a start on the relay and a move back", isStoppedAtMove: true, movesBack: true },
+  ])("shows once, without a turn, $how", async ({ isStoppedAtMove, movesBack }) => {
+    const world = new World(follows());
+    world.hasQueue = true;
+    world.isBusy = true;
+    let desk = new Desk(world);
+    await desk.start();
+    const ids = Array.from({ length: 5 }, (_, index) => `m-${index + 10}`);
+    const words: HostWord[] = [];
+    for (const id of ids) {
+      const item = message(id, `words ${id}`, { mail: { handled_elsewhere: "yes" } });
+      const answer = (word: HostWord): void => void words.push(word);
+      void desk.library.options.host.give({ ...item, answer } as SessionGiven);
+    }
+    await world.settle();
+    expect(words).toEqual(["handled"]);
+    if (isStoppedAtMove) {
+      await desk.transport.close();
+      desk = new Desk(world);
+      desk.path = "legacy";
+      await desk.start();
+    } else await desk.moveTo("legacy");
+    if (movesBack) await desk.moveTo("native");
+    expect(world.read).toEqual([]);
+    await world.becomeFree();
+    expect(world.read).toEqual([`${HANDLED_ELSEWHERE}\n(card) words m-14`]);
+    expect((await world.view()).owed).toEqual([]);
     await desk.transport.close();
   });
 });
