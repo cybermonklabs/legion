@@ -323,6 +323,27 @@ test("a chosen label with a link reads as words in the headline; only the list k
   }
 });
 
+test("a chosen label that is only a picture leaves no words to name, so the headline says who answered", async () => {
+  const label = "![Deploy the canary](https://example.com/canary.png)";
+  const view = draw(
+    answeredAsk({
+      answer: { at: AT, selected: [label], text: null, user: "alice" },
+      options: [{ label }, { label: "Wait" }],
+      question: "Which path?",
+    }),
+    "alice"
+  );
+  try {
+    const list = within(result()).getByRole("list", { name: "Options" });
+    await waitFor(() =>
+      expect(within(list).getByRole("img", { name: "Deploy the canary" })).toBeTruthy()
+    );
+    expect(words(part("headline"))).toBe("You answered");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("several choices count what was chosen of all, and tick each one", async () => {
   const view = draw(
     answeredAsk({

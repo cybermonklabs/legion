@@ -32,6 +32,7 @@ import {
 import { drawnIds } from "./inbox-view";
 import { showLoadedRow } from "./inbox-window";
 import { onBody } from "./keyboard-issue";
+import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { answeredReplyPreview } from "./reference-surfaces";
 import { safariPress } from "./safari-press";
 import { navigateInApp } from "./sends";
@@ -225,6 +226,26 @@ for (const width of [1280, 390]) {
     await expect(card.getByRole("button", { name: "Agree", exact: true })).toBeFocused();
   });
 }
+
+// SLOW(>=2s): Seed an answered ask, then open its card in Done.
+test("a chosen label that is only a picture: the headline says You answered, the list names the picture", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Picture choice" });
+  const label = `![Deploy the canary](data:image/png;base64,${ONE_PIXEL_PNG})`;
+  const ask = await createAsk(
+    issue.key,
+    { options: [{ label }, { label: "Wait" }], question: "Which path?" },
+    session
+  );
+  await answerAsk(ask.id, { expected_edited_at: null, selected: [label] });
+
+  await openAnswered(page, ask.id);
+  const card = answerCard(page, ask.id);
+  await expect(card.getByRole("img", { name: "Deploy the canary", exact: true })).toHaveCount(1);
+  await expect(card.locator("[data-ask-result-headline]")).toHaveText("You answered");
+});
 
 // SLOW(>=2s): Hold the ask's thread read across a Safari-shaped press. In Done the row itself
 test("a Safari pointer Change answer focuses its form when the press left focus on its row", async ({

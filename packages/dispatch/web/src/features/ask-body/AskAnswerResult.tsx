@@ -86,9 +86,7 @@ export function AskAnswerResult({
         ? ASK_RECORD_WORDS.requested_changes
         : picked.length > 1
           ? `${ASK_RECORD_WORDS.chose} ${picked.length} ${ASK_RECORD_WORDS.of} ${options.length}`
-          : named === undefined
-            ? ASK_RECORD_WORDS.answered
-            : ASK_RECORD_WORDS.chose;
+          : ASK_RECORD_WORDS.answered;
   const links =
     approval === undefined ||
     ask.approval === undefined ||
@@ -124,20 +122,27 @@ export function AskAnswerResult({
             className={`col-start-1 row-start-1 min-w-0 text-sm font-semibold wrap-break-word ${band.ink}`}
             data-ask-result-headline=""
           >
-            <Answerer answer={answer} askId={ask.id} /> {act}
-            {named === undefined ? null : (
-              <>
-                {" "}
-                <PlainText
-                  markdown={named.label}
-                  source={source}
-                  surface="ask-option-text"
-                  taskComments={WHOLE_TEXT}
-                  tree={named.label_tree}
-                >
-                  {(words) => words}
-                </PlainText>
-              </>
+            <Answerer answer={answer} askId={ask.id} />{" "}
+            {named === undefined ? (
+              act
+            ) : (
+              <PlainText
+                markdown={named.label}
+                source={source}
+                surface="ask-option-text"
+                taskComments={WHOLE_TEXT}
+                tree={named.label_tree}
+              >
+                {(words) =>
+                  words === undefined || words === "" ? (
+                    act
+                  ) : (
+                    <>
+                      {ASK_RECORD_WORDS.chose} {words}
+                    </>
+                  )
+                }
+              </PlainText>
             )}
           </p>
           {links === null ? null : (
