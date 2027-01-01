@@ -1234,6 +1234,9 @@ func operatorPrepare() []string {
 		"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs",
 		"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
 		"$JS.API.STREAM.INFO.KV_envoy_webhook_handled",
+		"$JS.API.STREAM.INFO.KV_envoy_session_records",
+		"$JS.API.STREAM.INFO.KV_envoy_fanout",
+		"$JS.API.STREAM.INFO.KV_envoy_fanout_liveness",
 	)
 }
 
@@ -1306,7 +1309,6 @@ func operatorHeld() []string {
 		"$JS.API.STREAM.INFO.KV_envoy_presence",
 		"$JS.API.STREAM.CREATE.KV_envoy_presence",
 		"$JS.API.STREAM.UPDATE.KV_envoy_presence",
-		"$JS.API.STREAM.INFO.KV_envoy_session_records",
 		"$JS.API.STREAM.CREATE.KV_envoy_session_records",
 		"$JS.API.STREAM.UPDATE.KV_envoy_session_records",
 		"$JS.API.STREAM.CREATE.ENVOY_CI_COPIES",
@@ -1314,10 +1316,8 @@ func operatorHeld() []string {
 		"$JS.API.STREAM.INFO.ENVOY_CI_RECEIPTS",
 		"$JS.API.STREAM.CREATE.ENVOY_CI_RECEIPTS",
 		"$JS.API.STREAM.UPDATE.ENVOY_CI_RECEIPTS",
-		"$JS.API.STREAM.INFO.KV_envoy_fanout",
 		"$JS.API.STREAM.CREATE.KV_envoy_fanout",
 		"$JS.API.STREAM.UPDATE.KV_envoy_fanout",
-		"$JS.API.STREAM.INFO.KV_envoy_fanout_liveness",
 		"$JS.API.STREAM.CREATE.KV_envoy_fanout_liveness",
 		"$JS.API.STREAM.UPDATE.KV_envoy_fanout_liveness",
 		"$JS.API.STREAM.DELETE.*",

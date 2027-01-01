@@ -1404,7 +1404,7 @@ func operatorPrepare() []string {
 		publish = append(publish, jsAPI+"STREAM.INFO."+stream)
 	}
 	for _, store := range topology.Declared() {
-		if store.OptIn() {
+		if store.OptIn() || store.Global == topology.NotInGlobal {
 			publish = append(publish, jsAPI+"STREAM.INFO."+store.Name())
 		}
 	}

@@ -245,7 +245,7 @@ again, verify-only, and run the restore again.
 ### `hold set`'s steps
 
 Before a hold, run `envoy-infra topology check`, and set the hold only when it is clean.
-A store that the table declares and that nobody has made yet is missing at the hold's end too, and `hold release` then refuses (see "The stores at a hold's end").
+A store that the table declares and that nobody has made yet is missing at the hold's end too, and `hold release` then refuses, except for a store that only the topology Job makes (see "The stores at a hold's end").
 
 1. The preflight: the render from ConfigMap `envoy-nats-config` and StatefulSet `envoy-nats`, each
    server's `/varz`, `/routez`, `/leafz` and `/gatewayz`, and each protected stream. The prepare
@@ -269,7 +269,8 @@ A store that the table declares and that nobody has made yet is missing at the h
    answers, its audiences, and the sha256 of the whole token as read from the operator's token file
    (never the token) with its expiry. The intent also records each store that the preflight found
    absent (`expected_absent.<stream>`): a protected stream that the hold's workflow allows to be
-   absent, or a store that is made only on request (`topology.Store.OptIn`). A broker older than
+   absent, or a store that only the topology Job makes (`streamset.Stream.OptIn`): one that is made
+   on request, or one that waits for the hub's accounts. A broker older than
    this rule does not grant the operator the read of such a store before the hold: `hold set` is
    then UNKNOWN and says to deploy the broker first. The end of the hold takes no other store as
    absent, and none that a later run of `hold set` found, whose intent does not name it. The rerun
@@ -548,7 +549,7 @@ The table here is every store that the build declares (`streamset.Declared`) and
   `hold prove` writes none.
   A hold with no such record, such as one that an older build set, excepts nothing.
 
-- A store that is made only on request (`topology.Store.OptIn`) is excepted in the same way.
+- A store that only the topology Job makes (`streamset.Stream.OptIn`) is excepted in the same way: one that is made on request, or one that waits for the hub's accounts.
   Where the hub had it at `hold set` and has lost it since, it is missing.
 
 - The operator's login reads the stores of its own account only.

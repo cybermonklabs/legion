@@ -26,6 +26,8 @@ import (
 
 const storeMadeOnRequest = "KV_envoy_webhook_handled"
 
+var storesOnlyTheTopologyJobMakes = []string{"KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_session_records", storeMadeOnRequest}
+
 func (h *heldStack) loseStores(stores ...string) {
 	h.t.Helper()
 	id := h.s.Prepare(h.t, holdrecord.WorkflowStreamsUpdate)
@@ -151,29 +153,31 @@ func TestHoldAbortEndsAHoldWithoutTheStoreItNames(t *testing.T) {
 	h.requireStreamAbsent(roles)
 }
 
-// A hub that nobody asked to hold an opt-in store lacks it when the hold is set. `hold set` records
-// that, so each end passes without the store.
+// A hub without accounts lacks each store that waits for them, and a hub that nobody asked to hold an
+// opt-in store lacks it. `hold set` records them, so each end passes without them.
 func TestHoldEndsWithoutAStoreMadeOnlyOnRequest(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
 	h.awaitStreamLeaders()
-	h.loseStores(storeMadeOnRequest)
+	h.loseStores(storesOnlyTheTopologyJobMakes...)
 	id := h.prepared(holdrecord.WorkflowCutover)
-	code, _, stderr := h.run(actionSet, "--hold", id, "--reason", "a hub without the store")
+	code, _, stderr := h.run(actionSet, "--hold", id, "--reason", "a hub without the stores")
 	require.Zero(t, code, "hold set: %s", stderr)
-	require.Equal(t, []string{storeMadeOnRequest}, holdrecord.ExpectedAbsent(h.journal(id)))
+	require.Equal(t, storesOnlyTheTopologyJobMakes, holdrecord.ExpectedAbsent(h.journal(id)))
 	code, stdout, stderr := h.endHold(actionRelease, id)
-	require.Zero(t, code, "release without %s: %s", storeMadeOnRequest, stderr)
-	require.Contains(t, stdout, "the hub does not hold "+storeMadeOnRequest+", which was absent when the hold was set")
+	require.Zero(t, code, "release without %v: %s", storesOnlyTheTopologyJobMakes, stderr)
+	for _, store := range storesOnlyTheTopologyJobMakes {
+		require.Contains(t, stdout, "the hub does not hold "+store+", which was absent when the hold was set")
+	}
 	require.Equal(t, natsgrant.OperatorPhaseReleased, h.row().Phase)
 
 	id = h.s.Prepare(t, holdrecord.WorkflowStreamsUpdate)
-	h.s.HoldWithoutTheSteps(t, id, storeMadeOnRequest)
+	h.s.HoldWithoutTheSteps(t, id, storesOnlyTheTopologyJobMakes...)
 	_, err := h.s.Records.Admit(t.Context(), id, holdrecord.Request{Command: CommandStreamsUpdate}, nil)
 	require.NoError(t, err)
 	require.NoError(t, h.s.Records.AppendStop(t.Context(), id, CommandStreamsUpdate, "the update's stop"))
 	code, stdout, stderr = h.endHold(actionAbort, id)
-	require.Zero(t, code, "abort without %s: %s", storeMadeOnRequest, stderr)
+	require.Zero(t, code, "abort without %v: %s", storesOnlyTheTopologyJobMakes, stderr)
 	require.NotContains(t, stdout, "the hub lacks")
 	require.Equal(t, natsgrant.OperatorPhaseReleased, h.row().Phase)
 }
