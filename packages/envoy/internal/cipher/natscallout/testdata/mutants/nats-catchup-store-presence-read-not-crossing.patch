@@ -1,0 +1,15 @@
+# nats-catchup-store-presence-read-not-crossing: CATCHUP_STORE does not import the read of a presence, so the grant and the reviewed row admit a call that gets no responders.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -387,6 +387,9 @@
+ 
+ 	targets := catchupTargets()
+ 	for _, c := range in.CatchupStorageCalls {
++		if c.Call == "$JS.API.STREAM.MSG.GET.KV_envoy_presence" {
++			continue
++		}
+ 		b.service(holder(targets[c.Target]), CatchupStoreAccount, c.Call, catchupResponse(c))
+ 	}
+ 
