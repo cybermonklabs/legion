@@ -384,7 +384,7 @@ func TestALimitedMemberApprovesNoMachineLoginWithAnyCredential(t *testing.T) {
 	approve("a full member", http.StatusOK, "", func(whole []string) []string { return whole })
 
 	testserver.SeedMember(t, rig.Database, rig.Deps, guest, "restricted", project)
-	minted := atBrowser(http.MethodPost, "/api/v1/me/agent-tokens",
+	minted := atBrowser(http.MethodPost, apitest.AgentTokensPath,
 		map[string]any{"name": "approves", "scopes": []string{model.ScopePerson, model.ScopeApprove}, "projects": []string{project}})
 	apitest.RequireTaken(t, "a limited member makes a token that holds approve", minted, http.StatusCreated)
 	credentials["a token that they made as a limited member"] = byBearer(apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token)
