@@ -195,6 +195,15 @@ func row709Fixture(t *testing.T, markdown string) testserver.DocumentSearchFixtu
 	}
 	logPhase("seal-restore-open-clone", time.Since(fillDone))
 
+	changed, err := database.Pool.Exec(t.Context(), `
+		update public.document_search d set search = ''::tsvector
+		from public.artifacts a
+		where a.id = d.artifact_id and a.project_key = 'DOCS' and a.slug = 'sheet-1'
+		  and a.kind = 'doc' and d.search <> ''::tsvector`)
+	if err != nil || changed.RowsAffected() != 1 {
+		t.Fatalf("plant one stale row709 document-search row: changed %d: %v", changed.RowsAffected(), err)
+	}
+	t.Log("planted one stale row709 document-search row for DOCS/sheet-1 in the clone")
 	began = time.Now()
 	got := row709FixtureState(t, t.Context(), database, markdown)
 	logPhase("compare-read-clone", time.Since(began))
