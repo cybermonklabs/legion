@@ -54,11 +54,12 @@ func inQueue(numbers ...int) []mergewindow.QueueEntry {
 	return entries
 }
 
-// queuedPulls is pull requests numbers, each in the merge queue at place 37.
+// queuedPulls is pull requests numbers, each in the merge queue at place 0, above every other pull
+// request of these tests, so each one holds by its rank and the window asks about it.
 func queuedPulls(numbers ...int) []mergewindow.PullRequest {
 	prs := make([]mergewindow.PullRequest, len(numbers))
 	for k, n := range numbers {
-		prs[k] = pull(n, issueAt("ACME", 37), queued)
+		prs[k] = pull(n, issueAt("ACME", 0), queued)
 	}
 	return prs
 }
@@ -693,7 +694,7 @@ func TestQueueCapCompletesUnreadFacts(t *testing.T) {
 func TestQueueCapDoesNotFreeAMemberOfAPossibleHeadOutsideTheCap(t *testing.T) {
 	t.Parallel()
 	s := capped(2, inQueue(1),
-		pull(1, issueAt("ACME", 4), queued),
+		pull(1, issueAt("ACME", 0), queued),
 		pull(2, issueAt("ACME", 2), layerOf(5, "main")),
 		pull(3, issueAt("ACME", 3), layerOf(5, "b2")),
 		pull(4, issueAt("ACME", 1), atHead(headOf(3))),

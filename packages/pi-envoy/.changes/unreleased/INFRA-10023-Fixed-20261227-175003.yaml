@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Automatic NATS connection, registration and renewal failures are logged for the operator.
+  The connection recovers silently once a token is available.
+  A viewer receives the current context frame when it starts watching the session.
+  A failed session_start reports the failure to its caller.
+  If Envoy withheld GitHub events it cannot replay, the affected session receives one notice per interruption.
+time: 2026-12-27T17:50:03Z
+custom:
+    Issue: INFRA-10023

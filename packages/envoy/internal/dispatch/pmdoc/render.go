@@ -16,6 +16,7 @@ const RendererVersion = 14
 
 type renderer struct {
 	renderCounts
+	written                            *Node
 	b                                  bytes.Buffer
 	inlineCodeFence                    string
 	inlineCodePadded                   bool
@@ -121,7 +122,7 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	breakLineHTML := htmlOnBreakLines(doc, written)
 	doc = written
 	if holdsOnlyAnEmptyParagraph(doc) {
-		r = &renderer{spanBudget: spanCells}
+		r = &renderer{spanBudget: spanCells, written: written}
 		if recordLayout {
 			r.layout = onlyAnEmptyParagraphLayout()
 		}
@@ -136,6 +137,7 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	if r.err != nil {
 		return nil, r.err
 	}
+	r.written = written
 	if recordLayout {
 		r.layout.finish(doc, spanCells, r, blankEmptyCode)
 	}

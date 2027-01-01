@@ -85,9 +85,16 @@ const (
 			first_snapshot_at = null, first_branch_sha = null, first_base_sha = null,
 			second_snapshot_at = null, second_branch_sha = null, second_base_sha = null,
 			decided_at = null, outcome = null
-		where delivery_key = $1 and workflow = $2 and outcome in ('` + string(OutcomeFailed) + `', '` + string(OutcomeHandedOff) + `')`
+		where delivery_key = $1 and workflow = $2
+			and ((outcome = '` + string(OutcomeFailed) + `' and issued_at <= $3)
+				or (outcome = '` + string(OutcomeHandedOff) + `' and issued_at < $3))`
 )
 
+// RecordEvent inserts and notifies on Channel for a new delivery key and workflow. An issuance
+// at least as recent as the stored one can reopen a failed event, so a replay of the same
+// envelope tries again a pass that a transient error ended. Only a later issuance can reopen a
+// handed-off event, which a pass decided (OutcomeHandedOff). A reopened event is due at
+// receivedAt with its snapshots cleared and is notified on Channel.
 func RecordEvent(ctx context.Context, db DB, d Delivery, receivedAt time.Time) (Recorded, error) {
 	var recorded Recorded
 	err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {

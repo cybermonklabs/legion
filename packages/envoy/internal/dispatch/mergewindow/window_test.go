@@ -3,6 +3,7 @@ package mergewindow_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"runtime"
 	"slices"
@@ -428,6 +429,46 @@ func TestUnreadReadinessVerdicts(t *testing.T) {
 			s.Bot.Excluded = []mergewindow.HeadRef{{Number: 21, Head: "h21"}}
 			requireKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 23, mergewindow.Free, freeTitle(23))
 		})
+		for _, row := range []struct {
+			name     string
+			stacks   int
+			answered bool
+		}{
+			{"one stack, its conflict answer still out", 1, false},
+			{"four stacks, every conflict answered", 4, true},
+			{"five stacks, every conflict answered", 5, true},
+		} {
+			t.Run("the merge bot leaves out the layer below holders whose issue results are unread: "+row.name, func(t *testing.T) {
+				const subject = 99
+				prs := []mergewindow.PullRequest{pull(subject, issueAt("ACME", 50))}
+				takes := map[int]mergewindow.BotTake{subject: {Take: true}}
+				var edges []edge
+				var waiting []mergewindow.HeadRef
+				for k := range row.stacks {
+					lower, upper := 10*k+1, 10*k+2
+					prs = append(prs, pull(lower, issueAt("ACME", 2*k+1), layerOf(100+k, "main")),
+						pull(upper, issueAt("ACME", 2*k+2), layerOf(100+k, fmt.Sprintf("b%d", lower))))
+					takes[lower] = mergewindow.BotTake{Take: true}
+					takes[upper] = mergewindow.BotTake{Unread: fmt.Sprintf("the Dispatch results of #%d's issue", upper), ResultsUnread: true}
+					edges = append(edges, conflictEdges(headOf(subject), headOf(upper))...)
+					waiting = append(waiting, mergewindow.HeadRef{Number: lower, Head: headOf(lower)})
+				}
+				s := window(prs...)
+				s.Bot = &mergewindow.BotFacts{Takes: takes}
+				judge := func() []mergewindow.HeadVerdict {
+					a := answer(s, edges...)
+					if !row.answered {
+						maps.DeleteFunc(a, func(k mergewindow.ConflictKey, _ conflicts.Answer) bool {
+							return k.Head == headOf(subject) && k.Protected == headOf(2) || k.Head == headOf(2) && k.Protected == headOf(subject)
+						})
+					}
+					return mergewindow.Evaluate(s, a).Heads
+				}
+				requireKind(t, judge(), subject, mergewindow.NotJudged, "")
+				s.Bot.Excluded = waiting
+				requireKind(t, judge(), subject, mergewindow.Free, freeTitle(subject))
+			})
+		}
 		t.Run("the merge bot did not read an offer for the unread layer", func(t *testing.T) {
 			s := window(
 				pull(21, issueAt("ACME", 40), layerOf(9, "main")),
@@ -2255,9 +2296,9 @@ func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 	t.Run("a single pull request whose rank cannot be read gets no new success while the rest is read", func(t *testing.T) {
 		requireKind(t, evaluate(snapshotOf(fresh, now, linked(1, "", nil), q)), 1, mergewindow.NotJudged, "Not judged: #1 waits for its Dispatch issue")
 	})
-	t.Run("a head a conflicting queue entry of lower rank holds gives way in the gap", func(t *testing.T) {
+	t.Run("a conflicting queue entry of lower rank holds nobody, and in the gap the head gives way", func(t *testing.T) {
 		above, entry := linked(1, "ACME-1", &read), linked(2, "ACME-2", &read, queued)
-		requireKind(t, evaluate(snapshotOf(fresh, now, above, entry)), 1, mergewindow.Held, "Held by #2", 2)
+		requireKind(t, evaluate(snapshotOf(fresh, now, above, entry)), 1, mergewindow.Free, freeTitle(1))
 		verdicts := evaluate(snapshotOf(stale, now, above, entry))
 		requireGiveWayVerdict(t, verdicts, 1, why)
 		requireKind(t, verdicts, 2, mergewindow.Queued, queuedTitle(2))
@@ -2609,7 +2650,7 @@ func TestWindowNamesTheUnreadFactAndItsCause(t *testing.T) {
 				unreadReview(p)
 				p.UnreadCauses = map[string]string{mergewindow.UnreadReviews: long}
 			}),
-			pull(3, issueAt("ACME", 40), func(p *mergewindow.PullRequest) {
+			pull(3, issueAt("ACME", 25), func(p *mergewindow.PullRequest) {
 				reviewRequired(p)
 				p.Unread = []string{mergewindow.UnreadQueue}
 				p.UnreadCauses = map[string]string{mergewindow.UnreadQueue: queue}
