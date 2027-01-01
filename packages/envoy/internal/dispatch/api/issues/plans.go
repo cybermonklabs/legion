@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-
 	"net/http"
-
 	"reflect"
 	"slices"
 	"strings"
@@ -23,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -250,10 +247,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		}
 		var waitingOn []string
 		if taskForm {
-			var merged []string
-			if merged, err = pullReads.issuesMergedThrough(ctx, tx); err == nil {
-				waitingOn, err = issuekit.IssuesWaitingOn(ctx, tx, append([]string{key}, merged...))
-			}
+			waitingOn, err = pullReads.issuesToTell(ctx, tx, key)
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
