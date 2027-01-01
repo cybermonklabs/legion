@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -34,6 +34,7 @@ import {
   processLogVariable,
   type StartProcessOptions,
 } from "./process-control";
+import { sqlAt } from "./psql";
 import { armsStopListener } from "./signal-ignores";
 
 const named = "e2e/harness-pool.ts";
@@ -41,6 +42,7 @@ const execFileAsync = promisify(execFile);
 const dispatchPackage = fileURLToPath(new URL("..", import.meta.url));
 const envoyDirectory = fileURLToPath(new URL("../../envoy", import.meta.url));
 const migrateDatabase = fileURLToPath(new URL("./migrate-database.sh", import.meta.url));
+const dropOlderUpkeep = join(envoyDirectory, "internal/dispatch/store/kepttriggers/drop.sql");
 
 function templateMigration(env: NodeJS.ProcessEnv): ((url: string) => Promise<void>) | undefined {
   const server = (env.DISPATCH_E2E_SERVER_BIN ?? "").trim();
@@ -58,6 +60,7 @@ function templateMigration(env: NodeJS.ProcessEnv): ((url: string) => Promise<vo
         [migrateDatabase, resolve(dispatchPackage, server), url, webDistOf("a"), ...exports],
         { cwd: envoyDirectory, env: settings, maxBuffer: 64 * 1024 * 1024 }
       );
+      await sqlAt(url, [readFileSync(dropOlderUpkeep, "utf8")]);
     } catch (error) {
       throw new Error(
         "The Dispatch e2e harness cannot start: the stacks' Postgres template did not take this " +

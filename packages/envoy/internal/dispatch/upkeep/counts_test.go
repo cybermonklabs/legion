@@ -216,13 +216,13 @@ func TestNoWriteDoesUpkeepInItsOwnTransactionWithoutTheKeptTriggers(t *testing.T
 		if n := number(t, f, documentCount); n != countedBefore {
 			t.Fatalf("%s changed the document count to %d before the worker ran, want %d", label, n, countedBefore)
 		}
-		if n := number(t, f, `select count(*) from search_upkeep_enqueues where write_xid::text=$1`, xid); n != 0 {
+		if n := number(t, f, `select count(*) from enqueues where write_xid::text=$1`, xid); n != 0 {
 			t.Fatalf("%s applied %d enqueues before the worker ran", label, n)
 		}
 		drain(t, w, f)
 		requireQueue(t, f, issue.Key, currentText(t, f, issue.Key))
-		if n := number(t, f, `select count(*) from search_upkeep_enqueues
-			where write_xid::text=$1 and kind='issue' and id=$2 and content_hash=$3
+		if n := number(t, f, `select count(*) from enqueues
+			where write_xid::text=$1 and id=$2 and content_hash=$3
 				and outcome='queued' and xmin::text<>$1`, xid, issue.Key, hash(currentText(t, f, issue.Key))); n != 1 {
 			t.Fatalf("%s applied %d matching enqueues in another transaction, want 1", label, n)
 		}
