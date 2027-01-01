@@ -1070,7 +1070,9 @@ test.each<{
         if (reread) model.db.run("UPDATE generation SET issue_parents_generation_id = NULL");
         await model.refresh(input, stepCut(i), new AbortController().signal, refresh());
         const read = await readAll(model, stepCut(i), roots);
-        for (const root of roots.filter((key) => key in truth)) {
+        // Each case states the truth for every root it reads, so no root goes unchecked.
+        expect(roots.filter((key) => !(key in truth))).toEqual([]);
+        for (const root of roots) {
           const tree = trueTree(truth, root);
           const sessions = tree.filter((key) => hours[key] !== undefined);
           const treeHours = sessions.reduce((sum, key) => sum + (hours[key] ?? 0), 0);
@@ -1286,7 +1288,9 @@ test.each<{
         // After the first step HIDDEN-1's parent is unknown, so SAMPLE-1 and SAMPLE-3 below it may
         // belong to any tree that does not hold HIDDEN-1: those trees' figures are lower bounds.
         const partial = i === 0 ? [] : unsure;
-        for (const root of roots.filter((key) => key in truth)) {
+        // Each case states the truth for every root it reads, so no root goes unchecked.
+        expect(roots.filter((key) => !(key in truth))).toEqual([]);
+        for (const root of roots) {
           const tree = trueTree(truth, root);
           const sessions = tree.filter((key) => hours[key] !== undefined);
           const treeHours = sessions.reduce((sum, key) => sum + (hours[key] ?? 0), 0);
