@@ -87,7 +87,7 @@ export interface UseListboxOptions {
   readonly onMark?: (row: string) => void;
   readonly onPick: (row: string) => void;
   readonly options: readonly string[];
-  readonly startOn?: string | undefined;
+  readonly startOn?: string | null | undefined;
   readonly startQuery?: string | undefined;
 }
 
