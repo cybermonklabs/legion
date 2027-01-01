@@ -22,7 +22,7 @@ func placeOf(t *testing.T, doc *pmdoc.Node, words ...string) pmdoc.Range {
 	t.Helper()
 	var place pmdoc.Range
 	for index, each := range words {
-		found, err := pmdoc.FindQuote(doc, each, nil, nil)
+		found, err := pmdoc.FindQuote(doc, each, nil)
 		if err != nil {
 			t.Fatalf("find %q: %v", each, err)
 		}

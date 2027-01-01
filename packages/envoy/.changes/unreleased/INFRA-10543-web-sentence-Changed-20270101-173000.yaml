@@ -2,7 +2,7 @@ kind: Changed
 body: |-
   The web app shows the sentence that the accept of a suggestion changes, as the open document reads at that moment, with the words that go and the words that come marked. **Accept suggestion** stands only under that sentence: on the card beside the open document and in the **Threads** tab.
   A suggestion's card in the **Conversation** tab, beside a row of the issue page and in its **Details** keeps **Reject** and has the link **Open in document** in place of Accept.
-  While the document's connection is lost, and until Dispatch has saved what somebody typed in the suggestion's own words, the sentence stays and there is no Accept.
+  While the document's connection is lost, and until Dispatch has saved what somebody typed inside the suggestion's own words, the sentence stays and there is no Accept. There is none either after somebody has typed one of those words anew.
   A failed accept in **Pending changes** offers **Discard** and no Retry.
 time: 2027-01-01T17:30:00Z
 custom:
