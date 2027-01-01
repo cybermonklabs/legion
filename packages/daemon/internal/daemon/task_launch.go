@@ -2446,6 +2446,13 @@ func (w *workflowRuntime) ownProcessScopeEnded(ctx context.Context, c supervise.
 	if !inPods {
 		return nil
 	}
+	// PLANTED FAULT (INFRA-8609 check-start test): ask only when the last process ran in the issue's pod of
+	// today, as checkNativeTaskScopes does for a suspension.
+	if today, err := reader.NativeIssuePod(ctx, c.Issue); err != nil {
+		return err
+	} else if today != loc.Sandbox.PodUID {
+		return nil
+	}
 	launches, err := w.bootStore.TaskProcessLaunches(ctx, c.Token, c.Generation)
 	if err != nil {
 		return err
