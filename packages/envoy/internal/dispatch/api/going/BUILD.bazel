@@ -158,6 +158,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/apirefusal",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/text",
