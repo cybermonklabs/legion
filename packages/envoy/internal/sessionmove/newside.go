@@ -43,11 +43,8 @@ type LogState struct {
 
 const clocksDifferBy = time.Minute
 
-func (l LogState) nameAt(at time.Time) string {
-	if l.Before == "" || !l.Since.IsZero() && !l.Since.After(at.Add(-clocksDifferBy)) {
-		return l.ID
-	}
-	return l.Before
+func (l LogState) keptSince(at time.Time) bool {
+	return l.Before == "" || !l.Since.IsZero() && !l.Since.After(at.Add(-clocksDifferBy))
 }
 
 func (l LogState) stream() string {

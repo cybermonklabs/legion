@@ -128,7 +128,7 @@ func TestWhereTheOldSideBegins(t *testing.T) {
 		{name: "without a list on this stay, in a log that has lost its end since", set: func(n *nativeSide) {
 			unstated(n)
 			n.before, n.through, n.id, n.renamed = logID, 300, "log-one.b2", morning.Add(-20*time.Hour)
-		}, want: begins{seq: 300, source: native.StartSourceServer, topics: []string{taken}, at: "01 09:02:11"}},
+		}, want: begins{seq: 99, source: native.StartSourceNone, reason: native.FloorUnknownStreamReplaced, topics: []string{taken}}},
 		{name: "without a list on this stay, in a log that had lost its end before", set: func(n *nativeSide) {
 			unstated(n)
 			n.before, n.through, n.id, n.renamed = logID, 300, "log-one.b2", morning.Add(-48*time.Hour)
@@ -149,7 +149,7 @@ func TestWhereTheOldSideBegins(t *testing.T) {
 		{name: "in numbers from before the log lost its end", set: func(n *nativeSide) {
 			n.copies, n.finished, n.before, n.through = []uint64{520, 610}, 2, logID, 640
 			n.mark = &sessionmove.Mark{LogID: logID, Seq: 650, Stay: 1}
-			n.id = "log-one.b2"
+			n.id, n.renamed = "log-one.b2", morning.Add(-time.Hour)
 		}, want: begins{seq: 640, unread: "02 09:12:52"}},
 		{name: "in a log that has lost its end since the move there", set: func(n *nativeSide) {
 			n.copies, n.finished, n.before, n.through, n.id, n.renamed = []uint64{310, 520}, 0, logID, 300, "log-one.b2", morning.Add(-20*time.Hour)

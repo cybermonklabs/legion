@@ -313,7 +313,7 @@ func TestAPlaceCountsInTheLogThatStandsAtTheClose(t *testing.T) {
 	t.Parallel()
 	n := onNative(t)
 	n.during(native.TransferStepEnd, 5*time.Minute, func() {
-		n.before, n.through, n.id = n.id, 600, "log-one.b2"
+		n.before, n.through, n.id, n.renamed = n.id, 600, "log-one.b2", n.clock.Now()
 		n.countIsDown()
 	}, func() { n.answers = nil })
 	out := n.goBack()
@@ -325,7 +325,15 @@ func TestAPlaceCountsInTheLogThatStandsAtTheClose(t *testing.T) {
 	n.on(n.step(native.TransferStepEnd), func() { n.before, n.through, n.id, n.renamed = n.id, 470, "log-one.b2", n.clock.Now() })
 	out = n.goBack()
 	n.requireClosed(t, out, sessionmove.ExitDone, "10:14:11")
-	n.requireStart(t, begins{seq: 470, source: native.StartSourceServer, topics: []string{taken}, at: "01 09:02:11"})
+	n.requireStart(t, begins{seq: 99, source: native.StartSourceNone, reason: native.FloorUnknownStreamReplaced, topics: []string{taken}, at: "01 09:02:11", lost: "25 10:01:11"})
+
+	n = onNative(t)
+	n.on(n.step(native.TransferStepEnd), func() {
+		n.before, n.through, n.id, n.renamed = "log-one.b2", 700, "log-one.b3", n.clock.Now()
+	})
+	out = n.goBack()
+	n.requireClosed(t, out, sessionmove.ExitDone, "10:14:11")
+	n.requireStart(t, begins{seq: 99, source: native.StartSourceNone, reason: native.FloorUnknownStreamReplaced, unread: "02 09:12:22", lost: "25 10:01:11"})
 }
 
 // TestASignInServiceThatForgetsTheSessionEndsNoLoginEarly takes the path and the changes away right after the change.
@@ -362,6 +370,24 @@ func TestARequestThatTheReadServiceDoesNotTakeIsNotRepeated(t *testing.T) {
 	n.answers = nil
 	if out := n.goBack(); out.Code != sessionmove.ExitDone {
 		t.Errorf("with the right version the move ended with\n%s", out.Text)
+	}
+
+	n = onNative(t)
+	n.handsOver(620)
+	n.countsAfter = time.Hour
+	n.on(n.ended, func() {
+		n.answers = func(sessionmove.MoveEndRequest) (sessionmove.MoveEndResult, error) {
+			if n.record().State == native.TransferOpen && n.logErr == nil && n.clock.Now().Sub(n.endedAt) < 10*time.Second {
+				n.logErr = errDown
+				until := n.clock.Now().Add(3 * time.Second)
+				n.on(func() bool { return !n.clock.Now().Before(until) }, func() { n.logErr = nil })
+			}
+			return sessionmove.MoveEndResult{}, &sessionmove.MoveEndRefused{Code: sessionmove.CodeBadRequest}
+		}
+	})
+	n.goBack()
+	if n.record().State != native.TransferClosed {
+		t.Errorf("nobody serves the session although its end stands, since the log did not answer once:\n%s", n.raw)
 	}
 }
 

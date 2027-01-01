@@ -124,3 +124,25 @@ func TestAListThatChangesAfterTheCloseIsEndedAllTheSame(t *testing.T) {
 	n.requireStart(t, begins{seq: 610, unread: "02 09:12:22", topics: []string{taken}, lost: "02 09:14:41"})
 	n.requireNoMailLost()
 }
+
+// TestAnEndThatTheLogLosesIsWrittenOnceMore takes the end of a replaced session's list out of the log, so its mail
+// would go to the other session again beside the old side.
+func TestAnEndThatTheLogLosesIsWrittenOnceMore(t *testing.T) {
+	t.Parallel()
+	n := onNative(t)
+	n.handsOver(620)
+	loses := func() { n.entries = n.entries[:len(n.entries)-1] }
+	n.on(func() bool { return n.consumer && n.ends == 1 }, loses)
+	if out := n.goBack(); out.Code != sessionmove.ExitDone || n.ends != 2 || !n.ended() {
+		t.Errorf("after %d ends the run said\n%s%s", n.ends, out.progress, out.Text)
+	}
+	loses()
+	n.logErr = errDown
+	if out := n.goBack(); out.Code != sessionmove.ExitOpen || !strings.HasSuffix(out.Text, "  nobody could read whether its list on native has still ended. Run the same command again.\n") {
+		t.Errorf("while the log did not answer, the same command said\n%s", out.Text)
+	}
+	n.logErr = nil
+	if out := n.goBack(); out.Code != sessionmove.ExitDone || n.ends != 3 || !n.ended() {
+		t.Errorf("the same command later said after %d ends\n%s%s", n.ends, out.progress, out.Text)
+	}
+}

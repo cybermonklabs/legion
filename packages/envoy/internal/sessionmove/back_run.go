@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -36,6 +37,8 @@ type back struct {
 	counting  time.Time
 	rereading time.Time
 	refusedIt bool
+	isEnded   bool
+	unseen    bool
 }
 
 func (r *run) goBack(ctx context.Context, path Path, entry Entry) Result {
@@ -393,14 +396,16 @@ func (b *back) endList(ctx context.Context) *Result {
 	}
 	held := b.record.Change.Start.Source == native.StartSourceEnd
 	result, log, err := b.askEnd(ctx)
+	var unread error
 	if held && log.ID != "" && (err != nil || result.Status == MoveEndChanged) {
-		entries, unread := b.NewSide.Entries(ctx, b.Session)
+		var entries ListEntries
+		entries, unread = b.NewSide.Entries(ctx, b.Session)
 		held = unread != nil || entries.endOf(b.record.Change.Place) == nil
 	}
 	switch {
 	case ctx.Err() != nil:
 		return nil
-	case err != nil && held && isForGood(err):
+	case err != nil && held && unread == nil && isForGood(err):
 		return b.end(ctx, &errBadRequest)
 	case err != nil && (held || !isForGood(err) && !b.passed(&b.waiting)):
 		b.waits(ctx, theReadService, err, againAfter(err))
@@ -451,8 +456,10 @@ func (b *back) closeOwing(ctx context.Context, log LogState, err error) *Result 
 	session, err := b.NewSide.Session(ctx, b.Session)
 	counted := &MoveEndLeft{Known: unread == nil && err == nil && session != nil && session.Alone && b.record.Change.Start.Back.EndOwed.Stay > 0}
 	return b.close(ctx, withStart(b.record, func(start *native.TransferStart, back *native.TransferBack) {
-		start.Seq, back.Left = presentStart(b.record, log), leftOf(counted, subagents, more)
-		if held {
+		back.Left = leftOf(counted, subagents, more)
+		if !held {
+			*start = atPresent(b.record, *start, log)
+		} else {
 			start.Source, start.Seq, start.Log = native.StartSourceNewSide, standing.Seq, log.stream()
 		}
 	}))
@@ -522,21 +529,27 @@ func (b *back) settle(ctx context.Context) Result {
 	last := b.Clock.Now().Add(placesWaitFor)
 	for ctx.Err() == nil {
 		change := b.record.Change
-		if change == nil || change.Side != native.SideLegacy || change.Start == nil || change.Start.Back == nil {
+		if change == nil || change.Side != native.SideLegacy || change.Start == nil {
 			break
 		}
-		start := change.Start
-		places, now := start.Back.Places, b.Clock.Now()
+		var owed native.TransferBack
+		if change.Start.Back != nil {
+			owed = *change.Start.Back
+		}
+		places, now := owed.Places, b.Clock.Now()
 		if places != nil && !now.Before(places.Until) {
 			places = nil
 		}
-		owesEnd := start.Back.EndOwed != nil && !b.refusedIt
-		if places == nil && (!owesEnd || !now.Before(last)) {
+		owesEnd := owed.EndOwed != nil && !b.refusedIt
+		if places == nil && (b.isEnded && !owesEnd || b.refusedIt || !now.Before(last)) {
 			break
 		}
 		var end *Result
-		if owesEnd {
+		switch {
+		case owesEnd:
 			end = b.settleEnd(ctx)
+		case places == nil:
+			end = b.seeEnd(ctx)
 		}
 		if end == nil && places != nil {
 			end = b.settlePlaces(ctx, places.Since)
@@ -545,7 +558,36 @@ func (b *back) settle(ctx context.Context) Result {
 			return *end
 		}
 	}
-	return b.done()
+	result := b.done()
+	if b.unseen {
+		return Result{ExitOpen, result.Text + "  nobody could read whether its list on native has still ended. Run the same command again.\n"}
+	}
+	return result
+}
+
+func (b *back) seeEnd(ctx context.Context) *Result {
+	log, err := b.NewSide.Log(ctx)
+	var entries ListEntries
+	if err == nil {
+		entries, err = b.NewSide.Entries(ctx, b.Session)
+	}
+	if err != nil {
+		b.unseen = true
+		b.waits(ctx, "the log", err, pollSettle)
+		return nil
+	}
+	b.isEnded, b.unseen = true, false
+	last := entries.last()
+	if last == nil || last.Kind() == listentry.MoveEnd || last.Kind() == listentry.OwnEnd || last.stay() >= b.record.Change.Place {
+		return nil
+	}
+	b.say("end", "the log has lost the end of its list on native, so that list ends once more")
+	return b.write(ctx, withStart(b.record, func(start *native.TransferStart, back *native.TransferBack) {
+		back.EndOwed = reading{log: log, entries: entries}.owed(last.stay())
+		if start.Source == native.StartSourceEnd {
+			start.Source = native.StartSourceNewSide
+		}
+	}))
 }
 
 func (b *back) settleEnd(ctx context.Context) *Result {
@@ -649,7 +691,7 @@ func (b *back) compareOnce(ctx context.Context) (same bool, mark *Mark, err erro
 	sums := make([]LookSum, len(places.Each))
 	start := b.record.Change.Start
 	closedAt := start.Back.Places.Until.Add(-placesWaitFor)
-	if now, _ := log.number(log.nameAt(closedAt), start.Seq); start.Log == log.stream() && now < start.Seq {
+	if start.Log == log.stream() && !log.keptSince(closedAt) {
 		return false, mark, nil
 	}
 	for i, place := range places.Each {
