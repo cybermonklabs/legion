@@ -21,6 +21,15 @@ body: |-
   `issues_route_parses`), as the API does already. The migration fails, and names the count and the
   first issue, where a stored issue holds such a route: set or clear the route on the release now
   serving, then deploy again.
+
+  A person's comment that reaches the sessions which wrote a document now finds them before it
+  commits. The index `artifact_versions_session_lists` lets it read one version for each session
+  list instead of all of them. Where `artifact_versions` is larger than 64 MiB, a background job
+  builds the index after the release serves, and until then such a comment reads every version of
+  the document, which takes longest on a document of thousands. The job logs
+  `dispatch: built an owed index` with the index's name when it is done, and
+  `select indisvalid from pg_index where indexrelid = 'artifact_versions_session_lists'::regclass`
+  then answers true.
 time: 2026-12-31T23:20:00Z
 custom:
   Issue: INFRA-7344

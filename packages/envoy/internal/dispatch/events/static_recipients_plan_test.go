@@ -18,6 +18,7 @@ import (
 const (
 	largeSpecVersions = 3000
 	specCreditPool    = 60
+	specSessionLists  = specCreditPool / 3
 )
 
 // A test seeds PP-2's beside PP-1's, so a read
@@ -46,6 +47,23 @@ func seedLargeSpec(t *testing.T, database *store.Store, issue string) string {
 		t.Fatalf("write the %d versions of %s's spec: %v", largeSpecVersions, issue, err)
 	}
 	return spec
+}
+
+func seedOneVersionDocuments(t *testing.T, database *store.Store, documents int) {
+	t.Helper()
+	if err := pgx.BeginFunc(context.Background(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(context.Background(), `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(context.Background(), `
+			insert into artifact_versions (artifact_id, number, markdown, authors)
+			select gen_random_uuid(), 1, 'Text.', jsonb_build_array(jsonb_build_object('kind', 'session', 'id', gen_random_uuid()::text))
+			from generate_series(1, $1::integer)
+		`, documents)
+		return err
+	}); err != nil {
+		t.Fatalf("write %d documents of one version: %v", documents, err)
+	}
 }
 
 // settleStatistics vacuums and analyzes every table the write's statement reads, so the planner
@@ -131,6 +149,7 @@ func TestTheWritesStatementReadsNoSpecCreditForARoutedOrClaimedIssue(t *testing.
 	seedEventOwners(t, database)
 	seedLargeSpec(t, database, "PP-1")
 	seedLargeSpec(t, database, "PP-2")
+	seedOneVersionDocuments(t, database, 30000)
 	before, statement := writeOfEvent(t, database, model.Event{
 		IssueKey: new("PP-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-4000-8000-0000000073e1", Body: "Who reads this?"}},
@@ -167,9 +186,9 @@ func TestTheWritesStatementReadsNoSpecCreditForARoutedOrClaimedIssue(t *testing.
 			case !routing.readsCredits && rows > 0:
 				t.Errorf("the write's statement on PP-1 %s under %s reads %.0f rows of artifact_versions, want none: %s\n%s",
 					routing.name, mode, rows, strings.Join(reads, "; "), explaintest.Outline(t, plan))
-			case routing.readsCredits && rows < largeSpecVersions:
-				t.Errorf("the write's statement on PP-1 %s under %s reads %.0f rows of artifact_versions, want each of the spec's %d versions: %s\n%s",
-					routing.name, mode, rows, largeSpecVersions, strings.Join(reads, "; "), explaintest.Outline(t, plan))
+			case routing.readsCredits && rows != specSessionLists:
+				t.Errorf("the write's statement on PP-1 %s under %s reads %.0f rows of artifact_versions, want one for each of the %d session lists of the spec's %d versions: %s\n%s",
+					routing.name, mode, rows, specSessionLists, largeSpecVersions, strings.Join(reads, "; "), explaintest.Outline(t, plan))
 			default:
 				t.Logf("the write's statement on PP-1 %s under %s reads %.0f rows of artifact_versions: %s", routing.name, mode, rows, strings.Join(reads, "; "))
 			}
