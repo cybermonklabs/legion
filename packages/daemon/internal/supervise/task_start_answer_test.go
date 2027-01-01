@@ -649,6 +649,61 @@ func TestADaemonStopOfAClaimTheProjectReleaseEndedEndsTheStartTheMachineAskedFor
 	}
 }
 
+// The first registration on another plugin contract of a process that the machine started for an exact task claim
+// that holds no task, such as a start that the task roster's pass handed back, relaunches the claim onto the current
+// plugin at once and charges nothing, as a stale registration relaunches any claim (round-6 review J). The relaunch
+// replaces the machine's own process, so it goes past the task gate (relaunchFailed): the gate asks the roster for
+// nothing for a relaunch that nobody asked for, and the machine dropped the start it made when the process started.
+// Before, nothing was relaunched: the stale process ran on until the registration deadline, which relaunched it and
+// charged it as a process that never registered. The control is a claim that is no task claim: its stale registration
+// relaunches it at once.
+func TestAStaleRegistrationOfAHandedBackStartRelaunchesItOntoTheCurrentPluginAtOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		notTask bool
+	}{
+		{name: "a handed-back start of an exact task claim that holds no task"},
+		{name: "control: a claim that is no task claim", notTask: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, _ := askingHarness(t)
+			h.m.mu.Lock()
+			h.m.taskStartAsked = &askedTaskStart{requested: true, cause: "a start row's retry"}
+			h.m.mu.Unlock()
+			still, err := h.m.AnswerTaskStart(h.ctx, false)
+			started := h.claim()
+			if err != nil || still || launchesOf(h) != 1 || started.Locator == nil || started.Pending != nil || h.m.TaskStartWait() != nil {
+				t.Fatalf("the premise: the roster's answer = (%t, %v), %d launch attempts, the claim %s over %+v holding %+v, TaskStartWait %v; want one "+
+					"launch of the handed-back start, a process, no task and no ask left", still, err, launchesOf(h), started.State, started.Locator,
+					started.Pending, h.m.TaskStartWait())
+			}
+			h.m.mu.Lock()
+			if tc.notTask {
+				h.m.deps.TaskClaim = func(context.Context, claim.Token) (bool, error) { return false, nil }
+			}
+			h.m.deps.PluginContract, h.m.deps.PluginRelaunchable = 24, true
+			h.m.mu.Unlock()
+
+			err = h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
+				CapabilityHash: []byte("capability"), PluginContract: 1})
+			c := h.claim()
+			t.Logf("the stale registration answered %v; %d launch attempts; the claim %s over %+v, launch failures %d, relaunch made for %d",
+				err, launchesOf(h), c.State, c.Locator, c.Budgets.LaunchFailures, c.PluginRelaunchFor)
+			if err == nil {
+				t.Fatalf("the stale registration was not refused; the claim is %s over %+v", c.State, c.Locator)
+			}
+			if launchesOf(h) != 2 || c.Locator == nil || c.Locator.Incarnation == started.Locator.Incarnation || c.Budgets.LaunchFailures != 0 ||
+				c.PluginRelaunchFor != 24 {
+				t.Fatalf("after the stale registration of %s the claim made %d launch attempts in all, is %s over %+v with %d launch failures charged, "+
+					"and its relaunch was made for contract %d; want a second launch at once, a new process, nothing charged and the relaunch made "+
+					"for contract 24", started.Locator.Incarnation, launchesOf(h), c.State, c.Locator, c.Budgets.LaunchFailures, c.PluginRelaunchFor)
+			}
+		})
+	}
+}
+
 // podRoundRetryWait is the wait of a launch for its pod's update round: the machine tries the launch again after
 // podRoundRetry (startWaitsForPodRound).
 func podRoundRetryWait(*harness) (time.Duration, bool) { return podRoundRetry, true }
