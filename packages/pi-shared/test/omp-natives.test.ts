@@ -343,12 +343,21 @@ for (const row of [
             "the resolver's answer for a FIFO put in place of omp.real",
             answer
           ).catch((error: unknown) => {
-            // The resolver blocked opening the FIFO: a writer lets its open return.
+            // The resolver blocked opening the FIFO: a writer lets its open return. The wait's own
+            // error stays the thrown one; a failed writer open is added to it.
             if (!answered) {
               try {
                 closeSync(openSync(backing, constants.O_WRONLY | constants.O_NONBLOCK));
               } catch (opened) {
-                if (errorCode(opened) !== "ENXIO") throw opened;
+                if (errorCode(opened) !== "ENXIO") {
+                  const gaveUp = error instanceof Error ? error.message : String(error);
+                  throw new Error(
+                    `${gaveUp}; the writer open that would release it failed: ${String(opened)}`,
+                    {
+                      cause: error,
+                    }
+                  );
+                }
               }
             }
             throw error;
