@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -53,8 +54,10 @@ func TestAnEarlierReleasesDatabaseMigratesWithoutPgTextsearch(t *testing.T) {
 			}
 			seedSearchItemsProject(t, store)
 			issue := seedSearchItemsIssue(t, store, 1, "Search table")
+			facts.LoadHandWrittenRows(t, store.Pool)
 			seedSearchItemsExec(t, store, "a comment", `insert into comments (issue_key, author, body) values ($1, $2, 'A comment.')`,
 				issue, searchItemsBob)
+			facts.DropHandWrittenRows(t, store.Pool)
 		}},
 		{name: "a new database", seed: func(*testing.T, *Store) {}},
 	} {

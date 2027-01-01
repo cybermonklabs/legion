@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -139,6 +140,7 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	waiting := createOwedDocument(t, database, service, "CORE-2", "", "waiting", "Third paragraph.\n\nFourth paragraph.\n", "")
 	settle(t, database, stored)
 	settle(t, database, waiting)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	comment, message, ask := seedItemsWithBlocks(t, database)
 	reconcileBlockIndex(t, service, "")
 	returned := []string{"comment/" + comment, "message/" + message}
