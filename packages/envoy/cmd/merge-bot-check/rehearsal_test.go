@@ -19,11 +19,6 @@ import (
 	"time"
 )
 
-// goodUnknowns are the UNKNOWN lines of a good rehearsal: the parts of c-rehearsal-proof whose
-// record no bot code writes yet (t-second-run's record of a run's attempts), the facts only the
-// fault proxy's log holds, and the page's delivery past Cloud Monitoring, which only the alert
-// sink's log holds: the check text names neither log as a source. Each is a step's prefix and a
-// phrase its line must hold.
 var goodUnknowns = [][2]string{
 	{"UNKNOWN: second-run: ", "t-second-run"},
 	{"UNKNOWN: merge-405: ", "fault proxy's log"},
@@ -52,9 +47,10 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"planted-head-moved", 3, nil},
 		{"staging-started-before-window", 3, nil},
 		{"merge405-later-call-after-window", 3, nil},
+		{"merge405-call-posted-after-window", 3, nil},
 		{"restart-container-restarted", 3, nil},
 		{"restart-refusal-after-window", 3, nil},
-		{"planted-inherited-by-upper", 3, nil},
+		{"restart-call-posted-after-window", 3, nil},
 		{"silent-rerun-failed-after-warn", 3, nil},
 		{"survivors-rerun-after-merge", 3, nil},
 		{"survivors-run-updated-after-merge", 3, []string{"UNKNOWN: planted:", "#202 merged at 2027-01-02T11:02:04Z", "last updated"}},
@@ -63,6 +59,7 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"tree-differs-logged", 1, []string{"FAIL: tree:", "#102", "logged ERROR", "alert 0.untested102"}},
 		{"tree-mode-differs", 1, []string{"FAIL: tree:", "#303", "change/303.txt"}},
 		{"tree-merge-not-on-main", 1, []string{"FAIL: tree:", "#102", "not on main"}},
+		{"tree-merge-not-on-main-staging-unlisted", 1, []string{"FAIL: tree:", "#102", "not on main"}},
 		{"tree-chain-unread-not-on-main", 1, []string{"FAIL: tree:", "#102", "not on main"}},
 		{"tree-directory-renamed", 3, []string{"UNKNOWN: tree:", "#303", "old/c.txt", "directory"}},
 		{"tree-empty-commit", 3, []string{"UNKNOWN: tree:", "names no merge commit"}},
@@ -79,12 +76,14 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"planted-stayed", 1, []string{"FAIL: planted:", "#201 stayed"}},
 		{"planted-merged", 1, []string{"FAIL: planted:", "#201 merged"}},
 		{"planted-no-reason", 1, []string{"FAIL: planted:", "#201 left with no reason", "pull request"}},
+		{"planted-no-reason-pull-header-late", 1, []string{"FAIL: planted:", "#201 left with no reason", "pull request"}},
 		{"planted-empty-reason", 1, []string{"FAIL: planted:", "#201", "Reason line holds no words"}},
 		{"planted-other-head", 1, []string{"FAIL: planted:", "#201 left", "not its staged head"}},
 		{"planted-comment-missing", 1, []string{"FAIL: planted:", "#201", "does not hold"}},
 		{"planted-comment-missing-reason-on-pull", 3, []string{"UNKNOWN: planted:", "comment 7001201"}},
 		{"planted-two-comments", 1, []string{"FAIL: planted:", "#201", "in 2 comments"}},
 		{"planted-two-comments-and-pull", 1, []string{"FAIL: planted:", "#201", "in 2 comments"}},
+		{"planted-two-comments-dangling-link", 1, []string{"FAIL: planted:", "#201", "in 2 comments"}},
 		{"planted-stayed-staging-unlisted", 3, []string{"UNKNOWN: planted:", "#201 stayed", "019b7d9e-bd7c-7cd4-8c4a-43c385f2cf8d"}},
 		{"planted-told-after-window", 3, []string{"UNKNOWN: planted:", "#201", "in the window"}},
 		{"planted-first-unread", 3, []string{"UNKNOWN: planted:", "HTTP 502", "\n", "UNKNOWN: second-run:", "no planted member is known"}},
@@ -106,6 +105,7 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"survivors-rerun-same-second", 3, []string{"UNKNOWN: planted:", "#203", "same second"}},
 		{"survivors-jobs-repeat", 3, []string{"UNKNOWN: planted:", "job 92031 twice"}},
 		{"survivors-job-other-attempt", 3, []string{"UNKNOWN: planted:", "job 92031", "attempt 2"}},
+		{"second-run-split-unlisted", 3, []string{"UNKNOWN: second-run:", "did not split"}},
 		{"no-second-run", 1, []string{"FAIL: second-run:", "no second run"}},
 		{"second-run-other-commit", 1, []string{"FAIL: second-run:", "another staging commit"}},
 		{"second-run-started-after-split", 1, []string{"FAIL: second-run:", "started", "after the group split"}},
@@ -145,6 +145,11 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"silent-page-filter-extra-clause", 3, []string{"UNKNOWN: silent:", "alert 0.standstill301", "does not match"}},
 		{"silent-page-other-pod", 1, []string{"FAIL: silent:", "no page", "opened no alert"}},
 		{"silent-page-alert-no-pod", 3, []string{"UNKNOWN: silent:", "names no pod"}},
+		{"silent-page-alert-no-namespace", 3, []string{"UNKNOWN: silent:", "0.standstill301", "names no namespace_name"}},
+		{"silent-page-policy-changed", 3, []string{"UNKNOWN: silent:", "0.standstill301", "does not match the line now"}},
+		{"silent-page-alert-too-late", 1, []string{"FAIL: silent:", "no page", "opened no alert"}},
+		{"silent-page-read-before-late", 3, []string{"UNKNOWN: silent:", "read at 2027-01-02T11:31:00Z"}},
+		{"silent-since-fraction", 3, []string{"UNKNOWN: silent:", "attempt 2", "same second"}},
 		{"silent-page-alert-late", 3, []string{"UNKNOWN: silent:", "0.standstill301", "after the line"}},
 		{"silent-page-after-until", 1, []string{"UNKNOWN: silent:", "0.standstill301", "outside the window"}},
 		{"silent-page-other-line", 3, []string{"UNKNOWN: silent:", "alert 0.standstill301", "2027-01-02T11:24:30Z", "which line opened it"}},
@@ -159,13 +164,15 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"restart-called-after-merge", 1, []string{"FAIL: restart:", "#103", "after it merged"}},
 		{"restart-merged-twice", 1, []string{"FAIL: restart:", "#101 merged twice"}},
 		{"restart-other-head", 1, []string{"FAIL: restart:", "#103 merged at another head"}},
-		{"restart-other-container", 1, []string{"FAIL: restart:", "lacks a restart", "pod dispatch-1", "after the staging's end"}},
+		{"restart-other-container", 3, []string{"UNKNOWN: restart:", "pod dispatch-1", "no start"}},
 		{"restart-start-not-completed", 1, []string{"FAIL: restart:", "lacks a restart", "merge window on"}},
 		{"restart-window-on-other-repo", 1, []string{"FAIL: restart:", "lacks a restart during a landing", "merge window on"}},
 		{"restart-replica-ran-on", 1, []string{"FAIL: restart:", "lacks a restart during a landing", "dispatch-2"}},
 		{"restart-old-pod-silent", 3, []string{"UNKNOWN: restart:", "dispatch-2", "before the landing began"}},
 		{"restart-old-pod-no-stop", 3, []string{"UNKNOWN: restart:", "dispatch-2", "no line that it stopped"}},
 		{"restart-new-pod-no-pass", 3, []string{"UNKNOWN: restart:", "merge-window pass that ran"}},
+		{"restart-pass-late", 3, []string{"UNKNOWN: restart:", "merge-window pass that ran", "#102"}},
+		{"restart-receipt-untimed", 3, []string{"UNKNOWN: restart:", "#103", "no merge time"}},
 		{"restart-merge-before-pod-restart", 3, []string{"UNKNOWN: restart:", "#102", "dispatch-2", "2027-01-02T10:08:10Z"}},
 		{"restart-served-after-merges", 1, []string{"FAIL: restart:", "lacks a restart during a landing"}},
 		{"restart-after-staging-ended", 1, []string{"FAIL: restart:", "lacks a restart during a landing"}},
@@ -225,8 +232,6 @@ func TestRehearsalRecordedCases(t *testing.T) {
 	}
 }
 
-// linesLacking names each group of wants, split by "\n", that no one line of the output matches: a
-// line that starts with the group's first want and holds each of the others.
 func linesLacking(output string, wants []string) string {
 	groups := [][]string{nil}
 	for _, want := range wants {
@@ -270,8 +275,6 @@ func TestRehearsalLinesLackingMatchesOneLine(t *testing.T) {
 	}
 }
 
-// unknownLinesDiffer reports where the UNKNOWN lines of an output differ from want: each wanted
-// line must match exactly one line, and no other UNKNOWN line may be printed.
 func unknownLinesDiffer(output string, want [][2]string) string {
 	var lines []string
 	for line := range strings.SplitSeq(output, "\n") {
@@ -332,7 +335,6 @@ func readRehearsalCase(t *testing.T, name string) rehearsalRecord {
 	return file.rehearsalRecord
 }
 
-// standInGitHubRoutes name the record's key of each GitHub read, from the path below the repository.
 var standInGitHubRoutes = []struct {
 	path *regexp.Regexp
 	key  string
@@ -351,8 +353,6 @@ var standInGitHubRoutes = []struct {
 
 var standInComments = regexp.MustCompile(`^/api/v2/issues/([A-Za-z0-9-]+)/comments$`)
 
-// standInKey names the read a request of the live command asks for, as the record keys it, and
-// checks that the request asks for the record's repository and window.
 func standInKey(t *testing.T, record rehearsalRecord, req *http.Request) string {
 	query := req.URL.Query()
 	stamp := func(at time.Time) string { return at.UTC().Format(time.RFC3339Nano) }
@@ -375,7 +375,6 @@ func standInKey(t *testing.T, record rehearsalRecord, req *http.Request) string 
 		}
 		return "dispatch comments " + standInComments.FindStringSubmatch(req.URL.Path)[1]
 	case req.URL.Path == "/v2/entries:list" && req.Method == http.MethodPost:
-		// The bot's log and Cloud Monitoring's log of failed deliveries are two reads of one route.
 		b, _ := io.ReadAll(req.Body)
 		req.Body = io.NopCloser(bytes.NewReader(b))
 		if !strings.Contains(string(b), "notification_channel_events") {
@@ -393,7 +392,7 @@ func standInKey(t *testing.T, record rehearsalRecord, req *http.Request) string 
 	case req.URL.Path == "/v3/projects/theorem-agent-infra/alertPolicies":
 		return rehearsalPoliciesKey
 	case req.URL.Path == "/v3/projects/theorem-agent-infra/alerts":
-		want := fmt.Sprintf(`open_time >= %q AND open_time <= %q`, stamp(record.Since.Add(-12*time.Minute)), stamp(record.Until.Add(5*time.Minute)))
+		want := fmt.Sprintf(`open_time >= %q AND open_time <= %q`, stamp(record.Since.Add(-12*time.Minute)), stamp(record.Until.Add(10*time.Minute)))
 		if query.Get("filter") != want {
 			t.Errorf("the alerts read asks for %q, want %q", query.Get("filter"), want)
 		}
@@ -417,9 +416,6 @@ func standInKey(t *testing.T, record rehearsalRecord, req *http.Request) string 
 
 var recordedStatus = regexp.MustCompile(`HTTP (\d{3})`)
 
-// standInBody is the body GitHub, Dispatch or Cloud Monitoring serves for a recorded answer: a list
-// read as the list's pages, whole in one page, and the alerts as alerts.list serves them, with
-// their total size and without the time the check read them at.
 func standInBody(t *testing.T, key string, answer json.RawMessage) []byte {
 	t.Helper()
 	if key == rehearsalAlertsKey {
@@ -515,7 +511,6 @@ func TestRehearsalLiveReadsRecordWhatTheStepsAsk(t *testing.T) {
 					continue
 				}
 				if key == rehearsalAlertsKey {
-					// The live run adds the time it asked for the alerts.
 					read.Answer = withoutReadAt(t, read.Answer, true)
 					wantRead.Answer = withoutReadAt(t, wantRead.Answer, false)
 				}
@@ -523,27 +518,27 @@ func TestRehearsalLiveReadsRecordWhatTheStepsAsk(t *testing.T) {
 					t.Errorf("the live run recorded %q as %s %s, and the case holds %s %s", key, read.Answer, read.Error, wantRead.Answer, wantRead.Error)
 				}
 			}
-			// Each read is made once; the log comes in two pages.
 			for key, n := range asked {
 				if n > 1 && key != rehearsalLogKey {
 					t.Errorf("the live run read %q %d times", key, n)
 				}
 			}
-			// The live run made each read a step needs.
 			if lost := lostReads(&want, got.Reads); lost != "" {
 				t.Errorf("the live run did not make a read that case %s needs: %s", tc.name, lost)
 			}
+			live := stdout.String()
 			stdout.Reset()
 			stderr.Reset()
 			if replay := run(t.Context(), []string{"rehearsal", "--from-file", recordPath}, &stdout, &stderr); replay != tc.code {
 				t.Fatalf("the replay of the live record exits %d, want %d:\n%s%s", replay, tc.code, stdout.String(), stderr.String())
 			}
+			if stdout.String() != live {
+				t.Errorf("the replay of the live record prints:\n%s\nand the live run printed:\n%s", stdout.String(), live)
+			}
 		})
 	}
 }
 
-// withoutReadAt removes read_at from a recorded alerts answer; where the answer must hold it, a
-// time that is not in the future must be there.
 func withoutReadAt(t *testing.T, answer json.RawMessage, must bool) json.RawMessage {
 	t.Helper()
 	var alerts map[string]json.RawMessage
@@ -584,8 +579,6 @@ func TestRehearsalReplayOfAnotherRepositoryIsUnknown(t *testing.T) {
 	}
 }
 
-// standInLogPage serves the recorded log in two pages, the first of them empty, as Cloud Logging
-// may serve while it searches.
 func standInLogPage(t *testing.T, req *http.Request, answer json.RawMessage) []byte {
 	t.Helper()
 	b, _ := io.ReadAll(req.Body)
@@ -610,8 +603,6 @@ func standInLogPage(t *testing.T, req *http.Request, answer json.RawMessage) []b
 	return answer
 }
 
-// lostReads judges a record on all its reads and on only the reads kept holds, and names the first
-// line that differs: a read a step needs that kept lacks changes a line.
 func lostReads(r *rehearsalRecord, kept map[string]rehearsalRead) string {
 	only := *r
 	only.Reads = map[string]rehearsalRead{}
@@ -621,7 +612,7 @@ func lostReads(r *rehearsalRecord, kept map[string]rehearsalRead) string {
 		}
 	}
 	all, some := checkRehearsal(r, options{}), checkRehearsal(&only, options{})
-	for _, lines := range [][2][]string{{all.failures, some.failures}, {all.unknown, some.unknown}} {
+	for _, lines := range [][2][]string{{all.failures, some.failures}, {all.unknown, some.unknown}, {all.summary, some.summary}} {
 		for i := range max(len(lines[0]), len(lines[1])) {
 			var a, b string
 			if i < len(lines[0]) {
@@ -781,9 +772,6 @@ func TestRehearsalReadsRefuseInconsistentAnswers(t *testing.T) {
 	}
 }
 
-// schemaMismatches lists where a shape the rehearsal reads departs from a published schema: a field
-// the schema does not hold, a field the shape requires and the schema does not, or a nullable field
-// the shape does not read as a pointer.
 func schemaMismatches(name string, schema publishedSchema, typ reflect.Type) []string {
 	var out []string
 	for _, field := range strictFields(typ) {
