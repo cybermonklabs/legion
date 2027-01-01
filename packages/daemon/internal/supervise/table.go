@@ -32,9 +32,14 @@ type StreamHello struct {
 	TurnEnds bool
 }
 
+// StreamTurnStart is the start of a turn of the claim's agent. Generation is the launch that began it, 0 from a stream
+// that does not say it. Again is true when that launch told the start before: only a claim that reads ready takes it,
+// because it was not ready at the first telling.
 type StreamTurnStart struct {
 	Claim      claim.Token
 	DeliveryID string
+	Generation uint64
+	Again      bool
 }
 
 // StreamTurnEnd is the end of the claim's turn the shim reported. Number is the shim's number of
@@ -220,14 +225,12 @@ type RequestRegister struct {
 }
 
 // RequestReady says that the registered session takes work. With Launcher it follows the daemon's own
-// registration, and it does nothing unless that session is registered and its ready is not complete yet. InTurn
-// says that the agent is in a turn whose start came before, when the claim could not take it: it starts now.
+// registration, and it does nothing unless that session is registered and its ready is not complete yet.
 type RequestReady struct {
 	Claim      claim.Token
 	Generation uint64
 	Session    string
 	Launcher   bool
-	InTurn     bool
 	Publish    func(context.Context, Claim) error
 	Accepted   func(context.Context, Claim)
 }
@@ -2112,7 +2115,7 @@ func (m *Machine) finishRegistration(ctx context.Context, plugin int, activate f
 	return nil
 }
 
-func ready(m *Machine, ctx context.Context, ev Event) error {
+func ready(m *Machine, ctx context.Context, _ Event) error {
 	m.keptPlace = wakepace.KeptPlace{}
 	m.claim.WakePlace = nil
 	m.claim.State = StateReady
@@ -2136,26 +2139,21 @@ func ready(m *Machine, ctx context.Context, ev Event) error {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
 	}
 	m.disarm(TimerRegistration)
-	return finishReady(m, ctx, ev)
+	return finishReady(m, ctx)
 }
 
-func finishReady(m *Machine, ctx context.Context, ev Event) error {
+func finishReady(m *Machine, ctx context.Context) error {
 	if err := m.durableWrite(ctx, StateReady, m.persist); err != nil {
 		return err
 	}
 	if err := m.queueRelaunch(ctx); err != nil {
 		return err
 	}
-	if ev.(RequestReady).InTurn && m.claim.State == StateReady {
-		if err := turnStarted(m, ctx, StreamTurnStart{Claim: m.claim.Token}); err != nil {
-			return err
-		}
-	}
 	return m.sendPending(ctx)
 }
 
-func reready(m *Machine, ctx context.Context, ev Event) error {
-	return finishReady(m, ctx, ev)
+func reready(m *Machine, ctx context.Context, _ Event) error {
+	return finishReady(m, ctx)
 }
 
 func (m *Machine) resumeRefusal(ctx context.Context, request string, start StartWork) error {

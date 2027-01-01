@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -69,6 +70,27 @@ func (s *namesHeldElsewhere) HoldSessions(ctx context.Context, project string, t
 	return holders, nil
 }
 
+// openedLauncher is the launcher of the rig's pod. It answers with the turn that the last state told, and with what
+// conn holds for the pod.
+type openedLauncher struct {
+	agentProgramRuntime
+	conn *fake.Conn
+	turn *atomic.Value
+}
+
+func (l openedLauncher) AgentTurn(claim.Token, string, uint64) (string, bool) {
+	turn, _ := l.turn.Load().(string)
+	return turn, true
+}
+
+func (l openedLauncher) AgentEnrollment(ctx context.Context, _ claim.Token, _ string, _ uint64, enrollment string) error {
+	return l.conn.AgentSecretsEnrollment(ctx, enrollment)
+}
+
+func (l openedLauncher) AgentPodToken(ctx context.Context, _ claim.Token, _ string, _ uint64) (string, error) {
+	return l.conn.AgentSecretsToken(ctx)
+}
+
 // openedRig is a daemon whose launcher started an agent that has no plugin: nobody calls the daemon's API.
 type openedRig struct {
 	t       *testing.T
@@ -80,6 +102,9 @@ type openedRig struct {
 	runs    *taskwayRuns
 	token   claim.Token
 	pod     string
+	// conn is the connection on which the daemon would send an agent its task, and turn is the turn told last.
+	conn *fake.Conn
+	turn atomic.Value
 	// named is the session that the daemon names at the launch. Only an agent that resumes a conversation has that one.
 	named   string
 	readied []claim.Token
@@ -119,14 +144,15 @@ func (r *openedRig) boot(c supervise.Claim) {
 		t.Fatal(err)
 	}
 	secrets := config.AgentSecretsConfig{URL: server.URL, TokenFile: tokenFile, Audience: "agent-secrets", ExchangeAudience: "legion-broker-exchange"}
-	rt, conns, conn := fake.NewRuntime(), fake.NewConns(), fake.NewConn()
-	conn.SetAgentSecretsToken("token-of-" + r.pod)
-	conns.Register(r.token, conn)
+	rt, conns, registry := fake.NewRuntime(), fake.NewConns(), taskway.NewRegistry()
+	r.conn = fake.NewConn()
+	r.conn.SetAgentSecretsToken("token-of-" + r.pod)
+	conns.Register(r.token, r.conn)
 	rt.ScriptLaunchSession(r.token, r.named)
 	r.spawns(rt, c.Generation+1)
 	r.sup = newSupervisor(t.Context(), nil, "legion", "LEGION", t.TempDir(), quietLogger())
 	r.sup.deps = supervise.Deps{
-		Runtime: rt, Conns: conns, Store: r.names, Specs: outboxSpecs{}, Clock: r.clock, Log: quietLogger(),
+		Runtime: rt, Conns: taskway.Conns(conns, registry, openedLauncher{conn: r.conn, turn: &r.turn}), Store: r.names, Specs: outboxSpecs{}, Clock: r.clock, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 2, RPC: 5 * time.Second, Probe: time.Hour, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
@@ -143,7 +169,7 @@ func (r *openedRig) boot(c supervise.Claim) {
 		t.Fatal(err)
 	}
 	r.runs = newTaskwayRuns()
-	r.runs.serve(taskway.NewAgents(), taskway.NewRegistry(), r.sup.post, recordsRuns{}, r.clock.Now, quietLogger())
+	r.runs.serve(taskway.NewAgents(), registry, r.sup.post, recordsRuns{}, r.clock.Now, quietLogger())
 	r.runs.opens(agentOpening{
 		registered: func(context.Context, supervise.Claim) { r.opened++ },
 		publish: func(context.Context, supervise.Claim) error {
@@ -194,6 +220,7 @@ func (r *openedRig) tells(pod string, generation uint64, session, turn string) s
 	if session != "" {
 		child.Agent = &shimwire.LauncherAgent{Session: session, Conversation: session, Turn: turn}
 	}
+	r.turn.Store(turn)
 	r.runs.AgentStateTold(r.token, pod, 1, child)
 	return r.taken()
 }
@@ -366,7 +393,7 @@ func TestALaterLaunchIsRegisteredAgainAndAnEarlierOneNoMore(t *testing.T) {
 	}
 }
 
-// The launcher tells the start of a turn once. A claim that is not ready then takes it together with its ready.
+// A claim that is not ready ignores the start of a turn. It takes the turn with the next state that tells it.
 func TestARefusedRegistrationIsShownAndTriedAgainWithTheNextState(t *testing.T) {
 	t.Parallel()
 	for turn, state := range map[string]supervise.ClaimState{"": supervise.StateReady, "turn-1": supervise.StateWorking} {
@@ -536,6 +563,65 @@ func TestAPluginFinishesWhatTheStoreDidNotAnswer(t *testing.T) {
 	}
 }
 
+func TestAPluginThatSaysReadyInATurnLeavesTheTurnToTheNextState(t *testing.T) {
+	t.Parallel()
+	r := newOpenedRig(t, claim.RoleImplementer)
+	r.tells(openedPod, 1, "", "")
+	r.names.refuse(errStoreAway)
+	r.unpublished.Store(true)
+	r.tells(openedPod, 1, conversation, "turn-1")
+	r.names.refuse(nil)
+	r.unpublished.Store(false)
+	secret := r.plugin(conversation)
+	c := r.tells(openedPod, 1, conversation, "turn-1")
+	r.want(c, supervise.StateWorking, conversation)
+	if !bytes.Equal(c.CapabilityHash, secret) {
+		t.Error("the plugin's secret opens the claim no longer")
+	}
+	r.want(r.tells(openedPod, 1, conversation, ""), supervise.StateIdle, conversation)
+	r.heard(0, 0)
+}
+
+// An agent of a launcher reads its task from Dispatch, and the daemon sends it none. That holds also for the first state
+// after a restart, when a task waits and the state tells a turn that runs already.
+func TestADaemonThatRestartsInATurnSendsTheAgentNoTask(t *testing.T) {
+	t.Parallel()
+	for _, state := range []supervise.ClaimState{supervise.StateShimConnected, supervise.StateRegistered, supervise.StateReady, supervise.StateIdle} {
+		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
+			r := newOpenedRig(t, claim.RoleImplementer)
+			c := r.tells(openedPod, 1, "", "")
+			if state != supervise.StateShimConnected {
+				c = r.tells(openedPod, 1, conversation, "")
+			}
+			c.State = state
+			c.Pending = &supervise.Delivery{ID: "outbox:41", Task: "Implement the change.", Phase: phase.Implementing, Generation: 1, QueuedAt: r.clock.Now()}
+			r.boot(c)
+			r.want(r.tells(openedPod, 1, conversation, "turn-1"), supervise.StateWorking, conversation)
+			r.tells(openedPod, 1, conversation, "")
+			testwait.Eventually(t, "the machine to try the task that waits", func() bool {
+				p := r.machine.Claim().Pending
+				return len(r.conn.Prompts()) > 0 || (p != nil && p.SendFailures > 0)
+			})
+			if sent := r.conn.Prompts(); len(sent) > 0 {
+				t.Errorf("the daemon sent the agent %+v, want nothing", sent)
+			}
+		})
+	}
+}
+
+// The end of a turn can reach the machine before the state that says so. A state that still tells the turn starts none.
+func TestATurnThatEndedIsNotStartedByAStateThatTellsItAgain(t *testing.T) {
+	t.Parallel()
+	r := newOpenedRig(t, claim.RoleImplementer)
+	r.tells(openedPod, 1, "", "")
+	r.want(r.tells(openedPod, 1, conversation, "turn-1"), supervise.StateWorking, conversation)
+	if err := r.machine.Handle(t.Context(), supervise.StreamTurnEnd{Claim: r.token, Generation: 1}); err != nil {
+		t.Fatal(err)
+	}
+	r.want(r.tells(openedPod, 1, conversation, "turn-1"), supervise.StateIdle, conversation)
+}
+
 func TestWhatAnEarlierLaunchDidNotFinishIsNotOfTheNextLaunch(t *testing.T) {
 	t.Parallel()
 	r := newOpenedRig(t, claim.RoleImplementer)
@@ -560,7 +646,12 @@ func TestWhatAnEarlierLaunchDidNotFinishIsNotOfTheNextLaunch(t *testing.T) {
 		t.Errorf("the state of the earlier launch made the later one %s", c.State)
 	}
 	r.heard(0, 0)
-	for _, turn := range []string{"", "turn-1", ""} {
+	r.tells(r.pod, 2, conversation, "")
+	if err := r.machine.Handle(t.Context(), supervise.StreamTurnStart{Claim: r.token, Generation: 1}); err != nil {
+		t.Fatal(err)
+	}
+	r.want(r.taken(), supervise.StateReady, conversation)
+	for _, turn := range []string{"turn-1", ""} {
 		r.tells(r.pod, 2, conversation, turn)
 	}
 	r.want(r.taken(), supervise.StateIdle, conversation)

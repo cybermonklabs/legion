@@ -174,7 +174,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Agent-run support is enabled at boot only for configured roles or a recorded living agent run, before the runtime advertises it.
   An interruption is marked as told by the runner only when both the ended process and its living replacement were agent runs.
 
-- The daemon itself registers the conversation that a launcher tells it, binds it at the secrets broker with the key that the launcher made, and says that it is ready, for every role: it takes the same step as a plugin's `POST /legion/v1/claims/register` and `/ready`, so an agent without a plugin works too.
+- The daemon itself registers the conversation that a launcher tells it, binds it at the secrets broker with the key that the launcher made, and says that it is ready, for each agent that a launcher runs: it takes the same step as a plugin's `POST /legion/v1/claims/register` and `/ready`, so an agent without a plugin works too.
   Each state of the launcher asks for it and the claim's machine completes it once for each launch, so a plugin that registers the same session keeps its secret, a refusal stays in the claim's `lastStartFailure` until the next state succeeds, and a restarted daemon needs no record of it.
 
 - What a start says to a process that takes tasks by command, and that its task and its catch-up do not say, goes as one message to the session the claim runs: when the start is done, the message takes the place of its outbox row under the same ID, and it names only that start.
