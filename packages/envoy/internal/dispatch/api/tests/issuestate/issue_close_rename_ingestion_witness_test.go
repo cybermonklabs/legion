@@ -316,7 +316,10 @@ func TestAMergeRowWithoutAGitHubIDCountsByItsName(t *testing.T) {
 
 // A child whose work its parent delivers counts the parent's protected merge in a repository that
 // GitHub renamed: the parent's pull requests, its report and the child's placement name the new name
-// with the GitHub repository id that the project recorded for the old one, which a rename keeps.
+// with the GitHub repository id that the project recorded for the old one, which a rename keeps. The
+// parent's merge under the new name makes the read cross names, and such a read takes a child's
+// placement only by GitHub's id: a placement under the old name with no id may be work of a
+// repository that later took the old name, so it gets no credit from the parent's merge.
 func TestAVerifiedChildCloseUsesItsParentsMergeInARenamedRepository(t *testing.T) {
 	t.Parallel()
 	const (
@@ -325,68 +328,97 @@ func TestAVerifiedChildCloseUsesItsParentsMergeInARenamedRepository(t *testing.T
 		intermediatePull, terminalPull = 70, 72
 	)
 	repositoryID := apitest.TestRepositoryIDOf(apitest.CloseRepo)
-	child := testserver.NewCloseRigServingAs(t, "RNACH", map[string]string{renamed: "main"}, testserver.RenamedRepository(apitest.CloseRepo, renamed))
-	parent := child
-	parent.Issue = apitest.IssueOfProject(t, child.Handler, child.Project, "The parent delivering the child's work", apitest.CloseDocumentCheck)
-	terminalIssue := apitest.IssueOfProject(t, child.Handler, child.Project, "The issue owning the protected pull", apitest.CloseDocumentCheck)
-	apitest.WantStatus(t, "attach the child", apitest.DispatchRequest(t, child.Handler, http.MethodPatch, "/api/v1/issues/"+child.Issue,
-		map[string]string{"parent": parent.Issue}, "alice"), http.StatusOK)
-	apitest.PublishGatedSteps(t, child.Handler, child.Project, []string{model.GatedStepCriteria})
-	child.ApproveVerification(t, ":::check{#d1 when=\"after_merge\"}\nThe protected merge contains the child's work.\n:::\n")
-	apitest.WantStatus(t, "select the child's work without a separate pull", child.PutPlan(t, uuid.NewString(), map[string]any{
-		"tasks": []any{apitest.CloseTask("work", map[string]any{"merges": false})},
-	}), http.StatusOK)
-	apitest.WantStatus(t, "select the parent's delegation and delivery", parent.PutPlan(t, uuid.NewString(), map[string]any{
-		"tasks": []any{apitest.CloseTask("delegate", map[string]any{"child_issue": child.Issue, "merges": false}), apitest.CloseTask("deliver", map[string]any{"merges": true})},
-	}), http.StatusOK)
-	apitest.SeedExec(t, child.Database, "the default branch of the new name",
-		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', 'base', '{}', now())`, renamed)
+	for _, tc := range []struct {
+		name, project string
+		placement     report.Placement
+		credited      bool
+	}{
+		{name: "the placement names the new name with the repository's id", project: "RNACH",
+			placement: report.Placement{Repository: renamed, Revision: childCommit, RepositoryID: repositoryID}, credited: true},
+		{name: "the placement names the old name with no id", project: "RNACO",
+			placement: report.Placement{Repository: apitest.CloseRepo, Revision: childCommit}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			child := testserver.NewCloseRigServingAs(t, tc.project, map[string]string{renamed: "main"}, testserver.RenamedRepository(apitest.CloseRepo, renamed))
+			parent := child
+			parent.Issue = apitest.IssueOfProject(t, child.Handler, child.Project, "The parent delivering the child's work", apitest.CloseDocumentCheck)
+			terminalIssue := apitest.IssueOfProject(t, child.Handler, child.Project, "The issue owning the protected pull", apitest.CloseDocumentCheck)
+			apitest.WantStatus(t, "attach the child", apitest.DispatchRequest(t, child.Handler, http.MethodPatch, "/api/v1/issues/"+child.Issue,
+				map[string]string{"parent": parent.Issue}, "alice"), http.StatusOK)
+			apitest.PublishGatedSteps(t, child.Handler, child.Project, []string{model.GatedStepCriteria})
+			child.ApproveVerification(t, ":::check{#d1 when=\"after_merge\"}\nThe protected merge contains the child's work.\n:::\n")
+			apitest.WantStatus(t, "select the child's work without a separate pull", child.PutPlan(t, uuid.NewString(), map[string]any{
+				"tasks": []any{apitest.CloseTask("work", map[string]any{"merges": false})},
+			}), http.StatusOK)
+			apitest.WantStatus(t, "select the parent's delegation and delivery", parent.PutPlan(t, uuid.NewString(), map[string]any{
+				"tasks": []any{apitest.CloseTask("delegate", map[string]any{"child_issue": child.Issue, "merges": false}), apitest.CloseTask("deliver", map[string]any{"merges": true})},
+			}), http.StatusOK)
+			apitest.SeedExec(t, child.Database, "the default branch of the new name",
+				`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+				values ($1, 'main', 'base', '{}', now())`, renamed)
 
-	childAttempt, childReceipt := uuid.NewString(), uuid.NewString()
-	child.SeedAttempt(t, "work", childAttempt, childReceipt, "null")
-	apitest.SeedExec(t, child.Database, "accept a child result with no pull", `update workflow_run_reports
-		set commit_id = $2, task_decision = 'pass', result_pull_request = null, pull_repository_id = null, pull_request_id = null
-		where id = $1`, childReceipt, childCommit)
-	apitest.SeedExec(t, child.Database, "place the child's work in the renamed repository", `update workflow_run_launches
-		set placement = $3 where issue_key = $1 and run_id = $2 and launch = 1`, child.Issue, childAttempt,
-		report.Placement{Repository: renamed, Revision: childCommit, RepositoryID: repositoryID})
-	deliveryAttempt, deliveryReceipt := uuid.NewString(), uuid.NewString()
-	parent.SeedAttempt(t, "deliver", deliveryAttempt, deliveryReceipt, fmt.Sprintf(`{"repository":%q,"number":%d}`, renamed, intermediatePull))
-	apitest.SeedExec(t, child.Database, "the parent's report holds the GitHub ids of its pull", `update workflow_run_reports
-		set pull_repository_id = $2, pull_request_id = $3 where id = $1`,
-		deliveryReceipt, repositoryID, apitest.TestPullID(repositoryID, intermediatePull))
-	input := report.TaskDependencyResult{Issue: child.Issue, TaskKey: "default/work", Attempt: childAttempt, Repository: renamed, Revision: childCommit}
-	apitest.SeedExec(t, child.Database, "bind the parent's delivery to the accepted child revision", `update workflow_task_attempts
-		set task = jsonb_set(task, '{dependency_inputs}', $3::jsonb) where issue_key = $1 and id = $2`,
-		parent.Issue, deliveryAttempt, []report.TaskDependencyResult{input})
+			childAttempt, childReceipt := uuid.NewString(), uuid.NewString()
+			child.SeedAttempt(t, "work", childAttempt, childReceipt, "null")
+			apitest.SeedExec(t, child.Database, "accept a child result with no pull", `update workflow_run_reports
+				set commit_id = $2, task_decision = 'pass', result_pull_request = null, pull_repository_id = null, pull_request_id = null
+				where id = $1`, childReceipt, childCommit)
+			apitest.SeedExec(t, child.Database, "place the child's work", `update workflow_run_launches
+				set placement = $3 where issue_key = $1 and run_id = $2 and launch = 1`, child.Issue, childAttempt, tc.placement)
+			deliveryAttempt, deliveryReceipt := uuid.NewString(), uuid.NewString()
+			parent.SeedAttempt(t, "deliver", deliveryAttempt, deliveryReceipt, fmt.Sprintf(`{"repository":%q,"number":%d}`, renamed, intermediatePull))
+			apitest.SeedExec(t, child.Database, "the parent's report holds the GitHub ids of its pull", `update workflow_run_reports
+				set pull_repository_id = $2, pull_request_id = $3 where id = $1`,
+				deliveryReceipt, repositoryID, apitest.TestPullID(repositoryID, intermediatePull))
+			input := report.TaskDependencyResult{Issue: child.Issue, TaskKey: "default/work", Attempt: childAttempt, Repository: tc.placement.Repository, Revision: childCommit}
+			apitest.SeedExec(t, child.Database, "bind the parent's delivery to the accepted child revision", `update workflow_task_attempts
+				set task = jsonb_set(task, '{dependency_inputs}', $3::jsonb) where issue_key = $1 and id = $2`,
+				parent.Issue, deliveryAttempt, []report.TaskDependencyResult{input})
 
-	observe := func(issue string, number int, head, merge string) {
-		t.Helper()
-		at := time.Now().UTC()
-		pull := delivery.PullRequestHead{Repo: renamed, Number: number, HeadSHA: head, HeadRef: "legion/" + issue,
-			BaseRef: "main", State: "open", IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
-			VerifiedHeadRepository: renamed, EventAt: &at, CheckedAt: &at,
-			PullRepositoryID: repositoryID, PullRequestID: apitest.TestPullID(repositoryID, number)}
-		if merge != "" {
-			pull.State, pull.MergeCommitSHA, pull.MergedAt = "merged", merge, &at
-		}
-		if err := delivery.UpsertPullRequestHead(t.Context(), child.Database.Pool, api.ServerDepsForTest(child.Served).Events, pull); err != nil {
-			t.Fatalf("record %s#%d for %s: %v", renamed, number, issue, err)
-		}
-	}
-	observe(terminalIssue, terminalPull, apitest.IntegrationCommit, "")
-	observe(parent.Issue, intermediatePull, apitest.HeadCommit, apitest.IntegrationCommit)
-	observe(terminalIssue, terminalPull, apitest.IntegrationCommit, apitest.MergeCommit)
-	apitest.SeedExec(t, child.Database, "the protected merge contains the child's exact accepted commit", `insert into commit_holds
-		(repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, true, now())`, renamed, apitest.MergeCommit, childCommit)
-	apitest.WantBases(t, "the child's check uses the parent's protected merge in the renamed repository",
-		apitest.ReadAfterMerge(t, child.Handler, child.Issue)["d1"], apitest.BranchBasis("main", apitest.MergeCommit))
-	check := "dispatch://" + child.Issue + "/artifact/verification-md#b-d1"
-	testserver.RecordAfterMerge(t, child.Handler, child.Issue, check, "tester", "pass", apitest.MergeCommit)
-	request := uuid.NewString()
-	testserver.WantClosed(t, child.Close(t, child.Daemon, request, child.Revision(t)), core.CloseOutcomeClosedForTest)
-	if mark := child.ClosedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified || mark.RequestID == nil || *mark.RequestID != request {
-		t.Fatalf("the child's close mark = %+v, want verified for request %s", mark, request)
+			observe := func(issue string, number int, head, merge string) {
+				t.Helper()
+				at := time.Now().UTC()
+				pull := delivery.PullRequestHead{Repo: renamed, Number: number, HeadSHA: head, HeadRef: "legion/" + issue,
+					BaseRef: "main", State: "open", IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
+					VerifiedHeadRepository: renamed, EventAt: &at, CheckedAt: &at,
+					PullRepositoryID: repositoryID, PullRequestID: apitest.TestPullID(repositoryID, number)}
+				if merge != "" {
+					pull.State, pull.MergeCommitSHA, pull.MergedAt = "merged", merge, &at
+				}
+				if err := delivery.UpsertPullRequestHead(t.Context(), child.Database.Pool, api.ServerDepsForTest(child.Served).Events, pull); err != nil {
+					t.Fatalf("record %s#%d for %s: %v", renamed, number, issue, err)
+				}
+			}
+			observe(terminalIssue, terminalPull, apitest.IntegrationCommit, "")
+			observe(parent.Issue, intermediatePull, apitest.HeadCommit, apitest.IntegrationCommit)
+			observe(terminalIssue, terminalPull, apitest.IntegrationCommit, apitest.MergeCommit)
+			apitest.SeedExec(t, child.Database, "the protected merge contains the child's exact accepted commit", `insert into commit_holds
+				(repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, true, now())`, renamed, apitest.MergeCommit, childCommit)
+			d1 := apitest.ReadAfterMerge(t, child.Handler, child.Issue)["d1"]
+			if !tc.credited {
+				if len(d1.ComparedWith) != 0 {
+					t.Fatalf("the child's check with a placement under the old name without an id compares with %+v, want no base from the parent's merge", d1.ComparedWith)
+				}
+			} else {
+				apitest.WantBases(t, "the child's check uses the parent's protected merge in the renamed repository", d1, apitest.BranchBasis("main", apitest.MergeCommit))
+			}
+			check := "dispatch://" + child.Issue + "/artifact/verification-md#b-d1"
+			testserver.RecordAfterMerge(t, child.Handler, child.Issue, check, "tester", "pass", apitest.MergeCommit)
+			request := uuid.NewString()
+			response := child.Close(t, child.Daemon, request, child.Revision(t))
+			if !tc.credited {
+				if response.Code == http.StatusOK {
+					t.Fatalf("the child closed on its parent's merge with a placement under the old name without an id: %s", response.Body.String())
+				}
+				if state := child.CloseState(t, child.Daemon); state.State != "open" || child.Events(t, "issue.closed") != 0 {
+					t.Fatalf("the child's close state = %+v, want open", state)
+				}
+				return
+			}
+			testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
+			if mark := child.ClosedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified || mark.RequestID == nil || *mark.RequestID != request {
+				t.Fatalf("the child's close mark = %+v, want verified for request %s", mark, request)
+			}
+		})
 	}
 }

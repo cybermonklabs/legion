@@ -788,16 +788,16 @@ func TestAMergeUnderTheNewNameMakesTheWholeReadCrossNames(t *testing.T) {
 	}
 }
 
-// A read can refresh a landing it took, and the refresh can store a pull request of the repository
-// that took the old name, with that repository's id or with none, at the same name and number
+// A read can refresh a landing it took, and the refresh can store a pull request of another
+// repository, with that repository's id or with none, at the same name and number
 // (delivery.MergedPullRequestOf). The read takes the refreshed row as it takes every row, so the
 // refresh lends the read nothing. Here the issue's #70 is stored under the new name with the
 // repository's id and merged into an integration branch, and #80, stored under the old name with the
 // id before the rename, landed that branch; the passes are recorded, and then #80's base and merge
-// commit are cleared, so the read takes #80 and refreshes it. GitHub now answers for #80 of the old
-// name with the other repository's pull request, which merged into a release branch that #90, with
-// the repository's id, landed on main. Neither check may place a pass at #90's merge. Where GitHub
-// answers with the repository's own #80, both checks land at #90's merge.
+// commit are cleared, so the read takes #80 and refreshes it under the name GitHub gives the
+// repository now. Where GitHub answers with another repository's pull request, which merged into a
+// release branch that #90, with the repository's id, landed on main, neither check may place a pass
+// at #90's merge. Where GitHub answers with the repository's own #80, both checks land at #90's merge.
 func TestARefreshThatStoresAnotherRepositorysPullRequestLendsTheReadNothing(t *testing.T) {
 	t.Parallel()
 	const (
@@ -824,6 +824,7 @@ func TestARefreshThatStoresAnotherRepositorysPullRequestLendsTheReadNothing(t *t
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewAfterMergeRig(t)
+			rig.Github.Rename("acme/widgets", renamed)
 			issue := rig.Issue(t, "Work on an integration branch", apitest.AfterMergeChecks)
 			rig.Github.Carry(integration, m1, f80)
 			rig.Github.Carry(release, mX, f90)
