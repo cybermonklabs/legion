@@ -17,10 +17,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return mergewindowtest.Main(m) })) }
 
 func servedAddress(t *testing.T, process *cmdtest.Process) string {
 	t.Helper()
@@ -126,6 +127,61 @@ func TestTheWorkerStopsWhenItsRelayStops(t *testing.T) {
 	}
 }
 
+// TestTheWorkerEndsItsMaintenancePassWhenItStops: no interrupt from a terminal reaches the git of a
+// maintenance pass, whose process group is its own, so serve ends the pass when the worker stops and
+// waits for it, here a pass whose git waits for the lock of the repository's packed refs.
+func TestTheWorkerEndsItsMaintenancePassWhenItStops(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	base := o.SHA("main")
+	gitDir := t.TempDir()
+	handler := conflicts.NewHandler(gitDir, o.URL(), 1)
+	t.Cleanup(func() {
+		conflicts.EndMaintenance(handler)
+		conflicts.WaitMaintenance(handler)
+	})
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	served := make(chan error, 1)
+	go func() {
+		served <- serve(ctx, &http.Server{Handler: handler, ReadHeaderTimeout: time.Second}, listener, nil)
+	}()
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	client := conflicts.NewClient("http://"+listener.Addr().String(), &http.Client{Transport: transport})
+	forward := func() {
+		t.Helper()
+		r, err := client.ForwardMerges(testwait.Context(t), conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: []conflicts.ForwardMergePair{{From: base, To: base}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Answers[0].Error != "" {
+			t.Fatalf("pair %s: %s", base, r.Answers[0].Error)
+		}
+	}
+	forward()
+	repository := filepath.Join(gitDir, "o", "r")
+	o.Git(t, repository, "config", "--file", filepath.Join(repository, "config"), "core.packedRefsTimeout", "-1")
+	if err := os.WriteFile(filepath.Join(repository, "packed-refs.lock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := conflicts.MaintainAfter(handler, "o/r", 1); err != nil {
+		t.Fatal(err)
+	}
+	forward()
+	stop()
+	if err, returned := testwait.Within(served, 20*time.Second); !returned || err != nil {
+		t.Fatalf("serve returned %v (%t) within 20s of the worker's stop, want nil", err, returned)
+	}
+	if st, ok := conflicts.Stats(handler, "o/r"); !ok || len(st.Maintenance) != 1 || st.Maintenance[0].Error == "" {
+		t.Fatalf("maintenance stats = %+v (ok=%v) once serve returned, want 1 pass that the worker's stop ended", st.Maintenance, ok)
+	}
+}
+
 // A plain-http origin carries each request's fetch token in the clear, so the worker refuses one
 // whose host is not loopback before it listens.
 func TestWorkerRefusesAPlainHTTPOriginOffLoopback(t *testing.T) {
@@ -149,6 +205,23 @@ func TestWorkerRefusesAnOriginThatDoesNotParseBeforeItListens(t *testing.T) {
 		if err := run(); err == nil || !strings.Contains(err.Error(), "the origin does not parse") {
 			t.Errorf("origin %q: %v, want a refusal of the origin, which comes before the listen address's", origin, err)
 		}
+	}
+}
+
+func TestWorkerRefusesASubBatchCountThatIsNotAPositiveInteger(t *testing.T) {
+	t.Setenv("MERGE_WINDOW_LISTEN", "no-port")
+	t.Setenv("MERGE_WINDOW_GIT_DIR", t.TempDir())
+	t.Setenv("MERGE_WINDOW_PARALLEL", "1")
+	t.Setenv("MERGE_WINDOW_ORIGIN", "https://github.com")
+	for _, value := range []string{"0", "-1", "x", "1.5", " 2"} {
+		t.Setenv("MERGE_WINDOW_SUB_BATCHES", value)
+		if err := run(); err == nil || !strings.Contains(err.Error(), "MERGE_WINDOW_SUB_BATCHES must be a positive integer") {
+			t.Errorf("MERGE_WINDOW_SUB_BATCHES=%q: %v, want a refusal naming the setting", value, err)
+		}
+	}
+	t.Setenv("MERGE_WINDOW_SUB_BATCHES", "2")
+	if err := run(); err == nil || !strings.Contains(err.Error(), "no-port") {
+		t.Errorf("MERGE_WINDOW_SUB_BATCHES=2: %v, want it taken and the listen address refused", err)
 	}
 }
 

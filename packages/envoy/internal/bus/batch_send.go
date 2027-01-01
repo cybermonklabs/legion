@@ -124,7 +124,7 @@ func (b *batchSend) open() error {
 	}
 	b.js = &writeReporter{JetStream: js, asked: make(chan struct{})}
 	b.publisher, err = b.w.newFastPublisher(b.js,
-		jetstreamext.FastPublishFlowControl{AckTimeout: b.w.orbitAckTimeout(), MaxOutstandingAcks: uint16(len(b.messages))},
+		jetstreamext.FastPublishFlowControl{AckTimeout: b.w.client.orbitAckTimeoutForTest(publishAcknowledgementTimeout + time.Second), MaxOutstandingAcks: uint16(len(b.messages))},
 		jetstreamext.WithFastPublisherErrorHandler(func(err error) { b.reported.take(err, b.w.client) }))
 	if err != nil {
 		return &BatchStopError{Cause: err}
@@ -189,7 +189,7 @@ func (b *batchSend) first(msg *nats.Msg) error {
 	ack, err := b.firstAnswer(msg)
 	if ack != nil {
 		b.store(int(ack.AckSequence))
-		b.w.client.observeAcknowledgedSend(time.Since(began))
+		b.w.client.observeAcknowledgedSend(AcknowledgedSend{Subject: msg.Subject, RoundTrip: time.Since(began)})
 	}
 	return err
 }
@@ -200,12 +200,12 @@ func (b *batchSend) firstAnswer(msg *nats.Msg) (*jetstreamext.FastPubAck, error)
 		ack, err := b.publisher.AddMsg(msg)
 		answered <- firstAnswer{ack, err}
 	}()
-	ctx, cancel := b.w.batchAckContext(b.ctx)
+	ctx, cancel := b.w.client.publishAcknowledgementClock.WithTimeout(b.ctx, publishAcknowledgementTimeout)
 	defer cancel()
 	var due <-chan time.Time
 	var timer clock.Timer
 	if b.w.deadline != nil {
-		timer = b.w.client.windowTime().NewTimerAt(b.w.deadline())
+		timer = b.w.client.windowClock.NewTimerAt(b.w.deadline())
 		defer timer.Stop()
 		due = timer.C()
 	}
@@ -256,7 +256,7 @@ func (b *batchSend) add(msg *nats.Msg) error {
 
 func (b *batchSend) commit(msg *nats.Msg) error {
 	began := time.Now()
-	ctx, cancel := b.w.batchAckContext(b.ctx)
+	ctx, cancel := b.w.client.publishAcknowledgementClock.WithTimeout(b.ctx, publishAcknowledgementTimeout)
 	ack, err := b.publisher.CommitMsg(ctx, msg)
 	whole := uint64(len(b.messages))
 	if err == nil && ack != nil && ack.BatchSize == whole {
@@ -267,7 +267,7 @@ func (b *batchSend) commit(msg *nats.Msg) error {
 		return err
 	}
 	b.store(min(len(b.messages), int(ack.BatchSize)))
-	b.w.client.observeAcknowledgedSend(time.Since(began))
+	b.w.client.observeAcknowledgedSend(AcknowledgedSend{Subject: msg.Subject, RoundTrip: time.Since(began)})
 	if ack.BatchSize != whole {
 		return fmt.Errorf("commit covered %d of %d messages", ack.BatchSize, len(b.messages))
 	}
@@ -277,7 +277,7 @@ func (b *batchSend) commit(msg *nats.Msg) error {
 func (b *batchSend) store(stored int) {
 	b.outcome.Stored = max(b.outcome.Stored, stored)
 	if covered := min(b.outcome.Stored, len(b.answers)); covered > b.covered {
-		b.w.answers.cover(b.answers[b.covered:covered])
+		b.w.answers.cover(b.answers[b.covered:covered], b.w.client.windowClock.Now())
 		b.covered = covered
 	}
 }
@@ -389,11 +389,4 @@ func (w *window) finishClose(publisher fastPublisher, original <-chan struct{}, 
 		}
 		recheck.Stop()
 	}
-}
-
-func (w *window) batchAckContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	if w.client.customAcknowledgementClock() {
-		return w.client.publishAcknowledgementClock.WithTimeout(ctx, publishAcknowledgementTimeout)
-	}
-	return context.WithTimeout(ctx, publishAcknowledgementTimeout)
 }

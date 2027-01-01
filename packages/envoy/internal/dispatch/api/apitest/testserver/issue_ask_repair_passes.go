@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
@@ -24,7 +25,7 @@ import (
 )
 
 // RepairIssueAsks runs one pass without taking the lease or retrying issues from an earlier pass.
-func RepairIssueAsks(ctx context.Context, deps core.Deps, markedSince *time.Time) (core.IssueAskRepair, error) {
+func RepairIssueAsks(ctx context.Context, deps core.Deps, markedSince *time.Time) (issuekit.IssueAskRepair, error) {
 	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps})
 	repair, _, _, err := api.ServerRepairIssueAsksForTest(s, ctx, markedSince, nil)
 	return repair, err
@@ -36,7 +37,7 @@ type RepairFixture struct {
 	Documents *docs.Service
 	Rooms     *docstest.SignalWire
 	Deps      core.Deps
-	served    *api.ServerForTest
+	Served    *api.ServerForTest
 }
 
 func NewRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTracer, specRoots string, documentClock *clocktest.Fake) RepairFixture {
@@ -71,7 +72,7 @@ func NewRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 		AgentTokens: apitest.SharedAgentTokens(t, "agent-token"),
 		Docs:        documents,
 		ServerURL:   "https://dispatch.example",
-		SpecForm:    specFormOn(t, specRoots, apitest.TestOrigins, documents),
+		SpecForm:    SpecFormOn(t, specRoots, apitest.TestOrigins, documents),
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
@@ -80,10 +81,10 @@ func NewRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 	served := api.RegisterForTest(mux, t.Context(), deps)
 	registerQuietServerUntil(apitest.CleanupsOf(t), database, served, documents, documentClock, nil, false)
 	testcleanup.Add(t, api.ServerWaitBackgroundFuncForTest(served))
-	return RepairFixture{Handler: mux, Database: database, Documents: documents, Rooms: rooms, Deps: deps, served: served}
+	return RepairFixture{Handler: mux, Database: database, Documents: documents, Rooms: rooms, Deps: deps, Served: served}
 }
 
-func RepairNow(t *testing.T, f RepairFixture) core.IssueAskRepair {
+func RepairNow(t *testing.T, f RepairFixture) issuekit.IssueAskRepair {
 	t.Helper()
 	repair, err := RepairIssueAsks(context.Background(), f.Deps, nil)
 	if err != nil {

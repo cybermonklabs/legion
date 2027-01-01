@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-: "${work:=}" "${status:=}" "${base:=}" "${database_url:=}"
+: "${work:=}" "${status:=}" "${base:=}" "${database_url:=}" "${token:=}"
 : "${driver:=}" "${session:=}" "${stamp:=}" "${login:=}" "${key:=}" "${cli_entry:=}"
 
 require_env() {
@@ -78,6 +78,8 @@ read_bearer() {
   }
   unset DISPATCH_TOKEN DISPATCH_TOKEN_FILE
 }
+
+bearer() { printf 'Authorization: Bearer %s\n' "$token"; }
 
 work_dir() {
   umask 077
@@ -191,12 +193,12 @@ request() {
       auth=(-b "$work/jar.${1#cookie:}" -H "Origin: ${base%%://*}://${host%%/*}")
       ;;
     token:*) auth=(-H "@$work/auth.${1#token:}") ;;
-    *) auth=(-H "@$work/auth") ;;
+    *) auth=(-H @-) ;;
   esac
   [[ $# -lt 4 ]] || data=(-H 'Content-Type: application/json' --data-binary "$4")
   [[ $# -lt 5 ]] || run=(-H "Dispatch-Going-Run: $5")
   if answer="$(curl -sS --max-time "${max_time:-60}" -X "$2" -o "$work/body" -w '%{http_code} %{content_type}' \
-    "${auth[@]}" "${data[@]}" "${run[@]}" "$base$3" 2>"$work/curl")"; then
+    "${auth[@]}" "${data[@]}" "${run[@]}" "$base$3" 2>"$work/curl" < <(bearer))"; then
     status="${answer%% *}" content_type="${answer#* }"
   else
     status="curl failed: $(<"$work/curl")" content_type=""
@@ -209,7 +211,7 @@ person_send() { request "cookie:$login" "$@"; }
 actor() { jq -cn --arg s "$session" '{kind: "session", id: $s}'; }
 
 close_issue() {
-  send PATCH "/api/v1/issues/$1" "$(jq -cn --argjson a "$(actor)" '{status: "done", actor: $a}')"
+  send PATCH "/api/v2/issues/$1" "$(jq -cn --argjson a "$(actor)" '{status: "done", actor: $a}')"
   [[ "$status" == 200 ]] ||
     printf '%s: could not close %s: HTTP %s: %s\n' "$driver" "$1" "$status" "$(body)" >&2
 }
@@ -238,14 +240,14 @@ mint_token() {
 revoke_tokens() {
   local person
   for person in "${!minted[@]}"; do
-    request "cookie:$person" DELETE "/api/v2/me/agent-tokens/$(q "${minted[$person]}")"
+    request "cookie:$person" DELETE "/api/v2/tokens/$(q "${minted[$person]}")"
     [[ "$status" == 2?? ]] ||
       printf '%s: could not revoke the token %s minted: HTTP %s: %s\n' "$driver" "$person" "$status" "$(body)" >&2
   done
 }
 
 invoke() {
-  request "$3" POST "/api/v1/issues/$key/lenses" "$4"
+  request "$3" POST "/api/v2/issues/$key/lenses" "$4"
   want_status 201 "$1" "$2"
   cp "$work/body" "$work/invoked"
   lens="$(jq -er '.address' "$work/invoked")" || fail "$1" "$2" "no address: $(body)"
@@ -257,10 +259,12 @@ invoke() {
 
 seeded_catalogue() {
   local held
-  send GET /api/v1/schema/blocks
+  send GET /api/v2/lens-kinds
   want_status 200 "$driver" "read the catalogue"
   cp "$work/body" "$work/catalogue.json"
-  held="$(jq -cS --argjson want "$seeded_kinds" '[.lens_kinds[].id] as $ids | [$want[] | select(. as $id | $ids | index($id))]' \
+  jq -e '.total == (.items | length)' "$work/catalogue.json" >/dev/null ||
+    fail "$driver" "the read answers the whole catalogue" "$(body)"
+  held="$(jq -cS --argjson want "$seeded_kinds" '[.items[].id] as $ids | [$want[] | select(. as $id | $ids | index($id))]' \
     "$work/catalogue.json")" || fail "$driver" "read the catalogue" "unreadable: $(body)"
   [[ "$held" == "$seeded_kinds" ]] ||
     fail "$driver" "the catalogue holds its ten kinds" "it holds $held of $seeded_kinds"
@@ -269,7 +273,7 @@ seeded_catalogue() {
 
 # shellcheck disable=SC2034 # $checked_assignee is this function's answer, read by its caller
 checked_issue() {
-  send POST /api/v1/issues "$(jq -cn --arg p "$2" --arg t "$3" --argjson a "$(actor)" \
+  send POST /api/v2/issues "$(jq -cn --arg p "$2" --arg t "$3" --argjson a "$(actor)" \
     '{project: $p, title: $t, spec: "An issue whose verification document holds one check.", force: true, actor: $a}')"
   want_status 201 "$1" "create the issue \"$3\" in $2"
   checked_key="$(jq -er '.key' "$work/body")" || fail "$1" "create the issue \"$3\" in $2" "no key: $(body)"
@@ -297,7 +301,7 @@ another_project() {
 hold_roles() {
   local section="$1" issue="$2"
   shift 2
-  send PUT "/api/v1/issues/$issue/role-holders" "$(jq -nc --arg d "legion-daemon:${issue%%-*}" \
+  send PUT "/api/v2/issues/$issue/role-holder-set" "$(jq -nc --arg d "legion-daemon:${issue%%-*}" \
     '{actor: {kind: "session", id: $d},
       holders: [$ARGS.positional[] | split("=") | {role: .[0], session: (.[1:] | join("="))}]}' \
     --args "$@")"
@@ -346,7 +350,7 @@ fetch() {
   local out="$1" url="$2" total=''
   shift 2
   curl --compressed --max-time "$max_time_s" -sS -o "$out" -w '%{http_code} %{time_total}\n' \
-    "$@" "$url" >"$work/written" 2>"$work/curl" </dev/null || true
+    "$@" "$url" >"$work/written" 2>"$work/curl" || true
   read -r code total <"$work/written" || true
   [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
   if [[ "$total" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
@@ -549,7 +553,7 @@ probe_replays() {
 # shellcheck disable=SC2154 # what this reads the look sets, as the probe's steps above say
 fleet_serves_merge() {
   local now_s
-  fetch "$work/healthz" "$base/healthz"
+  fetch "$work/healthz" "$base/healthz" </dev/null
   fleet_commit "$code"
   carries "$fleet"
   if [[ "$carried" != "$wanted" ]]; then
@@ -575,7 +579,7 @@ fleet_serves_merge() {
 # shellcheck disable=SC2034 # $priority and $open_issues are this function's answer
 largest_priority() {
   local largest
-  fetch "$work/priorities" "$base/api/v2/priorities?limit=200" -H "@$work/auth"
+  fetch "$work/priorities" "$base/api/v2/priorities?limit=200" -H @- < <(bearer)
   [[ "$code" == 200 ]] ||
     cannot_measure "GET /api/v2/priorities answered HTTP $code: $(head -c 300 "$work/priorities" 2>/dev/null)"
   jq -e '.total == (.items | length)' "$work/priorities" >/dev/null 2>&1 ||
@@ -610,7 +614,7 @@ send_probe() {
     slow=0
     : >"$work/client-$form"
     for ((i = 1; i <= reads_per_form; i++)); do
-      fetch "$work/body" "$base${probe_path[$form]}" -H "@$work/auth" -A "$agent_prefix/$probe_id/$form"
+      fetch "$work/body" "$base${probe_path[$form]}" -H @- -A "$agent_prefix/$probe_id/$form" < <(bearer)
       client_reads[$form]=$i
       if ((i == 1)); then
         [[ "$code" == 200 ]] ||

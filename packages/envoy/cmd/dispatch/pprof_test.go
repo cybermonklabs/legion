@@ -8,6 +8,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -128,4 +131,36 @@ func TestPprofPortInUseIsAnError(t *testing.T) {
 	if _, err := startPprof(context.Background(), held.Addr().String()); err == nil || !strings.Contains(err.Error(), "DISPATCH_PPROF_PORT") {
 		t.Fatalf("startPprof on a held port: err = %v; want an error naming DISPATCH_PPROF_PORT", err)
 	}
+}
+
+func (p *dispatchProcess) goroutines(t *testing.T) []string {
+	t.Helper()
+	stacks := string(p.profiled(t, "/debug/pprof/goroutine?debug=2"))
+	if !strings.HasPrefix(stacks, "goroutine ") {
+		t.Fatalf("Dispatch's profiler answered no goroutine stacks: %.300q", stacks)
+	}
+	return strings.Split(strings.TrimSpace(stacks), "\n\n")
+}
+
+func (p *dispatchProcess) goroutinesIn(t *testing.T, frames ...string) []string {
+	t.Helper()
+	return holding(p.goroutines(t), frames...)
+}
+
+func holding(traces []string, frames ...string) []string {
+	var held []string
+	for _, trace := range traces {
+		if !slices.ContainsFunc(frames, func(frame string) bool { return !strings.Contains(trace, frame) }) {
+			held = append(held, trace)
+		}
+	}
+	return held
+}
+
+func functionName(function any) string {
+	named := func(function any) string { return runtime.FuncForPC(reflect.ValueOf(function).Pointer()).Name() }
+	if own, ours := strings.CutPrefix(named(function), strings.TrimSuffix(named(functionName), "functionName")); ours {
+		return "main." + own
+	}
+	return named(function)
 }

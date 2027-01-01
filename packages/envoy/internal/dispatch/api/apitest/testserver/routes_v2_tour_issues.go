@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 func init() { addTourSteps("issues", issuesTourSteps) }
@@ -33,6 +34,12 @@ func issuesTourSteps() []TourStep {
 			}
 			return request
 		}
+	}
+	onIssueCitingADocument := func(t *testing.T, tour *RouteTour) TourRequest {
+		issue, project := tour.Issue(t), tour.Project(t)
+		cited := CreateProjectDocument(t, tour.Handler, project, "Tour cited notes.md", "# Cited\n\nWhat the issue cites.\n")
+		apitest.CreateReferenceAPIComment(t, tour.Handler, issue.Key, "dispatch://"+project+"/artifact/"+cited.Slug)
+		return TourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
 	}
 	withChecks := func(query url.Values) func(*testing.T, *RouteTour) TourRequest {
 		return func(t *testing.T, tour *RouteTour) TourRequest {
@@ -115,11 +122,12 @@ func issuesTourSteps() []TourStep {
 			},
 		},
 		{
-			Method: http.MethodGet, Pattern: "/issues", Name: "include=steps", Status: http.StatusOK,
+			Method: http.MethodGet, Pattern: "/issues", Name: "include=steps,plan_facts", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)
+				tour.WritePlan(t, issue, uuid.NewString(), apitest.TourDefaultPlan())
 				tour.WriteStep(t, issue, uuid.NewString(), apitest.TourStepStart())
-				return TourRequest{Query: url.Values{"project": {tour.ProjectOf(t, issue)}, "include": {"steps"}}, As: alice}
+				return TourRequest{Query: url.Values{"project": {tour.ProjectOf(t, issue)}, "include": {"steps,plan_facts"}}, As: alice}
 			},
 		},
 		{
@@ -181,11 +189,12 @@ func issuesTourSteps() []TourStep {
 			Missing: []TourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
 		},
 		{
-			Method: http.MethodGet, Pattern: "/projects/{key}/issues", Name: "include=steps", Status: http.StatusOK,
+			Method: http.MethodGet, Pattern: "/projects/{key}/issues", Name: "include=steps,plan_facts", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)
+				tour.WritePlan(t, issue, uuid.NewString(), apitest.TourDefaultPlan())
 				tour.WriteStep(t, issue, uuid.NewString(), apitest.TourStepStart())
-				return TourRequest{Path: map[string]string{"key": tour.ProjectOf(t, issue)}, Query: url.Values{"include": {"steps"}}, As: alice}
+				return TourRequest{Path: map[string]string{"key": tour.ProjectOf(t, issue)}, Query: url.Values{"include": {"steps,plan_facts"}}, As: alice}
 			},
 		},
 		{
@@ -348,13 +357,11 @@ func issuesTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/references", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				issue, project := tour.Issue(t), tour.Project(t)
-				cited := CreateProjectDocument(t, tour.Handler, project, "Tour cited notes.md", "# Cited\n\nWhat the issue cites.\n")
-				apitest.CreateReferenceAPIComment(t, tour.Handler, issue.Key, "dispatch://"+project+"/artifact/"+cited.Slug)
-				return TourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
-			},
-			Missing: issueMissing,
+			Setup: onIssueCitingADocument, Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/reference-summary", Status: http.StatusOK,
+			Setup: onIssueCitingADocument, Missing: issueMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/checks", Status: http.StatusOK,
@@ -534,9 +541,17 @@ func (tour *RouteTour) Result(t *testing.T, issue apitest.TourIssue) string {
 
 func (tour *RouteTour) SubscribeToIssue(t *testing.T, key string) string {
 	t.Helper()
+	project, named := contracts.IssueProject(key)
+	if !named {
+		t.Fatalf("%s is no issue key", key)
+	}
+	return tour.subscriber(t, project, contracts.LegacyDispatchIssueSubject(key, ">"))
+}
+
+func (tour *RouteTour) subscriber(t *testing.T, project, topic string) string {
+	t.Helper()
 	session := "session-tour-subscriber-" + uuid.NewString()[:8]
-	tour.Listener.Mu.Lock()
-	tour.Listener.Interests[session] = []string{contracts.LegacyDispatchIssueSubject(key, ">")}
-	tour.Listener.Mu.Unlock()
+	tour.Set(t, sidebyside.State{Interests: &sidebyside.Interests{Session: session, Topics: []string{topic}}})
+	apitest.SeedExec(t, tour.Database, "record "+session+" in "+project, `insert into session_projects (session_id, project_key) values ($1, $2)`, session, project)
 	return session
 }

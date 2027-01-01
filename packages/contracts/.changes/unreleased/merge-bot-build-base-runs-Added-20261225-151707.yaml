@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  In the Dispatch version 2 merge-bot staging response, `build.result.base_runs`
+  identifies build-service evidence by staging UUID and push number. The push's
+  `base_runs` field identifies GitHub evidence by run and attempt numbers.
+time: 2026-12-25T15:17:07Z
+custom:
+  Issue: INFRA-7964

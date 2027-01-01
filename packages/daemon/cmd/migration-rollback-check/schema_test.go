@@ -137,7 +137,7 @@ func TestAMigrationThatCreatesInASchemaOtherThanPublicRefusesWithNoRecord(t *tes
 			gitRepository(t, claimsReader, map[string]string{recordedProbe: tc.sql + "\n"})
 			useRecords(t)
 			var out strings.Builder
-			err := check(&out, "HEAD~1", "HEAD", false)
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
 			if len(tc.refused) == 0 {
 				if err != nil {
 					t.Errorf("check = %v with output %q, want no refusal", err, out.String())
@@ -212,7 +212,7 @@ func TestARecordAcceptsOnlyTheStatementsItLists(t *testing.T) {
 			useRecords(t, acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(tc.sql + "\n"), previous: []string{commitAt(t, "HEAD~1")},
 				findings: findings, reason: "the probe's audit"})
 			var out strings.Builder
-			err := check(&out, "HEAD~1", "HEAD", false)
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
 			for _, accepted := range tc.accepted {
 				if want := refusedAs(accepted[0], accepted[1]) + "\naccepted by record: the probe's audit\n"; !strings.Contains(out.String(), want) {
 					t.Errorf("output = %q, want the record to accept %q", out.String(), want)
@@ -282,7 +282,7 @@ func TestAnIndexOrASequenceInASchemaOtherThanPublicRefuses(t *testing.T) {
 			gitRepository(t, claimsReader, map[string]string{recordedProbe: tc.sql + "\n"})
 			useRecords(t)
 			var out strings.Builder
-			err := check(&out, "HEAD~1", "HEAD", false)
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
 			if len(tc.refused) == 0 {
 				if err != nil {
 					t.Errorf("check = %v with output %q, want no refusal", err, out.String())
@@ -326,7 +326,7 @@ func TestAnIndexInASchemaOtherThanPublicRefusesBeforeTheReplay(t *testing.T) {
 			useRecords(t, records...)
 			t.Setenv("LEGION_TEST_PG_DSN", "")
 			var out strings.Builder
-			err := check(&out, "HEAD~1", "HEAD", true)
+			err := check(&out, "HEAD~1", "HEAD", runWithReplay)
 			if len(tc.refused) == 0 {
 				if err == nil || err.Error() != replay {
 					t.Errorf("check -replay = %v with output %q, want only the replay's own refusal %q", err, out.String(), replay)
@@ -524,7 +524,7 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 			}
 			useRecords(t, records...)
 			var out strings.Builder
-			err := check(&out, "HEAD~1", "HEAD", false)
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
 			for _, listed := range tc.listed {
 				if want := refusedAs(listed[0], listed[1]) + "\naccepted by record: the probe's audit\n"; !strings.Contains(out.String(), want) {
 					t.Errorf("output = %q, want the record to accept %q", out.String(), want)
@@ -557,7 +557,7 @@ func TestAPreviousMigrationThatDoesNotParseFailsTheCheck(t *testing.T) {
 			gitRepository(t, before, map[string]string{recordedProbe: "create table probe_rows (id integer);\n"})
 			useRecords(t)
 			var out strings.Builder
-			err := check(&out, "HEAD~1", "HEAD", false)
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
 			switch {
 			case tc.want == "" && err != nil:
 				t.Errorf("check = %v with output %q, want no refusal", err, out.String())
@@ -598,7 +598,7 @@ func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *te
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out strings.Builder
-			err := check(&out, "HEAD~3", tc.at, false)
+			err := check(&out, "HEAD~3", tc.at, runStandalone)
 			if len(tc.refused) == 0 {
 				if err != nil {
 					t.Errorf("check = %v with output %q, want no refusal", err, out.String())
@@ -717,7 +717,7 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 			gitRepository(t, before, map[string]string{recordedProbe: tc.sql + "\n"})
 			useRecords(t)
 			var out strings.Builder
-			err := check(&out, "HEAD~1", "HEAD", false)
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
 			switch {
 			case tc.want != "":
 				if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -758,7 +758,7 @@ func TestTheCheckPrintsTheNamesThePreviousDaemonGivesAtRunTime(t *testing.T) {
 			gitRepository(t, before, map[string]string{recordedProbe: "create table probe_rows (id integer);\n"})
 			useRecords(t)
 			var out strings.Builder
-			if err := check(&out, "HEAD~1", "HEAD", false); err != nil {
+			if err := check(&out, "HEAD~1", "HEAD", runStandalone); err != nil {
 				t.Fatalf("check = %v with output %q, want no refusal", err, out.String())
 			}
 			if !strings.Contains(out.String(), tc.want) {

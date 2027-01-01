@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -525,6 +525,9 @@
+ 	var failed error
+ 	for {
+ 		if covered, ok := pos.read.covering(req); ok {
++			if _, numbered := refusedAt(failed); failed != nil && !numbered {
++				pos.read = nil
++			}
+ 			return covered, pos
+ 		}
+ 		later := slices.ContainsFunc(pos.read, func(e Result) bool { return e.laterStay(req) })

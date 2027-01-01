@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type heldCallerKey struct{}
+type HeldCallerKey struct{}
 
 // HeldCaller keeps the caller that a request's credential resolved to, for the answer to name.
 type HeldCaller struct {
@@ -17,14 +17,9 @@ type HeldCaller struct {
 	human    bool
 }
 
-// WithHeldCaller is ctx with held as the place its resolved caller is kept, or none where held is nil.
-func WithHeldCaller(ctx context.Context, held *HeldCaller) context.Context {
-	return context.WithValue(ctx, heldCallerKey{}, held)
-}
-
 // HeldCallerOf is the place ctx keeps its resolved caller, or nil.
 func HeldCallerOf(ctx context.Context) *HeldCaller {
-	held, _ := ctx.Value(heldCallerKey{}).(*HeldCaller)
+	held, _ := ctx.Value(HeldCallerKey{}).(*HeldCaller)
 	return held
 }
 
@@ -42,6 +37,22 @@ func HoldCaller(ctx context.Context, actor model.Actor, human bool) {
 // HoldSignedInPerson retains a successful foreground sign-in even when a later lookup fails.
 func HoldSignedInPerson(ctx context.Context, login string) {
 	HoldCaller(ctx, signedInPerson(login), true)
+}
+
+// KeepHeldCaller is the function that puts back the caller that ctx's request holds now, whatever is
+// held on it in between. A write that runs again calls it before each run, so an answer never names a
+// person whom only an earlier run accepted.
+func KeepHeldCaller(ctx context.Context) (putBack func()) {
+	held := HeldCallerOf(ctx)
+	if held == nil {
+		return func() {}
+	}
+	actor, human, resolved := held.Caller()
+	return func() {
+		held.guard.Lock()
+		held.resolved, held.actor, held.human = resolved, actor, human
+		held.guard.Unlock()
+	}
 }
 
 // ForgetCaller leaves ctx's request with no resolved caller for its answer to name.
@@ -64,5 +75,5 @@ func (held *HeldCaller) Caller() (actor model.Actor, human, resolved bool) {
 }
 
 func signedInPerson(login string) model.Actor {
-	return model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}
+	return model.Actor{Kind: "user", ID: login, Credential: PersonCredential, Proven: true}
 }

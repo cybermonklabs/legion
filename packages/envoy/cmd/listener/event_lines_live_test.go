@@ -331,10 +331,13 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 		if answers == 0 {
 			t.Fatalf("UNKNOWN: the server answered no read of the listener's durable by the listener with 10014; it answered %v", clients)
 		}
-		want := map[string]int{"Client.ConsumerInfoWithTime": 1, "refusalReads.AddConsumer": 1, "durableInfo": answers - 2}
+		written := func(caller string) int {
+			return len(linesOf(errorsGot, "envoy.jetstream_api_error", map[string]any{"family": "CONSUMER.INFO", "code": float64(10014), "caller": caller}))
+		}
+		want := map[string]int{"Client.ConsumerInfoWithTime": 1, "refusalReads.AddConsumer": 1, "durableInfo": answers - 2 - written("Client.ConsumerInfoCounted")}
 		got := map[string]int{}
 		for caller := range want {
-			got[caller] = len(linesOf(errorsGot, "envoy.jetstream_api_error", map[string]any{"family": "CONSUMER.INFO", "code": float64(10014), "caller": caller}))
+			got[caller] = written(caller)
 		}
 		if !maps.Equal(got, want) {
 			t.Errorf("the listener's reads of its missing durable wrote these lines by caller: %v, want %v, one for each of its %d answers of no such consumer (the answers went to %v): %v",
@@ -362,9 +365,7 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 		}
 	})
 
-	t.Run("queries", func(t *testing.T) {
-		r.queries(t, output, lines, windowEnd)
-	})
+	r.queries(t, output, lines, windowEnd)
 }
 
 func reasonKey(line map[string]any) []string {
@@ -598,7 +599,6 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	}
 
 	t.Run("recipients.sql", func(t *testing.T) {
-		t.Parallel()
 		got := run(t, "recipients.sql")
 		var want []map[string]any
 		for _, k := range slices.SortedFunc(maps.Keys(histogram), func(a, b histogramKey) int {
@@ -628,7 +628,6 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	})
 
 	t.Run("fanout_bytes.sql", func(t *testing.T) {
-		t.Parallel()
 		got := run(t, "fanout_bytes.sql")
 		var want []map[string]any
 		for _, family := range slices.Sorted(maps.Keys(fanoutMessages)) {
@@ -639,7 +638,6 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	})
 
 	t.Run("deliveries.sql", func(t *testing.T) {
-		t.Parallel()
 		confirmed := map[linesReceipt]string{}
 		for _, f := range ledger.frames {
 			if !f.notice && (slices.Contains(f.words, bus.RelayReplyReceived) || slices.Contains(f.words, bus.RelayReplyDone)) {
@@ -689,7 +687,6 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	})
 
 	t.Run("durable_acks.sql", func(t *testing.T) {
-		t.Parallel()
 		acked := map[string]int{}
 		for _, m := range stored {
 			acked[m.Family]++
@@ -705,7 +702,6 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	})
 
 	t.Run("webhooks.sql", func(t *testing.T) {
-		t.Parallel()
 		type webhookKey struct{ route, event, action, hook, result, observation string }
 		counts := map[webhookKey][2]int{}
 		for _, w := range ledger.webhooks {
@@ -732,7 +728,6 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	})
 
 	t.Run("deregistrations.sql", func(t *testing.T) {
-		t.Parallel()
 		var want []map[string]any
 		for _, k := range slices.SortedFunc(maps.Keys(ledger.deregistrations), func(a, b [2]string) int {
 			return strings.Compare(a[0]+"/"+a[1], b[0]+"/"+b[1])
@@ -743,7 +738,6 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	})
 
 	t.Run("session_starts_ends.sql", func(t *testing.T) {
-		t.Parallel()
 		counts := map[[2]string]int{{"envoy.session_start", "registered"}: len(ledger.starts)}
 		for _, end := range ledger.ends {
 			counts[[2]string{"envoy.session_end", end[1]}]++
@@ -756,7 +750,6 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	})
 
 	t.Run("role_sends.sql", func(t *testing.T) {
-		t.Parallel()
 		counts := map[linesRoleSend]int{}
 		for _, send := range ledger.roleSends {
 			counts[send]++
@@ -771,7 +764,6 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	})
 
 	t.Run("roles_held.sql", func(t *testing.T) {
-		t.Parallel()
 		got := run(t, "roles_held.sql")
 		latest := map[string]map[string]any{}
 		for _, mark := range linesOf(lines, "envoy.mark", nil) {
@@ -806,7 +798,6 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	})
 
 	t.Run("jetstream_api_errors.sql", func(t *testing.T) {
-		t.Parallel()
 		type apiError struct {
 			family, caller string
 			code           float64
@@ -828,7 +819,6 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	})
 
 	t.Run("line_gaps.sql", func(t *testing.T) {
-		t.Parallel()
 		requireRows(t, "line_gaps.sql", run(t, "line_gaps.sql"), nil)
 	})
 }

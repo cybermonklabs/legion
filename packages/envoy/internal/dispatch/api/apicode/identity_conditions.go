@@ -1,14 +1,14 @@
 package apicode
 
 var (
-	AgentTokenMissing = Condition{"agent token missing"}
+	AgentTokenMissing = shared("agent token missing", AgentTokenNotFound)
 )
 
 var (
-	CredentialRequestMissing = Condition{"credential request missing"}
-	CredentialGrantMissing   = Condition{"credential grant missing"}
-	MachineLoginMissing      = Condition{"machine login missing"}
-	SigninMissing            = Condition{"sign-in missing"}
+	CredentialRequestMissing = shared("credential request missing", CredentialRequestNotFound)
+	CredentialGrantMissing   = shared("credential grant missing", CredentialGrantNotFound)
+	MachineLoginMissing      = shared("machine login missing", MachineLoginNotFound)
+	SigninMissing            = shared("sign-in missing", SigninNotFound)
 )
 
 var (
@@ -32,9 +32,10 @@ var (
 
 var (
 	// ActingSessionMismatch is a request naming, in its body's actor, its session parameter or
-	// its path, a session other than the one its credential proved, or one that a broker-issued
-	// token proved last for a person other than the one its credential names.
-	ActingSessionMismatch = Condition{"acting session other than the one the credential proved, or another person's"}
+	// its path, a session other than the one its credential proved, or, where the credential does
+	// not prove the session, one that now acts for a person other than the one it names or that is a Legion
+	// daemon's.
+	ActingSessionMismatch = shared("acting session other than the one the credential proved, another person's, or a Legion daemon's", ActorSessionMismatch)
 )
 
 var (
@@ -99,7 +100,6 @@ var (
 	BrokerRecordPending            = Condition{"RECORD_PENDING relayed from the secrets broker"}
 	BrokerRecordTerminal           = Condition{"RECORD_TERMINAL relayed from the secrets broker"}
 	BrokerRequestEnded             = Condition{"REQUEST_ENDED relayed from the secrets broker"}
-	BrokerRequestTooLarge          = Condition{"REQUEST_TOO_LARGE relayed from the secrets broker"}
 	BrokerScopeNotAsked            = Condition{"SCOPE_NOT_ASKED relayed from the secrets broker"}
 	BrokerScopeNotConsentable      = Condition{"SCOPE_NOT_CONSENTABLE relayed from the secrets broker"}
 	BrokerScopesOnDenial           = Condition{"SCOPES_ON_DENIAL relayed from the secrets broker"}
@@ -107,6 +107,12 @@ var (
 	BrokerServiceLogsInWithToken   = Condition{"SERVICE_LOGS_IN_WITH_TOKEN relayed from the secrets broker"}
 	BrokerSigninIDInput            = Condition{"SIGNIN_ID_INPUT relayed from the secrets broker"}
 	BrokerStateInput               = Condition{"STATE_INPUT relayed from the secrets broker"}
+)
+
+var (
+	// ScopesWithoutApproval is a write of a credential request's state that names scopes and does
+	// not approve the request.
+	ScopesWithoutApproval = Condition{"scopes named by a state other than approved"}
 )
 
 var (
@@ -122,7 +128,7 @@ var (
 	// that is not a listed session watch.
 	CallerConsumesNoSessionMoves = Condition{"caller consumes no session moves"}
 	// SessionMoveUnheld is a consume with neither a live reservation nor an assignment for the Sandbox.
-	SessionMoveUnheld = Condition{"no live session move or assignment names the Sandbox"}
+	SessionMoveUnheld = shared("no live session move or assignment names the Sandbox", SessionMoveNotFound)
 	// SessionMoveSandboxHeld is an assignment for a Sandbox already reserved or assigned elsewhere.
 	SessionMoveSandboxHeld = Condition{"the Sandbox is already reserved or assigned"}
 	// SessionMoveOwnerConflict is a move that does not match a recorded owner.
@@ -136,7 +142,12 @@ var (
 	// SessionMoveRegistrationUnavailable is a first assignment whose Envoy owner cannot yet be confirmed.
 	SessionMoveRegistrationUnavailable = Condition{"Dispatch could not confirm the session's Envoy registration owner"}
 	// SessionMoveStale is a report or retry superseded by a more recent assignment.
-	SessionMoveStale = Condition{"the current assignment supersedes the report, reservation, or retry"}
+	SessionMoveStale                      = Condition{"the current assignment supersedes the report, reservation, or retry"}
+	SessionMoveLegacyWatchRequired        = Condition{"the caller is not the configured legacy move watch"}
+	SessionMoveLegacyRegistryUnavailable  = Condition{"Dispatch cannot confirm the stopped Envoy registration for a legacy move"}
+	SessionMoveLegacySourceRegistered     = Condition{"the legacy source session still has an Envoy registration"}
+	SessionMoveLegacyRegistrationConflict = Condition{"the stopped registration is neither keyless and untagged nor keyed to the configured legacy account"}
+	SessionMoveLegacyBoxReserved          = Condition{"the session has a live box reservation"}
 )
 
 var (
@@ -149,6 +160,7 @@ var (
 	// TokenProjectsInvalid is a personal token's list of projects past its bound, naming a project
 	// the minting credential does not see, or on a read-only token.
 	TokenProjectsInvalid = Condition{"token projects invalid"}
-	// TokenProjectsMissing is a restricted member's personal token that lists no project.
-	TokenProjectsMissing = Condition{"restricted member's token lists no project"}
+	// TokenProjectsMissing is a personal token that lists no project and has to: a restricted
+	// member's, or a writing one that a personal token that lists projects makes or widens.
+	TokenProjectsMissing = Condition{"token has to list a project and lists none"}
 )

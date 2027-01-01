@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/url"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/ends"
@@ -98,6 +102,27 @@ func TestARowStandsOnlyWithTheTransactionThatEndsItsRecord(t *testing.T) {
 	rows := open(t, s)
 	require.Len(t, rows, 1)
 	require.Equal(t, ends.Row{Number: number, Kind: "path", Record: link, Cause: "a test", Age: rows[0].Age}, rows[0])
+}
+
+func TestManyEndsGetARowEach(t *testing.T) {
+	t.Parallel()
+	s := fixture(t)
+	want := []ends.End{{Kind: "token", Record: "one", Cause: "first"}, {Kind: "token", Record: "one", Cause: "first"}, {Kind: "path", Record: link, Cause: "second"}}
+	for _, commit := range []bool{false, true} {
+		require.NoError(t, logindb.InTx(t.Context(), s.Pool, pgx.TxOptions{}, func(tx pgx.Tx) (bool, error) {
+			return commit, s.WriteAll(t.Context(), tx, want)
+		}))
+		rows := open(t, s)
+		if !commit {
+			require.Empty(t, rows, "rows of ends that were rolled back")
+			continue
+		}
+		var got []ends.End
+		for _, row := range rows {
+			got = append(got, ends.End{Kind: row.Kind, Record: row.Record, Cause: row.Cause})
+		}
+		require.ElementsMatch(t, want, got)
+	}
 }
 
 func TestTheAgeOfARowCountsFromTheFirstLookThatFoundIt(t *testing.T) {
@@ -281,6 +306,166 @@ func TestASignInWaitsForOneAnswerToAskWhetherItsPodHasEnded(t *testing.T) {
 	var prepared int
 	require.NoError(t, conn.QueryRow(t.Context(), `select count(*) from pg_prepared_statements where statement like '%nats_ended%'`, pgx.QueryExecModeSimpleProtocol).Scan(&prepared))
 	require.Equal(t, 1, prepared)
+}
+
+type door struct {
+	answers atomic.Int64
+	next    atomic.Pointer[heldAnswer]
+}
+
+type heldAnswer struct{ there, goOn chan struct{} }
+
+func (d *door) holdNext() *heldAnswer {
+	held := &heldAnswer{there: make(chan struct{}), goOn: make(chan struct{})}
+	d.next.Store(held)
+	return held
+}
+
+func (d *door) pass(ctx context.Context, client, server net.Conn) {
+	go func() {
+		_, _ = io.Copy(server, client)
+		_ = server.Close()
+	}()
+	answer := make([]byte, 64<<10)
+	for {
+		length, err := server.Read(answer)
+		if err != nil {
+			return
+		}
+		d.answers.Add(1)
+		if held := d.next.Swap(nil); held != nil {
+			close(held.there)
+			select {
+			case <-held.goOn:
+			case <-ctx.Done():
+				return
+			}
+		}
+		if _, err := client.Write(answer[:length]); err != nil {
+			return
+		}
+	}
+}
+
+func behindADoor(t *testing.T) (direct, behind ends.Store, d *door) {
+	t.Helper()
+	d = &door{}
+	dsn := storetest.URL(t)
+	parsed, err := url.Parse(dsn)
+	require.NoError(t, err)
+	address, _ := storetest.Relay(t, dsn, "disable", d.pass)
+	schema := parsed.Query().Get("search_path")
+	stores := make([]ends.Store, 2)
+	for i, at := range []string{dsn, address} {
+		config, err := pgxpool.ParseConfig(at)
+		require.NoError(t, err)
+		config.MaxConns = 3
+		config.AfterConnect = ends.Store{Schema: schema}.PrepareIsEnded
+		pool, err := pgxpool.NewWithConfig(t.Context(), config)
+		require.NoError(t, err)
+		t.Cleanup(pool.Close)
+		stores[i] = ends.Store{Pool: pool, Schema: schema}
+	}
+	return stores[0], stores[1], d
+}
+
+type isEnded func(ctx context.Context, pod, account string, issued time.Time) (bool, error)
+
+func (ask isEnded) inBackground(t *testing.T, pod, account string, issued time.Time) <-chan bool {
+	t.Helper()
+	ctx, answer := testwait.Context(t), make(chan bool, 1)
+	go func() {
+		ended, err := ask(ctx, pod, account, issued)
+		if err != nil {
+			t.Errorf("whether the pod %q or the account %q has ended: %v", pod, account, err)
+		}
+		answer <- ended
+	}()
+	return answer
+}
+
+func TestLoginsThatShareAReadEachGetTheirOwnAnswerOfAReadThatBeganAfterThem(t *testing.T) {
+	t.Parallel()
+	direct, behind, d := behindADoor(t)
+	ask := isEnded(behind.IsEndedTogether(1))
+	_, err := ask(t.Context(), podUID, account, time.Now())
+	require.NoError(t, err)
+
+	held := d.holdNext()
+	before := ask.inBackground(t, podUID, account, time.Now())
+	testwait.Receive(t, "the answer to the first login to reach the door", held.there)
+	pod, err := direct.EndPod(t.Context(), podUID, "its token leaked", by)
+	require.NoError(t, err)
+	end, err := direct.EndAccount(t.Context(), account, "its key leaked", by)
+	require.NoError(t, err)
+	reads := d.answers.Load()
+	type login struct {
+		pod, account string
+		issued       time.Time
+		ended        bool
+	}
+	const otherPod, otherAccount = "0f7c1c0e-1111-4222-8333-777788889999", "example-other@example-project.iam.gserviceaccount.com"
+	logins := []login{
+		{podUID, otherAccount, pod.At.Add(time.Hour), true},
+		{otherPod, otherAccount, pod.At.Add(-time.Hour), false},
+		{"", account, end.At, true},
+		{"", account, end.At.Add(time.Microsecond), false},
+		{account, podUID, end.At.Add(-time.Hour), false},
+		{podUID, account, end.At.Add(-time.Hour), true},
+	}
+	var answers []<-chan bool
+	for _, one := range logins {
+		answers = append(answers, ask.inBackground(t, one.pod, one.account, one.issued))
+	}
+	testwait.Quiet(t, "the answers to the logins while the read before them is under way", answers[0], 100*time.Millisecond, "that none goes out has no other sign")
+	close(held.goOn)
+	require.False(t, testwait.Receive(t, "the answer to the login from before the end", before))
+	for i, one := range logins {
+		require.Equal(t, one.ended, testwait.Receive(t, "the answer to a login from after the end", answers[i]), "login %d: %+v", i, one)
+	}
+	require.Less(t, d.answers.Load()-reads, int64(len(logins)), "the reads for %d logins that waited at the same moment", len(logins))
+}
+
+func TestALoginFindsItsPodAndItsAccountByTheirKeysAfterTheTableFilled(t *testing.T) {
+	t.Parallel()
+	for _, few := range []int{0, 1, 20} {
+		t.Run(fmt.Sprintf("plan-kept-from-%d-ends", few), func(t *testing.T) {
+			t.Parallel()
+			s := fixture(t)
+			config := s.Pool.Config()
+			config.MaxConns = 1
+			config.ConnConfig.RuntimeParams["enable_seqscan"], config.ConnConfig.RuntimeParams["plan_cache_mode"] = "off", "force_generic_plan"
+			config.AfterConnect = s.PrepareIsEnded
+			pool, err := pgxpool.NewWithConfig(t.Context(), config)
+			require.NoError(t, err)
+			t.Cleanup(pool.Close)
+			fill := func(prefix string, count int) {
+				t.Helper()
+				exec(t, s, `insert into nats_ended (kind, record, ended_at, reason, ended_by)
+					select kind, $1::text || i, now(), 'example', $3 from generate_series(1, $2::int) i, unnest('{pod,service}'::text[]) kind`, prefix, count, by)
+			}
+			ask := func(record string) {
+				t.Helper()
+				_, err := ends.Store{Pool: pool, Schema: s.Schema}.IsEnded(t.Context(), "unknown", record, time.Now())
+				require.NoError(t, err)
+			}
+			read := func() (rows int) {
+				t.Helper()
+				_, err := pool.Exec(t.Context(), `select pg_stat_force_next_flush()`)
+				require.NoError(t, err)
+				return value[int](t, s, `select (select seq_tup_read from pg_stat_user_tables where schemaname = $1 and relname = 'nats_ended')
+					+ (select sum(idx_tup_read) from pg_stat_user_indexes where schemaname = $1 and relname = 'nats_ended')`, s.Schema)
+			}
+			exec(t, s, `alter table nats_ended set (autovacuum_enabled = false)`)
+			fill("few-", few)
+			exec(t, s, `analyze nats_ended`)
+			ask("few-1")
+			fill("many-", 20000)
+			before := read()
+			ask("many-10000")
+			require.LessOrEqual(t, read()-before, 2, "the rows that a login reads of 40000")
+		})
+	}
 }
 
 func TestEachProcessReadsWhenAnyOfThemLastLooked(t *testing.T) {

@@ -78,7 +78,7 @@ func TestCommandSignInFenceRefusesLapsedMembershipWithoutEndingTheSession(t *tes
 		t.Fatalf("lapsed membership: %v, want GOING_PLAN_CHANGED", err)
 	}
 	refusal = nil
-	if _, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, core.GoingCallTimeForTest, plan.Run, model.Actor{Kind: "user", ID: session.Login, Credential: core.PersonCredentialForTest}, grant,
+	if _, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, going.GoingCallTimeForTest, plan.Run, model.Actor{Kind: "user", ID: session.Login, Credential: core.PersonCredentialForTest}, grant,
 		going.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version}); !errors.As(err, &refusal) || refusal.Code != apicode.GoingPlanChanged {
 		t.Fatalf("review of a run whose person's membership lapsed: %v, want GOING_PLAN_CHANGED", err)
 	}
@@ -122,7 +122,7 @@ func TestCommandBarRunGrantEndsWhenItsTokenExpires(t *testing.T) {
 		t.Fatalf("expire the token after the transaction began: after=%t (%v)", expiredAfterBegin, err)
 	}
 	_, err = api.ServerGoingGrantCallerOnForTest(served, ctx, tx, run, budgetEnds, true)
-	var heldEnded core.GoingGrantEndedForTest
+	var heldEnded going.GoingGrantEndedForTest
 	if !errors.As(err, &heldEnded) || heldEnded.Reason != "TOKEN_EXPIRED" {
 		t.Fatalf("held token grant: got %v, want TOKEN_EXPIRED", err)
 	}
@@ -130,7 +130,7 @@ func TestCommandBarRunGrantEndsWhenItsTokenExpires(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = api.ServerGoingGrantCallerOnForTest(served, t.Context(), api.ServerDepsForTest(served).Store.Pool, run, budgetEnds, false)
-	var ended core.GoingGrantEndedForTest
+	var ended going.GoingGrantEndedForTest
 	if !errors.As(err, &ended) || ended.Reason != "TOKEN_EXPIRED" {
 		t.Fatalf("expired token grant: got %v, want TOKEN_EXPIRED", err)
 	}
@@ -165,7 +165,7 @@ func TestCommandBarRunGrantEndsWhenItsTokenExpires(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = testwait.Receive(t, "the token grant after the row lock", done)
-	var afterLock core.GoingGrantEndedForTest
+	var afterLock going.GoingGrantEndedForTest
 	if !errors.As(err, &afterLock) || afterLock.Reason != "TOKEN_EXPIRED" {
 		t.Fatalf("token grant after lock wait: got %v, want TOKEN_EXPIRED", err)
 	}

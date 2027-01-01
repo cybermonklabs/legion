@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -312,7 +313,7 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 	rollbackRoomIssueChange(t, builds.dispatchPair, issue)
 	for side, writer := range []*dispatchProcess{previous, current} {
 		rolledBack := fmt.Sprintf("bridge-rolled-back-%d", side)
-		waitForSettled(t, builds, artifactID)
+		waitForSettlementOwed(t, builds.database, artifactID, false)
 		failEdit := func(failure string) {
 			roomProofFailCommit(t, builds, writer, failure, "doc_updates", fmt.Sprintf("new.artifact_id = '%s'::uuid", artifactID),
 				http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",
@@ -427,7 +428,7 @@ func TestTwoBuildsRereadALostSignalAndAnIssueChangedBySQLAlone(t *testing.T) {
 	for side, writer := range []*dispatchProcess{previous, current} {
 		receiver := []*dispatchProcess{current, previous}[side]
 		_, id := createDocument(t, writer, rooms.project, "An idle room recovers a lost HTTP signal", "Before the lost signal.\n")
-		waitForSettled(t, builds, id)
+		waitForSettlementOwed(t, builds.database, id, false)
 		source, idle := rooms.open(t, side, id, "read-write"), rooms.open(t, 1-side, id, "read-write")
 		lost[side] = lostSignal{
 			writer: writer, receiver: receiver, id: id, marker: fmt.Sprintf("bridge-lost-http-%d", side),
@@ -504,13 +505,15 @@ func TestThePreviousBuildsReadOnlyPagesKeepSeeingCursorsWhileItsBusIsDown(t *tes
 	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
 	proxy := testnats.StartProxy(t, builds.nats)
-	options := builds.options(nil)
+	const renewal = time.Second
+	marks := map[string]string{"DISPATCH_TEST_ROOM_OUTAGE_RENEWAL_PERIOD": renewal.String()}
+	options := builds.options(marks)
 	options.NATSURL = proxy.URL()
 	options.WebDist = builds.build.path("web")
 	previous := builds.build.executable().start(t, builds.databaseURL(t), options)
 	builds.a = previous
 	waitTwoBuildHealthy(t, previous)
-	current := builds.startCurrent(t, nil)
+	current := builds.startCurrent(t, marks)
 	project := uniqueProjectKey(t, "ROUT")
 	current.createProject(t, project, "Read-only pages during a bus outage")
 	_, artifactID := createDocument(t, current, project, "The previous build keeps seeing cursors", "Read-only outage.\n")
@@ -529,6 +532,9 @@ func TestThePreviousBuildsReadOnlyPagesKeepSeeingCursorsWhileItsBusIsDown(t *tes
 	}
 	move := func(at int) {
 		t.Helper()
+		if status, health := current.health(t); status != http.StatusOK || health.NATS == nil || !*health.NATS {
+			t.Fatalf("the current build is not connected to NATS: status=%d health=%+v", status, health)
+		}
 		state := map[string]any{
 			"user":   map[string]any{"name": fmt.Sprintf("current-%d", at)},
 			"cursor": map[string]any{"anchor": float64(at), "head": float64(at)},
@@ -540,21 +546,35 @@ func TestThePreviousBuildsReadOnlyPagesKeepSeeingCursorsWhileItsBusIsDown(t *tes
 		roomProofRequireOpen(t, append(readers, writer)...)
 	}
 	move(0)
+	listener, err := builds.database.Pool.Listener(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("connect a listener for what the cut build sends on Postgres: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close(context.Background()) })
+	if _, err := listener.Exec(testwait.Context(t), "listen "+postgresAwarenessChannel); err != nil {
+		t.Fatalf("listen for what the cut build sends on Postgres: %v", err)
+	}
 	proxy.Cut()
 	t.Cleanup(proxy.Restore)
 	previous.waitForHealth(t, 15*time.Second, "only the previous build's NATS connection to be down", func(health healthBody) bool {
 		return health.OK && health.NATS != nil && !*health.NATS
 	})
-	cut := time.Now()
-	for at := 1; at <= 7; at++ {
-		if remaining := time.Until(cut.Add(time.Duration(at-1) * 5 * time.Second)); remaining > 0 {
-			testwait.Span(t, remaining, "30 seconds outlasts the 25-second answer window, so the last changes arrive only if the current build honours a renewal")
-		}
-		if status, health := current.health(t); status != http.StatusOK || health.NATS == nil || !*health.NATS {
-			t.Fatalf("the current build lost NATS while only the previous build's proxy was cut: status=%d health=%+v", status, health)
-		}
-		move(at)
+	// kept for one release: unsealed-awareness
+	if asked, err := listener.WaitForNotification(testwait.Context(t)); err != nil {
+		t.Fatalf("hear the cut build ask for the open room's awareness on Postgres: %v", err)
+	} else if strings.HasPrefix(asked.Payload, "{") {
+		proxy.Restore()
+		previous.waitForHealth(t, 15*time.Second, "the previous build's NATS connection to be back", func(health healthBody) bool {
+			return health.OK && health.NATS != nil && *health.NATS
+		})
+		move(1)
+		t.Logf("previous=%s seals no awareness, so it shows current=%s's cursors again once its bus is back", builds.build.commit, builds.executable.stamp)
+		return
 	}
+	cut := time.Now()
+	move(1)
+	testwait.Span(t, 2*renewal, "the current build answers a mark for less than two renewals, so the next change arrives only if the previous build marks its outage again and the current build honours that")
+	move(2)
 	for index, reader := range readers {
 		reader.mu.Lock()
 		sent := slices.ContainsFunc(reader.trace, func(frame traceFrame) bool {
@@ -565,7 +585,7 @@ func TestThePreviousBuildsReadOnlyPagesKeepSeeingCursorsWhileItsBusIsDown(t *tes
 			t.Fatalf("read-only page %d sent awareness during its process's isolated outage", index)
 		}
 	}
-	t.Logf("both read-only pages on previous=%s received all 7 cursor and presence changes from current=%s during %s with only the previous build's NATS connection cut",
+	t.Logf("both read-only pages on previous=%s received both cursor and presence changes from current=%s during %s with only the previous build's NATS connection cut",
 		builds.build.commit, builds.executable.stamp, time.Since(cut).Round(time.Millisecond))
 }
 
@@ -617,27 +637,37 @@ func (f *cursorFence) pass(t *testing.T, follower, receiver *roomProofBrowser, c
 	state := map[string]any{"fence": "follower"}
 	follower.setAwareness(t, client, 1, state)
 	receiver.awaitAwareness(t, client, state)
-	f.probe(t, "Postgres", receiver, client+100, func(body []byte) error {
-		_, err := f.builds.database.Pool.Exec(testwait.Context(t), `select pg_notify('dispatch_doc_awareness', $1)`, string(body))
+	f.probe(t, "Postgres", receiver, client+100, func(message cursorMessage) error {
+		update := message.Data
+		// kept for one release: unsealed-awareness
+		unsealed, err := json.Marshal(message)
+		if err != nil {
+			return err
+		}
+		message.Data = nil
+		_, err = f.builds.database.Pool.Exec(testwait.Context(t), `select pg_notify($1, body) from unnest($2::text[]) body`,
+			postgresAwarenessChannel, []string{string(unsealed), sealPostgresAwareness(t, message, update)})
 		return err
 	})
 	testwait.Next(t, "the follower's cursor on the room bus", &f.relayed, func(message cursorMessage) bool {
 		return slices.ContainsFunc(roomProofAwarenessStates(message.Data), func(held roomProofAwareness) bool { return held.client == client })
 	})
-	f.probe(t, "the room bus", receiver, client+200, func(body []byte) error { return f.rooms.Publish(f.subject, body) })
+	f.probe(t, "the room bus", receiver, client+200, func(message cursorMessage) error {
+		body, err := json.Marshal(message)
+		if err != nil {
+			return err
+		}
+		return f.rooms.Publish(f.subject, body)
+	})
 }
 
-func (f *cursorFence) probe(t *testing.T, route string, receiver *roomProofBrowser, client uint64, send func(body []byte) error) {
+func (f *cursorFence) probe(t *testing.T, route string, receiver *roomProofBrowser, client uint64, send func(cursorMessage) error) {
 	t.Helper()
 	state := map[string]any{"fence": route}
 	f.order++
-	body, err := json.Marshal(cursorMessage{
+	if err := send(cursorMessage{
 		Sender: "cursor-fence", Room: f.artifactID, Data: roomProofAwarenessUpdate(t, client, 1, state), Order: f.order,
-	})
-	if err != nil {
-		t.Fatalf("encode the cursor probe for %s: %v", route, err)
-	}
-	if err := send(body); err != nil {
+	}); err != nil {
 		t.Fatalf("send the cursor probe on %s: %v", route, err)
 	}
 	receiver.awaitAwareness(t, client, state)

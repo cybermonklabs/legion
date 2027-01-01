@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -92,7 +93,7 @@ func TestDeliveryInputsWakeTheProjectWhoseBlockerInheritsRank(t *testing.T) {
 		t.Helper()
 		testwait.Until(t, what, func() (bool, bool) {
 			var seen int
-			if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where project_key = 'CORE'
+			if err := database.Pool.QueryRow(t.Context(), `select count(*) from event_delivery where project_key = 'CORE'
 				and type = 'project.updated' and jsonb_typeof(payload->'rank_order') = 'object' and published_at is not null`).Scan(&seen); err != nil {
 				t.Fatal(err)
 			}
@@ -205,7 +206,7 @@ func TestTaskMutationWakesDependentIssues(t *testing.T) {
 		t.Helper()
 		testwait.Until(t, fmt.Sprintf("publication of Dispatch event %d", id), func() (bool, bool) {
 			var published bool
-			if err := tour.Database.Pool.QueryRow(t.Context(), "select published_at is not null from events where id = $1", id).Scan(&published); err != nil {
+			if err := tour.Database.Pool.QueryRow(t.Context(), "select published_at is not null from event_delivery where id = $1", id).Scan(&published); err != nil {
 				t.Fatalf("read publication of event %d: %v", id, err)
 			}
 			return published, published
@@ -235,7 +236,7 @@ func TestTaskMutationWakesDependentIssues(t *testing.T) {
 		publisher.Mu.Lock()
 		items := slices.Clone(publisher.Items)
 		publisher.Mu.Unlock()
-		wants := []string{contracts.LegacyDispatchIssueSubject(child, kind), contracts.DispatchIssueSubject(project, child, kind)}
+		wants := []string{contracts.DispatchIssueSubject(project, child, kind)}
 		for topic := range waitingIssues {
 			wants = append(wants, topic)
 		}
@@ -305,6 +306,7 @@ func TestTaskMutationWakesDependentIssues(t *testing.T) {
 	assertChange(after, "issue.closed")
 }
 
+//nolint:paralleltest // The staged writer setting is process-wide.
 func TestSelectedTaskDependenciesWakeCurrentConsumer(t *testing.T) {
 	apitest.UseQualifiedPlanWriter(t)
 	tour := testserver.NewRouteTour(t)
@@ -375,12 +377,10 @@ func TestSelectedTaskDependenciesWakeCurrentConsumer(t *testing.T) {
 
 	apitest.WantStatus(t, "select a qualified whole-issue need", tour.Serve(qualified.Selection(t, uuid.NewString(), 3,
 		apitest.GraphTask("wait", "dispatch://"+source.Issue.Key))), http.StatusOK)
-	if err := pgx.BeginFunc(t.Context(), tour.Database.Pool, func(tx pgx.Tx) error {
+	apitest.AccessWrite(t, tour.Database, "make the source's project private after the selection", func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(t.Context(), tx, api.ServerDepsForTest(tour.Served).Events, project, model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
 		return err
-	}); err != nil {
-		t.Fatalf("make the source project private after selection: %v", err)
-	}
+	})
 	finalization := finalizeTaskDependencySource(t, tour, source.Issue.Key)
 	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), finalization.ID, recipients)
 }
@@ -441,7 +441,7 @@ func TestRemovedDependencyNotifiesTheRetainedPlanHolder(t *testing.T) {
 	`, waiting.Issue.Key, taken, producer.Need("target")).Scan(&targets); err != nil {
 		t.Fatal(err)
 	}
-	want := "role:" + core.LegionRoleTokenOfForTest(holder.Issue.Key, "architect")
+	want := "role:" + legionkit.LegionRoleTokenOfForTest(holder.Issue.Key, "architect")
 	if len(targets) != 1 || targets[0] != want {
 		t.Fatalf("the removal left durable notice targets %v, want only the original grant holder's architect %s", targets, want)
 	}

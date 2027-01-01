@@ -11,6 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // TestARowsPolicyKeepsEachGate holds, for every row and every route file's declaration, each field
@@ -23,7 +25,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 	t.Parallel()
 	compared := map[string]bool{
 		"Method": true, "Pattern": true, "Caller": true, "VariesOnAsks": true, "Versions": true,
-		"OfINFRA979": true, "Resource": true, "Kind": true, "Key": true, "TimeFields": true,
+		"Undecoded": true, "Resource": true, "Kind": true, "Key": true, "TimeFields": true,
 		"Position": true, "CrossProject": true, "Query": true, "Body": true, "Refusals": true, "RefusalForm": true,
 		"List": true, "AdminsReach": true, "AccessAccountsReach": true, "PrivacyStoresReach": true, "Authorities": true, "CreatesCredential": true,
 		"CreatesCredentialStates": true, "Scope": true, "ProjectOf": true, "SessionPath": true,
@@ -40,11 +42,13 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Description":            "the declaration's prose",
 		"Handler":                "the declaration's own, bound to the server",
 		"Shape":                  "the declaration's answer types, of which the success answer's type is compared below",
-		"Replay":                 "a keyed hook bound to the server",
+		"Recovery":               "the handler of a keyed row that recovers, with its keyed hooks, bound to the server",
 		"Reread":                 "a keyed hook that takes the server",
-		"RefuseKey":              "a keyed hook that takes the server",
 		"KeyedFor":               "a keyed hook of the row",
 		"Successor":              "where the route moves, which the mount decides",
+		"Internal":               "the row's address under /api/internal, which the mount reads and no layer reads",
+		"OfRow":                  "the address that the row declares, which its mount under /api/internal stamps",
+		"Called":                 "the address of the route with cases, which a refusal of one of its entries names",
 		"StoresNothing":          "computed by routes() across rows",
 		"Columns":                "which kind of declaration mounted the route",
 		"TestHook":               "stamped by testHookRoutes",
@@ -56,6 +60,12 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"AuthorizeBeforeRun":     "a keyed hook bound to the server",
 		"AuthorizeRequestKey":    "a keyed hook bound to the server",
 		"AuthorizeStoredSuccess": "a keyed hook bound to the server",
+		"By":                     "which case of the row a request is, which the switch reads in front of the layers",
+		"Cases":                  "the entries of a row with cases, each of which the table mounts with the policy of its own row",
+		"DryRun":                 "the entries for a try, mounted as those of Cases are",
+		"Entries":                "the mounted entries of Cases and DryRun",
+		"SwitchReads":            "the fields that the switch takes from a request of the entry, which the mount stamps",
+		"WithholdsStoredSuccess": "a keyed hook bound to the server",
 	}
 	var undecided []string
 	for _, field := range routeFieldsOf(reflect.TypeFor[core.ApiRouteForTest]()) {
@@ -69,7 +79,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
 	walked := 0
-	hold := func(mounted core.ApiRouteForTest, policy core.Policy, query any, body core.RequestBodyForTest, response any) {
+	hold := func(mounted core.ApiRouteForTest, policy routing.Policy, query any, body routing.RequestBody, response any) {
 		walked++
 		built := routeFromPolicy(mounted.Method, mounted.Pattern, policy, query, body, reflect.TypeOf(response))
 		name := mounted.Method + " " + mounted.Pattern
@@ -107,11 +117,11 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		}
 		for _, route := range mounted {
 			mountsAsStated(route, declaration)
-			hold(route, core.ApiRoutePolicyForTest(route), nil, core.RequestBodyForTest{}, declaration.Shape.Response)
+			hold(route, core.ApiRoutePolicyForTest(route), nil, routing.RequestBody{}, declaration.Shape.Response)
 		}
 	}
 	for _, row := range api.ServerRouteRowsForTest(served) {
-		for _, route := range api.MountRowForTest(row) {
+		for _, route := range requestkit.MountRowForTest(row) {
 			hold(route, core.RouteRowPolicyForTest(row), row.Query, row.Body, row.Shape.Response)
 		}
 	}
@@ -120,10 +130,10 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 	}
 }
 
-func routeFromPolicy(method, pattern string, p core.Policy, query any, body core.RequestBodyForAPI, out reflect.Type) core.ApiRoute {
+func routeFromPolicy(method, pattern string, p routing.Policy, query any, body routing.RequestBody, out reflect.Type) core.ApiRoute {
 	row := core.RouteRow{
 		Method: method, Pattern: pattern, Caller: p.Caller, Sight: p.Sight, OwnerRules: p.OwnerRules, VariesOnAsks: p.VariesOnAsks,
-		Versions: p.Versions, OfINFRA979: p.OfINFRA979, Resource: p.Resource, Kind: p.Kind,
+		Versions: p.Versions, Undecoded: p.Undecoded, Resource: p.Resource, Kind: p.Kind,
 		Key: p.Key, TimeFields: p.TimeFields, Position: p.Position, CrossProject: p.CrossProject,
 		Query: query, Body: body, Refusals: p.Refusals, RefusalForm: p.RefusalForm, List: p.List,
 		AdminsReach: p.AdminsReach, AccessAccountsReach: p.AccessAccountsReach, PrivacyStoresReach: p.PrivacyStoresReach,
@@ -146,7 +156,7 @@ func routeFromPolicy(method, pattern string, p core.Policy, query any, body core
 	}
 	row.BodyLimit = row.BodyLimitForAPI()
 	version := core.ApiV1
-	if strings.HasPrefix(pattern, core.VersionPrefix(core.ApiV2)+"/") || pattern == core.VersionPrefix(core.ApiV2) {
+	if strings.HasPrefix(pattern+"/", core.VersionPrefix(core.ApiV2)+"/") || strings.HasPrefix(pattern, core.InternalPrefix+"/") {
 		version = core.ApiV2
 	}
 	return core.ApiRoute{RouteRow: row, Version: version}

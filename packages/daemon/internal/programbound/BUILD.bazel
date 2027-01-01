@@ -1,14 +1,8 @@
-# gazelle:build_tags legion_prepush_fixture
-# gazelle:exclude prepush_fixture.go
-
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "programbound",
-    srcs = [
-        "prepush_fixture.go",  # keep
-        "programbound.go",
-    ],
+    srcs = ["programbound.go"],
     importpath = "github.com/sjawhar/legion/daemon/internal/programbound",
     visibility = ["//packages/daemon:__subpackages__"],
 )

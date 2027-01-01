@@ -4,13 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -363,10 +361,23 @@ func TestTwoJobsWritesOfOneRunListingItsJobsInOppositeOrdersNeverDeadlock(t *tes
 		t.Fatalf("take the pause's lock: %v", err)
 	}
 
-	first := goTimed(func() error { return UpsertRunJobs(ctx, pool, "acme/widgets", 813, nil, forward, ListedAfterEnd(nil)) })
-	storetest.WaitForLockWaiters(t, gate, 1)
-	second := goTimed(func() error { return UpsertRunJobs(ctx, pool, "acme/widgets", 813, nil, reversed, ListedAfterEnd(nil)) })
-	storetest.WaitForLockWaiters(t, gate, 2)
+	firstWrite, secondWrite := storetest.NewRunningStatements(runJobsWrite), storetest.NewRunningStatements(runJobsWrite)
+	firstPool, secondPool := storetest.Traced(t, pool, firstWrite, nil), storetest.Traced(t, pool, secondWrite, nil)
+	first := goTimed(func() error {
+		return UpsertRunJobs(ctx, firstPool, "acme/widgets", 813, nil, forward, ListedAfterEnd(nil))
+	})
+	firstPID, firstEarly, early := storetest.WaitForRunningQueuedBehind(t, gate, firstWrite, first)
+	if early {
+		t.Fatalf("the first jobs write answered (%v) before its first job's update queued behind the pause", firstEarly.err)
+	}
+	second := goTimed(func() error {
+		return UpsertRunJobs(ctx, secondPool, "acme/widgets", 813, nil, reversed, ListedAfterEnd(nil))
+	})
+	secondPID, secondEarly, early := storetest.WaitForRunningQueuedBehind(t, gate, secondWrite, second)
+	if early {
+		t.Fatalf("the jobs write in the opposite order answered (%v) before it queued behind the first write", secondEarly.err)
+	}
+	storetest.WaitForEachQueuedBehind(t, gate, firstPID, secondPID)
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatalf("let the writes on: %v", err)
 	}
@@ -422,8 +433,12 @@ func TestAJobsWriteOfThePreviousReleaseAndOneOfThisBuildNeverDeadlock(t *testing
 		where repo = $1 and run_id = $2`, repo, runID, true); err != nil {
 		t.Fatal(err)
 	}
-	head := goTimed(func() error { return UpsertRunJobs(ctx, pool, repo, runID, nil, jobs, ListedAfterEnd(nil)) })
-	storetest.WaitForLockWaiters(t, previous, 1)
+	headWrite := storetest.NewRunningStatements(runJobsWrite)
+	headPool := storetest.Traced(t, pool, headWrite, nil)
+	head := goTimed(func() error { return UpsertRunJobs(ctx, headPool, repo, runID, nil, jobs, ListedAfterEnd(nil)) })
+	if _, answer, early := storetest.WaitForRunningQueuedBehind(t, previous, headWrite, head); early {
+		t.Fatalf("this build's jobs write answered (%v) before it queued behind the previous release's run row", answer.err)
+	}
 
 	_, err = previous.Exec(ctx, `
 		insert into delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion)
@@ -457,8 +472,12 @@ func TestAJobsWriteTakesItsJobRowsInNameOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	slices.Reverse(jobs)
-	head := goTimed(func() error { return UpsertRunJobs(ctx, pool, repo, runID, nil, jobs, ListedAfterEnd(nil)) })
-	storetest.WaitForLockWaiters(t, reader, 1)
+	headWrite := storetest.NewRunningStatements(runJobsWrite)
+	headPool := storetest.Traced(t, pool, headWrite, nil)
+	head := goTimed(func() error { return UpsertRunJobs(ctx, headPool, repo, runID, nil, jobs, ListedAfterEnd(nil)) })
+	if _, answer, early := storetest.WaitForRunningQueuedBehind(t, reader, headWrite, head); early {
+		t.Fatalf("the jobs write answered (%v) before it queued behind the reader's lock of the build job", answer.err)
+	}
 
 	err = reader.QueryRow(ctx, lockJob, repo, runID, "test").Scan(new(int))
 	requireNotDeadlocked(t, "the reader locking the next job", err)
@@ -485,42 +504,5 @@ func TestAJobsWriteOfARunThatIsNotStoredAnswersAnError(t *testing.T) {
 	}
 	if stored, err := ListRunJobs(ctx, pool, repo, runID); err != nil || len(stored) != 0 {
 		t.Errorf("jobs of run %d under %s after the write = %+v, %v; want none", runID, repo, stored, err)
-	}
-}
-
-func TestReconcilePrunesChangesOlderThanADay(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	if _, err := pool.Exec(ctx, `delete from delivery_changes`); err != nil {
-		t.Fatalf("clear the change log: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `
-		insert into delivery_changes (at, kind) values (now() - interval '25 hours', 'settings'), (now() - interval '1 hour', 'settings')
-	`); err != nil {
-		t.Fatalf("seed changes: %v", err)
-	}
-
-	fake := newFakeGitHub(t)
-	for _, workflow := range []string{"deploy.yml", "pr-checks.yml"} {
-		fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2F"+workflow+"/runs", func(w http.ResponseWriter, r *http.Request) {
-			mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
-		})
-	}
-	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
-
-	settings, err := GetSettings(ctx, pool)
-	if err != nil || settings.LastError != nil {
-		t.Fatalf("the pass failed: %v, last_error %v", err, settings.LastError)
-	}
-	var old, recent int
-	if err := pool.QueryRow(ctx, `
-		select count(*) filter (where at < now() - interval '24 hours'), count(*) filter (where at >= now() - interval '24 hours')
-		from delivery_changes where kind = 'settings'
-	`).Scan(&old, &recent); err != nil {
-		t.Fatalf("count changes: %v", err)
-	}
-	if old != 0 || recent != 1 {
-		t.Fatalf("after a pass: %d changes older than a day and %d newer, want 0 and 1", old, recent)
 	}
 }

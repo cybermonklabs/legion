@@ -16,10 +16,10 @@ import {
   getEndpoint,
   UnmodelledQuery,
   UnmodelledRequest,
-} from "./endpoint";
-import { shellEndpoints } from "./endpoints/shell";
+} from "../../fake/endpoint";
+import { shellEndpoints } from "../../fake/endpoints/shell";
+import type { Project, World } from "../../fake/world";
 import { fixtured } from "./fixtured";
-import type { Project, World } from "./world";
 
 interface LayoutInput {
   readonly project: Project;
@@ -351,7 +351,6 @@ const layoutShellPaths: Record<string, true> = {
   "/api/v1/credential-requests": true,
   "/api/v1/issues": true,
   "/api/v1/me/agents/state": true,
-  "/api/v1/me/asks/waiting-count": true,
   "/api/v1/me/replies": true,
   "/api/v1/projects": true,
   "/api/v2/me/inbox": true,
