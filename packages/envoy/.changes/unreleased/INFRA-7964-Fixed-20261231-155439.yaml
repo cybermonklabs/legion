@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Without a queue cap, the merge window's replay of unread facts now also tries the stack of an upper layer whose stack is unread where the rank it would lend could let a layer below it hold the pull request judged, with that layer's unread queue place and the merge bot's answer for it.
+  Before, such a layer lent no rank in any outcome, so a pull request that the lower layer would hold by that rank could be judged free.
+  The replay also tries the unread stack of a layer that a lending layer's run passes through, where the lent rank could keep the judged pull request's run above one that may hold it.
+  Before, the window took that loan as certain, so a pull request could be judged free where that stack reads as another stack.
+time: 2026-12-31T15:54:39Z
+custom:
+  Issue: INFRA-7964

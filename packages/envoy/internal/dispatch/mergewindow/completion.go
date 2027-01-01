@@ -56,20 +56,54 @@ type completionIndex struct {
 }
 
 func (w *window) stackFact(i int) bool {
-	return w.s.QueueCap > 0 && w.chain[i] != nil && (!w.trunkKnown[i] || slices.Contains(w.prs[i].Unread, UnreadStack))
+	return w.s.QueueCap > 0 && w.stackMayMove(i)
+}
+
+func (w *window) lendsOnceStacked(i int) bool {
+	return w.s.QueueCap == 0 && w.stackMayMove(i)
+}
+
+func (w *window) stackMayMove(i int) bool {
+	return w.chain[i] != nil && (!w.trunkKnown[i] || slices.Contains(w.prs[i].Unread, UnreadStack))
+}
+
+func (w *window) loanMayBreak(lender int) bool {
+	run := w.stackRun(lender)
+	return slices.ContainsFunc(run[:max(0, len(run)-1)], w.stackMayMove)
 }
 
 func (w *window) queueFact(i int) bool {
-	p := &w.prs[i]
-	return (w.trunkKnown[i] || w.stackFact(i)) && QueuePlaceUnread(*p) && (p.QueueHead == "" || p.QueueHead == p.Head)
+	return (w.trunkKnown[i] || w.stackFact(i)) && placeUnreadAtHead(w.prs[i])
+}
+
+func placeUnreadAtHead(p PullRequest) bool {
+	return QueuePlaceUnread(p) && (p.QueueHead == "" || p.QueueHead == p.Head)
 }
 
 func (w *window) mayTakeOnceStacked(i int) bool {
+	return w.stackFact(i) && w.botMayTake(i)
+}
+
+func (w *window) botMayTake(i int) bool {
 	p := &w.prs[i]
-	if !w.stackFact(i) || p.Draft && !p.stateUnread() || w.flying[i] || w.queued(i) || w.priority[i] == rankExcluded {
+	if p.Draft && !p.stateUnread() || w.flying[i] || w.queued(i) || w.priority[i] == rankExcluded {
 		return false
 	}
 	return w.takeMayMatter(i)
+}
+
+func (w *window) offerOnceStacked(i int) string {
+	if w.s.Bot == nil || !w.botMayTake(i) || w.botLeavesOut(i) {
+		return ""
+	}
+	if take, read := w.s.Bot.Takes[w.prs[i].Number]; read {
+		return take.Unread
+	}
+	return offerFactName(w.prs[i].Number)
+}
+
+func offerFactName(number int) string {
+	return fmt.Sprintf("whether the merge bot takes #%d", number)
 }
 
 func (w *window) takeMayMatter(i int) bool {
@@ -110,7 +144,7 @@ func (w *window) unstable(i int) bool {
 
 func (w *window) unplacedQueue(i int) bool {
 	p := &w.prs[i]
-	return w.s.QueueCap > 0 && !p.Draft && QueuePlaceUnread(*p) && (p.QueueHead == "" || p.QueueHead == p.Head) &&
+	return w.s.QueueCap > 0 && !p.Draft && placeUnreadAtHead(*p) &&
 		w.trunkKnown[i] && w.mayLandOnDefault(i) && !w.subject(i) && !w.recorded(p.Number)
 }
 
@@ -150,9 +184,9 @@ func (w *window) completionIndex() completionIndex {
 		} else if !counted && w.queueFact(i) && !w.recorded(p.Number) {
 			places++
 		}
-		if !w.queued(i) && (w.readyOnDefault(i) || w.mayLendUnreadRank(i)) || w.stackFact(i) && mayJudge(i) {
+		if !w.queued(i) && (w.readyOnDefault(i) || w.mayLendUnreadRank(i)) || (w.stackFact(i) || w.lendsOnceStacked(i)) && mayJudge(i) {
 			run := w.stackRun(i)
-			if w.stackFact(i) {
+			if w.stackMayMove(i) {
 				run = w.chain[i]
 			}
 			for _, lower := range run[:max(0, len(run)-1)] {
@@ -164,7 +198,7 @@ func (w *window) completionIndex() completionIndex {
 	var mutable = make([]bool, len(w.prs))
 	stacksMove, stackedOn := false, make([][]int, len(w.prs))
 	for i := range w.prs {
-		mutable[i] = w.unstable(i) || slices.ContainsFunc(x.lenders[i], w.unstable)
+		mutable[i] = w.unstable(i) || slices.ContainsFunc(x.lenders[i], func(l int) bool { return w.unstable(l) || w.lendsOnceStacked(l) || w.loanMayBreak(l) })
 		stacksMove = stacksMove || w.stackFact(i)
 		for _, layer := range w.chain[i] {
 			if layer != i {
@@ -279,6 +313,9 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			add(replayKey{kind: replayQueue, name: queueFactName(p.Number)}, p.UnreadCauses[UnreadQueue], i)
 		}
 	}
+	addStack := func(i int) {
+		add(replayKey{kind: replayStack, name: fmt.Sprintf("the stack of #%d", w.prs[i].Number)}, w.prs[i].UnreadCauses[UnreadStack], i)
+	}
 	seen := make([]bool, len(w.prs))
 	addPR := func(i int) {
 		if seen[i] {
@@ -300,13 +337,13 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			add(replayKey{kind: replayRank, name: UnreadRankFact(*p)}, "", i)
 		}
 		if w.stackFact(i) {
-			add(replayKey{kind: replayStack, name: fmt.Sprintf("the stack of #%d", p.Number)}, p.UnreadCauses[UnreadStack], i)
+			addStack(i)
 		}
 		offer := w.botUnread(i)
 		if offer == "" && w.s.Bot != nil && (w.unreadLayer[i].Unread != "" && w.mayLendUnreadRank(i) && w.takeMayMatter(i) || w.mayTakeOnceStacked(i)) &&
 			!w.botLeavesOut(i) {
 			if _, read := w.s.Bot.Takes[p.Number]; !read {
-				offer = fmt.Sprintf("whether the merge bot takes #%d", p.Number)
+				offer = offerFactName(p.Number)
 			}
 		}
 		if offer != "" {
@@ -322,6 +359,35 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			addPR(lender)
 			if w.s.QueueCap == 0 || w.queueAlone(lender) || w.stackFact(lender) && !w.mayTakeOnceStacked(lender) {
 				addQueue(lender)
+			}
+		}
+	}
+	addLoanStacks := func(i, q int) {
+		for _, layer := range w.chain[i] {
+			for _, lender := range x.lenders[layer] {
+				if r := w.prs[lender].Rank; !counts(r, w.prs[layer].Rank) || !counts(r, w.prs[q].Rank) {
+					continue
+				}
+				run := w.stackRun(lender)
+				for _, m := range run[:max(0, len(run)-1)] {
+					if w.stackMayMove(m) {
+						addStack(m)
+					}
+				}
+			}
+		}
+	}
+	addStackedLenders := func(i, q int) {
+		for _, lender := range x.lenders[q] {
+			if !w.lendsOnceStacked(lender) || !w.couldRankAbove(i, lender, nil) {
+				continue
+			}
+			addStack(lender)
+			if p := &w.prs[lender]; placeUnreadAtHead(*p) {
+				add(replayKey{kind: replayQueue, name: queueFactName(p.Number)}, p.UnreadCauses[UnreadQueue], lender)
+			}
+			if offer := w.offerOnceStacked(lender); offer != "" {
+				add(replayKey{kind: replayOffer, name: offer}, "", lender)
 			}
 		}
 	}
@@ -352,7 +418,9 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 				add(replayKey{kind: replayConflict, name: name, question: q.key}, "", q.x)
 			}
 			addRunRanks()
+			addLoanStacks(i, q.q)
 			addWithLenders(q.q)
+			addStackedLenders(i, q.q)
 		}
 	}
 	for _, i := range members {
@@ -718,7 +786,9 @@ func (w *window) reusableHeads(x completionIndex, raw map[string]headJudgement, 
 		}
 	}
 	touched := func(i int) bool {
-		return changed[i] || slices.ContainsFunc(x.lenders[i], func(l int) bool { return changed[l] })
+		return changed[i] || slices.ContainsFunc(x.lenders[i], func(l int) bool {
+			return changed[l] || slices.ContainsFunc(w.stackRun(l), func(m int) bool { return changed[m] })
+		})
 	}
 	affected := func(i int) bool {
 		if touched(i) || slices.ContainsFunc(w.chain[i], touched) ||
