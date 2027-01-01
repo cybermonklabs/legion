@@ -619,13 +619,26 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		return false, errors.Join(completionErr, checksErr, judgeErr, err)
 	}
 	if noResult && cievidence.Conclusion(pushRun.Conclusion) == cievidence.ConclusionCancelled && slices.ContainsFunc(jobs, func(job RunJob) bool { return cievidence.Conclusion(job.Conclusion).IsExactTimeout() }) {
-		var timedOut []string
-		for _, job := range jobs {
-			if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
-				timedOut = append(timedOut, job.Name)
+		if readable && !wait {
+			var timedOut []string
+			for _, job := range jobs {
+				if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
+					timedOut = append(timedOut, job.Name)
+				}
 			}
+			return stagingCAS(b.Stagings.RecordStagingTimeout(ctx, s.Repo, s.ID, push.N, push.Run, timedOut))
 		}
-		return stagingCAS(b.Stagings.RecordStagingTimeout(ctx, s.Repo, s.ID, push.N, push.Run, timedOut))
+		// A listed check still runs, or the bot cannot read the list: a job's timeout decides
+		// nothing before the listed checks end. The wait runs from the run's completion, and a
+		// check that has not ended then gives the run no result (spec, what must pass on a test
+		// branch).
+		if push.CompletedAt.IsZero() {
+			return stagingCAS(b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, push.Run))
+		}
+		if ended() {
+			return lostWork(lostChecks()...)
+		}
+		return false, checksErr
 	}
 	evidenceRun := GroupRun{ID: push.Run, Attempt: 1, HeadSHA: s.SHA, BaseSHA: s.BaseSHA}
 	var failedJobs []FailedJob

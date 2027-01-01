@@ -82,7 +82,9 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   GitHub-tested staging commit, from the staging run's completion. After the wait the bot reads the
   checks again and waits once more; a check that has not ended then gives the run no result, so the
   bot tests the same commit again, at most twice, and then the group ends. A landing that finds a
-  listed check running again waits as long from the staging's pass, and then does not merge.
+  listed check running again waits as long from the staging's pass, and then does not merge. While
+  that wait lasts, a landing step with less than 30 seconds of its lease left reads the checks in a
+  later step; after the wait, it reads them with the time left, or, under 10 seconds, does not merge.
 - `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the secrets
   broker the bot writes to GitHub through, its airlock proxy and the proxy's authority, all three
   or none. `DISPATCH_BROKER_SERVICE_ACCOUNT` names the Google service account the broker serves as
@@ -411,21 +413,26 @@ posts itself (`merge-bot`, `merge-window`, the merge order and the verification 
 deployment's own list (`DISPATCH_MERGE_BOT_STAGING_CHECKS`). The bot finds each check by its name
 and by the App the rules take it from, and reads no job name. `success`, `neutral` and `skipped`
 pass, and one listed check at least must end with `success`; `cancelled`, `stale` and
-`startup_failure` are no result; any other conclusion fails the group. The checks decide first: a
-list that passed is the pass while the run still runs and however a job no list names ended. A
-listed check that failed fails the group while the run still runs, unless the run's jobs show a
-cancelled job, a lost runner or a setup failure that explains it, or the run itself ended with no
-result: then the bot tests the same commit again. A later push of the staging tests the same commit
-again, whose checks still hold the earlier push's ends, so a failed check decides it only where the
-check is a job of the push's own run, or once that run completed. A listed check that is missing or
-still runs waits for twice `DISPATCH_MERGE_BOT_CHECK_WAIT` from the run's completion, or from 10
-minutes after the send where GitHub cannot list the push's runs, and while the run still runs, up to
-**6 hours** after the send. Then the run has no result, and the bot tests the same commit again, at
-most twice. For each failed check, the bot reads the failed-test
-file of the Actions run and attempt that made it. With no matching run after
-**10 database-time minutes** from the send, the reader takes the `start` restart below. Before
-accepting a verdict, it records the run's completion using database time and rereads readiness
-for the exact built heads.
+`startup_failure` are no result; any other conclusion fails the group. A commit status of a name
+that the rules take from an App can fail that check or hold it, but its success is not the App's
+success. The checks decide first: a list that passed is the pass while the run still runs and
+however a job no list names ended. A listed check that failed fails the group while the run still
+runs, unless the run's jobs show a cancelled job, a lost runner or a setup failure that explains
+it, or the run itself ended with no result: then the bot tests the same commit again. A failed
+status, or a failed check run of another App, is no job of the run, so no such job explains it. A
+failed check whose own Actions run ended `cancelled`, `stale` or `startup_failure` is no result. A
+later push of the staging tests the same commit again, whose checks still hold the earlier push's
+ends: a check run that completed before the later push was sent does not count for it. A listed
+check that is missing or still runs waits for twice `DISPATCH_MERGE_BOT_CHECK_WAIT` from the run's
+completion, or from 10 minutes after the send where the bot cannot see the push's run, and while the
+run still runs, up to **6 hours** after the send. A job that timed out does not fail a listed check
+that still runs. After the same waits, checks, jobs or failure evidence that the bot still cannot
+read, and a list it cannot derive, also give no result. Then the bot tests the same commit again,
+at most twice. For each failed check, the bot reads the failed-test file of the Actions run and
+attempt that made it. With no matching run after **10 database-time minutes** from the send, and
+no listed check running, the reader takes the `start` restart below; a completed run that leaves
+the listing is judged by its checks. Before accepting a verdict, it records the run's completion
+using database time and rereads readiness for the exact built heads.
 
 A split preserves stacked chains as units and chooses two ordered halves nearest the midpoint
 by member count. The bot considers earlier unconsumed halves first. It uses current recorded

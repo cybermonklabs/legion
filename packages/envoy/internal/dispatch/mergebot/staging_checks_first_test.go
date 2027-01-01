@@ -92,7 +92,8 @@ func TestStagingALaterPushWaitsForItsOwnFailure(t *testing.T) {
 	t.Parallel()
 	// laterPush fails ci-ok on the first push's run beside a cancelled job, which explains the
 	// failure and restarts the staging (spec R3), and binds the second push's run while it runs.
-	// The commit still holds the first run's failed ci-ok, which completed before the second push.
+	// The commit still holds the first run's failed ci-ok, which completed before the second push,
+	// also where a case puts that send 6 hours back.
 	laterPush := func(t *testing.T) *stagingRig {
 		t.Helper()
 		r := newStagingRig(t)
@@ -103,7 +104,7 @@ func TestStagingALaterPushWaitsForItsOwnFailure(t *testing.T) {
 			r.g.jobs[run] = []mergebot.RunJob{{CheckRunID: run*1000 + 1, Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "in_progress"}}
 		}
 		earlier := check(100001, mergebot.CIOKCheck, actionsApp, "failure")
-		earlier.CompletedAt = time.Now().Add(-time.Hour)
+		earlier.CompletedAt = time.Now().Add(-7 * time.Hour)
 		r.atStagingCommit([]mergebot.StagingCheck{earlier, check(2, "pr-title", actionsApp, "success")}, verdictStatus)
 		s := r.steps(t, 4)
 		if s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].Run != 200 || !s.Pushes[1].CompletedAt.IsZero() || s.Cancels["test-arm64 (1)"] != 1 {
@@ -228,8 +229,8 @@ func TestStagingAFailureOfARunWithNoResultHasNoResult(t *testing.T) {
 }
 
 // A job that timed out in a run that ended cancelled does not fail a listed check that still runs
-// (spec, what must pass on a test branch): the check waits both waits from the run's completion,
-// and then has no result.
+// (spec, what must pass on a test branch): the bot stores no timeout, the check waits both waits
+// from the run's completion, and then the run has no result.
 func TestStagingAJobTimeoutDoesNotFailARunningListedCheck(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -238,8 +239,8 @@ func TestStagingAJobTimeoutDoesNotFailARunningListedCheck(t *testing.T) {
 	r.g.jobs[100] = []mergebot.RunJob{{Name: "report", HeadSHA: "sha", Status: "completed", Conclusion: "timed_out"}}
 	r.atStagingCommit(stillRunningChecks(), verdictStatus)
 	s := r.steps(t, 3)
-	if s.Verdict != "" || len(s.Pushes) != 1 || len(s.Pushes[0].TimedOut) != 1 || s.Pushes[0].CompletedAt.IsZero() {
-		t.Fatalf("staging = %+v; want the timeout stored and the running listed check waited for", s)
+	if s.Verdict != "" || len(s.Pushes) != 1 || len(s.Pushes[0].TimedOut) != 0 || s.Pushes[0].CompletedAt.IsZero() {
+		t.Fatalf("staging = %+v; want the completion stored, no timeout, and the running listed check waited for", s)
 	}
 	r.ageCompletion(t, s, 21)
 	if s = r.steps(t, 1); s.Verdict != "" || len(s.Pushes) != 2 || s.Cancels[mergebot.CIOKCheck] != 1 {
