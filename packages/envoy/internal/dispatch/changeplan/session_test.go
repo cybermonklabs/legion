@@ -14,7 +14,7 @@ func TestThisAgentIsTheSessionOnThePage(t *testing.T) {
 		"an issue's page":        {Words: "tell this agent to stop", Page: going.Page{Issue: "DEMO-24", Project: "DEMO", Path: "/issues/DEMO-24", Session: "ses_33"}},
 		"the session's own page": {Words: "tell this agent to stop", Page: going.Page{Path: "/agents/ses_33/live", Session: "ses_33"}},
 	} {
-		_, calls, err := choose(t, answering(picked(noWrite, 0.9), false), request)
+		_, calls, err := choose(t, answering(picked(noWrite, 0.9)), request)
 		if err != nil || len(calls) == 0 {
 			t.Fatalf("%s: chose with %d judgments (%v)", name, len(calls), err)
 		}
