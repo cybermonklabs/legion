@@ -186,7 +186,6 @@ const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
     "the text of the document a definition cites, read to name the block it cites: the document's own words, an accepted suggestion's among them since the accept, and each block's count of comments and asks, never a comment's body",
   definition:
     "one of the reader's own definitions: the words they selected in an ask or a document, what the record says they mean, and the asking session's answer to its side question, which Dispatch keeps with the definition and writes as no message (`answerDefinitionFrame`)",
-  "delivery-settings": "the delivery timeline's configuration",
   "doc-summary": "a document's name and owner for a link's card (census C.15)",
   "document-read": "the version of a document the reader last read",
   github: "GitHub's own answer for an unfurl",

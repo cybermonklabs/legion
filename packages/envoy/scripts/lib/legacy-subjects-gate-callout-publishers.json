@@ -28,6 +28,7 @@
     "role-service": false,
     "role-storage": true,
     "session-move": false,
+    "session-watch": false,
     "stepdown": false,
     "topology": false,
     "webhook-listener": true

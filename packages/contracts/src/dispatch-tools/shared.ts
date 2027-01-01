@@ -1282,6 +1282,8 @@ export const SEARCH_QUERY_HINT = "search with a short phrase of a few words, not
 
 export const SEARCH_KIND_DEPTH = 100;
 
+export const SEARCH_RANKED_WORDS_MAX = 150;
+
 export const SEARCH_TOTAL_CAP = 1000;
 
 export const PROJECT_KEY_RULE =
@@ -1562,9 +1564,7 @@ function configProblem(value: unknown): string | undefined {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
       return "Expected a JSON object.";
     const fields: readonly string[] = entry.fields;
-    const strays = Object.keys(parsed).filter(
-      (key) => !fields.includes(key) && !entry.readOnlyFields.includes(key)
-    );
+    const strays = Object.keys(parsed).filter((key) => !fields.includes(key));
     if (strays.length > 0)
       return `${strays.map((key) => JSON.stringify(key)).join(", ")} ${strays.length === 1 ? "is no field" : "are no fields"} of ${name}, which takes ${fields.join(", ")}.`;
     if (

@@ -53,11 +53,14 @@ type login struct {
 	endRefused atomic.Uint64
 	askedEnd   singleflight.Group
 	refusedEnd chan error
+
+	refusedHandOn atomic.Uint64
 }
 
 type logins struct {
 	answer, store, nativeStore *login
 	renewBefore                time.Duration
+	unfollow                   func()
 
 	changed    chan nats.Status
 	lostBeside chan struct{}
@@ -98,6 +101,9 @@ func (p *logins) ends() time.Time {
 }
 
 func (p *logins) close() {
+	if p.unfollow != nil {
+		p.unfollow()
+	}
 	for _, l := range p.all() {
 		if l != nil {
 			l.Close()
@@ -199,6 +205,7 @@ func (s *Service) newLogins(ctx context.Context) (_ *logins, err error) {
 	p.gate = s.newGate(connections...)
 	s.knowsEnd(ctx, p.answer, p.answer.connection())
 	p.changed = p.answer.StatusChanged()
+	p.unfollow = s.private.Follow(p.conns(), s.listClock)
 	if err := s.begin(p); err != nil {
 		return nil, err
 	}
@@ -231,6 +238,11 @@ func (s *Service) dial(name, user string, servers []string, inbox string) (*logi
 			case l.refusedEnd <- err:
 			default:
 			}
+			return
+		}
+		if refusesHandOn(err) {
+			l.refusedHandOn.Store(l.connection())
+			s.sayAtTimes("hand_on", "the NATS server refuses catch-up the questions for old mail between its replicas", "error", natsconn.ConnectionError(err))
 			return
 		}
 		verb := refusedCall(err)
