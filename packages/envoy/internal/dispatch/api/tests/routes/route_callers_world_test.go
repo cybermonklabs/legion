@@ -364,7 +364,6 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 	drive.As(t, "alice", http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer",
 		map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, http.StatusOK)
 	drive.Values["answeredAsk"] = ask.ID
-	drive.Values["askOpenedEvent"] = fmt.Sprint(*ask.OpenedEventID)
 	sent := apitest.PostBroadcast(t, drive.Rig.Handler, map[string]any{
 		"body": "Report your state.", "delivery": "btw", "session_ids": []string{callerSentSession},
 	}, apitest.DrivePerson)

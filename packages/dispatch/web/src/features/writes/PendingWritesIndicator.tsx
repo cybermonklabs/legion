@@ -74,7 +74,12 @@ function checkFailure(refusal: Error): string {
 const REPLACED_SINCE =
   "the version it replaces is no longer the current one. Read what is there now, then make this change again.";
 
-function refusedLine(row: Write, refusal: Error, request: WriteRequest | undefined): string {
+function refusedLine(
+  row: Write,
+  refusal: Error,
+  request: WriteRequest | undefined,
+  needsFreshReviews: boolean
+): string {
   const change = request !== undefined && !alwaysUnderKey(request.method);
   const repeatActsAgain = request?.repeatActsAgain;
   const words = retryWords(row);
@@ -83,7 +88,7 @@ function refusedLine(row: Write, refusal: Error, request: WriteRequest | undefin
   }
   const unanswered = refusal instanceof NothingSentError ? refusal.message : NETWORK_ERROR_MESSAGE;
   const answer = apiErrorMessage(refusal, unanswered);
-  const conflict = conflictWords(refusal);
+  const conflict = conflictWords(refusal, needsFreshReviews);
   if (conflict !== undefined) {
     return endedWithoutVerdict(refusal)
       ? notConfirmedRowAnswer({ ...row, lastAnswer: refusalNote(row) ?? answer })
@@ -273,7 +278,7 @@ function PendingRow({
                 : checkFailure(row.refusal)
               : needsFreshReviews && !conflict
                 ? `${row.sent ? "Dispatch has not confirmed this correction. " : ""}Read the current approval before sending another correction.`
-                : refusedLine(row, row.refusal, writes.requestOf(row.id))}
+                : refusedLine(row, row.refusal, writes.requestOf(row.id), needsFreshReviews)}
           </span>
           {draft === undefined ? null : <DraftToCopy text={draft} />}
           {!notHeld && !needsFreshReviews && retryCanHelp(row.refusal) ? (

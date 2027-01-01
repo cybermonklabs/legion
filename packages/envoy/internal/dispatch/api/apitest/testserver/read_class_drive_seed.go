@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -415,7 +416,12 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	notes := apitest.UploadDocument(t, w.Rig.Handler, owner, "notes"+suffix+".md", "# Notes\n\nThe second version.\n")
 	w.Values["notes"] = notes.Artifact.ID
 	w.Values["notesSlug"] = notes.Artifact.Slug
-	OpenApprovalAsk(t, w.Rig.Handler, notes.Artifact.ID)
+	approval := OpenApprovalAsk(t, w.Rig.Handler, notes.Artifact.ID)
+	opened := apitest.KindEventsAfter(t, w.Raw, "ask.opened", approval, 0)
+	if len(opened) != 1 {
+		t.Fatalf("approval ask %s has %d opening events, want one", approval, len(opened))
+	}
+	w.Values["approvalEvent"] = strconv.FormatInt(opened[0].ID, 10)
 	w.As(t, ada, http.MethodPost, "/api/v1/artifacts/"+notes.Artifact.ID+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated)
 	links := apitest.UploadDocument(t, w.Rig.Handler, owner, "links.md",
 		"## Read every row\n\nShapes dispatch://"+issue.Key+"/spec#r1"+suffix+".\n")
@@ -483,8 +489,6 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	w.Values["answeredAsk"] = answered
 	w.As(t, ada, http.MethodPost, "/api/v1/asks/"+answered+"/answer", map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, http.StatusOK)
 	w.Values["ask"] = apitest.OpenAnchoredAsk(t, w.Rig.Handler, issue.Key, "spec", "after it", "Is the cut in the right place?")
-	eventAsk := apitest.CreateAskForEventRead(t, w.Rig.Handler, issue.Key, "Which question event does the drive read?", ada)
-	w.Values["askOpenedEvent"] = fmt.Sprint(*eventAsk.OpenedEventID)
 	var definition string
 	if err := w.Raw.Pool.QueryRow(context.Background(), `
 		insert into definitions (id, person, ask_id, project, words, inputs, definitions, calls)

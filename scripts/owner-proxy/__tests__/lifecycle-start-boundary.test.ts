@@ -15,6 +15,7 @@ import { runStart } from "../../../skills/owner-proxy/scripts/lib/lifecycle.ts";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const cli = join(import.meta.dir, "../../../skills/owner-proxy/scripts/owner-proxy.ts");
+const monitoring = join(import.meta.dir, "fixtures", "monitoring.ts");
 const session = "00000000-0000-0000-0000-000000000001";
 const replacement = "00000000-0000-0000-0000-000000000002";
 const email = "owner@example.com";
@@ -125,7 +126,12 @@ beforeAll(async () => {
   writeFileSync(brokerModule, broker);
   writeFileSync(
     preload,
-    'import { spawnFixtureCommand } from "./broker.mjs";\nBun.spawn = spawnFixtureCommand;\n'
+    `import { join } from "node:path";
+import { spawnFixtureCommand } from "./broker.mjs";
+import { installMonitoringStartFixture } from ${JSON.stringify(monitoring)};
+Bun.spawn = spawnFixtureCommand;
+installMonitoringStartFixture("EXAMPLE-2", join(process.env.FIXTURE, "markers.jsonl"));
+`
   );
 });
 
@@ -161,6 +167,7 @@ function fixture(dir: string, sources: "dispatch" | "github" | "off" = "dispatch
       XDG_STATE_HOME: join(dir, "state"),
       ...dispatch,
       OWNER_PROXY_SHADOW_DISPATCH_ORIGIN: undefined,
+      OWNER_PROXY_DOWNTIME_ISSUE: "EXAMPLE-2",
       PATH: `${dir}:${process.env.PATH}`,
       FIXTURE: dir,
       FIXTURE_HEAD: head,

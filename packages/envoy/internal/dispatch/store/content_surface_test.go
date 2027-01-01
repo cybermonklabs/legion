@@ -128,6 +128,11 @@ func contentCatalogKeyCase(family contentCatalogFamily) rowSecurityKeyCase {
 						") || ' ' || public.ask_search_suffix(seeded.identity -> 'data' -> 'options', seeded.identity -> 'data' -> 'answer')))"
 					data = "(" + data + " || jsonb_build_object('question', " + question + ", 'search', " + search + "))"
 				}
+				if phase == "old-write" && table == "user_agent_thread_dismissed" {
+					const clearedLink = ` || '{"dismissal_event_id":null}'::jsonb`
+					identity += clearedLink
+					data += clearedLink
+				}
 				if phase == "moved" && table == "question_document_revisions" {
 					identity += " - 'xid'"
 					data += " - 'xid'"

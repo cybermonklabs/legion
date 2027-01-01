@@ -73,6 +73,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	removedV1, removedV2 := apitest.EmptyDocument(t, handler, issue.Key, "Removed at v1"), apitest.EmptyDocument(t, handler, issue.Key, "Removed at v2")
 	reviewed := apitest.UploadDocument(t, handler, owner, "reviewed.md", "Reviewed.\n").Artifact
 	plan := apitest.UploadDocument(t, handler, owner, "plan.md", "# Plan\n\nThe plan.\n").Artifact
+	approval := testserver.ClosedApprovalForCorrection(t, handler, false)
 	premortem := apitest.UploadDocument(t, handler, owner, "premortem.md", apitest.ReadPremortemCapture(t).Document.Markdown).Artifact
 	decisions := apitest.SessionRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]any{
 		"name": "choices.md", "content": apitest.KeptDocument, "actor": apitest.SessionActor(),
@@ -275,6 +276,8 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			request(http.MethodDelete, "/api/v2/asks/"+followedV2+"/followers/"+askFollowerV2, nil)},
 		{"PUT /api/v2/asks/{id}/state", questions.ID, http.StatusOK,
 			request(http.MethodPut, "/api/v2/asks/"+question("moved_v2")+"/state", map[string]any{"state": "answered", "selected": []string{"Postgres"}, "expected_edited_at": nil})},
+		{"POST /api/v2/asks/{id}/approval-review-corrections", approval.Ask.Approval.ArtifactID, http.StatusCreated,
+			request(http.MethodPost, approval.Path, approval.Body)},
 		{"PATCH /api/v2/me/marks/{kind}/{id}", questions.ID, http.StatusOK,
 			request(http.MethodPatch, "/api/v2/me/marks/ask/"+snoozed, map[string]any{"snoozed_until": snoozedUntil})},
 		{"PATCH /api/v2/me/marks/{kind}/{id}", questions.ID, http.StatusOK,

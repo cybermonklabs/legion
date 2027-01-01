@@ -741,8 +741,8 @@ func (p sessionPersonRig) checkEventFeeds(t *testing.T, readers []sessionPersonF
 	}
 	var message, reply, marker int64
 	if err := p.rig.Database.Pool.QueryRow(t.Context(), `
-		select (select id from events where type = 'message.created' and payload->>'id' = $1),
-		       (select id from events where type = 'message.answered' and payload->>'id' = $2),
+		select (select id from events where type in ('message.created', 'comment.created') and payload->>'id' = $1),
+		       (select id from events where type in ('message.answered', 'comment.created') and payload->>'id' = $2),
 		       (select id from events where type = 'issue.created' and issue_key = $3)
 	`, written.message, written.replyID, written.marker).Scan(&message, &reply, &marker); err != nil {
 		t.Fatalf("read the fixture's direct conversation and marker event IDs: %v", err)

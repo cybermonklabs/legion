@@ -1,4 +1,5 @@
 import type { JsonValue, WorkItem } from "../kinds/registry.ts";
+import { asObject } from "./json.ts";
 import { requestMicros } from "./judge-request.ts";
 import { isSendingFollowClaim } from "./lifecycle-state.ts";
 import { checkWakeDeadline, WakeDeadlineExceeded } from "./wake-deadline.ts";
@@ -47,6 +48,35 @@ function keyForRevision(entry: WakeEntry): string {
 
 function sampleKey(entry: WakeEntry): string {
   return JSON.stringify([entry.kind, entry.item, stableRevision(entry.revision as JsonValue)]);
+}
+
+async function confirmedDependency(
+  state: WakeState,
+  entry: WakeEntry,
+  sampleDraws: ReadonlyMap<string, boolean>
+): Promise<boolean> {
+  const dependency = asObject(entry.depends_on);
+  if (typeof dependency?.item !== "string" || dependency.revision === undefined) return false;
+  const record = state.latest.get(itemKey(entry.kind, dependency.item));
+  if (
+    record?.revision === undefined ||
+    stableRevision(record.revision as JsonValue) !==
+      stableRevision(dependency.revision as JsonValue)
+  )
+    return false;
+  if (record.type === "confirmed") return record.action === "approve";
+  if (record.type !== "verdict") return false;
+
+  let reason: string;
+  if (record.verdict === "hold") reason = "The dependency was held";
+  else if (record.verdict === "cannot_judge") reason = "The dependency ended as cannot_judge";
+  else if (record.sample === true || sampleDraws.get(sampleKey(record)))
+    reason = "The dependency was sampled";
+  else return false;
+
+  const { id: _id, at: _at, ...fields } = entry;
+  await state.append({ ...fields, type: "owner_wait", state: "owner_wait", reason });
+  return false;
 }
 
 export async function listWork(
@@ -159,6 +189,8 @@ export async function listWork(
         continue;
       }
       if (sampled || entry.sample === true) continue;
+      if (entry.depends_on !== undefined && !(await confirmedDependency(state, entry, sampleDraws)))
+        continue;
     }
     const freeAt =
       recordedSlots.get(keyForRevision(found)) ??
