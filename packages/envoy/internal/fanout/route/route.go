@@ -126,8 +126,7 @@ const (
 	// DropNoBorder is a daemon instruction while no border of instructions is set.
 	DropNoBorder = "no_border"
 	// DropUnreadable is a message of which no copy can be made, for this session or any other, however
-	// often it is tried: a copy cannot hold its text, its name or its first name, or its list of protecting
-	// projects cannot be read, so that no copy could say who may see it.
+	// often it is tried: a copy cannot hold its text, its name or its first name.
 	DropUnreadable = "unreadable"
 )
 

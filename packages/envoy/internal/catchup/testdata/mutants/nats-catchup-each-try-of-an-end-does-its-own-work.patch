@@ -1,0 +1,14 @@
+# nats-catchup-each-try-of-an-end-does-its-own-work: each try of an end takes a place and reads and writes for itself.
+# package: ./internal/catchup/
+# must fail: TestTheTriesOfOneEndAreOnePieceOfWork
+--- a/packages/envoy/internal/catchup/list.go
++++ b/packages/envoy/internal/catchup/list.go
+@@ -221,7 +221,7 @@
+ 				})
+ 			}
+ 			if request.End != "" {
+-				return s.endOnce(ctx, waiting, caller.Session, request.End, carryOut)
++				return s.endOnce(ctx, waiting, caller.Session, request.End+"."+request.RequestID, carryOut)
+ 			}
+ 			return carryOut()
+ 		},

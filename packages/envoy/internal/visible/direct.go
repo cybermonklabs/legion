@@ -31,8 +31,8 @@ func (c Copy) DirectTo(reader Reader) (bool, error) {
 		return false, err
 	}
 	session := contracts.SubjectSession(c.frame.Subject())
-	ownLane := reader.is(session) && (strings.HasPrefix(c.frame.Subject(), contracts.AgentTopicPrefix) || contracts.DispatchFormFor(c.frame.Subject(), session))
-	return ownLane && (reader.is(named) || c.frame.Subject() == contracts.LegacyAgentSubject(session) && named == contracts.SubjectSession(c.origin)), nil
+	ownLane := reader.Is(session) && (strings.HasPrefix(c.frame.Subject(), contracts.AgentTopicPrefix) || contracts.DispatchFormFor(c.frame.Subject(), session))
+	return ownLane && (reader.Is(named) || c.frame.Subject() == contracts.LegacyAgentSubject(session) && named == contracts.SubjectSession(c.origin)), nil
 }
 
 var (

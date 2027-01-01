@@ -1,0 +1,14 @@
+# nats-lists-first-look-outlives-the-records: a first look from the records before a restore counts in the restored ones.
+# package: ./internal/catchup/lists/
+# must fail: TestANewIdentityOfTheRecordsDropsTheFirstLook
+--- a/packages/envoy/internal/catchup/lists/record.go
++++ b/packages/envoy/internal/catchup/lists/record.go
+@@ -56,7 +56,7 @@
+ 	}
+ 	record := r.Record
+ 	if record.RecordsID != r.RecordAt.StoreID {
+-		record.Leaving = nil
++		return record
+ 	}
+ 	return record
+ }

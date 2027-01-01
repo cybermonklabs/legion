@@ -637,6 +637,14 @@ export async function createIssue(input: Body<"/api/v1/issues", "post">, options
   return answer;
 }
 
+export function queueIssue(key: string) {
+  return patchIssue(key, { labels: ["legion"], status: "todo" });
+}
+
+export async function seedQueued(project: string, title: string) {
+  return queueIssue((await createIssue({ project, title })).key);
+}
+
 export function createAsk(
   issue: string,
   input: Body<"/api/v1/issues/{key}/asks", "post">,

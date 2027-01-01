@@ -388,6 +388,22 @@ func TestDirectMailOfAReplacedSessionGoesToTheEndOfItsChain(t *testing.T) {
 			}
 		}
 	})
+	t.Run("with the name of the session that it replaced", func(t *testing.T) {
+		t.Parallel()
+		w := newWorld(t, withList(visible.PrivateList{State: visible.ListWhole}))
+		for _, id := range []string{"ses_a", "ses_b"} {
+			w.entry(entryText{Session: id, Kind: EntryList, Projects: []string{"ACME"}})
+		}
+		w.handover("ses_a", "ses_b")
+		v := w.apply(w.message(agentA, dispatchText(agentA, event("ACME", "comment.created", `{"id":"1","body":"See it.","ask_sessions":["ses_a","ses_x"]}`))))
+		if got := copied(v); !slices.Equal(got, []string{"ses_b"}) {
+			t.Fatalf("copies for %v, want ses_b", got)
+		}
+		got := bodyOf(t, v.Copies[0]).Body
+		if want := string(dispatchText(agentA, event("ACME", "comment.created", `{"id":"1","body":"See it.","ask_sessions":["ses_a"]}`))); got != want {
+			t.Errorf("the successor's copy holds %s, want %s", got, want)
+		}
+	})
 	t.Run("with the projects that protect it", func(t *testing.T) {
 		t.Parallel()
 		hidden := []string{"HIDE"}

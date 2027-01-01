@@ -3,9 +3,11 @@
 # must fail: TestJudge/origin-unknown
 # must fail: TestJudge/origin-unknown-limited
 # must fail: TestJudge/origin-unknown-list-unread
+# package: ./internal/catchup/copies/
+# must fail: TestAHandedOverMessageIsOfTheProjectOfItsFirstSubject/not_known
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -299,9 +299,6 @@
+@@ -172,9 +172,6 @@
  	}
  	if !copied.ProjectsKnown {
  		worst = max(worst, min(unread, reader.seesEvery(private)))
