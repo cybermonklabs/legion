@@ -91,6 +91,7 @@ var notCommands = []notCommand{
 	{"packages/envoy/cmd/envoy/startup_test.go", "the path of scripts/envoy of sjawhar/dotfiles", "c-requests part (4) names the old script that it times the new forms against"},
 	{"packages/envoy/cmd/envoy/startup_test.go", "repos/sjawhar/dotfiles/contents/scripts/envoy?ref=4e960e1ed1cf", "the gh api call that fetches the old script that c-requests part (4) times"},
 	{"packages/envoy/cmd/envoy/startup_test.go", `"envoy role view ROLE --message TEXT"`, "a new form with an inline body that TestStartupCasesNameEachLeafWithAnOldForm writes on purpose, to show that startupCases takes a leaf's row without one"},
+	{"scripts/e2e/docs/dispatch-compose-credential.md", "`envoy nats reconnect attempt failed`", "the NATS client's reconnect log, in which the Compose credential proof reads the hub's Authorization Violation"},
 }
 
 type unreadPath struct{ prefix, why string }
