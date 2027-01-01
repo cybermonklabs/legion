@@ -1660,8 +1660,9 @@ The model, the provider keys, both extensions and the settings files are those o
 The pod's Oh My Pi must say that it keeps the launcher's message IDs. An older one does not, and the launcher then refuses the start.
 Oh My Pi keeps the conversation in the session database (`session_store`), as it does without `acp_roles`, so a new pod goes on with it, and so does an implementer whose conversation began before you set `acp_roles`.
 When the daemon stops the implementer, Oh My Pi gets up to 12 seconds, and never more than `worker_stop_timeout_seconds`, to save what it has not saved yet.
-Where the database does not have the conversation, the implementer does not start, and Legion never replaces the conversation on its own.
-The claim then fails, and `legion claims retry --claim <claim> --fresh-session` starts the implementer in a new conversation.
+Where the database does not have the conversation, the implementer does not start, the next starts are refused, and the claim fails.
+The claim keeps the ID of the conversation, and its failure names it.
+Legion never replaces the conversation on its own: only `legion claims retry --claim <claim> --fresh-session` starts the implementer in a new one.
 
 ## No limit on a session's GitHub REST calls
 

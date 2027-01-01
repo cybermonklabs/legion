@@ -71,6 +71,10 @@ Only the agent's conversation starts again, and any task the claim holds goes to
 So each resume of an Oh My Pi role in such a pod starts a fresh session, until an update round or another end of the pod replaces the pod ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 No launch waits for that replacement.
 
+A role that the pod's launcher runs over the Agent Client Protocol (`acp_roles`) is the exception to both rules.
+Its start carries no `--resume-in-cwd`, because the launcher names the directory when it loads the conversation.
+The launcher of so old a pod does not run Oh My Pi in this way, so the launch is refused, and the claim keeps its conversation.
+
 ## Refusals
 
 Every refusal is exit 1 with the message on stderr, and none falls back to file storage:
