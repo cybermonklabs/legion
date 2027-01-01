@@ -154,8 +154,7 @@ func seedStepPrefix(t *testing.T, r *rig, prompt string, count int, share float6
 		s.fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(r.ctx)
-	incarnation := uuid.NewString()
-	removeSeed := seedHistoricalExecutor(t, r, tx, ws.ExecutorID, incarnation)
+	incarnation, removeSeed := registerSeedExecutor(t, r, tx, ws.ExecutorID)
 	rows := make([][]any, 0, 2+4*count)
 	chunks := make([][]any, 0, count)
 	add := func(kind event.Kind, author event.Author, epoch int, actor any, body any) {
@@ -210,6 +209,18 @@ func seedStepPrefix(t *testing.T, r *rig, prompt string, count int, share float6
 	return sid, n
 }
 
+func registerSeedExecutor(t *testing.T, r *rig, tx pgx.Tx, id string) (string, func()) {
+	t.Helper()
+	incarnation := uuid.NewString()
+	var registered string
+	if err := tx.QueryRow(r.ctx, `select public.agentsession_register_executor($1::text, $2::text::uuid, 'http://127.0.0.1:1',
+		'history-fixture', $3::text, 'fence_only', '{}'::text[], null::uuid, null::text, null::text, null::text)::text`,
+		id, incarnation, "fixture:"+id).Scan(&registered); err != nil || registered != incarnation {
+		t.Fatalf("register seed executor %s incarnation %s: registered %q (%v)", id, incarnation, registered, err)
+	}
+	return incarnation, removeHistoricalExecutor(t, r, tx, id, incarnation)
+}
+
 func seedHistoricalExecutor(t *testing.T, r *rig, tx pgx.Tx, id, incarnation string) func() {
 	t.Helper()
 	if _, err := tx.Exec(r.ctx, `insert into executors (id, url, token, incarnation, expires_at)
@@ -217,6 +228,10 @@ func seedHistoricalExecutor(t *testing.T, r *rig, tx pgx.Tx, id, incarnation str
 		id, incarnation); err != nil {
 		t.Fatalf("seed historical executor %s: %v", id, err)
 	}
+	return removeHistoricalExecutor(t, r, tx, id, incarnation)
+}
+
+func removeHistoricalExecutor(t *testing.T, r *rig, tx pgx.Tx, id, incarnation string) func() {
 	return func() {
 		result, err := tx.Exec(r.ctx, `delete from executors where id = $1 and incarnation = $2::text::uuid`, id, incarnation)
 		if err != nil || result.RowsAffected() != 1 {
