@@ -12,17 +12,6 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// HistoricalMailFloorSubject carries Dispatch's question about one session mailbox's floor. Dispatch
-// alone publishes it, and the cluster listeners, which hold the session consumers' calls, answer it.
-const HistoricalMailFloorSubject = "envoy.dispatch.historical-mail-floor.v1"
-
-// HistoricalMailFloorQueue is the queue group of the listeners that answer HistoricalMailFloorSubject.
-const HistoricalMailFloorQueue = "envoy-historical-mail-floor"
-
-// HistoricalMailFloorReplyPrefix is the only reply family of HistoricalMailFloorSubject. Dispatch
-// alone subscribes to it, and the answering listeners publish to one concrete inbox under it.
-const HistoricalMailFloorReplyPrefix = "envoy.dispatch.historical-mail-floor-reply."
-
 // ErrHistoricalMailFloorUnanswered says that no listener answered the floor request inside its bound.
 var ErrHistoricalMailFloorUnanswered = errors.New("no listener answered the historical mailbox floor request")
 
