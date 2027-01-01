@@ -1107,6 +1107,7 @@ if [ -n "$each" ] && [ -z "$only" ]; then
       continue
     fi
     ran=yes
+    [ "$said" -le 3 ] || exit "$said"
     if [ "$said" = 1 ] || { [ "$said" != 0 ] && [ "$status" = 0 ]; }; then status=$said; fi
   done
   [ -n "$ran" ] || exit 3
@@ -1274,7 +1275,7 @@ restarts_daemon() {
     sleep 60
     down_at=$(date +%s)
     staging "do" end-pod || unknown "the pod was not deleted"
-    talks 1200 'any(.[]; .at > $from and (.kind == "answer" or .kind == "call"))' || true
+    talks 1200 'any(.[]; .at > $from and acts)' || true
     take conversation work agents pod
     restart_reading "$dir" >"$dir/run.json" || unknown "the readings cannot be joined"
     return
@@ -1344,6 +1345,8 @@ finish() {
   exit "$status"
 }
 trap finish EXIT
+# Without this, a Ctrl-C during a command that succeeds ends the script with 0.
+trap 'exit 130' INT
 [ "$runtime" != tmux ] || restart_on_tmux
 
 runner create --case "agent-restart-$program-$what" --spec-file "$spec" || unknown "the issue was not made"
