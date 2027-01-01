@@ -10,6 +10,7 @@ import {
   filedTitle,
   leftOut,
   MAY_HAVE_BEEN_MADE,
+  notFiledYetWords,
   unfiledReason,
   useFiling,
 } from "../../search/new-issue";
@@ -17,6 +18,7 @@ import { keepAtSide } from "../panel/panel-store";
 import { Spinner } from "../plan-card/plan-parts";
 import { undoneWords, undoStateOf } from "../plan-card/result-words";
 import { useRun } from "../plan-card/useRun";
+import { errorWords } from "../run-states";
 import { type Filing, forgetFiling, keepFiling, keptFiling, subscribeFiling } from "./filing-store";
 import { useHeldNotice } from "./useHeldNotice";
 
@@ -59,7 +61,7 @@ function Notice({
   const hold = useHeldNotice(filed, FILED_SHOWN_MS, forget, reversed?.said);
   const reason = refused ?? unfiledReason(run);
   const said = waiting
-    ? "Nothing is filed yet: a plan waits for your approval."
+    ? notFiledYetWords((run.plan?.rows ?? []).length)
     : !ended
       ? ""
       : !filed
@@ -134,13 +136,8 @@ function Notice({
             sent.then(
               (started) => keepFiling({ ...filing, run: started.id }),
               (error: unknown) => {
-                if (!refusedOutright(error)) {
-                  setUnanswered(true);
-                  return;
-                }
-                setRefused(
-                  error instanceof Error && error.message !== "" ? error.message : undefined
-                );
+                if (refusedOutright(error)) setRefused(errorWords(error, "") || undefined);
+                else setUnanswered(true);
               }
             );
           }}

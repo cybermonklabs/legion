@@ -8,6 +8,7 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
 } from "../../theme/shell-classes";
+import { LEVEL_WORDS } from "./run-states";
 
 export type RunLevel = "deep" | "fast" | "standard";
 
@@ -48,9 +49,9 @@ interface LevelBound {
 }
 
 export const LEVEL_BOUNDS: readonly [LevelBound, LevelBound, LevelBound] = [
-  { label: "Fast", level: "fast", says: "quick lookups" },
-  { label: "Standard", level: "standard", says: "most questions" },
-  { label: "Deep", level: "deep", says: "big changes and reports; can take minutes" },
+  { label: LEVEL_WORDS.fast, level: "fast", says: "quick lookups" },
+  { label: LEVEL_WORDS.standard, level: "standard", says: "most questions" },
+  { label: LEVEL_WORDS.deep, level: "deep", says: "big changes and reports; can take minutes" },
 ];
 
 function boundOf(level: RunLevel): LevelBound {

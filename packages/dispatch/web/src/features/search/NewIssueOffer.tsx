@@ -13,6 +13,7 @@ import {
   filedIssue,
   fileNewIssue,
   MAY_HAVE_BEEN_MADE,
+  notFiledYetWords,
   unfiledReason,
   useFiling,
 } from "./new-issue";
@@ -91,7 +92,7 @@ export function useNewIssueOffer({
         keepFiling({ context, login, mode, place, project: project ?? "", run: started.id, words });
       },
       (error: unknown) => {
-        setState(unconfirmedPress(error, words, "the request did not reach Dispatch."));
+        setState(unconfirmedPress(error, words, "The request did not reach Dispatch."));
       }
     );
   };
@@ -199,7 +200,7 @@ function FilingSaid({
     return null;
   }
   if (state.kind === "refused") {
-    return <Failed onRetry={onRetry}>Could not make the issue: {state.refusal}</Failed>;
+    return <Failed onRetry={onRetry}>Could not make the issue. {state.refusal}</Failed>;
   }
   if (state.kind === "unanswered") {
     return <Failed onRetry={onRetry}>{MAY_HAVE_BEEN_MADE}</Failed>;
@@ -208,7 +209,7 @@ function FilingSaid({
     return (
       <div className={`${barNoteClassName} flex items-center justify-between gap-2`}>
         <span data-testid="search-new-issue-said" role="status">
-          {`Nothing is filed yet: a plan of ${waiting} ${waiting === 1 ? "change" : "changes"} waits for your approval.`}
+          {notFiledYetWords(waiting)}
         </span>
         {onPlan === undefined ? null : (
           <Button onClick={onPlan} variant="secondary">

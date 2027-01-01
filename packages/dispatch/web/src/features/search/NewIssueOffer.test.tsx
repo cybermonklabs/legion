@@ -289,7 +289,7 @@ test("a refused start says the issue could not be made and leaves the row to pre
 
   try {
     await pressFile(bar);
-    expect(said()).toContain("Could not make the issue: too many runs at once");
+    expect(said()).toContain("Could not make the issue. Too many runs at once.");
     expect(screen.getByRole("option", { name: FILE_ROW })).toBeTruthy();
     if (start !== undefined) bar.answers.set("POST /api/v2/going-runs", start);
     await bar.user.click(screen.getByRole("button", { name: "Try again" }));

@@ -3,6 +3,7 @@ import { useState } from "react";
 
 import { refusedOutright } from "../../api/client";
 import { textMutedOnSurface } from "../../theme/shell-classes";
+import { errorWords } from "../going/run-states";
 
 export interface OfferRow {
   readonly busy?: boolean;
@@ -35,13 +36,9 @@ export type UnconfirmedWrite =
   | { readonly kind: "refused"; readonly refusal: string }
   | { readonly kind: "unanswered" };
 
-export function refusalText(error: unknown, whenSilent: string): string {
-  return error instanceof Error && error.message !== "" ? error.message : whenSilent;
-}
-
 export function unconfirmedWrite(error: unknown, whenSilent: string): UnconfirmedWrite {
   return refusedOutright(error)
-    ? { kind: "refused", refusal: refusalText(error, whenSilent) }
+    ? { kind: "refused", refusal: errorWords(error, whenSilent) }
     : { kind: "unanswered" };
 }
 

@@ -9,7 +9,7 @@ import { ApiError, api } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
 import { forgetOpenAsk, openGoingRun, openRunAsked } from "../open-ask";
 import { keepAtSide, resetPanel } from "../panel/panel-store";
-import { changePlan, changeRun, issueCall, planRow } from "../plan-card/plan-fixture";
+import { changePlan, changeRun, fieldRow, issueCall, planRow } from "../plan-card/plan-fixture";
 import { choicePlan } from "../plan-card/plan-review";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
 import { keepChoices, keepRun, keptRuns, resetKeptRun } from "../plan-card/run-store";
@@ -221,7 +221,11 @@ test("a run that is done, failed or stopped says which", async () => {
 test("with more than one conversation, the chip names the most urgent and counts the others", async () => {
   open = showPage({
     earlier: [
-      changeRun({ id: "run-2", plan: waitingPlan(), words: "set DEMO-10 to P1" }),
+      changeRun({
+        id: "run-2",
+        plan: changePlan([planRow(0, { issue: "DEMO-10", item: "DEMO-10" })]),
+        words: "set DEMO-10 to P1",
+      }),
       changeRun({ id: "run-3", state: "done", words: "who owns DEMO-12" }),
     ],
     run: changeRun({ words: "set DEMO-15 to P1" }),
@@ -229,10 +233,10 @@ test("with more than one conversation, the chip names the most urgent and counts
   await waitFor(() => {
     expect(screen.getByTestId("going-chip")).toHaveAttribute("data-state", "approval");
   });
-  expect(screen.getByTestId("going-chip-text")).toHaveTextContent("Needs you · set DEMO-10 to P1");
+  expect(screen.getByTestId("going-chip-text")).toHaveTextContent("Needs you · Change DEMO-10");
   expect(screen.getByTestId("going-chip-open")).toHaveTextContent("+2");
   expect(screen.getByTestId("going-chip-open")).toHaveAccessibleName(
-    "Needs you · set DEMO-10 to P1 and 2 more"
+    "Needs you · Change DEMO-10 and 2 more"
   );
   await userEvent.setup().click(screen.getByTestId("going-chip-open"));
   expect(openRunAsked("bar")).toBe("run-2");
@@ -371,6 +375,40 @@ test("Approve on the page bar writes the review the card writes", async () => {
   expect(write?.body).toMatchObject({ decision: "approve", plan: 1 });
 });
 
+test("a value edited in the card is the value the page draws, and Approve on the page sends it with the edited call values", async () => {
+  const plan = changePlan([fieldRow(0, { priority: 1 }), { ...issueCall, row: 1 }]);
+  act(() => {
+    keepChoices("run-1", {
+      edits: { 0: { priority: "0" } },
+      notKept: [],
+      on: choicePlan(plan),
+      ticks: {},
+      values: { 1: { priority: "3" } },
+    });
+  });
+  open = showPage({ barOpen: true, draws: "DEMO-15", run: changeRun({ plan }) });
+  const drawn = await waitFor(() => screen.getByTestId("going-planned"));
+  expect(drawn).toHaveTextContent("P0");
+  expect(drawn).not.toHaveTextContent("P1");
+  open.closeBar();
+  const button = await waitFor(() => screen.getByRole("button", { name: /Approve/u }));
+  await waitFor(() => {
+    expect(button).not.toHaveAttribute("aria-disabled");
+  });
+  expect(screen.getByTestId("going-planned")).toHaveTextContent("P0");
+  await userEvent.setup().click(button);
+  await waitFor(() => {
+    expect(open?.sent.length ?? 0).toBeGreaterThan(0);
+  });
+  expect(open.sent[0]?.body).toMatchObject({
+    decision: "approve",
+    rows: [
+      { row: 0, tick: true, values: { priority: 0 } },
+      { row: 1, tick: true, values: { priority: 3 } },
+    ],
+  });
+});
+
 test("the chip opens its own run, not the list of kept runs", async () => {
   open = showPage({ run: changeRun({}) });
   await chip();
@@ -488,7 +526,7 @@ test("a plan that comes to wait while the bar is closed says Needs you, with Rev
   open = showPage({ run: changeRun({}) });
   await chip();
   await open.end(changeRun({ plan: waitingPlan(), state: "waiting" }));
-  expect(screen.getByTestId("going-chip-text").textContent).toBe("Needs you · set this to P1");
+  expect(screen.getByTestId("going-chip-text").textContent).toBe("Needs you · Change DEMO-15");
   await userEvent.setup().click(screen.getByRole("button", { name: "Review" }));
   expect(open.onOpen).toHaveBeenCalled();
 });

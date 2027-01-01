@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import type { FieldEdits, RowEdits } from "./plan-edits";
-import { newIssueCall, planRow } from "./plan-fixture";
+import { fieldRow, newIssueCall, planRow } from "./plan-fixture";
 import { placeChoices, setTick, type Ticks } from "./plan-review";
 import type { PlanRow } from "./run-api";
 
@@ -87,12 +87,11 @@ function rowsOf(atoms: readonly Atom[]): PlanRow[] {
   );
   return atoms.map((atom, at) => {
     if (atom.kind === "priority") {
-      return planRow(at, {
-        after: { priority: atom.value },
-        arguments: { issue: atom.issue, priority: atom.value },
-        issue: atom.issue,
-        item: atom.issue,
-      });
+      return fieldRow(
+        at,
+        { priority: atom.value },
+        { after: { priority: atom.value }, issue: atom.issue }
+      );
     }
     if (atom.kind === "create") return newIssueCall(at, { title: atom.title });
     const under = numbers.get(atom.under);
@@ -309,12 +308,21 @@ test("an edited value moves with its row to the same change in the new plan", ()
 
 test("an edit of a value the new plan's row no longer proposes is not kept, and is named", () => {
   const dated = planRow(0, {
-    arguments: { due_date: "2027-01-09", issue: "DEMO-1", priority: 1 },
+    arguments: {
+      body: { due_date: "2027-01-09", priority: 1 },
+      method: "PATCH",
+      path: "/api/v2/issues/DEMO-1",
+    },
+    editable: ["due_date", "priority"],
     issue: "DEMO-1",
     item: "DEMO-1",
-    tool: "dispatch_issue_update",
+    tool: "dispatch",
   });
-  const undated = { ...dated, arguments: { issue: "DEMO-1", priority: 1 } };
+  const undated = {
+    ...dated,
+    arguments: { body: { priority: 1 }, method: "PATCH", path: "/api/v2/issues/DEMO-1" },
+    editable: ["priority"],
+  };
   const placed = placeChoices([dated], {}, { 0: { due_date: "2027-02-01" } }, [undated]);
   expect(placed.edits).toEqual({});
   expect(placed.missed.map((row) => row.row)).toEqual([0]);

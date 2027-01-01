@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -297,7 +296,8 @@ func (l listing) noun() string {
 
 func (a *answer) listChildren(ctx context.Context, parent string) (listed, error) {
 	out := listed{of: "sub-issues of " + parent}
-	read, found, err := a.get(ctx, "Read the sub-issues of "+parent, "/api/v2/issues?"+query(map[string]string{"parent": parent, "limit": strconv.Itoa(childrenRead)}), nil)
+	label, path := childrenOf(parent)
+	read, found, err := a.get(ctx, label, path, nil)
 	if err != nil || !found {
 		return out, err
 	}
@@ -715,7 +715,7 @@ func (a *answer) countFact(ctx context.Context, l listing, rows []map[string]any
 		return nil
 	}
 	if l.countable {
-		base, label := "/api/v2/issues", "Count the "+l.described[0]
+		base, label := "/api/v2/issues", "Counted the "+l.described[0]
 		if l.asks {
 			base = "/api/v2/asks"
 		}
@@ -778,7 +778,7 @@ func (a *answer) openCount(ctx context.Context, l listing) error {
 		a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d%s. Give both numbers.", of, open, whole))
 		return nil
 	}
-	total, counted, err := a.count(ctx, "/api/v2/issues", "Count the "+of, values)
+	total, counted, err := a.count(ctx, "/api/v2/issues", "Counted the "+of, values)
 	switch {
 	case err != nil:
 		return err
@@ -806,7 +806,7 @@ func (a *answer) drawEachStatus(ctx context.Context, l listing) error {
 			values[key] = slices.Clone(held)
 		}
 		values.Set("status", status)
-		total, held, err := a.count(ctx, "/api/v2/issues", "Count the "+l.described[0]+" in status "+statusWords(status), values)
+		total, held, err := a.count(ctx, "/api/v2/issues", "Counted the "+l.described[0]+" in status "+statusWords(status), values)
 		switch {
 		case err != nil:
 			return err

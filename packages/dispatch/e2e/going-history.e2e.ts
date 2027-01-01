@@ -1,43 +1,14 @@
 /** @stack real The command bar's History on the real server: a conversation of two turns is listed
  *  for its person, reopens with both turns, and undoes the earlier one; and a plan left waiting
  *  reaches the Inbox, where it is opened and approved. */
-import { createIssue, createProject, getIssue } from "./api";
+import { createIssue, createProject } from "./api";
 import { setDecisions } from "./fake-decider-helpers";
+import { bar, box, needsStandIns, openBar, priorityOf, shots } from "./going-plan-helpers";
 import { TYPEFACE } from "./issue-page-typeface";
-import { pressOnceTheShellListens } from "./keyboard";
-import { modKey } from "./keyboard-palette";
-import { expect, type Locator, type Page, type TestInfo, test } from "./test";
-
-function bar(page: Page): Locator {
-  return page.getByRole("dialog", { name: "Search" });
-}
-
-function box(page: Page): Locator {
-  return bar(page).getByRole("combobox");
-}
-
-async function priorityOf(key: string): Promise<number | null | undefined> {
-  return (await getIssue(key)).priority;
-}
+import { expect, type Locator, type Page, test } from "./test";
 
 async function familyOf(what: Locator): Promise<string> {
   return what.evaluate((node) => getComputedStyle(node).fontFamily.replaceAll('"', ""));
-}
-
-async function shots(page: Page, info: TestInfo, name: string): Promise<string[]> {
-  const taken: string[] = [];
-  for (const scheme of ["light", "dark"] as const) {
-    await page.emulateMedia({ colorScheme: scheme });
-    const path = info.outputPath(`${name}-${info.project.name}-${scheme}.png`);
-    await page.screenshot({ fullPage: true, path });
-    await info.attach(`${name} (${info.project.name}, ${scheme})`, {
-      contentType: "image/png",
-      path,
-    });
-    taken.push(path);
-  }
-  await page.emulateMedia({ colorScheme: "light" });
-  return taken;
 }
 
 async function askForP1(page: Page, key: string, turn: "first" | "follow-up"): Promise<void> {
@@ -60,10 +31,7 @@ async function askForP1(page: Page, key: string, turn: "first" | "follow-up"): P
 test("the command bar's History lists the conversation, reopens both turns and undoes the earlier one @phone", async ({
   page,
 }, info) => {
-  test.skip(
-    process.env.DISPATCH_E2E_MODELS !== "fake",
-    "the server makes changes only with a writing model: DISPATCH_E2E_MODELS=fake"
-  );
+  needsStandIns();
   await createProject({ key: "CORE", name: "Core" });
   const hull = (await createIssue({ project: "CORE", title: "Hull plating survey" })).key;
   const sextant = (await createIssue({ project: "CORE", title: "Sextant calibration" })).key;
@@ -72,8 +40,7 @@ test("the command bar's History lists the conversation, reopens both turns and u
   await expect(page.getByRole("heading", { name: "Hull plating survey" })).toBeVisible();
   const shellFont = await familyOf(page.getByRole("heading", { name: "Hull plating survey" }));
   expect(shellFont.split(", ")[0], "the typeface every Dispatch page draws in").toBe(TYPEFACE);
-  await pressOnceTheShellListens(page, `${await modKey(page)}+k`);
-  await expect(bar(page), "the bar after Ctrl+K").toBeVisible();
+  await openBar(page);
   await askForP1(page, hull, "first");
   await askForP1(page, sextant, "follow-up");
   expect(await priorityOf(hull), "the first turn's issue").toBe(1);
@@ -122,17 +89,14 @@ test("the command bar's History lists the conversation, reopens both turns and u
 test("a plan left waiting is in the Inbox, where it is opened and approved @phone", async ({
   page,
 }, info) => {
-  test.skip(
-    process.env.DISPATCH_E2E_MODELS !== "fake",
-    "the server makes changes only with a writing model: DISPATCH_E2E_MODELS=fake"
-  );
+  needsStandIns();
   await createProject({ key: "CORE", name: "Core" });
   const rigging = (await createIssue({ project: "CORE", title: "Rigging inspection" })).key;
   await setDecisions({ picks: { [`priority:${rigging}`]: "1" }, yes: ["op:priority"] });
 
   await page.goto(`/issues/${rigging}`);
   await expect(page.getByRole("heading", { name: "Rigging inspection" })).toBeVisible();
-  await pressOnceTheShellListens(page, `${await modKey(page)}+k`);
+  await openBar(page);
   await box(page).fill(`set ${rigging} to P1`);
   await expect(bar(page).getByRole("option").first(), "the Do row for a change").toHaveId(
     "search-option-do"
@@ -161,5 +125,8 @@ test("a plan left waiting is in the Inbox, where it is opened and approved @phon
   await expect(card.locator("[data-plan-foot]")).toContainText("Made 1 change");
   await shots(page, info, "inbox-plan-approved");
   await expect.poll(() => priorityOf(rigging), { message: "the issue the Inbox approved" }).toBe(1);
-  await expect(card, "the card after its answer").toContainText("Command bar · answered");
+  await expect(
+    card.getByRole("heading", { level: 3 }),
+    "the Inbox row after its answer"
+  ).toContainText(`Plan · Change ${rigging} · answered · from set ${rigging} to P1 · `);
 });

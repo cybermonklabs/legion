@@ -63,6 +63,8 @@ var GoingRunsPastTheHourForTest = goingRunsPastTheHour
 
 const GoingSentNotUndoneWordsForTest = goingSentNotUndoneWords
 
+const GoingMadeNotUndoneWordsForTest = goingMadeNotUndoneWords
+
 const GoingStreamPollForTest = goingStreamPoll
 
 var GoingToolsLeftOutForTest = GoingToolsLeftOut

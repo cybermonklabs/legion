@@ -5,6 +5,7 @@ import { newSendKey } from "../../lib/send-key";
 import type { RunContext } from "../going/plan-card/run-api";
 import { type ChangeRun, startChangeRun } from "../going/plan-card/run-api";
 import type { ApprovalMode } from "../going/RunControls";
+import { planSizeWords } from "../inbox/waiting-plans";
 
 export interface NewIssueWrite {
   readonly context: RunContext;
@@ -74,6 +75,10 @@ export function useFiling(file: FileNewIssue = fileNewIssue): Filing {
     );
   };
   return { busy, send };
+}
+
+export function notFiledYetWords(changes: number): string {
+  return `Nothing is filed yet: a plan of ${planSizeWords({ changes, issues: 0 })} waits for your approval.`;
 }
 
 export function filedIssue(run: ChangeRun | undefined): string {

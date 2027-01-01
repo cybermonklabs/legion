@@ -19,7 +19,7 @@ import { resetPanel } from "../panel/panel-store";
 import { SidePanel } from "../panel/SidePanel";
 import { usePanelOpen } from "../panel/side-panel-loader";
 import type { ApprovalMode, RunLevel } from "../RunControls";
-import { changePlan, changeRun, newIssueCall, planRow } from "./plan-fixture";
+import { callRow, changePlan, changeRun, newIssueCall, planRow } from "./plan-fixture";
 import type { ChangePlan, ChangeRun, PlanRow } from "./run-api";
 import { resetKeptRun } from "./run-store";
 
@@ -441,27 +441,45 @@ export function planFoot(): HTMLElement {
   return found;
 }
 
-export const comment = planRow(0, {
-  after: { body: "Keep the handle in view." },
-  before: {},
-  class: "text",
-  fields: ["comment"],
-  tool: "dispatch_comment",
-});
+export const comment = callRow(
+  0,
+  "POST",
+  "/api/v2/issues/DEMO-15/comments",
+  [
+    { editable: false, in: "path", label: "issue", name: "key", type: "string", value: "DEMO-15" },
+    {
+      editable: true,
+      in: "body",
+      label: "comment",
+      name: "body",
+      type: "string",
+      value: "Keep the handle in view.",
+    },
+  ],
+  { issue: "DEMO-15", says: "Comment on: issue DEMO-15; comment Keep the handle in view." }
+);
 
-export const message = planRow(1, {
-  after: {
-    body: "Put the back-link first.",
-    delivery: "aside",
-    session: "session-1",
-    to: "Architect of DEMO-15",
-  },
-  before: {},
-  class: "send",
-  fields: ["message"],
-  tool: "dispatch_send_to_agent",
-  undoable: false,
-});
+export const message = callRow(
+  1,
+  "POST",
+  "/api/v2/issues/DEMO-15/messages",
+  [
+    { editable: false, in: "path", label: "issue", name: "key", type: "string", value: "DEMO-15" },
+    {
+      editable: true,
+      in: "body",
+      label: "message",
+      name: "body",
+      type: "string",
+      value: "Put the back-link first.",
+    },
+  ],
+  {
+    issue: "DEMO-15",
+    says: "Message on: issue DEMO-15; message Put the back-link first.",
+    undoable: false,
+  }
+);
 
 // The page the panel's tests open, and another page to move to.
 export const SHELL_PAGE = "/issues/DEMO-1";

@@ -15,7 +15,8 @@ import { whoAmIQuery } from "../../../api/queries";
 import { askOpenRun, runGoingOn } from "../open-ask";
 import { usePanelCovers } from "../panel/panel-covers";
 import { panelRun, panelState, subscribePanel } from "../panel/panel-store";
-import { choicesFit, type Ticks } from "../plan-card/plan-review";
+import { type Choices, choicesFit } from "../plan-card/plan-review";
+import { planTitle } from "../plan-card/plan-rows";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
 import { runEnded, runGone } from "../plan-card/run-api";
 import { runQuery } from "../plan-card/run-reads";
@@ -36,15 +37,22 @@ import { setPagePlan, useDrawnOnPage } from "./page-plan";
 import { RunChip } from "./RunChip";
 import { type NoticeHold, useHeldNotice } from "./useHeldNotice";
 
-const NO_TICKS: Ticks = {};
-
 const BAR_PHASES: Readonly<Record<string, true>> = { landing: true, result: true, review: true };
 
 type DrewHere = { readonly named: string; readonly path: string } | undefined;
 
-function ticksOf(id: string | undefined, plan: ChangePlan | undefined): Ticks {
+const NO_CHOICES: Pick<Choices, "edits" | "ticks" | "values"> = {
+  edits: {},
+  ticks: {},
+  values: {},
+};
+
+function choicesOf(
+  id: string | undefined,
+  plan: ChangePlan | undefined
+): Pick<Choices, "edits" | "ticks" | "values"> {
   const kept = keptChoices(id);
-  return kept !== undefined && plan !== undefined && choicesFit(kept, plan) ? kept.ticks : NO_TICKS;
+  return kept !== undefined && plan !== undefined && choicesFit(kept, plan) ? kept : NO_CHOICES;
 }
 
 const URGENCY: Readonly<Record<ChipKind, number>> = {
@@ -109,7 +117,8 @@ function useRanked(
 }
 
 function titleOf(run: ChangeRun | undefined, typed: string): string {
-  const words = run?.words ?? typed;
+  const rows = run?.plan?.rows ?? [];
+  const words = rows.length > 0 ? planTitle(rows) : (run?.words ?? typed);
   return words.length > 60 ? `${words.slice(0, 59)}…` : words;
 }
 
@@ -197,10 +206,12 @@ function RunOnPage({
     runGoingOn(goesOn);
     return () => runGoingOn(undefined);
   }, [goesOn]);
-  const ticks = ticksOf(id, plan);
+  const { edits, ticks, values } = choicesOf(id, plan);
   useEffect(() => {
-    setPagePlan(id === undefined || plan === undefined ? undefined : { plan, runId: id, ticks });
-  }, [id, plan, ticks]);
+    setPagePlan(
+      id === undefined || plan === undefined ? undefined : { edits, plan, runId: id, ticks, values }
+    );
+  }, [edits, id, plan, ticks, values]);
   useEffect(() => () => setPagePlan(undefined), []);
   const drawn = useDrawnOnPage();
   const { pathname } = useLocation();
@@ -224,7 +235,7 @@ function RunOnPage({
           approve: live.approve,
           busy: live.local.busy,
           drawn: drawn.length,
-          edits: live.edits,
+          edits,
           onOpen: () => {
             askOpenRun(id, "bar");
             onOpen();
@@ -237,7 +248,7 @@ function RunOnPage({
           ticks,
           undo: run.undoable ? live.undoRun : undefined,
           undone: live.undo,
-          values: live.values,
+          values,
         }}
       />
     );

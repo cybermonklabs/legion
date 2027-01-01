@@ -5,7 +5,14 @@ import { ApiError, isRefusal } from "../../../api/client";
 import { askSignInAgain } from "../../../api/query-client";
 import type { GoingBlockData } from "../../../api/types";
 import { useWrites } from "../../writes/write-store";
-import { type EndWords, endWords, failureWords, reasonCode, signInEnded } from "../run-states";
+import {
+  type EndWords,
+  endWords,
+  errorWords,
+  failureWords,
+  reasonCode,
+  signInEnded,
+} from "../run-states";
 import type { ValueEdits } from "./call-values";
 import type { RunBusy, RunPhase } from "./PlanCard";
 import {
@@ -124,8 +131,6 @@ const EARLY_SHOWN_MS = 4_000;
 
 export const LANDING_READ_MS = 1000;
 
-const NEEDS_SIGN_IN = "RUN_NEEDS_PERSON_CREDENTIAL";
-
 export const BOUND_CODES: Readonly<Record<string, true>> = {
   AGENT_LOST: true,
   CALL_BUDGET: true,
@@ -144,15 +149,6 @@ const NO_EDITS: RowEdits = {};
 const NO_VALUES: ValueEdits = {};
 
 const NOTHING_LOST: readonly NotKept[] = [];
-
-export function errorWords(error: unknown, whenSilent: string): string {
-  if (!(error instanceof ApiError)) return whenSilent;
-  if (error.code === NEEDS_SIGN_IN) return "Changes need your own sign-in in this browser.";
-  const message = error.message.trim();
-  if (message === "") return whenSilent;
-  const sentence = `${message.charAt(0).toUpperCase()}${message.slice(1)}`;
-  return /[.!?]$/u.test(sentence) ? sentence : `${sentence}.`;
-}
 
 const LOST_WORDS = "Lost the connection to Dispatch. Trying again…";
 

@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
 
-import { changePlan, commentCall, issueCall, newIssueCall, planRow } from "./plan-fixture";
+import {
+  changePlan,
+  commentCall,
+  fieldRow,
+  issueCall,
+  newIssueCall,
+  planRow,
+} from "./plan-fixture";
 import {
   approveHeld,
   approveWords,
@@ -90,38 +97,15 @@ test("Approve is held while no row is ticked or a ticked new issue has no title"
   expect(approveHeld(rows, setTick(rows, {}, 0, false), { 0: { title: "" } }, {})).toBeUndefined();
 });
 
-const message = planRow(4, {
-  after: { body: "Put the back-link first.", to: "Architect of DEMO-1" },
-  before: {},
-  class: "send",
-});
-const comment = planRow(5, { after: { body: "Done." }, before: {}, class: "text" });
-
-test("an edited message or comment goes with the approval as its body, and an unedited one does not", () => {
-  const plan = changePlan([message, comment]);
-  expect(reviewOf(plan, {}, { 4: { body: " Put it first. " }, 5: { body: "Done." } }, {})).toEqual({
-    decision: "approve",
-    plan: 1,
-    rows: [
-      { row: 4, tick: true, values: { body: "Put it first." } },
-      { row: 5, tick: true },
-    ],
-    version: "v1",
-  });
-});
-
-test("Approve is held while a ticked message or comment has no words", () => {
-  expect(approveHeld([message, comment], {}, { 4: { body: " " } }, {})).toBe(
-    "A message needs words."
-  );
-  expect(approveHeld([message, comment], {}, { 5: { body: "" } }, {})).toBe("A post needs words.");
-  expect(approveHeld([message, comment], { 4: false }, { 4: { body: "" } }, {})).toBeUndefined();
-});
-
 const raise = planRow(6, {
-  arguments: { issue: "DEMO-15", priority: 1, status: "todo" },
+  arguments: {
+    body: { priority: 1, status: "todo" },
+    method: "PATCH",
+    path: "/api/v2/issues/DEMO-15",
+  },
+  editable: ["priority", "status"],
   fields: ["priority", "status"],
-  tool: "dispatch_issue_update",
+  tool: "dispatch",
 });
 
 test("an approval sends each value the person edited as the argument it replaces", () => {
@@ -138,7 +122,7 @@ test("an approval sends each value the person edited as the argument it replaces
 });
 
 test("Approve is held while a ticked row holds a value the server would refuse", () => {
-  const due = planRow(7, { arguments: { due_date: "2027-01-09", issue: "DEMO-15" } });
+  const due = fieldRow(7, { due_date: "2027-01-09" });
   expect(approveHeld([raise, due], {}, { 7: { due_date: "Friday" } }, {})).toBe(
     "Write the due date as YYYY-MM-DD."
   );
