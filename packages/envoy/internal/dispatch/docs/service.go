@@ -114,8 +114,7 @@ type Deps struct {
 	Logger                 *slog.Logger
 	Metrics                *metrics.Registry
 	SettlementResumePeriod time.Duration
-	// kept for one release: decisions-step
-	NoCompactionQueue bool
+	NoCompactionQueue      bool
 }
 
 type VersionedStore interface {

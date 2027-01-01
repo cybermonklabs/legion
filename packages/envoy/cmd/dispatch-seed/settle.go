@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -11,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
@@ -35,10 +33,6 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 		return err
 	}
 	if err := r.checkNoOwedWindows(ctx); err != nil {
-		return err
-	}
-	// kept for one release: decisions-step
-	if err := r.checkNoObjectsOwed(ctx); err != nil {
 		return err
 	}
 	if err := r.checkNoIssueAsksOwed(ctx); err != nil {
@@ -79,18 +73,6 @@ func (r *seedRun) checkKeywordFillCaughtUp(ctx context.Context) error {
 	if cursor < newest {
 		return fmt.Errorf("the keyword fill is behind: search_text_versions_fill's cursor stands at event %d and the newest event is %d, so a server would fill the keyword table over the seeded log after its boot (checkKeywordFillCaughtUp)",
 			cursor, newest)
-	}
-	return nil
-}
-
-// kept for one release: decisions-step
-func (r *seedRun) checkNoObjectsOwed(ctx context.Context) error {
-	owed, err := graphcensus.ObjectsOwed(ctx, r.database)
-	if err != nil {
-		return fmt.Errorf("ask graphcensus.ObjectsOwed whether the seed left a row with no node: %w", err)
-	}
-	if owed {
-		return errors.New("the seed left the object backfill owed: graphcensus.ObjectsOwed answers true, so an issue, a document, an ask or a message has no node, and a server's boot would run graphcensus.BackfillObjects over the seeded rows before it served")
 	}
 	return nil
 }

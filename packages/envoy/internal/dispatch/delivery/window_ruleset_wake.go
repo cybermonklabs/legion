@@ -45,7 +45,15 @@ func writeRulesetWake(ctx context.Context, tx pgx.Tx, source windowSource) error
 			order by repo, number for update),
 		invalidated as (
 			update pull_request_window_facts f
-			set github_readiness = jsonb_set(jsonb_set(f.github_readiness - 'non_candidate', '{rules}', 'null'::jsonb), '{review}', 'null'::jsonb),
+			set github_readiness = jsonb_set((case when (
+				select h.state = 'merged' and h.head_sha = f.github_readiness->>'head'
+					and h.base_ref = f.github_readiness->>'base_ref'
+					and h.pull_repository_id::text = f.github_readiness->>'repository_id'
+					and h.pull_request_id::text = f.github_readiness->>'pull_id'
+				from pull_request_heads h where lower(h.repo) = f.repo and h.number = f.number
+				order by h.event_at desc nulls last, h.checked_at desc nulls last, h.repo collate "C" limit 1
+			) then f.github_readiness else jsonb_set(f.github_readiness, '{rules}', 'null'::jsonb) end)
+				- 'non_candidate', '{review}', 'null'::jsonb),
 				github_readiness_invalidated_at = clock_timestamp()
 			from owed where f.repo = owed.repo and f.number = owed.number)
 		select pg_notify($1, ''), pg_notify($2, '') where cardinality($3::text[]) > 0`
