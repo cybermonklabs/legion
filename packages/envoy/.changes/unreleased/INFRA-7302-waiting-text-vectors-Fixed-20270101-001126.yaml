@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A search by meaning that reads `meaning_vectors` leaves out the vector of an item's older text while the new text waits in `embedding_queue`, in the present and at a past time. It reads that table with `DISPATCH_MEANING_VECTOR_ARMS` on, or for one search with the header `Dispatch-Meaning-Vector-Arms: on`. Today the text's hash in `embeddings` already keeps such a vector out; this change keeps it out once the server writes a changed text to the queue alone.
+time: 2027-01-01T00:11:26Z
+custom:
+  Issue: INFRA-7302
