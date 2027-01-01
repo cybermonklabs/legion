@@ -15,32 +15,30 @@ import (
 // the claim from coming due (StagingStore.KeepStagingClaim) at each eighth of the claim interval,
 // so a process that steps under the claim alone waits for the step too, and when the step ends it
 // moves the claim back to the time the step took it (StagingStore.ReturnStagingClaim). A keep
-// counts only while the claim still holds the step's own time: where another process took the
+// counts only while the claim still holds the time the step took or last kept. Where it holds
+// another time, the step ends and moves the claim neither on nor back: another process took the
 // claim, as a process that steps under the claim alone does once the claim comes due while the
-// step's keeps fail, the step ends and moves that claim neither on nor back.
+// step's keeps fail, or a keep of the step committed and its answer was lost.
 //
 // The step's writes to the staging store are fenced (duty.ExclusiveFenced), the claim's too: each
-// commits only while the lease's generation is the one the step took. Two kinds of write of the
-// step are not fenced: the notices that tell an issue why a member left a staging (Teller), which
-// are told once for each staging and head, and what the readiness read records of a task's carry
-// (recordTaskCarry in api/delivery), which it proves again under the issue's lock. The merge
-// window's lease, which a landing takes inside the step, keeps this fence beside its own
-// (duty.WithFence). Where the lease's connection dies, PostgreSQL frees the lease, and another
+// commits only while the lease's generation is the one the step took. The merge bot's page of the
+// docs site (merge-bot.md) lists the writes and the effects outside the database that are not
+// fenced. The merge window's lease, which a landing takes inside the step, keeps this fence beside
+// its own (duty.WithFence). Where the lease's connection dies, PostgreSQL frees the lease, and another
 // process can take it and step repo while the first step still runs. Each fenced write of the
 // first step is then refused once the other process holds the lease, and its keep-alive finds the
 // lease held by no session, or its generation moved, and ends the step's context within about an
 // eighth of the claim interval. The step checks its fence just before it pushes a staging ref
 // (StagingStore.LeaseStands), and appends a Job's fenced intent just before it creates the Job; a
-// push or Job create already sent is not undone, and the next step treats it as the work of a
-// process that died after it sent it.
+// push or Job create already sent is not undone.
 //
 // A bot without StagingLeases steps repo under the claim alone, as a process from before the
 // staging lease does, and logs that once.
 const StagingLeasePrefix = "merge-bot-staging:"
 
 // ErrStagingClaimTaken is the answer of StagingStore.KeepStagingClaim where a session holds the
-// staging lease and the claim holds a time that is not the step's own.
-var ErrStagingClaimTaken = errors.New("the staging claim holds another process's time")
+// staging lease and the claim no longer holds the time that the step took or last kept.
+var ErrStagingClaimTaken = errors.New("the staging claim no longer holds the time that the step last kept")
 
 const (
 	stagingClaimKeeps  = 8
@@ -99,7 +97,7 @@ func (b *Bot) keepStagingClaim(ctx context.Context, repo string, claimedAt time.
 			at, held, err := b.Stagings.KeepStagingClaim(stepCtx, repo, kept, interval, 2*every)
 			switch {
 			case errors.Is(err, ErrStagingClaimTaken):
-				b.log().Warn("dispatch: merge bot: another process took the staging claim; the staging step ends and leaves that claim", "repo", repo, "lease", StagingLeasePrefix+repo)
+				b.log().Warn("dispatch: merge bot: the staging claim no longer holds the time that this step last kept; the staging step ends and leaves the claim as it is", "repo", repo, "lease", StagingLeasePrefix+repo)
 				taken = true
 				cancel(ErrStagingClaimTaken)
 				return

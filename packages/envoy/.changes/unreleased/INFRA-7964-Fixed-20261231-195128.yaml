@@ -7,10 +7,9 @@ body: |-
   the claim from coming due, so a process of an earlier release waits for the step too. A step keeps
   the claim only while it still holds the step's own time: where a process of an earlier release
   took the claim after the step's keeps failed, the step stops and leaves that claim as it is.
-  The writes of a staging step are fenced by the lease's generation, the claim's too. Two kinds of
-  write are not fenced, and neither does harm when it lands late: the notice that tells an issue why
-  a member left a staging, told once for each staging and head, and what the readiness read records
-  of a task's carry, which it proves again under the issue's lock. If the lease's connection dies
+  The writes of a staging step are fenced by the lease's generation, the claim's too. The merge
+  bot's page of the docs site lists the writes and effects that are not fenced, and why none does
+  harm when it lands late. If the lease's connection dies
   and another process takes the lease, each later fenced write of the first step is refused and
   that step stops. If no process takes the lease, the step finds within an eighth of the claim
   interval that no session holds it, and stops.
