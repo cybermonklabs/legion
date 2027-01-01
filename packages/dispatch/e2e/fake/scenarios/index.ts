@@ -1,3 +1,4 @@
+import { conversationScenario } from "./conversation";
 import type { Scenario } from "./scenario";
 import { shellScenario } from "./shell";
 
@@ -5,6 +6,7 @@ import { shellScenario } from "./shell";
  *  others do not reach. */
 export const scenarios: Readonly<Record<string, () => Scenario>> = {
   shell: shellScenario,
+  conversation: conversationScenario,
 };
 
 export const DEFAULT_SCENARIO = "shell";
