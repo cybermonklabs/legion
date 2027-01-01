@@ -1480,15 +1480,15 @@ func TestAReplayTriesOutsideTheQueueAPullRequestOnItsWayInAtTheHeadOfALayerOfThe
 }
 
 // TestAWaitForTheCapTriesTheQueuePlaceOfAPullRequestOnItsWayInWhereAStackWaitHasEnded: under cap 3
-// with #90 in the queue, #1 at rank 10 is the subject. #3 at rank 20, whose change conflicts with
-// #90's, is on its way into the queue, and #4 at rank 30 shares h3. #5 at rank 40 is based on the
-// branch of #6, the bottom of stack 7 at rank 50, and its stack and queue place are unread. Where #5
-// may be in stack 7, #1 waits for the cap; once #5's stack has stayed unread past the bound, the
-// replay reads #5 in no stack, where it takes no place, and there #3's queue place decides: in the
-// queue, #90, #3 and #4 take the three places and #1 waits for the cap; outside it, #90 holds #3 and
-// #1 is Free. So #1 is Not judged on #3's queue place, and the cap frees no place for it. Controls:
-// #5's stack unread within the bound (#1 Not judged on it); #3 in the queue (#1 WaitsForCap) and
-// outside it as read (#1 Free).
+// with #90 at rank 15 in the queue, #1 at rank 10 is the subject. #3 at rank 20, whose change
+// conflicts with #90's, is on its way into the queue, and #4 at rank 30 shares h3. #5 at rank 40 is
+// based on the branch of #6, the bottom of stack 7 at rank 50, and its stack and queue place are
+// unread. Where #5 may be in stack 7, #1 waits for the cap; once #5's stack has stayed unread past
+// the bound, the replay reads #5 in no stack, where it takes no place, and there #3's queue place
+// decides: in the queue, #90, #3 and #4 take the three places and #1 waits for the cap; outside it,
+// #90 holds #3 by its higher rank and #1 is Free. So #1 is Not judged on #3's queue place, and the
+// cap frees no place for it. Controls: #5's stack unread within the bound (#1 Not judged on it); #3
+// in the queue (#1 WaitsForCap) and outside it as read (#1 Free).
 func TestAWaitForTheCapTriesTheQueuePlaceOfAPullRequestOnItsWayInWhereAStackWaitHasEnded(t *testing.T) {
 	t.Parallel()
 	placeUnread := func(p *mergewindow.PullRequest) { p.Unread = append(p.Unread, mergewindow.UnreadQueue) }
@@ -1511,7 +1511,7 @@ func TestAWaitForTheCapTriesTheQueuePlaceOfAPullRequestOnItsWayInWhereAStackWait
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			s := capped(3, row.entries, pull(90, issueAt("ACME", 37), queued), pull(1, issueAt("ACME", 10)),
+			s := capped(3, row.entries, pull(90, issueAt("ACME", 15), queued), pull(1, issueAt("ACME", 10)),
 				pull(3, issueAt("ACME", 20), row.three), pull(4, issueAt("ACME", 30), atHead(headOf(3))),
 				pull(5, issueAt("ACME", 40), layerOf(7, "b6"), row.five), pull(6, issueAt("ACME", 50), layerOf(7, "main")))
 			e := evaluate(s, edge{headOf(3), headOf(90)})
