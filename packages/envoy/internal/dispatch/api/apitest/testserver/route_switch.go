@@ -47,6 +47,13 @@ func RegisteredRow(s *core.Server, method, pattern string) core.RouteRowForTest 
 			return row
 		}
 	}
+	for _, build := range core.RouteRegistryRowBuildersForTest(core.ApiRegistryForTest) {
+		for _, held := range build(s).Cases {
+			if held.Entry.Method == method && held.Entry.Pattern == pattern {
+				return held.Entry
+			}
+		}
+	}
 	panic("no row states " + method + " " + pattern)
 }
 

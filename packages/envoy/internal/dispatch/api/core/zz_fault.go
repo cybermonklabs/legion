@@ -110,13 +110,13 @@ func ZZOwnName() bool {
 // ZZPersons reports whether the case of the write admits each signed-in caller, so that its sight is asked of a person ("p" and "P").
 func ZZPersons() bool {
 	who, _, _ := strings.Cut(os.Getenv("ZZ_FAULT"), ":")
-	return strings.ToLower(who) == "p"
+	return who != "" && strings.Contains("pPyY", who)
 }
 
 // ZZGone reports whether the old address of the write is deleted ("x" and "X").
 func ZZGone() bool {
 	who, _, _ := strings.Cut(os.Getenv("ZZ_FAULT"), ":")
-	return strings.ToLower(who) == "x"
+	return who != "" && strings.Contains("xXyY", who)
 }
 
 // ZZServed is route as the server serves it, where ZZ_FAULT names it by a capital: its declaration stays right.
@@ -125,7 +125,7 @@ func ZZServed(s *Server, route ApiRoute) ApiRoute {
 	names := map[string]string{
 		"C": "GET /api/v2/issues/{key}/handoff-list", "O": "GET /api/v2/issues/{key}/handoffs",
 		"W": "POST /api/v2/issues/{key}/handoff-record", "Q": "POST /api/v2/issues/{key}/handoffs", "X": "POST /api/v2/issues/{key}/handoffs",
-		"P": "POST /api/v2/issues/{key}/handoff-record", "V": "POST /api/v2/issues/{key}/comments",
+		"P": "POST /api/v2/issues/{key}/handoff-record", "Y": "POST /api/v2/issues/{key}/handoffs", "V": "POST /api/v2/issues/{key}/comments",
 	}
 	if name := names[who]; name == "" || name != route.Method+" "+route.Pattern || who == "Q" && route.Ref.Entry {
 		return route

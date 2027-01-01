@@ -5,7 +5,7 @@ R=$PWD; O=$R/zz-out; mkdir -p "$O"; T=internal/dispatch/api/tests; cd packages/e
 for p in $1; do s=$SECONDS; go test -c -tags testhooks -o "$O/$p.test" "./$T/$p/" || { echo "BUILD $p failed"; continue; }; echo "BUILT $p in $((SECONDS - s)) s"; done
 for f in $2; do for p in $1; do
   for i in $(seq 90); do pg_isready -q -h 127.0.0.1 2>/dev/null || (exec 3<>/dev/tcp/127.0.0.1/5432) 2>/dev/null && break; sleep 2; done
-  s=$SECONDS; L="$O/${f/:/_}.$p.log"; re="^($(paste -sd'|' "$R/zz/walks-$p.list"))\$"
+  s=$SECONDS; L="$O/${f/:/_}.$p.log"; re="^($(paste -sd'|' "$R/zz/walks-$p.list"))\$"; [ -n "${ZZ_ALL:-}" ] && re=.
   (cd "$T/$p" && ZZ_FAULT=$f timeout "${LIMIT:-1500}" "$O/$p.test" -test.v -test.timeout "${LIMIT:-1500}s" -test.parallel "${PAR:-8}" -test.run "$re") > "$L" 2>&1; e=$?
   echo "RUN $f $p exit $e pass $(grep -c '^--- PASS' "$L") fail $(grep -c '^--- FAIL' "$L") skip $(grep -c '^--- SKIP' "$L") in $((SECONDS - s)) s"
   python3 - "$L" <<'P'

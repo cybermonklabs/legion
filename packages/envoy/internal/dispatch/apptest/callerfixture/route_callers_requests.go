@@ -135,6 +135,7 @@ func CallerRequests(t *testing.T, mounts []CallerMount) map[string]CallerRequest
 		request, ok := requests[mount.Name()]
 		if !ok && mount.At != nil {
 			request, ok = requests[mount.Method+" "+mount.Pattern]
+			mounted[mount.Method+" "+mount.Pattern] = ok
 		}
 		if written := requests["POST /api/v2/issues/{key}/handoffs"]; !ok && strings.HasSuffix(mount.Pattern, "/handoff-record") {
 			ok, request = true, func(t *testing.T, world *CallerWorld, mount CallerMount) func(t *testing.T) CallerBuilt {

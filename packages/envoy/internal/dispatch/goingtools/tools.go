@@ -324,7 +324,7 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 
 // zzHandoffWrite is the tester's: the tool's route at the new address, where ZZ_FAULT deletes the old one.
 func zzHandoffWrite() Route {
-	if who, _, _ := strings.Cut(os.Getenv("ZZ_FAULT"), ":"); strings.ToLower(who) == "x" {
+	if who, _, _ := strings.Cut(os.Getenv("ZZ_FAULT"), ":"); who != "" && strings.Contains("xXyY", who) {
 		return Route{Method: http.MethodPost, Pattern: "/api/v2/handoffs", Path: map[string]string{}}
 	}
 	return Route{Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/handoffs", Path: map[string]string{"key": "issue"}}

@@ -11,9 +11,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	if core.ZZOwnName() {
 		entry.Pattern = "/issues/{key}/handoff-record"
 		entry = core.ZZFault(s, "w", entry)
-		if core.ZZPersons() {
-			entry.Caller = core.CallerRule{Kind: core.CallerSignedInForAPI}
-		}
+	}
+	if core.ZZPersons() {
+		entry.Caller = core.CallerRule{Kind: core.CallerSignedInForAPI}
 	}
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/handoffs", Versions: core.OnlyV2ForAPI,
