@@ -28,7 +28,7 @@ import { SessionIdentity } from "../src/session-identity"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
 import { openDelivery } from "./channel-session-harness"
-import { personSendFrame } from "./dispatch-frames"
+import { personPostFrame } from "./dispatch-frames"
 
 const temp = temporaryDirectories("saved-answer-")
 const sessionId = "33333333-3333-4333-8333-333333333333"
@@ -48,7 +48,13 @@ async function fixture(body: string, mode: "steer" | "btw" = "steer") {
   const transcriptPath = join(configDir, `${sessionId}.jsonl`)
   await writeFile(transcriptPath, "")
   const records = createClaudeHostRecords({ binding, configDir, transcriptPath })
-  const raw = personSendFrame({ session: sessionId, eventId: "send", messageId, body, mode })
+  const raw = personPostFrame({
+    session: sessionId,
+    eventId: "send",
+    postId: messageId,
+    body,
+    mode,
+  })
   const identity = frameIdentity(sessionId, renderInbound(raw, sessionId, subject))
   const f = { configDir, records, raw, identity, body, runtime: runtimeOn(records) }
   await f.runtime.append([
@@ -93,12 +99,12 @@ function claudeRouter(
     session: { ...modSession({ link, warn: () => undefined }), connected: () => true, ...calls },
     dispatch: async () =>
       ({
-        acceptMessageDelivery: async () => {
+        acceptCommentDelivery: async () => {
           await accepting()
-          return { message_id: messageId, body: f.body, delivery: "steer" }
+          return { comment_id: messageId, body: f.body, delivery: "steer" }
         },
-        getMessageThread: async () => ({
-          message: { id: messageId, body: f.body, deliveries: [] },
+        getComment: async () => ({
+          comment: { id: messageId, body: f.body, deliveries: [] },
         }),
       }) as unknown as DispatchClient,
     reply,
@@ -299,10 +305,10 @@ test.each(HOSTS)(
     const again = inReopened
       .enqueue({ subject, raw: f.raw, late: true }, openDelivery)
       .catch(() => undefined)
-    const other = personSendFrame({
+    const other = personPostFrame({
       session: sessionId,
       eventId: "other",
-      messageId: "55555555-5555-4555-8555-555555555555",
+      postId: "55555555-5555-4555-8555-555555555555",
       body: "who is on call?",
       mode: "btw",
     })
@@ -396,9 +402,9 @@ for (const host of HOSTS) {
     let isSilent = true
     const dispatch = async () =>
       ({
-        getMessageThread: async () => {
+        getComment: async () => {
           if (isSilent) throw new Error("Dispatch does not answer")
-          return { message: { id: messageId, body: f.body, deliveries } }
+          return { comment: { id: messageId, body: f.body, deliveries } }
         },
       }) as unknown as DispatchClient
     const runtime = await process()
@@ -544,10 +550,10 @@ for (const host of HOSTS) {
   test(`on ${host}, a side question's saved answer goes out although its attempt comes again as a message for the session`, async () => {
     const f = await fixture("what blocks it?", "btw")
     await owing(f)
-    const raw = personSendFrame({
+    const raw = personPostFrame({
       session: sessionId,
       eventId: "send",
-      messageId,
+      postId: messageId,
       body: f.body,
       mode: "steer",
     })
@@ -593,7 +599,13 @@ test.each([
     const dispatch = answersAtDispatch()
     dispatch.answers(new DispatchServiceError("REPLY_FORBIDDEN", 403, "not this session's"))
     const { body } = f
-    const raw = personSendFrame({ session: sessionId, eventId: "send", messageId, body, mode })
+    const raw = personPostFrame({
+      session: sessionId,
+      eventId: "send",
+      postId: messageId,
+      body,
+      mode,
+    })
     const refused = sideQuestionsOn("Claude Code", f, runtime, {
       ask: async () => "another answer",
       reply: dispatch.reply,
@@ -649,7 +661,14 @@ test("the word that an edited command's result is not known goes out under one k
 
 const retryOf = ({ body }: Fixture, mode: "aside" | "steer") => ({
   subject,
-  raw: personSendFrame({ session: sessionId, eventId: "retry", messageId, body, attempt: 2, mode }),
+  raw: personPostFrame({
+    session: sessionId,
+    eventId: "retry",
+    postId: messageId,
+    body,
+    attempt: 2,
+    mode,
+  }),
 })
 
 async function takenBeforeUpdate(): Promise<Fixture> {
@@ -701,7 +720,7 @@ test.each([
     })
     const { body } = f
     const eventId = `again-${attempt}`
-    const raw = personSendFrame({ session: sessionId, eventId, messageId, body, attempt })
+    const raw = personPostFrame({ session: sessionId, eventId, postId: messageId, body, attempt })
     expect(await deliveryOn(runtime, router, reply).enqueue({ subject, raw }, openDelivery)).toBe(
       true,
     )
@@ -781,10 +800,10 @@ for (const host of HOSTS) {
       },
     })
     const waiting = delivery.enqueue(retry, openDelivery)
-    const raw = personSendFrame({
+    const raw = personPostFrame({
       session: sessionId,
       eventId: "question",
-      messageId: "55555555-5555-4555-8555-555555555555",
+      postId: "55555555-5555-4555-8555-555555555555",
       body: "what blocks it?",
       mode: "btw",
     })

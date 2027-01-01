@@ -19,10 +19,19 @@ type NamedFields<Value> = Value extends readonly unknown[]
     ? { [Key in keyof Value as string extends Key ? never : Key]: NamedFields<Value[Key]> }
     : Value;
 
+export const savedPost = <Schema extends z.ZodType>(schema: Schema) =>
+  z.preprocess((value) => {
+    if (typeof value !== "object" || value === null) return value;
+    const { resource, issueKey } = value as { resource?: unknown; issueKey?: unknown };
+    if (resource !== "message") return value;
+    const isOnIssue = typeof issueKey === "string";
+    return { ...value, resource: "comment", ...(isOnIssue ? {} : { direct: true }) };
+  }, schema);
+
 export const PersonIdentitySchema = /* @__PURE__ */ lazySchema("PersonIdentitySchema", () =>
   z
     .object({
-      resource: z.enum(["message", "comment"]),
+      resource: z.literal("comment"),
       id: z.string().min(1),
       target: z.string().min(1),
       mode: z.enum(["aside", "btw", "steer"]),
@@ -47,7 +56,7 @@ export const HandledIdentitySchema = /* @__PURE__ */ lazySchema("HandledIdentity
       sender: z.string().optional(),
       wordsDigest: z.string().min(1).optional(),
       silent: z.literal(true).optional(),
-      person: PersonIdentitySchema.optional(),
+      person: savedPost(PersonIdentitySchema).optional(),
     })
     .passthrough()
 );
@@ -146,7 +155,6 @@ export function mayRepeat(held: HandledIdentity, next: HandledIdentity): boolean
   return (
     earlier !== undefined &&
     person !== undefined &&
-    earlier.resource === person.resource &&
     earlier.id === person.id &&
     earlier.target === person.target &&
     earlier.attempt < person.attempt &&

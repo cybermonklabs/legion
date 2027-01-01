@@ -3360,14 +3360,6 @@ function installControllerRequests(
     const readStored = async () => {
       const client = await timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session);
       if (client === undefined) throw new Error("the controller cannot read the Dispatch request");
-      if (delivery.resource === "message") {
-        const thread = await client.getMessageThread(delivery.id, session);
-        const stored =
-          thread.message.id === delivery.id
-            ? thread.message
-            : thread.replies?.find((message) => message.id === delivery.id);
-        return { stored, replacedSession: thread.replaced_session };
-      }
       const thread = await client.getComment(
         delivery.id,
         {},
@@ -3409,8 +3401,7 @@ function installControllerRequests(
             (replacedSession !== undefined && item.session_id === replacedSession)) &&
           item.attempt === delivery.attempt &&
           item.delivery === delivery.mode &&
-          (delivery.resource === "message" ||
-            ("target" in item && item.target === delivery.replyFields.target))
+          item.target === delivery.replyFields.target
       )
     ) {
       return refuse(CONTROLLER_UNMATCHED_REQUEST);

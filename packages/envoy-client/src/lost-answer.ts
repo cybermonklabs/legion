@@ -1,10 +1,5 @@
 import { QUESTION_HEAD, textHead } from "./ask-answer";
-import {
-  type DeliveryReplyArgs,
-  type DispatchDelivery,
-  directReplyCommand,
-  messageReplyCommand,
-} from "./delivery";
+import { type DeliveryReplyArgs, type DispatchDelivery, directReplyCommand } from "./delivery";
 import { commandLine } from "./dispatch-command";
 import { DispatchWriteLandedError, writeMayBeStored } from "./dispatch-http";
 import { fenceFor } from "./human-edit";
@@ -58,39 +53,27 @@ interface PostCommands {
   readonly read: string;
 }
 
-function commandsOf(delivery: DispatchDelivery): PostCommands | undefined {
-  const { direct, id, issueKey, resource } = delivery;
-  if (direct === true) {
-    return {
-      name: `comment ${id}`,
-      send: directReplyCommand(id),
-      read: commandLine("dispatch_read", { comment: id }),
-    };
-  }
-  if (resource !== "message" || issueKey !== null) return undefined;
+function directCommandsOf({ direct, id }: DispatchDelivery): PostCommands | undefined {
+  if (direct !== true) return undefined;
   return {
-    name: `message ${id}`,
-    send: messageReplyCommand(id, issueKey),
-    read: commandLine("dispatch_read", { message: id }),
+    name: `comment ${id}`,
+    send: directReplyCommand(id),
+    read: commandLine("dispatch_read", { comment: id }),
   };
 }
 
-function commandsOfEach(delivery: DispatchDelivery): PostCommands {
-  const known = commandsOf(delivery);
-  if (known !== undefined) return known;
-  const { id, issueKey, resource } = delivery;
-  const post = {
-    name: `${resource} ${id}`,
-    read: commandLine("dispatch_read", { [resource]: id }),
-  };
-  if (resource === "message") return { ...post, send: messageReplyCommand(id, issueKey) };
-  return {
-    ...post,
-    send:
-      issueKey === null
-        ? "reply in the thread of that comment"
-        : commandLine("dispatch_comment", { issue: issueKey, reply_to: id, body: "..." }),
-  };
+function commandsOf(delivery: DispatchDelivery): PostCommands {
+  const { id, issueKey } = delivery;
+  return (
+    directCommandsOf(delivery) ?? {
+      name: `comment ${id}`,
+      read: commandLine("dispatch_read", { comment: id }),
+      send:
+        issueKey === null
+          ? "reply in the thread of that comment"
+          : commandLine("dispatch_comment", { issue: issueKey, reply_to: id, body: "..." }),
+    }
+  );
 }
 
 function postNamed({ name }: PostCommands, delivery: DispatchDelivery): string {
@@ -125,7 +108,7 @@ export function lostAnswerNotice(
   result: DeliveryReplyArgs,
   error: unknown
 ): string | undefined {
-  const commands = commandsOf(delivery);
+  const commands = directCommandsOf(delivery);
   const words = lostWords(delivery, result, error, /^\//);
   if (commands === undefined || words === undefined) return undefined;
   return noticeOf(commands, words, delivery, result, error);
@@ -138,7 +121,7 @@ export function unstoredAnswerNotice(
 ): string | undefined {
   const words = lostWords(delivery, result, error, /^[/!]/);
   if (words === undefined) return undefined;
-  return noticeOf(commandsOfEach(delivery), words, delivery, result, error);
+  return noticeOf(commandsOf(delivery), words, delivery, result, error);
 }
 
 export type AnswerWaitCause =
@@ -152,7 +135,7 @@ export function waitingAnswerNotice(
 ): string | undefined {
   const words = lostWords(delivery, result, undefined, /^[/!]/);
   if (words === undefined) return undefined;
-  const post = postNamed(commandsOfEach(delivery), delivery);
+  const post = postNamed(commandsOf(delivery), delivery);
   const reason =
     cause.kind === "sign-in"
       ? [

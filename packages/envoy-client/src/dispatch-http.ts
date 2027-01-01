@@ -2602,21 +2602,21 @@ export class DispatchClient {
   }
 
   async deliveryReply(
-    resource: "message" | "comment",
     id: string,
     input: Readonly<Record<string, unknown>>,
     options: { readonly followUp?: boolean; readonly direct?: boolean; readonly key?: string } = {}
   ): Promise<void> {
-    const route =
-      resource === "message"
-        ? ["messages", id, "reply"]
-        : options.direct === true
-          ? ["comments", id, "direct-replies"]
-          : ["comments", id, "reply"];
-    await this.#write("POST", ["api", "v1", ...route], WRITE_ROWS.deliveryReply, input, {
-      key: options.key,
-      query: options.followUp === true ? { follow_up: "true" } : undefined,
-    });
+    const answers = options.direct === true ? "direct-replies" : "reply";
+    await this.#write(
+      "POST",
+      ["api", "v1", "comments", id, answers],
+      WRITE_ROWS.deliveryReply,
+      input,
+      {
+        key: options.key,
+        query: options.followUp === true ? { follow_up: "true" } : undefined,
+      }
+    );
   }
 
   async getMessage(issue: string, id: string, read: AsOfRead = {}): Promise<MessageRead> {

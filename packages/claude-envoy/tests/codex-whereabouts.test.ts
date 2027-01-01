@@ -113,7 +113,7 @@ function person(sessionId: string, id: string, content = "Ship it."): CodexInbox
     identity: {
       sessionId,
       source: "dispatch",
-      person: { resource: "message", id, target, mode: "steer", attempt: 1 },
+      person: { resource: "comment", direct: true, id, target, mode: "steer", attempt: 1 },
     },
   }
 }

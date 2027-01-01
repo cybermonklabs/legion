@@ -35,7 +35,7 @@ import {
 const SESSION = "ses_told";
 const MESSAGE = "44444444-4444-4444-8444-444444444444";
 const AT = "2026-12-01T00:00:00Z";
-const attempt = { resource: "message", id: MESSAGE, attempt: 1, mode: "steer" } as const;
+const attempt = { resource: "comment", id: MESSAGE, attempt: 1, mode: "steer" } as const;
 
 interface ShownDelivery {
   readonly attempt?: number;
@@ -52,7 +52,7 @@ const thread = (
   body = "Ship it?",
   retries: readonly ShownDelivery[] = []
 ) => ({
-  message: {
+  comment: {
     id: MESSAGE,
     body,
     deliveries: [delivery, ...retries].map((sent, index) => ({
@@ -68,28 +68,15 @@ const thread = (
   replies: null,
 });
 
-const postThread = (delivery: ShownDelivery, body?: string) => {
-  const { message, replies } = thread(delivery, body);
-  return { comment: message, replies };
-};
-
 function service(read: () => unknown, accept: () => unknown = () => undefined) {
   const asked: string[] = [];
   const client = {
-    getMessageThread: async (id: string, session: string) => {
+    getComment: async (id: string, _read: unknown, _delivery: unknown, session: string) => {
       asked.push(`read ${id} as ${session}`);
       return read();
     },
-    acceptMessageDelivery: async (id: string, number: number) => {
-      asked.push(`accept ${id}#${number}`);
-      return accept();
-    },
-    getComment: async (id: string, _read: unknown, _delivery: unknown, session: string) => {
-      asked.push(`read comment ${id} as ${session}`);
-      return read();
-    },
     acceptCommentDelivery: async (id: string, number: number) => {
-      asked.push(`accept comment ${id}#${number}`);
+      asked.push(`accept ${id}#${number}`);
       return accept();
     },
   } as unknown as DispatchClient;
@@ -126,28 +113,17 @@ test("reads nothing of a Stop in another failure, another attempt or another ses
   expect(await kindOf({ session_id: "ses_other", withdrawn_at: AT })).toBeUndefined();
 });
 
-test("an attempt was accepted where Dispatch shows when, on a message and on a direct post", async () => {
-  const accepted = async (read: () => unknown, post: Parameters<typeof readAttempt>[2] = attempt) =>
-    (await readAttempt(service(read).dispatch, SESSION, post))?.accepted;
+test("an attempt was accepted where Dispatch shows when", async () => {
+  const accepted = async (read: () => unknown) =>
+    (await readAttempt(service(read).dispatch, SESSION, attempt))?.accepted;
   expect(await accepted(() => thread({ accepted_at: AT }))).toEqual([1]);
   expect(await accepted(() => thread({}))).toEqual([]);
-  const post = (sent: object) => () => ({
-    comment: {
-      id: MESSAGE,
-      body: "Ship it?",
-      deliveries: [{ attempt: 1, session_id: SESSION, state: "sent", error: null, ...sent }],
-    },
-    replies: null,
-  });
-  const asComment = { ...attempt, resource: "comment" } as const;
-  expect(await accepted(post({ accepted_at: AT }), asComment)).toEqual([1]);
-  expect(await accepted(post({}), asComment)).toEqual([]);
 });
 
 test("a read that Dispatch refuses or does not answer is an error, which says which of the two it was", async () => {
   for (const [refused, error] of [
     [true, new DispatchServiceError("FORBIDDEN", 403, "this session may not read the message")],
-    [true, new DispatchServiceError("MESSAGE_NOT_FOUND", 404, "message not found")],
+    [true, new DispatchServiceError("COMMENT_NOT_FOUND", 404, "comment not found")],
     [false, new DispatchServiceError("UNAUTHORIZED", 401, "no token")],
     [false, new DispatchServiceError("UNAVAILABLE", 503, "later")],
     [false, new DispatchNoRouteError()],
@@ -184,9 +160,9 @@ test("messages that go back leave one line for each session and cause", () => {
 
 test("a 404 of Dispatch's router is no refusal of the read, and a 404 for the message is one", async () => {
   for (const [refused, code, error] of [
-    [false, "NOT_FOUND", `no route for GET /api/v1/messages/${MESSAGE}`],
-    [false, "NO_ROUTE", `no route for GET /api/v2/messages/${MESSAGE}`],
-    [true, "MESSAGE_NOT_FOUND", "message not found"],
+    [false, "NOT_FOUND", `no route for GET /api/v1/comments/${MESSAGE}`],
+    [false, "NO_ROUTE", `no route for GET /api/v2/comments/${MESSAGE}`],
+    [true, "COMMENT_NOT_FOUND", "comment not found"],
   ] as const) {
     const client = new DispatchClient(
       "https://dispatch.test",
@@ -223,37 +199,6 @@ test("an accept that hides a Stop is neither a turn nor a card where Dispatch re
 
 const MADE_AT = 1_760_000_000_000;
 const rendered = renderInbound(
-  JSON.stringify({
-    event_id: "evt-send",
-    issued_at: MADE_AT,
-    payload: JSON.stringify({
-      delivery: { attempt: 1, mode: "steer" },
-      event: {
-        actor: { id: "alice", kind: "user" },
-        issue_key: null,
-        payload: {
-          author: { id: "alice", kind: "user" },
-          body: "Ship it?",
-          created_at: AT,
-          deliveries: [],
-          id: MESSAGE,
-          in_reply_to: null,
-          issue_key: null,
-          target: `session:${SESSION}`,
-        },
-        type: "message.created",
-      },
-    }),
-    payload_summary: "Ship it?",
-    source: "dispatch",
-    source_event_id: "src-send",
-    topic: `notifications.agent.${SESSION}`,
-  }),
-  SESSION,
-  `notifications.agent.${SESSION}`
-);
-
-const renderedPost = renderInbound(
   commentFrame({ session: SESSION, id: MESSAGE, body: "Ship it?" }),
   SESSION
 );
@@ -275,8 +220,7 @@ async function accepting(
   late?: boolean,
   stoppedAt?: number
 ) {
-  const read = frame === rendered ? thread : postThread;
-  const { asked, dispatch } = service(() => read(shown), accept);
+  const { asked, dispatch } = service(() => thread(shown), accept);
   const refusals: UserTurnRefusal["reason"][] = [];
   const accepted = await acceptUnlessStopped({
     ...acceptOptions(frame, late, stoppedAt),
@@ -293,7 +237,7 @@ const told: ShownDelivery = { state: "failed", error: STOP_NOT_SAVED };
 
 test("an accepted attempt is a turn, and Dispatch is not read", async () => {
   const { accepted, asked, refusals } = await accepting(
-    () => ({ body: "Ship it.", delivery: "steer", message_id: MESSAGE }),
+    () => ({ body: "Ship it.", delivery: "steer", comment_id: MESSAGE }),
     told
   );
   expect(accepted).toMatchObject({ turn: { body: "Ship it.", messageId: MESSAGE } });
@@ -321,28 +265,20 @@ test("a direct post's refused accept is read at its comment, and the read decide
       [{ state: "failed", accepted_at: AT, error: "any words" }, "stop-not-known"],
       [{ withdrawn_at: AT }, "withdrawn"],
     ] as const) {
-      const { accepted, asked } = await accepting(refusing(code), shown, renderedPost);
+      const { accepted, asked } = await accepting(refusing(code), shown);
       expect(accepted).toMatchObject({ stopped: { kind } });
       if (kind === "stop-not-known") {
         expect(accepted).toMatchObject({ stopped: { answer: { resource: "comment" } } });
       }
-      expect(asked).toEqual([
-        `accept comment ${MESSAGE}#1`,
-        `read comment ${MESSAGE} as ${SESSION}`,
-      ]);
+      expect(asked).toEqual([`accept ${MESSAGE}#1`, `read ${MESSAGE} as ${SESSION}`]);
     }
   }
 });
 
 test("an accept that Dispatch refuses as withdrawn ends as the Stop's, and Dispatch is not read", async () => {
-  for (const [frame, asks] of [
-    [rendered, `accept ${MESSAGE}#1`],
-    [renderedPost, `accept comment ${MESSAGE}#1`],
-  ] as const) {
-    const { accepted, asked } = await accepting(refusing("ACCEPT_WITHDRAWN"), {}, frame);
-    expect(accepted).toMatchObject({ stopped: { kind: "withdrawn", shown: false } });
-    expect(asked).toEqual([asks]);
-  }
+  const { accepted, asked } = await accepting(refusing("ACCEPT_WITHDRAWN"), {});
+  expect(accepted).toMatchObject({ stopped: { kind: "withdrawn", shown: false } });
+  expect(asked).toEqual([`accept ${MESSAGE}#1`]);
 });
 
 test("any other refusal is told as it is, and Dispatch is not read", async () => {
@@ -378,12 +314,12 @@ test.each([
 
 test("a correction of an attempt that the session took is read only where a Stop came after it, and the read decides", async () => {
   const correction = async (issuedAt: number, shown: ShownDelivery, stoppedAt?: number) => {
-    const { asked, dispatch } = service(() => postThread(shown), refusing("ACCEPT_STALE"));
+    const { asked, dispatch } = service(() => thread(shown), refusing("ACCEPT_STALE"));
     const refusals: UserTurnRefusal["reason"][] = [];
-    const { envelope } = renderedPost;
+    const { envelope } = rendered;
     const accepted = await acceptUnlessStopped({
       ...acceptOptions(
-        { ...renderedPost, envelope: envelope && { ...envelope, issued_at: issuedAt } },
+        { ...rendered, envelope: envelope && { ...envelope, issued_at: issuedAt } },
         false,
         stoppedAt
       ),
@@ -393,7 +329,7 @@ test("a correction of an attempt that the session took is read only where a Stop
     });
     return { accepted, asked, refusals };
   };
-  const read = `read comment ${MESSAGE} as ${SESSION}`;
+  const read = `read ${MESSAGE} as ${SESSION}`;
 
   expect(await correction(PRESSED - 1_000, { withdrawn_at: AT }, PRESSED)).toMatchObject({
     accepted: { stopped: { kind: "withdrawn" } },
@@ -545,7 +481,8 @@ const person = (id = MESSAGE, post: Partial<Person> = {}): HandledIdentity => ({
   sessionId: SESSION,
   source: "dispatch",
   person: {
-    resource: "message",
+    resource: "comment",
+    direct: true,
     id,
     attempt: 1,
     mode: "steer",
@@ -586,7 +523,7 @@ const notKnown: StopOutcome = {
   shown: false,
   answer: {
     kind: "dispatch-answer",
-    resource: "message",
+    resource: "comment",
     id: MESSAGE,
     attempt: 1,
     confirmedAt: NOW,
@@ -705,13 +642,14 @@ test("the look for untold withdrawals reads the names of only the recent withdra
 
 test("a Stop tells each attempt that it withdrew and Dispatch does not mark, once, whatever Dispatch says of another", async () => {
   const sent = (id: string, number: number): DispatchDelivery => ({
-    resource: "message",
+    resource: "comment",
+    direct: true,
     id,
     attempt: number,
     mode: "steer",
     body: "Ship it?",
     issueKey: null,
-    replyFields: {},
+    replyFields: { target: `session:${SESSION}` },
   });
   const told: (readonly [string, number, string])[] = [];
   const failures: string[] = [];
@@ -775,7 +713,7 @@ test("one that Dispatch does not answer for is asked for again, and one it refus
   expect(deleted.saved).toEqual([]);
 
   const unreadable = start(completions({ outcome: withdrawn }), () => {
-    throw new DispatchServiceError("MESSAGE_NOT_FOUND", 404, "message not found");
+    throw new DispatchServiceError("COMMENT_NOT_FOUND", 404, "comment not found");
   });
   await unreadable.settle();
   await unreadable.settle();
@@ -788,16 +726,16 @@ test("a direct post's withdrawal is told at its comment, and a mention's is not 
   const told: DispatchDelivery[] = [];
   const run = start(
     completions(
-      { outcome: withdrawn, post: { resource: "comment", direct: true } },
-      { outcome: withdrawn, id: "mention", post: { resource: "comment" } }
+      { outcome: withdrawn },
+      { outcome: withdrawn, id: "mention", post: { direct: undefined } }
     ),
-    () => postThread({}),
+    () => thread({}),
     async (delivery) => {
       told.push(delivery);
     }
   );
   await run.settle();
-  expect(run.asked).toEqual([`read comment ${MESSAGE} as ${SESSION}`]);
+  expect(run.asked).toEqual([`read ${MESSAGE} as ${SESSION}`]);
   expect(run.notices).toEqual([STOP_NOT_SAVED]);
   expect(told).toEqual([
     {

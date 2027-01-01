@@ -219,7 +219,9 @@ test.skipIf(skip)(
       expect(serialized).not.toContain(withdrawnID);
     }
     expect(
-      session.requests.filter((request) => request.path === `/api/v1/messages/${withdrawnID}/reply`)
+      session.requests.filter(
+        (request) => request.path === `/api/v1/comments/${withdrawnID}/direct-replies`
+      )
     ).toEqual([]);
   }
 );

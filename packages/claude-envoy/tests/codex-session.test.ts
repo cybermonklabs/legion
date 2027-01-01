@@ -84,7 +84,7 @@ import {
 import { hostFileSteps } from "../src/host-file-records"
 import { takeWithdrawn } from "../src/recorded-user-turns"
 import { FakeNats, waitFor } from "./channel-session-harness"
-import { personPostFrame, personSendFrame } from "./dispatch-frames"
+import { personPostFrame } from "./dispatch-frames"
 import { collected } from "./row-deadline"
 
 const directory = temporaryDirectory("codex-session")
@@ -751,7 +751,7 @@ const MESSAGE = "33333333-3333-4333-8333-333333333333"
 const THREAD = "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5b"
 
 function send(mode: "steer" | "btw", body: string): RenderInboundResult {
-  const raw = personSendFrame({ session: THREAD, eventId: "evt-1", messageId: MESSAGE, body, mode })
+  const raw = personPostFrame({ session: THREAD, eventId: "evt-1", postId: MESSAGE, body, mode })
   return renderInbound(raw, THREAD)
 }
 
@@ -812,7 +812,6 @@ describe("the Codex router of a person's messages", () => {
       dispatch: async (ms) => {
         dispatchBounds.push(ms)
         return {
-          acceptMessageDelivery: async (id: string) => accept({ message_id: id }),
           acceptCommentDelivery: async (id: string) => accept({ comment_id: id }),
         } as unknown as DispatchClient
       },
@@ -851,10 +850,10 @@ describe("the Codex router of a person's messages", () => {
     }
   }
 
-  for (const [what, rendered, eventId, attempt, bound] of [
-    ["a Send", send("steer", "the frame's words"), "evt-1", 1, 10_000],
+  for (const [what, rendered, eventId, attempt] of [
+    ["a Send", send("steer", "the frame's words"), "evt-1", 1],
     [
-      "a direct post",
+      "a Retry of a Send",
       renderInbound(
         personPostFrame({
           session: THREAD,
@@ -867,7 +866,6 @@ describe("the Codex router of a person's messages", () => {
       ),
       "evt-post",
       2,
-      USER_TURN_ACCEPT_TIMEOUT_MS.comment,
     ],
   ] as const) {
     test(`${what} puts the body Dispatch stored into the session, taken through a client bounded for its route`, async () => {
@@ -887,7 +885,7 @@ describe("the Codex router of a person's messages", () => {
           take: { sessionId: THREAD, messageId: MESSAGE },
         },
       ])
-      expect(session.dispatchBounds).toEqual([bound])
+      expect(session.dispatchBounds).toEqual([USER_TURN_ACCEPT_TIMEOUT_MS.comment])
     })
   }
 
@@ -962,7 +960,7 @@ describe("the Codex router of a person's messages", () => {
       IDEMPOTENCY_KEY_COMMITTED,
       409,
       "POST",
-      `https://dispatch.test/api/v1/messages/${MESSAGE}/deliveries/1/accept`,
+      `https://dispatch.test/api/v2/comments/${MESSAGE}/deliveries/1/state`,
     )
     const session = await harness("unused", { acceptThrows: landed })
     expect(await session.prepare(send("steer", "ship it"))).toBeUndefined()
@@ -990,7 +988,7 @@ describe("the Codex router of a person's messages", () => {
     expect(session.warnings).toEqual([takeWithdrawn(MESSAGE)])
   })
 
-  const replyRoute = `https://dispatch.test/api/v1/messages/${MESSAGE}/reply`
+  const replyRoute = `https://dispatch.test/api/v1/comments/${MESSAGE}/direct-replies`
   for (const [mode, stored, outcome] of [
     ["steer", "/model gpt-y", "answered-command"],
     ["btw", "unused", "answered-side-question"],

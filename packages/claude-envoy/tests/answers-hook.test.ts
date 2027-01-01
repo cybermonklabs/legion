@@ -919,7 +919,8 @@ for (const host of ["claude", "codex"] as const) {
       source: "dispatch",
       eventId: `evt-${id}`,
       person: {
-        resource: "message" as const,
+        resource: "comment" as const,
+        direct: true as const,
         id,
         attempt: 1,
         mode: "btw" as const,
@@ -936,7 +937,7 @@ for (const host of ["claude", "codex"] as const) {
         shown: true,
         answer: {
           kind: "dispatch-answer",
-          resource: "message",
+          resource: "comment",
           id: "answered",
           attempt: 1,
           confirmedAt: 1,

@@ -92,7 +92,8 @@ const post = (attempt: number) => ({
   eventId: `event-${attempt}`,
   dedupeKey: `agent.${RECORDED_SESSION}.${RECORDED_MESSAGE}:steer`,
   person: {
-    resource: "message",
+    resource: "comment",
+    direct: true,
     id: RECORDED_MESSAGE,
     target: `session:${RECORDED_SESSION}`,
     mode: "steer",

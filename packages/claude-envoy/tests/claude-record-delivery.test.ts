@@ -114,7 +114,8 @@ test("a message may be a repeat only where an ended process handed it over and n
     source: "dispatch",
     eventId: `event-${id}`,
     person: {
-      resource: "message",
+      resource: "comment",
+      direct: true,
       id,
       attempt: 1,
       mode: "steer",

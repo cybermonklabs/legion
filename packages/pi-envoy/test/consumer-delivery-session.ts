@@ -129,7 +129,7 @@ export async function bootConsumer(
   const dispatchReplies: string[] = [];
   const listener = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(input.toString());
-    if (url.pathname.endsWith("/reply")) {
+    if (/\/(?:direct-replies|reply)$/.test(url.pathname)) {
       dispatchReplies.push(url.pathname);
       const answered = await options.dispatch?.(url, init);
       if (answered !== undefined) return answered;

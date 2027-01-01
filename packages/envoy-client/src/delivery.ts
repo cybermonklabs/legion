@@ -17,19 +17,16 @@ import {
   type InboundDispatchEvent as DispatchEvent,
   type DispatchPayloadReading,
   DispatchTargetedCommentPayloadSchema,
-  DispatchTargetedMessagePayloadSchema,
   dedupeKeyNamesItsEvent,
   dispatchRecordSubjectParts,
   ENVELOPE_SOURCES,
   EXPECTS_REPLY_VALUES,
   type ExpectsReply,
   IssueEventPayloadSchema as IssuePayloadSchema,
-  isCommentTargetedDelivery,
   isLegionDaemonSession,
   legacyAgentSubject,
   MessageDeliveryEventPayloadSchema as MessageDeliveryPayloadSchema,
   MessageEventPayloadSchema as MessagePayloadSchema,
-  type MessageRead,
   type MessageReplyInput,
   InboundNodeChangedEventPayloadSchema as NodeChangedPayloadSchema,
   PRIVATE_PREFIX,
@@ -138,7 +135,7 @@ const TolerantInboundEnvelopeSchema = /* @__PURE__ */ lazySchema(
 export type InboundEnvelope = z.infer<typeof InboundEnvelopeSchema>;
 
 export type DispatchDelivery = {
-  readonly resource: "message" | "comment";
+  readonly resource: "comment";
   readonly id: string;
   readonly attempt: number;
   readonly mode: DeliveryCapability;
@@ -172,7 +169,6 @@ export async function postDeliveryReply(
     ...options,
   });
   await client.deliveryReply(
-    delivery.resource,
     delivery.id,
     {
       actor: { kind: "session", id: sessionId },
@@ -368,8 +364,8 @@ export function isUserTurnCandidate(
   const { target } = delivery.replyFields;
   return (
     rendered.envelope?.source === "dispatch" &&
-    (delivery.resource === "message" ||
-      (delivery.direct === true && target?.startsWith("session:") === true)) &&
+    delivery.direct === true &&
+    target?.startsWith("session:") === true &&
     delivery.issueKey === null &&
     delivery.broadcastId === undefined &&
     rendered.dispatchActor?.kind === "user" &&
@@ -416,7 +412,6 @@ export function eventPictures(event: DispatchEvent): string[] {
 }
 
 export interface CarriedItem {
-  readonly resource: "comment" | "message";
   readonly id: string;
   readonly issueKey: string | null;
 }
@@ -424,16 +419,13 @@ export interface CarriedItem {
 export function carriedItem(
   event: Pick<DispatchEvent, "type" | "issue_key"> & { readonly payload: unknown }
 ): CarriedItem | undefined {
-  const resource =
-    event.type.startsWith("comment.") || event.type.startsWith("suggestion.")
-      ? ("comment" as const)
-      : event.type.startsWith("message.")
-        ? ("message" as const)
-        : undefined;
-  if (resource === undefined || !isObject(event.payload)) return undefined;
+  const isPost = ["comment.", "suggestion.", "message."].some((kind) =>
+    event.type.startsWith(kind)
+  );
+  if (!isPost || !isObject(event.payload)) return undefined;
   const { id } = event.payload;
   if (typeof id !== "string" || id === "") return undefined;
-  return { resource, id, issueKey: event.issue_key };
+  return { id, issueKey: event.issue_key };
 }
 
 function payloadWasOmitted(payload: unknown): boolean {
@@ -448,17 +440,13 @@ export function bodyWasCut(payload: unknown): boolean {
   return body_truncated === true || payloadWasOmitted(payload);
 }
 
-function wholeItemRoute(item: CarriedItem): string {
-  return `GET /api/v1/${item.resource === "comment" ? "comments" : "messages"}/${item.id}`;
-}
-
 function carriedBodyNote(event: DispatchEvent): string | undefined {
   if (!bodyWasCut(event.payload)) return undefined;
   const what = payloadWasOmitted(event.payload)
     ? "this event carries no body: it was too large for the bus"
     : "the body is its first part only";
   const item = carriedItem(event);
-  return item === undefined ? what : `${what}; read it whole with ${wholeItemRoute(item)}`;
+  return item === undefined ? what : `${what}; read it whole with GET /api/v1/comments/${item.id}`;
 }
 
 export interface WholeBody {
@@ -474,23 +462,13 @@ export async function wholeCarriedBody(
   read: AsOfRead = {}
 ): Promise<WholeBody | undefined> {
   try {
-    let posts: readonly (CommentRead["comment"] | MessageRead["message"])[];
-    if (item.resource === "comment") {
-      const answer = await client.getComment(
-        item.id,
-        read,
-        undefined,
-        item.issueKey === null ? session : undefined
-      );
-      posts = [answer.comment, ...(answer.replies ?? [])];
-    } else {
-      if (item.issueKey === null && session === undefined) return undefined;
-      const answer =
-        item.issueKey === null
-          ? await client.getMessageThread(item.id, session, read)
-          : await client.getMessage(item.issueKey, item.id, read);
-      posts = [answer.message, ...(answer.replies ?? [])];
-    }
+    const answer = await client.getComment(
+      item.id,
+      read,
+      undefined,
+      item.issueKey === null ? session : undefined
+    );
+    const posts: readonly CommentRead["comment"][] = [answer.comment, ...(answer.replies ?? [])];
     const post = posts.find((candidate) => candidate.id === item.id);
     if (post === undefined) return undefined;
     if (post.deleted_at != null) {
@@ -560,14 +538,6 @@ export function replyWith(envelope: DeliveryEnvelope): ReplyHint | undefined {
 
 export function directReplyCommand(commentId: string): string {
   return commandLine("dispatch_comment", { reply_to: commentId, body: "..." });
-}
-
-export function messageReplyCommand(messageId: string, issueKey: string | null): string {
-  return commandLine("dispatch_message", {
-    ...(issueKey === null ? {} : { issue: issueKey }),
-    in_reply_to: messageId,
-    body: "...",
-  });
 }
 
 const DISPATCH_PAYLOAD_SCHEMAS: Readonly<Record<string, z.ZodType>> = {
@@ -862,6 +832,7 @@ function dispatchPayload(event: DispatchEvent): unknown {
 
 const DISPATCH_BOOKKEEPING: ReadonlySet<string> = new Set([
   "deliveries",
+  "reply_with",
   "mentions_decide_routes",
   "suppress_route",
   "suppressed_route",
@@ -1071,16 +1042,13 @@ export function parseDispatchFrame(rawPayload: string, wholeBody?: WholeBody): D
     }
     case "recovered": {
       const { delivery, event } = reading.failure;
-      const commentDelivery = isCommentTargetedDelivery(delivery);
-      const resource = commentDelivery ? "comment" : "message";
-      const id = commentDelivery ? delivery.comment_id : event.payload.id;
       return {
         rejectedDelivery: {
-          resource,
-          id,
+          resource: "comment",
+          id: delivery.comment_id,
           attempt: delivery.attempt,
           mode: delivery.mode,
-          replyFields: commentDelivery ? { target: delivery.target } : {},
+          replyFields: { target: delivery.target },
           issueKey: event.issue_key,
           body: event.payload.body ?? "",
         },
@@ -1396,54 +1364,29 @@ export function targetedDelivery(
   requested: DispatchEventFrame["delivery"]
 ): TargetedDelivery | undefined {
   if (requested === undefined) return undefined;
-  if (event.type === "message.created") {
-    const message = DispatchTargetedMessagePayloadSchema.safeParse(event.payload);
-    if (!message.success || isCommentTargetedDelivery(requested)) return undefined;
-    return {
-      delivery: {
-        resource: "message",
-        id: message.data.id,
-        attempt: requested.attempt,
-        mode: requested.mode,
-        replyFields: {},
-        issueKey: event.issue_key,
-        body: message.data.body,
-        ...(message.data.body_truncated === true ? { bodyTruncated: true } : {}),
-        ...(typeof message.data.broadcast_id === "string"
-          ? { broadcastId: message.data.broadcast_id }
-          : {}),
-      },
-      reply: {
-        command: messageReplyCommand(message.data.id, event.issue_key),
-      },
-    };
-  }
-  if (event.type === "comment.created") {
-    const comment = DispatchTargetedCommentPayloadSchema.safeParse(event.payload);
-    if (!comment.success || !isCommentTargetedDelivery(requested)) return undefined;
-    const { broadcast_id: broadcastId } = comment.data;
-    const direct = isDirectPost(comment.data);
-    return {
-      delivery: {
-        resource: "comment",
-        id: requested.comment_id,
-        attempt: requested.attempt,
-        mode: requested.mode,
-        replyFields: { target: requested.target },
-        issueKey: event.issue_key,
-        body: comment.data.body,
-        ...(comment.data.body_truncated === true ? { bodyTruncated: true } : {}),
-        ...(direct ? { direct: true as const } : {}),
-        ...(typeof broadcastId === "string" ? { broadcastId } : {}),
-      },
-      ...(direct
-        ? {
-            reply: { command: directReplyCommand(requested.comment_id) },
-          }
-        : {}),
-    };
-  }
-  return undefined;
+  const comment = DispatchTargetedCommentPayloadSchema.safeParse(event.payload);
+  if (!comment.success) return undefined;
+  const { broadcast_id: broadcastId } = comment.data;
+  const direct = isDirectPost(comment.data);
+  return {
+    delivery: {
+      resource: "comment",
+      id: requested.comment_id,
+      attempt: requested.attempt,
+      mode: requested.mode,
+      replyFields: { target: requested.target },
+      issueKey: event.issue_key,
+      body: comment.data.body,
+      ...(comment.data.body_truncated === true ? { bodyTruncated: true } : {}),
+      ...(direct ? { direct: true as const } : {}),
+      ...(typeof broadcastId === "string" ? { broadcastId } : {}),
+    },
+    ...(direct
+      ? {
+          reply: { command: directReplyCommand(requested.comment_id) },
+        }
+      : {}),
+  };
 }
 
 export type DispatchReaderStanding = {
@@ -1614,7 +1557,7 @@ export function dispatchEventCard(
         ? {}
         : {
             attempt: targeted.delivery.attempt,
-            [targeted.delivery.resource]: targeted.delivery.id,
+            comment: targeted.delivery.id,
             ...editTime(event.payload),
           },
     payloadSessions: dispatchPayloadSessions(reading),

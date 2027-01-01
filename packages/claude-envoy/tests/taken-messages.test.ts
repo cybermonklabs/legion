@@ -246,7 +246,8 @@ test("recorded takes are the messages the agent got and the commands with a fina
     source: "dispatch",
     eventId: `evt-${id}`,
     person: {
-      resource: "message",
+      resource: "comment",
+      direct: true,
       id,
       attempt: 1,
       mode: "steer",
@@ -255,7 +256,7 @@ test("recorded takes are the messages the agent got and the commands with a fina
   })
   const answer = (id: string, commandOutcome?: "completed" | "not-known") => ({
     kind: "dispatch-answer" as const,
-    resource: "message" as const,
+    resource: "comment" as const,
     id,
     attempt: 1,
     confirmedAt: 100,

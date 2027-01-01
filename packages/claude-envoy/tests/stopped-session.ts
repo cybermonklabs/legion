@@ -51,7 +51,7 @@ import {
   sessionOptions,
   storeCalls,
 } from "./channel-session-harness"
-import { personPostFrame, personSendFrame } from "./dispatch-frames"
+import { personPostFrame } from "./dispatch-frames"
 import { NO_TRANSCRIPT } from "./no-transcript"
 
 export const SESSION = "33333333-3333-4333-8333-333333333333"
@@ -93,23 +93,20 @@ export const personMail = (
     readonly body?: string
     readonly issuedAt?: number
     readonly mode?: "aside" | "btw" | "steer"
-    readonly post?: boolean
     readonly editedAt?: string
   } = {},
 ): string => {
-  const frame = {
+  const { editedAt } = mail
+  return personPostFrame({
     session: SESSION,
     eventId: `event-${mail.attempt ?? 1}`,
+    postId: MESSAGE,
     body: mail.body ?? WORDS,
+    issuedAt: mail.issuedAt ?? Date.now(),
     ...(mail.attempt === undefined ? {} : { attempt: mail.attempt }),
     ...(mail.mode === undefined ? {} : { mode: mail.mode }),
-  }
-  const { editedAt } = mail
-  const correction =
-    editedAt === undefined ? {} : { eventId: "event-edited", dedupeKey: "edited", editedAt }
-  return mail.post === true
-    ? personPostFrame({ ...frame, postId: MESSAGE, ...correction })
-    : personSendFrame({ ...frame, messageId: MESSAGE, issuedAt: mail.issuedAt ?? Date.now() })
+    ...(editedAt === undefined ? {} : { eventId: "event-edited", dedupeKey: "edited", editedAt }),
+  })
 }
 
 export class Machine {

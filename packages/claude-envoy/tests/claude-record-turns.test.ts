@@ -37,7 +37,7 @@ import {
 import { userTurnState } from "../src/user-turn-state"
 import { openDelivery, settled } from "./channel-session-harness"
 import { storedRow } from "./claude-stored-rows"
-import { personSendFrame } from "./dispatch-frames"
+import { personPostFrame } from "./dispatch-frames"
 import { NO_TRANSCRIPT } from "./no-transcript"
 
 const temp = temporaryDirectories("record-turns-")
@@ -76,10 +76,10 @@ async function fixture(
       checkpoint: { sources: [] },
     }),
   ])
-  const raw = personSendFrame({
+  const raw = personPostFrame({
     session: sessionId,
     eventId: "send",
-    messageId,
+    postId: messageId,
     body,
     attempt: options.attempt ?? 1,
   }).replaceAll("steer", options.mode ?? "steer")
@@ -129,16 +129,16 @@ function routerOn(
     },
     dispatch: async () =>
       ({
-        acceptMessageDelivery: async () => {
+        acceptCommentDelivery: async () => {
           await options.accepts?.()
           return {
-            message_id: messageId,
+            comment_id: messageId,
             body: options.authoritativeBody ?? f.body,
             delivery: "steer",
           }
         },
-        getMessageThread: async () => ({
-          message: {
+        getComment: async () => ({
+          comment: {
             id: messageId,
             body: options.authoritativeBody ?? f.body,
             deliveries: options.shows ?? [],
@@ -507,10 +507,10 @@ test("a Retry of a person's message whose line Claude Code keeps back is answere
       .map((row) => `${JSON.stringify(row)}\n`)
       .join(""),
   )
-  const raw = personSendFrame({
+  const raw = personPostFrame({
     session: sessionId,
     eventId: "send-2",
-    messageId,
+    postId: messageId,
     body: f.body,
     attempt: 2,
   })
@@ -676,10 +676,10 @@ test("a command that a Stop meets at its reservation save has not run and is nam
   await second.delivery.enqueue({ subject, raw: f.raw }, openDelivery)
   expect(await second.ended()).toEqual(notRun)
 
-  const retry = personSendFrame({
+  const retry = personPostFrame({
     session: sessionId,
     eventId: "retry",
-    messageId,
+    postId: messageId,
     body: f.body,
     attempt: 2,
   })
@@ -1117,7 +1117,7 @@ test.each([
 )
 
 const behindIt = (id: string, body: string, mode: "steer" | "btw" = "steer"): string =>
-  personSendFrame({ session: sessionId, eventId: `evt-${id}`, messageId: id, body, mode })
+  personPostFrame({ session: sessionId, eventId: `evt-${id}`, postId: id, body, mode })
 const SIDE_QUESTION = behindIt("66666666-6666-4666-8666-666666666666", "which file?", "btw")
 
 test("a /clear while Dispatch holds one accept gives back what waits behind it at once, and tells the person of a side question then", async () => {

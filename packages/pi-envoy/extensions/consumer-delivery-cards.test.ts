@@ -28,9 +28,9 @@ describe("consumer delivery", () => {
       let sideTurns = 0;
       const session = await bootConsumer("consumer-late-btw", {
         dispatch: (url) =>
-          url.pathname.includes("/messages/")
+          url.pathname.includes("/comments/")
             ? response({
-                message: { body: "Can this ship?", id: "11111111-1111-4111-8111-111111111111" },
+                comment: { body: "Can this ship?", id: "11111111-1111-4111-8111-111111111111" },
                 replies: [],
               })
             : undefined,
@@ -76,13 +76,13 @@ describe("consumer delivery", () => {
       try {
         const session = await bootConsumer("consumer-late-btw-moved", {
           dispatch: async (url) => {
-            if (!url.pathname.includes("/messages/")) return undefined;
+            if (!url.pathname.includes("/comments/")) return undefined;
             if (!moved) {
               moved = true;
               await move.fire?.();
             }
             return response({
-              message: { body: "Can this ship?", id: "11111111-1111-4111-8111-111111111111" },
+              comment: { body: "Can this ship?", id: "11111111-1111-4111-8111-111111111111" },
               replies: [],
             });
           },
