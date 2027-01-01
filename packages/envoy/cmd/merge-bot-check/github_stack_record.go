@@ -53,12 +53,18 @@ func (t githubStackTarget) besideChecks() []stackCheck {
 }
 
 // requiredRead is one read of a head's check runs that the run makes before a merge call. It
-// keeps the runs of ci and the window's check at that head.
+// keeps the runs of ci and the window's check at that head, and the head's check-suite count,
+// read just after the list: GitHub lists check runs from at most 1,000 of a commit's check
+// suites, and suites are never removed, so a count of 1,000 or fewer shows the list was whole.
 type requiredRead struct {
-	Head string     `json:"head"`
-	At   time.Time  `json:"at"`
-	Runs []checkRun `json:"runs"`
+	Head        string     `json:"head"`
+	At          time.Time  `json:"at"`
+	CheckSuites int        `json:"check_suites"`
+	Runs        []checkRun `json:"runs"`
 }
+
+// maxListedSuites is the number of a commit's check suites whose runs GitHub lists.
+const maxListedSuites = 1000
 
 // passed reports whether the read shows c passed at its head: the newest run of that name from
 // that App at the head, by id, is completed with a conclusion GitHub takes as passing a required
@@ -82,9 +88,24 @@ func (r requiredRead) passed(c stackCheck) bool {
 	return false
 }
 
-// unmet names the first of ci and the window's check that the read does not show passed, or
-// returns "" when it shows both.
+// unmet completes "the read of X's head H": it says why the read does not show ci and the
+// window's check passed, or returns "" when it shows both in a list that is whole.
 func (r requiredRead) unmet(t githubStackTarget) string {
+	switch {
+	case r.CheckSuites <= 0:
+		return "records no check-suite count, so it cannot show that the list of check runs is complete"
+	case r.CheckSuites > maxListedSuites:
+		return fmt.Sprintf("counts %d check suites, and GitHub lists check runs from at most 1,000 of them, so the read may miss the newest run", r.CheckSuites)
+	}
+	if c := r.unpassed(t); c != "" {
+		return "does not show " + c + " passed"
+	}
+	return ""
+}
+
+// unpassed names the first of ci and the window's check that the read does not show passed, or
+// returns "" when it shows both.
+func (r requiredRead) unpassed(t githubStackTarget) string {
 	for _, c := range t.besideChecks() {
 		if !r.passed(c) {
 			return c.String()
@@ -93,10 +114,10 @@ func (r requiredRead) unmet(t githubStackTarget) string {
 	return ""
 }
 
-// requiredUnmet judges the last read of head at or before by: it names the first of ci and the
-// window's check that the read does not show passed, or returns "" when it shows both. found is
-// false when no read of head was made by then. Only the last read counts, so a later read that
-// shows a check failed overrides an earlier pass, and both checks must pass in one read.
+// requiredUnmet judges the last read of head at or before by: it returns what unmet says of that
+// read, or "" when the read shows both checks passed. found is false when no read of head was made
+// by then, and unmet then names ci. Only the last read counts, so a later read that shows a check
+// failed overrides an earlier pass, and both checks must pass in one read.
 func requiredUnmet(reads []requiredRead, head string, by time.Time, t githubStackTarget) (unmet string, found bool) {
 	var last *requiredRead
 	for i := range reads {
@@ -314,10 +335,30 @@ type githubStackRecord struct {
 	Fault          string             `json:"fault,omitempty"`
 	MainRules      *[]branchRule      `json:"main_rules"`
 	MainProtection *branchProtection  `json:"main_protection"`
-	RulesetBypass  []rulesetBypass    `json:"ruleset_bypass"`
-	CodeOwners     *codeOwnersRead    `json:"code_owners,omitempty"`
-	App            *appIdentity       `json:"app"`
-	Group          *stackGroup        `json:"group"`
-	Negatives      []negativeCase     `json:"negatives"`
-	Writes         []writeRequest     `json:"writes"`
+	// MainStatusChecks is read only when main's classic protection answered 200 with no
+	// required_status_checks.
+	MainStatusChecks *statusChecksRead `json:"main_status_checks,omitempty"`
+	RulesetBypass    []rulesetBypass   `json:"ruleset_bypass"`
+	CodeOwners       *codeOwnersRead   `json:"code_owners,omitempty"`
+	App              *appIdentity      `json:"app"`
+	Group            *stackGroup       `json:"group"`
+	Negatives        []negativeCase    `json:"negatives"`
+	Writes           []writeRequest    `json:"writes"`
+}
+
+// statusChecksRead is the run's read of GET .../protection/required_status_checks on main. GitHub
+// leaves required_status_checks out of a classic protection answer when the protection requires
+// no status check, so the run reads them here to tell that from an answer that omits them.
+type statusChecksRead struct {
+	HTTPStatus int `json:"http_status"`
+	statusChecksResponse
+}
+
+type statusChecksResponse struct {
+	Message  string   `json:"message,omitempty"`
+	Contexts []string `json:"contexts" strict:"optional"`
+	Checks   []struct {
+		Context string `json:"context"`
+		AppID   *int64 `json:"app_id"`
+	} `json:"checks" strict:"optional"`
 }

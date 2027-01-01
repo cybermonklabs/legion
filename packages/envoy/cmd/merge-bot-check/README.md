@@ -49,9 +49,12 @@ go run ./cmd/merge-bot-check github-stack --repo OWNER/SCRATCH --profile cutover
 
 It takes the author's, the reviewer's and the bot's tokens from `GH_AUTHOR_TOKEN`,
 `GH_REVIEWER_TOKEN` and `GH_TOKEN`. The scratch repository's `main` must require `ci`, the bot's
-check and the window's check, each from its App. The run posts only the bot's check, so a
-workflow must post `ci` and the window must post its check there: before each merge call the run
-waits up to 10 minutes for both.
+check and the window's check, each from its App, from rulesets, and its classic branch protection
+must require no status check. The run posts only the bot's check, so a workflow must post `ci`
+and the window must post its check there: before each merge call the run waits up to 10 minutes
+for both, and stops on a head with more than 1,000 check suites, since GitHub lists check runs
+from at most 1,000. When GitHub does not merge a call, or the run stops after a post, it posts the
+bot's check failed on each head it posted on.
 
 Supply `--actions-config` to `staging`, `cause`, `untouched` and `goal` for live reads.
 In that JSON, `workflow` is the filename under `.github/workflows/`, such as `ci.yaml`.

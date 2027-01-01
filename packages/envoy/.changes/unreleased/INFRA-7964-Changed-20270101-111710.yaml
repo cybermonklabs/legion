@@ -10,7 +10,19 @@ body: |-
   for a merge call, it reads each head the call needs, in passes, until one pass shows `ci` and the
   window's check passed at every head from their Apps (completed as success, neutral or skipped),
   for up to 10 minutes, and records each read in `required_reads`. A negative case whose last read
-  of each head before its call does not show both passed is UNKNOWN.
+  of each head before its call does not show both passed is UNKNOWN. After each list of a head's
+  check runs the run reads the head's check-suite count (`check_suites`): GitHub lists check runs
+  from at most 1,000 check suites, so a head with more stops a live run, and a read with no count or
+  a count over 1,000 is UNKNOWN. A negative case passes only when GitHub's refusal gives its one
+  reason (merge commits not allowed, the configured check, or the pin); a refusal that gives
+  another reason as well is UNKNOWN. When main's classic branch protection answers 200 without
+  `required_status_checks`, the run reads `.../protection/required_status_checks` into
+  `main_status_checks`, and a protection answer whose shape contradicts itself is UNKNOWN.
+  `--moved-layer` now approves the moved head, waits for `ci` and the window's check there and posts
+  the configured check on it before the group's call at the tested head, and the record must show
+  all three and a refusal for the pin alone. When GitHub does not merge a call, or the run stops
+  after a post (a cancelled context included), the run posts the configured check failed on each
+  head it posted on, on a context of its own.
 time: 2027-01-01T11:17:10Z
 custom:
   Issue: INFRA-7964

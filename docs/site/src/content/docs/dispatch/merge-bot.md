@@ -1350,21 +1350,31 @@ retains the collected evidence, including an unsuccessful check.
   checks of the profile `cutover`, as `required-set --profile cutover` does: `ci` from
   `--ci-app-id`, `merge-bot` from App 5341240 and `merge-window` (`--window-check`) from
   `--window-app-id`, with no other required check, no `workflows` rule and no classic protection
-  that requires a status check. Other rules refuse the run before its first write, and so does a
-  CODEOWNERS GitHub applies that gives any of its files a code owner, or cannot be read: an App's
-  approval cannot be a code owner's. The run posts only `merge-bot`. Before it posts `merge-bot`
-  for a merge call, it reads the check runs of each head the call needs, in passes, until one pass
-  shows `ci` and `merge-window` passed at every head from their Apps, for up to 10 minutes, and
-  records each read. A negative case whose last read of each head before its call does not show
-  both passed is UNKNOWN, since GitHub may have refused it for one of those checks. So the scratch
-  repository needs a workflow that posts `ci` and the window serving it. It also refuses
-  before its first write unless `GH_TOKEN` reads `current_user_can_bypass` `never` on each ruleset
-  that applies `main`'s linear-history, `pull_request` or required-check rule: a bot token that may
-  bypass a ruleset merges past its rules. One of `--no-merge-method`, `--lower-unposted`,
-  `--moved-layer` and `--wrong-staging` plants that fault in a live run's group instead, and the
-  check must then fail. It refuses the production repository by name or by GitHub's id, any `--repo`
-  that GitHub answers under another name, and any write that GitHub redirects. Never use this check
-  as a read-only production query.
+  that requires a status check. When the classic protection answer leaves out
+  `required_status_checks`, the run reads them from their own endpoint, and a protection answer
+  whose shape contradicts itself is UNKNOWN. Other rules refuse the run before its first write,
+  and so does a CODEOWNERS GitHub applies that gives any of its files a code owner, or cannot be
+  read: an App's approval cannot be a code owner's. The run posts only `merge-bot`. Before it posts
+  `merge-bot` for a merge call, it reads the check runs of each head the call needs, in passes,
+  until one pass shows `ci` and `merge-window` passed at every head from their Apps, for up to 10
+  minutes, and records each read with the head's check-suite count, read after the list. GitHub
+  lists check runs from at most 1,000 check suites, so a head with more stops the run. A negative
+  case whose last read of each head before its call does not show both passed, or has no count or
+  a count over 1,000, is UNKNOWN, since GitHub may have refused it for one of those checks. A
+  negative case passes only when GitHub's refusal gives its one reason (merge commits not allowed,
+  `merge-bot`, or the pin), not another reason as well. So the scratch repository needs a workflow
+  that posts `ci` and the window serving it. It also refuses before its first write unless
+  `GH_TOKEN` reads `current_user_can_bypass` `never` on each ruleset that applies `main`'s
+  linear-history, `pull_request` or required-check rule: a bot token that may bypass a ruleset
+  merges past its rules. One of `--no-merge-method`, `--lower-unposted`, `--moved-layer` and
+  `--wrong-staging` plants that fault in a live run's group instead, and the check must then fail.
+  `--moved-layer` approves the moved head, waits for `ci` and `merge-window` there and posts
+  `merge-bot` on it before the call at the tested head, so GitHub can refuse the call only for the
+  pin. When GitHub does not merge a call, or the run stops after a post, the run posts `merge-bot`
+  failure on each head it posted on, on a context of its own, so a cancelled run leaves no success
+  standing. It refuses the production repository by name or by GitHub's id, any `--repo` that
+  GitHub answers under another name, and any write that GitHub redirects. Never use this check as a
+  read-only production query.
 - `writer` checks that every commit of `main`'s first-parent history that landed on a UTC day (by the update of `main`
   that brought it, as main's activity log records it, not by its committer date or its pull
   request's `merged_at`) is the squash commit of a layer of a journal row the bot

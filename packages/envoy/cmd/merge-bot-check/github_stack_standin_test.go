@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -320,6 +321,9 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 			cancel := s.cancel
 			s.mu.Unlock()
 			cancel()
+			// The server notices that the client closed the connection only once it has read the
+			// request body, so read it before waiting.
+			_, _ = io.Copy(io.Discard, r.Body)
 			select {
 			case <-r.Context().Done():
 			case <-time.After(10 * time.Second):
