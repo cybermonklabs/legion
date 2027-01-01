@@ -73,11 +73,11 @@ func TestANamedTokenGivesItsSessionItsProject(t *testing.T) {
 		answer.Session, answer.Projects, answer.IssuedProjects = "ses_loses", token.projects, token.issued
 		rig.Broker.Says(token.name, answer)
 		testserver.PresentWhoami(t, rig, caller, token.name)
-		testserver.WantSessionUse(t, rig.Database, "ses_loses", "", "", apitest.BrokerTestPerson, "SOLO")
+		testserver.WantSessionUse(t, rig.Database, "ses_loses", "", "", apitest.BrokerTestPerson, apitest.BrokerTestProject, "SOLO")
 		withoutList("ses_loses", token.name, token.without)
 	}
 	if err := core.ServerRecordNamedSessionForTest(rig.Served.Server, t.Context(), model.Actor{
-		Owner: new(apitest.BrokerTestPerson), Credential: &model.Credential{LostProjects: true},
+		Owner: new(apitest.BrokerTestPerson), Credential: &model.Credential{LostProjects: []string{"SOLO"}},
 	}, "ses_named"); err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestALimitedMembersSingleProjectTokenGivesItsSessionItsProject(t *testing.T
 	token := func(login string) string {
 		apitest.SeedExec(t, rig.Database, login+"'s project access", `insert into project_access (project_key, principal_kind, principal, added_by)
 			values ($1, 'person', $2, '{"kind":"user","id":"alice"}') on conflict do nothing`, apitest.BrokerTestProject, login)
-		minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
+		minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
 			"name": "agent", "projects": []string{apitest.BrokerTestProject},
 		}, login)
 		if minted.Code != http.StatusCreated {

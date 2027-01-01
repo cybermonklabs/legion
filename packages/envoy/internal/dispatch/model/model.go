@@ -122,9 +122,9 @@ func (a *ActorAct) Holds(scope string) bool {
 
 // Credential is the request's credential as optionalActor resolved it: the scopes it holds, the
 // agent it names, what a broker-issued token's project scope lets it write, and whether it may
-// only read. LostProjects is a broker token that listed projects and may reach none of them any
-// more, which one that never listed any is not. A pointer, so Actor stays comparable with ==, which
-// this package's callers and its tests rely on.
+// only read. LostProjects are the projects that a broker token listed beside Projects and may not
+// reach any more. A pointer, so Actor stays comparable with ==, which this package's callers and
+// its tests rely on.
 type Credential struct {
 	Scopes               []string
 	Session              string
@@ -143,7 +143,7 @@ type Credential struct {
 	BoxMachine           string `json:"-"`
 	KeyThumbprint        string `json:"-"`
 	Projects             []string
-	LostProjects         bool
+	LostProjects         []string
 	ResultsOnly          bool
 	CI                   *cipheroauth.Run
 	DeploysOnly          bool
@@ -155,6 +155,12 @@ type Credential struct {
 // caller that resolved to no credential at all is refused by the same test.
 func (c *Credential) Holds(scope string) bool {
 	return c != nil && slices.Contains(c.Scopes, scope)
+}
+
+// LostEveryProject reports whether the credential listed projects and may reach none of them any
+// more. One that never listed any did not.
+func (c *Credential) LostEveryProject() bool {
+	return c != nil && len(c.Projects) == 0 && len(c.LostProjects) > 0
 }
 
 // IsPerson reports whether the credential is the person themselves: it holds the person scope
@@ -1904,7 +1910,7 @@ type ReferenceLink struct {
 // reads `?to=` and `?from=` of its Ref.
 //
 // Kind is one of the node kinds a read of the graph answers - the kinds the read registry holds a
-// loader for (refs.ResolvableKinds) - and the OpenAPI document closes it over them: a kind a later
+// loader for (refs.ResolvesNodeKind) - and the OpenAPI document closes it over them: a kind a later
 // build resolves is a member that build adds, and api's TestTheGraphNodeKindEnumIsTheRegistrysKinds
 // holds the tag to the registry. A kind the registry holds a predicate for and no loader, a
 // supertag or an attribute of the block schema, is the kind of no node an answer carries, so the
