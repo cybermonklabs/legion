@@ -1018,14 +1018,8 @@ func (h *Harness) DeliverRuleset(org bool) {
 	}
 	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	for {
-		n, err := listener.WaitForNotification(wait)
-		if err != nil {
-			h.t.Fatalf("the ruleset delivery on %s woke no decision of %s: %v", e.Topic, Repo, err)
-		}
-		if n.Payload == Repo {
-			return
-		}
+	if _, err := listener.WaitForNotification(wait); err != nil {
+		h.t.Fatalf("the ruleset delivery on %s woke no decision of %s: %v", e.Topic, Repo, err)
 	}
 }
 

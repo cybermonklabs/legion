@@ -332,7 +332,7 @@ func TestReadinessSweepWakesTheRepairForAConflictResultGitHubHadNotComputed(t *t
 				t.Fatal(err)
 			}
 			got := notifiedBeforeMarker(t, ctx, r.pool, conn, MergeWindowRefreshChannel)
-			if (got != nil) != wakes || got != nil && got.Payload != "acme/widgets" {
+			if (got != nil) != wakes || got != nil && got.Payload != "" {
 				t.Fatalf("a sweep that got %s notified %+v, want a wake of the repair: %t", mergeable, got, wakes)
 			}
 		})

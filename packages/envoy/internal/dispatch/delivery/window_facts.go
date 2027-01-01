@@ -297,7 +297,7 @@ func recordWindowPullRequestEvent(ctx context.Context, db windowDB, e windowEnve
 				return false, err
 			}
 			if requested = tag.RowsAffected() > 0; requested {
-				if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, MergeWindowRefreshChannel, e.repo); err != nil {
+				if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, MergeWindowRefreshChannel); err != nil {
 					return false, err
 				}
 			}
@@ -392,7 +392,7 @@ func recordWindowReview(ctx context.Context, db windowDB, e windowEnvelope) (boo
 				return false, err
 			}
 		}
-		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, MergeWindowRefreshChannel, e.repo); err != nil {
+		if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, MergeWindowRefreshChannel); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -487,7 +487,7 @@ func markWindowBaseForcePush(ctx context.Context, tx pgx.Tx, e windowEnvelope, b
 				and h.state = 'open' and h.base_ref = m.base_ref
 		) or exists (
 			select from pull_request_window_files f where f.repo = m.repo and f.base_ref = m.base_ref
-		) then pg_notify($5, m.repo) end from marked m`,
+		) then pg_notify($5, '') end from marked m`,
 			e.repo, branch, envelopeTime(e.p["pushed_at"]), e.p[contracts.GithubPushForcedField] == "", mergewindow.MergeWindowChannel).Scan(&wrote, nil)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil

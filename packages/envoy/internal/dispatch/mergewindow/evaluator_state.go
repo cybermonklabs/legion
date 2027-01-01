@@ -330,10 +330,12 @@ func (j publicationJournal) confirmPublication(ctx context.Context, lease *pgxpo
 func (j publicationJournal) publicationReceipt(e *Evaluator, attempt, id int64) {
 	ctx, cancel := duty.LeaseCallOn(e.clock())
 	defer cancel()
-	_, err := j.exec(ctx, e.Pool, `with receipt as (
-		update merge_window_post_attempts set received_run_id=$2, observe_after=null
-		where id=$1 and unresolved/*check*/ returning repo,head_sha)
-		select pg_notify($3, repo || '/' || head_sha) from receipt`, attempt, id, j.channel())
+	statement := `update merge_window_post_attempts set received_run_id=$2, observe_after=null
+		where id=$1 and unresolved/*check*/`
+	if !j.named() {
+		statement += ` returning pg_notify('` + MergeWindowChannel + `', '')`
+	}
+	_, err := j.exec(ctx, e.Pool, statement, attempt, id)
 	if err != nil {
 		e.log().Error(j.logPrefix+" record an unconfirmed write's receipt", "attempt", attempt, "error", err)
 	}
