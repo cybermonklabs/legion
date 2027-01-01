@@ -2240,7 +2240,8 @@ function startCodexThreadRuntime(
         deliveryModes: () => ({ kind: "known", takes: CODEX_CAPABILITIES }),
         harness: codexMailHarness({
           delivery: codexDelivery,
-          takeFromQueue: (identity) => takes.takeBack(runningSession(), identity),
+          takeFromQueue: (identity, cameLate) =>
+            takes.takeBack(runningSession(), identity, cameLate),
           mayHaveSeen: (identity) => takes.mayHaveSeen(runningSession(), identity),
           isLost: (identity, signal) => takes.isLost(runningSession(), identity, signal),
         }),
