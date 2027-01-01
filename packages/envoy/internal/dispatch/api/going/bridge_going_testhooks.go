@@ -369,3 +369,5 @@ func GoingStoredAnswerForTest(text string, f GoingRunResultsFieldsForTest) (stri
 var ServerKeepUnchangedGoingUndoForTest = (*Server).keepUnchangedGoingUndo
 
 const SourceSessionForTest = sourceSession
+
+var HiddenSourcesSQLForTest = hiddenSourcesSQL
