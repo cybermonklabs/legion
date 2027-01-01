@@ -1295,6 +1295,8 @@ The four share one module, which pins their dependency versions, and one image; 
   An edit that removes a question leaves the stored author too, until the next settlement, which can put the question back together with an answered question's option that held it.
   A settlement, a close and a write that gives a question a new id take the author from the edits that the room has not stored yet, and then from the store.
   They take another author from the room's memory only for an id that the store cannot hold, because another process can have written the question anew since the room last saw it.
+  A close and such a write count only the edits that the text they read holds, because somebody can write the question anew while they wait.
+  A settlement counts later edits too, because the next settlement gives the question their text.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
   A module's part of the boot configuration, its fields and the reading of its settings, is `cmd/dispatch/boot_config_<module>.go`; `boot_config_core.go` and `boot_config_features.go` call the parts in their order.

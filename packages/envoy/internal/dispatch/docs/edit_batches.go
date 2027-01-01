@@ -387,7 +387,7 @@ func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, sta
 		renamed[ask.minted] = struct{}{}
 	}
 	state := s.lockState(room)
-	unstored := state.unstoredAskAuthors()
+	unstored := state.unstoredAskAuthors(write.point)
 	s.unlockState(room, state)
 	carried, err := carriedAskAuthors(ctx, ledger.tx, room, stamped, unstored)
 	if err != nil {

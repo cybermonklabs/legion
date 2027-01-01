@@ -432,17 +432,76 @@ func TestAQuestionUnderAReusedIDIsItsWritersWhereNoPageWasOpen(t *testing.T) {
 	}
 }
 
+func TestAQuestionUnderTheIDOfAnEarlierOneIsItsTypistsOnTheServerThatSawBoth(t *testing.T) {
+	t.Parallel()
+	carol, bob := model.Actor{Kind: "user", ID: "carol"}, model.Actor{Kind: "user", ID: "bob"}
+	const question = "Which region goes last?"
+	ask := func(id, question string) string {
+		return ":::ask{#" + id + " urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
+	}
+	for _, test := range []struct {
+		name   string
+		settle func(t *testing.T, service *Service, artifactID string)
+		edits  func(t *testing.T, minted string) []func(*pmdoc.Node) *pmdoc.Node
+	}{
+		{
+			name:   "the id that a settlement took from an opened question",
+			settle: settleCurrentGeneration,
+			edits: func(t *testing.T, _ string) []func(*pmdoc.Node) *pmdoc.Node {
+				return []func(*pmdoc.Node) *pmdoc.Node{appendBlocks(t, ask("shared", question))}
+			},
+		},
+		{
+			name: "the id that a settlement gave a question and did not open",
+			settle: func(t *testing.T, service *Service, artifactID string) {
+				commitTheStampAlone(t, service, artifactID, moveTheRoomsGeneration(service, artifactID))
+			},
+			edits: func(t *testing.T, minted string) []func(*pmdoc.Node) *pmdoc.Node {
+				return []func(*pmdoc.Node) *pmdoc.Node{removeBlockWithID(minted), appendBlocks(t, ask(minted, question))}
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "Opening.\n")
+			settleCurrentGeneration(t, service, artifactID)
+			editAsBrowserPeer(t, service, artifactID, 1, carol, appendBlocks(t, ask("shared", "Which region goes first?")))
+			editAsBrowserPeer(t, service, artifactID, 1, carol, prependParagraphWithID(t, "Carol's preface.", "shared"))
+			waitForLandedAppends(t, service, artifactID)
+			test.settle(t, service, artifactID)
+			held := slices.Sorted(maps.Keys(askBlockIDs(liveTree(t, service, artifactID))))
+			if len(held) != 1 || held[0] == "shared" {
+				t.Fatalf("after the settlement the document holds the questions %q, want carol's alone under a new id", held)
+			}
+
+			for _, edit := range test.edits(t, held[0]) {
+				editAsBrowserPeer(t, service, artifactID, 3, bob, edit)
+				waitForLandedAppends(t, service, artifactID)
+			}
+			makeAliceTheLatestEditSource(t, service, artifactID)
+			settleCurrentGeneration(t, service, artifactID)
+			if author := askAuthorByQuestion(t, service, artifactID, question); author != bob {
+				t.Errorf("bob's question has author %+v, want bob", author)
+			}
+		})
+	}
+}
+
 func TestTheSourcesOfAQuestionsAuthorPutWhatIsNotStoredYetBeforeTheStore(t *testing.T) {
 	t.Parallel()
 	actor := func(id string) model.Actor { return model.Actor{Kind: "user", ID: id} }
+	read := roomPoint{cursor: &roomCursor{}, seq: 32}
 	state := &roomState{
-		askAuthors: map[string]model.Actor{"stored": actor("earlier"), "typed": actor("earlier"), "un\x00storable": actor("remembered")},
+		askAuthors: map[string]model.Actor{"un\x00storable": actor("remembered")},
 		inflight: map[uint64]*inflightCredit{
-			12: {seq: 12, askAuthors: map[string]model.Actor{"typed": actor("last")}},
-			11: {seq: 11, askAuthors: map[string]model.Actor{"typed": actor("first")}},
+			13: {seq: 13, at: roomPoint{cursor: read.cursor, seq: 33}, askAuthors: map[string]model.Actor{"typed": actor("later")}},
+			12: {seq: 12, at: roomPoint{cursor: read.cursor, seq: 32}, askAuthors: map[string]model.Actor{"typed": actor("last")}},
+			11: {seq: 11, at: roomPoint{cursor: read.cursor, seq: 31}, askAuthors: map[string]model.Actor{"typed": actor("first")}},
 		},
 	}
-	sources := state.askSources()
+	sources := state.askSources(read, nil)
 	sources.recorded = map[string]model.Actor{"stored": actor("newest"), "typed": actor("earlier")}
 	for id, want := range map[string]string{"stored": "newest", "typed": "last", "un\x00storable": "remembered"} {
 		if author, named := sources.author(id, SettlementActor); !named || author != actor(want) {
@@ -535,30 +594,66 @@ func TestAnEditThatDoesNotWriteAQuestionAnewKeepsItsStoredAuthor(t *testing.T) {
 
 func TestADecisionThatAWriteRenamesIsDecidedByItsAuthorInTheVersionOfThatWrite(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
-	alice, bob := model.Actor{Kind: "user", ID: "alice-on-task-b"}, model.Actor{Kind: "user", ID: "bob-on-task-a"}
+	alice, bob, carol := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "bob"}, model.Actor{Kind: "user", ID: "carol"}
 	agent := model.Actor{Kind: "session", ID: "session-agent-writer"}
-	editAsBrowserPeer(t, pair.taskA, pair.artifactID, 1, bob, appendBlocks(t, ":::decision{#shared}\nShip it.\n:::\n"))
-	waitForLandedAppends(t, pair.taskA, pair.artifactID)
-	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 2, alice, prependParagraphWithID(t, "Alice's preface.", "shared"))
-	waitForLandedAppends(t, pair.taskB, pair.artifactID)
-	if err := joinedWrite(pair.taskA, func(ctx context.Context) error {
-		if _, err := pair.taskA.ApplyOps(ctx, pair.artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: "The agent's line.\n"}}, agent, nil); err != nil {
-			return err
-		}
-		_, err := pair.taskA.NamedVersion(ctx, pair.artifactID, "The launch", agent)
-		return err
-	}); err != nil {
-		t.Fatalf("the agent's edit and its version: %v", err)
-	}
-	var deciders []string
-	if err := pair.database.Pool.QueryRow(t.Context(), `
-		select coalesce(array_agg(to_id order by block_id), '{}') from block_refs where artifact_id = $1::uuid and kind = $2
-	`, pair.artifactID, graphstore.TupleDecidedBy).Scan(&deciders); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(deciders, []string{bob.ID}) {
-		t.Errorf("the version of the write that renames the decision stores the deciders %v, want bob alone", deciders)
+	const decision = ":::decision{#shared}\nShip it.\n:::\n"
+	for _, test := range []struct {
+		name    string
+		preface func(processPair) *Service
+		before  func(t *testing.T, ctx context.Context, service *Service, artifactID string) error
+	}{
+		{
+			name:    "the write loads the document",
+			preface: func(pair processPair) *Service { return pair.taskB },
+			before:  func(*testing.T, context.Context, *Service, string) error { return nil },
+		},
+		{
+			name:    "a person decides anew under the id after the write copied the room",
+			preface: func(pair processPair) *Service { return pair.taskA },
+			before: func(t *testing.T, ctx context.Context, service *Service, artifactID string) error {
+				if err := service.ProjectMark(ctx, artifactID, "margin-note", MarkRecord{
+					Kind: "comment", By: MarkAuthorOf(agent), CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), Text: "A note.",
+				}, agent); err != nil {
+					return err
+				}
+				if joinedLiveWrite(ctx, artifactID).cold {
+					t.Error("the write loaded the document, so nothing here is tested")
+				}
+				editAsConnectedPeer(t, service, artifactID, 3, carol, removeBlockWithID("shared"))
+				editAsConnectedPeer(t, service, artifactID, 3, carol, appendBlocks(t, decision))
+				return nil
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			pair := newProcessPair(t)
+			editAsBrowserPeer(t, pair.taskA, pair.artifactID, 1, bob, appendBlocks(t, decision))
+			waitForLandedAppends(t, pair.taskA, pair.artifactID)
+			editAsBrowserPeer(t, test.preface(pair), pair.artifactID, 2, alice, prependParagraphWithID(t, "Alice's preface.", "shared"))
+			waitForLandedAppends(t, test.preface(pair), pair.artifactID)
+			if err := joinedWrite(pair.taskA, func(ctx context.Context) error {
+				if err := test.before(t, ctx, pair.taskA, pair.artifactID); err != nil {
+					return err
+				}
+				if _, err := pair.taskA.ApplyOps(ctx, pair.artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: "The agent's line.\n"}}, agent, nil); err != nil {
+					return err
+				}
+				_, err := pair.taskA.NamedVersion(ctx, pair.artifactID, "The launch", agent)
+				return err
+			}); err != nil {
+				t.Fatalf("the agent's edit and its version: %v", err)
+			}
+			var deciders []string
+			if err := pair.database.Pool.QueryRow(t.Context(), `
+				select coalesce(array_agg(to_id order by block_id), '{}') from block_refs where artifact_id = $1::uuid and kind = $2
+			`, pair.artifactID, graphstore.TupleDecidedBy).Scan(&deciders); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(deciders, []string{bob.ID}) {
+				t.Errorf("the version of the write that renames the decision stores the deciders %v, want bob alone", deciders)
+			}
+		})
 	}
 }
 

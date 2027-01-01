@@ -533,9 +533,6 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		state.askBlocks = nil
 	} else {
 		state.observeAskBlocks(loaded.askBlocks, nil)
-		if state.liveWriter == nil {
-			state.pendingAskAuthors = nil
-		}
 	}
 	if state.failed == nil && owed && !settlementLoads {
 		s.scheduleSettleLocked(room, state)
@@ -722,7 +719,7 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	attributed := s.observeAskBlocksForUpdate(room, asks, logged.Origin)
 	class.durable = true
 	if contentChanged {
-		class.credit = s.creditContentChange(room, logged.Origin, &instance.hold, attributed)
+		class.credit = s.creditContentChange(room, logged.Origin, &instance.hold, roomPoint{cursor: &instance.cursor, seq: seq}, attributed)
 	} else {
 		class.roomCredit = s.unchangedCredit(room, logged.Origin, &instance.hold)
 	}
@@ -786,14 +783,14 @@ func (s *Service) originCreditsNoOne(origin any) bool {
 	return service
 }
 
-func (s *Service) creditContentChange(room string, origin any, hold *roomHold, askAuthors map[string]model.Actor) *UpdateCredit {
+func (s *Service) creditContentChange(room string, origin any, hold *roomHold, at roomPoint, askAuthors map[string]model.Actor) *UpdateCredit {
 	if s.originCreditsNoOne(origin) {
 		return nil
 	}
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
 	record := connectedCreditLocked(state)
-	record.seq, record.askAuthors = state.creditSeq.Add(1), askAuthors
+	record.seq, record.at, record.askAuthors = state.creditSeq.Add(1), at, askAuthors
 	state.inflight[record.seq] = record
 	return &UpdateCredit{service: s, room: room, state: state, record: record, hold: hold}
 }

@@ -285,7 +285,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 		return err
 	}
 	write.state.mu.Lock()
-	credit.askSources = write.state.askSources()
+	credit.askSources = write.state.askSources(write.point, stamp.renamed)
 	if write.cold {
 		credit.askSources.observed = nil
 	}
@@ -296,7 +296,6 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	if err := recordStampedAskAuthors(ctx, tx, room, stamp.renamed, st.credit.askSources.authors); err != nil {
 		return err
 	}
-	st.credit.askSources = stagedCloseAskSources(st.credit.askSources, stamp.renamed)
 	st.reconciliation, err = s.reconcileIssueCloseBlocks(ctx, tx, room, owner, st.reconciled, st.latest, st.credit)
 	if err != nil {
 		return err
@@ -349,37 +348,9 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	return nil
 }
 
-func stagedCloseAskSources(sources askBlockSources, renamed []stampedAsk) askBlockSources {
-	for _, ask := range renamed {
-		if sources.observed != nil {
-			sources.observed[ask.minted] = struct{}{}
-			if !ask.copied {
-				delete(sources.observed, ask.previous)
-			}
-		}
-		if actor, found := sources.authors[ask.previous]; found && !ask.copied {
-			sources.authors[ask.minted] = actor
-		} else {
-			delete(sources.authors, ask.minted)
-		}
-	}
-	return sources
-}
-
 func (prepared *preparedClose) consumeLocked() {
-	st := prepared.settlement
-	state := st.state
-	state.recordStampedAskBlocks(prepared.renamed)
-	for _, block := range st.reconciliation.indexedAskBlocks {
-		delete(state.askAuthors, block)
-		delete(state.pendingAskAuthors, block)
-		for _, rename := range prepared.renamed {
-			if rename.minted == block && !rename.copied {
-				delete(state.askAuthors, rename.previous)
-				delete(state.pendingAskAuthors, rename.previous)
-			}
-		}
-	}
+	state := prepared.settlement.state
+	renameAskBlocks(state.askBlocks, prepared.renamed)
 	if state.roomGeneration == prepared.generation {
 		state.settleFailures = 0
 	}

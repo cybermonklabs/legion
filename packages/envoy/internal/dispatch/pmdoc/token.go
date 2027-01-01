@@ -461,6 +461,14 @@ func appendTokenText(dst []byte, s string) []byte {
 }
 
 func appendTokenFloat(dst []byte, f float64) []byte {
+	// Node.Equal takes 0 and -0 as one value, so their tokens are one too.
+	if f == 0 {
+		return append(dst, '0')
+	}
+	return appendJSONFloat(dst, f)
+}
+
+func appendJSONFloat(dst []byte, f float64) []byte {
 	if nonfiniteAttrNumber(f) {
 		return append(dst, "null"...)
 	}

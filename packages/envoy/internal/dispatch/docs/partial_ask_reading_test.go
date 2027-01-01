@@ -137,22 +137,23 @@ func TestAQuestionKeepsItsTypistWhileItsBlockCannotBeReadAlone(t *testing.T) {
 func TestAPartialReadingAddsToTheKnownQuestions(t *testing.T) {
 	t.Parallel()
 	bob, alice := model.Actor{Kind: "user", ID: "bob"}, model.Actor{Kind: "user", ID: "alice"}
-	read := map[string]struct{}{"typed": {}}
+	const missed, typed = "missed\x00", "typed\x00"
+	read := map[string]struct{}{typed: {}}
 
 	unread := &roomState{}
 	if attributed := unread.observeMoreAskBlocks(read, &bob); attributed != nil || unread.askBlocks != nil || unread.askAuthors != nil {
 		t.Errorf("a room that never read its questions attributes %v and knows %v by %v, want none", attributed, unread.askBlocks, unread.askAuthors)
 	}
 
-	known := &roomState{askBlocks: map[string]struct{}{"missed": {}}, askAuthors: map[string]model.Actor{"missed": alice}}
+	known := &roomState{askBlocks: map[string]struct{}{missed: {}}, askAuthors: map[string]model.Actor{missed: alice}}
 	attributed := known.observeMoreAskBlocks(read, &bob)
-	if want := map[string]model.Actor{"typed": bob}; !maps.Equal(attributed, want) {
+	if want := map[string]model.Actor{typed: bob}; !maps.Equal(attributed, want) {
 		t.Errorf("the reading attributes %v, want %v", attributed, want)
 	}
-	if want := map[string]struct{}{"missed": {}, "typed": {}}; !maps.Equal(known.askBlocks, want) {
+	if want := map[string]struct{}{missed: {}, typed: {}}; !maps.Equal(known.askBlocks, want) {
 		t.Errorf("the room knows %v, want %v", known.askBlocks, want)
 	}
-	if want := map[string]model.Actor{"missed": alice, "typed": bob}; !maps.Equal(known.askAuthors, want) {
+	if want := map[string]model.Actor{missed: alice, typed: bob}; !maps.Equal(known.askAuthors, want) {
 		t.Errorf("the room holds the authors %v, want %v", known.askAuthors, want)
 	}
 }
