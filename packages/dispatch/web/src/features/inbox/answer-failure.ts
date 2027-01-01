@@ -1,11 +1,23 @@
-import { ApiError, apiErrorMessage, type WriteMethod } from "../../api/client";
-import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
-import { stoppedNote } from "../writes/useKeyedWrite";
+import {
+  ApiError,
+  apiErrorCodeIn,
+  apiErrorMessage,
+  isCapExceeded,
+  isSpecFormRefusal,
+  type WriteMethod,
+} from "../../api/client";
+import { ASK_APPROVAL_WORDS, ASK_FORM_WORDS } from "../ask-body/ask-body-words";
+import {
+  endedWithoutVerdict,
+  stoppedNote,
+  type WriteFailure,
+  writeFailure,
+} from "../writes/keyed-write";
+import { type KeptEnding, keptNote } from "../writes/useKeyedWrite";
 
-export interface AskAnswerFailure {
-  message: string;
-  retryable: boolean;
-}
+const HELD_BY_THE_CARD: ReadonlySet<string> = new Set(["ASK_RESOLVED"]);
+
+export const QUESTION_CHANGED = "Your answer was not saved, because the question changed.";
 
 function cardFormNextStep(send: string): string {
   return `To send these findings to the author, choose ${send}.`;
@@ -16,63 +28,79 @@ export function withRefusalReason(reason: string, note: string): string {
   return note.trim() === "" ? reason : `${reason}\n\n${note}`;
 }
 
-export function answerFailure(
-  answer: {
-    readonly error: Error;
-    readonly method: WriteMethod | undefined;
-  },
-  findingsSend: string = ASK_FORM_WORDS.answer
-): AskAnswerFailure {
-  const stopped = stoppedNote(answer, "your answer", "saved");
-  if (stopped !== undefined) {
-    return { message: stopped, retryable: true };
+function cardReason(error: Error): string | undefined {
+  if (!(error instanceof ApiError)) return undefined;
+  const doubted = endedWithoutVerdict(error);
+  const tried = doubted ? "the last try" : "your answer";
+  switch (error.code) {
+    case "ASK_ANSWER_CHANGED":
+      return "The answer changed since you opened it; here is the current one.";
+    case "NOT_ANSWERER":
+      return "Only the person who answered can change this answer.";
+    case "ASK_APPROVAL_REVIEW":
+      return "An approval is a review; record a new review on the document.";
+    case "ASK_CLOSED":
+      return `This ask was already answered, so ${tried} was not saved.`;
+    case "ASK_RESOLVED":
+      return `This ask was closed, so ${tried} was not saved.`;
+    case "ASK_EDITED":
+      return doubted
+        ? "The last try was not saved, because the question changed."
+        : QUESTION_CHANGED;
+    default:
+      return undefined;
   }
-  const { error } = answer;
-  if (error instanceof ApiError) {
-    switch (error.code) {
-      case "ASK_ANSWER_CHANGED":
-        return {
-          message: "The answer changed since you opened it; here is the current one.",
-          retryable: false,
-        };
-      case "NOT_ANSWERER":
-        return {
-          message: "Only the person who answered can change this answer.",
-          retryable: false,
-        };
-      case "ASK_APPROVAL_REVIEW":
-        return {
-          message: "An approval is a review; record a new review on the document.",
-          retryable: false,
-        };
-      case "ASK_CLOSED":
-        return {
-          message: "This ask was already answered, so your answer was not saved.",
-          retryable: false,
-        };
-      case "ASK_RESOLVED":
-        return { message: "This ask was closed, so your answer was not saved.", retryable: false };
-      case "ASK_EDITED":
-        return {
-          message: "Your answer was not saved, because the question changed.",
-          retryable: false,
-        };
-      case "CAP_EXCEEDED":
-        return {
-          message: apiErrorMessage(
-            error,
-            "Your answer was not saved, because its document would be too large to load."
-          ),
-          retryable: false,
-        };
-      case "SPEC_FORM":
-        return {
-          message: `${error.refusal}\n${cardFormNextStep(findingsSend)}`,
-          retryable: false,
-        };
-    }
+}
+
+function dispatchReason(
+  error: Error,
+  asksChanges: boolean,
+  findingsSend: string
+): string | undefined {
+  if (isSpecFormRefusal(error)) {
+    if (error.refusal === undefined) return error.message;
+    return asksChanges ? `${error.refusal}\n${cardFormNextStep(findingsSend)}` : error.refusal;
   }
-  return { message: apiErrorMessage(error, "Could not save your answer."), retryable: true };
+  if (!isCapExceeded(error)) return undefined;
+  const tried = endedWithoutVerdict(error) ? "The last try" : "Your answer";
+  return apiErrorMessage(
+    error,
+    `${tried} was not saved, because its document would be too large to load.`
+  );
+}
+
+export function approvalFindingsFailure(error: Error, findingsSend: string): WriteFailure {
+  const { approval, approval_done } = ASK_APPROVAL_WORDS;
+  const reason = dispatchReason(error, true, findingsSend) ?? error.message;
+  return writeFailure({ error, method: undefined }, approval, approval_done, reason, reason);
+}
+
+export function answerFailure(answer: {
+  readonly asksChanges?: boolean;
+  readonly closed?: boolean;
+  readonly error: Error;
+  readonly method: WriteMethod | undefined;
+}): WriteFailure {
+  const closed = answer.closed === true && endedWithoutVerdict(answer.error);
+  const failure = writeFailure(
+    answer,
+    "your answer",
+    "saved",
+    apiErrorMessage(answer.error, "Could not save your answer."),
+    cardReason(answer.error) ??
+      dispatchReason(answer.error, answer.asksChanges ?? true, ASK_FORM_WORDS.answer) ??
+      (closed ? ASK_FORM_WORDS.stopped.closed : undefined)
+  );
+  return apiErrorCodeIn(answer.error, HELD_BY_THE_CARD)
+    ? { ...failure, retryable: false }
+    : failure;
+}
+
+export function keptAnswerNote(kept: KeptEnding, closed = false): string {
+  const { method, refusal } = kept;
+  return (closed && endedWithoutVerdict(refusal)) || cardReason(refusal) !== undefined
+    ? answerFailure({ closed, error: refusal, method }).message
+    : keptNote(kept, ASK_FORM_WORDS.stopped.answer, ASK_FORM_WORDS.stopped.answer_done);
 }
 
 export function clarificationFailure(clarification: {

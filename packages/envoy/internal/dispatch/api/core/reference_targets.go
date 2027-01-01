@@ -1,285 +1,12 @@
 package core
 
 import (
-	"context"
-
-	"errors"
-
-	"maps"
-
-	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-const ReferenceTargetsMax = contracts.ReferenceTargetsMax
-
-func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, raw []string, trees *texttrees.Reader) ([]displaymodel.ReferenceTarget, error) {
-	ctx = refs.WithResultNodes(ctx)
-	if len(raw) == 0 {
-		return nil, Errorf(apicode.InvalidReference, "ref is required, once per reference to resolve")
-	}
-	if len(raw) > ReferenceTargetsMax {
-		return nil, apiform.CountExceeded(apicode.CapExceeded, "ref", len(raw), ReferenceTargetsMax)
-	}
-	parsed := make([]text.Ref, len(raw))
-	for index, value := range raw {
-		ref, err := ParseRequestRef(strings.TrimSpace(value), s.Deps.Origins)
-		if err != nil {
-			return nil, err
-		}
-		parsed[index] = ref
-	}
-	ctx = WithRequestViewer(ctx, caller)
-	viewer, err := s.RequestViewer(ctx)
-	if err != nil {
-		return nil, err
-	}
-	who.Viewer = &viewer
-	ambiguous, err := s.wholeReferences(ctx, who, parsed)
-	if err != nil {
-		return nil, err
-	}
-	answers := make([]displaymodel.ReferenceTarget, len(raw))
-	named := make([]refs.Target, len(raw))
-	pieces := make([]bool, len(raw))
-	for index, ref := range parsed {
-		answers[index] = displaymodel.ReferenceTarget{Ref: raw[index], Kind: ref.Kind, Gone: true}
-		if ambiguous != nil && ambiguous[index] {
-			answers[index].Ambiguous = true
-			continue
-		}
-		target, _ := refs.TargetOf(ref)
-		named[index] = target
-	}
-	names, err := refs.TargetNames(ctx, s.Deps.Store.Pool, who, named, s.Deps.Origins)
-	if err != nil {
-		return nil, err
-	}
-	var unresolved []refs.DocumentBlockAddress
-	var unresolvedAnswers []int
-	for index, target := range named {
-		ref := parsed[index]
-		if target.Kind == "block" && ref.Item == "" && ref.Pin != 0 {
-			if err := s.namePinnedDocumentBlock(ctx, who, target, ref, &answers[index], trees); err != nil {
-				return nil, err
-			}
-		}
-		if name, found := names[target]; found {
-			answer := &answers[index]
-			answer.Name, answer.Status, answer.Gone = name.Name, name.Status, name.Gone
-			answer.EditedAt, answer.DeletedAt, answer.DeletedBy = name.EditedAt, name.DeletedAt, name.DeletedBy
-			answer.Author, answer.AskPart, answer.DocumentName = name.Author, name.AskPart, name.DocumentName
-			pieces[index] = name.Piece
-			continue
-		}
-		if target.Kind == "block" {
-			document, block, _ := strings.Cut(target.ID, "#")
-			unresolved = append(unresolved, refs.DocumentBlockAddress{Document: document, Block: block, Pin: parsed[index].Pin})
-			unresolvedAnswers = append(unresolvedAnswers, index)
-		}
-	}
-	deleted, err := refs.DeletedDocumentBlockNames(ctx, s.Deps.Store.Pool, who, unresolved)
-	if err != nil {
-		return nil, err
-	}
-	for index, mark := range deleted {
-		answer := &answers[unresolvedAnswers[index]]
-		answer.Gone, answer.DeletedAt, answer.DeletedBy = false, mark.DeletedAt, mark.DeletedBy
-		answer.Pin = nil
-	}
-	if err := s.blockTrees(ctx, who, answers, named, trees); err != nil {
-		return nil, err
-	}
-	referenceTargetNameTrees(answers, pieces, trees != nil)
-	return answers, nil
-}
-
-func (s *Server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, target refs.Target, ref text.Ref, answer *displaymodel.ReferenceTarget, trees *texttrees.Reader) error {
-	node, err := s.BlockReferenceNode(ctx, who, refs.Query{ID: target.ID}, ref)
-	if err != nil {
-		var deleted *ArtifactDeletedRefusal
-		var refusal *apicode.Refused
-		if errors.As(err, &deleted) || (errors.As(err, &refusal) && refusal.Code == apicode.NotFound) {
-			return nil
-		}
-		return err
-	}
-	answer.Pin = &displaymodel.ReferenceTargetPin{Text: node.Pin.Text}
-	if trees == nil {
-		return nil
-	}
-	node.Text = ""
-	prefixes, err := s.ReadGraphPrefixes(ctx, node, true)
-	if err != nil {
-		return err
-	}
-	footnotes, err := s.ReadGraphFootnotes(ctx, node, nil, true, &prefixes)
-	if err != nil {
-		return err
-	}
-	RegisterGraphText(trees, node, "", &answer.Pin.TextTree, WithoutPrefix(node.Pin.Text, prefixes.pin), footnotes.pin)
-	return nil
-}
-
-var nameTreeKinds = []string{
-	graphstore.KindAsk, graphstore.KindComment, graphstore.KindMessage, refs.ResultNodeKind,
-	graphstore.KindInteraction, graphstore.KindLens, graphstore.KindRisk, graphstore.KindConstraint, graphstore.KindLensKind,
-}
-
-func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, pieces []bool, trees bool) {
-	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
-		for index := range answers {
-			if answer := &answers[index]; !answer.Gone && slices.Contains(nameTreeKinds, answer.Kind) {
-				reader.FirstLineIn(texttrees.ModeOfKind(answer.Kind), &answer.NameTree, answer.Name, pieces[index])
-			}
-		}
-	})
-}
-
-func (s *Server) wholeReferences(ctx context.Context, who model.Actor, references []text.Ref) (ambiguous []bool, err error) {
-	short := make([]refs.ShortID, len(references))
-	var asked []refs.ShortID
-	for index, ref := range references {
-		block := ref.Kind == "block" && ref.Item == ""
-		kind, scope, written, ok := refs.PrefixScope(mentions.Prefix{Ref: ref, Block: block})
-		if ok && mentions.IsIDPrefix(written) {
-			short[index] = refs.ShortID{Kind: kind, Scope: scope, Prefix: written}
-			asked = append(asked, short[index])
-		}
-	}
-	if len(asked) == 0 {
-		return nil, nil
-	}
-	projects, err := s.RequestViewer(ctx)
-	if err != nil {
-		return nil, err
-	}
-	whole, many, err := refs.ResolvePrefixes(ctx, s.Deps.Store.Pool, &who, projects, asked)
-	if err != nil {
-		return nil, err
-	}
-	for index, id := range short {
-		if many[id] {
-			if ambiguous == nil {
-				ambiguous = make([]bool, len(references))
-			}
-			ambiguous[index] = true
-			continue
-		}
-		named, found := whole[id]
-		if !found {
-			continue
-		}
-		if ref := &references[index]; ref.Kind == "block" && ref.Item == "" {
-			ref.Block = named
-		} else {
-			ref.ID = named
-		}
-	}
-	return ambiguous, nil
-}
-
-func (s *Server) blockTrees(ctx context.Context, who model.Actor, answers []displaymodel.ReferenceTarget, named []refs.Target, trees *texttrees.Reader) error {
-	if trees == nil {
-		return nil
-	}
-	var blocks []refs.Target
-	seen := map[refs.Target]struct{}{}
-	for index, target := range named {
-		if answers[index].Kind != "block" || answers[index].Gone || answers[index].DeletedAt != nil {
-			continue
-		}
-		if _, duplicate := seen[target]; !duplicate {
-			seen[target] = struct{}{}
-			blocks = append(blocks, target)
-		}
-	}
-	if len(blocks) == 0 {
-		return nil
-	}
-	texts, documents, err := refs.BlockTexts(ctx, s.Deps.Store.Pool, who, blocks)
-	if err != nil {
-		return err
-	}
-	var placing []refs.DocumentBlock
-	var targets []refs.Target
-	var wholes []string
-	for _, target := range blocks {
-		block, ofDocument := documents[target]
-		if !ofDocument {
-			continue
-		}
-		placing, targets, wholes = append(placing, block), append(targets, target), append(wholes, texts[target])
-	}
-	placements, err := s.DocumentBlockPlacements(ctx, placing, wholes)
-	if err != nil {
-		return err
-	}
-	prefixes := make(map[refs.Target]string, len(placements))
-	var drawn map[refs.Target]DrawnText
-	for at, target := range targets {
-		placement, whole := placements[at], wholes[at]
-		prefixes[target] = placement.Prefix
-		if placement.Ambiguous || placement.Unplaced || strings.Contains(whole, "[^") {
-			if drawn == nil {
-				drawn = map[refs.Target]DrawnText{}
-			}
-			drawn[target] = DrawnText{Block: placing[at], Text: whole, Ambiguous: placement.Ambiguous, Unplaced: placement.Unplaced}
-		}
-	}
-	var budget FootnoteDocuments
-	called, placed, err := CalledFootnotes(ctx, s, blocks, drawn, 0, &budget)
-	if err != nil {
-		return err
-	}
-	budget.WarnUnread("GET /api/v1/reference-targets or /api/v2/reference-targets")
-	maps.Copy(prefixes, placed)
-	contents := make(map[refs.Target]string, len(texts))
-	for target, whole := range texts {
-		if target.Kind == graphstore.KindLensBlock {
-			contents[target] = whole
-			continue
-		}
-		contents[target] = blockTextContent(whole, target.Kind == "block", prefixes[target])
-	}
-	for index, target := range named {
-		if answers[index].Kind == "block" && !answers[index].Gone && answers[index].DeletedAt == nil {
-			source := called[target]
-			source.Piece = blockTextIsAPiece(target)
-			RegisterBlockTree(trees, blockTextMode(target), &answers[index].TextTree, contents[target], source)
-		}
-	}
-	return nil
-}
-
-func blockTextMode(target refs.Target) pmdoc.DisplayMode {
-	if item, _, _, ok := refs.ParseItemBlockNode(target.ID); ok {
-		return texttrees.ModeOfKind(string(item))
-	}
-	return pmdoc.DisplayLatest
-}
-
-func blockTextIsAPiece(target refs.Target) bool {
-	if target.Kind == "block" {
-		return true
-	}
-	item, _, _, ok := refs.ParseItemBlockNode(target.ID)
-	return ok && refs.ItemBodyBlock(item)
-}
-
-func blockTextContent(whole string, document bool, prefix string) string {
+func BlockTextContent(whole string, document bool, prefix string) string {
 	whole = WithoutPrefix(whole, prefix)
 	opening, rest, _ := strings.Cut(whole, "\n")
 	columns := 0
@@ -319,10 +46,10 @@ func columnsOff(lines string, columns int) string {
 	written.Grow(len(lines))
 	for line := range strings.Lines(lines) {
 		at, column := BlankRun(line, 0, 0)
-		writeSpaces(&written, column-columns)
+		WriteSpaces(&written, column-columns)
 		quote := column-columns <= 3
 		for {
-			marker := containerMarker(line[at:])
+			marker := ContainerMarker(line[at:])
 			if marker == 0 {
 				break
 			}
@@ -334,7 +61,7 @@ func columnsOff(lines string, columns int) string {
 				break
 			}
 			quote = quote && reached-column <= 4
-			writeSpaces(&written, reached-column)
+			WriteSpaces(&written, reached-column)
 			at, column = end, reached
 		}
 		written.WriteString(line[at:])
@@ -353,13 +80,13 @@ func BlankRun(line string, at, column int) (end, reached int) {
 	return at, column
 }
 
-func writeSpaces(written *strings.Builder, count int) {
+func WriteSpaces(written *strings.Builder, count int) {
 	for ; count > 0; count-- {
 		written.WriteByte(' ')
 	}
 }
 
-func containerMarker(rest string) int {
+func ContainerMarker(rest string) int {
 	if rest == "" {
 		return 0
 	}

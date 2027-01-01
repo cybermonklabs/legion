@@ -37,7 +37,7 @@ func TestSocketAnswersEachExampleRequest(t *testing.T) {
 		default:
 		}
 	}
-	go func() { ended <- agentrun.Run(ctx, r.settings, r.program(), r.host, r.daemon) }()
+	go func() { ended <- agentrun.Run(ctx, r.settings, r.program(), r.host, r.daemon, r.daemon) }()
 	defer func() {
 		stop()
 		if err := <-ended; err != nil {

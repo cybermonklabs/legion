@@ -186,9 +186,6 @@ var claimChangesParts = []casePart[*claimChanges]{
 
 var claimChangesLeft partsLeft[*claimChanges]
 
-// runClaimChanges runs the part of claimChangesParts the test names (runCasePart). The case reads
-// and writes ClickHouse alone, over HTTP, so a part that goes on from the store the part before it
-// left needs no connection or reader of that part.
 func runClaimChanges(t *testing.T) {
 	t.Helper()
 	runCasePart(t, &claimChangesLeft, claimChangesParts, func(t *testing.T) *claimChanges { return &claimChanges{t: t} },
@@ -342,20 +339,16 @@ func readUnder(t *testing.T, store *telemetrytest.Store, login telemetry.Login, 
 	if err != nil && !errors.As(err, &refused) {
 		t.Fatalf("%s as %s: %v", query, login.User, err)
 	}
-	if err != nil {
-		// A refusal is what its caller checks (its code, such as the memory limit's 241); its peak
-		// is only logged, and the server can log a refused query with no peak (ExceptionBeforeStart,
-		// or a hard limit that refuses the allocation before it counts).
+	flushedLogQuery := func(columns string) string {
 		store.FlushLogs(t)
-		return count(t, store, "SELECT max(memory_usage) FROM system.query_log WHERE log_comment = '"+comment+"' AND type != 'QueryStart'"), err
+		return "SELECT " + columns + " FROM system.query_log WHERE log_comment = '" + comment + "' AND type != 'QueryStart'"
 	}
-	// The server can answer a query before it logs the query's end, and the peak of no logged row
-	// reads 0: a bound or a control on the peak of an answered read would pass on nothing. So read
-	// the log until it holds the query's end, and take a peak of 0 as no measurement either.
+	if err != nil {
+		return count(t, store, flushedLogQuery("max(memory_usage)")), err
+	}
 	logged := ""
 	testwait.Eventually(t, "the end of the query "+comment+" in system.query_log", func() bool {
-		store.FlushLogs(t)
-		logged = store.Query(t, telemetrytest.Admin, "SELECT count(), max(memory_usage) FROM system.query_log WHERE log_comment = '"+comment+"' AND type != 'QueryStart'")
+		logged = store.Query(t, telemetrytest.Admin, flushedLogQuery("count(), max(memory_usage)"))
 		return !strings.HasPrefix(logged, "0\t")
 	})
 	_, peak, _ := strings.Cut(logged, "\t")

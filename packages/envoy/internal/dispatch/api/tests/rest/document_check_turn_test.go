@@ -8,7 +8,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -26,7 +27,7 @@ func openHungDocument(t *testing.T, spec string) (*turnProcess, model.Issue) {
 	stand := modeltest.New(t, modeltest.Rule{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t)}})
 	process := newTurnProcessOf(t, storetest.Open(t), "turn-one", turnPoolSize, testserver.TestServerOptions{
 		DocumentClock: clocktest.Held(), Rooms: roombus.None(),
-		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	turnProject(t, process.handler, "TEST")
 	return process, turnIssue(t, process.handler, "TEST", "Checked", spec)

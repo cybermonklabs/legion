@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -147,7 +148,7 @@ func seedLegacyParentTermReview(t *testing.T, tree testserver.SpecFormTree, chil
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if current, err := core.LockIssueOwnersForTest(ctx, tx, child.Key, parent); err != nil || current == nil || *current != parent {
+	if current, err := issuekit.LockIssueOwnersForTest(ctx, tx, child.Key, parent); err != nil || current == nil || *current != parent {
 		t.Fatalf("lock child %s with parent %s: parent=%v err=%v", child.Key, parent, current, err)
 	}
 	artifact, err := core.LoadArtifactRowByIDForTest(ctx, tx, child.PrimaryArtifactID)

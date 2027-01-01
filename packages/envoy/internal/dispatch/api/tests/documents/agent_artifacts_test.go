@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -192,8 +193,8 @@ func TestAnAgentsConversationRefusesADocumentAndAnInvalidSessionID(t *testing.T)
 		"markdown file": apitest.MultipartRequest(t, handler, base, map[string]string{"name": "notes.md"}, "notes.md", "text/markdown", []byte("# Notes"), "alice"),
 	} {
 		refusal := apitest.DecodeBody[struct{ Code, Error string }](t, response)
-		if response.Code != http.StatusBadRequest || refusal.Code != "ARTIFACT_INPUT" || refusal.Error != core.AgentOwnsFilesOnlyForTest {
-			t.Errorf("%s: %d %s %q, want 400 ARTIFACT_INPUT %q", name, response.Code, refusal.Code, refusal.Error, core.AgentOwnsFilesOnlyForTest)
+		if response.Code != http.StatusBadRequest || refusal.Code != "ARTIFACT_INPUT" || refusal.Error != documents.AgentOwnsFilesOnlyForTest {
+			t.Errorf("%s: %d %s %q, want 400 ARTIFACT_INPUT %q", name, response.Code, refusal.Code, refusal.Error, documents.AgentOwnsFilesOnlyForTest)
 		}
 	}
 	for _, session := range []string{"a%2Fb", "a%3Fb", "a%23b", "a%20b", "a%09b"} {
@@ -495,7 +496,7 @@ func agentUploadRefusesAnotherBodySessionBeforeKeys(t *testing.T, mount string) 
 			"own session": send(bytes.Replace(body, []byte(sessionB), []byte(sessionA), 1), "application/json", "", false),
 		} {
 			refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
-			if response.Code != http.StatusBadRequest || refusal.Code != "ARTIFACT_INPUT" || refusal.Error != core.AgentOwnsFilesOnlyForTest {
+			if response.Code != http.StatusBadRequest || refusal.Code != "ARTIFACT_INPUT" || refusal.Error != documents.AgentOwnsFilesOnlyForTest {
 				t.Errorf("%s's JSON document: status=%d body=%s, want the agent's 400 ARTIFACT_INPUT",
 					name, response.Code, response.Body.String())
 			}

@@ -71,19 +71,6 @@ func standsOnTodaysServers(stream string) bool {
 	return servers == topology.LogServers || (err != nil && todaysAccount(stream) != "")
 }
 
-func nativeHolder(stream string) string {
-	stores, err := nativeStores(streamsOfNewServers())
-	if err != nil {
-		return ""
-	}
-	for _, st := range stores {
-		if st.stream == stream {
-			return st.account
-		}
-	}
-	return ""
-}
-
 var nativeStoreAccounts = []string{MailboxesAccount, RoleLeasesAccount, RoleSuccessionAccount, StoreAccount}
 
 var nativeProgramAccounts = []string{
@@ -144,7 +131,7 @@ func declareNative() (Layout, error) {
 	n.right(RoleAccount, natsgrant.RoleStorage().Publish)
 	n.right(TopologyAccount, natsgrant.Topology().Publish)
 	n.right(StepDownAccount, natsgrant.StepDown().Publish)
-	n.right(FanoutAccount, fanoutCallsWithoutARight())
+	n.right(FanoutAccount, natsgrant.Fanout().Publish)
 	for _, account := range nativeStoreAccounts {
 		for _, read := range natsgrant.JSRead().Publish {
 			n.service(account, ReaderAccount(account), read, readResponse)
@@ -206,12 +193,13 @@ func nativePlacements() []Placement {
 		place(KindSession, "", SessionAccount),
 		place(natsgrant.KindCatchupAnswer, natscred.CatchupAnswerUser, ClientsAccount),
 		place(natsgrant.KindRoleService, natscred.RoleServiceUser, ClientsAccount),
+		place(natsgrant.KindFanoutAnswer, natscred.FanoutAnswerUser, ClientsAccount),
 		place(natsgrant.KindDispatch, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindOperator, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindAuditRead, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindCatchupStore, natscred.CatchupStoreUser, CatchupStoreAccount),
 		place(natsgrant.KindRoleStorage, natscred.RoleStorageUser, RoleAccount),
-		place(natsgrant.KindFanout, natscred.ServiceUser, FanoutAccount),
+		place(natsgrant.KindFanout, natscred.FanoutUser, FanoutAccount),
 		place(natsgrant.KindTopology, natscred.ServiceUser, TopologyAccount),
 		place(natsgrant.KindStepDown, natscred.StepDownUser, StepDownAccount),
 		place(natsgrant.KindOperator, natscred.HoldCensusUser, SystemAccount),
@@ -308,19 +296,9 @@ func nativeResponse(call string) (Response, error) {
 	}
 	if slices.ContainsFunc([]string{
 		"STREAM.INFO.", "STREAM.MSG.GET.", "STREAM.MSG.DELETE.", "STREAM.PURGE.", "STREAM.CREATE.", "STREAM.UPDATE.", "STREAM.LEADER.STEPDOWN.",
-		"CONSUMER.INFO.", "CONSUMER.CREATE.", "CONSUMER.DELETE.", "CONSUMER.LEADER.STEPDOWN.", "DIRECT.GET.",
+		"CONSUMER.INFO.", "CONSUMER.CREATE.", "CONSUMER.DELETE.", "CONSUMER.RESET.", "CONSUMER.LEADER.STEPDOWN.", "DIRECT.GET.",
 	}, func(once string) bool { return strings.HasPrefix(operation, once) }) {
 		return Response{}, nil
 	}
 	return Response{}, fmt.Errorf("natslayout: the layout does not know whether %s answers once or more", call)
-}
-
-func fanoutCallsWithoutARight() []string {
-	return []string{
-		native.SessionMailboxPrefix + ">",
-		native.MailboxFencePrefix + ">",
-		jsAPI + "STREAM.MSG.DELETE." + native.MailboxStream,
-		jsAPI + "STREAM.MSG.GET." + kvStream + topology.FanoutLivenessBucket,
-		jsAPI + "DIRECT.GET." + kvStream + native.FanoutBucket,
-	}
 }

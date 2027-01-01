@@ -37,13 +37,6 @@ func nativeGrants(t *testing.T) map[string]natsgrant.Permissions {
 		natsgrant.KindCatchupStore: natsgrant.CatchupStore(),
 		natsgrant.KindRoleStorage:  natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage),
 		natsgrant.KindRoleService:  roleServiceWithLiveMail,
-		natsgrant.KindFanout: {
-			Publish: []string{
-				"notifications.envoy.mailbox.session.>", "notifications.envoy.mailbox.fence.>", "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES",
-				"$JS.API.STREAM.MSG.GET.KV_envoy_fanout_liveness", "$JS.API.DIRECT.GET.KV_envoy_fanout", "$JS.API.INFO",
-			},
-			Subscribe: []string{"_INBOX_fixture_fanout.>"},
-		},
 	}
 }
 
@@ -98,7 +91,7 @@ func nativeHoles() []nativeHole {
 		sessionsMail                         = "notifications.envoy.mailbox.session.>"
 		sessionsAnswers                      = "_INBOX_envoy.session.*.*.catchup.>"
 		sessionsList                         = "envoy.catchup.v1.*.session.>"
-		fanoutDirectGet                      = "$JS.API.DIRECT.GET.KV_envoy_fanout"
+		fanoutNext                           = "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-0"
 		sessionsRoleCalls                    = "envoy.roles.v1.*.session.>"
 		sessionsRoleAnswers                  = "_INBOX_envoy.session.*.*.roles.>"
 		outcomesPurge                        = "$JS.API.STREAM.PURGE.KV_envoy_role_outcomes"
@@ -130,6 +123,10 @@ func nativeHoles() []nativeHole {
 			place(&in.Layout, wideStatic, natslayout.GlobalAccount)
 		}, RuleUserInGlobal, "static/fixture-wide"},
 		{"a-program-beside-the-auth-service", userInGlobal, places(dispatchOccupant, natslayout.GlobalAccount), RuleUserInGlobal, "dispatch/service"},
+		{"a-user-that-changes-what-fan-out-keeps", fanoutStaticUser, func(_ *testing.T, in *Input) {
+			in.Grants[wideStatic] = wideGrant()
+			place(&in.Layout, wideStatic, natslayout.GlobalAccount)
+		}, RuleFanoutStaticUser, "static/fixture-wide"},
 		{"the-auth-service-in-clients", staticUserAccount, func(_ *testing.T, in *Input) { in.Layout.CalloutAccount = clients }, RuleStaticUserAccount, "static/" + authServiceUser},
 		{"a-program-in-the-system-account", systemAccount, places(dispatchOccupant, natslayout.SystemAccount), RuleSystemAccount, "dispatch/service"},
 		{"a-login-in-an-unknown-account", placementAccount, places(dispatchOccupant, "ELSEWHERE"), RulePlacementAccount, "dispatch/service"},
@@ -241,8 +238,8 @@ func nativeHoles() []nativeHole {
 		}, RuleReviewedCrossing, natsgrant.AuditSubject},
 		{"a-crossing-that-is-missing", reviewedCrossing, func(t *testing.T, in *Input) { dropServiceImport(t, &in.Layout, clients, sessionsRoleAnswers) }, RuleReviewedCrossing, sessionsRoleAnswers},
 		{"a-call-that-gets-one-answer-of-many", reviewedCrossing, func(t *testing.T, in *Input) {
-			serviceExport(t, &in.Layout, store, fanoutDirectGet).Response = natslayout.Response{}
-		}, RuleReviewedCrossing, fanoutDirectGet},
+			serviceExport(t, &in.Layout, store, fanoutNext).Response = natslayout.Response{}
+		}, RuleReviewedCrossing, fanoutNext},
 		{"a-right-that-nothing-carries", rightWithoutCrossing, func(t *testing.T, in *Input) {
 			dropServiceImport(t, &in.Layout, readService, "$JS.API.STREAM.INFO.ENVOY_MAILBOXES")
 		}, RuleRightWithoutCrossing, "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"},

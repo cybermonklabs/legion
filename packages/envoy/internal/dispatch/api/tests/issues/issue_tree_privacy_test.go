@@ -12,7 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -23,7 +24,7 @@ func TestIssueTreeProjectsGeneratedCommentTextBeforeItsTree(t *testing.T) {
 	parent := rig.Issue(t, apitest.BrokerTestProject, "Visible parent", nil)
 	hidden := rig.Issue(t, apitest.PrivateTestProject, "Private child", map[string]any{"parent": parent})
 	local := rig.Issue(t, apitest.BrokerTestProject, "Visible child", map[string]any{"parent": parent})
-	heading := fmt.Sprintf("Dispatch changed the issues below, because alice's status change of %s passed `include_children`. %s", parent, core.StatusChangeRuleSentenceForTest)
+	heading := fmt.Sprintf("Dispatch changed the issues below, because alice's status change of %s passed `include_children`. %s", parent, issuekit.StatusChangeRuleSentenceForTest)
 	localLine := "- " + local + " moved from `in_progress` to `done` (`include_children`)"
 	body := heading + "\n\n- " + hidden + " moved from `triage` to `done` (`include_children`)\n" + localLine
 	comment := testserver.StoreLegacyStatusComment(t, rig, parent, body)

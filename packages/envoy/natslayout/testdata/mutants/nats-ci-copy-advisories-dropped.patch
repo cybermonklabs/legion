@@ -4,13 +4,13 @@
 # must fail: TestTheWebhookListenerHostSeesTheCICopyStreamsAdvisories/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -280,9 +280,6 @@
+@@ -285,9 +285,6 @@
  	} {
  		b.service(holder(ci.stream), ClientsAccount, ci.subjects, Response{})
  	}
 -	for _, advisory := range natsgrant.CICopyAdvisories() {
 -		b.stream(holder(topology.CICopiesStream), ClientsAccount, advisory)
 -	}
- 	for _, bucket := range clientsKeyWrites() {
- 		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})
- 	}
+ 	for _, subject := range natsgrant.WebhookHandledCalls() {
+ 		if step == StepFirstHold && strings.HasPrefix(subject, jsAPI) {
+ 			continue

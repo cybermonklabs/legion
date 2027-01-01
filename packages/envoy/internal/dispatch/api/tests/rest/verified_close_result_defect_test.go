@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -88,14 +89,14 @@ func TestVerifiedCloseRecognizesOnlyAnExactLateCheckResultAsAPlanDefect(t *testi
 			if tc.private != "" {
 				apitest.SeedExec(t, rig.Database, "make the child's project private", `update projects set visibility = 'private' where key = $1`, tc.private)
 				keys, says = []string{}, "at least one defect of another project still needs tasks"
-				if state := rig.CloseState(t, testserver.TourPerson("alice")); !slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
+				if state := rig.CloseState(t, testserver.TourPerson("alice")); !slices.ContainsFunc(state.Blockers, func(blocker issuekit.IssueCloseBlockerForTest) bool {
 					return blocker.Rule == apicode.CloseDefectOpen.Name() && slices.Equal(blocker.Keys, []string{late.ID})
 				}) {
 					t.Fatalf("a person who sees the child reads the blockers %+v, want the late result %s", state.Blockers, late.ID)
 				}
 			}
 			state := rig.CloseState(t, rig.Daemon)
-			open := slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
+			open := slices.ContainsFunc(state.Blockers, func(blocker issuekit.IssueCloseBlockerForTest) bool {
 				return blocker.Rule == apicode.CloseDefectOpen.Name() && blocker.Count == len(keys) && slices.Equal(blocker.Keys, keys)
 			})
 			if open != (tc.verified && !tc.retract) {

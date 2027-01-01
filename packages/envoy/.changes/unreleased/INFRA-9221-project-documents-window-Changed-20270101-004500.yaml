@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A project's Documents tab reads 50 documents at a time, as the reader nears the end of the loaded
+  ones, and draws only the rows near the screen. Before, it read and drew every document of the
+  project at once.
+  "New document" asks the server whether the project already holds the title. When it cannot ask, it
+  makes nothing and says so.
+time: 2027-01-01T00:45:00Z
+custom:
+  Issue: INFRA-9221

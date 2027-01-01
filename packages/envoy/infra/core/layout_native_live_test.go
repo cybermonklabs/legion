@@ -46,14 +46,6 @@ func (u *rigStatic) connect(t *testing.T, url string) *rigClient {
 	return static(t, url, u.name, u.seed, natsgo.CustomInboxPrefix(inboxes[0]))
 }
 
-var nativeFanout = natsgrant.Permissions{
-	Publish: []string{
-		"notifications.envoy.mailbox.session.>", "notifications.envoy.mailbox.fence.>", "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES",
-		"$JS.API.STREAM.MSG.GET.KV_envoy_fanout_liveness", "$JS.API.DIRECT.GET.KV_envoy_fanout", "$JS.API.INFO",
-	},
-	Subscribe: []string{"_INBOX_fixture_fanout.>"},
-}
-
 type nativeStoreOnServer struct {
 	account, sample string
 	stream          jetstream.Stream
@@ -94,6 +86,9 @@ func namedStore(t *testing.T, subject string, m *natsgo.Msg) string {
 	if stream := m.Header.Get(jetstream.StreamHeader); stream != "" {
 		return stream
 	}
+	if delivered, err := m.Metadata(); err == nil {
+		return delivered.Stream
+	}
 	var answer struct {
 		Error  *jetstream.APIError `json:"error"`
 		Stream string              `json:"stream"`
@@ -131,8 +126,7 @@ func nativeCall(entry, stream string) (subject, operation, consumer string, ok b
 }
 
 // Each call that a program's right allows on a store of the new servers gets one answer, with no error, from
-// that store. A call on a store that stands on other servers gets none. The five calls of fan-out are written
-// by hand.
+// that store. A call on a store that stands on other servers gets none.
 func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 	t.Parallel()
 	h := newNativeHub(t)
@@ -140,7 +134,7 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 	programs := []*rigStatic{
 		nativeLogin(l, natsgrant.KindCatchupStore, natscred.CatchupStoreUser, natsgrant.CatchupStore()),
 		nativeLogin(l, natsgrant.KindRoleStorage, natscred.RoleStorageUser, natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage)),
-		nativeLogin(l, natsgrant.KindFanout, natscred.ServiceUser, nativeFanout),
+		nativeLogin(l, natsgrant.KindFanout, natscred.FanoutUser, natsgrant.Fanout()),
 		nativeLogin(l, natsgrant.KindTopology, natscred.ServiceUser, natsgrant.Topology()),
 		nativeLogin(l, natsgrant.KindOperator, natscred.ServiceUser, natsgrant.HeldClientsOperator()),
 		nativeLogin(l, natsgrant.KindStepDown, natscred.StepDownUser, natsgrant.StepDown()),
@@ -307,6 +301,7 @@ func TestASessionHearsOnlyItsMailAtNative(t *testing.T) {
 		nativeLogin(l, natsgrant.KindOperator, natscred.ServiceUser, natsgrant.HeldClientsOperator()),
 		nativeLogin(l, natsgrant.KindDispatch, natscred.ServiceUser, natsgrant.FamilyDeny(natsgrant.Dispatch(rigDispatch, natslayout.StoreAccountWords()), natsgrant.FamilyGrantDispatch)),
 		nativeLogin(l, natsgrant.KindAuditRead, natscred.ServiceUser, natsgrant.AuditRead()),
+		nativeLogin(l, natsgrant.KindFanoutAnswer, natscred.FanoutAnswerUser, natsgrant.FanoutAnswer()),
 		nativeLogin(l, natsgrant.KindCatchupAnswer, natscred.CatchupAnswerUser, natsgrant.CatchupAnswer()),
 	}
 	reads := others[len(others)-1]
@@ -317,7 +312,7 @@ func TestASessionHearsOnlyItsMailAtNative(t *testing.T) {
 		}
 	}
 	require.Equal(t, len(others)+1, placed, "each login of CLIENTS tries")
-	fanout := nativeLogin(l, natsgrant.KindFanout, natscred.ServiceUser, nativeFanout)
+	fanout := nativeLogin(l, natsgrant.KindFanout, natscred.FanoutUser, natsgrant.Fanout())
 	admin := everythingIn(natslayout.MailboxesAccount)
 	tap := &rigStatic{name: "fixture-tap", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"layout.none"}, Subscribe: []string{native.SessionLivePrefix + ">", native.SessionInboxPrefix + ">"}}}
 	c := startRigCluster(t, withStatic(t, h.text(t, l), append([]*rigStatic{session, roles, fanout, admin, tap}, others...)...))

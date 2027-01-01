@@ -30,12 +30,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -217,11 +219,7 @@ func (w *DriveWorld) checkMachineTokens(t *testing.T) {
 func (w *DriveWorld) expireLinkedAccount(t *testing.T) {
 	t.Helper()
 	apitest.LinkGitHubAccount(t, w.Raw, apitest.DrivePerson, apitest.DrivePrincipal, "replaced-access-token-not-a-secret", apitest.DriveRefreshToken)
-	expired, err := w.Raw.Pool.Exec(context.Background(), `update github_connections set access_expires_at = clock_timestamp() - interval '1 second'
-		where issuer = $1 and subject = $2`, apitest.DrivePrincipal.Issuer, apitest.DrivePrincipal.Subject)
-	if err != nil || expired.RowsAffected() != 1 {
-		t.Fatalf("expire the access token of %s's linked GitHub account: %d rows (%v)", apitest.DrivePerson, expired.RowsAffected(), err)
-	}
+	githubtest.ExpireAccessToken(t, w.Raw.Pool, apitest.DrivePrincipal.Issuer, apitest.DrivePrincipal.Subject)
 }
 
 func (w *DriveWorld) As(t *testing.T, login, method, target string, body any, want int) *httptest.ResponseRecorder {
@@ -599,13 +597,11 @@ func (w *DriveWorld) SeedWrites(t *testing.T) {
 		t.Fatalf("encode the writer's actor: %v", err)
 	}
 	var going string
-	if err := w.Raw.Pool.QueryRow(context.Background(), `
+	facts.Row(t, w.Raw.Pool, &going, `
 		insert into going_requests (author, project, words, created_at, ends_at)
 		values ($1::jsonb, '', 'what happened to the pod?', now() - interval '2 minutes', now() - interval '90 seconds')
 		returning id::text
-	`, author).Scan(&going); err != nil {
-		t.Fatalf("write a going run past its deadline: %v", err)
-	}
+	`, author)
 	w.Values["going"] = going
 }
 

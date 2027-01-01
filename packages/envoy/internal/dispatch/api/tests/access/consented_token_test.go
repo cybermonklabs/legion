@@ -165,7 +165,7 @@ func TestAConsentedTokenActsWithTheScopesItsPersonApproved(t *testing.T) {
 	}
 }
 
-// the p0 rule reads (refuseP0WithoutScope). So a consented token holding p0 and person makes an
+// the p0 rule reads (RefuseP0WithoutScope). So a consented token holding p0 and person makes an
 func TestAConsentedTokenSetsP0OnlyWhereItsPersonTickedIt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLegionStatusRig(t)

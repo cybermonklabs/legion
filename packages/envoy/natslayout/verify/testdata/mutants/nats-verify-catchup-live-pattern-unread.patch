@@ -22,9 +22,9 @@
 # must fail: TestTheLiveNamesHaveExactlyOneCrossing/containment/stream-into-fanout-too
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -58,7 +58,6 @@
- 	catchupLiveExport,
+@@ -60,7 +60,6 @@
  	fanoutCrossing,
+ 	fanoutStaticUser,
  	readerReset,
 -	liveCrossing,
  	closedListCaptured,

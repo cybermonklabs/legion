@@ -1,13 +1,11 @@
 package api
 
 import (
-	"encoding/json"
-	"errors"
 	"net/http"
-	"reflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -56,8 +54,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Every credential class gets an answer; the answer is advice and authorizes no call. The route writes " +
 			"nothing, and an Idempotency-Key changes nothing and is stored nowhere.",
 		Handler: (&server{Server: s}).postCapabilityCheck,
-		Body:    core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: capabilityCheckRequest{}},
-		Shape:   core.RouteShape{Status: http.StatusOK, Response: capabilityCheckAnswer{}},
+		Body:    core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: requestkit.CapabilityCheckRequest{}},
+		Shape:   core.RouteShape{Status: http.StatusOK, Response: requestkit.CapabilityCheckAnswer{}},
 		Scope:   core.ScopeSessionForAPI,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
@@ -66,19 +64,3 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 	}
 })
-
-type capabilityCheckRequest struct {
-	Command string                     `json:"command" required:"true"`
-	Targets map[string]string          `json:"targets,omitempty" nullable:"false"`
-	Policy  map[string]json.RawMessage `json:"policy,omitempty" nullable:"false"`
-}
-
-func (request *capabilityCheckRequest) UnmarshalJSON(data []byte) error {
-	type plain capabilityCheckRequest
-	err := json.Unmarshal(data, (*plain)(request))
-	var mistyped *json.UnmarshalTypeError
-	if errors.As(err, &mistyped) && mistyped.Type == reflect.TypeFor[map[string]json.RawMessage]() {
-		mistyped.Type = reflect.MapOf(reflect.TypeFor[string](), reflect.TypeFor[any]())
-	}
-	return err
-}

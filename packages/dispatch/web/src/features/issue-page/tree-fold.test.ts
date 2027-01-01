@@ -8,8 +8,8 @@ import {
   frontier,
   NARROW_LEVELS,
   NOTHING_OPENED,
+  pathAlong,
   treeRows,
-  zoomBreadcrumb,
 } from "./tree-fold";
 
 function node(
@@ -329,7 +329,6 @@ test("below 1024 px the frontier's paths are drawn whatever their depth", () => 
   const root = issueWithQuestionAt(3);
   const rows = treeRows(root, NOTHING_OPENED, [], NARROW_LEVELS);
   expect(idsOf(rows)).toEqual(["CORE-1", "doc-1", "doc-2", "question", "other"]);
-  expect(zoomBreadcrumb(root, undefined)).toEqual([]);
   expect(rowOf(rows, "question")?.level).toBe(4);
   const other = rowOf(rows, "other");
   expect(other?.kind === "node" ? other.folded : undefined).toBe(3);
@@ -341,5 +340,16 @@ test("below 1024 px the frontier's paths are drawn whatever their depth", () => 
     NARROW_LEVELS
   );
   expect(idsOf(inside)).toEqual(["doc-1", "doc-2", "question"]);
-  expect(zoomBreadcrumb(root, "doc-1").map((one) => one.id)).toEqual(["CORE-1"]);
+});
+
+test("an exact path locates the named placement of a node drawn twice", () => {
+  const first = node("decision", "decision", [], { text: "First placement" });
+  const second = node("decision", "decision", [], { text: "Second placement" });
+  const root = node("CORE-1", "issue", [
+    node("first", "ask", [first]),
+    node("second", "ask", [second]),
+  ]);
+  expect(pathAlong(root, ["CORE-1", "first", "decision"])?.at(-1)).toBe(first);
+  expect(pathAlong(root, ["CORE-1", "second", "decision"])?.at(-1)).toBe(second);
+  expect(pathAlong(root, ["CORE-1", "decision"])).toBeUndefined();
 });

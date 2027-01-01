@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -17,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -29,10 +33,10 @@ const (
 	registrationKeyTopic   = "notifications.team.registration-key"
 )
 
-func newRegistrationKeyRig(t *testing.T) *brokerRig {
+func newRegistrationKeyRig(t *testing.T, options ...session.KnownSessionsOption) *brokerRig {
 	t.Helper()
 	rig := newBrokerRig(t)
-	rig.deps.known = openKnownSessionsOn(t, rig.deps.client.Conn, time.Now)
+	rig.deps.known = openKnownSessionsOn(t, rig.deps.client.Conn, time.Now, options...)
 	return rig
 }
 
@@ -68,6 +72,14 @@ func registrationKeyFields(t *testing.T, data []byte) map[string]json.RawMessage
 		t.Fatalf("decode session JSON: %v", err)
 	}
 	return fields
+}
+
+func requireStillRegistered(t *testing.T, answer *httptest.ResponseRecorder, asked string) {
+	t.Helper()
+	requireStatus(t, answer, http.StatusConflict, asked)
+	if code := string(registrationKeyFields(t, answer.Body.Bytes())["code"]); code != `"still_registered"` {
+		t.Errorf("%s: code = %s, want \"still_registered\"; body %s", asked, code, answer.Body)
+	}
 }
 
 func storedRegistrationKey(t *testing.T, rig *brokerRig) string {
@@ -357,7 +369,7 @@ func TestStoppedMoveOwnerIsVisibleOnlyToDispatch(t *testing.T) {
 	}
 	path := "/v1/registry/" + registrationKeySession
 	view := path + "?view=stopped-move-owner"
-	requireStatus(t, read(view), http.StatusNotFound, "do not use the stopped owner for a live session")
+	requireStillRegistered(t, read(view), "do not use the stopped owner for a live session")
 
 	stop := httptest.NewRecorder()
 	rig.handler.ServeHTTP(stop, brokerTokenRequest(t, rig.caller, http.MethodDelete,
@@ -466,7 +478,7 @@ func TestStoppedMoveRegistrationReadsLeaderOnlyForDispatch(t *testing.T) {
 	const legacyToken = "stopped-keyed-service"
 	rig.broker.Says(legacyToken, serviceAnswer(registrationKeySession, legacy, rig.caller.JKT()))
 	submitKeyRegistration(t, rig, rig.caller, legacyToken)
-	requireStatus(t, read(registrationKeySession), http.StatusNotFound, "live registration is not stopped")
+	requireStillRegistered(t, read(registrationKeySession), "live registration is not stopped")
 	stop := httptest.NewRecorder()
 	rig.handler.ServeHTTP(stop, brokerTokenRequest(t, rig.caller, http.MethodDelete,
 		"/v1/sessions/"+registrationKeySession, legacyToken, ""))
@@ -516,7 +528,7 @@ func TestStoppedMoveRegistrationReadsLeaderOnlyForDispatch(t *testing.T) {
 		!slices.Contains(held.Topics, registrationKeyTopic) {
 		t.Fatalf("the moved session did not register under the new credential and keep its topic: found %t, err %v", found, err)
 	}
-	pull, err := rig.deps.consumers.consumers.Pull(wait, keyless, fixedConsumerName(t, keyless))
+	pull, err := rig.deps.consumers.consumers.Pull(wait, keyless, fixedConsumerName(t, keyless), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -613,9 +625,10 @@ func TestLegacyMoveRegistrationReplacesOnlyExactStoppedKey(t *testing.T) {
 			}
 			if tc.status == http.StatusOK {
 				targetDeps.afterRegistrationUnlock = func(id string) {
-					if err := reader.RecordWithin(t.Context(), session.KnownSession{
-						SessionID: id, Title: "intervening write", Topics: []string{registrationKeyTopic},
-					}, nil); err != nil {
+					if err := reader.UpdateExpiry(t.Context(), id, func(record *session.KnownSession, _ uint64) error {
+						record.Title = "intervening write"
+						return nil
+					}); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -832,6 +845,136 @@ func TestRegistrationProofRequiresKeyContinuityAcrossPersons(t *testing.T) {
 		{"the person without proof", box(rig.caller, "ada@example.com", "first-box", "")},
 		{"another machine login without proof", service},
 	}, other.JKT(), moved)
+}
+
+func TestAReadableChunkedHeadKeepsKeyContinuityWhenItsBodyCannotDecode(t *testing.T) {
+	for _, incompatible := range []bool{true, false} {
+		layout := "control_readable_body"
+		if incompatible {
+			layout = "checksum_valid_incompatible_body"
+		}
+		for _, actor := range []string{"another_person_without_proof", "same_person_new_key", "another_person_with_old_proof"} {
+			t.Run(layout+"/"+actor, func(t *testing.T) {
+				rig := newRegistrationKeyRig(t)
+				first := continuityRegistration{rig.handler, rig.caller, "chunked-original",
+					boxClaims("ada@example.com", "chunked-original", rig.caller), ""}
+				oldProof := registerForContinuity(t, rig, first, http.StatusOK)
+				if oldProof == "" {
+					t.Fatal("the original registration received no continuity proof")
+				}
+				ctx := testwait.Context(t)
+				kv, err := bus.OpenKeyValueWaiting(ctx, rig.deps.client.Conn, rig.deps.client.JS(), bus.KnownSessionBucket, untilGiveUp(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				original, err := kv.ReadFromLeader(ctx, registrationKeySession)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var head session.KnownSession
+				if err := json.Unmarshal(original.Value, &head); err != nil {
+					t.Fatal(err)
+				}
+				oldHash := sha256.Sum256([]byte(oldProof))
+				if !head.PrincipalRecorded || head.Principal == "" || head.KeyThumbprint != rig.caller.JKT() || head.ProofHash != hex.EncodeToString(oldHash[:]) {
+					t.Fatalf("the original head lacks its recorded principal, key or proof hash: %+v", head)
+				}
+				body := registrationKeyFields(t, original.Value)
+				body["topics"] = json.RawMessage(`["notifications.team.unverified-body-topic"]`)
+				body["expiry"] = json.RawMessage(`{"stream_id":"unverified-body-stream","registered_after":31337}`)
+				body["newer_unverified"] = json.RawMessage(`{"kept_only_after_a_full_decode":true}`)
+				padding, err := json.Marshal(strings.Repeat("x", int(rig.deps.client.Conn.MaxPayload())))
+				if err != nil {
+					t.Fatal(err)
+				}
+				body["body_padding"] = padding
+				if incompatible {
+					body["title"] = json.RawMessage("42")
+				}
+				full, err := json.Marshal(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				head.Topics = []string{"notifications.team.unverified-head.>"}
+				head.Expiry = nil
+				view, err := json.Marshal(head)
+				if err != nil {
+					t.Fatal(err)
+				}
+				written, err := kvchunk.Write(ctx, kv, registrationKeySession, full, func(int) ([]byte, error) {
+					return view, nil
+				}, kvchunk.Layout{}, func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
+					return kv.UpdateWithin(ctx, registrationKeySession, value, original.Revision)
+				}, time.Now, slog.Default(), "registration continuity fixture", nil)
+				if err != nil || !written.Stored || !written.Layout.Chunked() || written.Layout.Chunks < 2 {
+					t.Fatalf("store the checksum-valid chunked body: %+v, %v", written, err)
+				}
+				before, err := kv.ReadFromLeader(ctx, registrationKeySession)
+				if err != nil {
+					t.Fatal(err)
+				}
+				joined, joinedLayout, revision, err := kvchunk.Read(ctx, kv, registrationKeySession, before.Value, before.Revision)
+				if err != nil || revision != written.Revision || joinedLayout != written.Layout || !bytes.Equal(joined, full) {
+					t.Fatalf("the real chunks do not join with the written checksum and revision: %d, %+v, %v", revision, joinedLayout, err)
+				}
+				var decoded session.KnownSession
+				decodeErr := json.Unmarshal(joined, &decoded)
+				var typed *json.UnmarshalTypeError
+				if incompatible && (!errors.As(decodeErr, &typed) || typed.Field != "title" && !strings.HasSuffix(typed.Field, ".title")) || !incompatible && decodeErr != nil {
+					t.Fatalf("the joined body must fail only on its incompatible title, incompatible %t: %v", incompatible, decodeErr)
+				}
+				if err := json.Unmarshal(before.Value, &decoded); err != nil || decoded.Principal != head.Principal || decoded.KeyThumbprint != head.KeyThumbprint || decoded.ProofHash != head.ProofHash {
+					t.Fatalf("the readable manifest lost its principal, key or proof hash: %+v, %v", decoded, err)
+				}
+				beforeRow, beforeRowRevision, err := rig.deps.registry.RefreshAtLeader(ctx, registrationKeySession)
+				if err != nil {
+					t.Fatal(err)
+				}
+				next := ciphertokentest.NewCaller(t)
+				person, proof, status := "eve@example.com", "", http.StatusForbidden
+				switch actor {
+				case "same_person_new_key":
+					person, status = "ada@example.com", http.StatusOK
+				case "another_person_with_old_proof":
+					proof, status = oldProof, http.StatusOK
+				}
+				returned := registerForContinuity(t, rig, continuityRegistration{rig.handler, next, "chunked-next",
+					boxClaims(person, "chunked-next", next), proof}, status)
+				after, err := kv.ReadFromLeader(ctx, registrationKeySession)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if status == http.StatusForbidden {
+					if returned != "" || after.Revision != before.Revision || !bytes.Equal(after.Value, before.Value) {
+						t.Errorf("the refused registration changed the readable keyed head or received a proof")
+					}
+					row, rowRevision, err := rig.deps.registry.RefreshAtLeader(ctx, registrationKeySession)
+					if err != nil || rowRevision != beforeRowRevision || !slices.Equal(row.Topics, beforeRow.Topics) {
+						t.Errorf("the refused registration changed the interest row: revision %d to %d, %v", beforeRowRevision, rowRevision, err)
+					}
+					return
+				}
+				if returned == "" || returned == oldProof {
+					t.Fatal("the authorized new key received no fresh continuity proof")
+				}
+				requireLeaderKey(t, rig, next.JKT(), returned, "the authorized registration did not install its key and proof")
+				value, _, _, err := kvchunk.Read(ctx, kv, registrationKeySession, after.Value, after.Revision)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(value, &decoded); err != nil {
+					t.Fatal(err)
+				}
+				if len(decoded.Topics) != 2 || !slices.Contains(decoded.Topics, registrationKeyTopic) || !slices.Contains(decoded.Topics, contracts.LegacyAgentSubject(registrationKeySession)) {
+					t.Errorf("the authorized registration promoted unverified topics: %v", decoded.Topics)
+				}
+				fields := registrationKeyFields(t, value)
+				if incompatible && (fields["newer_unverified"] != nil || fields["body_padding"] != nil || bytes.Contains(fields["expiry"], []byte("unverified-body-stream"))) {
+					t.Errorf("the replacement promoted an unverified body extension or expiry: %s", value)
+				}
+			})
+		}
+	}
 }
 
 func TestASessionOfTheSamePersonTakesANewKeyWithoutProof(t *testing.T) {
