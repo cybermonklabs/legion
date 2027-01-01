@@ -232,6 +232,7 @@ test("a disjoint replay fills its gap and retries a failed page at that gap @pho
 
   const context = await asUser(browser, "alice");
   const releaseFirstPage = Promise.withResolvers<void>();
+  const releaseEarlier = Promise.withResolvers<void>();
   try {
     const page = await context.newPage();
     if (testInfo.project.name === "iphone") await page.setViewportSize(phone);
@@ -249,14 +250,27 @@ test("a disjoint replay fills its gap and retries a failed page at that gap @pho
         await route.continue();
       }
     );
+    await page.route(
+      (url) => url.pathname === historyPath && url.searchParams.get("before") === initial,
+      async (route) => {
+        await releaseEarlier.promise;
+        await route.continue();
+      }
+    );
     await page.goto(`/agents/${sessionId}/live`);
     const view = frontLiveView(page);
     const thread = view.getByTestId("agent-thread");
     const turns = thread.locator("[data-message-id]");
     const load = thread.getByRole("button", { name: "Load earlier turns" });
-    await load.click();
+    await load.press("Enter");
+    await expect(load).toBeDisabled();
+    await expect(load).toBeFocused();
+    await page.keyboard.press("Enter");
+    releaseEarlier.resolve();
     await expect(turns).toHaveCount(8);
     await expect(turns.first()).toHaveAttribute("data-message-id", "turn-8");
+    await expect(load).toBeEnabled();
+    await expect(load).toBeFocused();
 
     await rebuildThroughResubscribe(sessionId, {
       conversation,
