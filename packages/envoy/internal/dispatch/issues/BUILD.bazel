@@ -5,7 +5,10 @@ go_library(
     srcs = ["projects_name_repository.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/issues",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/dispatch/store"],
+    deps = [
+        "//packages/envoy/internal/dispatch/issuetree",
+        "//packages/envoy/internal/dispatch/store",
+    ],
 )
 
 go_test(

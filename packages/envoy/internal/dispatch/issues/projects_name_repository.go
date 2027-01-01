@@ -2,6 +2,7 @@
 package issues
 
 import (
+	_ "github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
