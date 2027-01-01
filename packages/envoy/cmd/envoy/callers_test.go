@@ -92,6 +92,7 @@ var notCommands = []notCommand{
 	{"packages/envoy/cmd/envoy/startup_test.go", "repos/sjawhar/dotfiles/contents/scripts/envoy?ref=4e960e1ed1cf", "the gh api call that fetches the old script that c-requests part (4) times"},
 	{"packages/envoy/cmd/envoy/startup_test.go", `"envoy role view ROLE --message TEXT"`, "a new form with an inline body that TestStartupCasesNameEachLeafWithAnOldForm writes on purpose, to show that startupCases takes a leaf's row without one"},
 	{"scripts/e2e/docs/dispatch-compose-credential.md", "`envoy nats reconnect attempt failed`", "the NATS client's reconnect log, in which the Compose credential proof reads the hub's Authorization Violation"},
+	{"packages/envoy/cmd/envoy/testdata/tree/inventory.json", "the new form of the retired name envoy-send.ts", "a source of the tree tests' path inventory, which cites the spec row whose new form is the path session send"},
 }
 
 type unreadPath struct{ prefix, why string }
@@ -113,7 +114,6 @@ var migrationFiles = []migrationFile{
 	{"packages/envoy/cmd/envoy/migration_test.go", "the tests of the refusal of each old form, the retired envoy-send among them"},
 	{"packages/envoy/cmd/envoy/startup_test.go", "c-requests part (4), which times each old form of the table against its new form, and its test of the rows it takes"},
 	{"packages/envoy/cmd/envoy/testdata/migration/table.json", "the spec's migration table, which the migration tests read"},
-	{"packages/envoy/cmd/envoy/testdata/tree/inventory.json", "the spec's path inventory, which the tree tests read and whose sources name the old form that each path replaces"},
 }
 
 // inMigrationFiles takes out the old forms of table rows found in files, and gives each listed
@@ -1000,24 +1000,31 @@ func TestAnExceptionExcusesOnlyItsOwnText(t *testing.T) {
 }
 
 // TestAMigrationFileExcusesOnlyOldForms holds migrationFiles to the old forms of table rows in the
-// listed files: an unknown flag there and an old form in another file are left, and a listed file
-// that held no old form is named.
+// listed files: an unknown flag there is left, and so are an old form in another file and
+// envoy-send in the tree tests' path inventory, which is no file of the migration table or of its
+// tests. A listed file that held no old form is named.
 func TestAMigrationFileExcusesOnlyOldForms(t *testing.T) {
 	check := newFormCheck(migration)
 	table := "packages/envoy/cmd/envoy/migration.go"
+	inventory := "packages/envoy/cmd/envoy/testdata/tree/inventory.json"
 	forms := check.text(table, []byte("var rows = []string{\"envoy ps --json\", \"envoy session list --bogus\"}\n// envoy-send is gone.\n")).forms
 	forms = append(forms, check.text("docs/a.md", []byte("Run `envoy ps`.\n")).forms...)
-	if len(forms) != 4 {
-		t.Fatalf("the check found %+v, want envoy ps --json, the unknown flag and envoy-send in %s, and envoy ps in docs/a.md", forms, table)
+	forms = append(forms, check.text(inventory, []byte("{\"sources\": [\"the new form of the retired name envoy-send.ts\"]}\n")).forms...)
+	if len(forms) != 5 {
+		t.Fatalf("the check found %+v, want envoy ps --json, the unknown flag and envoy-send in %s, envoy ps in docs/a.md, and envoy-send in %s", forms, table, inventory)
 	}
-	left, unused := inMigrationFiles(forms, []migrationFile{{table, "the table"}, {"packages/envoy/cmd/envoy/gone_test.go", "gone"}})
+	left, _ := inMigrationFiles(forms, migrationFiles)
 	var texts []string
 	for _, form := range left {
 		texts = append(texts, form.path+": "+form.text)
 	}
-	want := []string{table + ": envoy session list --bogus", "docs/a.md: envoy ps"}
-	if !slices.Equal(texts, want) || len(unused) != 1 || unused[0].path != "packages/envoy/cmd/envoy/gone_test.go" {
-		t.Fatalf("migration files left %q and unused %+v, want %q left and gone_test.go unused", texts, unused, want)
+	want := []string{table + ": envoy session list --bogus", "docs/a.md: envoy ps", inventory + ": envoy-send"}
+	if !slices.Equal(texts, want) {
+		t.Fatalf("migration files left %q, want %q", texts, want)
+	}
+	gone := "packages/envoy/cmd/envoy/gone_test.go"
+	if _, unused := inMigrationFiles(forms, []migrationFile{{table, "the table"}, {gone, "gone"}}); len(unused) != 1 || unused[0].path != gone {
+		t.Fatalf("the files %s and %s left %+v unused, want %s", table, gone, unused, gone)
 	}
 }
 
