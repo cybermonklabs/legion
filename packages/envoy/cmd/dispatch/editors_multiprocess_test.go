@@ -382,7 +382,7 @@ func placeMark(t *testing.T, editor *docstest.Peer, login, quote, id string) {
 			markErr = err
 			return
 		}
-		quoted, err := pmdoc.FindQuote(tree, quote, nil, nil)
+		quoted, err := pmdoc.FindQuote(tree, quote, nil)
 		if err != nil {
 			markErr = err
 			return

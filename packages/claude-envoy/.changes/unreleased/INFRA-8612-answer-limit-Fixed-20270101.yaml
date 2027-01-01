@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  In Claude Code, a request of the plugin to its own server that gets no answer no longer stops the
+  session's messages. The plugin sends the same events again after 10 seconds, and the server counts
+  them once. Before, messages stayed out until Claude Code was started again.
+time: 2027-01-01T17:30:00Z
+custom:
+  Issue: INFRA-8612

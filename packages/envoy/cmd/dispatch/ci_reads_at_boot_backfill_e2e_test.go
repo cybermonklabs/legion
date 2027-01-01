@@ -591,14 +591,14 @@ func bootReadsBackfillStep(t *testing.T) {
 	beforeFull := snapshot()
 	fullOutput, fullRequests, fullFrom := run(unpaced)
 	fullRead := readsOf(fullRequests)
-	t.Run("the full run reads B1, B2, B3 and B7 to B13 and nothing of B4, B5 or B6", func(t *testing.T) {
-		for _, n := range []int{1, 2, 3, 7, 8, 9, 10, 11, 12, 13} {
+	t.Run("the full run reads B1 to B4 and B7 to B13 and nothing of B5 or B6", func(t *testing.T) {
+		for _, n := range []int{1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13} {
 			t.Logf("%s (%s): %s", b(n).name, b(n).sha, strings.Join(fullRead[b(n).name], "; "))
 			if len(fullRead[b(n).name]) == 0 {
 				t.Errorf("the full run read nothing of %s", b(n).name)
 			}
 		}
-		for _, n := range []int{4, 5, 6} {
+		for _, n := range []int{5, 6} {
 			if len(fullRead[b(n).name]) > 0 {
 				t.Errorf("the full run read %s: %v", b(n).name, fullRead[b(n).name])
 			}
@@ -640,15 +640,15 @@ func bootReadsBackfillStep(t *testing.T) {
 	})
 	bootReadsBackfillRows(t, "the full run", lane, database.Pool, heads, fullFrom, beforeFull,
 		map[string][]string{"B1": {"check_run 81001", "check_suite 81101", "workflow_run 81201/1"}, "B2": {"check_run 82002"}, "B7": {"status ci/b7"}},
-		open("B1", "B2", "B3", "B7", "B8", "B9", "B10", "B11", "B12", "B13"))
-	bootReadsBackfillLine(t, "the full run", fullOutput, fullRequests, 10, 1)
+		open("B1", "B2", "B3", "B4", "B7", "B8", "B9", "B10", "B11", "B12", "B13"))
+	bootReadsBackfillLine(t, "the full run", fullOutput, fullRequests, 11, 1)
 
-	t.Run("after both runs B6's first two contexts still read as incomplete reads, and neither run read B4, B5 or B6", func(t *testing.T) {
+	t.Run("after both runs B6's first two contexts still read as incomplete reads, and neither run read B5 or B6", func(t *testing.T) {
 		if !incompleteBy(b(6), "ci/b6", cievents.GapStatusBeforeLaneGap) || !slices.ContainsFunc(record(b(6)).Missing, func(gap cievents.Gap) bool { return gap.Name == "ci/b6-early" }) {
 			t.Errorf("B6's gaps after both runs are %+v, want ci/b6 and ci/b6-early incomplete reads", record(b(6)).Missing)
 		}
 		for _, r := range append(slices.Clone(statusesRequests), fullRequests...) {
-			if values := bootReadsValues(r); slices.Contains(values, b(4).sha) || slices.Contains(values, b(5).sha) || slices.Contains(values, b(6).sha) {
+			if values := bootReadsValues(r); slices.Contains(values, b(5).sha) || slices.Contains(values, b(6).sha) {
 				t.Errorf("the fake took %s from %s", bootReadsTarget(r), r.UserAgent)
 			}
 		}

@@ -394,8 +394,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		update projects
 		set next_number = next_number + 1
 		where key = $1
-		-- default_assignee as it stands: the column names a person and refuses nothing
-		-- (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql), so the
+		-- default_assignee as it stands: the column names a person and refuses nothing, so the
 		-- chain's last step always lands and this statement reads no other table for it.
 		returning next_number - 1, default_assignee
 	`, input.Project).Scan(&written, &projectDefaultAssignee); err != nil {
@@ -910,6 +909,16 @@ func (s *Server) respondWithExistingExternalIssue(
 	advice := documentkit.Of(s.Server).WriteAdvice(
 		r.Context(), adviceReadTx, core.RouteName(r.Context()), existingKey, actor, documentkit.AdviceAsks{}, existingStatus, "", false,
 	)
+	check := searchkit.NotRunRelatedCheck(searchkit.RelatedInput{
+		Project: project,
+		Source:  searchkit.SuggestionSource{Kind: "issue", IssueKey: existingKey, Actor: actor},
+	}, searchkit.RelatedReasonAlreadyExists, "Dispatch already holds this issue; nothing was created")
+	stored := &pgx.Batch{}
+	check.Queue(stored)
+	if err := adviceReadTx.SendBatch(r.Context(), stored).Close(); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if err := adviceReadTx.Commit(r.Context()); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -918,13 +927,8 @@ func (s *Server) respondWithExistingExternalIssue(
 		existing.LastSeq = verified.Seq
 		s.Publish(r.Context(), verified)
 	}
-	suggestions := searchkit.Of(s.Server).RelatedCheckNotRun(r.Context(), searchkit.RelatedInput{
-		Project: project,
-		Source:  searchkit.SuggestionSource{Kind: "issue", IssueKey: existingKey, Actor: actor},
-		Record:  true,
-	}, searchkit.RelatedReasonAlreadyExists, "Dispatch already holds this issue; nothing was created")
 	ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &existing)
-	routing.WriteJSON(w, http.StatusOK, displaymodel.WithSuggestions(existing, advice, suggestions))
+	routing.WriteJSON(w, http.StatusOK, displaymodel.WithSuggestions(existing, advice, check.Suggestions))
 }
 
 func IsUniqueViolation(err error) bool {
