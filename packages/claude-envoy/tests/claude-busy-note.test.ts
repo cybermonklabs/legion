@@ -1787,6 +1787,7 @@ test.each([
       attribute: (row) => running.session.attributeRow(row),
     })
     const { server } = first
+    const reads = real(server, server.connected)
     let looks = 0
     let isHeld = false
     const answersSlowly = async (): Promise<void> => {
@@ -1809,7 +1810,8 @@ test.each([
       link: {
         connected: server.connected,
         request: (...call) => {
-          const answer = server.request(...call)
+          const answer =
+            call[0] === "session.state" ? reads.request(...call) : server.request(...call)
           if (point === "waits" && call[0] === "session.message") {
             void answer.then(kills, () => undefined)
           }

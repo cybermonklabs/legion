@@ -176,7 +176,7 @@ export function heldClock({ holdsLooks = false }: { readonly holdsLooks?: boolea
       return promise
     },
   }
-  let running = 0
+  const running = new Set<{ readonly isAnswerable: () => boolean }>()
   const passes = (ms: number): void => {
     now += ms
     const over = waits.filter(({ due }) => due <= now)
@@ -189,14 +189,14 @@ export function heldClock({ holdsLooks = false }: { readonly holdsLooks?: boolea
       each.look()
     }
   }
-  realCalls.set(passes, () => running > 0)
+  realCalls.set(passes, () => [...running].some(({ isAnswerable }) => isAnswerable()))
   return {
     clock,
     timers,
     waiting: (): number => waits.length,
     looksSoon: (): boolean => [...looks.values()].some(({ every }) => every === undefined),
     passes,
-    real: <T extends object>(target: T): T =>
+    real: <T extends object>(target: T, isAnswerable = (): boolean => true): T =>
       new Proxy(target, {
         get(from, name) {
           const value: unknown = Reflect.get(from, name, from)
@@ -204,9 +204,10 @@ export function heldClock({ holdsLooks = false }: { readonly holdsLooks?: boolea
           return (...args: unknown[]): unknown => {
             const result: unknown = value.apply(from, args)
             if (!(result instanceof Promise)) return result
-            running += 1
+            const call = { isAnswerable }
+            running.add(call)
             return result.finally(() => {
-              running -= 1
+              running.delete(call)
             })
           }
         },
