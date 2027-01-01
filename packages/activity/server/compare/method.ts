@@ -57,8 +57,6 @@ export interface Design {
   calibration?: readonly Calibration[];
   /** @internal Value supplied for the API's `method.margin` field during migration. */
   margin: number;
-  /** The delivered proofs a selection needs for a verdict on a proof rate, by form. */
-  smallestProofs: Record<Form, number>;
   /**
    * For each form, the observed open session hours a selection needs for each time-split measure
    * with a sample minimum.
@@ -69,13 +67,6 @@ export interface Design {
 /** The design that the comparison applies unless it is given another. */
 export const design: Design = {
   margin: 1,
-  /**
-   * The smallest number of delivered proofs a selection needs before a verdict on a proof rate, by
-   * form: the smallest multiple of 4 at which a doubling of the proof rate reads "real" in at least
-   * half of the cases, for random arrivals (exact: 0.5625 at 20 before and after, 0.5022 at 40 with
-   * two selections).
-   */
-  smallestProofs: { before_after: 20, two_selections: 40 },
   smallestOpenHours: { before_after: {}, two_selections: { "part_share:waiting": 4096 } },
 };
 
@@ -137,8 +128,13 @@ export interface ComparisonDurationsNs {
 export interface WindowNumbers {
   from: number;
   to: number;
-  /** The delivered proofs, from the merge facts. */
-  proofs: SourceNumber;
+  /**
+   * The grader's point theorems added over the window, from the experiment's own record. A count
+   * can be negative: the grader may count fewer at the window's end.
+   */
+  points: SourceNumber;
+  /** The grader's proved functions added over the window, from the experiment's own record. */
+  functions: SourceNumber;
   /**
    * The model cost in USD, with its canonical amount when a reader has one: the amount the
    * comparison rounded from the item route's cost, or the one the native Experiment read computed.
@@ -152,7 +148,7 @@ export interface WindowNumbers {
   openMs: SourceNumber;
   /**
    * The parts of the time split. Its `work` is the whole working time: the one input for the
-   * divisor of the proofs per agent hour and of each role share.
+   * divisor of each proof rate per agent hour and of each role share.
    */
   parts: Split;
   tools: ToolWork;
@@ -203,14 +199,13 @@ export interface MeasureResult {
 
 /**
  * The method that a comparison applies, for its form (API design, "The comparison", `method`):
- * `smallest_proofs` is the proof minimum of the form and `smallest_open_hours` gives the sample
- * minima in open session hours. `rule` describes the calibrated verdict.
+ * `smallest_open_hours` gives the sample minima in open session hours. `rule` describes the
+ * calibrated verdict.
  */
 export interface Method {
   periods: typeof periods;
   /** @deprecated The per-measure `issue_threshold` is the bound for the verdict. */
   margin: number;
-  smallest_proofs: number;
   smallest_open_hours: Partial<Record<TimeSplitMeasure, number | null>>;
   rule: string;
 }
@@ -369,7 +364,8 @@ function entry(split: Split, name: string, absent: RouteNumber): SourceNumber {
 /** A window with the inputs that its measures share, each converted once. */
 interface Operands {
   window: WindowNumbers;
-  proofs: Value;
+  points: Value;
+  functions: Value;
   usd: Value;
   openMs: Value;
   work: Value;
@@ -397,7 +393,8 @@ function operandsOf(w: WindowNumbers): Operands {
   );
   return {
     window: w,
-    proofs: operand(w.proofs, "delivered proofs", exact),
+    points: operand(w.points, "the grader's point theorems", exact),
+    functions: operand(w.functions, "the grader's proved functions", exact),
     usd: costOperand(w.usd),
     openMs: durationOperand(w.openMs, "agent time", durations?.open),
     work,
@@ -443,15 +440,18 @@ function over(part: Value, whole: Value, zeroReason: string): Value {
 const noWork = "The agent work in the window is 0, and the measure divides by it.";
 const noTime = "The agent time in the window is 0, and the measure divides by it.";
 
-/** The two proof rates; every other measure is a share of the time split. */
-const rates: Measure[] = [
-  { name: "proofs_per_agent_hour", of: (o) => over(o.proofs, o.workHours, noWork) },
+/**
+ * The proof rates: each grader count per agent hour and per dollar. Every other measure is a share
+ * of the time split.
+ */
+const rates: Measure[] = (["points", "functions"] as const).flatMap((count) => [
+  { name: `${count}_per_agent_hour`, of: (o: Operands) => over(o[count], o.workHours, noWork) },
   {
-    name: "proofs_per_dollar",
-    of: (o) =>
-      over(o.proofs, o.usd, "The model cost in the window is 0, and the measure divides by it."),
+    name: `${count}_per_dollar`,
+    of: (o: Operands) =>
+      over(o[count], o.usd, "The model cost in the window is 0, and the measure divides by it."),
   },
-];
+]);
 
 /**
  * A share for each part of `requiredParts`, and for each part, tool class and role that one of
@@ -648,23 +648,6 @@ function firstReason(
   return null;
 }
 
-/**
- * Case 3 for a proof rate: each selection's delivered proofs, as read; null if both have enough.
- * Unknown proofs, and a count that is not a finite number, give each of their reasons
- * (`reasonOf`).
- */
-function proofReason(input: ComparisonInput, form: Form, d: Design): string | null {
-  const smallest = d.smallestProofs[form];
-  return firstReason(input, (name, w) => {
-    const count = w.proofs.value;
-    if (count === null || !Number.isFinite(count))
-      return `The ${name} selection's delivered proofs are unknown: ${reasonOf(w.proofs, "delivered proofs")}`;
-    if (count < smallest)
-      return `The ${name} selection has ${count} delivered proofs, fewer than ${smallest}, the smallest number for the ${formNames[form]} form.`;
-    return null;
-  });
-}
-
 /** `ms` in hours, rounded down to 2 places, exactly: so a time under a number never shows as it. */
 const hoursDown = (ms: Ratio) => Number((ms.n * 100n) / (ms.d * BigInt(hourMs))) / 100;
 
@@ -731,7 +714,12 @@ function spreadOf(from: Prepared[], m: Measure): Value {
   return { value: spread, reasons: null };
 }
 
-const proofDetection = "Detection has not been measured for proof rates.";
+/**
+ * Why every proof rate is not verifiable: grader counts change in steps, once per graded commit,
+ * and can fall, so the minimum sample that merge counts had does not describe them, and none is
+ * measured for them yet.
+ */
+const noGraderMinimum = "There is no measured minimum for grader counts.";
 const noCalibration =
   "False alarms and detection have not been measured for this measure, form and period length.";
 const rateOf = (counts: Counts | null | undefined) =>
@@ -767,8 +755,8 @@ function verdictEvidence(
   let reason: string | null = null;
   let issueDifference: number | null = null;
   let issueThreshold: number | null = null;
-  if (m === "proofs_per_agent_hour" || m === "proofs_per_dollar") {
-    reason = proofDetection;
+  if (rates.some((rate) => rate.name === m)) {
+    reason = noGraderMinimum;
   } else if (calibration === undefined) {
     reason = noCalibration;
   } else if (calibration.reason !== null || calibration.multiplier === null) {
@@ -875,21 +863,19 @@ export function compare(input: ComparisonInput, d: Design = design): Comparison 
   };
   const shares = sharesOf([baseline, compared].flatMap((s) => [s.whole, ...s.periods]));
   const changed = changeReason(input);
-  const proofs = proofReason(input, form, d);
   const hours = d.smallestOpenHours[form];
   return {
     form,
     method: {
       periods,
       margin: d.margin,
-      smallest_proofs: d.smallestProofs[form],
       smallest_open_hours: Object.fromEntries(shares.map((m) => [m.name, hours[m.name] ?? null])),
       rule: ruleOf(form),
     },
     measures: [
       ...rates.map((m) => {
         const evidence = verdictEvidence(m.name, form, input, d);
-        return judge(prepared, form, m, changed ?? proofs, evidence);
+        return judge(prepared, form, m, changed ?? noGraderMinimum, evidence);
       }),
       ...shares.map((m) =>
         judge(

@@ -211,7 +211,12 @@
           "checked.built.functions",
           "checked.built.proofs",
           "checked.built.links",
-          "total.functions"
+          "total.functions",
+          "functions.proved",
+          "functions.linked",
+          "functions.not_proved",
+          "functions.unmeasured",
+          "functions.judged"
         ],
         "run_id": "7631a5b249af4cbf8d01840957ce6f21",
         "run_name": "Larkspur baseline",
@@ -327,7 +332,12 @@
           "checked.built.functions",
           "checked.built.proofs",
           "checked.built.links",
-          "total.functions"
+          "total.functions",
+          "functions.proved",
+          "functions.linked",
+          "functions.not_proved",
+          "functions.unmeasured",
+          "functions.judged"
         ],
         "run_id": "7631a5b249af4cbf8d01840957ce6f21",
         "run_name": "Larkspur baseline",
@@ -435,7 +445,12 @@
           "checked.built.functions",
           "checked.built.proofs",
           "checked.built.links",
-          "total.functions"
+          "total.functions",
+          "functions.proved",
+          "functions.linked",
+          "functions.not_proved",
+          "functions.unmeasured",
+          "functions.judged"
         ],
         "run_id": "7631a5b249af4cbf8d01840957ce6f21",
         "run_name": "Larkspur baseline",
@@ -476,7 +491,12 @@
           "checked.built.functions",
           "checked.built.proofs",
           "checked.built.links",
-          "total.functions"
+          "total.functions",
+          "functions.proved",
+          "functions.linked",
+          "functions.not_proved",
+          "functions.unmeasured",
+          "functions.judged"
         ],
         "run_id": null,
         "run_name": null,
@@ -572,7 +592,12 @@
           "checked.built.functions",
           "checked.built.proofs",
           "checked.built.links",
-          "total.functions"
+          "total.functions",
+          "functions.proved",
+          "functions.linked",
+          "functions.not_proved",
+          "functions.unmeasured",
+          "functions.judged"
         ],
         "run_id": null,
         "run_name": null,
@@ -646,7 +671,12 @@
           "checked.built.functions",
           "checked.built.proofs",
           "checked.built.links",
-          "total.functions"
+          "total.functions",
+          "functions.proved",
+          "functions.linked",
+          "functions.not_proved",
+          "functions.unmeasured",
+          "functions.judged"
         ],
         "run_id": "7631a5b249af4cbf8d01840957ce6f21",
         "run_name": "Larkspur baseline",
@@ -732,7 +762,12 @@
           "checked.built.functions",
           "checked.built.proofs",
           "checked.built.links",
-          "total.functions"
+          "total.functions",
+          "functions.proved",
+          "functions.linked",
+          "functions.not_proved",
+          "functions.unmeasured",
+          "functions.judged"
         ],
         "run_id": "7631a5b249af4cbf8d01840957ce6f21",
         "run_name": "Larkspur baseline",
@@ -756,7 +791,12 @@
           "checked.built.functions",
           "checked.built.proofs",
           "checked.built.links",
-          "total.functions"
+          "total.functions",
+          "functions.proved",
+          "functions.linked",
+          "functions.not_proved",
+          "functions.unmeasured",
+          "functions.judged"
         ],
         "run_id": null,
         "run_name": null,
@@ -830,7 +870,12 @@
           "checked.built.functions",
           "checked.built.proofs",
           "checked.built.links",
-          "total.functions"
+          "total.functions",
+          "functions.proved",
+          "functions.linked",
+          "functions.not_proved",
+          "functions.unmeasured",
+          "functions.judged"
         ],
         "run_id": "7631a5b249af4cbf8d01840957ce6f21",
         "run_name": "Larkspur baseline",
@@ -913,7 +958,12 @@
           "checked.built.functions",
           "checked.built.proofs",
           "checked.built.links",
-          "total.functions"
+          "total.functions",
+          "functions.proved",
+          "functions.linked",
+          "functions.not_proved",
+          "functions.unmeasured",
+          "functions.judged"
         ],
         "run_id": "7631a5b249af4cbf8d01840957ce6f21",
         "run_name": "Larkspur baseline",
@@ -996,7 +1046,12 @@
           "checked.built.functions",
           "checked.built.proofs",
           "checked.built.links",
-          "total.functions"
+          "total.functions",
+          "functions.proved",
+          "functions.linked",
+          "functions.not_proved",
+          "functions.unmeasured",
+          "functions.judged"
         ],
         "run_id": "7631a5b249af4cbf8d01840957ce6f21",
         "run_name": "Larkspur baseline",
@@ -1075,7 +1130,12 @@
           "checked.built.functions",
           "checked.built.proofs",
           "checked.built.links",
-          "total.functions"
+          "total.functions",
+          "functions.proved",
+          "functions.linked",
+          "functions.not_proved",
+          "functions.unmeasured",
+          "functions.judged"
         ],
         "run_id": "7631a5b249af4cbf8d01840957ce6f21",
         "run_name": "Larkspur baseline",
@@ -1164,7 +1224,12 @@
           "checked.built.functions",
           "checked.built.proofs",
           "checked.built.links",
-          "total.functions"
+          "total.functions",
+          "functions.proved",
+          "functions.linked",
+          "functions.not_proved",
+          "functions.unmeasured",
+          "functions.judged"
         ],
         "run_id": "7631a5b249af4cbf8d01840957ce6f21",
         "run_name": "Larkspur baseline",
@@ -1238,7 +1303,12 @@
           "checked.built.functions",
           "checked.built.proofs",
           "checked.built.links",
-          "total.functions"
+          "total.functions",
+          "functions.proved",
+          "functions.linked",
+          "functions.not_proved",
+          "functions.unmeasured",
+          "functions.judged"
         ],
         "run_id": "7631a5b249af4cbf8d01840957ce6f21",
         "run_name": "Larkspur interrupted",

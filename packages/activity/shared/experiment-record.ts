@@ -9,5 +9,10 @@ export const recordMetrics = [
   "checked.built.proofs",
   "checked.built.links",
   "total.functions",
+  "functions.proved",
+  "functions.linked",
+  "functions.not_proved",
+  "functions.unmeasured",
+  "functions.judged",
 ] as const;
 export type RecordMetric = (typeof recordMetrics)[number];

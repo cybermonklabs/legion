@@ -18,37 +18,20 @@ export const pageSkips: readonly PageSkip[] = [
       "the read's own receipt: the driver reads its scope, window and generation, and the answer carries the sources in `sources`; the answer has no coverage list, data cut or classifier version",
   },
   {
-    shape: "/delivered/rule",
-    reason: "the delivered-proof rule in words; the design's `delivered` has no such member",
+    shape: "/mergedPulls/repositories/*/repositoryId",
+    reason: "the design's `merged_pulls.repositories` is a list of names, kept for audit only",
   },
   {
-    shape: "/delivered/repositories/*/repositoryId",
-    reason: "the design's `delivered.repositories` is a list of names, kept for audit only",
+    shape: "/mergedPulls/repositories/*/runKey",
+    reason: "the design's `merged_pulls.repositories` is a list of names, kept for audit only",
   },
   {
-    shape: "/delivered/repositories/*/runKey",
-    reason: "the design's `delivered.repositories` is a list of names, kept for audit only",
+    shape: "/mergedPulls/pulls/*/repositoryId",
+    reason: "the design's `pulls` item has repo, number, sha and merged_at",
   },
   {
-    shape: "/delivered/pulls/*/repositoryId",
-    reason: "the design's `pulls` item has repo, number, sha, merged_at, kind and changed_paths",
-  },
-  {
-    shape: "/delivered/pulls/*/runKey",
-    reason: "the design's `pulls` item has repo, number, sha, merged_at, kind and changed_paths",
-  },
-  {
-    shape: "/delivered/commits/*/repositoryId",
-    reason: "the design's `commits` item has repo, sha, committed_at, kind and changed_paths",
-  },
-  {
-    shape: "/delivered/commits/*/runKey",
-    reason: "the design's `commits` item has repo, sha, committed_at, kind and changed_paths",
-  },
-  {
-    shape: "/delivered/commits/*/changedPathsReason",
-    reason:
-      "why the page needs a fresh read before it shows the files; the answer has no such member",
+    shape: "/mergedPulls/pulls/*/runKey",
+    reason: "the design's `pulls` item has repo, number, sha and merged_at",
   },
   {
     shape: "/tools/hosts/*",
@@ -105,11 +88,8 @@ export const pageSkips: readonly PageSkip[] = [
  * which the comparison reports as a row the answer does not hold.
  */
 export const pageKeys: readonly string[] = [
-  "/delivered/pulls/*/sha",
-  "/delivered/commits/*/sha",
-  "/delivered/days/*/day",
-  "/delivered/pulls/*/changedPaths/*/path",
-  "/delivered/commits/*/changedPaths/*/path",
+  "/mergedPulls/pulls/*/sha",
+  "/mergedPulls/days/*/day",
   "/tools/classes/*/class",
   "/others/tools/*/class",
 ];

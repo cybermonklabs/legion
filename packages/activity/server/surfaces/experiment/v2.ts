@@ -252,7 +252,7 @@ export function routes({
     defineV2Route({
       path: "/api/v2/projects/{key}/activity/experiments/{label}",
       summary:
-        "Read one experiment label of the project over the window [from, to): its sessions, agent time by role, model cost, tool time, delivered proofs, grades and record.",
+        "Read one experiment label of the project over the window [from, to): its sessions, agent time by role, model cost, tool time, the grader's proof counts from the record, merged pull requests, grades and record.",
       query: { window: exactWindow(), include: enumList(["sessions"]) },
       problems: ["INVALID_PROJECT", "PROJECT_NOT_FOUND", "NOT_FOUND", ...modelCodes],
       schema: experimentItemSchema,
@@ -269,7 +269,7 @@ export function routes({
     defineV2Route({
       path: "/api/v2/activity/experiments/{id}",
       summary:
-        "Read one experiment by its LINUX-3995 ID over the window [from, to), with the same answer as a project's label.",
+        "Read one experiment by its ID over the window [from, to), with the same answer as a project's label.",
       query: { window: exactWindow(), include: enumList(["sessions"]) },
       problems: ["NOT_FOUND", ...modelCodes],
       schema: experimentItemSchema,
@@ -289,7 +289,7 @@ export function routes({
     defineV2Route({
       path: comparisonPath,
       summary:
-        "Compare two selections of experiments and windows, before and after a change or side by side (T3's method).",
+        "Compare two selections of experiments and windows, before and after a change or side by side.",
       query: comparisonQuery,
       // The comparison reads no project path key: a malformed experiment value is INVALID_QUERY.
       problems: ["PROJECT_NOT_FOUND", "NOT_FOUND", ...modelCodes],

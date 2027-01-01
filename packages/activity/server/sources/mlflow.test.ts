@@ -324,7 +324,7 @@ test("refuses an ID that breaks the launcher's rule, such as one with a quote, b
   expect(sent).toEqual([]);
 });
 
-test("reads the run's six histories into readings by time, oldest first, values as recorded", async () => {
+test("reads the run's eleven histories into readings by time, oldest first, values as recorded", async () => {
   const { record, sent } = read();
   expect(await record).toStrictEqual({
     experiment,
@@ -402,7 +402,7 @@ test("reads the run's six histories into readings by time, oldest first, values 
     run_view_type: "ACTIVE_ONLY",
     max_results: 2,
   });
-  expect(history).toHaveLength(6);
+  expect(history).toHaveLength(11);
   for (const { url: address } of history) {
     expect(address.pathname).toBe("/api/2.0/mlflow/metrics/get-history");
     expect(address.searchParams.get("run_id")).toBe(runId);
@@ -947,7 +947,7 @@ test("a key with no history never appears in a reading", async () => {
   ]);
 });
 
-test("reads the six histories in parallel", async () => {
+test("reads the eleven histories in parallel", async () => {
   let open = 0;
   let most = 0;
   const { record } = read({
@@ -962,10 +962,10 @@ test("reads the six histories in parallel", async () => {
     },
   });
   expect(await record).toMatchObject({ state: "read" });
-  expect(most).toBe(6);
+  expect(most).toBe(11);
 });
 
-test("when one history read fails, the read aborts the other five", async () => {
+test("when one history read fails, the read aborts the other ten", async () => {
   const held: AbortSignal[] = [];
   const { record } = read({
     answer: (address, init) => {
@@ -981,7 +981,7 @@ test("when one history read fails, the read aborts the other five", async () => 
     },
   });
   expect(await record).toEqual(unknown("read", expect.stringMatching(/\b500\b/), theRun));
-  expect(held.map((signal) => signal.aborted)).toEqual([true, true, true, true, true]);
+  expect(held.map((signal) => signal.aborted)).toEqual(Array(10).fill(true));
 });
 
 test("a value that is not a finite number is unknown, not a reading, and names the run", async () => {

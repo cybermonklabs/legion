@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { canonicalCost, microDollars } from "../../../shared/canonical-cost";
+import { canonicalCost } from "../../../shared/canonical-cost";
 import {
   type Coverage,
   experimentLabelKey,
@@ -397,10 +397,8 @@ function callsReadReason(
     : "Tool time and model cost are not read yet for this window.";
 }
 
-/** A total that a figure for each proof divides: its value, or null and why. */
+/** A total of the window, such as its work: its value, or null and why. */
 export type Total = { value: number; reason: null } | { value: null; reason: string };
-
-type CostForProof = { micros: bigint; reason: null } | { micros: null; reason: string };
 
 function shownCost(usd: number, reason: string | null): Total {
   if (reason !== null) return { value: null, reason };
@@ -408,40 +406,6 @@ function shownCost(usd: number, reason: string | null): Total {
   return cost.micros === null
     ? { value: null, reason: cost.reason }
     : { value: cost.displayed, reason: null };
-}
-
-/**
- * Agent work over the window and the model cost of the window, each divided by the delivered
- * proofs merged in the window, `delivered.proofs`. Round work down to a whole millisecond and the
- * cost to the nearest micro-dollar. An unknown or zero proof count takes precedence over a
- * missing total when explaining a null quotient.
- */
-export function perProofOf(
-  delivered: Experiment["delivered"],
-  work: Total,
-  cost: CostForProof
-): Experiment["perProof"] {
-  const { proofs } = delivered;
-  if (proofs === null || proofs === 0) {
-    const reason =
-      proofs === null
-        ? (delivered.reason ?? "the merges are unknown")
-        : "no delivered proof in the window";
-    return { workMs: null, workMsReason: reason, usd: null, usdReason: reason, proofs };
-  }
-  let usd: number | null = null;
-  if (cost.micros !== null) {
-    const divisor = BigInt(proofs);
-    const rounded = (cost.micros + divisor / 2n) / divisor;
-    usd = Number(rounded) / Number(microDollars);
-  }
-  return {
-    workMs: work.value === null ? null : Math.floor(work.value / proofs),
-    workMsReason: work.reason,
-    usd,
-    usdReason: cost.reason,
-    proofs,
-  };
 }
 
 /**
@@ -657,7 +621,8 @@ export interface SessionReads {
 }
 
 /**
- * The selected experiments' delivered proofs beside their agents' time. A session's role and
+ * The selected experiments' delivered proofs (the grader's counts) and merged pull requests
+ * beside their agents' time. A session's role and
  * issue come from its Legion membership; a session with none keeps the role its transcript names.
  * `configuration` gives the project of the scoped merge facts read. The canonical cost carries
  * the amount used by the item and the exact micro-dollars available to server consumers.
@@ -1397,7 +1362,8 @@ export function readExperimentWithCost(
     },
     graded,
     record: record.record,
-    delivered: merges.delivered,
+    proofs: record.proofs,
+    mergedPulls: merges.mergedPulls,
     roles: roleList,
     total: {
       sessions: totalSessions,
@@ -1409,7 +1375,6 @@ export function readExperimentWithCost(
         ? new Set(unmeasured.map((row) => `${row.host}\u0000${row.sessionId}`)).size
         : null,
     },
-    perProof: perProofOf(merges.delivered, totalWork, roundedCost),
     tools,
     cost:
       costed.state === "costed"

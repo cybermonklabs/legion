@@ -80,6 +80,18 @@ function session(id: string, role: string, work: number, rows: number[] | null):
   };
 }
 
+/** A grader count from `start` to `end`, from a standing reading before the window. */
+const graded = (start: number, end: number) => ({
+  start,
+  end,
+  added: end - start,
+  from: "2026-12-26T10:00:00.000Z",
+  through: "2026-12-26T20:00:00.000Z",
+  covers_window: true,
+  total: null,
+  reason: null,
+});
+
 function facts(sessions: SessionFacts[], change: Partial<ItemFacts> = {}): ItemFacts {
   const roles = [...new Set(sessions.map((row) => row.role))];
   return {
@@ -111,17 +123,8 @@ function facts(sessions: SessionFacts[], change: Partial<ItemFacts> = {}): ItemF
       usd: { value: 0.0000005, reason: null },
       ...tools,
     },
-    delivered: {
-      repositories: ["acme/exp-a"],
-      merges: 3,
-      proofs: 2,
-      proof_changes: 1,
-      unknown: 0,
-      reason: null,
-      days: [],
-      pulls: [],
-      commits: [],
-    },
+    merged_pulls: { repositories: ["acme/exp-a"], merges: 3, reason: null, days: [], pulls: [] },
+    proofs: { points: graded(10, 12), functions: { ...graded(40, 44), linked: 1, unmeasured: 6 } },
     grades: { measures: [], reason: "grades are not read" },
     record: null,
     sources: Object.fromEntries(
@@ -158,10 +161,11 @@ test("a failed read of the sessions gives null counts with its reason, no roles,
   expect(answer.total.parts.work).toBeNull();
   expect(answer.roles).toEqual([]);
   expect(answer.sessions).toEqual([]);
-  expect(answer.per_proof).toMatchObject({
-    work_ms: null,
-    work_ms_reason: "the store refused the read (code 241)",
-  });
+  for (const kind of ["points", "functions"] as const)
+    expect(answer.per_proof[kind]).toMatchObject({
+      work_ms: null,
+      work_ms_reason: "the store refused the read (code 241)",
+    });
 });
 
 test("a proved read with no session counts 0 sessions, hours and unmeasured sessions with no reason, and no roles", () => {
@@ -235,10 +239,10 @@ test("per_proof divides the exact work in nanoseconds and rounds down", () => {
   const read = facts([session("s1", "prover", 10, [nineteen])]);
   if ("reason" in read.read) throw new Error("the facts read the sessions");
   read.read.total.parts.work = work;
-  read.delivered = { ...read.delivered, proofs: 1 };
-  expect(parsed(itemAnswer(read, [])).per_proof.work_ms).toBe(17_179_869_184);
-  read.delivered = { ...read.delivered, proofs: 3 };
-  expect(parsed(itemAnswer(read, [])).per_proof.work_ms).toBe(5_726_623_061);
+  read.proofs = { ...read.proofs, points: graded(0, 1) };
+  expect(parsed(itemAnswer(read, [])).per_proof.points.work_ms).toBe(17_179_869_184);
+  read.proofs = { ...read.proofs, points: graded(0, 3) };
+  expect(parsed(itemAnswer(read, [])).per_proof.points.work_ms).toBe(5_726_623_061);
 });
 
 test("hours counts the published rows that intersect the window, per session, role and total", () => {
@@ -296,18 +300,21 @@ test("include=sessions adds the session rows and changes nothing else", () => {
   expect(rest).toEqual(without);
 });
 
-test("each USD value is sent at 6 places, and per_proof divides the sent cost and work", () => {
+test("each USD value is sent at 6 places, and per_proof divides the sent cost and work by each grader count's added", () => {
   const answer = parsed(itemAnswer(facts([session("s1", "prover", 10, [nineteen])]), []));
   expect(answer.cost.usd).toBe(0.123457);
   expect(answer.roles[0]?.usd).toBe(1.000003);
   expect(answer.roles[0]?.top[0]?.usd).toBe(0.123457);
   expect(answer.others.usd).toBe(0.000001);
   expect(answer.per_proof).toEqual({
-    work_ms: 3_600_000,
-    work_ms_reason: null,
-    usd: 0.061729,
-    usd_reason: null,
-    proofs: 2,
+    points: { work_ms: 3_600_000, work_ms_reason: null, usd: 0.061729, usd_reason: null, added: 2 },
+    functions: {
+      work_ms: 1_800_000,
+      work_ms_reason: null,
+      usd: 0.030864,
+      usd_reason: null,
+      added: 4,
+    },
   });
 });
 
@@ -355,5 +362,6 @@ test("unknown call counts are null together with their reason", () => {
     uncosted: null,
     calls_unknown: "calls not read",
   });
-  expect(answer.per_proof).toMatchObject({ usd: null, usd_reason: "calls not read" });
+  for (const kind of ["points", "functions"] as const)
+    expect(answer.per_proof[kind]).toMatchObject({ usd: null, usd_reason: "calls not read" });
 });

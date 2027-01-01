@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import { experimentItemSchema } from "../../../shared/experiment-api";
+import { experimentItemSchema, proofRateMeasures } from "../../../shared/experiment-api";
 import { nanosPerMs } from "../../../shared/experiment-window";
 import { workTimeClassification } from "../../../shared/timeline";
 import { type Design, quartersOf, design as shippedDesign } from "../../compare/method";
@@ -16,16 +16,13 @@ import type { SurfaceDependencies } from "../../surface-modules";
 import { exactWindow } from "../../v2-query";
 import { toolDaySource } from "./contract";
 import { routes } from "./index";
-import { mergeFactsSurface } from "./merges";
 import {
   costHour,
   day,
   experimentModel,
   hour,
   measured,
-  mergesRead,
   prepared,
-  proofMerged,
   provedExperimentModel,
   read as readExperimentItem,
   recordStored,
@@ -39,7 +36,7 @@ import { readExperimentRecord } from "./record";
 import { withSettings } from "./settings.fixture";
 import { experimentSurface } from "./storage";
 import { comparisonReader } from "./v2";
-import { type Known, perProof, publishedHours, sentUsd } from "./v2-item";
+import { type Known, perCount, publishedHours, sentUsd } from "./v2-item";
 import {
   itemRecord,
   proveItemTools,
@@ -169,41 +166,49 @@ test("hours counts the published rows that intersect the exact window, decided b
   expect(publishedHours(null, edge)).toBeNull();
 });
 
-test("per_proof divides the sent work and the sent cost by the delivered proofs", () => {
-  expect(perProof(known(1_001), known(0.123457), known(2))).toEqual({
+test("per_proof divides the sent work and the sent cost by what a grader count added", () => {
+  expect(perCount(known(1_001), known(0.123457), known(2))).toEqual({
     work_ms: 500,
     work_ms_reason: null,
     usd: 0.061729,
     usd_reason: null,
-    proofs: 2,
+    added: 2,
   });
-  expect(perProof(known(9), known(0.000001), known(3))).toMatchObject({ work_ms: 3, usd: 0 });
+  expect(perCount(known(9), known(0.000001), known(3))).toMatchObject({ work_ms: 3, usd: 0 });
   // 0.000249 / 2 is 0.0001245, which a binary quotient rounds down to 0.000124.
-  expect(perProof(known(1), known(0.000249), known(2))).toMatchObject({ usd: 0.000125 });
+  expect(perCount(known(1), known(0.000249), known(2))).toMatchObject({ usd: 0.000125 });
 });
 
 test("per_proof is null with the count's reason before a total's, and with the total's alone", () => {
-  const noProof = "no delivered proof in the window";
-  expect(perProof(unknown("work not read"), known(1), known(0))).toEqual({
+  const noneAdded = "the grader counts none added in the window";
+  const fell = "the grader counts fewer at the window's end than at its start";
+  expect(perCount(unknown("work not read"), known(1), known(0))).toEqual({
     work_ms: null,
-    work_ms_reason: noProof,
+    work_ms_reason: noneAdded,
     usd: null,
-    usd_reason: noProof,
-    proofs: 0,
+    usd_reason: noneAdded,
+    added: 0,
   });
-  expect(perProof(known(10), known(1), unknown("merges not covered"))).toEqual({
+  expect(perCount(known(10), known(1), known(-3))).toEqual({
     work_ms: null,
-    work_ms_reason: "merges not covered",
+    work_ms_reason: fell,
     usd: null,
-    usd_reason: "merges not covered",
-    proofs: null,
+    usd_reason: fell,
+    added: -3,
   });
-  expect(perProof(unknown("work not read"), unknown("calls not read"), known(4))).toEqual({
+  expect(perCount(known(10), known(1), unknown("no graded reading"))).toEqual({
+    work_ms: null,
+    work_ms_reason: "no graded reading",
+    usd: null,
+    usd_reason: "no graded reading",
+    added: null,
+  });
+  expect(perCount(unknown("work not read"), unknown("calls not read"), known(4))).toEqual({
     work_ms: null,
     work_ms_reason: "work not read",
     usd: null,
     usd_reason: "calls not read",
-    proofs: 4,
+    added: 4,
   });
 });
 
@@ -461,7 +466,16 @@ test("an item answers a window wholly outside the read model at 200, every count
       total: { sessions: null, sessions_unknown: coverage, hours: null, hours_unknown: coverage },
       sessions: [],
       cost: { usd: null, usd_unknown: coverage, model_calls: null, calls_unknown: coverage },
-      delivered: { merges: null, proofs: null, reason: coverage },
+      merged_pulls: { merges: null, reason: coverage },
+      // The grader's counts come from the record, which the read model's coverage does not limit.
+      proofs: {
+        points: {
+          end: points,
+          added: null,
+          reason: expect.stringContaining("the window holds only one"),
+        },
+        functions: { end: null, added: null, reason: expect.any(String) },
+      },
       record: {
         readings: [{ at, step, values: { "checked.points": points } }],
         reason: null,
@@ -1405,14 +1419,14 @@ test("the v2 reader reads the cut notes whenever the read model holds them", () 
 });
 
 /**
- * Two adjacent four-hour selections of one label, with `proofs` merged inside each: the
- * comparison's own sample boundaries are the delivered proofs, and four hours is the period length
- * the shipped calibration was fitted for. Each hour holds the same work unless `varying` says
- * otherwise, which gives the four periods the same share and a spread of 0. Its membership is
- * proved, so its measures have values.
+ * Two adjacent four-hour selections of one label. The experiment's record holds a standing
+ * reading of 0 the hour before, then one reading in each hour, in which the grader counts 5 more
+ * point theorems and 10 more proved functions: 20 and 40 in each selection. Four hours is the
+ * period length the shipped calibration was fitted for. Each hour holds the same work unless
+ * `varying` says otherwise, which gives the four periods the same share and a spread of 0. Its
+ * membership is proved, so its measures have values.
  */
 function provedComparisonModel(
-  proofs: { baseline: number; compared: number },
   options: { callsThrough?: number; varying?: boolean; zeroCostAt?: number } = {}
 ) {
   const model = provedExperimentModel();
@@ -1427,16 +1441,22 @@ function provedComparisonModel(
     toolHour(model, measured, start);
     costHour(model, measured, start, index === options.zeroCostAt ? 0 : 0.5);
   }
-  mergesRead(model);
-  db.run("UPDATE experiment_merge_reads SET project = 'ACME'");
-  prepared(model, mergeFactsSurface("ACME"), "g", day.to + hour);
-  let number = 1;
-  for (const [offset, count] of [
-    [0, proofs.baseline],
-    [4, proofs.compared],
-  ] as const)
-    for (let merged = 1; merged <= count; merged += 1)
-      proofMerged(model, number++, day.from + offset * hour + merged * 60_000);
+  recordStored(model, {
+    experiment: comparedLabel,
+    recordExperiment: "forest-exp-a",
+    readings: [-1, 0, 1, 2, 3, 4, 5, 6, 7].map((index) => ({
+      at: day.from + index * hour + 1,
+      step: index + 2,
+      values: {
+        "checked.points": 5 * (index + 1),
+        "functions.proved": 10 * (index + 1),
+        "functions.linked": 0,
+        "functions.not_proved": 0,
+        "functions.unmeasured": 0,
+        "functions.judged": 1,
+      },
+    })),
+  });
   return model;
 }
 
@@ -1449,7 +1469,7 @@ const adjacent = {
   compare_from: changeAt,
   compare_to: "2026-12-26T08:00:00Z",
 };
-const detectionText = "Detection has not been measured for proof rates.";
+const noGraderMinimum = "There is no measured minimum for grader counts.";
 
 const compareOver = (model: Model, query: Record<string, string> = {}) =>
   get(model, comparisonPath, { ...adjacent, ...query });
@@ -1457,38 +1477,37 @@ const measureOf = (body: { measures: { measure: string }[] }, name: string) =>
   body.measures.find((entry) => entry.measure === name) as Record<string, unknown>;
 
 test.each([
-  [19, "before and after", { change_at: changeAt }],
-  [39, "two-selection", {}],
+  ["before and after", { change_at: changeAt }],
+  ["two-selection", {}],
 ])(
-  "%p delivered proofs name the shortfall on each proof rate, and one more clears it",
-  async (under, form, query) => {
-    const smallest = under + 1;
-    for (const proofs of [under, smallest]) {
-      using model = provedComparisonModel({ baseline: proofs, compared: proofs });
-      const served = await compareOver(model, query);
-      expect([proofs, served.status]).toEqual([proofs, 200]);
-      const shortfall = `The baseline selection has ${proofs} delivered proofs, fewer than ${smallest}, the smallest number for the ${form} form.`;
-      for (const rate of ["proofs_per_agent_hour", "proofs_per_dollar"]) {
-        const measure = measureOf(served.body, rate);
-        expect([proofs, rate, measure.verdict]).toEqual([proofs, rate, "not_verifiable"]);
-        // The shortfall decides the verdict; the missing detection is said where the rate is.
-        expect([proofs, rate, measure.reason, measure.detection_rate_reason]).toEqual([
-          proofs,
-          rate,
-          proofs === under ? shortfall : detectionText,
-          "The detection rate has not been measured.",
-        ]);
-      }
-      // The proof minimum is a sample rule of the proof rates alone.
-      expect(String(measureOf(served.body, "part_share:work").reason)).not.toContain(
-        "delivered proofs"
-      );
+  "in the %s form, each proof rate divides the grader's count from the record and is not verifiable, for want of a measured minimum",
+  async (_, query) => {
+    using model = provedComparisonModel();
+    const served = await compareOver(model, query);
+    expect(served.status).toBe(200);
+    // 20 point theorems and 40 proved functions in each selection, over $2 of model cost.
+    for (const [rate, perDollar] of [
+      ["points_per_dollar", 10],
+      ["functions_per_dollar", 20],
+    ] as const) {
+      const measure = measureOf(served.body, rate);
+      expect([rate, measure.baseline, measure.compared]).toEqual([rate, perDollar, perDollar]);
     }
+    for (const rate of proofRateMeasures) {
+      const measure = measureOf(served.body, rate);
+      expect([rate, measure.verdict, measure.reason]).toEqual([
+        rate,
+        "not_verifiable",
+        noGraderMinimum,
+      ]);
+    }
+    // The missing minimum is a rule of the proof rates alone.
+    expect(measureOf(served.body, "part_share:work").reason).not.toBe(noGraderMinimum);
   }
 );
 
 test("four equal periods give a spread of 0, and a difference of 0 is still not verifiable", async () => {
-  using model = provedComparisonModel({ baseline: 20, compared: 20 });
+  using model = provedComparisonModel();
   const served = await compareOver(model, { change_at: changeAt });
   const work = measureOf(served.body, "part_share:work");
   expect([served.status, work.difference, work.spread]).toEqual([200, 0, 0]);
@@ -1502,9 +1521,9 @@ test("four equal periods give a spread of 0, and a difference of 0 is still not 
 });
 
 test("a zero-cost period makes the spread unknown while both whole proof rates are known", async () => {
-  using model = provedComparisonModel({ baseline: 20, compared: 20 }, { zeroCostAt: 1 });
+  using model = provedComparisonModel({ zeroCostAt: 1 });
   const served = await compareOver(model, { change_at: changeAt });
-  const costRate = measureOf(served.body, "proofs_per_dollar");
+  const costRate = measureOf(served.body, "points_per_dollar");
   expect(served.status).toBe(200);
   expect([costRate.baseline, costRate.compared, costRate.spread]).toEqual([20 / 1.5, 10, null]);
   const reason =
@@ -1512,12 +1531,12 @@ test("a zero-cost period makes the spread unknown while both whole proof rates a
   expect([costRate.verdict, costRate.spread_reason, costRate.reason]).toEqual([
     "not_verifiable",
     reason,
-    reason,
+    noGraderMinimum,
   ]);
 });
 
 test("the native comparison reader carries known nanosecond counts for its window and periods", async () => {
-  using model = provedComparisonModel({ baseline: 20, compared: 20 });
+  using model = provedComparisonModel();
   const read = verifiedComparisonReader(
     model as unknown as Parameters<typeof verifiedComparisonReader>[0]
   );
@@ -1547,7 +1566,7 @@ const toolProofReason =
   "Tool time and model cost are unknown because the store could not verify the saved tool observation.";
 
 test("the comparison checks each selection's saved tool time once over its whole window, and a failed check hides the tool time and cost of the window and of every period", async () => {
-  using model = provedComparisonModel({ baseline: 20, compared: 20 });
+  using model = provedComparisonModel();
   saveToolCut(model.db);
   const { toolCut } = model.db
     .query<{ toolCut: number }, []>("SELECT tool_cut AS toolCut FROM experiment_read_window")
@@ -1601,7 +1620,7 @@ test("the comparison checks each selection's saved tool time once over its whole
   // Through the route, the measures that take the cost carry the check's reason, word for word.
   const served = await get(model, comparisonPath, { ...adjacent, change_at: changeAt }, store);
   expect(served.status).toBe(200);
-  expect(measureOf(served.body, "proofs_per_dollar").compared_reason).toBe(toolProofReason);
+  expect(measureOf(served.body, "points_per_dollar").compared_reason).toBe(toolProofReason);
 });
 
 test("while the store's session-change status is not ready it cannot verify the saved tool time, so the item's tool time and cost are unknown, as on the v1 page", async () => {
@@ -1718,7 +1737,7 @@ test("while the store's session invalidations are unavailable, the hours, time o
       rowsMayHaveChanged,
     ]);
   // The comparison reads the same items, so its work share has the reason on both sides.
-  using model = provedComparisonModel({ baseline: 20, compared: 20 });
+  using model = provedComparisonModel();
   const shown = measureOf(
     (await compareOver(model, { change_at: changeAt })).body,
     "part_share:work"
@@ -1750,7 +1769,7 @@ test("while the store's session invalidations are unavailable, the receipt's lin
 });
 
 test("the shipped fit for the four-hour before-and-after work share gives its measured rates, and its own reason as the verdict's", async () => {
-  using model = provedComparisonModel({ baseline: 20, compared: 20 }, { varying: true });
+  using model = provedComparisonModel({ varying: true });
   const served = await compareOver(model, { change_at: changeAt });
   const work = measureOf(served.body, "part_share:work");
   expect(work.spread).toBeGreaterThan(0);
@@ -1763,7 +1782,7 @@ test("the shipped fit for the four-hour before-and-after work share gives its me
 });
 
 test("the comparison gives a share for each of the 20 parts of the split", async () => {
-  using model = provedComparisonModel({ baseline: 20, compared: 20 });
+  using model = provedComparisonModel();
   const served = await compareOver(model, { change_at: changeAt });
   const parts = [
     "work",
@@ -1801,7 +1820,7 @@ test("the comparison gives a share for each of the 20 parts of the split", async
 });
 
 test("tool use that only one selection has leaves the work share equal, and every tool share unknown", async () => {
-  using model = provedComparisonModel({ baseline: 20, compared: 20 });
+  using model = provedComparisonModel();
   for (let index = 4; index < 8; index += 1)
     model.db.run(
       `INSERT INTO experiment_tool_hours (host, session_id, hour, class, ms, calls)
@@ -1827,10 +1846,7 @@ test("tool use that only one selection has leaves the work share equal, and ever
 });
 
 test("a period whose calls were not read gives that period its own tool reason, and the earlier periods keep theirs", async () => {
-  using model = provedComparisonModel(
-    { baseline: 20, compared: 20 },
-    { callsThrough: day.from + 3 * hour }
-  );
+  using model = provedComparisonModel({ callsThrough: day.from + 3 * hour });
   const served = await compareOver(model, { change_at: changeAt });
   const [baseline] = served.body.selections;
   const reasons = baseline.periods.map((period: { tools_unknown: string | null }) =>
@@ -1843,7 +1859,7 @@ test("a period whose calls were not read gives that period its own tool reason, 
 });
 
 test("the model state is known while its two parts are not, each with the design's one reason", async () => {
-  using model = provedComparisonModel({ baseline: 20, compared: 20 });
+  using model = provedComparisonModel();
   const served = await get(model, liveItem, {
     from: adjacent.from,
     to: adjacent.to,
@@ -1919,7 +1935,7 @@ const sampled = (reader: ReadItem) =>
 
 test("a share whose issue difference passes the threshold is real, and one that does not is too small to tell", async () => {
   // Unequal periods: a spread of 0 would decide `not_verifiable` before the issues are read.
-  using model = provedComparisonModel({ baseline: 20, compared: 20 }, { varying: true });
+  using model = provedComparisonModel({ varying: true });
   const apart = await sampled(
     withIssues(
       model,
@@ -3706,13 +3722,18 @@ test("the item's record refuses a record of one experiment that gives no run or 
     readings: [{ at: day.from + hour, step: 1, values: { "checked.points": 1 } }],
     observedAt: day.to + hour,
   });
-  const { record, source } = readExperimentRecord(model.db, [labelMember], day.from, day.to);
+  const { record, proofs, source } = readExperimentRecord(
+    model.db,
+    [labelMember],
+    day.from,
+    day.to
+  );
   const [run] = record.runs;
   if (run === undefined) throw new Error("the stored record gave no run");
   // The control: one run answers, with its readings.
-  expect(itemRecord(record, source).record.readings).toHaveLength(1);
+  expect(itemRecord(record, proofs, source).record.readings).toHaveLength(1);
   for (const runs of [[], [run, { ...run, runId: "a-second-run" }]])
-    expect(() => itemRecord({ ...record, runs }, source)).toThrow(
+    expect(() => itemRecord({ ...record, runs }, proofs, source)).toThrow(
       `The record of one experiment gave ${runs.length} runs.`
     );
 });

@@ -14,15 +14,12 @@ import { compileQuery } from "../../v2-query";
 import { comparisonPath, comparisonRequest, comparisonSearch } from "./comparison-answers";
 import { comparisonWarmer } from "./comparison-warm";
 import { routes } from "./index";
-import { mergeFactsSurface } from "./merges";
 import {
   costHour,
   day,
   hour,
   measured,
-  mergesRead,
   prepared,
-  proofMerged,
   provedExperimentModel,
   toolHour,
   workHour,
@@ -74,9 +71,9 @@ const keyOf = (query: Record<string, string>) => comparisonRequest(decoded(query
 const sha = (body: string) => createHash("sha256").update(body).digest("hex");
 
 /**
- * The label `ACME/experiment:forest-exp-a` over two adjacent four-hour selections with 20
- * delivered proofs each, one session's work, tool time and cost in each hour of both, and its
- * tool rows saved as the refresh saves them: the comparison model of `v2.test.ts`.
+ * The label `ACME/experiment:forest-exp-a` over two adjacent four-hour selections, one session's
+ * work, tool time and cost in each hour of both, and its tool rows saved as the refresh saves
+ * them: the comparison model of `v2.test.ts`, without the record its proof rates divide.
  */
 function comparisonModel() {
   const model = provedExperimentModel();
@@ -106,11 +103,6 @@ function comparisonModel() {
     toolHour(model, measured, start);
     costHour(model, measured, start, 0.5);
   }
-  mergesRead(model);
-  db.run("UPDATE experiment_merge_reads SET project = 'ACME'");
-  prepared(model, mergeFactsSurface("ACME"), "g", day.to + hour);
-  for (let number = 1; number <= 40; number += 1)
-    proofMerged(model, number, day.from + (number > 20 ? 4 * hour : 0) + (number % 20) * 60_000);
   saveToolCut(db);
   return model;
 }

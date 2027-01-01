@@ -15,13 +15,15 @@ import {
   type RunRecord,
   recordInWindow,
 } from "../../sources/mlflow";
-import type { Experiment } from "./contract";
+import type { Experiment, GraderCount } from "./contract";
+import { gradeBaselineMs } from "./grades";
 import { experimentIdOf, generationMembers } from "./merges";
 
 /**
  * The model's copy of the record each experiment keeps of itself in MLflow, read whole for every
  * experiment of the read model that has one (`recordExperimentOf`). Times are Unix milliseconds.
- * The tool shows these values as they are recorded and computes nothing from them.
+ * The tool shows these values as they are recorded. The delivered proofs are the change of the
+ * grader's own counts between two readings (`graderCountsOf`), and nothing else is computed.
  *
  * `experiment_record_runs` holds the run of each such experiment: the read model's `experiment`,
  * the `record_experiment` the record is kept under, and the run's `run_id`, `run_name` and
@@ -367,13 +369,20 @@ const metrics: ReadonlySet<string> = new Set(recordMetrics);
  * reason names the read's time, so no reason states an absence in time the tool did not read.
  * The source's reason also holds each failed read of a selected experiment and a failure of the
  * record's whole refresh step.
+ *
+ * `proofs` is the grader's counts over the window (`graderCountsOf`) from the one record the
+ * selection keeps; a selection that keeps none, or more than one, has them unknown.
  */
 export function readExperimentRecord(
   db: Database,
   experiments: readonly string[],
   from: number,
   to: number
-): { record: ExperimentRecord; source: Experiment["sources"]["record"] } {
+): {
+  record: ExperimentRecord;
+  source: Experiment["sources"]["record"];
+  proofs: Experiment["proofs"];
+} {
   const runOf = db.query<RunRow, [string]>(
     `SELECT record_experiment AS recordExperiment, run_id AS runId, run_name AS runName, repository
      FROM experiment_record_runs WHERE experiment = ?`
@@ -383,16 +392,18 @@ export function readExperimentRecord(
        failed_record AS failedRecord
      FROM experiment_record_status WHERE experiment = ?`
   );
-  // The window's readings and the newest one before it, which the reason names.
+  // The window's readings, the newest one before it, which the reason names, and those of the
+  // seven days before it, which the grader counts start from.
   const readingsOf = db.query<
     { at: number; step: number; metric: string; value: number },
-    [string, number, number]
+    [string, number, number, number]
   >(
     `SELECT at, step, metric, value FROM experiment_record_readings
-     WHERE experiment = ?1 AND at < ?3 AND at >= coalesce(
-       (SELECT max(at) FROM experiment_record_readings WHERE experiment = ?1 AND at < ?2), ?2)
+     WHERE experiment = ?1 AND at < ?3 AND at >= min(?4, coalesce(
+       (SELECT max(at) FROM experiment_record_readings WHERE experiment = ?1 AND at < ?2), ?2))
      ORDER BY at, step, metric`
   );
+  const counted: Experiment["proofs"][] = [];
   const runs: RecordRun[] = [];
   const stepFailure = surfacePreparation(db, recordSurface)?.reason ?? null;
   const notCurrent: string[] = stepFailure === null ? [] : [stepFailure];
@@ -451,6 +462,9 @@ export function readExperimentRecord(
         version: null,
       });
       lines.push(line);
+      counted.push(
+        unknownCounts(`the record that holds the grader's counts is unknown: ${reason}`)
+      );
       continue;
     }
     if (status.observedAt !== null)
@@ -471,7 +485,7 @@ export function readExperimentRecord(
             runId: ofRun.runId ?? "",
             runName: ofRun.runName ?? "",
             repository: ofRun.repository,
-            readings: storedReadings(readingsOf.all(experiment, from, to)),
+            readings: storedReadings(readingsOf.all(experiment, from, to, from - gradeBaselineMs)),
           }
         : {
             experiment: recordExperiment,
@@ -485,6 +499,11 @@ export function readExperimentRecord(
       version = shown.version;
     const pastRead = readAt !== null && to > readAt;
     if (pastRead) notCurrent.push(`${recordExperiment}'s record was last read at ${iso(readAt)}`);
+    counted.push(
+      kept.state === "read"
+        ? graderCountsOf(kept.readings, from, to, pastRead ? readAt : null)
+        : unknownCounts(`the record that holds the grader's counts is unknown: ${kept.reason}`)
+    );
     // Past the read, the run's reason under its own heading says "its record". Its line in the
     // whole record's reason says "the record" where the answer it wraps names the experiment, so
     // that line names it once. A run with readings has no line, but past the read its reason says
@@ -537,6 +556,14 @@ export function readExperimentRecord(
       version: version === null ? null : iso(version),
       reason: notCurrent.length === 0 ? null : [...new Set(notCurrent)].join("; "),
     },
+    proofs:
+      counted.length === 1 && counted[0] !== undefined
+        ? counted[0]
+        : unknownCounts(
+            counted.length === 0
+              ? "no experiment is selected, so no record holds the grader's counts"
+              : `the selected experiments keep ${counted.length} records, and the tool adds no grader counts across records`
+          ),
   };
 }
 
@@ -553,4 +580,129 @@ function storedReadings(
     readings.set(slot, reading);
   }
   return [...readings.values()];
+}
+
+type Kind = keyof Experiment["proofs"];
+type Reading = { at: number; step: number; values: ReadingValues };
+
+/** What each grader count is, as its reasons name it. */
+const countWords: Record<Kind, string> = {
+  points: "the grader's point theorems (checked.points)",
+  functions:
+    "the grader's function verdicts (functions.proved and functions.linked where functions.judged is 1)",
+};
+
+const whole = (value: number | undefined) =>
+  value !== undefined && Number.isInteger(value) && value >= 0 ? value : null;
+
+/**
+ * The grader's value of `kind` at one reading, or null where the reading does not hold it: for
+ * `points`, `checked.points`; for `functions`, `functions.proved` plus `functions.linked` at a
+ * reading whose `functions.judged` is 1, the functions the grader proved, linked or not. The
+ * recorder writes every level beside `functions.judged`, so a judged reading that lacks
+ * `functions.unmeasured`, which the count shows beside it, holds no verdicts the tool can show.
+ */
+function gradedValue(kind: Kind, values: ReadingValues): number | null {
+  if (kind === "points") return whole(values["checked.points"]);
+  if (values["functions.judged"] !== 1 || whole(values["functions.unmeasured"]) === null)
+    return null;
+  const proved = whole(values["functions.proved"]);
+  const linked = whole(values["functions.linked"]);
+  return proved === null || linked === null ? null : proved + linked;
+}
+
+function unknownCount(reason: string): GraderCount {
+  return {
+    start: null,
+    end: null,
+    added: null,
+    from: null,
+    through: null,
+    coversWindow: null,
+    total: null,
+    reason,
+  };
+}
+
+function unknownCounts(reason: string): Experiment["proofs"] {
+  return {
+    points: unknownCount(reason),
+    functions: { ...unknownCount(reason), linked: null, unmeasured: null },
+  };
+}
+
+/**
+ * One grader count over `[from, to)` from one run's readings, by the standing-value rule of the CI
+ * grades (`readMeasure` in graded.ts): `start` is the newest reading that holds the count in the
+ * seven days before the window; only where those days hold none does the window's oldest reading
+ * that holds it start the change, and then only while the window holds two or more. `end` is the
+ * window's newest reading that holds it. Either one missing leaves `added` unknown with the reason,
+ * never 0. `readAt` is the record's last read where the window runs past it: a known count then
+ * says that grades after that read are not in it.
+ */
+function graderCountOf(
+  kind: Kind,
+  readings: readonly Reading[],
+  from: number,
+  to: number,
+  readAt: number | null
+): { count: GraderCount; last: Reading | undefined } {
+  const holding = [...readings]
+    .filter((reading) => gradedValue(kind, reading.values) !== null)
+    .sort((a, b) => a.at - b.at || a.step - b.step);
+  const prior = holding.filter(({ at }) => at >= from - gradeBaselineMs && at < from).at(-1);
+  const inWindow = holding.filter(({ at }) => at >= from && at < to);
+  const last = inWindow.at(-1);
+  const first = prior ?? (inWindow.length > 1 ? inWindow[0] : undefined);
+  const what = countWords[kind];
+  const value = (reading: Reading | undefined) =>
+    reading === undefined ? null : gradedValue(kind, reading.values);
+  const start = value(first);
+  const end = value(last);
+  const added = start === null || end === null ? null : end - start;
+  const reason =
+    last === undefined
+      ? `no reading of the record in the window holds ${what}`
+      : first === undefined
+        ? `no reading of the record in the seven days before the window holds ${what}, and the window holds only one, so the change over the window is not known`
+        : readAt === null
+          ? null
+          : `the record was last read at ${iso(readAt)}, so a grade after that read is not counted`;
+  const total = last?.values[kind === "points" ? "total.points" : "total.functions"];
+  const count: GraderCount = {
+    start,
+    end,
+    added,
+    from: first === undefined ? null : iso(first.at),
+    through: last === undefined ? null : iso(last.at),
+    coversWindow: added === null ? null : prior !== undefined,
+    total: whole(total),
+    reason:
+      reason !== null && last === undefined && readAt !== null
+        ? `${reason}; the record was last read at ${iso(readAt)}`
+        : reason,
+  };
+  return { count, last };
+}
+
+/**
+ * Both grader counts of one run over `[from, to)` (`graderCountOf`), with `functions.linked` and
+ * `functions.unmeasured` of the reading that ends the function count beside it.
+ */
+export function graderCountsOf(
+  readings: readonly Reading[],
+  from: number,
+  to: number,
+  readAt: number | null
+): Experiment["proofs"] {
+  const functions = graderCountOf("functions", readings, from, to, readAt);
+  const end = functions.last?.values;
+  return {
+    points: graderCountOf("points", readings, from, to, readAt).count,
+    functions: {
+      ...functions.count,
+      linked: whole(end?.["functions.linked"]),
+      unmeasured: whole(end?.["functions.unmeasured"]),
+    },
+  };
 }

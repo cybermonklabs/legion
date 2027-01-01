@@ -28,6 +28,7 @@ import type { SurfaceDependencies } from "../../surface-modules";
 import { gradesSurface, gradesSurfaceOf } from "./grades";
 import { migrations, refresh, routes } from "./index";
 import { issueCoverageSql } from "./issue-time";
+import { recordStored } from "./read.fixture";
 import { withSettings } from "./settings.fixture";
 import { experimentSurface } from "./storage";
 
@@ -121,7 +122,8 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     },
   };
 
-  async function answer(
+  /** The item route's status, body and parsed item for the selected window and label. */
+  async function served(
     model: Model,
     selected: { from: string; to: string } = window,
     experiment: string = launch,
@@ -139,8 +141,13 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     );
     const body = String(result.body);
     const item = result.status === 200 ? experimentItemSchema.parse(JSON.parse(body)) : null;
+    return { status: result.status, body, item };
+  }
+
+  async function answer(...selection: Parameters<typeof served>) {
+    const { status, body, item } = await served(...selection);
     return {
-      status: result.status,
+      status,
       sessions: item?.total.sessions,
       grades: item?.grades,
       source: item?.sources.grades,
@@ -396,6 +403,52 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       [day.from, day.to],
     ]);
   });
+
+  // Where the grade facts view and the experiment's own record both give the grader's point
+  // count, the two agree. The view carries no function verdicts (`gradesSql` in grades.ts reads
+  // `checked`, `totals` and `evidence` only), so the point count is the one to compare.
+  test.each([
+    ["a standing push before the window", ["standing", "first-in", "fell", "last-in"]],
+    ["only the window's pushes", ["first-in", "fell", "last-in"]],
+    ["a count that falls by the window's end", ["standing", "first-in", "fell"]],
+  ])(
+    "with %s, the grades' added points are the record's for the same graded commits",
+    async (_, commits) => {
+      const pushes = [
+        ["standing", day.from - 6 * hour, 10],
+        ["first-in", day.from + 2 * hour, 12],
+        ["fell", day.from + 5 * hour, 9],
+        ["last-in", day.from + 9 * hour, 17],
+      ].filter(([commit]) => commits.includes(String(commit))) as [string, number, number][];
+      using model = provedRouteModel();
+      await publish(
+        model.db,
+        standIn(listed(pushes.map(([commit, at, points]) => grade(commit, at, 100, points))))
+      );
+      recordStored(model, {
+        experiment: `${project}/experiment:${launch}`,
+        recordExperiment: launch,
+        readings: pushes.map(([, at, points], index) => ({
+          at,
+          step: index + 1,
+          values: { "checked.points": points },
+        })),
+        observedAt: observe,
+      });
+      const { status, item } = await served(model);
+      expect(status).toBe(200);
+      const graded = item?.grades.measures[0]?.added;
+      const recorded = item?.proofs.points;
+      const [first, last] = [pushes[0], pushes.at(-1)];
+      const expected = (last?.[2] ?? Number.NaN) - (first?.[2] ?? Number.NaN);
+      expect([graded?.points, recorded?.added]).toEqual([expected, expected]);
+      expect([recorded?.from, recorded?.through, recorded?.covers_window]).toEqual([
+        graded?.from ?? null,
+        graded?.through ?? null,
+        graded?.covers_window ?? null,
+      ]);
+    }
+  );
 
   test("passes each grade reason the projection sends through verbatim", async () => {
     using model = provedRouteModel();

@@ -959,45 +959,29 @@ function readOtherTools(db: Database, read: ExperimentRead): ToolRow[] {
     .map((row) => ({ class: row.class, ns: BigInt(row.ns), starts: row.starts }));
 }
 
-const kindOf = (kind: "proof" | "proofChange" | "other" | "unknown") =>
-  kind === "proofChange" ? "proof_change" : kind;
-
-/** The reader's delivered changes in the answer's members. */
-function deliveredOf(delivered: Experiment["delivered"]): ItemFacts["delivered"] {
+/** The reader's merged pull requests in the answer's members. */
+function mergedPullsOf(merged: Experiment["mergedPulls"]): ItemFacts["merged_pulls"] {
   return {
-    repositories: [...new Set(delivered.repositories.map(({ repo }) => repo))],
-    merges: delivered.merges,
-    proofs: delivered.proofs,
-    proof_changes: delivered.proofChanges,
-    unknown: delivered.unknown,
-    reason: delivered.reason,
-    days: delivered.days.map(({ day, merges, proofs, proofChanges }) => ({
-      day,
-      merges,
-      proofs,
-      proof_changes: proofChanges,
-    })),
-    pulls: delivered.pulls.map((pull) => ({
+    repositories: [...new Set(merged.repositories.map(({ repo }) => repo))],
+    merges: merged.merges,
+    reason: merged.reason,
+    days: merged.days,
+    pulls: merged.pulls.map((pull) => ({
       repo: pull.repo,
       number: pull.number === null || pull.number === 0 ? null : pull.number,
       sha: pull.sha,
       merged_at: pull.mergedAt,
-      kind: kindOf(pull.kind),
-      changed_paths: pull.changedPaths ?? [],
     })),
-    commits: delivered.commits.flatMap((commit) =>
-      commit.committedAt === null
-        ? []
-        : [
-            {
-              repo: commit.repo,
-              sha: commit.sha,
-              committed_at: commit.committedAt,
-              kind: kindOf(commit.kind),
-              changed_paths: commit.changedPaths ?? [],
-            },
-          ]
-    ),
+  };
+}
+
+/** The reader's grader counts in the answer's members. */
+function proofsOf(proofs: Experiment["proofs"]): ItemFacts["proofs"] {
+  const { coversWindow: points, ...pointCount } = proofs.points;
+  const { coversWindow: functions, ...functionCount } = proofs.functions;
+  return {
+    points: { ...pointCount, covers_window: points },
+    functions: { ...functionCount, covers_window: functions },
   };
 }
 
@@ -1011,9 +995,10 @@ function timedSource(observedAt: string | null, publishedAt: string | null, reas
   };
 }
 
-/** The item's own record and its source, as the item sends them. */
+/** The item's own record, its grader counts and the record's source, as the item sends them. */
 type ItemRecord = {
   record: NonNullable<ItemFacts["record"]>;
+  proofs: ItemFacts["proofs"];
   source: ItemFacts["sources"]["record"];
 };
 
@@ -1026,6 +1011,7 @@ type ItemRecord = {
  */
 export function itemRecord(
   record: Experiment["record"],
+  proofs: Experiment["proofs"],
   source: Experiment["sources"]["record"]
 ): ItemRecord {
   const [run, ...more] = record.runs;
@@ -1042,6 +1028,7 @@ export function itemRecord(
       reason: unknown ? (run.reason ?? "the record holds no reading in the window") : null,
       readings_unknown: unknown ? null : run.reason,
     },
+    proofs: proofsOf(proofs),
     source: timedSource(
       source.observedAt,
       source.version,
@@ -1053,13 +1040,13 @@ export function itemRecord(
 /** The record of the selection's one experiment over the exact window, as the item sends it. */
 function windowRecord(db: Database, member: string, window: ExactWindow) {
   const ceilMs = (ns: bigint) => Number((ns + nanosPerMs - 1n) / nanosPerMs);
-  const { record, source } = readExperimentRecord(
+  const { record, proofs, source } = readExperimentRecord(
     db,
     [member],
     ceilMs(window.fromNs),
     ceilMs(window.toNs)
   );
-  return itemRecord(record, source);
+  return itemRecord(record, proofs, source);
 }
 
 /**
@@ -1087,17 +1074,8 @@ function uncoveredItem(
       tools_unknown: coverage,
       tools_work_unknown: null,
     },
-    delivered: {
-      repositories: [],
-      merges: null,
-      proofs: null,
-      proof_changes: null,
-      unknown: null,
-      reason: coverage,
-      days: [],
-      pulls: [],
-      commits: [],
-    },
+    merged_pulls: { repositories: [], merges: null, reason: coverage, days: [], pulls: [] },
+    proofs: own.proofs,
     grades: { measures: [], reason: coverage },
     record: own.record,
     sources: {
@@ -1555,7 +1533,7 @@ export function readItemFromExperimentReader(
         if (own !== null) roleWorkNs.set(role.role, own.work);
       }
       const { cost, others, sources } = item;
-      const own = itemRecord(item.record, sources.record);
+      const own = itemRecord(item.record, item.proofs, sources.record);
       // API design: "`version` names the newest publication that the server read for the window:
       // the newest `published_at` of the session-hour rows for `sessions` and `calls`". This read
       // model publishes its hours as one generation, so that is the generation's time once the
@@ -1650,7 +1628,8 @@ export function readItemFromExperimentReader(
                   others.toolsReason ?? null
                 ),
               },
-        delivered: deliveredOf(item.delivered),
+        merged_pulls: mergedPullsOf(item.mergedPulls),
+        proofs: own.proofs,
         grades: itemGrades(item.graded),
         record: own.record,
         sources: {
