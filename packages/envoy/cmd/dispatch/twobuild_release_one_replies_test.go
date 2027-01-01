@@ -202,9 +202,14 @@ func requireReleaseOneRepliesReachTheirAgents(
 			`select count(*) from event_delivery where type = 'comment.created' and payload ->> 'id' = any($1) and published_at is null`, ids)
 		return waiting, waiting == 0
 	})
+	stream := releaseOneStreamCopies(t, roll.js)
+	sends := roll.listener.sends()
 	for _, reply := range replies {
 		for target, session := range reply.agents {
-			if copies := releaseOneOutboxCopies(t, roll, session, reply.id); len(copies) != 0 {
+			if !slices.ContainsFunc(stream, func(copied releaseOneStreamCopy) bool { return copied.brings(session, reply.id) }) {
+				t.Errorf("the read of the stream lacks the card of %s to %s, so it proves nothing of an ordinary copy", reply.what, target)
+			}
+			if copies := releaseOneCopiesNotSent(stream, sends, session, reply.id); len(copies) != 0 {
 				t.Errorf("%s reached %s as an ordinary copy too: %+v", reply.what, target, copies)
 			}
 		}
