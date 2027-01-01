@@ -260,7 +260,7 @@ func TestRestoredTaskKeepsItsCancellationReason(t *testing.T) {
 				t.Helper()
 				var ids []string
 				if err := f.Database.Pool.QueryRow(t.Context(), `select array(
-					select id::text from messages where strpos(body, $1) > 0 or strpos(body, $2) > 0)`, reasonA, reasonB).Scan(&ids); err != nil {
+					select id::text from comments where strpos(body, $1) > 0 or strpos(body, $2) > 0)`, reasonA, reasonB).Scan(&ids); err != nil {
 					t.Fatal(err)
 				}
 				return ids
