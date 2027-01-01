@@ -599,10 +599,7 @@ export class ReferencedByReads implements ReferencedByRead {
     }
   }
 
-  #readAs(
-    automatic: boolean,
-    read: "next" | "all"
-  ): Promise<"answered" | "cancelled" | "failed"> {
+  #readAs(automatic: boolean, read: "next" | "all"): Promise<"answered" | "cancelled" | "failed"> {
     if (!automatic || this.#asks.size > 0) return this.#read(read);
     return readingAs(backgroundRead(), () => this.#read(read));
   }
