@@ -41,6 +41,7 @@ type ArtifactV2 struct {
 	Role              string                                 `json:"role,omitempty"`
 	CreatedBy         model.Actor                            `json:"created_by"`
 	CreatedAt         time.Time                              `json:"created_at"`
+	Retired           bool                                   `json:"retired,omitempty"`
 	DeletedAt         *time.Time                             `json:"deleted_at,omitempty"`
 	DeletedBy         *model.Actor                           `json:"deleted_by,omitempty"`
 	LatestVersion     *int                                   `json:"latest_version"`
@@ -51,6 +52,7 @@ type ArtifactV2 struct {
 	Markdown          *string                                `json:"markdown,omitempty"`
 	MarkdownTree      displaymodel.DisplayTree               `json:"markdown_tree,omitempty"`
 	Token             *string                                `json:"token,omitempty"`
+	DeleteCount       *int64                                 `json:"delete_count,omitempty"`
 	Version           *int                                   `json:"version,omitempty"`
 	Unsettled         *bool                                  `json:"unsettled"`
 	Asks              []displaymodel.TextAskWithTrees        `json:"asks,omitzero"`
@@ -67,7 +69,7 @@ func NewArtifactV2(ctx context.Context, artifact model.Artifact, head ArtifactHe
 		ID: artifact.ID, IssueKey: artifact.IssueKey, Project: artifact.Project, SessionID: artifact.SessionID,
 		RefKey: artifact.RefKey, Slug: artifact.Slug, Name: artifact.Name, Kind: artifact.Kind,
 		Primary: artifact.Primary, Role: artifact.Role, CreatedBy: artifact.CreatedBy, CreatedAt: artifact.CreatedAt,
-		DeletedAt: artifact.DeletedAt, DeletedBy: artifact.DeletedBy,
+		Retired: artifact.Retired, DeletedAt: artifact.DeletedAt, DeletedBy: artifact.DeletedBy,
 		LatestVersion: head.Number, LatestVersionAt: head.WrittenAt, LatestVersionSize: head.Size, VersionCount: head.Count,
 	}
 	row.Approval = ArtifactApprovalWithTree(artifact.Approval)
@@ -100,7 +102,7 @@ func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 		case include.Blocks:
 			blocks, err := s.DocumentBlocks(ctx, row.ID, at(index)+"/blocks")
 			if err != nil {
-				return nil, err
+				return nil, core.UnreadDocument(row.ID, err)
 			}
 			row.Blocks = textBlocks(blocks)
 		}
@@ -111,10 +113,14 @@ func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 		if err != nil {
 			return nil, err
 		}
+		deletes, err := s.DocumentDeleteCounts(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
 		for position, index := range textRows {
 			row, text := &rows[index], &texts[position]
 			row.Markdown, row.Token, row.Version, row.Unsettled, row.Blocks = &text.Markdown, &text.Token, text.Version, &text.Unsettled, text.Blocks
-			row.Asks = text.Asks
+			row.Asks, row.DeleteCount = text.Asks, &deletes[position]
 		}
 	}
 	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))

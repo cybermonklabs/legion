@@ -288,7 +288,7 @@ func TestAFailedRouteLookupLeavesTheRoutesOfTheAskListsUnknown(t *testing.T) {
 				snapshot.Armed.Store(true)
 				got := lists.Read(t, unprepared, target)
 				if snapshot.Armed.Load() {
-					t.Fatalf("%s never read its rows in a batch, so the reply was not edited behind its snapshot", target)
+					t.Fatalf("%s never read its rows, so the reply was not edited behind its snapshot", target)
 				}
 				if failure.readsAgain {
 					want = lists.Read(t, lists.noListener, target)

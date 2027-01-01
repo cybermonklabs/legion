@@ -15,7 +15,7 @@ import (
 var AccessMark = regexp.MustCompile(regexp.QuoteMeta(access.Marker) + `|/\* visibility predicate: |\bvisibility = 'private'`)
 
 var namedByTheirCaller = []string{
-	"core.QueryProjectControllerMatch", "core.ProjectControllerMatches", "core.TaskRunAuthority",
+	"apitest.unnamedBatches.SendTxBatchUnnamed", "core.QueryProjectControllerMatch", "core.ProjectControllerMatches", "core.TaskRunAuthority",
 	"going.(*Server).GoingSignInStands", "going.goingSignInCurrent", "going.(*Server).goingMembershipStands",
 	"going.CurrentGoingMembership", "identity.(*Membership).ConfirmCurrent",
 	"issues.closureBudget.Query", "graph.oneTripTx.SendBatchInOneTrip", "refs.(*nodeRead).send", "refs.resolveNodesWith", "refs.resolveNodes", "refs.resolveTargets", "refs.Node",

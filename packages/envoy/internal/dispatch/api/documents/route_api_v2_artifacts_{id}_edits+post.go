@@ -17,9 +17,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "Apply a batch of quote- and block-anchored edit ops to a document" +
 			", a bearer naming its session in actor: " +
 			"precondition holds the batch to the tokens " +
-			"the caller read. A batch that changed the document writes a version, named with the summary, else a snapshot, " +
+			"the caller read. A batch without a token that removes text it does not quote is 428 EDIT_PRECONDITION_REQUIRED and " +
+			"writes nothing: a delete that names a block or picks a list item by its marker, a delete_row, a delete_column, a " +
+			"retype of a typed block, and a replace that rewrites the typed block around its quote. Every other operation needs " +
+			"no token. A batch that changed the document writes a version, named with the summary, else a snapshot, " +
 			"and appends artifact.version. Answers 200 " +
-			"with advice. 409 PRECONDITION_FAILED for a precondition the document no " +
+			"with advice, and with the document's new token only when precondition.document carried its token: an edit " +
+			"without it, or with block tokens alone, answers no token, since its caller may not have read the whole document. " +
+			"409 PRECONDITION_FAILED for a precondition the document no " +
 			"longer meets, 409 EDIT_LOST_TO_CONCURRENT_CHANGE for text " +
 			"a concurrent change removed first, 409 TARGET_AMBIGUOUS for a quote found in several " +
 			"places, 409 ISSUE_CLOSED, 400 INVALID_OP, 400 REPLACE_FIELDS for a replace that names no with or carries a " +
@@ -31,7 +36,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "edits", Kind: core.KindCollectionForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: documentkit.EditArtifactInput{}},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: EditArtifactResponse{}, Advice: displaymodel.WriteAdvice{},
+			Status: http.StatusOK, Response: core.EditArtifactResponseV2{}, Advice: displaymodel.WriteAdvice{},
 			OtherAdvice: []any{DocumentWriteAdvice{}},
 			Refusals: []core.RouteAnswer{
 				{Status: http.StatusConflict, Body: core.EditPreconditionError{}},
@@ -55,6 +60,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.FindCrossesMarkedSpan, Code: apicode.FindCrossesSpan},
 			apicode.Refusal{Condition: apicode.InsertParentCannotHold, Code: apicode.InsertDoesNotFit},
 			apicode.Refusal{Condition: apicode.EditPreconditionMalformed, Code: apicode.InvalidPrecondition},
+			apicode.Refusal{Condition: apicode.UnquotedRemovalWithoutToken, Code: apicode.EditPreconditionRequired},
 		)...),
 		RefusalForm: core.RefusalProblem,
 	}

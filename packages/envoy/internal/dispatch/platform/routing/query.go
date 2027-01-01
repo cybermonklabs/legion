@@ -6,6 +6,11 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire"
 )
 
+// AsOfQuery is the part of a read's query that names the past time to answer.
+type AsOfQuery struct {
+	AsOf string `query:"as_of"`
+}
+
 // PageQuery is the part of a list's query that names a page of it.
 type PageQuery struct {
 	Limit  int `query:"limit"`

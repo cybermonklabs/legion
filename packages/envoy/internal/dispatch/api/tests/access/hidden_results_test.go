@@ -179,6 +179,34 @@ func TestTheResultsOfAHiddenIssueAreReadByItsReadersAlone(t *testing.T) {
 	}
 }
 
+func TestTheChecksOfAHiddenIssueAtAPastTimeAreReadByItsReadersAlone(t *testing.T) {
+	t.Parallel()
+	results := newHiddenResults(t, testserver.TestServerOptions{})
+	shown := results.record(t, results.parent, "both", shownResultRun)
+	hidden := results.record(t, results.child, "both", hiddenResultRun)
+	alone := results.record(t, results.child, "hidden", hiddenResultRun)
+	apitest.SeedExec(t, results.Rig.Database, "let the shown result replace the hidden one", hiddenSupersession, shown.ID, hidden.ID)
+	past := "as_of=" + url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
+	for _, query := range []string{past, "results=standing&" + past} {
+		path := "/api/v2/issues/" + results.parent + "/checks?" + query
+		every, _ := results.checks(t, path, apitest.SightControl)
+		if both := resultIDs(every["both"]); !slices.Contains(both, hidden.ID) {
+			t.Fatalf("GET %s answers a member of HIDDEN the results %v, want %s among them", path, both, hidden.ID)
+		}
+		for _, reader := range []string{apitest.SightOutsider, agentNamingSeen} {
+			seen, body := results.checks(t, path, reader)
+			for _, kept := range []string{results.child, hidden.ID, alone.ID, hiddenResultRun} {
+				if strings.Contains(body, kept) {
+					t.Errorf("GET %s names %s of HIDDEN to %s: %.1500s", path, kept, reader, body)
+				}
+			}
+			if ids := resultIDs(seen["both"]); !slices.Equal(ids, []string{shown.ID}) {
+				t.Errorf("GET %s answers %s the results %v, want %s alone", path, reader, ids, shown.ID)
+			}
+		}
+	}
+}
+
 func TestAHiddenPassGivesItsAnswerAndNoEvidence(t *testing.T) {
 	t.Parallel()
 	options, github := testserver.AfterMergeGitHubOptions(t, nil)

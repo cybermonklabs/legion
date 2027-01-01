@@ -541,8 +541,8 @@ var ServerRunMeaningSearchWithFallbackForTest = func(s *core.Server, ctx apicont
 	return Of(s).runMeaningSearchWithFallback(ctx, parameters, embedding)
 }
 
-var ServerSearchAsksAtTheCutForTest = func(s *core.Server, ctx apicontext.Context, reads apistore.Queryer, results []apidisplaymodel.SearchResult, asks []string, trees bool) error {
-	return Of(s).searchAsksAtTheCut(ctx, reads, results, asks, trees)
+var ServerSearchAsksAtTheCutForTest = func(s *core.Server, ctx apicontext.Context, reads apistore.Queryer, results []apidisplaymodel.SearchResult, asks []string, hitsPointer string, trees bool) error {
+	return Of(s).searchAsksAtTheCut(ctx, reads, results, asks, hitsPointer, trees)
 }
 
 var SearchTraceEndStatementForTest = (*SearchTrace).endStatement

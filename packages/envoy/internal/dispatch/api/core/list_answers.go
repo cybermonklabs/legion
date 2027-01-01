@@ -121,6 +121,21 @@ func (s *Server) WriteKeptListAnswer(w http.ResponseWriter, key ListAnswerKey, b
 	writeListAnswerBytes(w, gzipped, body)
 }
 
+// AnswerPastList answers the list that read gives at cut, under an ETag over the cut and the list's bytes.
+func (s *Server) AnswerPastList(w http.ResponseWriter, r *http.Request, cut asof.Cut, trees bool, read func() (any, error)) {
+	list, err := read()
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	encoded, err := EncodeListAnswer(list)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.WritePastListAnswer(w, r, cut, encoded, trees)
+}
+
 func (s *Server) WritePastListAnswer(w http.ResponseWriter, r *http.Request, cut asof.Cut, encoded ListAnswerBytes, trees bool) {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "as_of=%s\n", cut)
