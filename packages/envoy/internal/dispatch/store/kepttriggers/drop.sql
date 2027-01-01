@@ -6,7 +6,8 @@
 -- embeddings.pending_since. Keep server_process_search_upkeep too, beside the mark, slot and age
 -- tables: the fleet gate still reads it. The four indexes go before the columns that they read, as
 -- a server drops them. Each function that stamps a table's project key goes after its table, whose
--- triggers call it.
+-- triggers call it. The last statement ends the key fill of the tables that go, as a server does:
+-- their steps would meet a missing table.
 drop trigger if exists issues_embeddings_enqueue on public.issues;
 drop trigger if exists artifact_versions_issue_embeddings_enqueue on public.artifact_versions;
 drop trigger if exists search_coverage_issues_rows on public.issues;
@@ -66,3 +67,8 @@ alter table public.embeddings
 
 drop table if exists public.embedding_issue_sources;
 drop function if exists public.embedding_issue_sources_row_security_stamp();
+
+insert into public.key_fills as fill (table_name, started_at, done_at, unsourced)
+values ('search_coverage_issues', now(), now(), 0), ('embedding_issue_sources', now(), now(), 0)
+on conflict (table_name) do update set started_at = coalesce(fill.started_at, now()),
+  done_at = coalesce(fill.done_at, now()), next_block = 0, stale = 0, unsourced = 0;
