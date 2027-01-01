@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1206,8 +1207,9 @@ func TestAnUnconfirmedClaimIsTakenOverOnceOlderThanTheClaimTimeout(t *testing.T)
 }
 
 // lossyClaims is a redelivery bucket that loses what the test sets: each create's reply, the write
-// landing (loseCreateReply); each update's reply, the write landing (loseUpdateReply); or each
-// update itself, nothing written (dropUpdates). It counts each loss.
+// landing (loseCreateReply); each mark's reply, the write of "counted" landing (loseUpdateReply);
+// or each mark itself, nothing written (dropUpdates). Other updates, a claim's check or takeover,
+// go through. It counts each loss.
 type lossyClaims struct {
 	bus.KeyValue
 	loseCreateReply, loseUpdateReply, dropUpdates bool
@@ -1224,12 +1226,13 @@ func (kv *lossyClaims) CreateWithin(ctx context.Context, key string, value []byt
 }
 
 func (kv *lossyClaims) UpdateWithin(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
-	if kv.dropUpdates {
+	mark := string(value) == redeliveryCounted
+	if kv.dropUpdates && mark {
 		kv.lost.Add(1)
 		return 0, errLostClaimReply
 	}
 	revision, err := kv.KeyValue.UpdateWithin(ctx, key, value, last)
-	if err != nil || !kv.loseUpdateReply {
+	if err != nil || !kv.loseUpdateReply || !mark {
 		return revision, err
 	}
 	kv.lost.Add(1)
@@ -1312,6 +1315,117 @@ func TestAReportCountsTwiceOnlyWhenItsMarkAndItsAnswerAreBothLost(t *testing.T) 
 			redeliveryClaimTimeout+time.Second, recorded.Load(), err)
 	}
 	marked("MARKLOST.1")
+}
+
+// stalledClaims is a redelivery bucket whose first update stalls, as a Dispatch process stalls at
+// that step: before the update is made (before), or after it is made and before its answer returns.
+// It says on stalled that it stalled, then waits until resume is closed.
+type stalledClaims struct {
+	bus.KeyValue
+	before  bool
+	updates atomic.Int64
+	stalled chan struct{}
+	resume  chan struct{}
+}
+
+func (kv *stalledClaims) UpdateWithin(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	if kv.updates.Add(1) != 1 {
+		return kv.KeyValue.UpdateWithin(ctx, key, value, last)
+	}
+	if kv.before {
+		kv.stalled <- struct{}{}
+		<-kv.resume
+	}
+	revision, err := kv.KeyValue.UpdateWithin(ctx, key, value, last)
+	if !kv.before {
+		kv.stalled <- struct{}{}
+		<-kv.resume
+	}
+	return revision, err
+}
+
+// A Dispatch process that stalls past redeliveryClaimTimeout, so that another takes its claim over
+// and counts the report, counts nothing once it resumes where it stalled before its claim check
+// (holdClaim), the write of its claim again right before its count; where it stalled between that
+// check and its count, it counts the report once more, never losing it (redeliveryCallCounter's
+// named limit). Here process A takes the report and its first update stalls; the listener's
+// request to A ends, and the listener sends the report again to process B once A's claim, or its
+// check, is redeliveryClaimTimeout and a second old: B must take the claim over, record the
+// report's 3 calls, answer OK and mark the key counted; then A resumes and must answer OK. Where A
+// stalled before its check, A must record none: 3 in all. Where A stalled after its check, A must
+// record the 3 calls again: 6 in all, counted twice, never lost. Fails with the control that counts
+// with no check (controls/round5/counter-no-claim-check.patch): A's first update is then its mark,
+// after its count, so B records the 3 calls again in the first case, 6, and in the second finds
+// the key marked and records none, 3.
+func TestAStalledClaimOwnerCountsOnceMoreOnlyAfterItsCheck(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		before bool
+		want   int64
+	}{
+		{name: "stalled between its claim and its check", before: true, want: 3},
+		{name: "stalled between its check and its count", before: false, want: 6},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			h := newHandoff(t, "")
+			var recorded atomic.Int64
+			process := func(claims redeliveryClaims) *redeliveryCallCounter {
+				counter := githubrate.NewCounter()
+				counter.SetRecorder(func(call githubrate.Call) {
+					if call.Caller == string(githubreads.WebhookRedelivery) {
+						recorded.Add(1)
+					}
+				})
+				dispatch := newRedeliveryCallCounter(counter, &auth.AppConfig{ClientID: handoffClientID}, func(context.Context) (bus.KeyValue, error) { return h.state, nil })
+				dispatch.claims = func(context.Context) (redeliveryClaims, error) { return claims, nil }
+				return dispatch
+			}
+			stall := &stalledClaims{KeyValue: h.state, before: row.before, stalled: make(chan struct{}, 1), resume: make(chan struct{})}
+			resume := sync.OnceFunc(func() { close(stall.resume) })
+			t.Cleanup(resume)
+			a, b := process(stall), process(h.state)
+			b.now = func() time.Time { return time.Now().Add(redeliveryClaimTimeout + time.Second) }
+			call := bus.RedeliveryCall{Method: http.MethodPost, Path: "/app/hook/deliveries/{delivery_id}/attempts", Status: http.StatusAccepted}
+			report := bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryCalls, Hook: h.hook, Batch: "STALLED.1", Calls: []bus.RedeliveryCall{call, call, call}}
+			key := "counted." + report.Batch
+			if h.hook != "" {
+				key = h.hook + "." + key
+			}
+
+			answered := make(chan error, 1)
+			go func() { answered <- a.count(ctx, h.hook, report) }()
+			select {
+			case <-stall.stalled:
+			case <-time.After(30 * time.Second):
+				t.Fatalf("UNKNOWN: process A made no update in 30 s, so the test stalled nothing")
+			}
+			if err := b.count(ctx, h.hook, report); err != nil {
+				t.Fatalf("process B, sent the report again once A's claim was %v old, answered %v, want OK: it takes the claim over",
+					redeliveryClaimTimeout+time.Second, err)
+			}
+			byB := recorded.Load()
+			resume()
+			var err error
+			select {
+			case err = <-answered:
+			case <-time.After(30 * time.Second):
+				t.Fatalf("UNKNOWN: process A did not answer in 30 s after it resumed")
+			}
+			if got := recorded.Load(); err != nil || got != row.want {
+				t.Errorf("A, resumed after B took its claim over, answered %v, and the report's 3 calls were recorded %d times in all (%d before A resumed), want OK and %d",
+					err, got, byB, row.want)
+			}
+			if entry, err := h.state.Get(key); err != nil || string(entry.Value()) != redeliveryCounted {
+				t.Errorf("the batch's key reads %v (%v), want %q", entry, err, redeliveryCounted)
+			}
+			if updates := stall.updates.Load(); updates < 1 {
+				t.Errorf("UNKNOWN: A made %d updates, want at least its stalled one", updates)
+			}
+		})
+	}
 }
 
 // countedSweep is one sweep of the listener's over 281 failed deliveries, which reports its calls

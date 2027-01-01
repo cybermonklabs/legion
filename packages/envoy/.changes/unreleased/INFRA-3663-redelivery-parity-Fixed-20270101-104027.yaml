@@ -12,15 +12,19 @@ body: |-
   `validator.<page>[.<gen>.<part>]`, the pages used most recently within 1 GiB charged as
   Dispatch's conditional reads charged them and 65,536 pages, so a restarted listener sends each
   page conditionally and GitHub answers an unchanged page with a free 304: for a page of one key,
-  1 read a page and 2 reads and 2 writes for each page answered in full. It reads a page's kept
-  answer before the page's GitHub request starts and saves it after the request ends, so the
-  request keeps all of its 20-second timeout for GitHub. It writes a page by compare-and-set, so an
-  answer saved from an older read never replaces a newer one, and only then the index, by
-  compare-and-set, naming the page at the revision the bucket keeps. A page whose write's reply is
-  lost is read back, and loads whole or not at all. It saves the answer a 304 confirms where the
-  bucket holds none. It saves a page's answer again at a read an hour or more after its last save,
-  so only a page no sweep reads for 71 hours loses its answer to the bucket's 72-hour TTL: at most 1
-  charged full GET per page after 71 hours without a read.
+  1 read a page and 2 reads and 2 writes for each page answered in full. Past 65,536 pages it
+  evicts the least recently used page Dispatch charged at most 16 KiB, a partly filled last page,
+  never a full page: at most 1 charged full GET per such page evicted. A page GitHub redirects keeps
+  the answer of the URL that answered it, so a restarted listener sends the redirected request
+  with its ETag, as Dispatch did. It reads a page's kept answer before the page's GitHub request
+  starts and saves it after the request ends, so the request keeps all of its 20-second timeout for
+  GitHub. It writes a page by compare-and-set, so an answer saved from an older read never replaces
+  a newer one, and only then the index, by compare-and-set, naming the page at the revision the
+  bucket keeps; a page whose index write fails is deleted and then dropped from the index. A page
+  whose write's reply is lost is read back, and loads whole or not at all. It saves the answer a
+  304 confirms where the bucket holds none. It saves a page's answer again at a read an hour or
+  more after its last save, so only a page no sweep reads for 71 hours loses its answer to the
+  bucket's 72-hour TTL: at most 1 charged full GET per page after 71 hours without a read.
   `envoy-dispatch redeliver-webhooks --since <d> [--dry-run]` and `--continuous` run the sweep with
   the database and NATS while no Dispatch server runs, as before the move; the `ci-backfill` Job now
   carries `DISPATCH_REDELIVERY_HOOK`. A dry run saves no backoff and no strike. Each sweep reports
@@ -32,13 +36,16 @@ body: |-
   filling and those it kept.
   Dispatch counts each batch once across its processes, on its GitHub rate counter under the caller
   `webhook_redelivery`, as it counted the sweep it ran: it claims the batch's key `counted.<batch>`
-  in the bucket with a token of its own, counts, then marks the key counted (two writes a batch).
-  A claim whose create reply is lost is read back and counted; a claim left unmarked for a minute,
-  by a Dispatch process that died or stalled, is taken over and counted. Where Dispatch can neither
-  claim nor read the key it counts nothing and answers not OK, so the listener sends the batch
-  again. The count is exact but after two NATS failures in a row: where the mark's write does not
-  land and Dispatch's answer does not reach the listener, the batch is counted twice, never lost,
-  at most one batch, about 55 calls, each time, and that costs no GitHub request.
+  in the bucket with a token of its own, writes its claim again right before it counts, so a process
+  whose claim was taken over while it stalled counts nothing, counts, then marks the key counted
+  (three writes a batch). A claim whose create reply is lost is read back and counted; a claim left
+  unmarked for a minute, by a Dispatch process that died or stalled, is taken over and counted.
+  Where Dispatch can neither claim nor read the key it counts nothing and answers not OK, so the
+  listener sends the batch again. Named limit: a batch's count is exact except that a report is
+  counted once more (never lost) for each Dispatch process that stalls past the 60 s takeover
+  between its claim check and its count, and once more after two NATS failures in a row in one
+  request (the mark does not land, then Dispatch's answer does not reach the listener); 0 GitHub
+  requests on any credential.
 time: 2027-01-01T10:40:27Z
 custom:
   Issue: INFRA-3663
