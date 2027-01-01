@@ -604,6 +604,10 @@ func (s *SessionConsumers) SetRestartRead(reads func(info *jetstream.ConsumerInf
 	setForTest(s, &s.requeueHooks.reads, reads)
 }
 
+func (s *SessionConsumers) SetRecordFault(fault func(sessionID string) error) {
+	setForTest(s, &s.recordFault, fault)
+}
+
 func (s *SessionConsumers) requeueHooksNow() requeueHooks { return readForTest(s, &s.requeueHooks) }
 
 func (h requeueHooks) faulted() bool { return h.fault != nil && h.fault() }

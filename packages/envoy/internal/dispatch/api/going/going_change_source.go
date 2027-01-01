@@ -269,6 +269,8 @@ func (w *changeWork) Projects(ctx context.Context) ([]string, error) {
 	return keys, err
 }
 
+const changeRetryPause = 500 * time.Millisecond
+
 func (w *changeWork) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
 	request := w.request(agentwire.KindDecision)
 	request.Decision = &agentwire.DecisionRequest{State: state, Questions: questions}
@@ -281,7 +283,7 @@ func (w *changeWork) Decide(ctx context.Context, state json.RawMessage, question
 		if fault = answer.Decision.Fault; fault == "" {
 			return answer.Decision.Answers, nil
 		}
-		if err := pauseFor(ctx, changeRetryPause); err != nil {
+		if err := w.a.S.Clock().Sleep(ctx, changeRetryPause); err != nil {
 			return nil, err
 		}
 	}
@@ -313,15 +315,4 @@ func (w *changeWork) show(ctx context.Context, note, frame string, data map[stri
 		return refusal
 	}
 	return nil
-}
-
-func pauseFor(ctx context.Context, wait time.Duration) error {
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }

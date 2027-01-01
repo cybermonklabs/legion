@@ -55,7 +55,7 @@ func TestTheRelaysStopClosesTheirCapture(t *testing.T) {
 	if sub == nil || !sub.IsValid() {
 		t.Fatalf("the capture holds no subscription to %s before the stop", consumer)
 	}
-	rig.relays.beginStop()
+	rig.relays.beginStop(testwait.Context(t))
 	capture.mu.Lock()
 	held := len(capture.held)
 	capture.mu.Unlock()
