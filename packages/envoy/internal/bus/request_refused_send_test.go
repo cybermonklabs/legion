@@ -613,3 +613,47 @@ func TestAForwardThatHeardARefusalBeforeItsFlushWasAnsweredStaysUncertainWhenIts
 	err := testwait.Receive(t, "the forward's start to answer", started)
 	requireUncertainBesideLoss(t, "a forward that heard a refusal of its subject while its flush waited and then lost its connection", err, ErrRequestLostWithConnection)
 }
+
+func TestAWindowRequestThatHeardARefusalTakesTheServersNoResponderAnswerWithoutARepeat(t *testing.T) {
+	t.Parallel()
+	w, proxy := pinnedThroughProxy(t)
+	item := internalBatchItems()[0]
+	held := proxy.WithholdPublishAck(Stream, 1)
+	defer held.Release()
+	if _, err := w.conn.Subscribe(item.Topic, func(msg *nats.Msg) {
+		_ = msg.RespondMsg(&nats.Msg{Header: nats.Header{"Status": []string{"503"}}})
+	}); err != nil {
+		t.Fatalf("subscribe %s: %v", item.Topic, err)
+	}
+	if err := w.conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the subscription to %s: %v", item.Topic, err)
+	}
+	dials := make(chan struct{}, 8)
+	dialIn := func(context.Context) { dials <- struct{}{} }
+	w.client.definiteDialIn.Store(&dialIn)
+	waiting := make(chan (<-chan *nats.Msg), 1)
+	released := make(chan struct{})
+	release := sync.OnceFunc(func() { close(released) })
+	t.Cleanup(release)
+	begins := func(replies <-chan *nats.Msg) {
+		waiting <- replies
+		<-released
+	}
+	w.requestWaitBegins.Store(&begins)
+	answer := w.Request(item.Topic, item, RequestOptions{MsgID: StoredMsgID(item)})
+	replies := testwait.Receive(t, "the request's wait for its answer to begin", waiting)
+	for giveUp := time.Now().Add(10 * time.Second); len(replies) == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(giveUp) {
+			t.Fatal("the 503 answer to the request never reached its inbox")
+		}
+	}
+	hearPublishRefusal(w.conn, permissionsViolationOf(item.Topic))
+	release()
+	err := testwait.Receive(t, "the request's answer", answer)
+	if !errors.Is(err, ErrNotAcknowledged) || !errors.Is(err, nats.ErrNoResponders) {
+		t.Fatalf("a window request that had a 503 answer and heard a refusal of its subject answered %v, want ErrNotAcknowledged with ErrNoResponders", err)
+	}
+	if len(dials) != 0 {
+		t.Fatalf("a window request that had a 503 answer dialed %d connections to send again, want none", len(dials))
+	}
+}

@@ -801,6 +801,9 @@ func acknowledgement(reply *nats.Msg) (replyAck, bool) {
 }
 
 func requestOutcome(subject string, reply *nats.Msg) (bool, error) {
+	if len(reply.Data) == 0 && reply.Header.Get("Status") == "503" {
+		return true, fmt.Errorf("bus: request to %q: %w: %w", subject, ErrNotAcknowledged, nats.ErrNoResponders)
+	}
 	ack, ok := acknowledgement(reply)
 	if !ok || (ack.Error == nil && ack.Sequence == 0) {
 		return false, nil

@@ -688,8 +688,7 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 		value, err := call(ctx, nc)
 		answered <- answer{value: value, err: err}
 	}()
-	select {
-	case got := <-answered:
+	settle := func(got answer) (T, error) {
 		if answeredBeside(got.err) || errors.Is(got.err, ErrPublishDenied) {
 			return got.value, got.err
 		}
@@ -700,7 +699,17 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 			return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, got.err)
 		}
 		return got.value, got.err
+	}
+	owner.beforeDefiniteSelectForTest(ctx, func() bool { return len(answered) > 0 })
+	select {
+	case got := <-answered:
+		return settle(got)
 	case <-ctx.Done():
+		select {
+		case got := <-answered:
+			return settle(got)
+		default:
+		}
 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx))
 	case <-refused:
 		calls := (<-chan answer)(answered)
@@ -719,6 +728,13 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 					return none, denial
 				}
 			case <-ctx.Done():
+				select {
+				case got := <-calls:
+					if answeredBeside(got.err) || errors.Is(got.err, ErrPublishDenied) {
+						return got.value, got.err
+					}
+				default:
+				}
 				return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx))
 			}
 		}

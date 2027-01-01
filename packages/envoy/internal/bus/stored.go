@@ -800,7 +800,7 @@ func readStoredAt[T any](ctx context.Context, c *Client, request any) (*T, error
 		defer c.storedReads.leave()
 		sent, cancel := clock.WithShownTimeout(c.ownClock(), context.WithoutCancel(ctx), c.confirmedWait())
 		defer cancel()
-		reply, err := c.requestConfirmed(sent, storedMessageAPI, body)
+		reply, err := c.requestConfirmed(withSentOnce(sent), storedMessageAPI, body)
 		if sentUnanswered(sent, err) {
 			c.storedReads.hold(held)
 			err = fmt.Errorf("%w: %w", ErrStoredReadUnanswered, err)
@@ -826,6 +826,17 @@ func sentUnanswered(sent context.Context, err error) bool {
 	}
 	var lost *connectionLost
 	return sent.Err() != nil || mayHaveGoneOut(err) || (errors.As(err, &lost) && !lost.unsent)
+}
+
+type sentOnceKey struct{}
+
+func withSentOnce(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sentOnceKey{}, true)
+}
+
+func sentOnce(ctx context.Context) bool {
+	once, _ := ctx.Value(sentOnceKey{}).(bool)
+	return once
 }
 
 type storedReadGate struct {
@@ -1178,6 +1189,9 @@ func requestedDefinitely(ctx context.Context, owner *Client, msg *nats.Msg, repl
 }
 
 func definiteAfterRequest(ctx context.Context, owner *Client, msg *nats.Msg, err error) (*nats.Msg, bool, error) {
+	if sentOnce(ctx) {
+		return nil, false, nil
+	}
 	if !sendsSafelyTwice(msg) {
 		denial := probedRefusal(ctx, owner, msg, err)
 		return nil, denial != nil, denial

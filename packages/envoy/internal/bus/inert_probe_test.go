@@ -698,3 +698,46 @@ func TestTheStartupReadOfTheStreamsSubjectsRepeatsWithinItsOwnWait(t *testing.T)
 		t.Fatal("the startup read of the stream's subjects dialed no connection for a definite answer, so the row tested no repeat")
 	}
 }
+
+func TestADefiniteCallKeepsTheAnswerInHandWhenItsBudgetEnds(t *testing.T) {
+	t.Parallel()
+	const budget, rounds = 1500 * time.Millisecond, 12
+	client := connectRefused(t, refusingGrant())
+	const present = "definite-answer-in-hand"
+	if _, err := client.JS().CreateKeyValue(&nats.KeyValueConfig{Bucket: present}); err != nil {
+		t.Fatalf("create the bucket %s: %v", present, err)
+	}
+	var inHand atomic.Int32
+	selecting := func(ctx context.Context, answered func() bool) {
+		for !answered() && ctx.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+		if answered() {
+			inHand.Add(1)
+		}
+		<-ctx.Done()
+	}
+	client.definiteSelect.Store(&selecting)
+	for round := range rounds {
+		ctx, cancel := context.WithTimeout(t.Context(), budget)
+		_, err := answeredDefinitely(ctx, client, any(nil), probeUncertainty(jsAPI("STREAM.INFO", "KV_"+present)), func(_ context.Context, nc *nats.Conn) (any, error) {
+			js, err := jetStreamOn(nc, 0)
+			if err != nil {
+				return nil, err
+			}
+			kv, err := js.KeyValue(present)
+			if err != nil {
+				return nil, err
+			}
+			_, err = kv.Get("absent")
+			return nil, err
+		})
+		cancel()
+		if !errors.Is(err, nats.ErrKeyNotFound) {
+			t.Fatalf("round %d: a definite call whose miss was in hand when its %s budget ended answered %v, want the miss", round, budget, err)
+		}
+	}
+	if got := inHand.Load(); got != rounds {
+		t.Fatalf("the miss was in hand before the budget ended in %d of %d rounds, so the test held no answer in hand", got, rounds)
+	}
+}

@@ -66,6 +66,8 @@ func (*clientTestHooks) beforeDefiniteDialForTest(context.Context) {}
 
 func (*clientTestHooks) definiteEndForTest(context.Context) {}
 
+func (*clientTestHooks) beforeDefiniteSelectForTest(context.Context, func() bool) {}
+
 func (*clientTestHooks) beforeDefiniteFlushForTest(*nats.Conn) {}
 
 func (*clientTestHooks) beforeDefiniteStatusForTest(*nats.Conn) {}

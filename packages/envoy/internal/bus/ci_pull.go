@@ -337,6 +337,7 @@ func (p *NotificationPull) requestOnConnection(requestCtx context.Context, op st
 		if sendCtx.Err() != nil {
 			return nil, context.Cause(sendCtx)
 		}
+		armOpenPublish(sendCtx)
 		if err := conn.PublishRequest(subject, inbox, data); err != nil {
 			return nil, err
 		}

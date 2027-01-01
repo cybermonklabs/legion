@@ -574,3 +574,35 @@ func replyInboxPrefix(c *Client) string {
 	}
 	return nats.InboxPrefix
 }
+
+func TestANotificationPullWhoseNextTheServerRefusesEndsBeforeItsExpiry(t *testing.T) {
+	t.Parallel()
+	const expires = 8 * time.Second
+	grant := testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: []string{">"}, Deny: []string{"$JS.API.CONSUMER.MSG.NEXT.>"}},
+		Subscribe: testnats.GrantRules{Allow: []string{">"}},
+	}
+	client, err := ConnectOwningStream([]string{testnats.StartGrantedAnonymously(t, grant).URL()})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), expires+10*time.Second)
+	defer cancel()
+	pull, err := client.CreateNotificationPull(ctx, jetstream.ConsumerConfig{
+		Name: "ci-pull-refused-next", FilterSubject: "notifications.github.octo-org.octo-repo.pr.42.checks",
+		DeliverPolicy: jetstream.DeliverAllPolicy, AckPolicy: jetstream.AckNonePolicy, MemoryStorage: true, InactiveThreshold: time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("create the notification consumer: %v", err)
+	}
+	began := time.Now()
+	_, err = pull.Next(ctx, expires)
+	took := time.Since(began)
+	if !errors.Is(err, ErrPublishDenied) && !errors.Is(err, ErrPublishUncertain) {
+		t.Fatalf("a pull whose MSG.NEXT the server refuses ended after %s with %v, want the refusal", took, err)
+	}
+	if took >= expires/2 {
+		t.Fatalf("a pull whose MSG.NEXT the server refuses ended after %s, want its refusal well before the pull's %s expiry", took, expires)
+	}
+}
