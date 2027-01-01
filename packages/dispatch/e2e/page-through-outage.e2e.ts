@@ -26,6 +26,7 @@ import { inboxAt, seedOpenPage } from "./inbox-reading-pane";
 import { withIssuePage } from "./issue-page-option";
 import { connect, isLiveSocketUrl } from "./live-socket-watch";
 import { pagePicker, revealPagePicker } from "./pick-writes";
+import { expectFocusKept, expectHandedOn, returnToTab } from "./refused-read";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -157,7 +158,7 @@ test("the issue page stays drawn, with the focus on the Priority picked, while t
 });
 
 // SLOW(>=2s): wait for a read of the tree to fail with its retries, twice, and for the ones after it.
-test("the conversation tree stays drawn, under the issue's line, while its later read gets no answer, and gives its place to an error with Retry when Dispatch refuses it", async ({
+test("the conversation tree stays drawn, under the issue's line, while its later read gets no answer, and gives its place to an error when Dispatch refuses it, until the return to the tab", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -199,18 +200,17 @@ test("the conversation tree stays drawn, under the issue's line, while its later
   await expect(refused).toBeVisible();
   await expect(row).toHaveCount(0);
   await expect(line).toHaveCount(0);
-  const retry = refused.getByRole("button", { exact: true, name: "Retry" });
-  await expectFocus(retry, { message: "the error's Retry takes the focus", timeout: 1000 });
+  await expectHandedOn(refused);
 
   answer = 200;
-  await page.keyboard.press("Enter");
+  await returnToTab(page);
   await expect(row).toBeVisible();
   await expect(refused).toHaveCount(0);
-  await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).not.toBe("BODY");
+  await expectFocusKept(page);
 });
 
 // SLOW(>=2s): wait for a read of the thread to fail with its retries, twice, and for the one after.
-test("the replies of a decision's thread stay, under a line with Retry, while their later read gets no answer, and give their place to an error with Retry when Dispatch refuses it", async ({
+test("the replies of a decision's thread stay, under a line with Retry, while their later read gets no answer, and give their place to an error when Dispatch refuses it, until the return to the tab", async ({
   browser,
 }) => {
   const { answeredAskId, answeredThread, issueKey } = await seedOpenPage();
@@ -255,12 +255,13 @@ test("the replies of a decision's thread stay, under a line with Retry, while th
       timeout: 1000,
     });
 
-    await refused.getByRole("button", { exact: true, name: "Retry" }).focus();
+    await expect(refused.getByRole("button", { name: /^Retry/ })).toHaveCount(0);
+
     answer = 200;
-    await page.keyboard.press("Enter");
+    await returnToTab(page);
     await expect(reply).toBeVisible();
     await expect(refused).toHaveCount(0);
-    await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).not.toBe("BODY");
+    await expectFocusKept(page);
   } finally {
     await alice.close();
   }
