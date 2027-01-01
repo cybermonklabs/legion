@@ -83,24 +83,30 @@ func TestAWayBackThatCannotStartWritesNothing(t *testing.T) {
 
 func TestASessionWhoseIDTheOldPathCannotCarryStays(t *testing.T) {
 	t.Parallel()
-	n := onNative(t)
-	long := strings.Repeat("s", native.LegacySessionIDMaxBytes+1)
-	record := n.record()
-	record.SessionID = long
-	n.store(record)
-	var progress strings.Builder
-	mover := n.mover(&progress)
-	mover.Records = longRecords{records{n.world}, long}
-	result := mover.Run(context.Background(), sessionmove.Command{Session: long, To: native.SideLegacy})
-	requireText(t, "the result", result.Text, "refused: native serves "+long+". Nothing was written.\n  id_too_long: its id has 254 bytes, and the old path carries at most 253\n")
+	for id, why := range map[string]string{
+		strings.Repeat("s", native.LegacySessionIDMaxBytes+1): "id_too_long: its id has 254 bytes, and the old path carries at most 253",
+		"team/worker": "id_has_slash: its id has a slash, and the old path can make no consumer for such an id",
+	} {
+		for _, without := range []bool{false, true} {
+			n := onNative(t)
+			record := n.record()
+			record.SessionID = id
+			n.store(record)
+			var progress strings.Builder
+			mover := n.mover(&progress)
+			mover.Records = recordsOf{records{n.world}, id}
+			result := mover.Run(context.Background(), sessionmove.Command{Session: id, To: native.SideLegacy, WithoutStores: without})
+			requireText(t, "the result", result.Text, "refused: native serves "+id+". Nothing was written.\n  "+why+"\n")
+		}
+	}
 }
 
-type longRecords struct {
+type recordsOf struct {
 	records
 	session string
 }
 
-func (r longRecords) Read(context.Context, string) (sessionmove.Entry, error) {
+func (r recordsOf) Read(context.Context, string) (sessionmove.Entry, error) {
 	return sessionmove.ReadEntry(r.session, r.raw, r.revision), nil
 }
 
@@ -145,6 +151,25 @@ func TestTheCommandSaysWhatStaysBehindBeforeItWrites(t *testing.T) {
 	n.world.before("write the record at "+string(native.TransferStepAsk), func() { said = progress.String() })
 	n.mover(&progress).Run(context.Background(), sessionmove.Command{Session: session, To: native.SideLegacy})
 	requireText(t, "the progress at the first write", said, "10:02:11Z          "+ownUnread+"10:02:11Z          stays behind: 12 unread messages since 2026-03-01T04:02:11Z for the replaced sessions ses_a\n")
+}
+
+func TestATopicThatLegacyDoesNotBringIsNamed(t *testing.T) {
+	t.Parallel()
+	const says = "topics: legacy does not bring notifications.>, and the agent is told\n"
+	n := onNative(t)
+	n.finished = 4
+	n.states(710, 1, taken, everything)
+	check := n.run(context.Background(), sessionmove.Command{To: native.SideLegacy, Check: true})
+	requireText(t, "the dry run", check.Text, "could go back: native serves ses_moved. Nothing was written.\n  "+says)
+	var progress strings.Builder
+	var said string
+	n.world.before("write the record at "+string(native.TransferStepAsk), func() { said = progress.String() })
+	result := n.mover(&progress).Run(context.Background(), sessionmove.Command{Session: session, To: native.SideLegacy})
+	requireText(t, "the progress at the first write", said, "10:02:11Z          "+says)
+	requireText(t, "the result", result.Text, "handed back: legacy serves ses_moved after 890, change 2\n  "+says)
+	if !strings.Contains(progress.String(), "topics   1 taken along\n") {
+		t.Errorf("the progress is\n%s", progress.String())
+	}
 }
 
 func TestACommandGoesOnOnlyWithAMoveToItsSide(t *testing.T) {

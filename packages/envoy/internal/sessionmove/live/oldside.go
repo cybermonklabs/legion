@@ -397,6 +397,15 @@ func (o oldSide) holdsNewer(ctx context.Context, info *consumer, topics []string
 	return false, nil
 }
 
+func (oldSide) CanName(sessionID string) bool {
+	_, can := bus.SessionConsumerName(sessionID)
+	return can
+}
+
+func (oldSide) Brings(sessionID, topic string) bool {
+	return !bus.ReachesPrivateStreamSubject(sessionID, topic, nil)
+}
+
 func topicsOf(sessionID string, info *consumer, stored []string) ([]string, error) {
 	topics := slices.Clone(info.Config.FilterSubjects)
 	if info.Config.FilterSubject != "" {

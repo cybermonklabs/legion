@@ -110,6 +110,27 @@ func TestTheSameCommandDoesWhatIsOwed(t *testing.T) {
 	}
 }
 
+func TestSubagentsThatTheCloseCouldNotReadAreReadOnceMore(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		later error
+		says  string
+	}{
+		"they can be read later": {nil, "mail for its subagents ses_moved.b\n"},
+		"they can never be read": {errDown, "nobody could count it, so unread mail of sessions that it replaced can be there\n"},
+	} {
+		n := onNative(t)
+		n.subagents = map[string]uint64{"ses_moved.b": 700}
+		n.on(n.step(native.TransferStepEnd), func() {
+			n.countIsDown()
+			n.subagentsErr = errDown
+		})
+		n.on(n.closes(), func() { n.answers, n.subagentsErr = nil, tc.later })
+		out := n.goBack()
+		requireText(t, name, out.Text, "handed back: legacy serves ses_moved after 610, change 2\n  "+ownUnread+"  stays behind: "+tc.says)
+	}
+}
+
 func TestAListThatChangesAfterTheCloseIsEndedAllTheSame(t *testing.T) {
 	t.Parallel()
 	n := onNative(t)

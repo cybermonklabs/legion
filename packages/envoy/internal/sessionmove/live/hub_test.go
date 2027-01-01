@@ -193,6 +193,19 @@ func TestALoginThatMayNotHearItsAnswersIsDenied(t *testing.T) {
 	}
 }
 
+func TestWhatTheOldSideCanNameAndBring(t *testing.T) {
+	t.Parallel()
+	old := new(live.Hub).OldSide()
+	if !old.CanName(moved) || old.CanName("team/worker") {
+		t.Errorf("the old side can name %q: %t, and team/worker: %t", moved, old.CanName(moved), old.CanName("team/worker"))
+	}
+	for topic, brings := range map[string]bool{topic: true, "notifications.github.>": true, "notifications.>": false, "notifications.*.example": false} {
+		if old.Brings(moved, topic) != brings {
+			t.Errorf("the old side brings %s: %t, want %t", topic, !brings, brings)
+		}
+	}
+}
+
 func TestTheOldSideAtTheHub(t *testing.T) {
 	t.Parallel()
 	list := func(topics ...string) store.Interest {

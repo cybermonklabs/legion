@@ -25,7 +25,7 @@ func startWords(start native.TransferStart) string {
 	return fmt.Sprintf("%d, up to which native has settled all", start.Seq)
 }
 
-func wentBack(record native.Transfer, why []Reason, now time.Time) Result {
+func wentBack(record native.Transfer, notBrought []string, why []Reason, now time.Time) Result {
 	change := record.Change
 	if change == nil || change.Side == native.SideNative {
 		if why == nil {
@@ -41,7 +41,7 @@ func wentBack(record native.Transfer, why []Reason, now time.Time) Result {
 	if start.Reason != "" {
 		text += fmt.Sprintf("  place: unknown (%s), so messages may be missing\n", start.Reason)
 	}
-	text += lossWords(start.Lost) + leftWords(start)
+	text += lossWords(start.Lost) + leftWords(start, notBrought)
 	if start.Back == nil {
 		return Result{ExitDone, text}
 	}
@@ -84,10 +84,13 @@ func reasonLines(why []Reason) string {
 	return text.String()
 }
 
-func leftLines(start native.TransferStart) []Reason {
+func leftLines(start native.TransferStart, notBrought []string) []Reason {
 	var texts []Reason
 	if start.Reason == native.FloorUnknownNoList {
 		texts = append(texts, Reason{Text: "topics: nobody knows any longer which it followed last, so the agent is told to check its topics"})
+	}
+	if len(notBrought) > 0 {
+		texts = append(texts, Reason{Text: "topics: legacy does not bring " + shown(notBrought...) + ", and the agent is told"})
 	}
 	if start.Back == nil {
 		return texts
@@ -129,9 +132,9 @@ func among(before string, names []string, more uint64) string {
 	return fmt.Sprintf("%s%s and %d more", before, shown(names...), more)
 }
 
-func leftWords(start native.TransferStart) string {
+func leftWords(start native.TransferStart, notBrought []string) string {
 	var text strings.Builder
-	for _, line := range leftLines(start) {
+	for _, line := range leftLines(start, notBrought) {
 		text.WriteString("  " + line.words() + "\n")
 	}
 	return text.String()

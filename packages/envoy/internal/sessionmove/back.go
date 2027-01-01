@@ -81,12 +81,12 @@ func (r reading) settled(stay uint64) (seq uint64, waited bool, err error) {
 			return min(finished, upTo), true, nil
 		}
 	}
-	if first := r.entries.firstOf(stay); mark == nil && !copied && first != nil {
-		if reached, _ := r.log.number(own.LogID, own.Seq); reached < first.Seq {
-			return 0, true, nil
-		}
+	reached, _ := r.log.number(own.LogID, own.Seq)
+	if first := r.entries.firstOf(stay); mark == nil && !copied && first != nil && reached < first.Seq {
+		return 0, true, nil
 	}
-	return upTo, mark != nil, nil
+	newest := r.entries.listOf(stay)
+	return upTo, mark != nil || newest != nil && reached < newest.Seq, nil
 }
 
 func (r reading) start(stay uint64, earlier *native.TransferStart, opened string) (start native.TransferStart, waited bool) {

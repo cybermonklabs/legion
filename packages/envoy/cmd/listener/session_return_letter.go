@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -48,6 +50,28 @@ func linesOfLoss(change native.TransferChange, from time.Time) (lines []string) 
 		lines = append(lines, "Messages for your session from "+shownTime(went.Since)+" on went to the session "+rolenotice.ShownValue(went.SessionID)+".")
 	}
 	return lines
+}
+
+func linesOfTopics(sessionID string, topics []string) []string {
+	var gone int
+	var names []string
+	for _, topic := range topics {
+		if !bus.ReachesPrivateStreamSubject(sessionID, topic, nil) {
+			continue
+		}
+		if gone++; len(topic) <= native.LeftNameMaxBytes {
+			names = append(names, topic)
+		}
+	}
+	if gone == 0 {
+		return nil
+	}
+	them := "it"
+	if gone > 1 {
+		them = "them"
+	}
+	which := cmp.Or(shownNames(names, len(names) < gone), "a topic with a very long name")
+	return []string{"Your session no longer follows " + which + ", because this path does not bring " + them + ". Follow narrower topics instead."}
 }
 
 func linesOfLeft(back *native.TransferBack) (lines []string) {

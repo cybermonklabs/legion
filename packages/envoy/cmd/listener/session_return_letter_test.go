@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -197,6 +198,28 @@ func TestAReturnThatLeavesNothingBehindHasNoLetter(t *testing.T) {
 	}
 	if waits, err := rig.relays.finishReturnOnce(testwait.Context(t), sessionID); waits || err != nil || !told() {
 		t.Fatalf("where the record still names no loss, the listener waits %t, %v, and is done: %t; want it done", waits, err, told())
+	}
+}
+
+func TestAReturnNamesATopicThatThisPathDoesNotBring(t *testing.T) {
+	t.Parallel()
+	const sessionID, everything = "ses_followed_everything", "notifications.>"
+	rig, records := newReturnRig(t, sessionID)
+	records.delivery.returned.ctx = nil
+	records.putReturned(t, sessionID, rig.streamID(t), rig.store(t, otherTopic), func(s *native.TransferStart) { s.Topics = append(s.Topics, everything) })
+	records.delivery.askSide(testwait.Context(t), sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	for range 2 {
+		if waits, err := rig.relays.finishReturnOnce(testwait.Context(t), sessionID); waits || err != nil {
+			t.Fatalf("the listener waits %t, %v; want it done", waits, err)
+		}
+	}
+	if row, _ := rig.deps.registry.Cached(sessionID); !slices.Contains(row.Topics, otherTopic) || slices.Contains(row.Topics, everything) {
+		t.Fatalf("the session follows %q, want %s and not %s", row.Topics, otherTopic, everything)
+	}
+	const line = "\n- Your session no longer follows notifications.>, because this path does not bring it. Follow narrower topics instead.\nYour session gets all other new messages as usual."
+	if letters := rig.storedLetters(t); len(letters) != 1 || !strings.Contains(letters[0].Payload, line) {
+		t.Fatalf("the letters are %+v, want one that says %q", letters, line)
 	}
 }
 

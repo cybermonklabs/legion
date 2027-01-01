@@ -73,6 +73,12 @@ func TestWhereTheOldSideBegins(t *testing.T) {
 	const waitingTopic = "notifications.github.example.other.pull.4"
 	finishes := func(count int) func(n *nativeSide) { return func(n *nativeSide) { n.finished = count } }
 	unstated := func(n *nativeSide) { n.entries, n.copies, n.finished = nil, nil, 0 }
+	dropsATopic := func(fanOutAt uint64, finished ...uint64) func(n *nativeSide) {
+		return func(n *nativeSide) {
+			n.copies, n.finished, n.mine, n.slice, n.look = finished, len(finished), append(finished, 700), fanOutAt, fanOutAt-5
+			n.states(710, 1, taken)
+		}
+	}
 	for _, tc := range []struct {
 		name  string
 		begun bool
@@ -108,6 +114,9 @@ func TestWhereTheOldSideBegins(t *testing.T) {
 		{name: "where the native side began, while fan-out has not reached its list", set: func(n *nativeSide) {
 			n.copies, n.finished, n.slice, n.look, n.mine = nil, 0, 495, 490, []uint64{470, 485, 520}
 		}, want: begins{seq: 480, unread: "02 09:10:12"}},
+		{name: "where fan-out has looked twice, before the list that dropped a topic", set: dropsATopic(690), want: begins{seq: 685, unread: "02 09:13:37", topics: []string{taken}}},
+		{name: "where fan-out has looked twice, before the list that dropped a topic, with all copies finished", set: dropsATopic(690, 520), want: begins{seq: 685, unread: "02 09:13:37", topics: []string{taken}}},
+		{name: "where fan-out has looked twice, past the list that dropped a topic", set: dropsATopic(900, 520, 700), want: begins{seq: 895, topics: []string{taken}}},
 		{name: "after another session replaced it, and the log keeps only the handover", set: func(n *nativeSide) {
 			n.handsOver(620)
 			n.entries = n.entries[1:]

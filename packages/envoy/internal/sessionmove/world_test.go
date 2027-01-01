@@ -327,6 +327,10 @@ func (o oldSide) Gone(_ context.Context, _ string) (gone bool, err error) {
 	return gone && lost == nil, lost
 }
 
+func (o oldSide) CanName(sessionID string) bool { return !strings.Contains(sessionID, "/") }
+
+func (o oldSide) Brings(_, topic string) bool { return topic != everything }
+
 type output struct {
 	sessionmove.Result
 	progress string

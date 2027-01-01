@@ -18,10 +18,11 @@ import (
 )
 
 const (
-	followed  = "notifications.github.example.app.pull.9"
-	logID     = "log-one.a1"
-	stayStart = 480
-	ownUnread = "stays behind: its own unread mail since 2026-03-02T09:12:22Z, as far as it is on topics that it no longer follows\n"
+	followed   = "notifications.github.example.app.pull.9"
+	everything = "notifications.>"
+	logID      = "log-one.a1"
+	stayStart  = 480
+	ownUnread  = "stays behind: its own unread mail since 2026-03-02T09:12:22Z, as far as it is on topics that it no longer follows\n"
 )
 
 type nativeSide struct {

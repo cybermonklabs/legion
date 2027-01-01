@@ -474,15 +474,19 @@ The four share one module, which pins their dependency versions, and one image; 
   Where fan-out has drawn no value for the log as it stands, or its store does not give one, only the stream's identity is known, and no number counts as proven under it.
   It goes only forward from the change of the path on, since turning round would lead to a side that cannot deliver.
   A program that is connected on the native path stays served there until its login ends, and then nobody serves the session until the record closes.
-  The old side begins after the last message that the session has finished, and never after fan-out's second look at the log: a message that the first look missed would otherwise reach nobody.
+
+- After a way back the old side begins after the last message that the session has finished, and never after fan-out's second look at the log: a message that the first look missed would otherwise reach nobody.
   Where fan-out is behind for the session, its mark bounds the place too: a later copy does not prove that each message before it was copied.
   Two places alone can put it later, since what lies before them is not for this stay: where the stay began, and the session's last sign-in over a handover.
   Fan-out's place is read first and the session's list last, so no message that is copied between two reads is passed over.
+  While fan-out has not reached the session's newest list, mail can wait on a topic that the list no longer names, so the operator and the agent hear of unread mail.
   The log alone says where the old side may begin, so no way back starts while the log cannot be read, and an open one waits for it without limit.
   The other stores of the native path hold an open one for 15 minutes, and then the place is unknown and the agent hears of a gap.
   A session without a list then begins where the stay did, if fan-out's store answers and the log still holds everything that it has stored since the stay began.
   Else the list can have left the log, and nobody knows which topics the session followed last.
   The place is then unknown with the reason `no_list`, the topics are those from before the stay, and the operator and the agent are told.
+  The old path brings no session a topic that reaches a private subject, and the native path takes one such as `notifications.>`.
+  The record keeps such a topic, the listener leaves it out of the session's row, and the command and the listener's letter name it by the same rule (`bus.ReachesPrivateStreamSubject`).
   While another session gets the session's mail, the old side serves only after the end of the session's list, however long that takes, since its place is the end's own.
   The log alone says whether that end stands, so a read service that is down holds no session whose end it has written.
   In every other case an end that the read service does not write within a minute stays owed in the closed record, and the same command asks for it again.

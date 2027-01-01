@@ -280,7 +280,8 @@ func (r *run) goOn(ctx context.Context) Result {
 func (r *run) done() Result {
 	switch change := r.record.Change; {
 	case r.To == native.SideLegacy && !r.Rewrite:
-		return wentBack(r.record, r.why, r.Clock.Now())
+		_, start := stayOf(change)
+		return wentBack(r.record, r.notBrought(start), r.why, r.Clock.Now())
 	case r.Rewrite:
 		return Result{ExitDone, fmt.Sprintf("written anew: legacy serves %s, and its record says so and names no change.\n", r.Session)}
 	case change != nil && change.Side == native.SideNative:

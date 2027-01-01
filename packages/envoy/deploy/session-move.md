@@ -86,10 +86,10 @@ Before you take the first session of a stack back:
 - Every running listener of the stack must have the release that brings `--to legacy`.
   An earlier one does not take a session back.
 
-- The service that admits logins at the hub must have that release too, and get it before the read service does.
-  Otherwise the hub refuses the command's request to end the session's list.
+- The service that admits logins at the hub must have that release too.
+  Otherwise the hub refuses the command's reads of fan-out's store and of the session's record, and the command refuses with `no_right`.
 
-- Every copy of the read service must be 94.0.0 or later and answer `move_end`.
+- Every copy of the read service must be 98.0.0 or later and answer `move_end`.
 
 - Where the native path has servers of its own, they must have restarted once with that release's accounts, which bring one for the tool.
 
@@ -131,6 +131,7 @@ The result says `handed back`, and these lines can stand below it:
 | `place: unknown` | Nothing gave the place, so the old path starts at an earlier one or at the oldest kept message. Mail can come again, and messages may be missing. | Nothing: the agent is told. |
 | `messages may be missing since …` | The native path lost mail of the session, or may have. | Nothing: the agent is told. |
 | `topics: nobody knows any longer …` | The list of the session's topics has left the log, such as after an absence of more than 72 hours. The old path serves the topics from before the move to the native path. | Nothing: the agent is told to check its topics. |
+| `topics: legacy does not bring …` | The session follows a topic that the old path brings to no session, such as `notifications.>`. The agent no longer follows it after the way back, and all its other topics go along. | Nothing: the agent is told to follow narrower topics. |
 | `stays behind: …` | Unread mail that the old path does not bring, such as the agent's own on topics that it no longer follows, or the mail of its subagents or of sessions that it replaced. | Tell the person for whom the session works, if that mail matters. |
 | `its mail went to …` | Another session has taken over its mail on the native path. | Nothing. |
 | `owed: the end of its list on native` | The read service has not ended the list yet. | Run the same command again. |
@@ -206,7 +207,7 @@ A move to the native path turns back by itself where it cannot read the place an
 | `stores_unread`, `count_unread` | Look at the servers of the native path and at `--native-servers`, and run the command again. To go back all the same, add `--without-stores`. |
 | `log_unread` | Look at the hub that `--servers` names, and run the command again. Without the log nobody knows where the old path starts. |
 | `bad_request` | Use the version of the command that belongs to the read service. |
-| `id_too_long` | The old path cannot carry this session's id. The session stays on the native path. |
+| `id_too_long`, `id_has_slash` | The old path cannot carry this session's id. The session stays on the native path. |
 | `log_replaced` | The log was restored during the move. Run the command again. |
 | Another word | The command has no advice for it: most come from the sign-in service. Keep the output, and give it with your question. |
 

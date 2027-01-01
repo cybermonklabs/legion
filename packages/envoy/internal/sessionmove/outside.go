@@ -88,10 +88,13 @@ type Lane struct {
 }
 
 // OldSide reads what the listener's path holds of a session, and changes nothing. Look fails where the
-// log itself could not be read, and Gone says whether the session has no consumer any more.
+// log itself could not be read, and Gone says whether the session has no consumer any more. CanName says
+// whether the path can make a consumer for a session with that id, and Brings whether it brings the topic to it.
 type OldSide interface {
 	Look(ctx context.Context, sessionID string) (OldState, error)
 	Gone(ctx context.Context, sessionID string) (bool, error)
+	CanName(sessionID string) bool
+	Brings(sessionID, topic string) bool
 }
 
 // The answers for a session's path beside the two sides.

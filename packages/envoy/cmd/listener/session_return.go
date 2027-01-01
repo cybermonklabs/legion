@@ -335,11 +335,15 @@ func (m *sessionRelays) tellSessionOfReturn(ctx context.Context, sessionID strin
 }
 
 func letterOfReturn(sessionID string, change native.TransferChange, mailFrom, at time.Time) (letter contracts.Envelope, tells bool) {
-	lines := slices.Concat(linesOfLoss(change, mailFrom), linesOfLeft(change.Start.Back))
+	gone := linesOfTopics(sessionID, change.Start.Topics)
+	lines := slices.Concat(linesOfLoss(change, mailFrom), gone, linesOfLeft(change.Start.Back))
 	if len(lines) == 0 {
 		return contracts.Envelope{}, false
 	}
-	from := ""
+	from, which := "", "new"
+	if len(gone) > 0 {
+		which = "all other new"
+	}
 	if namesATime(change, mailFrom) {
 		from = ", from some time before the earliest time above on"
 	}
@@ -349,6 +353,6 @@ func letterOfReturn(sessionID string, change native.TransferChange, mailFrom, at
 		Payload: joinLines(
 			"Envoy changed how your session gets its messages back to the way it was before. On the way, some messages can have been lost or left behind:",
 			lines,
-			"Your session gets new messages as usual. To find what is missing, look at what your session follows, such as issues, pull requests and channels"+from+", and ask a sender to send again what you need."),
+			"Your session gets "+which+" messages as usual. To find what is missing, look at what your session follows, such as issues, pull requests and channels"+from+", and ask a sender to send again what you need."),
 	}, true
 }
