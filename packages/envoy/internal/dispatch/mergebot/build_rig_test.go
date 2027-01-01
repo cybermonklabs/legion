@@ -630,30 +630,34 @@ func (j *memJournal) BuildJobEvents(_ context.Context, repo, job string) ([]Buil
 	return out, nil
 }
 
-func (j *memJournal) RecordBuildCause(_ context.Context, e BuildEvent) (Cause, error) {
+func (j *memJournal) RecordBuildCause(_ context.Context, e BuildEvent) (Cause, bool, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	var interim *Cause
+	var comparison *Cause
 	for _, recorded := range j.events {
-		if recorded.Repo == e.Repo && recorded.Staging == e.Staging && recorded.Push == e.Push && recorded.Cause != nil {
-			if recorded.Cause.Unknown != BuildCausePendingSecondRun {
-				return *recorded.Cause, nil
-			}
-			if interim == nil {
-				interim = recorded.Cause
-			}
+		if recorded.Repo != e.Repo || recorded.Staging != e.Staging || recorded.Push != e.Push {
+			continue
+		}
+		if recorded.Cause != nil {
+			return *recorded.Cause, false, nil
+		}
+		if comparison == nil {
+			comparison = recorded.BaseComparison
 		}
 	}
-	if interim != nil && !e.FinalizesCause {
-		return *interim, nil
+	if comparison != nil && !e.FinalizesCause {
+		return *comparison, true, nil
 	}
 	e.Kind = BuildEvidence
 	kept, err := journaled(e)
 	if err != nil {
-		return Cause{}, err
+		return Cause{}, false, err
 	}
 	j.events = append(j.events, kept)
-	return *kept.Cause, nil
+	if kept.Cause == nil {
+		return *kept.BaseComparison, true, nil
+	}
+	return *kept.Cause, false, nil
 }
 
 func (j *memJournal) kinds(kind string) []BuildEvent {

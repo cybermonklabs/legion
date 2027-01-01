@@ -215,9 +215,10 @@ func TestFlakyTestsAreOwedForAFullSecondRun(t *testing.T) {
 	}
 }
 
-// A run's final cause and a second run after its interim cause exclude each other at the store,
-// whichever of two pods comes first: once a final cause is journaled, no second run of that push
-// is intended, and once the second run is intended, the interim cause is not finalized.
+// A run's final cause and a second run after its comparison with the base exclude each other at
+// the store, whichever of two pods comes first: once a final cause is journaled, no second run of
+// that push is intended, and once the second run is intended, the comparison is not finalized. A
+// cause that does not finalize the comparison gives the comparison back.
 func TestSecondRunAndFinalCauseExcludeEachOther(t *testing.T) {
 	t.Parallel()
 	interimAfterFailure := func(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging) {
@@ -226,15 +227,20 @@ func TestSecondRunAndFinalCauseExcludeEachOther(t *testing.T) {
 		if err := s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Kind: mergebot.BuildResult, Result: "failed", Bound: true}); err != nil {
 			t.Fatal(err)
 		}
-		interim := mergebot.Cause{Unknown: mergebot.BuildCausePendingSecondRun}
-		if got, err := s.RecordBuildCause(t.Context(), mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Cause: &interim}); err != nil || got.Unknown != interim.Unknown {
-			t.Fatalf("interim cause = %+v, %v", got, err)
+		comparison := mergebot.Cause{Omitted: []mergebot.OmittedTarget{{Job: "part-1", Label: "//b:b_test"}}}
+		if got, interim, err := s.RecordBuildCause(t.Context(), mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, BaseComparison: &comparison}); err != nil ||
+			!interim || len(got.Omitted) != 1 || got.Omitted[0].Label != "//b:b_test" {
+			t.Fatalf("comparison = %+v, %t, %v; want it journaled as interim", got, interim, err)
 		}
 		return s, p, g
 	}
 	final := mergebot.Cause{Complete: true, Targets: []mergebot.CauseTarget{{Label: "//a:a_test"}}}
 	finalize := func(t *testing.T, s *mergebotstore.Store, g mergebot.Staging) (mergebot.Cause, error) {
-		return s.RecordBuildCause(t.Context(), mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Cause: &final, FinalizesCause: true})
+		cause, interim, err := s.RecordBuildCause(t.Context(), mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Cause: &final, FinalizesCause: true})
+		if err == nil && interim {
+			t.Errorf("finalize = %+v; want the final cause, not the comparison", cause)
+		}
+		return cause, err
 	}
 	second := func(g mergebot.Staging) mergebot.StagingPush {
 		return mergebot.StagingPush{N: 2, Ref: "automation/merge-bot/" + g.ID.String() + "/2", Reason: mergebot.PushSecondRun, Named: []string{"//a:a_test"}, NamedOf: 1}
@@ -260,6 +266,19 @@ func TestSecondRunAndFinalCauseExcludeEachOther(t *testing.T) {
 			t.Fatalf("push rows = %d; want the first push alone", n)
 		}
 	})
+	t.Run("cause_without_the_pinned_base", func(t *testing.T) {
+		t.Parallel()
+		s, p, g := interimAfterFailure(t)
+		got, interim, err := s.RecordBuildCause(t.Context(), mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Cause: &final})
+		if err != nil || !interim || len(got.Omitted) != 1 {
+			t.Fatalf("cause without the pinned base = %+v, %t, %v; want the comparison back", got, interim, err)
+		}
+		var causes int
+		if err := p.QueryRow(t.Context(), `select count(*) from merge_bot_build_journal where repo=$1 and staging=$2 and push=1
+			and kind='evidence' and job='' and payload ? 'Cause'`, g.Repo, g.ID).Scan(&causes); err != nil || causes != 0 {
+			t.Fatalf("causes of push 1 = %d, %v; want none", causes, err)
+		}
+	})
 	t.Run("second_run_first", func(t *testing.T) {
 		t.Parallel()
 		s, p, g := interimAfterFailure(t)
@@ -271,8 +290,7 @@ func TestSecondRunAndFinalCauseExcludeEachOther(t *testing.T) {
 		}
 		var finals int
 		if err := p.QueryRow(t.Context(), `select count(*) from merge_bot_build_journal where repo=$1 and staging=$2 and push=1
-			and kind='evidence' and job='' and payload->'Cause'->>'Unknown' is distinct from $3 and payload ? 'Cause'`,
-			g.Repo, g.ID, mergebot.BuildCausePendingSecondRun).Scan(&finals); err != nil || finals != 0 {
+			and kind='evidence' and job='' and payload ? 'Cause'`, g.Repo, g.ID).Scan(&finals); err != nil || finals != 0 {
 			t.Fatalf("final causes of push 1 = %d, %v; want none", finals, err)
 		}
 		if n := pushes(t, p, g); n != 2 {

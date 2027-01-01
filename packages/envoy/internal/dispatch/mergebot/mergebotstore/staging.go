@@ -288,7 +288,8 @@ func (s *Store) RecordStagingBuild(ctx context.Context, repo string, id uuid.UUI
 // newest push, after, under the staging's tester's prefix. A stale intent answers false with no
 // error in transition, before its number is checked. So does an intent after the staging's
 // verdict, and a second run after a final cause of the push it follows: under the staging's row
-// lock, a second run and the finalization of that push's interim cause exclude each other.
+// lock, a second run and the finalization of that push's comparison with the base exclude each
+// other.
 func (s *Store) IntendPush(ctx context.Context, repo string, id uuid.UUID, after int, expectRun int64, push mergebot.StagingPush) (bool, error) {
 	return s.transition(ctx, repo, id, after, expectRun, func(tx pgx.Tx) (bool, error) {
 		if push.N != after+1 {
@@ -309,8 +310,7 @@ func (s *Store) IntendPush(ctx context.Context, repo string, id uuid.UUID, after
 		if push.Reason == mergebot.PushSecondRun {
 			var final bool
 			if err := tx.QueryRow(ctx, `select exists(select 1 from merge_bot_build_journal where repo=$1 and staging=$2 and push=$3
-				and kind='evidence' and job='' and payload ? 'Cause' and payload->'Cause'->>'Unknown' is distinct from $4)`,
-				repo, id, push.NamedOf, mergebot.BuildCausePendingSecondRun).Scan(&final); err != nil || final {
+				and kind='evidence' and job='' and payload ? 'Cause')`, repo, id, push.NamedOf).Scan(&final); err != nil || final {
 				return false, err
 			}
 		}

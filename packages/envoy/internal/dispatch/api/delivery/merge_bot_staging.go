@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -355,7 +356,7 @@ func mergeBotBuildRunOf(events []mergebot.BuildEvent, main *mergebot.BuildEvent)
 		}
 		if e.Kind == mergebot.BuildEvidence && e.Job == "" {
 			if i > resultAt && cause == nil {
-				cause = e.Cause
+				cause = cmp.Or(e.Cause, e.BaseComparison)
 			}
 			continue
 		}

@@ -73,21 +73,6 @@ type BuildFailedPart struct {
 	Tests       []string           `json:"tests,omitempty"`
 }
 
-func (p BuildFailedPart) targets() (failed, blocked []string) {
-	if len(p.Failed) > 0 || len(p.Blocked) > 0 || p.File == nil {
-		return p.Failed, p.Blocked
-	}
-	for _, target := range p.File.Targets {
-		switch {
-		case slices.Contains(FailedStatuses, target.Status):
-			failed = append(failed, target.Label)
-		case target.Status == "ABORTED":
-			blocked = append(blocked, target.Label)
-		}
-	}
-	return failed, blocked
-}
-
 // BuildRunRef identifies one accepted launch in the build-service journal.
 type BuildRunRef struct {
 	Staging uuid.UUID `json:"staging"`
@@ -105,9 +90,10 @@ const (
 // BuildEvent is one event of the build-service tester's journal. Repo, Staging and Push name the
 // run; a refusal can name no run. The plan Job's intent of a named-test run holds the run's named
 // targets and the commit they test (Named, Commit), written before the Job starts, and the base's
-// full build on main that the first run's cause read (Base), or none when it read none; the first
-// run's interim cause names that base build too. FinalizesCause marks a cause calculated from the
-// interim cause's pinned base evidence.
+// full build on main that the first run's comparison with the base read (Base), or none when it read
+// none. A failed first run journals that comparison (BaseComparison, with Base) before its second
+// run, and a cause only when no second run follows; FinalizesCause marks a cause calculated from the
+// comparison's pinned base evidence.
 type BuildEvent struct {
 	Repo                string
 	Staging             uuid.UUID
@@ -141,6 +127,7 @@ type BuildEvent struct {
 	Named               []string          `json:"named,omitempty"`
 	Commit              string            `json:"commit,omitempty"`
 	Base                *BuildRunRef      `json:"base,omitempty"`
+	BaseComparison      *Cause            `json:"base_comparison,omitempty"`
 	FinalizesCause      bool              `json:"finalizes_cause,omitempty"`
 	At                  time.Time
 	RecordedAt          time.Time `json:"-"`
@@ -175,7 +162,7 @@ type BuildJournal interface {
 	AppendBuildEvent(ctx context.Context, e BuildEvent) error
 	BuildEvents(ctx context.Context, repo string, staging uuid.UUID, push int) ([]BuildEvent, error)
 	BuildJobEvents(ctx context.Context, repo, name string) ([]BuildEvent, error)
-	RecordBuildCause(ctx context.Context, e BuildEvent) (Cause, error)
+	RecordBuildCause(ctx context.Context, e BuildEvent) (cause Cause, interim bool, err error)
 	UnfinishedBuildIntents(ctx context.Context) ([]BuildEvent, error)
 }
 

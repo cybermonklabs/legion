@@ -17,42 +17,41 @@ import (
 // the same heads, whose cause no run proved; a one-unit group with one such end has already run
 // once more alone on main.
 // RunAgainNamed is each other pull request that the RunAgain works may name (StagingLeft.Named).
-// Failed is each target the run shows failed or blocked, where its tester can run a named list of
-// tests (the build service); a failed run's failed targets then run once more at the same commit,
-// less the failures that the group's base already has (R5). SecondRun marks a run at or after
-// that second run, a run of a tester with second runs off, or a run with a final cause. Its result
-// schedules no second run. MissingOutput is each test of the run with missing output, and
-// MissingUnlisted marks a result that names one such test and does not list them all.
-// TargetsUnlisted marks a result without a complete list of failed and blocked targets.
-// A failed first run with either gap, or with missing output that a list of its failed tests
-// would not cover, runs its second run in full instead.
+// SecondRun is what a failed first run of a tester with second runs on runs once more at the same
+// commit before the bot judges a cause (R5); it is zero for any other run.
 type GroupResult struct {
-	Push            StagingPush
-	Attempt         int
-	At              time.Time
-	Passed          bool
-	NoResult        bool
-	OutsideCancel   bool
-	Stalled         string
-	Cause           Cause
-	NotReady        []StagingLeft
-	RunAgain        []string
-	RunAgainNamed   []int
-	PriorUnknown    int
-	Failed          []string
-	SecondRun       bool
-	MissingOutput   []string
-	MissingUnlisted bool
-	TargetsUnlisted bool
+	Push          StagingPush
+	Attempt       int
+	At            time.Time
+	Passed        bool
+	NoResult      bool
+	OutsideCancel bool
+	Stalled       string
+	Cause         Cause
+	NotReady      []StagingLeft
+	RunAgain      []string
+	RunAgainNamed []int
+	PriorUnknown  int
+	SecondRun     SecondRunPlan
 }
+
+// SecondRunPlan is what runs once more at the same staging commit before the bot judges a failed
+// first run (R5): the failed and blocked targets in Named, less the failures that the group's base
+// already has, or the full list when Full is set. The zero value runs nothing.
+type SecondRunPlan struct {
+	Named []string
+	Full  bool
+}
+
+// Due says whether the plan runs anything.
+func (p SecondRunPlan) Due() bool { return p.Full || len(p.Named) > 0 }
 
 // GroupOutcome is the one decision of a group's run. Left holds each departure with the stack
 // layers above it; Halves are in board order; Unknown says why a one-unit group runs once more
 // alone on main, and UnknownNamesOnlyMembers is Cause.UnknownNamesOnlyMembers of it; RunAgain
 // names the works of a run with no result, which a new run at the same commit follows, or which
-// ends the group as StagingCancelledThrice; RunAgainNamed, OutsideCancel and Stalled are those of
-// GroupResult. SecondRun names the failed tests that run once more at the same commit before the
-// bot judges a cause; FullSecondRun marks a second run of the full list instead.
+// ends the group as StagingCancelledThrice; RunAgainNamed, OutsideCancel, Stalled and SecondRun
+// are those of GroupResult.
 type GroupOutcome struct {
 	Verdict                 StagingVerdict
 	Left                    []StagingLeft
@@ -64,8 +63,7 @@ type GroupOutcome struct {
 	UnknownNamesOnlyMembers bool
 	Record                  RunCause
 	Stalled                 string
-	SecondRun               []string
-	FullSecondRun           bool
+	SecondRun               SecondRunPlan
 }
 
 // DecideGroupOutcome decides what follows one ended run of s. A stalled run ends the group. A
@@ -74,16 +72,13 @@ type GroupOutcome struct {
 // A run with no result runs again, and the third run with no result, counted from s.Pushes
 // whichever works gave none (noResultRuns), ends the group. A failed run that runs again names the
 // jobs that gave no result beside its cancelled ones, or CancelledInFailedTargetsWork when only its
-// failed targets name a cancel. Any other failed first run of a tester with second runs on runs
-// its failed targets once more at the same commit, less the failures the base already has
-// (secondRunPlan), also when a member is not ready: that member leaves at the second run's end.
-// The second run tests the full list instead when the failure list is incomplete, a test outside
-// the list has missing output, or the list is too long for a Job's command. The second run is
-// judged and schedules no further second run. A passed run, or a failure that no member can have
-// caused, merges the group. Each member that a failed test proves as its only possible cause
-// leaves, and the others run again together. With no proven cause the group splits in two, in
-// board order. A group of one unit cannot split: with no proven cause it runs once more alone on
-// main, and leaves when that run fails too.
+// failed targets name a cancel. A failed run whose result plans a second run
+// (GroupResult.SecondRun) runs it at the same commit, also when a member is not ready: that member
+// leaves at the second run's end. The second run is judged and schedules no further second run. A
+// passed run, or a failure that no member can have caused, merges the group. Each member that a
+// failed test proves as its only possible cause leaves, and the others run again together. With no
+// proven cause the group splits in two, in board order. A group of one unit cannot split: with no
+// proven cause it runs once more alone on main, and leaves when that run fails too.
 func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 	run := r.Push.Run
 	if r.Stalled != "" {
@@ -109,9 +104,8 @@ func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 		return GroupOutcome{Verdict: StagingPassed, Left: notReady}
 	}
 	record, verdict := runCauseOf(RunCause{Repo: s.Repo, Run: run, Attempt: max(r.Attempt, 1), GroupSHA: s.SHA, At: r.At}, r.Cause)
-	tests, full := secondRunPlan(r)
-	if full || len(tests) > 0 {
-		return GroupOutcome{SecondRun: tests, FullSecondRun: full}
+	if r.SecondRun.Due() {
+		return GroupOutcome{SecondRun: r.SecondRun}
 	}
 	o := GroupOutcome{Record: record}
 	switch verdict {
@@ -181,30 +175,26 @@ func memberNumbers(members []Member) []int {
 	return numbers
 }
 
-func secondRunPlan(r GroupResult) ([]string, bool) {
-	if r.Stalled != "" || r.NoResult || r.Passed || r.SecondRun {
-		return nil, false
+func secondRunPlan(read BuildRead, cause Cause) SecondRunPlan {
+	if verdict, _ := cause.Verdict(); verdict == CauseRunsAgain {
+		return SecondRunPlan{}
 	}
-	if verdict, _ := r.Cause.Verdict(); verdict == CauseRunsAgain {
-		return nil, false
+	if read.Unlisted {
+		return SecondRunPlan{Full: true}
 	}
-	if r.TargetsUnlisted || r.MissingUnlisted {
-		return nil, true
+	var tests []string
+	for _, job := range read.Failures.Jobs {
+		tests = append(append(tests, job.Failed...), job.Blocked...)
 	}
-	tests := slices.DeleteFunc(slices.Clone(r.Failed), func(label string) bool {
-		return slices.ContainsFunc(r.Cause.Omitted, func(o OmittedTarget) bool { return o.Label == label })
+	tests = slices.DeleteFunc(tests, func(label string) bool {
+		return slices.ContainsFunc(cause.Omitted, func(o OmittedTarget) bool { return o.Label == label })
 	})
 	tests = slices.Compact(slices.Sorted(slices.Values(tests)))
-	if slices.ContainsFunc(r.MissingOutput, func(label string) bool { return !slices.Contains(tests, label) }) ||
+	if slices.ContainsFunc(read.MissingTestOutputs, func(label string) bool { return !slices.Contains(tests, label) }) ||
 		len(namedTargetsValue(tests)) > maxNamedTargetsBytes {
-		return nil, true
+		return SecondRunPlan{Full: true}
 	}
-	return tests, false
-}
-
-func secondRunDue(r GroupResult) bool {
-	tests, full := secondRunPlan(r)
-	return full || len(tests) > 0
+	return SecondRunPlan{Named: tests}
 }
 
 func secondRunPushed(s Staging, push StagingPush) bool {
@@ -252,7 +242,7 @@ func (b *Bot) endJudgedRun(ctx context.Context, s Staging, r GroupResult, readCa
 		if err := readCause(&r); err != nil {
 			return false, err
 		}
-		if !secondRunDue(r) {
+		if !r.SecondRun.Due() {
 			var err error
 			if r.PriorUnknown, err = b.priorUnknown(ctx, s); err != nil {
 				return false, err
@@ -270,8 +260,8 @@ func (b *Bot) endJudgedRun(ctx context.Context, s Staging, r GroupResult, readCa
 
 func (b *Bot) applyGroupOutcome(ctx context.Context, s Staging, r GroupResult, o GroupOutcome) (bool, error) {
 	push := r.Push
-	if len(o.SecondRun) > 0 || o.FullSecondRun {
-		return b.intendPush(ctx, s, push.N, push.Run, StagingPush{Reason: PushSecondRun, Named: o.SecondRun, NamedOf: push.N})
+	if o.SecondRun.Due() {
+		return b.intendPush(ctx, s, push.N, push.Run, StagingPush{Reason: PushSecondRun, Named: o.SecondRun.Named, NamedOf: push.N})
 	}
 	reason := PushRunsAgain
 	if o.OutsideCancel {

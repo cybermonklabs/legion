@@ -10,38 +10,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
-func (s *Store) WithMainFailureWriter(write func(context.Context, mergebot.Staging, int, string, map[string]string) error) *Store {
+func (s *Store) WithMainFailureWriter(write func(context.Context, string, mergebot.MainFailureBatch, map[string]string) error) *Store {
 	copy := *s
 	copy.mainFailureWriter = write
 	return &copy
 }
 
-func (s *Store) RecordMainFailures(ctx context.Context, staging mergebot.Staging, push int, commit string, failures map[string]string) error {
+// RecordMainFailures writes a batch's failures on main's failure document, or for a flaky batch
+// each flaky test of a staging's second run (R5), at the batch's commit.
+func (s *Store) RecordMainFailures(ctx context.Context, repo string, batch mergebot.MainFailureBatch, failures map[string]string) error {
 	if len(failures) == 0 {
 		return nil
 	}
 	if s.mainFailureWriter == nil {
 		return errors.New("the merge bot's main failure document is not configured")
 	}
-	return s.mainFailureWriter(ctx, staging, push, commit, failures)
-}
-
-func (s *Store) WithFlakyTestWriter(write func(context.Context, mergebot.Staging, int, string, map[string]string) error) *Store {
-	copy := *s
-	copy.flakyTestWriter = write
-	return &copy
-}
-
-// RecordFlakyTests writes each flaky test of a staging's second run (R5) on main's failure
-// document, at the staging commit.
-func (s *Store) RecordFlakyTests(ctx context.Context, staging mergebot.Staging, push int, commit string, flaky map[string]string) error {
-	if len(flaky) == 0 {
-		return nil
-	}
-	if s.flakyTestWriter == nil {
-		return errors.New("the merge bot's main failure document is not configured")
-	}
-	return s.flakyTestWriter(ctx, staging, push, commit, flaky)
+	return s.mainFailureWriter(ctx, repo, batch, failures)
 }
 
 const outsideFailureAction = `a.confirmed_at is null and a.action='failure_posted' and a.refused_kind='merged_outside_landing'`
@@ -119,20 +103,20 @@ func (s *Store) PendingMainFailureRecords(ctx context.Context, repo string, afte
 	})
 }
 
-func (s *Store) AcknowledgeMainFailureRecord(ctx context.Context, repo string, run mergebot.BuildRunRef) error {
+// AcknowledgeMainFailureRecord records once that main's failure document holds a batch's failures,
+// or the flaky tests of a flaky batch.
+func (s *Store) AcknowledgeMainFailureRecord(ctx context.Context, repo string, batch mergebot.MainFailureBatch) error {
+	run := batch.Run
+	if batch.Flaky {
+		return s.acknowledgeRecord(ctx, repo, run, `select 1 `+flakyTestFrom+`
+		where (p.repo,p.staging,p.n)=($1,$2,$3) and `+flakyTestScope, mergebot.BuildEvent{FlakyWritten: true}, "FlakyWritten")
+	}
 	return s.acknowledgeRecord(ctx, repo, run, `select 1 `+groupMainFailureFrom+`
 		where (j.repo,j.staging,j.push)=($1,$2,$3) and `+groupMainFailureScope+`
 		union all
 		select 1 `+mainBuildIntentFrom+` `+acceptedMainBuildResult+`
 		where (i.repo,i.staging,i.push)=($1,$2,$3) and `+mainBuildIntentScope+` and `+acceptedMainFailure+`
 		limit 1`, mergebot.BuildEvent{MainFailureWritten: true}, "MainFailureWritten")
-}
-
-// AcknowledgeFlakyTestRecord records once that main's failure document holds the flaky tests of
-// the named-test run.
-func (s *Store) AcknowledgeFlakyTestRecord(ctx context.Context, repo string, run mergebot.BuildRunRef) error {
-	return s.acknowledgeRecord(ctx, repo, run, `select 1 `+flakyTestFrom+`
-		where (p.repo,p.staging,p.n)=($1,$2,$3) and `+flakyTestScope, mergebot.BuildEvent{FlakyWritten: true}, "FlakyWritten")
 }
 
 func (s *Store) acknowledgeRecord(ctx context.Context, repo string, run mergebot.BuildRunRef, pending string, e mergebot.BuildEvent, written string) error {

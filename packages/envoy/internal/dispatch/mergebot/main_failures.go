@@ -33,10 +33,8 @@ type MainFailureBatch struct {
 type mainFailureRecords interface {
 	BuildEvents(context.Context, string, uuid.UUID, int) ([]BuildEvent, error)
 	PendingMainFailureRecords(context.Context, string, int64, int) ([]MainFailureBatch, error)
-	RecordMainFailures(context.Context, Staging, int, string, map[string]string) error
-	AcknowledgeMainFailureRecord(context.Context, string, BuildRunRef) error
-	RecordFlakyTests(context.Context, Staging, int, string, map[string]string) error
-	AcknowledgeFlakyTestRecord(context.Context, string, BuildRunRef) error
+	RecordMainFailures(context.Context, string, MainFailureBatch, map[string]string) error
+	AcknowledgeMainFailureRecord(context.Context, string, MainFailureBatch) error
 }
 
 func failedTargetObjectLink(settings BuildSettings, job string, object BuildObjectRef) string {
@@ -114,7 +112,7 @@ func flakyTestEvidence(ctx context.Context, tester *BuildTester, s Staging, push
 	if !ok || again.State != BuildPassed && again.State != BuildFailed {
 		return nil, errors.New("the second run has no accepted result")
 	}
-	if again.missingUnlisted() || again.TargetsUnlisted || !again.reportsRecorded {
+	if again.Unlisted || !again.reportsRecorded {
 		return nil, nil
 	}
 	failedAgain := map[string]bool{}
@@ -262,45 +260,30 @@ func (b *Bot) recordMainFailurePage(ctx context.Context, repo string, after int6
 }
 
 func (b *Bot) writeMainFailureBatch(ctx context.Context, store mainFailureRecords, repo string, batch MainFailureBatch) error {
-	if batch.Flaky {
-		return b.writeFlakyTestBatch(ctx, store, repo, batch)
-	}
-	events, err := store.BuildEvents(ctx, repo, batch.Run.Staging, batch.Run.Push)
+	failures, err := b.batchFailures(ctx, store, repo, batch)
 	if err != nil {
 		return err
 	}
-	failures, err := mainFailureEvidence(ctx, b.BuildTester, events, batch.Main)
-	if err != nil {
-		return err
-	}
-	staging := Staging{Repo: repo, ID: batch.Run.Staging, Group: batch.Group}
 	if len(failures) != 0 {
-		if err := store.RecordMainFailures(ctx, staging, batch.Run.Push, batch.Commit, failures); err != nil {
+		if err := store.RecordMainFailures(ctx, repo, batch, failures); err != nil {
 			return err
 		}
 	}
-	return store.AcknowledgeMainFailureRecord(ctx, repo, batch.Run)
+	return store.AcknowledgeMainFailureRecord(ctx, repo, batch)
 }
 
-func (b *Bot) writeFlakyTestBatch(ctx context.Context, store mainFailureRecords, repo string, batch MainFailureBatch) error {
-	second, err := store.BuildEvents(ctx, repo, batch.Run.Staging, batch.Run.Push)
+func (b *Bot) batchFailures(ctx context.Context, store mainFailureRecords, repo string, batch MainFailureBatch) (map[string]string, error) {
+	events, err := store.BuildEvents(ctx, repo, batch.Run.Staging, batch.Run.Push)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if !batch.Flaky {
+		return mainFailureEvidence(ctx, b.BuildTester, events, batch.Main)
 	}
 	first, err := store.BuildEvents(ctx, repo, batch.Run.Staging, batch.FirstRun)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	flaky, err := flakyTestEvidence(ctx, b.BuildTester, Staging{Repo: repo, ID: batch.Run.Staging, SHA: batch.Commit},
-		StagingPush{N: batch.Run.Push, Named: batch.Named, NamedOf: batch.FirstRun}, first, second)
-	if err != nil {
-		return err
-	}
-	if len(flaky) != 0 {
-		staging := Staging{Repo: repo, ID: batch.Run.Staging, Group: batch.Group, BaseSHA: batch.BaseSHA, SHA: batch.Commit, Tree: batch.Tree}
-		if err := store.RecordFlakyTests(ctx, staging, batch.Run.Push, batch.Commit, flaky); err != nil {
-			return err
-		}
-	}
-	return store.AcknowledgeFlakyTestRecord(ctx, repo, batch.Run)
+	return flakyTestEvidence(ctx, b.BuildTester, Staging{Repo: repo, ID: batch.Run.Staging, SHA: batch.Commit},
+		StagingPush{N: batch.Run.Push, Named: batch.Named, NamedOf: batch.FirstRun}, first, events)
 }

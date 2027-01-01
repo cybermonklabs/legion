@@ -989,26 +989,19 @@ type testerMainFailureStore struct {
 	targetReports map[string]json.RawMessage
 }
 
-func (s *testerMainFailureStore) RecordMainFailures(ctx context.Context, staging mergebot.Staging, push int, commit string, failures map[string]string) error {
+func (s *testerMainFailureStore) RecordMainFailures(ctx context.Context, repo string, batch mergebot.MainFailureBatch, failures map[string]string) error {
 	s.attempts++
 	if s.refuse {
 		return fmt.Errorf("the configured failure document is unavailable")
 	}
-	s.writes = append(s.writes, testerMainFailureWrite{staging.Repo, staging.ID, push, commit, maps.Clone(failures)})
-	if s.realWriter {
-		return s.Store.RecordMainFailures(ctx, staging, push, commit, failures)
+	write := testerMainFailureWrite{repo, batch.Run.Staging, batch.Run.Push, batch.Commit, maps.Clone(failures)}
+	if batch.Flaky {
+		s.flaky = append(s.flaky, write)
+	} else {
+		s.writes = append(s.writes, write)
 	}
-	return nil
-}
-
-func (s *testerMainFailureStore) RecordFlakyTests(ctx context.Context, staging mergebot.Staging, push int, commit string, flaky map[string]string) error {
-	s.attempts++
-	if s.refuse {
-		return fmt.Errorf("the configured failure document is unavailable")
-	}
-	s.flaky = append(s.flaky, testerMainFailureWrite{staging.Repo, staging.ID, push, commit, maps.Clone(flaky)})
 	if s.realWriter {
-		return s.Store.RecordFlakyTests(ctx, staging, push, commit, flaky)
+		return s.Store.RecordMainFailures(ctx, repo, batch, failures)
 	}
 	return nil
 }

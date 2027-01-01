@@ -168,67 +168,96 @@ func TestMergeBotAMemberNotReadyAtTheRunsEndLeavesAndTheOthersTakeTheOutcome(t *
 	}
 }
 
-// R5: a failed run of a tester that can run named tests (the build service) runs its failed
-// tests once more at the same commit before the bot judges a cause, less each failure that the
-// group's base already has (Cause.Omitted). The second run's failures are judged, and a failure
-// of the build service itself runs the whole group again as before. A member not ready at the
-// run's end does not take the second run from the others: it leaves at the second run's end. The
-// second run is a full run when a list of targets cannot stand for it: the failure list is
-// incomplete, a test outside the list has missing output, or the list is too long for the Job's
-// command.
+// R5: a failed first run whose result plans a second run (GroupResult.SecondRun) runs it at the
+// same commit before the bot judges a cause, also when a member is not ready at the run's end:
+// that member leaves at the second run's end. A run with no plan is judged, and a failure of the
+// build service itself runs the whole group again as before.
 func TestMergeBotDecidesASecondRunOfTheFailedTestsFirst(t *testing.T) {
 	t.Parallel()
 	group := outcomeStaging(Member{Number: 1, Head: "h1"}, Member{Number: 2, Head: "h2", Lower: 1}, Member{Number: 3, Head: "h3"})
 	push := StagingPush{N: 1, Run: 84}
-	proven := Cause{Complete: true, Targets: []CauseTarget{{Label: "//a:test", Status: "FAILED", Members: []int{1}}},
-		Omitted: []OmittedTarget{{Job: "part-1", Label: "//b:test"}}}
-	var long []string
-	for i := 0; len(namedTargetsValue(long)) <= maxNamedTargetsBytes; i++ {
-		long = append(long, fmt.Sprintf("//packages/p%05d/a/long/package/path:target_number_%05d_test", i, i))
-	}
+	proven := Cause{Complete: true, Targets: []CauseTarget{{Label: "//a:test", Status: "FAILED", Members: []int{1}}}}
+	named, full := SecondRunPlan{Named: []string{"//a:test"}}, SecondRunPlan{Full: true}
 	for _, tc := range []struct {
 		name        string
 		r           GroupResult
-		wantSecond  []string
-		wantFull    bool
+		wantSecond  SecondRunPlan
 		wantVerdict StagingVerdict
 	}{
-		{"first_run_runs_failed_tests_again", GroupResult{Push: push, Cause: proven, Failed: []string{"//b:test", "//a:test", "//a:test"}},
-			[]string{"//a:test"}, false, ""},
-		{"second_run_is_judged", GroupResult{Push: StagingPush{N: 2, Run: 85, Named: []string{"//a:test"}, NamedOf: 1}, Cause: proven, Failed: []string{"//a:test"}, SecondRun: true},
-			nil, false, StagingLeaves},
-		{"unknown_cause_runs_again_first", GroupResult{Push: push, Cause: Cause{Unknown: "the run has no failed-target file"}, Failed: []string{"//c:test"}},
-			[]string{"//c:test"}, false, ""},
-		{"base_failure_alone_is_judged", GroupResult{Push: push, Cause: Cause{Complete: true, Omitted: []OmittedTarget{{Job: "part-1", Label: "//b:test"}}}, Failed: []string{"//b:test"}},
-			nil, false, StagingLands},
-		{"not_ready_member_keeps_the_second_run", GroupResult{Push: push, Cause: proven, Failed: []string{"//a:test"},
-			NotReady: []StagingLeft{{Number: 3, Head: "h3", Reason: LeftNotReady}}}, []string{"//a:test"}, false, ""},
-		{"missing_output_outside_the_list_runs_a_full_second_run", GroupResult{Push: push, Cause: proven, Failed: []string{"//a:test"},
-			MissingOutput: []string{"//c:test"}}, nil, true, ""},
-		{"incomplete_list_runs_a_full_second_run", GroupResult{Push: push, Cause: proven, Failed: []string{"//a:test"}, TargetsUnlisted: true},
-			nil, true, ""},
-		{"list_too_long_for_the_command_runs_a_full_second_run", GroupResult{Push: push, Cause: proven, Failed: long},
-			nil, true, ""},
-		{"full_second_run_is_judged", GroupResult{Push: StagingPush{N: 2, Run: 85, NamedOf: 1}, Cause: proven, Failed: []string{"//a:test"},
-			MissingOutput: []string{"//c:test"}, SecondRun: true}, nil, false, StagingLeaves},
-		{"github_result_has_no_second_run", GroupResult{Push: push, Cause: proven},
-			nil, false, StagingLeaves},
+		{"named_plan_runs_the_second_run", GroupResult{Push: push, Cause: proven, SecondRun: named}, named, ""},
+		{"full_plan_runs_the_second_run", GroupResult{Push: push, Cause: proven, SecondRun: full}, full, ""},
+		{"no_plan_is_judged", GroupResult{Push: push, Cause: proven}, SecondRunPlan{}, StagingLeaves},
+		{"not_ready_member_keeps_the_second_run", GroupResult{Push: push, Cause: proven, SecondRun: named,
+			NotReady: []StagingLeft{{Number: 3, Head: "h3", Reason: LeftNotReady}}}, named, ""},
+		{"no_member_left_ends_not_ready", GroupResult{Push: push, Cause: proven, SecondRun: named, NotReady: []StagingLeft{{Number: 1, Head: "h1", Reason: LeftNotReady},
+			{Number: 2, Head: "h2", Reason: LeftNotReady}, {Number: 3, Head: "h3", Reason: LeftNotReady}}}, SecondRunPlan{}, StagingNotReady},
+		{"stalled_run_ends_stalled", GroupResult{Push: push, Cause: proven, SecondRun: named, Stalled: "the base stayed unread"}, SecondRunPlan{}, StagingStalled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := DecideGroupOutcome(group, tc.r)
-			if !slices.Equal(o.SecondRun, tc.wantSecond) || o.FullSecondRun != tc.wantFull || o.Verdict != tc.wantVerdict {
-				t.Fatalf("outcome %+v; want second run %v, full %t and verdict %q", o, tc.wantSecond, tc.wantFull, tc.wantVerdict)
+			if !slices.Equal(o.SecondRun.Named, tc.wantSecond.Named) || o.SecondRun.Full != tc.wantSecond.Full || o.Verdict != tc.wantVerdict {
+				t.Fatalf("outcome %+v; want second run %+v and verdict %q", o, tc.wantSecond, tc.wantVerdict)
 			}
-			if (len(tc.wantSecond) > 0 || tc.wantFull) && (len(o.Left) != 0 || len(o.Halves) != 0 || len(o.RunAgain) != 0) {
+			if tc.wantSecond.Due() && (len(o.Left) != 0 || len(o.Halves) != 0 || len(o.RunAgain) != 0) {
 				t.Fatalf("outcome %+v; want no departure, split or run again before the second run", o)
 			}
 		})
 	}
 	t.Run("build_service_failure_runs_the_group_again", func(t *testing.T) {
-		o := DecideGroupOutcome(group, GroupResult{Push: push, Cause: Cause{Complete: true, NoResult: []string{"part-2"}}, Failed: []string{"//a:test"},
+		o := DecideGroupOutcome(group, GroupResult{Push: push, Cause: Cause{Complete: true, NoResult: []string{"part-2"}},
 			RunAgain: []string{BuildServiceWork}, RunAgainNamed: []int{}})
-		if len(o.SecondRun) != 0 || o.Verdict != "" || len(o.RunAgain) == 0 {
-			t.Fatalf("outcome %+v; want the whole group to run again, with no second run of named tests", o)
+		if o.SecondRun.Due() || o.Verdict != "" || len(o.RunAgain) == 0 {
+			t.Fatalf("outcome %+v; want the whole group to run again, with no second run", o)
 		}
 	})
+}
+
+// R5: a failed first run plans its failed and blocked targets, less each failure that the group's
+// base already has (Cause.Omitted), once more at the same commit. It plans the full list when a
+// list cannot stand for the run: the result does not list all its failed targets or tests with
+// missing output, a test outside the list has missing output, or the list is too long for a Job's
+// command. A cause that runs the group again, or a list with only the base's failures, plans none.
+func TestMergeBotPlansTheSecondRun(t *testing.T) {
+	t.Parallel()
+	jobs := func(failed, blocked []string) RunFailures {
+		return RunFailures{Jobs: []FailedJob{{Name: "part-1", Failed: failed}, {Name: "part-2", Blocked: blocked}}}
+	}
+	base := Cause{Complete: true, Omitted: []OmittedTarget{{Job: "part-1", Label: "//b:test"}}}
+	var long []string
+	for i := 0; len(namedTargetsValue(long)) <= maxNamedTargetsBytes; i++ {
+		long = append(long, fmt.Sprintf("//p%016x:t_%016x_test", uint64(i)*0x9e3779b97f4a7c15, uint64(i)*0xbf58476d1ce4e5b9))
+	}
+	for _, tc := range []struct {
+		name  string
+		read  BuildRead
+		cause Cause
+		want  SecondRunPlan
+	}{
+		{"failed_tests_less_the_base_failures", BuildRead{Failures: jobs([]string{"//b:test", "//a:test", "//a:test"}, nil)}, base,
+			SecondRunPlan{Named: []string{"//a:test"}}},
+		{"blocked_targets_run_too", BuildRead{Failures: jobs([]string{"//a:test"}, []string{"//c:test"})}, base,
+			SecondRunPlan{Named: []string{"//a:test", "//c:test"}}},
+		{"unknown_cause_plans_the_failed_tests", BuildRead{Failures: jobs([]string{"//c:test"}, nil)}, Cause{Unknown: "the run has no failed-target file"},
+			SecondRunPlan{Named: []string{"//c:test"}}},
+		{"base_failure_alone_plans_none", BuildRead{Failures: jobs([]string{"//b:test"}, nil)}, base, SecondRunPlan{}},
+		{"cause_that_runs_again_plans_none", BuildRead{Failures: jobs([]string{"//a:test"}, nil)}, Cause{Complete: true, NoResult: []string{"part-2"}},
+			SecondRunPlan{}},
+		{"unlisted_result_plans_the_full_list", BuildRead{Failures: jobs([]string{"//a:test"}, nil), Unlisted: true}, base, SecondRunPlan{Full: true}},
+		{"missing_output_in_the_list_stays_named", BuildRead{Failures: jobs([]string{"//a:test"}, nil), MissingTestOutputs: []string{"//a:test"}}, base,
+			SecondRunPlan{Named: []string{"//a:test"}}},
+		{"missing_output_outside_the_list_plans_the_full_list", BuildRead{Failures: jobs([]string{"//a:test"}, nil), MissingTestOutputs: []string{"//c:test"}},
+			base, SecondRunPlan{Full: true}},
+		{"missing_output_of_a_base_failure_plans_the_full_list", BuildRead{Failures: jobs([]string{"//a:test", "//b:test"}, nil),
+			MissingTestOutputs: []string{"//b:test"}}, base, SecondRunPlan{Full: true}},
+		{"missing_output_beside_only_base_failures_plans_the_full_list", BuildRead{Failures: jobs([]string{"//b:test"}, nil),
+			MissingTestOutputs: []string{"//c:test"}}, base, SecondRunPlan{Full: true}},
+		{"list_too_long_for_the_command_plans_the_full_list", BuildRead{Failures: jobs(long, nil)}, base, SecondRunPlan{Full: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := secondRunPlan(tc.read, tc.cause); !slices.Equal(got.Named, tc.want.Named) || got.Full != tc.want.Full {
+				t.Fatalf("plan %+v; want %+v", got, tc.want)
+			}
+		})
+	}
 }

@@ -8,6 +8,7 @@ go_library(
         "bazel_bep.go",
         "bot.go",
         "bot_view.go",
+        "build_cause.go",
         "build_cluster.go",
         "build_jobs.go",
         "build_journal.go",

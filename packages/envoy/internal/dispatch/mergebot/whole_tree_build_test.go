@@ -1,6 +1,7 @@
 package mergebot_test
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -245,11 +246,11 @@ func recordedBaseBuilds(t *testing.T, r *stagingRig, staging uuid.UUID) []mergeb
 		t.Fatal(err)
 	}
 	for _, e := range events {
-		if e.Kind == mergebot.BuildEvidence && e.Job == "" && e.Cause != nil {
-			return e.Cause.BaseBuilds
+		if compared := cmp.Or(e.Cause, e.BaseComparison); e.Kind == mergebot.BuildEvidence && e.Job == "" && compared != nil {
+			return compared.BaseBuilds
 		}
 	}
-	t.Fatalf("the journal of staging %s holds no recorded cause, so it names no base build either way", staging)
+	t.Fatalf("the journal of staging %s holds no recorded cause or comparison, so it names no base build either way", staging)
 	return nil
 }
 

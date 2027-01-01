@@ -390,7 +390,7 @@ func TestBuildRecoveryRecordsTheFinalCauseBeforeLanding(t *testing.T) {
 	}
 	r.step(t)
 	if s := r.first(t); !pending || s.Verdict != "" || len(s.Pushes) != 1 {
-		t.Fatalf("staging = %+v; want the first run's interim cause journaled and no second push", s)
+		t.Fatalf("staging = %+v; want the first run's comparison with the base journaled and no second push", s)
 	}
 	records.beforePush = nil
 	r.b.BuildTester = mergebot.RestartBuildTesterForTest(t, r.b.BuildTester)
@@ -536,7 +536,7 @@ func wireFlakyTestDocument(t *testing.T, r *stagingRig, owner string) flakyTestD
 	if !ok {
 		t.Fatalf("the rig's bot holds %T, not the main failure store of testerBuildStaging", r.b.Stagings)
 	}
-	records.Store = r.s.WithFlakyTestWriter(teller.FlakyTestWriter(id, noPackageOwner)).WithMainFailureWriter(teller.MainFailureWriter(id, noPackageOwner))
+	records.Store = r.s.WithMainFailureWriter(teller.MainFailureWriter(id, noPackageOwner))
 	records.realWriter = true
 	return flakyTestDocument{documents: documents, id: id}
 }

@@ -181,12 +181,13 @@ func TestMergeBotGetsTheBuildTesterOfItsSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	flakyRecords, ok := newMergeBot(withDocument, db.Pool, nil, core.Deps{}, nil, mergeBotWriter{}, nil).Stagings.(interface {
-		RecordFlakyTests(context.Context, mergebot.Staging, int, string, map[string]string) error
+		RecordMainFailures(context.Context, string, mergebot.MainFailureBatch, map[string]string) error
 	})
 	if !ok {
 		t.Fatal("the configured bot cannot record flaky tests")
 	}
-	if err := flakyRecords.RecordFlakyTests(t.Context(), mergebot.Staging{Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7())}, 2, "staged-sha",
+	flaky := mergebot.MainFailureBatch{Run: mergebot.BuildRunRef{Staging: uuid.Must(uuid.NewV7()), Push: 2}, Commit: "staged-sha", Flaky: true, FirstRun: 1}
+	if err := flakyRecords.RecordMainFailures(t.Context(), "acme/widgets", flaky,
 		map[string]string{"//a:a_test": "https://example.invalid/evidence"}); err == nil || !strings.Contains(err.Error(), "needs the staging's base") {
 		t.Fatalf("a flaky test through the configured bot: %v; want the document writer's refusal of a staging with no base", err)
 	}

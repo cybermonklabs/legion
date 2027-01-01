@@ -131,49 +131,30 @@ func TestBuildLegacyFailureWithoutCompleteTargetListRunsAgain(t *testing.T) {
 // targets again: the push stays open to the old worker's own judgment of its full run, where
 // another target's failure can remove a member that the second run would keep (path 1). While old
 // workers keep starting the plan first, three runs with no result end the group as
-// cancelled_thrice, with every member out (path 2). Off, the bot makes no named push, so neither
-// path opens; DISPATCH_MERGE_BOT_SECOND_RUN stays off until no such worker runs.
+// cancelled_thrice, with every member out (path 2). Off, the bot makes no named push
+// (TestBuildSecondRunsOffJudgeEachFailedRun), so neither path opens;
+// DISPATCH_MERGE_BOT_SECOND_RUN stays off until no such worker runs.
 func TestBuildOldWorkerPlansOnNamedPushes(t *testing.T) {
 	t.Parallel()
-	start := func(t *testing.T, on bool) (*buildRig, *Bot, *buildStagings) {
-		t.Helper()
-		r := newBuildRig(t)
-		r.tester.SecondRuns = on
-		r.failA()
-		b, stagings := r.bot()
-		b.StagingGitHub = memberChanges{changes: map[int]MemberChange{1: {Number: 1, Files: []string{"a/a.go"}}, 2: {Number: 2, Files: []string{"other.txt"}}}}
-		r.stepBot(b)
-		return r, b, stagings
-	}
-	oldPlan := func(r *buildRig) {
-		r.t.Helper()
-		if err := r.jr.AppendBuildEvent(r.t.Context(), BuildEvent{Repo: r.s.Repo, Staging: r.s.ID, Push: r.push.N, Kind: BuildJobIntent,
+	r := newBuildRig(t)
+	r.failA()
+	b, stagings := r.bot()
+	b.StagingGitHub = memberChanges{changes: map[int]MemberChange{1: {Number: 1, Files: []string{"a/a.go"}}, 2: {Number: 2, Files: []string{"other.txt"}}}}
+	r.stepBot(b)
+	for i := range 3 {
+		if len(stagings.ended)+len(stagings.unknown) != 0 || len(stagings.pushes) != i+1 || !slices.Equal(stagings.pushes[i].Named, []string{"//a:a_test"}) {
+			t.Fatalf("refusal %d: ends %v %v, pushes %+v; want the named targets to run again with no verdict", i, stagings.ended, stagings.unknown, stagings.pushes)
+		}
+		r.push = stagings.pushes[i]
+		if err := r.jr.AppendBuildEvent(t.Context(), BuildEvent{Repo: r.s.Repo, Staging: r.s.ID, Push: r.push.N, Kind: BuildJobIntent,
 			Job: fmt.Sprintf("mbb-old-%d-plan", r.push.N), Role: BuildRolePlan, Arch: "amd64", Token: "old", At: r.now}); err != nil {
-			r.t.Fatal(err)
+			t.Fatal(err)
 		}
+		r.stepBot(b)
 	}
-	t.Run("on", func(t *testing.T) {
-		t.Parallel()
-		r, b, stagings := start(t, true)
-		for i := range 3 {
-			if len(stagings.ended)+len(stagings.unknown) != 0 || len(stagings.pushes) != i+1 || !slices.Equal(stagings.pushes[i].Named, []string{"//a:a_test"}) {
-				t.Fatalf("refusal %d: ends %v %v, pushes %+v; want the named targets to run again with no verdict", i, stagings.ended, stagings.unknown, stagings.pushes)
-			}
-			r.push = stagings.pushes[i]
-			oldPlan(r)
-			r.stepBot(b)
-		}
-		if !slices.Equal(stagings.ended, []StagingVerdict{StagingCancelledThrice}) || len(stagings.pushes) != 3 {
-			t.Fatalf("ends %v, pushes %+v; want the group cancelled thrice after three refused plans of old workers", stagings.ended, stagings.pushes)
-		}
-	})
-	t.Run("off", func(t *testing.T) {
-		t.Parallel()
-		_, _, stagings := start(t, false)
-		if len(stagings.pushes) != 0 || !slices.Equal(stagings.ended, []StagingVerdict{StagingLeaves}) {
-			t.Fatalf("pushes %+v, ends %v; want the first run judged, with no named push for an old worker to run in full", stagings.pushes, stagings.ended)
-		}
-	})
+	if !slices.Equal(stagings.ended, []StagingVerdict{StagingCancelledThrice}) || len(stagings.pushes) != 3 {
+		t.Fatalf("ends %v, pushes %+v; want the group cancelled thrice after three refused plans of old workers", stagings.ended, stagings.pushes)
+	}
 }
 
 // The second run's plan intent, its journal line before its Job starts, names the base's full

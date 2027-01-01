@@ -159,42 +159,50 @@ func TestMergeBotStagingNamesTheBaseBuildsInsideTheBuildResult(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"Complete":true,"BaseBuilds":[{"staging":"`+baseStaging.String()+`","push":2}]}`), &cause); err != nil {
 		t.Fatal(err)
 	}
-	reads := &buildStagingReads{
-		stagings: []mergebot.Staging{{ID: uuid.New(), Tester: mergebot.TesterBuild, Pushes: []mergebot.StagingPush{{N: 1, IntendedAt: at}}}},
-		events: map[int][]mergebot.BuildEvent{1: {
-			{Kind: mergebot.BuildJobIntent, Job: "mbb-x-1-a-p1", Role: mergebot.BuildRolePart, Part: 1},
-			{Kind: mergebot.BuildResult, Result: "failed", RecordedAt: at},
-			{Kind: mergebot.BuildEvidence, Cause: &cause},
-		}},
-	}
-	answer, err := delivery.MergeBotStagingDayForTest(context.Background(), nil, reads, model.Viewer{All: true}, "acme/widgets", at, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pushes := answer.Stagings[0].Pushes
-	if len(pushes) != 1 || len(pushes[0].BaseRuns) != 0 {
-		t.Fatalf("a build staging's pushes %+v, want one that names no GitHub base run", pushes)
-	}
-	data, err := json.Marshal(pushes[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	var answered struct {
-		Build struct {
-			Result struct {
-				BaseRuns []struct {
-					Staging string `json:"staging"`
-					Push    int    `json:"push"`
-				} `json:"base_runs"`
-			} `json:"result"`
-		} `json:"build"`
-	}
-	if err := json.Unmarshal(data, &answered); err != nil {
-		t.Fatal(err)
-	}
-	base := answered.Build.Result.BaseRuns
-	if len(base) != 1 || base[0].Staging != baseStaging.String() || base[0].Push != 2 {
-		t.Fatalf("the push answered %s, which does not name the base build %s/2", data, baseStaging)
+	for name, evidence := range map[string]mergebot.BuildEvent{
+		"cause":           {Kind: mergebot.BuildEvidence, Cause: &cause},
+		"base_comparison": {Kind: mergebot.BuildEvidence, BaseComparison: &cause},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			reads := &buildStagingReads{
+				stagings: []mergebot.Staging{{ID: uuid.New(), Tester: mergebot.TesterBuild, Pushes: []mergebot.StagingPush{{N: 1, IntendedAt: at}}}},
+				events: map[int][]mergebot.BuildEvent{1: {
+					{Kind: mergebot.BuildJobIntent, Job: "mbb-x-1-a-p1", Role: mergebot.BuildRolePart, Part: 1},
+					{Kind: mergebot.BuildResult, Result: "failed", RecordedAt: at},
+					evidence,
+				}},
+			}
+			answer, err := delivery.MergeBotStagingDayForTest(context.Background(), nil, reads, model.Viewer{All: true}, "acme/widgets", at, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pushes := answer.Stagings[0].Pushes
+			if len(pushes) != 1 || len(pushes[0].BaseRuns) != 0 {
+				t.Fatalf("a build staging's pushes %+v, want one that names no GitHub base run", pushes)
+			}
+			data, err := json.Marshal(pushes[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var answered struct {
+				Build struct {
+					Result struct {
+						BaseRuns []struct {
+							Staging string `json:"staging"`
+							Push    int    `json:"push"`
+						} `json:"base_runs"`
+					} `json:"result"`
+				} `json:"build"`
+			}
+			if err := json.Unmarshal(data, &answered); err != nil {
+				t.Fatal(err)
+			}
+			base := answered.Build.Result.BaseRuns
+			if len(base) != 1 || base[0].Staging != baseStaging.String() || base[0].Push != 2 {
+				t.Fatalf("the push answered %s, which does not name the base build %s/2", data, baseStaging)
+			}
+		})
 	}
 }
 

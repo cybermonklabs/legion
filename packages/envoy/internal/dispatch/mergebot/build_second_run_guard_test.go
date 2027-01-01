@@ -13,18 +13,19 @@ import (
 
 type supersededCauses struct{ *memJournal }
 
-func (j supersededCauses) RecordBuildCause(ctx context.Context, e BuildEvent) (Cause, error) {
+func (j supersededCauses) RecordBuildCause(ctx context.Context, e BuildEvent) (Cause, bool, error) {
 	if e.FinalizesCause {
-		return Cause{}, ErrBuildCauseSuperseded
+		return Cause{}, false, ErrBuildCauseSuperseded
 	}
 	return j.memJournal.RecordBuildCause(ctx, e)
 }
 
-// TestBuildLeavesASupersededInterimCauseToTheSecondRun: a pod that finds the interim cause with no
-// second run due, after another pod started the second run, leaves the run to that push. The store
-// refuses the final cause, and the step ends with no verdict, no push and no error, and says the
-// staging moved, so the bot reads the staging again at once and follows the second run.
-func TestBuildLeavesASupersededInterimCauseToTheSecondRun(t *testing.T) {
+// TestBuildLeavesASupersededComparisonToTheSecondRun: a pod that finds the first run's comparison
+// with the base with no second run due, after another pod started the second run, leaves the run
+// to that push. The store refuses the final cause, and the step ends with no verdict, no push and
+// no error, and says the staging moved, so the bot reads the staging again at once and follows
+// the second run.
+func TestBuildLeavesASupersededComparisonToTheSecondRun(t *testing.T) {
 	t.Parallel()
 	r := newBuildRig(t)
 	r.failA()

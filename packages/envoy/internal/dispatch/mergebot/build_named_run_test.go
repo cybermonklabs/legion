@@ -229,18 +229,18 @@ func TestBuildNamedRunTestsOnlyTheNamedTargets(t *testing.T) {
 	}
 }
 
-// A result recorded before results kept their failed targets replays them from the accepted
-// failed-target file.
-func TestBuildReplaysFailedTargetsFromAnOlderResult(t *testing.T) {
+// A result recorded before results kept their failed targets replays with its accepted
+// failed-target file and no target lists, so it is unlisted.
+func TestBuildReplaysAnOlderResultAsUnlisted(t *testing.T) {
 	t.Parallel()
 	file := &FailedTargetsFile{Version: FailedTargetsVersion, Targets: []FailedTarget{
 		{Label: "//a:a_test", Status: "FAILED"}, {Label: "//b:b_test", Status: "PASSED"}, {Label: "//c:c_test", Status: "FAILED_TO_BUILD"},
 		{Label: "//d:d_test", Status: "ABORTED"},
 	}}
 	read, ok := replayResult([]BuildEvent{{Kind: BuildResult, Result: "failed", Bound: true, FailedParts: []BuildFailedPart{{Job: "part-1", File: file}}}})
-	if !ok || len(read.Failures.Jobs) != 1 || !slices.Equal(read.Failures.Jobs[0].Failed, []string{"//a:a_test", "//c:c_test"}) ||
-		!slices.Equal(read.Failures.Jobs[0].Blocked, []string{"//d:d_test"}) || read.Failures.Jobs[0].Tests != nil {
-		t.Fatalf("replayed = %+v, %t; want the failed and blocked targets of the file, and no known tests", read, ok)
+	if !ok || !read.Unlisted || len(read.Failures.Jobs) != 1 || read.Failures.Jobs[0].Evidence.File == nil ||
+		read.Failures.Jobs[0].Failed != nil || read.Failures.Jobs[0].Blocked != nil || read.Failures.Jobs[0].Tests != nil {
+		t.Fatalf("replayed = %+v, %t; want an unlisted result with the file and no target lists", read, ok)
 	}
 }
 
@@ -511,12 +511,12 @@ func TestBuildMissingOutputOfABaseFailureRunsAgain(t *testing.T) {
 			}
 			omitted := false
 			for _, e := range r.jr.kinds(BuildEvidence) {
-				if e.Staging == r.s.ID && e.Push == 1 && e.Cause != nil {
-					omitted = slices.ContainsFunc(e.Cause.Omitted, func(o OmittedTarget) bool { return o.Label == row.base })
+				if e.Staging == r.s.ID && e.Push == 1 && e.BaseComparison != nil {
+					omitted = slices.ContainsFunc(e.BaseComparison.Omitted, func(o OmittedTarget) bool { return o.Label == row.base })
 				}
 			}
 			if !omitted {
-				t.Fatalf("the first run's cause does not leave out %s, the base's failure: %+v", row.base, r.jr.kinds(BuildEvidence))
+				t.Fatalf("the first run's comparison does not leave out %s, the base's failure: %+v", row.base, r.jr.kinds(BuildEvidence))
 			}
 			if !fullSecondRun(stagings) {
 				t.Fatalf("ends %v %v, pushes %+v; want a full second run for the missing output of %s", stagings.ended, stagings.unknown, stagings.pushes, row.base)
@@ -570,20 +570,18 @@ func (f *flakyRecords) PendingMainFailureRecords(context.Context, string, int64,
 	return nil, nil
 }
 
-func (f *flakyRecords) RecordMainFailures(context.Context, Staging, int, string, map[string]string) error {
-	return errors.New("a flaky batch wrote failures of main")
-}
-
-func (f *flakyRecords) AcknowledgeMainFailureRecord(context.Context, string, BuildRunRef) error {
-	return errors.New("a flaky batch acknowledged a record of failures of main")
-}
-
-func (f *flakyRecords) RecordFlakyTests(_ context.Context, _ Staging, _ int, _ string, flaky map[string]string) error {
-	f.flaky = maps.Clone(flaky)
+func (f *flakyRecords) RecordMainFailures(_ context.Context, _ string, batch MainFailureBatch, failures map[string]string) error {
+	if !batch.Flaky {
+		return errors.New("a flaky batch wrote failures of main")
+	}
+	f.flaky = maps.Clone(failures)
 	return nil
 }
 
-func (f *flakyRecords) AcknowledgeFlakyTestRecord(context.Context, string, BuildRunRef) error {
+func (f *flakyRecords) AcknowledgeMainFailureRecord(_ context.Context, _ string, batch MainFailureBatch) error {
+	if !batch.Flaky {
+		return errors.New("a flaky batch acknowledged a record of failures of main")
+	}
 	f.acks++
 	return nil
 }
@@ -610,7 +608,7 @@ func (r *buildRig) writeFlakyTests(second StagingPush) map[string]string {
 	b := &Bot{BuildTester: r.tester}
 	batch := MainFailureBatch{Run: BuildRunRef{Staging: r.s.ID, Push: second.N}, Commit: r.s.SHA, Tree: r.s.Tree, Flaky: true,
 		FirstRun: second.NamedOf, BaseSHA: r.s.BaseSHA, Named: second.Named}
-	if err := b.writeFlakyTestBatch(r.t.Context(), records, r.s.Repo, batch); err != nil {
+	if err := b.writeMainFailureBatch(r.t.Context(), records, r.s.Repo, batch); err != nil {
 		r.t.Fatal(err)
 	}
 	if records.acks != 1 {

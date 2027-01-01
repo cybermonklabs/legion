@@ -64,17 +64,20 @@ func TestMergeBotMainFailureRecord(t *testing.T) {
 	}
 
 	factory, ok := any(delivery.NewMergeBotTeller(deps)).(interface {
-		MainFailureWriter(string, func(context.Context, string, string, string) (string, error)) func(context.Context, mergebot.Staging, int, string, map[string]string) error
+		MainFailureWriter(string, func(context.Context, string, string, string) (string, error)) func(context.Context, string, mergebot.MainFailureBatch, map[string]string) error
 	})
 	if !ok {
 		t.Fatal("the Dispatch merge bot cannot yet write main's failure record")
 	}
 	write := factory.MainFailureWriter(record.PrimaryArtifactID, lookup)
 	staging := mergebot.Staging{Repo: repo, ID: uuid.Must(uuid.NewV7()), Group: uuid.Must(uuid.NewV7())}
+	batch := func(push int) mergebot.MainFailureBatch {
+		return mergebot.MainFailureBatch{Run: mergebot.BuildRunRef{Staging: staging.ID, Push: push}, Group: staging.Group, Commit: commit}
+	}
 	const object = "https://console.cloud.google.com/storage/browser/_details/test-bucket/out/builds/accepted/failed-targets.json;generation=17"
 	failures := map[string]string{"//pkg:one_test": object, "//other:two_test": object}
 	for range 2 {
-		if err := write(ctx, staging, 1, commit, failures); err != nil {
+		if err := write(ctx, repo, batch(1), failures); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -101,7 +104,7 @@ func TestMergeBotMainFailureRecord(t *testing.T) {
 	if closed.Code != http.StatusOK {
 		t.Fatalf("close failure record issue: %d %s", closed.Code, closed.Body.String())
 	}
-	if err := write(ctx, staging, 2, commit, failures); err == nil || !strings.Contains(err.Error(), "closed") {
+	if err := write(ctx, repo, batch(2), failures); err == nil || !strings.Contains(err.Error(), "closed") {
 		t.Fatalf("closed record write error = %v, want a closed issue refusal", err)
 	}
 	if after, err := deps.Docs.Text(ctx, record.PrimaryArtifactID); err != nil || after != got {
@@ -131,7 +134,8 @@ func TestMergeBotMainFailureRecordWritesTheConfiguredProjectDocument(t *testing.
 	})
 	const evidence = "https://example.test/builds/run-1/failed-targets.json"
 	for range 2 {
-		if err := write(ctx, staging, 1, commit, map[string]string{"//other:example_test": evidence}); err != nil {
+		batch := mergebot.MainFailureBatch{Run: mergebot.BuildRunRef{Staging: staging.ID, Push: 1}, Group: staging.Group, Commit: commit}
+		if err := write(ctx, staging.Repo, batch, map[string]string{"//other:example_test": evidence}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -192,7 +196,7 @@ func TestMergeBotFlakyTestRecord(t *testing.T) {
 		values ($1,34,$2,'main','merged',$3,now(),$4,now(),true)`, staging.Repo, strings.Repeat("e", 40), fix.Key, lastChanged); err != nil {
 		t.Fatal(err)
 	}
-	write := delivery.NewMergeBotTeller(deps).FlakyTestWriter(document.ID, func(_ context.Context, repo, sha, pkg string) (string, error) {
+	write := delivery.NewMergeBotTeller(deps).MainFailureWriter(document.ID, func(_ context.Context, repo, sha, pkg string) (string, error) {
 		if repo != staging.Repo || sha != staging.BaseSHA {
 			t.Fatalf("package %s read at %s %s, want %s at the staging's base %s", pkg, repo, sha, staging.Repo, staging.BaseSHA)
 		}
@@ -208,8 +212,10 @@ func TestMergeBotFlakyTestRecord(t *testing.T) {
 	})
 	const evidence = "https://example.test/builds/run-1/failed-targets.json"
 	flaky := map[string]string{"//pkg:one_test": evidence, "//other:example_test": evidence}
+	batch := mergebot.MainFailureBatch{Run: mergebot.BuildRunRef{Staging: staging.ID, Push: 2}, Group: staging.Group, Commit: staging.SHA,
+		Flaky: true, FirstRun: 1, BaseSHA: staging.BaseSHA}
 	for range 2 {
-		if err := write(ctx, staging, 2, staging.SHA, flaky); err != nil {
+		if err := write(ctx, staging.Repo, batch, flaky); err != nil {
 			t.Fatal(err)
 		}
 	}

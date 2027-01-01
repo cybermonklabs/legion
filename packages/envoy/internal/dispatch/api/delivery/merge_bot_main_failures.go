@@ -19,35 +19,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (t *MergeBotTeller) MainFailureWriter(document string, lastPackageCommit func(context.Context, string, string, string) (string, error)) func(context.Context, mergebot.Staging, int, string, map[string]string) error {
-	return func(ctx context.Context, staging mergebot.Staging, push int, commit string, failures map[string]string) error {
+// MainFailureWriter writes a batch's failures on main's failure document: each row names the run,
+// the batch's commit, the evidence and the owner of the fix, read from the package history at that
+// commit. For a flaky batch, the flaky tests of a staging's second run (R5), the commit is the
+// staging commit and the owner is read at the staging's base.
+func (t *MergeBotTeller) MainFailureWriter(document string, lastPackageCommit func(context.Context, string, string, string) (string, error)) func(context.Context, string, mergebot.MainFailureBatch, map[string]string) error {
+	return func(ctx context.Context, repo string, batch mergebot.MainFailureBatch, failures map[string]string) error {
 		if len(failures) == 0 {
 			return nil
 		}
 		if document == "" {
 			return errors.New("the merge bot's main failure document is not configured")
 		}
-		return t.writeMainFailures(ctx, document, lastPackageCommit, staging, push, commit, failures,
-			mainFailureEntry{ownerAt: commit, label: "Build evidence", commitColumn: "Main commit"})
-	}
-}
-
-// FlakyTestWriter writes the flaky tests of a staging's second run (R5) on main's failure document:
-// each row names the second run, the staging commit, the first run's evidence and the owner of the
-// fix, read from the package history at the staging's base.
-func (t *MergeBotTeller) FlakyTestWriter(document string, lastPackageCommit func(context.Context, string, string, string) (string, error)) func(context.Context, mergebot.Staging, int, string, map[string]string) error {
-	return func(ctx context.Context, staging mergebot.Staging, push int, commit string, flaky map[string]string) error {
-		if len(flaky) == 0 {
-			return nil
+		entry := mainFailureEntry{ownerAt: batch.Commit, label: "Build evidence", commitColumn: "Main commit"}
+		if batch.Flaky {
+			if batch.BaseSHA == "" {
+				return errors.New("a flaky test record needs the staging's base")
+			}
+			entry = mainFailureEntry{ownerAt: batch.BaseSHA, label: "Flaky: failed, then passed when run once more", commitColumn: "Staging commit"}
 		}
-		if document == "" {
-			return errors.New("the merge bot's main failure document is not configured")
-		}
-		if staging.BaseSHA == "" {
-			return errors.New("a flaky test record needs the staging's base")
-		}
-		return t.writeMainFailures(ctx, document, lastPackageCommit, staging, push, commit, flaky,
-			mainFailureEntry{ownerAt: staging.BaseSHA, label: "Flaky: failed, then passed when run once more", commitColumn: "Staging commit"})
+		return t.writeMainFailures(ctx, document, lastPackageCommit, repo, batch, failures, entry)
 	}
 }
 
@@ -55,7 +46,7 @@ type mainFailureEntry struct {
 	ownerAt, label, commitColumn string
 }
 
-func (t *MergeBotTeller) writeMainFailures(ctx context.Context, document string, lastPackageCommit func(context.Context, string, string, string) (string, error), staging mergebot.Staging, push int, commit string, failures map[string]string, entry mainFailureEntry) error {
+func (t *MergeBotTeller) writeMainFailures(ctx context.Context, document string, lastPackageCommit func(context.Context, string, string, string) (string, error), repo string, batch mergebot.MainFailureBatch, failures map[string]string, entry mainFailureEntry) error {
 	s := t.s
 	pool := s.Deps.Store.Pool
 	artifact, err := core.LoadArtifactRowByID(ctx, pool, document)
@@ -77,8 +68,8 @@ func (t *MergeBotTeller) writeMainFailures(ctx context.Context, document string,
 	if err != nil {
 		return err
 	}
-	run := fmt.Sprintf("%s %s/%d", staging.Repo, staging.ID, push)
-	group := staging.Group.String()
+	run := fmt.Sprintf("%s %s/%d", repo, batch.Run.Staging, batch.Run.Push)
+	group, commit := batch.Group.String(), batch.Commit
 	packageOwners := map[string]string{}
 	var rows []mainFailureRow
 	for _, Target := range slices.Sorted(maps.Keys(failures)) {
@@ -94,11 +85,11 @@ func (t *MergeBotTeller) writeMainFailures(ctx context.Context, document string,
 		if pkg, _, ok := strings.Cut(strings.TrimPrefix(Target, "//"), ":"); ok && strings.HasPrefix(Target, "//") {
 			person, seen := packageOwners[pkg]
 			if !seen {
-				changed, err := lastPackageCommit(ctx, staging.Repo, entry.ownerAt, pkg)
+				changed, err := lastPackageCommit(ctx, repo, entry.ownerAt, pkg)
 				if err != nil {
 					return err
 				}
-				person, err = (&Server{Server: s}).mainFailurePackageOwner(ctx, staging.Repo, changed)
+				person, err = (&Server{Server: s}).mainFailurePackageOwner(ctx, repo, changed)
 				if err != nil {
 					return err
 				}

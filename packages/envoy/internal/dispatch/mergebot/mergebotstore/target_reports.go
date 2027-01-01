@@ -84,32 +84,7 @@ func (s *Store) targetReportBatches(ctx context.Context, repo, commit string, st
 }
 
 func completeTargetBatch(batch mergebot.BuildTargetReportBatch, base string, expected []mergebot.BuildReportMember) bool {
-	sel := batch.Selection
-	if sel == nil || sel.Commit != batch.Commit || sel.Base != base || len(expected) == 0 || !slices.Equal(sel.Members, expected) ||
-		len(sel.Reached) == 0 || sel.NotSelected == nil || len(sel.NotSelected) != 0 || len(sel.Reached) != len(sel.Universe) ||
-		batch.Reports == nil || len(sel.Reached) != len(batch.Reports) {
-		return false
-	}
-	inventory := make(map[string]bool, len(sel.Universe))
-	for _, label := range sel.Universe {
-		if _, exists := inventory[label]; label == "" || exists {
-			return false
-		}
-		inventory[label] = false
-	}
-	for _, label := range sel.Reached {
-		if reached, exists := inventory[label]; !exists || reached {
-			return false
-		}
-		inventory[label] = true
-	}
-	for _, report := range batch.Reports {
-		if !inventory[report.Target] || report.Cases == nil || !slices.Equal(report.Members, expected) {
-			return false
-		}
-		delete(inventory, report.Target)
-	}
-	return len(inventory) == 0
+	return batch.Selection != nil && len(batch.Selection.Reached) > 0 && namedTargetBatch(batch, base, expected, batch.Selection.Universe)
 }
 
 func namedTargetBatch(batch mergebot.BuildTargetReportBatch, base string, expected []mergebot.BuildReportMember, named []string) bool {
@@ -125,6 +100,10 @@ func namedTargetBatch(batch mergebot.BuildTargetReportBatch, base string, expect
 		notSelected
 		reported
 	)
+	isNamed := make(map[string]bool, len(named))
+	for _, label := range named {
+		isNamed[label] = true
+	}
 	state := make(map[string]int, len(sel.Universe))
 	for _, label := range sel.Universe {
 		if _, exists := state[label]; label == "" || exists {
@@ -133,13 +112,13 @@ func namedTargetBatch(batch mergebot.BuildTargetReportBatch, base string, expect
 		state[label] = unassigned
 	}
 	for _, label := range sel.Reached {
-		if at, exists := state[label]; !exists || at != unassigned || !slices.Contains(named, label) {
+		if at, exists := state[label]; !exists || at != unassigned || !isNamed[label] {
 			return false
 		}
 		state[label] = reached
 	}
 	for _, label := range sel.NotSelected {
-		if at, exists := state[label]; !exists || at != unassigned || slices.Contains(named, label) {
+		if at, exists := state[label]; !exists || at != unassigned || isNamed[label] {
 			return false
 		}
 		state[label] = notSelected
