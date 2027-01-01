@@ -304,41 +304,59 @@ test(
   gitRowGuardMs
 );
 
+/**
+ * An origin whose release branch merged a fix branch, then moved on: the merge and the later
+ * commit are on the release branch only, and main (`merged`) holds neither.
+ */
+async function releaseHistory() {
+  const repo = await origin(await temp());
+  const release = "refs/heads/release";
+  const fix = "refs/heads/fix";
+  const [, , merge, later] = await repo.importCommits(
+    [
+      { ref: release, message: "release work", from: repo.first },
+      { ref: fix, message: "fix", from: ":1" },
+      { ref: release, message: "merge fix into release", from: ":1", merge: ":2" },
+      { ref: release, message: "later release work" },
+    ],
+    [fix]
+  );
+  if (!merge || !later) throw new Error("Missing revisions in the release history.");
+  const change: ChangePoint = {
+    revision: merge,
+    branch: "release",
+    at: 0,
+    number: null,
+    landed: null,
+  };
+  return { repo, merge, later, change, heads: [merge, later, repo.merged] };
+}
+
+// Each row runs one refresh: a refresh runs git many times, and on a busy machine each git process
+// costs hundreds of milliseconds, so two refreshes in one row passed its guard under load.
 test(
   "a change merged into a release branch is placed by its own ancestry, not the default branch",
   async () => {
     useRowGuard(gitRowGuardMs);
-    const repo = await origin(await temp());
-    const release = "refs/heads/release";
-    const fix = "refs/heads/fix";
-    const [, , merge, later] = await repo.importCommits(
-      [
-        { ref: release, message: "release work", from: repo.first },
-        { ref: fix, message: "fix", from: ":1" },
-        { ref: release, message: "merge fix into release", from: ":1", merge: ":2" },
-        { ref: release, message: "later release work" },
-      ],
-      [fix]
-    );
-    if (!merge || !later) throw new Error("Missing revisions in the release history.");
-    const change: ChangePoint = {
-      revision: merge,
-      branch: "release",
-      at: 0,
-      number: null,
-      landed: null,
-    };
-    const heads = [merge, later, repo.merged];
+    const { repo, merge, later, change, heads } = await releaseHistory();
     const database = join(await temp(), "activity.sqlite");
-
     const model = await productionRefresh(repo, database, refreshAnswers(heads, [merge]));
     const view = mirrorReader(model.db)("example/project", merge, heads);
     expect(place(merge, change, view)).toBe("contains");
     expect(place(later, change, view)).toBe("contains");
     expect(place(repo.merged, change, view)).toBe("lacks");
     model.close();
+  },
+  gitRowGuardMs
+);
 
-    // Control: without the store naming the merge as a change, only the revision itself places.
+// Control of the row above: without the store naming the merge as a change, only the revision
+// itself places, so the row above places the later commit by the merge's own ancestry.
+test(
+  "without the store naming the release merge as a change, only that revision places",
+  async () => {
+    useRowGuard(gitRowGuardMs);
+    const { repo, merge, later, change, heads } = await releaseHistory();
     const unchecked = await productionRefresh(
       repo,
       join(await temp(), "activity.sqlite"),

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { systemGit } from "./mirror";
@@ -63,12 +64,22 @@ export async function origin(root: string) {
     return ids;
   };
   await execute(["init", "-q", "-b", "main", work]);
-  await run("config", "user.name", "Legion Test");
-  await run("config", "user.email", "legion-test@example.invalid");
+  // The settings go straight into the repository's config file: each git process costs a row
+  // hundreds of milliseconds on a busy machine, and four `git config` runs added only these lines.
   // A file:// remote goes through upload-pack, which serves the treeless filter only when allowed.
   // Allowing any object to be asked for lets a lazy fetch succeed, so a test can see one happen.
-  await run("config", "uploadpack.allowFilter", "true");
-  await run("config", "uploadpack.allowAnySHA1InWant", "true");
+  await appendFile(
+    join(work, ".git", "config"),
+    [
+      "[user]",
+      "\tname = Legion Test",
+      "\temail = legion-test@example.invalid",
+      "[uploadpack]",
+      "\tallowFilter = true",
+      "\tallowAnySHA1InWant = true",
+      "",
+    ].join("\n")
+  );
   const main = "refs/heads/main";
   const featureRef = "refs/heads/feature";
   const lostRef = "refs/heads/lost";

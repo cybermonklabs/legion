@@ -549,15 +549,20 @@ describe("limits on the reads", () => {
         command,
         [
           "#!/bin/sh",
+          // Each answer is one process, the shell alone: its own `read` drains stdin and reads the
+          // one-line answer file, and `printf` writes it. A process costs hundreds of milliseconds
+          // on a busy machine, and the reads before the check-run command run one after another,
+          // inside Bun's 5 s for the row.
           ...(pull
             ? [
+                'say() { IFS= read -r line < "$1"; printf "%s" "$line"; exit 0; }',
                 'case "$2" in',
-                `  graphql) cat > /dev/null; cat '${answer("graphql")}'; exit 0 ;;`,
+                `  graphql) while IFS= read -r _; do :; done; say '${answer("graphql")}' ;;`,
                 `  repos/*) echo "$$ $2" >> '${pids}'; exec sleep 30 ;;`,
                 "esac",
                 'case "$3" in',
-                `  /api/v1/issues/EX-1) cat '${answer("issue")}'; exit 0 ;;`,
-                `  /api/v1/issues/EX-1/events*) cat '${answer("events")}'; exit 0 ;;`,
+                `  /api/v1/issues/EX-1) say '${answer("issue")}' ;;`,
+                `  /api/v1/issues/EX-1/events*) say '${answer("events")}' ;;`,
                 "esac",
               ]
             : []),
