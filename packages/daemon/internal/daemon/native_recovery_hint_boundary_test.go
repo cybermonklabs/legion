@@ -1075,6 +1075,10 @@ func TestANativeAgentDoneOfAVerifyingRootEndsTheRunOnceDispatchShowsItsCarriedHe
 			admission := admit.New(records, engine, 3, "LEGION", quietLogger())
 			queue := nativeStopQueue(t, pool, records, board, admit.Handlers(records, "LEGION", engine, admission)...)
 			queue.work.engine, queue.work.admission = engine, admission
+			if tc.movedLink {
+				queue.work.taskIssues = queue
+				engine.UseNativeLinks(workflow.NativeLinks{Owns: queue.work.nativeLinkIssue, Owed: queue.work.wakeLinkDebt})
+			}
 			if tc.kept {
 				board.events[1002] = nativeStatusMove(key, 2, person, "testing", map[string]any{"parent": parent, "changed": []string{"parent"}, "ancestors": []string{}})
 				board.rows = map[string]dispatch.Issue{
@@ -1119,9 +1123,8 @@ func TestANativeAgentDoneOfAVerifyingRootEndsTheRunOnceDispatchShowsItsCarriedHe
 				t.Fatalf("%s after the agent's done that Dispatch shows with no merge = %s/%s; want it kept in verifying at testing", key, got.Phase, got.Status)
 			}
 			if tc.movedLink {
-				if got.LinksSeq != 0 || !queue.work.owesIssueReconcile() {
-					t.Fatalf("the first close left links sequence %d and a read owed = %v; want sequence zero and the current read owed",
-						got.LinksSeq, queue.work.owesIssueReconcile())
+				if got.LinksSeq != 0 || got.LinksOwedSeq != 3 {
+					t.Fatalf("the first close left links sequence %d and debt %d, want sequence 0 and debt 3", got.LinksSeq, got.LinksOwedSeq)
 				}
 				seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 					return records.ReplacePullRequestLinks(ctx, tx, linkOwner, []record.PullRequestLink{{Repo: "acme/widgets", Number: 8}})
@@ -1135,9 +1138,9 @@ func TestANativeAgentDoneOfAVerifyingRootEndsTheRunOnceDispatchShowsItsCarriedHe
 				if err := pool.QueryRow(t.Context(), `select issue from pull_request_links where repo = 'acme/widgets' and number = 8`).Scan(&owner); err != nil {
 					t.Fatal(err)
 				}
-				if owner != linkOwner || got.LinksSeq != 0 {
-					t.Errorf("after rejudging the held close, link owner is %s and the former owner's links sequence is %d; want %s and sequence zero",
-						owner, got.LinksSeq, linkOwner)
+				if owner != linkOwner || got.LinksSeq != 0 || got.LinksOwedSeq != 3 {
+					t.Errorf("rejudging the held close left owner %s, links sequence %d and debt %d, want %s, 0 and 3",
+						owner, got.LinksSeq, got.LinksOwedSeq, linkOwner)
 				}
 			}
 			if tc.ends && !ended(got) {

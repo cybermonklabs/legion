@@ -3,12 +3,14 @@ package daemon
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -39,17 +41,26 @@ func payOwedIssueReads(t *testing.T, rig *issueReconcileRig) {
 	rig.settleTaskAdmission(t)
 	for range 3 {
 		if !rig.w.owesIssueReconcile() {
-			return
+			break
 		}
 		rig.w.reconcileOwed(t.Context())
 		rig.settleTaskAdmission(t)
 	}
+	rig.w.payLinkDebt(t.Context(), true)
 }
 
 func requireAloneLinks(t *testing.T, rig *issueReconcileRig, key string, want int, when string) {
 	t.Helper()
 	if got := linksOf(t, rig, key); len(got) != want {
 		t.Fatalf("%s: %s holds the links %v, want %d link(s), as Dispatch shows", when, key, got, want)
+	}
+}
+
+func assertLinkDebt(t *testing.T, rig *issueReconcileRig, issue string, seq, owed int64) {
+	t.Helper()
+	got := readIssue(t, rig.w.pool, issue)
+	if got == nil || got.LinksSeq != seq || got.LinksOwedSeq != owed {
+		t.Fatalf("%s link state = %+v, want links_seq=%d and links_owed_seq=%d", issue, got, seq, owed)
 	}
 }
 
@@ -71,6 +82,7 @@ func TestAnEventThatChangesTheLinksWithAnotherFieldGivesTheRecordTheLinks(t *tes
 			showAloneLink(rig, reconcileRunning)
 			event := rig.client.moveWith(t, reconcileRunning, c.changed[len(c.changed)-1], c.by, map[string]any{"changed": c.changed}, c.change)
 			rig.receiveWithTaskWorker(t, event)
+			rig.w.payLinkDebt(t.Context(), true)
 			rig.settleTaskAdmission(t)
 			if c.by.Kind == "session" {
 				got := readIssue(t, rig.w.pool, reconcileRunning)
@@ -98,6 +110,7 @@ func TestTheBootsListingGivesARunningTodoRootTheLinkItMovesPast(t *testing.T) {
 			if err := rig.w.reconcileTaskAdmissionAtBoot(t.Context()); err != nil {
 				t.Fatalf("the boot's listing: %v", err)
 			}
+			rig.w.payLinkDebt(t.Context(), true)
 			rig.settleTaskAdmission(t)
 			requireAloneLinks(t, rig, reconcileRunning, 1, "after the boot's listing")
 			if deliver {
@@ -117,6 +130,7 @@ func TestAGapOwedWithTheReadOfAGivenUpLinkEventKeepsThatRead(t *testing.T) {
 	rig.w.wakeIssueRelist()
 	rig.w.reconcileOwed(t.Context())
 	rig.settleTaskAdmission(t)
+	rig.w.payLinkDebt(t.Context(), true)
 	requireAloneLinks(t, rig, reconcileRunning, 1, "after one pass of the owed gap and the owed read")
 }
 
@@ -165,15 +179,19 @@ func TestAnOlderEventOfAnotherIssueLeavesTheLinkWithTheIssueDispatchShowsItOn(t 
 
 type pausedLinkRead struct {
 	*droppingTaskDispatch
-	event  intake.DispatchIssue
-	at     int32
-	calls  atomic.Int32
-	read   chan dispatch.Issue
-	resume chan struct{}
+	event      intake.DispatchIssue
+	at         int32
+	calls      atomic.Int32
+	read       chan dispatch.Issue
+	resume     chan struct{}
+	blockRetry atomic.Bool
 }
 
 func (d *pausedLinkRead) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	row, err := d.droppingTaskDispatch.IssueRow(ctx, key)
+	if err == nil && key == d.event.Key && d.blockRetry.Load() && d.calls.Load() >= d.at {
+		return dispatch.Issue{}, errors.New("the fixture is holding the fresh retry")
+	}
 	if err != nil || key != d.event.Key || row.LastSeq != d.event.Seq || d.calls.Add(1) != d.at {
 		return row, err
 	}
@@ -209,24 +227,30 @@ func checkDelayedLinkRead(t *testing.T, pauseAt int32) {
 	}
 	rig.w.dispatch = wrapped
 	rig.w.taskIssues.client = wrapped
-	done := make(chan error, 1)
+	acked := make(chan error, 1)
 	hint := intake.IssueHint{Issue: a, Revision: old.Seq, Event: 1000 + old.Seq, Kind: "issue.updated", Links: true}
-	if !rig.w.taskIssues.offer(t.Context(), hint, func(err error) { done <- err }) {
+	if !rig.w.taskIssues.offer(t.Context(), hint, func(err error) { acked <- err }) {
 		t.Fatal("the issue worker refused the first owner's event")
 	}
+	if err := testwait.Receive(t, "the first owner's notification acknowledgment", acked); err != nil {
+		t.Fatal(err)
+	}
+	assertLinkDebt(t, rig, a, 0, old.Seq)
+	done := make(chan linkDebtPass, 1)
+	wrapped.blockRetry.Store(true)
+	go func() { done <- rig.w.payLinkDebt(t.Context(), true) }()
 	row := testwait.Receive(t, "the first owner's Dispatch read", wrapped.read)
 	if len(row.Links) != 1 || row.Links[0].URL != aloneLinkURL {
 		t.Fatalf("the first owner's read shows %v, want the link before it moves", row.Links)
 	}
 	hideAloneLinks(rig, a)
 	rig.client.move(t, a, "external_links", func(*dispatch.IssueSummary) {})
-	rig.receiveWithTaskWorker(t, rig.client.linkPullRequest(t, b, aloneLinkURL))
+	rig.client.linkPullRequest(t, b, aloneLinkURL)
+	takeFixtureLinkRead(t, rig, b)
 	want := linkedPull{Repo: "acme/widgets", Number: 8}
 	linked(t, rig, b, "the new owner's event while the old read is paused", want)
 	close(wrapped.resume)
-	if err := testwait.Receive(t, "the first owner's link read to finish", done); err != nil {
-		t.Errorf("the first owner's link read returned %v", err)
-	}
+	testwait.Receive(t, "the first owner's link read to finish", done)
 	linked(t, rig, b, "the first owner's delayed read", want)
 	linkedAll(t, rig, a, "the first owner's delayed read")
 	if got := readIssue(t, rig.w.pool, a); got == nil || got.LinksSeq != 0 {
@@ -235,15 +259,64 @@ func checkDelayedLinkRead(t *testing.T, pauseAt int32) {
 
 	hideAloneLinks(rig, b)
 	rig.client.move(t, b, "external_links", func(*dispatch.IssueSummary) {})
+	wrapped.blockRetry.Store(false)
 	rig.receiveWithTaskWorker(t, rig.client.linkPullRequest(t, a, aloneLinkURL))
+	rig.w.payLinkDebt(t.Context(), true)
 	linked(t, rig, a, "a current event that moves the link back", want)
 	linkedAll(t, rig, b, "a current event that moves the link back")
 }
 
+func takeFixtureLinkRead(t *testing.T, rig *issueReconcileRig, key string) {
+	t.Helper()
+	var ticket int64
+	if err := rig.w.pool.QueryRow(t.Context(), `select nextval(pg_get_serial_sequence('outbox', 'id'))`).Scan(&ticket); err != nil {
+		t.Fatalf("issue %s read ticket: %v", key, err)
+	}
+	row, err := rig.client.IssueRow(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(t.Context(), rig.w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		result, err := rig.w.engine.TakeReadLinks(ctx, tx, intake.ObservedIssue(row), ticket)
+		if err == nil && (result.Stale || len(result.Held) > 0 || len(result.Freed) > 0) {
+			t.Errorf("issue %s's current row was rejected: %+v", key, result)
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("commit %s's current links: %v", key, err)
+	}
+}
+
 func TestADelayedLinkReadDoesNotRestoreARemovedLink(t *testing.T) {
+	t.Run("untracked-key-cannot-hold-close", func(t *testing.T) { checkFreedLinkRead(t, false) })
+	t.Run("tracked-key-cannot-queue-refusal", func(t *testing.T) { checkFreedLinkRead(t, true) })
+	t.Run("current-untracked-link-holds-close", func(t *testing.T) {
+		rig := newIssueReconcileRig(t)
+		rig.useTaskIssueWorker(t)
+		retro := seedLinkReadRetro(t, rig)
+		event := rig.client.linkPullRequest(t, reconcileRunning, aloneLinkURL)
+		rig.receiveWithTaskWorker(t, event)
+		rig.w.payLinkDebt(t.Context(), true)
+		linked(t, rig, reconcileRunning, "the current link", linkedPull{Repo: "acme/widgets", Number: 8})
+		finishLinkReadRetro(t, rig, retro, true)
+	})
+}
+
+func checkFreedLinkRead(t *testing.T, tracked bool) {
+	t.Helper()
 	rig := newIssueReconcileRig(t)
 	rig.useTaskIssueWorker(t)
 	a, b := reconcileRunning, reconcileWaiting
+	var retro intake.HandoffComplete
+	if tracked {
+		seedCatchUp(t, rig.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+			return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: b, Repo: "acme/widgets",
+				Number: 8, Branch: claim.IssueBranch(b), Base: "main", HeadSHA: "held-by-b",
+				State: record.PullRequestOpen, Failing: []string{}, CheckRuns: []record.AttemptRun{}})
+		})
+	} else {
+		retro = seedLinkReadRetro(t, rig)
+	}
 	for range 4 {
 		rig.client.move(t, b, "title", func(*dispatch.IssueSummary) {})
 	}
@@ -254,43 +327,128 @@ func TestADelayedLinkReadDoesNotRestoreARemovedLink(t *testing.T) {
 	}
 	rig.w.dispatch = wrapped
 	rig.w.taskIssues.client = wrapped
-	done := make(chan error, 1)
+	acked := make(chan error, 1)
 	hint := intake.IssueHint{Issue: a, Revision: original.Seq, Event: 1000 + original.Seq, Kind: "issue.updated", Links: true}
-	if !rig.w.taskIssues.offer(t.Context(), hint, func(err error) { done <- err }) {
+	if !rig.w.taskIssues.offer(t.Context(), hint, func(err error) { acked <- err }) {
 		t.Fatal("the issue worker refused the former owner's link event")
 	}
+	if err := testwait.Receive(t, "the former owner's notification acknowledgment", acked); err != nil {
+		t.Fatal(err)
+	}
+	assertLinkDebt(t, rig, a, 0, original.Seq)
+	done := make(chan linkDebtPass, 1)
+	wrapped.blockRetry.Store(true)
+	go func() { done <- rig.w.payLinkDebt(t.Context(), true) }()
 	row := testwait.Receive(t, "the former owner's Dispatch read", wrapped.read)
 	if len(row.Links) != 1 || row.Links[0].URL != aloneLinkURL {
 		t.Fatalf("the former owner's read shows %v, want the link before transfer", row.Links)
 	}
+	var lastTicket int64
+	if err := rig.w.pool.QueryRow(t.Context(), `select last_value from outbox_id_seq`).Scan(&lastTicket); err != nil {
+		t.Fatal(err)
+	}
 	hideAloneLinks(rig, a)
-	rig.client.move(t, a, "external_links", func(*dispatch.IssueSummary) {})
+	current := rig.client.move(t, a, "external_links", func(*dispatch.IssueSummary) {})
 	want := linkedPull{Repo: "acme/widgets", Number: 8}
-	rig.receiveWithTaskWorker(t, rig.client.linkPullRequest(t, b, aloneLinkURL))
+	rig.client.linkPullRequest(t, b, aloneLinkURL)
+	takeFixtureLinkRead(t, rig, b)
 	linked(t, rig, b, "after the new owner takes the link", want)
 
 	hideAloneLinks(rig, b)
-	rig.receiveWithTaskWorker(t, rig.client.move(t, b, "external_links", func(*dispatch.IssueSummary) {}))
+	rig.client.move(t, b, "external_links", func(*dispatch.IssueSummary) {})
+	takeFixtureLinkRead(t, rig, b)
+	var mark int64
+	if err := rig.w.pool.QueryRow(t.Context(), `select coalesce(max(link_freed_seq), 0) from processed_events
+		where source = 'pull-request-link-freed'`).Scan(&mark); err != nil || mark <= lastTicket {
+		t.Fatalf("the competing release did not commit a mark newer than the paused ticket: mark %d, sequence after ticket %d, error %v", mark, lastTicket, err)
+	}
 	linkedAll(t, rig, b, "after the new owner removes the link")
 	linkedAll(t, rig, a, "after the new owner removes the link and before the former read resumes")
+	if tracked {
+		var owner string
+		err := rig.w.pool.QueryRow(t.Context(), `select issue from pull_requests where lower(repo) = 'acme/widgets' and number = 8`).Scan(&owner)
+		if err != nil || owner != b {
+			t.Fatalf("the removed link's tracked pull request has owner %q, error %v, want %s on its own branch", owner, err, b)
+		}
+	}
 
 	close(wrapped.resume)
-	if err := testwait.Receive(t, "the former owner's Dispatch read to finish", done); err != nil {
-		t.Errorf("the former owner's link read returned %v", err)
-	}
+	testwait.Receive(t, "the former owner's Dispatch read to finish", done)
 	if got := linksOf(t, rig, a); len(got) != 0 {
 		t.Errorf("the former owner's delayed read restored links %+v after the new owner removed them", got)
 	}
 	linkedAll(t, rig, b, "after the former owner's delayed read resumes")
+	if got := noticesOfKind(t, rig.w.pool, a, record.NoticeKind("pr-link-refused")); len(got) != 0 {
+		t.Errorf("the rejected read queued a pr-link-refused notice for the freed key: %+v", got)
+	}
+	if !tracked {
+		finishLinkReadRetro(t, rig, retro, false)
+	}
 	if got := readIssue(t, rig.w.pool, a); got == nil || got.LinksSeq != 0 {
 		t.Errorf("the rejected link read left %s at %+v, want its link sequence to remain zero", a, got)
 	}
 
-	current := rig.client.linkPullRequest(t, a, aloneLinkURL)
-	rig.receiveWithTaskWorker(t, current)
-	linked(t, rig, a, "after a current Dispatch event attaches the link again", want)
-	if got := readIssue(t, rig.w.pool, a); got == nil || got.LinksSeq != current.Seq {
-		t.Errorf("the current link event left %s at %+v, want link sequence %d", a, got, current.Seq)
+	wrapped.blockRetry.Store(false)
+	rig.w.payLinkDebt(t.Context(), true)
+	linkedAll(t, rig, a, "after a fresh read pays the rejected read's debt")
+	assertLinkDebt(t, rig, a, current.Seq, current.Seq)
+}
+
+func seedLinkReadRetro(t *testing.T, rig *issueReconcileRig) intake.HandoffComplete {
+	t.Helper()
+	key := reconcileRunning
+	issue := *readIssue(t, rig.w.pool, key)
+	issue.Status, issue.DispatchStatus, issue.Phase = "retro", "retro", phase.Retro
+	token, err := claim.NewToken("capture", key, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedCatchUp(t, rig.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		if _, err := seedIssueAt(ctx, tx, records, issue, phase.Retro); err != nil {
+			return err
+		}
+		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: key, ArtifactID: "approved-widget", LatestVersion: 4, ApprovedVersion: new(4)}); err != nil {
+			return err
+		}
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: token}); err != nil {
+			return err
+		}
+		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 42,
+			Branch: claim.IssueBranch(key), Base: "main", HeadSHA: "retro-head", MergeSHA: "retro-merge",
+			State: record.PullRequestMerged, Failing: []string{}, CheckRuns: []record.AttemptRun{}})
+	})
+	return intake.HandoffComplete{Issue: key, Role: claim.RoleImplementer, Claim: token,
+		Generation: issue.Generation, Summary: "Retrospective complete", Commit: "retro-head"}
+}
+
+func finishLinkReadRetro(t *testing.T, rig *issueReconcileRig, retro intake.HandoffComplete, wantHold bool) {
+	t.Helper()
+	result, err := complete(t, t.Context(), rig.w.pool, "freed-link-retrospective", retro, rig.w.handlers...)
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("the retrospective did not complete: result %+v, error %v", result, err)
+	}
+	key := retro.Issue
+	issue := readIssue(t, rig.w.pool, key)
+	if issue == nil || !wantHold && issue.Phase != phase.Verifying {
+		t.Errorf("retrospective after the rejected link: issue %+v, want verifying without a merger", issue)
+	}
+	if issue == nil || issue.MergerCompletionOwed != wantHold {
+		t.Errorf("retrospective merger obligation = %+v, want owed %t", issue, wantHold)
+	}
+	notices := noticesOfKind(t, rig.w.pool, key, record.NoticeKind("pr-holds-close"))
+	if wantHold {
+		if len(notices) != 1 || !strings.Contains(notices[0].Reason, "acme/widgets#8") {
+			t.Errorf("the current untracked link must hold the close and queue one notice naming pull request 8: %+v", notices)
+		}
+		return
+	}
+	if len(notices) != 0 {
+		t.Errorf("the rejected read held the retrospective close and queued a pr-holds-close notice: %+v", notices)
+	}
+	var merger bool
+	if err := rig.w.pool.QueryRow(t.Context(), `select exists (select 1 from outbox
+		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'merger')`, key).Scan(&merger); err != nil || merger {
+		t.Errorf("the rejected read started a merger: %t, error %v", merger, err)
 	}
 }
 
@@ -324,6 +482,7 @@ func TestAHistoricalNativeFactDoesNotRetakeAPullRequestLink(t *testing.T) {
 			hideAloneLinks(rig, a)
 			unlinked := rig.client.move(t, a, "external_links", func(*dispatch.IssueSummary) {})
 			rig.receiveWithTaskWorker(t, rig.client.linkPullRequest(t, b, aloneLinkURL))
+			rig.w.payLinkDebt(t.Context(), true)
 			want := linkedPull{Repo: "acme/widgets", Number: 8}
 			linked(t, rig, b, "the new owner's notification", want)
 
@@ -357,7 +516,7 @@ func (d *failedAdmissionLinkRead) IssueRow(ctx context.Context, key string) (dis
 	close(d.read)
 	select {
 	case <-d.release:
-		return dispatch.Issue{}, errors.New("Dispatch did not confirm the link read")
+		return dispatch.Issue{}, errors.New("Dispatch did not return the owed issue detail")
 	case <-ctx.Done():
 		return dispatch.Issue{}, ctx.Err()
 	}
@@ -367,34 +526,38 @@ func TestAFailedLinkReadDoesNotHoldOrUndoUnrelatedAdmission(t *testing.T) {
 	rig := newIssueReconcileRig(t)
 	rig.useTaskIssueWorker(t)
 	a, b := reconcileRunning, reconcileWaiting
-	rig.client.linkPullRequest(t, a, aloneLinkURL)
+	link := rig.client.linkPullRequest(t, a, aloneLinkURL)
 	rig.client.linkPullRequest(t, b, "https://github.com/acme/widgets/pull/9")
 	client := &failedAdmissionLinkRead{
 		droppingTaskDispatch: rig.w.dispatch.(*droppingTaskDispatch),
 		issue:                a, read: make(chan struct{}), release: make(chan struct{}),
 	}
 	rig.w.dispatch, rig.w.taskIssues.client = client, client
-	done := make(chan issueReconcileOwed, 1)
-	go func() {
-		done <- rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{a, b})
-	}()
-	testwait.Receive(t, "the first issue's link confirmation to start", client.read)
+	left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{a, b})
+	if left.all || len(left.issues) != 0 {
+		t.Fatalf("the successful admission read left ordinary work owed: %+v", left)
+	}
+	assertLinkDebt(t, rig, a, 0, link.Seq)
+	done := make(chan linkDebtPass, 1)
+	go func() { done <- rig.w.payLinkDebt(t.Context(), true) }()
+	testwait.Receive(t, "the first issue's owed detail read to start", client.read)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	err := store.TransactAdmission(ctx, rig.w.pool, func(context.Context, pgx.Tx) error { return nil })
 	cancel()
 	close(client.release)
-	left := testwait.Receive(t, "the reconcile with one refused link read", done)
+	pass := testwait.Receive(t, "the link debt pass with one refused detail read", done)
+	if pass.left == 0 {
+		t.Errorf("the failed detail did not leave the rest of the pass owed: %+v", pass)
+	}
 	if err != nil {
 		t.Errorf("unrelated admission could not take its lock during a Dispatch read: %v", err)
 	}
-	if left.all || len(left.issues) != 1 || !left.issues[a] {
-		t.Errorf("after refusing %s's link read, the owed work is %+v, want only %s", a, left, a)
-	}
-	linked(t, rig, b, "the other issue's failed link read", linkedPull{Repo: "acme/widgets", Number: 9})
-	linkedAll(t, rig, a, "its failed confirmation")
+	linkedAll(t, rig, a, "its failed owed detail read")
+	rig.w.payLinkDebt(t.Context(), false)
+	linked(t, rig, b, "the resumed pass after the other issue's failed link read", linkedPull{Repo: "acme/widgets", Number: 9})
 }
 
-func TestAFailedLinkReadLeavesTheNativeNotificationForRetry(t *testing.T) {
+func TestAFailedLinkReadLeavesDurableDebtAfterAcknowledgment(t *testing.T) {
 	rig := newIssueReconcileRig(t)
 	rig.useTaskIssueWorker(t)
 	key := reconcileRunning
@@ -409,25 +572,33 @@ func TestAFailedLinkReadLeavesTheNativeNotificationForRetry(t *testing.T) {
 	if !rig.w.taskIssues.offer(t.Context(), hint, func(err error) { done <- err }) {
 		t.Fatal("the native issue worker refused to queue the link event")
 	}
-	if err := testwait.Receive(t, "the failed issue read to return to intake", done); !errors.Is(err, unavailable) {
-		t.Errorf("the native worker completed a link notification with %v after its source read failed, want the read error so intake retries it", err)
+	if err := testwait.Receive(t, "the link notification acknowledgment", done); err != nil {
+		t.Fatalf("acknowledge the link notification: %v", err)
 	}
+	assertLinkDebt(t, rig, key, 0, event.Seq)
+	rig.w.payLinkDebt(t.Context(), true)
+	assertLinkDebt(t, rig, key, 0, event.Seq)
 	linkedAll(t, rig, key, "Dispatch's failed read")
 
 	rig.client.mu.Lock()
 	delete(rig.client.rowErrs, key)
 	rig.client.mu.Unlock()
-	rig.receiveWithTaskWorker(t, event)
-	linked(t, rig, key, "retrying the same notification", linkedPull{Repo: "acme/widgets", Number: 8})
+	rig.w.payLinkDebt(t.Context(), true)
+	linked(t, rig, key, "retrying durable debt without another notification", linkedPull{Repo: "acme/widgets", Number: 8})
+	assertLinkDebt(t, rig, key, event.Seq, event.Seq)
 }
 
 type delayedIssueDetail struct {
 	*droppingTaskDispatch
 	older dispatch.Issue
 	ready atomic.Bool
+	calls atomic.Int32
 }
 
 func (d *delayedIssueDetail) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
+	if key == d.older.Key {
+		d.calls.Add(1)
+	}
 	if key == d.older.Key && !d.ready.Load() {
 		return d.older, nil
 	}
@@ -445,29 +616,44 @@ func delayIssueDetail(t *testing.T, rig *issueReconcileRig, key string) *delayed
 	return client
 }
 
-func TestALinkNoticeWaitsForItsIssueDetail(t *testing.T) {
+func TestALinkNoticeAcknowledgesBeforeItsDetailCatchesUp(t *testing.T) {
 	rig := newIssueReconcileRig(t)
 	rig.useTaskIssueWorker(t)
 	key := reconcileRunning
+	rig.client.links = map[string][]dispatch.IssueLink{key: {{URL: "https://github.com/acme/widgets/pull/7"}}}
+	takeFixtureLinkRead(t, rig, key)
+	linked(t, rig, key, "the initial detail at revision 1", linkedPull{Repo: "acme/widgets", Number: 7})
+	hideAloneLinks(rig, key)
+	rig.client.linkPullRequest(t, key, "https://github.com/acme/widgets/pull/43")
 	client := delayIssueDetail(t, rig, key)
-	rig.client.move(t, key, "title", func(*dispatch.IssueSummary) {})
+	hideAloneLinks(rig, key)
 	event := rig.client.linkPullRequest(t, key, aloneLinkURL)
 	done := make(chan error, 1)
 	hint := intake.IssueHint{Issue: key, Revision: event.Seq, Event: 1000 + event.Seq, Kind: "issue.updated", Links: true}
 	if !rig.w.taskIssues.offer(t.Context(), hint, func(err error) { done <- err }) {
 		t.Fatal("the native issue worker refused to queue the link event")
 	}
-	if err := testwait.Receive(t, "intake's result after a successful but behind detail read", done); err == nil {
-		t.Errorf("intake can acknowledge the notice at sequence %d after reading detail at %d", event.Seq, client.older.LastSeq)
+	if err := testwait.Receive(t, "the link notification acknowledgment before detail", done); err != nil {
+		t.Fatalf("acknowledge the link notification: %v", err)
 	}
-	if !rig.w.owesIssueReconcile() {
-		t.Error("the native worker left no issue read owed")
+	assertLinkDebt(t, rig, key, 1, event.Seq)
+	if got := client.calls.Load(); got != 0 {
+		t.Fatalf("acknowledgment performed %d issue detail reads, want none", got)
 	}
-	linkedAll(t, rig, key, "the older detail with no link")
+	pass := rig.w.payLinkDebt(t.Context(), true)
+	if pass.behind != 1 || pass.stale != 0 {
+		t.Errorf("the debt floor failed to reject the older detail before the write: %+v", pass)
+	}
+	if got := client.calls.Load(); got != 1 {
+		t.Fatalf("the first owed pass attempted %d issue detail reads, want one stale response", got)
+	}
+	linked(t, rig, key, "the older detail must leave the original link and must not write pull request 43", linkedPull{Repo: "acme/widgets", Number: 7})
+	assertLinkDebt(t, rig, key, 1, event.Seq)
 
 	client.ready.Store(true)
-	rig.receiveWithTaskWorker(t, event)
-	linked(t, rig, key, "retrying the same notification with current detail", linkedPull{Repo: "acme/widgets", Number: 8})
+	rig.w.payLinkDebt(t.Context(), true)
+	linked(t, rig, key, "the next owed pass takes the current detail", linkedPull{Repo: "acme/widgets", Number: 8})
+	assertLinkDebt(t, rig, key, event.Seq, event.Seq)
 }
 
 func TestAIssueListingWaitsForItsIssueDetail(t *testing.T) {
@@ -490,13 +676,10 @@ func TestAIssueListingWaitsForItsIssueDetail(t *testing.T) {
 				rig.w.wakeIssueRelist()
 				rig.w.reconcileOwed(t.Context())
 			}
-			for _, when := range []string{"after the listing", "after a second read of the still-behind detail"} {
-				got := readIssue(t, rig.w.pool, key)
-				if !rig.w.owesIssueReconcile() || got == nil || got.LastDispatchSeq != 1 || got.LinksSeq != 0 {
-					t.Errorf("%s: issue is %+v with a read owed = %v; want the record at sequence 1, links sequence 0 and a read still owed",
-						when, got, rig.w.owesIssueReconcile())
-				}
-				rig.w.reconcileOwed(t.Context())
+			for range 2 {
+				rig.w.payLinkDebt(t.Context(), true)
+				assertLinkDebt(t, rig, key, 0, event.Seq)
+				linkedAll(t, rig, key, "the listing with a still-behind detail")
 			}
 			client.ready.Store(true)
 			payOwedIssueReads(t, rig)
@@ -597,6 +780,7 @@ func TestAGapListingTakesLinksWhenTheRecordAppearsDuringItsRead(t *testing.T) {
 	if got := readIssue(t, rig.w.pool, key); got == nil || got.LastDispatchSeq != latest.Seq {
 		t.Errorf("the gap left %s at %+v, want Dispatch revision %d (owed %+v)", key, got, latest.Seq, left)
 	}
+	rig.w.payLinkDebt(t.Context(), true)
 	linked(t, rig, key, "the gap whose initial record snapshot missed the issue", linkedPull{Repo: "acme/widgets", Number: 8})
 }
 
@@ -618,6 +802,7 @@ func TestAHistoricalParentChangeLeavesTheLinkWithItsCurrentOwner(t *testing.T) {
 	}
 	transfer := rig.client.linkPullRequest(t, b, aloneLinkURL)
 	rig.receiveWithTaskWorker(t, transfer)
+	rig.w.payLinkDebt(t.Context(), true)
 	linked(t, rig, b, "the current owner's notification", want)
 	if got := readIssue(t, rig.w.pool, b); got == nil || got.LinksSeq != transfer.Seq {
 		t.Fatalf("the current owner's notification left %s at %+v, want link sequence %d", b, got, transfer.Seq)

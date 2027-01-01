@@ -168,6 +168,10 @@ type workflowRuntime struct {
 	issueReconcileOwed                                      issueReconcileOwed
 	issueReconcileReading                                   issueReconcileOwed
 	issueRepairs                                            atomic.Uint64
+	linkDebtWake                                            chan struct{}
+	linkDebtFailed                                          map[string]int64
+	linkDebtAfter                                           string
+	linkDebtYielded                                         bool
 	rereadWake, recoverWake, heldWake, liveWake, followWake chan struct{}
 	heldMu                                                  sync.Mutex
 	heldReads                                               map[string]limitedRead
@@ -256,7 +260,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1), issueReconcileWake: make(chan struct{}, 1),
-		readied: newWakeSet[claim.Token](), etags: githubrest.NewETags(etagBytes),
+		linkDebtWake: make(chan struct{}, 1),
+		readied:      newWakeSet[claim.Token](), etags: githubrest.NewETags(etagBytes),
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
 		rates:           rates, rateEvents: events, receipts: receipts, ownsTransport: ownsTransport,

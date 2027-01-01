@@ -53,6 +53,7 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 	queue.ready = w.taskReady
 	queue.bootPass = w.bootRecord
 	w.taskIssues = queue
+	w.engine.UseNativeLinks(workflow.NativeLinks{Owns: w.nativeLinkIssue, Owed: w.wakeLinkDebt})
 	w.admission.UseTaskReader(func(issue string) {
 		w.readAdmittedTask(issue)
 		w.wakeAdmittedArchitect(issue)

@@ -284,6 +284,11 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 }
 
 func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHint, events *reconcileEvents) error {
+	if hint.Links {
+		if err := q.work.noteLinkDebt(ctx, hint.Issue, hint.Revision); err != nil {
+			return err
+		}
+	}
 	if q.prepare != nil && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
 		if err := q.prepare(ctx, hint.Issue); err != nil {
 			return err
@@ -409,11 +414,6 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 				return err
 			}
 		}
-		if hint.Links && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
-			if err := q.takeCurrentLinks(ctx, hint); err != nil {
-				return err
-			}
-		}
 		if hint.ParentChanged {
 			parentChanged := scan.parentChanged
 			if !parentChanged {
@@ -502,8 +502,6 @@ func (q *taskIssueQueue) applyTaskTreeEvidence(ctx context.Context, snapshot dis
 	if fact, err = q.work.withCurrentAncestors(ctx, *recorded, fact); err != nil {
 		return err
 	}
-	// Parent evidence comes from the stored event. Link notifications read the current row.
-	fact.Links, fact.LinksKnown = nil, false
 	if change.ParentChanged && !fact.StatusChanged {
 		if !snapshot.PositionalPlan() {
 			fact.Blockers = nil
@@ -1248,7 +1246,8 @@ func (q *taskIssueQueue) judgeHeldCloseAgain(ctx context.Context, snapshot dispa
 	q.work.log.Info("issue worker: Dispatch shows a delivery for an agent's done the record kept in verifying, so the done is judged again",
 		"issue", issue.Key, "seq", issue.Seq, "revision", snapshot.Revision, "delivered", delivered)
 	id := fmt.Sprintf("held-close:%s:%d:%d", issue.Key, issue.Seq, snapshot.Revision)
-	return q.applyTaskCloseIssue(intake.WithHeldCloseJudged(ctx, issue.Key, issue.Seq), "dispatch", id, issue, max(issue.Seq, snapshot.Revision))
+	_, err = intake.ApplyFact(intake.WithHeldCloseJudged(ctx, issue.Key, issue.Seq), q.work.pool, "dispatch", id, issue, q.lifecycleHandlers...)
+	return err
 }
 
 func (q *taskIssueQueue) applyTaskChildResult(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) error {
@@ -1391,7 +1390,6 @@ func (q *taskIssueQueue) applyTaskCloseFactFrom(ctx context.Context, source stri
 		if err := q.work.catchUpPendingOwnWrite(ctx, issue); err != nil {
 			return err
 		}
-		return q.applyTaskCloseIssue(ctx, source, event, issue, issue.Seq)
 	}
 	handlers := q.lifecycleHandlers
 	if failed, ok := fact.(intake.DispatchResultChanged); ok {
@@ -1400,16 +1398,6 @@ func (q *taskIssueQueue) applyTaskCloseFactFrom(ctx context.Context, source stri
 		})}
 	}
 	_, err := intake.ApplyFact(ctx, q.work.pool, source, event, fact, handlers...)
-	return err
-}
-
-func (q *taskIssueQueue) applyTaskCloseIssue(ctx context.Context, source, event string, issue intake.DispatchIssue, through int64) error {
-	readLinks := issue.LinksKnown
-	issue.Links, issue.LinksKnown = nil, false
-	_, err := intake.ApplyFact(ctx, q.work.pool, source, event, issue, q.lifecycleHandlers...)
-	if err == nil && readLinks {
-		q.work.wakeIssueReconcileThrough(issue.Key, through)
-	}
 	return err
 }
 
@@ -2001,23 +1989,6 @@ func (q *taskIssueQueue) readTaskIssue(ctx context.Context, what, key string) (*
 	})
 }
 
-func (q *taskIssueQueue) takeCurrentLinks(ctx context.Context, hint intake.IssueHint) error {
-	row, err := q.work.readIssueThrough(ctx, hint.Issue, hint.Revision)
-	read := intake.ObservedIssue(row)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		q.work.log.Warn("issue worker: could not read the row of an issue whose links an event changed; the issue reconcile reads it",
-			"issue", hint.Issue, "seq", hint.Revision, "event_id", intake.DispatchEventID(hint.Event), "error", err)
-		q.work.wakeIssueReconcileThrough(hint.Issue, max(hint.Revision, read.Seq))
-		return err
-	}
-	return store.Transact(ctx, q.work.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return q.work.engine.TakeReadLinks(ctx, tx, read)
-	})
-}
-
 func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) (bool, error) {
 	change, fact, err := intake.ReadTaskIssueLifecycle(ctx, readEvent, hint)
 	if err != nil {
@@ -2388,9 +2359,6 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		// A stop taken from a read of current facts has no Dispatch event: it is applied once per
 		// issue revision it read.
 		source, event = taskStopReadSource, fmt.Sprintf("stop:%s:%d", hint.Issue, hint.Revision)
-	}
-	if hint.Event != 0 {
-		fact.Links, fact.LinksKnown = nil, false
 	}
 	_, err = intake.ApplyFactThen(applyCtx, q.work.pool, source, event, fact, options.after, handlers...)
 	if err != nil {

@@ -8,11 +8,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// TestTheWorkflowWritesNoOlderEventsLinksOverANewerRead holds the same for the workflow's own take of
-// an event's links (workflow's takeLinksAt), which the legacy intake and the issue worker both reach:
-// an older event that carries links, applied late after a read gave the issue newer ones, leaves them.
+// TestTheWorkflowWritesNoOlderEventsLinksOverANewerRead exercises the legacy intake path
+// against links already recorded by a native read.
 func TestTheWorkflowWritesNoOlderEventsLinksOverANewerRead(t *testing.T) {
 	t.Parallel()
 	first, second := linkedPull{Repo: "acme/widgets", Number: 8}, linkedPull{Repo: "acme/widgets", Number: 9}
@@ -80,12 +80,22 @@ func TestAnOlderReadStillInFlightLeavesTheLinksOfANewerRead(t *testing.T) {
 
 func takeReconcileRowLinks(t *testing.T, rig *issueReconcileRig) {
 	t.Helper()
+	rig.w.engine.UseNativeLinks(workflow.NativeLinks{Owns: func(key string) bool { return key == reconcileRunning }})
+	defer rig.w.engine.UseNativeLinks(workflow.NativeLinks{})
+	ticket, err := store.ReadOnly(t.Context(), rig.w.pool, "reserve a ticket for the newer link read", rig.w.records.LinkReadTicket)
+	if err != nil {
+		t.Fatal(err)
+	}
 	row, err := rig.client.IssueRow(t.Context(), reconcileRunning)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Transact(t.Context(), rig.w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return rig.w.engine.TakeReadLinks(ctx, tx, intake.ObservedIssue(row))
+		result, err := rig.w.engine.TakeReadLinks(ctx, tx, intake.ObservedIssue(row), ticket)
+		if err == nil && (result.Stale || len(result.Held)+len(result.Freed) != 0) {
+			t.Errorf("the current row's links did not apply: %+v", result)
+		}
+		return err
 	}); err != nil {
 		t.Fatalf("take the links of the read at 3: %v", err)
 	}

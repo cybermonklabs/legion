@@ -327,6 +327,8 @@ func (r *issueReconcileRig) useTaskIssueWorker(t *testing.T) {
 	}
 	queue.life, queue.lifecycleHandlers = life, w.handlers
 	w.taskIssues = queue
+	w.linkDebtWake = make(chan struct{}, 1)
+	w.engine.UseNativeLinks(workflow.NativeLinks{Owns: w.nativeLinkIssue, Owed: w.wakeLinkDebt})
 	w.admission.UseTaskReader(w.readAdmittedTask)
 	w.admission.UseTaskAdmission(client.WorkflowSnapshot, w.wakeIssueReconcile)
 	w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
